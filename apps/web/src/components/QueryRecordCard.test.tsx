@@ -2,7 +2,7 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import type { ReviewRecord } from "../stream";
 import { MessageStream } from "./MessageStream";
-import { QueryRecordCard } from "./QueryRecordCard";
+import { QueryRecordCard, evidenceFor } from "./QueryRecordCard";
 
 function makeReview(overrides: Partial<ReviewRecord> = {}): ReviewRecord {
   return {
@@ -131,6 +131,129 @@ describe("QueryRecordCard", () => {
     expect(screen.getByText("碳酸乙烯酯（CAS 96-49-1）")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { expanded: false }));
     expect(screen.getByText("96-49-1")).toBeInTheDocument();
+  });
+});
+
+function makeKnowledgeReview(overrides: Partial<ReviewRecord> = {}): ReviewRecord {
+  return makeReview({
+    toolName: "search_knowledge",
+    mcpServer: "knowledge",
+    input: { query: "成膜添加剂", top_k: 8 },
+    output: {
+      ok: true,
+      schema_version: "1",
+      query: "成膜添加剂",
+      passages: [
+        {
+          passage_id: "p1",
+          corpus_id: "c1",
+          source_type: "literature",
+          title: "高镍三元正极电解液成膜添加剂研究进展",
+          authors_or_assignee: "张伟, 李娜",
+          year: 2023,
+          identifier: "10.1000/sextans.2023.001",
+          locator: { page: 3, section: "2 成膜添加剂作用机理" },
+          excerpt: "碳酸亚乙烯酯（VC）在正极表面优先氧化，形成致密的正极电解质界面膜。",
+          score: 0.82,
+          url: "https://example.org/lit",
+        },
+        {
+          passage_id: "p2",
+          corpus_id: "c2",
+          source_type: "patent",
+          title: "一种高镍三元锂电池电解液及添加剂",
+          authors_or_assignee: "宁德时代新能源科技股份有限公司",
+          year: 2022,
+          identifier: "CN114123456A",
+          locator: { section: "实施例 1" },
+          excerpt: "电解液包含质量分数为 1% 的碳酸亚乙烯酯。",
+          score: 0.64,
+        },
+      ],
+      total: 2,
+      fallback: null,
+      low_confidence: false,
+      summary: "检索「成膜添加剂」共命中 2 条文献依据",
+    },
+    ...overrides,
+  });
+}
+
+describe("QueryRecordCard knowledge evidence", () => {
+  it("shows 文献依据 with traceable original location and excerpt", () => {
+    render(<QueryRecordCard review={makeKnowledgeReview()} />);
+    expect(screen.getByText("知识库")).toBeInTheDocument();
+    expect(screen.getByText("知识库检索")).toBeInTheDocument();
+    expect(screen.getByText("检索「成膜添加剂」共命中 2 条文献依据")).toBeInTheDocument();
+    expect(screen.queryByText("文献依据")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { expanded: false }));
+
+    expect(screen.getByText("文献依据")).toBeInTheDocument();
+    expect(screen.getByText("高镍三元正极电解液成膜添加剂研究进展")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "文献 · 张伟, 李娜 · 2023 · 10.1000/sextans.2023.001 · 2 成膜添加剂作用机理 · 第 3 页",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("碳酸亚乙烯酯（VC）在正极表面优先氧化，形成致密的正极电解质界面膜。"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("0.82")).toBeInTheDocument();
+    expect(screen.getByText("一种高镍三元锂电池电解液及添加剂")).toBeInTheDocument();
+    expect(
+      screen.getByText("专利 · 宁德时代新能源科技股份有限公司 · 2022 · CN114123456A · 实施例 1"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("结果")).not.toBeInTheDocument();
+  });
+
+  it("shows 文献依据 for a fetched passage", () => {
+    render(
+      <QueryRecordCard
+        review={makeKnowledgeReview({
+          toolName: "fetch_passage",
+          input: { passage_id: "p1" },
+          output: {
+            ok: true,
+            schema_version: "1",
+            passage: {
+              passage_id: "p1",
+              document_id: "d1",
+              corpus_id: "c1",
+              source_type: "internal_report",
+              title: "电解液配方内部规范",
+              authors_or_assignee: "研发中心",
+              year: 2024,
+              identifier: "SOP-EL-001",
+              locator: { section: "3.2 成膜添加剂" },
+              content: "成膜添加剂总添加量控制在 3–8 wt%。",
+              excerpt: "成膜添加剂总添加量控制在 3–8 wt%。",
+            },
+            summary: "电解液配方内部规范 · 3.2 成膜添加剂",
+          },
+        })}
+      />,
+    );
+    expect(screen.getByText("文献片段读取")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { expanded: false }));
+    expect(screen.getByText("文献依据")).toBeInTheDocument();
+    expect(screen.getByText("电解液配方内部规范")).toBeInTheDocument();
+    expect(
+      screen.getByText("内部报告 · 研发中心 · 2024 · SOP-EL-001 · 3.2 成膜添加剂"),
+    ).toBeInTheDocument();
+  });
+
+  it("returns no evidence for failed or empty knowledge results", () => {
+    expect(evidenceFor({ ok: false, error: { code: "INVALID_INPUT" } })).toBeUndefined();
+    expect(evidenceFor({ ok: true, passages: [] })).toBeUndefined();
+    expect(evidenceFor({ ok: true, items: [] })).toBeUndefined();
+  });
+
+  it("uses domain language only for knowledge query records", () => {
+    render(<QueryRecordCard review={makeKnowledgeReview()} />);
+    fireEvent.click(screen.getByRole("button", { expanded: false }));
+    const text = document.body.textContent ?? "";
+    expect(text).not.toMatch(/EvidenceCard|MCP|ToolCall|passage_id|knowledge-library|search_knowledge/i);
   });
 });
 

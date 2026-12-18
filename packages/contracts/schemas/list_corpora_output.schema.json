@@ -1,0 +1,94 @@
+{
+  "$defs": {
+    "CorpusRecord": {
+      "properties": {
+        "allowed_roles": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Allowed Roles",
+          "type": "array"
+        },
+        "corpus_id": {
+          "title": "Corpus Id",
+          "type": "string"
+        },
+        "document_count": {
+          "default": 0,
+          "title": "Document Count",
+          "type": "integer"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "source_type": {
+          "$ref": "#/$defs/SourceType"
+        },
+        "visibility": {
+          "$ref": "#/$defs/CorpusVisibility"
+        }
+      },
+      "required": [
+        "corpus_id",
+        "name",
+        "source_type",
+        "visibility"
+      ],
+      "title": "CorpusRecord",
+      "type": "object"
+    },
+    "CorpusVisibility": {
+      "enum": [
+        "tenant",
+        "restricted"
+      ],
+      "title": "CorpusVisibility",
+      "type": "string"
+    },
+    "SourceType": {
+      "description": "Corpus source type aligned with evidence cards.",
+      "enum": [
+        "literature",
+        "patent",
+        "internal_report"
+      ],
+      "title": "SourceType",
+      "type": "string"
+    }
+  },
+  "properties": {
+    "corpora": {
+      "items": {
+        "$ref": "#/$defs/CorpusRecord"
+      },
+      "title": "Corpora",
+      "type": "array"
+    },
+    "ok": {
+      "const": true,
+      "default": true,
+      "title": "Ok",
+      "type": "boolean"
+    },
+    "schema_version": {
+      "default": "1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "summary": {
+      "title": "Summary",
+      "type": "string"
+    },
+    "total": {
+      "default": 0,
+      "title": "Total",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "summary"
+  ],
+  "title": "ListCorporaOutput",
+  "type": "object"
+}

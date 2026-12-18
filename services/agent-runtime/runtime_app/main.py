@@ -110,6 +110,22 @@ class RuntimeApplication:
         ]
 
     @staticmethod
+    def knowledge_demo_turns() -> list[AIMessage]:
+        return [
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "search_knowledge",
+                        "args": {"query": "成膜添加剂", "top_k": 5},
+                        "id": "call-knowledge-demo",
+                    }
+                ],
+            ),
+            AIMessage(content="已从知识库检索到相关文献依据，并整理了可追溯的原文位置。"),
+        ]
+
+    @staticmethod
     def demo_turns() -> list[AIMessage]:
         smiles = [f"C{i}" for i in range(25)]
         return [
@@ -131,6 +147,8 @@ class RuntimeApplication:
             return ScriptedToolModel(turns=self.demo_turns()), ScriptedReviewClassifier()
         if self._settings.fake_llm_script == "compound_demo":
             return ScriptedToolModel(turns=self.compound_demo_turns()), ScriptedReviewClassifier()
+        if self._settings.fake_llm_script == "knowledge_demo":
+            return ScriptedToolModel(turns=self.knowledge_demo_turns()), ScriptedReviewClassifier()
         provider = self._ensure_llm_provider()
         llm = LangChainChatModel(provider.chat_model(ModelPurpose.AGENT_MAIN))
         classifier = (
@@ -147,6 +165,20 @@ class RuntimeApplication:
                         name="compound",
                         url=self._settings.mcp_compound_url,
                         scope=self._settings.mcp_compound_scope,
+                        timeout_seconds=self._settings.mcp_timeout_seconds,
+                        max_retries=self._settings.mcp_max_retries,
+                        retry_backoff_seconds=self._settings.mcp_retry_backoff_seconds,
+                    ),
+                    self._settings.internal_jwt_secret,
+                )
+            )
+        if self._settings.mcp_knowledge_url:
+            clients.append(
+                McpToolClient(
+                    McpServerConfig(
+                        name="knowledge",
+                        url=self._settings.mcp_knowledge_url,
+                        scope=self._settings.mcp_knowledge_scope,
                         timeout_seconds=self._settings.mcp_timeout_seconds,
                         max_retries=self._settings.mcp_max_retries,
                         retry_backoff_seconds=self._settings.mcp_retry_backoff_seconds,

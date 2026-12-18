@@ -39,6 +39,7 @@ class InternalToken:
         request_id: str,
         scope: str,
         ttl_seconds: int = 60,
+        role: str | None = None,
     ) -> str:
         now = int(time.time())
         payload: dict[str, Any] = {
@@ -49,6 +50,8 @@ class InternalToken:
             "iat": now,
             "exp": now + ttl_seconds,
         }
+        if role:
+            payload["role"] = role
         return jwt.encode(payload, secret, algorithm=INTERNAL_JWT_ALGORITHM)
 
     @staticmethod

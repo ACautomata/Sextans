@@ -22,6 +22,8 @@ class Settings:
     llm_timeout_seconds: float = 60.0
     mcp_compound_url: str = "http://localhost:8002/mcp"
     mcp_compound_scope: str = "mcp:compound"
+    mcp_knowledge_url: str = "http://localhost:8003/mcp"
+    mcp_knowledge_scope: str = "mcp:knowledge"
     mcp_timeout_seconds: float = 10.0
     mcp_max_retries: int = 2
     mcp_retry_backoff_seconds: float = 0.2
@@ -60,6 +62,8 @@ class Settings:
             llm_timeout_seconds=float(env.get("LLM_TIMEOUT_SECONDS", "60")),
             mcp_compound_url=env.get("MCP_COMPOUND_URL", "http://localhost:8002/mcp"),
             mcp_compound_scope=env.get("MCP_COMPOUND_SCOPE", "mcp:compound"),
+            mcp_knowledge_url=env.get("MCP_KNOWLEDGE_URL", "http://localhost:8003/mcp"),
+            mcp_knowledge_scope=env.get("MCP_KNOWLEDGE_SCOPE", "mcp:knowledge"),
             mcp_timeout_seconds=float(env.get("MCP_TIMEOUT_SECONDS", "10")),
             mcp_max_retries=int(env.get("MCP_MAX_RETRIES", "2")),
             mcp_retry_backoff_seconds=float(env.get("MCP_RETRY_BACKOFF_SECONDS", "0.2")),

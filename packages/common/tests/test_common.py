@@ -18,6 +18,18 @@ def test_internal_token_roundtrip() -> None:
     assert payload["scope"] == "runtime:run"
 
 
+def test_internal_token_carries_optional_role_claim() -> None:
+    token = InternalToken.issue(
+        secret="s", tenant_id="t", user_id="u", request_id="r", scope="mcp:knowledge", role="admin"
+    )
+    payload = InternalToken.verify(token, secret="s", required_scope="mcp:knowledge")
+    assert payload["role"] == "admin"
+    plain = InternalToken.issue(
+        secret="s", tenant_id="t", user_id="u", request_id="r", scope="mcp:knowledge"
+    )
+    assert "role" not in InternalToken.verify(plain, secret="s")
+
+
 def test_internal_token_rejects_wrong_scope() -> None:
     token = InternalToken.issue(
         secret="s", tenant_id="t", user_id="u", request_id="r", scope="runtime:run"

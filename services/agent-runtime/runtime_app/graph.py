@@ -48,6 +48,7 @@ class AgentState(TypedDict, total=False):
     pending_gate: dict[str, Any] | None
     tool_call_times: list[str]
     request_id: str
+    role: str
 
 
 ToolFn = Callable[[dict[str, Any]], Any]
@@ -341,6 +342,7 @@ class ReActGraph:
                     session_id=str(state.get("session_id", "")),
                     request_id=str(state.get("request_id", "")),
                     tool_call_id=decision["tool_call_id"],
+                    role=state.get("role") or None,
                 )
                 payload = await asyncio.wait_for(
                     fn.invoke(decision["args"], context),

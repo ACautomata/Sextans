@@ -4,7 +4,7 @@ version = "0.1.0"
 requires-python = ">=3.12,<3.14"
 
 [tool.uv.workspace]
-members = ["packages/contracts", "packages/common", "packages/llm-provider", "services/control-plane", "services/agent-runtime", "services/mcp/compound-library"]
+members = ["packages/contracts", "packages/common", "packages/llm-provider", "services/control-plane", "services/agent-runtime", "services/mcp/compound-library", "services/mcp/knowledge"]
 
 [dependency-groups]
 dev = [
@@ -19,7 +19,7 @@ dev = [
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["packages", "services"]
-pythonpath = ["packages/contracts/src", "packages/common/src", "packages/llm-provider/src", "services/control-plane", "services/agent-runtime", "services/mcp/compound-library/src"]
+pythonpath = ["packages/contracts/src", "packages/common/src", "packages/llm-provider/src", "services/control-plane", "services/agent-runtime", "services/mcp/compound-library/src", "services/mcp/knowledge/src"]
 
 [tool.ruff]
 line-length = 100

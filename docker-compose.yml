@@ -2,7 +2,7 @@ name: sextans
 
 services:
   postgres:
-    image: postgres:16-alpine
+    image: pgvector/pgvector:pg16
     restart: unless-stopped
     environment:
       POSTGRES_DB: sextans
@@ -154,6 +154,8 @@ services:
       LLM_CONNECTIVITY_TIMEOUT_SECONDS: ${LLM_CONNECTIVITY_TIMEOUT_SECONDS:-5}
       FAKE_LLM_SCRIPT: ${FAKE_LLM_SCRIPT:-compound_demo}
       MCP_COMPOUND_URL: ${MCP_COMPOUND_URL:-http://compound-library:8002/mcp}
+      MCP_KNOWLEDGE_URL: ${MCP_KNOWLEDGE_URL:-http://knowledge:8003/mcp}
+      MCP_KNOWLEDGE_SCOPE: ${MCP_KNOWLEDGE_SCOPE:-mcp:knowledge}
       MCP_TIMEOUT_SECONDS: ${MCP_TIMEOUT_SECONDS:-10}
       MCP_MAX_RETRIES: ${MCP_MAX_RETRIES:-2}
     depends_on:
@@ -162,6 +164,8 @@ services:
       redis:
         condition: service_healthy
       compound-library:
+        condition: service_healthy
+      knowledge:
         condition: service_healthy
       vllm:
         condition: service_healthy
@@ -195,6 +199,86 @@ services:
       interval: 5s
       timeout: 3s
       retries: 20
+
+  knowledge:
+    build:
+      context: .
+      dockerfile: services/mcp/knowledge/Dockerfile
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql://mcp_knowledge:mcp_knowledge@postgres:5432/sextans
+      INTERNAL_JWT_SECRET: ${INTERNAL_JWT_SECRET:-dev-internal-jwt-secret}
+      ALLOW_DEV_DEFAULTS: ${ALLOW_DEV_DEFAULTS:-true}
+      LLM_PROVIDER: ${LLM_PROVIDER:-scripted}
+      VLLM_BASE_URL: ${VLLM_BASE_URL:-http://vllm:8000/v1}
+      EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:-http://vllm-embedding:8000/v1}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-bge-m3}
+      API_KEY: ${API_KEY:-}
+      KNOWLEDGE_SEARCH_MODEL: ${KNOWLEDGE_SEARCH_MODEL:-}
+      LLM_CONFIG_FILE: ${LLM_CONFIG_FILE:-}
+      MINIO_ENDPOINT: minio:9000
+      MINIO_ACCESS_KEY: minioadmin
+      MINIO_SECRET_KEY: minioadmin
+      MINIO_CORPUS_BUCKET: corpus
+      KNOWLEDGE_LOW_CONFIDENCE_THRESHOLD: ${KNOWLEDGE_LOW_CONFIDENCE_THRESHOLD:-0.35}
+      KNOWLEDGE_FALLBACK_ENABLED: ${KNOWLEDGE_FALLBACK_ENABLED:-true}
+      KNOWLEDGE_VECTOR_MIN_SIMILARITY: ${KNOWLEDGE_VECTOR_MIN_SIMILARITY:-0.2}
+      PORT: "8003"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+      vllm:
+        condition: service_healthy
+        required: false
+      vllm-embedding:
+        condition: service_healthy
+        required: false
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8003/healthz')"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  # 入库 worker 单副本运行：轮询 pending 文档并索引，定期清理过期检索日志（90 天）。
+  knowledge-ingest:
+    build:
+      context: .
+      dockerfile: services/mcp/knowledge/Dockerfile
+    restart: unless-stopped
+    command: ["knowledge-ingest"]
+    environment:
+      DATABASE_URL: postgresql://mcp_knowledge:mcp_knowledge@postgres:5432/sextans
+      INTERNAL_JWT_SECRET: ${INTERNAL_JWT_SECRET:-dev-internal-jwt-secret}
+      ALLOW_DEV_DEFAULTS: ${ALLOW_DEV_DEFAULTS:-true}
+      LLM_PROVIDER: ${LLM_PROVIDER:-scripted}
+      VLLM_BASE_URL: ${VLLM_BASE_URL:-http://vllm:8000/v1}
+      EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:-http://vllm-embedding:8000/v1}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-bge-m3}
+      API_KEY: ${API_KEY:-}
+      KNOWLEDGE_SEARCH_MODEL: ${KNOWLEDGE_SEARCH_MODEL:-}
+      LLM_CONFIG_FILE: ${LLM_CONFIG_FILE:-}
+      MINIO_ENDPOINT: minio:9000
+      MINIO_ACCESS_KEY: minioadmin
+      MINIO_SECRET_KEY: minioadmin
+      MINIO_CORPUS_BUCKET: corpus
+      RETRIEVAL_LOG_RETENTION_DAYS: ${RETRIEVAL_LOG_RETENTION_DAYS:-90}
+      KNOWLEDGE_FALLBACK_ENABLED: ${KNOWLEDGE_FALLBACK_ENABLED:-true}
+      KNOWLEDGE_VECTOR_MIN_SIMILARITY: ${KNOWLEDGE_VECTOR_MIN_SIMILARITY:-0.2}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+      knowledge:
+        condition: service_healthy
+      vllm:
+        condition: service_healthy
+        required: false
+      vllm-embedding:
+        condition: service_healthy
+        required: false
 
   control-plane:
     build:

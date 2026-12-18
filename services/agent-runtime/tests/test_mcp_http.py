@@ -198,6 +198,163 @@ def test_runtime_application_builds_compound_mcp_registry_from_settings(monkeypa
     from runtime_app.skills.catalog import ToolCatalog
 
     monkeypatch.setenv("MCP_COMPOUND_URL", "http://compound-library:8002/mcp")
+    monkeypatch.setenv("MCP_KNOWLEDGE_URL", "http://knowledge:8003/mcp")
     application = RuntimeApplication()
     registry = application.build_mcp_registry(ToolCatalog.default())
-    assert registry.server_names == ("compound",)
+    assert registry.server_names == ("compound", "knowledge")
+
+
+class InMemoryKnowledgeRepository:
+    def __init__(self) -> None:
+        from knowledge.application.knowledge.model import (
+            Chunk,
+            Corpus,
+            Document,
+            Locator,
+            RetrievedChunk,
+        )
+        from sextans_contracts import CorpusVisibility, SourceType
+
+        self.corpus = Corpus(
+            id=UUID("0190f000-0000-7000-8000-0000000000e1"),
+            tenant_id=UUID(TENANT_A),
+            name="内部规范",
+            source_type=SourceType.INTERNAL_REPORT,
+            visibility=CorpusVisibility.RESTRICTED,
+            allowed_roles=("admin",),
+            document_count=1,
+        )
+        document = Document(
+            id=UUID("0190f000-0000-7000-8000-0000000000d1"),
+            tenant_id=UUID(TENANT_A),
+            corpus_id=self.corpus.id,
+            title="电解液配方内部规范",
+            authors="研发中心",
+            year=2024,
+            identifier="SOP-EL-001",
+            source_url=None,
+            object_key=None,
+            file_hash="hash",
+            status="indexed",
+            version=1,
+        )
+        chunk = Chunk(
+            id=UUID("0190f000-0000-7000-8000-0000000000f1"),
+            tenant_id=UUID(TENANT_A),
+            document_id=document.id,
+            corpus_id=self.corpus.id,
+            chunk_index=0,
+            content="成膜添加剂总添加量控制在 3–8 wt%。",
+            locator=Locator(section="3.2 成膜添加剂"),
+            token_count=12,
+        )
+        self.retrieved = [
+            RetrievedChunk(
+                chunk=chunk,
+                document=document,
+                corpus=self.corpus,
+                vector_rank=1,
+                lexical_rank=1,
+            )
+        ]
+        self.logs: list[Any] = []
+
+    async def list_corpora(self, tenant_id, role):
+        if self.corpus.tenant_id == tenant_id and self.corpus.visible_to(role):
+            return [self.corpus]
+        return []
+
+    async def search(
+        self, tenant_id, role, criteria, query_embedding, candidate_limit, min_similarity=0.0
+    ):
+        return [
+            row
+            for row in self.retrieved
+            if row.chunk.tenant_id == tenant_id and row.corpus.visible_to(role)
+        ]
+
+    async def get_passage(self, tenant_id, role, passage_id):
+        for row in self.retrieved:
+            if (
+                row.chunk.id == passage_id
+                and row.chunk.tenant_id == tenant_id
+                and row.corpus.visible_to(role)
+            ):
+                return row
+        return None
+
+    async def record_retrieval(self, entry) -> None:
+        self.logs.append(entry)
+
+
+class ConstantEmbedder:
+    model_name = "scripted-test"
+
+    async def embed(self, texts):
+        return [tuple([1.0] + [0.0] * 1023) for _ in texts]
+
+
+@pytest.fixture
+async def knowledge_server() -> AsyncIterator[LiveServer]:
+    from knowledge.config import RetrievalSettings, ServerSettings, Settings
+    from knowledge.main import KnowledgeApplication
+
+    settings = Settings(
+        database_url="postgresql://unused:unused@localhost:5432/unused",
+        internal_jwt_secret=SECRET,
+        llm=Settings.from_env().llm,
+        server=ServerSettings(required_scope="mcp:knowledge"),
+        retrieval=RetrievalSettings(fallback_enabled=False),
+    )
+    application = KnowledgeApplication(
+        settings,
+        repository=InMemoryKnowledgeRepository(),
+        embedder=ConstantEmbedder(),
+        rewriter=None,
+    )
+    server = LiveServer(application.app)
+    await server.start()
+    yield server
+    await server.stop()
+
+
+async def test_runtime_client_discovers_and_calls_real_knowledge_mcp_with_role_claim(
+    knowledge_server: LiveServer,
+) -> None:
+    client = McpToolClient(
+        McpServerConfig(
+            name="knowledge",
+            url=f"{knowledge_server.base_url}/mcp",
+            scope="mcp:knowledge",
+            timeout_seconds=5.0,
+            max_retries=0,
+        ),
+        SECRET,
+    )
+    tools = await client.list_tools()
+    assert {"list_corpora", "search_knowledge", "fetch_passage"} <= {tool.name for tool in tools}
+
+    admin = ToolContext(
+        tenant_id=TENANT_A,
+        user_id="0190f000-0000-7000-8000-0000000000b1",
+        session_id="0190f000-0000-7000-8000-0000000000d1",
+        request_id="req-knowledge",
+        tool_call_id="call-knowledge",
+        role="admin",
+    )
+    allowed = await client.call_tool("search_knowledge", {"query": "成膜添加剂"}, admin)
+    assert allowed["ok"] is True
+    assert allowed["passages"][0]["identifier"] == "SOP-EL-001"
+    assert allowed["passages"][0]["locator"]["section"] == "3.2 成膜添加剂"
+
+    member = ToolContext(
+        tenant_id=TENANT_A,
+        user_id="0190f000-0000-7000-8000-0000000000b2",
+        session_id="0190f000-0000-7000-8000-0000000000d1",
+        request_id="req-knowledge",
+        tool_call_id="call-knowledge",
+        role="member",
+    )
+    denied = await client.call_tool("search_knowledge", {"query": "成膜添加剂"}, member)
+    assert denied["ok"] is True
+    assert denied["passages"] == []

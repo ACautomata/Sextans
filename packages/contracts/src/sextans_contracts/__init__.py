@@ -8,6 +8,20 @@ from uuid import UUID
 from pydantic import BaseModel, Field
 
 from sextans_contracts.artifacts import ArtifactCard, ArtifactType
+from sextans_contracts.knowledge import (
+    CorpusRecord,
+    CorpusVisibility,
+    EvidenceCard,
+    FetchPassageInput,
+    FetchPassageOutput,
+    KnowledgeFilters,
+    ListCorporaOutput,
+    PassageDetail,
+    PassageLocator,
+    SearchKnowledgeInput,
+    SearchKnowledgeOutput,
+    SourceType,
+)
 from sextans_contracts.mcp import (
     CompoundFilters,
     CompoundRecord,
@@ -125,6 +139,7 @@ class RuntimeRunRequest(BaseModel):
     request_id: str
     review_mode: ReviewMode = ReviewMode.AUTO
     active_skills: list[str] = Field(default_factory=list)
+    role: str | None = None
 
 
 class InterruptResponse(BaseModel):
@@ -277,6 +292,15 @@ class SchemaExporter:
             "get_compound_output.schema.json": GetCompoundOutput.model_json_schema(),
             "import_compounds_input.schema.json": ImportCompoundsInput.model_json_schema(),
             "import_compounds_output.schema.json": ImportCompoundsOutput.model_json_schema(),
+            "corpus_record.schema.json": CorpusRecord.model_json_schema(),
+            "list_corpora_output.schema.json": ListCorporaOutput.model_json_schema(),
+            "knowledge_filters.schema.json": KnowledgeFilters.model_json_schema(),
+            "search_knowledge_input.schema.json": SearchKnowledgeInput.model_json_schema(),
+            "evidence_card.schema.json": EvidenceCard.model_json_schema(),
+            "search_knowledge_output.schema.json": SearchKnowledgeOutput.model_json_schema(),
+            "fetch_passage_input.schema.json": FetchPassageInput.model_json_schema(),
+            "passage_detail.schema.json": PassageDetail.model_json_schema(),
+            "fetch_passage_output.schema.json": FetchPassageOutput.model_json_schema(),
         }
 
 
@@ -287,9 +311,14 @@ __all__ = [
     "CompoundFilters",
     "CompoundRecord",
     "ContentBlock",
+    "CorpusRecord",
+    "CorpusVisibility",
     "ErrorCode",
     "ErrorEventData",
     "ErrorResponse",
+    "EvidenceCard",
+    "FetchPassageInput",
+    "FetchPassageOutput",
     "GetCompoundInput",
     "GetCompoundOutput",
     "ImportCompoundsInput",
@@ -298,12 +327,16 @@ __all__ = [
     "InterruptRequestedData",
     "InterruptResolvedData",
     "InterruptResponse",
+    "KnowledgeFilters",
+    "ListCorporaOutput",
     "MCPError",
     "MCPErrorCode",
     "MCPErrorEnvelope",
     "MessageCompletedData",
     "MessageStatus",
     "NumericRange",
+    "PassageDetail",
+    "PassageLocator",
     "PendingReviewItem",
     "ReviewDecision",
     "ReviewDecisionData",
@@ -320,9 +353,12 @@ __all__ = [
     "SSEEvent",
     "SearchCompoundsInput",
     "SearchCompoundsOutput",
+    "SearchKnowledgeInput",
+    "SearchKnowledgeOutput",
     "SSEEventType",
     "SchemaExporter",
     "SessionStatusData",
+    "SourceType",
     "ToolCallCompletedData",
     "ToolCallStartedData",
     "ToolCallStatus",
