@@ -44,6 +44,29 @@ export interface Message {
   created_at: string;
 }
 
+export type ArtifactType =
+  | "molecule_candidates"
+  | "formulation_candidates"
+  | "evidence_list"
+  | "experiment_plan";
+
+export type ArtifactStatus = "pending_review" | "approved" | "rejected";
+export type ArtifactAction = "confirm" | "edit" | "reject";
+
+export interface Artifact {
+  id: string;
+  tenant_id: string;
+  session_id: string;
+  artifact_type: ArtifactType;
+  title: string;
+  summary: string;
+  payload: Record<string, unknown>;
+  object_key?: string | null;
+  status: ArtifactStatus;
+  created_at: string;
+  updated_at?: string | null;
+}
+
 export type SSEEventType =
   | "message.delta"
   | "message.completed"
@@ -209,6 +232,28 @@ export class ApiClient {
       `/api/sessions/${sessionId}/messages`,
     );
     return data.messages;
+  }
+
+  async listArtifacts(sessionId: string): Promise<Artifact[]> {
+    const data = await this.request<{ artifacts: Artifact[] }>(
+      `/api/sessions/${sessionId}/artifacts`,
+    );
+    return data.artifacts;
+  }
+
+  async decideArtifact(
+    sessionId: string,
+    artifactId: string,
+    action: ArtifactAction,
+    payload?: Record<string, unknown>,
+  ): Promise<Artifact> {
+    const body: Record<string, unknown> = { action };
+    if (payload !== undefined) body.payload = payload;
+    const data = await this.request<{ artifact: Artifact }>(
+      `/api/sessions/${sessionId}/artifacts/${artifactId}`,
+      { method: "PATCH", body: JSON.stringify(body) },
+    );
+    return data.artifact;
   }
 
   async sendMessage(sessionId: string, content: string): Promise<{ message: Message; run_id: string }> {

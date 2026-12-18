@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Annotated, Any
 
 import psycopg
@@ -94,6 +95,49 @@ class RuntimeApplication:
         return {"compute_properties": self.compute_properties_demo}
 
     @staticmethod
+    def molecule_demo_turns() -> list[AIMessage]:
+        return [
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "rank_candidates",
+                        "args": {
+                            "candidates": [
+                                {
+                                    "molecule_id": "M-001",
+                                    "name": "1,3-丙烷磺酸内酯",
+                                    "smiles": "O=S1(=O)CCCO1",
+                                },
+                                {
+                                    "molecule_id": "M-002",
+                                    "name": "碳酸乙烯酯",
+                                    "smiles": "C1COC(=O)O1",
+                                },
+                                {
+                                    "molecule_id": "M-003",
+                                    "name": "氟代碳酸乙烯酯",
+                                    "smiles": "O=C1OCC(F)O1",
+                                },
+                            ],
+                            "criteria": {
+                                "weights": {"homo_ev": -1.0, "lumo_ev": 1.0, "logp": -0.5},
+                                "top_k": 3,
+                            },
+                        },
+                        "id": "call-molecule-demo",
+                    }
+                ],
+            ),
+            AIMessage(
+                content=(
+                    "已按 HOMO/LUMO 能级与 logP 对候选分子完成排序，"
+                    "请审阅候选分子产物卡片并确认、编辑或拒绝。"
+                )
+            ),
+        ]
+
+    @staticmethod
     def compound_demo_turns() -> list[AIMessage]:
         return [
             AIMessage(
@@ -131,6 +175,8 @@ class RuntimeApplication:
             return ScriptedToolModel(turns=self.demo_turns()), ScriptedReviewClassifier()
         if self._settings.fake_llm_script == "compound_demo":
             return ScriptedToolModel(turns=self.compound_demo_turns()), ScriptedReviewClassifier()
+        if self._settings.fake_llm_script == "molecule_demo":
+            return ScriptedToolModel(turns=self.molecule_demo_turns()), ScriptedReviewClassifier()
         provider = self._ensure_llm_provider()
         llm = LangChainChatModel(provider.chat_model(ModelPurpose.AGENT_MAIN))
         classifier = (
@@ -148,6 +194,20 @@ class RuntimeApplication:
                         url=self._settings.mcp_compound_url,
                         scope=self._settings.mcp_compound_scope,
                         timeout_seconds=self._settings.mcp_timeout_seconds,
+                        max_retries=self._settings.mcp_max_retries,
+                        retry_backoff_seconds=self._settings.mcp_retry_backoff_seconds,
+                    ),
+                    self._settings.internal_jwt_secret,
+                )
+            )
+        if self._settings.mcp_properties_url:
+            clients.append(
+                McpToolClient(
+                    McpServerConfig(
+                        name="properties",
+                        url=self._settings.mcp_properties_url,
+                        scope=self._settings.mcp_properties_scope,
+                        timeout_seconds=self._settings.mcp_properties_timeout_seconds,
                         max_retries=self._settings.mcp_max_retries,
                         retry_backoff_seconds=self._settings.mcp_retry_backoff_seconds,
                     ),
@@ -187,7 +247,11 @@ class RuntimeApplication:
             await pool.open()
             checkpointer = AsyncPostgresSaver(pool)
             await checkpointer.setup()
-            skills = SkillRegistry.default()
+            skills = (
+                SkillRegistry.from_directory(Path(self._settings.skills_dir))
+                if self._settings.skills_dir
+                else SkillRegistry.default()
+            )
             catalog = ToolCatalog.default()
             skills.validate_bound_tools(catalog)
             mcp_registry = self.build_mcp_registry(catalog)

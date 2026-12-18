@@ -1,0 +1,29 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "properties": {
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 20,
+      "minItems": 1,
+      "title": "Properties",
+      "type": "array"
+    },
+    "smiles": {
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 200,
+      "minItems": 1,
+      "title": "Smiles",
+      "type": "array"
+    }
+  },
+  "required": [
+    "smiles",
+    "properties"
+  ],
+  "title": "ComputePropertiesInput",
+  "type": "object"
+}

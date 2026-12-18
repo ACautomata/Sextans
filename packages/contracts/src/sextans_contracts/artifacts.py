@@ -15,6 +15,20 @@ class ArtifactType(StrEnum):
     EXPERIMENT_PLAN = "experiment_plan"
 
 
+class ArtifactCreatedData(BaseModel):
+    """Payload of artifact.created events; refs point to the persisted Artifact.id."""
+
+    schema_version: str = SCHEMA_VERSION
+    tenant_id: str
+    artifact_id: str
+    artifact_type: ArtifactType
+    title: str
+    summary: str
+    payload: dict[str, Any] = Field(default_factory=dict)
+    refs: list[str] = Field(default_factory=list)
+    tool_call_id: str | None = None
+
+
 class ArtifactCard(BaseModel):
     """Unified artifact envelope rendered by the workbench by artifact_type."""
 
@@ -26,4 +40,4 @@ class ArtifactCard(BaseModel):
     refs: list[str] = Field(default_factory=list)
 
 
-__all__ = ["ArtifactCard", "ArtifactType"]
+__all__ = ["ArtifactCard", "ArtifactCreatedData", "ArtifactType"]

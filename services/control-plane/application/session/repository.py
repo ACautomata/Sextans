@@ -55,6 +55,7 @@ class SessionRepository(Protocol):
         event_id: str | None = None,
         status: str = "completed",
         stream_id: str | None = None,
+        skill_activations: list[dict] | None = None,
     ) -> Message: ...
 
     def list_messages(self, tenant_id: UUID, session_id: UUID) -> list[Message]: ...

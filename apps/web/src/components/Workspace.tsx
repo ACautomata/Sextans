@@ -2,11 +2,14 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ApiClient,
   ApiError,
+  type Artifact,
+  type ArtifactAction,
   type InterruptAction,
   type Message,
   type Session,
   type User,
 } from "@sextans/api-client";
+import { collectCapabilities } from "../domain";
 import { applyStreamEvent, emptyStreamState, type StreamState } from "../stream";
 import { Composer } from "./Composer";
 import { ContextPanel } from "./ContextPanel";
@@ -37,6 +40,7 @@ export function Workspace({
   const [sending, setSending] = useState(false);
   const [resolving, setResolving] = useState(false);
   const [stopping, setStopping] = useState(false);
+  const [decidingId, setDecidingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const sourceRef = useRef<EventSource | null>(null);
 
@@ -59,10 +63,16 @@ export function Workspace({
       setStream(emptyStreamState);
       let session: Session;
       let messages: Message[];
+      let artifacts: Artifact[];
       try {
-        [session, messages] = await Promise.all([
+        const loadArtifacts =
+          typeof api.listArtifacts === "function"
+            ? api.listArtifacts(sessionId)
+            : Promise.resolve([] as Artifact[]);
+        [session, messages, artifacts] = await Promise.all([
           api.getSession(sessionId),
           api.listMessages(sessionId),
+          loadArtifacts,
         ]);
       } catch {
         setError("无法加载历史消息");
@@ -72,7 +82,13 @@ export function Workspace({
         current.map((item) => (item.id === session.id ? session : item)),
       );
       const runState = session.run_state ?? "idle";
-      setStream({ ...emptyStreamState, messages, runState });
+      setStream({
+        ...emptyStreamState,
+        messages,
+        artifacts,
+        activeSkills: collectCapabilities(messages),
+        runState,
+      });
       const after =
         session.last_event_id ??
         (runState === "running" || runState === "interrupted" ? "0-0" : null);
@@ -149,6 +165,29 @@ export function Workspace({
       }
     } finally {
       setResolving(false);
+    }
+  }
+
+  async function decideArtifact(
+    artifact: Artifact,
+    action: ArtifactAction,
+    payload?: Record<string, unknown>,
+  ) {
+    if (!activeId || decidingId) return;
+    setDecidingId(artifact.id);
+    setError(null);
+    try {
+      const updated = await api.decideArtifact(activeId, artifact.id, action, payload);
+      setStream((current) => ({
+        ...current,
+        artifacts: current.artifacts.map((item) =>
+          item.id === updated.id ? updated : item,
+        ),
+      }));
+    } catch {
+      setError("产物操作失败，请重试");
+    } finally {
+      setDecidingId(null);
     }
   }
 
@@ -251,6 +290,9 @@ export function Workspace({
                 pendingInterrupt={stream.pendingInterrupt}
                 onResolveInterrupt={resolveInterrupt}
                 resolving={resolving}
+                artifacts={stream.artifacts}
+                onDecideArtifact={decideArtifact}
+                decidingId={decidingId}
               />
               <Composer
                 value={input}
@@ -266,7 +308,13 @@ export function Workspace({
             </>
           )}
         </main>
-        <ContextPanel session={activeSession} sessions={sessions} messages={stream.messages} />
+        <ContextPanel
+          session={activeSession}
+          sessions={sessions}
+          messages={stream.messages}
+          artifacts={stream.artifacts}
+          activeSkills={stream.activeSkills}
+        />
       </div>
     </div>
   );

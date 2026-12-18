@@ -1,4 +1,6 @@
 import type {
+  Artifact,
+  ArtifactType,
   ContentBlock,
   InterruptAction,
   InterruptRequestedData,
@@ -43,6 +45,8 @@ export interface ResolvedInterrupt {
 
 export interface StreamState {
   messages: Message[];
+  artifacts: Artifact[];
+  activeSkills: string[];
   streamingText: string | null;
   error: string | null;
   reviews: ReviewRecord[];
@@ -53,6 +57,8 @@ export interface StreamState {
 
 export const emptyStreamState: StreamState = {
   messages: [],
+  artifacts: [],
+  activeSkills: [],
   streamingText: null,
   error: null,
   reviews: [],
@@ -159,6 +165,56 @@ function applyInterruptResolved(state: StreamState, data: InterruptResolvedData)
   };
 }
 
+function applyArtifactCreated(state: StreamState, event: SSEEvent): StreamState {
+  const data = event.data;
+  const artifactId = typeof data.artifact_id === "string" ? data.artifact_id : "";
+  if (!artifactId) return state;
+  const artifact: Artifact = {
+    id: artifactId,
+    tenant_id: typeof data.tenant_id === "string" ? data.tenant_id : "",
+    session_id: event.session_id,
+    artifact_type: (typeof data.artifact_type === "string"
+      ? data.artifact_type
+      : "molecule_candidates") as ArtifactType,
+    title: typeof data.title === "string" ? data.title : "产物",
+    summary: typeof data.summary === "string" ? data.summary : "",
+    payload:
+      data.payload && typeof data.payload === "object"
+        ? (data.payload as Record<string, unknown>)
+        : {},
+    status: "pending_review",
+    created_at: event.created_at,
+  };
+  const exists = state.artifacts.some((item) => item.id === artifact.id);
+  return {
+    ...state,
+    artifacts: exists
+      ? state.artifacts.map((item) => (item.id === artifact.id ? artifact : item))
+      : [...state.artifacts, artifact],
+  };
+}
+
+function applySkillEvent(
+  state: StreamState,
+  type: "skill.activated" | "skill.deactivated",
+  data: Record<string, unknown>,
+): StreamState {
+  const skillId = typeof data.skill_id === "string" ? data.skill_id : "";
+  if (Array.isArray(data.active_skills)) {
+    const activeSkills = data.active_skills.filter(
+      (item): item is string => typeof item === "string",
+    );
+    return { ...state, activeSkills };
+  }
+  if (!skillId) return state;
+  if (type === "skill.activated") {
+    return state.activeSkills.includes(skillId)
+      ? state
+      : { ...state, activeSkills: [...state.activeSkills, skillId] };
+  }
+  return { ...state, activeSkills: state.activeSkills.filter((item) => item !== skillId) };
+}
+
 export function applyStreamEvent(state: StreamState, event: SSEEvent): StreamState {
   switch (event.type) {
     case "message.delta": {
@@ -207,6 +263,11 @@ export function applyStreamEvent(state: StreamState, event: SSEEvent): StreamSta
       return applyInterruptRequested(state, event.data as unknown as InterruptRequestedData);
     case "interrupt.resolved":
       return applyInterruptResolved(state, event.data as unknown as InterruptResolvedData);
+    case "artifact.created":
+      return applyArtifactCreated(state, event);
+    case "skill.activated":
+    case "skill.deactivated":
+      return applySkillEvent(state, event.type, event.data);
     case "error": {
       const message =
         typeof event.data.message === "string" ? event.data.message : "回复生成失败，请重试";

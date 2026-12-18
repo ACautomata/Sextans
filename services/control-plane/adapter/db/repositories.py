@@ -273,6 +273,7 @@ class DjangoSessionRepository:
         event_id: str | None = None,
         status: str = "completed",
         stream_id: str | None = None,
+        skill_activations: list[dict] | None = None,
     ) -> Message:
         if event_id is not None:
             existing = self._find_by_event_id(event_id)
@@ -300,6 +301,7 @@ class DjangoSessionRepository:
                     created_at=now,
                     event_id=event_id,
                     status=status,
+                    skill_activations=skill_activations or [],
                 )
                 session_row.last_message_at = now
                 session_row.updated_at = now

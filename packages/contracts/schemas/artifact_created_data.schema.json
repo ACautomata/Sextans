@@ -1,0 +1,74 @@
+{
+  "$defs": {
+    "ArtifactType": {
+      "enum": [
+        "molecule_candidates",
+        "formulation_candidates",
+        "evidence_list",
+        "experiment_plan"
+      ],
+      "title": "ArtifactType",
+      "type": "string"
+    }
+  },
+  "description": "Payload of artifact.created events; refs point to the persisted Artifact.id.",
+  "properties": {
+    "artifact_id": {
+      "title": "Artifact Id",
+      "type": "string"
+    },
+    "artifact_type": {
+      "$ref": "#/$defs/ArtifactType"
+    },
+    "payload": {
+      "additionalProperties": true,
+      "title": "Payload",
+      "type": "object"
+    },
+    "refs": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Refs",
+      "type": "array"
+    },
+    "schema_version": {
+      "default": "1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "summary": {
+      "title": "Summary",
+      "type": "string"
+    },
+    "tenant_id": {
+      "title": "Tenant Id",
+      "type": "string"
+    },
+    "title": {
+      "title": "Title",
+      "type": "string"
+    },
+    "tool_call_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Tool Call Id"
+    }
+  },
+  "required": [
+    "tenant_id",
+    "artifact_id",
+    "artifact_type",
+    "title",
+    "summary"
+  ],
+  "title": "ArtifactCreatedData",
+  "type": "object"
+}

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from application.artifact.model import Artifact
 from application.audit.model import AuditEntry
 from application.identity.model import User
 from application.session.model import Message, Session
@@ -55,6 +56,22 @@ class ApiSerializer:
             "status": message.status,
             "event_id": message.event_id,
             "created_at": message.created_at.isoformat(),
+        }
+
+    @staticmethod
+    def artifact(artifact: Artifact) -> dict:
+        return {
+            "id": str(artifact.id),
+            "tenant_id": str(artifact.tenant_id),
+            "session_id": str(artifact.session_id),
+            "artifact_type": artifact.artifact_type,
+            "title": artifact.title,
+            "summary": artifact.summary,
+            "payload": artifact.payload,
+            "object_key": artifact.object_key,
+            "status": artifact.status,
+            "created_at": artifact.created_at.isoformat(),
+            "updated_at": artifact.updated_at.isoformat() if artifact.updated_at else None,
         }
 
     @staticmethod

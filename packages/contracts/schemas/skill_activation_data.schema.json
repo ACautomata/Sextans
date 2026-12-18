@@ -1,0 +1,45 @@
+{
+  "description": "Payload of skill.activated / skill.deactivated events.",
+  "properties": {
+    "action": {
+      "enum": [
+        "activated",
+        "deactivated"
+      ],
+      "title": "Action",
+      "type": "string"
+    },
+    "active_skills": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Active Skills",
+      "type": "array"
+    },
+    "name": {
+      "title": "Name",
+      "type": "string"
+    },
+    "schema_version": {
+      "default": "1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "skill_id": {
+      "title": "Skill Id",
+      "type": "string"
+    },
+    "tenant_id": {
+      "title": "Tenant Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "tenant_id",
+    "skill_id",
+    "name",
+    "action"
+  ],
+  "title": "SkillActivationData",
+  "type": "object"
+}

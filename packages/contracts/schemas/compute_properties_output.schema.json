@@ -1,0 +1,105 @@
+{
+  "$defs": {
+    "MoleculeProperties": {
+      "properties": {
+        "error": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Error"
+        },
+        "molecular_formula": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Molecular Formula"
+        },
+        "molecular_weight": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Molecular Weight"
+        },
+        "properties": {
+          "additionalProperties": {
+            "type": "number"
+          },
+          "title": "Properties",
+          "type": "object"
+        },
+        "smiles": {
+          "title": "Smiles",
+          "type": "string"
+        },
+        "valid": {
+          "title": "Valid",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "smiles",
+        "valid"
+      ],
+      "title": "MoleculeProperties",
+      "type": "object"
+    }
+  },
+  "description": "Batch property computation; invalid molecules are reported per item.",
+  "properties": {
+    "invalid_count": {
+      "default": 0,
+      "title": "Invalid Count",
+      "type": "integer"
+    },
+    "ok": {
+      "const": true,
+      "default": true,
+      "title": "Ok",
+      "type": "boolean"
+    },
+    "results": {
+      "items": {
+        "$ref": "#/$defs/MoleculeProperties"
+      },
+      "title": "Results",
+      "type": "array"
+    },
+    "schema_version": {
+      "default": "1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "summary": {
+      "title": "Summary",
+      "type": "string"
+    },
+    "valid_count": {
+      "default": 0,
+      "title": "Valid Count",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "summary"
+  ],
+  "title": "ComputePropertiesOutput",
+  "type": "object"
+}

@@ -1,16 +1,25 @@
-import type { Message, Session } from "@sextans/api-client";
-import { capabilityLabel, collectArtifactRefs, collectCapabilities } from "../domain";
+import type { Artifact, Message, Session } from "@sextans/api-client";
+import {
+  artifactStatusLabel,
+  capabilityLabel,
+  collectArtifactRefs,
+  collectCapabilities,
+} from "../domain";
 
 export function ContextPanel({
   session,
   sessions,
   messages,
+  artifacts: artifactRecords = [],
+  activeSkills,
 }: {
   session: Session | null;
   sessions: Session[];
   messages: Message[];
+  artifacts?: Artifact[];
+  activeSkills?: string[];
 }) {
-  const capabilities = collectCapabilities(messages);
+  const capabilities = activeSkills ?? collectCapabilities(messages);
   const artifacts = collectArtifactRefs(messages);
   const parent = session?.parent_session_id
     ? sessions.find((candidate) => candidate.id === session.parent_session_id) ?? null
@@ -41,7 +50,16 @@ export function ContextPanel({
 
       <section className="ctx-block">
         <h3 className="ctx-label">产物</h3>
-        {artifacts.length === 0 ? (
+        {artifactRecords.length > 0 ? (
+          <ul className="ctx-list">
+            {artifactRecords.map((artifact) => (
+              <li className="ctx-item" key={artifact.id} title={artifact.id}>
+                {artifact.title}
+                <span className="ctx-meta">{artifactStatusLabel(artifact.status)}</span>
+              </li>
+            ))}
+          </ul>
+        ) : artifacts.length === 0 ? (
           <p className="ctx-empty">暂无产物</p>
         ) : (
           <ul className="ctx-list">

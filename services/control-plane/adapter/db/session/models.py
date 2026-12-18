@@ -176,3 +176,44 @@ class ToolCall(models.Model):
                 name="tool_call_tenant_session_idx",
             )
         ]
+
+
+class Artifact(models.Model):
+    id = models.UUIDField(primary_key=True, default=Uuid7.new, editable=False)
+    tenant_id = models.UUIDField()
+    session = models.ForeignKey(Session, on_delete=models.CASCADE, db_column="session_id")
+    artifact_type = models.TextField()
+    title = models.TextField()
+    summary = models.TextField(default="")
+    payload = models.JSONField(default=dict)
+    object_key = models.TextField(null=True, blank=True)
+    status = models.TextField(default="pending_review")
+    created_at = models.DateTimeField()
+    updated_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        app_label = "session_db"
+        db_table = "artifact"
+        indexes = [
+            models.Index(
+                fields=["tenant_id", "session", "created_at"],
+                name="artifact_tenant_session_idx",
+            )
+        ]
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(
+                    artifact_type__in=[
+                        "molecule_candidates",
+                        "formulation_candidates",
+                        "evidence_list",
+                        "experiment_plan",
+                    ]
+                ),
+                name="artifact_type_valid",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(status__in=["pending_review", "approved", "rejected"]),
+                name="artifact_status_valid",
+            ),
+        ]

@@ -124,7 +124,10 @@ async def test_langchain_adapter_streams_openai_compatible_provider_through_grap
     assert completed[2]["content"][0]["text"] == "真实模型回复"
     assert seen[0]["url"] == "http://vllm:8000/v1/chat/completions"
     assert seen[0]["body"]["model"] == "main-model"
-    assert seen[0]["body"]["messages"] == [{"role": "user", "content": "你好"}]
+    messages = seen[0]["body"]["messages"]
+    assert messages[0]["role"] == "system"
+    assert "分子筛查" in messages[0]["content"]
+    assert messages[1:] == [{"role": "user", "content": "你好"}]
 
 
 def test_settings_load_llm_provider_from_env() -> None:

@@ -7,7 +7,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field
 
-from sextans_contracts.artifacts import ArtifactCard, ArtifactType
+from sextans_contracts.artifacts import ArtifactCard, ArtifactCreatedData, ArtifactType
 from sextans_contracts.mcp import (
     CompoundFilters,
     CompoundRecord,
@@ -22,6 +22,19 @@ from sextans_contracts.mcp import (
     SearchCompoundsInput,
     SearchCompoundsOutput,
 )
+from sextans_contracts.properties import (
+    SUPPORTED_PROPERTIES,
+    ComputePropertiesInput,
+    ComputePropertiesOutput,
+    ExcludedCandidate,
+    MoleculeProperties,
+    RankCandidate,
+    RankCandidatesInput,
+    RankCandidatesOutput,
+    RankCriteria,
+    RankedCandidate,
+)
+from sextans_contracts.skills import SkillActivationData
 from sextans_contracts.version import SCHEMA_VERSION
 
 
@@ -277,13 +290,31 @@ class SchemaExporter:
             "get_compound_output.schema.json": GetCompoundOutput.model_json_schema(),
             "import_compounds_input.schema.json": ImportCompoundsInput.model_json_schema(),
             "import_compounds_output.schema.json": ImportCompoundsOutput.model_json_schema(),
+            "compute_properties_input.schema.json": ComputePropertiesInput.model_json_schema(),
+            "compute_properties_output.schema.json": ComputePropertiesOutput.model_json_schema(),
+            "rank_candidates_input.schema.json": RankCandidatesInput.model_json_schema(),
+            "rank_candidates_output.schema.json": RankCandidatesOutput.model_json_schema(),
+            "artifact_created_data.schema.json": ArtifactCreatedData.model_json_schema(),
+            "skill_activation_data.schema.json": SkillActivationData.model_json_schema(),
         }
 
 
 __all__ = [
     "SCHEMA_VERSION",
+    "SUPPORTED_PROPERTIES",
     "ArtifactCard",
+    "ArtifactCreatedData",
     "ArtifactType",
+    "ComputePropertiesInput",
+    "ComputePropertiesOutput",
+    "ExcludedCandidate",
+    "MoleculeProperties",
+    "RankCandidate",
+    "RankCandidatesInput",
+    "RankCandidatesOutput",
+    "RankCriteria",
+    "RankedCandidate",
+    "SkillActivationData",
     "CompoundFilters",
     "CompoundRecord",
     "ContentBlock",

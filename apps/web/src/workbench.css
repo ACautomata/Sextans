@@ -801,3 +801,35 @@
   font-size: 11.5px;
   letter-spacing: 0.08em;
 }
+
+/* molecule candidates artifact */
+.artifact-summary {
+  margin: 0 0 10px;
+  font-size: 13px;
+  color: var(--ink-soft, #555);
+}
+
+.molecule-table td {
+  vertical-align: top;
+}
+
+.property-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  font-size: 12px;
+}
+
+.property-item {
+  white-space: nowrap;
+}
+
+.inline-input {
+  width: 100%;
+  min-width: 120px;
+  padding: 3px 6px;
+  border: 1px solid var(--rule, #c9c4b8);
+  background: var(--paper, #faf7f0);
+  font: inherit;
+  font-size: 12.5px;
+}

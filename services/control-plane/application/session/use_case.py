@@ -277,6 +277,42 @@ class RecordSessionStatus:
         )
 
 
+class RecordSkillActivation:
+    """Consumer-side use case: persist skill.activated / skill.deactivated as a system message."""
+
+    SKILL_ACTIONS = ("activated", "deactivated")
+
+    def __init__(self, sessions: SessionRepository) -> None:
+        self._sessions = sessions
+
+    def execute(
+        self,
+        tenant_id: UUID,
+        session_id: UUID,
+        event_id: str,
+        skill_id: str,
+        name: str,
+        action: str,
+    ) -> Message:
+        if action not in self.SKILL_ACTIONS:
+            raise InvalidSessionInput(f"unknown skill action: {action}")
+        session = self._sessions.get(tenant_id, session_id)
+        if session is None:
+            raise SessionNotFound(str(session_id))
+        if not session.accepts_messages:
+            raise SessionNotWritable(f"session status is {session.status}")
+        verb = "已启用能力" if action == "activated" else "已停用能力"
+        return self._sessions.append_message(
+            tenant_id=tenant_id,
+            session_id=session_id,
+            role="system",
+            content=[{"type": "text", "text": f"{verb}：{name}"}],
+            now=datetime.now(UTC),
+            event_id=event_id,
+            skill_activations=[{"skill_id": skill_id, "name": name, "action": action}],
+        )
+
+
 class SetReviewMode:
     def __init__(self, sessions: SessionRepository) -> None:
         self._sessions = sessions
@@ -503,6 +539,7 @@ __all__ = [
     "ListSessions",
     "RecordAssistantMessage",
     "RecordSessionStatus",
+    "RecordSkillActivation",
     "RecordToolCall",
     "ResumeInterrupt",
     "SendMessage",
