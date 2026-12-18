@@ -1,0 +1,30 @@
+[project]
+name = "sextans-workspace"
+version = "0.1.0"
+requires-python = ">=3.12,<3.14"
+
+[tool.uv.workspace]
+members = ["packages/contracts", "packages/common", "services/control-plane", "services/agent-runtime"]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "pytest-asyncio>=0.24",
+    "pytest-django>=4.9",
+    "ruff>=0.8",
+    "httpx>=0.28",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["packages", "services"]
+pythonpath = ["packages/contracts/src", "packages/common/src", "services/control-plane", "services/agent-runtime"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+extend-exclude = [".venv", "apps/web", "**/migrations"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]

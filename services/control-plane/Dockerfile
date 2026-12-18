@@ -1,0 +1,28 @@
+FROM python:3.12-slim
+
+COPY --from=ghcr.io/astral-sh/uv:0.9.15 /uv /uvx /bin/
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy
+
+WORKDIR /app
+
+COPY pyproject.toml uv.lock ./
+COPY packages ./packages
+COPY services/control-plane ./services/control-plane
+COPY services/agent-runtime/pyproject.toml ./services/agent-runtime/pyproject.toml
+
+RUN uv sync --frozen --no-dev --package sextans-control-plane
+
+RUN useradd --create-home --uid 10001 app && chown -R app:app /app
+COPY --chmod=755 deploy/compose/entrypoint-control-plane.sh /entrypoint.sh
+USER app
+
+ENV PATH="/app/.venv/bin:$PATH"
+WORKDIR /app/services/control-plane
+
+EXPOSE 8000
+ENTRYPOINT ["/entrypoint.sh"]
+CMD ["uvicorn", "config.asgi:application", "--host", "0.0.0.0", "--port", "8000"]

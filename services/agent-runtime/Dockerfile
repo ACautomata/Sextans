@@ -1,0 +1,26 @@
+FROM python:3.12-slim
+
+COPY --from=ghcr.io/astral-sh/uv:0.9.15 /uv /uvx /bin/
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy
+
+WORKDIR /app
+
+COPY pyproject.toml uv.lock ./
+COPY packages ./packages
+COPY services/agent-runtime ./services/agent-runtime
+COPY services/control-plane/pyproject.toml ./services/control-plane/pyproject.toml
+
+RUN uv sync --frozen --no-dev --package sextans-agent-runtime
+
+RUN useradd --create-home --uid 10001 app && chown -R app:app /app
+USER app
+
+ENV PATH="/app/.venv/bin:$PATH"
+WORKDIR /app/services/agent-runtime
+
+EXPOSE 8001
+CMD ["uvicorn", "runtime_app.main:app", "--host", "0.0.0.0", "--port", "8001"]

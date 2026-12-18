@@ -1,0 +1,239 @@
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from uuid import UUID, uuid4
+
+import pytest
+from application.identity.model import (
+    AccountLocked,
+    InvalidCredentials,
+    Tenant,
+    User,
+)
+from application.identity.use_case import AuthenticateUser
+from application.session.model import (
+    InvalidSessionInput,
+    Message,
+    Session,
+    SessionForbidden,
+    SessionNotFound,
+    SessionNotWritable,
+)
+from application.session.use_case import (
+    CreateSession,
+    GetSession,
+    ListMessages,
+    ListSessions,
+    RecordAssistantMessage,
+    SendMessage,
+)
+from sextans_contracts import RuntimeRunRequest
+
+NOW = datetime(2026, 1, 1, tzinfo=UTC)
+
+
+def make_user(role: str = "member", tenant_id: UUID | None = None) -> User:
+    return User(
+        id=uuid4(),
+        tenant_id=tenant_id or uuid4(),
+        username="demo",
+        role=role,
+        password_hash="hash",
+    )
+
+
+class InMemoryUsers:
+    def __init__(self, user: User, tenant: Tenant) -> None:
+        self.user = user
+        self.tenant = tenant
+
+    def find_by_username(self, username: str) -> User | None:
+        return self.user if self.user.username == username else None
+
+    def find_by_id(self, user_id: UUID) -> User | None:
+        return self.user if self.user.id == user_id else None
+
+    def find_tenant(self, tenant_id: UUID) -> Tenant | None:
+        return self.tenant if self.tenant.id == tenant_id else None
+
+    def save_login_failure(self, user: User) -> None:
+        self.user = user
+
+    def save_login_success(self, user: User, now: datetime) -> None:
+        self.user = user
+
+
+class PlainHasher:
+    def verify(self, raw_password: str, encoded: str) -> bool:
+        return raw_password == encoded
+
+
+class InMemorySessions:
+    def __init__(self) -> None:
+        self.sessions: dict[UUID, Session] = {}
+        self.messages: list[Message] = []
+
+    def add(self, session: Session) -> None:
+        self.sessions[session.id] = session
+
+    def get(self, tenant_id: UUID, session_id: UUID) -> Session | None:
+        session = self.sessions.get(session_id)
+        if session is None or session.tenant_id != tenant_id:
+            return None
+        return session
+
+    def list_for_user(self, tenant_id: UUID, user_id: UUID, include_all: bool) -> list[Session]:
+        return [
+            s
+            for s in self.sessions.values()
+            if s.tenant_id == tenant_id and (include_all or s.user_id == user_id)
+        ]
+
+    def append_message(
+        self, *, tenant_id, session_id, role, content, now, event_id=None
+    ) -> Message:
+        if event_id is not None:
+            existing = next((m for m in self.messages if m.event_id == event_id), None)
+            if existing is not None:
+                return existing
+        seq = max((m.seq for m in self.messages if m.session_id == session_id), default=0) + 1
+        message = Message(
+            id=uuid4(),
+            tenant_id=tenant_id,
+            session_id=session_id,
+            seq=seq,
+            role=role,
+            content=content,
+            created_at=now,
+            event_id=event_id,
+        )
+        self.messages.append(message)
+        return message
+
+    def list_messages(self, tenant_id: UUID, session_id: UUID) -> list[Message]:
+        return sorted(
+            (m for m in self.messages if m.session_id == session_id and m.tenant_id == tenant_id),
+            key=lambda m: m.seq,
+        )
+
+
+class FakeRuntime:
+    def __init__(self) -> None:
+        self.requests: list[RuntimeRunRequest] = []
+
+    def start_run(self, request: RuntimeRunRequest) -> str:
+        self.requests.append(request)
+        return "run-1"
+
+
+def test_login_success_and_lockout() -> None:
+    user = make_user()
+    tenant = Tenant(id=user.tenant_id, name="demo", slug="demo")
+    repo = InMemoryUsers(user, tenant)
+    use_case = AuthenticateUser(repo, PlainHasher())
+
+    logged_in = use_case.execute("demo", "hash", NOW)
+    assert logged_in.last_login_at == NOW
+
+    for _ in range(5):
+        with pytest.raises(InvalidCredentials):
+            use_case.execute("demo", "wrong", NOW)
+    with pytest.raises(AccountLocked):
+        use_case.execute("demo", "hash", NOW)
+    assert repo.user.locked_until == NOW + timedelta(minutes=15)
+
+
+def test_create_session_requires_writable_role() -> None:
+    repo = InMemorySessions()
+    viewer = make_user(role="viewer")
+    with pytest.raises(SessionForbidden):
+        CreateSession(repo).execute(viewer)
+    member = make_user(role="member")
+    session = CreateSession(repo).execute(member, stage="molecule", title=" ")
+    assert session.title == "新会话"
+    assert session.status == "active"
+    with pytest.raises(InvalidSessionInput):
+        CreateSession(repo).execute(member, stage="unknown")
+
+
+def test_tenant_isolation_hides_sessions() -> None:
+    repo = InMemorySessions()
+    owner = make_user()
+    other_tenant_user = make_user(tenant_id=uuid4())
+    session = CreateSession(repo).execute(owner)
+    with pytest.raises(SessionNotFound):
+        GetSession(repo).execute(other_tenant_user, session.id)
+    assert ListSessions(repo).execute(other_tenant_user) == []
+
+
+def test_admin_sees_all_sessions_in_tenant_only() -> None:
+    repo = InMemorySessions()
+    owner = make_user()
+    admin = make_user(role="admin", tenant_id=owner.tenant_id)
+    other_admin = make_user(role="admin")
+    session = CreateSession(repo).execute(owner)
+    assert [s.id for s in ListSessions(repo).execute(admin)] == [session.id]
+    assert ListSessions(repo).execute(other_admin) == []
+
+
+def test_send_message_persists_then_calls_runtime_with_incrementing_seq() -> None:
+    repo = InMemorySessions()
+    runtime = FakeRuntime()
+    user = make_user()
+    session = CreateSession(repo).execute(user)
+    use_case = SendMessage(repo, runtime)
+
+    first, run_id = use_case.execute(user, session.id, "第一条", "req-1")
+    second, _ = use_case.execute(user, session.id, [{"type": "text", "text": "第二条"}], "req-2")
+
+    assert first.seq == 1
+    assert second.seq == 2
+    assert run_id == "run-1"
+    assert runtime.requests[0].message.id == first.id
+    assert runtime.requests[0].tenant_id == user.tenant_id
+    assert [m.seq for m in ListMessages(repo).execute(user, session.id)] == [1, 2]
+
+
+def test_send_message_rejects_empty_content() -> None:
+    repo = InMemorySessions()
+    user = make_user()
+    session = CreateSession(repo).execute(user)
+    with pytest.raises(InvalidSessionInput):
+        SendMessage(repo, FakeRuntime()).execute(user, session.id, "   ", "req-1")
+
+
+def test_archived_session_rejects_messages() -> None:
+    repo = InMemorySessions()
+    user = make_user()
+    session = CreateSession(repo).execute(user)
+    repo.sessions[session.id] = Session(**{**session.__dict__, "status": "archived"})
+    with pytest.raises(SessionNotWritable):
+        SendMessage(repo, FakeRuntime()).execute(user, session.id, "hi", "req-1")
+
+
+def test_record_assistant_message_appends_next_seq() -> None:
+    repo = InMemorySessions()
+    user = make_user()
+    session = CreateSession(repo).execute(user)
+    SendMessage(repo, FakeRuntime()).execute(user, session.id, "hi", "req-1")
+    assistant = RecordAssistantMessage(repo).execute(
+        user.tenant_id, session.id, [{"type": "text", "text": "回复"}], "event-1"
+    )
+    assert assistant.seq == 2
+    assert assistant.role == "assistant"
+
+
+def test_record_assistant_message_is_idempotent_by_event_id() -> None:
+    repo = InMemorySessions()
+    user = make_user()
+    session = CreateSession(repo).execute(user)
+    SendMessage(repo, FakeRuntime()).execute(user, session.id, "hi", "req-1")
+    use_case = RecordAssistantMessage(repo)
+
+    content = [{"type": "text", "text": "回复"}]
+    first = use_case.execute(user.tenant_id, session.id, content, "evt-1")
+    second = use_case.execute(user.tenant_id, session.id, content, "evt-1")
+
+    assert second.id == first.id
+    assert second.seq == first.seq
+    assert len(ListMessages(repo).execute(user, session.id)) == 2

@@ -1,0 +1,78 @@
+from __future__ import annotations
+
+from application.identity.model import AccountLocked, InvalidCredentials
+from application.session.model import (
+    InvalidSessionInput,
+    SessionForbidden,
+    SessionNotFound,
+    SessionNotWritable,
+)
+from rest_framework import status
+from rest_framework.exceptions import APIException
+from rest_framework.response import Response
+from rest_framework.views import exception_handler
+from sextans_contracts import ErrorCode
+
+from adapter.runtime.client import RuntimeUnavailable
+
+
+class ApiErrorResponse:
+    @staticmethod
+    def build(code: ErrorCode, message: str, http_status: int, request=None) -> Response:
+        request_id = getattr(request, "request_id", None) if request is not None else None
+        return Response(
+            {"code": code.value, "message": message, "request_id": request_id},
+            status=http_status,
+        )
+
+
+class ApiExceptionHandler:
+    def __call__(self, exc, context):
+        request = context.get("request")
+        if isinstance(exc, InvalidCredentials):
+            return ApiErrorResponse.build(
+                ErrorCode.UNAUTHENTICATED, str(exc), status.HTTP_401_UNAUTHORIZED, request
+            )
+        if isinstance(exc, AccountLocked):
+            return ApiErrorResponse.build(
+                ErrorCode.RATE_LIMITED, str(exc), status.HTTP_429_TOO_MANY_REQUESTS, request
+            )
+        if isinstance(exc, SessionNotFound):
+            return ApiErrorResponse.build(
+                ErrorCode.NOT_FOUND, "session not found", status.HTTP_404_NOT_FOUND, request
+            )
+        if isinstance(exc, SessionForbidden):
+            return ApiErrorResponse.build(
+                ErrorCode.FORBIDDEN, "forbidden", status.HTTP_403_FORBIDDEN, request
+            )
+        if isinstance(exc, SessionNotWritable):
+            return ApiErrorResponse.build(
+                ErrorCode.CONFLICT, str(exc), status.HTTP_409_CONFLICT, request
+            )
+        if isinstance(exc, InvalidSessionInput):
+            return ApiErrorResponse.build(
+                ErrorCode.INVALID_INPUT, str(exc), status.HTTP_400_BAD_REQUEST, request
+            )
+        if isinstance(exc, RuntimeUnavailable):
+            return ApiErrorResponse.build(
+                ErrorCode.UPSTREAM_UNAVAILABLE,
+                "agent runtime unavailable",
+                status.HTTP_502_BAD_GATEWAY,
+                request,
+            )
+        response = exception_handler(exc, context)
+        if response is None:
+            return None
+        if isinstance(exc, APIException):
+            if response.status_code == 401:
+                code = ErrorCode.UNAUTHENTICATED
+            elif response.status_code == 403:
+                code = ErrorCode.FORBIDDEN
+            else:
+                code = ErrorCode.INVALID_INPUT
+            detail = exc.detail if isinstance(exc.detail, str) else str(exc.detail)
+            return ApiErrorResponse.build(code, detail, response.status_code, request)
+        return response
+
+
+api_exception_handler = ApiExceptionHandler()
