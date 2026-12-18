@@ -23,6 +23,9 @@ class RedisEventStreamReader:
         key = SessionEventStream.key(session_id)
         cursor = after_id or "$"
         try:
+            if cursor == "$":
+                tail = await client.xrevrange(key, count=1)
+                cursor = tail[0][0] if tail else "0-0"
             while True:
                 response = await client.xread({key: cursor}, block=block_ms, count=100)
                 if not response:
@@ -39,6 +42,6 @@ class RedisEventStreamReader:
                         except ValueError:
                             logger.warning("dropping malformed event %s", entry_id)
                             continue
-                        yield entry_id, event.model_copy(update={"id": entry_id})
+                        yield entry_id, event
         finally:
             await client.aclose()

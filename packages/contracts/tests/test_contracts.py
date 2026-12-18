@@ -71,3 +71,47 @@ def test_run_request_carries_review_mode_and_active_skills() -> None:
     )
     assert request.review_mode == ReviewMode.AUTO
     assert request.active_skills == []
+
+
+def test_run_lifecycle_contracts_cover_cancel_and_status() -> None:
+    from sextans_contracts import (
+        ErrorCode,
+        ErrorEventData,
+        MessageCompletedData,
+        MessageStatus,
+        RunCancelled,
+        RunCompletedData,
+        RunState,
+        RunStatus,
+        RuntimeCancelRequest,
+        SessionStatusData,
+    )
+
+    completed = MessageCompletedData(
+        run_id="run-1",
+        tenant_id="t1",
+        content=[{"type": "text", "text": "部分输出"}],
+        status=MessageStatus.CANCELLED,
+    )
+    assert completed.model_dump(mode="json")["status"] == "cancelled"
+    assert MessageCompletedData(
+        run_id="run-1", tenant_id="t1", content=[{"type": "text", "text": "完整"}]
+    ).status == MessageStatus.COMPLETED
+
+    status = SessionStatusData(tenant_id="t1", run_id="run-1", status=RunState.INTERRUPTED)
+    assert status.model_dump(mode="json")["status"] == "interrupted"
+    assert RunState.IDLE.value == "idle"
+    assert RunCompletedData(run_id="run-1", status=RunStatus.CANCELLED).status == "cancelled"
+    error = ErrorEventData(
+        run_id="run-1", tenant_id="t1", code=ErrorCode.TIMEOUT, message="回复生成超时，请重试"
+    )
+    assert error.model_dump(mode="json")["code"] == "TIMEOUT"
+    cancel = RuntimeCancelRequest(
+        session_id="0190f000-0000-7000-8000-000000000002",
+        tenant_id="0190f000-0000-7000-8000-000000000001",
+        user_id="0190f000-0000-7000-8000-000000000003",
+        run_id="run-1",
+        request_id="req-1",
+    )
+    assert cancel.run_id == "run-1"
+    assert RunCancelled(cancelled=True, run_id="run-1").cancelled is True

@@ -42,16 +42,24 @@ export function UserInstructionBlock({ children }: { children: ReactNode }) {
 export function AssistantReply({
   children,
   streaming = false,
+  cancelled = false,
 }: {
   children: ReactNode;
   streaming?: boolean;
+  cancelled?: boolean;
 }) {
+  const classes = ["msg", "msg-assistant"];
+  if (streaming) classes.push("streaming");
+  if (cancelled) classes.push("cancelled");
   return (
-    <article className={streaming ? "msg msg-assistant streaming" : "msg msg-assistant"}>
+    <article className={classes.join(" ")}>
       <span className="assistant-avatar" aria-hidden="true">
         助
       </span>
-      <div className="assistant-text">{children}</div>
+      <div className="assistant-text">
+        {children}
+        {cancelled && <span className="assistant-note">已停止生成</span>}
+      </div>
     </article>
   );
 }

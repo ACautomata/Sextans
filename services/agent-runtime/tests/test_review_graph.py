@@ -202,7 +202,7 @@ async def test_escalate_interrupts_then_confirm_resumes_and_executes() -> None:
     assert interrupt["run_id"] == "run-3"
     assert interrupt["reviews"][0]["tool_name"] == "search_compounds"
     assert interrupt["reviews"][0]["input"] == {"query": "成膜添加剂", "top_k": 5}
-    assert events.of_type(SSEEventType.SESSION_STATUS)[0]["status"] == "interrupted"
+    assert events.of_type(SSEEventType.SESSION_STATUS)[-1]["status"] == "interrupted"
     assert events.of_type(SSEEventType.MESSAGE_COMPLETED) == []
     assert events.of_type(SSEEventType.RUN_COMPLETED) == []
 

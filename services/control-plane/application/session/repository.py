@@ -5,7 +5,12 @@ from datetime import datetime
 from typing import Protocol
 from uuid import UUID
 
-from sextans_contracts import RuntimeResumeRequest, RuntimeRunRequest, SSEEvent
+from sextans_contracts import (
+    RuntimeCancelRequest,
+    RuntimeResumeRequest,
+    RuntimeRunRequest,
+    SSEEvent,
+)
 
 from application.session.model import Message, Session, ToolCall
 
@@ -21,6 +26,24 @@ class SessionRepository(Protocol):
 
     def archive(self, tenant_id: UUID, session_id: UUID, now: datetime) -> Session: ...
 
+    def claim_run(
+        self,
+        tenant_id: UUID,
+        session_id: UUID,
+        now: datetime,
+        from_states: tuple[str, ...] = ("idle",),
+    ) -> Session: ...
+
+    def set_active_run(
+        self, tenant_id: UUID, session_id: UUID, run_id: str, now: datetime
+    ) -> Session: ...
+
+    def release_run(self, tenant_id: UUID, session_id: UUID, now: datetime) -> Session: ...
+
+    def set_run_state(
+        self, tenant_id: UUID, session_id: UUID, run_state: str, now: datetime
+    ) -> Session | None: ...
+
     def append_message(
         self,
         *,
@@ -30,6 +53,8 @@ class SessionRepository(Protocol):
         content: list[dict],
         now: datetime,
         event_id: str | None = None,
+        status: str = "completed",
+        stream_id: str | None = None,
     ) -> Message: ...
 
     def list_messages(self, tenant_id: UUID, session_id: UUID) -> list[Message]: ...
@@ -85,6 +110,8 @@ class AgentRuntimeGateway(Protocol):
     def start_run(self, request: RuntimeRunRequest) -> str: ...
 
     def resume(self, request: RuntimeResumeRequest, idempotency_key: str) -> str: ...
+
+    def cancel(self, request: RuntimeCancelRequest) -> bool: ...
 
 
 class EventStreamReader(Protocol):

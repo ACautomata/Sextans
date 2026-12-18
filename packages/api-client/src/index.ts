@@ -6,6 +6,8 @@ export interface User {
   role: "admin" | "member" | "viewer";
 }
 
+export type RunState = "idle" | "running" | "interrupted";
+
 export interface Session {
   id: string;
   tenant_id: string;
@@ -14,6 +16,9 @@ export interface Session {
   title: string | null;
   status: "initializing" | "initializing_failed" | "active" | "archived";
   review_mode?: "auto" | "manual";
+  run_state?: RunState;
+  active_run_id?: string | null;
+  last_event_id?: string | null;
   depth: number;
   parent_session_id: string | null;
   created_at: string;
@@ -34,6 +39,8 @@ export interface Message {
   content: ContentBlock[];
   artifact_refs: string[];
   skill_activations: unknown[];
+  status?: "completed" | "cancelled";
+  event_id?: string | null;
   created_at: string;
 }
 
@@ -192,6 +199,11 @@ export class ApiClient {
     return data.session;
   }
 
+  async getSession(sessionId: string): Promise<Session> {
+    const data = await this.request<{ session: Session }>(`/api/sessions/${sessionId}`);
+    return data.session;
+  }
+
   async listMessages(sessionId: string): Promise<Message[]> {
     const data = await this.request<{ messages: Message[] }>(
       `/api/sessions/${sessionId}/messages`,
@@ -204,6 +216,10 @@ export class ApiClient {
       method: "POST",
       body: JSON.stringify({ content }),
     });
+  }
+
+  async stopRun(sessionId: string): Promise<{ cancelled: boolean }> {
+    return this.request(`/api/sessions/${sessionId}/stop`, { method: "POST" });
   }
 
   async setReviewMode(sessionId: string, mode: ReviewMode): Promise<Session> {
@@ -230,8 +246,13 @@ export class ApiClient {
     });
   }
 
-  openEventStream(sessionId: string, onEvent: (event: SSEEvent) => void): EventSource {
-    const source = new EventSource(`${this.baseUrl}/api/sessions/${sessionId}/events`, {
+  openEventStream(
+    sessionId: string,
+    onEvent: (event: SSEEvent) => void,
+    after?: string | null,
+  ): EventSource {
+    const query = after ? `?after=${encodeURIComponent(after)}` : "";
+    const source = new EventSource(`${this.baseUrl}/api/sessions/${sessionId}/events${query}`, {
       withCredentials: true,
     });
     source.onmessage = (raw) => {

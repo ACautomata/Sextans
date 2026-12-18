@@ -36,7 +36,11 @@ export function MessageStream({
           return <UserInstructionBlock key={message.id}>{text}</UserInstructionBlock>;
         }
         if (message.role === "assistant") {
-          return <AssistantReply key={message.id}>{text}</AssistantReply>;
+          return (
+            <AssistantReply key={message.id} cancelled={message.status === "cancelled"}>
+              {text}
+            </AssistantReply>
+          );
         }
         return <SystemNote key={message.id}>{text}</SystemNote>;
       })}

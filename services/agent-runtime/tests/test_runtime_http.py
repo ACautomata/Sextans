@@ -10,7 +10,7 @@ from langchain_core.messages import AIMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from runtime_app.gate.idempotency import InMemoryIdempotencyStore
 from runtime_app.graph import ReActGraph
-from runtime_app.llm import ScriptedToolModel
+from runtime_app.llm import ScriptedChatModel, ScriptedToolModel
 from runtime_app.main import RuntimeApplication
 from runtime_app.review.classifier import ScriptedReviewClassifier
 from runtime_app.review.model import ClassifierVerdict
@@ -23,6 +23,7 @@ from sextans_contracts import (
     InterruptAction,
     InterruptResponse,
     ReviewDecision,
+    RuntimeCancelRequest,
     RuntimeMessage,
     RuntimeResumeRequest,
     RuntimeRunRequest,
@@ -201,3 +202,69 @@ async def test_resume_endpoint_rejects_tenant_and_session_mismatch(monkeypatch) 
             str(uuid4()), payload, "idem-1", claims_for(run_request)
         )
     assert session.value.status_code == 400
+
+
+async def test_cancel_endpoint_cancels_active_run_and_emits_cancelled_message(monkeypatch) -> None:
+    monkeypatch.setenv("ALLOW_DEV_DEFAULTS", "true")
+    writer = FakeEventWriter()
+    model = ScriptedChatModel(delay_seconds=0.02, chunk_size=2)
+    graph = ReActGraph(model, checkpointer=InMemorySaver(), events=writer).compile()
+    orchestrator = RunOrchestrator(graph, writer, idempotency=InMemoryIdempotencyStore())
+    application = RuntimeApplication()
+    application._orchestrator = orchestrator
+    run_request = make_run_request()
+    accepted = await application.start_run(
+        str(run_request.session_id), run_request, claims_for(run_request)
+    )
+    for _ in range(400):
+        if any(kind == SSEEventType.MESSAGE_DELTA for _sid, kind, _data in writer.events):
+            break
+        await asyncio.sleep(0.005)
+
+    cancel = RuntimeCancelRequest(
+        session_id=run_request.session_id,
+        tenant_id=run_request.tenant_id,
+        user_id=run_request.user_id,
+        run_id=accepted.run_id,
+        request_id="req-cancel",
+    )
+    result = await application.cancel_run(
+        str(run_request.session_id), cancel, claims_for(run_request)
+    )
+    assert result.cancelled is True
+    completed = [
+        data for _sid, kind, data in writer.events if kind == SSEEventType.MESSAGE_COMPLETED
+    ]
+    assert len(completed) == 1
+    assert completed[0]["status"] == "cancelled"
+    assert completed[0]["content"][0]["text"]
+
+    again = await application.cancel_run(
+        str(run_request.session_id), cancel, claims_for(run_request)
+    )
+    assert again.cancelled is False
+
+
+async def test_cancel_endpoint_rejects_tenant_mismatch_and_wrong_run(monkeypatch) -> None:
+    monkeypatch.setenv("ALLOW_DEV_DEFAULTS", "true")
+    application, _orchestrator, _events, _calls = build_application()
+    run_request = make_run_request()
+    cancel = RuntimeCancelRequest(
+        session_id=run_request.session_id,
+        tenant_id=run_request.tenant_id,
+        user_id=run_request.user_id,
+        run_id="run-missing",
+        request_id="req-cancel",
+    )
+    with pytest.raises(HTTPException) as tenant:
+        await application.cancel_run(
+            str(run_request.session_id), cancel, {"tenant_id": str(uuid4())}
+        )
+    assert tenant.value.status_code == 403
+    with pytest.raises(HTTPException) as mismatch:
+        await application.cancel_run(str(uuid4()), cancel, claims_for(run_request))
+    assert mismatch.value.status_code == 400
+    result = await application.cancel_run(
+        str(run_request.session_id), cancel, claims_for(run_request)
+    )
+    assert result.cancelled is False

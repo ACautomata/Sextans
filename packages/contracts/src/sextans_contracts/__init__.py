@@ -63,6 +63,24 @@ class ToolCallStatus(StrEnum):
     TIMEOUT = "timeout"
 
 
+class RunState(StrEnum):
+    IDLE = "idle"
+    RUNNING = "running"
+    INTERRUPTED = "interrupted"
+    INITIALIZING_FAILED = "initializing_failed"
+
+
+class MessageStatus(StrEnum):
+    COMPLETED = "completed"
+    CANCELLED = "cancelled"
+
+
+class RunStatus(StrEnum):
+    COMPLETED = "completed"
+    CANCELLED = "cancelled"
+    ERROR = "error"
+
+
 class ContentBlock(BaseModel):
     type: Literal["text"] = "text"
     text: str
@@ -112,6 +130,19 @@ class RuntimeResumeRequest(BaseModel):
 
 class RunAccepted(BaseModel):
     run_id: str
+
+
+class RuntimeCancelRequest(BaseModel):
+    session_id: UUID
+    tenant_id: UUID
+    user_id: UUID
+    run_id: str | None = None
+    request_id: str
+
+
+class RunCancelled(BaseModel):
+    cancelled: bool
+    run_id: str | None = None
 
 
 class ReviewDecisionData(BaseModel):
@@ -168,6 +199,32 @@ class ToolCallCompletedData(BaseModel):
     review_result: ReviewDecision
 
 
+class MessageCompletedData(BaseModel):
+    run_id: str
+    tenant_id: str
+    role: Literal["assistant"] = "assistant"
+    content: list[ContentBlock]
+    status: MessageStatus = MessageStatus.COMPLETED
+
+
+class SessionStatusData(BaseModel):
+    tenant_id: str
+    run_id: str
+    status: RunState
+
+
+class RunCompletedData(BaseModel):
+    run_id: str
+    status: RunStatus = RunStatus.COMPLETED
+
+
+class ErrorEventData(BaseModel):
+    run_id: str
+    tenant_id: str
+    code: ErrorCode
+    message: str
+
+
 class ErrorResponse(BaseModel):
     code: ErrorCode
     message: str
@@ -188,6 +245,12 @@ class SchemaExporter:
             "interrupt_resolved_data.schema.json": InterruptResolvedData.model_json_schema(),
             "tool_call_started_data.schema.json": ToolCallStartedData.model_json_schema(),
             "tool_call_completed_data.schema.json": ToolCallCompletedData.model_json_schema(),
+            "message_completed_data.schema.json": MessageCompletedData.model_json_schema(),
+            "session_status_data.schema.json": SessionStatusData.model_json_schema(),
+            "run_completed_data.schema.json": RunCompletedData.model_json_schema(),
+            "error_event_data.schema.json": ErrorEventData.model_json_schema(),
+            "runtime_cancel_request.schema.json": RuntimeCancelRequest.model_json_schema(),
+            "run_cancelled.schema.json": RunCancelled.model_json_schema(),
             "error_response.schema.json": ErrorResponse.model_json_schema(),
         }
 
@@ -196,22 +259,31 @@ __all__ = [
     "SCHEMA_VERSION",
     "ContentBlock",
     "ErrorCode",
+    "ErrorEventData",
     "ErrorResponse",
     "InterruptAction",
     "InterruptRequestedData",
     "InterruptResolvedData",
     "InterruptResponse",
+    "MessageCompletedData",
+    "MessageStatus",
     "PendingReviewItem",
     "ReviewDecision",
     "ReviewDecisionData",
     "ReviewMode",
     "RunAccepted",
+    "RunCancelled",
+    "RunCompletedData",
+    "RunState",
+    "RunStatus",
+    "RuntimeCancelRequest",
     "RuntimeMessage",
     "RuntimeResumeRequest",
     "RuntimeRunRequest",
     "SSEEvent",
     "SSEEventType",
     "SchemaExporter",
+    "SessionStatusData",
     "ToolCallCompletedData",
     "ToolCallStartedData",
     "ToolCallStatus",

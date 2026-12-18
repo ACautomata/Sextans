@@ -7,6 +7,7 @@ from application.identity.model import AccountLocked, InvalidCredentials
 from application.session.model import (
     InterruptNotPending,
     InvalidSessionInput,
+    SessionBusy,
     SessionForbidden,
     SessionNotFound,
     SessionNotWritable,
@@ -51,7 +52,7 @@ class ApiExceptionHandler:
             return ApiErrorResponse.build(
                 ErrorCode.FORBIDDEN, "forbidden", status.HTTP_403_FORBIDDEN, request
             )
-        if isinstance(exc, SessionNotWritable):
+        if isinstance(exc, (SessionNotWritable, SessionBusy)):
             return ApiErrorResponse.build(
                 ErrorCode.CONFLICT, str(exc), status.HTTP_409_CONFLICT, request
             )

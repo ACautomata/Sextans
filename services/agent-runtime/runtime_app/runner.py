@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import logging
+from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
 
@@ -9,9 +11,15 @@ from langgraph.types import Command
 from sextans_contracts import (
     ErrorCode,
     InterruptRequestedData,
+    MessageCompletedData,
+    MessageStatus,
     PendingReviewItem,
+    RunCompletedData,
+    RunState,
+    RunStatus,
     RuntimeResumeRequest,
     RuntimeRunRequest,
+    SessionStatusData,
     SSEEventType,
 )
 
@@ -28,6 +36,13 @@ from runtime_app.skills.registry import SkillRegistry
 logger = logging.getLogger(__name__)
 
 
+@dataclass
+class StreamedReply:
+    """Accumulates streamed assistant text so a cancelled run can persist its partial output."""
+
+    text: str = ""
+
+
 class RunOrchestrator:
     """Runs one turn of the ReAct graph and emits runtime events to Redis Streams."""
 
@@ -37,11 +52,13 @@ class RunOrchestrator:
         events: EventWriter,
         idempotency: IdempotencyStore | None = None,
         skills: SkillRegistry | None = None,
+        llm_timeout_seconds: float = 60.0,
     ) -> None:
         self._graph = graph
         self._events = events
         self._idempotency = idempotency or InMemoryIdempotencyStore()
         self._skills = skills or SkillRegistry.default()
+        self._llm_timeout_seconds = llm_timeout_seconds
 
     @staticmethod
     def _text_of(content: Any) -> str:
@@ -59,9 +76,13 @@ class RunOrchestrator:
         return {"configurable": {"thread_id": str(session_id)}}
 
     async def _stream(
-        self, graph_input: Any, config: dict[str, Any], session_id: UUID, run_id: str
-    ) -> str:
-        streamed = ""
+        self,
+        graph_input: Any,
+        config: dict[str, Any],
+        session_id: UUID,
+        run_id: str,
+        reply: StreamedReply,
+    ) -> None:
         async for chunk, metadata in self._graph.astream(
             graph_input, config=config, stream_mode="messages"
         ):
@@ -70,13 +91,51 @@ class RunOrchestrator:
             text = self._text_of(chunk.content)
             if not text:
                 continue
-            streamed += text
+            reply.text += text
             await self._events.emit(
                 session_id,
                 SSEEventType.MESSAGE_DELTA,
                 {"run_id": run_id, "delta": text},
             )
-        return streamed
+
+    async def _emit_status(
+        self, session_id: UUID, tenant_id: UUID, run_id: str, state: RunState
+    ) -> None:
+        await self._events.emit(
+            session_id,
+            SSEEventType.SESSION_STATUS,
+            SessionStatusData(
+                tenant_id=str(tenant_id), run_id=run_id, status=state
+            ).model_dump(mode="json"),
+        )
+
+    async def _emit_run_completed(
+        self, session_id: UUID, run_id: str, status: RunStatus
+    ) -> None:
+        await self._events.emit(
+            session_id,
+            SSEEventType.RUN_COMPLETED,
+            RunCompletedData(run_id=run_id, status=status).model_dump(mode="json"),
+        )
+
+    async def _emit_message_completed(
+        self,
+        session_id: UUID,
+        tenant_id: UUID,
+        run_id: str,
+        text: str,
+        status: MessageStatus,
+    ) -> None:
+        await self._events.emit(
+            session_id,
+            SSEEventType.MESSAGE_COMPLETED,
+            MessageCompletedData(
+                run_id=run_id,
+                tenant_id=str(tenant_id),
+                content=[{"type": "text", "text": text}],
+                status=status,
+            ).model_dump(mode="json"),
+        )
 
     async def _finish(
         self,
@@ -102,29 +161,83 @@ class RunOrchestrator:
                 SSEEventType.INTERRUPT_REQUESTED,
                 requested.model_dump(mode="json"),
             )
-            await self._events.emit(
-                session_id,
-                SSEEventType.SESSION_STATUS,
-                {"run_id": run_id, "status": "interrupted"},
-            )
+            await self._emit_status(session_id, tenant_id, run_id, RunState.INTERRUPTED)
             return True
         final_text = streamed
         for message in reversed(snapshot.values.get("messages", [])):
             if isinstance(message, AIMessage) and not message.tool_calls:
                 final_text = self._text_of(message.content)
                 break
+        await self._emit_status(session_id, tenant_id, run_id, RunState.IDLE)
+        await self._emit_message_completed(
+            session_id, tenant_id, run_id, final_text, MessageStatus.COMPLETED
+        )
+        await self._emit_run_completed(session_id, run_id, RunStatus.COMPLETED)
+        return False
+
+    async def _emit_error(
+        self,
+        session_id: UUID,
+        tenant_id: UUID,
+        run_id: str,
+        code: ErrorCode,
+        message: str,
+    ) -> None:
         await self._events.emit(
             session_id,
-            SSEEventType.MESSAGE_COMPLETED,
+            SSEEventType.ERROR,
             {
                 "run_id": run_id,
                 "tenant_id": str(tenant_id),
-                "role": "assistant",
-                "content": [{"type": "text", "text": final_text}],
+                "code": code.value,
+                "message": message,
             },
         )
-        await self._events.emit(session_id, SSEEventType.RUN_COMPLETED, {"run_id": run_id})
-        return False
+        await self._emit_status(session_id, tenant_id, run_id, RunState.IDLE)
+        await self._emit_run_completed(session_id, run_id, RunStatus.ERROR)
+
+    async def _emit_cancelled(
+        self, session_id: UUID, tenant_id: UUID, run_id: str, reply: StreamedReply
+    ) -> None:
+        if reply.text.strip():
+            await self._emit_message_completed(
+                session_id, tenant_id, run_id, reply.text, MessageStatus.CANCELLED
+            )
+        await self._emit_status(session_id, tenant_id, run_id, RunState.IDLE)
+        await self._emit_run_completed(session_id, run_id, RunStatus.CANCELLED)
+
+    async def _execute_turn(
+        self,
+        graph_input: Any,
+        config: dict[str, Any],
+        session_id: UUID,
+        tenant_id: UUID,
+        run_id: str,
+    ) -> bool:
+        reply = StreamedReply()
+        await self._emit_status(session_id, tenant_id, run_id, RunState.RUNNING)
+        try:
+            await asyncio.wait_for(
+                self._stream(graph_input, config, session_id, run_id, reply),
+                timeout=self._llm_timeout_seconds,
+            )
+            await self._finish(session_id, tenant_id, run_id, reply.text, config)
+            return True
+        except asyncio.CancelledError:
+            await self._emit_cancelled(session_id, tenant_id, run_id, reply)
+            raise
+        except TimeoutError:
+            logger.warning("run %s timed out for session %s", run_id, session_id)
+            await self._emit_error(
+                session_id, tenant_id, run_id, ErrorCode.TIMEOUT, "回复生成超时，请重试"
+            )
+            return False
+        except Exception:
+            logger.exception("run %s failed for session %s", run_id, session_id)
+            await self._emit_error(
+                session_id, tenant_id, run_id, ErrorCode.INTERNAL, "回复生成失败，请重试"
+            )
+            return False
 
     async def run(self, request: RuntimeRunRequest, run_id: str) -> None:
         session_id = request.session_id
@@ -143,16 +256,7 @@ class RunOrchestrator:
             "review_mode": request.review_mode.value,
             "tool_call_times": [],
         }
-        try:
-            streamed = await self._stream(state, config, session_id, run_id)
-            await self._finish(session_id, request.tenant_id, run_id, streamed, config)
-        except Exception:
-            logger.exception("run %s failed for session %s", run_id, session_id)
-            await self._events.emit(
-                session_id,
-                SSEEventType.ERROR,
-                {"run_id": run_id, "code": ErrorCode.INTERNAL.value, "message": "run failed"},
-            )
+        await self._execute_turn(state, config, session_id, request.tenant_id, run_id)
 
     async def begin_resume(self, request: RuntimeResumeRequest, run_id: str) -> str:
         """Reserve an idempotency key for a resume; returns the run id that owns it."""
@@ -177,24 +281,16 @@ class RunOrchestrator:
 
     async def execute_resume(self, request: RuntimeResumeRequest, run_id: str) -> None:
         session_id = request.session_id
-        session_key = str(session_id)
         config = self._config(session_id)
-        try:
-            streamed = await self._stream(
-                Command(resume=request.response.model_dump(mode="json")),
-                config,
-                session_id,
-                run_id,
-            )
-            await self._finish(session_id, request.tenant_id, run_id, streamed, config)
-        except Exception:
-            await self._idempotency.discard(session_key, request.idempotency_key)
-            logger.exception("resume %s failed for session %s", run_id, session_id)
-            await self._events.emit(
-                session_id,
-                SSEEventType.ERROR,
-                {"run_id": run_id, "code": ErrorCode.INTERNAL.value, "message": "run failed"},
-            )
+        completed = await self._execute_turn(
+            Command(resume=request.response.model_dump(mode="json")),
+            config,
+            session_id,
+            request.tenant_id,
+            run_id,
+        )
+        if not completed:
+            await self._idempotency.discard(str(session_id), request.idempotency_key)
 
     async def resume(self, request: RuntimeResumeRequest, run_id: str) -> str:
         accepted = await self.begin_resume(request, run_id)

@@ -10,6 +10,8 @@ from sextans_common import Uuid7
 STAGES = ("molecule", "formulation", "material")
 STATUSES = ("initializing", "initializing_failed", "active", "archived")
 MESSAGE_ROLES = ("user", "assistant", "tool", "system")
+MESSAGE_STATUSES = ("completed", "cancelled")
+RUN_STATES = ("idle", "running", "interrupted")
 REVIEW_MODES = ("auto", "manual")
 TOOL_CALL_STATUSES = ("pending", "success", "error", "timeout")
 REVIEW_RESULTS = ("allow", "escalate", "deny")
@@ -39,6 +41,14 @@ class InterruptNotPending(SessionError):
     pass
 
 
+class SessionBusy(SessionError):
+    """Raised when a session already has an active run or awaits confirmation."""
+
+    def __init__(self, run_state: str) -> None:
+        self.run_state = run_state
+        super().__init__(f"session is {run_state}")
+
+
 @dataclass(frozen=True)
 class Session:
     id: UUID
@@ -54,6 +64,13 @@ class Session:
     parent_session_id: UUID | None = None
     handoff_id: UUID | None = None
     review_mode: str = "auto"
+    run_state: str = "idle"
+    active_run_id: str | None = None
+    last_event_id: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.run_state not in RUN_STATES:
+            raise InvalidSessionInput(f"unknown run state: {self.run_state}")
 
     @classmethod
     def create(
@@ -85,6 +102,10 @@ class Session:
     def accepts_messages(self) -> bool:
         return self.status == "active"
 
+    @property
+    def is_busy(self) -> bool:
+        return self.run_state != "idle"
+
     def archive(self, now: datetime) -> Session:
         if self.status == "archived":
             return self
@@ -103,10 +124,13 @@ class Message:
     artifact_refs: list[str] | None = None
     skill_activations: list[dict] | None = None
     event_id: str | None = None
+    status: str = "completed"
 
     def __post_init__(self) -> None:
         if self.role not in MESSAGE_ROLES:
             raise InvalidSessionInput(f"unknown role: {self.role}")
+        if self.status not in MESSAGE_STATUSES:
+            raise InvalidSessionInput(f"unknown message status: {self.status}")
         if self.seq < 1:
             raise InvalidSessionInput("seq must be positive")
 

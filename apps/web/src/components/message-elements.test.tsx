@@ -23,6 +23,12 @@ describe("message stream elements", () => {
     expect(screen.getByText("我先检索文献。")).toBeInTheDocument();
   });
 
+  it("marks a cancelled assistant reply as stopped", () => {
+    render(<AssistantReply cancelled>已输出的部分</AssistantReply>);
+    expect(screen.getByText("已输出的部分")).toBeInTheDocument();
+    expect(screen.getByText("已停止生成")).toBeInTheDocument();
+  });
+
   it("renders a query record collapsed and expands to params, evidence and result table", () => {
     render(
       <QueryRecord

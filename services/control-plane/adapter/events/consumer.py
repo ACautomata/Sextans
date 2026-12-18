@@ -9,14 +9,20 @@ from uuid import UUID
 
 import redis
 from application.audit.recorder import AuditEntry, AuditRecorder, LoggingAuditRecorder
-from application.session.use_case import RecordAssistantMessage, RecordToolCall
+from application.session.use_case import (
+    RecordAssistantMessage,
+    RecordSessionStatus,
+    RecordToolCall,
+)
 from django.conf import settings
 from sextans_contracts import (
+    ErrorEventData,
     InterruptAction,
     InterruptRequestedData,
     InterruptResolvedData,
     ReviewDecision,
     ReviewDecisionData,
+    SessionStatusData,
     SSEEvent,
     SSEEventType,
     ToolCallCompletedData,
@@ -47,6 +53,7 @@ class EventConsumer:
         record: RecordAssistantMessage | None = None,
         audit: AuditRecorder | None = None,
         tool_calls: RecordToolCall | None = None,
+        status: RecordSessionStatus | None = None,
         claim_idle_ms: int | None = None,
     ) -> None:
         self._redis = client or redis.Redis.from_url(
@@ -57,6 +64,7 @@ class EventConsumer:
         self._record = record or RecordAssistantMessage(DjangoSessionRepository())
         self._audit = audit or LoggingAuditRecorder()
         self._tool_calls = tool_calls or RecordToolCall(DjangoSessionRepository())
+        self._status = status or RecordSessionStatus(DjangoSessionRepository())
         self._claim_idle_ms = (
             claim_idle_ms if claim_idle_ms is not None else settings.EVENT_CLAIM_IDLE_MS
         )
@@ -71,9 +79,17 @@ class EventConsumer:
                     raise
         return keys
 
-    def handle_event(self, event: SSEEvent) -> None:
+    def handle_event(self, event: SSEEvent, entry_id: str | None = None) -> None:
+        if event.type == SSEEventType.MESSAGE_COMPLETED:
+            self._handle_message_completed(event, entry_id)
+            return
+        if event.type == SSEEventType.SESSION_STATUS:
+            self._handle_session_status(event)
+            return
+        if event.type == SSEEventType.ERROR:
+            self._handle_error(event)
+            return
         handlers = {
-            SSEEventType.MESSAGE_COMPLETED: self._handle_message_completed,
             SSEEventType.REVIEW_DECIDED: self._handle_review_decided,
             SSEEventType.TOOL_CALL_STARTED: self._handle_tool_call_started,
             SSEEventType.TOOL_CALL_COMPLETED: self._handle_tool_call_completed,
@@ -84,10 +100,41 @@ class EventConsumer:
         if handler is not None:
             handler(event)
 
-    def _handle_message_completed(self, event: SSEEvent) -> None:
+    def _handle_message_completed(self, event: SSEEvent, entry_id: str | None = None) -> None:
         tenant_id = UUID(event.data["tenant_id"])
         content = event.data.get("content") or []
-        self._record.execute(tenant_id, UUID(event.session_id), content, event.id)
+        status = event.data.get("status", "completed")
+        self._record.execute(
+            tenant_id,
+            UUID(event.session_id),
+            content,
+            event.id,
+            status=status,
+            stream_id=entry_id,
+        )
+
+    def _handle_session_status(self, event: SSEEvent) -> None:
+        data = SessionStatusData.model_validate(event.data)
+        if data.status.value == "initializing_failed":
+            return
+        self._status.execute(
+            UUID(data.tenant_id), UUID(event.session_id), data.status.value
+        )
+
+    def _handle_error(self, event: SSEEvent) -> None:
+        data = ErrorEventData.model_validate(event.data)
+        tenant_id = UUID(data.tenant_id)
+        self._status.execute(tenant_id, UUID(event.session_id), "idle")
+        self._audit.record(
+            AuditEntry(
+                tenant_id=tenant_id,
+                action="run.failed",
+                resource_type="session",
+                resource_id=event.session_id,
+                outcome="error",
+                detail={"run_id": data.run_id, "code": data.code.value},
+            )
+        )
 
     def _handle_review_decided(self, event: SSEEvent) -> None:
         data = ReviewDecisionData.model_validate(event.data)
@@ -225,7 +272,7 @@ class EventConsumer:
                     raw = fields.get("event")
                     if raw is not None:
                         event = SSEEvent.model_validate_json(raw)
-                        self.handle_event(event)
+                        self.handle_event(event, entry_id)
                     acked.append(entry_id)
                     processed += 1
                 except Exception:

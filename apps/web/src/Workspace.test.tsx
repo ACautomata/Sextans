@@ -1,6 +1,6 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import type { ApiClient, Message, Session, User } from "@sextans/api-client";
+import { ApiError, type ApiClient, type Message, type SSEEvent, type Session, type User } from "@sextans/api-client";
 import { Workspace } from "./components/Workspace";
 
 const user: User = {
@@ -57,17 +57,35 @@ const messages: Message[] = [
   },
 ];
 
+function fakeSource(): EventSource {
+  return { close: vi.fn(), onerror: null } as unknown as EventSource;
+}
+
+function sseEvent(type: SSEEvent["type"], data: Record<string, unknown>, id = "1-0"): SSEEvent {
+  return {
+    schema_version: "1",
+    id,
+    type,
+    session_id: "s1",
+    data,
+    created_at: "2026-01-01T00:00:00Z",
+  };
+}
+
 function fakeApi(overrides: Partial<ApiClient> = {}): ApiClient {
-  const fakeSource = { close: vi.fn(), onerror: null } as unknown as EventSource;
   return {
     listSessions: vi.fn().mockResolvedValue([rootSession, childSession]),
+    getSession: vi.fn().mockImplementation((id: string) =>
+      Promise.resolve(id === "s2" ? childSession : rootSession),
+    ),
     listMessages: vi.fn().mockResolvedValue(messages),
     createSession: vi.fn().mockResolvedValue(childSession),
     sendMessage: vi.fn().mockResolvedValue({
       message: { ...messages[0], id: "m3", seq: 3, content: [{ type: "text", text: "筛选含硫添加剂" }] },
       run_id: "r1",
     }),
-    openEventStream: vi.fn().mockReturnValue(fakeSource),
+    stopRun: vi.fn().mockResolvedValue({ cancelled: true }),
+    openEventStream: vi.fn().mockReturnValue(fakeSource()),
     logout: vi.fn().mockResolvedValue(undefined),
     ...overrides,
   } as unknown as ApiClient;
@@ -143,5 +161,165 @@ describe("Workspace workbench", () => {
     await screen.findByRole("complementary", { name: "会话脉络" });
     const text = document.body.textContent ?? "";
     expect(text).not.toMatch(/Loop|LLM|MCP|Skill|Agent|HITL|auto_review|EvidenceCard|prompt/i);
+  });
+});
+
+describe("Workspace reconnect, stop and concurrency", () => {
+  it("restores a running session, reconnects from the last persisted event and resumes output", async () => {
+    let emit: ((event: SSEEvent) => void) | null = null;
+    const runningSession: Session = {
+      ...rootSession,
+      run_state: "running",
+      active_run_id: "r1",
+      last_event_id: "10-0",
+    };
+    const api = fakeApi({
+      getSession: vi.fn().mockResolvedValue(runningSession),
+      openEventStream: vi.fn().mockImplementation((_id, onEvent) => {
+        emit = onEvent;
+        return fakeSource();
+      }),
+    });
+    render(<Workspace api={api} user={user} onLogout={vi.fn()} />);
+
+    const input = await screen.findByPlaceholderText("助手正在处理…");
+    expect(input).toBeDisabled();
+    expect(api.openEventStream).toHaveBeenCalledWith("s1", expect.any(Function), "10-0");
+    expect(screen.getByRole("button", { name: "停止" })).toBeInTheDocument();
+
+    act(() => {
+      emit?.(sseEvent("message.delta", { run_id: "r1", delta: "继续" }, "11-0"));
+    });
+    expect(screen.getByText("继续")).toBeInTheDocument();
+
+    act(() => {
+      emit?.(
+        sseEvent(
+          "message.completed",
+          { run_id: "r1", content: [{ type: "text", text: "继续输出完成" }], status: "completed" },
+          "12-0",
+        ),
+      );
+      emit?.(
+        sseEvent(
+          "session.status",
+          { tenant_id: "t1", run_id: "r1", status: "idle" },
+          "13-0",
+        ),
+      );
+    });
+    expect(await screen.findByText("继续输出完成")).toBeInTheDocument();
+    expect(screen.getByPlaceholderText("描述你的研发目标…")).toBeEnabled();
+  });
+
+  it("replays from the beginning when a running session has no persisted cursor yet", async () => {
+    const api = fakeApi({
+      getSession: vi.fn().mockResolvedValue({ ...rootSession, run_state: "running", last_event_id: null }),
+    });
+    render(<Workspace api={api} user={user} onLogout={vi.fn()} />);
+    await screen.findByPlaceholderText("助手正在处理…");
+    expect(api.openEventStream).toHaveBeenCalledWith("s1", expect.any(Function), "0-0");
+  });
+
+  it("stops the active run and renders the cancelled partial message", async () => {
+    let emit: ((event: SSEEvent) => void) | null = null;
+    const api = fakeApi({
+      getSession: vi.fn().mockResolvedValue({ ...rootSession, run_state: "running", last_event_id: "10-0" }),
+      openEventStream: vi.fn().mockImplementation((_id, onEvent) => {
+        emit = onEvent;
+        return fakeSource();
+      }),
+    });
+    render(<Workspace api={api} user={user} onLogout={vi.fn()} />);
+    const stop = await screen.findByRole("button", { name: "停止" });
+    fireEvent.click(stop);
+    await waitFor(() => expect(api.stopRun).toHaveBeenCalledWith("s1"));
+
+    act(() => {
+      emit?.(
+        sseEvent(
+          "message.completed",
+          { run_id: "r1", content: [{ type: "text", text: "已输出的部分" }], status: "cancelled" },
+          "11-0",
+        ),
+      );
+      emit?.(sseEvent("session.status", { tenant_id: "t1", run_id: "r1", status: "idle" }, "12-0"));
+    });
+    expect(await screen.findByText("已输出的部分")).toBeInTheDocument();
+    expect(screen.getByText("已停止生成")).toBeInTheDocument();
+    expect(screen.getByPlaceholderText("描述你的研发目标…")).toBeEnabled();
+  });
+
+  it("restores an interrupted session and replays the pending confirmation", async () => {
+    let emit: ((event: SSEEvent) => void) | null = null;
+    const api = fakeApi({
+      getSession: vi.fn().mockResolvedValue({
+        ...rootSession,
+        run_state: "interrupted",
+        last_event_id: "10-0",
+      }),
+      openEventStream: vi.fn().mockImplementation((_id, onEvent) => {
+        emit = onEvent;
+        return fakeSource();
+      }),
+    });
+    render(<Workspace api={api} user={user} onLogout={vi.fn()} />);
+    expect(await screen.findByPlaceholderText("等待您确认后继续…")).toBeDisabled();
+    expect(api.openEventStream).toHaveBeenCalledWith("s1", expect.any(Function), "10-0");
+
+    act(() => {
+      emit?.(
+        sseEvent(
+          "interrupt.requested",
+          {
+            tenant_id: "t1",
+            run_id: "r1",
+            interrupt_id: "gate-1",
+            reviews: [
+              {
+                tool_call_id: "call-1",
+                tool_name: "search_compounds",
+                mcp_server: "compound",
+                input: { query: "成膜添加剂" },
+                reason: "批量检索需您确认",
+              },
+            ],
+          },
+          "11-0",
+        ),
+      );
+    });
+    expect(await screen.findByText("自动审核 · 需您确认")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "停止" })).not.toBeInTheDocument();
+  });
+
+  it("shows a conflict message when the server rejects a message because the session is busy", async () => {
+    const api = fakeApi({
+      sendMessage: vi.fn().mockRejectedValue(new ApiError(409, "CONFLICT", "session is running")),
+    });
+    render(<Workspace api={api} user={user} onLogout={vi.fn()} />);
+    const input = await screen.findByPlaceholderText("描述你的研发目标…");
+    fireEvent.change(input, { target: { value: "再发一条" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    expect(await screen.findByText("当前会话正在运行，请等待完成或先停止")).toBeInTheDocument();
+    expect(screen.getByPlaceholderText("描述你的研发目标…")).toHaveValue("再发一条");
+  });
+
+  it("returns to idle after an error event so the user can resend", async () => {
+    let emit: ((event: SSEEvent) => void) | null = null;
+    const api = fakeApi({
+      getSession: vi.fn().mockResolvedValue({ ...rootSession, run_state: "running", last_event_id: "10-0" }),
+      openEventStream: vi.fn().mockImplementation((_id, onEvent) => {
+        emit = onEvent;
+        return fakeSource();
+      }),
+    });
+    render(<Workspace api={api} user={user} onLogout={vi.fn()} />);
+    await screen.findByPlaceholderText("助手正在处理…");
+    act(() => {
+      emit?.(sseEvent("error", { run_id: "r1", code: "TIMEOUT", message: "回复生成超时，请重试" }, "11-0"));
+    });
+    expect(await screen.findByText("回复生成超时，请重试")).toBeInTheDocument();
+    expect(screen.getByPlaceholderText("描述你的研发目标…")).toBeEnabled();
   });
 });

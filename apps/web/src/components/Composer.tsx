@@ -2,15 +2,36 @@ export function Composer({
   value,
   onChange,
   onSubmit,
+  onStop,
   disabled = false,
   sending = false,
+  running = false,
+  interrupted = false,
+  stopping = false,
 }: {
   value: string;
   onChange: (value: string) => void;
   onSubmit: () => void;
+  onStop?: () => void;
   disabled?: boolean;
   sending?: boolean;
+  running?: boolean;
+  interrupted?: boolean;
+  stopping?: boolean;
 }) {
+  const locked = disabled || running || interrupted;
+  const placeholder = disabled
+    ? "归档会话只读"
+    : interrupted
+      ? "等待您确认后继续…"
+      : running
+        ? "助手正在处理…"
+        : "描述你的研发目标…";
+  const hint = interrupted
+    ? "等待您确认 · 请先处理上方确认事项"
+    : running
+      ? "助手处理中 · 可随时停止"
+      : "自动运行中 · 仅在需要时请您确认";
   return (
     <form
       className="composer"
@@ -24,9 +45,9 @@ export function Composer({
           className="composer-input"
           value={value}
           onChange={(event) => onChange(event.target.value)}
-          placeholder={disabled ? "归档会话只读" : "描述你的研发目标…"}
+          placeholder={placeholder}
           rows={2}
-          disabled={disabled}
+          disabled={locked}
           onKeyDown={(event) => {
             if (event.key === "Enter" && !event.shiftKey) {
               event.preventDefault();
@@ -35,14 +56,26 @@ export function Composer({
           }}
         />
         <div className="composer-actions">
-          <span className="composer-hint">自动运行中 · 仅在需要时请您确认</span>
-          <button
-            type="submit"
-            className="btn btn-primary btn-sm"
-            disabled={disabled || sending || !value.trim()}
-          >
-            发送
-          </button>
+          <span className="composer-hint">{hint}</span>
+          <div className="composer-buttons">
+            {running && onStop && (
+              <button
+                type="button"
+                className="btn btn-danger btn-sm stop-btn"
+                disabled={stopping}
+                onClick={onStop}
+              >
+                {stopping ? "正在停止…" : "停止"}
+              </button>
+            )}
+            <button
+              type="submit"
+              className="btn btn-primary btn-sm"
+              disabled={locked || sending || !value.trim()}
+            >
+              发送
+            </button>
+          </div>
         </div>
       </div>
     </form>

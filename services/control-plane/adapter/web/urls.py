@@ -23,6 +23,7 @@ urlpatterns = [
         "api/sessions/<uuid:session_id>/interrupts/<str:interrupt_id>/resume",
         views.InterruptResumeView.as_view(),
     ),
+    path("api/sessions/<uuid:session_id>/stop", views.SessionStopView.as_view()),
     path("api/sessions/<uuid:session_id>/events", views.SessionEventsView.as_view()),
     path("api/admin/audit-logs", views.AdminAuditLogListView.as_view()),
 ]

@@ -1,0 +1,28 @@
+{
+  "$defs": {
+    "RunStatus": {
+      "enum": [
+        "completed",
+        "cancelled",
+        "error"
+      ],
+      "title": "RunStatus",
+      "type": "string"
+    }
+  },
+  "properties": {
+    "run_id": {
+      "title": "Run Id",
+      "type": "string"
+    },
+    "status": {
+      "$ref": "#/$defs/RunStatus",
+      "default": "completed"
+    }
+  },
+  "required": [
+    "run_id"
+  ],
+  "title": "RunCompletedData",
+  "type": "object"
+}

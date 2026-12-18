@@ -6,7 +6,13 @@ import httpx
 from application.session.model import InterruptNotPending
 from django.conf import settings
 from sextans_common import InternalToken
-from sextans_contracts import RunAccepted, RuntimeResumeRequest, RuntimeRunRequest
+from sextans_contracts import (
+    RunAccepted,
+    RunCancelled,
+    RuntimeCancelRequest,
+    RuntimeResumeRequest,
+    RuntimeRunRequest,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -71,4 +77,26 @@ class HttpAgentRuntimeGateway:
             raise
         except (httpx.HTTPError, ValueError) as exc:
             logger.warning("agent runtime resume failed: %s", exc)
+            raise RuntimeUnavailable(str(exc)) from exc
+
+    def cancel(self, request: RuntimeCancelRequest) -> bool:
+        token = InternalToken.issue(
+            secret=self._secret,
+            tenant_id=str(request.tenant_id),
+            user_id=str(request.user_id),
+            request_id=request.request_id,
+            scope="runtime:cancel",
+        )
+        url = f"{self._base_url}/internal/sessions/{request.session_id}/cancel"
+        try:
+            response = httpx.post(
+                url,
+                json=request.model_dump(mode="json"),
+                headers={"Authorization": f"Bearer {token}", "X-Request-ID": request.request_id},
+                timeout=10.0,
+            )
+            response.raise_for_status()
+            return RunCancelled.model_validate(response.json()).cancelled
+        except (httpx.HTTPError, ValueError) as exc:
+            logger.warning("agent runtime cancel failed: %s", exc)
             raise RuntimeUnavailable(str(exc)) from exc

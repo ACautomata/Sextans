@@ -5,7 +5,7 @@ from uuid import UUID
 
 from application.audit.model import AuditEntry
 from application.identity.model import Tenant, User
-from application.session.model import Message, Session, ToolCall
+from application.session.model import Message, Session, SessionBusy, ToolCall
 from django.contrib.auth.hashers import check_password
 from django.db import IntegrityError, transaction
 from django.db.models import Max
@@ -112,6 +112,9 @@ class DjangoSessionRepository:
             parent_session_id=row.parent_session_id,
             handoff_id=row.handoff_id,
             review_mode=row.review_mode,
+            run_state=row.run_state,
+            active_run_id=row.active_run_id,
+            last_event_id=row.last_event_id,
         )
 
     @staticmethod
@@ -148,6 +151,7 @@ class DjangoSessionRepository:
             artifact_refs=[str(a) for a in (row.artifact_refs or [])],
             skill_activations=row.skill_activations or [],
             event_id=row.event_id,
+            status=row.status,
         )
 
     def add(self, session: Session) -> None:
@@ -161,6 +165,9 @@ class DjangoSessionRepository:
             handoff_id=session.handoff_id,
             status=session.status,
             review_mode=session.review_mode,
+            run_state=session.run_state,
+            active_run_id=session.active_run_id,
+            last_event_id=session.last_event_id,
             depth=session.depth,
             created_at=session.created_at,
             updated_at=session.updated_at,
@@ -199,6 +206,62 @@ class DjangoSessionRepository:
         row = MessageRow.objects.using("session").filter(event_id=event_id).first()
         return self._message_from_row(row) if row else None
 
+    def claim_run(
+        self,
+        tenant_id: UUID,
+        session_id: UUID,
+        now: datetime,
+        from_states: tuple[str, ...] = ("idle",),
+    ) -> Session:
+        with transaction.atomic(using="session"):
+            updated = (
+                SessionRow.objects.using("session")
+                .filter(tenant_id=tenant_id, id=session_id, run_state__in=from_states)
+                .update(run_state="running", updated_at=now)
+            )
+            row = (
+                SessionRow.objects.using("session")
+                .filter(tenant_id=tenant_id, id=session_id)
+                .first()
+            )
+            if row is None:
+                raise SessionBusy("missing")
+            if not updated:
+                raise SessionBusy(row.run_state)
+        return self._session_from_row(row)
+
+    def set_active_run(
+        self, tenant_id: UUID, session_id: UUID, run_id: str, now: datetime
+    ) -> Session:
+        SessionRow.objects.using("session").filter(
+            tenant_id=tenant_id, id=session_id
+        ).update(active_run_id=run_id, updated_at=now)
+        row = SessionRow.objects.using("session").get(tenant_id=tenant_id, id=session_id)
+        return self._session_from_row(row)
+
+    def release_run(self, tenant_id: UUID, session_id: UUID, now: datetime) -> Session:
+        SessionRow.objects.using("session").filter(
+            tenant_id=tenant_id, id=session_id
+        ).update(run_state="idle", active_run_id=None, updated_at=now)
+        row = SessionRow.objects.using("session").get(tenant_id=tenant_id, id=session_id)
+        return self._session_from_row(row)
+
+    def set_run_state(
+        self, tenant_id: UUID, session_id: UUID, run_state: str, now: datetime
+    ) -> Session | None:
+        updates: dict = {"run_state": run_state, "updated_at": now}
+        if run_state == "idle":
+            updates["active_run_id"] = None
+        SessionRow.objects.using("session").filter(
+            tenant_id=tenant_id, id=session_id
+        ).update(**updates)
+        row = (
+            SessionRow.objects.using("session")
+            .filter(tenant_id=tenant_id, id=session_id)
+            .first()
+        )
+        return self._session_from_row(row) if row else None
+
     def append_message(
         self,
         *,
@@ -208,6 +271,8 @@ class DjangoSessionRepository:
         content: list[dict],
         now: datetime,
         event_id: str | None = None,
+        status: str = "completed",
+        stream_id: str | None = None,
     ) -> Message:
         if event_id is not None:
             existing = self._find_by_event_id(event_id)
@@ -234,10 +299,15 @@ class DjangoSessionRepository:
                     content=content,
                     created_at=now,
                     event_id=event_id,
+                    status=status,
                 )
                 session_row.last_message_at = now
                 session_row.updated_at = now
-                session_row.save(using="session", update_fields=["last_message_at", "updated_at"])
+                update_fields = ["last_message_at", "updated_at"]
+                if stream_id is not None:
+                    session_row.last_event_id = stream_id
+                    update_fields.append("last_event_id")
+                session_row.save(using="session", update_fields=update_fields)
         except IntegrityError:
             if event_id is None:
                 raise

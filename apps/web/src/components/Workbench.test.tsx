@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { Message, Session, User } from "@sextans/api-client";
+import { Composer } from "./Composer";
 import { ContextPanel } from "./ContextPanel";
 import { LineagePane } from "./LineagePane";
 import { TopBar } from "./TopBar";
@@ -193,5 +194,23 @@ describe("ContextPanel", () => {
   it("shows the parent session in handoff records for a downstream session", () => {
     render(<ContextPanel session={child} sessions={[root, child]} messages={[]} />);
     expect(screen.getByText("来自上级会话「高镍三元电解液添加剂筛查」")).toBeInTheDocument();
+  });
+});
+
+describe("Composer run controls", () => {
+  it("disables input and offers stop while a run is active", () => {
+    const onStop = vi.fn();
+    render(<Composer value="" onChange={vi.fn()} onSubmit={vi.fn()} onStop={onStop} running />);
+    expect(screen.getByPlaceholderText("助手正在处理…")).toBeDisabled();
+    expect(screen.getByRole("button", { name: "发送" })).toBeDisabled();
+    expect(screen.getByText("助手处理中 · 可随时停止")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "停止" }));
+    expect(onStop).toHaveBeenCalledOnce();
+  });
+
+  it("waits for confirmation while interrupted and hides stop", () => {
+    render(<Composer value="" onChange={vi.fn()} onSubmit={vi.fn()} interrupted />);
+    expect(screen.getByPlaceholderText("等待您确认后继续…")).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "停止" })).not.toBeInTheDocument();
   });
 });
