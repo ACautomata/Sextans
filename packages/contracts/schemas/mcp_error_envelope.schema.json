@@ -1,0 +1,61 @@
+{
+  "$defs": {
+    "MCPError": {
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/MCPErrorCode"
+        },
+        "details": {
+          "additionalProperties": true,
+          "title": "Details",
+          "type": "object"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        },
+        "retryable": {
+          "default": false,
+          "title": "Retryable",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "title": "MCPError",
+      "type": "object"
+    },
+    "MCPErrorCode": {
+      "description": "Fixed error-code enum shared by every MCP tool.",
+      "enum": [
+        "INVALID_INPUT",
+        "NOT_FOUND",
+        "DATA_MISSING",
+        "TIMEOUT",
+        "UPSTREAM_UNAVAILABLE",
+        "RATE_LIMITED"
+      ],
+      "title": "MCPErrorCode",
+      "type": "string"
+    }
+  },
+  "description": "Unified tool failure envelope: tools never raise bare exceptions.",
+  "properties": {
+    "error": {
+      "$ref": "#/$defs/MCPError"
+    },
+    "ok": {
+      "const": false,
+      "default": false,
+      "title": "Ok",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "error"
+  ],
+  "title": "MCPErrorEnvelope",
+  "type": "object"
+}

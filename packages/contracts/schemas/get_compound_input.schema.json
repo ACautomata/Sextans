@@ -1,0 +1,16 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "compound_id": {
+      "maxLength": 100,
+      "minLength": 1,
+      "title": "Compound Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "compound_id"
+  ],
+  "title": "GetCompoundInput",
+  "type": "object"
+}

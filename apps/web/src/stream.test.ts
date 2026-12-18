@@ -100,6 +100,27 @@ describe("applyStreamEvent", () => {
     expect(state.reviews[0].durationMs).toBe(12);
   });
 
+  it("derives the service name from the tool name when tool_call.started was missed", () => {
+    const state = applyStreamEvent(
+      emptyStreamState,
+      event(
+        "tool_call.completed",
+        {
+          tenant_id: "t1",
+          tool_call_id: "call-9",
+          tool_name: "search_compounds",
+          status: "success",
+          output: { ok: true, items: [] },
+          error: null,
+          duration_ms: 8,
+          review_result: "allow",
+        },
+        "1-9",
+      ),
+    );
+    expect(state.reviews[0].mcpServer).toBe("compound");
+  });
+
   it("marks denied reviews as errors", () => {
     const state = applyStreamEvent(
       emptyStreamState,

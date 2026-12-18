@@ -67,6 +67,7 @@ describe("domain labels", () => {
   it("maps services and queries to Chinese business names", () => {
     expect(serviceLabel("knowledge")).toBe("知识库");
     expect(serviceLabel("compound-library")).toBe("化合物库");
+    expect(serviceLabel("compound")).toBe("化合物库");
     expect(serviceLabel("molecule-properties")).toBe("物性数据库");
     expect(serviceLabel("formulation-rules")).toBe("配方规则库");
     expect(serviceLabel("experiment-templates")).toBe("实验模板库");

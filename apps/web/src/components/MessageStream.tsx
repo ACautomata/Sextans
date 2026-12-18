@@ -1,7 +1,9 @@
+import { Fragment } from "react";
 import type { InterruptAction, Message } from "@sextans/api-client";
 import { messageText, type PendingInterrupt, type ReviewRecord } from "../stream";
 import { ConfirmCard } from "./ConfirmCard";
 import { AssistantReply, SystemNote, UserInstructionBlock } from "./message-elements";
+import { hasQueryRecord, QueryRecordCard } from "./QueryRecordCard";
 import { ReviewBar } from "./ReviewBar";
 
 export function MessageStream({
@@ -41,7 +43,10 @@ export function MessageStream({
         return <SystemNote key={message.id}>{text}</SystemNote>;
       })}
       {reviews.map((review) => (
-        <ReviewBar key={review.toolCallId} review={review} />
+        <Fragment key={review.toolCallId}>
+          <ReviewBar review={review} />
+          {hasQueryRecord(review) && <QueryRecordCard review={review} />}
+        </Fragment>
       ))}
       {pendingInterrupt && onResolveInterrupt && (
         <ConfirmCard

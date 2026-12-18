@@ -19,6 +19,11 @@ class Settings:
     review_call_rate_limit: int = 30
     review_call_rate_window_seconds: int = 60
     fake_llm_script: str = ""
+    mcp_compound_url: str = "http://localhost:8002/mcp"
+    mcp_compound_scope: str = "mcp:compound"
+    mcp_timeout_seconds: float = 10.0
+    mcp_max_retries: int = 2
+    mcp_retry_backoff_seconds: float = 0.2
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None) -> Settings:
@@ -51,6 +56,11 @@ class Settings:
                 env.get("REVIEW_CALL_RATE_WINDOW_SECONDS", "60")
             ),
             fake_llm_script=env.get("FAKE_LLM_SCRIPT", ""),
+            mcp_compound_url=env.get("MCP_COMPOUND_URL", "http://localhost:8002/mcp"),
+            mcp_compound_scope=env.get("MCP_COMPOUND_SCOPE", "mcp:compound"),
+            mcp_timeout_seconds=float(env.get("MCP_TIMEOUT_SECONDS", "10")),
+            mcp_max_retries=int(env.get("MCP_MAX_RETRIES", "2")),
+            mcp_retry_backoff_seconds=float(env.get("MCP_RETRY_BACKOFF_SECONDS", "0.2")),
         )
 
     def conninfo(self, schema: str) -> str:

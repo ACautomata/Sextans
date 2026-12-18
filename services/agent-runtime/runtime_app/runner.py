@@ -142,6 +142,7 @@ class RunOrchestrator:
             "active_skills": active_skills,
             "review_mode": request.review_mode.value,
             "tool_call_times": [],
+            "request_id": request.request_id,
         }
         try:
             streamed = await self._stream(state, config, session_id, run_id)
@@ -181,7 +182,10 @@ class RunOrchestrator:
         config = self._config(session_id)
         try:
             streamed = await self._stream(
-                Command(resume=request.response.model_dump(mode="json")),
+                Command(
+                    resume=request.response.model_dump(mode="json"),
+                    update={"request_id": request.request_id},
+                ),
                 config,
                 session_id,
                 run_id,

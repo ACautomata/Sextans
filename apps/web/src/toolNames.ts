@@ -15,3 +15,22 @@ const TOOL_LABELS: Record<string, string> = {
 export function toolLabel(toolName: string): string {
   return TOOL_LABELS[toolName] ?? "领域查询";
 }
+
+const TOOL_SERVERS: Record<string, string> = {
+  search_compounds: "compound",
+  get_compound: "compound",
+  import_compounds: "compound",
+  compute_properties: "properties",
+  rank_candidates: "properties",
+  validate_formulation: "formulation",
+  find_similar_formulations: "formulation",
+  list_corpora: "knowledge",
+  search_knowledge: "knowledge",
+  fetch_passage: "knowledge",
+  list_templates: "templates",
+  render_experiment_plan: "templates",
+};
+
+export function mcpServerForTool(toolName: string): string {
+  return TOOL_SERVERS[toolName] ?? "unknown";
+}

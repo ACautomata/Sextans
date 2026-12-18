@@ -1,0 +1,31 @@
+FROM python:3.12-slim
+
+COPY --from=ghcr.io/astral-sh/uv:0.9.15 /uv /uvx /bin/
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy
+
+WORKDIR /app
+
+COPY pyproject.toml uv.lock ./
+COPY packages ./packages
+COPY services/mcp/compound-library ./services/mcp/compound-library
+COPY services/control-plane/pyproject.toml ./services/control-plane/pyproject.toml
+COPY services/agent-runtime/pyproject.toml ./services/agent-runtime/pyproject.toml
+COPY deploy/compose/entrypoint-compound-library.sh /usr/local/bin/entrypoint-compound-library.sh
+
+RUN uv sync --frozen --no-dev --package sextans-mcp-compound-library \
+    && chmod +x /usr/local/bin/entrypoint-compound-library.sh \
+    && useradd --create-home --uid 10001 app \
+    && chown -R app:app /app
+
+USER app
+
+ENV PATH="/app/.venv/bin:$PATH"
+WORKDIR /app/services/mcp/compound-library
+
+EXPOSE 8002
+ENTRYPOINT ["/usr/local/bin/entrypoint-compound-library.sh"]
+CMD ["uvicorn", "compound.main:app", "--host", "0.0.0.0", "--port", "8002"]

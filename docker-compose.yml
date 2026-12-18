@@ -152,10 +152,16 @@ services:
       LLM_CONFIG_FILE: ${LLM_CONFIG_FILE:-}
       LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-60}
       LLM_CONNECTIVITY_TIMEOUT_SECONDS: ${LLM_CONNECTIVITY_TIMEOUT_SECONDS:-5}
+      FAKE_LLM_SCRIPT: ${FAKE_LLM_SCRIPT:-compound_demo}
+      MCP_COMPOUND_URL: ${MCP_COMPOUND_URL:-http://compound-library:8002/mcp}
+      MCP_TIMEOUT_SECONDS: ${MCP_TIMEOUT_SECONDS:-10}
+      MCP_MAX_RETRIES: ${MCP_MAX_RETRIES:-2}
     depends_on:
       postgres:
         condition: service_healthy
       redis:
+        condition: service_healthy
+      compound-library:
         condition: service_healthy
       vllm:
         condition: service_healthy
@@ -165,6 +171,27 @@ services:
         required: false
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8001/healthz')"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  compound-library:
+    build:
+      context: .
+      dockerfile: services/mcp/compound-library/Dockerfile
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql://mcp_compound:mcp_compound@postgres:5432/sextans
+      INTERNAL_JWT_SECRET: ${INTERNAL_JWT_SECRET:-dev-internal-jwt-secret}
+      ALLOW_DEV_DEFAULTS: ${ALLOW_DEV_DEFAULTS:-true}
+      SEED_COMPOUNDS: ${SEED_COMPOUNDS:-true}
+      SEED_TENANT_ID: ${SEED_TENANT_ID:-0190f000-0000-7000-8000-000000000001}
+      PORT: "8002"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8002/healthz')"]
       interval: 5s
       timeout: 3s
       retries: 20
