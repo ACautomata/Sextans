@@ -9,7 +9,7 @@ class Session(models.Model):
     id = models.UUIDField(primary_key=True, default=Uuid7.new, editable=False)
     tenant_id = models.UUIDField()
     user_id = models.UUIDField()
-    loop = models.TextField()
+    stage = models.TextField()
     title = models.TextField(null=True, blank=True)
     parent_session_id = models.UUIDField(null=True, blank=True)
     handoff_id = models.UUIDField(null=True, blank=True)
@@ -32,8 +32,8 @@ class Session(models.Model):
         ]
         constraints = [
             models.CheckConstraint(
-                condition=models.Q(loop__in=["molecule", "formulation", "material"]),
-                name="session_loop_valid",
+                condition=models.Q(stage__in=["molecule", "formulation", "material"]),
+                name="session_stage_valid",
             ),
             models.CheckConstraint(
                 condition=models.Q(
@@ -59,6 +59,7 @@ class Message(models.Model):
     content = models.JSONField()
     artifact_refs = ArrayField(models.UUIDField(), default=list)
     skill_activations = models.JSONField(default=list)
+    event_id = models.TextField(null=True, blank=True)
     created_at = models.DateTimeField()
 
     class Meta:
@@ -66,6 +67,11 @@ class Message(models.Model):
         db_table = "message"
         constraints = [
             models.UniqueConstraint(fields=["session", "seq"], name="message_session_seq_unique"),
+            models.UniqueConstraint(
+                fields=["event_id"],
+                condition=models.Q(event_id__isnull=False),
+                name="message_event_id_unique",
+            ),
             models.CheckConstraint(
                 condition=models.Q(role__in=["user", "assistant", "tool", "system"]),
                 name="message_role_valid",

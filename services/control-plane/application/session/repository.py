@@ -27,6 +27,7 @@ class SessionRepository(Protocol):
         role: str,
         content: list[dict],
         now: datetime,
+        event_id: str | None = None,
     ) -> Message: ...
 
     def list_messages(self, tenant_id: UUID, session_id: UUID) -> list[Message]: ...

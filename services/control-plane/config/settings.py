@@ -5,8 +5,15 @@ from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
-SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY", "dev-insecure-secret-key")
 DEBUG = os.environ.get("DJANGO_DEBUG", "false").lower() == "true"
+_SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY")
+if not _SECRET_KEY:
+    if not DEBUG:
+        raise RuntimeError("DJANGO_SECRET_KEY must be set when DJANGO_DEBUG is false")
+    _SECRET_KEY = "dev-insecure-secret-key"
+if not DEBUG and _SECRET_KEY == "dev-insecure-secret-key":
+    raise RuntimeError("DJANGO_SECRET_KEY must not use the dev default when DJANGO_DEBUG is false")
+SECRET_KEY = _SECRET_KEY
 ALLOWED_HOSTS = os.environ.get("DJANGO_ALLOWED_HOSTS", "*").split(",")
 
 INSTALLED_APPS = [
@@ -96,9 +103,19 @@ REST_FRAMEWORK = {
 SPECTACULAR_SETTINGS = {"TITLE": "Sextans Control Plane API", "VERSION": "0.1.0"}
 
 AGENT_RUNTIME_URL = os.environ.get("AGENT_RUNTIME_URL", "http://localhost:8001")
-INTERNAL_JWT_SECRET = os.environ.get("INTERNAL_JWT_SECRET", "dev-internal-jwt-secret")
+_INTERNAL_JWT_SECRET = os.environ.get("INTERNAL_JWT_SECRET")
+if not _INTERNAL_JWT_SECRET:
+    if not DEBUG:
+        raise RuntimeError("INTERNAL_JWT_SECRET must be set when DJANGO_DEBUG is false")
+    _INTERNAL_JWT_SECRET = "dev-internal-jwt-secret"
+if not DEBUG and _INTERNAL_JWT_SECRET == "dev-internal-jwt-secret":
+    raise RuntimeError(
+        "INTERNAL_JWT_SECRET must not use the dev default when DJANGO_DEBUG is false"
+    )
+INTERNAL_JWT_SECRET = _INTERNAL_JWT_SECRET
 REDIS_URL = os.environ.get("REDIS_URL", "redis://localhost:6379/0")
 EVENT_CONSUMER_GROUP = os.environ.get("EVENT_CONSUMER_GROUP", "control-plane")
+EVENT_CLAIM_IDLE_MS = int(os.environ.get("EVENT_CLAIM_IDLE_MS", "60000"))
 
 LOGGING = {
     "version": 1,

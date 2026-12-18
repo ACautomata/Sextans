@@ -6,7 +6,7 @@ from uuid import UUID
 from application.identity.model import Tenant, User
 from application.session.model import Message, Session
 from django.contrib.auth.hashers import check_password
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.db.models import Max
 
 from adapter.db.identity.models import Tenant as TenantRow
@@ -75,7 +75,7 @@ class DjangoSessionRepository:
             id=row.id,
             tenant_id=row.tenant_id,
             user_id=row.user_id,
-            loop=row.loop,
+            stage=row.stage,
             title=row.title,
             status=row.status,
             depth=row.depth,
@@ -99,6 +99,7 @@ class DjangoSessionRepository:
             created_at=row.created_at,
             artifact_refs=[str(a) for a in (row.artifact_refs or [])],
             skill_activations=row.skill_activations or [],
+            event_id=row.event_id,
         )
 
     def add(self, session: Session) -> None:
@@ -106,7 +107,7 @@ class DjangoSessionRepository:
             id=session.id,
             tenant_id=session.tenant_id,
             user_id=session.user_id,
-            loop=session.loop,
+            stage=session.stage,
             title=session.title,
             parent_session_id=session.parent_session_id,
             handoff_id=session.handoff_id,
@@ -133,6 +134,10 @@ class DjangoSessionRepository:
             qs = qs.filter(user_id=user_id)
         return [self._session_from_row(row) for row in qs.order_by("-updated_at")]
 
+    def _find_by_event_id(self, event_id: str) -> Message | None:
+        row = MessageRow.objects.using("session").filter(event_id=event_id).first()
+        return self._message_from_row(row) if row else None
+
     def append_message(
         self,
         *,
@@ -141,30 +146,44 @@ class DjangoSessionRepository:
         role: str,
         content: list[dict],
         now: datetime,
+        event_id: str | None = None,
     ) -> Message:
-        with transaction.atomic(using="session"):
-            session_row = (
-                SessionRow.objects.using("session")
-                .select_for_update()
-                .get(tenant_id=tenant_id, id=session_id)
-            )
-            current_max = (
-                MessageRow.objects.using("session")
-                .filter(session_id=session_id)
-                .aggregate(max_seq=Max("seq"))["max_seq"]
-                or 0
-            )
-            row = MessageRow.objects.using("session").create(
-                tenant_id=tenant_id,
-                session=session_row,
-                seq=current_max + 1,
-                role=role,
-                content=content,
-                created_at=now,
-            )
-            session_row.last_message_at = now
-            session_row.updated_at = now
-            session_row.save(using="session", update_fields=["last_message_at", "updated_at"])
+        if event_id is not None:
+            existing = self._find_by_event_id(event_id)
+            if existing is not None:
+                return existing
+        try:
+            with transaction.atomic(using="session"):
+                session_row = (
+                    SessionRow.objects.using("session")
+                    .select_for_update()
+                    .get(tenant_id=tenant_id, id=session_id)
+                )
+                current_max = (
+                    MessageRow.objects.using("session")
+                    .filter(session_id=session_id)
+                    .aggregate(max_seq=Max("seq"))["max_seq"]
+                    or 0
+                )
+                row = MessageRow.objects.using("session").create(
+                    tenant_id=tenant_id,
+                    session=session_row,
+                    seq=current_max + 1,
+                    role=role,
+                    content=content,
+                    created_at=now,
+                    event_id=event_id,
+                )
+                session_row.last_message_at = now
+                session_row.updated_at = now
+                session_row.save(using="session", update_fields=["last_message_at", "updated_at"])
+        except IntegrityError:
+            if event_id is None:
+                raise
+            existing = self._find_by_event_id(event_id)
+            if existing is None:
+                raise
+            return existing
         return self._message_from_row(row)
 
     def list_messages(self, tenant_id: UUID, session_id: UUID) -> list[Message]:

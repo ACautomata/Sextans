@@ -116,14 +116,14 @@ class SessionListCreateView(APIView):
         return Response({"sessions": [ApiSerializer.session(s) for s in sessions]})
 
     def post(self, request):
-        loop = request.data.get("loop", "molecule")
+        stage = request.data.get("stage", "molecule")
         title = request.data.get("title")
-        if not isinstance(loop, str) or (title is not None and not isinstance(title, str)):
+        if not isinstance(stage, str) or (title is not None and not isinstance(title, str)):
             return ApiErrorResponse.build(
-                ErrorCode.INVALID_INPUT, "invalid loop or title", 400, request
+                ErrorCode.INVALID_INPUT, "invalid stage or title", 400, request
             )
         session = CreateSession(DjangoSessionRepository()).execute(
-            request.user, loop=loop, title=title
+            request.user, stage=stage, title=title
         )
         return Response({"session": ApiSerializer.session(session)}, status=status.HTTP_201_CREATED)
 

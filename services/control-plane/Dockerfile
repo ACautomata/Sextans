@@ -16,7 +16,9 @@ COPY services/agent-runtime/pyproject.toml ./services/agent-runtime/pyproject.to
 
 RUN uv sync --frozen --no-dev --package sextans-control-plane
 
-COPY deploy/compose/entrypoint-control-plane.sh /entrypoint.sh
+RUN useradd --create-home --uid 10001 app && chown -R app:app /app
+COPY --chmod=755 deploy/compose/entrypoint-control-plane.sh /entrypoint.sh
+USER app
 
 ENV PATH="/app/.venv/bin:$PATH"
 WORKDIR /app/services/control-plane

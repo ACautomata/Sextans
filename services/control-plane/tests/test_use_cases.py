@@ -89,7 +89,13 @@ class InMemorySessions:
             if s.tenant_id == tenant_id and (include_all or s.user_id == user_id)
         ]
 
-    def append_message(self, *, tenant_id, session_id, role, content, now) -> Message:
+    def append_message(
+        self, *, tenant_id, session_id, role, content, now, event_id=None
+    ) -> Message:
+        if event_id is not None:
+            existing = next((m for m in self.messages if m.event_id == event_id), None)
+            if existing is not None:
+                return existing
         seq = max((m.seq for m in self.messages if m.session_id == session_id), default=0) + 1
         message = Message(
             id=uuid4(),
@@ -99,6 +105,7 @@ class InMemorySessions:
             role=role,
             content=content,
             created_at=now,
+            event_id=event_id,
         )
         self.messages.append(message)
         return message
@@ -142,11 +149,11 @@ def test_create_session_requires_writable_role() -> None:
     with pytest.raises(SessionForbidden):
         CreateSession(repo).execute(viewer)
     member = make_user(role="member")
-    session = CreateSession(repo).execute(member, loop="molecule", title=" ")
+    session = CreateSession(repo).execute(member, stage="molecule", title=" ")
     assert session.title == "新会话"
     assert session.status == "active"
     with pytest.raises(InvalidSessionInput):
-        CreateSession(repo).execute(member, loop="unknown")
+        CreateSession(repo).execute(member, stage="unknown")
 
 
 def test_tenant_isolation_hides_sessions() -> None:
@@ -210,7 +217,23 @@ def test_record_assistant_message_appends_next_seq() -> None:
     session = CreateSession(repo).execute(user)
     SendMessage(repo, FakeRuntime()).execute(user, session.id, "hi", "req-1")
     assistant = RecordAssistantMessage(repo).execute(
-        user.tenant_id, session.id, [{"type": "text", "text": "回复"}]
+        user.tenant_id, session.id, [{"type": "text", "text": "回复"}], "event-1"
     )
     assert assistant.seq == 2
     assert assistant.role == "assistant"
+
+
+def test_record_assistant_message_is_idempotent_by_event_id() -> None:
+    repo = InMemorySessions()
+    user = make_user()
+    session = CreateSession(repo).execute(user)
+    SendMessage(repo, FakeRuntime()).execute(user, session.id, "hi", "req-1")
+    use_case = RecordAssistantMessage(repo)
+
+    content = [{"type": "text", "text": "回复"}]
+    first = use_case.execute(user.tenant_id, session.id, content, "evt-1")
+    second = use_case.execute(user.tenant_id, session.id, content, "evt-1")
+
+    assert second.id == first.id
+    assert second.seq == first.seq
+    assert len(ListMessages(repo).execute(user, session.id)) == 2

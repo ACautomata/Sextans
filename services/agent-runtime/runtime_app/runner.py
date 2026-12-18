@@ -36,7 +36,7 @@ class RunOrchestrator:
         user_text = "".join(block.text for block in request.message.content)
         state: AgentState = {
             "messages": [HumanMessage(content=user_text)],
-            "loop": request.loop,
+            "stage": request.stage,
             "tenant_id": str(request.tenant_id),
             "user_id": str(request.user_id),
             "active_skills": [],

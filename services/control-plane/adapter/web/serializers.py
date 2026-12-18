@@ -23,7 +23,7 @@ class ApiSerializer:
             "id": str(session.id),
             "tenant_id": str(session.tenant_id),
             "user_id": str(session.user_id),
-            "loop": session.loop,
+            "stage": session.stage,
             "title": session.title,
             "status": session.status,
             "depth": session.depth,

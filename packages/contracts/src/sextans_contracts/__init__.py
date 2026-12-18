@@ -63,7 +63,7 @@ class RuntimeRunRequest(BaseModel):
     session_id: UUID
     tenant_id: UUID
     user_id: UUID
-    loop: Literal["molecule", "formulation", "material"]
+    stage: Literal["molecule", "formulation", "material"]
     message: RuntimeMessage
     request_id: str
 

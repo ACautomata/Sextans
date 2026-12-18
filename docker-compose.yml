@@ -3,6 +3,7 @@ name: sextans
 services:
   postgres:
     image: postgres:16-alpine
+    restart: unless-stopped
     environment:
       POSTGRES_DB: sextans
       POSTGRES_USER: postgres
@@ -11,7 +12,7 @@ services:
       - pgdata:/var/lib/postgresql/data
       - ./deploy/compose/initdb:/docker-entrypoint-initdb.d:ro
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres -d sextans"]
       interval: 5s
@@ -20,9 +21,10 @@ services:
 
   redis:
     image: redis:7-alpine
+    restart: unless-stopped
     command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -30,17 +32,27 @@ services:
       retries: 20
 
   # Docker Hub 已下架 minio/minio 官方镜像；使用 Bitnami 归档镜像（内含 minio + mc）。
+  minio-permissions:
+    image: alpine:3.20
+    user: "0:0"
+    command: ["sh", "-c", "chown -R 1001:1001 /data"]
+    volumes:
+      - miniodata:/data
+
   minio:
     image: bitnamilegacy/minio:latest
-    user: "0:0"
+    restart: unless-stopped
     entrypoint: ["/opt/bitnami/minio/bin/minio"]
     command: ["server", "/data", "--console-address", ":9001"]
+    depends_on:
+      minio-permissions:
+        condition: service_completed_successfully
     environment:
       MINIO_ROOT_USER: minioadmin
       MINIO_ROOT_PASSWORD: minioadmin
     ports:
-      - "9000:9000"
-      - "9001:9001"
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"
     volumes:
       - miniodata:/data
     healthcheck:
@@ -64,10 +76,12 @@ services:
     build:
       context: .
       dockerfile: services/agent-runtime/Dockerfile
+    restart: unless-stopped
     environment:
       DATABASE_URL: postgresql://agent_runtime:agent_runtime@postgres:5432/sextans
       REDIS_URL: redis://redis:6379/0
       INTERNAL_JWT_SECRET: ${INTERNAL_JWT_SECRET:-dev-internal-jwt-secret}
+      ALLOW_DEV_DEFAULTS: ${ALLOW_DEV_DEFAULTS:-true}
       FAKE_LLM_DELAY_SECONDS: ${FAKE_LLM_DELAY_SECONDS:-0.02}
     depends_on:
       postgres:
@@ -84,8 +98,14 @@ services:
     build:
       context: .
       dockerfile: services/control-plane/Dockerfile
+    restart: unless-stopped
     environment:
+      DJANGO_DEBUG: ${DJANGO_DEBUG:-true}
       DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:-dev-insecure-secret-key}
+      DJANGO_ALLOWED_HOSTS: ${DJANGO_ALLOWED_HOSTS:-*}
+      CSRF_TRUSTED_ORIGINS: ${CSRF_TRUSTED_ORIGINS:-}
+      SESSION_COOKIE_SECURE: ${SESSION_COOKIE_SECURE:-false}
+      SEED_DEMO: ${SEED_DEMO:-true}
       POSTGRES_DB: sextans
       POSTGRES_USER: control_plane
       POSTGRES_PASSWORD: control_plane
@@ -102,7 +122,7 @@ services:
       agent-runtime:
         condition: service_healthy
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')"]
       interval: 5s
@@ -113,8 +133,10 @@ services:
     build:
       context: .
       dockerfile: services/control-plane/Dockerfile
+    restart: unless-stopped
     entrypoint: ["python", "manage.py", "consume_events"]
     environment:
+      DJANGO_DEBUG: ${DJANGO_DEBUG:-true}
       DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:-dev-insecure-secret-key}
       POSTGRES_DB: sextans
       POSTGRES_USER: control_plane
@@ -123,6 +145,7 @@ services:
       POSTGRES_PORT: "5432"
       REDIS_URL: redis://redis:6379/0
       INTERNAL_JWT_SECRET: ${INTERNAL_JWT_SECRET:-dev-internal-jwt-secret}
+      EVENT_CLAIM_IDLE_MS: ${EVENT_CLAIM_IDLE_MS:-60000}
     depends_on:
       control-plane:
         condition: service_healthy
@@ -133,11 +156,12 @@ services:
     build:
       context: .
       dockerfile: apps/web/Dockerfile
+    restart: unless-stopped
     depends_on:
       control-plane:
         condition: service_healthy
     ports:
-      - "8080:80"
+      - "127.0.0.1:8080:80"
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/"]
       interval: 5s

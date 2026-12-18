@@ -10,7 +10,7 @@ export interface Session {
   id: string;
   tenant_id: string;
   user_id: string;
-  loop: "molecule" | "formulation" | "material";
+  stage: "molecule" | "formulation" | "material";
   title: string | null;
   status: "initializing" | "initializing_failed" | "active" | "archived";
   depth: number;
@@ -125,7 +125,7 @@ export class ApiClient {
     return data.sessions;
   }
 
-  async createSession(input: { loop?: string; title?: string } = {}): Promise<Session> {
+  async createSession(input: { stage?: string; title?: string } = {}): Promise<Session> {
     const data = await this.request<{ session: Session }>("/api/sessions", {
       method: "POST",
       body: JSON.stringify(input),

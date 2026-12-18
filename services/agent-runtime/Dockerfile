@@ -16,6 +16,9 @@ COPY services/control-plane/pyproject.toml ./services/control-plane/pyproject.to
 
 RUN uv sync --frozen --no-dev --package sextans-agent-runtime
 
+RUN useradd --create-home --uid 10001 app && chown -R app:app /app
+USER app
+
 ENV PATH="/app/.venv/bin:$PATH"
 WORKDIR /app/services/agent-runtime
 

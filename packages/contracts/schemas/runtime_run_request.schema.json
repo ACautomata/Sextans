@@ -48,15 +48,6 @@
     }
   },
   "properties": {
-    "loop": {
-      "enum": [
-        "molecule",
-        "formulation",
-        "material"
-      ],
-      "title": "Loop",
-      "type": "string"
-    },
     "message": {
       "$ref": "#/$defs/RuntimeMessage"
     },
@@ -67,6 +58,15 @@
     "session_id": {
       "format": "uuid",
       "title": "Session Id",
+      "type": "string"
+    },
+    "stage": {
+      "enum": [
+        "molecule",
+        "formulation",
+        "material"
+      ],
+      "title": "Stage",
       "type": "string"
     },
     "tenant_id": {
@@ -84,7 +84,7 @@
     "session_id",
     "tenant_id",
     "user_id",
-    "loop",
+    "stage",
     "message",
     "request_id"
   ],

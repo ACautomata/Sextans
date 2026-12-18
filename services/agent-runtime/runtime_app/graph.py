@@ -12,7 +12,7 @@ from langgraph.graph.message import add_messages
 
 class AgentState(TypedDict, total=False):
     messages: Annotated[list[AnyMessage], add_messages]
-    loop: str
+    stage: str
     tenant_id: str
     user_id: str
     active_skills: list[str]
@@ -46,10 +46,30 @@ class ReActGraph:
         # Deterministic rule layer: allow every registered tool for now.
         last = state["messages"][-1]
         calls = getattr(last, "tool_calls", None) or []
+        if all(call["name"] in self._registry for call in calls):
+            return {"pending_review": {"decision": "allow"}}
+        results: list[ToolMessage] = []
         for call in calls:
             if call["name"] not in self._registry:
-                return {"pending_review": {"decision": "deny", "tool": call["name"]}}
-        return {"pending_review": {"decision": "allow"}}
+                reason = {
+                    "decision": "deny",
+                    "reason": "tool not registered",
+                    "tool": call["name"],
+                }
+            else:
+                reason = {
+                    "decision": "deny",
+                    "reason": "batch denied by review",
+                    "tool": call["name"],
+                }
+            results.append(
+                ToolMessage(
+                    content=json.dumps(reason, ensure_ascii=False),
+                    tool_call_id=call["id"],
+                    name=call["name"],
+                )
+            )
+        return {"messages": results, "pending_review": None}
 
     async def _tools_node(self, state: AgentState) -> dict[str, Any]:
         last = state["messages"][-1]

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiClient, ApiError, type Message, type Session, type User } from "@sextans/api-client";
 import { applyStreamEvent, emptyStreamState, messageText, type StreamState } from "../stream";
 
-const LOOP_LABELS: Record<string, string> = {
+const STAGE_LABELS: Record<string, string> = {
   molecule: "分子筛查",
   formulation: "配方筛查",
   material: "实验材料编写",
@@ -61,7 +61,7 @@ export function Workspace({ api, user, onLogout }: { api: ApiClient; user: User;
   async function createSession() {
     setError(null);
     try {
-      const session = await api.createSession({ loop: "molecule" });
+      const session = await api.createSession({ stage: "molecule" });
       setSessions((current) => [session, ...current]);
       await selectSession(session.id);
     } catch {
@@ -133,7 +133,7 @@ export function Workspace({ api, user, onLogout }: { api: ApiClient; user: User;
                 onClick={() => selectSession(session.id)}
               >
                 <span>{session.title ?? "新会话"}</span>
-                <small>{LOOP_LABELS[session.loop] ?? session.loop}</small>
+                <small>{STAGE_LABELS[session.stage] ?? session.stage}</small>
               </button>
             </li>
           ))}

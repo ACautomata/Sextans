@@ -26,11 +26,15 @@ class CreateSession:
     def __init__(self, sessions: SessionRepository) -> None:
         self._sessions = sessions
 
-    def execute(self, user: User, *, loop: str = "molecule", title: str | None = None) -> Session:
+    def execute(self, user: User, *, stage: str = "molecule", title: str | None = None) -> Session:
         if not user.can_create_session():
             raise SessionForbidden("role cannot create sessions")
         session = Session.create(
-            tenant_id=user.tenant_id, user_id=user.id, loop=loop, title=title, now=datetime.now(UTC)
+            tenant_id=user.tenant_id,
+            user_id=user.id,
+            stage=stage,
+            title=title,
+            now=datetime.now(UTC),
         )
         self._sessions.add(session)
         return session
@@ -99,7 +103,7 @@ class SendMessage:
             session_id=session.id,
             tenant_id=session.tenant_id,
             user_id=user.id,
-            loop=session.loop,
+            stage=session.stage,
             message=RuntimeMessage(id=message.id, seq=message.seq, content=blocks),
             request_id=request_id,
         )
@@ -113,7 +117,9 @@ class RecordAssistantMessage:
     def __init__(self, sessions: SessionRepository) -> None:
         self._sessions = sessions
 
-    def execute(self, tenant_id: UUID, session_id: UUID, content: list[dict]) -> Message:
+    def execute(
+        self, tenant_id: UUID, session_id: UUID, content: list[dict], event_id: str
+    ) -> Message:
         session = self._sessions.get(tenant_id, session_id)
         if session is None:
             raise SessionNotFound(str(session_id))
@@ -126,6 +132,7 @@ class RecordAssistantMessage:
             role="assistant",
             content=blocks,
             now=datetime.now(UTC),
+            event_id=event_id,
         )
 
 

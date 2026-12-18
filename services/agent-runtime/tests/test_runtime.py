@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import json
 from typing import Any
 from uuid import uuid4
 
+import pytest
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
 from langgraph.checkpoint.memory import InMemorySaver
+from runtime_app.config import Settings
 from runtime_app.graph import ReActGraph
 from runtime_app.llm import ScriptedChatModel
 from runtime_app.runner import RunOrchestrator
@@ -30,7 +33,7 @@ def make_request(text: str = "找适合高镍三元电解液的成膜添加剂")
         session_id=uuid4(),
         tenant_id=uuid4(),
         user_id=uuid4(),
-        loop="molecule",
+        stage="molecule",
         message=RuntimeMessage(
             id=uuid4(), seq=1, content=[{"type": "text", "text": text}]
         ),
@@ -128,3 +131,70 @@ async def test_react_graph_runs_tool_loop() -> None:
     assert completed[2]["content"][0]["text"] == "工具结果已收到"
     snapshot = await graph.aget_state({"configurable": {"thread_id": str(request.session_id)}})
     assert [m.type for m in snapshot.values["messages"]] == ["human", "ai", "tool", "ai"]
+
+
+class DeniedToolModel(ScriptedChatModel):
+    """Calls an unregistered tool once, then answers after the deny result."""
+
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs) -> ChatResult:
+        if any(m.type == "tool" for m in messages):
+            return ChatResult(
+                generations=[ChatGeneration(message=AIMessage(content="已收到拒绝理由"))]
+            )
+        return ChatResult(
+            generations=[
+                ChatGeneration(
+                    message=AIMessage(
+                        content="",
+                        tool_calls=[{"name": "forbidden", "args": {}, "id": "call-1"}],
+                    )
+                )
+            ]
+        )
+
+    async def _astream(self, messages, stop=None, run_manager=None, **kwargs):
+        if any(m.type == "tool" for m in messages):
+            yield ChatGenerationChunk(message=AIMessageChunk(content="已收到拒绝理由"))
+            return
+        yield ChatGenerationChunk(
+            message=AIMessageChunk(
+                content="",
+                tool_call_chunks=[
+                    {
+                        "name": "forbidden",
+                        "args": "{}",
+                        "id": "call-1",
+                        "index": 0,
+                        "type": "tool_call_chunk",
+                    }
+                ],
+            )
+        )
+
+
+async def test_react_graph_denies_unregistered_tool_with_structured_reason() -> None:
+    graph = ReActGraph(
+        DeniedToolModel(delay_seconds=0), checkpointer=InMemorySaver()
+    ).compile()
+    writer = FakeEventWriter()
+    request = make_request("调用未注册工具")
+    await RunOrchestrator(graph, writer).run(request, "run-3")
+
+    completed = next(e for e in writer.events if e[1] == SSEEventType.MESSAGE_COMPLETED)
+    assert completed[2]["content"][0]["text"] == "已收到拒绝理由"
+    snapshot = await graph.aget_state({"configurable": {"thread_id": str(request.session_id)}})
+    messages = snapshot.values["messages"]
+    assert [m.type for m in messages] == ["human", "ai", "tool", "ai"]
+    assert json.loads(messages[2].content) == {
+        "decision": "deny",
+        "reason": "tool not registered",
+        "tool": "forbidden",
+    }
+    assert snapshot.values["pending_review"] is None
+
+
+def test_settings_require_secret_outside_dev(monkeypatch) -> None:
+    monkeypatch.delenv("INTERNAL_JWT_SECRET", raising=False)
+    monkeypatch.delenv("ALLOW_DEV_DEFAULTS", raising=False)
+    with pytest.raises(RuntimeError):
+        Settings.from_env()

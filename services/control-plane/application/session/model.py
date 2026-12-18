@@ -6,7 +6,7 @@ from uuid import UUID
 
 from sextans_common import Uuid7
 
-LOOPS = ("molecule", "formulation", "material")
+STAGES = ("molecule", "formulation", "material")
 STATUSES = ("initializing", "initializing_failed", "active", "archived")
 MESSAGE_ROLES = ("user", "assistant", "tool", "system")
 
@@ -36,7 +36,7 @@ class Session:
     id: UUID
     tenant_id: UUID
     user_id: UUID
-    loop: str
+    stage: str
     title: str | None
     status: str
     depth: int
@@ -52,18 +52,18 @@ class Session:
         *,
         tenant_id: UUID,
         user_id: UUID,
-        loop: str,
+        stage: str,
         title: str | None,
         now: datetime,
     ) -> Session:
-        if loop not in LOOPS:
-            raise InvalidSessionInput(f"unknown loop: {loop}")
+        if stage not in STAGES:
+            raise InvalidSessionInput(f"unknown stage: {stage}")
         clean_title = (title or "").strip() or "新会话"
         return cls(
             id=Uuid7.new(),
             tenant_id=tenant_id,
             user_id=user_id,
-            loop=loop,
+            stage=stage,
             title=clean_title,
             status="active",
             depth=0,
@@ -87,6 +87,7 @@ class Message:
     created_at: datetime
     artifact_refs: list[str] | None = None
     skill_activations: list[dict] | None = None
+    event_id: str | None = None
 
     def __post_init__(self) -> None:
         if self.role not in MESSAGE_ROLES:
