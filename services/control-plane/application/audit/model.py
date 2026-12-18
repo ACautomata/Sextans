@@ -37,6 +37,12 @@ class AuditAction(StrEnum):
     HANDOFF_DRAFT_CREATED = "handoff.draft_created"
     HANDOFF_CONFIRMED = "handoff.confirmed"
     TOOL_CALL_REVIEWED = "tool_call.reviewed"
+    ARTIFACT_CREATED = "artifact.created"
+    ARTIFACT_CONFIRMED = "artifact.confirmed"
+    ARTIFACT_EDITED = "artifact.edited"
+    ARTIFACT_REJECTED = "artifact.rejected"
+    SKILL_ACTIVATED = "skill.activated"
+    SKILL_DEACTIVATED = "skill.deactivated"
     PERMISSION_DENIED = "permission.denied"
     ADMIN_AUDIT_VIEWED = "admin.audit_viewed"
 

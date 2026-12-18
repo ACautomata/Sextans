@@ -10,6 +10,7 @@ members = [
     "sextans-control-plane",
     "sextans-llm-provider",
     "sextans-mcp-compound-library",
+    "sextans-mcp-molecule-properties",
     "sextans-workspace",
 ]
 
@@ -1551,6 +1552,7 @@ dependencies = [
     { name = "langgraph-checkpoint-postgres" },
     { name = "psycopg", extra = ["binary", "pool"] },
     { name = "pyjwt" },
+    { name = "pyyaml" },
     { name = "redis" },
     { name = "sextans-common" },
     { name = "sextans-contracts" },
@@ -1568,6 +1570,7 @@ requires-dist = [
     { name = "langgraph-checkpoint-postgres", specifier = ">=2.0,<4" },
     { name = "psycopg", extras = ["binary", "pool"], specifier = ">=3.2,<4" },
     { name = "pyjwt", specifier = ">=2.9,<3" },
+    { name = "pyyaml", specifier = ">=6,<7" },
     { name = "redis", specifier = ">=5.2,<7" },
     { name = "sextans-common", editable = "packages/common" },
     { name = "sextans-contracts", editable = "packages/contracts" },
@@ -1661,6 +1664,25 @@ requires-dist = [
     { name = "fastmcp", specifier = ">=4.2,<5" },
     { name = "openpyxl", specifier = ">=3.1,<4" },
     { name = "psycopg", extras = ["binary", "pool"], specifier = ">=3.2,<4" },
+    { name = "sextans-common", editable = "packages/common" },
+    { name = "sextans-contracts", editable = "packages/contracts" },
+    { name = "uvicorn", specifier = ">=0.34,<1" },
+]
+
+[[package]]
+name = "sextans-mcp-molecule-properties"
+version = "0.1.0"
+source = { editable = "services/mcp/molecule-properties" }
+dependencies = [
+    { name = "fastmcp" },
+    { name = "sextans-common" },
+    { name = "sextans-contracts" },
+    { name = "uvicorn" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "fastmcp", specifier = ">=4.2,<5" },
     { name = "sextans-common", editable = "packages/common" },
     { name = "sextans-contracts", editable = "packages/contracts" },
     { name = "uvicorn", specifier = ">=0.34,<1" },

@@ -24,6 +24,14 @@ urlpatterns = [
         views.InterruptResumeView.as_view(),
     ),
     path("api/sessions/<uuid:session_id>/stop", views.SessionStopView.as_view()),
+    path(
+        "api/sessions/<uuid:session_id>/artifacts",
+        views.SessionArtifactListView.as_view(),
+    ),
+    path(
+        "api/sessions/<uuid:session_id>/artifacts/<uuid:artifact_id>",
+        views.SessionArtifactDetailView.as_view(),
+    ),
     path("api/sessions/<uuid:session_id>/events", views.SessionEventsView.as_view()),
     path("api/admin/audit-logs", views.AdminAuditLogListView.as_view()),
 ]

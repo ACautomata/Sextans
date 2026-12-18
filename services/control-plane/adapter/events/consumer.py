@@ -8,14 +8,17 @@ from typing import Any
 from uuid import UUID
 
 import redis
+from application.artifact.use_case import RecordArtifact
 from application.audit.recorder import AuditEntry, AuditRecorder, LoggingAuditRecorder
 from application.session.use_case import (
     RecordAssistantMessage,
     RecordSessionStatus,
+    RecordSkillActivation,
     RecordToolCall,
 )
 from django.conf import settings
 from sextans_contracts import (
+    ArtifactCreatedData,
     ErrorEventData,
     InterruptAction,
     InterruptRequestedData,
@@ -23,6 +26,7 @@ from sextans_contracts import (
     ReviewDecision,
     ReviewDecisionData,
     SessionStatusData,
+    SkillActivationData,
     SSEEvent,
     SSEEventType,
     ToolCallCompletedData,
@@ -30,6 +34,7 @@ from sextans_contracts import (
     ToolCallStatus,
 )
 
+from adapter.db.artifact_repository import DjangoArtifactRepository
 from adapter.db.repositories import DjangoSessionRepository
 
 logger = logging.getLogger(__name__)
@@ -54,6 +59,8 @@ class EventConsumer:
         audit: AuditRecorder | None = None,
         tool_calls: RecordToolCall | None = None,
         status: RecordSessionStatus | None = None,
+        artifacts: RecordArtifact | None = None,
+        skill_activations: RecordSkillActivation | None = None,
         claim_idle_ms: int | None = None,
     ) -> None:
         self._redis = client or redis.Redis.from_url(
@@ -65,6 +72,10 @@ class EventConsumer:
         self._audit = audit or LoggingAuditRecorder()
         self._tool_calls = tool_calls or RecordToolCall(DjangoSessionRepository())
         self._status = status or RecordSessionStatus(DjangoSessionRepository())
+        self._artifacts = artifacts or RecordArtifact(DjangoArtifactRepository())
+        self._skill_activations = skill_activations or RecordSkillActivation(
+            DjangoSessionRepository()
+        )
         self._claim_idle_ms = (
             claim_idle_ms if claim_idle_ms is not None else settings.EVENT_CLAIM_IDLE_MS
         )
@@ -95,6 +106,9 @@ class EventConsumer:
             SSEEventType.TOOL_CALL_COMPLETED: self._handle_tool_call_completed,
             SSEEventType.INTERRUPT_REQUESTED: self._handle_interrupt_requested,
             SSEEventType.INTERRUPT_RESOLVED: self._handle_interrupt_resolved,
+            SSEEventType.ARTIFACT_CREATED: self._handle_artifact_created,
+            SSEEventType.SKILL_ACTIVATED: self._handle_skill_activation,
+            SSEEventType.SKILL_DEACTIVATED: self._handle_skill_activation,
         }
         handler = handlers.get(event.type)
         if handler is not None:
@@ -259,6 +273,60 @@ class EventConsumer:
                         }
                         for item in data.decisions
                     ],
+                },
+            )
+        )
+
+    def _handle_artifact_created(self, event: SSEEvent) -> None:
+        data = ArtifactCreatedData.model_validate(event.data)
+        tenant_id = UUID(data.tenant_id)
+        artifact = self._artifacts.execute(
+            tenant_id=tenant_id,
+            session_id=UUID(event.session_id),
+            artifact_id=UUID(data.artifact_id),
+            artifact_type=data.artifact_type.value,
+            title=data.title,
+            summary=data.summary,
+            payload=data.payload,
+        )
+        self._audit.record(
+            AuditEntry(
+                tenant_id=tenant_id,
+                action="artifact.created",
+                resource_type="artifact",
+                resource_id=artifact.id,
+                outcome="success",
+                detail={
+                    "session_id": event.session_id,
+                    "artifact_type": artifact.artifact_type,
+                    "title": artifact.title,
+                    "tool_call_id": data.tool_call_id,
+                },
+            )
+        )
+
+    def _handle_skill_activation(self, event: SSEEvent) -> None:
+        data = SkillActivationData.model_validate(event.data)
+        tenant_id = UUID(data.tenant_id)
+        self._skill_activations.execute(
+            tenant_id,
+            UUID(event.session_id),
+            event.id,
+            data.skill_id,
+            data.name,
+            data.action,
+        )
+        self._audit.record(
+            AuditEntry(
+                tenant_id=tenant_id,
+                action=f"skill.{data.action}",
+                resource_type="session",
+                resource_id=event.session_id,
+                outcome="success",
+                detail={
+                    "skill_id": data.skill_id,
+                    "name": data.name,
+                    "active_skills": data.active_skills,
                 },
             )
         )

@@ -15,12 +15,28 @@ export const STAGE_COLORS: Record<string, string> = {
 };
 
 export const CAPABILITY_LABELS: Record<string, string> = {
+  molecule_screening: "分子筛查",
+  formulation_screening: "配方筛查",
+  literature_search: "文献检索",
+  material_writing: "实验材料撰写",
   "molecule-screening": "分子筛查",
   "literature-evidence": "文献检索",
   "formulation-screening": "配方筛查",
   "formulation-rules": "配方规则校验",
   "experiment-writing": "实验材料撰写",
   "experiment-templates": "实验模板",
+};
+
+export const PROPERTY_LABELS: Record<string, string> = {
+  molecular_weight: "分子量",
+  homo_ev: "HOMO",
+  lumo_ev: "LUMO",
+  logp: "logP",
+  tpsa: "TPSA",
+  hbd: "HBD",
+  hba: "HBA",
+  rotatable_bonds: "可旋转键",
+  heavy_atom_count: "重原子数",
 };
 
 export const SERVICE_LABELS: Record<string, string> = {
@@ -83,6 +99,10 @@ export function stageLabel(stage: string): string {
 
 export function capabilityLabel(id: string): string {
   return CAPABILITY_LABELS[id] ?? "领域能力";
+}
+
+export function propertyLabel(id: string): string {
+  return PROPERTY_LABELS[id] ?? id;
 }
 
 export function serviceLabel(id: string): string {
@@ -157,6 +177,14 @@ export function buildLineage(sessions: Session[]): LineageNode[] {
   return roots;
 }
 
+function activationAction(activation: unknown): string | null {
+  if (activation && typeof activation === "object") {
+    const action = (activation as Record<string, unknown>).action;
+    if (typeof action === "string") return action;
+  }
+  return null;
+}
+
 function activationId(activation: unknown): string | null {
   if (typeof activation === "string") return activation;
   if (activation && typeof activation === "object") {
@@ -170,14 +198,20 @@ function activationId(activation: unknown): string | null {
 }
 
 export function collectCapabilities(messages: Message[]): string[] {
-  const seen = new Set<string>();
+  const active: string[] = [];
   for (const message of messages) {
     for (const activation of message.skill_activations ?? []) {
       const id = activationId(activation);
-      if (id) seen.add(id);
+      if (!id) continue;
+      if (activationAction(activation) === "deactivated") {
+        const index = active.indexOf(id);
+        if (index >= 0) active.splice(index, 1);
+      } else if (!active.includes(id)) {
+        active.push(id);
+      }
     }
   }
-  return [...seen];
+  return active;
 }
 
 export function collectArtifactRefs(messages: Message[]): string[] {

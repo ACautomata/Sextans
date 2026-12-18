@@ -1,0 +1,246 @@
+{
+  "$defs": {
+    "ArtifactCard": {
+      "description": "Unified artifact envelope rendered by the workbench by artifact_type.",
+      "properties": {
+        "artifact_type": {
+          "$ref": "#/$defs/ArtifactType"
+        },
+        "payload": {
+          "additionalProperties": true,
+          "title": "Payload",
+          "type": "object"
+        },
+        "refs": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Refs",
+          "type": "array"
+        },
+        "schema_version": {
+          "default": "1",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "summary": {
+          "title": "Summary",
+          "type": "string"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        }
+      },
+      "required": [
+        "artifact_type",
+        "title",
+        "summary"
+      ],
+      "title": "ArtifactCard",
+      "type": "object"
+    },
+    "ArtifactType": {
+      "enum": [
+        "molecule_candidates",
+        "formulation_candidates",
+        "evidence_list",
+        "experiment_plan"
+      ],
+      "title": "ArtifactType",
+      "type": "string"
+    },
+    "ExcludedCandidate": {
+      "properties": {
+        "molecule_id": {
+          "title": "Molecule Id",
+          "type": "string"
+        },
+        "reason": {
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "molecule_id",
+        "reason"
+      ],
+      "title": "ExcludedCandidate",
+      "type": "object"
+    },
+    "NumericRange": {
+      "additionalProperties": false,
+      "properties": {
+        "max": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max"
+        },
+        "min": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Min"
+        }
+      },
+      "title": "NumericRange",
+      "type": "object"
+    },
+    "RankCriteria": {
+      "additionalProperties": false,
+      "description": "Weighted ranking criteria: positive weight prefers higher values, negative prefers lower.",
+      "properties": {
+        "ranges": {
+          "additionalProperties": {
+            "$ref": "#/$defs/NumericRange"
+          },
+          "title": "Ranges",
+          "type": "object"
+        },
+        "top_k": {
+          "default": 10,
+          "maximum": 100,
+          "minimum": 1,
+          "title": "Top K",
+          "type": "integer"
+        },
+        "weights": {
+          "additionalProperties": {
+            "type": "number"
+          },
+          "minProperties": 1,
+          "title": "Weights",
+          "type": "object"
+        }
+      },
+      "required": [
+        "weights"
+      ],
+      "title": "RankCriteria",
+      "type": "object"
+    },
+    "RankedCandidate": {
+      "properties": {
+        "molecule_id": {
+          "title": "Molecule Id",
+          "type": "string"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Name"
+        },
+        "properties": {
+          "additionalProperties": {
+            "type": "number"
+          },
+          "title": "Properties",
+          "type": "object"
+        },
+        "rank": {
+          "title": "Rank",
+          "type": "integer"
+        },
+        "rationale": {
+          "title": "Rationale",
+          "type": "string"
+        },
+        "score": {
+          "title": "Score",
+          "type": "number"
+        },
+        "smiles": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Smiles"
+        }
+      },
+      "required": [
+        "rank",
+        "molecule_id",
+        "score",
+        "rationale"
+      ],
+      "title": "RankedCandidate",
+      "type": "object"
+    }
+  },
+  "properties": {
+    "artifact_card": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ArtifactCard"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "criteria": {
+      "$ref": "#/$defs/RankCriteria"
+    },
+    "excluded": {
+      "items": {
+        "$ref": "#/$defs/ExcludedCandidate"
+      },
+      "title": "Excluded",
+      "type": "array"
+    },
+    "ok": {
+      "const": true,
+      "default": true,
+      "title": "Ok",
+      "type": "boolean"
+    },
+    "ranked": {
+      "items": {
+        "$ref": "#/$defs/RankedCandidate"
+      },
+      "title": "Ranked",
+      "type": "array"
+    },
+    "schema_version": {
+      "default": "1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "summary": {
+      "title": "Summary",
+      "type": "string"
+    }
+  },
+  "required": [
+    "criteria",
+    "summary"
+  ],
+  "title": "RankCandidatesOutput",
+  "type": "object"
+}

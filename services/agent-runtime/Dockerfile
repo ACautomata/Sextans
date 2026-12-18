@@ -14,6 +14,7 @@ COPY packages ./packages
 COPY services/agent-runtime ./services/agent-runtime
 COPY services/control-plane/pyproject.toml ./services/control-plane/pyproject.toml
 COPY services/mcp/compound-library/pyproject.toml ./services/mcp/compound-library/pyproject.toml
+COPY services/mcp/molecule-properties/pyproject.toml ./services/mcp/molecule-properties/pyproject.toml
 
 RUN uv sync --frozen --no-dev --package sextans-agent-runtime
 

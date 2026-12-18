@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 
+from application.artifact.model import ArtifactNotFound, InvalidArtifactInput
 from application.audit.model import AuditForbidden
 from application.identity.model import AccountLocked, InvalidCredentials
 from application.session.model import (
@@ -60,7 +61,11 @@ class ApiExceptionHandler:
             return ApiErrorResponse.build(
                 ErrorCode.CONFLICT, "interrupt not pending", status.HTTP_409_CONFLICT, request
             )
-        if isinstance(exc, InvalidSessionInput):
+        if isinstance(exc, ArtifactNotFound):
+            return ApiErrorResponse.build(
+                ErrorCode.NOT_FOUND, "artifact not found", status.HTTP_404_NOT_FOUND, request
+            )
+        if isinstance(exc, (InvalidSessionInput, InvalidArtifactInput)):
             return ApiErrorResponse.build(
                 ErrorCode.INVALID_INPUT, str(exc), status.HTTP_400_BAD_REQUEST, request
             )

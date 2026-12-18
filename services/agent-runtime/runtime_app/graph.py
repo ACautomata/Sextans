@@ -10,7 +10,7 @@ from typing import Annotated, Any, TypedDict
 from uuid import UUID
 
 from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.messages import AnyMessage, ToolMessage
+from langchain_core.messages import AnyMessage, SystemMessage, ToolMessage
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 from langgraph.types import interrupt
@@ -26,12 +26,15 @@ from sextans_contracts import (
     ToolCallStatus,
 )
 
+from runtime_app.artifacts import ArtifactPublisher
 from runtime_app.events import EventWriter, NullEventWriter
 from runtime_app.gate.model import GateReviewItem, PendingGate
 from runtime_app.review.model import ReviewContext, ReviewRequest
 from runtime_app.review.policy import ReviewPolicy
 from runtime_app.review.rules import DeterministicReviewRules
+from runtime_app.skills.activation import SkillActivationTools
 from runtime_app.skills.catalog import ToolCatalog
+from runtime_app.skills.prompt import AgentPromptBuilder
 from runtime_app.skills.registry import SkillRegistry
 from runtime_app.tools import ToolContext, ToolInvoker
 
@@ -42,7 +45,9 @@ class AgentState(TypedDict, total=False):
     stage: str
     tenant_id: str
     user_id: str
+    available_skills: list[str]
     active_skills: list[str]
+    artifacts: list[str]
     review_mode: str
     pending_review: dict[str, Any] | None
     pending_gate: dict[str, Any] | None
@@ -81,9 +86,13 @@ class ReActGraph:
         )
         self._events: EventWriter = events or NullEventWriter()
         self._tool_timeout_seconds = tool_timeout_seconds
+        self._skill_tools = SkillActivationTools(self._skills)
+        self._prompt = AgentPromptBuilder(self._skills)
+        self._artifacts = ArtifactPublisher()
 
     async def _agent_node(self, state: AgentState) -> dict[str, Any]:
-        response = await self._llm.ainvoke(state["messages"])
+        prompt = SystemMessage(content=self._prompt.build(state))
+        response = await self._llm.ainvoke([prompt, *state["messages"]])
         return {"messages": [response]}
 
     async def _emit(
@@ -116,12 +125,30 @@ class ReActGraph:
         now = datetime.now(UTC)
         context = self._review_context(state, now)
         decisions: list[dict[str, Any]] = []
+        reviewed_calls = 0
         for call in calls:
             request = ReviewRequest(
                 tool_call_id=str(call.get("id") or ""),
                 tool_name=call["name"],
                 args=dict(call.get("args") or {}),
             )
+            if self._skill_tools.handles(request.tool_name):
+                decisions.append(
+                    {
+                        "tool_call_id": request.tool_call_id,
+                        "tool_name": request.tool_name,
+                        "mcp_server": "runtime",
+                        "args": request.args,
+                        "review_result": ReviewDecision.ALLOW.value,
+                        "decision": ReviewDecision.ALLOW.value,
+                        "reason": "内置能力切换工具",
+                        "rule": "builtin_tool",
+                        "code": None,
+                        "review_mode": context.review_mode,
+                    }
+                )
+                continue
+            reviewed_calls += 1
             outcome = await self._policy.review(request, context)
             mcp_server = self._catalog.mcp_server_for(request.tool_name)
             decisions.append(
@@ -154,7 +181,7 @@ class ReActGraph:
             "pending_review": {"decisions": decisions},
             "tool_call_times": [
                 *state.get("tool_call_times", []),
-                *[now.isoformat() for _ in calls],
+                *[now.isoformat() for _ in range(reviewed_calls)],
             ],
         }
         escalated = [
@@ -283,12 +310,39 @@ class ReActGraph:
     async def _tools_node(self, state: AgentState) -> dict[str, Any]:
         decisions = (state.get("pending_review") or {}).get("decisions", [])
         results: list[ToolMessage] = []
+        active_skills = list(state.get("active_skills", []))
+        artifacts = list(state.get("artifacts", []))
         for decision in decisions:
             if decision["decision"] != ReviewDecision.ALLOW.value:
                 results.append(self._denied_tool_message(decision))
                 continue
-            results.append(await self._execute_tool(state, decision))
-        return {"messages": results, "pending_review": None}
+            if self._skill_tools.handles(decision["tool_name"]):
+                outcome = self._skill_tools.execute(
+                    decision["tool_name"], decision["args"], active_skills
+                )
+                active_skills = outcome.active_skills
+                if outcome.event is not None and outcome.event_type is not None:
+                    event_data = outcome.event.model_dump(mode="json")
+                    event_data["tenant_id"] = str(state.get("tenant_id", ""))
+                    await self._emit(state, outcome.event_type, event_data)
+                results.append(
+                    ToolMessage(
+                        content=json.dumps(outcome.payload, ensure_ascii=False),
+                        tool_call_id=decision["tool_call_id"],
+                        name=decision["tool_name"],
+                    )
+                )
+                continue
+            message, artifact_id = await self._execute_tool(state, decision)
+            results.append(message)
+            if artifact_id is not None:
+                artifacts.append(artifact_id)
+        return {
+            "messages": results,
+            "pending_review": None,
+            "active_skills": active_skills,
+            "artifacts": artifacts,
+        }
 
     def _denied_tool_message(self, decision: dict[str, Any]) -> ToolMessage:
         payload = {
@@ -313,7 +367,9 @@ class ReActGraph:
             name=decision["tool_name"],
         )
 
-    async def _execute_tool(self, state: AgentState, decision: dict[str, Any]) -> ToolMessage:
+    async def _execute_tool(
+        self, state: AgentState, decision: dict[str, Any]
+    ) -> tuple[ToolMessage, str | None]:
         review_result = ReviewDecision(decision["review_result"])
         await self._emit(
             state,
@@ -376,6 +432,16 @@ class ReActGraph:
                 "details": {"detail": str(exc)},
             }
             payload = {"ok": False, "error": error}
+        published_artifact_id: str | None = None
+        if status == ToolCallStatus.SUCCESS and isinstance(payload, dict):
+            published = self._artifacts.publish(
+                payload,
+                tenant_id=str(state.get("tenant_id", "")),
+                tool_call_id=decision["tool_call_id"],
+            )
+            payload = published.payload
+            if published.event is not None:
+                published_artifact_id = published.event.artifact_id
         duration_ms = int((time.monotonic() - started) * 1000)
         await self._emit(
             state,
@@ -391,10 +457,19 @@ class ReActGraph:
                 review_result=review_result,
             ).model_dump(mode="json"),
         )
-        return ToolMessage(
-            content=json.dumps(payload, ensure_ascii=False, default=str),
-            tool_call_id=decision["tool_call_id"],
-            name=decision["tool_name"],
+        if published_artifact_id is not None:
+            await self._emit(
+                state,
+                SSEEventType.ARTIFACT_CREATED,
+                published.event.model_dump(mode="json"),
+            )
+        return (
+            ToolMessage(
+                content=json.dumps(payload, ensure_ascii=False, default=str),
+                tool_call_id=decision["tool_call_id"],
+                name=decision["tool_name"],
+            ),
+            published_artifact_id,
         )
 
     @staticmethod

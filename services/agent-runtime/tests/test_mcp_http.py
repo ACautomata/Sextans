@@ -200,4 +200,4 @@ def test_runtime_application_builds_compound_mcp_registry_from_settings(monkeypa
     monkeypatch.setenv("MCP_COMPOUND_URL", "http://compound-library:8002/mcp")
     application = RuntimeApplication()
     registry = application.build_mcp_registry(ToolCatalog.default())
-    assert registry.server_names == ("compound",)
+    assert {"compound", "properties"} <= set(registry.server_names)

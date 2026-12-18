@@ -1,8 +1,9 @@
 import { Fragment } from "react";
-import type { InterruptAction, Message } from "@sextans/api-client";
+import type { Artifact, ArtifactAction, InterruptAction, Message } from "@sextans/api-client";
 import { messageText, type PendingInterrupt, type ReviewRecord } from "../stream";
 import { ConfirmCard } from "./ConfirmCard";
-import { AssistantReply, SystemNote, UserInstructionBlock } from "./message-elements";
+import { ArtifactCard, AssistantReply, SystemNote, UserInstructionBlock } from "./message-elements";
+import { MoleculeCandidatesCard } from "./MoleculeCandidatesCard";
 import { hasQueryRecord, QueryRecordCard } from "./QueryRecordCard";
 import { ReviewBar } from "./ReviewBar";
 
@@ -14,6 +15,9 @@ export function MessageStream({
   pendingInterrupt = null,
   onResolveInterrupt,
   resolving = false,
+  artifacts = [],
+  onDecideArtifact,
+  decidingId = null,
 }: {
   messages: Message[];
   streamingText: string | null;
@@ -22,6 +26,13 @@ export function MessageStream({
   pendingInterrupt?: PendingInterrupt | null;
   onResolveInterrupt?: (action: InterruptAction, args?: Record<string, unknown>) => void;
   resolving?: boolean;
+  artifacts?: Artifact[];
+  onDecideArtifact?: (
+    artifact: Artifact,
+    action: ArtifactAction,
+    payload?: Record<string, unknown>,
+  ) => void;
+  decidingId?: string | null;
 }) {
   const empty =
     messages.length === 0 &&
@@ -46,6 +57,25 @@ export function MessageStream({
         }
         return <SystemNote key={message.id}>{text}</SystemNote>;
       })}
+      {artifacts.map((artifact) =>
+        artifact.artifact_type === "molecule_candidates" ? (
+          <MoleculeCandidatesCard
+            key={artifact.id}
+            artifact={artifact}
+            busy={decidingId === artifact.id}
+            onDecide={(action, payload) => onDecideArtifact?.(artifact, action, payload)}
+          />
+        ) : (
+          <ArtifactCard
+            key={artifact.id}
+            kind={artifact.artifact_type}
+            title={artifact.title}
+            status={artifact.status}
+          >
+            <p>{artifact.summary}</p>
+          </ArtifactCard>
+        ),
+      )}
       {reviews.map((review) => (
         <Fragment key={review.toolCallId}>
           <ReviewBar review={review} />

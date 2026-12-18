@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 from uuid import UUID
 
 import redis
+from application.artifact.use_case import DecideArtifact, ListArtifacts
 from application.audit.model import AUDIT_OUTCOMES, AuditAction, AuditQuery
 from application.audit.use_case import ListAuditLogs
 from application.identity.oidc import (
@@ -38,6 +39,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 from sextans_contracts import ErrorCode
 
+from adapter.db.artifact_repository import DjangoArtifactRepository
 from adapter.db.repositories import (
     DjangoAuditRepository,
     DjangoPasswordHasher,
@@ -374,6 +376,36 @@ class SessionEventsView(APIView):
         response["Cache-Control"] = "no-cache"
         response["X-Accel-Buffering"] = "no"
         return response
+
+
+class SessionArtifactListView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, session_id: UUID):
+        artifacts = ListArtifacts(
+            DjangoSessionRepository(),
+            DjangoArtifactRepository(),
+            audit=RequestAudit.recorder_of(request),
+        ).execute(request.user, session_id)
+        return Response({"artifacts": [ApiSerializer.artifact(a) for a in artifacts]})
+
+
+class SessionArtifactDetailView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def patch(self, request, session_id: UUID, artifact_id: UUID):
+        action = request.data.get("action")
+        payload = request.data.get("payload")
+        if not isinstance(action, str):
+            return ApiErrorResponse.build(
+                ErrorCode.INVALID_INPUT, "action is required", 400, request
+            )
+        artifact = DecideArtifact(
+            DjangoSessionRepository(),
+            DjangoArtifactRepository(),
+            audit=RequestAudit.recorder_of(request),
+        ).execute(request.user, session_id, artifact_id, action, payload)
+        return Response({"artifact": ApiSerializer.artifact(artifact)})
 
 
 class AdminAuditLogListView(APIView):

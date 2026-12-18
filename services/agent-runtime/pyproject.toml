@@ -16,6 +16,7 @@ dependencies = [
     "sextans-llm-provider",
     "jsonschema>=4.26.0",
     "fastmcp>=4.2,<5",
+    "pyyaml>=6,<7",
 ]
 
 [build-system]
