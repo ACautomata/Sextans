@@ -1,0 +1,48 @@
+{
+  "$defs": {
+    "ReviewDecision": {
+      "enum": [
+        "allow",
+        "escalate",
+        "deny"
+      ],
+      "title": "ReviewDecision",
+      "type": "string"
+    }
+  },
+  "properties": {
+    "input": {
+      "additionalProperties": true,
+      "title": "Input",
+      "type": "object"
+    },
+    "mcp_server": {
+      "title": "Mcp Server",
+      "type": "string"
+    },
+    "review_result": {
+      "$ref": "#/$defs/ReviewDecision"
+    },
+    "tenant_id": {
+      "title": "Tenant Id",
+      "type": "string"
+    },
+    "tool_call_id": {
+      "title": "Tool Call Id",
+      "type": "string"
+    },
+    "tool_name": {
+      "title": "Tool Name",
+      "type": "string"
+    }
+  },
+  "required": [
+    "tenant_id",
+    "tool_call_id",
+    "tool_name",
+    "mcp_server",
+    "review_result"
+  ],
+  "title": "ToolCallStartedData",
+  "type": "object"
+}

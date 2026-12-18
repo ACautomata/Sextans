@@ -4,7 +4,7 @@ from datetime import datetime
 from uuid import UUID
 
 from application.identity.model import Tenant, User
-from application.session.model import Message, Session
+from application.session.model import Message, Session, ToolCall
 from django.contrib.auth.hashers import check_password
 from django.db import IntegrityError, transaction
 from django.db.models import Max
@@ -13,6 +13,7 @@ from adapter.db.identity.models import Tenant as TenantRow
 from adapter.db.identity.models import User as UserRow
 from adapter.db.session.models import Message as MessageRow
 from adapter.db.session.models import Session as SessionRow
+from adapter.db.session.models import ToolCall as ToolCallRow
 
 
 class DjangoUserRepository:
@@ -84,6 +85,27 @@ class DjangoSessionRepository:
             last_message_at=row.last_message_at,
             parent_session_id=row.parent_session_id,
             handoff_id=row.handoff_id,
+            review_mode=row.review_mode,
+        )
+
+    @staticmethod
+    def _tool_call_from_row(row: ToolCallRow) -> ToolCall:
+        return ToolCall(
+            id=row.id,
+            tenant_id=row.tenant_id,
+            session_id=row.session_id,
+            tool_call_id=row.tool_call_id,
+            mcp_server=row.mcp_server,
+            tool_name=row.tool_name,
+            input=row.input or {},
+            status=row.status,
+            created_at=row.created_at,
+            message_id=row.message_id,
+            output=row.output,
+            error=row.error,
+            duration_ms=row.duration_ms,
+            review_result=row.review_result,
+            review_reason=row.review_reason,
         )
 
 
@@ -112,6 +134,7 @@ class DjangoSessionRepository:
             parent_session_id=session.parent_session_id,
             handoff_id=session.handoff_id,
             status=session.status,
+            review_mode=session.review_mode,
             depth=session.depth,
             created_at=session.created_at,
             updated_at=session.updated_at,
@@ -193,3 +216,134 @@ class DjangoSessionRepository:
             .order_by("seq")
         )
         return [self._message_from_row(row) for row in rows]
+
+    def set_review_mode(
+        self, tenant_id: UUID, session_id: UUID, mode: str, now: datetime
+    ) -> Session:
+        with transaction.atomic(using="session"):
+            row = (
+                SessionRow.objects.using("session")
+                .select_for_update()
+                .get(tenant_id=tenant_id, id=session_id)
+            )
+            row.review_mode = mode
+            row.updated_at = now
+            row.save(using="session", update_fields=["review_mode", "updated_at"])
+        return self._session_from_row(row)
+
+    def record_tool_call_review(
+        self,
+        *,
+        tenant_id: UUID,
+        session_id: UUID,
+        tool_call_id: str,
+        tool_name: str,
+        mcp_server: str,
+        input: dict,
+        decision: str,
+        reason: str,
+        now: datetime,
+    ) -> ToolCall:
+        denied = decision == "deny"
+        row, _created = ToolCallRow.objects.using("session").update_or_create(
+            session_id=session_id,
+            tool_call_id=tool_call_id,
+            defaults={
+                "tenant_id": tenant_id,
+                "tool_name": tool_name,
+                "mcp_server": mcp_server,
+                "input": input,
+                "review_result": decision,
+                "review_reason": reason,
+                "status": "error" if denied else "pending",
+                "error": {"code": "REVIEW_DENIED", "message": reason} if denied else None,
+            },
+            create_defaults={
+                "tenant_id": tenant_id,
+                "tool_name": tool_name,
+                "mcp_server": mcp_server,
+                "input": input,
+                "review_result": decision,
+                "review_reason": reason,
+                "status": "error" if denied else "pending",
+                "error": {"code": "REVIEW_DENIED", "message": reason} if denied else None,
+                "created_at": now,
+            },
+        )
+        return self._tool_call_from_row(row)
+
+    def record_tool_call_started(
+        self,
+        *,
+        tenant_id: UUID,
+        session_id: UUID,
+        tool_call_id: str,
+        tool_name: str,
+        mcp_server: str,
+        input: dict,
+        review_result: str,
+        now: datetime,
+    ) -> ToolCall:
+        row, _created = ToolCallRow.objects.using("session").update_or_create(
+            session_id=session_id,
+            tool_call_id=tool_call_id,
+            defaults={
+                "tenant_id": tenant_id,
+                "tool_name": tool_name,
+                "mcp_server": mcp_server,
+                "input": input,
+                "review_result": review_result,
+                "status": "pending",
+            },
+            create_defaults={
+                "tenant_id": tenant_id,
+                "tool_name": tool_name,
+                "mcp_server": mcp_server,
+                "input": input,
+                "review_result": review_result,
+                "status": "pending",
+                "created_at": now,
+            },
+        )
+        return self._tool_call_from_row(row)
+
+    def record_tool_call_completed(
+        self,
+        *,
+        tenant_id: UUID,
+        session_id: UUID,
+        tool_call_id: str,
+        tool_name: str,
+        status: str,
+        output: object,
+        error: dict | None,
+        duration_ms: int,
+        review_result: str,
+        now: datetime,
+    ) -> ToolCall:
+        row, _created = ToolCallRow.objects.using("session").update_or_create(
+            session_id=session_id,
+            tool_call_id=tool_call_id,
+            defaults={
+                "tenant_id": tenant_id,
+                "tool_name": tool_name,
+                "status": status,
+                "output": output,
+                "error": error,
+                "duration_ms": duration_ms,
+                "review_result": review_result,
+            },
+            create_defaults={
+                "tenant_id": tenant_id,
+                "tool_name": tool_name,
+                "mcp_server": "unknown",
+                "input": {},
+                "status": status,
+                "output": output,
+                "error": error,
+                "duration_ms": duration_ms,
+                "review_result": review_result,
+                "created_at": now,
+            },
+        )
+        return self._tool_call_from_row(row)

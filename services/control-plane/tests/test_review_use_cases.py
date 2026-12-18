@@ -1,0 +1,362 @@
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from uuid import UUID, uuid4
+
+import pytest
+from application.identity.model import User
+from application.session.model import (
+    InvalidSessionInput,
+    Message,
+    Session,
+    SessionForbidden,
+    SessionNotWritable,
+    ToolCall,
+)
+from application.session.use_case import (
+    CreateSession,
+    RecordToolCall,
+    ResumeInterrupt,
+    SendMessage,
+    SetReviewMode,
+)
+from sextans_contracts import (
+    InterruptAction,
+    RuntimeResumeRequest,
+    RuntimeRunRequest,
+)
+
+NOW = datetime(2026, 1, 1, tzinfo=UTC)
+
+
+def make_user(role: str = "member", tenant_id: UUID | None = None) -> User:
+    return User(
+        id=uuid4(),
+        tenant_id=tenant_id or uuid4(),
+        username="demo",
+        role=role,
+        password_hash="hash",
+    )
+
+
+class InMemorySessions:
+    def __init__(self) -> None:
+        self.sessions: dict[UUID, Session] = {}
+        self.messages: list[Message] = []
+        self.tool_calls: dict[tuple[UUID, str], ToolCall] = {}
+
+    def add(self, session: Session) -> None:
+        self.sessions[session.id] = session
+
+    def get(self, tenant_id: UUID, session_id: UUID) -> Session | None:
+        session = self.sessions.get(session_id)
+        if session is None or session.tenant_id != tenant_id:
+            return None
+        return session
+
+    def list_for_user(self, tenant_id: UUID, user_id: UUID, include_all: bool) -> list[Session]:
+        return [
+            s
+            for s in self.sessions.values()
+            if s.tenant_id == tenant_id and (include_all or s.user_id == user_id)
+        ]
+
+    def append_message(
+        self, *, tenant_id, session_id, role, content, now, event_id=None
+    ) -> Message:
+        seq = max((m.seq for m in self.messages if m.session_id == session_id), default=0) + 1
+        message = Message(
+            id=uuid4(),
+            tenant_id=tenant_id,
+            session_id=session_id,
+            seq=seq,
+            role=role,
+            content=content,
+            created_at=now,
+            event_id=event_id,
+        )
+        self.messages.append(message)
+        return message
+
+    def list_messages(self, tenant_id: UUID, session_id: UUID) -> list[Message]:
+        return [m for m in self.messages if m.session_id == session_id]
+
+    def set_review_mode(
+        self, tenant_id: UUID, session_id: UUID, mode: str, now: datetime
+    ) -> Session:
+        session = self.sessions[session_id]
+        updated = Session(**{**session.__dict__, "review_mode": mode, "updated_at": now})
+        self.sessions[session_id] = updated
+        return updated
+
+    def record_tool_call_review(
+        self,
+        *,
+        tenant_id,
+        session_id,
+        tool_call_id,
+        tool_name,
+        mcp_server,
+        input,
+        decision,
+        reason,
+        now,
+    ) -> ToolCall:
+        key = (session_id, tool_call_id)
+        existing = self.tool_calls.get(key)
+        tool_call = ToolCall(
+            id=existing.id if existing else uuid4(),
+            tenant_id=tenant_id,
+            session_id=session_id,
+            tool_call_id=tool_call_id,
+            mcp_server=mcp_server,
+            tool_name=tool_name,
+            input=input,
+            status="error" if decision == "deny" else "pending",
+            created_at=existing.created_at if existing else now,
+            review_result=decision,
+            review_reason=reason,
+        )
+        self.tool_calls[key] = tool_call
+        return tool_call
+
+    def record_tool_call_started(
+        self,
+        *,
+        tenant_id,
+        session_id,
+        tool_call_id,
+        tool_name,
+        mcp_server,
+        input,
+        review_result,
+        now,
+    ) -> ToolCall:
+        key = (session_id, tool_call_id)
+        existing = self.tool_calls.get(key)
+        tool_call = ToolCall(
+            id=existing.id if existing else uuid4(),
+            tenant_id=tenant_id,
+            session_id=session_id,
+            tool_call_id=tool_call_id,
+            mcp_server=mcp_server,
+            tool_name=tool_name,
+            input=input,
+            status="pending",
+            created_at=existing.created_at if existing else now,
+            review_result=review_result,
+            review_reason=existing.review_reason if existing else None,
+        )
+        self.tool_calls[key] = tool_call
+        return tool_call
+
+    def record_tool_call_completed(
+        self,
+        *,
+        tenant_id,
+        session_id,
+        tool_call_id,
+        tool_name,
+        status,
+        output,
+        error,
+        duration_ms,
+        review_result,
+        now,
+    ) -> ToolCall:
+        key = (session_id, tool_call_id)
+        existing = self.tool_calls.get(key)
+        tool_call = ToolCall(
+            id=existing.id if existing else uuid4(),
+            tenant_id=tenant_id,
+            session_id=session_id,
+            tool_call_id=tool_call_id,
+            mcp_server=existing.mcp_server if existing else "unknown",
+            tool_name=tool_name,
+            input=existing.input if existing else {},
+            status=status,
+            created_at=existing.created_at if existing else now,
+            output=output,
+            error=error,
+            duration_ms=duration_ms,
+            review_result=review_result,
+            review_reason=existing.review_reason if existing else None,
+        )
+        self.tool_calls[key] = tool_call
+        return tool_call
+
+
+class FakeRuntime:
+    def __init__(self) -> None:
+        self.requests: list[RuntimeRunRequest] = []
+        self.resumes: list[tuple[RuntimeResumeRequest, str]] = []
+
+    def start_run(self, request: RuntimeRunRequest) -> str:
+        self.requests.append(request)
+        return "run-1"
+
+    def resume(self, request: RuntimeResumeRequest, idempotency_key: str) -> str:
+        self.resumes.append((request, idempotency_key))
+        return "run-2"
+
+
+def test_new_session_defaults_to_auto_review_mode() -> None:
+    repo = InMemorySessions()
+    session = CreateSession(repo).execute(make_user())
+    assert session.review_mode == "auto"
+
+
+def test_set_review_mode_toggles_and_persists() -> None:
+    repo = InMemorySessions()
+    user = make_user()
+    session = CreateSession(repo).execute(user)
+    updated = SetReviewMode(repo).execute(user, session.id, "manual")
+    assert updated.review_mode == "manual"
+    assert repo.get(user.tenant_id, session.id).review_mode == "manual"
+    back = SetReviewMode(repo).execute(user, session.id, "auto")
+    assert back.review_mode == "auto"
+
+
+def test_set_review_mode_validates_mode_role_and_status() -> None:
+    repo = InMemorySessions()
+    owner = make_user()
+    session = CreateSession(repo).execute(owner)
+    with pytest.raises(InvalidSessionInput):
+        SetReviewMode(repo).execute(owner, session.id, "turbo")
+    viewer = make_user(role="viewer", tenant_id=owner.tenant_id)
+    with pytest.raises(SessionForbidden):
+        SetReviewMode(repo).execute(viewer, session.id, "manual")
+    repo.sessions[session.id] = Session(**{**session.__dict__, "status": "archived"})
+    with pytest.raises(SessionNotWritable):
+        SetReviewMode(repo).execute(owner, session.id, "manual")
+
+
+def test_send_message_forwards_review_mode_to_runtime() -> None:
+    repo = InMemorySessions()
+    runtime = FakeRuntime()
+    user = make_user()
+    session = CreateSession(repo).execute(user)
+    SetReviewMode(repo).execute(user, session.id, "manual")
+    SendMessage(repo, runtime).execute(user, session.id, "hi", "req-1")
+    assert runtime.requests[0].review_mode.value == "manual"
+
+
+def test_resume_interrupt_forwards_idempotency_key_and_response() -> None:
+    repo = InMemorySessions()
+    runtime = FakeRuntime()
+    user = make_user()
+    session = CreateSession(repo).execute(user)
+    run_id = ResumeInterrupt(repo, runtime).execute(
+        user,
+        session.id,
+        "gate-1",
+        action="edit",
+        args={"top_k": 3},
+        idempotency_key="idem-1",
+        request_id="req-2",
+    )
+    assert run_id == "run-2"
+    request, key = runtime.resumes[0]
+    assert key == "idem-1"
+    assert request.interrupt_id == "gate-1"
+    assert request.idempotency_key == "idem-1"
+    assert request.response.action == InterruptAction.EDIT
+    assert request.response.args == {"top_k": 3}
+    assert request.tenant_id == user.tenant_id
+    assert request.user_id == user.id
+
+
+def test_resume_interrupt_validates_input_role_and_status() -> None:
+    repo = InMemorySessions()
+    runtime = FakeRuntime()
+    owner = make_user()
+    session = CreateSession(repo).execute(owner)
+    use_case = ResumeInterrupt(repo, runtime)
+
+    with pytest.raises(InvalidSessionInput):
+        use_case.execute(owner, session.id, "gate-1", "confirm", None, "", "req")
+    with pytest.raises(InvalidSessionInput):
+        use_case.execute(owner, session.id, "gate-1", "approve", None, "idem", "req")
+    with pytest.raises(InvalidSessionInput):
+        use_case.execute(owner, session.id, "gate-1", "edit", None, "idem", "req")
+    viewer = make_user(role="viewer", tenant_id=owner.tenant_id)
+    with pytest.raises(SessionForbidden):
+        use_case.execute(viewer, session.id, "gate-1", "confirm", None, "idem", "req")
+    repo.sessions[session.id] = Session(**{**session.__dict__, "status": "archived"})
+    with pytest.raises(SessionNotWritable):
+        use_case.execute(owner, session.id, "gate-1", "confirm", None, "idem", "req")
+
+
+def test_record_tool_call_use_case_upserts_review_and_completion() -> None:
+    repo = InMemorySessions()
+    user = make_user()
+    session = CreateSession(repo).execute(user)
+    use_case = RecordToolCall(repo)
+    reviewed = use_case.review_decided(
+        tenant_id=user.tenant_id,
+        session_id=session.id,
+        tool_call_id="call-1",
+        tool_name="search_compounds",
+        mcp_server="compound",
+        input={"query": "x"},
+        decision="escalate",
+        reason="需您确认",
+        now=NOW,
+    )
+    assert reviewed.review_result == "escalate"
+    started = use_case.started(
+        tenant_id=user.tenant_id,
+        session_id=session.id,
+        tool_call_id="call-1",
+        tool_name="search_compounds",
+        mcp_server="compound",
+        input={"query": "x", "top_k": 3},
+        review_result="escalate",
+        now=NOW,
+    )
+    assert started.id == reviewed.id
+    assert started.input == {"query": "x", "top_k": 3}
+    completed = use_case.completed(
+        tenant_id=user.tenant_id,
+        session_id=session.id,
+        tool_call_id="call-1",
+        tool_name="search_compounds",
+        status="success",
+        output={"ok": True},
+        error=None,
+        duration_ms=12,
+        review_result="escalate",
+        now=NOW,
+    )
+    assert completed.id == reviewed.id
+    assert completed.status == "success"
+    assert completed.output == {"ok": True}
+    assert completed.duration_ms == 12
+
+
+def test_tool_call_rejects_unknown_status_and_review_result() -> None:
+    with pytest.raises(InvalidSessionInput):
+        ToolCall(
+            id=uuid4(),
+            tenant_id=uuid4(),
+            session_id=uuid4(),
+            tool_call_id="c1",
+            mcp_server="compound",
+            tool_name="search_compounds",
+            input={},
+            status="running",
+            created_at=NOW,
+        )
+    with pytest.raises(InvalidSessionInput):
+        ToolCall(
+            id=uuid4(),
+            tenant_id=uuid4(),
+            session_id=uuid4(),
+            tool_call_id="c1",
+            mcp_server="compound",
+            tool_name="search_compounds",
+            input={},
+            status="pending",
+            created_at=NOW,
+            review_result="maybe",
+        )

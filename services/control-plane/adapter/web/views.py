@@ -10,7 +10,9 @@ from application.session.use_case import (
     GetSession,
     ListMessages,
     ListSessions,
+    ResumeInterrupt,
     SendMessage,
+    SetReviewMode,
     StreamSessionEvents,
 )
 from django.conf import settings
@@ -157,6 +159,49 @@ class MessageListCreateView(APIView):
             {"message": ApiSerializer.message(message), "run_id": run_id},
             status=status.HTTP_202_ACCEPTED,
         )
+
+
+class SessionReviewModeView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def patch(self, request, session_id: UUID):
+        mode = request.data.get("mode")
+        if not isinstance(mode, str):
+            return ApiErrorResponse.build(
+                ErrorCode.INVALID_INPUT, "mode is required", 400, request
+            )
+        session = SetReviewMode(DjangoSessionRepository()).execute(
+            request.user, session_id, mode
+        )
+        return Response({"session": ApiSerializer.session(session)})
+
+
+class InterruptResumeView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, session_id: UUID, interrupt_id: str):
+        idempotency_key = request.headers.get("Idempotency-Key")
+        if not idempotency_key:
+            return ApiErrorResponse.build(
+                ErrorCode.INVALID_INPUT, "Idempotency-Key header is required", 400, request
+            )
+        action = request.data.get("action")
+        args = request.data.get("args")
+        if not isinstance(action, str):
+            return ApiErrorResponse.build(
+                ErrorCode.INVALID_INPUT, "action is required", 400, request
+            )
+        use_case = ResumeInterrupt(DjangoSessionRepository(), HttpAgentRuntimeGateway())
+        run_id = use_case.execute(
+            request.user,
+            session_id,
+            interrupt_id,
+            action,
+            args,
+            idempotency_key,
+            request.request_id,
+        )
+        return Response({"run_id": run_id}, status=status.HTTP_202_ACCEPTED)
 
 
 class SessionEventsView(APIView):

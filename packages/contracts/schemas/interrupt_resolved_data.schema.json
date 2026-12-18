@@ -1,0 +1,109 @@
+{
+  "$defs": {
+    "InterruptAction": {
+      "enum": [
+        "confirm",
+        "edit",
+        "reject"
+      ],
+      "title": "InterruptAction",
+      "type": "string"
+    },
+    "ReviewDecision": {
+      "enum": [
+        "allow",
+        "escalate",
+        "deny"
+      ],
+      "title": "ReviewDecision",
+      "type": "string"
+    },
+    "ReviewDecisionData": {
+      "properties": {
+        "decision": {
+          "$ref": "#/$defs/ReviewDecision"
+        },
+        "input": {
+          "additionalProperties": true,
+          "title": "Input",
+          "type": "object"
+        },
+        "mcp_server": {
+          "title": "Mcp Server",
+          "type": "string"
+        },
+        "reason": {
+          "title": "Reason",
+          "type": "string"
+        },
+        "review_mode": {
+          "$ref": "#/$defs/ReviewMode",
+          "default": "auto"
+        },
+        "rule": {
+          "title": "Rule",
+          "type": "string"
+        },
+        "tenant_id": {
+          "title": "Tenant Id",
+          "type": "string"
+        },
+        "tool_call_id": {
+          "title": "Tool Call Id",
+          "type": "string"
+        },
+        "tool_name": {
+          "title": "Tool Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "tenant_id",
+        "tool_call_id",
+        "tool_name",
+        "mcp_server",
+        "decision",
+        "reason",
+        "rule"
+      ],
+      "title": "ReviewDecisionData",
+      "type": "object"
+    },
+    "ReviewMode": {
+      "enum": [
+        "auto",
+        "manual"
+      ],
+      "title": "ReviewMode",
+      "type": "string"
+    }
+  },
+  "properties": {
+    "action": {
+      "$ref": "#/$defs/InterruptAction"
+    },
+    "decisions": {
+      "items": {
+        "$ref": "#/$defs/ReviewDecisionData"
+      },
+      "title": "Decisions",
+      "type": "array"
+    },
+    "interrupt_id": {
+      "title": "Interrupt Id",
+      "type": "string"
+    },
+    "tenant_id": {
+      "title": "Tenant Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "tenant_id",
+    "interrupt_id",
+    "action",
+    "decisions"
+  ],
+  "title": "InterruptResolvedData",
+  "type": "object"
+}

@@ -6,20 +6,28 @@ from contextlib import asynccontextmanager
 from typing import Annotated, Any
 
 import psycopg
-from fastapi import Depends, FastAPI, HTTPException, Request, status
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, status
 from fastapi.responses import JSONResponse
+from langchain_core.messages import AIMessage
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 from sextans_common import Uuid7
-from sextans_contracts import RunAccepted, RuntimeRunRequest
+from sextans_contracts import RunAccepted, RuntimeResumeRequest, RuntimeRunRequest
 
-from runtime_app.auth import internal_token_verifier
+from runtime_app.auth import internal_token_verifier, resume_token_verifier
 from runtime_app.config import Settings
 from runtime_app.events import RedisEventWriter
+from runtime_app.gate.idempotency import InMemoryIdempotencyStore
+from runtime_app.gate.model import InterruptNotPending
 from runtime_app.graph import ReActGraph
-from runtime_app.llm import ScriptedChatModel
+from runtime_app.llm import ScriptedChatModel, ScriptedToolModel
+from runtime_app.review.classifier import LlmReviewClassifier, ScriptedReviewClassifier
+from runtime_app.review.policy import ReviewPolicy
+from runtime_app.review.rules import DeterministicReviewRules
 from runtime_app.runner import RunOrchestrator
+from runtime_app.skills.catalog import ToolCatalog
+from runtime_app.skills.registry import SkillRegistry
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +52,52 @@ class RuntimeApplication:
             status_code=status.HTTP_202_ACCEPTED,
             response_model=RunAccepted,
         )
+        self.app.add_api_route(
+            "/internal/sessions/{session_id}/resumes",
+            self.resume_run,
+            methods=["POST"],
+            status_code=status.HTTP_202_ACCEPTED,
+            response_model=RunAccepted,
+        )
+
+    @staticmethod
+    def compute_properties_demo(args: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "ok": True,
+            "results": [
+                {"smiles": smiles, "mw": 100.0 + index}
+                for index, smiles in enumerate(args.get("smiles", []))
+            ],
+        }
+
+    def demo_tools(self) -> dict[str, Any]:
+        return {"compute_properties": self.compute_properties_demo}
+
+    @staticmethod
+    def demo_turns() -> list[AIMessage]:
+        smiles = [f"C{i}" for i in range(25)]
+        return [
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "compute_properties",
+                        "args": {"smiles": smiles, "properties": ["mw", "logp"]},
+                        "id": "call-demo",
+                    }
+                ],
+            ),
+            AIMessage(content="批量物性计算已按您的确认完成，常规范围内的结果已整理。"),
+        ]
+
+    def _build_llm_and_classifier(self) -> tuple[Any, Any]:
+        if self._settings.fake_llm_script == "review_demo":
+            return ScriptedToolModel(turns=self.demo_turns()), ScriptedReviewClassifier()
+        llm = ScriptedChatModel(delay_seconds=self._settings.fake_llm_delay_seconds)
+        classifier = (
+            LlmReviewClassifier(llm) if self._settings.review_classifier_enabled else None
+        )
+        return llm, classifier
 
     @asynccontextmanager
     async def lifespan(self, app: FastAPI):
@@ -58,12 +112,32 @@ class RuntimeApplication:
         await pool.open()
         checkpointer = AsyncPostgresSaver(pool)
         await checkpointer.setup()
-        llm = ScriptedChatModel(delay_seconds=self._settings.fake_llm_delay_seconds)
-        graph = ReActGraph(llm, checkpointer=checkpointer).compile()
+        skills = SkillRegistry.default()
+        catalog = ToolCatalog.default()
+        skills.validate_bound_tools(catalog)
+        rules = DeterministicReviewRules.default(skills, catalog)
+        llm, classifier = self._build_llm_and_classifier()
+        policy = ReviewPolicy(
+            rules,
+            classifier,
+            max_calls_per_window=self._settings.review_call_rate_limit,
+            window_seconds=self._settings.review_call_rate_window_seconds,
+        )
         events = RedisEventWriter(self._settings.redis_url)
+        graph = ReActGraph(
+            llm,
+            tools=self.demo_tools(),
+            checkpointer=checkpointer,
+            policy=policy,
+            skills=skills,
+            catalog=catalog,
+            events=events,
+        ).compile()
         self._pool = pool
         self._events = events
-        self._orchestrator = RunOrchestrator(graph, events)
+        self._orchestrator = RunOrchestrator(
+            graph, events, idempotency=InMemoryIdempotencyStore(), skills=skills
+        )
         try:
             yield
         finally:
@@ -123,6 +197,34 @@ class RuntimeApplication:
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
         return RunAccepted(run_id=run_id)
+
+    async def resume_run(
+        self,
+        session_id: str,
+        payload: RuntimeResumeRequest,
+        idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")],
+        claims: Annotated[dict[str, Any], Depends(resume_token_verifier)],
+    ) -> RunAccepted:
+        if str(payload.session_id) != session_id:
+            raise HTTPException(status_code=400, detail="session_id mismatch")
+        if claims.get("tenant_id") != str(payload.tenant_id):
+            raise HTTPException(status_code=403, detail="tenant mismatch")
+        if not idempotency_key:
+            raise HTTPException(status_code=400, detail="Idempotency-Key header is required")
+        if idempotency_key != payload.idempotency_key:
+            raise HTTPException(status_code=400, detail="Idempotency-Key mismatch")
+        if self._orchestrator is None:
+            raise HTTPException(status_code=503, detail="runtime not ready")
+        run_id = str(Uuid7.new())
+        try:
+            accepted = await self._orchestrator.begin_resume(payload, run_id)
+        except InterruptNotPending as exc:
+            raise HTTPException(status_code=409, detail="interrupt not pending") from exc
+        if accepted == run_id:
+            task = asyncio.create_task(self._orchestrator.execute_resume(payload, run_id))
+            self._tasks.add(task)
+            task.add_done_callback(self._tasks.discard)
+        return RunAccepted(run_id=accepted)
 
 
 app = RuntimeApplication().app

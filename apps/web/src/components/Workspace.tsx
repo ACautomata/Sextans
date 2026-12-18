@@ -1,6 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ApiClient, ApiError, type Message, type Session, type User } from "@sextans/api-client";
+import {
+  ApiClient,
+  ApiError,
+  type InterruptAction,
+  type Message,
+  type Session,
+  type User,
+} from "@sextans/api-client";
 import { applyStreamEvent, emptyStreamState, messageText, type StreamState } from "../stream";
+import { ConfirmCard } from "./ConfirmCard";
+import { ReviewBar } from "./ReviewBar";
 
 const STAGE_LABELS: Record<string, string> = {
   molecule: "分子筛查",
@@ -8,14 +17,24 @@ const STAGE_LABELS: Record<string, string> = {
   material: "实验材料编写",
 };
 
+function newIdempotencyKey(): string {
+  if (typeof crypto !== "undefined" && "randomUUID" in crypto) {
+    return crypto.randomUUID();
+  }
+  return `idem-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+}
+
 export function Workspace({ api, user, onLogout }: { api: ApiClient; user: User; onLogout: () => void }) {
   const [sessions, setSessions] = useState<Session[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [stream, setStream] = useState<StreamState>(emptyStreamState);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
+  const [resolving, setResolving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const sourceRef = useRef<EventSource | null>(null);
+
+  const activeSession = sessions.find((session) => session.id === activeId) ?? null;
 
   const closeStream = useCallback(() => {
     sourceRef.current?.close();
@@ -30,7 +49,7 @@ export function Workspace({ api, user, onLogout }: { api: ApiClient; user: User;
       setStream(emptyStreamState);
       try {
         const messages = await api.listMessages(sessionId);
-        setStream({ messages, streamingText: null, error: null });
+        setStream({ ...emptyStreamState, messages });
       } catch {
         setError("无法加载历史消息");
         return;
@@ -66,6 +85,43 @@ export function Workspace({ api, user, onLogout }: { api: ApiClient; user: User;
       await selectSession(session.id);
     } catch {
       setError("创建会话失败");
+    }
+  }
+
+  async function toggleReviewMode() {
+    if (!activeSession) return;
+    const next = activeSession.review_mode === "manual" ? "auto" : "manual";
+    setError(null);
+    try {
+      const updated = await api.setReviewMode(activeSession.id, next);
+      setSessions((current) =>
+        current.map((session) => (session.id === updated.id ? updated : session)),
+      );
+    } catch {
+      setError("切换审核模式失败");
+    }
+  }
+
+  async function resolveInterrupt(action: InterruptAction, args?: Record<string, unknown>) {
+    const pending = stream.pendingInterrupt;
+    if (!activeId || !pending || resolving) return;
+    setResolving(true);
+    setError(null);
+    try {
+      await api.resumeInterrupt(
+        activeId,
+        pending.interruptId,
+        args === undefined ? { action } : { action, args },
+        newIdempotencyKey(),
+      );
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        setError("该确认已处理或已失效");
+      } else {
+        setError("提交确认失败，请重试");
+      }
+    } finally {
+      setResolving(false);
     }
   }
 
@@ -147,6 +203,18 @@ export function Workspace({ api, user, onLogout }: { api: ApiClient; user: User;
         {!activeId && <p className="empty">请选择或新建一个会话开始对话</p>}
         {activeId && (
           <>
+            <header className="conversation-header">
+              <span>{activeSession?.title ?? "新会话"}</span>
+              <button
+                type="button"
+                className="mode-toggle"
+                onClick={toggleReviewMode}
+                disabled={!activeSession || activeSession.status !== "active"}
+                title="切换自动审核模式"
+              >
+                {activeSession?.review_mode === "manual" ? "手动模式" : "自动模式"}
+              </button>
+            </header>
             <section className="messages">
               {stream.messages.map((message) => (
                 <article key={message.id} className={`message ${message.role}`}>
@@ -154,6 +222,16 @@ export function Workspace({ api, user, onLogout }: { api: ApiClient; user: User;
                   <p>{messageText(message)}</p>
                 </article>
               ))}
+              {stream.reviews.map((review) => (
+                <ReviewBar key={review.toolCallId} review={review} />
+              ))}
+              {stream.pendingInterrupt && (
+                <ConfirmCard
+                  interrupt={stream.pendingInterrupt}
+                  onResolve={resolveInterrupt}
+                  busy={resolving}
+                />
+              )}
               {stream.streamingText !== null && (
                 <article className="message assistant streaming">
                   <header>助手</header>

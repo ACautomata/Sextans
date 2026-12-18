@@ -1,0 +1,70 @@
+{
+  "$defs": {
+    "ReviewDecision": {
+      "enum": [
+        "allow",
+        "escalate",
+        "deny"
+      ],
+      "title": "ReviewDecision",
+      "type": "string"
+    },
+    "ReviewMode": {
+      "enum": [
+        "auto",
+        "manual"
+      ],
+      "title": "ReviewMode",
+      "type": "string"
+    }
+  },
+  "properties": {
+    "decision": {
+      "$ref": "#/$defs/ReviewDecision"
+    },
+    "input": {
+      "additionalProperties": true,
+      "title": "Input",
+      "type": "object"
+    },
+    "mcp_server": {
+      "title": "Mcp Server",
+      "type": "string"
+    },
+    "reason": {
+      "title": "Reason",
+      "type": "string"
+    },
+    "review_mode": {
+      "$ref": "#/$defs/ReviewMode",
+      "default": "auto"
+    },
+    "rule": {
+      "title": "Rule",
+      "type": "string"
+    },
+    "tenant_id": {
+      "title": "Tenant Id",
+      "type": "string"
+    },
+    "tool_call_id": {
+      "title": "Tool Call Id",
+      "type": "string"
+    },
+    "tool_name": {
+      "title": "Tool Name",
+      "type": "string"
+    }
+  },
+  "required": [
+    "tenant_id",
+    "tool_call_id",
+    "tool_name",
+    "mcp_server",
+    "decision",
+    "reason",
+    "rule"
+  ],
+  "title": "ReviewDecisionData",
+  "type": "object"
+}

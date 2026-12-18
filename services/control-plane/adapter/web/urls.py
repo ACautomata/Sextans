@@ -12,5 +12,13 @@ urlpatterns = [
     path("api/sessions", views.SessionListCreateView.as_view()),
     path("api/sessions/<uuid:session_id>", views.SessionDetailView.as_view()),
     path("api/sessions/<uuid:session_id>/messages", views.MessageListCreateView.as_view()),
+    path(
+        "api/sessions/<uuid:session_id>/review-mode",
+        views.SessionReviewModeView.as_view(),
+    ),
+    path(
+        "api/sessions/<uuid:session_id>/interrupts/<str:interrupt_id>/resume",
+        views.InterruptResumeView.as_view(),
+    ),
     path("api/sessions/<uuid:session_id>/events", views.SessionEventsView.as_view()),
 ]

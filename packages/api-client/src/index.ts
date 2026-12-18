@@ -13,6 +13,7 @@ export interface Session {
   stage: "molecule" | "formulation" | "material";
   title: string | null;
   status: "initializing" | "initializing_failed" | "active" | "archived";
+  review_mode: "auto" | "manual";
   depth: number;
   parent_session_id: string | null;
   created_at: string;
@@ -58,6 +59,64 @@ export interface SSEEvent {
   session_id: string;
   data: Record<string, unknown>;
   created_at: string;
+}
+
+export type ReviewDecision = "allow" | "escalate" | "deny";
+export type ReviewMode = "auto" | "manual";
+export type InterruptAction = "confirm" | "edit" | "reject";
+
+export interface ReviewDecisionData {
+  tenant_id: string;
+  tool_call_id: string;
+  tool_name: string;
+  mcp_server: string;
+  input: Record<string, unknown>;
+  decision: ReviewDecision;
+  reason: string;
+  rule: string;
+  review_mode: ReviewMode;
+}
+
+export interface PendingReviewItem {
+  tool_call_id: string;
+  tool_name: string;
+  mcp_server: string;
+  input: Record<string, unknown>;
+  reason: string;
+}
+
+export interface InterruptRequestedData {
+  tenant_id: string;
+  run_id: string;
+  interrupt_id: string;
+  reviews: PendingReviewItem[];
+}
+
+export interface InterruptResolvedData {
+  tenant_id: string;
+  interrupt_id: string;
+  action: InterruptAction;
+  decisions: ReviewDecisionData[];
+}
+
+export interface ToolCallStartedData {
+  tenant_id: string;
+  tool_call_id: string;
+  tool_name: string;
+  mcp_server: string;
+  input: Record<string, unknown>;
+  review_result: ReviewDecision;
+}
+
+export interface ToolCallCompletedData {
+  tenant_id: string;
+  tool_call_id: string;
+  tool_name: string;
+  status: "pending" | "success" | "error" | "timeout";
+  output: unknown;
+  error: Record<string, unknown> | null;
+  duration_ms: number;
+  review_result: ReviewDecision;
 }
 
 export class ApiError extends Error {
@@ -144,6 +203,30 @@ export class ApiClient {
     return this.request(`/api/sessions/${sessionId}/messages`, {
       method: "POST",
       body: JSON.stringify({ content }),
+    });
+  }
+
+  async setReviewMode(sessionId: string, mode: ReviewMode): Promise<Session> {
+    const data = await this.request<{ session: Session }>(
+      `/api/sessions/${sessionId}/review-mode`,
+      {
+        method: "PATCH",
+        body: JSON.stringify({ mode }),
+      },
+    );
+    return data.session;
+  }
+
+  async resumeInterrupt(
+    sessionId: string,
+    interruptId: string,
+    input: { action: InterruptAction; args?: Record<string, unknown> },
+    idempotencyKey: string,
+  ): Promise<{ run_id: string }> {
+    return this.request(`/api/sessions/${sessionId}/interrupts/${interruptId}/resume`, {
+      method: "POST",
+      headers: { "Idempotency-Key": idempotencyKey },
+      body: JSON.stringify(input),
     });
   }
 

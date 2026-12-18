@@ -1,0 +1,47 @@
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass
+from typing import Protocol
+
+
+@dataclass(frozen=True)
+class ResumeReceipt:
+    run_id: str
+    interrupt_id: str
+
+
+class IdempotencyStore(Protocol):
+    async def get(self, session_id: str, key: str) -> ResumeReceipt | None: ...
+
+    async def put_if_absent(
+        self, session_id: str, key: str, receipt: ResumeReceipt
+    ) -> ResumeReceipt: ...
+
+    async def discard(self, session_id: str, key: str) -> None: ...
+
+
+class InMemoryIdempotencyStore:
+    """Process-local idempotency receipts for interrupt resumes."""
+
+    def __init__(self) -> None:
+        self._receipts: dict[tuple[str, str], ResumeReceipt] = {}
+        self._lock = asyncio.Lock()
+
+    async def get(self, session_id: str, key: str) -> ResumeReceipt | None:
+        async with self._lock:
+            return self._receipts.get((session_id, key))
+
+    async def put_if_absent(
+        self, session_id: str, key: str, receipt: ResumeReceipt
+    ) -> ResumeReceipt:
+        async with self._lock:
+            existing = self._receipts.get((session_id, key))
+            if existing is not None:
+                return existing
+            self._receipts[(session_id, key)] = receipt
+            return receipt
+
+    async def discard(self, session_id: str, key: str) -> None:
+        async with self._lock:
+            self._receipts.pop((session_id, key), None)

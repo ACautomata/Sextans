@@ -13,6 +13,20 @@ function event(type: SSEEvent["type"], data: Record<string, unknown>, id = "1-0"
   };
 }
 
+function reviewData(decision: "allow" | "escalate" | "deny", reason = "理由") {
+  return {
+    tenant_id: "t1",
+    tool_call_id: "call-1",
+    tool_name: "search_compounds",
+    mcp_server: "compound",
+    input: { query: "成膜添加剂" },
+    decision,
+    reason,
+    rule: "classifier",
+    review_mode: "auto",
+  };
+}
+
 describe("applyStreamEvent", () => {
   it("accumulates deltas and finalizes the assistant message", () => {
     let state = applyStreamEvent(emptyStreamState, event("message.delta", { delta: "你" }));
@@ -35,5 +49,110 @@ describe("applyStreamEvent", () => {
       event("error", { message: "回复生成失败" }),
     );
     expect(state.error).toBe("回复生成失败");
+  });
+
+  it("records review decisions and tool call progress", () => {
+    let state = applyStreamEvent(
+      emptyStreamState,
+      event("review.decided", reviewData("allow", "常规查询")),
+    );
+    expect(state.reviews).toHaveLength(1);
+    expect(state.reviews[0].decision).toBe("allow");
+    expect(state.reviews[0].status).toBe("reviewed");
+
+    state = applyStreamEvent(
+      state,
+      event(
+        "tool_call.started",
+        {
+          tenant_id: "t1",
+          tool_call_id: "call-1",
+          tool_name: "search_compounds",
+          mcp_server: "compound",
+          input: { query: "成膜添加剂", top_k: 3 },
+          review_result: "allow",
+        },
+        "1-1",
+      ),
+    );
+    expect(state.reviews[0].status).toBe("running");
+    expect(state.reviews[0].input).toEqual({ query: "成膜添加剂", top_k: 3 });
+
+    state = applyStreamEvent(
+      state,
+      event(
+        "tool_call.completed",
+        {
+          tenant_id: "t1",
+          tool_call_id: "call-1",
+          tool_name: "search_compounds",
+          status: "success",
+          output: { ok: true, items: [] },
+          error: null,
+          duration_ms: 12,
+          review_result: "allow",
+        },
+        "1-2",
+      ),
+    );
+    expect(state.reviews[0].status).toBe("success");
+    expect(state.reviews[0].output).toEqual({ ok: true, items: [] });
+    expect(state.reviews[0].durationMs).toBe(12);
+  });
+
+  it("marks denied reviews as errors", () => {
+    const state = applyStreamEvent(
+      emptyStreamState,
+      event("review.decided", reviewData("deny", "超出范围")),
+    );
+    expect(state.reviews[0].status).toBe("error");
+  });
+
+  it("tracks pending interrupt and resolves it with the human decision", () => {
+    let state = applyStreamEvent(
+      emptyStreamState,
+      event("review.decided", reviewData("escalate", "批量检索需您确认")),
+    );
+    state = applyStreamEvent(
+      state,
+      event(
+        "interrupt.requested",
+        {
+          tenant_id: "t1",
+          run_id: "run-1",
+          interrupt_id: "gate-1",
+          reviews: [
+            {
+              tool_call_id: "call-1",
+              tool_name: "search_compounds",
+              mcp_server: "compound",
+              input: { query: "成膜添加剂" },
+              reason: "批量检索需您确认",
+            },
+          ],
+        },
+        "1-1",
+      ),
+    );
+    expect(state.pendingInterrupt?.interruptId).toBe("gate-1");
+    expect(state.pendingInterrupt?.reviews[0].tool_name).toBe("search_compounds");
+
+    state = applyStreamEvent(
+      state,
+      event(
+        "interrupt.resolved",
+        {
+          tenant_id: "t1",
+          interrupt_id: "gate-1",
+          action: "confirm",
+          decisions: [reviewData("allow", "用户已确认")],
+        },
+        "1-2",
+      ),
+    );
+    expect(state.pendingInterrupt).toBeNull();
+    expect(state.lastResolvedInterrupt).toEqual({ interruptId: "gate-1", action: "confirm" });
+    expect(state.reviews[0].decision).toBe("allow");
+    expect(state.reviews[0].reason).toBe("用户已确认");
   });
 });

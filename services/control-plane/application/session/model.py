@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Any
 from uuid import UUID
 
 from sextans_common import Uuid7
@@ -9,6 +10,9 @@ from sextans_common import Uuid7
 STAGES = ("molecule", "formulation", "material")
 STATUSES = ("initializing", "initializing_failed", "active", "archived")
 MESSAGE_ROLES = ("user", "assistant", "tool", "system")
+REVIEW_MODES = ("auto", "manual")
+TOOL_CALL_STATUSES = ("pending", "success", "error", "timeout")
+REVIEW_RESULTS = ("allow", "escalate", "deny")
 
 
 class SessionError(Exception):
@@ -31,6 +35,10 @@ class SessionNotWritable(SessionError):
     pass
 
 
+class InterruptNotPending(SessionError):
+    pass
+
+
 @dataclass(frozen=True)
 class Session:
     id: UUID
@@ -45,6 +53,7 @@ class Session:
     last_message_at: datetime | None = None
     parent_session_id: UUID | None = None
     handoff_id: UUID | None = None
+    review_mode: str = "auto"
 
     @classmethod
     def create(
@@ -69,6 +78,7 @@ class Session:
             depth=0,
             created_at=now,
             updated_at=now,
+            review_mode="auto",
         )
 
     @property
@@ -120,3 +130,28 @@ class Message:
     @staticmethod
     def text_of(blocks: list[dict]) -> str:
         return "".join(b.get("text", "") for b in blocks if b.get("type") == "text")
+
+
+@dataclass(frozen=True)
+class ToolCall:
+    id: UUID
+    tenant_id: UUID
+    session_id: UUID
+    tool_call_id: str
+    mcp_server: str
+    tool_name: str
+    input: dict[str, Any]
+    status: str
+    created_at: datetime
+    message_id: UUID | None = None
+    output: Any = None
+    error: dict[str, Any] | None = None
+    duration_ms: int | None = None
+    review_result: str | None = None
+    review_reason: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.status not in TOOL_CALL_STATUSES:
+            raise InvalidSessionInput(f"unknown tool call status: {self.status}")
+        if self.review_result is not None and self.review_result not in REVIEW_RESULTS:
+            raise InvalidSessionInput(f"unknown review result: {self.review_result}")
