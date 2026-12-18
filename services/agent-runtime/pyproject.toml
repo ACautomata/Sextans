@@ -13,6 +13,7 @@ dependencies = [
     "pyjwt>=2.9,<3",
     "sextans-contracts",
     "sextans-common",
+    "sextans-llm-provider",
 ]
 
 [build-system]
@@ -25,3 +26,4 @@ packages = ["runtime_app"]
 [tool.uv.sources]
 sextans-contracts = { workspace = true }
 sextans-common = { workspace = true }
+sextans-llm-provider = { workspace = true }
