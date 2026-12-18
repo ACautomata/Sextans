@@ -16,7 +16,7 @@ from application.session.use_case import (
 from django.conf import settings
 from django.db import connections
 from django.http import StreamingHttpResponse
-from django.middleware.csrf import get_token
+from django.middleware.csrf import get_token, rotate_token
 from drf_spectacular.utils import extend_schema
 from rest_framework import status
 from rest_framework.permissions import AllowAny, IsAuthenticated
@@ -31,6 +31,7 @@ from adapter.db.repositories import (
 )
 from adapter.events.redis_stream import RedisEventStreamReader
 from adapter.runtime.client import HttpAgentRuntimeGateway
+from adapter.web.auth import CsrfEnforcer
 from adapter.web.errors import ApiErrorResponse
 from adapter.web.serializers import serialize_message, serialize_session, serialize_user
 
@@ -83,6 +84,7 @@ class LoginView(APIView):
     permission_classes = [AllowAny]
 
     def post(self, request):
+        CsrfEnforcer.enforce(request)
         username = request.data.get("username")
         password = request.data.get("password")
         if not isinstance(username, str) or not isinstance(password, str):
@@ -94,6 +96,7 @@ class LoginView(APIView):
         session = request._request.session
         session.cycle_key()
         session["user_id"] = str(user.id)
+        rotate_token(request._request)
         return Response({"user": serialize_user(user)})
 
 

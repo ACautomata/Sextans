@@ -45,28 +45,35 @@ class EventConsumer:
         content = event.data.get("content") or []
         self._record.execute(tenant_id, UUID(event.session_id), content)
 
-    def poll_once(self, block_ms: int = 2000) -> int:
-        keys = self._ensure_groups()
-        if not keys:
-            time.sleep(block_ms / 1000)
-            return 0
-        streams = {key: ">" for key in keys}
-        response = self._redis.xreadgroup(
-            self._group, self._consumer, streams, count=50, block=block_ms
-        )
+    def _process(self, response) -> int:
         processed = 0
-        for _stream, entries in response or []:
+        for stream, entries in response or []:
             for entry_id, fields in entries:
                 try:
                     raw = fields.get("event")
                     if raw is not None:
                         event = SSEEvent.model_validate_json(raw)
                         self.handle_event(event)
-                    self._redis.xack(_stream, self._group, entry_id)
+                    self._redis.xack(stream, self._group, entry_id)
                     processed += 1
                 except Exception:
                     logger.exception("failed to process event %s", entry_id)
         return processed
+
+    def poll_once(self, block_ms: int = 2000) -> int:
+        keys = self._ensure_groups()
+        if not keys:
+            time.sleep(block_ms / 1000)
+            return 0
+        # Reclaim this consumer's pending entries first (crash recovery), then read new ones.
+        pending = self._redis.xreadgroup(
+            self._group, self._consumer, {key: "0" for key in keys}, count=50
+        )
+        processed = self._process(pending)
+        response = self._redis.xreadgroup(
+            self._group, self._consumer, {key: ">" for key in keys}, count=50, block=block_ms
+        )
+        return processed + self._process(response)
 
     def run_forever(self) -> None:
         logger.info("event consumer started (group=%s)", self._group)

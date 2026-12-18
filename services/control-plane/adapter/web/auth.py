@@ -8,20 +8,29 @@ from rest_framework.request import Request
 SAFE_METHODS = ("GET", "HEAD", "OPTIONS", "TRACE")
 
 
+class CsrfEnforcer:
+    """Applies Django's CSRF check to DRF views (which are csrf_exempt by default)."""
+
+    @staticmethod
+    def enforce(request: Request | object) -> None:
+        django_request = getattr(request, "_request", request)
+        if django_request.method in SAFE_METHODS:
+            return
+        if getattr(django_request, "_dont_enforce_csrf_checks", False):
+            return
+        check = CsrfViewMiddleware(lambda req: None)
+        check.process_request(django_request)
+        reason = check.process_view(django_request, None, (), {})
+        if reason:
+            raise PermissionDenied(f"CSRF Failed: {reason}")
+
+
 class DomainSessionAuthentication(BaseAuthentication):
     """Uses the domain User loaded by SessionAuthMiddleware; enforces CSRF on writes."""
 
     def authenticate(self, request: Request):
-        django_request = request._request
-        if request.method not in SAFE_METHODS and not getattr(
-            django_request, "_dont_enforce_csrf_checks", False
-        ):
-            check = CsrfViewMiddleware(lambda req: None)
-            check.process_request(django_request)
-            reason = check.process_view(django_request, None, (), {})
-            if reason:
-                raise PermissionDenied(f"CSRF Failed: {reason}")
-        user = getattr(django_request, "user", None)
+        CsrfEnforcer.enforce(request)
+        user = getattr(request._request, "user", None)
         if user is None:
             return None
         return (user, None)

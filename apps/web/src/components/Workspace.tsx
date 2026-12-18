@@ -17,19 +17,10 @@ export function Workspace({ api, user, onLogout }: { api: ApiClient; user: User;
   const [error, setError] = useState<string | null>(null);
   const sourceRef = useRef<EventSource | null>(null);
 
-  useEffect(() => {
-    api
-      .listSessions()
-      .then(setSessions)
-      .catch(() => setError("无法加载会话列表"));
-  }, [api]);
-
   const closeStream = useCallback(() => {
     sourceRef.current?.close();
     sourceRef.current = null;
   }, []);
-
-  useEffect(() => closeStream, [closeStream]);
 
   const selectSession = useCallback(
     async (sessionId: string) => {
@@ -54,6 +45,18 @@ export function Workspace({ api, user, onLogout }: { api: ApiClient; user: User;
     },
     [api, closeStream],
   );
+
+  useEffect(() => {
+    api
+      .listSessions()
+      .then((list) => {
+        setSessions(list);
+        if (list.length > 0) void selectSession(list[0].id);
+      })
+      .catch(() => setError("无法加载会话列表"));
+  }, [api, selectSession]);
+
+  useEffect(() => closeStream, [closeStream]);
 
   async function createSession() {
     setError(null);
