@@ -241,6 +241,55 @@ class RuntimeApplication:
         ]
 
     @staticmethod
+    def material_demo_turns() -> list[AIMessage]:
+        return [
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "list_templates",
+                        "args": {},
+                        "id": "call-material-templates",
+                    }
+                ],
+            ),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "render_experiment_plan",
+                        "args": {
+                            "template_id": "electrolyte_preparation",
+                            "params": {
+                                "formulation_name": "高镍三元电解液候选配方 A",
+                                "components": [
+                                    {"name": "碳酸乙烯酯", "role": "solvent", "ratio": 0.30},
+                                    {"name": "碳酸甲乙酯", "role": "solvent", "ratio": 0.45},
+                                    {"name": "氟代碳酸乙烯酯", "role": "additive", "ratio": 0.05},
+                                    {"name": "六氟磷酸锂", "role": "lithium_salt", "ratio": 0.20},
+                                ],
+                                "process_params": {
+                                    "temperature_c": 45,
+                                    "water_content_ppm": 12,
+                                    "mixing_time_min": 30,
+                                },
+                                "batch_size_g": 100,
+                                "evidence_refs": ["P-1"],
+                            },
+                        },
+                        "id": "call-material-render",
+                    }
+                ],
+            ),
+            AIMessage(
+                content=(
+                    "已按实验模板生成实验方案，包含章节、步骤与物料清单，"
+                    "请审阅实验方案产物卡片并确认、编辑或拒绝。"
+                )
+            ),
+        ]
+
+    @staticmethod
     def knowledge_demo_turns() -> list[AIMessage]:
         return [
             AIMessage(
@@ -285,6 +334,11 @@ class RuntimeApplication:
         if self._settings.fake_llm_script == "formulation_demo":
             return (
                 ScriptedToolModel(turns=self.formulation_demo_turns()),
+                ScriptedReviewClassifier(),
+            )
+        if self._settings.fake_llm_script == "material_demo":
+            return (
+                ScriptedToolModel(turns=self.material_demo_turns()),
                 ScriptedReviewClassifier(),
             )
         provider = self._ensure_llm_provider()
@@ -345,6 +399,20 @@ class RuntimeApplication:
                         name="formulation",
                         url=self._settings.mcp_formulation_url,
                         scope=self._settings.mcp_formulation_scope,
+                        timeout_seconds=self._settings.mcp_timeout_seconds,
+                        max_retries=self._settings.mcp_max_retries,
+                        retry_backoff_seconds=self._settings.mcp_retry_backoff_seconds,
+                    ),
+                    self._settings.internal_jwt_secret,
+                )
+            )
+        if self._settings.mcp_templates_url:
+            clients.append(
+                McpToolClient(
+                    McpServerConfig(
+                        name="templates",
+                        url=self._settings.mcp_templates_url,
+                        scope=self._settings.mcp_templates_scope,
                         timeout_seconds=self._settings.mcp_timeout_seconds,
                         max_retries=self._settings.mcp_max_retries,
                         retry_backoff_seconds=self._settings.mcp_retry_backoff_seconds,

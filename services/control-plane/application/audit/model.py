@@ -42,6 +42,8 @@ class AuditAction(StrEnum):
     ARTIFACT_CONFIRMED = "artifact.confirmed"
     ARTIFACT_EDITED = "artifact.edited"
     ARTIFACT_REJECTED = "artifact.rejected"
+    ARTIFACT_EXPORTED = "artifact.exported"
+    ARTIFACT_DOWNLOADED = "artifact.downloaded"
     SKILL_ACTIVATED = "skill.activated"
     SKILL_DEACTIVATED = "skill.deactivated"
     PERMISSION_DENIED = "permission.denied"

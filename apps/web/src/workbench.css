@@ -1049,3 +1049,86 @@
   grid-column: 1 / -1;
   color: var(--muted, #5b5b5b);
 }
+
+/* 实验方案产物卡片 */
+.plan-meta,
+.plan-objective {
+  margin: 0 0 8px;
+  font-size: 13px;
+  color: var(--muted, #5b6472);
+}
+
+.plan-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.plan-section-title {
+  margin: 0 0 4px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.plan-section-line {
+  margin: 0 0 2px;
+  font-size: 13px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+}
+
+.plan-steps {
+  margin: 0 0 12px;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.plan-step-title {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.plan-step-duration {
+  margin-left: 8px;
+  font-weight: 400;
+  font-size: 12px;
+  color: var(--muted, #5b6472);
+}
+
+.plan-step-description {
+  margin: 2px 0 0;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.plan-bom-table td,
+.plan-bom-table th {
+  font-size: 13px;
+}
+
+.plan-evidence {
+  margin: 0 0 8px;
+  padding-left: 20px;
+  font-size: 13px;
+}
+
+.plan-textarea {
+  width: 100%;
+  resize: vertical;
+  font: inherit;
+}
+
+.plan-title-input {
+  width: 100%;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.artifact-export-actions {
+  border-top: 1px dashed var(--border, #d8dde5);
+  margin-top: 8px;
+  padding-top: 8px;
+}

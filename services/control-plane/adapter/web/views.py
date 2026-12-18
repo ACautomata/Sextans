@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 from uuid import UUID
 
 import redis
+from application.artifact.export import DownloadArtifactExport, ExportArtifact
 from application.artifact.use_case import DecideArtifact, ListArtifacts
 from application.audit.model import AUDIT_OUTCOMES, AuditAction, AuditQuery
 from application.audit.use_case import ListAuditLogs
@@ -38,7 +39,7 @@ from application.session.use_case import (
 )
 from django.conf import settings
 from django.db import connections
-from django.http import HttpResponseRedirect, StreamingHttpResponse
+from django.http import HttpResponse, HttpResponseRedirect, StreamingHttpResponse
 from django.middleware.csrf import get_token, rotate_token
 from drf_spectacular.utils import extend_schema
 from rest_framework import status
@@ -59,8 +60,10 @@ from adapter.db.repositories import (
     DjangoUserRepository,
 )
 from adapter.events.redis_stream import RedisEventStreamReader
+from adapter.export.registry import DefaultPlanRendererRegistry
 from adapter.identity.oidc_client import OidcClientFactory, OidcSettings
 from adapter.runtime.client import HttpAgentRuntimeGateway
+from adapter.storage.minio import MinioArtifactStore
 from adapter.web.audit import RequestAudit
 from adapter.web.auth import CsrfEnforcer
 from adapter.web.errors import ApiErrorResponse
@@ -426,6 +429,46 @@ class SessionArtifactDetailView(APIView):
             audit=RequestAudit.recorder_of(request),
         ).execute(request.user, session_id, artifact_id, action, payload)
         return Response({"artifact": ApiSerializer.artifact(artifact)})
+
+
+class SessionArtifactExportView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, session_id: UUID, artifact_id: UUID):
+        export_format = request.data.get("format")
+        if not isinstance(export_format, str):
+            return ApiErrorResponse.build(
+                ErrorCode.INVALID_INPUT, "format is required", 400, request
+            )
+        artifact, export = ExportArtifact(
+            DjangoSessionRepository(),
+            DjangoArtifactRepository(),
+            MinioArtifactStore.from_settings(),
+            DefaultPlanRendererRegistry.build(),
+            audit=RequestAudit.recorder_of(request),
+        ).execute(request.user, session_id, artifact_id, export_format)
+        return Response(
+            {
+                "artifact": ApiSerializer.artifact(artifact),
+                "export": ApiSerializer.artifact_export(export),
+            }
+        )
+
+
+class SessionArtifactExportDownloadView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, session_id: UUID, artifact_id: UUID, export_format: str):
+        export, data = DownloadArtifactExport(
+            DjangoSessionRepository(),
+            DjangoArtifactRepository(),
+            MinioArtifactStore.from_settings(),
+            audit=RequestAudit.recorder_of(request),
+        ).execute(request.user, session_id, artifact_id, export_format)
+        response = HttpResponse(data, content_type=export.content_type)
+        response["Content-Disposition"] = f'attachment; filename="{export.filename}"'
+        response["Content-Length"] = str(len(data))
+        return response
 
 
 class SessionHandoffDraftView(APIView):

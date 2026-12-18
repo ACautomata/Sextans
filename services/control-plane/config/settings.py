@@ -132,6 +132,13 @@ EVENT_CONSUMER_GROUP = os.environ.get("EVENT_CONSUMER_GROUP", "control-plane")
 EVENT_CLAIM_IDLE_MS = int(os.environ.get("EVENT_CLAIM_IDLE_MS", "60000"))
 HANDOFF_STREAM = os.environ.get("HANDOFF_STREAM", "handoff:events")
 
+# MinIO object storage for exported artifact files (Word/PDF experiment plans).
+MINIO_ENDPOINT = os.environ.get("MINIO_ENDPOINT", "localhost:9000")
+MINIO_ACCESS_KEY = os.environ.get("MINIO_ACCESS_KEY", "minioadmin")
+MINIO_SECRET_KEY = os.environ.get("MINIO_SECRET_KEY", "minioadmin")
+MINIO_ARTIFACTS_BUCKET = os.environ.get("MINIO_ARTIFACTS_BUCKET", "artifacts")
+MINIO_SECURE = os.environ.get("MINIO_SECURE", "false").lower() == "true"
+
 # Rate limits: (max requests, window seconds). Login is keyed per client IP,
 # writes and reads per authenticated user.
 RATE_LIMIT_LOGIN = (5, 60)

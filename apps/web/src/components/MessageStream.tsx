@@ -2,6 +2,7 @@ import { Fragment } from "react";
 import type {
   Artifact,
   ArtifactAction,
+  ExportFormat,
   HandoffDocument,
   InterruptAction,
   Message,
@@ -15,6 +16,7 @@ import {
   SystemNote,
   UserInstructionBlock,
 } from "./message-elements";
+import { ExperimentPlanCard } from "./ExperimentPlanCard";
 import { FormulationCandidatesCard } from "./FormulationCandidatesCard";
 import { MoleculeCandidatesCard } from "./MoleculeCandidatesCard";
 import { hasQueryRecord, QueryRecordCard } from "./QueryRecordCard";
@@ -34,6 +36,9 @@ export function MessageStream({
   handoffDocument = null,
   handoffFromTitle = "上级会话",
   referencedArtifacts = [],
+  onExportArtifact,
+  exporting = null,
+  exportError = null,
 }: {
   messages: Message[];
   streamingText: string | null;
@@ -52,6 +57,9 @@ export function MessageStream({
   handoffDocument?: HandoffDocument | null;
   handoffFromTitle?: string;
   referencedArtifacts?: Artifact[];
+  onExportArtifact?: (artifact: Artifact, format: ExportFormat) => void;
+  exporting?: { artifactId: string; format: ExportFormat } | null;
+  exportError?: { artifactId: string; message: string } | null;
 }) {
   const empty =
     messages.length === 0 &&
@@ -80,6 +88,8 @@ export function MessageStream({
           <MoleculeCandidatesCard key={`ref-${artifact.id}`} artifact={artifact} readOnly />
         ) : artifact.artifact_type === "formulation_candidates" ? (
           <FormulationCandidatesCard key={`ref-${artifact.id}`} artifact={artifact} readOnly />
+        ) : artifact.artifact_type === "experiment_plan" ? (
+          <ExperimentPlanCard key={`ref-${artifact.id}`} artifact={artifact} readOnly />
         ) : (
           <ArtifactCard
             key={`ref-${artifact.id}`}
@@ -120,6 +130,22 @@ export function MessageStream({
             artifact={artifact}
             busy={decidingId === artifact.id}
             onDecide={(action, payload) => onDecideArtifact?.(artifact, action, payload)}
+          />
+        ) : artifact.artifact_type === "experiment_plan" ? (
+          <ExperimentPlanCard
+            key={artifact.id}
+            artifact={artifact}
+            busy={decidingId === artifact.id}
+            onDecide={(action, payload) => onDecideArtifact?.(artifact, action, payload)}
+            onExport={
+              onExportArtifact
+                ? (format) => onExportArtifact(artifact, format)
+                : undefined
+            }
+            exporting={exporting?.artifactId === artifact.id ? exporting.format : null}
+            exportError={
+              exportError?.artifactId === artifact.id ? exportError.message : null
+            }
           />
         ) : (
           <ArtifactCard

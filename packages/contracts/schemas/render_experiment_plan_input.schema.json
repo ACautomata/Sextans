@@ -1,0 +1,22 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "params": {
+      "additionalProperties": true,
+      "title": "Params",
+      "type": "object"
+    },
+    "template_id": {
+      "maxLength": 100,
+      "minLength": 1,
+      "title": "Template Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "template_id",
+    "params"
+  ],
+  "title": "RenderExperimentPlanInput",
+  "type": "object"
+}

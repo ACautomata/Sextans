@@ -1,0 +1,97 @@
+{
+  "$defs": {
+    "ArtifactCard": {
+      "description": "Unified artifact envelope rendered by the workbench by artifact_type.",
+      "properties": {
+        "artifact_type": {
+          "$ref": "#/$defs/ArtifactType"
+        },
+        "payload": {
+          "additionalProperties": true,
+          "title": "Payload",
+          "type": "object"
+        },
+        "refs": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Refs",
+          "type": "array"
+        },
+        "schema_version": {
+          "default": "1",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "summary": {
+          "title": "Summary",
+          "type": "string"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        }
+      },
+      "required": [
+        "artifact_type",
+        "title",
+        "summary"
+      ],
+      "title": "ArtifactCard",
+      "type": "object"
+    },
+    "ArtifactType": {
+      "enum": [
+        "molecule_candidates",
+        "formulation_candidates",
+        "evidence_list",
+        "experiment_plan"
+      ],
+      "title": "ArtifactType",
+      "type": "string"
+    }
+  },
+  "description": "Result of render_experiment_plan; always carries an experiment_plan artifact card.",
+  "properties": {
+    "artifact_card": {
+      "$ref": "#/$defs/ArtifactCard"
+    },
+    "ok": {
+      "const": true,
+      "default": true,
+      "title": "Ok",
+      "type": "boolean"
+    },
+    "schema_version": {
+      "default": "1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "summary": {
+      "title": "Summary",
+      "type": "string"
+    },
+    "template_id": {
+      "title": "Template Id",
+      "type": "string"
+    },
+    "template_name": {
+      "title": "Template Name",
+      "type": "string"
+    },
+    "template_version": {
+      "minimum": 1,
+      "title": "Template Version",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "template_id",
+    "template_name",
+    "template_version",
+    "artifact_card",
+    "summary"
+  ],
+  "title": "RenderExperimentPlanOutput",
+  "type": "object"
+}

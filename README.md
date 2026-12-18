@@ -15,7 +15,7 @@ docker compose up --build
 | `demo` | `demo1234` | member |
 | `admin` | `admin1234` | admin |
 
-服务：`web`（nginx，8080）、`control-plane`（Django，8000）、`agent-runtime`（FastAPI + LangGraph，内部 8001）、`compound-library`（化合物库 MCP，内部 8002）、`molecule-properties`（物性数据库 MCP，内部 8003）、`knowledge`（知识库 MCP，内部 8004）、`formulation-rules`（配方规则库 MCP，内部 8005）、`knowledge-ingest`（知识库入库 worker，单副本）、`control-plane-consumer`（事件落库）、`control-plane-outbox-relay`（Outbox 中继到 Redis Streams）、PostgreSQL（pgvector/pgvector:pg16）、Redis、MinIO。
+服务：`web`（nginx，8080）、`control-plane`（Django，8000）、`agent-runtime`（FastAPI + LangGraph，内部 8001）、`compound-library`（化合物库 MCP，内部 8002）、`molecule-properties`（物性数据库 MCP，内部 8003）、`knowledge`（知识库 MCP，内部 8004）、`formulation-rules`（配方规则库 MCP，内部 8005）、`experiment-templates`（实验模板库 MCP，内部 8006）、`knowledge-ingest`（知识库入库 worker，单副本）、`control-plane-consumer`（事件落库）、`control-plane-outbox-relay`（Outbox 中继到 Redis Streams）、PostgreSQL（pgvector/pgvector:pg16）、Redis、MinIO。
 
 ## 本地开发
 
@@ -26,7 +26,7 @@ uv run ruff check . && uv run pytest
 pnpm lint && pnpm test
 ```
 
-目录结构见 `docs/adr/0002-service-boundaries.md`：`apps/web`、`services/control-plane`、`services/agent-runtime`、`services/mcp/compound-library`、`services/mcp/molecule-properties`、`services/mcp/knowledge`、`services/mcp/formulation-rules`、`packages/contracts`、`packages/common`、`packages/llm-provider`、`packages/api-client`、`deploy/`。
+目录结构见 `docs/adr/0002-service-boundaries.md`：`apps/web`、`services/control-plane`、`services/agent-runtime`、`services/mcp/compound-library`、`services/mcp/molecule-properties`、`services/mcp/knowledge`、`services/mcp/formulation-rules`、`services/mcp/experiment-templates`、`packages/contracts`、`packages/common`、`packages/llm-provider`、`packages/api-client`、`deploy/`。
 
 > 说明：Docker Hub 已下架 `minio/minio` 官方镜像，Compose 中 MinIO 使用 `bitnamilegacy/minio`（内含 `minio` 与 `mc`），接口与 S3 兼容。
 
@@ -75,6 +75,24 @@ docker compose --profile vllm up --build
 - `validate_formulation`：返回 `{ ok: true, passed, report, artifact_card, summary }`，`report.findings` 列出每条规则的类别、严重级别、通过情况与说明；通过全部硬约束时返回 `formulation_candidates` 产物卡片（组成、配比、工艺参数、规则校验报告），未通过时 `passed=false` 且不产出产物卡片（未通过校验是正常结果，不是错误）。
 - `find_similar_formulations`：按组分 Jaccard 相似度（0.7）与工艺参数一致率（0.3）对历史配方打分排序，返回相似度与匹配理由；无结果时 `ok: true` + 空列表。
 - 契约与 JSON Schema 快照在 `packages/contracts`（`uv run python scripts/export_schemas.py` 更新快照）。
+
+## 实验模板库（MCP 服务）
+
+`services/mcp/experiment-templates` 以 MCP Streamable HTTP（内部端口 8006，`/mcp`）暴露 `list_templates()` 与 `render_experiment_plan(template_id, params)`，使用内部 JWT（scope `mcp:templates`，租户来自 token）鉴权，数据存放在 PostgreSQL 的 `mcp_templates` schema（Alembic 管理迁移）。
+
+- 数据表：`template`（`name`、`description`、`body jsonb`、`version`、`active`；`UNIQUE(tenant_id, name, version)`）。
+- 版本化模板文件：`src/templates/seed/templates/<模板名>/v<版本>.yaml`（内置 `electrolyte_preparation` v1/v2 与 `electrode_slurry_preparation` v1）；容器启动时由 `templates-seed` 幂等加载到演示租户（`SEED_TEMPLATES`、`SEED_TENANT_ID`）。
+- `list_templates`：返回每个模板的最新启用版本及参数定义；无模板时 `ok: true` + 空列表。
+- `render_experiment_plan`：`template_id` 为模板名（最新启用版本）或「模板名@版本」；按 `params`（配方名称、组分、工艺参数、批次质量、文献依据等）确定性渲染章节、步骤与物料清单，返回 `experiment_plan` 产物卡片。必填参数缺失/类型不符返回 `INVALID_INPUT`，模板不存在返回 `NOT_FOUND`。
+- 契约与 JSON Schema 快照在 `packages/contracts`（`uv run python scripts/export_schemas.py` 更新快照）。详见 `services/mcp/experiment-templates/README.md`。
+
+## 实验材料编写与实验方案导出
+
+- 阶段能力：实验材料编写阶段默认启用「实验材料撰写」（`material_writing`），绑定实验模板库工具 `list_templates` 与 `render_experiment_plan`。
+- 交接：配方筛查→实验材料编写使用类型化 payload `{ formulation: { components: [{ name, role, ratio }], process_params }, validation_report, evidence_refs[] }`；确认交接后下游会话自动初始化并运行第一轮，预置 `material_writing` 能力。
+- 实验方案产物卡片：前端按 `artifact_type=experiment_plan` 渲染实验方案卡片，展示章节、步骤与物料清单，支持确认、编辑（标题、章节、步骤、物料清单）与拒绝，复用 `PATCH /api/sessions/{id}/artifacts/{artifact_id}` 与审计。
+- 导出与下载：`POST /api/sessions/{id}/artifacts/{artifact_id}/export`（body `{ "format": "docx" | "pdf" }`）将实验方案渲染为 Word（python-docx）或 PDF（reportlab，内置中文字体，确定性输出），存入 MinIO `artifacts` bucket 并把 `object_key` 写回 `artifact`（`artifacts/<tenant>/<session>/<artifact>/experiment_plan.<ext>`）；`GET /api/sessions/{id}/artifacts/{artifact_id}/export/{format}` 下载文件。导出需写权限（`admin`/`member` 本人会话），下载按会话访问权限校验并做租户隔离；导出与下载写入审计（`artifact.exported` / `artifact.downloaded`）。前端实验方案卡片提供「导出 Word」「导出 PDF」按钮。
+- 演示：设置 `FAKE_LLM_SCRIPT=material_demo`（脚本化假模型调用 `list_templates`、`render_experiment_plan`）；从配方筛查交接进入实验材料编写会话后，下游会话自动生成实验方案并可导出文件。
 
 ## 配方筛查与候选配方
 

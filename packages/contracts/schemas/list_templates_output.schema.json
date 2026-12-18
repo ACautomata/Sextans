@@ -1,0 +1,122 @@
+{
+  "$defs": {
+    "TemplateParameter": {
+      "description": "One parameter a template accepts when rendering an experiment plan.",
+      "properties": {
+        "default": {
+          "default": null,
+          "title": "Default"
+        },
+        "description": {
+          "default": "",
+          "title": "Description",
+          "type": "string"
+        },
+        "label": {
+          "default": "",
+          "title": "Label",
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 100,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "required": {
+          "default": false,
+          "title": "Required",
+          "type": "boolean"
+        },
+        "type": {
+          "default": "string",
+          "enum": [
+            "string",
+            "number",
+            "integer",
+            "boolean"
+          ],
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "TemplateParameter",
+      "type": "object"
+    },
+    "TemplateSummary": {
+      "description": "An active experiment template version as listed by list_templates.",
+      "properties": {
+        "description": {
+          "default": "",
+          "title": "Description",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "parameters": {
+          "items": {
+            "$ref": "#/$defs/TemplateParameter"
+          },
+          "title": "Parameters",
+          "type": "array"
+        },
+        "template_id": {
+          "title": "Template Id",
+          "type": "string"
+        },
+        "version": {
+          "minimum": 1,
+          "title": "Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "template_id",
+        "name",
+        "version"
+      ],
+      "title": "TemplateSummary",
+      "type": "object"
+    }
+  },
+  "description": "Template listing; \"no templates\" is a successful empty list, not an error.",
+  "properties": {
+    "items": {
+      "items": {
+        "$ref": "#/$defs/TemplateSummary"
+      },
+      "title": "Items",
+      "type": "array"
+    },
+    "ok": {
+      "const": true,
+      "default": true,
+      "title": "Ok",
+      "type": "boolean"
+    },
+    "schema_version": {
+      "default": "1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "summary": {
+      "title": "Summary",
+      "type": "string"
+    },
+    "total": {
+      "default": 0,
+      "title": "Total",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "summary"
+  ],
+  "title": "ListTemplatesOutput",
+  "type": "object"
+}
