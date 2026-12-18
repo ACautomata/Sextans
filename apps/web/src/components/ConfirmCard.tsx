@@ -33,10 +33,8 @@ export function ConfirmCard({
 
   return (
     <section className="confirm-card">
-      <header>
-        <strong>自动审核 · 需您确认</strong>
-        <span>以下查询需要您确认后才会执行</span>
-      </header>
+      <div className="confirm-title">自动审核 · 需您确认</div>
+      <div className="confirm-detail">以下查询需要您确认后才会执行</div>
       {interrupt.reviews.map((item) => (
         <div key={item.tool_call_id} className="confirm-item">
           <div className="confirm-tool">{toolLabel(item.tool_name)}</div>
@@ -59,11 +57,12 @@ export function ConfirmCard({
       <div className="confirm-actions">
         {editing ? (
           <>
-            <button type="button" className="primary" disabled={busy} onClick={submitEdit}>
+            <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={submitEdit}>
               提交修改
             </button>
             <button
               type="button"
+              className="btn btn-sm"
               disabled={busy}
               onClick={() => {
                 setEditing(false);
@@ -77,16 +76,16 @@ export function ConfirmCard({
           <>
             <button
               type="button"
-              className="primary"
+              className="btn btn-primary btn-sm"
               disabled={busy}
               onClick={() => onResolve("confirm")}
             >
               确认
             </button>
-            <button type="button" disabled={busy} onClick={() => setEditing(true)}>
+            <button type="button" className="btn btn-sm" disabled={busy} onClick={() => setEditing(true)}>
               编辑参数
             </button>
-            <button type="button" disabled={busy} onClick={() => onResolve("reject")}>
+            <button type="button" className="btn btn-sm" disabled={busy} onClick={() => onResolve("reject")}>
               拒绝
             </button>
           </>

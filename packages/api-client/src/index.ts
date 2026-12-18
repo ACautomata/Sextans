@@ -13,7 +13,7 @@ export interface Session {
   stage: "molecule" | "formulation" | "material";
   title: string | null;
   status: "initializing" | "initializing_failed" | "active" | "archived";
-  review_mode: "auto" | "manual";
+  review_mode?: "auto" | "manual";
   depth: number;
   parent_session_id: string | null;
   created_at: string;

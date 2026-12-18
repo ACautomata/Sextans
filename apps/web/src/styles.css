@@ -1,11 +1,25 @@
+/* Shared print-inspired editorial tokens and primitives. LISHEN blue/red palette. */
 :root {
-  --ink: #1b2430;
-  --muted: #667085;
-  --paper: #faf9f6;
-  --line: #e4e0d8;
-  --blue: #1f4e9c;
-  --red: #c0392b;
-  font-family: "Noto Serif SC", "Songti SC", Georgia, serif;
+  --blue: #1d4f9f;
+  --blue-deep: #143a78;
+  --blue-wash: #e8eef8;
+  --red: #c8202f;
+  --red-wash: #f9e6e8;
+
+  --paper: #f5f3ed;
+  --paper-2: #efebe1;
+  --card: #fffdf8;
+  --ink: #191919;
+  --ink-2: #3a3a3a;
+  --muted: #6f6a60;
+  --rule: #c9c3b5;
+  --rule-strong: #191919;
+
+  --serif: "Songti SC", "Noto Serif SC", "Source Han Serif SC", Georgia, "Times New Roman", serif;
+  --sans: "PingFang SC", "Noto Sans SC", "Helvetica Neue", Arial, sans-serif;
+  --mono: "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+
+  font-family: var(--serif);
   color: var(--ink);
   background: var(--paper);
 }
@@ -14,13 +28,41 @@
   box-sizing: border-box;
 }
 
+html,
+body,
+#root {
+  height: 100%;
+}
+
 body {
   margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--serif);
+  font-size: 17px;
+  line-height: 1.7;
+  -webkit-font-smoothing: antialiased;
+}
+
+button,
+textarea,
+input {
+  font-family: inherit;
 }
 
 button {
-  font: inherit;
   cursor: pointer;
+  border-radius: 0;
+}
+
+button:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+input,
+textarea {
+  border-radius: 0;
 }
 
 .muted {
@@ -31,6 +73,115 @@ button {
   color: var(--red);
 }
 
+.empty {
+  padding: 32px;
+  color: var(--muted);
+}
+
+/* ---------- shared print primitives ---------- */
+.btn {
+  font-family: var(--sans);
+  font-size: 13.5px;
+  letter-spacing: 0.06em;
+  padding: 6px 14px;
+  border: 1px solid var(--ink);
+  border-radius: 0;
+  background: transparent;
+  color: var(--ink);
+  transition: background 0.12s, color 0.12s;
+}
+
+.btn:hover:not(:disabled) {
+  background: var(--ink);
+  color: var(--card);
+}
+
+.btn-primary {
+  background: var(--blue);
+  border-color: var(--blue);
+  color: #fff;
+}
+
+.btn-primary:hover:not(:disabled) {
+  background: var(--blue-deep);
+  border-color: var(--blue-deep);
+  color: #fff;
+}
+
+.btn-accent {
+  background: var(--red);
+  border-color: var(--red);
+  color: #fff;
+}
+
+.btn-accent:hover:not(:disabled) {
+  background: #a51a26;
+  border-color: #a51a26;
+  color: #fff;
+}
+
+.btn-danger {
+  border-color: var(--red);
+  color: var(--red);
+}
+
+.btn-danger:hover:not(:disabled) {
+  background: var(--red);
+  color: #fff;
+}
+
+.btn-sm {
+  padding: 4px 11px;
+  font-size: 12.5px;
+}
+
+.link-btn {
+  border: 0;
+  background: none;
+  padding: 0;
+  color: var(--muted);
+  font-family: var(--sans);
+  font-size: 12px;
+  letter-spacing: 0.06em;
+  text-align: left;
+}
+
+.link-btn:hover {
+  color: var(--blue);
+}
+
+.chip {
+  display: inline-block;
+  font-family: var(--sans);
+  font-size: 12.5px;
+  padding: 1px 8px;
+  border: 1px solid var(--rule);
+  border-radius: 0;
+  background: var(--card);
+  color: var(--ink-2);
+  margin: 0 4px 4px 0;
+}
+
+.chip-capability {
+  border-color: var(--blue);
+  color: var(--blue);
+  background: var(--blue-wash);
+}
+
+.code-block {
+  margin: 0;
+  padding: 8px 10px;
+  background: var(--paper-2);
+  border: 1px solid var(--rule);
+  font-family: var(--mono);
+  font-size: 13px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-x: auto;
+}
+
+/* ---------- login ---------- */
 .login-page {
   min-height: 100vh;
   display: grid;
@@ -43,269 +194,46 @@ button {
   flex-direction: column;
   gap: 14px;
   padding: 32px;
-  border: 1px solid var(--line);
-  background: #fff;
+  border: 1px solid var(--rule-strong);
+  border-top: 3px double var(--rule-strong);
+  background: var(--card);
 }
 
 .login-card h1 {
   margin: 0;
-  font-size: 22px;
+  font-size: 20px;
 }
 
 .login-card label {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  font-size: 14px;
+  font-family: var(--sans);
+  font-size: 12px;
+  letter-spacing: 0.1em;
+  color: var(--muted);
 }
 
-input,
-textarea {
-  font: inherit;
+.login-card input {
+  font-family: var(--serif);
+  font-size: 16px;
   padding: 10px;
-  border: 1px solid var(--line);
-  background: #fff;
+  border: 1px solid var(--ink);
+  background: var(--paper);
+  color: var(--ink);
 }
 
-button.primary,
-.login-card button,
-.composer button {
+.login-card button {
   background: var(--blue);
   color: #fff;
-  border: none;
-  padding: 10px 14px;
-}
-
-button:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-.workspace {
-  display: grid;
-  grid-template-columns: 260px 1fr;
-  min-height: 100vh;
-}
-
-.sidebar {
-  border-right: 1px solid var(--line);
-  padding: 20px;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  background: #fff;
-}
-
-.brand {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.session-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  flex: 1;
-}
-
-.session-item {
-  width: 100%;
-  text-align: left;
-  border: 1px solid transparent;
-  background: transparent;
-  padding: 8px;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.session-item.active {
-  border-color: var(--blue);
-  background: #f0f4fb;
-}
-
-.session-item small {
-  color: var(--muted);
-}
-
-button.link {
-  border: none;
-  background: none;
-  color: var(--muted);
-  text-align: left;
-  padding: 0;
-}
-
-.conversation {
-  display: flex;
-  flex-direction: column;
-  height: 100vh;
-}
-
-.messages {
-  flex: 1;
-  overflow-y: auto;
-  padding: 28px;
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-
-.message {
-  max-width: 760px;
-  padding: 14px 16px;
-  border: 1px solid var(--line);
-  background: #fff;
-}
-
-.message.user {
-  align-self: flex-end;
-  border-color: var(--blue);
-}
-
-.message header {
-  font-size: 12px;
-  color: var(--muted);
-  margin-bottom: 6px;
-}
-
-.message p {
-  margin: 0;
-  white-space: pre-wrap;
-  line-height: 1.7;
-}
-
-.composer {
-  display: flex;
-  gap: 10px;
-  padding: 16px 28px 24px;
-  border-top: 1px solid var(--line);
-  background: #fff;
-}
-
-.composer textarea {
-  flex: 1;
-  resize: none;
-}
-
-.empty {
-  padding: 32px;
-  color: var(--muted);
-}
-
-.conversation-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 14px 28px;
-  border-bottom: 1px solid var(--line);
-  background: #fff;
-}
-
-.mode-toggle {
   border: 1px solid var(--blue);
-  background: #fff;
-  color: var(--blue);
-  padding: 6px 12px;
-  font-size: 12px;
-}
-
-.review-bar {
-  max-width: 760px;
-  border-left: 3px solid var(--blue);
-  border-top: 1px solid var(--line);
-  border-right: 1px solid var(--line);
-  border-bottom: 1px solid var(--line);
-  background: #fff;
   padding: 10px 14px;
-  font-size: 14px;
+  font-family: var(--sans);
+  font-size: 13.5px;
+  letter-spacing: 0.06em;
 }
 
-.review-bar.escalate {
-  border-left-color: var(--red);
-  background: #f9e6e8;
+.login-card button:hover:not(:disabled) {
+  background: var(--blue-deep);
 }
 
-.review-bar.deny {
-  border-left-color: var(--red);
-}
-
-.review-bar header {
-  display: flex;
-  gap: 10px;
-  align-items: baseline;
-  font-size: 12px;
-}
-
-.review-bar p {
-  margin: 6px 0;
-}
-
-.review-detail pre,
-.confirm-item pre {
-  margin: 6px 0 0;
-  padding: 8px;
-  background: #f4f2ec;
-  font-size: 12px;
-  overflow-x: auto;
-  white-space: pre-wrap;
-}
-
-.confirm-card {
-  max-width: 760px;
-  border: 1px solid var(--red);
-  border-left-width: 3px;
-  background: #fff;
-  padding: 14px 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.confirm-card header {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.confirm-card header span {
-  font-size: 12px;
-  color: var(--muted);
-}
-
-.confirm-item p {
-  margin: 4px 0;
-}
-
-.confirm-tool {
-  font-weight: 600;
-}
-
-.confirm-editor {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  font-size: 12px;
-}
-
-.confirm-actions {
-  display: flex;
-  gap: 8px;
-}
-
-.confirm-actions button {
-  border: 1px solid var(--line);
-  background: #fff;
-  padding: 8px 12px;
-}
-
-.confirm-actions button.primary {
-  background: var(--blue);
-  color: #fff;
-  border-color: var(--blue);
-}
