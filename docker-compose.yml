@@ -156,6 +156,8 @@ services:
       MCP_COMPOUND_URL: ${MCP_COMPOUND_URL:-http://compound-library:8002/mcp}
       MCP_KNOWLEDGE_URL: ${MCP_KNOWLEDGE_URL:-http://knowledge:8004/mcp}
       MCP_KNOWLEDGE_SCOPE: ${MCP_KNOWLEDGE_SCOPE:-mcp:knowledge}
+      MCP_FORMULATION_URL: ${MCP_FORMULATION_URL:-http://formulation-rules:8005/mcp}
+      MCP_FORMULATION_SCOPE: ${MCP_FORMULATION_SCOPE:-mcp:formulation}
       MCP_PROPERTIES_URL: ${MCP_PROPERTIES_URL:-http://molecule-properties:8003/mcp}
       MCP_PROPERTIES_SCOPE: ${MCP_PROPERTIES_SCOPE:-mcp:properties}
       MCP_PROPERTIES_TIMEOUT_SECONDS: ${MCP_PROPERTIES_TIMEOUT_SECONDS:-30}
@@ -175,6 +177,8 @@ services:
       molecule-properties:
         condition: service_healthy
       knowledge:
+        condition: service_healthy
+      formulation-rules:
         condition: service_healthy
       vllm:
         condition: service_healthy
@@ -221,6 +225,28 @@ services:
       PORT: "8003"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8003/healthz')"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  formulation-rules:
+    build:
+      context: .
+      dockerfile: services/mcp/formulation-rules/Dockerfile
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql://mcp_formulation:mcp_formulation@postgres:5432/sextans
+      INTERNAL_JWT_SECRET: ${INTERNAL_JWT_SECRET:-dev-internal-jwt-secret}
+      ALLOW_DEV_DEFAULTS: ${ALLOW_DEV_DEFAULTS:-true}
+      SEED_FORMULATION: ${SEED_FORMULATION:-true}
+      SEED_TENANT_ID: ${SEED_TENANT_ID:-0190f000-0000-7000-8000-000000000001}
+      MCP_FORMULATION_SCOPE: ${MCP_FORMULATION_SCOPE:-mcp:formulation}
+      PORT: "8005"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8005/healthz')"]
       interval: 5s
       timeout: 3s
       retries: 20

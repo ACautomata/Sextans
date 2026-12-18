@@ -1,0 +1,164 @@
+{
+  "$defs": {
+    "FormulationCandidateRecord": {
+      "description": "A candidate formulation with composition, ratios, process params and rule report.",
+      "properties": {
+        "components": {
+          "items": {
+            "$ref": "#/$defs/FormulationComponentInput"
+          },
+          "title": "Components",
+          "type": "array"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "process_params": {
+          "additionalProperties": true,
+          "title": "Process Params",
+          "type": "object"
+        },
+        "rationale": {
+          "default": "",
+          "title": "Rationale",
+          "type": "string"
+        },
+        "validation_report": {
+          "$ref": "#/$defs/FormulationValidationReport"
+        }
+      },
+      "required": [
+        "name",
+        "validation_report"
+      ],
+      "title": "FormulationCandidateRecord",
+      "type": "object"
+    },
+    "FormulationComponentInput": {
+      "additionalProperties": false,
+      "description": "One component of a formulation: name, functional role and mass fraction ratio.",
+      "properties": {
+        "name": {
+          "maxLength": 100,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "ratio": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Ratio",
+          "type": "number"
+        },
+        "role": {
+          "default": "",
+          "maxLength": 50,
+          "title": "Role",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "ratio"
+      ],
+      "title": "FormulationComponentInput",
+      "type": "object"
+    },
+    "FormulationValidationReport": {
+      "description": "Rule validation report: passed means no hard-constraint (error) rule failed.",
+      "properties": {
+        "errors": {
+          "default": 0,
+          "title": "Errors",
+          "type": "integer"
+        },
+        "findings": {
+          "items": {
+            "$ref": "#/$defs/ValidationFinding"
+          },
+          "title": "Findings",
+          "type": "array"
+        },
+        "passed": {
+          "title": "Passed",
+          "type": "boolean"
+        },
+        "rules_checked": {
+          "default": 0,
+          "title": "Rules Checked",
+          "type": "integer"
+        },
+        "warnings": {
+          "default": 0,
+          "title": "Warnings",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "passed"
+      ],
+      "title": "FormulationValidationReport",
+      "type": "object"
+    },
+    "RuleSeverity": {
+      "description": "Severity of a formulation rule: errors are hard constraints, warnings are advisory.",
+      "enum": [
+        "error",
+        "warning"
+      ],
+      "title": "RuleSeverity",
+      "type": "string"
+    },
+    "ValidationFinding": {
+      "description": "Result of evaluating one formulation rule against a candidate formulation.",
+      "properties": {
+        "category": {
+          "title": "Category",
+          "type": "string"
+        },
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        },
+        "passed": {
+          "title": "Passed",
+          "type": "boolean"
+        },
+        "rule_key": {
+          "title": "Rule Key",
+          "type": "string"
+        },
+        "severity": {
+          "$ref": "#/$defs/RuleSeverity"
+        }
+      },
+      "required": [
+        "rule_key",
+        "description",
+        "category",
+        "severity",
+        "passed",
+        "message"
+      ],
+      "title": "ValidationFinding",
+      "type": "object"
+    }
+  },
+  "description": "Payload of the formulation_candidates ArtifactCard.",
+  "properties": {
+    "candidates": {
+      "items": {
+        "$ref": "#/$defs/FormulationCandidateRecord"
+      },
+      "title": "Candidates",
+      "type": "array"
+    }
+  },
+  "title": "FormulationCandidatesPayload",
+  "type": "object"
+}

@@ -132,7 +132,7 @@ class SkillRegistry:
     def default_for_stage(self, stage: str) -> tuple[str, ...]:
         defaults = {
             "molecule": ("molecule_screening", "literature_search"),
-            "formulation": ("formulation_screening", "literature_search"),
+            "formulation": ("formulation_screening", "formulation_rules", "literature_search"),
             "material": ("material_writing",),
         }
         return defaults.get(stage, ())

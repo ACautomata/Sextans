@@ -1,0 +1,107 @@
+[
+  {
+    "rule_key": "ratio.sum",
+    "description": "配方各组分配比之和应为 1（允许 ±0.02 误差）",
+    "expression": {"type": "ratio_sum", "min": 0.98, "max": 1.02},
+    "severity": "error",
+    "active": true
+  },
+  {
+    "rule_key": "compatibility.pc_limit",
+    "description": "碳酸丙烯酯（PC）配比不超过 0.20，避免石墨负极共嵌入",
+    "expression": {
+      "type": "component_limit",
+      "selector": {"name_contains": "碳酸丙烯酯"},
+      "max": 0.20
+    },
+    "severity": "error",
+    "active": true
+  },
+  {
+    "rule_key": "compatibility.fec_pc_pair",
+    "description": "同时使用氟代碳酸乙烯酯（FEC）与碳酸丙烯酯（PC）时需关注成膜均匀性",
+    "expression": {
+      "type": "incompatible_pair",
+      "left": {"name_contains": "氟代碳酸乙烯酯"},
+      "right": {"name_contains": "碳酸丙烯酯"}
+    },
+    "severity": "warning",
+    "active": true
+  },
+  {
+    "rule_key": "safety.water_content_max",
+    "description": "电解液水分含量不超过 20 ppm",
+    "expression": {
+      "type": "process_param_range",
+      "param": "water_content_ppm",
+      "min": 0,
+      "max": 20,
+      "required": true
+    },
+    "severity": "error",
+    "active": true
+  },
+  {
+    "rule_key": "safety.additive_limit",
+    "description": "功能添加剂总配比不超过 0.10",
+    "expression": {
+      "type": "component_ratio",
+      "selector": {"role": "additive"},
+      "min": 0,
+      "max": 0.10
+    },
+    "severity": "error",
+    "active": true
+  },
+  {
+    "rule_key": "safety.flash_point_min",
+    "description": "体系闪点不低于 25 ℃",
+    "expression": {"type": "process_param_range", "param": "flash_point_c", "min": 25},
+    "severity": "warning",
+    "active": true
+  },
+  {
+    "rule_key": "cost.expensive_salt_limit",
+    "description": "高成本锂盐（LiTFSI）配比不超过 0.05",
+    "expression": {
+      "type": "component_limit",
+      "selector": {"name_contains": "LiTFSI"},
+      "max": 0.05
+    },
+    "severity": "warning",
+    "active": true
+  },
+  {
+    "rule_key": "cost.solvent_ratio_min",
+    "description": "溶剂总配比不低于 0.60",
+    "expression": {
+      "type": "component_ratio",
+      "selector": {"role": "solvent"},
+      "min": 0.60,
+      "max": 1.0
+    },
+    "severity": "warning",
+    "active": true
+  },
+  {
+    "rule_key": "regulatory.forbidden_substance",
+    "description": "不得使用法规禁用物质（全氟辛酸 PFOA、石棉等）",
+    "expression": {
+      "type": "forbidden_component",
+      "selector": {"name_contains_any": ["PFOA", "全氟辛酸", "石棉"]}
+    },
+    "severity": "error",
+    "active": true
+  },
+  {
+    "rule_key": "regulatory.lithium_salt_required",
+    "description": "配方必须包含至少一种锂盐",
+    "expression": {
+      "type": "component_presence",
+      "selector": {"role": "lithium_salt"},
+      "min_count": 1
+    },
+    "severity": "error",
+    "active": true
+  }
+]

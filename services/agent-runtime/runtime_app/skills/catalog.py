@@ -90,7 +90,9 @@ class ToolCatalog:
                                 "type": "array",
                                 "items": {"type": "object"},
                                 "minItems": 1,
-                            }
+                            },
+                            "process_params": {"type": "object"},
+                            "name": {"type": "string", "minLength": 1, "maxLength": 100},
                         },
                         "required": ["components"],
                         "additionalProperties": False,

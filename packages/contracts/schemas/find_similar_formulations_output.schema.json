@@ -1,0 +1,146 @@
+{
+  "$defs": {
+    "FormulationComponentInput": {
+      "additionalProperties": false,
+      "description": "One component of a formulation: name, functional role and mass fraction ratio.",
+      "properties": {
+        "name": {
+          "maxLength": 100,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "ratio": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Ratio",
+          "type": "number"
+        },
+        "role": {
+          "default": "",
+          "maxLength": 50,
+          "title": "Role",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "ratio"
+      ],
+      "title": "FormulationComponentInput",
+      "type": "object"
+    },
+    "FormulationSpecQuery": {
+      "additionalProperties": false,
+      "description": "Spec of a formulation used to find similar historical formulations.",
+      "properties": {
+        "components": {
+          "items": {
+            "$ref": "#/$defs/FormulationComponentInput"
+          },
+          "maxItems": 50,
+          "title": "Components",
+          "type": "array"
+        },
+        "process_params": {
+          "additionalProperties": true,
+          "title": "Process Params",
+          "type": "object"
+        }
+      },
+      "title": "FormulationSpecQuery",
+      "type": "object"
+    },
+    "SimilarFormulationRecord": {
+      "properties": {
+        "components": {
+          "items": {
+            "$ref": "#/$defs/FormulationComponentInput"
+          },
+          "title": "Components",
+          "type": "array"
+        },
+        "formulation_id": {
+          "title": "Formulation Id",
+          "type": "string"
+        },
+        "match_reason": {
+          "title": "Match Reason",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "process_params": {
+          "additionalProperties": true,
+          "title": "Process Params",
+          "type": "object"
+        },
+        "similarity": {
+          "title": "Similarity",
+          "type": "number"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source"
+        }
+      },
+      "required": [
+        "formulation_id",
+        "name",
+        "similarity",
+        "match_reason"
+      ],
+      "title": "SimilarFormulationRecord",
+      "type": "object"
+    }
+  },
+  "description": "Search result; \"no results\" is a successful empty list, not an error.",
+  "properties": {
+    "items": {
+      "items": {
+        "$ref": "#/$defs/SimilarFormulationRecord"
+      },
+      "title": "Items",
+      "type": "array"
+    },
+    "ok": {
+      "const": true,
+      "default": true,
+      "title": "Ok",
+      "type": "boolean"
+    },
+    "schema_version": {
+      "default": "1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "spec": {
+      "$ref": "#/$defs/FormulationSpecQuery"
+    },
+    "summary": {
+      "title": "Summary",
+      "type": "string"
+    },
+    "total": {
+      "default": 0,
+      "title": "Total",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "spec",
+    "summary"
+  ],
+  "title": "FindSimilarFormulationsOutput",
+  "type": "object"
+}

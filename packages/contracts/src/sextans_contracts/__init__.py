@@ -8,6 +8,20 @@ from uuid import UUID
 from pydantic import BaseModel, Field
 
 from sextans_contracts.artifacts import ArtifactCard, ArtifactCreatedData, ArtifactType
+from sextans_contracts.formulation import (
+    FindSimilarFormulationsInput,
+    FindSimilarFormulationsOutput,
+    FormulationCandidateRecord,
+    FormulationCandidatesPayload,
+    FormulationComponentInput,
+    FormulationSpecQuery,
+    FormulationValidationReport,
+    RuleSeverity,
+    SimilarFormulationRecord,
+    ValidateFormulationInput,
+    ValidateFormulationOutput,
+    ValidationFinding,
+)
 from sextans_contracts.handoff import (
     MAX_HANDOFF_DEPTH,
     STAGE_ORDER,
@@ -347,6 +361,21 @@ class SchemaExporter:
             "formulation_material_payload.schema.json": (
                 FormulationMaterialPayload.model_json_schema()
             ),
+            "validate_formulation_input.schema.json": (
+                ValidateFormulationInput.model_json_schema()
+            ),
+            "validate_formulation_output.schema.json": (
+                ValidateFormulationOutput.model_json_schema()
+            ),
+            "find_similar_formulations_input.schema.json": (
+                FindSimilarFormulationsInput.model_json_schema()
+            ),
+            "find_similar_formulations_output.schema.json": (
+                FindSimilarFormulationsOutput.model_json_schema()
+            ),
+            "formulation_candidates_payload.schema.json": (
+                FormulationCandidatesPayload.model_json_schema()
+            ),
         }
 
 
@@ -368,9 +397,21 @@ __all__ = [
     "SkillActivationData",
     "MAX_HANDOFF_DEPTH",
     "STAGE_ORDER",
+    "FormulationCandidateRecord",
+    "FormulationCandidatesPayload",
     "FormulationComponent",
+    "FormulationComponentInput",
     "FormulationMaterialPayload",
     "FormulationSpec",
+    "FormulationSpecQuery",
+    "FormulationValidationReport",
+    "FindSimilarFormulationsInput",
+    "FindSimilarFormulationsOutput",
+    "RuleSeverity",
+    "SimilarFormulationRecord",
+    "ValidateFormulationInput",
+    "ValidateFormulationOutput",
+    "ValidationFinding",
     "HandoffCandidate",
     "HandoffConfirmedEvent",
     "HandoffDocument",

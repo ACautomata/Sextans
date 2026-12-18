@@ -21,6 +21,7 @@ def test_runtime_application_can_disable_properties_mcp(monkeypatch) -> None:
     monkeypatch.setenv("MCP_COMPOUND_URL", "http://compound-library:8002/mcp")
     monkeypatch.setenv("MCP_PROPERTIES_URL", "")
     monkeypatch.setenv("MCP_KNOWLEDGE_URL", "")
+    monkeypatch.setenv("MCP_FORMULATION_URL", "")
     application = RuntimeApplication()
     registry = application.build_mcp_registry(ToolCatalog.default())
     assert registry.server_names == ("compound",)

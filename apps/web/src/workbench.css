@@ -806,7 +806,7 @@
 .artifact-summary {
   margin: 0 0 10px;
   font-size: 13px;
-  color: var(--ink-soft, #555);
+  color: var(--muted, #5b5b5b);
 }
 
 .molecule-table td {
@@ -968,4 +968,84 @@
   border-bottom: 1px solid var(--rule);
   color: var(--muted);
   font-size: 14px;
+}
+
+/* 候选配方卡片 */
+.formulation-candidate + .formulation-candidate {
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid var(--rule, #d8d4c8);
+}
+.formulation-name {
+  margin: 0 0 8px;
+  font-size: 15px;
+  font-weight: 600;
+}
+.formulation-name-input {
+  width: 100%;
+  margin-bottom: 8px;
+}
+.formulation-table {
+  margin-bottom: 12px;
+}
+.ratio-input {
+  width: 84px;
+}
+.process-params {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  margin: 0 0 12px;
+  padding: 0;
+  list-style: none;
+}
+.param-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+}
+.param-label {
+  color: var(--muted, #5b5b5b);
+}
+.report-summary {
+  margin: 0 0 8px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.report-summary.failed {
+  color: var(--red);
+}
+.finding-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.finding {
+  display: grid;
+  grid-template-columns: auto auto 1fr auto;
+  gap: 4px 10px;
+  padding: 6px 8px;
+  background: var(--blue-wash);
+  font-size: 12px;
+}
+.finding.failed {
+  background: var(--red-wash);
+}
+.finding-category,
+.finding-severity {
+  font-weight: 600;
+}
+.finding-status {
+  font-weight: 600;
+}
+.finding.failed .finding-status {
+  color: var(--red);
+}
+.finding-message {
+  grid-column: 1 / -1;
+  color: var(--muted, #5b5b5b);
 }
