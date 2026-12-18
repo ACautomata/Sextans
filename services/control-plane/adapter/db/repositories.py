@@ -7,13 +7,14 @@ from application.audit.model import AuditEntry
 from application.identity.model import Tenant, User
 from application.session.model import Message, Session, SessionBusy, ToolCall
 from django.contrib.auth.hashers import check_password
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, connections, transaction
 from django.db.models import Max
 
 from adapter.db.identity.models import Tenant as TenantRow
 from adapter.db.identity.models import User as UserRow
 from adapter.db.identity.models import UserIdentity as UserIdentityRow
 from adapter.db.session.models import AuditLog as AuditLogRow
+from adapter.db.session.models import HandoffDocument as HandoffDocumentRow
 from adapter.db.session.models import Message as MessageRow
 from adapter.db.session.models import Session as SessionRow
 from adapter.db.session.models import ToolCall as ToolCallRow
@@ -97,7 +98,7 @@ class DjangoPasswordHasher:
 
 class DjangoSessionRepository:
     @staticmethod
-    def _session_from_row(row: SessionRow) -> Session:
+    def _session_from_row(row: SessionRow, read_only: bool = False) -> Session:
         return Session(
             id=row.id,
             tenant_id=row.tenant_id,
@@ -115,6 +116,21 @@ class DjangoSessionRepository:
             run_state=row.run_state,
             active_run_id=row.active_run_id,
             last_event_id=row.last_event_id,
+            read_only=read_only,
+        )
+
+    @staticmethod
+    def _confirmed_from_ids(tenant_id: UUID, session_ids: list[UUID]) -> set[UUID]:
+        if not session_ids:
+            return set()
+        return set(
+            HandoffDocumentRow.objects.using("session")
+            .filter(
+                tenant_id=tenant_id,
+                status="confirmed",
+                from_session_id__in=session_ids,
+            )
+            .values_list("from_session_id", flat=True)
         )
 
     @staticmethod
@@ -180,7 +196,10 @@ class DjangoSessionRepository:
             .filter(tenant_id=tenant_id, id=session_id)
             .first()
         )
-        return self._session_from_row(row) if row else None
+        if row is None:
+            return None
+        read_only = bool(self._confirmed_from_ids(tenant_id, [row.id]))
+        return self._session_from_row(row, read_only=read_only)
 
     def list_for_user(
         self, tenant_id: UUID, user_id: UUID, include_all: bool
@@ -188,7 +207,61 @@ class DjangoSessionRepository:
         qs = SessionRow.objects.using("session").filter(tenant_id=tenant_id)
         if not include_all:
             qs = qs.filter(user_id=user_id)
-        return [self._session_from_row(row) for row in qs.order_by("-updated_at")]
+        rows = list(qs.order_by("-updated_at"))
+        read_only_ids = self._confirmed_from_ids(tenant_id, [row.id for row in rows])
+        return [
+            self._session_from_row(row, read_only=row.id in read_only_ids) for row in rows
+        ]
+
+    def lineage_for_user(
+        self, tenant_id: UUID, user_id: UUID, include_all: bool
+    ) -> list[Session]:
+        """Return the session lineage tree via a recursive CTE, ordered parents first."""
+        owner_filter = "" if include_all else "AND user_id = %s"
+        params: list[object] = [tenant_id]
+        if not include_all:
+            params.append(user_id)
+        params.extend([tenant_id])
+        if not include_all:
+            params.append(user_id)
+        sql = f"""
+            WITH RECURSIVE tree AS (
+                SELECT id, 0 AS level, ARRAY[id::text] AS path
+                FROM session
+                WHERE tenant_id = %s AND parent_session_id IS NULL {owner_filter}
+                UNION ALL
+                SELECT s.id, tree.level + 1, tree.path || s.id::text
+                FROM session s
+                JOIN tree ON s.parent_session_id = tree.id
+                WHERE s.tenant_id = %s AND tree.level < 3 {owner_filter}
+            )
+            SELECT id FROM tree ORDER BY level, path
+        """
+        with connections["session"].cursor() as cursor:
+            cursor.execute(sql, params)
+            ordered_ids = [row[0] for row in cursor.fetchall()]
+        if not ordered_ids:
+            return []
+        rows = {
+            row.id: row
+            for row in SessionRow.objects.using("session").filter(
+                tenant_id=tenant_id, id__in=ordered_ids
+            )
+        }
+        read_only_ids = self._confirmed_from_ids(tenant_id, ordered_ids)
+        return [
+            self._session_from_row(rows[session_id], read_only=session_id in read_only_ids)
+            for session_id in ordered_ids
+            if session_id in rows
+        ]
+
+    def set_status(
+        self, tenant_id: UUID, session_id: UUID, status: str, now: datetime
+    ) -> Session | None:
+        SessionRow.objects.using("session").filter(
+            tenant_id=tenant_id, id=session_id
+        ).update(status=status, updated_at=now)
+        return self.get(tenant_id, session_id)
 
     def archive(self, tenant_id: UUID, session_id: UUID, now: datetime) -> Session:
         with transaction.atomic(using="session"):

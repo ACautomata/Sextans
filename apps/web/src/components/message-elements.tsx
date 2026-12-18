@@ -258,6 +258,7 @@ export interface ArtifactCardProps {
   onConfirm?: () => void;
   onEdit?: () => void;
   onReject?: () => void;
+  readOnly?: boolean;
 }
 
 export function ArtifactCard({
@@ -268,8 +269,9 @@ export function ArtifactCard({
   onConfirm,
   onEdit,
   onReject,
+  readOnly = false,
 }: ArtifactCardProps) {
-  const pending = status === "pending_review";
+  const pending = status === "pending_review" && !readOnly;
   return (
     <article className="msg msg-artifact">
       <div className={`artifact-card status-${status}`}>
@@ -294,10 +296,13 @@ export function ArtifactCard({
             </button>
           </div>
         )}
-        {status === "approved" && (
+        {readOnly && <div className="artifact-note">来自上级会话 · 只读</div>}
+        {!readOnly && status === "approved" && (
           <div className="artifact-note">已确认 · 可作为交接的引用产物</div>
         )}
-        {status === "rejected" && <div className="artifact-note danger">已拒绝 · 不会进入下游</div>}
+        {!readOnly && status === "rejected" && (
+          <div className="artifact-note danger">已拒绝 · 不会进入下游</div>
+        )}
       </div>
     </article>
   );

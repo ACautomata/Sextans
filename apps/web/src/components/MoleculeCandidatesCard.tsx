@@ -40,15 +40,17 @@ export function MoleculeCandidatesCard({
   artifact,
   onDecide,
   busy = false,
+  readOnly = false,
 }: {
   artifact: Artifact;
   onDecide?: (action: ArtifactAction, payload?: Record<string, unknown>) => void;
   busy?: boolean;
+  readOnly?: boolean;
 }) {
   const candidates = candidatesOf(artifact);
   const [editing, setEditing] = useState(false);
   const [drafts, setDrafts] = useState<CandidateDraft[]>([]);
-  const pending = artifact.status === "pending_review";
+  const pending = artifact.status === "pending_review" && !readOnly;
 
   function startEditing() {
     setDrafts(
@@ -176,7 +178,10 @@ export function MoleculeCandidatesCard({
             </button>
           </div>
         )}
-        {artifact.status === "approved" && (
+        {readOnly && (
+          <div className="artifact-note">来自上级会话 · 只读</div>
+        )}
+        {!readOnly && artifact.status === "approved" && (
           <div className="artifact-note">已确认 · 可作为交接的引用产物</div>
         )}
         {artifact.status === "rejected" && (

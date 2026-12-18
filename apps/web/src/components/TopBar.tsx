@@ -4,6 +4,7 @@ import { canHandoff, handoffTargetLabel, stageLabel } from "../domain";
 function handoffBlockReason(session: Session | null): string {
   if (!session) return "请先选择会话";
   if (session.status === "archived") return "已归档会话只读";
+  if (session.status !== "active") return "会话初始化中";
   if (session.depth >= 2) return "已达最大层级 3";
   return "已是最后一个阶段";
 }
@@ -28,7 +29,7 @@ export function HandoffButton({
     <button
       type="button"
       className="btn btn-accent handoff-btn"
-      title="交接功能即将开放"
+      title={`交接至${target}`}
       onClick={onHandoff}
     >
       交接 → {target}

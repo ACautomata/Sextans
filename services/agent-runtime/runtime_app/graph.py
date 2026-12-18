@@ -54,6 +54,7 @@ class AgentState(TypedDict, total=False):
     tool_call_times: list[str]
     request_id: str
     role: str
+    handoff_context: dict[str, Any] | None
 
 
 ToolFn = Callable[[dict[str, Any]], Any]

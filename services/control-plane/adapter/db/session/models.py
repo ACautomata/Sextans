@@ -217,3 +217,85 @@ class Artifact(models.Model):
                 name="artifact_status_valid",
             ),
         ]
+
+
+class HandoffDocument(models.Model):
+    id = models.UUIDField(primary_key=True, default=Uuid7.new, editable=False)
+    tenant_id = models.UUIDField()
+    from_session_id = models.UUIDField()
+    to_session_id = models.UUIDField(null=True, blank=True)
+    from_stage = models.TextField()
+    to_stage = models.TextField()
+    instruction = models.TextField(default="")
+    prompt = models.TextField()
+    payload = models.JSONField(default=dict)
+    artifact_refs = ArrayField(models.UUIDField(), default=list)
+    suggested_skills = ArrayField(models.TextField(), default=list)
+    redaction_notes = ArrayField(models.TextField(), default=list)
+    status = models.TextField(default="draft")
+    created_by = models.UUIDField(null=True, blank=True)
+    created_at = models.DateTimeField()
+    confirmed_at = models.DateTimeField(null=True, blank=True)
+    idempotency_key = models.TextField(null=True, blank=True)
+
+    class Meta:
+        app_label = "session_db"
+        db_table = "handoff_document"
+        indexes = [
+            models.Index(
+                fields=["tenant_id", "from_session_id"], name="handoff_tenant_from_idx"
+            ),
+            models.Index(fields=["tenant_id", "to_session_id"], name="handoff_tenant_to_idx"),
+        ]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["tenant_id", "idempotency_key"],
+                condition=models.Q(idempotency_key__isnull=False),
+                name="handoff_tenant_idempotency_unique",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(status__in=["draft", "confirmed", "failed"]),
+                name="handoff_status_valid",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(from_stage__in=["molecule", "formulation", "material"]),
+                name="handoff_from_stage_valid",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(to_stage__in=["molecule", "formulation", "material"]),
+                name="handoff_to_stage_valid",
+            ),
+        ]
+
+
+class OutboxEvent(models.Model):
+    id = models.UUIDField(primary_key=True, default=Uuid7.new, editable=False)
+    tenant_id = models.UUIDField()
+    aggregate_type = models.TextField()
+    aggregate_id = models.UUIDField()
+    event_type = models.TextField()
+    payload = models.JSONField(default=dict)
+    status = models.TextField(default="pending")
+    attempts = models.IntegerField(default=0)
+    created_at = models.DateTimeField()
+    published_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        app_label = "session_db"
+        db_table = "outbox_event"
+        indexes = [
+            models.Index(
+                fields=["status", "created_at"],
+                name="outbox_pending_idx",
+                condition=models.Q(status="pending"),
+            )
+        ]
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(status__in=["pending", "published", "failed"]),
+                name="outbox_status_valid",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(attempts__gte=0), name="outbox_attempts_valid"
+            ),
+        ]

@@ -88,6 +88,18 @@ class ListSessions:
         )
 
 
+class GetLineage:
+    """Return the user's session lineage tree ordered parents-first (recursive CTE)."""
+
+    def __init__(self, sessions: SessionRepository) -> None:
+        self._sessions = sessions
+
+    def execute(self, user: User) -> list[Session]:
+        return self._sessions.lineage_for_user(
+            user.tenant_id, user.id, include_all=user.role == "admin"
+        )
+
+
 class GetSession:
     def __init__(self, sessions: SessionRepository, audit: AuditSink | None = None) -> None:
         self._sessions = sessions
@@ -271,11 +283,17 @@ class RecordSessionStatus:
         self._sessions = sessions
 
     def execute(self, tenant_id: UUID, session_id: UUID, run_state: str) -> Session | None:
+        now = datetime.now(UTC)
+        if run_state == "initializing_failed":
+            return self._sessions.set_status(
+                tenant_id, session_id, "initializing_failed", now
+            )
         if run_state not in RUN_STATES:
             raise InvalidSessionInput(f"unknown run state: {run_state}")
-        return self._sessions.set_run_state(
-            tenant_id, session_id, run_state, datetime.now(UTC)
-        )
+        session = self._sessions.get(tenant_id, session_id)
+        if session is not None and session.status == "initializing":
+            self._sessions.set_status(tenant_id, session_id, "active", now)
+        return self._sessions.set_run_state(tenant_id, session_id, run_state, now)
 
 
 class RecordSkillActivation:
@@ -534,6 +552,7 @@ class StreamSessionEvents:
 __all__ = [
     "ArchiveSession",
     "CreateSession",
+    "GetLineage",
     "GetSession",
     "InvalidSessionInput",
     "ListMessages",

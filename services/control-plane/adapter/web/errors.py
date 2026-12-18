@@ -4,6 +4,14 @@ import logging
 
 from application.artifact.model import ArtifactNotFound, InvalidArtifactInput
 from application.audit.model import AuditForbidden
+from application.handoff.model import (
+    HandoffDraftUnavailable,
+    HandoffImmutable,
+    HandoffInitializationNotRetryable,
+    HandoffNotAllowed,
+    HandoffNotFound,
+    InvalidHandoffInput,
+)
 from application.identity.model import AccountLocked, InvalidCredentials
 from application.session.model import (
     InterruptNotPending,
@@ -65,7 +73,23 @@ class ApiExceptionHandler:
             return ApiErrorResponse.build(
                 ErrorCode.NOT_FOUND, "artifact not found", status.HTTP_404_NOT_FOUND, request
             )
-        if isinstance(exc, (InvalidSessionInput, InvalidArtifactInput)):
+        if isinstance(exc, HandoffNotFound):
+            return ApiErrorResponse.build(
+                ErrorCode.NOT_FOUND, "handoff not found", status.HTTP_404_NOT_FOUND, request
+            )
+        if isinstance(
+            exc,
+            (
+                HandoffNotAllowed,
+                HandoffImmutable,
+                HandoffInitializationNotRetryable,
+                HandoffDraftUnavailable,
+            ),
+        ):
+            return ApiErrorResponse.build(
+                ErrorCode.CONFLICT, str(exc), status.HTTP_409_CONFLICT, request
+            )
+        if isinstance(exc, (InvalidSessionInput, InvalidArtifactInput, InvalidHandoffInput)):
             return ApiErrorResponse.build(
                 ErrorCode.INVALID_INPUT, str(exc), status.HTTP_400_BAD_REQUEST, request
             )

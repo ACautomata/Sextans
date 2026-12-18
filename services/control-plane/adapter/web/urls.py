@@ -12,6 +12,7 @@ urlpatterns = [
     path("api/auth/oidc/login", views.OidcLoginView.as_view()),
     path("api/auth/oidc/callback", views.OidcCallbackView.as_view()),
     path("api/sessions", views.SessionListCreateView.as_view()),
+    path("api/sessions/lineage", views.SessionLineageView.as_view()),
     path("api/sessions/<uuid:session_id>", views.SessionDetailView.as_view()),
     path("api/sessions/<uuid:session_id>/archive", views.SessionArchiveView.as_view()),
     path("api/sessions/<uuid:session_id>/messages", views.MessageListCreateView.as_view()),
@@ -33,5 +34,29 @@ urlpatterns = [
         views.SessionArtifactDetailView.as_view(),
     ),
     path("api/sessions/<uuid:session_id>/events", views.SessionEventsView.as_view()),
+    path(
+        "api/sessions/<uuid:session_id>/handoff/drafts",
+        views.SessionHandoffDraftView.as_view(),
+    ),
+    path(
+        "api/sessions/<uuid:session_id>/handoff/retry",
+        views.SessionHandoffRetryView.as_view(),
+    ),
+    path(
+        "api/sessions/<uuid:session_id>/handoffs",
+        views.SessionHandoffListView.as_view(),
+    ),
+    path(
+        "api/sessions/<uuid:session_id>/handoffs/<uuid:handoff_id>/confirm",
+        views.HandoffConfirmView.as_view(),
+    ),
+    path(
+        "api/sessions/<uuid:session_id>/handoff-context",
+        views.SessionHandoffContextView.as_view(),
+    ),
+    path(
+        "api/sessions/<uuid:session_id>/referenced-artifacts/<uuid:artifact_id>",
+        views.SessionReferencedArtifactView.as_view(),
+    ),
     path("api/admin/audit-logs", views.AdminAuditLogListView.as_view()),
 ]

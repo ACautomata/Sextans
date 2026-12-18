@@ -3,10 +3,13 @@ from __future__ import annotations
 import logging
 
 import httpx
+from application.handoff.model import HandoffDraftUnavailable
 from application.session.model import InterruptNotPending
 from django.conf import settings
 from sextans_common import InternalToken
 from sextans_contracts import (
+    HandoffDraft,
+    HandoffDraftRequest,
     RunAccepted,
     RunCancelled,
     RuntimeCancelRequest,
@@ -77,6 +80,32 @@ class HttpAgentRuntimeGateway:
             raise
         except (httpx.HTTPError, ValueError) as exc:
             logger.warning("agent runtime resume failed: %s", exc)
+            raise RuntimeUnavailable(str(exc)) from exc
+
+    def draft_handoff(self, request: HandoffDraftRequest) -> HandoffDraft:
+        token = InternalToken.issue(
+            secret=self._secret,
+            tenant_id=request.tenant_id,
+            user_id=request.user_id,
+            request_id=request.request_id,
+            scope="runtime:handoff_draft",
+        )
+        url = f"{self._base_url}/internal/sessions/{request.session_id}/handoff-draft"
+        try:
+            response = httpx.post(
+                url,
+                json=request.model_dump(mode="json"),
+                headers={"Authorization": f"Bearer {token}", "X-Request-ID": request.request_id},
+                timeout=60.0,
+            )
+            if response.status_code == 409:
+                raise HandoffDraftUnavailable(response.text)
+            response.raise_for_status()
+            return HandoffDraft.model_validate(response.json())
+        except HandoffDraftUnavailable:
+            raise
+        except (httpx.HTTPError, ValueError) as exc:
+            logger.warning("agent runtime draft_handoff failed: %s", exc)
             raise RuntimeUnavailable(str(exc)) from exc
 
     def cancel(self, request: RuntimeCancelRequest) -> bool:

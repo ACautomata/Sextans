@@ -1,0 +1,88 @@
+{
+  "description": "Outbox payload published to Redis Streams for runtime initialization.",
+  "properties": {
+    "artifact_refs": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Artifact Refs",
+      "type": "array"
+    },
+    "from_session_id": {
+      "title": "From Session Id",
+      "type": "string"
+    },
+    "handoff_id": {
+      "title": "Handoff Id",
+      "type": "string"
+    },
+    "instruction": {
+      "default": "",
+      "title": "Instruction",
+      "type": "string"
+    },
+    "payload": {
+      "additionalProperties": true,
+      "title": "Payload",
+      "type": "object"
+    },
+    "prompt": {
+      "title": "Prompt",
+      "type": "string"
+    },
+    "request_id": {
+      "default": "",
+      "title": "Request Id",
+      "type": "string"
+    },
+    "review_mode": {
+      "default": "auto",
+      "title": "Review Mode",
+      "type": "string"
+    },
+    "schema_version": {
+      "default": "1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "stage": {
+      "enum": [
+        "molecule",
+        "formulation",
+        "material"
+      ],
+      "title": "Stage",
+      "type": "string"
+    },
+    "suggested_skills": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Suggested Skills",
+      "type": "array"
+    },
+    "tenant_id": {
+      "title": "Tenant Id",
+      "type": "string"
+    },
+    "to_session_id": {
+      "title": "To Session Id",
+      "type": "string"
+    },
+    "user_id": {
+      "title": "User Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "handoff_id",
+    "from_session_id",
+    "to_session_id",
+    "tenant_id",
+    "user_id",
+    "stage",
+    "prompt"
+  ],
+  "title": "HandoffConfirmedEvent",
+  "type": "object"
+}

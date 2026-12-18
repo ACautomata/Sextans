@@ -1,8 +1,20 @@
 import { Fragment } from "react";
-import type { Artifact, ArtifactAction, InterruptAction, Message } from "@sextans/api-client";
+import type {
+  Artifact,
+  ArtifactAction,
+  HandoffDocument,
+  InterruptAction,
+  Message,
+} from "@sextans/api-client";
 import { messageText, type PendingInterrupt, type ReviewRecord } from "../stream";
 import { ConfirmCard } from "./ConfirmCard";
-import { ArtifactCard, AssistantReply, SystemNote, UserInstructionBlock } from "./message-elements";
+import {
+  ArtifactCard,
+  AssistantReply,
+  HandoffDocumentCard,
+  SystemNote,
+  UserInstructionBlock,
+} from "./message-elements";
 import { MoleculeCandidatesCard } from "./MoleculeCandidatesCard";
 import { hasQueryRecord, QueryRecordCard } from "./QueryRecordCard";
 import { ReviewBar } from "./ReviewBar";
@@ -18,6 +30,9 @@ export function MessageStream({
   artifacts = [],
   onDecideArtifact,
   decidingId = null,
+  handoffDocument = null,
+  handoffFromTitle = "上级会话",
+  referencedArtifacts = [],
 }: {
   messages: Message[];
   streamingText: string | null;
@@ -33,16 +48,47 @@ export function MessageStream({
     payload?: Record<string, unknown>,
   ) => void;
   decidingId?: string | null;
+  handoffDocument?: HandoffDocument | null;
+  handoffFromTitle?: string;
+  referencedArtifacts?: Artifact[];
 }) {
   const empty =
     messages.length === 0 &&
     streamingText === null &&
     !error &&
     reviews.length === 0 &&
-    pendingInterrupt === null;
+    pendingInterrupt === null &&
+    handoffDocument === null &&
+    referencedArtifacts.length === 0;
+  const referencedTitles = referencedArtifacts.map((artifact) => artifact.title);
   return (
     <section className="message-stream" aria-label="消息流">
       {empty && <p className="empty">描述你的研发目标，助手将自动推进并产出结果。</p>}
+      {handoffDocument && (
+        <HandoffDocumentCard
+          fromTitle={handoffFromTitle}
+          summary={handoffDocument.prompt}
+          artifactRefs={
+            referencedTitles.length > 0 ? referencedTitles : handoffDocument.artifact_refs
+          }
+          suggestedCapabilities={handoffDocument.suggested_skills}
+        />
+      )}
+      {referencedArtifacts.map((artifact) =>
+        artifact.artifact_type === "molecule_candidates" ? (
+          <MoleculeCandidatesCard key={`ref-${artifact.id}`} artifact={artifact} readOnly />
+        ) : (
+          <ArtifactCard
+            key={`ref-${artifact.id}`}
+            kind={artifact.artifact_type}
+            title={artifact.title}
+            status={artifact.status}
+            readOnly
+          >
+            <p>{artifact.summary}</p>
+          </ArtifactCard>
+        ),
+      )}
       {messages.map((message) => {
         const text = messageText(message);
         if (message.role === "user") {

@@ -8,6 +8,23 @@ from uuid import UUID
 from pydantic import BaseModel, Field
 
 from sextans_contracts.artifacts import ArtifactCard, ArtifactCreatedData, ArtifactType
+from sextans_contracts.handoff import (
+    MAX_HANDOFF_DEPTH,
+    STAGE_ORDER,
+    FormulationComponent,
+    FormulationMaterialPayload,
+    FormulationSpec,
+    HandoffCandidate,
+    HandoffConfirmedEvent,
+    HandoffDocument,
+    HandoffDraft,
+    HandoffDraftOutput,
+    HandoffDraftRequest,
+    HandoffPayloadValidator,
+    HandoffStatus,
+    MoleculeFormulationPayload,
+    StageChain,
+)
 from sextans_contracts.knowledge import (
     CorpusRecord,
     CorpusVisibility,
@@ -320,6 +337,16 @@ class SchemaExporter:
             "fetch_passage_input.schema.json": FetchPassageInput.model_json_schema(),
             "passage_detail.schema.json": PassageDetail.model_json_schema(),
             "fetch_passage_output.schema.json": FetchPassageOutput.model_json_schema(),
+            "handoff_document.schema.json": HandoffDocument.model_json_schema(),
+            "handoff_draft.schema.json": HandoffDraft.model_json_schema(),
+            "handoff_draft_request.schema.json": HandoffDraftRequest.model_json_schema(),
+            "handoff_confirmed_event.schema.json": HandoffConfirmedEvent.model_json_schema(),
+            "molecule_formulation_payload.schema.json": (
+                MoleculeFormulationPayload.model_json_schema()
+            ),
+            "formulation_material_payload.schema.json": (
+                FormulationMaterialPayload.model_json_schema()
+            ),
         }
 
 
@@ -339,6 +366,21 @@ __all__ = [
     "RankCriteria",
     "RankedCandidate",
     "SkillActivationData",
+    "MAX_HANDOFF_DEPTH",
+    "STAGE_ORDER",
+    "FormulationComponent",
+    "FormulationMaterialPayload",
+    "FormulationSpec",
+    "HandoffCandidate",
+    "HandoffConfirmedEvent",
+    "HandoffDocument",
+    "HandoffDraft",
+    "HandoffDraftOutput",
+    "HandoffDraftRequest",
+    "HandoffPayloadValidator",
+    "HandoffStatus",
+    "MoleculeFormulationPayload",
+    "StageChain",
     "CompoundFilters",
     "CompoundRecord",
     "ContentBlock",

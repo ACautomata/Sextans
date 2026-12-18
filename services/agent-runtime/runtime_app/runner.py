@@ -10,6 +10,7 @@ from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.types import Command
 from sextans_contracts import (
     ErrorCode,
+    HandoffConfirmedEvent,
     InterruptRequestedData,
     MessageCompletedData,
     MessageStatus,
@@ -31,6 +32,7 @@ from runtime_app.gate.idempotency import (
 )
 from runtime_app.gate.model import InterruptNotPending
 from runtime_app.graph import AgentState
+from runtime_app.handoff.consumer import HandoffInitializationError
 from runtime_app.skills.registry import SkillRegistry
 
 logger = logging.getLogger(__name__)
@@ -261,6 +263,47 @@ class RunOrchestrator:
             "role": request.role or "",
         }
         await self._execute_turn(state, config, session_id, request.tenant_id, run_id)
+
+    async def run_handoff_init(
+        self,
+        event: HandoffConfirmedEvent,
+        run_id: str,
+        resume_existing: bool = False,
+    ) -> None:
+        """Initialize a downstream thread from a handoff document and run its first turn."""
+        session_id = UUID(event.to_session_id)
+        config = self._config(session_id)
+        suggested = [skill for skill in event.suggested_skills if self._skills.get(skill)]
+        active_skills = suggested or list(self._skills.default_for_stage(event.stage))
+        handoff_context: dict[str, Any] = {
+            "handoff_id": event.handoff_id,
+            "from_session_id": event.from_session_id,
+            "instruction": event.instruction,
+            "prompt": event.prompt,
+            "payload": event.payload,
+            "artifact_refs": list(event.artifact_refs),
+            "suggested_skills": list(event.suggested_skills),
+        }
+        state: AgentState = {
+            "session_id": str(session_id),
+            "stage": event.stage,
+            "tenant_id": event.tenant_id,
+            "user_id": event.user_id,
+            "available_skills": [skill.id for skill in self._skills.all()],
+            "active_skills": active_skills,
+            "artifacts": [],
+            "review_mode": event.review_mode,
+            "tool_call_times": [],
+            "request_id": event.request_id,
+            "handoff_context": handoff_context,
+        }
+        if not resume_existing:
+            state["messages"] = [HumanMessage(content=event.prompt)]
+        completed = await self._execute_turn(
+            state, config, session_id, UUID(event.tenant_id), run_id
+        )
+        if not completed:
+            raise HandoffInitializationError("downstream first turn failed")
 
     async def begin_resume(self, request: RuntimeResumeRequest, run_id: str) -> str:
         """Reserve an idempotency key for a resume; returns the run id that owns it."""

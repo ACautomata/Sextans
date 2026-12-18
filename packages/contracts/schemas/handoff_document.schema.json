@@ -1,0 +1,147 @@
+{
+  "$defs": {
+    "HandoffStatus": {
+      "enum": [
+        "draft",
+        "confirmed",
+        "failed"
+      ],
+      "title": "HandoffStatus",
+      "type": "string"
+    }
+  },
+  "description": "Contract shape of a handoff document shared by control plane and runtime.",
+  "properties": {
+    "artifact_refs": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Artifact Refs",
+      "type": "array"
+    },
+    "confirmed_at": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Confirmed At"
+    },
+    "created_at": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Created At"
+    },
+    "created_by": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Created By"
+    },
+    "from_session_id": {
+      "title": "From Session Id",
+      "type": "string"
+    },
+    "from_stage": {
+      "title": "From Stage",
+      "type": "string"
+    },
+    "handoff_id": {
+      "title": "Handoff Id",
+      "type": "string"
+    },
+    "idempotency_key": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Idempotency Key"
+    },
+    "instruction": {
+      "default": "",
+      "title": "Instruction",
+      "type": "string"
+    },
+    "payload": {
+      "additionalProperties": true,
+      "title": "Payload",
+      "type": "object"
+    },
+    "prompt": {
+      "title": "Prompt",
+      "type": "string"
+    },
+    "redaction_notes": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Redaction Notes",
+      "type": "array"
+    },
+    "schema_version": {
+      "default": "1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "status": {
+      "$ref": "#/$defs/HandoffStatus",
+      "default": "draft"
+    },
+    "suggested_skills": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Suggested Skills",
+      "type": "array"
+    },
+    "to_session_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "To Session Id"
+    },
+    "to_stage": {
+      "title": "To Stage",
+      "type": "string"
+    }
+  },
+  "required": [
+    "handoff_id",
+    "from_session_id",
+    "from_stage",
+    "to_stage",
+    "prompt"
+  ],
+  "title": "HandoffDocument",
+  "type": "object"
+}

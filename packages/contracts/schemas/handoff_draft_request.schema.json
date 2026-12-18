@@ -1,0 +1,34 @@
+{
+  "description": "Control plane -> runtime request to draft a handoff document on the session thread.",
+  "properties": {
+    "instruction": {
+      "default": "",
+      "title": "Instruction",
+      "type": "string"
+    },
+    "request_id": {
+      "title": "Request Id",
+      "type": "string"
+    },
+    "session_id": {
+      "title": "Session Id",
+      "type": "string"
+    },
+    "tenant_id": {
+      "title": "Tenant Id",
+      "type": "string"
+    },
+    "user_id": {
+      "title": "User Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "session_id",
+    "tenant_id",
+    "user_id",
+    "request_id"
+  ],
+  "title": "HandoffDraftRequest",
+  "type": "object"
+}

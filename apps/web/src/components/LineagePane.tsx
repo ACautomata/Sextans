@@ -60,8 +60,10 @@ function LineageBranch({
                 <span className="lineage-title">{session.title ?? "新会话"}</span>
                 <span className="lineage-meta">
                   {stageLabel(session.stage)} · {sessionStatusLabel(session.status)}
+                  {session.read_only && session.status === "active" ? " · 只读" : ""}
                 </span>
                 {relation && <span className="lineage-relation">{relation}</span>}
+                {children.length > 1 && <span className="lineage-relation">分叉</span>}
               </span>
             </button>
             {children.length > 0 && (

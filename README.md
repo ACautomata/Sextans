@@ -15,7 +15,7 @@ docker compose up --build
 | `demo` | `demo1234` | member |
 | `admin` | `admin1234` | admin |
 
-服务：`web`（nginx，8080）、`control-plane`（Django，8000）、`agent-runtime`（FastAPI + LangGraph，内部 8001）、`compound-library`（化合物库 MCP，内部 8002）、`molecule-properties`（物性数据库 MCP，内部 8003）、`knowledge`（知识库 MCP，内部 8004）、`knowledge-ingest`（知识库入库 worker，单副本）、`control-plane-consumer`（事件落库）、PostgreSQL（pgvector/pgvector:pg16）、Redis、MinIO。
+服务：`web`（nginx，8080）、`control-plane`（Django，8000）、`agent-runtime`（FastAPI + LangGraph，内部 8001）、`compound-library`（化合物库 MCP，内部 8002）、`molecule-properties`（物性数据库 MCP，内部 8003）、`knowledge`（知识库 MCP，内部 8004）、`knowledge-ingest`（知识库入库 worker，单副本）、`control-plane-consumer`（事件落库）、`control-plane-outbox-relay`（Outbox 中继到 Redis Streams）、PostgreSQL（pgvector/pgvector:pg16）、Redis、MinIO。
 
 ## 本地开发
 
@@ -88,3 +88,14 @@ docker compose --profile vllm up --build
 - 证据卡片（`EvidenceCard`）字段：`passage_id`、`corpus_id`、`source_type`、`title`、`authors_or_assignee`、`year`、`identifier`、`locator`、`excerpt`、`score`、`url?`；前端查询记录展开后显示「文献依据」，可追溯到原文位置（页码/章节）。
 - 契约与 JSON Schema 快照在 `packages/contracts`（`uv run python scripts/export_schemas.py` 更新快照）。检索黄金集测试位于 `services/mcp/knowledge/tests/test_golden_set.py`（`fixtures/golden/`）。
 - 演示：设置 `FAKE_LLM_SCRIPT=knowledge_demo`（脚本化假模型调用 `search_knowledge`），导入文档后消息流查询记录显示「文献依据」。
+
+## 交接与会话脉络
+
+阶段之间通过显式交接连接：分子筛查 → 配方筛查 → 实验材料编写（实验材料编写无交接，最大层级 3）。
+
+- **草稿**：`POST /api/sessions/{id}/handoff/drafts`（body：`instruction` 可选）→ 控制面调用 `agent-runtime` 内部接口 `POST /internal/sessions/{id}/handoff-draft`（scope `runtime:handoff_draft`）→ runtime 在同一 thread 上运行专用 `handoff_draft` 节点，读取当前会话状态，由 LLM 结构化输出交接文档草稿（任务说明、类型化 payload、引用产物、建议启用能力、脱敏说明），不写入对话消息 → 控制面保存为 `draft`。
+- **类型化 payload**：分子筛查→配方筛查 `{ candidates: [{ molecule_id, smiles, name, properties, rank, rationale }], criteria, evidence_refs[] }`；配方筛查→实验材料编写 `{ formulation: { components: [{ name, role, ratio }], process_params }, validation_report, evidence_refs[] }`（契约见 `packages/contracts/src/sextans_contracts/handoff.py`）。
+- **预览与确认**：前端弹窗展示目标阶段、引用产物、建议启用能力与下游会话摘要；任务说明可编辑、payload 条目可勾选/取消，用户编辑为准。`POST /api/sessions/{id}/handoffs/{handoff_id}/confirm` 需带 `Idempotency-Key`，在单个数据库事务内写入 `HandoffDocument(confirmed)`、下游 `Session(parent_session_id, handoff_id, depth=parent.depth+1, stage=下一阶段, status=initializing)` 与 `OutboxEvent`；重复提交返回同一会话；失败回滚且草稿保留。
+- **投递与初始化**：`control-plane-outbox-relay`（`python manage.py relay_outbox`）轮询 `outbox_event` 并发布到 Redis Streams `handoff:events`；`agent-runtime` 消费事件（按 event_id 幂等），以交接文档为初始 state 新建 thread（预置 `suggested_skills`）并自动运行第一轮。初始化失败时 runtime 发出 `session.status=initializing_failed`，下游会话标记 `initializing_failed`，前端可调用 `POST /api/sessions/{id}/handoff/retry` 重试且不丢交接文档。
+- **上下文边界**：下游会话只看到交接文档（任务说明 + payload + 建议启用能力），可通过 `GET /api/sessions/{id}/handoff-context` 与 `GET /api/sessions/{id}/referenced-artifacts/{artifact_id}` 按 `artifact_refs` 只读访问上游产物，看不到上游聊天记录；未列入 `artifact_refs` 的上游内容不可见。上游会话交接后只读（写请求返回 409），仍可再次交接产生分叉；确认后的交接文档不可修改。
+- **会话脉络**：`GET /api/sessions/lineage` 使用递归 CTE 返回嵌套树（含分叉、归档与只读标记）；前端左侧会话脉络树展示上级/下游会话、分叉与归档，右侧上下文面板展示交接记录。
