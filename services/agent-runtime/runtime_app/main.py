@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Any
+from uuid import UUID
 
 import psycopg
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, status
@@ -14,6 +16,8 @@ from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 from sextans_common import Uuid7
 from sextans_contracts import (
+    HandoffDraft,
+    HandoffDraftRequest,
     RunAccepted,
     RunCancelled,
     RuntimeCancelRequest,
@@ -24,6 +28,7 @@ from sextans_llm_provider import LLMProvider, ModelPurpose
 
 from runtime_app.auth import (
     cancel_token_verifier,
+    handoff_token_verifier,
     internal_token_verifier,
     resume_token_verifier,
 )
@@ -32,6 +37,13 @@ from runtime_app.events import RedisEventWriter
 from runtime_app.gate.idempotency import InMemoryIdempotencyStore
 from runtime_app.gate.model import InterruptNotPending
 from runtime_app.graph import ReActGraph
+from runtime_app.handoff.consumer import HandoffConsumer, RuntimeHandoffInitializer
+from runtime_app.handoff.draft import (
+    HandoffDraftError,
+    HandoffDraftGraph,
+    HandoffDraftRunner,
+    HandoffDraftUnavailable,
+)
 from runtime_app.llm import LangChainChatModel, ScriptedToolModel
 from runtime_app.mcp import McpServerConfig, McpToolClient, McpToolRegistry
 from runtime_app.review.classifier import LlmReviewClassifier, ScriptedReviewClassifier
@@ -54,6 +66,9 @@ class RuntimeApplication:
         self._events: RedisEventWriter | None = None
         self._orchestrator: RunOrchestrator | None = None
         self._llm_provider: LLMProvider | None = None
+        self._handoff_runner: HandoffDraftRunner | None = None
+        self._handoff_consumer: HandoffConsumer | None = None
+        self._handoff_task: asyncio.Task[None] | None = None
         self._runs = RunRegistry()
         self._tasks = self._runs.tasks
         self.app = FastAPI(title="Sextans Agent Runtime", lifespan=self.lifespan)
@@ -79,6 +94,12 @@ class RuntimeApplication:
             self.cancel_run,
             methods=["POST"],
             response_model=RunCancelled,
+        )
+        self.app.add_api_route(
+            "/internal/sessions/{session_id}/handoff-draft",
+            self.draft_handoff,
+            methods=["POST"],
+            response_model=HandoffDraft,
         )
 
     @staticmethod
@@ -287,9 +308,27 @@ class RuntimeApplication:
             skills=skills,
             llm_timeout_seconds=self._settings.llm_timeout_seconds,
         )
+        self._handoff_runner = HandoffDraftRunner(graph, HandoffDraftGraph(llm).compile(), skills)
+        self._handoff_consumer = HandoffConsumer(
+            RuntimeHandoffInitializer(graph, self._orchestrator),
+            events,
+            redis_url=self._settings.redis_url,
+            group=self._settings.handoff_consumer_group,
+            claim_idle_ms=self._settings.handoff_claim_idle_ms,
+        )
+        if self._settings.handoff_consumer_enabled:
+            self._handoff_task = asyncio.create_task(self._handoff_consumer.run_forever())
         try:
             yield
         finally:
+            if self._handoff_task is not None:
+                self._handoff_task.cancel()
+                await asyncio.gather(self._handoff_task, return_exceptions=True)
+                self._handoff_task = None
+            if self._handoff_consumer is not None:
+                await self._handoff_consumer.aclose()
+                self._handoff_consumer = None
+            self._handoff_runner = None
             await self._runs.aclose()
             await events.close()
             await pool.close()
@@ -387,6 +426,25 @@ class RuntimeApplication:
                 session_id, run_id, self._orchestrator.execute_resume(payload, run_id)
             )
         return RunAccepted(run_id=accepted)
+
+    async def draft_handoff(
+        self,
+        session_id: str,
+        payload: HandoffDraftRequest,
+        claims: Annotated[dict[str, Any], Depends(handoff_token_verifier)],
+    ) -> HandoffDraft:
+        if str(payload.session_id) != session_id:
+            raise HTTPException(status_code=400, detail="session_id mismatch")
+        if claims.get("tenant_id") != str(payload.tenant_id):
+            raise HTTPException(status_code=403, detail="tenant mismatch")
+        if self._handoff_runner is None:
+            raise HTTPException(status_code=503, detail="runtime not ready")
+        try:
+            return await self._handoff_runner.draft(UUID(session_id), payload.instruction)
+        except HandoffDraftUnavailable as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except HandoffDraftError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     async def cancel_run(
         self,

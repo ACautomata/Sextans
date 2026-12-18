@@ -1,4 +1,4 @@
-import type { Message, Session } from "@sextans/api-client";
+import type { HandoffDocument, LineageTreeNode, Message, Session } from "@sextans/api-client";
 
 export const STAGE_ORDER = ["molecule", "formulation", "material"] as const;
 
@@ -148,6 +148,34 @@ export function canHandoff(session: Session | null): boolean {
   return nextStage(session.stage) !== null;
 }
 
+export function isSessionReadOnly(session: Session | null): boolean {
+  if (!session) return false;
+  return session.status === "archived" || session.read_only === true;
+}
+
+export const HANDOFF_STATUS_LABELS: Record<string, string> = {
+  draft: "草稿",
+  confirmed: "已确认",
+  failed: "失败",
+};
+
+export function handoffStatusLabel(status: string): string {
+  return HANDOFF_STATUS_LABELS[status] ?? "草稿";
+}
+
+export function flattenLineage(roots: LineageTreeNode[]): Session[] {
+  const sessions: Session[] = [];
+  const visit = (nodes: LineageTreeNode[]) => {
+    for (const node of nodes) {
+      const { children, ...session } = node;
+      sessions.push(session);
+      visit(children ?? []);
+    }
+  };
+  visit(roots);
+  return sessions;
+}
+
 export interface LineageNode {
   session: Session;
   children: LineageNode[];
@@ -222,4 +250,83 @@ export function collectArtifactRefs(messages: Message[]): string[] {
     }
   }
   return [...seen];
+}
+
+export interface HandoffPayloadItem {
+  key: string;
+  label: string;
+  detail: string;
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function asArray(value: unknown): unknown[] {
+  return Array.isArray(value) ? value : [];
+}
+
+function textOf(value: unknown): string {
+  return typeof value === "string" ? value : value === undefined || value === null ? "" : String(value);
+}
+
+export function handoffPayloadItems(draft: HandoffDocument): HandoffPayloadItem[] {
+  if (draft.from_stage === "molecule" && draft.to_stage === "formulation") {
+    return asArray(draft.payload.candidates).map((raw, index) => {
+      const item = asRecord(raw) ?? {};
+      const name = textOf(item.name) || textOf(item.molecule_id) || "候选分子";
+      const moleculeId = textOf(item.molecule_id);
+      const rationale = textOf(item.rationale);
+      return {
+        key: `candidate-${index}`,
+        label: moleculeId ? `${name}（${moleculeId}）` : name,
+        detail: rationale,
+      };
+    });
+  }
+  if (draft.from_stage === "formulation" && draft.to_stage === "material") {
+    const formulation = asRecord(draft.payload.formulation) ?? {};
+    return asArray(formulation.components).map((raw, index) => {
+      const item = asRecord(raw) ?? {};
+      const name = textOf(item.name) || "配方组分";
+      const role = textOf(item.role);
+      const ratio = textOf(item.ratio);
+      const parts = [role, ratio ? `配比 ${ratio}` : ""].filter(Boolean);
+      return {
+        key: `component-${index}`,
+        label: name,
+        detail: parts.join(" · "),
+      };
+    });
+  }
+  return [];
+}
+
+export function buildHandoffPayload(
+  draft: HandoffDocument,
+  selectedKeys: string[],
+): Record<string, unknown> {
+  const selected = new Set(selectedKeys);
+  if (draft.from_stage === "molecule" && draft.to_stage === "formulation") {
+    const candidates = asArray(draft.payload.candidates).filter((_raw, index) =>
+      selected.has(`candidate-${index}`),
+    );
+    return { ...draft.payload, candidates };
+  }
+  if (draft.from_stage === "formulation" && draft.to_stage === "material") {
+    const formulation = asRecord(draft.payload.formulation) ?? {};
+    const components = asArray(formulation.components).filter((_raw, index) =>
+      selected.has(`component-${index}`),
+    );
+    return { ...draft.payload, formulation: { ...formulation, components } };
+  }
+  return draft.payload;
+}
+
+export function handoffPayloadSummary(draft: HandoffDocument): string {
+  const items = handoffPayloadItems(draft);
+  if (items.length === 0) return "无结构化条目";
+  return items.map((item) => item.label).join("、");
 }

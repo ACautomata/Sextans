@@ -21,6 +21,8 @@ export interface Session {
   last_event_id?: string | null;
   depth: number;
   parent_session_id: string | null;
+  handoff_id?: string | null;
+  read_only?: boolean;
   created_at: string;
   updated_at: string;
   last_message_at: string | null;
@@ -65,6 +67,48 @@ export interface Artifact {
   status: ArtifactStatus;
   created_at: string;
   updated_at?: string | null;
+}
+
+export interface HandoffDocument {
+  id: string;
+  handoff_id: string;
+  tenant_id: string;
+  from_session_id: string;
+  to_session_id: string | null;
+  from_stage: "molecule" | "formulation" | "material";
+  to_stage: "molecule" | "formulation" | "material";
+  instruction: string;
+  prompt: string;
+  payload: Record<string, unknown>;
+  artifact_refs: string[];
+  suggested_skills: string[];
+  redaction_notes: string[];
+  status: "draft" | "confirmed" | "failed";
+  created_by: string | null;
+  created_at: string;
+  confirmed_at: string | null;
+  idempotency_key: string | null;
+}
+
+export interface HandoffEdits {
+  prompt?: string;
+  payload?: Record<string, unknown>;
+  artifact_refs?: string[];
+  suggested_skills?: string[];
+}
+
+export interface HandoffList {
+  handoffs: HandoffDocument[];
+  incoming: HandoffDocument | null;
+}
+
+export interface HandoffContext {
+  handoff: HandoffDocument | null;
+  artifacts: Artifact[];
+}
+
+export interface LineageTreeNode extends Session {
+  children: LineageTreeNode[];
 }
 
 export type SSEEventType =
@@ -219,6 +263,48 @@ export class ApiClient {
       method: "POST",
       body: JSON.stringify(input),
     });
+    return data.session;
+  }
+
+  async lineage(): Promise<LineageTreeNode[]> {
+    const data = await this.request<{ roots: LineageTreeNode[] }>("/api/sessions/lineage");
+    return data.roots;
+  }
+
+  async createHandoffDraft(sessionId: string, instruction: string): Promise<HandoffDocument> {
+    const data = await this.request<{ handoff: HandoffDocument }>(
+      `/api/sessions/${sessionId}/handoff/drafts`,
+      { method: "POST", body: JSON.stringify({ instruction }) },
+    );
+    return data.handoff;
+  }
+
+  async confirmHandoff(
+    sessionId: string,
+    handoffId: string,
+    edits: HandoffEdits,
+    idempotencyKey: string,
+  ): Promise<{ handoff: HandoffDocument; session: Session }> {
+    return this.request(`/api/sessions/${sessionId}/handoffs/${handoffId}/confirm`, {
+      method: "POST",
+      headers: { "Idempotency-Key": idempotencyKey },
+      body: JSON.stringify(edits),
+    });
+  }
+
+  async listHandoffs(sessionId: string): Promise<HandoffList> {
+    return this.request(`/api/sessions/${sessionId}/handoffs`);
+  }
+
+  async getHandoffContext(sessionId: string): Promise<HandoffContext> {
+    return this.request(`/api/sessions/${sessionId}/handoff-context`);
+  }
+
+  async retryHandoffInitialization(sessionId: string): Promise<Session> {
+    const data = await this.request<{ session: Session }>(
+      `/api/sessions/${sessionId}/handoff/retry`,
+      { method: "POST" },
+    );
     return data.session;
   }
 

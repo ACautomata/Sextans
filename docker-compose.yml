@@ -160,6 +160,9 @@ services:
       SKILLS_DIR: ${SKILLS_DIR:-}
       MCP_TIMEOUT_SECONDS: ${MCP_TIMEOUT_SECONDS:-10}
       MCP_MAX_RETRIES: ${MCP_MAX_RETRIES:-2}
+      HANDOFF_CONSUMER_ENABLED: ${HANDOFF_CONSUMER_ENABLED:-true}
+      HANDOFF_CONSUMER_GROUP: ${HANDOFF_CONSUMER_GROUP:-agent-runtime}
+      HANDOFF_CLAIM_IDLE_MS: ${HANDOFF_CLAIM_IDLE_MS:-60000}
     depends_on:
       postgres:
         condition: service_healthy
@@ -238,6 +241,7 @@ services:
       REDIS_URL: redis://redis:6379/0
       AGENT_RUNTIME_URL: http://agent-runtime:8001
       INTERNAL_JWT_SECRET: ${INTERNAL_JWT_SECRET:-dev-internal-jwt-secret}
+      HANDOFF_STREAM: ${HANDOFF_STREAM:-handoff:events}
     depends_on:
       postgres:
         condition: service_healthy
@@ -270,6 +274,29 @@ services:
       REDIS_URL: redis://redis:6379/0
       INTERNAL_JWT_SECRET: ${INTERNAL_JWT_SECRET:-dev-internal-jwt-secret}
       EVENT_CLAIM_IDLE_MS: ${EVENT_CLAIM_IDLE_MS:-60000}
+    depends_on:
+      control-plane:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  control-plane-outbox-relay:
+    build:
+      context: .
+      dockerfile: services/control-plane/Dockerfile
+    restart: unless-stopped
+    entrypoint: ["python", "manage.py", "relay_outbox"]
+    environment:
+      DJANGO_DEBUG: ${DJANGO_DEBUG:-true}
+      DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:-dev-insecure-secret-key}
+      POSTGRES_DB: sextans
+      POSTGRES_USER: control_plane
+      POSTGRES_PASSWORD: control_plane
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      REDIS_URL: redis://redis:6379/0
+      INTERNAL_JWT_SECRET: ${INTERNAL_JWT_SECRET:-dev-internal-jwt-secret}
+      HANDOFF_STREAM: ${HANDOFF_STREAM:-handoff:events}
     depends_on:
       control-plane:
         condition: service_healthy

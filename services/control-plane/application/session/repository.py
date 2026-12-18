@@ -24,6 +24,14 @@ class SessionRepository(Protocol):
         self, tenant_id: UUID, user_id: UUID, include_all: bool
     ) -> list[Session]: ...
 
+    def lineage_for_user(
+        self, tenant_id: UUID, user_id: UUID, include_all: bool
+    ) -> list[Session]: ...
+
+    def set_status(
+        self, tenant_id: UUID, session_id: UUID, status: str, now: datetime
+    ) -> Session | None: ...
+
     def archive(self, tenant_id: UUID, session_id: UUID, now: datetime) -> Session: ...
 
     def claim_run(

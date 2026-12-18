@@ -4,6 +4,7 @@ export function Composer({
   onSubmit,
   onStop,
   disabled = false,
+  readOnlyReason = "归档会话只读",
   sending = false,
   running = false,
   interrupted = false,
@@ -14,6 +15,7 @@ export function Composer({
   onSubmit: () => void;
   onStop?: () => void;
   disabled?: boolean;
+  readOnlyReason?: string;
   sending?: boolean;
   running?: boolean;
   interrupted?: boolean;
@@ -21,7 +23,7 @@ export function Composer({
 }) {
   const locked = disabled || running || interrupted;
   const placeholder = disabled
-    ? "归档会话只读"
+    ? readOnlyReason
     : interrupted
       ? "等待您确认后继续…"
       : running

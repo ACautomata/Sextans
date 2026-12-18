@@ -53,6 +53,7 @@ class AgentState(TypedDict, total=False):
     pending_gate: dict[str, Any] | None
     tool_call_times: list[str]
     request_id: str
+    handoff_context: dict[str, Any] | None
 
 
 ToolFn = Callable[[dict[str, Any]], Any]

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from runtime_app.skills.registry import SkillRegistry
@@ -54,4 +55,26 @@ class AgentPromptBuilder:
             )
         if active_sections:
             lines.extend(["", "# 已启用能力完整说明", *active_sections])
+        handoff = state.get("handoff_context")
+        if isinstance(handoff, dict) and handoff:
+            lines.extend(
+                [
+                    "",
+                    "# 交接文档（来自上级会话）",
+                    "你只能看到这份交接文档与其中引用的产物，不能读取上级会话的聊天记录。",
+                    f"任务说明：{handoff.get('prompt', '')}",
+                ]
+            )
+            if handoff.get("instruction"):
+                lines.append(f"交接说明：{handoff['instruction']}")
+            payload = handoff.get("payload") or {}
+            lines.append(
+                "结构化数据：" + json.dumps(payload, ensure_ascii=False, default=str)
+            )
+            refs = handoff.get("artifact_refs") or []
+            if refs:
+                lines.append("引用产物（可按引用只读查看）：" + ", ".join(str(r) for r in refs))
+            skills = handoff.get("suggested_skills") or []
+            if skills:
+                lines.append("建议启用能力：" + ", ".join(str(s) for s in skills))
         return "\n".join(lines)

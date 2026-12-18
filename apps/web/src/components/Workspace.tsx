@@ -4,15 +4,21 @@ import {
   ApiError,
   type Artifact,
   type ArtifactAction,
+  type HandoffContext,
+  type HandoffDocument,
+  type HandoffEdits,
+  type HandoffList,
   type InterruptAction,
   type Message,
   type Session,
   type User,
 } from "@sextans/api-client";
-import { collectCapabilities } from "../domain";
+import { collectCapabilities, flattenLineage, isSessionReadOnly } from "../domain";
 import { applyStreamEvent, emptyStreamState, type StreamState } from "../stream";
 import { Composer } from "./Composer";
 import { ContextPanel } from "./ContextPanel";
+import { HandoffDialog } from "./HandoffDialog";
+import { HandoffPreviewDialog } from "./HandoffPreviewDialog";
 import { LineagePane } from "./LineagePane";
 import { MessageStream } from "./MessageStream";
 import { TopBar } from "./TopBar";
@@ -42,10 +48,24 @@ export function Workspace({
   const [stopping, setStopping] = useState(false);
   const [decidingId, setDecidingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [handoffs, setHandoffs] = useState<HandoffList | null>(null);
+  const [handoffContext, setHandoffContext] = useState<HandoffContext | null>(null);
+  const [handoffStage, setHandoffStage] = useState<"instruction" | "preview" | null>(null);
+  const [handoffDraft, setHandoffDraft] = useState<HandoffDocument | null>(null);
+  const [handoffBusy, setHandoffBusy] = useState(false);
+  const [handoffError, setHandoffError] = useState<string | null>(null);
+  const [retrying, setRetrying] = useState(false);
   const sourceRef = useRef<EventSource | null>(null);
 
   const activeSession = sessions.find((session) => session.id === activeId) ?? null;
-  const readOnly = activeSession?.status === "archived";
+  const readOnly = isSessionReadOnly(activeSession);
+  const sessionActive = activeSession?.status === "active";
+  const composerDisabled = readOnly || !sessionActive;
+  const readOnlyReason = readOnly
+    ? activeSession?.status === "archived"
+      ? "归档会话只读"
+      : "上级会话只读"
+    : "会话初始化中";
   const running = stream.runState === "running";
   const interrupted = stream.runState === "interrupted";
   const busy = running || interrupted;
@@ -55,24 +75,47 @@ export function Workspace({
     sourceRef.current = null;
   }, []);
 
+  const loadSessions = useCallback(async (): Promise<Session[]> => {
+    if (typeof api.lineage === "function") {
+      const roots = await api.lineage();
+      return flattenLineage(roots);
+    }
+    return api.listSessions();
+  }, [api]);
+
   const selectSession = useCallback(
     async (sessionId: string) => {
       closeStream();
       setActiveId(sessionId);
       setError(null);
       setStream(emptyStreamState);
+      setHandoffStage(null);
+      setHandoffDraft(null);
+      setHandoffError(null);
       let session: Session;
       let messages: Message[];
       let artifacts: Artifact[];
+      let handoffList: HandoffList | null;
+      let context: HandoffContext | null;
       try {
         const loadArtifacts =
           typeof api.listArtifacts === "function"
             ? api.listArtifacts(sessionId)
             : Promise.resolve([] as Artifact[]);
-        [session, messages, artifacts] = await Promise.all([
+        const loadHandoffs =
+          typeof api.listHandoffs === "function"
+            ? api.listHandoffs(sessionId)
+            : Promise.resolve(null);
+        const loadContext =
+          typeof api.getHandoffContext === "function"
+            ? api.getHandoffContext(sessionId)
+            : Promise.resolve(null);
+        [session, messages, artifacts, handoffList, context] = await Promise.all([
           api.getSession(sessionId),
           api.listMessages(sessionId),
           loadArtifacts,
+          loadHandoffs,
+          loadContext,
         ]);
       } catch {
         setError("无法加载历史消息");
@@ -81,6 +124,8 @@ export function Workspace({
       setSessions((current) =>
         current.map((item) => (item.id === session.id ? session : item)),
       );
+      setHandoffs(handoffList);
+      setHandoffContext(context);
       const runState = session.run_state ?? "idle";
       setStream({
         ...emptyStreamState,
@@ -96,6 +141,24 @@ export function Workspace({
         sessionId,
         (event) => {
           setStream((current) => applyStreamEvent(current, event));
+          if (event.type === "session.status") {
+            const status = String(event.data.status ?? "");
+            if (status === "initializing_failed") {
+              setSessions((current) =>
+                current.map((item) =>
+                  item.id === sessionId ? { ...item, status: "initializing_failed" } : item,
+                ),
+              );
+            } else if (status === "running" || status === "idle" || status === "interrupted") {
+              setSessions((current) =>
+                current.map((item) =>
+                  item.id === sessionId && item.status === "initializing"
+                    ? { ...item, status: "active" }
+                    : item,
+                ),
+              );
+            }
+          }
         },
         after,
       );
@@ -108,14 +171,13 @@ export function Workspace({
   );
 
   useEffect(() => {
-    api
-      .listSessions()
+    loadSessions()
       .then((list) => {
         setSessions(list);
         if (list.length > 0) void selectSession(list[0].id);
       })
       .catch(() => setError("无法加载会话列表"));
-  }, [api, selectSession]);
+  }, [loadSessions, selectSession]);
 
   useEffect(() => closeStream, [closeStream]);
 
@@ -206,7 +268,7 @@ export function Workspace({
 
   async function sendMessage() {
     const text = input.trim();
-    if (!activeId || !text || sending || readOnly || busy) return;
+    if (!activeId || !text || sending || readOnly || !sessionActive || busy) return;
     setSending(true);
     setError(null);
     const tempId = `temp-${Date.now()}`;
@@ -246,6 +308,76 @@ export function Workspace({
     }
   }
 
+  function openHandoff() {
+    if (!activeSession) return;
+    setHandoffError(null);
+    setHandoffDraft(null);
+    setHandoffStage("instruction");
+  }
+
+  async function generateHandoffDraft(instruction: string) {
+    if (!activeId || handoffBusy) return;
+    setHandoffBusy(true);
+    setHandoffError(null);
+    try {
+      const draft = await api.createHandoffDraft(activeId, instruction);
+      setHandoffDraft(draft);
+      setHandoffStage("preview");
+    } catch (err) {
+      setHandoffError(
+        err instanceof ApiError ? err.message : "生成交接文档失败，请重试",
+      );
+    } finally {
+      setHandoffBusy(false);
+    }
+  }
+
+  async function confirmHandoff(edits: HandoffEdits) {
+    if (!activeId || !handoffDraft || handoffBusy) return;
+    setHandoffBusy(true);
+    setHandoffError(null);
+    try {
+      const { session } = await api.confirmHandoff(
+        activeId,
+        handoffDraft.handoff_id,
+        edits,
+        newIdempotencyKey(),
+      );
+      setHandoffStage(null);
+      setHandoffDraft(null);
+      try {
+        const list = await loadSessions();
+        setSessions(list);
+      } catch {
+        setSessions((current) => [...current, session]);
+      }
+      await selectSession(session.id);
+    } catch (err) {
+      setHandoffError(
+        err instanceof ApiError ? err.message : "交接确认失败，请留在当前会话重试",
+      );
+    } finally {
+      setHandoffBusy(false);
+    }
+  }
+
+  async function retryInitialization() {
+    if (!activeId || retrying) return;
+    setRetrying(true);
+    setError(null);
+    try {
+      const updated = await api.retryHandoffInitialization(activeId);
+      setSessions((current) =>
+        current.map((session) => (session.id === updated.id ? updated : session)),
+      );
+      await selectSession(updated.id);
+    } catch {
+      setError("重试初始化失败，请稍后再试");
+    } finally {
+      setRetrying(false);
+    }
+  }
+
   async function logout() {
     closeStream();
     try {
@@ -255,11 +387,17 @@ export function Workspace({
     }
   }
 
+  const parentTitle = handoffContext?.handoff
+    ? sessions.find((session) => session.id === handoffContext.handoff?.from_session_id)
+        ?.title ?? "上级会话"
+    : "上级会话";
+
   return (
     <div className="workbench">
       <TopBar
         session={activeSession}
         user={user}
+        onHandoff={openHandoff}
         onToggleReviewMode={toggleReviewMode}
       />
       <div className="workbench-body">
@@ -282,6 +420,22 @@ export function Workspace({
             </>
           ) : (
             <>
+              {activeSession?.status === "initializing_failed" && (
+                <div className="init-failed" role="alert">
+                  <p>下游会话初始化失败，交接文档已保留。</p>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={retryInitialization}
+                    disabled={retrying}
+                  >
+                    {retrying ? "正在重试…" : "重试初始化"}
+                  </button>
+                </div>
+              )}
+              {activeSession?.status === "initializing" && (
+                <p className="init-note">正在初始化下游会话…</p>
+              )}
               <MessageStream
                 messages={stream.messages}
                 streamingText={stream.streamingText}
@@ -293,16 +447,20 @@ export function Workspace({
                 artifacts={stream.artifacts}
                 onDecideArtifact={decideArtifact}
                 decidingId={decidingId}
+                handoffDocument={handoffContext?.handoff ?? null}
+                handoffFromTitle={parentTitle}
+                referencedArtifacts={handoffContext?.artifacts ?? []}
               />
               <Composer
                 value={input}
                 onChange={setInput}
                 onSubmit={sendMessage}
                 onStop={stopRun}
-                disabled={readOnly}
+                disabled={composerDisabled}
+                readOnlyReason={readOnlyReason}
                 sending={sending}
-                running={running && !readOnly}
-                interrupted={interrupted && !readOnly}
+                running={running && !composerDisabled}
+                interrupted={interrupted && !composerDisabled}
                 stopping={stopping}
               />
             </>
@@ -314,8 +472,34 @@ export function Workspace({
           messages={stream.messages}
           artifacts={stream.artifacts}
           activeSkills={stream.activeSkills}
+          handoffs={handoffs}
         />
       </div>
+      {handoffStage === "instruction" && activeSession && (
+        <HandoffDialog
+          targetLabel={
+            activeSession.stage === "molecule"
+              ? "配方筛查"
+              : activeSession.stage === "formulation"
+                ? "实验材料编写"
+                : "下一阶段"
+          }
+          onGenerate={generateHandoffDraft}
+          onCancel={() => setHandoffStage(null)}
+          busy={handoffBusy}
+          error={handoffError}
+        />
+      )}
+      {handoffStage === "preview" && handoffDraft && (
+        <HandoffPreviewDialog
+          draft={handoffDraft}
+          artifacts={stream.artifacts}
+          onConfirm={confirmHandoff}
+          onCancel={() => setHandoffStage(null)}
+          busy={handoffBusy}
+          error={handoffError}
+        />
+      )}
     </div>
   );
 }

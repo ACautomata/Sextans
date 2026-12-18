@@ -1,0 +1,72 @@
+{
+  "$defs": {
+    "FormulationComponent": {
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "ratio": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "default": 0,
+          "title": "Ratio"
+        },
+        "role": {
+          "default": "",
+          "title": "Role",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "FormulationComponent",
+      "type": "object"
+    },
+    "FormulationSpec": {
+      "properties": {
+        "components": {
+          "items": {
+            "$ref": "#/$defs/FormulationComponent"
+          },
+          "title": "Components",
+          "type": "array"
+        },
+        "process_params": {
+          "additionalProperties": true,
+          "title": "Process Params",
+          "type": "object"
+        }
+      },
+      "title": "FormulationSpec",
+      "type": "object"
+    }
+  },
+  "description": "Typed payload for formulation screening -> experiment material writing.",
+  "properties": {
+    "evidence_refs": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Evidence Refs",
+      "type": "array"
+    },
+    "formulation": {
+      "$ref": "#/$defs/FormulationSpec"
+    },
+    "validation_report": {
+      "additionalProperties": true,
+      "title": "Validation Report",
+      "type": "object"
+    }
+  },
+  "title": "FormulationMaterialPayload",
+  "type": "object"
+}

@@ -129,8 +129,6 @@ class EventConsumer:
 
     def _handle_session_status(self, event: SSEEvent) -> None:
         data = SessionStatusData.model_validate(event.data)
-        if data.status.value == "initializing_failed":
-            return
         self._status.execute(
             UUID(data.tenant_id), UUID(event.session_id), data.status.value
         )

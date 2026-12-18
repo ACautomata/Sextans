@@ -69,6 +69,16 @@ class SessionEventStream:
         return f"session:{session_id}:events"
 
 
+class HandoffEventStream:
+    """Redis Stream key convention for confirmed handoff events (outbox relay -> runtime)."""
+
+    KEY = "handoff:events"
+
+    @staticmethod
+    def key() -> str:
+        return HandoffEventStream.KEY
+
+
 class RedactingFilter:
     """Logging filter that masks credentials and personal data in log records."""
 
@@ -102,6 +112,7 @@ class RedactingFilter:
 
 __all__ = [
     "DEMO_TENANT_ID",
+    "HandoffEventStream",
     "INTERNAL_JWT_ALGORITHM",
     "InternalToken",
     "RedactingFilter",

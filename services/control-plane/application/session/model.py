@@ -67,6 +67,7 @@ class Session:
     run_state: str = "idle"
     active_run_id: str | None = None
     last_event_id: str | None = None
+    read_only: bool = False
 
     def __post_init__(self) -> None:
         if self.run_state not in RUN_STATES:
@@ -98,9 +99,44 @@ class Session:
             review_mode="auto",
         )
 
+    @classmethod
+    def create_downstream(
+        cls,
+        *,
+        parent: Session,
+        handoff_id: UUID,
+        stage: str,
+        title: str | None,
+        now: datetime,
+    ) -> Session:
+        if stage not in STAGES:
+            raise InvalidSessionInput(f"unknown stage: {stage}")
+        depth = parent.depth + 1
+        if depth > 3:
+            raise InvalidSessionInput("maximum handoff depth exceeded")
+        clean_title = (title or "").strip() or "新会话"
+        return cls(
+            id=Uuid7.new(),
+            tenant_id=parent.tenant_id,
+            user_id=parent.user_id,
+            stage=stage,
+            title=clean_title,
+            status="initializing",
+            depth=depth,
+            created_at=now,
+            updated_at=now,
+            parent_session_id=parent.id,
+            handoff_id=handoff_id,
+            review_mode="auto",
+        )
+
     @property
     def accepts_messages(self) -> bool:
-        return self.status == "active"
+        return self.status == "active" and not self.read_only
+
+    @property
+    def can_handoff(self) -> bool:
+        return self.status == "active" and self.depth < 2 and self.stage != "material"
 
     @property
     def is_busy(self) -> bool:

@@ -130,6 +130,7 @@ INTERNAL_JWT_SECRET = _INTERNAL_JWT_SECRET
 REDIS_URL = os.environ.get("REDIS_URL", "redis://localhost:6379/0")
 EVENT_CONSUMER_GROUP = os.environ.get("EVENT_CONSUMER_GROUP", "control-plane")
 EVENT_CLAIM_IDLE_MS = int(os.environ.get("EVENT_CLAIM_IDLE_MS", "60000"))
+HANDOFF_STREAM = os.environ.get("HANDOFF_STREAM", "handoff:events")
 
 # Rate limits: (max requests, window seconds). Login is keyed per client IP,
 # writes and reads per authenticated user.

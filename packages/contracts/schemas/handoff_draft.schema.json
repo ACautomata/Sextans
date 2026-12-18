@@ -1,0 +1,60 @@
+{
+  "description": "Structured output of the runtime handoff_draft node.",
+  "properties": {
+    "artifact_refs": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Artifact Refs",
+      "type": "array"
+    },
+    "from_stage": {
+      "title": "From Stage",
+      "type": "string"
+    },
+    "instruction": {
+      "default": "",
+      "title": "Instruction",
+      "type": "string"
+    },
+    "payload": {
+      "additionalProperties": true,
+      "title": "Payload",
+      "type": "object"
+    },
+    "prompt": {
+      "title": "Prompt",
+      "type": "string"
+    },
+    "redaction_notes": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Redaction Notes",
+      "type": "array"
+    },
+    "schema_version": {
+      "default": "1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "suggested_skills": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Suggested Skills",
+      "type": "array"
+    },
+    "to_stage": {
+      "title": "To Stage",
+      "type": "string"
+    }
+  },
+  "required": [
+    "from_stage",
+    "to_stage",
+    "prompt"
+  ],
+  "title": "HandoffDraft",
+  "type": "object"
+}

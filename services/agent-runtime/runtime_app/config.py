@@ -29,6 +29,9 @@ class Settings:
     mcp_timeout_seconds: float = 10.0
     mcp_max_retries: int = 2
     mcp_retry_backoff_seconds: float = 0.2
+    handoff_consumer_enabled: bool = True
+    handoff_consumer_group: str = "agent-runtime"
+    handoff_claim_idle_ms: int = 60000
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None) -> Settings:
@@ -73,6 +76,10 @@ class Settings:
             mcp_timeout_seconds=float(env.get("MCP_TIMEOUT_SECONDS", "10")),
             mcp_max_retries=int(env.get("MCP_MAX_RETRIES", "2")),
             mcp_retry_backoff_seconds=float(env.get("MCP_RETRY_BACKOFF_SECONDS", "0.2")),
+            handoff_consumer_enabled=env.get("HANDOFF_CONSUMER_ENABLED", "true").lower()
+            == "true",
+            handoff_consumer_group=env.get("HANDOFF_CONSUMER_GROUP", "agent-runtime"),
+            handoff_claim_idle_ms=int(env.get("HANDOFF_CLAIM_IDLE_MS", "60000")),
         )
 
     def conninfo(self, schema: str) -> str:

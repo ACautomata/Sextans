@@ -1,0 +1,321 @@
+from __future__ import annotations
+
+import json
+from typing import Any
+from uuid import uuid4
+
+import pytest
+from fastapi import HTTPException
+from langchain_core.messages import AIMessage, BaseMessage, SystemMessage
+from langgraph.checkpoint.memory import InMemorySaver
+from runtime_app.graph import ReActGraph
+from runtime_app.handoff.consumer import (
+    HandoffConsumer,
+    HandoffInitializationError,
+    RuntimeHandoffInitializer,
+)
+from runtime_app.handoff.draft import (
+    HandoffDraftError,
+    HandoffDraftGraph,
+    HandoffDraftRunner,
+    HandoffDraftUnavailable,
+)
+from runtime_app.llm import ScriptedChatModel
+from runtime_app.main import RuntimeApplication
+from runtime_app.runner import RunOrchestrator
+from runtime_app.skills.registry import SkillRegistry
+from sextans_contracts import (
+    HandoffConfirmedEvent,
+    HandoffDraftRequest,
+    RuntimeMessage,
+    RuntimeRunRequest,
+    SSEEventType,
+)
+
+
+class FakeEventWriter:
+    def __init__(self) -> None:
+        self.events: list[tuple[str, SSEEventType, dict[str, Any]]] = []
+
+    async def emit(self, session_id, event_type, data) -> str:
+        self.events.append((str(session_id), event_type, data))
+        return str(len(self.events))
+
+
+DRAFT_JSON = json.dumps(
+    {
+        "prompt": "基于上游候选分子筛选满足高镍三元电解液要求的配方。",
+        "payload": {
+            "candidates": [
+                {
+                    "molecule_id": "M-001",
+                    "smiles": "O=S1(=O)CCCO1",
+                    "name": "1,3-丙烷磺酸内酯",
+                    "properties": {"homo_ev": -7.1},
+                    "rank": 1,
+                    "rationale": "成膜性能好",
+                }
+            ],
+            "criteria": {"weights": {"homo_ev": -1.0}},
+            "evidence_refs": ["P-1"],
+        },
+        "artifact_refs": ["art-1", "art-missing"],
+        "suggested_skills": ["formulation_screening", "not_a_skill"],
+        "redaction_notes": ["凭据"],
+    },
+    ensure_ascii=False,
+)
+
+
+class DraftAwareModel(ScriptedChatModel):
+    """Returns a handoff draft JSON for drafting prompts and a normal reply otherwise."""
+
+    seen: list[list[BaseMessage]] = []
+
+    def _reply(self, messages: list[BaseMessage]) -> str:
+        self.seen.append(list(messages))
+        if any(
+            isinstance(message, SystemMessage) and "交接文档草稿" in str(message.content)
+            for message in messages
+        ):
+            return DRAFT_JSON
+        return "已收到你的消息"
+
+
+def make_request(text: str = "找适合高镍三元电解液的成膜添加剂") -> RuntimeRunRequest:
+    return RuntimeRunRequest(
+        session_id=uuid4(),
+        tenant_id=uuid4(),
+        user_id=uuid4(),
+        stage="molecule",
+        message=RuntimeMessage(id=uuid4(), seq=1, content=[{"type": "text", "text": text}]),
+        request_id="req-1",
+        active_skills=["molecule_screening"],
+    )
+
+
+def make_event(session_id=None, tenant_id=None, user_id=None) -> HandoffConfirmedEvent:
+    return HandoffConfirmedEvent(
+        handoff_id=str(uuid4()),
+        from_session_id=str(uuid4()),
+        to_session_id=str(session_id or uuid4()),
+        tenant_id=str(tenant_id or uuid4()),
+        user_id=str(user_id or uuid4()),
+        stage="formulation",
+        instruction="优先考虑成膜性能",
+        prompt="基于上游候选分子筛选满足高镍三元电解液要求的配方。",
+        payload={
+            "candidates": [{"molecule_id": "M-001", "name": "1,3-丙烷磺酸内酯"}],
+            "criteria": {"weights": {"homo_ev": -1.0}},
+            "evidence_refs": ["P-1"],
+        },
+        artifact_refs=["art-upstream-1"],
+        suggested_skills=["formulation_screening"],
+        review_mode="auto",
+        request_id="req-handoff",
+    )
+
+
+async def test_handoff_draft_node_produces_draft_without_polluting_messages() -> None:
+    checkpointer = InMemorySaver()
+    model = DraftAwareModel()
+    graph = ReActGraph(model, checkpointer=checkpointer).compile()
+    orchestrator = RunOrchestrator(graph, FakeEventWriter())
+    request = make_request()
+    await orchestrator.run(request, "run-1")
+    config = {"configurable": {"thread_id": str(request.session_id)}}
+    await graph.aupdate_state(config, {"artifacts": ["art-1"]})
+    before = await graph.aget_state(config)
+    before_messages = [m.content for m in before.values["messages"]]
+
+    runner = HandoffDraftRunner(
+        graph, HandoffDraftGraph(model).compile(), SkillRegistry.default()
+    )
+    draft = await runner.draft(request.session_id, "优先考虑成膜性能")
+
+    assert draft.from_stage == "molecule"
+    assert draft.to_stage == "formulation"
+    assert draft.instruction == "优先考虑成膜性能"
+    assert draft.prompt == "基于上游候选分子筛选满足高镍三元电解液要求的配方。"
+    assert draft.payload["candidates"][0]["molecule_id"] == "M-001"
+    assert draft.artifact_refs == ["art-1"]
+    assert draft.suggested_skills == ["formulation_screening"]
+    assert draft.redaction_notes == ["凭据"]
+
+    after = await graph.aget_state(config)
+    assert [m.content for m in after.values["messages"]] == before_messages
+    assert len(after.values["messages"]) == 2
+
+
+async def test_handoff_draft_requires_existing_thread_state() -> None:
+    graph = ReActGraph(DraftAwareModel(), checkpointer=InMemorySaver()).compile()
+    runner = HandoffDraftRunner(
+        graph, HandoffDraftGraph(DraftAwareModel()).compile(), SkillRegistry.default()
+    )
+    with pytest.raises(HandoffDraftUnavailable):
+        await runner.draft(uuid4(), "")
+
+
+async def test_handoff_draft_rejects_invalid_llm_output() -> None:
+    graph = ReActGraph(
+        ScriptedChatModel(responder=lambda _m: "not json"), checkpointer=InMemorySaver()
+    ).compile()
+    session_id = uuid4()
+    config = {"configurable": {"thread_id": str(session_id)}}
+    await graph.aupdate_state(config, {"messages": [AIMessage(content="hi")], "stage": "molecule"})
+    runner = HandoffDraftRunner(
+        graph,
+        HandoffDraftGraph(ScriptedChatModel(responder=lambda _m: "not json")).compile(),
+        SkillRegistry.default(),
+    )
+    with pytest.raises(HandoffDraftError):
+        await runner.draft(session_id, "")
+
+
+async def test_handoff_draft_endpoint_returns_draft_and_checks_tenant() -> None:
+    checkpointer = InMemorySaver()
+    model = DraftAwareModel()
+    graph = ReActGraph(model, checkpointer=checkpointer).compile()
+    orchestrator = RunOrchestrator(graph, FakeEventWriter())
+    request = make_request()
+    await orchestrator.run(request, "run-1")
+    application = RuntimeApplication()
+    application._handoff_runner = HandoffDraftRunner(
+        graph, HandoffDraftGraph(model).compile(), SkillRegistry.default()
+    )
+    payload = HandoffDraftRequest(
+        session_id=str(request.session_id),
+        tenant_id=str(request.tenant_id),
+        user_id=str(request.user_id),
+        instruction="说明",
+        request_id="req-draft",
+    )
+    claims = {"tenant_id": str(request.tenant_id)}
+    draft = await application.draft_handoff(str(request.session_id), payload, claims)
+    assert draft.to_stage == "formulation"
+
+    with pytest.raises(HTTPException) as mismatch:
+        await application.draft_handoff(
+            str(request.session_id), payload, {"tenant_id": str(uuid4())}
+        )
+    assert mismatch.value.status_code == 403
+
+
+async def test_handoff_event_initializes_thread_with_handoff_state_and_runs_first_turn() -> None:
+    checkpointer = InMemorySaver()
+    model = DraftAwareModel()
+    graph = ReActGraph(model, checkpointer=checkpointer).compile()
+    events = FakeEventWriter()
+    orchestrator = RunOrchestrator(graph, events)
+    initializer = RuntimeHandoffInitializer(graph, orchestrator)
+    consumer = HandoffConsumer(initializer, events)
+    event = make_event()
+
+    initialized = await consumer.handle_event("evt-1", event.model_dump_json())
+    assert initialized is True
+
+    config = {"configurable": {"thread_id": event.to_session_id}}
+    snapshot = await graph.aget_state(config)
+    values = snapshot.values
+    assert values["handoff_context"]["handoff_id"] == event.handoff_id
+    assert values["handoff_context"]["artifact_refs"] == ["art-upstream-1"]
+    assert values["active_skills"] == ["formulation_screening"]
+    assert values["stage"] == "formulation"
+    assert [m.type for m in values["messages"]] == ["human", "ai"]
+    assert values["messages"][0].content == event.prompt
+
+    system_prompt = next(
+        str(m.content)
+        for m in model.seen[-1]
+        if isinstance(m, SystemMessage)
+    )
+    assert "M-001" in system_prompt
+    assert "art-upstream-1" in system_prompt
+    assert "不能读取上级会话的聊天记录" in system_prompt
+
+    types = [kind for _sid, kind, _data in events.events]
+    assert SSEEventType.MESSAGE_COMPLETED in types
+    assert SSEEventType.RUN_COMPLETED in types
+    assert all(sid == event.to_session_id for sid, _kind, _data in events.events)
+
+    # Redelivery of the same event is idempotent and does not run another turn.
+    assert await consumer.handle_event("evt-1", event.model_dump_json()) is False
+    completed = [
+        kind for _sid, kind, _data in events.events if kind == SSEEventType.RUN_COMPLETED
+    ]
+    assert len(completed) == 1
+
+
+async def test_initialization_failure_emits_initializing_failed_and_retry_succeeds() -> None:
+    events = FakeEventWriter()
+
+    class FlakyInitializer:
+        def __init__(self) -> None:
+            self.attempts = 0
+
+        async def initialize(self, event: HandoffConfirmedEvent) -> bool:
+            self.attempts += 1
+            if self.attempts == 1:
+                raise HandoffInitializationError("boom")
+            return True
+
+    consumer = HandoffConsumer(FlakyInitializer(), events)
+    event = make_event()
+
+    assert await consumer.handle_event("evt-fail", event.model_dump_json()) is False
+    statuses = [
+        data["status"]
+        for _sid, kind, data in events.events
+        if kind == SSEEventType.SESSION_STATUS
+    ]
+    assert statuses == ["initializing_failed"]
+
+    assert await consumer.handle_event("evt-retry", event.model_dump_json()) is True
+    assert consumer._initializer.attempts == 2
+
+
+class FakeAsyncRedis:
+    def __init__(self) -> None:
+        self.entries: list[tuple[str, dict]] = []
+        self.acked: list[tuple[str, ...]] = []
+        self.groups: list[str] = []
+
+    async def xgroup_create(self, key, group, id="0", mkstream=False):
+        self.groups.append(group)
+        return True
+
+    async def xreadgroup(self, group, consumer, streams, count=None, block=None):
+        entries, self.entries = self.entries, []
+        if not entries:
+            return []
+        return [(next(iter(streams)), entries)]
+
+    async def xack(self, key, group, *ids):
+        self.acked.append(ids)
+        return len(ids)
+
+    async def aclose(self):
+        return None
+
+
+async def test_handoff_consumer_polls_acks_and_dedupes_by_event_id() -> None:
+    events = FakeEventWriter()
+
+    class RecordingInitializer:
+        def __init__(self) -> None:
+            self.seen: list[str] = []
+
+        async def initialize(self, event: HandoffConfirmedEvent) -> bool:
+            self.seen.append(event.handoff_id)
+            return True
+
+    redis = FakeAsyncRedis()
+    event = make_event()
+    redis.entries.append(("1-0", {"event_id": "evt-1", "event": event.model_dump_json()}))
+    redis.entries.append(("2-0", {"event_id": "evt-1", "event": event.model_dump_json()}))
+    initializer = RecordingInitializer()
+    consumer = HandoffConsumer(initializer, events, client=redis, group="test-group")
+
+    assert await consumer.poll_once(block_ms=0) == 2
+    assert redis.acked == [("1-0", "2-0")]
+    assert initializer.seen == [event.handoff_id]
