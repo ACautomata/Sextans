@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Mapping
 from dataclasses import dataclass
 from urllib.parse import urlparse
+
+from sextans_llm_provider import ProviderSettings
 
 
 @dataclass(frozen=True)
@@ -10,12 +13,13 @@ class Settings:
     database_url: str
     redis_url: str
     internal_jwt_secret: str
-    fake_llm_delay_seconds: float
+    llm: ProviderSettings
 
     @classmethod
-    def from_env(cls) -> Settings:
-        allow_dev_defaults = os.environ.get("ALLOW_DEV_DEFAULTS", "false").lower() == "true"
-        secret = os.environ.get("INTERNAL_JWT_SECRET")
+    def from_env(cls, environ: Mapping[str, str] | None = None) -> Settings:
+        env = os.environ if environ is None else environ
+        allow_dev_defaults = env.get("ALLOW_DEV_DEFAULTS", "false").lower() == "true"
+        secret = env.get("INTERNAL_JWT_SECRET")
         if not secret:
             if not allow_dev_defaults:
                 raise RuntimeError(
@@ -27,14 +31,14 @@ class Settings:
                 "INTERNAL_JWT_SECRET must not use the dev default unless ALLOW_DEV_DEFAULTS is true"
             )
         return cls(
-            database_url=os.environ.get(
-                "DATABASE_URL", "postgresql://agent_runtime:agent_runtime@localhost:5432/sextans"
+            database_url=env.get(
+                "DATABASE_URL",
+                "postgresql://agent_runtime:agent_runtime@localhost:5432/sextans",
             ),
-            redis_url=os.environ.get("REDIS_URL", "redis://localhost:6379/0"),
+            redis_url=env.get("REDIS_URL", "redis://localhost:6379/0"),
             internal_jwt_secret=secret,
-            fake_llm_delay_seconds=float(os.environ.get("FAKE_LLM_DELAY_SECONDS", "0.02")),
+            llm=ProviderSettings.from_env(env),
         )
-
 
     def conninfo(self, schema: str) -> str:
         parsed = urlparse(self.database_url)

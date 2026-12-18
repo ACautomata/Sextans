@@ -72,6 +72,63 @@ services:
       mc mb --ignore-existing local/artifacts &&
       mc mb --ignore-existing local/corpus"
 
+
+  # 可选 vLLM profile：docker compose --profile vllm up，并将 LLM_PROVIDER 设为 openai_compatible。
+  # 离线部署时把模型权重放到 VLLM_MODEL_DIR（默认 ./models）并设置 VLLM_MODEL_PATH / VLLM_EMBEDDING_MODEL_PATH。
+  vllm:
+    profiles: ["vllm"]
+    image: vllm/vllm-openai:latest
+    restart: unless-stopped
+    command:
+      - "--model"
+      - "${VLLM_MODEL_PATH:-Qwen/Qwen2.5-72B-Instruct}"
+      - "--served-model-name"
+      - "${MODEL_NAME:-Qwen/Qwen2.5-72B-Instruct}"
+      - "--host"
+      - "0.0.0.0"
+      - "--port"
+      - "8000"
+    environment:
+      HF_TOKEN: ${HF_TOKEN:-}
+    volumes:
+      - ${VLLM_MODEL_DIR:-./models}:/models:ro
+    ports:
+      - "127.0.0.1:8100:8000"
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 120s
+
+  vllm-embedding:
+    profiles: ["vllm"]
+    image: vllm/vllm-openai:latest
+    restart: unless-stopped
+    command:
+      - "--model"
+      - "${VLLM_EMBEDDING_MODEL_PATH:-BAAI/bge-m3}"
+      - "--served-model-name"
+      - "${EMBEDDING_MODEL:-bge-m3}"
+      - "--task"
+      - "embed"
+      - "--host"
+      - "0.0.0.0"
+      - "--port"
+      - "8000"
+    environment:
+      HF_TOKEN: ${HF_TOKEN:-}
+    volumes:
+      - ${VLLM_MODEL_DIR:-./models}:/models:ro
+    ports:
+      - "127.0.0.1:8101:8000"
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 120s
+
   agent-runtime:
     build:
       context: .
@@ -83,11 +140,29 @@ services:
       INTERNAL_JWT_SECRET: ${INTERNAL_JWT_SECRET:-dev-internal-jwt-secret}
       ALLOW_DEV_DEFAULTS: ${ALLOW_DEV_DEFAULTS:-true}
       FAKE_LLM_DELAY_SECONDS: ${FAKE_LLM_DELAY_SECONDS:-0.02}
+      LLM_PROVIDER: ${LLM_PROVIDER:-scripted}
+      VLLM_BASE_URL: ${VLLM_BASE_URL:-http://vllm:8000/v1}
+      MODEL_NAME: ${MODEL_NAME:-Qwen/Qwen2.5-72B-Instruct}
+      API_KEY: ${API_KEY:-}
+      AGENT_MAIN_MODEL: ${AGENT_MAIN_MODEL:-}
+      AUTO_REVIEW_MODEL: ${AUTO_REVIEW_MODEL:-}
+      KNOWLEDGE_SEARCH_MODEL: ${KNOWLEDGE_SEARCH_MODEL:-}
+      EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:-http://vllm-embedding:8000/v1}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-bge-m3}
+      LLM_CONFIG_FILE: ${LLM_CONFIG_FILE:-}
+      LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-60}
+      LLM_CONNECTIVITY_TIMEOUT_SECONDS: ${LLM_CONNECTIVITY_TIMEOUT_SECONDS:-5}
     depends_on:
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
+      vllm:
+        condition: service_healthy
+        required: false
+      vllm-embedding:
+        condition: service_healthy
+        required: false
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8001/healthz')"]
       interval: 5s

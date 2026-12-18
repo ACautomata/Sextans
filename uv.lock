@@ -8,6 +8,7 @@ members = [
     "sextans-common",
     "sextans-contracts",
     "sextans-control-plane",
+    "sextans-llm-provider",
     "sextans-workspace",
 ]
 
@@ -939,6 +940,7 @@ dependencies = [
     { name = "redis" },
     { name = "sextans-common" },
     { name = "sextans-contracts" },
+    { name = "sextans-llm-provider" },
     { name = "uvicorn" },
 ]
 
@@ -953,6 +955,7 @@ requires-dist = [
     { name = "redis", specifier = ">=5.2,<7" },
     { name = "sextans-common", editable = "packages/common" },
     { name = "sextans-contracts", editable = "packages/contracts" },
+    { name = "sextans-llm-provider", editable = "packages/llm-provider" },
     { name = "uvicorn", specifier = ">=0.34,<1" },
 ]
 
@@ -1010,6 +1013,17 @@ requires-dist = [
     { name = "sextans-contracts", editable = "packages/contracts" },
     { name = "uvicorn", specifier = ">=0.34,<1" },
 ]
+
+[[package]]
+name = "sextans-llm-provider"
+version = "0.1.0"
+source = { editable = "packages/llm-provider" }
+dependencies = [
+    { name = "httpx" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "httpx", specifier = ">=0.28,<1" }]
 
 [[package]]
 name = "sextans-workspace"
