@@ -224,3 +224,13 @@ __marimo__/
 
 # Node
 node_modules/
+
+# Evaluation reports: CI artifacts / GitHub Release assets, never committed to git
+evals/reports/
+eval-reports/
+
+# Playwright E2E artifacts
+apps/web/playwright-report/
+apps/web/test-results/
+playwright-report/
+test-results/

@@ -1,0 +1,192 @@
+[
+  {
+    "template_id": "electrolyte_preparation",
+    "name": "电解液配制实验方案",
+    "version": 2,
+    "description": "面向锂离子电池电解液的配制实验方案（v2：增加质量检验章节与水分检测步骤）。",
+    "parameters": [
+      {
+        "name": "formulation_name",
+        "label": "配方名称",
+        "type": "string",
+        "required": true,
+        "default": null
+      },
+      {
+        "name": "batch_size_g",
+        "label": "配制批次质量（g）",
+        "type": "number",
+        "required": false,
+        "default": 100
+      },
+      {
+        "name": "objective",
+        "label": "实验目的",
+        "type": "string",
+        "required": false,
+        "default": "验证候选配方在高镍三元正极体系中的成膜与循环性能"
+      },
+      {
+        "name": "target_water_ppm",
+        "label": "目标水分（ppm）",
+        "type": "number",
+        "required": false,
+        "default": 20
+      }
+    ],
+    "sections": [
+      "实验目的",
+      "配方组成",
+      "工艺参数",
+      "安全注意事项",
+      "质量检验"
+    ],
+    "steps": [
+      {
+        "order": 1,
+        "title": "原料准备与称量",
+        "description": "按物料清单称量各组分，配制总量 {{ batch_size_g }} g。",
+        "duration_min": 30
+      },
+      {
+        "order": 2,
+        "title": "溶剂预混",
+        "description": "将溶剂组分加入干燥容器，在 {{ temperature_c }} ℃ 下搅拌 {{ mixing_time_min }} 分钟至混合均匀。",
+        "duration_min": 40
+      },
+      {
+        "order": 3,
+        "title": "锂盐溶解与添加剂加入",
+        "description": "分批加入锂盐并持续搅拌，待完全溶解后加入添加剂，继续搅拌 20 分钟。",
+        "duration_min": 30
+      },
+      {
+        "order": 4,
+        "title": "过滤与灌装",
+        "description": "经 0.22 μm 滤膜过滤后灌装至干燥试剂瓶。",
+        "duration_min": 20
+      },
+      {
+        "order": 5,
+        "title": "水分与电导率检测",
+        "description": "使用卡尔费休水分仪检测成品水分，确认不高于 {{ target_water_ppm }} ppm 后记录电导率。",
+        "duration_min": 15
+      }
+    ]
+  },
+  {
+    "template_id": "electrolyte_preparation",
+    "name": "电解液配制实验方案",
+    "version": 1,
+    "description": "面向锂离子电池电解液的配制实验方案。",
+    "parameters": [
+      {
+        "name": "formulation_name",
+        "label": "配方名称",
+        "type": "string",
+        "required": true,
+        "default": null
+      },
+      {
+        "name": "batch_size_g",
+        "label": "配制批次质量（g）",
+        "type": "number",
+        "required": false,
+        "default": 100
+      },
+      {
+        "name": "objective",
+        "label": "实验目的",
+        "type": "string",
+        "required": false,
+        "default": "验证候选配方在高镍三元正极体系中的成膜与循环性能"
+      }
+    ],
+    "sections": [
+      "实验目的",
+      "配方组成",
+      "工艺参数",
+      "安全注意事项"
+    ],
+    "steps": [
+      {
+        "order": 1,
+        "title": "原料准备与称量",
+        "description": "按物料清单称量各组分，配制总量 {{ batch_size_g }} g。",
+        "duration_min": 30
+      },
+      {
+        "order": 2,
+        "title": "溶剂预混",
+        "description": "将溶剂组分加入干燥容器，在 {{ temperature_c }} ℃ 下搅拌 {{ mixing_time_min }} 分钟至混合均匀。",
+        "duration_min": 40
+      },
+      {
+        "order": 3,
+        "title": "锂盐溶解与添加剂加入",
+        "description": "分批加入锂盐并持续搅拌，待完全溶解后加入添加剂，继续搅拌 20 分钟。",
+        "duration_min": 30
+      },
+      {
+        "order": 4,
+        "title": "过滤与灌装",
+        "description": "经 0.22 μm 滤膜过滤后灌装至干燥试剂瓶。",
+        "duration_min": 20
+      }
+    ]
+  },
+  {
+    "template_id": "electrode_slurry_preparation",
+    "name": "正极浆料制备实验方案",
+    "version": 1,
+    "description": "面向锂离子电池正极浆料制备的实验方案，包含配方组成、工艺参数、操作步骤与物料清单。",
+    "parameters": [
+      {
+        "name": "formulation_name",
+        "label": "配方名称",
+        "type": "string",
+        "required": true,
+        "default": null
+      },
+      {
+        "name": "batch_size_g",
+        "label": "配制批次质量（g）",
+        "type": "number",
+        "required": false,
+        "default": 500
+      },
+      {
+        "name": "objective",
+        "label": "实验目的",
+        "type": "string",
+        "required": false,
+        "default": "评估候选正极浆料配方的分散性与涂布一致性"
+      }
+    ],
+    "sections": [
+      "实验目的",
+      "配方组成",
+      "工艺参数"
+    ],
+    "steps": [
+      {
+        "order": 1,
+        "title": "干混",
+        "description": "将活性材料、导电剂与粘结剂按物料清单称量后干混 15 分钟。",
+        "duration_min": 15
+      },
+      {
+        "order": 2,
+        "title": "制浆",
+        "description": "加入溶剂并在 {{ mixing_speed_rpm }} rpm 下高速分散 {{ mixing_time_min }} 分钟，真空脱泡。",
+        "duration_min": 60
+      },
+      {
+        "order": 3,
+        "title": "涂布与干燥",
+        "description": "将浆料均匀涂布于集流体，在 {{ temperature_c }} ℃ 下真空干燥。",
+        "duration_min": 120
+      }
+    ]
+  }
+]

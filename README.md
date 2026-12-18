@@ -135,3 +135,66 @@ docker compose --profile vllm up --build
 - **投递与初始化**：`control-plane-outbox-relay`（`python manage.py relay_outbox`）轮询 `outbox_event` 并发布到 Redis Streams `handoff:events`；`agent-runtime` 消费事件（按 event_id 幂等），以交接文档为初始 state 新建 thread（预置 `suggested_skills`）并自动运行第一轮。初始化失败时 runtime 发出 `session.status=initializing_failed`，下游会话标记 `initializing_failed`，前端可调用 `POST /api/sessions/{id}/handoff/retry` 重试且不丢交接文档。
 - **上下文边界**：下游会话只看到交接文档（任务说明 + payload + 建议启用能力），可通过 `GET /api/sessions/{id}/handoff-context` 与 `GET /api/sessions/{id}/referenced-artifacts/{artifact_id}` 按 `artifact_refs` 只读访问上游产物，看不到上游聊天记录；未列入 `artifact_refs` 的上游内容不可见。上游会话交接后只读（写请求返回 409），仍可再次交接产生分叉；确认后的交接文档不可修改。
 - **会话脉络**：`GET /api/sessions/lineage` 使用递归 CTE 返回嵌套树（含分叉、归档与只读标记）；前端左侧会话脉络树展示上级/下游会话、分叉与归档，右侧上下文面板展示交接记录。
+
+## 评测与 CI 分层
+
+### 评测集
+
+三个阶段各有一份 JSONL 评测集（每阶段 20 条种子用例，随业务反馈扩充），以及一份人工标注的自动审核样本集：
+
+- `evals/datasets/molecule.jsonl`（20 条）：分子筛查任务 → 期望工具调用序列、期望引用、期望产物要点、期望交接要点
+- `evals/datasets/formulation.jsonl`（20 条）：配方筛查任务（含规则校验、相似配方、文献依据）
+- `evals/datasets/material.jsonl`（20 条）：实验材料编写任务（模板列表 → 实验方案渲染）
+- `evals/datasets/auto_review.jsonl`（31 条）：人工标注的 `allow` / `escalate` / `deny` 样本（含标注理由与标注人）
+
+每条阶段用例字段：`case_id`、`stage`、`task`、`active_skills`、`expected_tool_calls`（`tool` + 精确子集参数 `args` / 文本包含 `arg_contains`）、`expected_citations`、`expected_artifact`、`expected_handoff`。`uv run sextans-evals validate` 会校验 schema、条数（20–50）、能力与工具绑定关系以及阶段交接约束。
+
+`evals/replay/` 是离线回放夹具（知识库语料、化合物、配方、实验模板），用于 `--tools replay` 与测试，不依赖网络。
+
+### 离线评测脚本
+
+评测脚本自建（`packages/evals`，命令 `sextans-evals`），不引入外部 SaaS 评测平台。它通过共享 `LLMProvider`（`packages/llm-provider`）接入真实内网模型，用真实 ReAct 图、自动审核策略与交接草稿节点跑完每条用例，并计算四项指标：
+
+1. **工具调用正确率**：工具选择（有序序列）+ 参数正确（`args` 精确子集与 `arg_contains` 文本包含），分阶段与总体报告。
+2. **引用准确性**：回答/产物/交接中的引用标识（DOI、专利号、内部规范号、片段号）是否可追溯到知识库工具返回的真实 passage/DOI，无编造；同时统计期望引用覆盖率。
+3. **交接文档质量**：结构完整（任务说明、类型化 payload、建议能力、脱敏说明）、下游可独立理解（必需术语与禁用技术术语检查）、`artifact_refs` 有效、产物要点命中。
+4. **自动审核误报率 / 漏报率**：对照 `auto_review.jsonl` 人工标注，误报 = `allow` 被判为 `escalate/deny`，漏报 = `escalate/deny` 被判为 `allow`，并输出 3×3 混淆矩阵。
+
+命令：
+
+```bash
+# 校验评测集
+uv run sextans-evals validate
+
+# 跑真实内网模型（环境变量同 agent-runtime：LLM_PROVIDER=openai_compatible、VLLM_BASE_URL、MODEL_NAME、AUTO_REVIEW_MODEL 等）
+uv run sextans-evals run --provider env --tools replay --output-dir evals/reports
+
+# 本地演示 / 测试：回放假模型 + 回放工具（不访问网络）
+uv run sextans-evals run --provider replay --tools replay --output-dir evals/reports
+
+# 对接真实 MCP 服务（全栈已启动时）
+uv run sextans-evals run --provider env --tools mcp --output-dir evals/reports
+
+# 将报告作为 GitHub Release 资产上传（gh CLI，需 GH_TOKEN）
+uv run sextans-evals publish --report-dir evals/reports --tag evals-20261219
+```
+
+报告输出 `evals/reports/eval-report.json` 与 `eval-report.md`。按实验日志规则，评测报告**不入 git**（`.gitignore` 已忽略 `evals/reports/`），只作为 CI artifact 与 GitHub Release 资产归档。首版只做报告与基线跟踪，不做 PR 硬门禁。
+
+### CI 分层与门禁
+
+- **PR 门禁**（`.github/workflows/ci.yml`）：`changes` 作业用路径过滤只运行受影响的服务 —— `python-lint`（ruff）、`contracts`（契约测试 + JSON Schema 快照）、`control-plane-api`（控制面 API 测试，Postgres + Redis service containers）、`agent-runtime`、`mcp-services`、`evals`（评测集校验 + 评测框架 + CI 配置测试）、`coverage`（核心模块覆盖率最低线 70%，配置见根 `pyproject.toml` 的 `[tool.coverage.*]`）、`web`（eslint、tsc、Vitest 组件测试、构建）、`e2e-smoke`（Playwright 冒烟子集 `@smoke`）。
+- **nightly / 手动触发**（`.github/workflows/nightly.yml`）：`full-stack-integration`（`docker compose up -d --build --wait` 后跑完整集成测试）、`e2e-full`（全部 Playwright E2E）、`evals`（评测集跑分 → 上传 artifact → 按计划或手动勾选发布到 GitHub Release）。
+- 覆盖率最低线：`uv run pytest -q --cov --cov-fail-under=70`，覆盖核心模块（agent-runtime、control-plane application、contracts、llm-provider、evals、各 MCP application 层）。
+
+### Playwright E2E
+
+E2E 位于 `apps/web/e2e/`，使用 `apps/web/e2e/mock-api.mjs` 模拟控制面 API 与 SSE 流（无需数据库/Redis/runtime/MCP），覆盖关键路径：登录 → 发送消息流式回复 → 工具调用展示 → 自动审核升级 → 人工确认恢复 → 交接说明/预览/确认 → 跳转下游会话 → 下游只读访问上级产物、上级会话只读；完整套件另含拒绝路径、编辑参数、产物确认、审核模式切换、下游初始化失败重试、退出登录。
+
+```bash
+pnpm --filter @sextans/web e2e:install   # 首次安装 Chromium
+pnpm e2e:smoke                           # PR 门禁冒烟子集（@smoke）
+pnpm e2e                                 # 完整 E2E
+```
+
+`just evals`、`just evals-validate`、`just evals-publish <tag>`、`just coverage`、`just e2e`、`just e2e-smoke` 提供等价快捷命令。
