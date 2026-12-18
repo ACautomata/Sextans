@@ -33,6 +33,14 @@ urlpatterns = [
         "api/sessions/<uuid:session_id>/artifacts/<uuid:artifact_id>",
         views.SessionArtifactDetailView.as_view(),
     ),
+    path(
+        "api/sessions/<uuid:session_id>/artifacts/<uuid:artifact_id>/export",
+        views.SessionArtifactExportView.as_view(),
+    ),
+    path(
+        "api/sessions/<uuid:session_id>/artifacts/<uuid:artifact_id>/export/<str:export_format>",
+        views.SessionArtifactExportDownloadView.as_view(),
+    ),
     path("api/sessions/<uuid:session_id>/events", views.SessionEventsView.as_view()),
     path(
         "api/sessions/<uuid:session_id>/handoff/drafts",

@@ -29,6 +29,14 @@ class InvalidArtifactInput(ArtifactError):
     pass
 
 
+class UnsupportedArtifactType(ArtifactError):
+    """Raised when an artifact type has no export renderer."""
+
+
+class ExportNotFound(ArtifactError):
+    """Raised when an artifact has not been exported in the requested format."""
+
+
 @dataclass(frozen=True)
 class Artifact:
     id: UUID
@@ -81,6 +89,11 @@ class Artifact:
             status="pending_review",
             created_at=now,
         )
+
+    def with_export(self, object_key: str, now: datetime) -> Artifact:
+        if not object_key.strip():
+            raise InvalidArtifactInput("object_key is required")
+        return replace(self, object_key=object_key, updated_at=now)
 
     def decide(
         self, action: str, payload: dict[str, Any] | None, now: datetime

@@ -10,6 +10,9 @@ dependencies = [
     "redis>=5.2,<7",
     "httpx>=0.28,<1",
     "uvicorn>=0.34,<1",
+    "minio>=7.2,<8",
+    "python-docx>=1.1,<2",
+    "reportlab>=4,<6",
     "sextans-contracts",
     "sextans-common",
 ]

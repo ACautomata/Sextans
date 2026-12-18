@@ -80,6 +80,17 @@ from sextans_contracts.properties import (
     RankedCandidate,
 )
 from sextans_contracts.skills import SkillActivationData
+from sextans_contracts.templates import (
+    BillOfMaterialsItem,
+    ExperimentPlanPayload,
+    ExperimentPlanSection,
+    ExperimentStep,
+    ListTemplatesOutput,
+    RenderExperimentPlanInput,
+    RenderExperimentPlanOutput,
+    TemplateParameter,
+    TemplateSummary,
+)
 from sextans_contracts.version import SCHEMA_VERSION
 
 
@@ -376,6 +387,16 @@ class SchemaExporter:
             "formulation_candidates_payload.schema.json": (
                 FormulationCandidatesPayload.model_json_schema()
             ),
+            "list_templates_output.schema.json": ListTemplatesOutput.model_json_schema(),
+            "render_experiment_plan_input.schema.json": (
+                RenderExperimentPlanInput.model_json_schema()
+            ),
+            "render_experiment_plan_output.schema.json": (
+                RenderExperimentPlanOutput.model_json_schema()
+            ),
+            "experiment_plan_payload.schema.json": (
+                ExperimentPlanPayload.model_json_schema()
+            ),
         }
 
 
@@ -476,4 +497,13 @@ __all__ = [
     "ToolCallCompletedData",
     "ToolCallStartedData",
     "ToolCallStatus",
+    "BillOfMaterialsItem",
+    "ExperimentPlanPayload",
+    "ExperimentPlanSection",
+    "ExperimentStep",
+    "ListTemplatesOutput",
+    "RenderExperimentPlanInput",
+    "RenderExperimentPlanOutput",
+    "TemplateParameter",
+    "TemplateSummary",
 ]

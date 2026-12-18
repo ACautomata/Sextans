@@ -68,6 +68,7 @@ class DjangoArtifactRepository:
         ).update(
             status=artifact.status,
             payload=artifact.payload,
+            object_key=artifact.object_key,
             updated_at=artifact.updated_at,
         )
         row = ArtifactRow.objects.using("session").get(id=artifact.id)

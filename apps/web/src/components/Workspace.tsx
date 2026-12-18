@@ -4,6 +4,7 @@ import {
   ApiError,
   type Artifact,
   type ArtifactAction,
+  type ExportFormat,
   type HandoffContext,
   type HandoffDocument,
   type HandoffEdits,
@@ -47,6 +48,14 @@ export function Workspace({
   const [resolving, setResolving] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [decidingId, setDecidingId] = useState<string | null>(null);
+  const [exporting, setExporting] = useState<{
+    artifactId: string;
+    format: ExportFormat;
+  } | null>(null);
+  const [exportError, setExportError] = useState<{
+    artifactId: string;
+    message: string;
+  } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [handoffs, setHandoffs] = useState<HandoffList | null>(null);
   const [handoffContext, setHandoffContext] = useState<HandoffContext | null>(null);
@@ -92,6 +101,8 @@ export function Workspace({
       setHandoffStage(null);
       setHandoffDraft(null);
       setHandoffError(null);
+      setExporting(null);
+      setExportError(null);
       let session: Session;
       let messages: Message[];
       let artifacts: Artifact[];
@@ -250,6 +261,42 @@ export function Workspace({
       setError("产物操作失败，请重试");
     } finally {
       setDecidingId(null);
+    }
+  }
+
+  function triggerDownload(blob: Blob, filename: string) {
+    if (typeof URL === "undefined" || typeof URL.createObjectURL !== "function") return;
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = filename;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    URL.revokeObjectURL(url);
+  }
+
+  async function exportArtifact(artifact: Artifact, format: ExportFormat) {
+    if (!activeId || exporting) return;
+    setExporting({ artifactId: artifact.id, format });
+    setExportError(null);
+    try {
+      const result = await api.exportArtifact(activeId, artifact.id, format);
+      setStream((current) => ({
+        ...current,
+        artifacts: current.artifacts.map((item) =>
+          item.id === result.artifact.id ? result.artifact : item,
+        ),
+      }));
+      const download = await api.downloadArtifact(activeId, artifact.id, format);
+      triggerDownload(download.blob, download.filename);
+    } catch (err) {
+      setExportError({
+        artifactId: artifact.id,
+        message: err instanceof ApiError ? err.message : "导出失败，请重试",
+      });
+    } finally {
+      setExporting(null);
     }
   }
 
@@ -450,6 +497,9 @@ export function Workspace({
                 handoffDocument={handoffContext?.handoff ?? null}
                 handoffFromTitle={parentTitle}
                 referencedArtifacts={handoffContext?.artifacts ?? []}
+                onExportArtifact={exportArtifact}
+                exporting={exporting}
+                exportError={exportError}
               />
               <Composer
                 value={input}

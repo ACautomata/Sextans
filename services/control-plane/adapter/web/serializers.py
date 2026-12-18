@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from application.artifact.export import ArtifactExport
 from application.artifact.model import Artifact
 from application.audit.model import AuditEntry
 from application.handoff.model import HandoffDocument
@@ -75,6 +76,17 @@ class ApiSerializer:
             "status": artifact.status,
             "created_at": artifact.created_at.isoformat(),
             "updated_at": artifact.updated_at.isoformat() if artifact.updated_at else None,
+        }
+
+    @staticmethod
+    def artifact_export(export: ArtifactExport) -> dict:
+        return {
+            "artifact_id": str(export.artifact_id),
+            "format": export.format.value,
+            "object_key": export.object_key,
+            "filename": export.filename,
+            "content_type": export.content_type,
+            "size": export.size,
         }
 
     @staticmethod

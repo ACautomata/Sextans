@@ -2,7 +2,12 @@ from __future__ import annotations
 
 import logging
 
-from application.artifact.model import ArtifactNotFound, InvalidArtifactInput
+from application.artifact.model import (
+    ArtifactNotFound,
+    ExportNotFound,
+    InvalidArtifactInput,
+    UnsupportedArtifactType,
+)
 from application.audit.model import AuditForbidden
 from application.handoff.model import (
     HandoffDraftUnavailable,
@@ -73,6 +78,10 @@ class ApiExceptionHandler:
             return ApiErrorResponse.build(
                 ErrorCode.NOT_FOUND, "artifact not found", status.HTTP_404_NOT_FOUND, request
             )
+        if isinstance(exc, ExportNotFound):
+            return ApiErrorResponse.build(
+                ErrorCode.NOT_FOUND, "artifact export not found", status.HTTP_404_NOT_FOUND, request
+            )
         if isinstance(exc, HandoffNotFound):
             return ApiErrorResponse.build(
                 ErrorCode.NOT_FOUND, "handoff not found", status.HTTP_404_NOT_FOUND, request
@@ -89,7 +98,15 @@ class ApiExceptionHandler:
             return ApiErrorResponse.build(
                 ErrorCode.CONFLICT, str(exc), status.HTTP_409_CONFLICT, request
             )
-        if isinstance(exc, (InvalidSessionInput, InvalidArtifactInput, InvalidHandoffInput)):
+        if isinstance(
+            exc,
+            (
+                InvalidSessionInput,
+                InvalidArtifactInput,
+                UnsupportedArtifactType,
+                InvalidHandoffInput,
+            ),
+        ):
             return ApiErrorResponse.build(
                 ErrorCode.INVALID_INPUT, str(exc), status.HTTP_400_BAD_REQUEST, request
             )

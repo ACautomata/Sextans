@@ -1,0 +1,43 @@
+template_id: electrode_slurry_preparation
+version: 1
+title: 正极浆料制备实验方案
+description: 面向锂离子电池正极浆料制备的实验方案，包含配方组成、工艺参数、操作步骤与物料清单。
+active: true
+parameters:
+  - name: formulation_name
+    label: 配方名称
+    type: string
+    required: true
+    description: 待制备的候选浆料配方名称
+  - name: batch_size_g
+    label: 配制批次质量（g）
+    type: number
+    default: 500
+    description: 本批次配制的总质量，用于计算物料清单用量
+  - name: objective
+    label: 实验目的
+    type: string
+    default: 评估候选正极浆料配方的分散性与涂布一致性
+sections:
+  - title: 实验目的
+    content: "{{ objective }}"
+  - title: 配方组成
+    content: "配方名称：{{ formulation_name }}\n{{ formulation_summary }}"
+  - title: 工艺参数
+    content: "{{ process_params_summary }}"
+steps:
+  - title: 干混
+    description: "将活性材料、导电剂与粘结剂按物料清单称量后干混 15 分钟。"
+    duration_min: 15
+  - title: 制浆
+    description: "加入溶剂并在 {{ mixing_speed_rpm }} rpm 下高速分散 {{ mixing_time_min }} 分钟，真空脱泡。"
+    duration_min: 60
+  - title: 涂布与干燥
+    description: "将浆料均匀涂布于集流体，在 {{ temperature_c }} ℃ 下真空干燥。"
+    duration_min: 120
+bill_of_materials:
+  - name: "{{ component.name }}"
+    role: "{{ component.role_label }}"
+    ratio: "{{ component.ratio }}"
+    amount: "{{ component.amount }}"
+    unit: g

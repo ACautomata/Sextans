@@ -54,6 +54,26 @@ export type ArtifactType =
 
 export type ArtifactStatus = "pending_review" | "approved" | "rejected";
 export type ArtifactAction = "confirm" | "edit" | "reject";
+export type ExportFormat = "docx" | "pdf";
+
+export interface ArtifactExport {
+  artifact_id: string;
+  format: ExportFormat;
+  object_key: string;
+  filename: string;
+  content_type: string;
+  size: number;
+}
+
+export interface ArtifactExportResult {
+  artifact: Artifact;
+  export: ArtifactExport;
+}
+
+export interface ArtifactDownload {
+  blob: Blob;
+  filename: string;
+}
 
 export interface Artifact {
   id: string;
@@ -340,6 +360,40 @@ export class ApiClient {
       { method: "PATCH", body: JSON.stringify(body) },
     );
     return data.artifact;
+  }
+
+  async exportArtifact(
+    sessionId: string,
+    artifactId: string,
+    format: ExportFormat,
+  ): Promise<ArtifactExportResult> {
+    return this.request(`/api/sessions/${sessionId}/artifacts/${artifactId}/export`, {
+      method: "POST",
+      body: JSON.stringify({ format }),
+    });
+  }
+
+  async downloadArtifact(
+    sessionId: string,
+    artifactId: string,
+    format: ExportFormat,
+  ): Promise<ArtifactDownload> {
+    const response = await fetch(
+      `${this.baseUrl}/api/sessions/${sessionId}/artifacts/${artifactId}/export/${format}`,
+      { credentials: "include" },
+    );
+    if (!response.ok) {
+      const payload = await response.json().catch(() => ({}));
+      throw new ApiError(
+        response.status,
+        payload.code ?? "INTERNAL",
+        payload.message ?? response.statusText,
+      );
+    }
+    const disposition = response.headers.get("Content-Disposition") ?? "";
+    const match = disposition.match(/filename="?([^";]+)"?/);
+    const filename = match ? match[1] : `experiment-plan-${artifactId}.${format}`;
+    return { blob: await response.blob(), filename };
   }
 
   async sendMessage(sessionId: string, content: string): Promise<{ message: Message; run_id: string }> {
