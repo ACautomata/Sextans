@@ -175,6 +175,72 @@ class RuntimeApplication:
         ]
 
     @staticmethod
+    def formulation_demo_turns() -> list[AIMessage]:
+        return [
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "validate_formulation",
+                        "args": {
+                            "components": [
+                                {"name": "碳酸乙烯酯", "role": "solvent", "ratio": 0.30},
+                                {"name": "碳酸甲乙酯", "role": "solvent", "ratio": 0.45},
+                                {"name": "氟代碳酸乙烯酯", "role": "additive", "ratio": 0.05},
+                                {"name": "六氟磷酸锂", "role": "lithium_salt", "ratio": 0.20},
+                            ],
+                            "process_params": {
+                                "temperature_c": 45,
+                                "water_content_ppm": 12,
+                            },
+                            "name": "高镍三元电解液候选配方 A",
+                        },
+                        "id": "call-formulation-validate",
+                    }
+                ],
+            ),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "find_similar_formulations",
+                        "args": {
+                            "spec": {
+                                "components": [
+                                    {"name": "碳酸乙烯酯", "role": "solvent", "ratio": 0.30},
+                                    {"name": "碳酸甲乙酯", "role": "solvent", "ratio": 0.45},
+                                    {"name": "氟代碳酸乙烯酯", "role": "additive", "ratio": 0.05},
+                                    {"name": "六氟磷酸锂", "role": "lithium_salt", "ratio": 0.20},
+                                ],
+                                "process_params": {
+                                    "temperature_c": 45,
+                                    "water_content_ppm": 12,
+                                },
+                            }
+                        },
+                        "id": "call-formulation-similar",
+                    }
+                ],
+            ),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "search_knowledge",
+                        "args": {"query": "氟代碳酸乙烯酯 成膜添加剂", "top_k": 5},
+                        "id": "call-formulation-knowledge",
+                    }
+                ],
+            ),
+            AIMessage(
+                content=(
+                    "已完成候选配方的规则校验与历史相似配方检索，并整理了可追溯的文献依据，"
+                    "请审阅候选配方产物卡片并确认、编辑或拒绝。"
+                )
+            ),
+        ]
+
+    @staticmethod
     def knowledge_demo_turns() -> list[AIMessage]:
         return [
             AIMessage(
@@ -216,6 +282,11 @@ class RuntimeApplication:
             return ScriptedToolModel(turns=self.molecule_demo_turns()), ScriptedReviewClassifier()
         if self._settings.fake_llm_script == "knowledge_demo":
             return ScriptedToolModel(turns=self.knowledge_demo_turns()), ScriptedReviewClassifier()
+        if self._settings.fake_llm_script == "formulation_demo":
+            return (
+                ScriptedToolModel(turns=self.formulation_demo_turns()),
+                ScriptedReviewClassifier(),
+            )
         provider = self._ensure_llm_provider()
         llm = LangChainChatModel(provider.chat_model(ModelPurpose.AGENT_MAIN))
         classifier = (
@@ -260,6 +331,20 @@ class RuntimeApplication:
                         name="knowledge",
                         url=self._settings.mcp_knowledge_url,
                         scope=self._settings.mcp_knowledge_scope,
+                        timeout_seconds=self._settings.mcp_timeout_seconds,
+                        max_retries=self._settings.mcp_max_retries,
+                        retry_backoff_seconds=self._settings.mcp_retry_backoff_seconds,
+                    ),
+                    self._settings.internal_jwt_secret,
+                )
+            )
+        if self._settings.mcp_formulation_url:
+            clients.append(
+                McpToolClient(
+                    McpServerConfig(
+                        name="formulation",
+                        url=self._settings.mcp_formulation_url,
+                        scope=self._settings.mcp_formulation_scope,
                         timeout_seconds=self._settings.mcp_timeout_seconds,
                         max_retries=self._settings.mcp_max_retries,
                         retry_backoff_seconds=self._settings.mcp_retry_backoff_seconds,

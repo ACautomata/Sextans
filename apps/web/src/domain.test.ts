@@ -7,10 +7,15 @@ import {
   canHandoff,
   capabilityLabel,
   collectArtifactRefs,
+  formatRatio,
+  formulationRoleLabel,
   collectCapabilities,
   handoffTargetLabel,
+  processParamLabel,
   queryLabel,
   reviewDecisionLabel,
+  ruleCategoryLabel,
+  ruleSeverityLabel,
   serviceLabel,
   sessionStatusLabel,
   stageLabel,
@@ -53,6 +58,23 @@ describe("domain labels", () => {
     expect(stageLabel("formulation")).toBe("配方筛查");
     expect(stageLabel("material")).toBe("实验材料编写");
     expect(stageLabel("unknown")).toBe("阶段");
+  });
+
+  it("maps formulation capabilities, roles, process params and rule categories", () => {
+    expect(capabilityLabel("formulation_rules")).toBe("配方规则校验");
+    expect(formulationRoleLabel("solvent")).toBe("溶剂");
+    expect(formulationRoleLabel("lithium_salt")).toBe("锂盐");
+    expect(formulationRoleLabel("unknown_role")).toBe("unknown_role");
+    expect(processParamLabel("temperature_c")).toBe("温度（℃）");
+    expect(processParamLabel("water_content_ppm")).toBe("水分（ppm）");
+    expect(ruleCategoryLabel("compatibility")).toBe("相容性");
+    expect(ruleCategoryLabel("safety")).toBe("安全");
+    expect(ruleCategoryLabel("cost")).toBe("成本");
+    expect(ruleCategoryLabel("regulatory")).toBe("法规");
+    expect(ruleSeverityLabel("error")).toBe("硬约束");
+    expect(ruleSeverityLabel("warning")).toBe("提示");
+    expect(formatRatio(0.3)).toBe("30%");
+    expect(formatRatio(0.045)).toBe("4.5%");
   });
 
   it("maps capabilities to Chinese business names and hides raw ids", () => {

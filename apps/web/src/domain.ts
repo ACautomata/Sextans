@@ -17,6 +17,7 @@ export const STAGE_COLORS: Record<string, string> = {
 export const CAPABILITY_LABELS: Record<string, string> = {
   molecule_screening: "分子筛查",
   formulation_screening: "配方筛查",
+  formulation_rules: "配方规则校验",
   literature_search: "文献检索",
   material_writing: "实验材料撰写",
   "molecule-screening": "分子筛查",
@@ -65,6 +66,40 @@ export const QUERY_LABELS: Record<string, string> = {
   check_formulation_constraints: "配方约束校验",
   list_templates: "模板列表",
   render_experiment_plan: "实验方案生成",
+};
+
+export const FORMULATION_ROLE_LABELS: Record<string, string> = {
+  solvent: "溶剂",
+  co_solvent: "共溶剂",
+  additive: "添加剂",
+  lithium_salt: "锂盐",
+  electrolyte_salt: "电解质盐",
+  binder: "粘结剂",
+  conductive_agent: "导电剂",
+  active_material: "活性材料",
+};
+
+export const PROCESS_PARAM_LABELS: Record<string, string> = {
+  temperature_c: "温度（℃）",
+  water_content_ppm: "水分（ppm）",
+  flash_point_c: "闪点（℃）",
+  mixing_time_min: "搅拌时间（分钟）",
+  mixing_speed_rpm: "搅拌转速（rpm）",
+  pressure_mpa: "压力（MPa）",
+  ph: "pH",
+};
+
+export const RULE_CATEGORY_LABELS: Record<string, string> = {
+  compatibility: "相容性",
+  safety: "安全",
+  cost: "成本",
+  regulatory: "法规",
+  ratio: "配比",
+};
+
+export const RULE_SEVERITY_LABELS: Record<string, string> = {
+  error: "硬约束",
+  warning: "提示",
 };
 
 export const SESSION_STATUS_LABELS: Record<string, string> = {
@@ -127,6 +162,27 @@ export function artifactStatusLabel(status: string): string {
 
 export function reviewDecisionLabel(decision: string): string {
   return REVIEW_DECISION_LABELS[decision] ?? "需您确认";
+}
+
+export function formulationRoleLabel(role: string): string {
+  return FORMULATION_ROLE_LABELS[role] ?? (role || "组分");
+}
+
+export function processParamLabel(key: string): string {
+  return PROCESS_PARAM_LABELS[key] ?? key;
+}
+
+export function ruleCategoryLabel(category: string): string {
+  return RULE_CATEGORY_LABELS[category] ?? category;
+}
+
+export function ruleSeverityLabel(severity: string): string {
+  return RULE_SEVERITY_LABELS[severity] ?? severity;
+}
+
+export function formatRatio(ratio: number): string {
+  const rounded = Math.round(ratio * 1000) / 10;
+  return `${Number.isInteger(rounded) ? rounded.toFixed(0) : rounded.toFixed(1)}%`;
 }
 
 export function nextStage(stage: string): string | null {

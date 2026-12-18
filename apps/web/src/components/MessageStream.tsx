@@ -15,6 +15,7 @@ import {
   SystemNote,
   UserInstructionBlock,
 } from "./message-elements";
+import { FormulationCandidatesCard } from "./FormulationCandidatesCard";
 import { MoleculeCandidatesCard } from "./MoleculeCandidatesCard";
 import { hasQueryRecord, QueryRecordCard } from "./QueryRecordCard";
 import { ReviewBar } from "./ReviewBar";
@@ -77,6 +78,8 @@ export function MessageStream({
       {referencedArtifacts.map((artifact) =>
         artifact.artifact_type === "molecule_candidates" ? (
           <MoleculeCandidatesCard key={`ref-${artifact.id}`} artifact={artifact} readOnly />
+        ) : artifact.artifact_type === "formulation_candidates" ? (
+          <FormulationCandidatesCard key={`ref-${artifact.id}`} artifact={artifact} readOnly />
         ) : (
           <ArtifactCard
             key={`ref-${artifact.id}`}
@@ -106,6 +109,13 @@ export function MessageStream({
       {artifacts.map((artifact) =>
         artifact.artifact_type === "molecule_candidates" ? (
           <MoleculeCandidatesCard
+            key={artifact.id}
+            artifact={artifact}
+            busy={decidingId === artifact.id}
+            onDecide={(action, payload) => onDecideArtifact?.(artifact, action, payload)}
+          />
+        ) : artifact.artifact_type === "formulation_candidates" ? (
+          <FormulationCandidatesCard
             key={artifact.id}
             artifact={artifact}
             busy={decidingId === artifact.id}

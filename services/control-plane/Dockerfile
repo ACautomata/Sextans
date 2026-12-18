@@ -15,6 +15,8 @@ COPY services/control-plane ./services/control-plane
 COPY services/agent-runtime/pyproject.toml ./services/agent-runtime/pyproject.toml
 COPY services/mcp/compound-library/pyproject.toml ./services/mcp/compound-library/pyproject.toml
 COPY services/mcp/molecule-properties/pyproject.toml ./services/mcp/molecule-properties/pyproject.toml
+COPY services/mcp/knowledge/pyproject.toml ./services/mcp/knowledge/pyproject.toml
+COPY services/mcp/formulation-rules/pyproject.toml ./services/mcp/formulation-rules/pyproject.toml
 
 RUN uv sync --frozen --no-dev --package sextans-control-plane
 

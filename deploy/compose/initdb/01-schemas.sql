@@ -2,6 +2,7 @@ CREATE ROLE control_plane LOGIN PASSWORD 'control_plane';
 CREATE ROLE agent_runtime LOGIN PASSWORD 'agent_runtime';
 CREATE ROLE mcp_compound LOGIN PASSWORD 'mcp_compound';
 CREATE ROLE mcp_knowledge LOGIN PASSWORD 'mcp_knowledge';
+CREATE ROLE mcp_formulation LOGIN PASSWORD 'mcp_formulation';
 
 \connect sextans
 
@@ -12,7 +13,8 @@ CREATE SCHEMA session AUTHORIZATION control_plane;
 CREATE SCHEMA runtime_checkpoint AUTHORIZATION agent_runtime;
 CREATE SCHEMA mcp_compound AUTHORIZATION mcp_compound;
 CREATE SCHEMA mcp_knowledge AUTHORIZATION mcp_knowledge;
+CREATE SCHEMA mcp_formulation AUTHORIZATION mcp_formulation;
 
-GRANT CONNECT ON DATABASE sextans TO control_plane, agent_runtime, mcp_compound, mcp_knowledge;
-GRANT CREATE ON DATABASE sextans TO agent_runtime, mcp_compound, mcp_knowledge;
-GRANT USAGE ON SCHEMA public TO control_plane, agent_runtime, mcp_compound, mcp_knowledge;
+GRANT CONNECT ON DATABASE sextans TO control_plane, agent_runtime, mcp_compound, mcp_knowledge, mcp_formulation;
+GRANT CREATE ON DATABASE sextans TO agent_runtime, mcp_compound, mcp_knowledge, mcp_formulation;
+GRANT USAGE ON SCHEMA public TO control_plane, agent_runtime, mcp_compound, mcp_knowledge, mcp_formulation;
