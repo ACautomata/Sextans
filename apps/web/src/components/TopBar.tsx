@@ -40,10 +40,12 @@ export function TopBar({
   session,
   user,
   onHandoff,
+  onToggleReviewMode,
 }: {
   session: Session | null;
   user: User;
   onHandoff?: () => void;
+  onToggleReviewMode?: () => void;
 }) {
   return (
     <header className="topbar">
@@ -61,6 +63,17 @@ export function TopBar({
         <h1 className="topbar-title">{session?.title ?? "新会话"}</h1>
       </div>
       <div className="topbar-right">
+        {session && onToggleReviewMode && (
+          <button
+            type="button"
+            className="btn review-mode-btn"
+            onClick={onToggleReviewMode}
+            disabled={session.status !== "active"}
+            title="切换自动审核模式"
+          >
+            {session.review_mode === "manual" ? "手动模式" : "自动模式"}
+          </button>
+        )}
         <HandoffButton session={session} onHandoff={onHandoff} />
         <span className="user-pill">{user.display_name ?? user.username}</span>
       </div>

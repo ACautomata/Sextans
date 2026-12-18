@@ -39,6 +39,30 @@ class SSEEventType(StrEnum):
     RUN_COMPLETED = "run.completed"
 
 
+class ReviewDecision(StrEnum):
+    ALLOW = "allow"
+    ESCALATE = "escalate"
+    DENY = "deny"
+
+
+class ReviewMode(StrEnum):
+    AUTO = "auto"
+    MANUAL = "manual"
+
+
+class InterruptAction(StrEnum):
+    CONFIRM = "confirm"
+    EDIT = "edit"
+    REJECT = "reject"
+
+
+class ToolCallStatus(StrEnum):
+    PENDING = "pending"
+    SUCCESS = "success"
+    ERROR = "error"
+    TIMEOUT = "timeout"
+
+
 class ContentBlock(BaseModel):
     type: Literal["text"] = "text"
     text: str
@@ -66,10 +90,82 @@ class RuntimeRunRequest(BaseModel):
     stage: Literal["molecule", "formulation", "material"]
     message: RuntimeMessage
     request_id: str
+    review_mode: ReviewMode = ReviewMode.AUTO
+    active_skills: list[str] = Field(default_factory=list)
+
+
+class InterruptResponse(BaseModel):
+    action: InterruptAction
+    args: dict[str, Any] | None = None
+    edits: dict[str, dict[str, Any]] | None = None
+
+
+class RuntimeResumeRequest(BaseModel):
+    session_id: UUID
+    tenant_id: UUID
+    user_id: UUID
+    interrupt_id: str
+    idempotency_key: str
+    response: InterruptResponse
+    request_id: str
 
 
 class RunAccepted(BaseModel):
     run_id: str
+
+
+class ReviewDecisionData(BaseModel):
+    tenant_id: str
+    tool_call_id: str
+    tool_name: str
+    mcp_server: str
+    input: dict[str, Any] = Field(default_factory=dict)
+    decision: ReviewDecision
+    reason: str
+    rule: str
+    review_mode: ReviewMode = ReviewMode.AUTO
+
+
+class PendingReviewItem(BaseModel):
+    tool_call_id: str
+    tool_name: str
+    mcp_server: str
+    input: dict[str, Any] = Field(default_factory=dict)
+    reason: str
+
+
+class InterruptRequestedData(BaseModel):
+    tenant_id: str
+    run_id: str
+    interrupt_id: str
+    reviews: list[PendingReviewItem]
+
+
+class InterruptResolvedData(BaseModel):
+    tenant_id: str
+    interrupt_id: str
+    action: InterruptAction
+    decisions: list[ReviewDecisionData]
+
+
+class ToolCallStartedData(BaseModel):
+    tenant_id: str
+    tool_call_id: str
+    tool_name: str
+    mcp_server: str
+    input: dict[str, Any] = Field(default_factory=dict)
+    review_result: ReviewDecision
+
+
+class ToolCallCompletedData(BaseModel):
+    tenant_id: str
+    tool_call_id: str
+    tool_name: str
+    status: ToolCallStatus
+    output: Any = None
+    error: dict[str, Any] | None = None
+    duration_ms: int = 0
+    review_result: ReviewDecision
 
 
 class ErrorResponse(BaseModel):
@@ -86,6 +182,12 @@ class SchemaExporter:
         return {
             "sse_event.schema.json": SSEEvent.model_json_schema(),
             "runtime_run_request.schema.json": RuntimeRunRequest.model_json_schema(),
+            "runtime_resume_request.schema.json": RuntimeResumeRequest.model_json_schema(),
+            "review_decision_data.schema.json": ReviewDecisionData.model_json_schema(),
+            "interrupt_requested_data.schema.json": InterruptRequestedData.model_json_schema(),
+            "interrupt_resolved_data.schema.json": InterruptResolvedData.model_json_schema(),
+            "tool_call_started_data.schema.json": ToolCallStartedData.model_json_schema(),
+            "tool_call_completed_data.schema.json": ToolCallCompletedData.model_json_schema(),
             "error_response.schema.json": ErrorResponse.model_json_schema(),
         }
 
@@ -95,10 +197,22 @@ __all__ = [
     "ContentBlock",
     "ErrorCode",
     "ErrorResponse",
+    "InterruptAction",
+    "InterruptRequestedData",
+    "InterruptResolvedData",
+    "InterruptResponse",
+    "PendingReviewItem",
+    "ReviewDecision",
+    "ReviewDecisionData",
+    "ReviewMode",
     "RunAccepted",
     "RuntimeMessage",
+    "RuntimeResumeRequest",
     "RuntimeRunRequest",
     "SSEEvent",
     "SSEEventType",
     "SchemaExporter",
+    "ToolCallCompletedData",
+    "ToolCallStartedData",
+    "ToolCallStatus",
 ]

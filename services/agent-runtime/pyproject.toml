@@ -14,6 +14,7 @@ dependencies = [
     "sextans-contracts",
     "sextans-common",
     "sextans-llm-provider",
+    "jsonschema>=4.26.0",
 ]
 
 [build-system]

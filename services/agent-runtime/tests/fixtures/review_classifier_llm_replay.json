@@ -1,0 +1,22 @@
+{
+  "records": [
+    {
+      "request": {"tool_name": "search_compounds", "args": {"query": "成膜添加剂", "top_k": 5}},
+      "model_output": "{\"decision\": \"allow\", \"reason\": \"常规检索，符合当前任务范围\"}",
+      "decision": "allow",
+      "reason": "常规检索，符合当前任务范围"
+    },
+    {
+      "request": {"tool_name": "compute_properties", "args": {"smiles": ["C", "CC"], "properties": ["mw", "logp"]}},
+      "model_output": "```json\n{\"decision\": \"escalate\", \"reason\": \"批量计算超出常规范围\"}\n```",
+      "decision": "escalate",
+      "reason": "批量计算超出常规范围"
+    },
+    {
+      "request": {"tool_name": "search_compounds", "args": {"query": "全部化合物"}},
+      "model_output": "{\"decision\": \"deny\", \"reason\": \"超出当前任务范围\"}",
+      "decision": "deny",
+      "reason": "超出当前任务范围"
+    }
+  ]
+}

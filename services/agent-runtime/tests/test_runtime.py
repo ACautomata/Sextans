@@ -28,7 +28,10 @@ class FakeEventWriter:
         return str(len(self.events))
 
 
-def make_request(text: str = "找适合高镍三元电解液的成膜添加剂") -> RuntimeRunRequest:
+def make_request(
+    text: str = "找适合高镍三元电解液的成膜添加剂",
+    active_skills: list[str] | None = None,
+) -> RuntimeRunRequest:
     return RuntimeRunRequest(
         session_id=uuid4(),
         tenant_id=uuid4(),
@@ -38,6 +41,7 @@ def make_request(text: str = "找适合高镍三元电解液的成膜添加剂")
             id=uuid4(), seq=1, content=[{"type": "text", "text": text}]
         ),
         request_id="req-1",
+        active_skills=active_skills if active_skills is not None else [],
     )
 
 
@@ -74,7 +78,7 @@ async def test_react_graph_streams_deltas_and_persists_checkpoint() -> None:
 
 
 class ToolCallingModel(ScriptedChatModel):
-    """Calls the echo tool once, then answers with the tool result."""
+    """Calls the compound search tool once, then answers with the tool result."""
 
     def _generate(self, messages, stop=None, run_manager=None, **kwargs) -> ChatResult:
         if any(m.type == "tool" for m in messages):
@@ -86,7 +90,13 @@ class ToolCallingModel(ScriptedChatModel):
                 ChatGeneration(
                     message=AIMessage(
                         content="",
-                        tool_calls=[{"name": "echo", "args": {"value": "abc"}, "id": "call-1"}],
+                        tool_calls=[
+                            {
+                                "name": "search_compounds",
+                                "args": {"query": "abc"},
+                                "id": "call-1",
+                            }
+                        ],
                     )
                 )
             ]
@@ -101,8 +111,8 @@ class ToolCallingModel(ScriptedChatModel):
                 content="",
                 tool_call_chunks=[
                     {
-                        "name": "echo",
-                        "args": '{"value": "abc"}',
+                        "name": "search_compounds",
+                        "args": '{"query": "abc"}',
                         "id": "call-1",
                         "index": 0,
                         "type": "tool_call_chunk",
@@ -115,18 +125,20 @@ class ToolCallingModel(ScriptedChatModel):
 async def test_react_graph_runs_tool_loop() -> None:
     calls: list[dict] = []
 
-    def echo(args: dict) -> dict:
+    def search(args: dict) -> dict:
         calls.append(args)
-        return {"echo": args["value"]}
+        return {"ok": True, "query": args["query"]}
 
     graph = ReActGraph(
-        ToolCallingModel(delay_seconds=0), tools={"echo": echo}, checkpointer=InMemorySaver()
+        ToolCallingModel(delay_seconds=0),
+        tools={"search_compounds": search},
+        checkpointer=InMemorySaver(),
     ).compile()
     writer = FakeEventWriter()
-    request = make_request("调用工具")
+    request = make_request("调用工具", active_skills=["molecule_screening"])
     await RunOrchestrator(graph, writer).run(request, "run-2")
 
-    assert calls == [{"value": "abc"}]
+    assert calls == [{"query": "abc"}]
     completed = next(e for e in writer.events if e[1] == SSEEventType.MESSAGE_COMPLETED)
     assert completed[2]["content"][0]["text"] == "工具结果已收到"
     snapshot = await graph.aget_state({"configurable": {"thread_id": str(request.session_id)}})
@@ -177,7 +189,7 @@ async def test_react_graph_denies_unregistered_tool_with_structured_reason() -> 
         DeniedToolModel(delay_seconds=0), checkpointer=InMemorySaver()
     ).compile()
     writer = FakeEventWriter()
-    request = make_request("调用未注册工具")
+    request = make_request("调用未注册工具", active_skills=["molecule_screening"])
     await RunOrchestrator(graph, writer).run(request, "run-3")
 
     completed = next(e for e in writer.events if e[1] == SSEEventType.MESSAGE_COMPLETED)
@@ -185,11 +197,12 @@ async def test_react_graph_denies_unregistered_tool_with_structured_reason() -> 
     snapshot = await graph.aget_state({"configurable": {"thread_id": str(request.session_id)}})
     messages = snapshot.values["messages"]
     assert [m.type for m in messages] == ["human", "ai", "tool", "ai"]
-    assert json.loads(messages[2].content) == {
-        "decision": "deny",
-        "reason": "tool not registered",
-        "tool": "forbidden",
-    }
+    payload = json.loads(messages[2].content)
+    assert payload["decision"] == "deny"
+    assert payload["tool"] == "forbidden"
+    assert payload["reason"] == "该查询不在当前已启用能力允许的范围内"
+    assert payload["error"]["code"] == "REVIEW_DENIED"
+    assert payload["error"]["details"]["rule"] == "capability_whitelist"
     assert snapshot.values["pending_review"] is None
 
 

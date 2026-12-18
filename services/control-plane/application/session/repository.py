@@ -5,9 +5,9 @@ from datetime import datetime
 from typing import Protocol
 from uuid import UUID
 
-from sextans_contracts import RuntimeRunRequest, SSEEvent
+from sextans_contracts import RuntimeResumeRequest, RuntimeRunRequest, SSEEvent
 
-from application.session.model import Message, Session
+from application.session.model import Message, Session, ToolCall
 
 
 class SessionRepository(Protocol):
@@ -34,9 +34,57 @@ class SessionRepository(Protocol):
 
     def list_messages(self, tenant_id: UUID, session_id: UUID) -> list[Message]: ...
 
+    def set_review_mode(
+        self, tenant_id: UUID, session_id: UUID, mode: str, now: datetime
+    ) -> Session: ...
+
+    def record_tool_call_review(
+        self,
+        *,
+        tenant_id: UUID,
+        session_id: UUID,
+        tool_call_id: str,
+        tool_name: str,
+        mcp_server: str,
+        input: dict,
+        decision: str,
+        reason: str,
+        now: datetime,
+    ) -> ToolCall: ...
+
+    def record_tool_call_started(
+        self,
+        *,
+        tenant_id: UUID,
+        session_id: UUID,
+        tool_call_id: str,
+        tool_name: str,
+        mcp_server: str,
+        input: dict,
+        review_result: str,
+        now: datetime,
+    ) -> ToolCall: ...
+
+    def record_tool_call_completed(
+        self,
+        *,
+        tenant_id: UUID,
+        session_id: UUID,
+        tool_call_id: str,
+        tool_name: str,
+        status: str,
+        output: object,
+        error: dict | None,
+        duration_ms: int,
+        review_result: str,
+        now: datetime,
+    ) -> ToolCall: ...
+
 
 class AgentRuntimeGateway(Protocol):
     def start_run(self, request: RuntimeRunRequest) -> str: ...
+
+    def resume(self, request: RuntimeResumeRequest, idempotency_key: str) -> str: ...
 
 
 class EventStreamReader(Protocol):

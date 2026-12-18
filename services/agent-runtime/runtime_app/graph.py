@@ -1,29 +1,57 @@
 from __future__ import annotations
 
+import inspect
 import json
+import time
 from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import Annotated, Any, TypedDict
+from uuid import UUID
 
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AnyMessage, ToolMessage
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
+from langgraph.types import interrupt
+from sextans_contracts import (
+    InterruptAction,
+    InterruptResolvedData,
+    ReviewDecision,
+    ReviewDecisionData,
+    ReviewMode,
+    SSEEventType,
+    ToolCallCompletedData,
+    ToolCallStartedData,
+    ToolCallStatus,
+)
+
+from runtime_app.events import EventWriter, NullEventWriter
+from runtime_app.gate.model import GateReviewItem, PendingGate
+from runtime_app.review.model import ReviewContext, ReviewRequest
+from runtime_app.review.policy import ReviewPolicy
+from runtime_app.review.rules import DeterministicReviewRules
+from runtime_app.skills.catalog import ToolCatalog
+from runtime_app.skills.registry import SkillRegistry
 
 
 class AgentState(TypedDict, total=False):
     messages: Annotated[list[AnyMessage], add_messages]
+    session_id: str
     stage: str
     tenant_id: str
     user_id: str
     active_skills: list[str]
+    review_mode: str
     pending_review: dict[str, Any] | None
+    pending_gate: dict[str, Any] | None
+    tool_call_times: list[str]
 
 
 ToolFn = Callable[[dict[str, Any]], Any]
 
 
 class ReActGraph:
-    """Generic ReAct graph: agent -> auto_review -> tools -> agent, or END.
+    """Generic ReAct graph: agent -> auto_review -> (human_gate) -> tools -> agent, or END.
 
     The three stages share this graph and differ only by configuration.
     """
@@ -33,61 +61,309 @@ class ReActGraph:
         llm: BaseChatModel,
         tools: dict[str, ToolFn] | None = None,
         checkpointer: Any = None,
+        *,
+        policy: ReviewPolicy | None = None,
+        skills: SkillRegistry | None = None,
+        catalog: ToolCatalog | None = None,
+        events: EventWriter | None = None,
     ) -> None:
         self._llm = llm
         self._registry: dict[str, ToolFn] = tools or {}
         self._checkpointer = checkpointer
+        self._skills = skills or SkillRegistry.default()
+        self._catalog = catalog or ToolCatalog.default()
+        self._policy = policy or ReviewPolicy(
+            DeterministicReviewRules.default(self._skills, self._catalog)
+        )
+        self._events: EventWriter = events or NullEventWriter()
 
     async def _agent_node(self, state: AgentState) -> dict[str, Any]:
         response = await self._llm.ainvoke(state["messages"])
         return {"messages": [response]}
 
+    async def _emit(
+        self, state: AgentState, event_type: SSEEventType, data: dict[str, Any]
+    ) -> None:
+        session_id = state.get("session_id")
+        if not session_id:
+            return
+        await self._events.emit(UUID(str(session_id)), event_type, data)
+
+    def _review_context(self, state: AgentState, now: datetime) -> ReviewContext:
+        recent = tuple(
+            datetime.fromisoformat(stamp) for stamp in state.get("tool_call_times", [])
+        )
+        return ReviewContext(
+            tenant_id=str(state.get("tenant_id", "")),
+            user_id=str(state.get("user_id", "")),
+            session_id=str(state.get("session_id", "")),
+            active_skills=tuple(state.get("active_skills", [])),
+            review_mode=state.get("review_mode", ReviewMode.AUTO.value),
+            recent_call_times=recent,
+            now=now,
+            max_calls_per_window=self._policy.max_calls_per_window,
+            window_seconds=self._policy.window_seconds,
+        )
+
     async def _auto_review_node(self, state: AgentState) -> dict[str, Any]:
-        # Deterministic rule layer: allow every registered tool for now.
         last = state["messages"][-1]
         calls = getattr(last, "tool_calls", None) or []
-        if all(call["name"] in self._registry for call in calls):
-            return {"pending_review": {"decision": "allow"}}
-        results: list[ToolMessage] = []
+        now = datetime.now(UTC)
+        context = self._review_context(state, now)
+        decisions: list[dict[str, Any]] = []
         for call in calls:
-            if call["name"] not in self._registry:
-                reason = {
-                    "decision": "deny",
-                    "reason": "tool not registered",
-                    "tool": call["name"],
-                }
-            else:
-                reason = {
-                    "decision": "deny",
-                    "reason": "batch denied by review",
-                    "tool": call["name"],
-                }
-            results.append(
-                ToolMessage(
-                    content=json.dumps(reason, ensure_ascii=False),
-                    tool_call_id=call["id"],
-                    name=call["name"],
-                )
+            request = ReviewRequest(
+                tool_call_id=str(call.get("id") or ""),
+                tool_name=call["name"],
+                args=dict(call.get("args") or {}),
             )
-        return {"messages": results, "pending_review": None}
+            outcome = await self._policy.review(request, context)
+            mcp_server = self._catalog.mcp_server_for(request.tool_name)
+            decisions.append(
+                {
+                    "tool_call_id": request.tool_call_id,
+                    "tool_name": request.tool_name,
+                    "mcp_server": mcp_server,
+                    "args": request.args,
+                    "review_result": outcome.decision.value,
+                    "decision": outcome.decision.value,
+                    "reason": outcome.reason,
+                    "rule": outcome.rule,
+                    "code": outcome.code,
+                    "review_mode": context.review_mode,
+                }
+            )
+            event = ReviewDecisionData(
+                tenant_id=str(state.get("tenant_id", "")),
+                tool_call_id=request.tool_call_id,
+                tool_name=request.tool_name,
+                mcp_server=mcp_server,
+                input=request.args,
+                decision=outcome.decision,
+                reason=outcome.reason,
+                rule=outcome.rule,
+                review_mode=ReviewMode(context.review_mode),
+            )
+            await self._emit(state, SSEEventType.REVIEW_DECIDED, event.model_dump(mode="json"))
+        updates: dict[str, Any] = {
+            "pending_review": {"decisions": decisions},
+            "tool_call_times": [
+                *state.get("tool_call_times", []),
+                *[now.isoformat() for _ in calls],
+            ],
+        }
+        escalated = [
+            decision
+            for decision in decisions
+            if decision["decision"] == ReviewDecision.ESCALATE.value
+        ]
+        if escalated:
+            gate = PendingGate.build(
+                str(state.get("session_id", "")),
+                [
+                    GateReviewItem(
+                        tool_call_id=decision["tool_call_id"],
+                        tool_name=decision["tool_name"],
+                        mcp_server=decision["mcp_server"],
+                        args=decision["args"],
+                        reason=decision["reason"],
+                    )
+                    for decision in escalated
+                ],
+            )
+            updates["pending_gate"] = gate.to_payload()
+        else:
+            updates["pending_gate"] = None
+        return updates
+
+    async def _human_gate_node(self, state: AgentState) -> dict[str, Any]:
+        gate = state["pending_gate"] or {}
+        response = interrupt(
+            {"interrupt_id": gate.get("interrupt_id"), "reviews": gate.get("reviews", [])}
+        )
+        action = response.get("action") if isinstance(response, dict) else None
+        args_override = response.get("args") if isinstance(response, dict) else None
+        edits = response.get("edits") if isinstance(response, dict) else None
+        context = self._review_context(state, datetime.now(UTC))
+        pending = state.get("pending_review") or {}
+        decisions = [dict(item) for item in pending.get("decisions", [])]
+        for decision in decisions:
+            if decision["decision"] != ReviewDecision.ESCALATE.value:
+                continue
+            self._apply_gate_response(
+                decision, action, args_override, edits or {}, context
+            )
+        resolved = [
+            ReviewDecisionData(
+                tenant_id=str(state.get("tenant_id", "")),
+                tool_call_id=decision["tool_call_id"],
+                tool_name=decision["tool_name"],
+                mcp_server=decision["mcp_server"],
+                input=decision["args"],
+                decision=ReviewDecision(decision["decision"]),
+                reason=decision["reason"],
+                rule=decision["rule"],
+                review_mode=ReviewMode(decision["review_mode"]),
+            )
+            for decision in decisions
+            if decision["review_result"] == ReviewDecision.ESCALATE.value
+        ]
+        try:
+            resolved_action = InterruptAction(action)
+        except ValueError:
+            resolved_action = InterruptAction.REJECT
+        await self._emit(
+            state,
+            SSEEventType.INTERRUPT_RESOLVED,
+            InterruptResolvedData(
+                tenant_id=str(state.get("tenant_id", "")),
+                interrupt_id=str(gate.get("interrupt_id", "")),
+                action=resolved_action,
+                decisions=resolved,
+            ).model_dump(mode="json"),
+        )
+        return {"pending_review": {"decisions": decisions}, "pending_gate": None}
+
+    def _apply_gate_response(
+        self,
+        decision: dict[str, Any],
+        action: str | None,
+        args_override: dict[str, Any] | None,
+        edits: dict[str, dict[str, Any]],
+        context: ReviewContext,
+    ) -> None:
+        if action == InterruptAction.CONFIRM.value:
+            decision["decision"] = ReviewDecision.ALLOW.value
+            decision["reason"] = "用户已确认"
+            decision["rule"] = "human_confirm"
+            decision["code"] = None
+            return
+        if action == InterruptAction.REJECT.value:
+            decision["decision"] = ReviewDecision.DENY.value
+            decision["reason"] = "用户拒绝了该查询"
+            decision["rule"] = "human_reject"
+            decision["code"] = "USER_REJECTED"
+            return
+        if action == InterruptAction.EDIT.value:
+            new_args = (
+                edits.get(decision["tool_call_id"]) or args_override or decision["args"]
+            )
+            decision["args"] = dict(new_args)
+            evaluation = self._policy.evaluate_rules(
+                ReviewRequest(
+                    tool_call_id=decision["tool_call_id"],
+                    tool_name=decision["tool_name"],
+                    args=decision["args"],
+                ),
+                context,
+            )
+            if not evaluation.allowed:
+                primary = evaluation.primary
+                assert primary is not None
+                decision["decision"] = ReviewDecision.DENY.value
+                decision["reason"] = primary.message
+                decision["rule"] = primary.rule
+                decision["code"] = primary.code
+            else:
+                decision["decision"] = ReviewDecision.ALLOW.value
+                decision["reason"] = "用户已编辑参数并确认"
+                decision["rule"] = "human_edit"
+                decision["code"] = None
+            return
+        decision["decision"] = ReviewDecision.DENY.value
+        decision["reason"] = "无法识别的确认响应"
+        decision["rule"] = "human_gate"
+        decision["code"] = "INVALID_RESPONSE"
 
     async def _tools_node(self, state: AgentState) -> dict[str, Any]:
-        last = state["messages"][-1]
+        decisions = (state.get("pending_review") or {}).get("decisions", [])
         results: list[ToolMessage] = []
-        for call in getattr(last, "tool_calls", None) or []:
-            fn = self._registry.get(call["name"])
+        for decision in decisions:
+            if decision["decision"] != ReviewDecision.ALLOW.value:
+                results.append(self._denied_tool_message(decision))
+                continue
+            results.append(await self._execute_tool(state, decision))
+        return {"messages": results, "pending_review": None}
+
+    def _denied_tool_message(self, decision: dict[str, Any]) -> ToolMessage:
+        payload = {
+            "ok": False,
+            "decision": "deny",
+            "tool": decision["tool_name"],
+            "review_result": decision["review_result"],
+            "reason": decision["reason"],
+            "error": {
+                "code": "REVIEW_DENIED",
+                "message": decision["reason"],
+                "retryable": False,
+                "details": {
+                    "rule": decision["rule"],
+                    "review_code": decision.get("code"),
+                },
+            },
+        }
+        return ToolMessage(
+            content=json.dumps(payload, ensure_ascii=False),
+            tool_call_id=decision["tool_call_id"],
+            name=decision["tool_name"],
+        )
+
+    async def _execute_tool(self, state: AgentState, decision: dict[str, Any]) -> ToolMessage:
+        review_result = ReviewDecision(decision["review_result"])
+        await self._emit(
+            state,
+            SSEEventType.TOOL_CALL_STARTED,
+            ToolCallStartedData(
+                tenant_id=str(state.get("tenant_id", "")),
+                tool_call_id=decision["tool_call_id"],
+                tool_name=decision["tool_name"],
+                mcp_server=decision["mcp_server"],
+                input=decision["args"],
+                review_result=review_result,
+            ).model_dump(mode="json"),
+        )
+        started = time.monotonic()
+        status = ToolCallStatus.SUCCESS
+        error: dict[str, Any] | None = None
+        try:
+            fn = self._registry.get(decision["tool_name"])
             if fn is None:
-                payload: Any = {"error": "UNKNOWN_TOOL", "tool": call["name"]}
-            else:
-                payload = fn(call.get("args") or {})
-            results.append(
-                ToolMessage(
-                    content=json.dumps(payload, ensure_ascii=False, default=str),
-                    tool_call_id=call["id"],
-                    name=call["name"],
-                )
-            )
-        return {"messages": results}
+                raise LookupError(f"tool not registered: {decision['tool_name']}")
+            payload = fn(decision["args"])
+            if inspect.isawaitable(payload):
+                payload = await payload
+            if isinstance(payload, dict) and payload.get("ok") is False:
+                status = ToolCallStatus.ERROR
+                error = payload.get("error")
+        except Exception as exc:
+            status = ToolCallStatus.ERROR
+            error = {
+                "code": "UPSTREAM_UNAVAILABLE",
+                "message": "该服务暂不可用",
+                "retryable": True,
+                "details": {"detail": str(exc)},
+            }
+            payload = {"ok": False, "error": error}
+        duration_ms = int((time.monotonic() - started) * 1000)
+        await self._emit(
+            state,
+            SSEEventType.TOOL_CALL_COMPLETED,
+            ToolCallCompletedData(
+                tenant_id=str(state.get("tenant_id", "")),
+                tool_call_id=decision["tool_call_id"],
+                tool_name=decision["tool_name"],
+                status=status,
+                output=payload,
+                error=error,
+                duration_ms=duration_ms,
+                review_result=review_result,
+            ).model_dump(mode="json"),
+        )
+        return ToolMessage(
+            content=json.dumps(payload, ensure_ascii=False, default=str),
+            tool_call_id=decision["tool_call_id"],
+            name=decision["tool_name"],
+        )
 
     @staticmethod
     def _route_after_agent(state: AgentState) -> str:
@@ -96,20 +372,29 @@ class ReActGraph:
 
     @staticmethod
     def _route_after_review(state: AgentState) -> str:
-        review = state.get("pending_review") or {}
-        return "tools" if review.get("decision") == "allow" else "agent"
+        return "human_gate" if state.get("pending_gate") else "tools"
+
+    @staticmethod
+    def _route_after_gate(state: AgentState) -> str:
+        return "tools"
 
     def compile(self):
         graph = StateGraph(AgentState)
         graph.add_node("agent", self._agent_node)
         graph.add_node("auto_review", self._auto_review_node)
+        graph.add_node("human_gate", self._human_gate_node)
         graph.add_node("tools", self._tools_node)
         graph.add_edge(START, "agent")
         graph.add_conditional_edges(
             "agent", self._route_after_agent, {"auto_review": "auto_review", END: END}
         )
         graph.add_conditional_edges(
-            "auto_review", self._route_after_review, {"tools": "tools", "agent": "agent"}
+            "auto_review",
+            self._route_after_review,
+            {"human_gate": "human_gate", "tools": "tools"},
+        )
+        graph.add_conditional_edges(
+            "human_gate", self._route_after_gate, {"tools": "tools"}
         )
         graph.add_edge("tools", "agent")
         return graph.compile(checkpointer=self._checkpointer)

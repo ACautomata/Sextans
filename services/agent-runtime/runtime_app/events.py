@@ -37,3 +37,10 @@ class RedisEventWriter:
 
     async def close(self) -> None:
         await self._client.aclose()
+
+
+class NullEventWriter:
+    """Event sink used when a graph runs without an event stream (e.g. unit tests)."""
+
+    async def emit(self, session_id: UUID, event_type: SSEEventType, data: dict[str, Any]) -> str:
+        return ""

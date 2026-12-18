@@ -1,0 +1,66 @@
+{
+  "$defs": {
+    "PendingReviewItem": {
+      "properties": {
+        "input": {
+          "additionalProperties": true,
+          "title": "Input",
+          "type": "object"
+        },
+        "mcp_server": {
+          "title": "Mcp Server",
+          "type": "string"
+        },
+        "reason": {
+          "title": "Reason",
+          "type": "string"
+        },
+        "tool_call_id": {
+          "title": "Tool Call Id",
+          "type": "string"
+        },
+        "tool_name": {
+          "title": "Tool Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "tool_call_id",
+        "tool_name",
+        "mcp_server",
+        "reason"
+      ],
+      "title": "PendingReviewItem",
+      "type": "object"
+    }
+  },
+  "properties": {
+    "interrupt_id": {
+      "title": "Interrupt Id",
+      "type": "string"
+    },
+    "reviews": {
+      "items": {
+        "$ref": "#/$defs/PendingReviewItem"
+      },
+      "title": "Reviews",
+      "type": "array"
+    },
+    "run_id": {
+      "title": "Run Id",
+      "type": "string"
+    },
+    "tenant_id": {
+      "title": "Tenant Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "tenant_id",
+    "run_id",
+    "interrupt_id",
+    "reviews"
+  ],
+  "title": "InterruptRequestedData",
+  "type": "object"
+}

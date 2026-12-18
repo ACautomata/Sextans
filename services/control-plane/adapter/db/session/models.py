@@ -14,6 +14,7 @@ class Session(models.Model):
     parent_session_id = models.UUIDField(null=True, blank=True)
     handoff_id = models.UUIDField(null=True, blank=True)
     status = models.TextField(default="active")
+    review_mode = models.TextField(default="auto")
     depth = models.SmallIntegerField(default=0)
     created_at = models.DateTimeField()
     updated_at = models.DateTimeField()
@@ -43,6 +44,10 @@ class Session(models.Model):
             ),
             models.CheckConstraint(
                 condition=models.Q(depth__gte=0, depth__lte=3), name="session_depth_valid"
+            ),
+            models.CheckConstraint(
+                condition=models.Q(review_mode__in=["auto", "manual"]),
+                name="session_review_mode_valid",
             ),
             models.CheckConstraint(
                 condition=~models.Q(id=models.F("parent_session_id")), name="session_no_self_parent"
@@ -115,5 +120,47 @@ class AuditLog(models.Model):
             models.CheckConstraint(
                 condition=models.Q(outcome__in=["success", "denied", "error"]),
                 name="audit_outcome_valid",
+            )
+        ]
+
+
+class ToolCall(models.Model):
+    id = models.UUIDField(primary_key=True, default=Uuid7.new, editable=False)
+    tenant_id = models.UUIDField()
+    session = models.ForeignKey(Session, on_delete=models.CASCADE, db_column="session_id")
+    message_id = models.UUIDField(null=True, blank=True)
+    tool_call_id = models.TextField()
+    mcp_server = models.TextField()
+    tool_name = models.TextField()
+    input = models.JSONField(default=dict)
+    output = models.JSONField(null=True, blank=True)
+    status = models.TextField(default="pending")
+    error = models.JSONField(null=True, blank=True)
+    duration_ms = models.IntegerField(null=True, blank=True)
+    review_result = models.TextField(null=True, blank=True)
+    review_reason = models.TextField(null=True, blank=True)
+    created_at = models.DateTimeField()
+
+    class Meta:
+        app_label = "session_db"
+        db_table = "tool_call"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["session", "tool_call_id"], name="tool_call_session_call_unique"
+            ),
+            models.CheckConstraint(
+                condition=models.Q(status__in=["pending", "success", "error", "timeout"]),
+                name="tool_call_status_valid",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(review_result__isnull=True)
+                | models.Q(review_result__in=["allow", "escalate", "deny"]),
+                name="tool_call_review_result_valid",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=["tenant_id", "session", "created_at"],
+                name="tool_call_tenant_session_idx",
             )
         ]

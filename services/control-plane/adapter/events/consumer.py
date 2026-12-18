@@ -3,13 +3,26 @@ from __future__ import annotations
 import logging
 import socket
 import time
+from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
 import redis
-from application.session.use_case import RecordAssistantMessage
+from application.audit.recorder import AuditEntry, AuditRecorder, LoggingAuditRecorder
+from application.session.use_case import RecordAssistantMessage, RecordToolCall
 from django.conf import settings
-from sextans_contracts import SSEEvent, SSEEventType
+from sextans_contracts import (
+    InterruptAction,
+    InterruptRequestedData,
+    InterruptResolvedData,
+    ReviewDecision,
+    ReviewDecisionData,
+    SSEEvent,
+    SSEEventType,
+    ToolCallCompletedData,
+    ToolCallStartedData,
+    ToolCallStatus,
+)
 
 from adapter.db.repositories import DjangoSessionRepository
 
@@ -19,11 +32,11 @@ STREAM_PATTERN = "session:*:events"
 
 
 class EventConsumer:
-    """Reads runtime events from Redis Streams and persists assistant messages.
+    """Reads runtime events from Redis Streams and persists messages, tool calls, and audit.
 
     Delivery is at-least-once: entries are acknowledged only after processing
     succeeds, idle pending entries are reclaimed with XAUTOCLAIM, and persisted
-    messages carry the event id so redelivery is idempotent.
+    records are keyed by event id / tool call id so redelivery is idempotent.
     """
 
     def __init__(
@@ -32,6 +45,8 @@ class EventConsumer:
         group: str | None = None,
         client: Any | None = None,
         record: RecordAssistantMessage | None = None,
+        audit: AuditRecorder | None = None,
+        tool_calls: RecordToolCall | None = None,
         claim_idle_ms: int | None = None,
     ) -> None:
         self._redis = client or redis.Redis.from_url(
@@ -40,6 +55,8 @@ class EventConsumer:
         self._group = group or settings.EVENT_CONSUMER_GROUP
         self._consumer = f"consumer-{socket.gethostname()}"
         self._record = record or RecordAssistantMessage(DjangoSessionRepository())
+        self._audit = audit or LoggingAuditRecorder()
+        self._tool_calls = tool_calls or RecordToolCall(DjangoSessionRepository())
         self._claim_idle_ms = (
             claim_idle_ms if claim_idle_ms is not None else settings.EVENT_CLAIM_IDLE_MS
         )
@@ -55,11 +72,149 @@ class EventConsumer:
         return keys
 
     def handle_event(self, event: SSEEvent) -> None:
-        if event.type != SSEEventType.MESSAGE_COMPLETED:
-            return
+        handlers = {
+            SSEEventType.MESSAGE_COMPLETED: self._handle_message_completed,
+            SSEEventType.REVIEW_DECIDED: self._handle_review_decided,
+            SSEEventType.TOOL_CALL_STARTED: self._handle_tool_call_started,
+            SSEEventType.TOOL_CALL_COMPLETED: self._handle_tool_call_completed,
+            SSEEventType.INTERRUPT_REQUESTED: self._handle_interrupt_requested,
+            SSEEventType.INTERRUPT_RESOLVED: self._handle_interrupt_resolved,
+        }
+        handler = handlers.get(event.type)
+        if handler is not None:
+            handler(event)
+
+    def _handle_message_completed(self, event: SSEEvent) -> None:
         tenant_id = UUID(event.data["tenant_id"])
         content = event.data.get("content") or []
         self._record.execute(tenant_id, UUID(event.session_id), content, event.id)
+
+    def _handle_review_decided(self, event: SSEEvent) -> None:
+        data = ReviewDecisionData.model_validate(event.data)
+        tenant_id = UUID(data.tenant_id)
+        self._tool_calls.review_decided(
+            tenant_id=tenant_id,
+            session_id=UUID(event.session_id),
+            tool_call_id=data.tool_call_id,
+            tool_name=data.tool_name,
+            mcp_server=data.mcp_server,
+            input=data.input,
+            decision=data.decision.value,
+            reason=data.reason,
+            now=datetime.now(UTC),
+        )
+        self._audit.record(
+            AuditEntry(
+                tenant_id=tenant_id,
+                action="tool_call.reviewed",
+                resource_type="tool_call",
+                resource_id=f"{event.session_id}:{data.tool_call_id}",
+                outcome="denied" if data.decision == ReviewDecision.DENY else "success",
+                detail={
+                    "tool_call_id": data.tool_call_id,
+                    "tool_name": data.tool_name,
+                    "mcp_server": data.mcp_server,
+                    "decision": data.decision.value,
+                    "reason": data.reason,
+                    "rule": data.rule,
+                    "review_mode": data.review_mode.value,
+                },
+            )
+        )
+
+    def _handle_tool_call_started(self, event: SSEEvent) -> None:
+        data = ToolCallStartedData.model_validate(event.data)
+        self._tool_calls.started(
+            tenant_id=UUID(data.tenant_id),
+            session_id=UUID(event.session_id),
+            tool_call_id=data.tool_call_id,
+            tool_name=data.tool_name,
+            mcp_server=data.mcp_server,
+            input=data.input,
+            review_result=data.review_result.value,
+            now=datetime.now(UTC),
+        )
+
+    def _handle_tool_call_completed(self, event: SSEEvent) -> None:
+        data = ToolCallCompletedData.model_validate(event.data)
+        tenant_id = UUID(data.tenant_id)
+        self._tool_calls.completed(
+            tenant_id=tenant_id,
+            session_id=UUID(event.session_id),
+            tool_call_id=data.tool_call_id,
+            tool_name=data.tool_name,
+            status=data.status.value,
+            output=data.output,
+            error=data.error,
+            duration_ms=data.duration_ms,
+            review_result=data.review_result.value,
+            now=datetime.now(UTC),
+        )
+        self._audit.record(
+            AuditEntry(
+                tenant_id=tenant_id,
+                action="tool_call.completed",
+                resource_type="tool_call",
+                resource_id=f"{event.session_id}:{data.tool_call_id}",
+                outcome="success" if data.status == ToolCallStatus.SUCCESS else "error",
+                detail={
+                    "tool_call_id": data.tool_call_id,
+                    "tool_name": data.tool_name,
+                    "status": data.status.value,
+                    "duration_ms": data.duration_ms,
+                    "review_result": data.review_result.value,
+                },
+            )
+        )
+
+    def _handle_interrupt_requested(self, event: SSEEvent) -> None:
+        data = InterruptRequestedData.model_validate(event.data)
+        self._audit.record(
+            AuditEntry(
+                tenant_id=UUID(data.tenant_id),
+                action="review.interrupt_requested",
+                resource_type="session",
+                resource_id=event.session_id,
+                outcome="success",
+                detail={
+                    "interrupt_id": data.interrupt_id,
+                    "reviews": [
+                        {
+                            "tool_call_id": item.tool_call_id,
+                            "tool_name": item.tool_name,
+                            "reason": item.reason,
+                        }
+                        for item in data.reviews
+                    ],
+                },
+            )
+        )
+
+    def _handle_interrupt_resolved(self, event: SSEEvent) -> None:
+        data = InterruptResolvedData.model_validate(event.data)
+        self._audit.record(
+            AuditEntry(
+                tenant_id=UUID(data.tenant_id),
+                action="review.interrupt_resolved",
+                resource_type="session",
+                resource_id=event.session_id,
+                outcome="denied" if data.action == InterruptAction.REJECT else "success",
+                detail={
+                    "interrupt_id": data.interrupt_id,
+                    "action": data.action.value,
+                    "decisions": [
+                        {
+                            "tool_call_id": item.tool_call_id,
+                            "tool_name": item.tool_name,
+                            "decision": item.decision.value,
+                            "reason": item.reason,
+                            "rule": item.rule,
+                        }
+                        for item in data.decisions
+                    ],
+                },
+            )
+        )
 
     def _process(self, response) -> int:
         processed = 0

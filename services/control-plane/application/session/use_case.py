@@ -4,18 +4,28 @@ from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from uuid import UUID
 
-from sextans_contracts import RuntimeMessage, RuntimeRunRequest, SSEEvent
+from sextans_contracts import (
+    InterruptAction,
+    InterruptResponse,
+    ReviewMode,
+    RuntimeMessage,
+    RuntimeResumeRequest,
+    RuntimeRunRequest,
+    SSEEvent,
+)
 
 from application.audit.model import AuditAction, AuditOutcome
 from application.audit.repository import AuditSink
 from application.identity.model import User
 from application.session.model import (
+    REVIEW_MODES,
     InvalidSessionInput,
     Message,
     Session,
     SessionForbidden,
     SessionNotFound,
     SessionNotWritable,
+    ToolCall,
 )
 from application.session.repository import (
     AgentRuntimeGateway,
@@ -160,6 +170,7 @@ class SendMessage:
             stage=session.stage,
             message=RuntimeMessage(id=message.id, seq=message.seq, content=blocks),
             request_id=request_id,
+            review_mode=ReviewMode(session.review_mode),
         )
         run_id = self._runtime.start_run(run_request)
         if self._audit is not None:
@@ -235,6 +246,149 @@ class RecordAssistantMessage:
         )
 
 
+class SetReviewMode:
+    def __init__(self, sessions: SessionRepository) -> None:
+        self._sessions = sessions
+
+    def execute(self, user: User, session_id: UUID, mode: str) -> Session:
+        if mode not in REVIEW_MODES:
+            raise InvalidSessionInput(f"unknown review mode: {mode}")
+        session = GetSession(self._sessions).execute(user, session_id)
+        if not user.can_write_session(session.user_id, session.tenant_id):
+            raise SessionForbidden(str(session_id))
+        if not session.accepts_messages:
+            raise SessionNotWritable(f"session status is {session.status}")
+        return self._sessions.set_review_mode(
+            session.tenant_id, session.id, mode, datetime.now(UTC)
+        )
+
+
+class ResumeInterrupt:
+    """Forward a human gate decision to the agent runtime with an idempotency key."""
+
+    def __init__(self, sessions: SessionRepository, runtime: AgentRuntimeGateway) -> None:
+        self._sessions = sessions
+        self._runtime = runtime
+
+    def execute(
+        self,
+        user: User,
+        session_id: UUID,
+        interrupt_id: str,
+        action: str,
+        args: dict | None,
+        idempotency_key: str,
+        request_id: str,
+    ) -> str:
+        session = GetSession(self._sessions).execute(user, session_id)
+        if not user.can_write_session(session.user_id, session.tenant_id):
+            raise SessionForbidden(str(session_id))
+        if not session.accepts_messages:
+            raise SessionNotWritable(f"session status is {session.status}")
+        if not idempotency_key or not idempotency_key.strip():
+            raise InvalidSessionInput("Idempotency-Key is required")
+        try:
+            interrupt_action = InterruptAction(action)
+        except ValueError as exc:
+            raise InvalidSessionInput(f"unknown interrupt action: {action}") from exc
+        if interrupt_action == InterruptAction.EDIT and not isinstance(args, dict):
+            raise InvalidSessionInput("edit requires args")
+        if args is not None and not isinstance(args, dict):
+            raise InvalidSessionInput("args must be an object")
+        request = RuntimeResumeRequest(
+            session_id=session.id,
+            tenant_id=session.tenant_id,
+            user_id=user.id,
+            interrupt_id=interrupt_id,
+            idempotency_key=idempotency_key,
+            response=InterruptResponse(action=interrupt_action, args=args),
+            request_id=request_id,
+        )
+        return self._runtime.resume(request, idempotency_key)
+
+
+class RecordToolCall:
+    """Consumer-side use case: persist review and execution events as ToolCall rows."""
+
+    def __init__(self, sessions: SessionRepository) -> None:
+        self._sessions = sessions
+
+    def review_decided(
+        self,
+        *,
+        tenant_id: UUID,
+        session_id: UUID,
+        tool_call_id: str,
+        tool_name: str,
+        mcp_server: str,
+        input: dict,
+        decision: str,
+        reason: str,
+        now: datetime,
+    ) -> ToolCall:
+        return self._sessions.record_tool_call_review(
+            tenant_id=tenant_id,
+            session_id=session_id,
+            tool_call_id=tool_call_id,
+            tool_name=tool_name,
+            mcp_server=mcp_server,
+            input=input,
+            decision=decision,
+            reason=reason,
+            now=now,
+        )
+
+    def started(
+        self,
+        *,
+        tenant_id: UUID,
+        session_id: UUID,
+        tool_call_id: str,
+        tool_name: str,
+        mcp_server: str,
+        input: dict,
+        review_result: str,
+        now: datetime,
+    ) -> ToolCall:
+        return self._sessions.record_tool_call_started(
+            tenant_id=tenant_id,
+            session_id=session_id,
+            tool_call_id=tool_call_id,
+            tool_name=tool_name,
+            mcp_server=mcp_server,
+            input=input,
+            review_result=review_result,
+            now=now,
+        )
+
+    def completed(
+        self,
+        *,
+        tenant_id: UUID,
+        session_id: UUID,
+        tool_call_id: str,
+        tool_name: str,
+        status: str,
+        output: object,
+        error: dict | None,
+        duration_ms: int,
+        review_result: str,
+        now: datetime,
+    ) -> ToolCall:
+        return self._sessions.record_tool_call_completed(
+            tenant_id=tenant_id,
+            session_id=session_id,
+            tool_call_id=tool_call_id,
+            tool_name=tool_name,
+            status=status,
+            output=output,
+            error=error,
+            duration_ms=duration_ms,
+            review_result=review_result,
+            now=now,
+        )
+
+
 class StreamSessionEvents:
     """SSE gateway use case: authorize, then relay the session's Redis event stream."""
 
@@ -263,6 +417,9 @@ __all__ = [
     "ListMessages",
     "ListSessions",
     "RecordAssistantMessage",
+    "RecordToolCall",
+    "ResumeInterrupt",
     "SendMessage",
+    "SetReviewMode",
     "StreamSessionEvents",
 ]

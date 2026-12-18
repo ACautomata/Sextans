@@ -27,6 +27,7 @@ class ApiSerializer:
             "stage": session.stage,
             "title": session.title,
             "status": session.status,
+            "review_mode": session.review_mode,
             "depth": session.depth,
             "parent_session_id": (
                 str(session.parent_session_id) if session.parent_session_id else None

@@ -5,6 +5,7 @@ import logging
 from application.audit.model import AuditForbidden
 from application.identity.model import AccountLocked, InvalidCredentials
 from application.session.model import (
+    InterruptNotPending,
     InvalidSessionInput,
     SessionForbidden,
     SessionNotFound,
@@ -53,6 +54,10 @@ class ApiExceptionHandler:
         if isinstance(exc, SessionNotWritable):
             return ApiErrorResponse.build(
                 ErrorCode.CONFLICT, str(exc), status.HTTP_409_CONFLICT, request
+            )
+        if isinstance(exc, InterruptNotPending):
+            return ApiErrorResponse.build(
+                ErrorCode.CONFLICT, "interrupt not pending", status.HTTP_409_CONFLICT, request
             )
         if isinstance(exc, InvalidSessionInput):
             return ApiErrorResponse.build(

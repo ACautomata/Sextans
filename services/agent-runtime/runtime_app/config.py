@@ -14,6 +14,11 @@ class Settings:
     redis_url: str
     internal_jwt_secret: str
     llm: ProviderSettings
+    fake_llm_delay_seconds: float = 0.02
+    review_classifier_enabled: bool = True
+    review_call_rate_limit: int = 30
+    review_call_rate_window_seconds: int = 60
+    fake_llm_script: str = ""
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None) -> Settings:
@@ -38,6 +43,14 @@ class Settings:
             redis_url=env.get("REDIS_URL", "redis://localhost:6379/0"),
             internal_jwt_secret=secret,
             llm=ProviderSettings.from_env(env),
+            fake_llm_delay_seconds=float(env.get("FAKE_LLM_DELAY_SECONDS", "0.02")),
+            review_classifier_enabled=env.get("REVIEW_CLASSIFIER_ENABLED", "true").lower()
+            == "true",
+            review_call_rate_limit=int(env.get("REVIEW_CALL_RATE_LIMIT", "30")),
+            review_call_rate_window_seconds=int(
+                env.get("REVIEW_CALL_RATE_WINDOW_SECONDS", "60")
+            ),
+            fake_llm_script=env.get("FAKE_LLM_SCRIPT", ""),
         )
 
     def conninfo(self, schema: str) -> str:

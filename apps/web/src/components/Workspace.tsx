@@ -1,11 +1,25 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ApiClient, ApiError, type Message, type Session, type User } from "@sextans/api-client";
+import {
+  ApiClient,
+  ApiError,
+  type InterruptAction,
+  type Message,
+  type Session,
+  type User,
+} from "@sextans/api-client";
 import { applyStreamEvent, emptyStreamState, type StreamState } from "../stream";
 import { Composer } from "./Composer";
 import { ContextPanel } from "./ContextPanel";
 import { LineagePane } from "./LineagePane";
 import { MessageStream } from "./MessageStream";
 import { TopBar } from "./TopBar";
+
+function newIdempotencyKey(): string {
+  if (typeof crypto !== "undefined" && "randomUUID" in crypto) {
+    return crypto.randomUUID();
+  }
+  return `idem-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+}
 
 export function Workspace({
   api,
@@ -21,8 +35,12 @@ export function Workspace({
   const [stream, setStream] = useState<StreamState>(emptyStreamState);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
+  const [resolving, setResolving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const sourceRef = useRef<EventSource | null>(null);
+
+  const activeSession = sessions.find((session) => session.id === activeId) ?? null;
+  const readOnly = activeSession?.status === "archived";
 
   const closeStream = useCallback(() => {
     sourceRef.current?.close();
@@ -37,7 +55,7 @@ export function Workspace({
       setStream(emptyStreamState);
       try {
         const messages = await api.listMessages(sessionId);
-        setStream({ messages, streamingText: null, error: null });
+        setStream({ ...emptyStreamState, messages });
       } catch {
         setError("无法加载历史消息");
         return;
@@ -65,9 +83,6 @@ export function Workspace({
 
   useEffect(() => closeStream, [closeStream]);
 
-  const activeSession = sessions.find((session) => session.id === activeId) ?? null;
-  const readOnly = activeSession?.status === "archived";
-
   async function createSession() {
     setError(null);
     try {
@@ -76,6 +91,43 @@ export function Workspace({
       await selectSession(session.id);
     } catch {
       setError("创建会话失败");
+    }
+  }
+
+  async function toggleReviewMode() {
+    if (!activeSession) return;
+    const next = activeSession.review_mode === "manual" ? "auto" : "manual";
+    setError(null);
+    try {
+      const updated = await api.setReviewMode(activeSession.id, next);
+      setSessions((current) =>
+        current.map((session) => (session.id === updated.id ? updated : session)),
+      );
+    } catch {
+      setError("切换审核模式失败");
+    }
+  }
+
+  async function resolveInterrupt(action: InterruptAction, args?: Record<string, unknown>) {
+    const pending = stream.pendingInterrupt;
+    if (!activeId || !pending || resolving) return;
+    setResolving(true);
+    setError(null);
+    try {
+      await api.resumeInterrupt(
+        activeId,
+        pending.interruptId,
+        args === undefined ? { action } : { action, args },
+        newIdempotencyKey(),
+      );
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        setError("该确认已处理或已失效");
+      } else {
+        setError("提交确认失败，请重试");
+      }
+    } finally {
+      setResolving(false);
     }
   }
 
@@ -126,7 +178,11 @@ export function Workspace({
 
   return (
     <div className="workbench">
-      <TopBar session={activeSession} user={user} />
+      <TopBar
+        session={activeSession}
+        user={user}
+        onToggleReviewMode={toggleReviewMode}
+      />
       <div className="workbench-body">
         <LineagePane
           sessions={sessions}
@@ -151,6 +207,10 @@ export function Workspace({
                 messages={stream.messages}
                 streamingText={stream.streamingText}
                 error={stream.error ?? error}
+                reviews={stream.reviews}
+                pendingInterrupt={stream.pendingInterrupt}
+                onResolveInterrupt={resolveInterrupt}
+                resolving={resolving}
               />
               <Composer
                 value={input}
