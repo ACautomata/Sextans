@@ -18,8 +18,8 @@ dev = [
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
-testpaths = ["packages", "services"]
-pythonpath = ["packages/contracts/src", "packages/common/src", "packages/llm-provider/src", "services/control-plane", "services/agent-runtime", "services/mcp/compound-library/src", "services/mcp/molecule-properties/src", "services/mcp/knowledge/src", "services/mcp/formulation-rules/src", "services/mcp/experiment-templates/src"]
+testpaths = ["packages", "services", "deploy"]
+pythonpath = ["deploy", "packages/contracts/src", "packages/common/src", "packages/llm-provider/src", "services/control-plane", "services/agent-runtime", "services/mcp/compound-library/src", "services/mcp/molecule-properties/src", "services/mcp/knowledge/src", "services/mcp/formulation-rules/src", "services/mcp/experiment-templates/src"]
 
 [tool.ruff]
 line-length = 100

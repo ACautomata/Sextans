@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Any
@@ -9,12 +10,12 @@ from uuid import UUID
 
 import psycopg
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, status
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from langchain_core.messages import AIMessage
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
-from sextans_common import Uuid7
+from sextans_common import HandoffEventStream, LogContext, LoggingSetup, Uuid7
 from sextans_contracts import (
     HandoffDraft,
     HandoffDraftRequest,
@@ -46,6 +47,7 @@ from runtime_app.handoff.draft import (
 )
 from runtime_app.llm import LangChainChatModel, ScriptedToolModel
 from runtime_app.mcp import McpServerConfig, McpToolClient, McpToolRegistry
+from runtime_app.metrics import RuntimeMetrics
 from runtime_app.review.classifier import LlmReviewClassifier, ScriptedReviewClassifier
 from runtime_app.review.policy import ReviewPolicy
 from runtime_app.review.rules import DeterministicReviewRules
@@ -55,6 +57,7 @@ from runtime_app.skills.catalog import ToolCatalog
 from runtime_app.skills.registry import SkillRegistry
 
 logger = logging.getLogger(__name__)
+LoggingSetup.configure_from_env("agent-runtime")
 
 
 class RuntimeApplication:
@@ -75,6 +78,7 @@ class RuntimeApplication:
         self.app.middleware("http")(self.request_id_middleware)
         self.app.add_api_route("/healthz", self.healthz, methods=["GET"])
         self.app.add_api_route("/readyz", self.readyz, methods=["GET"])
+        self.app.add_api_route("/metrics", self.metrics, methods=["GET"])
         self.app.add_api_route(
             "/internal/sessions/{session_id}/runs",
             self.start_run,
@@ -524,9 +528,37 @@ class RuntimeApplication:
 
     async def request_id_middleware(self, request: Request, call_next):
         request_id = request.headers.get("X-Request-ID") or str(Uuid7.new())
-        response = await call_next(request)
+        tokens = LogContext.bind(request_id=request_id)
+        started = time.monotonic()
+        try:
+            response = await call_next(request)
+        finally:
+            LogContext.reset(tokens)
+        route = request.scope.get("route")
+        route_path = getattr(route, "path", None) or request.url.path
+        RuntimeMetrics.service().record_http(
+            method=request.method,
+            route=route_path,
+            status=response.status_code,
+            duration_seconds=time.monotonic() - started,
+        )
         response.headers["X-Request-ID"] = request_id
         return response
+
+    async def refresh_queue_metrics(self) -> None:
+        if self._events is None:
+            return
+        try:
+            length = await self._events.stream_length(HandoffEventStream.key())
+        except Exception:
+            logger.warning("failed to read handoff stream depth", exc_info=True)
+            return
+        RuntimeMetrics.service().set_queue_depth("handoff_events", length)
+
+    async def metrics(self) -> Response:
+        await self.refresh_queue_metrics()
+        metrics = RuntimeMetrics.service()
+        return Response(content=metrics.render(), media_type=metrics.content_type)
 
     async def healthz(self) -> dict[str, str]:
         return {"status": "ok"}
@@ -581,7 +613,8 @@ class RuntimeApplication:
         if self._orchestrator is None:
             raise HTTPException(status_code=503, detail="runtime not ready")
         run_id = str(Uuid7.new())
-        self._runs.start(session_id, run_id, self._orchestrator.run(payload, run_id))
+        with LogContext.bound(tenant_id=str(payload.tenant_id), session_id=session_id):
+            self._runs.start(session_id, run_id, self._orchestrator.run(payload, run_id))
         return RunAccepted(run_id=run_id)
 
     async def resume_run(
@@ -602,14 +635,15 @@ class RuntimeApplication:
         if self._orchestrator is None:
             raise HTTPException(status_code=503, detail="runtime not ready")
         run_id = str(Uuid7.new())
-        try:
-            accepted = await self._orchestrator.begin_resume(payload, run_id)
-        except InterruptNotPending as exc:
-            raise HTTPException(status_code=409, detail="interrupt not pending") from exc
-        if accepted == run_id:
-            self._runs.start(
-                session_id, run_id, self._orchestrator.execute_resume(payload, run_id)
-            )
+        with LogContext.bound(tenant_id=str(payload.tenant_id), session_id=session_id):
+            try:
+                accepted = await self._orchestrator.begin_resume(payload, run_id)
+            except InterruptNotPending as exc:
+                raise HTTPException(status_code=409, detail="interrupt not pending") from exc
+            if accepted == run_id:
+                self._runs.start(
+                    session_id, run_id, self._orchestrator.execute_resume(payload, run_id)
+                )
         return RunAccepted(run_id=accepted)
 
     async def draft_handoff(
@@ -624,12 +658,13 @@ class RuntimeApplication:
             raise HTTPException(status_code=403, detail="tenant mismatch")
         if self._handoff_runner is None:
             raise HTTPException(status_code=503, detail="runtime not ready")
-        try:
-            return await self._handoff_runner.draft(UUID(session_id), payload.instruction)
-        except HandoffDraftUnavailable as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
-        except HandoffDraftError as exc:
-            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        with LogContext.bound(tenant_id=str(payload.tenant_id), session_id=session_id):
+            try:
+                return await self._handoff_runner.draft(UUID(session_id), payload.instruction)
+            except HandoffDraftUnavailable as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+            except HandoffDraftError as exc:
+                raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     async def cancel_run(
         self,
@@ -643,7 +678,8 @@ class RuntimeApplication:
             raise HTTPException(status_code=403, detail="tenant mismatch")
         if self._orchestrator is None:
             raise HTTPException(status_code=503, detail="runtime not ready")
-        cancelled = await self._runs.cancel(session_id, payload.run_id)
+        with LogContext.bound(tenant_id=str(payload.tenant_id), session_id=session_id):
+            cancelled = await self._runs.cancel(session_id, payload.run_id)
         return RunCancelled(cancelled=cancelled, run_id=payload.run_id)
 
 

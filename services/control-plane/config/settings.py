@@ -31,6 +31,7 @@ INSTALLED_APPS = [
 # authentication layer reads the Django session cookie.
 MIDDLEWARE = [
     "adapter.web.middleware.RequestIDMiddleware",
+    "adapter.web.metrics.MetricsMiddleware",
     "adapter.web.middleware.TenantMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "adapter.web.middleware.SessionAuthMiddleware",
@@ -165,7 +166,8 @@ LOGGING = {
     "filters": {"redact": {"()": "sextans_common.RedactingFilter"}},
     "formatters": {
         "json": {
-            "format": '{"level":"%(levelname)s","logger":"%(name)s","message":"%(message)s"}',
+            "()": "sextans_common.JsonLogFormatter",
+            "service": os.environ.get("SERVICE_NAME", "control-plane"),
         }
     },
     "handlers": {

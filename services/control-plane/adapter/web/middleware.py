@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import time
 from uuid import UUID
 
@@ -10,7 +11,7 @@ from application.audit.use_case import AuditRecorder
 from application.ratelimit.model import RateLimitRule
 from django.conf import settings
 from django.http import JsonResponse
-from sextans_common import Uuid7
+from sextans_common import LogContext, Uuid7
 from sextans_contracts import ErrorCode
 
 from adapter.db.repositories import DjangoAuditRepository, DjangoUserRepository
@@ -22,15 +23,33 @@ logger = logging.getLogger(__name__)
 SAFE_METHODS = ("GET", "HEAD", "OPTIONS", "TRACE")
 
 
+class RequestPathSession:
+    """Extracts the session id from /api/sessions/<uuid>... paths for log context."""
+
+    PATTERN = re.compile(r"^/api/sessions/([0-9a-fA-F-]{36})(?:/|$)")
+
+    @staticmethod
+    def extract(path: str) -> str | None:
+        match = RequestPathSession.PATTERN.match(path)
+        return match.group(1) if match else None
+
+
 class RequestIDMiddleware:
-    """Layer 1: assign or propagate X-Request-ID."""
+    """Layer 1: assign or propagate X-Request-ID and bind request log context."""
 
     def __init__(self, get_response) -> None:
         self.get_response = get_response
 
     def __call__(self, request):
         request.request_id = request.headers.get("X-Request-ID") or str(Uuid7.new())
-        response = self.get_response(request)
+        tokens = LogContext.bind(
+            request_id=request.request_id,
+            session_id=RequestPathSession.extract(request.path),
+        )
+        try:
+            response = self.get_response(request)
+        finally:
+            LogContext.reset(tokens)
         response["X-Request-ID"] = request.request_id
         return response
 
@@ -56,7 +75,13 @@ class TenantMiddleware:
                     },
                     status=400,
                 )
-        return self.get_response(request)
+        if request.tenant_id is None:
+            return self.get_response(request)
+        tokens = LogContext.bind(tenant_id=str(request.tenant_id))
+        try:
+            return self.get_response(request)
+        finally:
+            LogContext.reset(tokens)
 
 
 class SessionAuthMiddleware:
@@ -103,7 +128,15 @@ class SessionAuthMiddleware:
                         request.tenant_id = user.tenant_id
             except Exception:
                 logger.exception("failed to resolve session user")
-        return self.get_response(request)
+        tokens = (
+            LogContext.bind(tenant_id=str(request.tenant_id))
+            if request.tenant_id is not None
+            else []
+        )
+        try:
+            return self.get_response(request)
+        finally:
+            LogContext.reset(tokens)
 
 
 class AuthorizationMiddleware:

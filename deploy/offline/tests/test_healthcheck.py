@@ -1,0 +1,61 @@
+from __future__ import annotations
+
+import json
+
+from offline.healthcheck import ComposeHealthCheck
+
+EXPECTED = ["postgres", "redis", "control-plane", "web"]
+
+
+def test_compose_health_check_accepts_healthy_running_and_completed_services() -> None:
+    payload = json.dumps(
+        [
+            {"Service": "postgres", "State": "running", "Health": "healthy"},
+            {"Service": "redis", "State": "running", "Health": "healthy"},
+            {"Service": "control-plane", "State": "running", "Health": "healthy"},
+            {"Service": "web", "State": "running", "Health": "healthy"},
+            {"Service": "minio-init", "State": "exited", "ExitCode": 0, "Health": ""},
+        ]
+    )
+    healthy, problems = ComposeHealthCheck(EXPECTED).evaluate(payload)
+    assert healthy is True
+    assert problems == []
+
+
+def test_compose_health_check_reports_unhealthy_and_missing_services() -> None:
+    payload = json.dumps(
+        [
+            {"Service": "postgres", "State": "running", "Health": "starting"},
+            {"Service": "redis", "State": "running", "Health": "unhealthy"},
+            {"Service": "control-plane", "State": "running", "Health": "healthy"},
+        ]
+    )
+    healthy, problems = ComposeHealthCheck(EXPECTED).evaluate(payload)
+    assert healthy is False
+    assert any("postgres" in problem for problem in problems)
+    assert any("redis" in problem for problem in problems)
+    assert any("web" in problem for problem in problems)
+
+
+def test_compose_health_check_accepts_newline_delimited_json() -> None:
+    lines = "\n".join(
+        json.dumps({"Service": service, "State": "running", "Health": "healthy"})
+        for service in EXPECTED
+    )
+    healthy, problems = ComposeHealthCheck(EXPECTED).evaluate(lines)
+    assert healthy is True
+    assert problems == []
+
+
+def test_compose_health_check_fails_on_nonzero_exit() -> None:
+    payload = json.dumps(
+        [
+            {"Service": "postgres", "State": "exited", "ExitCode": 1, "Health": ""},
+            {"Service": "redis", "State": "running", "Health": "healthy"},
+            {"Service": "control-plane", "State": "running", "Health": "healthy"},
+            {"Service": "web", "State": "running", "Health": "healthy"},
+        ]
+    )
+    healthy, problems = ComposeHealthCheck(EXPECTED).evaluate(payload)
+    assert healthy is False
+    assert any("postgres" in problem for problem in problems)

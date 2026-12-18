@@ -3,7 +3,6 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from uuid import UUID
 
-import redis
 from application.artifact.export import DownloadArtifactExport, ExportArtifact
 from application.artifact.use_case import DecideArtifact, ListArtifacts
 from application.audit.model import AUDIT_OUTCOMES, AuditAction, AuditQuery
@@ -37,8 +36,6 @@ from application.session.use_case import (
     StopRun,
     StreamSessionEvents,
 )
-from django.conf import settings
-from django.db import connections
 from django.http import HttpResponse, HttpResponseRedirect, StreamingHttpResponse
 from django.middleware.csrf import get_token, rotate_token
 from drf_spectacular.utils import extend_schema
@@ -67,6 +64,8 @@ from adapter.storage.minio import MinioArtifactStore
 from adapter.web.audit import RequestAudit
 from adapter.web.auth import CsrfEnforcer
 from adapter.web.errors import ApiErrorResponse
+from adapter.web.health import ReadinessProbe
+from adapter.web.metrics import ControlPlaneMetrics
 from adapter.web.serializers import ApiSerializer
 
 
@@ -85,24 +84,22 @@ class ReadyzView(APIView):
     permission_classes = [AllowAny]
 
     def get(self, request):
-        checks = {}
-        try:
-            for alias in ("default", "session"):
-                with connections[alias].cursor() as cursor:
-                    cursor.execute("SELECT 1")
-            checks["postgres"] = "ok"
-        except Exception:
-            checks["postgres"] = "error"
-        try:
-            redis.Redis.from_url(settings.REDIS_URL, socket_timeout=2).ping()
-            checks["redis"] = "ok"
-        except Exception:
-            checks["redis"] = "error"
+        checks = ReadinessProbe.checks()
         healthy = all(v == "ok" for v in checks.values())
         return Response(
             {"status": "ok" if healthy else "degraded", "checks": checks},
             status=status.HTTP_200_OK if healthy else status.HTTP_503_SERVICE_UNAVAILABLE,
         )
+
+
+class MetricsView(APIView):
+    anonymous_allowed = True
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    def get(self, request):
+        metrics = ControlPlaneMetrics.service()
+        return HttpResponse(metrics.render(), content_type=metrics.content_type)
 
 
 class AuthMeView(APIView):
@@ -387,13 +384,19 @@ class SessionEventsView(APIView):
         )
         events = use_case.execute(request.user, session_id, after)
 
+        metrics = ControlPlaneMetrics.service()
+
         async def event_stream():
-            async for item in events:
-                if item is None:
-                    yield ": keepalive\n\n"
-                    continue
-                entry_id, event = item
-                yield f"id: {entry_id}\ndata: {event.model_dump_json()}\n\n"
+            metrics.sse_connected()
+            try:
+                async for item in events:
+                    if item is None:
+                        yield ": keepalive\n\n"
+                        continue
+                    entry_id, event = item
+                    yield f"id: {entry_id}\ndata: {event.model_dump_json()}\n\n"
+            finally:
+                metrics.sse_disconnected()
 
         response = StreamingHttpResponse(event_stream(), content_type="text/event-stream")
         response["Cache-Control"] = "no-cache"

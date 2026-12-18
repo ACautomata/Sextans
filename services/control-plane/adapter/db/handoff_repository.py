@@ -264,6 +264,9 @@ class DjangoOutboxRepository:
         )[:limit]
         return [self._from_row(row) for row in rows]
 
+    def pending_count(self) -> int:
+        return OutboxEventRow.objects.using("session").filter(status="pending").count()
+
     def mark_published(self, event_id: UUID, now: datetime) -> None:
         OutboxEventRow.objects.using("session").filter(id=event_id).update(
             status="published",

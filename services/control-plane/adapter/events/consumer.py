@@ -80,6 +80,10 @@ class EventConsumer:
             claim_idle_ms if claim_idle_ms is not None else settings.EVENT_CLAIM_IDLE_MS
         )
 
+    @property
+    def redis_client(self) -> Any:
+        return self._redis
+
     def _ensure_groups(self) -> list[str]:
         keys = list(self._redis.scan_iter(match=STREAM_PATTERN))
         for key in keys:

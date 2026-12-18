@@ -21,6 +21,7 @@ from sextans_llm_provider import (
     ChatModel,
 )
 
+from runtime_app.metrics import RuntimeMetrics
 from runtime_app.review.model import REVIEW_CLASSIFIER_MARKER
 
 
@@ -144,6 +145,13 @@ class LangChainChatModel(BaseChatModel):
         **kwargs: Any,
     ) -> ChatResult:
         response = await self._chat_model.complete(self._to_provider_messages(messages))
+        usage = response.usage
+        RuntimeMetrics.record_llm_tokens(
+            model=self.model_name,
+            purpose=self._chat_model.purpose.value,
+            prompt_tokens=usage.prompt_tokens if usage else None,
+            completion_tokens=usage.completion_tokens if usage else None,
+        )
         return ChatResult(generations=[ChatGeneration(message=AIMessage(content=response.content))])
 
     async def _astream(
@@ -153,9 +161,19 @@ class LangChainChatModel(BaseChatModel):
         run_manager: Any = None,
         **kwargs: Any,
     ) -> AsyncIterator[ChatGenerationChunk]:
+        usage = None
         async for chunk in self._chat_model.stream(self._to_provider_messages(messages)):
+            if chunk.usage is not None:
+                usage = chunk.usage
             if chunk.delta:
                 yield ChatGenerationChunk(message=AIMessageChunk(content=chunk.delta))
+        if usage is not None:
+            RuntimeMetrics.record_llm_tokens(
+                model=self.model_name,
+                purpose=self._chat_model.purpose.value,
+                prompt_tokens=usage.prompt_tokens,
+                completion_tokens=usage.completion_tokens,
+            )
 
 
 class ScriptedToolModel(BaseChatModel):

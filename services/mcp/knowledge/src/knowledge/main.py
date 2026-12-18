@@ -1,20 +1,24 @@
 from __future__ import annotations
 
+import os
+import time
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 from typing import Any
 
-from sextans_common import Uuid7
+from sextans_common import LogContext, LoggingSetup, ServiceMetrics, Uuid7
 from sextans_llm_provider import LLMProvider, ModelPurpose
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, Response
 from starlette.routing import Mount, Route
 
 from knowledge.adapter.db.postgres import PostgresKnowledgeRepository
 from knowledge.adapter.embedding.provider import ProviderEmbedder
 from knowledge.adapter.llm.rewriter import LlmQueryRewriter
+from knowledge.adapter.storage.minio import MinioReadinessProbe
 from knowledge.application.knowledge.embedding import TextEmbedder
 from knowledge.application.knowledge.repository import RepositoryHandle
 from knowledge.application.knowledge.retriever import (
@@ -26,13 +30,32 @@ from knowledge.application.knowledge.retriever import (
 from knowledge.config import Settings
 from knowledge.server import KnowledgeMcpServer
 
+LoggingSetup.configure_from_env("knowledge")
+
 
 class RequestIdMiddleware(BaseHTTPMiddleware):
-    """Aligns request_id semantics with the control plane and runtime."""
+    """Aligns request_id semantics, log context, and HTTP metrics with other services."""
+
+    def __init__(self, app, metrics: ServiceMetrics) -> None:
+        super().__init__(app)
+        self._metrics = metrics
 
     async def dispatch(self, request: Request, call_next):
         request_id = request.headers.get("X-Request-ID") or str(Uuid7.new())
-        response = await call_next(request)
+        tokens = LogContext.bind(request_id=request_id)
+        started = time.monotonic()
+        try:
+            response = await call_next(request)
+        finally:
+            LogContext.reset(tokens)
+        route = request.scope.get("route")
+        route_path = getattr(route, "path", None) or request.url.path
+        self._metrics.record_http(
+            method=request.method,
+            route=route_path,
+            status=response.status_code,
+            duration_seconds=time.monotonic() - started,
+        )
         response.headers["X-Request-ID"] = request_id
         return response
 
@@ -47,8 +70,14 @@ class KnowledgeApplication:
         embedder: TextEmbedder | None = None,
         rewriter: QueryRewriter | None = None,
         llm_provider: LLMProvider | None = None,
+        minio_probe: Callable[[], bool] | None = None,
     ) -> None:
         self._settings = settings
+        self._minio_probe = minio_probe
+        self._metrics = ServiceMetrics(
+            service=os.environ.get("SERVICE_NAME", "knowledge"),
+            version=os.environ.get("SEXTANS_VERSION", "0.1.0"),
+        )
         self._owns_repository = repository is None
         self._handle = RepositoryHandle(repository)
         self._owns_llm_provider = llm_provider is None
@@ -84,9 +113,10 @@ class KnowledgeApplication:
             routes=[
                 Route("/healthz", self.healthz, methods=["GET"]),
                 Route("/readyz", self.readyz, methods=["GET"]),
+                Route("/metrics", self.metrics, methods=["GET"]),
                 Mount("/", app=self._mcp_app),
             ],
-            middleware=[Middleware(RequestIdMiddleware)],
+            middleware=[Middleware(RequestIdMiddleware, metrics=self._metrics)],
             lifespan=self.lifespan,
         )
 
@@ -105,19 +135,41 @@ class KnowledgeApplication:
             if self._owns_llm_provider and self._llm_provider is not None:
                 await self._llm_provider.aclose()
 
+    async def metrics(self, request: Request) -> Response:
+        return Response(self._metrics.render(), media_type=self._metrics.content_type)
+
     async def healthz(self, request: Request) -> JSONResponse:
         return JSONResponse({"status": "ok"})
 
     async def readyz(self, request: Request) -> JSONResponse:
+        checks: dict[str, str] = {}
         try:
-            healthy = await self._handle.ping()
+            postgres_ok = await self._handle.ping()
         except Exception:
-            healthy = False
+            postgres_ok = False
+        checks["postgres"] = "ok" if postgres_ok else "error"
+        if self._minio_probe is not None:
+            try:
+                minio_ok = bool(self._minio_probe())
+            except Exception:
+                minio_ok = False
+            checks["minio"] = "ok" if minio_ok else "error"
+        healthy = all(value == "ok" for value in checks.values())
         body = {
             "status": "ok" if healthy else "degraded",
-            "checks": {"postgres": "ok" if healthy else "error"},
+            "checks": checks,
         }
         return JSONResponse(body, status_code=200 if healthy else 503)
 
 
-app = KnowledgeApplication(Settings.from_env()).app
+_SETTINGS = Settings.from_env()
+app = KnowledgeApplication(
+    _SETTINGS,
+    minio_probe=MinioReadinessProbe(
+        _SETTINGS.storage.minio_endpoint,
+        _SETTINGS.storage.minio_access_key,
+        _SETTINGS.storage.minio_secret_key,
+        _SETTINGS.storage.minio_bucket,
+        _SETTINGS.storage.minio_secure,
+    ),
+).app

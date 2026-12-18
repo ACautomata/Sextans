@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import io
 
+import urllib3
 from minio import Minio
 
 
@@ -61,6 +62,36 @@ class MinioObjectStore:
     def _exists(self, key: str) -> bool:
         try:
             self._client.stat_object(self._bucket, key)
+        except Exception:
+            return False
+        return True
+
+
+class MinioReadinessProbe:
+    """Checks that the MinIO endpoint backing the corpus bucket is reachable."""
+
+    def __init__(
+        self,
+        endpoint: str,
+        access_key: str,
+        secret_key: str,
+        bucket: str = "corpus",
+        secure: bool = False,
+    ) -> None:
+        self._client = Minio(
+            endpoint,
+            access_key=access_key,
+            secret_key=secret_key,
+            secure=secure,
+            http_client=urllib3.PoolManager(
+                timeout=urllib3.Timeout(connect=1.0, read=2.0), retries=False
+            ),
+        )
+        self._bucket = bucket
+
+    def __call__(self) -> bool:
+        try:
+            self._client.bucket_exists(self._bucket)
         except Exception:
             return False
         return True

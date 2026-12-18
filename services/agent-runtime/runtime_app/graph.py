@@ -29,6 +29,7 @@ from sextans_contracts import (
 from runtime_app.artifacts import ArtifactPublisher
 from runtime_app.events import EventWriter, NullEventWriter
 from runtime_app.gate.model import GateReviewItem, PendingGate
+from runtime_app.metrics import RuntimeMetrics
 from runtime_app.review.model import ReviewContext, ReviewRequest
 from runtime_app.review.policy import ReviewPolicy
 from runtime_app.review.rules import DeterministicReviewRules
@@ -445,7 +446,11 @@ class ReActGraph:
             payload = published.payload
             if published.event is not None:
                 published_artifact_id = published.event.artifact_id
-        duration_ms = int((time.monotonic() - started) * 1000)
+        elapsed = time.monotonic() - started
+        duration_ms = int(elapsed * 1000)
+        RuntimeMetrics.record_tool_call(
+            tool=decision["tool_name"], status=status.value, duration_seconds=elapsed
+        )
         await self._emit(
             state,
             SSEEventType.TOOL_CALL_COMPLETED,

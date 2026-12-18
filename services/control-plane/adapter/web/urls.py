@@ -5,6 +5,7 @@ from adapter.web import views
 urlpatterns = [
     path("healthz", views.HealthzView.as_view()),
     path("readyz", views.ReadyzView.as_view()),
+    path("metrics", views.MetricsView.as_view()),
     path("api/schema/", views.OpenAPIView.as_view()),
     path("api/auth/me", views.AuthMeView.as_view()),
     path("api/auth/login", views.LoginView.as_view()),
