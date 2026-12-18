@@ -1,0 +1,14 @@
+# Redis Streams with a PostgreSQL transactional outbox for asynchronous messaging
+
+Asynchronous work (handoff events, runtime event fan-out, background tasks) uses a PostgreSQL transactional outbox as the authoritative record and Redis 7 (Streams + Pub/Sub) as the transport: a relay publishes outbox rows to Streams, consumers are idempotent by `event_id`, and SSE replay reads the per-session event stream. Redis also serves as Celery broker, SSE fan-out, session locks, rate limiting and cache, but is never the source of truth. This keeps on-premise operations to one lightweight component while guaranteeing at-least-once delivery for the events that create sessions and artifacts.
+
+## Considered Options
+
+- Kafka: rejected because KRaft needs a multi-node JVM cluster whose operational footprint does not fit a small on-premise team, and Celery's Kafka broker is still experimental.
+- RabbitMQ as primary: viable (durable quorum queues, native delayed delivery) and kept as a fallback if stronger broker semantics are needed, but adds an Erlang cluster to operate.
+- Redis Pub/Sub for durable events: rejected because it is at-most-once; `LISTEN/NOTIFY` as a queue and Celery ETA for long delays were also ruled out.
+
+## Consequences
+
+- Delivery is at-least-once; Redis AOF `everysec` has a roughly one-second loss window, which is acceptable because the outbox and business tables in PostgreSQL are authoritative and can be replayed.
+- Redis runs with `maxmemory-policy noeviction`; audit and missed-event recovery read PostgreSQL, not Redis retention.
