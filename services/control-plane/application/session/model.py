@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from uuid import UUID
 
@@ -74,6 +74,11 @@ class Session:
     @property
     def accepts_messages(self) -> bool:
         return self.status == "active"
+
+    def archive(self, now: datetime) -> Session:
+        if self.status == "archived":
+            return self
+        return replace(self, status="archived", updated_at=now)
 
 
 @dataclass(frozen=True)

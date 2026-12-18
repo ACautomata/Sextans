@@ -19,6 +19,8 @@ class SessionRepository(Protocol):
         self, tenant_id: UUID, user_id: UUID, include_all: bool
     ) -> list[Session]: ...
 
+    def archive(self, tenant_id: UUID, session_id: UUID, now: datetime) -> Session: ...
+
     def append_message(
         self,
         *,

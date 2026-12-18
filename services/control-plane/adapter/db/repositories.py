@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from uuid import UUID
 
+from application.audit.model import AuditEntry
 from application.identity.model import Tenant, User
 from application.session.model import Message, Session
 from django.contrib.auth.hashers import check_password
@@ -11,6 +12,8 @@ from django.db.models import Max
 
 from adapter.db.identity.models import Tenant as TenantRow
 from adapter.db.identity.models import User as UserRow
+from adapter.db.identity.models import UserIdentity as UserIdentityRow
+from adapter.db.session.models import AuditLog as AuditLogRow
 from adapter.db.session.models import Message as MessageRow
 from adapter.db.session.models import Session as SessionRow
 
@@ -44,6 +47,29 @@ class DjangoUserRepository:
     def find_by_id(self, user_id: UUID) -> User | None:
         row = UserRow.objects.using("default").filter(id=user_id).first()
         return self._user_from_row(row) if row else None
+
+    def find_by_email(self, email: str) -> User | None:
+        row = (
+            UserRow.objects.using("default")
+            .filter(email__iexact=email, is_active=True)
+            .order_by("created_at")
+            .first()
+        )
+        return self._user_from_row(row) if row else None
+
+    def find_by_external_identity(self, provider: str, subject: str) -> User | None:
+        identity = (
+            UserIdentityRow.objects.using("default")
+            .filter(provider=provider, subject=subject)
+            .select_related("user")
+            .first()
+        )
+        return self._user_from_row(identity.user) if identity else None
+
+    def link_external_identity(self, provider: str, subject: str, user_id: UUID) -> None:
+        UserIdentityRow.objects.using("default").get_or_create(
+            provider=provider, subject=subject, defaults={"user_id": user_id}
+        )
 
     def find_tenant(self, tenant_id: UUID) -> Tenant | None:
         row = TenantRow.objects.using("default").filter(id=tenant_id).first()
@@ -134,6 +160,18 @@ class DjangoSessionRepository:
             qs = qs.filter(user_id=user_id)
         return [self._session_from_row(row) for row in qs.order_by("-updated_at")]
 
+    def archive(self, tenant_id: UUID, session_id: UUID, now: datetime) -> Session:
+        with transaction.atomic(using="session"):
+            row = (
+                SessionRow.objects.using("session")
+                .select_for_update()
+                .get(tenant_id=tenant_id, id=session_id)
+            )
+            row.status = "archived"
+            row.updated_at = now
+            row.save(using="session", update_fields=["status", "updated_at"])
+        return self._session_from_row(row)
+
     def _find_by_event_id(self, event_id: str) -> Message | None:
         row = MessageRow.objects.using("session").filter(event_id=event_id).first()
         return self._message_from_row(row) if row else None
@@ -193,3 +231,61 @@ class DjangoSessionRepository:
             .order_by("seq")
         )
         return [self._message_from_row(row) for row in rows]
+
+
+class DjangoAuditRepository:
+    @staticmethod
+    def _entry_from_row(row: AuditLogRow) -> AuditEntry:
+        return AuditEntry(
+            id=row.id,
+            tenant_id=row.tenant_id,
+            actor_id=row.actor_id,
+            action=row.action,
+            outcome=row.outcome,
+            resource_type=row.resource_type,
+            resource_id=row.resource_id,
+            request_id=row.request_id,
+            ip=row.ip,
+            user_agent=row.user_agent,
+            detail=row.detail or {},
+            created_at=row.created_at,
+        )
+
+    def append(self, entry: AuditEntry) -> None:
+        AuditLogRow.objects.using("session").create(
+            id=entry.id,
+            tenant_id=entry.tenant_id,
+            actor_id=entry.actor_id,
+            action=entry.action,
+            outcome=entry.outcome,
+            resource_type=entry.resource_type,
+            resource_id=entry.resource_id,
+            request_id=entry.request_id,
+            ip=entry.ip,
+            user_agent=entry.user_agent,
+            detail=entry.detail,
+            created_at=entry.created_at,
+        )
+
+    def list_for_tenant(
+        self,
+        tenant_id: UUID,
+        *,
+        action: str | None = None,
+        resource_type: str | None = None,
+        resource_id: UUID | None = None,
+        outcome: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> list[AuditEntry]:
+        qs = AuditLogRow.objects.using("session").filter(tenant_id=tenant_id)
+        if action is not None:
+            qs = qs.filter(action=action)
+        if resource_type is not None:
+            qs = qs.filter(resource_type=resource_type)
+        if resource_id is not None:
+            qs = qs.filter(resource_id=resource_id)
+        if outcome is not None:
+            qs = qs.filter(outcome=outcome)
+        rows = qs.order_by("-created_at", "-id")[offset : offset + limit]
+        return [self._entry_from_row(row) for row in rows]

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from application.audit.model import AuditEntry
 from application.identity.model import User
 from application.session.model import Message, Session
 
@@ -48,4 +49,21 @@ class ApiSerializer:
             "artifact_refs": message.artifact_refs or [],
             "skill_activations": message.skill_activations or [],
             "created_at": message.created_at.isoformat(),
+        }
+
+    @staticmethod
+    def audit_entry(entry: AuditEntry) -> dict:
+        return {
+            "id": str(entry.id),
+            "tenant_id": str(entry.tenant_id),
+            "actor_id": str(entry.actor_id) if entry.actor_id else None,
+            "action": entry.action,
+            "resource_type": entry.resource_type,
+            "resource_id": str(entry.resource_id) if entry.resource_id else None,
+            "outcome": entry.outcome,
+            "request_id": entry.request_id,
+            "ip": entry.ip,
+            "user_agent": entry.user_agent,
+            "detail": entry.detail,
+            "created_at": entry.created_at.isoformat(),
         }

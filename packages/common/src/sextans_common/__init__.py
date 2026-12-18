@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 import time
 import uuid
 from typing import Any
@@ -68,18 +69,33 @@ class SessionEventStream:
 
 
 class RedactingFilter:
-    """Logging filter that masks credential-like values."""
+    """Logging filter that masks credentials and personal data in log records."""
 
-    SENSITIVE_KEYS = ("password", "token", "api_key", "authorization", "cookie", "secret")
+    BEARER_PATTERN = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+")
+    KEY_VALUE_PATTERN = re.compile(
+        r"(?i)\b(password|passwd|secret|token|api_key|apikey|authorization|cookie|"
+        r"csrf_token|sessionid|code_verifier|client_secret)\b(\s*[=:]\s*)"
+        r"(\"[^\"]*\"|'[^']*'|[^\s,;]+)"
+    )
+    EMAIL_PATTERN = re.compile(
+        r"([A-Za-z0-9._%+-])[A-Za-z0-9._%+-]*@([A-Za-z0-9.-]+\.[A-Za-z]{2,})"
+    )
+    PHONE_PATTERN = re.compile(r"(?<!\d)(1[3-9]\d)\d{4}(\d{4})(?!\d)")
+
+    @staticmethod
+    def redact(text: str) -> str:
+        masked = RedactingFilter.BEARER_PATTERN.sub("Bearer [REDACTED]", text)
+        masked = RedactingFilter.KEY_VALUE_PATTERN.sub(r"\1\2[REDACTED]", masked)
+        masked = RedactingFilter.PHONE_PATTERN.sub(r"\1****\2", masked)
+        masked = RedactingFilter.EMAIL_PATTERN.sub(r"\1***@\2", masked)
+        return masked
 
     def filter(self, record: Any) -> bool:
-        msg = str(record.getMessage())
-        lowered = msg.lower()
-        for key in self.SENSITIVE_KEYS:
-            if f"{key}=" in lowered or f"{key}:" in lowered:
-                record.msg = "[redacted]"
-                record.args = ()
-                break
+        message = str(record.getMessage())
+        redacted = self.redact(message)
+        if redacted != message:
+            record.msg = redacted
+            record.args = ()
         return True
 
 

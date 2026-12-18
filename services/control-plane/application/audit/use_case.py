@@ -1,0 +1,115 @@
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from typing import Any
+from uuid import UUID
+
+from application.audit.model import (
+    AuditAction,
+    AuditContext,
+    AuditEntry,
+    AuditForbidden,
+    AuditOutcome,
+    AuditQuery,
+)
+from application.audit.redaction import AuditRedactor
+from application.audit.repository import AuditRepository
+from application.identity.model import User
+
+
+class AuditRecorder:
+    """Append-only audit writer shared by all control-plane modules."""
+
+    def __init__(
+        self,
+        repository: AuditRepository,
+        redactor: AuditRedactor | None = None,
+        context: AuditContext | None = None,
+    ) -> None:
+        self._repository = repository
+        self._redactor = redactor or AuditRedactor()
+        self._context = context
+
+    def with_context(self, context: AuditContext | None) -> AuditRecorder:
+        return AuditRecorder(self._repository, self._redactor, context)
+
+    def build_entry(
+        self,
+        *,
+        tenant_id: UUID,
+        actor_id: UUID | None,
+        action: str | AuditAction,
+        outcome: str | AuditOutcome = AuditOutcome.SUCCESS,
+        resource_type: str | None = None,
+        resource_id: UUID | None = None,
+        detail: dict[str, Any] | None = None,
+        context: AuditContext | None = None,
+        now: datetime | None = None,
+    ) -> AuditEntry:
+        ctx = context or self._context
+        return AuditEntry(
+            tenant_id=tenant_id,
+            actor_id=actor_id,
+            action=action.value if isinstance(action, AuditAction) else str(action),
+            outcome=outcome.value if isinstance(outcome, AuditOutcome) else str(outcome),
+            resource_type=resource_type,
+            resource_id=resource_id,
+            request_id=ctx.request_id if ctx else None,
+            ip=ctx.ip if ctx else None,
+            user_agent=ctx.user_agent if ctx else None,
+            detail=self._redactor.redact_detail(detail),
+            created_at=now or datetime.now(UTC),
+        )
+
+    def append(self, entry: AuditEntry) -> None:
+        self._repository.append(entry)
+
+    def record(
+        self,
+        *,
+        tenant_id: UUID,
+        actor_id: UUID | None,
+        action: str | AuditAction,
+        outcome: str | AuditOutcome = AuditOutcome.SUCCESS,
+        resource_type: str | None = None,
+        resource_id: UUID | None = None,
+        detail: dict[str, Any] | None = None,
+        context: AuditContext | None = None,
+        now: datetime | None = None,
+    ) -> AuditEntry:
+        entry = self.build_entry(
+            tenant_id=tenant_id,
+            actor_id=actor_id,
+            action=action,
+            outcome=outcome,
+            resource_type=resource_type,
+            resource_id=resource_id,
+            detail=detail,
+            context=context,
+            now=now,
+        )
+        self.append(entry)
+        return entry
+
+
+class ListAuditLogs:
+    """Admin-only audit inspection scoped to the admin's tenant."""
+
+    def __init__(self, repository: AuditRepository) -> None:
+        self._repository = repository
+
+    def execute(self, user: User, query: AuditQuery | None = None) -> list[AuditEntry]:
+        if user.role != "admin":
+            raise AuditForbidden("admin role required")
+        effective = query or AuditQuery()
+        limit = max(1, min(effective.limit, 200))
+        offset = max(0, effective.offset)
+        return self._repository.list_for_tenant(
+            user.tenant_id,
+            action=effective.action,
+            resource_type=effective.resource_type,
+            resource_id=effective.resource_id,
+            outcome=effective.outcome,
+            limit=limit,
+            offset=offset,
+        )

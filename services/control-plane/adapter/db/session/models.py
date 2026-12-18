@@ -83,3 +83,37 @@ class Message(models.Model):
                 fields=["tenant_id", "session", "seq"], name="message_tenant_session_seq_idx"
             )
         ]
+
+
+class AuditLog(models.Model):
+    """Append-only audit trail (180-day retention, enforced by a DB trigger)."""
+
+    id = models.UUIDField(primary_key=True, default=Uuid7.new, editable=False)
+    tenant_id = models.UUIDField()
+    actor_id = models.UUIDField(null=True, blank=True)
+    action = models.TextField()
+    resource_type = models.TextField(null=True, blank=True)
+    resource_id = models.UUIDField(null=True, blank=True)
+    outcome = models.TextField()
+    request_id = models.TextField(null=True, blank=True)
+    ip = models.GenericIPAddressField(null=True, blank=True)
+    user_agent = models.TextField(null=True, blank=True)
+    detail = models.JSONField(default=dict)
+    created_at = models.DateTimeField()
+
+    class Meta:
+        app_label = "session_db"
+        db_table = "audit_log"
+        indexes = [
+            models.Index(fields=["tenant_id", "-created_at"], name="audit_tenant_created_idx"),
+            models.Index(
+                fields=["tenant_id", "resource_type", "resource_id"],
+                name="audit_tenant_resource_idx",
+            ),
+        ]
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(outcome__in=["success", "denied", "error"]),
+                name="audit_outcome_valid",
+            )
+        ]
