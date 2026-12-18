@@ -36,7 +36,7 @@ def login_client(client: Client, user: User) -> None:
 
 
 def test_sliding_window_limiter_blocks_and_recovers(redis_client) -> None:
-    limiter = RedisSlidingWindowLimiter(redis_client, prefix="test-window")
+    limiter = RedisSlidingWindowLimiter(redis_client, prefix=f"test-window-{uuid4().hex}")
     rule = RateLimitRule(name="login", limit=3, window_seconds=60)
     start = 1_000_000.0
     decisions = [limiter.hit(rule, "10.0.0.1", now=start + i) for i in range(3)]
