@@ -1,0 +1,53 @@
+from __future__ import annotations
+
+from django.db import models
+from sextans_common import Uuid7
+
+
+class Tenant(models.Model):
+    id = models.UUIDField(primary_key=True, default=Uuid7.new, editable=False)
+    name = models.TextField()
+    slug = models.TextField(unique=True)
+    status = models.TextField(default="active")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        app_label = "identity_db"
+        db_table = "tenant"
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(status__in=["active", "suspended"]),
+                name="tenant_status_valid",
+            )
+        ]
+
+
+class User(models.Model):
+    id = models.UUIDField(primary_key=True, default=Uuid7.new, editable=False)
+    tenant = models.ForeignKey(Tenant, on_delete=models.CASCADE, db_column="tenant_id")
+    username = models.TextField(unique=True)
+    email = models.TextField(null=True, blank=True)
+    password_hash = models.TextField(null=True)
+    display_name = models.TextField(null=True)
+    role = models.TextField(default="member")
+    is_active = models.BooleanField(default=True)
+    last_login_at = models.DateTimeField(null=True)
+    failed_login_count = models.IntegerField(default=0)
+    locked_until = models.DateTimeField(null=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        app_label = "identity_db"
+        db_table = "user"
+        indexes = [
+            models.Index(fields=["tenant", "role"], name="user_tenant_role_idx"),
+            models.Index(fields=["locked_until"], name="user_locked_until_idx"),
+        ]
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(role__in=["admin", "member", "viewer"]),
+                name="user_role_valid",
+            )
+        ]

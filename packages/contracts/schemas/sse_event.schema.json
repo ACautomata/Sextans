@@ -1,0 +1,59 @@
+{
+  "$defs": {
+    "SSEEventType": {
+      "enum": [
+        "message.delta",
+        "message.completed",
+        "tool_call.started",
+        "tool_call.completed",
+        "review.decided",
+        "artifact.created",
+        "skill.activated",
+        "skill.deactivated",
+        "interrupt.requested",
+        "interrupt.resolved",
+        "session.status",
+        "error",
+        "run.completed"
+      ],
+      "title": "SSEEventType",
+      "type": "string"
+    }
+  },
+  "properties": {
+    "created_at": {
+      "format": "date-time",
+      "title": "Created At",
+      "type": "string"
+    },
+    "data": {
+      "additionalProperties": true,
+      "title": "Data",
+      "type": "object"
+    },
+    "id": {
+      "title": "Id",
+      "type": "string"
+    },
+    "schema_version": {
+      "default": "1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "session_id": {
+      "title": "Session Id",
+      "type": "string"
+    },
+    "type": {
+      "$ref": "#/$defs/SSEEventType"
+    }
+  },
+  "required": [
+    "id",
+    "type",
+    "session_id",
+    "created_at"
+  ],
+  "title": "SSEEvent",
+  "type": "object"
+}

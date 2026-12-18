@@ -1,0 +1,176 @@
+from __future__ import annotations
+
+from datetime import datetime
+from uuid import UUID
+
+from application.identity.model import Tenant, User
+from application.session.model import Message, Session
+from django.contrib.auth.hashers import check_password
+from django.db import transaction
+from django.db.models import Max
+
+from adapter.db.identity.models import Tenant as TenantRow
+from adapter.db.identity.models import User as UserRow
+from adapter.db.session.models import Message as MessageRow
+from adapter.db.session.models import Session as SessionRow
+
+
+class DjangoUserRepository:
+    @staticmethod
+    def _user_from_row(row: UserRow) -> User:
+        return User(
+            id=row.id,
+            tenant_id=row.tenant_id,
+            username=row.username,
+            role=row.role,
+            is_active=row.is_active,
+            email=row.email,
+            display_name=row.display_name,
+            password_hash=row.password_hash,
+            failed_login_count=row.failed_login_count,
+            locked_until=row.locked_until,
+            last_login_at=row.last_login_at,
+        )
+
+
+    @staticmethod
+    def _tenant_from_row(row: TenantRow) -> Tenant:
+        return Tenant(id=row.id, name=row.name, slug=row.slug, status=row.status)
+
+    def find_by_username(self, username: str) -> User | None:
+        row = UserRow.objects.using("default").filter(username__iexact=username).first()
+        return self._user_from_row(row) if row else None
+
+    def find_by_id(self, user_id: UUID) -> User | None:
+        row = UserRow.objects.using("default").filter(id=user_id).first()
+        return self._user_from_row(row) if row else None
+
+    def find_tenant(self, tenant_id: UUID) -> Tenant | None:
+        row = TenantRow.objects.using("default").filter(id=tenant_id).first()
+        return self._tenant_from_row(row) if row else None
+
+    def save_login_failure(self, user: User) -> None:
+        UserRow.objects.using("default").filter(id=user.id).update(
+            failed_login_count=user.failed_login_count,
+            locked_until=user.locked_until,
+        )
+
+    def save_login_success(self, user: User, now: datetime) -> None:
+        UserRow.objects.using("default").filter(id=user.id).update(
+            failed_login_count=0,
+            locked_until=None,
+            last_login_at=now,
+        )
+
+
+class DjangoPasswordHasher:
+    def verify(self, raw_password: str, encoded: str) -> bool:
+        return check_password(raw_password, encoded)
+
+
+class DjangoSessionRepository:
+    @staticmethod
+    def _session_from_row(row: SessionRow) -> Session:
+        return Session(
+            id=row.id,
+            tenant_id=row.tenant_id,
+            user_id=row.user_id,
+            loop=row.loop,
+            title=row.title,
+            status=row.status,
+            depth=row.depth,
+            created_at=row.created_at,
+            updated_at=row.updated_at,
+            last_message_at=row.last_message_at,
+            parent_session_id=row.parent_session_id,
+            handoff_id=row.handoff_id,
+        )
+
+
+    @staticmethod
+    def _message_from_row(row: MessageRow) -> Message:
+        return Message(
+            id=row.id,
+            tenant_id=row.tenant_id,
+            session_id=row.session_id,
+            seq=row.seq,
+            role=row.role,
+            content=row.content,
+            created_at=row.created_at,
+            artifact_refs=[str(a) for a in (row.artifact_refs or [])],
+            skill_activations=row.skill_activations or [],
+        )
+
+    def add(self, session: Session) -> None:
+        SessionRow.objects.using("session").create(
+            id=session.id,
+            tenant_id=session.tenant_id,
+            user_id=session.user_id,
+            loop=session.loop,
+            title=session.title,
+            parent_session_id=session.parent_session_id,
+            handoff_id=session.handoff_id,
+            status=session.status,
+            depth=session.depth,
+            created_at=session.created_at,
+            updated_at=session.updated_at,
+            last_message_at=session.last_message_at,
+        )
+
+    def get(self, tenant_id: UUID, session_id: UUID) -> Session | None:
+        row = (
+            SessionRow.objects.using("session")
+            .filter(tenant_id=tenant_id, id=session_id)
+            .first()
+        )
+        return self._session_from_row(row) if row else None
+
+    def list_for_user(
+        self, tenant_id: UUID, user_id: UUID, include_all: bool
+    ) -> list[Session]:
+        qs = SessionRow.objects.using("session").filter(tenant_id=tenant_id)
+        if not include_all:
+            qs = qs.filter(user_id=user_id)
+        return [self._session_from_row(row) for row in qs.order_by("-updated_at")]
+
+    def append_message(
+        self,
+        *,
+        tenant_id: UUID,
+        session_id: UUID,
+        role: str,
+        content: list[dict],
+        now: datetime,
+    ) -> Message:
+        with transaction.atomic(using="session"):
+            session_row = (
+                SessionRow.objects.using("session")
+                .select_for_update()
+                .get(tenant_id=tenant_id, id=session_id)
+            )
+            current_max = (
+                MessageRow.objects.using("session")
+                .filter(session_id=session_id)
+                .aggregate(max_seq=Max("seq"))["max_seq"]
+                or 0
+            )
+            row = MessageRow.objects.using("session").create(
+                tenant_id=tenant_id,
+                session=session_row,
+                seq=current_max + 1,
+                role=role,
+                content=content,
+                created_at=now,
+            )
+            session_row.last_message_at = now
+            session_row.updated_at = now
+            session_row.save(using="session", update_fields=["last_message_at", "updated_at"])
+        return self._message_from_row(row)
+
+    def list_messages(self, tenant_id: UUID, session_id: UUID) -> list[Message]:
+        rows = (
+            MessageRow.objects.using("session")
+            .filter(tenant_id=tenant_id, session_id=session_id)
+            .order_by("seq")
+        )
+        return [self._message_from_row(row) for row in rows]

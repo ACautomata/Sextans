@@ -1,0 +1,89 @@
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+from datetime import datetime
+from uuid import UUID
+
+ROLES = ("admin", "member", "viewer")
+MAX_FAILED_LOGINS = 5
+LOCKOUT_MINUTES = 15
+
+
+class IdentityError(Exception):
+    pass
+
+
+class InvalidCredentials(IdentityError):
+    pass
+
+
+class AccountLocked(IdentityError):
+    pass
+
+
+@dataclass(frozen=True)
+class Tenant:
+    id: UUID
+    name: str
+    slug: str
+    status: str = "active"
+
+    @property
+    def is_active(self) -> bool:
+        return self.status == "active"
+
+
+@dataclass(frozen=True)
+class User:
+    id: UUID
+    tenant_id: UUID
+    username: str
+    role: str
+    is_active: bool = True
+    email: str | None = None
+    display_name: str | None = None
+    password_hash: str | None = None
+    failed_login_count: int = 0
+    locked_until: datetime | None = None
+    last_login_at: datetime | None = None
+
+    def __post_init__(self) -> None:
+        if self.role not in ROLES:
+            raise IdentityError(f"unknown role: {self.role}")
+
+    @property
+    def is_authenticated(self) -> bool:
+        return True
+
+    def is_locked(self, now: datetime) -> bool:
+        return self.locked_until is not None and self.locked_until > now
+
+    def can_login(self, now: datetime) -> bool:
+        return self.is_active and not self.is_locked(now)
+
+    def can_create_session(self) -> bool:
+        return self.is_active and self.role in ("admin", "member")
+
+    def can_access_session(self, session_owner_id: UUID, session_tenant_id: UUID) -> bool:
+        if session_tenant_id != self.tenant_id:
+            return False
+        return self.role == "admin" or session_owner_id == self.id
+
+    def can_write_session(self, session_owner_id: UUID, session_tenant_id: UUID) -> bool:
+        return self.can_create_session() and self.can_access_session(
+            session_owner_id, session_tenant_id
+        )
+
+    def record_login_failure(self, now: datetime) -> User:
+        from datetime import timedelta
+
+        count = self.failed_login_count + 1
+        locked_until = (
+            now + timedelta(minutes=LOCKOUT_MINUTES) if count >= MAX_FAILED_LOGINS else None
+        )
+        return replace(self, failed_login_count=count, locked_until=locked_until)
+
+    def record_login_success(self, now: datetime) -> User:
+        return replace(
+            self, failed_login_count=0, locked_until=None, last_login_at=now
+        )

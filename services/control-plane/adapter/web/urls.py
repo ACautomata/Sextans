@@ -1,0 +1,16 @@
+from django.urls import path
+
+from adapter.web import views
+
+urlpatterns = [
+    path("healthz", views.HealthzView.as_view()),
+    path("readyz", views.ReadyzView.as_view()),
+    path("api/schema/", views.OpenAPIView.as_view()),
+    path("api/auth/me", views.AuthMeView.as_view()),
+    path("api/auth/login", views.LoginView.as_view()),
+    path("api/auth/logout", views.LogoutView.as_view()),
+    path("api/sessions", views.SessionListCreateView.as_view()),
+    path("api/sessions/<uuid:session_id>", views.SessionDetailView.as_view()),
+    path("api/sessions/<uuid:session_id>/messages", views.MessageListCreateView.as_view()),
+    path("api/sessions/<uuid:session_id>/events", views.SessionEventsView.as_view()),
+]

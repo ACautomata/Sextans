@@ -1,0 +1,130 @@
+from __future__ import annotations
+
+from typing import Any
+from uuid import uuid4
+
+from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage
+from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
+from langgraph.checkpoint.memory import InMemorySaver
+from runtime_app.graph import build_react_graph
+from runtime_app.llm import ScriptedChatModel
+from runtime_app.runner import RunOrchestrator
+from sextans_contracts import (
+    RuntimeMessage,
+    RuntimeRunRequest,
+    SSEEventType,
+)
+
+
+class FakeEventWriter:
+    def __init__(self) -> None:
+        self.events: list[tuple[str, SSEEventType, dict[str, Any]]] = []
+
+    async def emit(self, session_id, event_type, data) -> str:
+        self.events.append((str(session_id), event_type, data))
+        return str(len(self.events))
+
+
+def make_request(text: str = "找适合高镍三元电解液的成膜添加剂") -> RuntimeRunRequest:
+    return RuntimeRunRequest(
+        session_id=uuid4(),
+        tenant_id=uuid4(),
+        user_id=uuid4(),
+        loop="molecule",
+        message=RuntimeMessage(
+            id=uuid4(), seq=1, content=[{"type": "text", "text": text}]
+        ),
+        request_id="req-1",
+    )
+
+
+async def test_scripted_model_streams_deterministic_reply() -> None:
+    model = ScriptedChatModel(delay_seconds=0)
+    chunks = [chunk async for chunk in model.astream([HumanMessage(content="你好")])]
+    text = "".join(chunk.content for chunk in chunks)
+    assert "你好" in text
+    assert len(chunks) > 1
+
+
+async def test_react_graph_streams_deltas_and_persists_checkpoint() -> None:
+    checkpointer = InMemorySaver()
+    graph = build_react_graph(ScriptedChatModel(delay_seconds=0), checkpointer=checkpointer)
+    writer = FakeEventWriter()
+    orchestrator = RunOrchestrator(graph, writer)
+    request = make_request("测试消息")
+
+    await orchestrator.run(request, "run-1")
+
+    types = [e[1] for e in writer.events]
+    assert types[-2] == SSEEventType.MESSAGE_COMPLETED
+    assert types[-1] == SSEEventType.RUN_COMPLETED
+    assert types.count(SSEEventType.MESSAGE_DELTA) > 1
+    completed = writer.events[-2][2]
+    assert completed["tenant_id"] == str(request.tenant_id)
+    assert "测试消息" in completed["content"][0]["text"]
+    deltas = "".join(e[2]["delta"] for e in writer.events if e[1] == SSEEventType.MESSAGE_DELTA)
+    assert deltas == completed["content"][0]["text"]
+
+    snapshot = await graph.aget_state({"configurable": {"thread_id": str(request.session_id)}})
+    roles = [m.type for m in snapshot.values["messages"]]
+    assert roles == ["human", "ai"]
+
+
+class ToolCallingModel(ScriptedChatModel):
+    """Calls the echo tool once, then answers with the tool result."""
+
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs) -> ChatResult:
+        if any(m.type == "tool" for m in messages):
+            return ChatResult(
+                generations=[ChatGeneration(message=AIMessage(content="工具结果已收到"))]
+            )
+        return ChatResult(
+            generations=[
+                ChatGeneration(
+                    message=AIMessage(
+                        content="",
+                        tool_calls=[{"name": "echo", "args": {"value": "abc"}, "id": "call-1"}],
+                    )
+                )
+            ]
+        )
+
+    async def _astream(self, messages, stop=None, run_manager=None, **kwargs):
+        if any(m.type == "tool" for m in messages):
+            yield ChatGenerationChunk(message=AIMessageChunk(content="工具结果已收到"))
+            return
+        yield ChatGenerationChunk(
+            message=AIMessageChunk(
+                content="",
+                tool_call_chunks=[
+                    {
+                        "name": "echo",
+                        "args": '{"value": "abc"}',
+                        "id": "call-1",
+                        "index": 0,
+                        "type": "tool_call_chunk",
+                    }
+                ],
+            )
+        )
+
+
+async def test_react_graph_runs_tool_loop() -> None:
+    calls: list[dict] = []
+
+    def echo(args: dict) -> dict:
+        calls.append(args)
+        return {"echo": args["value"]}
+
+    graph = build_react_graph(
+        ToolCallingModel(delay_seconds=0), tools={"echo": echo}, checkpointer=InMemorySaver()
+    )
+    writer = FakeEventWriter()
+    request = make_request("调用工具")
+    await RunOrchestrator(graph, writer).run(request, "run-2")
+
+    assert calls == [{"value": "abc"}]
+    completed = next(e for e in writer.events if e[1] == SSEEventType.MESSAGE_COMPLETED)
+    assert completed[2]["content"][0]["text"] == "工具结果已收到"
+    snapshot = await graph.aget_state({"configurable": {"thread_id": str(request.session_id)}})
+    assert [m.type for m in snapshot.values["messages"]] == ["human", "ai", "tool", "ai"]
