@@ -175,6 +175,7 @@ class SendMessage:
             message=RuntimeMessage(id=message.id, seq=message.seq, content=blocks),
             request_id=request_id,
             review_mode=ReviewMode(session.review_mode),
+            role=user.role,
         )
         try:
             run_id = self._runtime.start_run(run_request)

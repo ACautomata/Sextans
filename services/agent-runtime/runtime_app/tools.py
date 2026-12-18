@@ -13,6 +13,7 @@ class ToolContext:
     session_id: str
     request_id: str
     tool_call_id: str
+    role: str | None = None
 
 
 @runtime_checkable

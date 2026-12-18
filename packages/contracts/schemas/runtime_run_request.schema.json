@@ -74,6 +74,18 @@
       "$ref": "#/$defs/ReviewMode",
       "default": "auto"
     },
+    "role": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Role"
+    },
     "session_id": {
       "format": "uuid",
       "title": "Session Id",

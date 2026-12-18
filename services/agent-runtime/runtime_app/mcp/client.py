@@ -75,7 +75,9 @@ class McpToolClient:
     def config(self) -> McpServerConfig:
         return self._server
 
-    def _token(self, tenant_id: str, user_id: str, request_id: str) -> str:
+    def _token(
+        self, tenant_id: str, user_id: str, request_id: str, role: str | None = None
+    ) -> str:
         return InternalToken.issue(
             secret=self._secret,
             tenant_id=tenant_id,
@@ -83,6 +85,7 @@ class McpToolClient:
             request_id=request_id,
             scope=self._server.scope,
             ttl_seconds=60,
+            role=role,
         )
 
     async def list_tools(self) -> list[DiscoveredTool]:
@@ -103,7 +106,9 @@ class McpToolClient:
     async def call_tool(
         self, name: str, args: dict[str, Any], context: ToolContext
     ) -> dict[str, Any]:
-        token = self._token(context.tenant_id, context.user_id, context.request_id)
+        token = self._token(
+            context.tenant_id, context.user_id, context.request_id, context.role
+        )
         attempt = 0
         while True:
             payload = await self._attempt(name, args, token)

@@ -258,6 +258,7 @@ class RunOrchestrator:
             "review_mode": request.review_mode.value,
             "tool_call_times": [],
             "request_id": request.request_id,
+            "role": request.role or "",
         }
         await self._execute_turn(state, config, session_id, request.tenant_id, run_id)
 
