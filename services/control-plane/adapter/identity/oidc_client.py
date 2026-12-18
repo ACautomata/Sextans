@@ -32,6 +32,7 @@ class HttpOidcClient:
     def __init__(self, http_client: httpx.Client | None = None, timeout: float = 5.0) -> None:
         self._http = http_client or httpx.Client(timeout=timeout)
         self._discoveries: dict[str, OidcDiscovery] = {}
+        self._jwks: dict[str, dict[str, Any]] = {}
 
     def discover(self, config: OidcConfig) -> OidcDiscovery:
         cached = self._discoveries.get(config.issuer)
@@ -56,6 +57,7 @@ class HttpOidcClient:
                 authorization_endpoint=payload["authorization_endpoint"],
                 token_endpoint=payload["token_endpoint"],
                 userinfo_endpoint=payload["userinfo_endpoint"],
+                jwks_uri=str(payload.get("jwks_uri") or ""),
             )
         except KeyError as exc:
             raise OidcProviderError("identity provider discovery incomplete") from exc
@@ -96,6 +98,30 @@ class HttpOidcClient:
             id_token=id_token if isinstance(id_token, str) else None,
             token_type=str(payload.get("token_type", "Bearer")),
         )
+
+    def fetch_jwks(self, config: OidcConfig) -> dict[str, Any]:
+        cached = self._jwks.get(config.issuer)
+        if cached is not None:
+            return cached
+        discovery = self.discover(config)
+        if not discovery.jwks_uri:
+            raise OidcProviderError("identity provider has no JWKS endpoint")
+        try:
+            response = self._http.get(
+                discovery.jwks_uri, headers={"Accept": "application/json"}
+            )
+        except httpx.HTTPError as exc:
+            raise OidcProviderError("JWKS request failed") from exc
+        if response.status_code != 200:
+            raise OidcProviderError("JWKS request failed")
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            raise OidcProviderError("JWKS response invalid") from exc
+        if not isinstance(payload, dict) or not isinstance(payload.get("keys"), list):
+            raise OidcProviderError("JWKS response invalid")
+        self._jwks[config.issuer] = payload
+        return payload
 
     def fetch_userinfo(self, config: OidcConfig, access_token: str) -> dict[str, Any]:
         discovery = self.discover(config)

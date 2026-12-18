@@ -8,7 +8,7 @@ from langchain_core.messages import AIMessage, AIMessageChunk
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
 from langgraph.checkpoint.memory import InMemorySaver
 from runtime_app.graph import ReActGraph
-from runtime_app.llm import ScriptedChatModel
+from runtime_app.llm import ScriptedChatModel, ScriptedToolModel
 from runtime_app.runner import RunOrchestrator
 from runtime_app.tools import ToolContext
 from sextans_contracts import RuntimeMessage, RuntimeRunRequest, SSEEventType
@@ -168,3 +168,82 @@ async def test_tool_failure_returns_contract_error_to_llm_without_aborting_run()
     snapshot = await graph.aget_state({"configurable": {"thread_id": str(request.session_id)}})
     tool_message = snapshot.values["messages"][2]
     assert json.loads(tool_message.content) == error_payload
+
+
+async def test_tools_node_executes_parallel_tool_calls_concurrently() -> None:
+    import asyncio
+
+    from runtime_app.skills.catalog import ToolCatalog
+    from runtime_app.skills.registry import SkillRegistry
+
+    active = 0
+    max_active = 0
+    both_entered = asyncio.Event()
+
+    async def slow_tool(args: dict[str, Any]) -> dict[str, Any]:
+        nonlocal active, max_active
+        active += 1
+        max_active = max(max_active, active)
+        if active == 2:
+            both_entered.set()
+        await asyncio.wait_for(both_entered.wait(), timeout=2)
+        active -= 1
+        return {"ok": True, "tool": args["query"]}
+
+    model = ScriptedToolModel(
+        turns=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"name": "search_compounds", "args": {"query": "a"}, "id": "call-a"},
+                    {"name": "search_knowledge", "args": {"query": "b"}, "id": "call-b"},
+                ],
+            ),
+            AIMessage(content="已完成"),
+        ]
+    )
+    writer = FakeEventWriter()
+    skills = SkillRegistry.default()
+    catalog = ToolCatalog.default()
+    graph = ReActGraph(
+        model,
+        tools={"search_compounds": slow_tool, "search_knowledge": slow_tool},
+        checkpointer=InMemorySaver(),
+        skills=skills,
+        catalog=catalog,
+        events=writer,
+    ).compile()
+    request = RuntimeRunRequest(
+        session_id=uuid4(),
+        tenant_id=uuid4(),
+        user_id=uuid4(),
+        stage="molecule",
+        message=RuntimeMessage(
+            id=uuid4(), seq=1, content=[{"type": "text", "text": "并行调用"}]
+        ),
+        request_id="req-parallel",
+        active_skills=["molecule_screening", "literature_search"],
+    )
+    await RunOrchestrator(graph, writer).run(request, "run-parallel")
+
+    assert max_active == 2
+    started = [
+        e[2]["tool_call_id"]
+        for e in writer.events
+        if e[1] == SSEEventType.TOOL_CALL_STARTED
+    ]
+    completed = [
+        e[2]["tool_call_id"]
+        for e in writer.events
+        if e[1] == SSEEventType.TOOL_CALL_COMPLETED
+    ]
+    assert started == ["call-a", "call-b"]
+    assert completed == ["call-a", "call-b"]
+    types = [e[1] for e in writer.events]
+    assert types.index(SSEEventType.TOOL_CALL_STARTED) < types.index(
+        SSEEventType.TOOL_CALL_COMPLETED
+    )
+    snapshot = await graph.aget_state({"configurable": {"thread_id": str(request.session_id)}})
+    tool_messages = [m for m in snapshot.values["messages"] if m.type == "tool"]
+    assert [m.tool_call_id for m in tool_messages] == ["call-a", "call-b"]
+    assert [json.loads(m.content)["tool"] for m in tool_messages] == ["a", "b"]

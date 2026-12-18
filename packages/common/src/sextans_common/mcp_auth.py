@@ -2,13 +2,14 @@ from __future__ import annotations
 
 import jwt
 from fastmcp.server.auth import AccessToken, TokenVerifier
-from sextans_common import InternalToken
+
+from sextans_common.tokens import InternalToken
 
 
 class InternalJwtVerifier(TokenVerifier):
     """Verifies short-lived internal JWTs issued by the agent runtime."""
 
-    def __init__(self, secret: str, required_scope: str = "mcp:formulation") -> None:
+    def __init__(self, secret: str, required_scope: str = "mcp:compound") -> None:
         super().__init__()
         self._secret = secret
         self._required_scope = required_scope

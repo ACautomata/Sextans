@@ -15,6 +15,7 @@ dependencies = [
     "reportlab>=4,<6",
     "sextans-contracts",
     "sextans-common",
+    "celery>=5.7.0",
 ]
 
 [build-system]

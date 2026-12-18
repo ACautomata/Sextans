@@ -10,6 +10,7 @@ import uvicorn
 from langchain_core.messages import AIMessage, BaseMessage, SystemMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from runtime_app.config import Settings
+from runtime_app.demo import DemoScript
 from runtime_app.graph import ReActGraph
 from runtime_app.handoff.consumer import HandoffConsumer, RuntimeHandoffInitializer
 from runtime_app.handoff.draft import HandoffDraftGraph, HandoffDraftRunner
@@ -152,7 +153,7 @@ def test_settings_and_registry_include_formulation_mcp_and_stage_capabilities(
 
 
 def test_formulation_demo_script_calls_validate_similar_and_knowledge() -> None:
-    turns = RuntimeApplication.formulation_demo_turns()
+    turns = DemoScript.formulation_turns()
     names = [call["name"] for turn in turns if turn.tool_calls for call in turn.tool_calls]
     assert names == ["validate_formulation", "find_similar_formulations", "search_knowledge"]
     validate_args = turns[0].tool_calls[0]["args"]
@@ -320,7 +321,7 @@ async def test_formulation_handoff_initializes_session_and_produces_candidates()
             ),
             secret,
         )
-        model = ScriptedToolModel(turns=RuntimeApplication.formulation_demo_turns())
+        model = ScriptedToolModel(turns=DemoScript.formulation_turns())
         writer = FakeEventWriter()
         graph = ReActGraph(
             model,

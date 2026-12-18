@@ -147,9 +147,22 @@ class HandoffConsumer:
                 await self._redis().xack(HandoffEventStream.key(), self._group, *acked)
         return processed
 
+    async def _reclaim(self, client: Any) -> int:
+        result = await client.xautoclaim(
+            HandoffEventStream.key(),
+            self._group,
+            self._consumer,
+            min_idle_time=self._claim_idle_ms,
+            start_id="0-0",
+            count=50,
+        )
+        entries = result[1] if result else []
+        return await self._process([(HandoffEventStream.key(), entries)])
+
     async def poll_once(self, block_ms: int = 2000) -> int:
         client = self._redis()
         await self._ensure_group(client)
+        reclaimed = await self._reclaim(client)
         response = await client.xreadgroup(
             self._group,
             self._consumer,
@@ -157,7 +170,7 @@ class HandoffConsumer:
             count=50,
             block=block_ms,
         )
-        return await self._process(response)
+        return reclaimed + await self._process(response)
 
     async def aclose(self) -> None:
         if self._client is not None:

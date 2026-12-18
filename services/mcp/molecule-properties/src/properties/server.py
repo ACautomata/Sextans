@@ -5,6 +5,7 @@ from typing import Any
 
 from fastmcp import FastMCP
 from pydantic import ValidationError
+from sextans_common.mcp_auth import InternalJwtVerifier
 from sextans_contracts import (
     ComputePropertiesInput,
     MCPError,
@@ -15,7 +16,6 @@ from sextans_contracts import (
 
 from properties.application.properties.model import InvalidPropertyRequest
 from properties.application.properties.use_case import ComputeProperties, RankCandidates
-from properties.auth import InternalJwtVerifier
 from properties.config import Settings
 
 logger = logging.getLogger(__name__)

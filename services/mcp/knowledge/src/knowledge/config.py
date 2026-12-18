@@ -3,29 +3,11 @@ from __future__ import annotations
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from urllib.parse import urlparse
 
+from sextans_common import DatabaseUrl
 from sextans_llm_provider import ProviderSettings
 
 DEFAULT_DATABASE_URL = "postgresql://mcp_knowledge:mcp_knowledge@localhost:5432/sextans"
-
-
-class DatabaseUrl:
-    """Converts a PostgreSQL URL into a libpq conninfo string for a schema."""
-
-    @staticmethod
-    def conninfo(database_url: str, schema: str = "mcp_knowledge") -> str:
-        parsed = urlparse(database_url)
-        return " ".join(
-            [
-                f"host={parsed.hostname or 'localhost'}",
-                f"port={parsed.port or 5432}",
-                f"dbname={parsed.path.lstrip('/')}",
-                f"user={parsed.username or ''}",
-                f"password={parsed.password or ''}",
-                f"options='-c search_path={schema},public'",
-            ]
-        )
 
 
 @dataclass(frozen=True)
@@ -113,4 +95,4 @@ class Settings:
         )
 
     def conninfo(self) -> str:
-        return DatabaseUrl.conninfo(self.database_url)
+        return DatabaseUrl.conninfo(self.database_url, "mcp_knowledge", include_public=True)

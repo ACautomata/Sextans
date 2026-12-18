@@ -166,3 +166,23 @@ def test_mcp_json_schema_snapshots_match() -> None:
 def test_compound_filters_schema_forbids_unknown_keys() -> None:
     schema = CompoundFilters.model_json_schema()
     assert schema["additionalProperties"] is False
+
+
+def test_mcp_error_envelope_failure_builds_json_ready_envelope() -> None:
+    from sextans_contracts import MCPErrorCode, MCPErrorEnvelope
+
+    envelope = MCPErrorEnvelope.failure(
+        MCPErrorCode.NOT_FOUND,
+        "未找到该化合物",
+        details={"compound_id": "c-1"},
+    )
+    assert envelope == {
+        "ok": False,
+        "error": {
+            "code": "NOT_FOUND",
+            "message": "未找到该化合物",
+            "retryable": False,
+            "details": {"compound_id": "c-1"},
+        },
+    }
+    assert MCPErrorEnvelope.model_validate(envelope).error.code is MCPErrorCode.NOT_FOUND

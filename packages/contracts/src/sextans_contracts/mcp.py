@@ -32,6 +32,24 @@ class MCPErrorEnvelope(BaseModel):
     ok: Literal[False] = False
     error: MCPError
 
+    @classmethod
+    def failure(
+        cls,
+        code: MCPErrorCode,
+        message: str,
+        *,
+        retryable: bool = False,
+        details: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        return cls(
+            error=MCPError(
+                code=code,
+                message=message,
+                retryable=retryable,
+                details=details or {},
+            )
+        ).model_dump(mode="json")
+
 
 class NumericRange(BaseModel):
     model_config = ConfigDict(extra="forbid")

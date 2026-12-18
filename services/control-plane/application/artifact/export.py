@@ -6,6 +6,14 @@ from enum import StrEnum
 from typing import Any, Protocol
 from uuid import UUID
 
+from pydantic import ValidationError
+from sextans_contracts import (
+    BillOfMaterialsItem,
+    ExperimentPlanPayload,
+    ExperimentPlanSection,
+    ExperimentStep,
+)
+
 from application.artifact.model import (
     Artifact,
     ArtifactNotFound,
@@ -15,12 +23,11 @@ from application.artifact.model import (
 )
 from application.artifact.repository import ArtifactRepository
 from application.artifact.storage import ArtifactObjectStore
-from application.audit.model import AuditAction, AuditOutcome
+from application.audit.model import AuditAction
 from application.audit.repository import AuditSink
 from application.identity.model import User
-from application.session.model import SessionForbidden
+from application.session.access import SessionAccessGuard
 from application.session.repository import SessionRepository
-from application.session.use_case import GetSession
 
 EXPERIMENT_PLAN_TYPE = "experiment_plan"
 
@@ -60,30 +67,6 @@ class ExportFormat(StrEnum):
 
 
 @dataclass(frozen=True)
-class PlanSection:
-    title: str
-    content: str
-
-
-@dataclass(frozen=True)
-class PlanStep:
-    order: int
-    title: str
-    description: str
-    duration_min: int | None = None
-
-
-@dataclass(frozen=True)
-class PlanMaterial:
-    name: str
-    role: str = ""
-    ratio: float | None = None
-    amount: float | None = None
-    unit: str = "g"
-    note: str = ""
-
-
-@dataclass(frozen=True)
 class ExperimentPlanDocument:
     """Format-independent view of an experiment_plan artifact used by exporters."""
 
@@ -92,27 +75,48 @@ class ExperimentPlanDocument:
     template_name: str
     template_version: int | None
     objective: str
-    sections: tuple[PlanSection, ...]
-    steps: tuple[PlanStep, ...]
-    materials: tuple[PlanMaterial, ...]
+    sections: tuple[ExperimentPlanSection, ...]
+    steps: tuple[ExperimentStep, ...]
+    materials: tuple[BillOfMaterialsItem, ...]
     evidence_refs: tuple[str, ...]
     created_at: datetime
 
     @classmethod
     def from_artifact(cls, artifact: Artifact) -> ExperimentPlanDocument:
-        payload = artifact.payload if isinstance(artifact.payload, dict) else {}
+        raw = artifact.payload if isinstance(artifact.payload, dict) else {}
+        payload = ExperimentPlanPayload.model_validate(cls._normalized_payload(artifact, raw))
+        version = cls._int(raw.get("template_version"))
         return cls(
             title=artifact.title,
             summary=artifact.summary,
-            template_name=cls._text(payload.get("template_name")),
-            template_version=cls._int(payload.get("template_version")),
-            objective=cls._text(payload.get("objective")),
-            sections=tuple(cls._sections(payload.get("sections"))),
-            steps=tuple(cls._steps(payload.get("steps"))),
-            materials=tuple(cls._materials(payload.get("bill_of_materials"))),
-            evidence_refs=tuple(cls._texts(payload.get("evidence_refs"))),
+            template_name=payload.template_name,
+            template_version=version if version is not None and version >= 1 else None,
+            objective=payload.objective,
+            sections=tuple(payload.sections),
+            steps=tuple(payload.steps),
+            materials=tuple(payload.bill_of_materials),
+            evidence_refs=tuple(payload.evidence_refs),
             created_at=artifact.created_at,
         )
+
+    @classmethod
+    def _normalized_payload(
+        cls, artifact: Artifact, raw: dict[str, Any]
+    ) -> dict[str, Any]:
+        version = cls._int(raw.get("template_version"))
+        params = raw.get("params")
+        return {
+            "template_id": cls._text(raw.get("template_id")),
+            "template_name": cls._text(raw.get("template_name")),
+            "template_version": version if version is not None and version >= 1 else 1,
+            "title": artifact.title,
+            "objective": cls._text(raw.get("objective")),
+            "sections": cls._sections(raw.get("sections")),
+            "steps": cls._steps(raw.get("steps")),
+            "bill_of_materials": cls._materials(raw.get("bill_of_materials")),
+            "params": params if isinstance(params, dict) else {},
+            "evidence_refs": cls._texts(raw.get("evidence_refs")),
+        }
 
     @staticmethod
     def _text(value: Any) -> str:
@@ -137,43 +141,59 @@ class ExperimentPlanDocument:
         return [item for item in value if isinstance(item, dict)]
 
     @classmethod
-    def _sections(cls, value: Any) -> list[PlanSection]:
-        return [
-            PlanSection(
-                title=cls._text(item.get("title")),
-                content=cls._text(item.get("content")),
-            )
-            for item in cls._records(value)
-        ]
+    def _sections(cls, value: Any) -> list[dict[str, Any]]:
+        sections: list[dict[str, Any]] = []
+        for item in cls._records(value):
+            try:
+                section = ExperimentPlanSection.model_validate(
+                    {
+                        "title": cls._text(item.get("title")),
+                        "content": cls._text(item.get("content")),
+                    }
+                )
+            except ValidationError:
+                continue
+            sections.append(section.model_dump())
+        return sections
 
     @classmethod
-    def _steps(cls, value: Any) -> list[PlanStep]:
-        steps: list[PlanStep] = []
+    def _steps(cls, value: Any) -> list[dict[str, Any]]:
+        steps: list[dict[str, Any]] = []
         for index, item in enumerate(cls._records(value), start=1):
-            order = cls._int(item.get("order")) or index
-            steps.append(
-                PlanStep(
-                    order=order,
-                    title=cls._text(item.get("title")),
-                    description=cls._text(item.get("description")),
-                    duration_min=cls._int(item.get("duration_min")),
+            order = cls._int(item.get("order"))
+            try:
+                step = ExperimentStep.model_validate(
+                    {
+                        "order": order if order is not None and order >= 1 else index,
+                        "title": cls._text(item.get("title")),
+                        "description": cls._text(item.get("description")),
+                        "duration_min": cls._int(item.get("duration_min")),
+                    }
                 )
-            )
+            except ValidationError:
+                continue
+            steps.append(step.model_dump())
         return steps
 
     @classmethod
-    def _materials(cls, value: Any) -> list[PlanMaterial]:
-        return [
-            PlanMaterial(
-                name=cls._text(item.get("name")),
-                role=cls._text(item.get("role")),
-                ratio=cls._number(item.get("ratio")),
-                amount=cls._number(item.get("amount")),
-                unit=cls._text(item.get("unit")) or "g",
-                note=cls._text(item.get("note")),
-            )
-            for item in cls._records(value)
-        ]
+    def _materials(cls, value: Any) -> list[dict[str, Any]]:
+        materials: list[dict[str, Any]] = []
+        for item in cls._records(value):
+            try:
+                material = BillOfMaterialsItem.model_validate(
+                    {
+                        "name": cls._text(item.get("name")),
+                        "role": cls._text(item.get("role")),
+                        "ratio": cls._number(item.get("ratio")),
+                        "amount": cls._number(item.get("amount")),
+                        "unit": cls._text(item.get("unit")) or "g",
+                        "note": cls._text(item.get("note")),
+                    }
+                )
+            except ValidationError:
+                continue
+            materials.append(material.model_dump())
+        return materials
 
     @classmethod
     def _texts(cls, value: Any) -> list[str]:
@@ -225,24 +245,16 @@ class ExportArtifact:
         self._store = store
         self._renderers = renderers
         self._audit = audit
+        self._access = SessionAccessGuard(sessions, audit)
 
     def execute(
         self, user: User, session_id: UUID, artifact_id: UUID, fmt: Any
     ) -> tuple[Artifact, ArtifactExport]:
         export_format = ExportFormat.parse(fmt)
-        session = GetSession(self._sessions, self._audit).execute(user, session_id)
-        if not user.can_write_session(session.user_id, session.tenant_id):
-            if self._audit is not None:
-                self._audit.record(
-                    tenant_id=user.tenant_id,
-                    actor_id=user.id,
-                    action=AuditAction.PERMISSION_DENIED,
-                    outcome=AuditOutcome.DENIED,
-                    resource_type="artifact",
-                    resource_id=artifact_id,
-                    detail={"reason": "read_only_role", "role": user.role},
-                )
-            raise SessionForbidden(str(session_id))
+        session = self._access.load(user, session_id)
+        self._access.require_write(
+            user, session, resource_type="artifact", resource_id=artifact_id
+        )
         artifact = self._artifacts.get(session.tenant_id, session.id, artifact_id)
         if artifact is None:
             raise ArtifactNotFound(str(artifact_id))
@@ -298,12 +310,13 @@ class DownloadArtifactExport:
         self._artifacts = artifacts
         self._store = store
         self._audit = audit
+        self._access = SessionAccessGuard(sessions, audit)
 
     def execute(
         self, user: User, session_id: UUID, artifact_id: UUID, fmt: Any
     ) -> tuple[ArtifactExport, bytes]:
         export_format = ExportFormat.parse(fmt)
-        session = GetSession(self._sessions, self._audit).execute(user, session_id)
+        session = self._access.load(user, session_id)
         artifact = self._artifacts.get(session.tenant_id, session.id, artifact_id)
         if artifact is None:
             raise ArtifactNotFound(str(artifact_id))

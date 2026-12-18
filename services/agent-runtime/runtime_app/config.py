@@ -28,6 +28,7 @@ class Settings:
     skills_dir: str = ""
     mcp_knowledge_url: str = "http://localhost:8004/mcp"
     mcp_knowledge_scope: str = "mcp:knowledge"
+    mcp_knowledge_timeout_seconds: float = 15.0
     mcp_formulation_url: str = "http://localhost:8005/mcp"
     mcp_formulation_scope: str = "mcp:formulation"
     mcp_templates_url: str = "http://localhost:8006/mcp"
@@ -81,6 +82,9 @@ class Settings:
             skills_dir=env.get("SKILLS_DIR", ""),
             mcp_knowledge_url=env.get("MCP_KNOWLEDGE_URL", "http://localhost:8004/mcp"),
             mcp_knowledge_scope=env.get("MCP_KNOWLEDGE_SCOPE", "mcp:knowledge"),
+            mcp_knowledge_timeout_seconds=float(
+                env.get("MCP_KNOWLEDGE_TIMEOUT_SECONDS", "15")
+            ),
             mcp_formulation_url=env.get("MCP_FORMULATION_URL", "http://localhost:8005/mcp"),
             mcp_formulation_scope=env.get("MCP_FORMULATION_SCOPE", "mcp:formulation"),
             mcp_templates_url=env.get("MCP_TEMPLATES_URL", "http://localhost:8006/mcp"),

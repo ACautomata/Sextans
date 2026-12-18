@@ -3,29 +3,10 @@ from __future__ import annotations
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass
-from urllib.parse import urlparse
 
-from sextans_common import DEMO_TENANT_ID
+from sextans_common import DEMO_TENANT_ID, DatabaseUrl
 
 DEFAULT_DATABASE_URL = "postgresql://mcp_compound:mcp_compound@localhost:5432/sextans"
-
-
-class DatabaseUrl:
-    """Converts a PostgreSQL URL into a libpq conninfo string for a schema."""
-
-    @staticmethod
-    def conninfo(database_url: str, schema: str = "mcp_compound") -> str:
-        parsed = urlparse(database_url)
-        return " ".join(
-            [
-                f"host={parsed.hostname or 'localhost'}",
-                f"port={parsed.port or 5432}",
-                f"dbname={parsed.path.lstrip('/')}",
-                f"user={parsed.username or ''}",
-                f"password={parsed.password or ''}",
-                f"options='-c search_path={schema}'",
-            ]
-        )
 
 
 @dataclass(frozen=True)
@@ -62,4 +43,4 @@ class Settings:
         )
 
     def conninfo(self) -> str:
-        return DatabaseUrl.conninfo(self.database_url)
+        return DatabaseUrl.conninfo(self.database_url, "mcp_compound")

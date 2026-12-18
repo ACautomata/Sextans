@@ -1,10 +1,10 @@
-export interface User {
-  id: string;
-  tenant_id: string;
-  username: string;
-  display_name: string | null;
-  role: "admin" | "member" | "viewer";
-}
+import type { components } from "./generated";
+
+export * from "./generated";
+
+export type ApiSchemas = components["schemas"];
+export type ApiErrorResponse = ApiSchemas["ErrorResponse"];
+export type User = ApiSchemas["User"];
 
 export type RunState = "idle" | "running" | "interrupted";
 
@@ -108,6 +108,7 @@ export interface HandoffDocument {
   created_at: string;
   confirmed_at: string | null;
   idempotency_key: string | null;
+  schema_version?: string;
 }
 
 export interface HandoffEdits {
@@ -245,7 +246,8 @@ export class ApiClient {
       credentials: "include",
     });
     if (response.status === 204) return undefined as T;
-    const payload = await response.json().catch(() => ({}));
+    const payload = (await response.json().catch(() => ({}))) as Partial<ApiErrorResponse> &
+      Record<string, unknown>;
     if (!response.ok) {
       throw new ApiError(
         response.status,

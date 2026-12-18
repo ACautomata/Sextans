@@ -277,8 +277,10 @@ async def test_initialization_failure_emits_initializing_failed_and_retry_succee
 class FakeAsyncRedis:
     def __init__(self) -> None:
         self.entries: list[tuple[str, dict]] = []
+        self.pending: list[tuple[str, dict]] = []
         self.acked: list[tuple[str, ...]] = []
         self.groups: list[str] = []
+        self.claimed: list[tuple[str, str, str, int]] = []
 
     async def xgroup_create(self, key, group, id="0", mkstream=False):
         self.groups.append(group)
@@ -289,6 +291,13 @@ class FakeAsyncRedis:
         if not entries:
             return []
         return [(next(iter(streams)), entries)]
+
+    async def xautoclaim(
+        self, key, group, consumer, min_idle_time=0, start_id="0-0", count=50
+    ):
+        self.claimed.append((key, group, consumer, min_idle_time))
+        entries, self.pending = self.pending, []
+        return [start_id, entries, []]
 
     async def xack(self, key, group, *ids):
         self.acked.append(ids)
@@ -318,4 +327,38 @@ async def test_handoff_consumer_polls_acks_and_dedupes_by_event_id() -> None:
 
     assert await consumer.poll_once(block_ms=0) == 2
     assert redis.acked == [("1-0", "2-0")]
+    assert initializer.seen == [event.handoff_id]
+
+
+async def test_handoff_consumer_reclaims_idle_pending_entries() -> None:
+    events = FakeEventWriter()
+
+    class RecordingInitializer:
+        def __init__(self) -> None:
+            self.seen: list[str] = []
+
+        async def initialize(self, event: HandoffConfirmedEvent) -> bool:
+            self.seen.append(event.handoff_id)
+            return True
+
+    redis = FakeAsyncRedis()
+    event = make_event()
+    redis.pending.append(("1-0", {"event_id": "evt-pending", "event": event.model_dump_json()}))
+    initializer = RecordingInitializer()
+    consumer = HandoffConsumer(
+        initializer,
+        events,
+        client=redis,
+        group="test-group",
+        claim_idle_ms=1234,
+    )
+
+    assert await consumer.poll_once(block_ms=0) == 1
+    assert redis.claimed == [("handoff:events", "test-group", consumer._consumer, 1234)]
+    assert redis.acked == [("1-0",)]
+    assert initializer.seen == [event.handoff_id]
+
+    # Redelivery of the reclaimed entry is deduplicated by event id.
+    redis.pending.append(("1-0", {"event_id": "evt-pending", "event": event.model_dump_json()}))
+    assert await consumer.poll_once(block_ms=0) == 1
     assert initializer.seen == [event.handoff_id]

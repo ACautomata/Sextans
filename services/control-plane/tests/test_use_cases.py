@@ -305,3 +305,112 @@ def test_record_assistant_message_is_idempotent_by_event_id() -> None:
     assert second.id == first.id
     assert second.seq == first.seq
     assert len(ListMessages(repo).execute(user, session.id)) == 2
+
+
+class RecordingAudit:
+    def __init__(self) -> None:
+        self.entries: list[dict] = []
+
+    def record(self, **kwargs) -> dict:
+        self.entries.append(kwargs)
+        return kwargs
+
+
+def test_session_access_guard_loads_owned_sessions_and_audits_foreign_access() -> None:
+    from application.session.access import SessionAccessGuard
+
+    sessions = InMemorySessions()
+    owner = make_user("member")
+    other = make_user("member", tenant_id=owner.tenant_id)
+    session = Session.create(
+        tenant_id=owner.tenant_id,
+        user_id=owner.id,
+        stage="molecule",
+        title="mine",
+        now=NOW,
+    )
+    sessions.add(session)
+    audit = RecordingAudit()
+    guard = SessionAccessGuard(sessions, audit)
+
+    assert guard.load(owner, session.id).id == session.id
+    assert audit.entries == []
+
+    with pytest.raises(SessionNotFound):
+        guard.load(owner, uuid4())
+
+    with pytest.raises(SessionForbidden):
+        guard.load(other, session.id)
+    assert audit.entries[-1]["action"] == "permission.denied"
+    assert audit.entries[-1]["outcome"] == "denied"
+    assert audit.entries[-1]["resource_type"] == "session"
+    assert audit.entries[-1]["resource_id"] == session.id
+    assert audit.entries[-1]["detail"] == {
+        "reason": "not_session_owner",
+        "role": "member",
+    }
+
+
+def test_session_access_guard_requires_write_role_and_records_resource_override() -> None:
+    from application.session.access import SessionAccessGuard
+
+    sessions = InMemorySessions()
+    owner = make_user("member")
+    viewer = make_user("viewer", tenant_id=owner.tenant_id)
+    session = Session.create(
+        tenant_id=owner.tenant_id,
+        user_id=owner.id,
+        stage="molecule",
+        title="mine",
+        now=NOW,
+    )
+    sessions.add(session)
+    audit = RecordingAudit()
+    guard = SessionAccessGuard(sessions, audit)
+
+    guard.require_write(owner, session)
+    assert audit.entries == []
+
+    artifact_id = uuid4()
+    with pytest.raises(SessionForbidden):
+        guard.require_write(
+            viewer, session, resource_type="artifact", resource_id=artifact_id
+        )
+    assert audit.entries[-1]["resource_type"] == "artifact"
+    assert audit.entries[-1]["resource_id"] == artifact_id
+    assert audit.entries[-1]["detail"] == {"reason": "read_only_role", "role": "viewer"}
+
+
+def test_session_access_guard_without_audit_sink_still_enforces_permissions() -> None:
+    from application.session.access import SessionAccessGuard
+
+    sessions = InMemorySessions()
+    owner = make_user("member")
+    viewer = make_user("viewer", tenant_id=owner.tenant_id)
+    session = Session.create(
+        tenant_id=owner.tenant_id,
+        user_id=owner.id,
+        stage="molecule",
+        title="mine",
+        now=NOW,
+    )
+    sessions.add(session)
+    guard = SessionAccessGuard(sessions)
+    with pytest.raises(SessionForbidden):
+        guard.require_write(viewer, session)
+    with pytest.raises(SessionForbidden):
+        guard.load(make_user("member", tenant_id=owner.tenant_id), session.id)
+
+
+def test_create_session_denial_is_recorded_through_access_guard() -> None:
+    sessions = InMemorySessions()
+    viewer = make_user("viewer")
+    audit = RecordingAudit()
+    with pytest.raises(SessionForbidden):
+        CreateSession(sessions, audit=audit).execute(viewer)
+    assert audit.entries[-1]["action"] == "permission.denied"
+    assert audit.entries[-1]["resource_id"] is None
+    assert audit.entries[-1]["detail"] == {
+        "reason": "role_cannot_create_sessions",
+        "role": "viewer",
+    }

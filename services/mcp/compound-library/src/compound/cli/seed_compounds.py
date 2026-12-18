@@ -5,11 +5,13 @@ import asyncio
 from pathlib import Path
 from uuid import UUID
 
+from sextans_common import DatabaseUrl
+
 from compound.adapter.db.postgres import PostgresCompoundRepository
 from compound.adapter.importers.source import FileCompoundReader
 from compound.application.compound.source import InvalidCompoundSource
 from compound.application.compound.use_case import ImportCompounds
-from compound.config import DatabaseUrl, Settings
+from compound.config import Settings
 
 SEED_FILE = Path(__file__).resolve().parents[1] / "seed" / "compounds.csv"
 
@@ -30,9 +32,8 @@ class SeedCompoundsCommand:
         database_url = args.database_url or settings.database_url
         tenant_id = UUID(args.tenant_id or settings.seed_tenant_id)
         try:
-            output = asyncio.run(
-                self._execute(tenant_id, args.source, DatabaseUrl.conninfo(database_url))
-            )
+            conninfo = DatabaseUrl.conninfo(database_url, "mcp_compound")
+            output = asyncio.run(self._execute(tenant_id, args.source, conninfo))
         except (InvalidCompoundSource, ValueError) as exc:
             print(f"种子数据加载失败：{exc}")
             return 1

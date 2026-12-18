@@ -3,6 +3,7 @@ from __future__ import annotations
 from django.contrib.postgres.fields import ArrayField
 from django.db import models
 from sextans_common import Uuid7
+from sextans_contracts import SCHEMA_VERSION
 
 
 class Session(models.Model):
@@ -221,6 +222,7 @@ class Artifact(models.Model):
 
 class HandoffDocument(models.Model):
     id = models.UUIDField(primary_key=True, default=Uuid7.new, editable=False)
+    schema_version = models.TextField(default=SCHEMA_VERSION)
     tenant_id = models.UUIDField()
     from_session_id = models.UUIDField()
     to_session_id = models.UUIDField(null=True, blank=True)

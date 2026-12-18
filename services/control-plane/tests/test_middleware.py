@@ -262,3 +262,74 @@ def test_sse_endpoint_skips_buffering_and_sets_no_accel_buffering() -> None:
     body = asyncio.run(collect())
     assert "data: " in body
     assert "message.delta" in body
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_authorization_runs_before_rate_limit_for_forbidden_writes() -> None:
+    from adapter.web.middleware import RateLimitMiddleware
+
+    viewer = create_user(role="viewer")
+    client = Client()
+    login_client(client, viewer)
+    calls: list[str] = []
+
+    class RecordingLimiter:
+        def hit(self, rule, key):
+            calls.append(rule.name)
+            raise AssertionError("rate limiter must not run for forbidden requests")
+
+    with patch.object(RateLimitMiddleware, "_get_limiter", return_value=RecordingLimiter()):
+        response = client.post(
+            "/api/sessions",
+            data=json.dumps({"stage": "molecule"}),
+            content_type="application/json",
+        )
+    assert response.status_code == 403
+    assert response.json()["code"] == "FORBIDDEN"
+    assert calls == []
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_authorization_runs_before_rate_limit_for_unauthenticated_requests() -> None:
+    from adapter.web.middleware import RateLimitMiddleware
+
+    calls: list[str] = []
+
+    class RecordingLimiter:
+        def hit(self, rule, key):
+            calls.append(rule.name)
+            raise AssertionError("rate limiter must not run for unauthenticated requests")
+
+    with patch.object(RateLimitMiddleware, "_get_limiter", return_value=RecordingLimiter()):
+        response = Client().get("/api/sessions")
+    assert response.status_code == 401
+    assert calls == []
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_authorized_request_still_reaches_rate_limit_and_view() -> None:
+    from adapter.web.middleware import RateLimitMiddleware
+
+    member = create_user(role="member")
+    client = Client()
+    login_client(client, member)
+    calls: list[str] = []
+
+    class RecordingLimiter:
+        def hit(self, rule, key):
+            calls.append(rule.name)
+
+            class Decision:
+                allowed = True
+                retry_after = 0
+
+            return Decision()
+
+    with patch.object(RateLimitMiddleware, "_get_limiter", return_value=RecordingLimiter()):
+        response = client.post(
+            "/api/sessions",
+            data=json.dumps({"stage": "molecule"}),
+            content_type="application/json",
+        )
+    assert response.status_code == 201
+    assert calls == ["write"]

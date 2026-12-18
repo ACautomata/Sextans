@@ -29,6 +29,9 @@ INSTALLED_APPS = [
 # -> Django built-ins (Security / Common / CSRF / response buffering) -> ExceptionLogging.
 # SessionMiddleware sits between Tenant and Authentication because the domain
 # authentication layer reads the Django session cookie.
+# MetricsMiddleware (after RequestID) and ResponseBufferingMiddleware (with the
+# built-ins) are additive observability layers: they record HTTP metrics and force
+# non-streaming responses to render without changing the spec's security order.
 MIDDLEWARE = [
     "adapter.web.middleware.RequestIDMiddleware",
     "adapter.web.metrics.MetricsMiddleware",
@@ -113,6 +116,7 @@ REST_FRAMEWORK = {
     "DEFAULT_RENDERER_CLASSES": ["rest_framework.renderers.JSONRenderer"],
     "UNAUTHENTICATED_USER": None,
     "EXCEPTION_HANDLER": "adapter.web.errors.api_exception_handler",
+    "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
 }
 
 SPECTACULAR_SETTINGS = {"TITLE": "Sextans Control Plane API", "VERSION": "0.1.0"}
@@ -129,6 +133,22 @@ if not DEBUG and _INTERNAL_JWT_SECRET == "dev-internal-jwt-secret":
     )
 INTERNAL_JWT_SECRET = _INTERNAL_JWT_SECRET
 REDIS_URL = os.environ.get("REDIS_URL", "redis://localhost:6379/0")
+# Celery (Redis broker) runs handoff/background tasks: audit retention purge and
+# periodic outbox flushing. Workers are started with `celery -A config worker`.
+CELERY_BROKER_URL = os.environ.get("CELERY_BROKER_URL", REDIS_URL)
+CELERY_RESULT_BACKEND = os.environ.get("CELERY_RESULT_BACKEND", REDIS_URL)
+CELERY_TASK_ALWAYS_EAGER = os.environ.get("CELERY_TASK_ALWAYS_EAGER", "false").lower() == "true"
+CELERY_TIMEZONE = "UTC"
+CELERY_BEAT_SCHEDULE = {
+    "purge-audit-logs-daily": {
+        "task": "adapter.tasks.purge_audit_logs",
+        "schedule": 86400.0,
+    },
+    "relay-outbox-periodic": {
+        "task": "adapter.tasks.relay_outbox_once",
+        "schedule": 60.0,
+    },
+}
 EVENT_CONSUMER_GROUP = os.environ.get("EVENT_CONSUMER_GROUP", "control-plane")
 EVENT_CLAIM_IDLE_MS = int(os.environ.get("EVENT_CLAIM_IDLE_MS", "60000"))
 HANDOFF_STREAM = os.environ.get("HANDOFF_STREAM", "handoff:events")

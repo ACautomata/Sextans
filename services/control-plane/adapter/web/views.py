@@ -3,7 +3,12 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from uuid import UUID
 
-from application.artifact.export import DownloadArtifactExport, ExportArtifact
+from application.artifact.export import (
+    DownloadArtifactExport,
+    ExportArtifact,
+    ExportFormat,
+    PlanRendererRegistry,
+)
 from application.artifact.use_case import DecideArtifact, ListArtifacts
 from application.audit.model import AUDIT_OUTCOMES, AuditAction, AuditQuery
 from application.audit.use_case import ListAuditLogs
@@ -38,6 +43,8 @@ from application.session.use_case import (
 )
 from django.http import HttpResponse, HttpResponseRedirect, StreamingHttpResponse
 from django.middleware.csrf import get_token, rotate_token
+from drf_spectacular.generators import SchemaGenerator
+from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import extend_schema
 from rest_framework import status
 from rest_framework.permissions import AllowAny, IsAuthenticated
@@ -57,7 +64,8 @@ from adapter.db.repositories import (
     DjangoUserRepository,
 )
 from adapter.events.redis_stream import RedisEventStreamReader
-from adapter.export.registry import DefaultPlanRendererRegistry
+from adapter.export.docx_renderer import DocxPlanRenderer
+from adapter.export.pdf_renderer import PdfPlanRenderer
 from adapter.identity.oidc_client import OidcClientFactory, OidcSettings
 from adapter.runtime.client import HttpAgentRuntimeGateway
 from adapter.storage.minio import MinioArtifactStore
@@ -66,6 +74,36 @@ from adapter.web.auth import CsrfEnforcer
 from adapter.web.errors import ApiErrorResponse
 from adapter.web.health import ReadinessProbe
 from adapter.web.metrics import ControlPlaneMetrics
+from adapter.web.schemas import (
+    ArtifactDecisionRequestSerializer,
+    ArtifactEnvelopeSerializer,
+    ArtifactExportEnvelopeSerializer,
+    ArtifactExportRequestSerializer,
+    ArtifactsEnvelopeSerializer,
+    AuditEntriesEnvelopeSerializer,
+    AuthMeEnvelopeSerializer,
+    CancelledEnvelopeSerializer,
+    CreateSessionRequestSerializer,
+    ErrorResponseSerializer,
+    HandoffConfirmEnvelopeSerializer,
+    HandoffConfirmRequestSerializer,
+    HandoffContextEnvelopeSerializer,
+    HandoffDraftRequestSerializer,
+    HandoffEnvelopeSerializer,
+    HandoffsEnvelopeSerializer,
+    HealthSerializer,
+    InterruptResumeRequestSerializer,
+    LineageEnvelopeSerializer,
+    LoginEnvelopeSerializer,
+    LoginRequestSerializer,
+    MessageEnvelopeSerializer,
+    MessagesEnvelopeSerializer,
+    ReviewModeRequestSerializer,
+    RunIdEnvelopeSerializer,
+    SendMessageRequestSerializer,
+    SessionEnvelopeSerializer,
+    SessionsEnvelopeSerializer,
+)
 from adapter.web.serializers import ApiSerializer
 
 
@@ -74,6 +112,7 @@ class HealthzView(APIView):
     authentication_classes = []
     permission_classes = [AllowAny]
 
+    @extend_schema(responses=HealthSerializer)
     def get(self, request):
         return Response({"status": "ok"})
 
@@ -83,6 +122,7 @@ class ReadyzView(APIView):
     authentication_classes = []
     permission_classes = [AllowAny]
 
+    @extend_schema(responses=HealthSerializer)
     def get(self, request):
         checks = ReadinessProbe.checks()
         healthy = all(v == "ok" for v in checks.values())
@@ -97,6 +137,7 @@ class MetricsView(APIView):
     authentication_classes = []
     permission_classes = [AllowAny]
 
+    @extend_schema(responses={(200, "text/plain"): OpenApiTypes.STR})
     def get(self, request):
         metrics = ControlPlaneMetrics.service()
         return HttpResponse(metrics.render(), content_type=metrics.content_type)
@@ -107,6 +148,7 @@ class AuthMeView(APIView):
     authentication_classes = []
     permission_classes = [AllowAny]
 
+    @extend_schema(responses=AuthMeEnvelopeSerializer)
     def get(self, request):
         get_token(request)  # ensure csrftoken cookie is set for the SPA
         user = getattr(request._request, "user", None)
@@ -118,6 +160,14 @@ class LoginView(APIView):
     authentication_classes = []
     permission_classes = [AllowAny]
 
+    @extend_schema(
+        request=LoginRequestSerializer,
+        responses={
+            200: LoginEnvelopeSerializer,
+            400: ErrorResponseSerializer,
+            429: ErrorResponseSerializer,
+        },
+    )
     def post(self, request):
         CsrfEnforcer.enforce(request)
         username = request.data.get("username")
@@ -141,6 +191,7 @@ class LogoutView(APIView):
     permission_classes = [IsAuthenticated]
     write_roles = ("admin", "member", "viewer")
 
+    @extend_schema(request=None, responses={204: None})
     def post(self, request):
         request_audit = RequestAudit.of(request)
         if request_audit is not None:
@@ -243,10 +294,28 @@ class OidcCallbackView(APIView):
 class SessionListCreateView(APIView):
     permission_classes = [IsAuthenticated]
 
+    @extend_schema(
+        responses={
+            200: SessionsEnvelopeSerializer,
+            401: ErrorResponseSerializer,
+            403: ErrorResponseSerializer,
+            429: ErrorResponseSerializer,
+        }
+    )
     def get(self, request):
         sessions = ListSessions(DjangoSessionRepository()).execute(request.user)
         return Response({"sessions": [ApiSerializer.session(s) for s in sessions]})
 
+    @extend_schema(
+        request=CreateSessionRequestSerializer,
+        responses={
+            201: SessionEnvelopeSerializer,
+            400: ErrorResponseSerializer,
+            401: ErrorResponseSerializer,
+            403: ErrorResponseSerializer,
+            429: ErrorResponseSerializer,
+        },
+    )
     def post(self, request):
         stage = request.data.get("stage", "molecule")
         title = request.data.get("title")
@@ -263,6 +332,7 @@ class SessionListCreateView(APIView):
 class SessionLineageView(APIView):
     permission_classes = [IsAuthenticated]
 
+    @extend_schema(responses=LineageEnvelopeSerializer)
     def get(self, request):
         sessions = GetLineage(DjangoSessionRepository()).execute(request.user)
         return Response({"roots": ApiSerializer.lineage(sessions)})
@@ -271,6 +341,7 @@ class SessionLineageView(APIView):
 class SessionDetailView(APIView):
     permission_classes = [IsAuthenticated]
 
+    @extend_schema(responses=SessionEnvelopeSerializer)
     def get(self, request, session_id: UUID):
         session = GetSession(
             DjangoSessionRepository(), audit=RequestAudit.recorder_of(request)
@@ -281,6 +352,7 @@ class SessionDetailView(APIView):
 class SessionArchiveView(APIView):
     permission_classes = [IsAuthenticated]
 
+    @extend_schema(request=None, responses=SessionEnvelopeSerializer)
     def post(self, request, session_id: UUID):
         session = ArchiveSession(
             DjangoSessionRepository(), audit=RequestAudit.recorder_of(request)
@@ -291,12 +363,14 @@ class SessionArchiveView(APIView):
 class MessageListCreateView(APIView):
     permission_classes = [IsAuthenticated]
 
+    @extend_schema(responses=MessagesEnvelopeSerializer)
     def get(self, request, session_id: UUID):
         messages = ListMessages(
             DjangoSessionRepository(), audit=RequestAudit.recorder_of(request)
         ).execute(request.user, session_id)
         return Response({"messages": [ApiSerializer.message(m) for m in messages]})
 
+    @extend_schema(request=SendMessageRequestSerializer, responses={202: MessageEnvelopeSerializer})
     def post(self, request, session_id: UUID):
         content = request.data.get("content")
         if not isinstance(content, (str, list)):
@@ -320,6 +394,7 @@ class MessageListCreateView(APIView):
 class SessionReviewModeView(APIView):
     permission_classes = [IsAuthenticated]
 
+    @extend_schema(request=ReviewModeRequestSerializer, responses=SessionEnvelopeSerializer)
     def patch(self, request, session_id: UUID):
         mode = request.data.get("mode")
         if not isinstance(mode, str):
@@ -335,6 +410,10 @@ class SessionReviewModeView(APIView):
 class InterruptResumeView(APIView):
     permission_classes = [IsAuthenticated]
 
+    @extend_schema(
+        request=InterruptResumeRequestSerializer,
+        responses={202: RunIdEnvelopeSerializer},
+    )
     def post(self, request, session_id: UUID, interrupt_id: str):
         idempotency_key = request.headers.get("Idempotency-Key")
         if not idempotency_key:
@@ -363,6 +442,7 @@ class InterruptResumeView(APIView):
 class SessionStopView(APIView):
     permission_classes = [IsAuthenticated]
 
+    @extend_schema(request=None, responses={202: CancelledEnvelopeSerializer})
     def post(self, request, session_id: UUID):
         _session, cancelled = StopRun(
             DjangoSessionRepository(),
@@ -375,6 +455,7 @@ class SessionStopView(APIView):
 class SessionEventsView(APIView):
     permission_classes = [IsAuthenticated]
 
+    @extend_schema(responses={(200, "text/event-stream"): OpenApiTypes.STR})
     def get(self, request, session_id: UUID):
         after = request.headers.get("Last-Event-ID") or request.query_params.get("after") or "$"
         use_case = StreamSessionEvents(
@@ -407,6 +488,7 @@ class SessionEventsView(APIView):
 class SessionArtifactListView(APIView):
     permission_classes = [IsAuthenticated]
 
+    @extend_schema(responses=ArtifactsEnvelopeSerializer)
     def get(self, request, session_id: UUID):
         artifacts = ListArtifacts(
             DjangoSessionRepository(),
@@ -419,6 +501,7 @@ class SessionArtifactListView(APIView):
 class SessionArtifactDetailView(APIView):
     permission_classes = [IsAuthenticated]
 
+    @extend_schema(request=ArtifactDecisionRequestSerializer, responses=ArtifactEnvelopeSerializer)
     def patch(self, request, session_id: UUID, artifact_id: UUID):
         action = request.data.get("action")
         payload = request.data.get("payload")
@@ -437,6 +520,10 @@ class SessionArtifactDetailView(APIView):
 class SessionArtifactExportView(APIView):
     permission_classes = [IsAuthenticated]
 
+    @extend_schema(
+        request=ArtifactExportRequestSerializer,
+        responses=ArtifactExportEnvelopeSerializer,
+    )
     def post(self, request, session_id: UUID, artifact_id: UUID):
         export_format = request.data.get("format")
         if not isinstance(export_format, str):
@@ -447,7 +534,9 @@ class SessionArtifactExportView(APIView):
             DjangoSessionRepository(),
             DjangoArtifactRepository(),
             MinioArtifactStore.from_settings(),
-            DefaultPlanRendererRegistry.build(),
+            PlanRendererRegistry(
+                {ExportFormat.DOCX: DocxPlanRenderer(), ExportFormat.PDF: PdfPlanRenderer()}
+            ),
             audit=RequestAudit.recorder_of(request),
         ).execute(request.user, session_id, artifact_id, export_format)
         return Response(
@@ -461,6 +550,7 @@ class SessionArtifactExportView(APIView):
 class SessionArtifactExportDownloadView(APIView):
     permission_classes = [IsAuthenticated]
 
+    @extend_schema(responses={(200, "application/octet-stream"): OpenApiTypes.BINARY})
     def get(self, request, session_id: UUID, artifact_id: UUID, export_format: str):
         export, data = DownloadArtifactExport(
             DjangoSessionRepository(),
@@ -477,6 +567,10 @@ class SessionArtifactExportDownloadView(APIView):
 class SessionHandoffDraftView(APIView):
     permission_classes = [IsAuthenticated]
 
+    @extend_schema(
+        request=HandoffDraftRequestSerializer,
+        responses={201: HandoffEnvelopeSerializer},
+    )
     def post(self, request, session_id: UUID):
         instruction = request.data.get("instruction", "")
         if not isinstance(instruction, str):
@@ -500,6 +594,7 @@ class SessionHandoffDraftView(APIView):
 class SessionHandoffListView(APIView):
     permission_classes = [IsAuthenticated]
 
+    @extend_schema(responses=HandoffsEnvelopeSerializer)
     def get(self, request, session_id: UUID):
         outgoing, incoming = ListHandoffs(
             DjangoSessionRepository(),
@@ -517,6 +612,10 @@ class SessionHandoffListView(APIView):
 class HandoffConfirmView(APIView):
     permission_classes = [IsAuthenticated]
 
+    @extend_schema(
+        request=HandoffConfirmRequestSerializer,
+        responses=HandoffConfirmEnvelopeSerializer,
+    )
     def post(self, request, session_id: UUID, handoff_id: UUID):
         idempotency_key = request.headers.get("Idempotency-Key")
         if not idempotency_key:
@@ -568,6 +667,7 @@ class HandoffConfirmView(APIView):
 class SessionHandoffRetryView(APIView):
     permission_classes = [IsAuthenticated]
 
+    @extend_schema(request=None, responses={202: SessionEnvelopeSerializer})
     def post(self, request, session_id: UUID):
         session = RetryHandoffInitialization(
             DjangoSessionRepository(),
@@ -583,6 +683,7 @@ class SessionHandoffRetryView(APIView):
 class SessionHandoffContextView(APIView):
     permission_classes = [IsAuthenticated]
 
+    @extend_schema(responses=HandoffContextEnvelopeSerializer)
     def get(self, request, session_id: UUID):
         handoff, artifacts = GetHandoffContext(
             DjangoSessionRepository(),
@@ -601,6 +702,7 @@ class SessionHandoffContextView(APIView):
 class SessionReferencedArtifactView(APIView):
     permission_classes = [IsAuthenticated]
 
+    @extend_schema(responses=ArtifactEnvelopeSerializer)
     def get(self, request, session_id: UUID, artifact_id: UUID):
         artifact = GetHandoffContext(
             DjangoSessionRepository(),
@@ -615,6 +717,7 @@ class AdminAuditLogListView(APIView):
     permission_classes = [IsAuthenticated]
     required_roles = ("admin",)
 
+    @extend_schema(responses=AuditEntriesEnvelopeSerializer)
     def get(self, request):
         params = request.query_params
         resource_id_raw = params.get("resource_id")
@@ -666,7 +769,5 @@ class OpenAPIView(APIView):
     permission_classes = [AllowAny]
 
     def get(self, request):
-        from drf_spectacular.generators import SchemaGenerator
-
         schema = SchemaGenerator().get_schema(request=request, public=True)
         return Response(schema)

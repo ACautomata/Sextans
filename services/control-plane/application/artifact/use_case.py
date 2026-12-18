@@ -11,12 +11,12 @@ from application.artifact.model import (
     InvalidArtifactInput,
 )
 from application.artifact.repository import ArtifactRepository
-from application.audit.model import AuditAction, AuditOutcome
+from application.audit.model import AuditAction
 from application.audit.repository import AuditSink
 from application.identity.model import User
-from application.session.model import SessionForbidden, SessionNotWritable
+from application.session.access import SessionAccessGuard
+from application.session.model import SessionNotWritable
 from application.session.repository import SessionRepository
-from application.session.use_case import GetSession
 
 
 class RecordArtifact:
@@ -64,9 +64,10 @@ class ListArtifacts:
         self._sessions = sessions
         self._artifacts = artifacts
         self._audit = audit
+        self._access = SessionAccessGuard(sessions, audit)
 
     def execute(self, user: User, session_id: UUID) -> list[Artifact]:
-        session = GetSession(self._sessions, self._audit).execute(user, session_id)
+        session = self._access.load(user, session_id)
         return self._artifacts.list_for_session(session.tenant_id, session.id)
 
 
@@ -88,6 +89,7 @@ class DecideArtifact:
         self._sessions = sessions
         self._artifacts = artifacts
         self._audit = audit
+        self._access = SessionAccessGuard(sessions, audit)
 
     def execute(
         self,
@@ -99,19 +101,10 @@ class DecideArtifact:
     ) -> Artifact:
         if action not in ARTIFACT_ACTIONS:
             raise InvalidArtifactInput(f"unknown artifact action: {action}")
-        session = GetSession(self._sessions, self._audit).execute(user, session_id)
-        if not user.can_write_session(session.user_id, session.tenant_id):
-            if self._audit is not None:
-                self._audit.record(
-                    tenant_id=user.tenant_id,
-                    actor_id=user.id,
-                    action=AuditAction.PERMISSION_DENIED,
-                    outcome=AuditOutcome.DENIED,
-                    resource_type="artifact",
-                    resource_id=artifact_id,
-                    detail={"reason": "read_only_role", "role": user.role},
-                )
-            raise SessionForbidden(str(session_id))
+        session = self._access.load(user, session_id)
+        self._access.require_write(
+            user, session, resource_type="artifact", resource_id=artifact_id
+        )
         if not session.accepts_messages:
             raise SessionNotWritable(f"session status is {session.status}")
         artifact = self._artifacts.get(session.tenant_id, session.id, artifact_id)

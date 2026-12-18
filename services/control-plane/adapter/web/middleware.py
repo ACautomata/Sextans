@@ -11,6 +11,7 @@ from application.audit.use_case import AuditRecorder
 from application.ratelimit.model import RateLimitRule
 from django.conf import settings
 from django.http import JsonResponse
+from django.urls import Resolver404, resolve
 from sextans_common import LogContext, Uuid7
 from sextans_contracts import ErrorCode
 
@@ -140,17 +141,25 @@ class SessionAuthMiddleware:
 
 
 class AuthorizationMiddleware:
-    """Layer 4: RBAC checks driven by declarative attributes on views."""
+    """Layer 4: RBAC checks driven by declarative attributes on views.
+
+    Runs in ``__call__`` (before RateLimitMiddleware and Django built-ins) so a
+    forbidden request is rejected without consuming rate-limit budget or reaching
+    CSRF/view processing.
+    """
 
     def __init__(self, get_response) -> None:
         self.get_response = get_response
         self._audit = AuditRecorder(DjangoAuditRepository())
 
     def __call__(self, request):
+        denied = self._authorize(request)
+        if denied is not None:
+            return denied
         return self.get_response(request)
 
-    def process_view(self, request, view_func, view_args, view_kwargs):
-        view_class = getattr(view_func, "cls", None) or getattr(view_func, "view_class", None)
+    def _authorize(self, request):
+        view_class = self._view_class(request)
         if view_class is None or getattr(view_class, "anonymous_allowed", False):
             return None
         user = getattr(request, "user", None)
@@ -171,6 +180,15 @@ class AuthorizationMiddleware:
             if user.role not in write_roles:
                 return self._deny(request, user, "read_only_role")
         return None
+
+    @staticmethod
+    def _view_class(request):
+        try:
+            match = resolve(request.path_info)
+        except Resolver404:
+            return None
+        view_func = match.func
+        return getattr(view_func, "cls", None) or getattr(view_func, "view_class", None)
 
     def _deny(self, request, user, reason: str) -> JsonResponse:
         metadata = RequestMetadata.from_request(request)

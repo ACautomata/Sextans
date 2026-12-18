@@ -6,6 +6,7 @@ from uuid import UUID
 
 from fastmcp import FastMCP
 from fastmcp.server.dependencies import get_access_token
+from sextans_common.mcp_auth import InternalJwtVerifier
 from sextans_contracts import MCPError, MCPErrorCode, MCPErrorEnvelope
 
 from knowledge.application.knowledge.model import (
@@ -19,7 +20,6 @@ from knowledge.application.knowledge.use_case import (
     ListCorpora,
     SearchKnowledge,
 )
-from knowledge.auth import InternalJwtVerifier
 from knowledge.config import Settings
 
 logger = logging.getLogger(__name__)

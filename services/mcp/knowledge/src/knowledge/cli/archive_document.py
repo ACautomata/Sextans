@@ -4,10 +4,12 @@ import argparse
 import asyncio
 from uuid import UUID
 
+from sextans_common import DatabaseUrl
+
 from knowledge.adapter.db.postgres import PostgresKnowledgeRepository
 from knowledge.application.knowledge.ingest import ArchiveDocument
 from knowledge.application.knowledge.model import InvalidKnowledgeSource
-from knowledge.config import DatabaseUrl, Settings
+from knowledge.config import Settings
 
 
 class ArchiveDocumentCommand:
@@ -36,7 +38,7 @@ class ArchiveDocumentCommand:
                     args.document_id,
                     args.identifier,
                     args.corpus,
-                    DatabaseUrl.conninfo(database_url),
+                    DatabaseUrl.conninfo(database_url, "mcp_knowledge", include_public=True),
                 )
             )
         except (InvalidKnowledgeSource, ValueError) as exc:

@@ -13,6 +13,7 @@ help:
     @echo "coverage      - pytest with core-module coverage gate (>= 70%)"
     @echo "migrate       - make Django migrations"
     @echo "schemas       - export contracts JSON Schema snapshots"
+    @echo "api-client    - regenerate packages/api-client from control-plane OpenAPI"
     @echo "evals         - validate datasets and run offline evaluation (provider={{provider}})"
     @echo "evals-validate - validate eval datasets schema and counts"
     @echo "evals-publish - upload eval reports to GitHub Release (tag required)"
@@ -44,6 +45,12 @@ migrate:
 
 schemas:
     uv run python scripts/export_schemas.py
+
+api-client:
+    uv run python scripts/generate_api_client.py
+
+api-client-check:
+    uv run python scripts/generate_api_client.py --check
 
 evals-validate:
     uv run sextans-evals validate

@@ -2,9 +2,10 @@ from __future__ import annotations
 
 from io import BytesIO
 
-from application.artifact.export import ExperimentPlanDocument, PlanMaterial
+from application.artifact.export import ExperimentPlanDocument
 from docx import Document
 from docx.shared import Pt
+from sextans_contracts import BillOfMaterialsItem
 
 
 class DocxPlanRenderer:
@@ -78,14 +79,14 @@ class DocxPlanRenderer:
             style.font.size = Pt(10.5)
 
     @staticmethod
-    def _ratio(material: PlanMaterial) -> str:
+    def _ratio(material: BillOfMaterialsItem) -> str:
         if material.ratio is None:
             return ""
         rounded = round(material.ratio * 1000) / 10
         return f"{rounded:g}%"
 
     @staticmethod
-    def _amount(material: PlanMaterial) -> str:
+    def _amount(material: BillOfMaterialsItem) -> str:
         if material.amount is None:
             return ""
         return f"{material.amount:g}"

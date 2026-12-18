@@ -186,8 +186,16 @@ def test_handoff_draft_rejects_final_stage_max_depth_and_viewer() -> None:
     tenant = create_tenant()
     member = create_user("member", tenant)
     viewer = create_user("viewer", tenant)
-    material = create_session_row(member, stage="material", depth=2)
-    deep = create_session_row(member, stage="formulation", depth=3)
+    root = create_session_row(member, stage="molecule", depth=0)
+    child = create_session_row(
+        member, stage="formulation", depth=1, parent_session_id=root.id
+    )
+    material = create_session_row(
+        member, stage="material", depth=2, parent_session_id=child.id
+    )
+    deep = create_session_row(
+        member, stage="formulation", depth=3, parent_session_id=material.id
+    )
     client = Client()
     login_client(client, member)
 
@@ -605,3 +613,30 @@ def test_consumer_marks_initializing_failed_and_activates_on_first_status() -> N
     row.refresh_from_db(using="session")
     assert row.run_state == "idle"
     assert row.status == "active"
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_handoff_document_persists_schema_version() -> None:
+    from adapter.db.session.models import HandoffDocument as HandoffDocumentRow
+
+    tenant = create_tenant()
+    member = create_user("member", tenant)
+    session = create_session_row(member)
+    client = Client()
+    login_client(client, member)
+
+    handoff = create_draft_via_api(client, session, [], "交接说明")
+    assert handoff["schema_version"] == "1"
+    row = HandoffDocumentRow.objects.using("session").get(id=handoff["handoff_id"])
+    assert row.schema_version == "1"
+
+    confirmed = post_json(
+        client,
+        f"/api/sessions/{session.id}/handoffs/{handoff['handoff_id']}/confirm",
+        {},
+        HTTP_IDEMPOTENCY_KEY="schema-version-1",
+    )
+    assert confirmed.status_code == 200, confirmed.content
+    assert confirmed.json()["handoff"]["schema_version"] == "1"
+    row.refresh_from_db(using="session")
+    assert row.schema_version == "1"

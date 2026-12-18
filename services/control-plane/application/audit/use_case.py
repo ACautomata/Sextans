@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
@@ -113,3 +113,16 @@ class ListAuditLogs:
             limit=limit,
             offset=offset,
         )
+
+
+class PurgeAuditLogs:
+    """Delete audit entries older than the retention window through the controlled purge path."""
+
+    def __init__(self, repository: AuditRepository) -> None:
+        self._repository = repository
+
+    def execute(self, retention_days: int, now: datetime | None = None) -> int:
+        if retention_days <= 0:
+            raise ValueError("retention_days must be positive")
+        cutoff = (now or datetime.now(UTC)) - timedelta(days=retention_days)
+        return self._repository.purge_before(cutoff)

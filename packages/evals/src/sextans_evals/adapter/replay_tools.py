@@ -9,7 +9,6 @@ from sextans_contracts import (
     SCHEMA_VERSION,
     ArtifactCard,
     ArtifactType,
-    MCPError,
     MCPErrorCode,
     MCPErrorEnvelope,
 )
@@ -25,6 +24,14 @@ ROLE_LABELS = {
 }
 
 
+class ReplayFixtureLoader:
+    """Loads the JSON fixtures shared by the offline MCP replay tools."""
+
+    @staticmethod
+    def load(path: Path) -> dict[str, Any]:
+        return json.loads(path.read_text(encoding="utf-8"))
+
+
 class ReplayKnowledgeBase:
     """Deterministic in-memory knowledge base backed by the replay corpus fixture."""
 
@@ -34,7 +41,7 @@ class ReplayKnowledgeBase:
 
     @classmethod
     def from_file(cls, path: Path) -> ReplayKnowledgeBase:
-        return cls(json.loads(path.read_text(encoding="utf-8")))
+        return cls(ReplayFixtureLoader.load(path))
 
     def list_corpora(self, args: dict[str, Any]) -> dict[str, Any]:
         return {
@@ -48,7 +55,7 @@ class ReplayKnowledgeBase:
     def search_knowledge(self, args: dict[str, Any]) -> dict[str, Any]:
         query = str(args.get("query") or "").strip()
         if not query:
-            return self._error(MCPErrorCode.INVALID_INPUT, "query 不能为空")
+            return MCPErrorEnvelope.failure(MCPErrorCode.INVALID_INPUT, "query 不能为空")
         corpus_ids = args.get("corpus_ids")
         source_types = args.get("source_types")
         top_k = int(args.get("top_k") or 8)
@@ -101,7 +108,7 @@ class ReplayKnowledgeBase:
     def fetch_passage(self, args: dict[str, Any]) -> dict[str, Any]:
         passage_id = str(args.get("passage_id") or "").strip()
         if not passage_id:
-            return self._error(MCPErrorCode.INVALID_INPUT, "passage_id 不能为空")
+            return MCPErrorEnvelope.failure(MCPErrorCode.INVALID_INPUT, "passage_id 不能为空")
         for passage in self._passages:
             if passage["passage_id"] == passage_id:
                 return {
@@ -124,15 +131,10 @@ class ReplayKnowledgeBase:
                     },
                     "summary": f"已读取片段 {passage_id}",
                 }
-        return self._error(
+        return MCPErrorEnvelope.failure(
             MCPErrorCode.NOT_FOUND, "未找到该文献片段", details={"passage_id": passage_id}
         )
 
-    @staticmethod
-    def _error(code: MCPErrorCode, message: str, *, details: dict[str, Any] | None = None):
-        return MCPErrorEnvelope(
-            error=MCPError(code=code, message=message, retryable=False, details=details or {})
-        ).model_dump(mode="json")
 
 
 class ReplayCompoundLibrary:
@@ -143,12 +145,12 @@ class ReplayCompoundLibrary:
 
     @classmethod
     def from_file(cls, path: Path) -> ReplayCompoundLibrary:
-        return cls(json.loads(path.read_text(encoding="utf-8")))
+        return cls(ReplayFixtureLoader.load(path))
 
     def search_compounds(self, args: dict[str, Any]) -> dict[str, Any]:
         query = str(args.get("query") or "").strip()
         if not query:
-            return self._error(MCPErrorCode.INVALID_INPUT, "query 不能为空")
+            return MCPErrorEnvelope.failure(MCPErrorCode.INVALID_INPUT, "query 不能为空")
         top_k = int(args.get("top_k") or 10)
         lowered = query.lower()
         matches = [item for item in self._compounds if self._matches(item, lowered)]
@@ -167,7 +169,7 @@ class ReplayCompoundLibrary:
     def get_compound(self, args: dict[str, Any]) -> dict[str, Any]:
         compound_id = str(args.get("compound_id") or "").strip()
         if not compound_id:
-            return self._error(MCPErrorCode.INVALID_INPUT, "compound_id 不能为空")
+            return MCPErrorEnvelope.failure(MCPErrorCode.INVALID_INPUT, "compound_id 不能为空")
         for item in self._compounds:
             if item["compound_id"] == compound_id:
                 return {
@@ -176,7 +178,7 @@ class ReplayCompoundLibrary:
                     "compound": self._record(item),
                     "summary": f"已读取化合物 {item['name']}",
                 }
-        return self._error(
+        return MCPErrorEnvelope.failure(
             MCPErrorCode.NOT_FOUND, "未找到该化合物", details={"compound_id": compound_id}
         )
 
@@ -184,9 +186,9 @@ class ReplayCompoundLibrary:
         smiles_list = args.get("smiles")
         properties = args.get("properties")
         if not isinstance(smiles_list, list) or not smiles_list:
-            return self._error(MCPErrorCode.INVALID_INPUT, "smiles 不能为空")
+            return MCPErrorEnvelope.failure(MCPErrorCode.INVALID_INPUT, "smiles 不能为空")
         if not isinstance(properties, list) or not properties:
-            return self._error(MCPErrorCode.INVALID_INPUT, "properties 不能为空")
+            return MCPErrorEnvelope.failure(MCPErrorCode.INVALID_INPUT, "properties 不能为空")
         requested = [PROPERTY_ALIASES.get(str(name), str(name)) for name in properties]
         results: list[dict[str, Any]] = []
         valid_count = 0
@@ -232,9 +234,9 @@ class ReplayCompoundLibrary:
         candidates = args.get("candidates")
         criteria = args.get("criteria")
         if not isinstance(candidates, list) or not candidates:
-            return self._error(MCPErrorCode.INVALID_INPUT, "candidates 不能为空")
+            return MCPErrorEnvelope.failure(MCPErrorCode.INVALID_INPUT, "candidates 不能为空")
         if not isinstance(criteria, dict) or not isinstance(criteria.get("weights"), dict):
-            return self._error(MCPErrorCode.INVALID_INPUT, "criteria.weights 不能为空")
+            return MCPErrorEnvelope.failure(MCPErrorCode.INVALID_INPUT, "criteria.weights 不能为空")
         weights = {
             PROPERTY_ALIASES.get(str(key), str(key)): float(value)
             for key, value in criteria["weights"].items()
@@ -361,11 +363,6 @@ class ReplayCompoundLibrary:
                 return f"{key} 高于上限 {maximum}"
         return None
 
-    @staticmethod
-    def _error(code: MCPErrorCode, message: str, *, details: dict[str, Any] | None = None):
-        return MCPErrorEnvelope(
-            error=MCPError(code=code, message=message, retryable=False, details=details or {})
-        ).model_dump(mode="json")
 
 
 class ReplayFormulationRules:
@@ -376,12 +373,12 @@ class ReplayFormulationRules:
 
     @classmethod
     def from_file(cls, path: Path) -> ReplayFormulationRules:
-        return cls(json.loads(path.read_text(encoding="utf-8")))
+        return cls(ReplayFixtureLoader.load(path))
 
     def validate_formulation(self, args: dict[str, Any]) -> dict[str, Any]:
         components = args.get("components")
         if not isinstance(components, list) or not components:
-            return self._error(MCPErrorCode.INVALID_INPUT, "components 不能为空")
+            return MCPErrorEnvelope.failure(MCPErrorCode.INVALID_INPUT, "components 不能为空")
         process_params = args.get("process_params") or {}
         name = str(args.get("name") or "候选配方")
         findings = self._findings(components, process_params)
@@ -432,11 +429,11 @@ class ReplayFormulationRules:
     def find_similar_formulations(self, args: dict[str, Any]) -> dict[str, Any]:
         spec = args.get("spec")
         if not isinstance(spec, dict):
-            return self._error(MCPErrorCode.INVALID_INPUT, "spec 必须为对象")
+            return MCPErrorEnvelope.failure(MCPErrorCode.INVALID_INPUT, "spec 必须为对象")
         components = spec.get("components") or []
         process_params = spec.get("process_params") or {}
         if not components and not process_params:
-            return self._error(
+            return MCPErrorEnvelope.failure(
                 MCPErrorCode.INVALID_INPUT, "spec 至少需要包含 components 或 process_params"
             )
         names = {str(item.get("name")) for item in components if isinstance(item, dict)}
@@ -629,11 +626,6 @@ class ReplayFormulationRules:
             "message": message,
         }
 
-    @staticmethod
-    def _error(code: MCPErrorCode, message: str, *, details: dict[str, Any] | None = None):
-        return MCPErrorEnvelope(
-            error=MCPError(code=code, message=message, retryable=False, details=details or {})
-        ).model_dump(mode="json")
 
 
 class ReplayTemplateLibrary:
@@ -644,7 +636,7 @@ class ReplayTemplateLibrary:
 
     @classmethod
     def from_file(cls, path: Path) -> ReplayTemplateLibrary:
-        return cls(json.loads(path.read_text(encoding="utf-8")))
+        return cls(ReplayFixtureLoader.load(path))
 
     def list_templates(self, args: dict[str, Any]) -> dict[str, Any]:
         items = [
@@ -669,19 +661,21 @@ class ReplayTemplateLibrary:
         template_ref = str(args.get("template_id") or "").strip()
         params = args.get("params")
         if not template_ref:
-            return self._error(MCPErrorCode.INVALID_INPUT, "template_id 不能为空")
+            return MCPErrorEnvelope.failure(MCPErrorCode.INVALID_INPUT, "template_id 不能为空")
         if not isinstance(params, dict):
-            return self._error(MCPErrorCode.INVALID_INPUT, "params 必须为对象")
+            return MCPErrorEnvelope.failure(MCPErrorCode.INVALID_INPUT, "params 必须为对象")
         template = self._resolve(template_ref)
         if template is None:
-            return self._error(
+            return MCPErrorEnvelope.failure(
                 MCPErrorCode.NOT_FOUND,
                 "未找到该实验模板",
                 details={"template_id": template_ref},
             )
         formulation_name = params.get("formulation_name")
         if not isinstance(formulation_name, str) or not formulation_name.strip():
-            return self._error(MCPErrorCode.INVALID_INPUT, "缺少必填参数 formulation_name")
+            return MCPErrorEnvelope.failure(
+                MCPErrorCode.INVALID_INPUT, "缺少必填参数 formulation_name"
+            )
         defaults = {
             parameter["name"]: parameter.get("default") for parameter in template["parameters"]
         }
@@ -809,11 +803,6 @@ class ReplayTemplateLibrary:
             rendered = rendered.replace("{{ " + key + " }}", str(value))
         return rendered
 
-    @staticmethod
-    def _error(code: MCPErrorCode, message: str, *, details: dict[str, Any] | None = None):
-        return MCPErrorEnvelope(
-            error=MCPError(code=code, message=message, retryable=False, details=details or {})
-        ).model_dump(mode="json")
 
 
 class ReplayToolSet:

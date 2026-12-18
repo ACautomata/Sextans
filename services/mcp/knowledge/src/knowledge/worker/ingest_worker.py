@@ -7,7 +7,7 @@ import os
 import time
 from datetime import UTC, datetime, timedelta
 
-from sextans_common import HealthEndpoint, HealthProbe, LoggingSetup, ServiceMetrics
+from sextans_common import DatabaseUrl, HealthEndpoint, HealthProbe, LoggingSetup, ServiceMetrics
 from sextans_llm_provider import LLMProvider, ModelPurpose
 
 from knowledge.adapter.db.postgres import PostgresKnowledgeRepository
@@ -20,7 +20,7 @@ from knowledge.application.knowledge.ingest import IngestDocument
 from knowledge.application.knowledge.object_store import ObjectStore
 from knowledge.application.knowledge.parser import ParserRegistry
 from knowledge.application.knowledge.repository import KnowledgeRepository
-from knowledge.config import DatabaseUrl, Settings
+from knowledge.config import Settings
 
 logger = logging.getLogger(__name__)
 PURGE_INTERVAL_SECONDS = 3600.0
@@ -150,7 +150,7 @@ class IngestWorkerCommand:
                 settings,
                 args.once,
                 args.poll_interval,
-                DatabaseUrl.conninfo(database_url),
+                DatabaseUrl.conninfo(database_url, "mcp_knowledge", include_public=True),
                 args.health_port,
             )
         )

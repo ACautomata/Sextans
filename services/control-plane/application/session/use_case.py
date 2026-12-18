@@ -15,9 +15,10 @@ from sextans_contracts import (
     SSEEvent,
 )
 
-from application.audit.model import AuditAction, AuditOutcome
+from application.audit.model import AuditAction
 from application.audit.repository import AuditSink
 from application.identity.model import User
+from application.session.access import SessionAccessGuard
 from application.session.model import (
     REVIEW_MODES,
     RUN_STATES,
@@ -40,10 +41,16 @@ class CreateSession:
     def __init__(self, sessions: SessionRepository, audit: AuditSink | None = None) -> None:
         self._sessions = sessions
         self._audit = audit
+        self._access = SessionAccessGuard(sessions, audit)
 
     def execute(self, user: User, *, stage: str = "molecule", title: str | None = None) -> Session:
         if not user.can_create_session():
-            self._record_denied(user, None, "role_cannot_create_sessions")
+            self._access.record_denied(
+                user,
+                resource_type="session",
+                resource_id=None,
+                reason="role_cannot_create_sessions",
+            )
             raise SessionForbidden("role cannot create sessions")
         session = Session.create(
             tenant_id=user.tenant_id,
@@ -63,19 +70,6 @@ class CreateSession:
                 detail={"stage": session.stage, "depth": session.depth},
             )
         return session
-
-    def _record_denied(self, user: User, session_id: UUID | None, reason: str) -> None:
-        if self._audit is None:
-            return
-        self._audit.record(
-            tenant_id=user.tenant_id,
-            actor_id=user.id,
-            action=AuditAction.PERMISSION_DENIED,
-            outcome=AuditOutcome.DENIED,
-            resource_type="session",
-            resource_id=session_id,
-            detail={"reason": reason, "role": user.role},
-        )
 
 
 class ListSessions:
@@ -102,26 +96,10 @@ class GetLineage:
 
 class GetSession:
     def __init__(self, sessions: SessionRepository, audit: AuditSink | None = None) -> None:
-        self._sessions = sessions
-        self._audit = audit
+        self._access = SessionAccessGuard(sessions, audit)
 
     def execute(self, user: User, session_id: UUID) -> Session:
-        session = self._sessions.get(user.tenant_id, session_id)
-        if session is None:
-            raise SessionNotFound(str(session_id))
-        if not user.can_access_session(session.user_id, session.tenant_id):
-            if self._audit is not None:
-                self._audit.record(
-                    tenant_id=user.tenant_id,
-                    actor_id=user.id,
-                    action=AuditAction.PERMISSION_DENIED,
-                    outcome=AuditOutcome.DENIED,
-                    resource_type="session",
-                    resource_id=session_id,
-                    detail={"reason": "not_session_owner", "role": user.role},
-                )
-            raise SessionForbidden(str(session_id))
-        return session
+        return self._access.load(user, session_id)
 
 
 class ListMessages:
@@ -146,6 +124,7 @@ class SendMessage:
         self._sessions = sessions
         self._runtime = runtime
         self._audit = audit
+        self._access = SessionAccessGuard(sessions, audit)
 
     def execute(
         self,
@@ -154,19 +133,8 @@ class SendMessage:
         content: str | list[dict],
         request_id: str,
     ) -> tuple[Message, str]:
-        session = GetSession(self._sessions, self._audit).execute(user, session_id)
-        if not user.can_write_session(session.user_id, session.tenant_id):
-            if self._audit is not None:
-                self._audit.record(
-                    tenant_id=user.tenant_id,
-                    actor_id=user.id,
-                    action=AuditAction.PERMISSION_DENIED,
-                    outcome=AuditOutcome.DENIED,
-                    resource_type="session",
-                    resource_id=session_id,
-                    detail={"reason": "read_only_role", "role": user.role},
-                )
-            raise SessionForbidden(str(session_id))
+        session = self._access.load(user, session_id)
+        self._access.require_write(user, session)
         if not session.accepts_messages:
             raise SessionNotWritable(f"session status is {session.status}")
         blocks = Message.normalize_content(content)
@@ -213,21 +181,11 @@ class ArchiveSession:
     def __init__(self, sessions: SessionRepository, audit: AuditSink | None = None) -> None:
         self._sessions = sessions
         self._audit = audit
+        self._access = SessionAccessGuard(sessions, audit)
 
     def execute(self, user: User, session_id: UUID) -> Session:
-        session = GetSession(self._sessions, self._audit).execute(user, session_id)
-        if not user.can_write_session(session.user_id, session.tenant_id):
-            if self._audit is not None:
-                self._audit.record(
-                    tenant_id=user.tenant_id,
-                    actor_id=user.id,
-                    action=AuditAction.PERMISSION_DENIED,
-                    outcome=AuditOutcome.DENIED,
-                    resource_type="session",
-                    resource_id=session_id,
-                    detail={"reason": "read_only_role", "role": user.role},
-                )
-            raise SessionForbidden(str(session_id))
+        session = self._access.load(user, session_id)
+        self._access.require_write(user, session)
         if session.status == "archived":
             return session
         archived = self._sessions.archive(session.tenant_id, session.id, datetime.now(UTC))
@@ -335,13 +293,13 @@ class RecordSkillActivation:
 class SetReviewMode:
     def __init__(self, sessions: SessionRepository) -> None:
         self._sessions = sessions
+        self._access = SessionAccessGuard(sessions)
 
     def execute(self, user: User, session_id: UUID, mode: str) -> Session:
         if mode not in REVIEW_MODES:
             raise InvalidSessionInput(f"unknown review mode: {mode}")
-        session = GetSession(self._sessions).execute(user, session_id)
-        if not user.can_write_session(session.user_id, session.tenant_id):
-            raise SessionForbidden(str(session_id))
+        session = self._access.load(user, session_id)
+        self._access.require_write(user, session)
         if not session.accepts_messages:
             raise SessionNotWritable(f"session status is {session.status}")
         return self._sessions.set_review_mode(
@@ -355,6 +313,7 @@ class ResumeInterrupt:
     def __init__(self, sessions: SessionRepository, runtime: AgentRuntimeGateway) -> None:
         self._sessions = sessions
         self._runtime = runtime
+        self._access = SessionAccessGuard(sessions)
 
     def execute(
         self,
@@ -366,9 +325,8 @@ class ResumeInterrupt:
         idempotency_key: str,
         request_id: str,
     ) -> str:
-        session = GetSession(self._sessions).execute(user, session_id)
-        if not user.can_write_session(session.user_id, session.tenant_id):
-            raise SessionForbidden(str(session_id))
+        session = self._access.load(user, session_id)
+        self._access.require_write(user, session)
         if not session.accepts_messages:
             raise SessionNotWritable(f"session status is {session.status}")
         if not idempotency_key or not idempotency_key.strip():
@@ -410,21 +368,11 @@ class StopRun:
         self._sessions = sessions
         self._runtime = runtime
         self._audit = audit
+        self._access = SessionAccessGuard(sessions, audit)
 
     def execute(self, user: User, session_id: UUID, request_id: str) -> tuple[Session, bool]:
-        session = GetSession(self._sessions, self._audit).execute(user, session_id)
-        if not user.can_write_session(session.user_id, session.tenant_id):
-            if self._audit is not None:
-                self._audit.record(
-                    tenant_id=user.tenant_id,
-                    actor_id=user.id,
-                    action=AuditAction.PERMISSION_DENIED,
-                    outcome=AuditOutcome.DENIED,
-                    resource_type="session",
-                    resource_id=session_id,
-                    detail={"reason": "read_only_role", "role": user.role},
-                )
-            raise SessionForbidden(str(session_id))
+        session = self._access.load(user, session_id)
+        self._access.require_write(user, session)
         if session.run_state != "running":
             return session, False
         request = RuntimeCancelRequest(

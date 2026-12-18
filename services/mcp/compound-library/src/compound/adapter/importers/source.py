@@ -5,6 +5,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+from openpyxl import load_workbook
+
 from compound.application.compound.source import (
     CompoundRow,
     InvalidCompoundSource,
@@ -49,8 +51,6 @@ class FileCompoundReader:
             raise InvalidCompoundSource(f"无法读取 CSV 文件：{exc}") from exc
 
     def _read_excel(self, path: Path) -> list[CompoundRow]:
-        from openpyxl import load_workbook
-
         try:
             workbook = load_workbook(path, read_only=True, data_only=True)
         except Exception as exc:

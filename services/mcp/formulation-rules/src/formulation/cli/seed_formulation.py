@@ -5,9 +5,11 @@ import asyncio
 from pathlib import Path
 from uuid import UUID
 
+from sextans_common import DatabaseUrl
+
 from formulation.adapter.db.postgres import PostgresFormulationRepository
 from formulation.application.formulation.seed import InvalidSeedData, SeedFormulation
-from formulation.config import DatabaseUrl, Settings
+from formulation.config import Settings
 
 SEED_DIR = Path(__file__).resolve().parents[1] / "seed"
 RULES_FILE = SEED_DIR / "rules.json"
@@ -38,7 +40,7 @@ class SeedFormulationCommand:
                     tenant_id,
                     Path(args.rules),
                     Path(args.formulations),
-                    DatabaseUrl.conninfo(database_url),
+                    DatabaseUrl.conninfo(database_url, "mcp_formulation"),
                 )
             )
         except (InvalidSeedData, ValueError) as exc:

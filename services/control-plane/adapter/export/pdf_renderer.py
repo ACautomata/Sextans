@@ -3,7 +3,7 @@ from __future__ import annotations
 from io import BytesIO
 from xml.sax.saxutils import escape
 
-from application.artifact.export import ExperimentPlanDocument, PlanMaterial
+from application.artifact.export import ExperimentPlanDocument
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle
@@ -11,6 +11,7 @@ from reportlab.lib.units import mm
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.cidfonts import UnicodeCIDFont
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+from sextans_contracts import BillOfMaterialsItem
 
 FONT_NAME = "STSong-Light"
 
@@ -172,14 +173,14 @@ class PdfPlanRenderer:
         return table
 
     @staticmethod
-    def _ratio(material: PlanMaterial) -> str:
+    def _ratio(material: BillOfMaterialsItem) -> str:
         if material.ratio is None:
             return ""
         rounded = round(material.ratio * 1000) / 10
         return f"{rounded:g}%"
 
     @staticmethod
-    def _amount(material: PlanMaterial) -> str:
+    def _amount(material: BillOfMaterialsItem) -> str:
         if material.amount is None:
             return ""
         return f"{material.amount:g}"

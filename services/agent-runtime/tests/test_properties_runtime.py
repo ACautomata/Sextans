@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from runtime_app.config import Settings
+from runtime_app.demo import DemoScript
 from runtime_app.main import RuntimeApplication
 from runtime_app.skills.catalog import ToolCatalog
 
@@ -46,7 +47,7 @@ def test_settings_read_properties_and_skills_configuration() -> None:
 
 
 def test_molecule_demo_script_calls_rank_candidates() -> None:
-    turns = RuntimeApplication.molecule_demo_turns()
+    turns = DemoScript.molecule_turns()
     call = turns[0].tool_calls[0]
     assert call["name"] == "rank_candidates"
     assert len(call["args"]["candidates"]) >= 2
@@ -173,3 +174,126 @@ async def test_graph_rank_candidates_through_real_properties_mcp_emits_artifact(
         event for event in writer.events if event[1] == SSEEventType.TOOL_CALL_COMPLETED
     )
     assert completed[2]["status"] == "success"
+
+
+def test_knowledge_mcp_uses_fifteen_second_timeout_default(monkeypatch) -> None:
+    monkeypatch.setenv("MCP_KNOWLEDGE_URL", "http://knowledge:8004/mcp")
+    application = RuntimeApplication()
+    registry = application.build_mcp_registry(ToolCatalog.default())
+    knowledge = registry._clients["knowledge"]  # noqa: SLF001
+    assert knowledge.config.timeout_seconds == 15.0
+
+    settings = Settings.from_env(
+        {
+            "INTERNAL_JWT_SECRET": "secret",
+            "LLM_PROVIDER": "scripted",
+            "MCP_KNOWLEDGE_TIMEOUT_SECONDS": "22",
+        }
+    )
+    assert settings.mcp_knowledge_timeout_seconds == 22.0
+
+
+def test_demo_tools_are_registered_only_for_explicit_review_demo_script() -> None:
+    from runtime_app.demo import DemoScript
+
+    assert DemoScript.tools_for("") == {}
+    assert DemoScript.tools_for("molecule_demo") == {}
+    assert DemoScript.tools_for("review_demo") == {
+        "compute_properties": DemoScript.compute_properties
+    }
+
+
+async def test_unavailable_properties_service_reports_unavailable_instead_of_fabricating() -> None:
+    import json
+    from uuid import uuid4
+
+    from langchain_core.messages import AIMessage
+    from langgraph.checkpoint.memory import InMemorySaver
+    from runtime_app.demo import DemoScript
+    from runtime_app.graph import ReActGraph
+    from runtime_app.llm import ScriptedToolModel
+    from runtime_app.runner import RunOrchestrator
+    from sextans_contracts import RuntimeMessage, RuntimeRunRequest, SSEEventType
+
+    class Writer:
+        def __init__(self) -> None:
+            self.events = []
+
+        async def emit(self, session_id, event_type, data) -> str:
+            self.events.append((str(session_id), event_type, data))
+            return str(len(self.events))
+
+    model = ScriptedToolModel(
+        turns=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "compute_properties",
+                        "args": {"smiles": ["CCO"], "properties": ["mw"]},
+                        "id": "call-props",
+                    }
+                ],
+            ),
+            AIMessage(content="物性服务暂不可用，已告知用户。"),
+        ]
+    )
+    writer = Writer()
+    graph = ReActGraph(
+        model,
+        tools=DemoScript.tools_for("molecule_demo"),
+        checkpointer=InMemorySaver(),
+        events=writer,
+    ).compile()
+    request = RuntimeRunRequest(
+        session_id=uuid4(),
+        tenant_id=uuid4(),
+        user_id=uuid4(),
+        stage="molecule",
+        message=RuntimeMessage(
+            id=uuid4(), seq=1, content=[{"type": "text", "text": "计算物性"}]
+        ),
+        request_id="req-props",
+        active_skills=["molecule_screening"],
+    )
+    await RunOrchestrator(graph, writer).run(request, "run-props")
+
+    completed = next(
+        data for _sid, kind, data in writer.events if kind == SSEEventType.TOOL_CALL_COMPLETED
+    )
+    assert completed["status"] == "error"
+    assert completed["error"]["code"] == "UPSTREAM_UNAVAILABLE"
+    assert completed["error"]["message"] == "该服务暂不可用"
+    assert completed["output"]["ok"] is False
+    snapshot = await graph.aget_state({"configurable": {"thread_id": str(request.session_id)}})
+    tool_message = next(m for m in snapshot.values["messages"] if m.type == "tool")
+    payload = json.loads(tool_message.content)
+    assert payload["ok"] is False
+    assert payload["error"]["message"] == "该服务暂不可用"
+    assert "results" not in payload
+
+
+def test_review_classifier_uses_auto_review_model_purpose() -> None:
+    from runtime_app.review.classifier import LlmReviewClassifier, ScriptedReviewClassifier
+
+    settings = Settings.from_env(
+        {
+            "INTERNAL_JWT_SECRET": "secret",
+            "LLM_PROVIDER": "scripted",
+            "AGENT_MAIN_MODEL": "main-model",
+            "AUTO_REVIEW_MODEL": "review-model",
+        }
+    )
+    application = RuntimeApplication(settings)
+    llm, classifier = application._build_llm_and_classifier()  # noqa: SLF001
+    assert llm.model_name == "main-model"
+    assert isinstance(classifier, LlmReviewClassifier)
+    assert classifier._llm.model_name == "review-model"  # noqa: SLF001
+
+    demo = RuntimeApplication(
+        Settings.from_env(
+            {"INTERNAL_JWT_SECRET": "secret", "FAKE_LLM_SCRIPT": "molecule_demo"}
+        )
+    )
+    _demo_llm, demo_classifier = demo._build_llm_and_classifier()  # noqa: SLF001
+    assert isinstance(demo_classifier, ScriptedReviewClassifier)

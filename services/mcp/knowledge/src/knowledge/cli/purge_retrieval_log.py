@@ -4,8 +4,10 @@ import argparse
 import asyncio
 from datetime import UTC, datetime, timedelta
 
+from sextans_common import DatabaseUrl
+
 from knowledge.adapter.db.postgres import PostgresKnowledgeRepository
-from knowledge.config import DatabaseUrl, Settings
+from knowledge.config import Settings
 
 
 class PurgeRetrievalLogCommand:
@@ -26,9 +28,10 @@ class PurgeRetrievalLogCommand:
             else settings.retrieval.retrieval_log_retention_days
         )
         database_url = args.database_url or settings.database_url
-        deleted = asyncio.run(
-            self._execute(days, DatabaseUrl.conninfo(database_url))
+        conninfo = DatabaseUrl.conninfo(
+            database_url, "mcp_knowledge", include_public=True
         )
+        deleted = asyncio.run(self._execute(days, conninfo))
         print(f"已清理 {deleted} 条超过 {days} 天的检索日志")
         return 0
 

@@ -223,6 +223,7 @@ services:
       MCP_COMPOUND_URL: ${MCP_COMPOUND_URL:-http://compound-library:8002/mcp}
       MCP_KNOWLEDGE_URL: ${MCP_KNOWLEDGE_URL:-http://knowledge:8004/mcp}
       MCP_KNOWLEDGE_SCOPE: ${MCP_KNOWLEDGE_SCOPE:-mcp:knowledge}
+      MCP_KNOWLEDGE_TIMEOUT_SECONDS: ${MCP_KNOWLEDGE_TIMEOUT_SECONDS:-15}
       MCP_FORMULATION_URL: ${MCP_FORMULATION_URL:-http://formulation-rules:8005/mcp}
       MCP_FORMULATION_SCOPE: ${MCP_FORMULATION_SCOPE:-mcp:formulation}
       MCP_TEMPLATES_URL: ${MCP_TEMPLATES_URL:-http://experiment-templates:8006/mcp}
@@ -486,6 +487,8 @@ services:
       MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-minioadmin}
       MINIO_ARTIFACTS_BUCKET: ${MINIO_ARTIFACTS_BUCKET:-artifacts}
       MINIO_SECURE: ${MINIO_SECURE:-false}
+      AUDIT_RETENTION_DAYS: ${AUDIT_RETENTION_DAYS:-180}
+      CELERY_BROKER_URL: ${CELERY_BROKER_URL:-redis://redis:6379/0}
     depends_on:
       postgres:
         condition: service_healthy
@@ -503,6 +506,43 @@ services:
       interval: 5s
       timeout: 3s
       retries: 20
+
+  control-plane-celery-worker:
+    build:
+      context: .
+      dockerfile: services/control-plane/Dockerfile
+    image: sextans-control-plane:${SEXTANS_VERSION:-0.1.0}
+    restart: unless-stopped
+    entrypoint: ["celery", "-A", "config", "worker", "-l", "info"]
+    environment:
+      SERVICE_NAME: control-plane-celery-worker
+      SEXTANS_VERSION: ${SEXTANS_VERSION:-0.1.0}
+      DJANGO_DEBUG: ${DJANGO_DEBUG:-true}
+      DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:-dev-insecure-secret-key}
+      POSTGRES_DB: sextans
+      POSTGRES_USER: control_plane
+      POSTGRES_PASSWORD: control_plane
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      REDIS_URL: redis://redis:6379/0
+      CELERY_BROKER_URL: ${CELERY_BROKER_URL:-redis://redis:6379/0}
+      CELERY_RESULT_BACKEND: ${CELERY_RESULT_BACKEND:-redis://redis:6379/0}
+      INTERNAL_JWT_SECRET: ${INTERNAL_JWT_SECRET:-dev-internal-jwt-secret}
+      HANDOFF_STREAM: ${HANDOFF_STREAM:-handoff:events}
+      AUDIT_RETENTION_DAYS: ${AUDIT_RETENTION_DAYS:-180}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      control-plane:
+        condition: service_healthy
+    logging: *default-logging
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A config inspect ping -t 5 || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
 
   control-plane-consumer:
     build:

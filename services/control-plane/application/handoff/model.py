@@ -6,7 +6,12 @@ from typing import Any
 from uuid import UUID
 
 from sextans_common import Uuid7
-from sextans_contracts import HandoffPayloadValidator, HandoffStatus, StageChain
+from sextans_contracts import (
+    SCHEMA_VERSION,
+    HandoffPayloadValidator,
+    HandoffStatus,
+    StageChain,
+)
 
 HANDOFF_STATUSES = ("draft", "confirmed", "failed")
 STAGE_LABELS = {
@@ -63,8 +68,11 @@ class HandoffDocument:
     to_session_id: UUID | None = None
     confirmed_at: datetime | None = None
     idempotency_key: str | None = None
+    schema_version: str = SCHEMA_VERSION
 
     def __post_init__(self) -> None:
+        if not self.schema_version:
+            raise InvalidHandoffInput("handoff schema_version is required")
         if self.status not in HANDOFF_STATUSES:
             raise InvalidHandoffInput(f"unknown handoff status: {self.status}")
         if not self.prompt.strip():

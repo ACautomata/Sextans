@@ -234,3 +234,68 @@ def test_list_audit_logs_admin_sees_only_own_tenant() -> None:
     entries = ListAuditLogs(repo).execute(admin, AuditQuery(action="auth.login"))
     assert [e.id for e in entries] == [own.id]
     assert other.id not in {e.id for e in entries}
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_purge_audit_logs_removes_only_entries_past_retention() -> None:
+    from adapter.db.repositories import DjangoAuditRepository
+    from django.core.management import call_command
+    from django.test import override_settings
+
+    repo = DjangoAuditRepository()
+    recorder = AuditRecorder(repo)
+    now = datetime.now(UTC)
+    old = recorder.record(
+        tenant_id=TENANT_A,
+        actor_id=uuid4(),
+        action=AuditAction.LOGIN,
+        now=now - timedelta(days=200),
+    )
+    recent = recorder.record(
+        tenant_id=TENANT_A,
+        actor_id=uuid4(),
+        action=AuditAction.LOGIN,
+        now=now - timedelta(days=10),
+    )
+
+    with override_settings(AUDIT_RETENTION_DAYS=180):
+        call_command("purge_audit_logs")
+
+    remaining = {entry.id for entry in repo.list_for_tenant(TENANT_A)}
+    assert old.id not in remaining
+    assert recent.id in remaining
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_purge_audit_logs_command_honors_days_override() -> None:
+    from adapter.db.repositories import DjangoAuditRepository
+    from django.core.management import call_command
+
+    repo = DjangoAuditRepository()
+    recorder = AuditRecorder(repo)
+    now = datetime.now(UTC)
+    old = recorder.record(
+        tenant_id=TENANT_A,
+        actor_id=uuid4(),
+        action=AuditAction.LOGIN,
+        now=now - timedelta(days=45),
+    )
+    recent = recorder.record(
+        tenant_id=TENANT_A,
+        actor_id=uuid4(),
+        action=AuditAction.LOGIN,
+        now=now - timedelta(days=5),
+    )
+
+    call_command("purge_audit_logs", "--days", "30")
+
+    remaining = {entry.id for entry in repo.list_for_tenant(TENANT_A)}
+    assert old.id not in remaining
+    assert recent.id in remaining
+
+
+def test_purge_audit_logs_rejects_non_positive_retention() -> None:
+    from application.audit.use_case import PurgeAuditLogs
+
+    with pytest.raises(ValueError):
+        PurgeAuditLogs(InMemoryAuditRepository()).execute(0)

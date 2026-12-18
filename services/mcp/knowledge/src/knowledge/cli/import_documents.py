@@ -4,6 +4,7 @@ import argparse
 import asyncio
 from uuid import UUID
 
+from sextans_common import DatabaseUrl
 from sextans_contracts import CorpusVisibility, SourceType
 from sextans_llm_provider import LLMProvider, ModelPurpose
 
@@ -18,7 +19,7 @@ from knowledge.application.knowledge.ingest import (
     IngestDocument,
 )
 from knowledge.application.knowledge.model import InvalidKnowledgeSource
-from knowledge.config import DatabaseUrl, Settings
+from knowledge.config import Settings
 
 
 class ImportDocumentsCommand:
@@ -78,7 +79,9 @@ class ImportDocumentsCommand:
                         metadata=self._parse_metadata(args.metadata),
                     ),
                     process_now=not args.defer,
-                    conninfo=DatabaseUrl.conninfo(database_url),
+                    conninfo=DatabaseUrl.conninfo(
+                        database_url, "mcp_knowledge", include_public=True
+                    ),
                 )
             )
         except (InvalidKnowledgeSource, ValueError) as exc:

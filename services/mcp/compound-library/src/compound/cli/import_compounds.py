@@ -4,11 +4,13 @@ import argparse
 import asyncio
 from uuid import UUID
 
+from sextans_common import DatabaseUrl
+
 from compound.adapter.db.postgres import PostgresCompoundRepository
 from compound.adapter.importers.source import FileCompoundReader
 from compound.application.compound.source import InvalidCompoundSource
 from compound.application.compound.use_case import ImportCompounds
-from compound.config import DatabaseUrl, Settings
+from compound.config import Settings
 
 
 class ImportCompoundsCommand:
@@ -32,7 +34,7 @@ class ImportCompoundsCommand:
                     UUID(args.tenant_id),
                     args.source,
                     args.format,
-                    DatabaseUrl.conninfo(database_url),
+                    DatabaseUrl.conninfo(database_url, "mcp_compound"),
                 )
             )
         except (InvalidCompoundSource, ValueError) as exc:

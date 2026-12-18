@@ -13,7 +13,7 @@ from sextans_contracts import (
 
 from application.artifact.model import Artifact, ArtifactNotFound
 from application.artifact.repository import ArtifactRepository
-from application.audit.model import AuditAction, AuditOutcome
+from application.audit.model import AuditAction
 from application.audit.repository import AuditSink
 from application.handoff.model import (
     HandoffDocument,
@@ -26,13 +26,12 @@ from application.handoff.model import (
 )
 from application.handoff.repository import HandoffRepository, OutboxRepository
 from application.identity.model import User
+from application.session.access import SessionAccessGuard
 from application.session.model import (
     Session,
-    SessionForbidden,
     SessionNotWritable,
 )
 from application.session.repository import SessionRepository
-from application.session.use_case import GetSession
 
 
 class HandoffRuntimeGateway(Protocol):
@@ -53,14 +52,13 @@ class CreateHandoffDraft:
         self._handoffs = handoffs
         self._runtime = runtime
         self._audit = audit
+        self._access = SessionAccessGuard(sessions, audit)
 
     def execute(
         self, user: User, session_id: UUID, instruction: str, request_id: str
     ) -> HandoffDocument:
-        session = GetSession(self._sessions, self._audit).execute(user, session_id)
-        if not user.can_write_session(session.user_id, session.tenant_id):
-            self._record_denied(user, session_id, "read_only_role")
-            raise SessionForbidden(str(session_id))
+        session = self._access.load(user, session_id)
+        self._access.require_write(user, session)
         if session.status != "active":
             raise SessionNotWritable(f"session status is {session.status}")
         if not StageChain.can_handoff(session.stage, session.depth):
@@ -108,19 +106,6 @@ class CreateHandoffDraft:
             )
         return stored
 
-    def _record_denied(self, user: User, session_id: UUID, reason: str) -> None:
-        if self._audit is None:
-            return
-        self._audit.record(
-            tenant_id=user.tenant_id,
-            actor_id=user.id,
-            action=AuditAction.PERMISSION_DENIED,
-            outcome=AuditOutcome.DENIED,
-            resource_type="session",
-            resource_id=session_id,
-            detail={"reason": reason, "role": user.role},
-        )
-
 
 class ConfirmHandoff:
     """Confirm a draft in one transaction: handoff document + downstream session + outbox."""
@@ -136,6 +121,7 @@ class ConfirmHandoff:
         self._handoffs = handoffs
         self._outbox = outbox
         self._audit = audit
+        self._access = SessionAccessGuard(sessions, audit)
 
     def execute(
         self,
@@ -148,19 +134,8 @@ class ConfirmHandoff:
     ) -> tuple[HandoffDocument, Session]:
         if not idempotency_key or not idempotency_key.strip():
             raise InvalidHandoffInput("Idempotency-Key is required")
-        session = GetSession(self._sessions, self._audit).execute(user, session_id)
-        if not user.can_write_session(session.user_id, session.tenant_id):
-            if self._audit is not None:
-                self._audit.record(
-                    tenant_id=user.tenant_id,
-                    actor_id=user.id,
-                    action=AuditAction.PERMISSION_DENIED,
-                    outcome=AuditOutcome.DENIED,
-                    resource_type="session",
-                    resource_id=session_id,
-                    detail={"reason": "read_only_role", "role": user.role},
-                )
-            raise SessionForbidden(str(session_id))
+        session = self._access.load(user, session_id)
+        self._access.require_write(user, session)
         if session.status != "active":
             raise SessionNotWritable(f"session status is {session.status}")
 
@@ -264,11 +239,11 @@ class RetryHandoffInitialization:
         self._handoffs = handoffs
         self._outbox = outbox
         self._audit = audit
+        self._access = SessionAccessGuard(sessions, audit)
 
     def execute(self, user: User, session_id: UUID, request_id: str) -> Session:
-        session = GetSession(self._sessions, self._audit).execute(user, session_id)
-        if not user.can_write_session(session.user_id, session.tenant_id):
-            raise SessionForbidden(str(session_id))
+        session = self._access.load(user, session_id)
+        self._access.require_write(user, session)
         if session.status == "active":
             return session
         if session.status not in ("initializing_failed", "initializing"):
@@ -329,11 +304,12 @@ class ListHandoffs:
         self._sessions = sessions
         self._handoffs = handoffs
         self._audit = audit
+        self._access = SessionAccessGuard(sessions, audit)
 
     def execute(
         self, user: User, session_id: UUID
     ) -> tuple[list[HandoffDocument], HandoffDocument | None]:
-        session = GetSession(self._sessions, self._audit).execute(user, session_id)
+        session = self._access.load(user, session_id)
         outgoing = self._handoffs.list_outgoing(session.tenant_id, session.id)
         incoming = self._handoffs.get_incoming(session.tenant_id, session.id)
         return outgoing, incoming
@@ -353,11 +329,12 @@ class GetHandoffContext:
         self._handoffs = handoffs
         self._artifacts = artifacts
         self._audit = audit
+        self._access = SessionAccessGuard(sessions, audit)
 
     def execute(
         self, user: User, session_id: UUID
     ) -> tuple[HandoffDocument | None, list[Artifact]]:
-        session = GetSession(self._sessions, self._audit).execute(user, session_id)
+        session = self._access.load(user, session_id)
         handoff = self._handoffs.get_incoming(session.tenant_id, session.id)
         if handoff is None or not handoff.is_confirmed:
             return None, []
@@ -377,7 +354,7 @@ class GetHandoffContext:
     def referenced_artifact(
         self, user: User, session_id: UUID, artifact_id: UUID
     ) -> Artifact:
-        session = GetSession(self._sessions, self._audit).execute(user, session_id)
+        session = self._access.load(user, session_id)
         handoff = self._handoffs.get_incoming(session.tenant_id, session.id)
         if handoff is None or not handoff.is_confirmed:
             raise ArtifactNotFound(str(artifact_id))

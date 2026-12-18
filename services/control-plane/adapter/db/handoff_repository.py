@@ -19,6 +19,7 @@ class DjangoHandoffRepository:
     def _from_row(row: HandoffDocumentRow) -> HandoffDocument:
         return HandoffDocument(
             id=row.id,
+            schema_version=row.schema_version,
             tenant_id=row.tenant_id,
             from_session_id=row.from_session_id,
             to_session_id=row.to_session_id,
@@ -40,6 +41,7 @@ class DjangoHandoffRepository:
     def add(self, document: HandoffDocument) -> HandoffDocument:
         row = HandoffDocumentRow.objects.using("session").create(
             id=document.id,
+            schema_version=document.schema_version,
             tenant_id=document.tenant_id,
             from_session_id=document.from_session_id,
             to_session_id=document.to_session_id,
@@ -175,6 +177,7 @@ class DjangoHandoffRepository:
                         existing
                     )
             DjangoSessionRepository().add(downstream_session)
+            row.schema_version = handoff.schema_version
             row.from_stage = handoff.from_stage
             row.to_stage = handoff.to_stage
             row.instruction = handoff.instruction
@@ -190,6 +193,7 @@ class DjangoHandoffRepository:
             row.save(
                 using="session",
                 update_fields=[
+                    "schema_version",
                     "from_stage",
                     "to_stage",
                     "instruction",

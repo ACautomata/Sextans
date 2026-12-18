@@ -22,6 +22,8 @@ class AuditRepository(Protocol):
         offset: int = 0,
     ) -> list[AuditEntry]: ...
 
+    def purge_before(self, cutoff: datetime) -> int: ...
+
 
 class AuditSink(Protocol):
     def record(

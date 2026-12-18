@@ -127,7 +127,7 @@ def create_session_row(
     user: UserRow,
     *,
     stage: str = "material",
-    depth: int = 2,
+    depth: int = 0,
     parent_session_id: UUID | None = None,
 ) -> Session:
     session = Session(
@@ -402,8 +402,9 @@ def test_export_rbac_tenant_isolation_and_artifact_type_checks() -> None:
 def test_end_to_end_formulation_handoff_to_material_plan_export() -> None:
     tenant = create_tenant()
     member = create_user("member", tenant)
+    upstream_root = create_session_row(member, stage="molecule", depth=0)
     formulation_session = create_session_row(
-        member, stage="formulation", depth=1, parent_session_id=uuid4()
+        member, stage="formulation", depth=1, parent_session_id=upstream_root.id
     )
     client = Client()
     login_client(client, member)

@@ -11,7 +11,6 @@ from uuid import UUID
 import psycopg
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, status
 from fastapi.responses import JSONResponse, Response
-from langchain_core.messages import AIMessage
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
@@ -34,6 +33,7 @@ from runtime_app.auth import (
     resume_token_verifier,
 )
 from runtime_app.config import Settings
+from runtime_app.demo import DemoScript
 from runtime_app.events import RedisEventWriter
 from runtime_app.gate.idempotency import InMemoryIdempotencyStore
 from runtime_app.gate.model import InterruptNotPending
@@ -106,249 +106,18 @@ class RuntimeApplication:
             response_model=HandoffDraft,
         )
 
-    @staticmethod
-    def compute_properties_demo(args: dict[str, Any]) -> dict[str, Any]:
-        return {
-            "ok": True,
-            "results": [
-                {"smiles": smiles, "mw": 100.0 + index}
-                for index, smiles in enumerate(args.get("smiles", []))
-            ],
-        }
-
-    def demo_tools(self) -> dict[str, Any]:
-        return {"compute_properties": self.compute_properties_demo}
-
-    @staticmethod
-    def molecule_demo_turns() -> list[AIMessage]:
-        return [
-            AIMessage(
-                content="",
-                tool_calls=[
-                    {
-                        "name": "rank_candidates",
-                        "args": {
-                            "candidates": [
-                                {
-                                    "molecule_id": "M-001",
-                                    "name": "1,3-丙烷磺酸内酯",
-                                    "smiles": "O=S1(=O)CCCO1",
-                                },
-                                {
-                                    "molecule_id": "M-002",
-                                    "name": "碳酸乙烯酯",
-                                    "smiles": "C1COC(=O)O1",
-                                },
-                                {
-                                    "molecule_id": "M-003",
-                                    "name": "氟代碳酸乙烯酯",
-                                    "smiles": "O=C1OCC(F)O1",
-                                },
-                            ],
-                            "criteria": {
-                                "weights": {"homo_ev": -1.0, "lumo_ev": 1.0, "logp": -0.5},
-                                "top_k": 3,
-                            },
-                        },
-                        "id": "call-molecule-demo",
-                    }
-                ],
-            ),
-            AIMessage(
-                content=(
-                    "已按 HOMO/LUMO 能级与 logP 对候选分子完成排序，"
-                    "请审阅候选分子产物卡片并确认、编辑或拒绝。"
-                )
-            ),
-        ]
-
-    @staticmethod
-    def compound_demo_turns() -> list[AIMessage]:
-        return [
-            AIMessage(
-                content="",
-                tool_calls=[
-                    {
-                        "name": "search_compounds",
-                        "args": {"query": "碳酸乙烯酯", "top_k": 5},
-                        "id": "call-compound-demo",
-                    }
-                ],
-            ),
-            AIMessage(content="已从化合物库检索到相关化合物，并整理了候选清单。"),
-        ]
-
-    @staticmethod
-    def formulation_demo_turns() -> list[AIMessage]:
-        return [
-            AIMessage(
-                content="",
-                tool_calls=[
-                    {
-                        "name": "validate_formulation",
-                        "args": {
-                            "components": [
-                                {"name": "碳酸乙烯酯", "role": "solvent", "ratio": 0.30},
-                                {"name": "碳酸甲乙酯", "role": "solvent", "ratio": 0.45},
-                                {"name": "氟代碳酸乙烯酯", "role": "additive", "ratio": 0.05},
-                                {"name": "六氟磷酸锂", "role": "lithium_salt", "ratio": 0.20},
-                            ],
-                            "process_params": {
-                                "temperature_c": 45,
-                                "water_content_ppm": 12,
-                            },
-                            "name": "高镍三元电解液候选配方 A",
-                        },
-                        "id": "call-formulation-validate",
-                    }
-                ],
-            ),
-            AIMessage(
-                content="",
-                tool_calls=[
-                    {
-                        "name": "find_similar_formulations",
-                        "args": {
-                            "spec": {
-                                "components": [
-                                    {"name": "碳酸乙烯酯", "role": "solvent", "ratio": 0.30},
-                                    {"name": "碳酸甲乙酯", "role": "solvent", "ratio": 0.45},
-                                    {"name": "氟代碳酸乙烯酯", "role": "additive", "ratio": 0.05},
-                                    {"name": "六氟磷酸锂", "role": "lithium_salt", "ratio": 0.20},
-                                ],
-                                "process_params": {
-                                    "temperature_c": 45,
-                                    "water_content_ppm": 12,
-                                },
-                            }
-                        },
-                        "id": "call-formulation-similar",
-                    }
-                ],
-            ),
-            AIMessage(
-                content="",
-                tool_calls=[
-                    {
-                        "name": "search_knowledge",
-                        "args": {"query": "氟代碳酸乙烯酯 成膜添加剂", "top_k": 5},
-                        "id": "call-formulation-knowledge",
-                    }
-                ],
-            ),
-            AIMessage(
-                content=(
-                    "已完成候选配方的规则校验与历史相似配方检索，并整理了可追溯的文献依据，"
-                    "请审阅候选配方产物卡片并确认、编辑或拒绝。"
-                )
-            ),
-        ]
-
-    @staticmethod
-    def material_demo_turns() -> list[AIMessage]:
-        return [
-            AIMessage(
-                content="",
-                tool_calls=[
-                    {
-                        "name": "list_templates",
-                        "args": {},
-                        "id": "call-material-templates",
-                    }
-                ],
-            ),
-            AIMessage(
-                content="",
-                tool_calls=[
-                    {
-                        "name": "render_experiment_plan",
-                        "args": {
-                            "template_id": "electrolyte_preparation",
-                            "params": {
-                                "formulation_name": "高镍三元电解液候选配方 A",
-                                "components": [
-                                    {"name": "碳酸乙烯酯", "role": "solvent", "ratio": 0.30},
-                                    {"name": "碳酸甲乙酯", "role": "solvent", "ratio": 0.45},
-                                    {"name": "氟代碳酸乙烯酯", "role": "additive", "ratio": 0.05},
-                                    {"name": "六氟磷酸锂", "role": "lithium_salt", "ratio": 0.20},
-                                ],
-                                "process_params": {
-                                    "temperature_c": 45,
-                                    "water_content_ppm": 12,
-                                    "mixing_time_min": 30,
-                                },
-                                "batch_size_g": 100,
-                                "evidence_refs": ["P-1"],
-                            },
-                        },
-                        "id": "call-material-render",
-                    }
-                ],
-            ),
-            AIMessage(
-                content=(
-                    "已按实验模板生成实验方案，包含章节、步骤与物料清单，"
-                    "请审阅实验方案产物卡片并确认、编辑或拒绝。"
-                )
-            ),
-        ]
-
-    @staticmethod
-    def knowledge_demo_turns() -> list[AIMessage]:
-        return [
-            AIMessage(
-                content="",
-                tool_calls=[
-                    {
-                        "name": "search_knowledge",
-                        "args": {"query": "成膜添加剂", "top_k": 5},
-                        "id": "call-knowledge-demo",
-                    }
-                ],
-            ),
-            AIMessage(content="已从知识库检索到相关文献依据，并整理了可追溯的原文位置。"),
-        ]
-
-    @staticmethod
-    def demo_turns() -> list[AIMessage]:
-        smiles = [f"C{i}" for i in range(25)]
-        return [
-            AIMessage(
-                content="",
-                tool_calls=[
-                    {
-                        "name": "compute_properties",
-                        "args": {"smiles": smiles, "properties": ["mw", "logp"]},
-                        "id": "call-demo",
-                    }
-                ],
-            ),
-            AIMessage(content="批量物性计算已按您的确认完成，常规范围内的结果已整理。"),
-        ]
-
     def _build_llm_and_classifier(self) -> tuple[Any, Any]:
-        if self._settings.fake_llm_script == "review_demo":
-            return ScriptedToolModel(turns=self.demo_turns()), ScriptedReviewClassifier()
-        if self._settings.fake_llm_script == "compound_demo":
-            return ScriptedToolModel(turns=self.compound_demo_turns()), ScriptedReviewClassifier()
-        if self._settings.fake_llm_script == "molecule_demo":
-            return ScriptedToolModel(turns=self.molecule_demo_turns()), ScriptedReviewClassifier()
-        if self._settings.fake_llm_script == "knowledge_demo":
-            return ScriptedToolModel(turns=self.knowledge_demo_turns()), ScriptedReviewClassifier()
-        if self._settings.fake_llm_script == "formulation_demo":
-            return (
-                ScriptedToolModel(turns=self.formulation_demo_turns()),
-                ScriptedReviewClassifier(),
-            )
-        if self._settings.fake_llm_script == "material_demo":
-            return (
-                ScriptedToolModel(turns=self.material_demo_turns()),
-                ScriptedReviewClassifier(),
-            )
+        turns = DemoScript.turns_for(self._settings.fake_llm_script)
+        if turns is not None:
+            return ScriptedToolModel(turns=turns), ScriptedReviewClassifier()
         provider = self._ensure_llm_provider()
         llm = LangChainChatModel(provider.chat_model(ModelPurpose.AGENT_MAIN))
         classifier = (
-            LlmReviewClassifier(llm) if self._settings.review_classifier_enabled else None
+            LlmReviewClassifier(
+                LangChainChatModel(provider.chat_model(ModelPurpose.AUTO_REVIEW))
+            )
+            if self._settings.review_classifier_enabled
+            else None
         )
         return llm, classifier
 
@@ -389,7 +158,7 @@ class RuntimeApplication:
                         name="knowledge",
                         url=self._settings.mcp_knowledge_url,
                         scope=self._settings.mcp_knowledge_scope,
-                        timeout_seconds=self._settings.mcp_timeout_seconds,
+                        timeout_seconds=self._settings.mcp_knowledge_timeout_seconds,
                         max_retries=self._settings.mcp_max_retries,
                         retry_backoff_seconds=self._settings.mcp_retry_backoff_seconds,
                     ),
@@ -466,7 +235,10 @@ class RuntimeApplication:
             skills.validate_bound_tools(catalog)
             mcp_registry = self.build_mcp_registry(catalog)
             await mcp_registry.discover()
-            tools = {**self.demo_tools(), **mcp_registry.invokers()}
+            tools = {
+                **DemoScript.tools_for(self._settings.fake_llm_script),
+                **mcp_registry.invokers(),
+            }
             rules = DeterministicReviewRules.default(skills, catalog)
             llm, classifier = self._build_llm_and_classifier()
             policy = ReviewPolicy(

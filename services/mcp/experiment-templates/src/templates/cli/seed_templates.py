@@ -5,9 +5,11 @@ import asyncio
 from pathlib import Path
 from uuid import UUID
 
+from sextans_common import DatabaseUrl
+
 from templates.adapter.db.postgres import PostgresTemplateRepository
 from templates.application.template.seed import InvalidSeedData, SeedTemplates
-from templates.config import DatabaseUrl, Settings
+from templates.config import Settings
 
 SEED_DIR = Path(__file__).resolve().parents[1] / "seed" / "templates"
 
@@ -34,7 +36,7 @@ class SeedTemplatesCommand:
                 self._execute(
                     tenant_id,
                     Path(args.templates_dir),
-                    DatabaseUrl.conninfo(database_url),
+                    DatabaseUrl.conninfo(database_url, "mcp_templates"),
                 )
             )
         except (InvalidSeedData, ValueError) as exc:

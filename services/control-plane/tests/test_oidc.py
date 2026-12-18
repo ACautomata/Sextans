@@ -15,8 +15,10 @@ from adapter.db.identity.models import UserIdentity as UserIdentityRow
 from adapter.db.session.models import AuditLog as AuditLogRow
 from adapter.identity.oidc_client import HttpOidcClient
 from application.identity.oidc import Pkce
+from cryptography.hazmat.primitives.asymmetric import rsa
 from django.contrib.auth.hashers import make_password
 from django.test import Client, override_settings
+from jwt.algorithms import RSAAlgorithm
 
 ISSUER = "https://idp.example"
 CLIENT_ID = "sextans-web"
@@ -50,6 +52,18 @@ def create_user(
     )
 
 
+KEY_ID = "test-signing-key"
+
+
+def rsa_key_pair() -> tuple[object, dict]:
+    private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    jwk = json.loads(RSAAlgorithm.to_jwk(private_key.public_key()))
+    jwk["kid"] = KEY_ID
+    jwk["use"] = "sig"
+    jwk["alg"] = "RS256"
+    return private_key, jwk
+
+
 class FakeIdp:
     """In-process OIDC provider served through httpx.MockTransport."""
 
@@ -60,6 +74,10 @@ class FakeIdp:
         email: str | None = "alice@example.com",
         email_verified: bool = True,
         token_status: int = 200,
+        signing_key: object | None = None,
+        jwks_uri: str | None = None,
+        token_algorithm: str = "RS256",
+        include_kid: bool = True,
     ) -> None:
         self.subject = subject
         self.email = email
@@ -68,21 +86,28 @@ class FakeIdp:
         self.expected_challenge: str | None = None
         self.token_requests: list[dict[str, str]] = []
         self.nonce: str | None = None
+        self._private_key, self.jwk = rsa_key_pair()
+        self._signing_key = signing_key or self._private_key
+        self._jwks_uri = jwks_uri
+        self._token_algorithm = token_algorithm
+        self._include_kid = include_kid
 
     def transport(self) -> httpx.MockTransport:
         return httpx.MockTransport(self.handle)
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         if request.method == "GET" and request.url.path == "/.well-known/openid-configuration":
-            return httpx.Response(
-                200,
-                json={
-                    "issuer": ISSUER,
-                    "authorization_endpoint": f"{ISSUER}/authorize",
-                    "token_endpoint": f"{ISSUER}/token",
-                    "userinfo_endpoint": f"{ISSUER}/userinfo",
-                },
-            )
+            payload = {
+                "issuer": ISSUER,
+                "authorization_endpoint": f"{ISSUER}/authorize",
+                "token_endpoint": f"{ISSUER}/token",
+                "userinfo_endpoint": f"{ISSUER}/userinfo",
+            }
+            if self._jwks_uri != "":
+                payload["jwks_uri"] = self._jwks_uri or f"{ISSUER}/jwks"
+            return httpx.Response(200, json=payload)
+        if request.method == "GET" and request.url.path == "/jwks":
+            return httpx.Response(200, json={"keys": [self.jwk]})
         if request.method == "POST" and request.url.path == "/token":
             form = parse_qs(request.content.decode())
             flat = {key: values[0] for key, values in form.items()}
@@ -91,6 +116,7 @@ class FakeIdp:
                 return httpx.Response(self.token_status, json={"error": "invalid_grant"})
             if self.expected_challenge is not None:
                 assert Pkce.challenge_for(flat["code_verifier"]) == self.expected_challenge
+            headers = {"kid": KEY_ID} if self._include_kid else {}
             id_token = jwt.encode(
                 {
                     "iss": ISSUER,
@@ -99,8 +125,9 @@ class FakeIdp:
                     "nonce": self.nonce,
                     "exp": int((datetime.now(UTC) + timedelta(minutes=5)).timestamp()),
                 },
-                "signing-secret",
-                algorithm="HS256",
+                self._signing_key,
+                algorithm=self._token_algorithm,
+                headers=headers,
             )
             return httpx.Response(
                 200,
@@ -292,3 +319,115 @@ def test_oidc_provider_failure_returns_generic_401_without_stack() -> None:
     assert "Traceback" not in body
     assert "token exchange failed" not in body
     assert response.json()["code"] == "UNAUTHENTICATED"
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+@override_settings(**OIDC_SETTINGS)
+def test_oidc_callback_rejects_id_token_signed_by_unknown_key() -> None:
+    tenant = create_tenant()
+    user = create_user(tenant, username="alice")
+    UserIdentityRow.objects.using("default").create(
+        user=user, provider="corp", subject="sub-1"
+    )
+    wrong_key, _jwk = rsa_key_pair()
+    idp = FakeIdp(subject="sub-1", signing_key=wrong_key)
+    client = Client()
+    with patch("adapter.web.views.OidcClientFactory.create", return_value=idp.client()):
+        params = start_login(client)
+        idp.nonce = params["nonce"]
+        response = client.get(
+            f"/api/auth/oidc/callback?code=auth-code-1&state={params['state']}"
+        )
+    assert response.status_code == 401
+    assert response.json()["code"] == "UNAUTHENTICATED"
+    assert "user_id" not in client.session
+    failure = AuditLogRow.objects.using("session").get(action="auth.login_failed")
+    assert failure.detail["reason"] == "invalid_id_token"
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+@override_settings(**OIDC_SETTINGS)
+def test_oidc_callback_rejects_unsigned_or_hmac_id_token() -> None:
+    tenant = create_tenant()
+    user = create_user(tenant, username="alice")
+    UserIdentityRow.objects.using("default").create(
+        user=user, provider="corp", subject="sub-1"
+    )
+    idp = FakeIdp(subject="sub-1", signing_key="shared-secret", token_algorithm="HS256")
+    client = Client()
+    with patch("adapter.web.views.OidcClientFactory.create", return_value=idp.client()):
+        params = start_login(client)
+        idp.nonce = params["nonce"]
+        response = client.get(
+            f"/api/auth/oidc/callback?code=auth-code-1&state={params['state']}"
+        )
+    assert response.status_code == 401
+    assert "user_id" not in client.session
+    failure = AuditLogRow.objects.using("session").get(action="auth.login_failed")
+    assert failure.detail["reason"] == "invalid_id_token"
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+@override_settings(**OIDC_SETTINGS)
+def test_oidc_callback_rejects_when_provider_has_no_jwks_endpoint() -> None:
+    tenant = create_tenant()
+    user = create_user(tenant, username="alice")
+    UserIdentityRow.objects.using("default").create(
+        user=user, provider="corp", subject="sub-1"
+    )
+    idp = FakeIdp(subject="sub-1", jwks_uri="")
+    client = Client()
+    with patch("adapter.web.views.OidcClientFactory.create", return_value=idp.client()):
+        params = start_login(client)
+        idp.nonce = params["nonce"]
+        response = client.get(
+            f"/api/auth/oidc/callback?code=auth-code-1&state={params['state']}"
+        )
+    assert response.status_code == 401
+    assert "user_id" not in client.session
+    failure = AuditLogRow.objects.using("session").get(action="auth.login_failed")
+    assert failure.detail["reason"] == "provider_error"
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+@override_settings(**OIDC_SETTINGS)
+def test_oidc_callback_rejects_tampered_id_token_claims() -> None:
+    import base64
+
+    tenant = create_tenant()
+    user = create_user(tenant, username="alice")
+    UserIdentityRow.objects.using("default").create(
+        user=user, provider="corp", subject="sub-1"
+    )
+    idp = FakeIdp(subject="sub-1")
+    original_handle = idp.handle
+
+    def tampered(request: httpx.Request) -> httpx.Response:
+        response = original_handle(request)
+        if request.url.path == "/token" and response.status_code == 200:
+            payload = response.json()
+            header, body, signature = payload["id_token"].split(".")
+            padded = body + "=" * (-len(body) % 4)
+            claims = json.loads(base64.urlsafe_b64decode(padded))
+            claims["sub"] = "tampered-subject"
+            forged = (
+                base64.urlsafe_b64encode(json.dumps(claims).encode())
+                .rstrip(b"=")
+                .decode()
+            )
+            payload["id_token"] = f"{header}.{forged}.{signature}"
+            return httpx.Response(200, json=payload)
+        return response
+
+    idp.transport = lambda: httpx.MockTransport(tampered)
+    client = Client()
+    with patch("adapter.web.views.OidcClientFactory.create", return_value=idp.client()):
+        params = start_login(client)
+        idp.nonce = params["nonce"]
+        response = client.get(
+            f"/api/auth/oidc/callback?code=auth-code-1&state={params['state']}"
+        )
+    assert response.status_code == 401
+    assert "user_id" not in client.session
+    failure = AuditLogRow.objects.using("session").get(action="auth.login_failed")
+    assert failure.detail["reason"] == "invalid_id_token"

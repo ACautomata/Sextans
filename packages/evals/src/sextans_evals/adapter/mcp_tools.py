@@ -38,7 +38,7 @@ class McpToolProvider:
                 "knowledge",
                 settings.mcp_knowledge_url,
                 settings.mcp_knowledge_scope,
-                settings.mcp_timeout_seconds,
+                settings.mcp_knowledge_timeout_seconds,
             ),
             (
                 "formulation",

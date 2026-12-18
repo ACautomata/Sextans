@@ -61,6 +61,7 @@ class OidcDiscovery:
     authorization_endpoint: str
     token_endpoint: str
     userinfo_endpoint: str
+    jwks_uri: str = ""
 
 
 @dataclass(frozen=True)
@@ -109,6 +110,8 @@ class OidcClient(Protocol):
     ) -> OidcTokens: ...
 
     def fetch_userinfo(self, config: OidcConfig, access_token: str) -> dict[str, Any]: ...
+
+    def fetch_jwks(self, config: OidcConfig) -> dict[str, Any]: ...
 
 
 class StartOidcLogin:
@@ -228,23 +231,17 @@ class CompleteOidcLogin:
             )
         return logged_in
 
+    ID_TOKEN_ALGORITHMS = ("RS256", "RS384", "RS512", "ES256", "ES384", "ES512")
+
     def _validate_id_token(
         self, id_token: str, subject: str, expected_nonce: str | None, now: datetime
     ) -> None:
-        # The subject is authenticated against the provider's userinfo endpoint over
-        # TLS; the ID token claims are checked for issuer, audience, expiry and nonce.
         try:
-            claims = jwt.decode(
-                id_token,
-                options={
-                    "verify_signature": False,
-                    "verify_exp": False,
-                    "verify_aud": False,
-                },
-            )
-        except jwt.InvalidTokenError as exc:
-            self._record_failure(None, "invalid_id_token")
-            raise OidcTokenInvalid("invalid ID token") from exc
+            claims = self._decode_verified_id_token(id_token)
+        except OidcError as exc:
+            reason = "provider_error" if isinstance(exc, OidcProviderError) else "invalid_id_token"
+            self._record_failure(None, reason)
+            raise
         audience = claims.get("aud")
         audiences = audience if isinstance(audience, list) else [audience]
         nonce = claims.get("nonce")
@@ -260,6 +257,41 @@ class CompleteOidcLogin:
         if not valid:
             self._record_failure(None, "invalid_id_token")
             raise OidcTokenInvalid("invalid ID token claims")
+
+    def _decode_verified_id_token(self, id_token: str) -> dict[str, Any]:
+        try:
+            header = jwt.get_unverified_header(id_token)
+        except jwt.PyJWTError as exc:
+            raise OidcTokenInvalid("invalid ID token") from exc
+        algorithm = header.get("alg")
+        if algorithm not in self.ID_TOKEN_ALGORITHMS:
+            raise OidcTokenInvalid("unsupported ID token algorithm")
+        jwks = self._client.fetch_jwks(self._config)
+        try:
+            key_set = jwt.PyJWKSet.from_dict(jwks)
+        except jwt.PyJWTError as exc:
+            raise OidcTokenInvalid("invalid JWKS") from exc
+        signing_key = self._select_key(key_set, header.get("kid"))
+        try:
+            return jwt.decode(
+                id_token,
+                signing_key.key,
+                algorithms=[algorithm],
+                options={"verify_exp": False, "verify_aud": False},
+            )
+        except jwt.PyJWTError as exc:
+            raise OidcTokenInvalid("invalid ID token signature") from exc
+
+    @staticmethod
+    def _select_key(key_set: jwt.PyJWKSet, key_id: Any) -> jwt.PyJWK:
+        if key_id is not None:
+            for key in key_set.keys:
+                if key.key_id == key_id:
+                    return key
+            raise OidcTokenInvalid("unknown ID token signing key")
+        if len(key_set.keys) == 1:
+            return key_set.keys[0]
+        raise OidcTokenInvalid("ID token is missing key id")
 
     def _record_failure(self, user: User | None, reason: str) -> None:
         if self._audit is None:

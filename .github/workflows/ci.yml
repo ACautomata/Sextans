@@ -24,6 +24,7 @@ jobs:
       agent_runtime: ${{ steps.filter.outputs.agent_runtime }}
       mcp: ${{ steps.filter.outputs.mcp }}
       evals: ${{ steps.filter.outputs.evals }}
+      api_client: ${{ steps.filter.outputs.api_client }}
       web: ${{ steps.filter.outputs.web }}
     steps:
       - uses: actions/checkout@v4
@@ -71,6 +72,12 @@ jobs:
               - 'packages/contracts/**'
               - 'packages/llm-provider/**'
               - '.github/workflows/**'
+              - 'pyproject.toml'
+              - 'uv.lock'
+            api_client:
+              - 'services/control-plane/**'
+              - 'packages/api-client/**'
+              - 'scripts/generate_api_client.py'
               - 'pyproject.toml'
               - 'uv.lock'
             web:
@@ -241,6 +248,19 @@ jobs:
           enable-cache: true
       - run: uv sync --frozen --all-packages
       - run: uv run pytest -q --cov --cov-fail-under=70
+
+  api-client:
+    name: API client generated from OpenAPI schema
+    needs: changes
+    if: needs.changes.outputs.api_client == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - run: uv sync --frozen --all-packages
+      - run: uv run python scripts/generate_api_client.py --check
 
   web:
     name: Web lint, typecheck, component tests & build

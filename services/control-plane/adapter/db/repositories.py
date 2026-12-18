@@ -589,3 +589,9 @@ class DjangoAuditRepository:
             qs = qs.filter(outcome=outcome)
         rows = qs.order_by("-created_at", "-id")[offset : offset + limit]
         return [self._entry_from_row(row) for row in rows]
+
+    def purge_before(self, cutoff: datetime) -> int:
+        with connections["session"].cursor() as cursor:
+            cursor.execute("SELECT purge_audit_logs_before(%s)", [cutoff])
+            row = cursor.fetchone()
+        return int(row[0]) if row else 0

@@ -94,6 +94,7 @@ class ApiSerializer:
         return {
             "id": str(document.id),
             "handoff_id": str(document.id),
+            "schema_version": document.schema_version,
             "tenant_id": str(document.tenant_id),
             "from_session_id": str(document.from_session_id),
             "to_session_id": (

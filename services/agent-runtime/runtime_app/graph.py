@@ -5,6 +5,7 @@ import inspect
 import json
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Annotated, Any, TypedDict
 from uuid import UUID
@@ -15,6 +16,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 from langgraph.types import interrupt
 from sextans_contracts import (
+    ArtifactCreatedData,
     InterruptAction,
     InterruptResolvedData,
     ReviewDecision,
@@ -59,6 +61,18 @@ class AgentState(TypedDict, total=False):
 
 
 ToolFn = Callable[[dict[str, Any]], Any]
+
+
+@dataclass(frozen=True)
+class ToolExecution:
+    """Outcome of one tool invocation, emitted after concurrent execution completes."""
+
+    status: ToolCallStatus
+    payload: Any
+    error: dict[str, Any] | None
+    duration_ms: int
+    artifact_id: str | None = None
+    artifact_event: ArtifactCreatedData | None = None
 
 
 class ReActGraph:
@@ -312,12 +326,13 @@ class ReActGraph:
 
     async def _tools_node(self, state: AgentState) -> dict[str, Any]:
         decisions = (state.get("pending_review") or {}).get("decisions", [])
-        results: list[ToolMessage] = []
+        results: list[ToolMessage | None] = [None] * len(decisions)
         active_skills = list(state.get("active_skills", []))
         artifacts = list(state.get("artifacts", []))
-        for decision in decisions:
+        pending: list[tuple[int, dict[str, Any]]] = []
+        for index, decision in enumerate(decisions):
             if decision["decision"] != ReviewDecision.ALLOW.value:
-                results.append(self._denied_tool_message(decision))
+                results[index] = self._denied_tool_message(decision)
                 continue
             if self._skill_tools.handles(decision["tool_name"]):
                 outcome = self._skill_tools.execute(
@@ -328,20 +343,25 @@ class ReActGraph:
                     event_data = outcome.event.model_dump(mode="json")
                     event_data["tenant_id"] = str(state.get("tenant_id", ""))
                     await self._emit(state, outcome.event_type, event_data)
-                results.append(
-                    ToolMessage(
-                        content=json.dumps(outcome.payload, ensure_ascii=False),
-                        tool_call_id=decision["tool_call_id"],
-                        name=decision["tool_name"],
-                    )
+                results[index] = ToolMessage(
+                    content=json.dumps(outcome.payload, ensure_ascii=False),
+                    tool_call_id=decision["tool_call_id"],
+                    name=decision["tool_name"],
                 )
                 continue
-            message, artifact_id = await self._execute_tool(state, decision)
-            results.append(message)
-            if artifact_id is not None:
-                artifacts.append(artifact_id)
+            await self._emit_tool_started(state, decision)
+            pending.append((index, decision))
+        if pending:
+            executions = await asyncio.gather(
+                *(self._run_tool(state, decision) for _index, decision in pending)
+            )
+            for (index, decision), execution in zip(pending, executions, strict=True):
+                await self._emit_tool_completed(state, decision, execution)
+                results[index] = self._tool_message(decision, execution.payload)
+                if execution.artifact_id is not None:
+                    artifacts.append(execution.artifact_id)
         return {
-            "messages": results,
+            "messages": [message for message in results if message is not None],
             "pending_review": None,
             "active_skills": active_skills,
             "artifacts": artifacts,
@@ -364,16 +384,19 @@ class ReActGraph:
                 },
             },
         }
+        return self._tool_message(decision, payload)
+
+    @staticmethod
+    def _tool_message(decision: dict[str, Any], payload: Any) -> ToolMessage:
         return ToolMessage(
-            content=json.dumps(payload, ensure_ascii=False),
+            content=json.dumps(payload, ensure_ascii=False, default=str),
             tool_call_id=decision["tool_call_id"],
             name=decision["tool_name"],
         )
 
-    async def _execute_tool(
+    async def _emit_tool_started(
         self, state: AgentState, decision: dict[str, Any]
-    ) -> tuple[ToolMessage, str | None]:
-        review_result = ReviewDecision(decision["review_result"])
+    ) -> None:
         await self._emit(
             state,
             SSEEventType.TOOL_CALL_STARTED,
@@ -383,9 +406,13 @@ class ReActGraph:
                 tool_name=decision["tool_name"],
                 mcp_server=decision["mcp_server"],
                 input=decision["args"],
-                review_result=review_result,
+                review_result=ReviewDecision(decision["review_result"]),
             ).model_dump(mode="json"),
         )
+
+    async def _run_tool(
+        self, state: AgentState, decision: dict[str, Any]
+    ) -> ToolExecution:
         started = time.monotonic()
         status = ToolCallStatus.SUCCESS
         error: dict[str, Any] | None = None
@@ -437,6 +464,7 @@ class ReActGraph:
             }
             payload = {"ok": False, "error": error}
         published_artifact_id: str | None = None
+        artifact_event: ArtifactCreatedData | None = None
         if status == ToolCallStatus.SUCCESS and isinstance(payload, dict):
             published = self._artifacts.publish(
                 payload,
@@ -446,11 +474,23 @@ class ReActGraph:
             payload = published.payload
             if published.event is not None:
                 published_artifact_id = published.event.artifact_id
+                artifact_event = published.event
         elapsed = time.monotonic() - started
-        duration_ms = int(elapsed * 1000)
         RuntimeMetrics.record_tool_call(
             tool=decision["tool_name"], status=status.value, duration_seconds=elapsed
         )
+        return ToolExecution(
+            status=status,
+            payload=payload,
+            error=error,
+            duration_ms=int(elapsed * 1000),
+            artifact_id=published_artifact_id,
+            artifact_event=artifact_event,
+        )
+
+    async def _emit_tool_completed(
+        self, state: AgentState, decision: dict[str, Any], execution: ToolExecution
+    ) -> None:
         await self._emit(
             state,
             SSEEventType.TOOL_CALL_COMPLETED,
@@ -458,27 +498,19 @@ class ReActGraph:
                 tenant_id=str(state.get("tenant_id", "")),
                 tool_call_id=decision["tool_call_id"],
                 tool_name=decision["tool_name"],
-                status=status,
-                output=payload,
-                error=error,
-                duration_ms=duration_ms,
-                review_result=review_result,
+                status=execution.status,
+                output=execution.payload,
+                error=execution.error,
+                duration_ms=execution.duration_ms,
+                review_result=ReviewDecision(decision["review_result"]),
             ).model_dump(mode="json"),
         )
-        if published_artifact_id is not None:
+        if execution.artifact_event is not None:
             await self._emit(
                 state,
                 SSEEventType.ARTIFACT_CREATED,
-                published.event.model_dump(mode="json"),
+                execution.artifact_event.model_dump(mode="json"),
             )
-        return (
-            ToolMessage(
-                content=json.dumps(payload, ensure_ascii=False, default=str),
-                tool_call_id=decision["tool_call_id"],
-                name=decision["tool_name"],
-            ),
-            published_artifact_id,
-        )
 
     @staticmethod
     def _route_after_agent(state: AgentState) -> str:
