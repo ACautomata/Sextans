@@ -33,7 +33,7 @@ from adapter.events.redis_stream import RedisEventStreamReader
 from adapter.runtime.client import HttpAgentRuntimeGateway
 from adapter.web.auth import CsrfEnforcer
 from adapter.web.errors import ApiErrorResponse
-from adapter.web.serializers import serialize_message, serialize_session, serialize_user
+from adapter.web.serializers import ApiSerializer
 
 
 class HealthzView(APIView):
@@ -76,7 +76,7 @@ class AuthMeView(APIView):
     def get(self, request):
         get_token(request)  # ensure csrftoken cookie is set for the SPA
         user = getattr(request._request, "user", None)
-        return Response({"user": serialize_user(user) if user is not None else None})
+        return Response({"user": ApiSerializer.user(user) if user is not None else None})
 
 
 class LoginView(APIView):
@@ -97,7 +97,7 @@ class LoginView(APIView):
         session.cycle_key()
         session["user_id"] = str(user.id)
         rotate_token(request._request)
-        return Response({"user": serialize_user(user)})
+        return Response({"user": ApiSerializer.user(user)})
 
 
 class LogoutView(APIView):
@@ -113,7 +113,7 @@ class SessionListCreateView(APIView):
 
     def get(self, request):
         sessions = ListSessions(DjangoSessionRepository()).execute(request.user)
-        return Response({"sessions": [serialize_session(s) for s in sessions]})
+        return Response({"sessions": [ApiSerializer.session(s) for s in sessions]})
 
     def post(self, request):
         loop = request.data.get("loop", "molecule")
@@ -125,7 +125,7 @@ class SessionListCreateView(APIView):
         session = CreateSession(DjangoSessionRepository()).execute(
             request.user, loop=loop, title=title
         )
-        return Response({"session": serialize_session(session)}, status=status.HTTP_201_CREATED)
+        return Response({"session": ApiSerializer.session(session)}, status=status.HTTP_201_CREATED)
 
 
 class SessionDetailView(APIView):
@@ -133,7 +133,7 @@ class SessionDetailView(APIView):
 
     def get(self, request, session_id: UUID):
         session = GetSession(DjangoSessionRepository()).execute(request.user, session_id)
-        return Response({"session": serialize_session(session)})
+        return Response({"session": ApiSerializer.session(session)})
 
 
 class MessageListCreateView(APIView):
@@ -141,7 +141,7 @@ class MessageListCreateView(APIView):
 
     def get(self, request, session_id: UUID):
         messages = ListMessages(DjangoSessionRepository()).execute(request.user, session_id)
-        return Response({"messages": [serialize_message(m) for m in messages]})
+        return Response({"messages": [ApiSerializer.message(m) for m in messages]})
 
     def post(self, request, session_id: UUID):
         content = request.data.get("content")
@@ -154,7 +154,7 @@ class MessageListCreateView(APIView):
             request.user, session_id, content, request.request_id
         )
         return Response(
-            {"message": serialize_message(message), "run_id": run_id},
+            {"message": ApiSerializer.message(message), "run_id": run_id},
             status=status.HTTP_202_ACCEPTED,
         )
 

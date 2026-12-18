@@ -17,97 +17,112 @@ from sextans_contracts import RunAccepted, RuntimeRunRequest
 from runtime_app.auth import internal_token_verifier
 from runtime_app.config import Settings
 from runtime_app.events import RedisEventWriter
-from runtime_app.graph import build_react_graph
+from runtime_app.graph import ReActGraph
 from runtime_app.llm import ScriptedChatModel
 from runtime_app.runner import RunOrchestrator
 
 logger = logging.getLogger(__name__)
 
 
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    settings = Settings.from_env()
-    conninfo = settings.conninfo("runtime_checkpoint")
-    async with await psycopg.AsyncConnection.connect(conninfo, autocommit=True) as conn:
-        await conn.execute("CREATE SCHEMA IF NOT EXISTS runtime_checkpoint")
-    pool = AsyncConnectionPool(
-        conninfo=conninfo,
-        open=False,
-        kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row},
-    )
-    await pool.open()
-    checkpointer = AsyncPostgresSaver(pool)
-    await checkpointer.setup()
-    llm = ScriptedChatModel(delay_seconds=settings.fake_llm_delay_seconds)
-    graph = build_react_graph(llm, checkpointer=checkpointer)
-    events = RedisEventWriter(settings.redis_url)
-    app.state.settings = settings
-    app.state.pool = pool
-    app.state.events = events
-    app.state.orchestrator = RunOrchestrator(graph, events)
-    app.state.tasks = set()
-    try:
-        yield
-    finally:
-        for task in list(app.state.tasks):
-            task.cancel()
-        await events.close()
-        await pool.close()
+class RuntimeApplication:
+    """Owns the agent runtime's resources, routes, and request lifecycle."""
+
+    def __init__(self) -> None:
+        self._settings = Settings.from_env()
+        self._pool: AsyncConnectionPool | None = None
+        self._events: RedisEventWriter | None = None
+        self._orchestrator: RunOrchestrator | None = None
+        self._tasks: set[asyncio.Task[None]] = set()
+        self.app = FastAPI(title="Sextans Agent Runtime", lifespan=self.lifespan)
+        self.app.middleware("http")(self.request_id_middleware)
+        self.app.add_api_route("/healthz", self.healthz, methods=["GET"])
+        self.app.add_api_route("/readyz", self.readyz, methods=["GET"])
+        self.app.add_api_route(
+            "/internal/sessions/{session_id}/runs",
+            self.start_run,
+            methods=["POST"],
+            status_code=status.HTTP_202_ACCEPTED,
+            response_model=RunAccepted,
+        )
+
+    @asynccontextmanager
+    async def lifespan(self, app: FastAPI):
+        conninfo = self._settings.conninfo("runtime_checkpoint")
+        async with await psycopg.AsyncConnection.connect(conninfo, autocommit=True) as conn:
+            await conn.execute("CREATE SCHEMA IF NOT EXISTS runtime_checkpoint")
+        pool = AsyncConnectionPool(
+            conninfo=conninfo,
+            open=False,
+            kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row},
+        )
+        await pool.open()
+        checkpointer = AsyncPostgresSaver(pool)
+        await checkpointer.setup()
+        llm = ScriptedChatModel(delay_seconds=self._settings.fake_llm_delay_seconds)
+        graph = ReActGraph(llm, checkpointer=checkpointer).compile()
+        events = RedisEventWriter(self._settings.redis_url)
+        self._pool = pool
+        self._events = events
+        self._orchestrator = RunOrchestrator(graph, events)
+        try:
+            yield
+        finally:
+            for task in list(self._tasks):
+                task.cancel()
+            await events.close()
+            await pool.close()
+            self._pool = None
+            self._events = None
+            self._orchestrator = None
+
+    async def request_id_middleware(self, request: Request, call_next):
+        request_id = request.headers.get("X-Request-ID") or str(Uuid7.new())
+        response = await call_next(request)
+        response.headers["X-Request-ID"] = request_id
+        return response
+
+    async def healthz(self) -> dict[str, str]:
+        return {"status": "ok"}
+
+    async def readyz(self) -> JSONResponse:
+        checks: dict[str, str] = {}
+        try:
+            if self._pool is None:
+                raise RuntimeError("pool not initialized")
+            async with self._pool.connection() as conn:
+                await conn.execute("SELECT 1")
+            checks["postgres"] = "ok"
+        except Exception:
+            checks["postgres"] = "error"
+        try:
+            checks["redis"] = (
+                "ok" if self._events is not None and await self._events.ping() else "error"
+            )
+        except Exception:
+            checks["redis"] = "error"
+        healthy = all(v == "ok" for v in checks.values())
+        return JSONResponse(
+            {"status": "ok" if healthy else "degraded", "checks": checks},
+            status_code=200 if healthy else 503,
+        )
+
+    async def start_run(
+        self,
+        session_id: str,
+        payload: RuntimeRunRequest,
+        claims: Annotated[dict[str, Any], Depends(internal_token_verifier)],
+    ) -> RunAccepted:
+        if str(payload.session_id) != session_id:
+            raise HTTPException(status_code=400, detail="session_id mismatch")
+        if claims.get("tenant_id") != str(payload.tenant_id):
+            raise HTTPException(status_code=403, detail="tenant mismatch")
+        if self._orchestrator is None:
+            raise HTTPException(status_code=503, detail="runtime not ready")
+        run_id = str(Uuid7.new())
+        task = asyncio.create_task(self._orchestrator.run(payload, run_id))
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        return RunAccepted(run_id=run_id)
 
 
-app = FastAPI(title="Sextans Agent Runtime", lifespan=lifespan)
-
-
-@app.middleware("http")
-async def request_id_middleware(request: Request, call_next):
-    request_id = request.headers.get("X-Request-ID") or str(Uuid7.new())
-    response = await call_next(request)
-    response.headers["X-Request-ID"] = request_id
-    return response
-
-
-@app.get("/healthz")
-async def healthz() -> dict[str, str]:
-    return {"status": "ok"}
-
-
-@app.get("/readyz")
-async def readyz(request: Request) -> JSONResponse:
-    checks: dict[str, str] = {}
-    try:
-        async with request.app.state.pool.connection() as conn:
-            await conn.execute("SELECT 1")
-        checks["postgres"] = "ok"
-    except Exception:
-        checks["postgres"] = "error"
-    try:
-        checks["redis"] = "ok" if await request.app.state.events.ping() else "error"
-    except Exception:
-        checks["redis"] = "error"
-    healthy = all(v == "ok" for v in checks.values())
-    return JSONResponse(
-        {"status": "ok" if healthy else "degraded", "checks": checks},
-        status_code=200 if healthy else 503,
-    )
-
-
-@app.post(
-    "/internal/sessions/{session_id}/runs",
-    status_code=status.HTTP_202_ACCEPTED,
-    response_model=RunAccepted,
-)
-async def start_run(
-    session_id: str,
-    payload: RuntimeRunRequest,
-    request: Request,
-    claims: Annotated[dict[str, Any], Depends(internal_token_verifier)],
-) -> RunAccepted:
-    if str(payload.session_id) != session_id:
-        raise HTTPException(status_code=400, detail="session_id mismatch")
-    if claims.get("tenant_id") != str(payload.tenant_id):
-        raise HTTPException(status_code=403, detail="tenant mismatch")
-    run_id = str(Uuid7.new())
-    task = asyncio.create_task(request.app.state.orchestrator.run(payload, run_id))
-    request.app.state.tasks.add(task)
-    task.add_done_callback(request.app.state.tasks.discard)
-    return RunAccepted(run_id=run_id)
+app = RuntimeApplication().app

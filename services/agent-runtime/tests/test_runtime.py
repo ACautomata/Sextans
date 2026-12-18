@@ -6,7 +6,7 @@ from uuid import uuid4
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
 from langgraph.checkpoint.memory import InMemorySaver
-from runtime_app.graph import build_react_graph
+from runtime_app.graph import ReActGraph
 from runtime_app.llm import ScriptedChatModel
 from runtime_app.runner import RunOrchestrator
 from sextans_contracts import (
@@ -48,7 +48,7 @@ async def test_scripted_model_streams_deterministic_reply() -> None:
 
 async def test_react_graph_streams_deltas_and_persists_checkpoint() -> None:
     checkpointer = InMemorySaver()
-    graph = build_react_graph(ScriptedChatModel(delay_seconds=0), checkpointer=checkpointer)
+    graph = ReActGraph(ScriptedChatModel(delay_seconds=0), checkpointer=checkpointer).compile()
     writer = FakeEventWriter()
     orchestrator = RunOrchestrator(graph, writer)
     request = make_request("测试消息")
@@ -116,9 +116,9 @@ async def test_react_graph_runs_tool_loop() -> None:
         calls.append(args)
         return {"echo": args["value"]}
 
-    graph = build_react_graph(
+    graph = ReActGraph(
         ToolCallingModel(delay_seconds=0), tools={"echo": echo}, checkpointer=InMemorySaver()
-    )
+    ).compile()
     writer = FakeEventWriter()
     request = make_request("调用工具")
     await RunOrchestrator(graph, writer).run(request, "run-2")

@@ -22,35 +22,40 @@ class AgentState(TypedDict, total=False):
 ToolFn = Callable[[dict[str, Any]], Any]
 
 
-def build_react_graph(
-    llm: BaseChatModel,
-    tools: dict[str, ToolFn] | None = None,
-    checkpointer: Any = None,
-):
+class ReActGraph:
     """Generic ReAct graph: agent -> auto_review -> tools -> agent, or END.
 
     The three stages share this graph and differ only by configuration.
     """
-    registry: dict[str, ToolFn] = tools or {}
 
-    async def agent_node(state: AgentState) -> dict[str, Any]:
-        response = await llm.ainvoke(state["messages"])
+    def __init__(
+        self,
+        llm: BaseChatModel,
+        tools: dict[str, ToolFn] | None = None,
+        checkpointer: Any = None,
+    ) -> None:
+        self._llm = llm
+        self._registry: dict[str, ToolFn] = tools or {}
+        self._checkpointer = checkpointer
+
+    async def _agent_node(self, state: AgentState) -> dict[str, Any]:
+        response = await self._llm.ainvoke(state["messages"])
         return {"messages": [response]}
 
-    async def auto_review_node(state: AgentState) -> dict[str, Any]:
+    async def _auto_review_node(self, state: AgentState) -> dict[str, Any]:
         # Deterministic rule layer: allow every registered tool for now.
         last = state["messages"][-1]
         calls = getattr(last, "tool_calls", None) or []
         for call in calls:
-            if call["name"] not in registry:
+            if call["name"] not in self._registry:
                 return {"pending_review": {"decision": "deny", "tool": call["name"]}}
         return {"pending_review": {"decision": "allow"}}
 
-    async def tools_node(state: AgentState) -> dict[str, Any]:
+    async def _tools_node(self, state: AgentState) -> dict[str, Any]:
         last = state["messages"][-1]
         results: list[ToolMessage] = []
         for call in getattr(last, "tool_calls", None) or []:
-            fn = registry.get(call["name"])
+            fn = self._registry.get(call["name"])
             if fn is None:
                 payload: Any = {"error": "UNKNOWN_TOOL", "tool": call["name"]}
             else:
@@ -64,24 +69,27 @@ def build_react_graph(
             )
         return {"messages": results}
 
-    def route_after_agent(state: AgentState) -> str:
+    @staticmethod
+    def _route_after_agent(state: AgentState) -> str:
         last = state["messages"][-1]
         return "auto_review" if getattr(last, "tool_calls", None) else END
 
-    def route_after_review(state: AgentState) -> str:
+    @staticmethod
+    def _route_after_review(state: AgentState) -> str:
         review = state.get("pending_review") or {}
         return "tools" if review.get("decision") == "allow" else "agent"
 
-    graph = StateGraph(AgentState)
-    graph.add_node("agent", agent_node)
-    graph.add_node("auto_review", auto_review_node)
-    graph.add_node("tools", tools_node)
-    graph.add_edge(START, "agent")
-    graph.add_conditional_edges(
-        "agent", route_after_agent, {"auto_review": "auto_review", END: END}
-    )
-    graph.add_conditional_edges(
-        "auto_review", route_after_review, {"tools": "tools", "agent": "agent"}
-    )
-    graph.add_edge("tools", "agent")
-    return graph.compile(checkpointer=checkpointer)
+    def compile(self):
+        graph = StateGraph(AgentState)
+        graph.add_node("agent", self._agent_node)
+        graph.add_node("auto_review", self._auto_review_node)
+        graph.add_node("tools", self._tools_node)
+        graph.add_edge(START, "agent")
+        graph.add_conditional_edges(
+            "agent", self._route_after_agent, {"auto_review": "auto_review", END: END}
+        )
+        graph.add_conditional_edges(
+            "auto_review", self._route_after_review, {"tools": "tools", "agent": "agent"}
+        )
+        graph.add_edge("tools", "agent")
+        return graph.compile(checkpointer=self._checkpointer)
