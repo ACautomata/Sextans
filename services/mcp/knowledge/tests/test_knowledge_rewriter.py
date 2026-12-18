@@ -1,7 +1,14 @@
 from __future__ import annotations
 
 from knowledge.adapter.llm.rewriter import LlmQueryRewriter
-from sextans_llm_provider import ChatResponse
+from sextans_llm_provider import (
+    ChatResponse,
+    LLMProvider,
+    ModelPurpose,
+    ProviderSettings,
+    ScriptedChatProvider,
+    ScriptedEmbeddingProvider,
+)
 
 
 class FakeChatModel:
@@ -27,3 +34,18 @@ async def test_llm_rewriter_returns_empty_for_unparseable_reply() -> None:
     assert await rewriter.rewrite("成膜添加剂", 0) == []
     rewriter = LlmQueryRewriter(FakeChatModel('{"not": "an array"}'))
     assert await rewriter.rewrite("成膜添加剂", 0) == []
+
+
+async def test_llm_rewriter_uses_shared_provider_knowledge_search_purpose() -> None:
+    settings = ProviderSettings.from_env(
+        {"LLM_PROVIDER": "scripted", "ALLOW_DEV_DEFAULTS": "true"}
+    )
+    provider = LLMProvider(
+        settings,
+        ScriptedChatProvider(responder=lambda messages: '["成膜添加剂 VC"]'),
+        ScriptedEmbeddingProvider(),
+    )
+    chat_model = provider.chat_model(ModelPurpose.KNOWLEDGE_SEARCH)
+    assert chat_model.purpose is ModelPurpose.KNOWLEDGE_SEARCH
+    rewriter = LlmQueryRewriter(chat_model)
+    assert await rewriter.rewrite("成膜添加剂", 0) == ["成膜添加剂 VC"]

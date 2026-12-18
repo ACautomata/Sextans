@@ -141,6 +141,37 @@ async def mcp_server(repository, embedder) -> AsyncIterator[LiveServer]:
     await server.stop()
 
 
+@pytest.fixture
+def make_mcp_server(repository, embedder):
+    @asynccontextmanager
+    async def _make(*, rewriter=None, retrieval=None, llm_provider=None):
+        from knowledge.config import RetrievalSettings, ServerSettings, Settings
+        from knowledge.main import KnowledgeApplication
+
+        settings = Settings(
+            database_url=TEST_DATABASE_URL,
+            internal_jwt_secret=TEST_JWT_SECRET,
+            llm=Settings.from_env().llm,
+            server=ServerSettings(required_scope="mcp:knowledge"),
+            retrieval=retrieval or RetrievalSettings(),
+        )
+        application = KnowledgeApplication(
+            settings,
+            repository=repository,
+            embedder=embedder,
+            rewriter=rewriter,
+            llm_provider=llm_provider,
+        )
+        server = LiveServer(application.app)
+        await server.start()
+        try:
+            yield server
+        finally:
+            await server.stop()
+
+    return _make
+
+
 @asynccontextmanager
 async def _open_client(base_url: str, token: str | None):
     from fastmcp import Client

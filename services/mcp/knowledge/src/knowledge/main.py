@@ -46,20 +46,24 @@ class KnowledgeApplication:
         repository: Any | None = None,
         embedder: TextEmbedder | None = None,
         rewriter: QueryRewriter | None = None,
+        llm_provider: LLMProvider | None = None,
     ) -> None:
         self._settings = settings
         self._owns_repository = repository is None
         self._handle = RepositoryHandle(repository)
-        self._llm_provider: LLMProvider | None = None
-        if embedder is None:
-            self._llm_provider = LLMProvider.from_settings(settings.llm)
-            embedder = ProviderEmbedder(
-                self._llm_provider.embedding_model(ModelPurpose.EMBEDDING)
-            )
-        if rewriter is None and self._llm_provider is not None:
-            rewriter = LlmQueryRewriter(
-                self._llm_provider.chat_model(ModelPurpose.KNOWLEDGE_SEARCH)
-            )
+        self._owns_llm_provider = llm_provider is None
+        self._llm_provider: LLMProvider | None = llm_provider
+        if embedder is None or rewriter is None:
+            provider = self._llm_provider or LLMProvider.from_settings(settings.llm)
+            self._llm_provider = provider
+            if embedder is None:
+                embedder = ProviderEmbedder(
+                    provider.embedding_model(ModelPurpose.EMBEDDING)
+                )
+            if rewriter is None:
+                rewriter = LlmQueryRewriter(
+                    provider.chat_model(ModelPurpose.KNOWLEDGE_SEARCH)
+                )
         engine = RetrievalEngine(
             self._handle,
             embedder,
@@ -98,7 +102,7 @@ class KnowledgeApplication:
             if self._owns_repository and self._handle.initialized:
                 await self._handle.current.close()
                 self._handle.clear()
-            if self._llm_provider is not None:
+            if self._owns_llm_provider and self._llm_provider is not None:
                 await self._llm_provider.aclose()
 
     async def healthz(self, request: Request) -> JSONResponse:

@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import math
 import os
 from collections.abc import Sequence
 from uuid import UUID
+
+from sextans_llm_provider import ChatChunk, ChatResponse
 
 TEST_DB = f"test_sextans_mcp_knowledge_{os.getpid()}"
 ADMIN_DSN = "host=127.0.0.1 port=5432 dbname=postgres user=postgres password=postgres"
@@ -64,3 +67,45 @@ class ScriptedRewriter:
         if round_index >= len(self._rounds):
             return []
         return list(self._rounds[round_index])
+
+
+class ReplayChatProvider:
+    """Replays recorded chat completions keyed by the query in the user message.
+
+    Implements the shared ``ChatProvider`` protocol so tests exercise the real
+    ``ChatModel`` / ``LlmQueryRewriter`` path without a live model.
+    """
+
+    def __init__(self, records: Sequence[dict[str, object]]) -> None:
+        self._records = list(records)
+        self._counts: dict[str, int] = {}
+        self.calls: list[str] = []
+
+    async def complete(self, messages, endpoint):
+        user_text = next(
+            (message.content for message in reversed(messages) if message.role == "user"), ""
+        )
+        record = next(
+            (item for item in self._records if str(item["query"]) in user_text), None
+        )
+        if record is None:
+            raise LookupError(f"no recorded model output for {user_text}")
+        query = str(record["query"])
+        self.calls.append(query)
+        delays = record.get("delays") or [0.0]
+        call_index = self._counts.get(query, 0)
+        self._counts[query] = call_index + 1
+        delay = float(delays[min(call_index, len(delays) - 1)])
+        if delay > 0:
+            await asyncio.sleep(delay)
+        return ChatResponse(content=str(record["model_output"]), model=endpoint.model)
+
+    async def stream(self, messages, endpoint):
+        response = await self.complete(messages, endpoint)
+        yield ChatChunk(delta=response.content)
+
+    async def check_connectivity(self, endpoint) -> None:
+        return None
+
+    async def aclose(self) -> None:
+        return None

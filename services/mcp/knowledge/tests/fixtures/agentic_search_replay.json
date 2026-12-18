@@ -1,0 +1,32 @@
+{
+  "description": "Recorded knowledge_search LLM outputs used to replay the agentic-search fallback through the real MCP tool seam.",
+  "records": [
+    {
+      "case": "trigger",
+      "query": "负极界面膜",
+      "model_output": "[\"solid electrolyte interphase graphite anode\"]",
+      "delays": [0.0],
+      "expected_rewrites": ["solid electrolyte interphase graphite anode"],
+      "expected_fallback": "agentic_search",
+      "expected_low_confidence": false
+    },
+    {
+      "case": "no_trigger",
+      "query": "碳酸亚乙烯酯 成膜",
+      "model_output": "[\"vinylene carbonate film forming\"]",
+      "delays": [0.0],
+      "expected_rewrites": [],
+      "expected_fallback": null,
+      "expected_low_confidence": false
+    },
+    {
+      "case": "timeout",
+      "query": "负极界面膜",
+      "model_output": "[\"solid electrolyte interphase graphite anode\"]",
+      "delays": [0.0, 0.5],
+      "expected_rewrites": ["solid electrolyte interphase graphite anode"],
+      "expected_fallback": "agentic_search",
+      "expected_low_confidence": true
+    }
+  ]
+}
