@@ -1,0 +1,77 @@
+import type { Message, Session } from "@sextans/api-client";
+import { capabilityLabel, collectArtifactRefs, collectCapabilities } from "../domain";
+
+export function ContextPanel({
+  session,
+  sessions,
+  messages,
+}: {
+  session: Session | null;
+  sessions: Session[];
+  messages: Message[];
+}) {
+  const capabilities = collectCapabilities(messages);
+  const artifacts = collectArtifactRefs(messages);
+  const parent = session?.parent_session_id
+    ? sessions.find((candidate) => candidate.id === session.parent_session_id) ?? null
+    : null;
+  const children = session
+    ? sessions.filter((candidate) => candidate.parent_session_id === session.id)
+    : [];
+  const hasHandoffs = parent !== null || children.length > 0;
+
+  return (
+    <aside className="context-pane" aria-label="上下文面板">
+      <h2 className="pane-title">上下文面板</h2>
+
+      <section className="ctx-block">
+        <h3 className="ctx-label">已启用能力</h3>
+        {capabilities.length === 0 ? (
+          <p className="ctx-empty">暂无已启用能力</p>
+        ) : (
+          <div className="chip-row">
+            {capabilities.map((capability) => (
+              <span className="chip chip-capability" key={capability}>
+                {capabilityLabel(capability)}
+              </span>
+            ))}
+          </div>
+        )}
+      </section>
+
+      <section className="ctx-block">
+        <h3 className="ctx-label">产物</h3>
+        {artifacts.length === 0 ? (
+          <p className="ctx-empty">暂无产物</p>
+        ) : (
+          <ul className="ctx-list">
+            {artifacts.map((ref, index) => (
+              <li className="ctx-item" key={ref} title={ref}>
+                产物 {index + 1}
+                <span className="ctx-meta">{ref.slice(0, 8)}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
+      <section className="ctx-block">
+        <h3 className="ctx-label">交接记录</h3>
+        {!hasHandoffs ? (
+          <p className="ctx-empty">暂无交接记录</p>
+        ) : (
+          <ul className="ctx-list">
+            {parent && (
+              <li className="ctx-item">来自上级会话「{parent.title ?? "新会话"}」</li>
+            )}
+            {children.map((child) => (
+              <li className="ctx-item" key={child.id}>
+                → 下游会话「{child.title ?? "新会话"}」
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+    </aside>
+  );
+}

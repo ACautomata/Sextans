@@ -1,14 +1,21 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiClient, ApiError, type Message, type Session, type User } from "@sextans/api-client";
-import { applyStreamEvent, emptyStreamState, messageText, type StreamState } from "../stream";
+import { applyStreamEvent, emptyStreamState, type StreamState } from "../stream";
+import { Composer } from "./Composer";
+import { ContextPanel } from "./ContextPanel";
+import { LineagePane } from "./LineagePane";
+import { MessageStream } from "./MessageStream";
+import { TopBar } from "./TopBar";
 
-const STAGE_LABELS: Record<string, string> = {
-  molecule: "分子筛查",
-  formulation: "配方筛查",
-  material: "实验材料编写",
-};
-
-export function Workspace({ api, user, onLogout }: { api: ApiClient; user: User; onLogout: () => void }) {
+export function Workspace({
+  api,
+  user,
+  onLogout,
+}: {
+  api: ApiClient;
+  user: User;
+  onLogout: () => void;
+}) {
   const [sessions, setSessions] = useState<Session[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [stream, setStream] = useState<StreamState>(emptyStreamState);
@@ -58,6 +65,9 @@ export function Workspace({ api, user, onLogout }: { api: ApiClient; user: User;
 
   useEffect(() => closeStream, [closeStream]);
 
+  const activeSession = sessions.find((session) => session.id === activeId) ?? null;
+  const readOnly = activeSession?.status === "archived";
+
   async function createSession() {
     setError(null);
     try {
@@ -69,10 +79,9 @@ export function Workspace({ api, user, onLogout }: { api: ApiClient; user: User;
     }
   }
 
-  async function sendMessage(event: React.FormEvent) {
-    event.preventDefault();
+  async function sendMessage() {
     const text = input.trim();
-    if (!activeId || !text || sending) return;
+    if (!activeId || !text || sending || readOnly) return;
     setSending(true);
     setError(null);
     const tempId = `temp-${Date.now()}`;
@@ -116,72 +125,45 @@ export function Workspace({ api, user, onLogout }: { api: ApiClient; user: User;
   }
 
   return (
-    <div className="workspace">
-      <aside className="sidebar">
-        <header className="brand">
-          <strong>电池化工智能工作台</strong>
-          <span className="muted">{user.display_name ?? user.username}</span>
-        </header>
-        <button className="primary" onClick={createSession}>
-          新建会话
-        </button>
-        <ul className="session-list">
-          {sessions.map((session) => (
-            <li key={session.id}>
-              <button
-                className={session.id === activeId ? "session-item active" : "session-item"}
-                onClick={() => selectSession(session.id)}
-              >
-                <span>{session.title ?? "新会话"}</span>
-                <small>{STAGE_LABELS[session.stage] ?? session.stage}</small>
-              </button>
-            </li>
-          ))}
-        </ul>
-        <button className="link" onClick={logout}>
-          退出登录
-        </button>
-      </aside>
-
-      <main className="conversation">
-        {!activeId && <p className="empty">请选择或新建一个会话开始对话</p>}
-        {activeId && (
-          <>
-            <section className="messages">
-              {stream.messages.map((message) => (
-                <article key={message.id} className={`message ${message.role}`}>
-                  <header>{message.role === "user" ? "我" : "助手"}</header>
-                  <p>{messageText(message)}</p>
-                </article>
-              ))}
-              {stream.streamingText !== null && (
-                <article className="message assistant streaming">
-                  <header>助手</header>
-                  <p>{stream.streamingText || "…"}</p>
-                </article>
+    <div className="workbench">
+      <TopBar session={activeSession} user={user} />
+      <div className="workbench-body">
+        <LineagePane
+          sessions={sessions}
+          activeId={activeId}
+          onSelect={selectSession}
+          onCreate={createSession}
+          onLogout={logout}
+        />
+        <main className="workbench-center">
+          {!activeId ? (
+            <>
+              <p className="empty">请选择或新建一个会话开始对话</p>
+              {error && (
+                <p className="error" role="alert">
+                  {error}
+                </p>
               )}
-              {(stream.error || error) && <p className="error">{stream.error ?? error}</p>}
-            </section>
-            <form className="composer" onSubmit={sendMessage}>
-              <textarea
-                value={input}
-                onChange={(e) => setInput(e.target.value)}
-                placeholder="描述你的研发目标…"
-                rows={2}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.shiftKey) {
-                    e.preventDefault();
-                    e.currentTarget.form?.requestSubmit();
-                  }
-                }}
+            </>
+          ) : (
+            <>
+              <MessageStream
+                messages={stream.messages}
+                streamingText={stream.streamingText}
+                error={stream.error ?? error}
               />
-              <button type="submit" disabled={sending || !input.trim()}>
-                发送
-              </button>
-            </form>
-          </>
-        )}
-      </main>
+              <Composer
+                value={input}
+                onChange={setInput}
+                onSubmit={sendMessage}
+                disabled={readOnly}
+                sending={sending}
+              />
+            </>
+          )}
+        </main>
+        <ContextPanel session={activeSession} sessions={sessions} messages={stream.messages} />
+      </div>
     </div>
   );
 }
