@@ -32,6 +32,7 @@ from runtime_app.gate.idempotency import InMemoryIdempotencyStore
 from runtime_app.gate.model import InterruptNotPending
 from runtime_app.graph import ReActGraph
 from runtime_app.llm import LangChainChatModel, ScriptedToolModel
+from runtime_app.mcp import McpServerConfig, McpToolClient, McpToolRegistry
 from runtime_app.review.classifier import LlmReviewClassifier, ScriptedReviewClassifier
 from runtime_app.review.policy import ReviewPolicy
 from runtime_app.review.rules import DeterministicReviewRules
@@ -93,6 +94,22 @@ class RuntimeApplication:
         return {"compute_properties": self.compute_properties_demo}
 
     @staticmethod
+    def compound_demo_turns() -> list[AIMessage]:
+        return [
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "search_compounds",
+                        "args": {"query": "碳酸乙烯酯", "top_k": 5},
+                        "id": "call-compound-demo",
+                    }
+                ],
+            ),
+            AIMessage(content="已从化合物库检索到相关化合物，并整理了候选清单。"),
+        ]
+
+    @staticmethod
     def demo_turns() -> list[AIMessage]:
         smiles = [f"C{i}" for i in range(25)]
         return [
@@ -112,12 +129,32 @@ class RuntimeApplication:
     def _build_llm_and_classifier(self) -> tuple[Any, Any]:
         if self._settings.fake_llm_script == "review_demo":
             return ScriptedToolModel(turns=self.demo_turns()), ScriptedReviewClassifier()
+        if self._settings.fake_llm_script == "compound_demo":
+            return ScriptedToolModel(turns=self.compound_demo_turns()), ScriptedReviewClassifier()
         provider = self._ensure_llm_provider()
         llm = LangChainChatModel(provider.chat_model(ModelPurpose.AGENT_MAIN))
         classifier = (
             LlmReviewClassifier(llm) if self._settings.review_classifier_enabled else None
         )
         return llm, classifier
+
+    def build_mcp_registry(self, catalog: ToolCatalog) -> McpToolRegistry:
+        clients: list[McpToolClient] = []
+        if self._settings.mcp_compound_url:
+            clients.append(
+                McpToolClient(
+                    McpServerConfig(
+                        name="compound",
+                        url=self._settings.mcp_compound_url,
+                        scope=self._settings.mcp_compound_scope,
+                        timeout_seconds=self._settings.mcp_timeout_seconds,
+                        max_retries=self._settings.mcp_max_retries,
+                        retry_backoff_seconds=self._settings.mcp_retry_backoff_seconds,
+                    ),
+                    self._settings.internal_jwt_secret,
+                )
+            )
+        return McpToolRegistry(clients, catalog)
 
     def _ensure_llm_provider(self) -> LLMProvider:
         if self._llm_provider is None:
@@ -153,6 +190,9 @@ class RuntimeApplication:
             skills = SkillRegistry.default()
             catalog = ToolCatalog.default()
             skills.validate_bound_tools(catalog)
+            mcp_registry = self.build_mcp_registry(catalog)
+            await mcp_registry.discover()
+            tools = {**self.demo_tools(), **mcp_registry.invokers()}
             rules = DeterministicReviewRules.default(skills, catalog)
             llm, classifier = self._build_llm_and_classifier()
             policy = ReviewPolicy(
@@ -164,7 +204,7 @@ class RuntimeApplication:
             events = RedisEventWriter(self._settings.redis_url)
             graph = ReActGraph(
                 llm,
-                tools=self.demo_tools(),
+                tools=tools,
                 checkpointer=checkpointer,
                 policy=policy,
                 skills=skills,

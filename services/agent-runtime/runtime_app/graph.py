@@ -33,6 +33,7 @@ from runtime_app.review.policy import ReviewPolicy
 from runtime_app.review.rules import DeterministicReviewRules
 from runtime_app.skills.catalog import ToolCatalog
 from runtime_app.skills.registry import SkillRegistry
+from runtime_app.tools import ToolContext, ToolInvoker
 
 
 class AgentState(TypedDict, total=False):
@@ -46,6 +47,7 @@ class AgentState(TypedDict, total=False):
     pending_review: dict[str, Any] | None
     pending_gate: dict[str, Any] | None
     tool_call_times: list[str]
+    request_id: str
 
 
 ToolFn = Callable[[dict[str, Any]], Any]
@@ -332,11 +334,24 @@ class ReActGraph:
             fn = self._registry.get(decision["tool_name"])
             if fn is None:
                 raise LookupError(f"tool not registered: {decision['tool_name']}")
-            payload = fn(decision["args"])
-            if inspect.isawaitable(payload):
-                payload = await asyncio.wait_for(
-                    payload, timeout=self._tool_timeout_seconds
+            if isinstance(fn, ToolInvoker):
+                context = ToolContext(
+                    tenant_id=str(state.get("tenant_id", "")),
+                    user_id=str(state.get("user_id", "")),
+                    session_id=str(state.get("session_id", "")),
+                    request_id=str(state.get("request_id", "")),
+                    tool_call_id=decision["tool_call_id"],
                 )
+                payload = await asyncio.wait_for(
+                    fn.invoke(decision["args"], context),
+                    timeout=self._tool_timeout_seconds,
+                )
+            else:
+                payload = fn(decision["args"])
+                if inspect.isawaitable(payload):
+                    payload = await asyncio.wait_for(
+                        payload, timeout=self._tool_timeout_seconds
+                    )
             if isinstance(payload, dict) and payload.get("ok") is False:
                 status = ToolCallStatus.ERROR
                 error = payload.get("error")

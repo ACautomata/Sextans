@@ -1,0 +1,31 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "format": {
+      "anyOf": [
+        {
+          "enum": [
+            "csv",
+            "xlsx"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Format"
+    },
+    "source": {
+      "minLength": 1,
+      "title": "Source",
+      "type": "string"
+    }
+  },
+  "required": [
+    "source"
+  ],
+  "title": "ImportCompoundsInput",
+  "type": "object"
+}

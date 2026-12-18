@@ -255,6 +255,7 @@ class RunOrchestrator:
             "active_skills": active_skills,
             "review_mode": request.review_mode.value,
             "tool_call_times": [],
+            "request_id": request.request_id,
         }
         await self._execute_turn(state, config, session_id, request.tenant_id, run_id)
 
@@ -283,7 +284,10 @@ class RunOrchestrator:
         session_id = request.session_id
         config = self._config(session_id)
         completed = await self._execute_turn(
-            Command(resume=request.response.model_dump(mode="json")),
+            Command(
+                resume=request.response.model_dump(mode="json"),
+                update={"request_id": request.request_id},
+            ),
             config,
             session_id,
             request.tenant_id,

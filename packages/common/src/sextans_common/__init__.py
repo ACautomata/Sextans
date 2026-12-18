@@ -9,6 +9,7 @@ from typing import Any
 import jwt
 
 INTERNAL_JWT_ALGORITHM = "HS256"
+DEMO_TENANT_ID = "0190f000-0000-7000-8000-000000000001"
 
 
 class Uuid7:
@@ -100,6 +101,7 @@ class RedactingFilter:
 
 
 __all__ = [
+    "DEMO_TENANT_ID",
     "INTERNAL_JWT_ALGORITHM",
     "InternalToken",
     "RedactingFilter",

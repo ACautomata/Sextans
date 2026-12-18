@@ -26,8 +26,12 @@ export const CAPABILITY_LABELS: Record<string, string> = {
 export const SERVICE_LABELS: Record<string, string> = {
   knowledge: "知识库",
   "compound-library": "化合物库",
+  compound: "化合物库",
+  properties: "物性数据库",
   "molecule-properties": "物性数据库",
+  formulation: "配方规则库",
   "formulation-rules": "配方规则库",
+  templates: "实验模板库",
   "experiment-templates": "实验模板库",
 };
 

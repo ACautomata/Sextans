@@ -1,0 +1,15 @@
+name,cas_number,smiles,molecular_formula,molecular_weight,properties,source
+"1,3-丙烷磺酸内酯",1120-71-4,O=S1(=O)CCCO1,C3H6O3S,122.14,"{""homo_ev"": -6.8, ""lumo_ev"": 0.4, ""logp"": -0.2, ""boiling_point_c"": 180}",seed
+"1,3,2-二氧硫杂环戊烷-2,2-二氧化物",1072-53-3,O=S1(=O)OCCO1,C2H4O4S,124.12,"{""homo_ev"": -7.0, ""lumo_ev"": 0.3, ""logp"": -0.5, ""boiling_point_c"": 231}",seed
+碳酸亚乙烯酯,872-36-6,C1=COC(=O)O1,C3H2O3,86.05,"{""homo_ev"": -7.3, ""lumo_ev"": 0.1, ""logp"": -0.4, ""boiling_point_c"": 162}",seed
+氟代碳酸乙烯酯,114435-02-8,O=C1OCC(F)O1,C3H3FO3,106.05,"{""homo_ev"": -7.5, ""lumo_ev"": 0.2, ""logp"": 0.1, ""boiling_point_c"": 212}",seed
+碳酸乙烯酯,96-49-1,C1COC(=O)O1,C3H4O3,88.06,"{""homo_ev"": -7.1, ""lumo_ev"": 0.5, ""logp"": -0.3, ""boiling_point_c"": 243}",seed
+碳酸二甲酯,616-38-6,COC(=O)OC,C3H6O3,90.08,"{""homo_ev"": -7.8, ""lumo_ev"": 1.0, ""logp"": 0.0, ""boiling_point_c"": 90}",seed
+碳酸甲乙酯,623-53-0,CCOC(=O)OC,C4H8O3,104.10,"{""homo_ev"": -7.7, ""lumo_ev"": 0.9, ""logp"": 0.4, ""boiling_point_c"": 107}",seed
+碳酸二乙酯,105-58-8,CCOC(=O)OCC,C5H10O3,118.13,"{""homo_ev"": -7.6, ""lumo_ev"": 0.9, ""logp"": 0.8, ""boiling_point_c"": 126}",seed
+丁二腈,110-61-2,N#CCCC#N,C4H4N2,80.09,"{""homo_ev"": -8.2, ""lumo_ev"": 0.6, ""logp"": -0.3, ""boiling_point_c"": 267}",seed
+己二腈,111-69-3,N#CCCCCC#N,C6H8N2,108.14,"{""homo_ev"": -8.0, ""lumo_ev"": 0.5, ""logp"": 0.2, ""boiling_point_c"": 295}",seed
+"1,4-丁烷磺酸内酯",1633-83-6,O=S1(=O)CCCCO1,C4H8O3S,136.17,"{""homo_ev"": -6.9, ""lumo_ev"": 0.3, ""logp"": 0.1, ""boiling_point_c"": 155}",seed
+氟苯,462-06-6,Fc1ccccc1,C6H5F,96.10,"{""homo_ev"": -9.0, ""lumo_ev"": 1.2, ""logp"": 2.3, ""boiling_point_c"": 85}",seed
+磷酸三甲酯,512-56-1,COP(=O)(OC)OC,C3H9O4P,140.07,"{""homo_ev"": -8.5, ""lumo_ev"": 0.8, ""logp"": -0.7, ""boiling_point_c"": 197}",seed
+磷酸三乙酯,78-40-0,CCOP(=O)(OCC)OCC,C6H15O4P,182.15,"{""homo_ev"": -8.4, ""lumo_ev"": 0.7, ""logp"": 0.3, ""boiling_point_c"": 215}",seed

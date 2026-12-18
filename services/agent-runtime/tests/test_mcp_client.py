@@ -1,0 +1,272 @@
+from __future__ import annotations
+
+import asyncio
+import json
+from dataclasses import dataclass, field
+from typing import Any
+
+import pytest
+from runtime_app.mcp.client import (
+    McpServerConfig,
+    McpToolClient,
+    McpToolRegistry,
+)
+from runtime_app.skills.catalog import ToolCatalog
+from runtime_app.tools import ToolContext
+from sextans_common import InternalToken
+
+SECRET = "test-internal-jwt-secret-for-runtime-mcp"
+CONTEXT = ToolContext(
+    tenant_id="0190f000-0000-7000-8000-000000000001",
+    user_id="0190f000-0000-7000-8000-000000000002",
+    session_id="0190f000-0000-7000-8000-000000000003",
+    request_id="req-1",
+    tool_call_id="call-1",
+)
+
+
+@dataclass
+class FakeText:
+    text: str
+
+
+@dataclass
+class FakeTool:
+    name: str
+    description: str = ""
+    input_schema: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class FakeResult:
+    is_error: bool = False
+    structured_content: dict[str, Any] | None = None
+    content: list[Any] = field(default_factory=list)
+
+
+class FakeMcpClient:
+    """Stands in for fastmcp.Client: records tokens and replays scripted results."""
+
+    def __init__(self, factory: FakeClientFactory, token: str) -> None:
+        self._factory = factory
+        self.token = token
+
+    async def __aenter__(self) -> FakeMcpClient:
+        self._factory.tokens.append(self.token)
+        return self
+
+    async def __aexit__(self, *exc: object) -> bool:
+        return False
+
+    async def list_tools(self) -> list[FakeTool]:
+        if self._factory.list_error is not None:
+            raise self._factory.list_error
+        return self._factory.tools
+
+    async def call_tool_mcp(self, name: str, arguments: dict[str, Any]) -> FakeResult:
+        self._factory.calls.append((name, arguments))
+        outcome = self._factory.responses.pop(0)
+        if isinstance(outcome, BaseException):
+            raise outcome
+        if callable(outcome):
+            return await outcome()
+        return outcome
+
+
+class FakeClientFactory:
+    def __init__(
+        self,
+        responses: list[Any] | None = None,
+        tools: list[FakeTool] | None = None,
+        list_error: BaseException | None = None,
+    ) -> None:
+        self.responses: list[Any] = list(responses or [])
+        self.tools = tools or []
+        self.list_error = list_error
+        self.tokens: list[str] = []
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+
+    def __call__(self, server: McpServerConfig, token: str) -> FakeMcpClient:
+        return FakeMcpClient(self, token)
+
+
+def make_client(factory: FakeClientFactory, **overrides: Any) -> McpToolClient:
+    server = McpServerConfig(
+        name="compound",
+        url="http://compound.local/mcp",
+        scope="mcp:compound",
+        timeout_seconds=overrides.pop("timeout_seconds", 1.0),
+        max_retries=overrides.pop("max_retries", 2),
+        retry_backoff_seconds=overrides.pop("retry_backoff_seconds", 0.0),
+    )
+    return McpToolClient(
+        server,
+        SECRET,
+        client_factory=factory,
+        sleep=overrides.pop("sleep", _no_sleep),
+    )
+
+
+async def _no_sleep(_seconds: float) -> None:
+    return None
+
+
+async def test_discover_tools_lists_server_tools_with_internal_token() -> None:
+    factory = FakeClientFactory(
+        tools=[
+            FakeTool(
+                name="search_compounds", description="检索", input_schema={"type": "object"}
+            )
+        ]
+    )
+    client = make_client(factory)
+    tools = await client.list_tools()
+    assert [tool.name for tool in tools] == ["search_compounds"]
+    assert tools[0].description == "检索"
+    claims = InternalToken.verify(
+        factory.tokens[0], secret=SECRET, required_scope="mcp:compound"
+    )
+    assert claims["tenant_id"]
+
+
+async def test_call_tool_returns_structured_payload_and_issues_tenant_token() -> None:
+    factory = FakeClientFactory(
+        responses=[FakeResult(structured_content={"ok": True, "items": [], "total": 0})]
+    )
+    client = make_client(factory)
+    payload = await client.call_tool("search_compounds", {"query": "丙烷"}, CONTEXT)
+    assert payload == {"ok": True, "items": [], "total": 0}
+    assert factory.calls == [("search_compounds", {"query": "丙烷"})]
+    claims = InternalToken.verify(
+        factory.tokens[0], secret=SECRET, required_scope="mcp:compound"
+    )
+    assert claims["tenant_id"] == CONTEXT.tenant_id
+    assert claims["user_id"] == CONTEXT.user_id
+    assert claims["request_id"] == CONTEXT.request_id
+
+
+async def test_call_tool_parses_json_text_when_no_structured_content() -> None:
+    factory = FakeClientFactory(
+        responses=[FakeResult(content=[FakeText(text=json.dumps({"ok": True, "items": []}))])]
+    )
+    payload = await make_client(factory).call_tool("search_compounds", {"query": "x"}, CONTEXT)
+    assert payload == {"ok": True, "items": []}
+
+
+async def test_retries_timeout_envelope_then_succeeds() -> None:
+    timeout = FakeResult(
+        structured_content={
+            "ok": False,
+            "error": {"code": "TIMEOUT", "message": "超时", "retryable": True, "details": {}},
+        }
+    )
+    success = FakeResult(structured_content={"ok": True, "items": [], "total": 0})
+    factory = FakeClientFactory(responses=[timeout, success])
+    payload = await make_client(factory).call_tool("search_compounds", {"query": "x"}, CONTEXT)
+    assert payload["ok"] is True
+    assert len(factory.calls) == 2
+
+
+async def test_does_not_retry_invalid_input() -> None:
+    invalid = FakeResult(
+        structured_content={
+            "ok": False,
+            "error": {
+                "code": "INVALID_INPUT",
+                "message": "参数错误",
+                "retryable": False,
+                "details": {},
+            },
+        }
+    )
+    factory = FakeClientFactory(responses=[invalid])
+    payload = await make_client(factory).call_tool("search_compounds", {"query": ""}, CONTEXT)
+    assert payload["error"]["code"] == "INVALID_INPUT"
+    assert len(factory.calls) == 1
+
+
+async def test_returns_upstream_unavailable_after_retries_exhausted() -> None:
+    factory = FakeClientFactory(responses=[ConnectionError("down")] * 5)
+    payload = await make_client(factory, max_retries=2).call_tool(
+        "search_compounds", {"query": "x"}, CONTEXT
+    )
+    assert payload["ok"] is False
+    assert payload["error"]["code"] == "UPSTREAM_UNAVAILABLE"
+    assert payload["error"]["retryable"] is True
+    assert len(factory.calls) == 3
+
+
+async def test_transport_timeout_maps_to_timeout_code() -> None:
+    async def slow() -> FakeResult:
+        await asyncio.sleep(1.0)
+        return FakeResult(structured_content={"ok": True})
+
+    factory = FakeClientFactory(responses=[slow, slow, slow])
+    payload = await make_client(factory, timeout_seconds=0.01, max_retries=1).call_tool(
+        "search_compounds", {"query": "x"}, CONTEXT
+    )
+    assert payload["ok"] is False
+    assert payload["error"]["code"] == "TIMEOUT"
+    assert payload["error"]["retryable"] is True
+    assert len(factory.calls) == 2
+
+
+async def test_protocol_error_maps_to_contract_error_envelope() -> None:
+    validation = FakeResult(
+        is_error=True, content=[FakeText(text="1 validation error for search_compounds")]
+    )
+    factory = FakeClientFactory(responses=[validation])
+    payload = await make_client(factory).call_tool("search_compounds", {"query": 1}, CONTEXT)
+    assert payload["error"]["code"] == "INVALID_INPUT"
+    assert payload["error"]["retryable"] is False
+
+    crash = FakeResult(is_error=True, content=[FakeText(text="internal server error")])
+    factory = FakeClientFactory(responses=[crash, crash, crash])
+    payload = await make_client(factory, max_retries=0).call_tool(
+        "search_compounds", {"query": "x"}, CONTEXT
+    )
+    assert payload["error"]["code"] == "UPSTREAM_UNAVAILABLE"
+
+
+async def test_registry_filters_discovered_tools_to_catalog() -> None:
+    factory = FakeClientFactory(
+        tools=[
+            FakeTool(name="search_compounds"),
+            FakeTool(name="get_compound"),
+            FakeTool(name="import_compounds"),
+            FakeTool(name="unknown_tool"),
+        ]
+    )
+    registry = McpToolRegistry([make_client(factory)], ToolCatalog.default())
+    discovered = await registry.discover()
+    assert set(discovered) == {"search_compounds", "get_compound"}
+    assert set(registry.invokers()) == {"search_compounds", "get_compound"}
+
+
+async def test_discovery_times_out_when_server_hangs() -> None:
+    class HangingFactory(FakeClientFactory):
+        def __call__(self, server: McpServerConfig, token: str):
+            return HangingClient(self, token)
+
+    class HangingClient(FakeMcpClient):
+        async def list_tools(self) -> list[FakeTool]:
+            await asyncio.sleep(1.0)
+            return []
+
+    factory = HangingFactory()
+    client = make_client(factory, timeout_seconds=0.01)
+    with pytest.raises(TimeoutError):
+        await client.list_tools()
+
+    registry = McpToolRegistry([client], ToolCatalog.default())
+    discovered = await registry.discover()
+    assert set(discovered) == {"search_compounds", "get_compound"}
+
+
+async def test_registry_falls_back_to_catalog_tools_when_discovery_fails() -> None:
+    factory = FakeClientFactory(list_error=ConnectionError("down"))
+    registry = McpToolRegistry([make_client(factory)], ToolCatalog.default())
+    discovered = await registry.discover()
+    assert set(discovered) == {"search_compounds", "get_compound"}
+    payload = await registry.invokers()["search_compounds"].invoke({"query": "x"}, CONTEXT)
+    assert payload["error"]["code"] == "UPSTREAM_UNAVAILABLE"

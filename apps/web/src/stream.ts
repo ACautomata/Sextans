@@ -13,6 +13,7 @@ import type {
   ToolCallCompletedData,
   ToolCallStartedData,
 } from "@sextans/api-client";
+import { mcpServerForTool } from "./toolNames";
 
 export interface ReviewRecord {
   toolCallId: string;
@@ -113,7 +114,7 @@ function applyToolCallCompleted(state: StreamState, data: ToolCallCompletedData)
   const next: ReviewRecord = {
     toolCallId: data.tool_call_id,
     toolName: data.tool_name,
-    mcpServer: existing?.mcpServer ?? "unknown",
+    mcpServer: existing?.mcpServer ?? mcpServerForTool(data.tool_name),
     input: existing?.input ?? {},
     decision: existing?.decision ?? data.review_result,
     reason: existing?.reason ?? "",

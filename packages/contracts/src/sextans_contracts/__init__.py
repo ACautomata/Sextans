@@ -7,7 +7,22 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field
 
-SCHEMA_VERSION = "1"
+from sextans_contracts.artifacts import ArtifactCard, ArtifactType
+from sextans_contracts.mcp import (
+    CompoundFilters,
+    CompoundRecord,
+    GetCompoundInput,
+    GetCompoundOutput,
+    ImportCompoundsInput,
+    ImportCompoundsOutput,
+    MCPError,
+    MCPErrorCode,
+    MCPErrorEnvelope,
+    NumericRange,
+    SearchCompoundsInput,
+    SearchCompoundsOutput,
+)
+from sextans_contracts.version import SCHEMA_VERSION
 
 
 class ErrorCode(StrEnum):
@@ -252,21 +267,43 @@ class SchemaExporter:
             "runtime_cancel_request.schema.json": RuntimeCancelRequest.model_json_schema(),
             "run_cancelled.schema.json": RunCancelled.model_json_schema(),
             "error_response.schema.json": ErrorResponse.model_json_schema(),
+            "artifact_card.schema.json": ArtifactCard.model_json_schema(),
+            "mcp_error_envelope.schema.json": MCPErrorEnvelope.model_json_schema(),
+            "compound_filters.schema.json": CompoundFilters.model_json_schema(),
+            "compound_record.schema.json": CompoundRecord.model_json_schema(),
+            "search_compounds_input.schema.json": SearchCompoundsInput.model_json_schema(),
+            "search_compounds_output.schema.json": SearchCompoundsOutput.model_json_schema(),
+            "get_compound_input.schema.json": GetCompoundInput.model_json_schema(),
+            "get_compound_output.schema.json": GetCompoundOutput.model_json_schema(),
+            "import_compounds_input.schema.json": ImportCompoundsInput.model_json_schema(),
+            "import_compounds_output.schema.json": ImportCompoundsOutput.model_json_schema(),
         }
 
 
 __all__ = [
     "SCHEMA_VERSION",
+    "ArtifactCard",
+    "ArtifactType",
+    "CompoundFilters",
+    "CompoundRecord",
     "ContentBlock",
     "ErrorCode",
     "ErrorEventData",
     "ErrorResponse",
+    "GetCompoundInput",
+    "GetCompoundOutput",
+    "ImportCompoundsInput",
+    "ImportCompoundsOutput",
     "InterruptAction",
     "InterruptRequestedData",
     "InterruptResolvedData",
     "InterruptResponse",
+    "MCPError",
+    "MCPErrorCode",
+    "MCPErrorEnvelope",
     "MessageCompletedData",
     "MessageStatus",
+    "NumericRange",
     "PendingReviewItem",
     "ReviewDecision",
     "ReviewDecisionData",
@@ -281,6 +318,8 @@ __all__ = [
     "RuntimeResumeRequest",
     "RuntimeRunRequest",
     "SSEEvent",
+    "SearchCompoundsInput",
+    "SearchCompoundsOutput",
     "SSEEventType",
     "SchemaExporter",
     "SessionStatusData",

@@ -15,6 +15,7 @@ dependencies = [
     "sextans-common",
     "sextans-llm-provider",
     "jsonschema>=4.26.0",
+    "fastmcp>=4.2,<5",
 ]
 
 [build-system]
