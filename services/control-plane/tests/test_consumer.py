@@ -53,7 +53,7 @@ class FakeRecord:
         self.fail_first = fail_first
         self.failed = False
 
-    def execute(self, tenant_id, session_id, content, event_id):
+    def execute(self, tenant_id, session_id, content, event_id, status="completed", stream_id=None):
         if self.fail_first and not self.failed:
             self.failed = True
             raise RuntimeError("database unavailable")

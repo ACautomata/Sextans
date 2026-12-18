@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import logging
 from contextlib import asynccontextmanager
 from typing import Annotated, Any
@@ -13,10 +12,20 @@ from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 from sextans_common import Uuid7
-from sextans_contracts import RunAccepted, RuntimeResumeRequest, RuntimeRunRequest
+from sextans_contracts import (
+    RunAccepted,
+    RunCancelled,
+    RuntimeCancelRequest,
+    RuntimeResumeRequest,
+    RuntimeRunRequest,
+)
 from sextans_llm_provider import LLMProvider, ModelPurpose
 
-from runtime_app.auth import internal_token_verifier, resume_token_verifier
+from runtime_app.auth import (
+    cancel_token_verifier,
+    internal_token_verifier,
+    resume_token_verifier,
+)
 from runtime_app.config import Settings
 from runtime_app.events import RedisEventWriter
 from runtime_app.gate.idempotency import InMemoryIdempotencyStore
@@ -27,6 +36,7 @@ from runtime_app.review.classifier import LlmReviewClassifier, ScriptedReviewCla
 from runtime_app.review.policy import ReviewPolicy
 from runtime_app.review.rules import DeterministicReviewRules
 from runtime_app.runner import RunOrchestrator
+from runtime_app.runs import RunRegistry
 from runtime_app.skills.catalog import ToolCatalog
 from runtime_app.skills.registry import SkillRegistry
 
@@ -42,7 +52,8 @@ class RuntimeApplication:
         self._events: RedisEventWriter | None = None
         self._orchestrator: RunOrchestrator | None = None
         self._llm_provider: LLMProvider | None = None
-        self._tasks: set[asyncio.Task[None]] = set()
+        self._runs = RunRegistry()
+        self._tasks = self._runs.tasks
         self.app = FastAPI(title="Sextans Agent Runtime", lifespan=self.lifespan)
         self.app.middleware("http")(self.request_id_middleware)
         self.app.add_api_route("/healthz", self.healthz, methods=["GET"])
@@ -60,6 +71,12 @@ class RuntimeApplication:
             methods=["POST"],
             status_code=status.HTTP_202_ACCEPTED,
             response_model=RunAccepted,
+        )
+        self.app.add_api_route(
+            "/internal/sessions/{session_id}/cancel",
+            self.cancel_run,
+            methods=["POST"],
+            response_model=RunCancelled,
         )
 
     @staticmethod
@@ -160,13 +177,16 @@ class RuntimeApplication:
         self._pool = pool
         self._events = events
         self._orchestrator = RunOrchestrator(
-            graph, events, idempotency=InMemoryIdempotencyStore(), skills=skills
+            graph,
+            events,
+            idempotency=InMemoryIdempotencyStore(),
+            skills=skills,
+            llm_timeout_seconds=self._settings.llm_timeout_seconds,
         )
         try:
             yield
         finally:
-            for task in list(self._tasks):
-                task.cancel()
+            await self._runs.aclose()
             await events.close()
             await pool.close()
             self._pool = None
@@ -233,9 +253,7 @@ class RuntimeApplication:
         if self._orchestrator is None:
             raise HTTPException(status_code=503, detail="runtime not ready")
         run_id = str(Uuid7.new())
-        task = asyncio.create_task(self._orchestrator.run(payload, run_id))
-        self._tasks.add(task)
-        task.add_done_callback(self._tasks.discard)
+        self._runs.start(session_id, run_id, self._orchestrator.run(payload, run_id))
         return RunAccepted(run_id=run_id)
 
     async def resume_run(
@@ -261,10 +279,25 @@ class RuntimeApplication:
         except InterruptNotPending as exc:
             raise HTTPException(status_code=409, detail="interrupt not pending") from exc
         if accepted == run_id:
-            task = asyncio.create_task(self._orchestrator.execute_resume(payload, run_id))
-            self._tasks.add(task)
-            task.add_done_callback(self._tasks.discard)
+            self._runs.start(
+                session_id, run_id, self._orchestrator.execute_resume(payload, run_id)
+            )
         return RunAccepted(run_id=accepted)
+
+    async def cancel_run(
+        self,
+        session_id: str,
+        payload: RuntimeCancelRequest,
+        claims: Annotated[dict[str, Any], Depends(cancel_token_verifier)],
+    ) -> RunCancelled:
+        if str(payload.session_id) != session_id:
+            raise HTTPException(status_code=400, detail="session_id mismatch")
+        if claims.get("tenant_id") != str(payload.tenant_id):
+            raise HTTPException(status_code=403, detail="tenant mismatch")
+        if self._orchestrator is None:
+            raise HTTPException(status_code=503, detail="runtime not ready")
+        cancelled = await self._runs.cancel(session_id, payload.run_id)
+        return RunCancelled(cancelled=cancelled, run_id=payload.run_id)
 
 
 app = RuntimeApplication().app

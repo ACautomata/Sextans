@@ -15,6 +15,9 @@ class Session(models.Model):
     handoff_id = models.UUIDField(null=True, blank=True)
     status = models.TextField(default="active")
     review_mode = models.TextField(default="auto")
+    run_state = models.TextField(default="idle")
+    active_run_id = models.TextField(null=True, blank=True)
+    last_event_id = models.TextField(null=True, blank=True)
     depth = models.SmallIntegerField(default=0)
     created_at = models.DateTimeField()
     updated_at = models.DateTimeField()
@@ -50,6 +53,10 @@ class Session(models.Model):
                 name="session_review_mode_valid",
             ),
             models.CheckConstraint(
+                condition=models.Q(run_state__in=["idle", "running", "interrupted"]),
+                name="session_run_state_valid",
+            ),
+            models.CheckConstraint(
                 condition=~models.Q(id=models.F("parent_session_id")), name="session_no_self_parent"
             ),
         ]
@@ -65,6 +72,7 @@ class Message(models.Model):
     artifact_refs = ArrayField(models.UUIDField(), default=list)
     skill_activations = models.JSONField(default=list)
     event_id = models.TextField(null=True, blank=True)
+    status = models.TextField(default="completed")
     created_at = models.DateTimeField()
 
     class Meta:
@@ -80,6 +88,10 @@ class Message(models.Model):
             models.CheckConstraint(
                 condition=models.Q(role__in=["user", "assistant", "tool", "system"]),
                 name="message_role_valid",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(status__in=["completed", "cancelled"]),
+                name="message_status_valid",
             ),
             models.CheckConstraint(condition=models.Q(seq__gte=1), name="message_seq_positive"),
         ]

@@ -1,0 +1,45 @@
+{
+  "$defs": {
+    "ErrorCode": {
+      "enum": [
+        "INVALID_INPUT",
+        "NOT_FOUND",
+        "DATA_MISSING",
+        "TIMEOUT",
+        "UPSTREAM_UNAVAILABLE",
+        "RATE_LIMITED",
+        "UNAUTHENTICATED",
+        "FORBIDDEN",
+        "CONFLICT",
+        "INTERNAL"
+      ],
+      "title": "ErrorCode",
+      "type": "string"
+    }
+  },
+  "properties": {
+    "code": {
+      "$ref": "#/$defs/ErrorCode"
+    },
+    "message": {
+      "title": "Message",
+      "type": "string"
+    },
+    "run_id": {
+      "title": "Run Id",
+      "type": "string"
+    },
+    "tenant_id": {
+      "title": "Tenant Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "run_id",
+    "tenant_id",
+    "code",
+    "message"
+  ],
+  "title": "ErrorEventData",
+  "type": "object"
+}

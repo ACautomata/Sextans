@@ -8,6 +8,7 @@ import type {
   ReviewDecision,
   ReviewDecisionData,
   ReviewMode,
+  RunState,
   SSEEvent,
   ToolCallCompletedData,
   ToolCallStartedData,
@@ -46,6 +47,7 @@ export interface StreamState {
   reviews: ReviewRecord[];
   pendingInterrupt: PendingInterrupt | null;
   lastResolvedInterrupt: ResolvedInterrupt | null;
+  runState: RunState;
 }
 
 export const emptyStreamState: StreamState = {
@@ -55,7 +57,16 @@ export const emptyStreamState: StreamState = {
   reviews: [],
   pendingInterrupt: null,
   lastResolvedInterrupt: null,
+  runState: "idle",
 };
+
+function applySessionStatus(state: StreamState, data: Record<string, unknown>): StreamState {
+  const status = data.status;
+  if (status === "idle" || status === "running" || status === "interrupted") {
+    return { ...state, runState: status };
+  }
+  return state;
+}
 
 function upsertReview(reviews: ReviewRecord[], next: ReviewRecord): ReviewRecord[] {
   const index = reviews.findIndex((item) => item.toolCallId === next.toolCallId);
@@ -119,6 +130,7 @@ function applyToolCallCompleted(state: StreamState, data: ToolCallCompletedData)
 function applyInterruptRequested(state: StreamState, data: InterruptRequestedData): StreamState {
   return {
     ...state,
+    runState: "interrupted",
     pendingInterrupt: {
       interruptId: data.interrupt_id,
       runId: data.run_id,
@@ -141,6 +153,7 @@ function applyInterruptResolved(state: StreamState, data: InterruptResolvedData)
     ...state,
     reviews,
     pendingInterrupt,
+    runState: "running",
     lastResolvedInterrupt: { interruptId: data.interrupt_id, action: data.action },
   };
 }
@@ -155,6 +168,10 @@ export function applyStreamEvent(state: StreamState, event: SSEEvent): StreamSta
       const blocks = Array.isArray(event.data.content)
         ? (event.data.content as ContentBlock[])
         : [];
+      const status = event.data.status === "cancelled" ? "cancelled" : "completed";
+      if (state.messages.some((item) => item.event_id === event.id)) {
+        return { ...state, streamingText: null, error: null };
+      }
       const last = state.messages[state.messages.length - 1];
       const message: Message = {
         id: `stream-${event.id}`,
@@ -164,6 +181,8 @@ export function applyStreamEvent(state: StreamState, event: SSEEvent): StreamSta
         content: blocks,
         artifact_refs: [],
         skill_activations: [],
+        status,
+        event_id: event.id,
         created_at: event.created_at,
       };
       return {
@@ -173,6 +192,10 @@ export function applyStreamEvent(state: StreamState, event: SSEEvent): StreamSta
         error: null,
       };
     }
+    case "session.status":
+      return applySessionStatus(state, event.data);
+    case "run.completed":
+      return { ...state, runState: "idle" };
     case "review.decided":
       return applyReviewDecided(state, event.data as unknown as ReviewDecisionData);
     case "tool_call.started":
@@ -185,8 +208,8 @@ export function applyStreamEvent(state: StreamState, event: SSEEvent): StreamSta
       return applyInterruptResolved(state, event.data as unknown as InterruptResolvedData);
     case "error": {
       const message =
-        typeof event.data.message === "string" ? event.data.message : "回复生成失败";
-      return { ...state, streamingText: null, error: message };
+        typeof event.data.message === "string" ? event.data.message : "回复生成失败，请重试";
+      return { ...state, streamingText: null, error: message, runState: "idle" };
     }
     default:
       return state;

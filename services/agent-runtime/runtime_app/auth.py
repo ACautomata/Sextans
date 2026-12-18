@@ -31,3 +31,4 @@ class InternalTokenVerifier:
 
 internal_token_verifier = InternalTokenVerifier()
 resume_token_verifier = InternalTokenVerifier("runtime:resume")
+cancel_token_verifier = InternalTokenVerifier("runtime:cancel")

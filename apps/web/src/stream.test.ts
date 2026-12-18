@@ -156,3 +156,83 @@ describe("applyStreamEvent", () => {
     expect(state.reviews[0].reason).toBe("用户已确认");
   });
 });
+
+describe("run lifecycle events", () => {
+  it("tracks session.status and run.completed", () => {
+    let state = applyStreamEvent(
+      emptyStreamState,
+      event("session.status", { tenant_id: "t1", run_id: "r1", status: "running" }),
+    );
+    expect(state.runState).toBe("running");
+    state = applyStreamEvent(
+      state,
+      event("session.status", { tenant_id: "t1", run_id: "r1", status: "interrupted" }, "1-1"),
+    );
+    expect(state.runState).toBe("interrupted");
+    state = applyStreamEvent(
+      state,
+      event("session.status", { tenant_id: "t1", run_id: "r1", status: "idle" }, "1-2"),
+    );
+    expect(state.runState).toBe("idle");
+    state = applyStreamEvent(state, event("run.completed", { run_id: "r1" }, "1-3"));
+    expect(state.runState).toBe("idle");
+  });
+
+  it("persists cancelled messages with status and dedupes replayed completions", () => {
+    let state = applyStreamEvent(emptyStreamState, event("message.delta", { delta: "部分" }));
+    state = applyStreamEvent(
+      state,
+      event(
+        "message.completed",
+        { content: [{ type: "text", text: "部分" }], status: "cancelled" },
+        "evt-1",
+      ),
+    );
+    expect(state.streamingText).toBeNull();
+    expect(state.messages).toHaveLength(1);
+    expect(state.messages[0].status).toBe("cancelled");
+    expect(state.messages[0].event_id).toBe("evt-1");
+
+    const replayed = applyStreamEvent(
+      state,
+      event(
+        "message.completed",
+        { content: [{ type: "text", text: "部分" }], status: "cancelled" },
+        "evt-1",
+      ),
+    );
+    expect(replayed.messages).toHaveLength(1);
+  });
+
+  it("returns to idle and clears partial output on error", () => {
+    let state = applyStreamEvent(emptyStreamState, event("message.delta", { delta: "半句" }));
+    state = applyStreamEvent(
+      state,
+      event("error", { message: "回复生成超时，请重试", code: "TIMEOUT" }, "1-1"),
+    );
+    expect(state.error).toBe("回复生成超时，请重试");
+    expect(state.streamingText).toBeNull();
+    expect(state.runState).toBe("idle");
+  });
+
+  it("marks the session interrupted on interrupt.requested and running after resolution", () => {
+    let state = applyStreamEvent(
+      emptyStreamState,
+      event(
+        "interrupt.requested",
+        { tenant_id: "t1", run_id: "r1", interrupt_id: "gate-1", reviews: [] },
+        "1-0",
+      ),
+    );
+    expect(state.runState).toBe("interrupted");
+    state = applyStreamEvent(
+      state,
+      event(
+        "interrupt.resolved",
+        { tenant_id: "t1", interrupt_id: "gate-1", action: "confirm", decisions: [] },
+        "1-1",
+      ),
+    );
+    expect(state.runState).toBe("running");
+  });
+});

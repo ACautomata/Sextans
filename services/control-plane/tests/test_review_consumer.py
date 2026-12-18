@@ -46,7 +46,7 @@ class FakeRecord:
     def __init__(self) -> None:
         self.calls: list[tuple] = []
 
-    def execute(self, tenant_id, session_id, content, event_id):
+    def execute(self, tenant_id, session_id, content, event_id, status="completed", stream_id=None):
         self.calls.append((tenant_id, session_id, content, event_id))
 
 

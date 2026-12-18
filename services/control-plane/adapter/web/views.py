@@ -24,6 +24,7 @@ from application.session.use_case import (
     ResumeInterrupt,
     SendMessage,
     SetReviewMode,
+    StopRun,
     StreamSessionEvents,
 )
 from django.conf import settings
@@ -335,6 +336,18 @@ class InterruptResumeView(APIView):
             request.request_id,
         )
         return Response({"run_id": run_id}, status=status.HTTP_202_ACCEPTED)
+
+
+class SessionStopView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, session_id: UUID):
+        _session, cancelled = StopRun(
+            DjangoSessionRepository(),
+            HttpAgentRuntimeGateway(),
+            audit=RequestAudit.recorder_of(request),
+        ).execute(request.user, session_id, request.request_id)
+        return Response({"cancelled": cancelled}, status=status.HTTP_202_ACCEPTED)
 
 
 class SessionEventsView(APIView):

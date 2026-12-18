@@ -36,11 +36,15 @@ export function Workspace({
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
   const [resolving, setResolving] = useState(false);
+  const [stopping, setStopping] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const sourceRef = useRef<EventSource | null>(null);
 
   const activeSession = sessions.find((session) => session.id === activeId) ?? null;
   const readOnly = activeSession?.status === "archived";
+  const running = stream.runState === "running";
+  const interrupted = stream.runState === "interrupted";
+  const busy = running || interrupted;
 
   const closeStream = useCallback(() => {
     sourceRef.current?.close();
@@ -53,16 +57,32 @@ export function Workspace({
       setActiveId(sessionId);
       setError(null);
       setStream(emptyStreamState);
+      let session: Session;
+      let messages: Message[];
       try {
-        const messages = await api.listMessages(sessionId);
-        setStream({ ...emptyStreamState, messages });
+        [session, messages] = await Promise.all([
+          api.getSession(sessionId),
+          api.listMessages(sessionId),
+        ]);
       } catch {
         setError("无法加载历史消息");
         return;
       }
-      const source = api.openEventStream(sessionId, (event) => {
-        setStream((current) => applyStreamEvent(current, event));
-      });
+      setSessions((current) =>
+        current.map((item) => (item.id === session.id ? session : item)),
+      );
+      const runState = session.run_state ?? "idle";
+      setStream({ ...emptyStreamState, messages, runState });
+      const after =
+        session.last_event_id ??
+        (runState === "running" || runState === "interrupted" ? "0-0" : null);
+      const source = api.openEventStream(
+        sessionId,
+        (event) => {
+          setStream((current) => applyStreamEvent(current, event));
+        },
+        after,
+      );
       source.onerror = () => {
         // EventSource reconnects automatically with Last-Event-ID.
       };
@@ -120,6 +140,7 @@ export function Workspace({
         args === undefined ? { action } : { action, args },
         newIdempotencyKey(),
       );
+      setStream((current) => ({ ...current, pendingInterrupt: null }));
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
         setError("该确认已处理或已失效");
@@ -131,9 +152,22 @@ export function Workspace({
     }
   }
 
+  async function stopRun() {
+    if (!activeId || stopping) return;
+    setStopping(true);
+    setError(null);
+    try {
+      await api.stopRun(activeId);
+    } catch {
+      setError("停止失败，请重试");
+    } finally {
+      setStopping(false);
+    }
+  }
+
   async function sendMessage() {
     const text = input.trim();
-    if (!activeId || !text || sending || readOnly) return;
+    if (!activeId || !text || sending || readOnly || busy) return;
     setSending(true);
     setError(null);
     const tempId = `temp-${Date.now()}`;
@@ -156,10 +190,16 @@ export function Workspace({
         messages: current.messages.map((m) => (m.id === tempId ? message : m)),
       }));
     } catch (err) {
+      const message =
+        err instanceof ApiError && err.status === 409
+          ? "当前会话正在运行，请等待完成或先停止"
+          : err instanceof ApiError
+            ? err.message
+            : "发送失败";
       setStream((current) => ({
         ...current,
         messages: current.messages.filter((m) => m.id !== tempId),
-        error: err instanceof ApiError ? err.message : "发送失败",
+        error: message,
       }));
       setInput(text);
     } finally {
@@ -216,8 +256,12 @@ export function Workspace({
                 value={input}
                 onChange={setInput}
                 onSubmit={sendMessage}
+                onStop={stopRun}
                 disabled={readOnly}
                 sending={sending}
+                running={running && !readOnly}
+                interrupted={interrupted && !readOnly}
+                stopping={stopping}
               />
             </>
           )}

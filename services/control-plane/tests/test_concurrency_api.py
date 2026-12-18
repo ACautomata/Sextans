@@ -1,0 +1,365 @@
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime
+from unittest.mock import patch
+from uuid import UUID, uuid4
+
+import httpx
+import pytest
+from adapter.db.identity.models import Tenant as TenantRow
+from adapter.db.identity.models import User as UserRow
+from adapter.db.repositories import DjangoSessionRepository
+from adapter.db.session.models import AuditLog as AuditLogRow
+from adapter.db.session.models import Message as MessageRow
+from adapter.db.session.models import Session as SessionRow
+from adapter.events.consumer import EventConsumer
+from adapter.runtime.client import HttpAgentRuntimeGateway, RuntimeUnavailable
+from application.session.model import Session
+from django.contrib.auth.hashers import make_password
+from django.test import Client
+from sextans_contracts import RuntimeCancelRequest, SSEEvent, SSEEventType
+
+TENANT_ID = UUID("0190f000-0000-7000-8000-000000000001")
+SESSION_ID = UUID("0190f000-0000-7000-8000-000000000002")
+
+
+def create_tenant(slug: str | None = None) -> TenantRow:
+    return TenantRow.objects.using("default").create(
+        name="演示租户", slug=slug or f"demo-{uuid4().hex[:8]}"
+    )
+
+
+def create_user(
+    role: str = "member",
+    tenant: TenantRow | None = None,
+    username: str | None = None,
+    password: str | None = None,
+) -> UserRow:
+    tenant = tenant or create_tenant()
+    return UserRow.objects.using("default").create(
+        tenant=tenant,
+        username=username or f"user-{uuid4().hex[:8]}",
+        role=role,
+        email=f"{uuid4().hex[:6]}@example.com",
+        password_hash=make_password(password) if password else "not-a-real-hash",
+    )
+
+
+def login_client(client: Client, user: UserRow) -> None:
+    session = client.session
+    session["user_id"] = str(user.id)
+    session.save()
+
+
+def create_session_row(user: UserRow, status: str = "active") -> Session:
+    session = Session.create(
+        tenant_id=user.tenant_id,
+        user_id=user.id,
+        stage="molecule",
+        title="会话",
+        now=datetime.now(UTC),
+    )
+    if status != "active":
+        session = Session(**{**session.__dict__, "status": status})
+    DjangoSessionRepository().add(session)
+    return session
+
+
+def post_json(client: Client, url: str, payload: dict, **extra):
+    return client.post(url, data=json.dumps(payload), content_type="application/json", **extra)
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_second_message_while_running_returns_409_and_detail_shows_running() -> None:
+    tenant = create_tenant()
+    member = create_user("member", tenant)
+    client = Client()
+    login_client(client, member)
+
+    with patch("adapter.web.views.HttpAgentRuntimeGateway") as gateway:
+        gateway.return_value.start_run.return_value = "run-1"
+        first = post_json(
+            client, "/api/sessions", {"stage": "molecule"}
+        )
+        session_id = first.json()["session"]["id"]
+        sent = post_json(client, f"/api/sessions/{session_id}/messages", {"content": "第一条"})
+        assert sent.status_code == 202
+        assert sent.json()["run_id"] == "run-1"
+
+        detail = client.get(f"/api/sessions/{session_id}")
+        assert detail.status_code == 200
+        assert detail.json()["session"]["run_state"] == "running"
+        assert detail.json()["session"]["active_run_id"] == "run-1"
+
+        blocked = post_json(client, f"/api/sessions/{session_id}/messages", {"content": "第二条"})
+        assert blocked.status_code == 409
+        assert blocked.json()["code"] == "CONFLICT"
+        assert gateway.return_value.start_run.call_count == 1
+
+    messages = MessageRow.objects.using("session").filter(session_id=session_id)
+    assert messages.count() == 1
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_stop_endpoint_cancels_active_run_and_audits() -> None:
+    tenant = create_tenant()
+    member = create_user("member", tenant)
+    session = create_session_row(member)
+    DjangoSessionRepository().claim_run(member.tenant_id, session.id, datetime.now(UTC))
+    DjangoSessionRepository().set_active_run(
+        member.tenant_id, session.id, "run-1", datetime.now(UTC)
+    )
+    client = Client()
+    login_client(client, member)
+
+    with patch("adapter.web.views.HttpAgentRuntimeGateway") as gateway:
+        gateway.return_value.cancel.return_value = True
+        response = client.post(f"/api/sessions/{session.id}/stop")
+        assert response.status_code == 202
+        assert response.json()["cancelled"] is True
+        cancel_request = gateway.return_value.cancel.call_args.args[0]
+        assert cancel_request.run_id == "run-1"
+        assert cancel_request.session_id == session.id
+
+        gateway.return_value.cancel.return_value = False
+        idle = client.post(f"/api/sessions/{session.id}/stop")
+        assert idle.status_code == 202
+        assert idle.json()["cancelled"] is False
+
+    entry = AuditLogRow.objects.using("session").get(action="run.stopped")
+    assert str(entry.resource_id) == str(session.id)
+    assert entry.detail["run_id"] == "run-1"
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_stop_endpoint_requires_write_permission() -> None:
+    tenant = create_tenant()
+    owner = create_user("member", tenant)
+    viewer = create_user("viewer", tenant)
+    session = create_session_row(owner)
+    client = Client()
+    login_client(client, viewer)
+    response = client.post(f"/api/sessions/{session.id}/stop")
+    assert response.status_code == 403
+
+
+class FakeRedis:
+    def __init__(self) -> None:
+        self.unread: dict[str, list[tuple[str, dict]]] = {}
+        self.acked: list[tuple[str, tuple[str, ...]]] = []
+
+    def add(self, key: str, entry_id: str, fields: dict) -> None:
+        self.unread.setdefault(key, []).append((entry_id, fields))
+
+    def scan_iter(self, match: str | None = None):
+        return list(self.unread.keys())
+
+    def xgroup_create(self, key: str, group: str, id: str = "0", mkstream: bool = False):
+        return True
+
+    def xreadgroup(self, group, consumer, streams, count=None, block=None):
+        response = []
+        for key in streams:
+            entries = self.unread.pop(key, [])
+            if entries:
+                response.append((key, entries))
+        return response
+
+    def xautoclaim(self, key, group, consumer, min_idle_time, start_id="0-0", count=None):
+        return ("0-0", [], [])
+
+    def xack(self, key: str, group: str, *ids: str) -> int:
+        self.acked.append((key, ids))
+        return len(ids)
+
+
+class FakeAudit:
+    def __init__(self) -> None:
+        self.entries: list = []
+
+    def record(self, entry) -> None:
+        self.entries.append(entry)
+
+
+def make_event(
+    event_type: SSEEventType,
+    data: dict,
+    event_id: str = "evt-1",
+    session_id: UUID = SESSION_ID,
+) -> SSEEvent:
+    return SSEEvent(
+        id=event_id,
+        type=event_type,
+        session_id=str(session_id),
+        data=data,
+        created_at=datetime(2026, 1, 1, tzinfo=UTC),
+    )
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_consumer_persists_cancelled_message_and_updates_session_state() -> None:
+    tenant = create_tenant()
+    member = create_user("member", tenant)
+    session = create_session_row(member)
+    repo = DjangoSessionRepository()
+    repo.claim_run(member.tenant_id, session.id, datetime.now(UTC))
+    repo.set_active_run(member.tenant_id, session.id, "run-1", datetime.now(UTC))
+
+    stream = f"session:{session.id}:events"
+    redis = FakeRedis()
+    redis.add(
+        stream,
+        "1700000000000-0",
+        {
+            "event": make_event(
+                SSEEventType.MESSAGE_COMPLETED,
+                {
+                    "run_id": "run-1",
+                    "tenant_id": str(member.tenant_id),
+                    "role": "assistant",
+                    "content": [{"type": "text", "text": "部分输出"}],
+                    "status": "cancelled",
+                },
+                "evt-cancelled",
+                session_id=session.id,
+            ).model_dump_json()
+        },
+    )
+    redis.add(
+        stream,
+        "1700000000001-0",
+        {
+            "event": make_event(
+                SSEEventType.SESSION_STATUS,
+                {"tenant_id": str(member.tenant_id), "run_id": "run-1", "status": "idle"},
+                "evt-idle",
+                session_id=session.id,
+            ).model_dump_json()
+        },
+    )
+    audit = FakeAudit()
+    consumer = EventConsumer(group="test-group", client=redis, audit=audit, claim_idle_ms=0)
+    assert consumer.poll_once(block_ms=0) == 2
+
+    row = MessageRow.objects.using("session").get(session_id=session.id)
+    assert row.status == "cancelled"
+    assert row.content == [{"type": "text", "text": "部分输出"}]
+    assert row.event_id == "evt-cancelled"
+    session_row = SessionRow.objects.using("session").get(id=session.id)
+    assert session_row.run_state == "idle"
+    assert session_row.active_run_id is None
+    assert session_row.last_event_id == "1700000000000-0"
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_consumer_error_event_returns_session_to_idle_and_audits() -> None:
+    tenant = create_tenant()
+    member = create_user("member", tenant)
+    session = create_session_row(member)
+    repo = DjangoSessionRepository()
+    repo.claim_run(member.tenant_id, session.id, datetime.now(UTC))
+    repo.set_active_run(member.tenant_id, session.id, "run-1", datetime.now(UTC))
+
+    stream = f"session:{session.id}:events"
+    redis = FakeRedis()
+    redis.add(
+        stream,
+        "1700000000000-0",
+        {
+            "event": make_event(
+                SSEEventType.ERROR,
+                {
+                    "run_id": "run-1",
+                    "tenant_id": str(member.tenant_id),
+                    "code": "TIMEOUT",
+                    "message": "回复生成超时，请重试",
+                },
+                "evt-error",
+                session_id=session.id,
+            ).model_dump_json()
+        },
+    )
+    audit = FakeAudit()
+    consumer = EventConsumer(group="test-group", client=redis, audit=audit, claim_idle_ms=0)
+    assert consumer.poll_once(block_ms=0) == 1
+
+    session_row = SessionRow.objects.using("session").get(id=session.id)
+    assert session_row.run_state == "idle"
+    assert session_row.active_run_id is None
+    assert audit.entries[0].action == "run.failed"
+    assert audit.entries[0].outcome == "error"
+    assert audit.entries[0].detail == {"run_id": "run-1", "code": "TIMEOUT"}
+
+    # User can resend once the session is idle again.
+    repo.claim_run(member.tenant_id, session.id, datetime.now(UTC))
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_consumer_interrupt_requested_status_marks_session_interrupted() -> None:
+    tenant = create_tenant()
+    member = create_user("member", tenant)
+    session = create_session_row(member)
+    repo = DjangoSessionRepository()
+    repo.claim_run(member.tenant_id, session.id, datetime.now(UTC))
+
+    stream = f"session:{session.id}:events"
+    redis = FakeRedis()
+    redis.add(
+        stream,
+        "1700000000000-0",
+        {
+            "event": make_event(
+                SSEEventType.SESSION_STATUS,
+                {
+                    "tenant_id": str(member.tenant_id),
+                    "run_id": "run-1",
+                    "status": "interrupted",
+                },
+                "evt-interrupted",
+                session_id=session.id,
+            ).model_dump_json()
+        },
+    )
+    consumer = EventConsumer(
+        group="test-group", client=redis, audit=FakeAudit(), claim_idle_ms=0
+    )
+    assert consumer.poll_once(block_ms=0) == 1
+    session_row = SessionRow.objects.using("session").get(id=session.id)
+    assert session_row.run_state == "interrupted"
+
+
+def test_runtime_gateway_cancel_sends_scope_and_maps_errors() -> None:
+    captured: dict = {}
+
+    def fake_post(url, json=None, headers=None, timeout=None):
+        captured.update({"url": url, "json": json, "headers": headers})
+        return httpx.Response(
+            200, json={"cancelled": True, "run_id": "run-1"}, request=httpx.Request("POST", url)
+        )
+
+    request = RuntimeCancelRequest(
+        session_id=SESSION_ID,
+        tenant_id=TENANT_ID,
+        user_id=uuid4(),
+        run_id="run-1",
+        request_id="req-1",
+    )
+    with patch("adapter.runtime.client.httpx.post", side_effect=fake_post):
+        cancelled = HttpAgentRuntimeGateway(base_url="http://runtime", secret="s" * 32).cancel(
+            request
+        )
+    assert cancelled is True
+    assert captured["url"] == f"http://runtime/internal/sessions/{SESSION_ID}/cancel"
+    assert captured["json"]["run_id"] == "run-1"
+    token = captured["headers"]["Authorization"].removeprefix("Bearer ")
+    from sextans_common import InternalToken
+
+    claims = InternalToken.verify(token, secret="s" * 32, required_scope="runtime:cancel")
+    assert claims["tenant_id"] == str(TENANT_ID)
+
+    with (
+        patch("adapter.runtime.client.httpx.post", side_effect=httpx.ConnectError("down")),
+        pytest.raises(RuntimeUnavailable),
+    ):
+        HttpAgentRuntimeGateway(base_url="http://runtime", secret="s" * 32).cancel(request)

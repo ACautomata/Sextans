@@ -19,6 +19,7 @@ class Settings:
     review_call_rate_limit: int = 30
     review_call_rate_window_seconds: int = 60
     fake_llm_script: str = ""
+    llm_timeout_seconds: float = 60.0
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None) -> Settings:
@@ -51,6 +52,7 @@ class Settings:
                 env.get("REVIEW_CALL_RATE_WINDOW_SECONDS", "60")
             ),
             fake_llm_script=env.get("FAKE_LLM_SCRIPT", ""),
+            llm_timeout_seconds=float(env.get("LLM_TIMEOUT_SECONDS", "60")),
         )
 
     def conninfo(self, schema: str) -> str:

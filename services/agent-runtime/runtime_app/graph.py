@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import inspect
 import json
 import time
@@ -66,6 +67,7 @@ class ReActGraph:
         skills: SkillRegistry | None = None,
         catalog: ToolCatalog | None = None,
         events: EventWriter | None = None,
+        tool_timeout_seconds: float = 10.0,
     ) -> None:
         self._llm = llm
         self._registry: dict[str, ToolFn] = tools or {}
@@ -76,6 +78,7 @@ class ReActGraph:
             DeterministicReviewRules.default(self._skills, self._catalog)
         )
         self._events: EventWriter = events or NullEventWriter()
+        self._tool_timeout_seconds = tool_timeout_seconds
 
     async def _agent_node(self, state: AgentState) -> dict[str, Any]:
         response = await self._llm.ainvoke(state["messages"])
@@ -331,10 +334,24 @@ class ReActGraph:
                 raise LookupError(f"tool not registered: {decision['tool_name']}")
             payload = fn(decision["args"])
             if inspect.isawaitable(payload):
-                payload = await payload
+                payload = await asyncio.wait_for(
+                    payload, timeout=self._tool_timeout_seconds
+                )
             if isinstance(payload, dict) and payload.get("ok") is False:
                 status = ToolCallStatus.ERROR
                 error = payload.get("error")
+        except TimeoutError:
+            status = ToolCallStatus.TIMEOUT
+            error = {
+                "code": "TIMEOUT",
+                "message": "该服务响应超时",
+                "retryable": True,
+                "details": {
+                    "tool": decision["tool_name"],
+                    "timeout_seconds": self._tool_timeout_seconds,
+                },
+            }
+            payload = {"ok": False, "error": error}
         except Exception as exc:
             status = ToolCallStatus.ERROR
             error = {

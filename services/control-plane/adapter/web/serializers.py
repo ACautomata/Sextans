@@ -28,6 +28,9 @@ class ApiSerializer:
             "title": session.title,
             "status": session.status,
             "review_mode": session.review_mode,
+            "run_state": session.run_state,
+            "active_run_id": session.active_run_id,
+            "last_event_id": session.last_event_id,
             "depth": session.depth,
             "parent_session_id": (
                 str(session.parent_session_id) if session.parent_session_id else None
@@ -49,6 +52,8 @@ class ApiSerializer:
             "content": message.content,
             "artifact_refs": message.artifact_refs or [],
             "skill_activations": message.skill_activations or [],
+            "status": message.status,
+            "event_id": message.event_id,
             "created_at": message.created_at.isoformat(),
         }
 

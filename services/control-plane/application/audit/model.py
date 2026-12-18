@@ -33,6 +33,7 @@ class AuditAction(StrEnum):
     SESSION_CREATED = "session.created"
     SESSION_ARCHIVED = "session.archived"
     MESSAGE_SENT = "message.sent"
+    RUN_STOPPED = "run.stopped"
     HANDOFF_DRAFT_CREATED = "handoff.draft_created"
     HANDOFF_CONFIRMED = "handoff.confirmed"
     TOOL_CALL_REVIEWED = "tool_call.reviewed"

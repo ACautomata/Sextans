@@ -8,6 +8,7 @@ from sextans_contracts import (
     InterruptAction,
     InterruptResponse,
     ReviewMode,
+    RuntimeCancelRequest,
     RuntimeMessage,
     RuntimeResumeRequest,
     RuntimeRunRequest,
@@ -19,6 +20,7 @@ from application.audit.repository import AuditSink
 from application.identity.model import User
 from application.session.model import (
     REVIEW_MODES,
+    RUN_STATES,
     InvalidSessionInput,
     Message,
     Session,
@@ -156,12 +158,14 @@ class SendMessage:
         if not session.accepts_messages:
             raise SessionNotWritable(f"session status is {session.status}")
         blocks = Message.normalize_content(content)
+        now = datetime.now(UTC)
+        self._sessions.claim_run(session.tenant_id, session.id, now)
         message = self._sessions.append_message(
             tenant_id=session.tenant_id,
             session_id=session.id,
             role="user",
             content=blocks,
-            now=datetime.now(UTC),
+            now=now,
         )
         run_request = RuntimeRunRequest(
             session_id=session.id,
@@ -172,7 +176,12 @@ class SendMessage:
             request_id=request_id,
             review_mode=ReviewMode(session.review_mode),
         )
-        run_id = self._runtime.start_run(run_request)
+        try:
+            run_id = self._runtime.start_run(run_request)
+        except Exception:
+            self._sessions.release_run(session.tenant_id, session.id, datetime.now(UTC))
+            raise
+        self._sessions.set_active_run(session.tenant_id, session.id, run_id, datetime.now(UTC))
         if self._audit is not None:
             self._audit.record(
                 tenant_id=user.tenant_id,
@@ -228,7 +237,13 @@ class RecordAssistantMessage:
         self._sessions = sessions
 
     def execute(
-        self, tenant_id: UUID, session_id: UUID, content: list[dict], event_id: str
+        self,
+        tenant_id: UUID,
+        session_id: UUID,
+        content: list[dict],
+        event_id: str,
+        status: str = "completed",
+        stream_id: str | None = None,
     ) -> Message:
         session = self._sessions.get(tenant_id, session_id)
         if session is None:
@@ -243,6 +258,22 @@ class RecordAssistantMessage:
             content=blocks,
             now=datetime.now(UTC),
             event_id=event_id,
+            status=status,
+            stream_id=stream_id,
+        )
+
+
+class RecordSessionStatus:
+    """Consumer-side use case: apply a runtime session.status event to the session row."""
+
+    def __init__(self, sessions: SessionRepository) -> None:
+        self._sessions = sessions
+
+    def execute(self, tenant_id: UUID, session_id: UUID, run_state: str) -> Session | None:
+        if run_state not in RUN_STATES:
+            raise InvalidSessionInput(f"unknown run state: {run_state}")
+        return self._sessions.set_run_state(
+            tenant_id, session_id, run_state, datetime.now(UTC)
         )
 
 
@@ -304,7 +335,61 @@ class ResumeInterrupt:
             response=InterruptResponse(action=interrupt_action, args=args),
             request_id=request_id,
         )
-        return self._runtime.resume(request, idempotency_key)
+        run_id = self._runtime.resume(request, idempotency_key)
+        if session.run_state != "idle":
+            now = datetime.now(UTC)
+            self._sessions.set_run_state(session.tenant_id, session.id, "running", now)
+            self._sessions.set_active_run(session.tenant_id, session.id, run_id, now)
+        return run_id
+
+
+class StopRun:
+    """Cancel the session's active run; streamed partial output is persisted by the consumer."""
+
+    def __init__(
+        self,
+        sessions: SessionRepository,
+        runtime: AgentRuntimeGateway,
+        audit: AuditSink | None = None,
+    ) -> None:
+        self._sessions = sessions
+        self._runtime = runtime
+        self._audit = audit
+
+    def execute(self, user: User, session_id: UUID, request_id: str) -> tuple[Session, bool]:
+        session = GetSession(self._sessions, self._audit).execute(user, session_id)
+        if not user.can_write_session(session.user_id, session.tenant_id):
+            if self._audit is not None:
+                self._audit.record(
+                    tenant_id=user.tenant_id,
+                    actor_id=user.id,
+                    action=AuditAction.PERMISSION_DENIED,
+                    outcome=AuditOutcome.DENIED,
+                    resource_type="session",
+                    resource_id=session_id,
+                    detail={"reason": "read_only_role", "role": user.role},
+                )
+            raise SessionForbidden(str(session_id))
+        if session.run_state != "running":
+            return session, False
+        request = RuntimeCancelRequest(
+            session_id=session.id,
+            tenant_id=session.tenant_id,
+            user_id=user.id,
+            run_id=session.active_run_id,
+            request_id=request_id,
+        )
+        cancelled = self._runtime.cancel(request)
+        if cancelled and self._audit is not None:
+            self._audit.record(
+                tenant_id=user.tenant_id,
+                actor_id=user.id,
+                action=AuditAction.RUN_STOPPED,
+                resource_type="session",
+                resource_id=session.id,
+                detail={"run_id": session.active_run_id},
+            )
+        return session, cancelled
 
 
 class RecordToolCall:
@@ -417,9 +502,11 @@ __all__ = [
     "ListMessages",
     "ListSessions",
     "RecordAssistantMessage",
+    "RecordSessionStatus",
     "RecordToolCall",
     "ResumeInterrupt",
     "SendMessage",
     "SetReviewMode",
+    "StopRun",
     "StreamSessionEvents",
 ]

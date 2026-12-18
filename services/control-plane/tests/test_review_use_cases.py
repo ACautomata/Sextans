@@ -61,8 +61,69 @@ class InMemorySessions:
             if s.tenant_id == tenant_id and (include_all or s.user_id == user_id)
         ]
 
+    def claim_run(
+        self,
+        tenant_id: UUID,
+        session_id: UUID,
+        now: datetime,
+        from_states: tuple[str, ...] = ("idle",),
+    ) -> Session:
+        from application.session.model import SessionBusy
+
+        session = self.sessions[session_id]
+        if session.run_state not in from_states:
+            raise SessionBusy(session.run_state)
+        updated = Session(**{**session.__dict__, "run_state": "running", "updated_at": now})
+        self.sessions[session_id] = updated
+        return updated
+
+    def set_active_run(
+        self, tenant_id: UUID, session_id: UUID, run_id: str, now: datetime
+    ) -> Session:
+        session = self.sessions[session_id]
+        updated = Session(
+            **{**session.__dict__, "active_run_id": run_id, "updated_at": now}
+        )
+        self.sessions[session_id] = updated
+        return updated
+
+    def release_run(self, tenant_id: UUID, session_id: UUID, now: datetime) -> Session:
+        session = self.sessions[session_id]
+        updated = Session(
+            **{**session.__dict__, "run_state": "idle", "active_run_id": None, "updated_at": now}
+        )
+        self.sessions[session_id] = updated
+        return updated
+
+    def set_run_state(
+        self, tenant_id: UUID, session_id: UUID, run_state: str, now: datetime
+    ) -> Session | None:
+        session = self.sessions.get(session_id)
+        if session is None:
+            return None
+        active = None if run_state == "idle" else session.active_run_id
+        updated = Session(
+            **{
+                **session.__dict__,
+                "run_state": run_state,
+                "active_run_id": active,
+                "updated_at": now,
+            }
+        )
+        self.sessions[session_id] = updated
+        return updated
+
     def append_message(
-        self, *, tenant_id, session_id, role, content, now, event_id=None
+        self,
+        *,
+        tenant_id,
+        session_id,
+        role,
+        content,
+        now,
+        event_id=None,
+        status="completed",
+        stream_id=None,
     ) -> Message:
         seq = max((m.seq for m in self.messages if m.session_id == session_id), default=0) + 1
         message = Message(
@@ -74,8 +135,14 @@ class InMemorySessions:
             content=content,
             created_at=now,
             event_id=event_id,
+            status=status,
         )
         self.messages.append(message)
+        if stream_id is not None:
+            session = self.sessions[session_id]
+            self.sessions[session_id] = Session(
+                **{**session.__dict__, "last_event_id": stream_id}
+            )
         return message
 
     def list_messages(self, tenant_id: UUID, session_id: UUID) -> list[Message]:
