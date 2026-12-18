@@ -9,8 +9,12 @@ urlpatterns = [
     path("api/auth/me", views.AuthMeView.as_view()),
     path("api/auth/login", views.LoginView.as_view()),
     path("api/auth/logout", views.LogoutView.as_view()),
+    path("api/auth/oidc/login", views.OidcLoginView.as_view()),
+    path("api/auth/oidc/callback", views.OidcCallbackView.as_view()),
     path("api/sessions", views.SessionListCreateView.as_view()),
     path("api/sessions/<uuid:session_id>", views.SessionDetailView.as_view()),
+    path("api/sessions/<uuid:session_id>/archive", views.SessionArchiveView.as_view()),
     path("api/sessions/<uuid:session_id>/messages", views.MessageListCreateView.as_view()),
     path("api/sessions/<uuid:session_id>/events", views.SessionEventsView.as_view()),
+    path("api/admin/audit-logs", views.AdminAuditLogListView.as_view()),
 ]

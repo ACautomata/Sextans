@@ -1,0 +1,111 @@
+from __future__ import annotations
+
+import json
+from uuid import uuid4
+
+import pytest
+from adapter.db.identity.models import Tenant as TenantRow
+from adapter.db.identity.models import User as UserRow
+from adapter.ratelimit.redis_window import RedisSlidingWindowLimiter
+from application.identity.model import User
+from application.ratelimit.model import RateLimitRule
+from django.test import Client
+
+
+def create_user(role: str = "member", username: str | None = None) -> User:
+    tenant = TenantRow.objects.using("default").create(name="demo", slug=f"demo-{uuid4().hex[:8]}")
+    row = UserRow.objects.using("default").create(
+        tenant=tenant,
+        username=username or f"user-{uuid4().hex[:8]}",
+        role=role,
+        password_hash="not-a-real-hash",
+    )
+    return User(
+        id=row.id,
+        tenant_id=tenant.id,
+        username=row.username,
+        role=row.role,
+        password_hash=row.password_hash,
+    )
+
+
+def login_client(client: Client, user: User) -> None:
+    session = client.session
+    session["user_id"] = str(user.id)
+    session.save()
+
+
+def test_sliding_window_limiter_blocks_and_recovers(redis_client) -> None:
+    limiter = RedisSlidingWindowLimiter(redis_client, prefix=f"test-window-{uuid4().hex}")
+    rule = RateLimitRule(name="login", limit=3, window_seconds=60)
+    start = 1_000_000.0
+    decisions = [limiter.hit(rule, "10.0.0.1", now=start + i) for i in range(3)]
+    assert all(d.allowed for d in decisions)
+    assert [d.remaining for d in decisions] == [2, 1, 0]
+
+    blocked = limiter.hit(rule, "10.0.0.1", now=start + 10)
+    assert blocked.allowed is False
+    assert 1 <= blocked.retry_after <= 60
+    assert limiter.hit(rule, "10.0.0.2", now=start + 10).allowed is True
+
+    recovered = limiter.hit(rule, "10.0.0.1", now=start + 61)
+    assert recovered.allowed is True
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_login_rate_limit_is_five_per_minute_per_ip(redis_client) -> None:
+    client = Client()
+    payload = json.dumps({"username": "nobody", "password": "wrong"})
+    for _ in range(5):
+        response = client.post(
+            "/api/auth/login", data=payload, content_type="application/json", REMOTE_ADDR="10.0.0.5"
+        )
+        assert response.status_code == 401
+
+    blocked = client.post(
+        "/api/auth/login", data=payload, content_type="application/json", REMOTE_ADDR="10.0.0.5"
+    )
+    assert blocked.status_code == 429
+    assert int(blocked["Retry-After"]) >= 1
+    assert blocked.json()["code"] == "RATE_LIMITED"
+
+    other_ip = client.post(
+        "/api/auth/login", data=payload, content_type="application/json", REMOTE_ADDR="10.0.0.6"
+    )
+    assert other_ip.status_code == 401
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_write_rate_limit_is_ten_per_minute_per_user(redis_client) -> None:
+    user = create_user(role="member")
+    client = Client()
+    login_client(client, user)
+    for index in range(10):
+        response = client.post(
+            "/api/sessions",
+            data=json.dumps({"stage": "molecule", "title": f"会话 {index}"}),
+            content_type="application/json",
+        )
+        assert response.status_code == 201
+
+    blocked = client.post(
+        "/api/sessions",
+        data=json.dumps({"stage": "molecule"}),
+        content_type="application/json",
+    )
+    assert blocked.status_code == 429
+    assert int(blocked["Retry-After"]) >= 1
+    assert blocked.json()["code"] == "RATE_LIMITED"
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_read_rate_limit_is_120_per_minute_per_user(redis_client) -> None:
+    user = create_user(role="member")
+    client = Client()
+    login_client(client, user)
+    for _ in range(120):
+        response = client.get("/api/sessions")
+        assert response.status_code == 200
+    blocked = client.get("/api/sessions")
+    assert blocked.status_code == 429
+    assert int(blocked["Retry-After"]) >= 1

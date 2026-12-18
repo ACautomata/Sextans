@@ -16,6 +16,7 @@ class Command(BaseCommand):
         accounts = [
             ("demo", "demo1234", "member", "演示用户"),
             ("admin", "admin1234", "admin", "租户管理员"),
+            ("viewer", "viewer1234", "viewer", "只读用户"),
         ]
         for username, password, role, display_name in accounts:
             user, created = User.objects.using("default").get_or_create(

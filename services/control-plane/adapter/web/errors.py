@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import logging
+
+from application.audit.model import AuditForbidden
 from application.identity.model import AccountLocked, InvalidCredentials
 from application.session.model import (
     InvalidSessionInput,
@@ -14,6 +17,8 @@ from rest_framework.views import exception_handler
 from sextans_contracts import ErrorCode
 
 from adapter.runtime.client import RuntimeUnavailable
+
+logger = logging.getLogger(__name__)
 
 
 class ApiErrorResponse:
@@ -41,7 +46,7 @@ class ApiExceptionHandler:
             return ApiErrorResponse.build(
                 ErrorCode.NOT_FOUND, "session not found", status.HTTP_404_NOT_FOUND, request
             )
-        if isinstance(exc, SessionForbidden):
+        if isinstance(exc, (SessionForbidden, AuditForbidden)):
             return ApiErrorResponse.build(
                 ErrorCode.FORBIDDEN, "forbidden", status.HTTP_403_FORBIDDEN, request
             )
@@ -62,7 +67,17 @@ class ApiExceptionHandler:
             )
         response = exception_handler(exc, context)
         if response is None:
-            return None
+            logger.error(
+                "unhandled API error request_id=%s",
+                getattr(request, "request_id", None),
+                exc_info=exc,
+            )
+            return ApiErrorResponse.build(
+                ErrorCode.INTERNAL,
+                "internal server error",
+                status.HTTP_500_INTERNAL_SERVER_ERROR,
+                request,
+            )
         if isinstance(exc, APIException):
             if response.status_code == 401:
                 code = ErrorCode.UNAUTHENTICATED

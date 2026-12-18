@@ -51,3 +51,25 @@ class User(models.Model):
                 name="user_role_valid",
             )
         ]
+
+
+class UserIdentity(models.Model):
+    """External identity (OIDC) linked to a domain user."""
+
+    id = models.UUIDField(primary_key=True, default=Uuid7.new, editable=False)
+    user = models.ForeignKey(
+        User, on_delete=models.CASCADE, db_column="user_id", related_name="identities"
+    )
+    provider = models.TextField()
+    subject = models.TextField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        app_label = "identity_db"
+        db_table = "user_identity"
+        indexes = [models.Index(fields=["user"], name="user_identity_user_idx")]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["provider", "subject"], name="user_identity_provider_subject_unique"
+            )
+        ]

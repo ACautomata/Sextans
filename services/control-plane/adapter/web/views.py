@@ -4,8 +4,19 @@ from datetime import UTC, datetime
 from uuid import UUID
 
 import redis
+from application.audit.model import AUDIT_OUTCOMES, AuditAction, AuditQuery
+from application.audit.use_case import ListAuditLogs
+from application.identity.oidc import (
+    CompleteOidcLogin,
+    OidcAccountNotLinked,
+    OidcProviderError,
+    OidcStateMismatch,
+    OidcTokenInvalid,
+    StartOidcLogin,
+)
 from application.identity.use_case import AuthenticateUser
 from application.session.use_case import (
+    ArchiveSession,
     CreateSession,
     GetSession,
     ListMessages,
@@ -15,7 +26,7 @@ from application.session.use_case import (
 )
 from django.conf import settings
 from django.db import connections
-from django.http import StreamingHttpResponse
+from django.http import HttpResponseRedirect, StreamingHttpResponse
 from django.middleware.csrf import get_token, rotate_token
 from drf_spectacular.utils import extend_schema
 from rest_framework import status
@@ -25,18 +36,22 @@ from rest_framework.views import APIView
 from sextans_contracts import ErrorCode
 
 from adapter.db.repositories import (
+    DjangoAuditRepository,
     DjangoPasswordHasher,
     DjangoSessionRepository,
     DjangoUserRepository,
 )
 from adapter.events.redis_stream import RedisEventStreamReader
+from adapter.identity.oidc_client import OidcClientFactory, OidcSettings
 from adapter.runtime.client import HttpAgentRuntimeGateway
+from adapter.web.audit import RequestAudit
 from adapter.web.auth import CsrfEnforcer
 from adapter.web.errors import ApiErrorResponse
 from adapter.web.serializers import ApiSerializer
 
 
 class HealthzView(APIView):
+    anonymous_allowed = True
     authentication_classes = []
     permission_classes = [AllowAny]
 
@@ -45,6 +60,7 @@ class HealthzView(APIView):
 
 
 class ReadyzView(APIView):
+    anonymous_allowed = True
     authentication_classes = []
     permission_classes = [AllowAny]
 
@@ -70,6 +86,7 @@ class ReadyzView(APIView):
 
 
 class AuthMeView(APIView):
+    anonymous_allowed = True
     authentication_classes = []
     permission_classes = [AllowAny]
 
@@ -80,6 +97,7 @@ class AuthMeView(APIView):
 
 
 class LoginView(APIView):
+    anonymous_allowed = True
     authentication_classes = []
     permission_classes = [AllowAny]
 
@@ -91,7 +109,9 @@ class LoginView(APIView):
             return ApiErrorResponse.build(
                 ErrorCode.INVALID_INPUT, "username and password are required", 400, request
             )
-        use_case = AuthenticateUser(DjangoUserRepository(), DjangoPasswordHasher())
+        use_case = AuthenticateUser(
+            DjangoUserRepository(), DjangoPasswordHasher(), audit=RequestAudit.recorder_of(request)
+        )
         user = use_case.execute(username, password, datetime.now(UTC))
         session = request._request.session
         session.cycle_key()
@@ -102,10 +122,105 @@ class LoginView(APIView):
 
 class LogoutView(APIView):
     permission_classes = [IsAuthenticated]
+    write_roles = ("admin", "member", "viewer")
 
     def post(self, request):
+        request_audit = RequestAudit.of(request)
+        if request_audit is not None:
+            request_audit.record(
+                tenant_id=request.user.tenant_id,
+                actor_id=request.user.id,
+                action=AuditAction.LOGOUT,
+                resource_type="user",
+                resource_id=request.user.id,
+            )
         request._request.session.flush()
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class OidcLoginView(APIView):
+    anonymous_allowed = True
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    def get(self, request):
+        config = OidcSettings.load()
+        if not config.enabled:
+            return ApiErrorResponse.build(
+                ErrorCode.NOT_FOUND, "OIDC is not configured", 404, request
+            )
+        try:
+            auth_request = StartOidcLogin(config, OidcClientFactory.create()).execute()
+        except Exception:
+            return ApiErrorResponse.build(
+                ErrorCode.UPSTREAM_UNAVAILABLE,
+                "identity provider unavailable",
+                502,
+                request,
+            )
+        session = request._request.session
+        session["oidc_state"] = auth_request.state
+        session["oidc_nonce"] = auth_request.nonce
+        session["oidc_code_verifier"] = auth_request.code_verifier
+        return HttpResponseRedirect(auth_request.authorization_url)
+
+
+class OidcCallbackView(APIView):
+    anonymous_allowed = True
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    def get(self, request):
+        config = OidcSettings.load()
+        if not config.enabled:
+            return ApiErrorResponse.build(
+                ErrorCode.NOT_FOUND, "OIDC is not configured", 404, request
+            )
+        session = request._request.session
+        expected_state = session.pop("oidc_state", None)
+        expected_nonce = session.pop("oidc_nonce", None)
+        code_verifier = session.pop("oidc_code_verifier", None)
+        if request.query_params.get("error"):
+            return ApiErrorResponse.build(
+                ErrorCode.UNAUTHENTICATED, "identity provider rejected login", 401, request
+            )
+        code = request.query_params.get("code")
+        state = request.query_params.get("state")
+        if not code or not state or not expected_state or not code_verifier:
+            return ApiErrorResponse.build(
+                ErrorCode.INVALID_INPUT, "invalid OIDC callback", 400, request
+            )
+        use_case = CompleteOidcLogin(
+            DjangoUserRepository(),
+            OidcClientFactory.create(),
+            config,
+            audit=RequestAudit.recorder_of(request),
+        )
+        try:
+            user = use_case.execute(
+                code=code,
+                state=state,
+                expected_state=expected_state,
+                expected_nonce=expected_nonce,
+                code_verifier=code_verifier,
+                now=datetime.now(UTC),
+            )
+        except OidcStateMismatch:
+            return ApiErrorResponse.build(
+                ErrorCode.INVALID_INPUT, "invalid OIDC state", 400, request
+            )
+        except OidcAccountNotLinked:
+            return ApiErrorResponse.build(
+                ErrorCode.FORBIDDEN, "account is not linked", 403, request
+            )
+        except (OidcProviderError, OidcTokenInvalid):
+            return ApiErrorResponse.build(
+                ErrorCode.UNAUTHENTICATED, "OIDC login failed", 401, request
+            )
+        session.cycle_key()
+        session["user_id"] = str(user.id)
+        rotate_token(request._request)
+        return HttpResponseRedirect(config.post_login_redirect)
 
 
 class SessionListCreateView(APIView):
@@ -122,9 +237,9 @@ class SessionListCreateView(APIView):
             return ApiErrorResponse.build(
                 ErrorCode.INVALID_INPUT, "invalid stage or title", 400, request
             )
-        session = CreateSession(DjangoSessionRepository()).execute(
-            request.user, stage=stage, title=title
-        )
+        session = CreateSession(
+            DjangoSessionRepository(), audit=RequestAudit.recorder_of(request)
+        ).execute(request.user, stage=stage, title=title)
         return Response({"session": ApiSerializer.session(session)}, status=status.HTTP_201_CREATED)
 
 
@@ -132,7 +247,19 @@ class SessionDetailView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request, session_id: UUID):
-        session = GetSession(DjangoSessionRepository()).execute(request.user, session_id)
+        session = GetSession(
+            DjangoSessionRepository(), audit=RequestAudit.recorder_of(request)
+        ).execute(request.user, session_id)
+        return Response({"session": ApiSerializer.session(session)})
+
+
+class SessionArchiveView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, session_id: UUID):
+        session = ArchiveSession(
+            DjangoSessionRepository(), audit=RequestAudit.recorder_of(request)
+        ).execute(request.user, session_id)
         return Response({"session": ApiSerializer.session(session)})
 
 
@@ -140,7 +267,9 @@ class MessageListCreateView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request, session_id: UUID):
-        messages = ListMessages(DjangoSessionRepository()).execute(request.user, session_id)
+        messages = ListMessages(
+            DjangoSessionRepository(), audit=RequestAudit.recorder_of(request)
+        ).execute(request.user, session_id)
         return Response({"messages": [ApiSerializer.message(m) for m in messages]})
 
     def post(self, request, session_id: UUID):
@@ -149,7 +278,11 @@ class MessageListCreateView(APIView):
             return ApiErrorResponse.build(
                 ErrorCode.INVALID_INPUT, "content is required", 400, request
             )
-        use_case = SendMessage(DjangoSessionRepository(), HttpAgentRuntimeGateway())
+        use_case = SendMessage(
+            DjangoSessionRepository(),
+            HttpAgentRuntimeGateway(),
+            audit=RequestAudit.recorder_of(request),
+        )
         message, run_id = use_case.execute(
             request.user, session_id, content, request.request_id
         )
@@ -164,7 +297,11 @@ class SessionEventsView(APIView):
 
     def get(self, request, session_id: UUID):
         after = request.headers.get("Last-Event-ID") or request.query_params.get("after") or "$"
-        use_case = StreamSessionEvents(DjangoSessionRepository(), RedisEventStreamReader())
+        use_case = StreamSessionEvents(
+            DjangoSessionRepository(),
+            RedisEventStreamReader(),
+            audit=RequestAudit.recorder_of(request),
+        )
         events = use_case.execute(request.user, session_id, after)
 
         async def event_stream():
@@ -181,8 +318,57 @@ class SessionEventsView(APIView):
         return response
 
 
+class AdminAuditLogListView(APIView):
+    permission_classes = [IsAuthenticated]
+    required_roles = ("admin",)
+
+    def get(self, request):
+        params = request.query_params
+        resource_id_raw = params.get("resource_id")
+        resource_id = None
+        if resource_id_raw:
+            try:
+                resource_id = UUID(resource_id_raw)
+            except ValueError:
+                return ApiErrorResponse.build(
+                    ErrorCode.INVALID_INPUT, "invalid resource_id", 400, request
+                )
+        outcome = params.get("outcome")
+        if outcome is not None and outcome not in AUDIT_OUTCOMES:
+            return ApiErrorResponse.build(
+                ErrorCode.INVALID_INPUT, "invalid outcome", 400, request
+            )
+        try:
+            limit = int(params.get("limit", "50"))
+            offset = int(params.get("offset", "0"))
+        except ValueError:
+            return ApiErrorResponse.build(
+                ErrorCode.INVALID_INPUT, "invalid limit or offset", 400, request
+            )
+        query = AuditQuery(
+            action=params.get("action"),
+            resource_type=params.get("resource_type"),
+            resource_id=resource_id,
+            outcome=outcome,
+            limit=limit,
+            offset=offset,
+        )
+        entries = ListAuditLogs(DjangoAuditRepository()).execute(request.user, query)
+        request_audit = RequestAudit.of(request)
+        if request_audit is not None:
+            request_audit.record(
+                tenant_id=request.user.tenant_id,
+                actor_id=request.user.id,
+                action=AuditAction.ADMIN_AUDIT_VIEWED,
+                resource_type="audit_log",
+                detail={"filters": {k: v for k, v in params.items() if v}},
+            )
+        return Response({"entries": [ApiSerializer.audit_entry(e) for e in entries]})
+
+
 @extend_schema(exclude=True)
 class OpenAPIView(APIView):
+    anonymous_allowed = True
     authentication_classes = []
     permission_classes = [AllowAny]
 

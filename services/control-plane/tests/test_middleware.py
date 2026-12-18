@@ -1,0 +1,264 @@
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime
+from unittest.mock import patch
+from uuid import uuid4
+
+import pytest
+from adapter.db.identity.models import Tenant as TenantRow
+from adapter.db.identity.models import User as UserRow
+from adapter.db.session.models import AuditLog as AuditLogRow
+from adapter.web.middleware import (
+    ExceptionLoggingMiddleware,
+    ResponseBufferingMiddleware,
+    TenantMiddleware,
+)
+from application.identity.model import User
+from django.conf import settings
+from django.http import HttpResponse, StreamingHttpResponse
+from django.test import Client, RequestFactory
+from sextans_contracts import SSEEvent, SSEEventType
+
+
+def create_user(role: str = "member") -> User:
+    tenant = TenantRow.objects.using("default").create(name="demo", slug=f"demo-{uuid4().hex[:8]}")
+    row = UserRow.objects.using("default").create(
+        tenant=tenant,
+        username=f"user-{uuid4().hex[:8]}",
+        role=role,
+        password_hash="not-a-real-hash",
+    )
+    return User(id=row.id, tenant_id=tenant.id, username=row.username, role=row.role)
+
+
+def login_client(client: Client, user: User) -> None:
+    session = client.session
+    session["user_id"] = str(user.id)
+    session.save()
+
+
+def test_middleware_layers_follow_spec_order() -> None:
+    chain = settings.MIDDLEWARE
+    layers = [
+        "adapter.web.middleware.RequestIDMiddleware",
+        "adapter.web.middleware.TenantMiddleware",
+        "adapter.web.middleware.SessionAuthMiddleware",
+        "adapter.web.middleware.AuthorizationMiddleware",
+        "adapter.web.middleware.AuditMiddleware",
+        "adapter.web.middleware.RateLimitMiddleware",
+        "django.middleware.security.SecurityMiddleware",
+        "django.middleware.common.CommonMiddleware",
+        "django.middleware.csrf.CsrfViewMiddleware",
+        "adapter.web.middleware.ExceptionLoggingMiddleware",
+    ]
+    positions = [chain.index(layer) for layer in layers]
+    assert positions == sorted(positions)
+    assert chain.index("django.contrib.sessions.middleware.SessionMiddleware") < chain.index(
+        "adapter.web.middleware.SessionAuthMiddleware"
+    )
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_request_id_is_propagated_and_generated() -> None:
+    client = Client()
+    response = client.get("/healthz", HTTP_X_REQUEST_ID="req-abc")
+    assert response["X-Request-ID"] == "req-abc"
+    generated = client.get("/healthz")
+    assert generated["X-Request-ID"]
+    assert generated["X-Request-ID"] != "req-abc"
+
+
+def test_tenant_middleware_resolves_header_and_rejects_malformed() -> None:
+    factory = RequestFactory()
+    captured = {}
+
+    def get_response(request):
+        captured["tenant_id"] = request.tenant_id
+        return HttpResponse("ok")
+
+    middleware = TenantMiddleware(get_response)
+    tenant_id = uuid4()
+    request = factory.get("/api/sessions", HTTP_X_TENANT_ID=str(tenant_id))
+    middleware(request)
+    assert captured["tenant_id"] == tenant_id
+
+    bad = middleware(factory.get("/api/sessions", HTTP_X_TENANT_ID="not-a-uuid"))
+    assert bad.status_code == 400
+    assert json.loads(bad.content)["code"] == "INVALID_INPUT"
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_tenant_mismatch_is_rejected_and_audited() -> None:
+    user = create_user()
+    client = Client()
+    login_client(client, user)
+    response = client.get("/api/sessions", HTTP_X_TENANT_ID=str(uuid4()))
+    assert response.status_code == 403
+    entry = AuditLogRow.objects.using("session").filter(action="permission.denied").first()
+    assert entry is not None
+    assert entry.actor_id == user.id
+    assert entry.detail["reason"] == "tenant_mismatch"
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_unauthenticated_protected_endpoint_returns_401() -> None:
+    response = Client().get("/api/sessions")
+    assert response.status_code == 401
+    assert response.json()["code"] == "UNAUTHENTICATED"
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_viewer_write_is_denied_by_authorization_layer_and_audited() -> None:
+    viewer = create_user(role="viewer")
+    client = Client()
+    login_client(client, viewer)
+    response = client.post(
+        "/api/sessions",
+        data=json.dumps({"stage": "molecule"}),
+        content_type="application/json",
+        HTTP_USER_AGENT="pytest-agent",
+        REMOTE_ADDR="10.1.2.3",
+        HTTP_X_REQUEST_ID="req-deny",
+    )
+    assert response.status_code == 403
+    assert response.json()["code"] == "FORBIDDEN"
+    entry = AuditLogRow.objects.using("session").get(action="permission.denied")
+    assert entry.actor_id == viewer.id
+    assert entry.outcome == "denied"
+    assert entry.request_id == "req-deny"
+    assert entry.ip == "10.1.2.3"
+    assert entry.user_agent == "pytest-agent"
+    assert entry.detail["reason"] == "read_only_role"
+    assert entry.detail["role"] == "viewer"
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_audit_middleware_flushes_login_with_request_metadata() -> None:
+    from django.contrib.auth.hashers import make_password
+
+    tenant = TenantRow.objects.using("default").create(name="demo", slug=f"demo-{uuid4().hex[:8]}")
+    user = UserRow.objects.using("default").create(
+        tenant=tenant,
+        username=f"user-{uuid4().hex[:8]}",
+        role="member",
+        password_hash=make_password("secret-pass-123"),
+    )
+    client = Client()
+    response = client.post(
+        "/api/auth/login",
+        data=json.dumps({"username": user.username, "password": "secret-pass-123"}),
+        content_type="application/json",
+        HTTP_USER_AGENT="pytest-agent",
+        REMOTE_ADDR="10.9.8.7",
+        HTTP_X_REQUEST_ID="req-login",
+    )
+    assert response.status_code == 200
+    entry = AuditLogRow.objects.using("session").get(action="auth.login")
+    assert entry.actor_id == user.id
+    assert entry.request_id == "req-login"
+    assert entry.ip == "10.9.8.7"
+    assert entry.user_agent == "pytest-agent"
+    assert entry.detail == {"method": "local"}
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_exception_response_never_leaks_stack_trace() -> None:
+    user = create_user()
+    client = Client(raise_request_exception=False)
+    login_client(client, user)
+    with patch(
+        "adapter.web.views.ListSessions.execute", side_effect=RuntimeError("secret-boom")
+    ):
+        response = client.get("/api/sessions", HTTP_X_REQUEST_ID="req-err")
+    assert response.status_code == 500
+    body = response.content.decode()
+    assert "Traceback" not in body
+    assert "secret-boom" not in body
+    assert "RuntimeError" not in body
+    payload = json.loads(body)
+    assert payload == {
+        "code": "INTERNAL",
+        "message": "internal server error",
+        "request_id": "req-err",
+    }
+    assert response["X-Request-ID"] == "req-err"
+
+
+def test_exception_logging_middleware_handles_direct_exception() -> None:
+    factory = RequestFactory()
+    request = factory.get("/boom")
+    request.request_id = "req-direct"
+
+    def get_response(_request):
+        raise ValueError("kaboom")
+
+    response = ExceptionLoggingMiddleware(get_response)(request)
+    assert response.status_code == 500
+    assert b"kaboom" not in response.content
+    assert b"Traceback" not in response.content
+
+
+def test_response_buffering_middleware_skips_streaming_responses() -> None:
+    factory = RequestFactory()
+    stream = StreamingHttpResponse(iter(["data: x\n\n"]), content_type="text/event-stream")
+    middleware = ResponseBufferingMiddleware(lambda _request: stream)
+    result = middleware(factory.get("/api/sessions/x/events"))
+    assert result is stream
+    assert result.streaming is True
+
+    plain = HttpResponse("hello")
+    result_plain = ResponseBufferingMiddleware(lambda _request: plain)(factory.get("/healthz"))
+    assert result_plain is plain
+    assert result_plain.content == b"hello"
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_sse_endpoint_skips_buffering_and_sets_no_accel_buffering() -> None:
+    from application.session.model import Session
+
+    user = create_user()
+    session = Session.create(
+        tenant_id=user.tenant_id,
+        user_id=user.id,
+        stage="molecule",
+        title="sse",
+        now=datetime.now(UTC),
+    )
+    from adapter.db.repositories import DjangoSessionRepository
+
+    DjangoSessionRepository().add(session)
+    client = Client()
+    login_client(client, user)
+
+    event = SSEEvent(
+        id="1-0",
+        type=SSEEventType.MESSAGE_DELTA,
+        session_id=str(session.id),
+        data={"text": "hi"},
+        created_at=datetime.now(UTC),
+    )
+
+    async def fake_stream(_session_id, _after_id, _block_ms):
+        yield "1-0", event
+
+    with patch(
+        "adapter.web.views.RedisEventStreamReader.read_after", side_effect=fake_stream
+    ):
+        response = client.get(f"/api/sessions/{session.id}/events")
+
+    assert response.status_code == 200
+    assert response["X-Accel-Buffering"] == "no"
+    assert response["Cache-Control"] == "no-cache"
+    assert response.streaming is True
+    async def collect():
+        chunks = []
+        async for chunk in response.streaming_content:
+            chunks.append(chunk)
+        return b"".join(chunks).decode()
+
+    import asyncio
+
+    body = asyncio.run(collect())
+    assert "data: " in body
+    assert "message.delta" in body
