@@ -5,8 +5,86 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  python:
+  changes:
+    name: Detect affected paths
+    runs-on: ubuntu-latest
+    outputs:
+      python: ${{ steps.filter.outputs.python }}
+      contracts: ${{ steps.filter.outputs.contracts }}
+      control_plane: ${{ steps.filter.outputs.control_plane }}
+      agent_runtime: ${{ steps.filter.outputs.agent_runtime }}
+      mcp: ${{ steps.filter.outputs.mcp }}
+      evals: ${{ steps.filter.outputs.evals }}
+      web: ${{ steps.filter.outputs.web }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            python:
+              - 'pyproject.toml'
+              - 'uv.lock'
+              - 'packages/**'
+              - 'services/**'
+              - 'evals/**'
+              - 'scripts/**'
+            contracts:
+              - 'packages/contracts/**'
+              - 'packages/common/**'
+              - 'packages/llm-provider/**'
+              - 'pyproject.toml'
+              - 'uv.lock'
+            control_plane:
+              - 'services/control-plane/**'
+              - 'packages/contracts/**'
+              - 'packages/common/**'
+              - 'pyproject.toml'
+              - 'uv.lock'
+            agent_runtime:
+              - 'services/agent-runtime/**'
+              - 'packages/contracts/**'
+              - 'packages/common/**'
+              - 'packages/llm-provider/**'
+              - 'pyproject.toml'
+              - 'uv.lock'
+            mcp:
+              - 'services/mcp/**'
+              - 'packages/contracts/**'
+              - 'packages/common/**'
+              - 'packages/llm-provider/**'
+              - 'pyproject.toml'
+              - 'uv.lock'
+            evals:
+              - 'packages/evals/**'
+              - 'evals/**'
+              - 'services/agent-runtime/**'
+              - 'packages/contracts/**'
+              - 'packages/llm-provider/**'
+              - '.github/workflows/**'
+              - 'pyproject.toml'
+              - 'uv.lock'
+            web:
+              - 'apps/web/**'
+              - 'packages/api-client/**'
+              - 'packages/contracts/schemas/**'
+              - 'package.json'
+              - 'pnpm-lock.yaml'
+              - 'pnpm-workspace.yaml'
+
+  python-lint:
+    name: Python lint (ruff)
+    needs: changes
+    if: needs.changes.outputs.python == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -15,9 +93,159 @@ jobs:
           enable-cache: true
       - run: uv sync --frozen --all-packages
       - run: uv run ruff check .
-      - run: uv run pytest -q
+
+  contracts:
+    name: Contract tests
+    needs: changes
+    if: needs.changes.outputs.contracts == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - run: uv sync --frozen --all-packages
+      - run: uv run pytest -q packages/contracts packages/common packages/llm-provider
+
+  control-plane-api:
+    name: Control-plane API tests
+    needs: changes
+    if: needs.changes.outputs.control_plane == 'true'
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_DB: sextans
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d sextans"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - run: uv sync --frozen --all-packages
+      - run: uv run pytest -q services/control-plane
+
+  agent-runtime:
+    name: Agent-runtime tests
+    needs: changes
+    if: needs.changes.outputs.agent_runtime == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - run: uv sync --frozen --all-packages
+      - run: uv run pytest -q services/agent-runtime
+
+  mcp-services:
+    name: MCP service tests
+    needs: changes
+    if: needs.changes.outputs.mcp == 'true'
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_DB: sextans
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d sextans"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - run: uv sync --frozen --all-packages
+      - run: uv run pytest -q services/mcp
+
+  evals:
+    name: Eval harness & CI config tests
+    needs: changes
+    if: needs.changes.outputs.evals == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - run: uv sync --frozen --all-packages
+      - run: uv run sextans-evals validate
+      - run: uv run pytest -q packages/evals
+
+  coverage:
+    name: Core coverage (>= 70%)
+    needs: changes
+    if: needs.changes.outputs.python == 'true'
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_DB: sextans
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d sextans"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - run: uv sync --frozen --all-packages
+      - run: uv run pytest -q --cov --cov-fail-under=70
 
   web:
+    name: Web lint, typecheck, component tests & build
+    needs: changes
+    if: needs.changes.outputs.web == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -31,3 +259,27 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm build
+
+  e2e-smoke:
+    name: Playwright smoke E2E
+    needs: changes
+    if: needs.changes.outputs.web == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @sextans/web exec playwright install --with-deps chromium
+      - run: pnpm e2e:smoke
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-smoke-report
+          path: |
+            apps/web/playwright-report
+            apps/web/test-results
+          retention-days: 7

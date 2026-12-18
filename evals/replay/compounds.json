@@ -1,0 +1,284 @@
+[
+  {
+    "compound_id": "M-001",
+    "name": "1,3-丙烷磺酸内酯",
+    "cas_number": "1120-71-4",
+    "smiles": "O=S1(=O)CCCO1",
+    "molecular_formula": "C3H6O3S",
+    "molecular_weight": 122.14,
+    "properties": {
+      "homo_ev": -6.8,
+      "lumo_ev": 0.4,
+      "logp": -0.2,
+      "boiling_point_c": 180
+    },
+    "source": "seed",
+    "tags": [
+      "成膜添加剂",
+      "添加剂",
+      "PS"
+    ]
+  },
+  {
+    "compound_id": "M-002",
+    "name": "1,3,2-二氧硫杂环戊烷-2,2-二氧化物",
+    "cas_number": "1072-53-3",
+    "smiles": "O=S1(=O)OCCO1",
+    "molecular_formula": "C2H4O4S",
+    "molecular_weight": 124.12,
+    "properties": {
+      "homo_ev": -7.0,
+      "lumo_ev": 0.3,
+      "logp": -0.5,
+      "boiling_point_c": 231
+    },
+    "source": "seed",
+    "tags": [
+      "成膜添加剂",
+      "添加剂",
+      "DTD"
+    ]
+  },
+  {
+    "compound_id": "M-003",
+    "name": "碳酸亚乙烯酯",
+    "cas_number": "872-36-6",
+    "smiles": "C1=COC(=O)O1",
+    "molecular_formula": "C3H2O3",
+    "molecular_weight": 86.05,
+    "properties": {
+      "homo_ev": -7.3,
+      "lumo_ev": 0.1,
+      "logp": -0.4,
+      "boiling_point_c": 162
+    },
+    "source": "seed",
+    "tags": [
+      "成膜添加剂",
+      "添加剂",
+      "VC"
+    ]
+  },
+  {
+    "compound_id": "M-004",
+    "name": "氟代碳酸乙烯酯",
+    "cas_number": "114435-02-8",
+    "smiles": "O=C1OCC(F)O1",
+    "molecular_formula": "C3H3FO3",
+    "molecular_weight": 106.05,
+    "properties": {
+      "homo_ev": -7.5,
+      "lumo_ev": 0.2,
+      "logp": 0.1,
+      "boiling_point_c": 212
+    },
+    "source": "seed",
+    "tags": [
+      "成膜添加剂",
+      "添加剂",
+      "FEC"
+    ]
+  },
+  {
+    "compound_id": "M-005",
+    "name": "碳酸乙烯酯",
+    "cas_number": "96-49-1",
+    "smiles": "C1COC(=O)O1",
+    "molecular_formula": "C3H4O3",
+    "molecular_weight": 88.06,
+    "properties": {
+      "homo_ev": -7.1,
+      "lumo_ev": 0.5,
+      "logp": -0.3,
+      "boiling_point_c": 243
+    },
+    "source": "seed",
+    "tags": [
+      "溶剂",
+      "电解液",
+      "EC"
+    ]
+  },
+  {
+    "compound_id": "M-006",
+    "name": "碳酸二甲酯",
+    "cas_number": "616-38-6",
+    "smiles": "COC(=O)OC",
+    "molecular_formula": "C3H6O3",
+    "molecular_weight": 90.08,
+    "properties": {
+      "homo_ev": -7.8,
+      "lumo_ev": 1.0,
+      "logp": 0.0,
+      "boiling_point_c": 90
+    },
+    "source": "seed",
+    "tags": [
+      "溶剂",
+      "电解液",
+      "DMC"
+    ]
+  },
+  {
+    "compound_id": "M-007",
+    "name": "碳酸甲乙酯",
+    "cas_number": "623-53-0",
+    "smiles": "CCOC(=O)OC",
+    "molecular_formula": "C4H8O3",
+    "molecular_weight": 104.1,
+    "properties": {
+      "homo_ev": -7.7,
+      "lumo_ev": 0.9,
+      "logp": 0.4,
+      "boiling_point_c": 107
+    },
+    "source": "seed",
+    "tags": [
+      "溶剂",
+      "电解液",
+      "EMC"
+    ]
+  },
+  {
+    "compound_id": "M-008",
+    "name": "碳酸二乙酯",
+    "cas_number": "105-58-8",
+    "smiles": "CCOC(=O)OCC",
+    "molecular_formula": "C5H10O3",
+    "molecular_weight": 118.13,
+    "properties": {
+      "homo_ev": -7.6,
+      "lumo_ev": 0.9,
+      "logp": 0.8,
+      "boiling_point_c": 126
+    },
+    "source": "seed",
+    "tags": [
+      "溶剂",
+      "电解液",
+      "DEC"
+    ]
+  },
+  {
+    "compound_id": "M-009",
+    "name": "丁二腈",
+    "cas_number": "110-61-2",
+    "smiles": "N#CCCC#N",
+    "molecular_formula": "C4H4N2",
+    "molecular_weight": 80.09,
+    "properties": {
+      "homo_ev": -8.2,
+      "lumo_ev": 0.6,
+      "logp": -0.3,
+      "boiling_point_c": 267
+    },
+    "source": "seed",
+    "tags": [
+      "添加剂",
+      "成膜添加剂",
+      "SN"
+    ]
+  },
+  {
+    "compound_id": "M-010",
+    "name": "己二腈",
+    "cas_number": "111-69-3",
+    "smiles": "N#CCCCCC#N",
+    "molecular_formula": "C6H8N2",
+    "molecular_weight": 108.14,
+    "properties": {
+      "homo_ev": -8.0,
+      "lumo_ev": 0.5,
+      "logp": 0.2,
+      "boiling_point_c": 295
+    },
+    "source": "seed",
+    "tags": [
+      "添加剂",
+      "成膜添加剂",
+      "ADN"
+    ]
+  },
+  {
+    "compound_id": "M-011",
+    "name": "1,4-丁烷磺酸内酯",
+    "cas_number": "1633-83-6",
+    "smiles": "O=S1(=O)CCCCO1",
+    "molecular_formula": "C4H8O3S",
+    "molecular_weight": 136.17,
+    "properties": {
+      "homo_ev": -6.9,
+      "lumo_ev": 0.3,
+      "logp": 0.1,
+      "boiling_point_c": 155
+    },
+    "source": "seed",
+    "tags": [
+      "成膜添加剂",
+      "添加剂",
+      "BS"
+    ]
+  },
+  {
+    "compound_id": "M-012",
+    "name": "氟苯",
+    "cas_number": "462-06-6",
+    "smiles": "Fc1ccccc1",
+    "molecular_formula": "C6H5F",
+    "molecular_weight": 96.1,
+    "properties": {
+      "homo_ev": -9.0,
+      "lumo_ev": 1.2,
+      "logp": 2.3,
+      "boiling_point_c": 85
+    },
+    "source": "seed",
+    "tags": [
+      "添加剂",
+      "高电压添加剂",
+      "FB"
+    ]
+  },
+  {
+    "compound_id": "M-013",
+    "name": "磷酸三甲酯",
+    "cas_number": "512-56-1",
+    "smiles": "COP(=O)(OC)OC",
+    "molecular_formula": "C3H9O4P",
+    "molecular_weight": 140.07,
+    "properties": {
+      "homo_ev": -8.5,
+      "lumo_ev": 0.8,
+      "logp": -0.7,
+      "boiling_point_c": 197
+    },
+    "source": "seed",
+    "tags": [
+      "阻燃添加剂",
+      "添加剂",
+      "磷酸酯",
+      "TMP"
+    ]
+  },
+  {
+    "compound_id": "M-014",
+    "name": "磷酸三乙酯",
+    "cas_number": "78-40-0",
+    "smiles": "CCOP(=O)(OCC)OCC",
+    "molecular_formula": "C6H15O4P",
+    "molecular_weight": 182.15,
+    "properties": {
+      "homo_ev": -8.4,
+      "lumo_ev": 0.7,
+      "logp": 0.3,
+      "boiling_point_c": 215
+    },
+    "source": "seed",
+    "tags": [
+      "阻燃添加剂",
+      "添加剂",
+      "磷酸酯",
+      "TEP"
+    ]
+  }
+]

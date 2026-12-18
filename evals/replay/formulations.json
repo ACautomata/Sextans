@@ -1,0 +1,101 @@
+[
+  {
+    "name": "高镍三元电解液基准配方",
+    "components": [
+      {
+        "name": "碳酸乙烯酯",
+        "role": "solvent",
+        "ratio": 0.3
+      },
+      {
+        "name": "碳酸甲乙酯",
+        "role": "solvent",
+        "ratio": 0.45
+      },
+      {
+        "name": "氟代碳酸乙烯酯",
+        "role": "additive",
+        "ratio": 0.05
+      },
+      {
+        "name": "六氟磷酸锂",
+        "role": "lithium_salt",
+        "ratio": 0.2
+      }
+    ],
+    "spec": {
+      "process_params": {
+        "temperature_c": 45,
+        "water_content_ppm": 12
+      }
+    },
+    "source": "seed",
+    "formulation_id": "F-001"
+  },
+  {
+    "name": "高压钴酸锂电解液配方",
+    "components": [
+      {
+        "name": "碳酸乙烯酯",
+        "role": "solvent",
+        "ratio": 0.35
+      },
+      {
+        "name": "碳酸二乙酯",
+        "role": "solvent",
+        "ratio": 0.4
+      },
+      {
+        "name": "碳酸亚乙烯酯",
+        "role": "additive",
+        "ratio": 0.03
+      },
+      {
+        "name": "六氟磷酸锂",
+        "role": "lithium_salt",
+        "ratio": 0.22
+      }
+    ],
+    "spec": {
+      "process_params": {
+        "temperature_c": 40,
+        "water_content_ppm": 15
+      }
+    },
+    "source": "seed",
+    "formulation_id": "F-002"
+  },
+  {
+    "name": "低温磷酸铁锂电解液配方",
+    "components": [
+      {
+        "name": "碳酸乙烯酯",
+        "role": "solvent",
+        "ratio": 0.25
+      },
+      {
+        "name": "碳酸甲乙酯",
+        "role": "solvent",
+        "ratio": 0.55
+      },
+      {
+        "name": "氟代碳酸乙烯酯",
+        "role": "additive",
+        "ratio": 0.04
+      },
+      {
+        "name": "六氟磷酸锂",
+        "role": "lithium_salt",
+        "ratio": 0.16
+      }
+    ],
+    "spec": {
+      "process_params": {
+        "temperature_c": 25,
+        "water_content_ppm": 10
+      }
+    },
+    "source": "seed",
+    "formulation_id": "F-003"
+  }
+]
