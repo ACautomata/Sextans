@@ -6,6 +6,15 @@ from dataclasses import dataclass
 from typing import Protocol
 from uuid import UUID
 
+from knowledge.application.knowledge.agentic_search import (
+    AGENTIC_SEARCH_FALLBACK,
+    AgenticSearch,
+    AgenticSearchOptions,
+    ExternalSearchTool,
+    NoOpExternalSearchTool,
+    NoOpQueryRewriter,
+    QueryRewriter,
+)
 from knowledge.application.knowledge.embedding import TextEmbedder
 from knowledge.application.knowledge.model import (
     RetrievedChunk,
@@ -20,7 +29,26 @@ DEFAULT_CANDIDATE_LIMIT = 50
 DEFAULT_VECTOR_MIN_SIMILARITY = 0.2
 DEFAULT_MAX_FALLBACK_ROUNDS = 3
 DEFAULT_FALLBACK_BUDGET_SECONDS = 30.0
-AGENTIC_SEARCH_FALLBACK = "agentic_search"
+
+__all__ = [
+    "AGENTIC_SEARCH_FALLBACK",
+    "DEFAULT_CANDIDATE_LIMIT",
+    "DEFAULT_FALLBACK_BUDGET_SECONDS",
+    "DEFAULT_LOW_CONFIDENCE_THRESHOLD",
+    "DEFAULT_MAX_FALLBACK_ROUNDS",
+    "DEFAULT_RRF_K",
+    "DEFAULT_VECTOR_MIN_SIMILARITY",
+    "ExternalSearchTool",
+    "NoOpExternalSearchTool",
+    "NoOpQueryRewriter",
+    "NoOpReranker",
+    "QueryRewriter",
+    "Reranker",
+    "RetrievalEngine",
+    "RetrievalOptions",
+    "RetrievalResult",
+    "RRFFusion",
+]
 
 
 class Reranker(Protocol):
@@ -36,17 +64,6 @@ class NoOpReranker:
         self, query: str, passages: Sequence[ScoredPassage]
     ) -> list[ScoredPassage]:
         return list(passages)
-
-
-class QueryRewriter(Protocol):
-    """Query rewriting seam for the internal agentic-search fallback."""
-
-    async def rewrite(self, query: str, round_index: int) -> list[str]: ...
-
-
-class NoOpQueryRewriter:
-    async def rewrite(self, query: str, round_index: int) -> list[str]:
-        return []
 
 
 @dataclass(frozen=True)
@@ -114,34 +131,46 @@ class RetrievalEngine:
         fusion: RRFFusion | None = None,
         reranker: Reranker | None = None,
         rewriter: QueryRewriter | None = None,
+        external_search: ExternalSearchTool | None = None,
         options: RetrievalOptions | None = None,
     ) -> None:
         self._repository = repository
         self._embedder = embedder
         self._fusion = fusion or RRFFusion()
         self._reranker = reranker or NoOpReranker()
-        self._rewriter = rewriter or NoOpQueryRewriter()
         self._options = options or RetrievalOptions()
+        self._agentic_search = AgenticSearch(
+            repository,
+            self,
+            rewriter=rewriter or NoOpQueryRewriter(),
+            external_search=external_search or NoOpExternalSearchTool(),
+            options=AgenticSearchOptions(
+                max_rounds=self._options.max_fallback_rounds,
+                budget_seconds=self._options.fallback_budget_seconds,
+                low_confidence_threshold=self._options.low_confidence_threshold,
+            ),
+        )
 
     async def search(
         self, tenant_id: UUID, role: str | None, criteria: SearchCriteria
     ) -> RetrievalResult:
         started = time.monotonic()
-        passages = await self._retrieve(tenant_id, role, criteria, criteria.query)
+        passages = await self.retrieve(tenant_id, role, criteria, criteria.query)
         passages = await self._reranker.rerank(criteria.query, passages)
         fallback: str | None = None
         low_confidence = self._is_low_confidence(passages)
-        if self._options.fallback_enabled and (not passages or low_confidence):
+        if self._options.fallback_enabled and low_confidence:
             fallback = AGENTIC_SEARCH_FALLBACK
-            passages = await self._agentic_search(
+            outcome = await self._agentic_search.run(
                 tenant_id, role, criteria, passages, started
             )
-            low_confidence = self._is_low_confidence(passages)
+            passages = outcome.passages
+            low_confidence = outcome.timed_out or self._is_low_confidence(passages)
         return RetrievalResult(
             passages=passages, fallback=fallback, low_confidence=low_confidence
         )
 
-    async def _retrieve(
+    async def retrieve(
         self, tenant_id: UUID, role: str | None, criteria: SearchCriteria, query: str
     ) -> list[ScoredPassage]:
         vectors = await self._embedder.embed([query])
@@ -154,39 +183,6 @@ class RetrievalEngine:
             self._options.vector_min_similarity,
         )
         return self._fusion.fuse(candidates, criteria.top_k)
-
-    async def _agentic_search(
-        self,
-        tenant_id: UUID,
-        role: str | None,
-        criteria: SearchCriteria,
-        initial: Sequence[ScoredPassage],
-        started: float,
-    ) -> list[ScoredPassage]:
-        merged: dict[str, ScoredPassage] = {str(item.chunk.id): item for item in initial}
-        for round_index in range(self._options.max_fallback_rounds):
-            if time.monotonic() - started > self._options.fallback_budget_seconds:
-                break
-            rewrites = await self._rewriter.rewrite(criteria.query, round_index)
-            if not rewrites:
-                break
-            for alternative in rewrites:
-                if time.monotonic() - started > self._options.fallback_budget_seconds:
-                    break
-                for passage in await self._retrieve(tenant_id, role, criteria, alternative):
-                    key = str(passage.chunk.id)
-                    existing = merged.get(key)
-                    if existing is None or passage.score > existing.score:
-                        merged[key] = passage
-            best = self._rank(merged.values(), criteria.top_k)
-            if best and not self._is_low_confidence(best):
-                break
-        return self._rank(merged.values(), criteria.top_k)
-
-    @staticmethod
-    def _rank(passages: Sequence[ScoredPassage], top_k: int) -> list[ScoredPassage]:
-        ordered = sorted(passages, key=lambda item: (-item.score, str(item.chunk.id)))
-        return ordered[:top_k]
 
     def _is_low_confidence(self, passages: Sequence[ScoredPassage]) -> bool:
         if not passages:
