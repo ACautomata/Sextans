@@ -165,7 +165,7 @@ class RetrievalEngine:
                 tenant_id, role, criteria, passages, started
             )
             passages = outcome.passages
-            low_confidence = outcome.timed_out or self._is_low_confidence(passages)
+            low_confidence = outcome.low_confidence
         return RetrievalResult(
             passages=passages, fallback=fallback, low_confidence=low_confidence
         )
