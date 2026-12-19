@@ -29,6 +29,7 @@ from sextans_contracts import (
 )
 
 from runtime_app.artifacts import ArtifactPublisher
+from runtime_app.context import ContextBudget
 from runtime_app.events import EventWriter, NullEventWriter
 from runtime_app.gate.model import GateReviewItem, PendingGate
 from runtime_app.metrics import RuntimeMetrics
@@ -92,6 +93,7 @@ class ReActGraph:
         catalog: ToolCatalog | None = None,
         events: EventWriter | None = None,
         tool_timeout_seconds: float = 10.0,
+        context_budget: ContextBudget | None = None,
     ) -> None:
         self._llm = llm
         self._registry: dict[str, ToolFn] = tools or {}
@@ -106,14 +108,22 @@ class ReActGraph:
         self._skill_tools = SkillActivationTools(self._skills)
         self._prompt = AgentPromptBuilder(self._skills)
         self._artifacts = ArtifactPublisher()
+        self._context = context_budget or ContextBudget()
 
     def _tool_schemas(self) -> list[dict[str, Any]]:
         return [*self._catalog.tool_schemas(), *self._skill_tools.tool_schemas()]
 
     async def _agent_node(self, state: AgentState) -> dict[str, Any]:
-        prompt = SystemMessage(content=self._prompt.build(state))
-        llm = self._llm.bind_tools(self._tool_schemas())
-        response = await llm.ainvoke([prompt, *state["messages"]])
+        schemas = self._tool_schemas()
+        llm = self._llm.bind_tools(schemas)
+        extra_tokens = self._context.estimate_text(
+            json.dumps(schemas, ensure_ascii=False, default=str)
+        )
+        window = self._context.fit(
+            self._prompt.build(state), state["messages"], extra_tokens=extra_tokens
+        )
+        prompt = SystemMessage(content=window.system_prompt)
+        response = await llm.ainvoke([prompt, *window.messages])
         return {"messages": [response]}
 
     async def _emit(
@@ -348,7 +358,9 @@ class ReActGraph:
                     event_data["tenant_id"] = str(state.get("tenant_id", ""))
                     await self._emit(state, outcome.event_type, event_data)
                 results[index] = ToolMessage(
-                    content=json.dumps(outcome.payload, ensure_ascii=False),
+                    content=self._context.truncate_tool_output(
+                        outcome.payload, tool=decision["tool_name"]
+                    ),
                     tool_call_id=decision["tool_call_id"],
                     name=decision["tool_name"],
                 )
@@ -390,10 +402,11 @@ class ReActGraph:
         }
         return self._tool_message(decision, payload)
 
-    @staticmethod
-    def _tool_message(decision: dict[str, Any], payload: Any) -> ToolMessage:
+    def _tool_message(self, decision: dict[str, Any], payload: Any) -> ToolMessage:
         return ToolMessage(
-            content=json.dumps(payload, ensure_ascii=False, default=str),
+            content=self._context.truncate_tool_output(
+                payload, tool=decision["tool_name"]
+            ),
             tool_call_id=decision["tool_call_id"],
             name=decision["tool_name"],
         )
