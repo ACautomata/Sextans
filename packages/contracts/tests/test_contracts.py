@@ -73,6 +73,37 @@ def test_run_request_carries_review_mode_and_active_skills() -> None:
     assert request.active_skills == []
 
 
+def test_run_and_resume_requests_carry_an_optional_preallocated_run_id() -> None:
+    message = RuntimeMessage(
+        id="0190f000-0000-7000-8000-000000000004",
+        seq=1,
+        content=[{"type": "text", "text": "hi"}],
+    )
+    default_run = RuntimeRunRequest(
+        session_id="0190f000-0000-7000-8000-000000000002",
+        tenant_id="0190f000-0000-7000-8000-000000000001",
+        user_id="0190f000-0000-7000-8000-000000000003",
+        stage="molecule",
+        message=message,
+        request_id="req-1",
+    )
+    assert default_run.run_id is None
+    allocated_run = default_run.model_copy(update={"run_id": "run-allocated"})
+    assert allocated_run.run_id == "run-allocated"
+
+    resume = RuntimeResumeRequest(
+        session_id="0190f000-0000-7000-8000-000000000002",
+        tenant_id="0190f000-0000-7000-8000-000000000001",
+        user_id="0190f000-0000-7000-8000-000000000003",
+        interrupt_id="gate-1",
+        idempotency_key="idem-1",
+        response=InterruptResponse(action=InterruptAction.CONFIRM),
+        request_id="req-2",
+    )
+    assert resume.run_id is None
+    assert resume.model_copy(update={"run_id": "run-resume"}).run_id == "run-resume"
+
+
 def test_run_lifecycle_contracts_cover_cancel_and_status() -> None:
     from sextans_contracts import (
         ErrorCode,

@@ -104,9 +104,25 @@ def test_nginx_overwrites_client_supplied_forwarded_for() -> None:
 
 def test_compose_control_plane_trusts_only_the_pinned_proxy_network() -> None:
     compose = load_compose()
-    assert compose["networks"]["default"]["ipam"]["config"][0]["subnet"] == "172.28.0.0/24"
+    assert (
+        compose["networks"]["default"]["ipam"]["config"][0]["subnet"]
+        == "${COMPOSE_SUBNET:-172.28.0.0/24}"
+    )
     env = compose["services"]["control-plane"]["environment"]
-    assert env["TRUSTED_PROXY_CIDRS"] == "${TRUSTED_PROXY_CIDRS:-172.28.0.0/24}"
+    assert (
+        env["TRUSTED_PROXY_CIDRS"]
+        == "${TRUSTED_PROXY_CIDRS:-${COMPOSE_SUBNET:-172.28.0.0/24}}"
+    )
+
+
+def test_compose_session_run_lease_exceeds_default_run_timeout() -> None:
+    compose = load_compose()
+    env = compose["services"]["control-plane"]["environment"]
+    assert env["SESSION_RUN_LEASE_SECONDS"] == "${SESSION_RUN_LEASE_SECONDS:-600}"
+    assert (
+        compose["services"]["agent-runtime"]["environment"]["RUN_TIMEOUT_SECONDS"]
+        == "${RUN_TIMEOUT_SECONDS:-300}"
+    )
 
 
 def test_all_scripts_pass_bash_syntax_check() -> None:

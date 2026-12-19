@@ -12,7 +12,7 @@ from sextans_contracts import (
     SSEEvent,
 )
 
-from application.session.model import Message, Session, ToolCall
+from application.session.model import Message, ResumeRecord, Session, ToolCall
 
 
 class SessionRepository(Protocol):
@@ -41,6 +41,7 @@ class SessionRepository(Protocol):
         now: datetime,
         from_states: tuple[str, ...] = ("idle",),
         stale_before: datetime | None = None,
+        run_id: str | None = None,
     ) -> Session: ...
 
     def set_active_run(
@@ -50,8 +51,36 @@ class SessionRepository(Protocol):
     def release_run(self, tenant_id: UUID, session_id: UUID, now: datetime) -> Session: ...
 
     def set_run_state(
-        self, tenant_id: UUID, session_id: UUID, run_state: str, now: datetime
+        self,
+        tenant_id: UUID,
+        session_id: UUID,
+        run_state: str,
+        now: datetime,
+        run_id: str | None = None,
     ) -> Session | None: ...
+
+    def restore_interrupted(
+        self,
+        tenant_id: UUID,
+        session_id: UUID,
+        active_run_id: str | None,
+        now: datetime,
+    ) -> Session: ...
+
+    def find_resume(
+        self, tenant_id: UUID, session_id: UUID, idempotency_key: str
+    ) -> ResumeRecord | None: ...
+
+    def record_resume(
+        self,
+        *,
+        tenant_id: UUID,
+        session_id: UUID,
+        interrupt_id: str,
+        idempotency_key: str,
+        run_id: str,
+        now: datetime,
+    ) -> None: ...
 
     def append_message(
         self,

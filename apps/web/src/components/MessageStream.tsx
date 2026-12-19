@@ -1,7 +1,6 @@
 import { Fragment } from "react";
 import type {
   Artifact,
-  ArtifactAction,
   ExportFormat,
   HandoffDocument,
   InterruptAction,
@@ -21,6 +20,7 @@ import { FormulationCandidatesCard } from "./FormulationCandidatesCard";
 import { MoleculeCandidatesCard } from "./MoleculeCandidatesCard";
 import { hasQueryRecord, QueryRecordCard } from "./QueryRecordCard";
 import { ReviewBar } from "./ReviewBar";
+import type { ArtifactDecisionHandler } from "./useArtifactEdit";
 
 export function MessageStream({
   messages,
@@ -49,11 +49,7 @@ export function MessageStream({
   onResolveInterrupt?: (action: InterruptAction, args?: Record<string, unknown>) => void;
   resolving?: boolean;
   artifacts?: Artifact[];
-  onDecideArtifact?: (
-    artifact: Artifact,
-    action: ArtifactAction,
-    payload?: Record<string, unknown>,
-  ) => void | Promise<boolean>;
+  onDecideArtifact?: ArtifactDecisionHandler;
   decidingId?: string | null;
   handoffDocument?: HandoffDocument | null;
   handoffFromTitle?: string;

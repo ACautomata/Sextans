@@ -30,6 +30,32 @@ class ToolCallFragment:
     arguments: str = ""
 
 
+@dataclass
+class ToolCallAccumulator:
+    """Mutable slot that accumulates streamed fragments of one tool call by index."""
+
+    id: str = ""
+    name: str = ""
+    arguments: str = ""
+
+    def merge(self, fragment: ToolCallFragment) -> None:
+        if fragment.id and not self.id:
+            self.id = fragment.id
+        if fragment.name and not self.name:
+            self.name = fragment.name
+        if fragment.arguments:
+            self.arguments += fragment.arguments
+
+    def to_tool_call(self, index: int) -> ToolCall | None:
+        if not self.name:
+            return None
+        return ToolCall(
+            id=self.id or f"call-{index + 1}",
+            name=self.name,
+            arguments=self.arguments or "{}",
+        )
+
+
 @dataclass(frozen=True)
 class StreamPiece:
     """One parsed SSE delta before tool-call fragments are merged."""
@@ -248,7 +274,7 @@ class OpenAICompatibleChatProvider:
             )
         return tuple(calls)
 
-    def _parse_stream_chunk(self, data: str, endpoint: ModelEndpoint) -> StreamPiece | None:
+    def _parse_stream_piece(self, data: str, endpoint: ModelEndpoint) -> StreamPiece | None:
         try:
             payload = json.loads(data)
         except json.JSONDecodeError as exc:
@@ -296,30 +322,24 @@ class OpenAICompatibleChatProvider:
 
     @staticmethod
     def _merge_tool_call_fragments(
-        pending: dict[int, dict[str, str]], fragments: Sequence[ToolCallFragment]
+        pending: dict[int, ToolCallAccumulator], fragments: Sequence[ToolCallFragment]
     ) -> None:
         for fragment in fragments:
-            slot = pending.setdefault(fragment.index, {"id": "", "name": "", "arguments": ""})
-            if fragment.id and not slot["id"]:
-                slot["id"] = fragment.id
-            if fragment.name and not slot["name"]:
-                slot["name"] = fragment.name
-            if fragment.arguments:
-                slot["arguments"] += fragment.arguments
+            slot = pending.get(fragment.index)
+            if slot is None:
+                slot = ToolCallAccumulator()
+                pending[fragment.index] = slot
+            slot.merge(fragment)
 
     @staticmethod
-    def _assemble_tool_calls(pending: Mapping[int, dict[str, str]]) -> tuple[ToolCall, ...]:
+    def _assemble_tool_calls(
+        pending: Mapping[int, ToolCallAccumulator],
+    ) -> tuple[ToolCall, ...]:
         calls: list[ToolCall] = []
         for index, slot in sorted(pending.items()):
-            if not slot["name"]:
-                continue
-            calls.append(
-                ToolCall(
-                    id=slot["id"] or f"call-{index + 1}",
-                    name=slot["name"],
-                    arguments=slot["arguments"] or "{}",
-                )
-            )
+            call = slot.to_tool_call(index)
+            if call is not None:
+                calls.append(call)
         return tuple(calls)
 
     async def stream(
@@ -337,7 +357,7 @@ class OpenAICompatibleChatProvider:
         }
         if tools:
             payload["tools"] = self._tools_payload(tools)
-        pending: dict[int, dict[str, str]] = {}
+        pending: dict[int, ToolCallAccumulator] = {}
         async for line in self._http.stream_sse(
             endpoint, url, payload, endpoint.timeout_seconds
         ):
@@ -347,7 +367,7 @@ class OpenAICompatibleChatProvider:
             data = stripped[len("data:") :].strip()
             if data == "[DONE]":
                 break
-            piece = self._parse_stream_chunk(data, endpoint)
+            piece = self._parse_stream_piece(data, endpoint)
             if piece is None:
                 continue
             self._merge_tool_call_fragments(pending, piece.tool_call_fragments)

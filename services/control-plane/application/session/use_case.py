@@ -4,6 +4,7 @@ from collections.abc import AsyncGenerator
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
+from sextans_common import Uuid7
 from sextans_contracts import (
     InterruptAction,
     InterruptResponse,
@@ -158,11 +159,13 @@ class SendMessage:
             raise SessionNotWritable(f"session status is {session.status}")
         blocks = Message.normalize_content(content, max_text_length=self._max_message_length)
         now = datetime.now(UTC)
+        allocated_run_id = str(Uuid7.new())
         self._sessions.claim_run(
             session.tenant_id,
             session.id,
             now,
             stale_before=now - timedelta(seconds=self._run_lease_seconds),
+            run_id=allocated_run_id,
         )
         message: Message | None = None
         started = False
@@ -183,6 +186,7 @@ class SendMessage:
                 request_id=request_id,
                 review_mode=ReviewMode(session.review_mode),
                 role=user.role,
+                run_id=allocated_run_id,
             )
             run_id = self._runtime.start_run(run_request)
             started = True
@@ -278,11 +282,13 @@ class RecordSessionStatus:
         run_state: str,
         run_id: str | None = None,
     ) -> Session | None:
-        """Apply a status event, ignoring redelivered events from a superseded run.
+        """Apply a status event only when it belongs to the session's active run.
 
-        When the session has an active run and the event names a different run, the
-        event belongs to an older run and must not touch the current run's state.
-        Events without a known active run (e.g. handoff initialisation) still apply.
+        Events that name a run must match ``active_run_id``. During a claim window the
+        claim records the new run id up front, so redelivered events from a superseded
+        run are ignored; an idle session with no active run ignores them as well.
+        Only a handoff session still ``initializing`` has no active run yet and adopts
+        the run id of its first status event. Events without a run id still apply.
         """
         if run_state != "initializing_failed" and run_state not in RUN_STATES:
             raise InvalidSessionInput(f"unknown run state: {run_state}")
@@ -296,13 +302,17 @@ class RecordSessionStatus:
             )
         if session is not None and session.status == "initializing":
             self._sessions.set_status(tenant_id, session_id, "active", now)
-        return self._sessions.set_run_state(tenant_id, session_id, run_state, now)
+        return self._sessions.set_run_state(
+            tenant_id, session_id, run_state, now, run_id
+        )
 
     @staticmethod
     def _matches_active_run(session: Session, run_id: str | None) -> bool:
-        if run_id is None or session.active_run_id is None:
+        if run_id is None:
             return True
-        return session.active_run_id == run_id
+        if session.active_run_id is not None:
+            return session.active_run_id == run_id
+        return session.status == "initializing"
 
 
 class RecordSkillActivation:
@@ -396,6 +406,13 @@ class ResumeInterrupt:
             raise InvalidSessionInput("edit requires args")
         if args is not None and not isinstance(args, dict):
             raise InvalidSessionInput("args must be an object")
+        existing = self._sessions.find_resume(
+            session.tenant_id, session.id, idempotency_key
+        )
+        if existing is not None:
+            return existing.run_id
+        previous_run_id = session.active_run_id
+        allocated_run_id = str(Uuid7.new())
         request = RuntimeResumeRequest(
             session_id=session.id,
             tenant_id=session.tenant_id,
@@ -404,20 +421,38 @@ class ResumeInterrupt:
             idempotency_key=idempotency_key,
             response=InterruptResponse(action=interrupt_action, args=args),
             request_id=request_id,
+            run_id=allocated_run_id,
         )
         try:
             self._sessions.claim_run(
-                session.tenant_id, session.id, datetime.now(UTC), from_states=("interrupted",)
+                session.tenant_id,
+                session.id,
+                datetime.now(UTC),
+                from_states=("interrupted",),
+                run_id=allocated_run_id,
             )
         except SessionBusy as exc:
+            existing = self._sessions.find_resume(
+                session.tenant_id, session.id, idempotency_key
+            )
+            if existing is not None:
+                return existing.run_id
             raise InterruptNotPending(interrupt_id) from exc
         try:
             run_id = self._runtime.resume(request, idempotency_key)
         except Exception:
-            self._sessions.set_run_state(
-                session.tenant_id, session.id, "interrupted", datetime.now(UTC)
+            self._sessions.restore_interrupted(
+                session.tenant_id, session.id, previous_run_id, datetime.now(UTC)
             )
             raise
+        self._sessions.record_resume(
+            tenant_id=session.tenant_id,
+            session_id=session.id,
+            interrupt_id=interrupt_id,
+            idempotency_key=idempotency_key,
+            run_id=run_id,
+            now=datetime.now(UTC),
+        )
         self._sessions.set_active_run(
             session.tenant_id, session.id, run_id, datetime.now(UTC)
         )

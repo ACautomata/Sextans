@@ -10,6 +10,7 @@ Sessions default to auto mode: the agent plans and calls tools autonomously, and
 
 ## Consequences
 
-- Interrupts use LangGraph `interrupt()` and resume with `Command(resume=...)`; resume requests carry an idempotency key and a session runs at most one execution at a time.
+- Interrupts use LangGraph `interrupt()` and resume with `Command(resume=...)`; resume requests carry an idempotency key (retries with the same key return the recorded run id) and a session runs at most one execution at a time. Status events are emitted before `interrupt.requested` so a confirmation can claim the session as soon as the gate card appears. Status events only apply when their run id matches the session's active run.
+- A running session holds a lease (`SESSION_RUN_LEASE_SECONDS`, default 600s, above the runtime's 300s whole-run timeout, refreshed by the run's status events). This is the one deliberate exception to "one execution at a time": if the runtime dies or a run stops heartbeating for the whole lease, the next message may reclaim the session and start a new run; during and after that reclaim the stale run's events are ignored because its run id no longer matches the active run.
 - Capability ids carry no version; suggested capabilities from a handoff document are pre-activated in the downstream session.
 - The UI must present review outcomes in domain language (automatic review, needs your confirmation) and never expose classifier internals.

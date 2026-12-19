@@ -113,6 +113,30 @@ describe("MoleculeCandidatesCard", () => {
     expect(screen.getByRole("button", { name: "确认" })).toBeInTheDocument();
   });
 
+  it("keeps the draft and allows retry when saving throws", async () => {
+    const onDecide = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("network down"))
+      .mockResolvedValueOnce(true);
+    render(<MoleculeCandidatesCard artifact={artifact()} onDecide={onDecide} />);
+    fireEvent.click(screen.getByRole("button", { name: "编辑" }));
+    fireEvent.change(screen.getAllByLabelText("名称")[0], {
+      target: { value: "碳酸乙烯酯（修订）" },
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    });
+    expect(screen.getByRole("alert")).toHaveTextContent("保存失败，修改已保留，请重试");
+    expect(screen.getAllByLabelText("名称")[0]).toHaveValue("碳酸乙烯酯（修订）");
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    });
+    expect(onDecide).toHaveBeenCalledTimes(2);
+    expect(screen.queryByLabelText("名称")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "确认" })).toBeInTheDocument();
+  });
+
   it("cancels editing without calling onDecide", () => {
     const onDecide = vi.fn();
     render(<MoleculeCandidatesCard artifact={artifact()} onDecide={onDecide} />);

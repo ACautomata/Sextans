@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from typing import Any
 from uuid import uuid4
 
@@ -391,3 +392,38 @@ async def test_handoff_draft_trims_old_messages_to_budget() -> None:
     text = prompt_text(sent)
     assert "最早的旧问题" not in text
     assert "最近的问题" in text
+
+
+async def test_trimmed_context_window_is_logged_with_counts(caplog) -> None:
+    recorder = RecordingResponder(reply="新回答")
+    graph = ReActGraph(
+        ScriptedChatModel(responder=recorder),
+        checkpointer=InMemorySaver(),
+        context_budget=ContextBudget(max_tokens=800, tool_output_max_chars=400),
+    ).compile()
+    messages: list[BaseMessage] = [
+        HumanMessage(content="旧问题：" + ("甲" * 2400)),
+        HumanMessage(content="新问题：" + ("乙" * 100)),
+    ]
+    with caplog.at_level(logging.INFO, logger="runtime_app.graph"):
+        await graph.ainvoke(
+            {
+                "messages": messages,
+                "session_id": str(uuid4()),
+                "stage": "molecule",
+                "active_skills": [],
+                "available_skills": [],
+                "artifacts": [],
+                "review_mode": "auto",
+                "tool_call_times": [],
+            },
+            config={"configurable": {"thread_id": str(uuid4())}},
+        )
+    records = [
+        record
+        for record in caplog.records
+        if record.name == "runtime_app.graph" and getattr(record, "dropped_messages", 0) > 0
+    ]
+    assert records
+    assert records[0].dropped_messages >= 1
+    assert hasattr(records[0], "truncated_messages")

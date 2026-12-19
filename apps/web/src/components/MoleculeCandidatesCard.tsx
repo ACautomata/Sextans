@@ -1,6 +1,7 @@
 import { useState } from "react";
-import type { Artifact, ArtifactAction } from "@sextans/api-client";
+import type { Artifact } from "@sextans/api-client";
 import { artifactKindLabel, artifactStatusLabel, propertyLabel } from "../domain";
+import { useArtifactEdit, type ArtifactDecideHandler } from "./useArtifactEdit";
 
 export interface CandidateEntry {
   molecule_id?: string;
@@ -43,29 +44,25 @@ export function MoleculeCandidatesCard({
   readOnly = false,
 }: {
   artifact: Artifact;
-  onDecide?: (
-    action: ArtifactAction,
-    payload?: Record<string, unknown>,
-  ) => void | Promise<boolean>;
+  onDecide?: ArtifactDecideHandler;
   busy?: boolean;
   readOnly?: boolean;
 }) {
   const candidates = candidatesOf(artifact);
-  const [editing, setEditing] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [editError, setEditError] = useState<string | null>(null);
+  const { editing, saving, editError, beginEditing, cancelEditing, submitEdit } =
+    useArtifactEdit(onDecide);
   const [drafts, setDrafts] = useState<CandidateDraft[]>([]);
   const pending = artifact.status === "pending_review" && !readOnly;
 
   function startEditing() {
-    setEditError(null);
-    setDrafts(
-      candidates.map((candidate) => ({
-        name: candidate.name ?? "",
-        rationale: candidate.rationale ?? "",
-      })),
-    );
-    setEditing(true);
+    beginEditing(() => {
+      setDrafts(
+        candidates.map((candidate) => ({
+          name: candidate.name ?? "",
+          rationale: candidate.rationale ?? "",
+        })),
+      );
+    });
   }
 
   function updateDraft(index: number, field: keyof CandidateDraft, value: string) {
@@ -74,26 +71,18 @@ export function MoleculeCandidatesCard({
     );
   }
 
-  async function saveEdit() {
-    const updated = candidates.map((candidate, index) => ({
-      ...candidate,
-      name: drafts[index]?.name ?? candidate.name ?? "",
-      rationale: drafts[index]?.rationale ?? candidate.rationale ?? "",
-    }));
-    setEditError(null);
-    setSaving(true);
-    try {
-      const result = await onDecide?.("edit", { ...artifact.payload, candidates: updated });
-      if (result === false) {
-        setEditError("保存失败，修改已保留，请重试");
-        return;
-      }
-      setEditing(false);
-    } catch {
-      setEditError("保存失败，修改已保留，请重试");
-    } finally {
-      setSaving(false);
-    }
+  function saveEdit() {
+    return submitEdit(
+      () => null,
+      () => {
+        const updated = candidates.map((candidate, index) => ({
+          ...candidate,
+          name: drafts[index]?.name ?? candidate.name ?? "",
+          rationale: drafts[index]?.rationale ?? candidate.rationale ?? "",
+        }));
+        return { ...artifact.payload, candidates: updated };
+      },
+    );
   }
 
   return (
@@ -195,10 +184,7 @@ export function MoleculeCandidatesCard({
               type="button"
               className="btn btn-sm"
               disabled={saving}
-              onClick={() => {
-                setEditError(null);
-                setEditing(false);
-              }}
+              onClick={cancelEditing}
             >
               取消
             </button>

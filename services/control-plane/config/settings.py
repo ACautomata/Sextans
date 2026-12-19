@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import ipaddress
 import os
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from application.session.model import (
@@ -140,32 +140,86 @@ SECURE_PROXY_SSL_HEADER = ProxySSLConfig.from_env(os.environ)
 
 
 class TrustedProxyConfig:
-    """Parses TRUSTED_PROXY_CIDRS into normalized networks trusted to set client IP headers."""
+    """Normalizes trusted proxy CIDRs once and resolves client IPs from proxy headers."""
 
     ENV_VAR = "TRUSTED_PROXY_CIDRS"
 
-    @staticmethod
-    def from_env(environ: Mapping[str, str]) -> tuple[str, ...]:
-        raw = environ.get(TrustedProxyConfig.ENV_VAR, "").strip()
-        if not raw:
-            return ()
-        networks: list[str] = []
-        for entry in raw.split(","):
-            cidr = entry.strip()
+    def __init__(self, cidrs: Sequence[str] = ()) -> None:
+        networks: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
+        for entry in cidrs:
+            cidr = str(entry).strip()
             if not cidr:
                 continue
             try:
-                networks.append(str(ipaddress.ip_network(cidr, strict=False)))
+                networks.append(ipaddress.ip_network(cidr, strict=False))
             except ValueError as error:
                 raise RuntimeError(
-                    f"TRUSTED_PROXY_CIDRS contains an invalid network: {cidr}"
+                    f"{self.ENV_VAR} contains an invalid network: {cidr}"
                 ) from error
-        return tuple(networks)
+        self._networks = tuple(networks)
+
+    @classmethod
+    def from_env(cls, environ: Mapping[str, str]) -> TrustedProxyConfig:
+        raw = environ.get(cls.ENV_VAR, "").strip()
+        if not raw:
+            return cls()
+        return cls(raw.split(","))
+
+    @property
+    def cidrs(self) -> tuple[str, ...]:
+        return tuple(str(network) for network in self._networks)
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, TrustedProxyConfig):
+            return NotImplemented
+        return self._networks == other._networks
+
+    def __repr__(self) -> str:
+        return f"TrustedProxyConfig({self.cidrs!r})"
+
+    def is_trusted_proxy(self, ip: str) -> bool:
+        try:
+            address = ipaddress.ip_address(ip)
+        except ValueError:
+            return False
+        return any(
+            network.version == address.version and address in network
+            for network in self._networks
+        )
+
+    def resolve_client_ip(
+        self,
+        remote_addr: str | None,
+        forwarded_for: str | None = None,
+        real_ip: str | None = None,
+    ) -> str | None:
+        remote = self.normalize_ip(remote_addr)
+        if remote is None or not self.is_trusted_proxy(remote):
+            return remote
+        hops = [hop.strip() for hop in (forwarded_for or "").split(",") if hop.strip()]
+        if hops:
+            nearest = self.normalize_ip(hops[-1])
+            if nearest is not None:
+                return nearest
+        resolved_real_ip = self.normalize_ip(real_ip)
+        if resolved_real_ip is not None:
+            return resolved_real_ip
+        return remote
+
+    @staticmethod
+    def normalize_ip(raw: str | None) -> str | None:
+        if not raw:
+            return None
+        try:
+            return str(ipaddress.ip_address(raw.strip()))
+        except ValueError:
+            return None
 
 
 # Only these peers may supply X-Forwarded-For / X-Real-IP as the client address.
 # Empty by default: every request uses REMOTE_ADDR unless explicitly behind a proxy.
-TRUSTED_PROXY_CIDRS = TrustedProxyConfig.from_env(os.environ)
+TRUSTED_PROXY_CONFIG = TrustedProxyConfig.from_env(os.environ)
+TRUSTED_PROXY_CIDRS = TRUSTED_PROXY_CONFIG.cidrs
 CSRF_COOKIE_SAMESITE = "Lax"
 CSRF_TRUSTED_ORIGINS = [
     o for o in os.environ.get("CSRF_TRUSTED_ORIGINS", "").split(",") if o

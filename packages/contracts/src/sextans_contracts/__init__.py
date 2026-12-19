@@ -195,6 +195,7 @@ class RuntimeRunRequest(BaseModel):
     review_mode: ReviewMode = ReviewMode.AUTO
     active_skills: list[str] = Field(default_factory=list)
     role: str | None = None
+    run_id: str | None = None
 
 
 class InterruptResponse(BaseModel):
@@ -211,6 +212,7 @@ class RuntimeResumeRequest(BaseModel):
     idempotency_key: str
     response: InterruptResponse
     request_id: str
+    run_id: str | None = None
 
 
 class RunAccepted(BaseModel):

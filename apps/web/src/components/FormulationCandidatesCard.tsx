@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { Artifact, ArtifactAction } from "@sextans/api-client";
+import type { Artifact } from "@sextans/api-client";
 import {
   artifactKindLabel,
   artifactStatusLabel,
@@ -9,6 +9,7 @@ import {
   ruleCategoryLabel,
   ruleSeverityLabel,
 } from "../domain";
+import { useArtifactEdit, type ArtifactDecideHandler } from "./useArtifactEdit";
 
 export interface FormulationComponentEntry {
   name?: string;
@@ -125,30 +126,26 @@ export function FormulationCandidatesCard({
   readOnly = false,
 }: {
   artifact: Artifact;
-  onDecide?: (
-    action: ArtifactAction,
-    payload?: Record<string, unknown>,
-  ) => void | Promise<boolean>;
+  onDecide?: ArtifactDecideHandler;
   busy?: boolean;
   readOnly?: boolean;
 }) {
   const candidates = candidatesOf(artifact);
-  const [editing, setEditing] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [editError, setEditError] = useState<string | null>(null);
+  const { editing, saving, editError, beginEditing, cancelEditing, submitEdit } =
+    useArtifactEdit(onDecide);
   const [drafts, setDrafts] = useState<CandidateDraft[]>([]);
   const pending = artifact.status === "pending_review" && !readOnly;
 
   function startEditing() {
-    setEditError(null);
-    setDrafts(
-      candidates.map((candidate) => ({
-        name: candidate.name ?? "",
-        ratios: componentsOf(candidate).map((component) => ratioText(component.ratio ?? 0)),
-        params: paramsOf(candidate),
-      })),
-    );
-    setEditing(true);
+    beginEditing(() => {
+      setDrafts(
+        candidates.map((candidate) => ({
+          name: candidate.name ?? "",
+          ratios: componentsOf(candidate).map((component) => ratioText(component.ratio ?? 0)),
+          params: paramsOf(candidate),
+        })),
+      );
+    });
   }
 
   function updateName(index: number, value: string) {
@@ -185,43 +182,30 @@ export function FormulationCandidatesCard({
     );
   }
 
-  async function saveEdit() {
-    const problem = validateDrafts(drafts);
-    if (problem) {
-      setEditError(problem);
-      return;
-    }
-    const updated = candidates.map((candidate, index) => {
-      const draft = drafts[index];
-      const components = componentsOf(candidate).map((component, componentIndex) => ({
-        ...component,
-        ratio: Number(draft?.ratios[componentIndex] ?? component.ratio ?? 0),
-      }));
-      const process_params: Record<string, unknown> = {};
-      for (const param of draft?.params ?? []) {
-        process_params[param.key] = parseParamValue(param.value);
-      }
-      return {
-        ...candidate,
-        name: draft?.name ?? candidate.name ?? "",
-        components,
-        process_params,
-      };
-    });
-    setEditError(null);
-    setSaving(true);
-    try {
-      const result = await onDecide?.("edit", { ...artifact.payload, candidates: updated });
-      if (result === false) {
-        setEditError("保存失败，修改已保留，请重试");
-        return;
-      }
-      setEditing(false);
-    } catch {
-      setEditError("保存失败，修改已保留，请重试");
-    } finally {
-      setSaving(false);
-    }
+  function saveEdit() {
+    return submitEdit(
+      () => validateDrafts(drafts),
+      () => {
+        const updated = candidates.map((candidate, index) => {
+          const draft = drafts[index];
+          const components = componentsOf(candidate).map((component, componentIndex) => ({
+            ...component,
+            ratio: Number(draft?.ratios[componentIndex] ?? component.ratio ?? 0),
+          }));
+          const process_params: Record<string, unknown> = {};
+          for (const param of draft?.params ?? []) {
+            process_params[param.key] = parseParamValue(param.value);
+          }
+          return {
+            ...candidate,
+            name: draft?.name ?? candidate.name ?? "",
+            components,
+            process_params,
+          };
+        });
+        return { ...artifact.payload, candidates: updated };
+      },
+    );
   }
 
   return (
@@ -393,10 +377,7 @@ export function FormulationCandidatesCard({
               type="button"
               className="btn btn-sm"
               disabled={saving}
-              onClick={() => {
-                setEditError(null);
-                setEditing(false);
-              }}
+              onClick={cancelEditing}
             >
               取消
             </button>

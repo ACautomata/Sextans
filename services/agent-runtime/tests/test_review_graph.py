@@ -224,6 +224,26 @@ async def test_escalate_interrupts_then_confirm_resumes_and_executes() -> None:
     assert [m.type for m in snapshot.values["messages"]] == ["human", "ai", "tool", "ai"]
 
 
+async def test_interrupt_status_is_emitted_before_interrupt_requested() -> None:
+    classifier = ScriptedReviewClassifier(
+        {"search_compounds": ClassifierVerdict(ReviewDecision.ESCALATE, "批量检索需您确认")}
+    )
+    _graph, events, orchestrator = build(
+        tool_call_model(),
+        {"search_compounds": lambda _args: {"ok": True, "items": []}},
+        classifier=classifier,
+    )
+    request = make_request()
+    await orchestrator.run(request, "run-3")
+
+    kinds = [kind for _sid, kind, _data in events.events]
+    interrupt_index = kinds.index(SSEEventType.INTERRUPT_REQUESTED)
+    assert interrupt_index >= 1
+    assert kinds[interrupt_index - 1] == SSEEventType.SESSION_STATUS
+    assert events.events[interrupt_index - 1][2]["status"] == "interrupted"
+    assert events.events[interrupt_index - 1][2]["run_id"] == "run-3"
+
+
 async def test_resume_is_idempotent_by_key_and_does_not_reexecute() -> None:
     calls: list[dict] = []
 
