@@ -109,3 +109,35 @@ def test_read_rate_limit_is_120_per_minute_per_user(redis_client) -> None:
     blocked = client.get("/api/sessions")
     assert blocked.status_code == 429
     assert int(blocked["Retry-After"]) >= 1
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_login_rate_limit_is_enforced_per_username_across_ips(redis_client) -> None:
+    client = Client()
+    payload = json.dumps({"username": "victim", "password": "wrong"})
+    for index in range(10):
+        response = client.post(
+            "/api/auth/login",
+            data=payload,
+            content_type="application/json",
+            REMOTE_ADDR=f"10.2.0.{index + 1}",
+        )
+        assert response.status_code == 401
+
+    blocked = client.post(
+        "/api/auth/login",
+        data=json.dumps({"username": "VICTIM", "password": "wrong"}),
+        content_type="application/json",
+        REMOTE_ADDR="10.2.0.200",
+    )
+    assert blocked.status_code == 429
+    assert blocked.json()["code"] == "RATE_LIMITED"
+    assert int(blocked["Retry-After"]) >= 1
+
+    other = client.post(
+        "/api/auth/login",
+        data=json.dumps({"username": "someone-else", "password": "wrong"}),
+        content_type="application/json",
+        REMOTE_ADDR="10.2.0.201",
+    )
+    assert other.status_code == 401

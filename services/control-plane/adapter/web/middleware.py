@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import re
 import time
@@ -238,7 +240,10 @@ class AuditMiddleware:
 
 
 class RateLimitMiddleware:
-    """Layer 6: Redis sliding-window limits (login per IP, reads/writes per user)."""
+    """Layer 6: Redis sliding-window limits (login per IP and username, reads/writes per user)."""
+
+    LOGIN_PATHS = ("/api/auth/login", "/api/auth/oidc/callback")
+    LOGIN_USERNAME_PATHS = ("/api/auth/login",)
 
     def __init__(self, get_response) -> None:
         self.get_response = get_response
@@ -252,29 +257,50 @@ class RateLimitMiddleware:
             )
         return self._limiter
 
-    def _classify(self, request) -> tuple[RateLimitRule | None, str | None]:
-        if request.path in ("/api/auth/login", "/api/auth/oidc/callback"):
+    @staticmethod
+    def _login_username(request) -> str | None:
+        if request.path not in RateLimitMiddleware.LOGIN_USERNAME_PATHS:
+            return None
+        if request.method != "POST":
+            return None
+        try:
+            payload = json.loads(request.body or b"{}")
+        except (TypeError, ValueError, UnicodeDecodeError):
+            return None
+        username = payload.get("username") if isinstance(payload, dict) else None
+        if not isinstance(username, str):
+            return None
+        normalized = username.strip().lower()
+        return normalized or None
+
+    def _rules(self, request) -> list[tuple[RateLimitRule, str]]:
+        if request.path in self.LOGIN_PATHS:
             ip = RequestMetadata.from_request(request).ip or "unknown"
             limit, window = settings.RATE_LIMIT_LOGIN
-            return RateLimitRule("login", limit, window), ip
+            rules = [(RateLimitRule("login", limit, window), ip)]
+            username = self._login_username(request)
+            if username is not None:
+                limit, window = settings.RATE_LIMIT_LOGIN_USERNAME
+                digest = hashlib.sha256(username.encode("utf-8")).hexdigest()
+                rules.append((RateLimitRule("login_username", limit, window), digest))
+            return rules
         user = getattr(request, "user", None)
         if user is None:
-            return None, None
+            return []
         if request.method in SAFE_METHODS:
             limit, window = settings.RATE_LIMIT_READ
-            return RateLimitRule("read", limit, window), str(user.id)
+            return [(RateLimitRule("read", limit, window), str(user.id))]
         limit, window = settings.RATE_LIMIT_WRITE
-        return RateLimitRule("write", limit, window), str(user.id)
+        return [(RateLimitRule("write", limit, window), str(user.id))]
 
     def __call__(self, request):
-        rule, key = self._classify(request)
-        if rule is not None and key is not None:
+        for rule, key in self._rules(request):
             try:
                 decision = self._get_limiter().hit(rule, key)
             except Exception:
                 logger.exception("rate limiter unavailable; allowing request")
-                decision = None
-            if decision is not None and not decision.allowed:
+                continue
+            if not decision.allowed:
                 response = JsonResponse(
                     {
                         "code": ErrorCode.RATE_LIMITED.value,

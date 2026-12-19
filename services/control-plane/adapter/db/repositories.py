@@ -9,6 +9,7 @@ from application.session.model import Message, Session, SessionBusy, ToolCall
 from django.contrib.auth.hashers import check_password
 from django.db import IntegrityError, connections, transaction
 from django.db.models import Max
+from django.db.models.functions import Lower
 
 from adapter.db.identity.models import Tenant as TenantRow
 from adapter.db.identity.models import User as UserRow
@@ -43,7 +44,12 @@ class DjangoUserRepository:
         return Tenant(id=row.id, name=row.name, slug=row.slug, status=row.status)
 
     def find_by_username(self, username: str) -> User | None:
-        row = UserRow.objects.using("default").filter(username__iexact=username).first()
+        row = (
+            UserRow.objects.using("default")
+            .annotate(username_lower=Lower("username"))
+            .filter(username_lower=username.strip().lower())
+            .first()
+        )
         return self._user_from_row(row) if row else None
 
     def find_by_id(self, user_id: UUID) -> User | None:
@@ -77,11 +83,15 @@ class DjangoUserRepository:
         row = TenantRow.objects.using("default").filter(id=tenant_id).first()
         return self._tenant_from_row(row) if row else None
 
-    def save_login_failure(self, user: User) -> None:
-        UserRow.objects.using("default").filter(id=user.id).update(
-            failed_login_count=user.failed_login_count,
-            locked_until=user.locked_until,
-        )
+    def record_login_failure(self, user_id: UUID, now: datetime) -> User:
+        with transaction.atomic(using="default"):
+            row = UserRow.objects.using("default").select_for_update().get(id=user_id)
+            updated = self._user_from_row(row).record_login_failure(now)
+            UserRow.objects.using("default").filter(id=user_id).update(
+                failed_login_count=updated.failed_login_count,
+                locked_until=updated.locked_until,
+            )
+        return updated
 
     def save_login_success(self, user: User, now: datetime) -> None:
         UserRow.objects.using("default").filter(id=user.id).update(

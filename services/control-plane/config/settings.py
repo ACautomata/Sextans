@@ -162,9 +162,10 @@ MINIO_SECRET_KEY = os.environ.get("MINIO_SECRET_KEY", "minioadmin")
 MINIO_ARTIFACTS_BUCKET = os.environ.get("MINIO_ARTIFACTS_BUCKET", "artifacts")
 MINIO_SECURE = os.environ.get("MINIO_SECURE", "false").lower() == "true"
 
-# Rate limits: (max requests, window seconds). Login is keyed per client IP,
-# writes and reads per authenticated user.
+# Rate limits: (max requests, window seconds). Login is keyed per client IP
+# and per submitted username; writes and reads per authenticated user.
 RATE_LIMIT_LOGIN = (5, 60)
+RATE_LIMIT_LOGIN_USERNAME = (10, 60)
 RATE_LIMIT_WRITE = (10, 60)
 RATE_LIMIT_READ = (120, 60)
 RATE_LIMIT_KEY_PREFIX = os.environ.get("RATE_LIMIT_KEY_PREFIX", "ratelimit")

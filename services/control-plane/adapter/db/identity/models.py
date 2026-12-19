@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from django.db import models
+from django.db.models.functions import Lower
 from sextans_common import Uuid7
 
 
@@ -26,7 +27,7 @@ class Tenant(models.Model):
 class User(models.Model):
     id = models.UUIDField(primary_key=True, default=Uuid7.new, editable=False)
     tenant = models.ForeignKey(Tenant, on_delete=models.CASCADE, db_column="tenant_id")
-    username = models.TextField(unique=True)
+    username = models.TextField()
     email = models.TextField(null=True, blank=True)
     password_hash = models.TextField(null=True)
     display_name = models.TextField(null=True)
@@ -49,7 +50,8 @@ class User(models.Model):
             models.CheckConstraint(
                 condition=models.Q(role__in=["admin", "member", "viewer"]),
                 name="user_role_valid",
-            )
+            ),
+            models.UniqueConstraint(Lower("username"), name="user_username_lower_unique"),
         ]
 
 

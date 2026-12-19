@@ -1,11 +1,11 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 import pytest
 from application.identity.model import (
-    AccountLocked,
     InvalidCredentials,
     Tenant,
     User,
@@ -56,8 +56,10 @@ class InMemoryUsers:
     def find_tenant(self, tenant_id: UUID) -> Tenant | None:
         return self.tenant if self.tenant.id == tenant_id else None
 
-    def save_login_failure(self, user: User) -> None:
-        self.user = user
+    def record_login_failure(self, user_id: UUID, now: datetime) -> User:
+        if self.user.id == user_id:
+            self.user = self.user.record_login_failure(now)
+        return self.user
 
     def save_login_success(self, user: User, now: datetime) -> None:
         self.user = user
@@ -65,6 +67,15 @@ class InMemoryUsers:
 
 class PlainHasher:
     def verify(self, raw_password: str, encoded: str) -> bool:
+        return raw_password == encoded
+
+
+class RecordingHasher:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str]] = []
+
+    def verify(self, raw_password: str, encoded: str) -> bool:
+        self.calls.append((raw_password, encoded))
         return raw_password == encoded
 
 
@@ -203,11 +214,48 @@ def test_login_success_and_lockout() -> None:
     assert logged_in.last_login_at == NOW
 
     for _ in range(5):
-        with pytest.raises(InvalidCredentials):
+        with pytest.raises(InvalidCredentials) as failure:
             use_case.execute("demo", "wrong", NOW)
-    with pytest.raises(AccountLocked):
+        assert str(failure.value) == "invalid username or password"
+    with pytest.raises(InvalidCredentials) as locked:
         use_case.execute("demo", "hash", NOW)
+    assert str(locked.value) == "invalid username or password"
     assert repo.user.locked_until == NOW + timedelta(minutes=15)
+
+
+def test_all_login_failure_modes_share_one_error() -> None:
+    user = make_user()
+    tenant = Tenant(id=user.tenant_id, name="demo", slug="demo")
+    locked_at = NOW + timedelta(minutes=15)
+    scenarios = [
+        (user, tenant, "ghost", "hash"),
+        (user, tenant, "demo", "wrong"),
+        (replace(user, is_active=False), tenant, "demo", "hash"),
+        (user, replace(tenant, status="suspended"), "demo", "hash"),
+        (replace(user, locked_until=locked_at), tenant, "demo", "hash"),
+    ]
+    messages = set()
+    for scenario_user, scenario_tenant, username, password in scenarios:
+        repo = InMemoryUsers(scenario_user, scenario_tenant)
+        use_case = AuthenticateUser(repo, PlainHasher())
+        with pytest.raises(InvalidCredentials) as failure:
+            use_case.execute(username, password, NOW)
+        messages.add(str(failure.value))
+    assert messages == {"invalid username or password"}
+
+
+def test_unknown_username_still_verifies_a_password_hash() -> None:
+    user = make_user()
+    tenant = Tenant(id=user.tenant_id, name="demo", slug="demo")
+    hasher = RecordingHasher()
+    use_case = AuthenticateUser(InMemoryUsers(user, tenant), hasher)
+
+    with pytest.raises(InvalidCredentials):
+        use_case.execute("ghost", "secret", NOW)
+
+    assert len(hasher.calls) == 1
+    assert hasher.calls[0][0] == "secret"
+    assert hasher.calls[0][1]
 
 
 def test_create_session_requires_writable_role() -> None:

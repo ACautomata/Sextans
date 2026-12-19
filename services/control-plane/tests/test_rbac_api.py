@@ -308,8 +308,9 @@ def test_login_lockout_after_five_failures() -> None:
         {"username": "demo", "password": "demo1234"},
         REMOTE_ADDR="10.6.0.99",
     )
-    assert locked.status_code == 429
-    assert locked.json()["code"] == "RATE_LIMITED"
+    assert locked.status_code == 401
+    assert locked.json()["code"] == "UNAUTHENTICATED"
+    assert locked.json()["message"] == "invalid username or password"
     assert (
         AuditLogRow.objects.using("session")
         .filter(action="auth.login_failed", detail__reason="account_locked")
