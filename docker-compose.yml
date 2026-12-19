@@ -571,6 +571,8 @@ services:
       REDIS_URL: redis://redis:6379/0
       INTERNAL_JWT_SECRET: ${INTERNAL_JWT_SECRET:-dev-internal-jwt-secret}
       EVENT_CLAIM_IDLE_MS: ${EVENT_CLAIM_IDLE_MS:-60000}
+      EVENT_MAX_DELIVERIES: ${EVENT_MAX_DELIVERIES:-5}
+      EVENT_DEAD_LETTER_STREAM: ${EVENT_DEAD_LETTER_STREAM:-events:dead-letter}
     depends_on:
       control-plane:
         condition: service_healthy
