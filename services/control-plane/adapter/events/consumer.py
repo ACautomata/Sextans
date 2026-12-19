@@ -3,13 +3,19 @@ from __future__ import annotations
 import logging
 import socket
 import time
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
 import redis
+from application.artifact.model import ArtifactError
 from application.artifact.use_case import RecordArtifact
+from application.audit.model import AuditError
 from application.audit.recorder import AuditEntry, AuditRecorder, LoggingAuditRecorder
+from application.handoff.model import HandoffError
+from application.identity.model import IdentityError
+from application.session.model import SessionError
 from application.session.use_case import (
     RecordAssistantMessage,
     RecordSessionStatus,
@@ -17,6 +23,7 @@ from application.session.use_case import (
     RecordToolCall,
 )
 from django.conf import settings
+from pydantic import ValidationError
 from sextans_common import SessionEventStream
 from sextans_contracts import (
     ArtifactCreatedData,
@@ -84,6 +91,28 @@ class EventStreamRegistry:
         self._known.clear()
 
 
+# Errors that will fail the same way on every redelivery: malformed payloads,
+# invalid input, and domain rule violations. Anything else is treated as an
+# infrastructure failure and left pending for retry.
+PERMANENT_ERRORS = (
+    ValidationError,
+    SessionError,
+    HandoffError,
+    ArtifactError,
+    AuditError,
+    IdentityError,
+    ValueError,
+    KeyError,
+)
+
+
+@dataclass(frozen=True)
+class EventRetryPolicy:
+    claim_idle_ms: int
+    max_deliveries: int
+    dead_letter_stream: str
+
+
 class EventConsumer:
     """Reads runtime events from Redis Streams and persists messages, tool calls, and audit.
 
@@ -104,6 +133,8 @@ class EventConsumer:
         artifacts: RecordArtifact | None = None,
         skill_activations: RecordSkillActivation | None = None,
         claim_idle_ms: int | None = None,
+        max_deliveries: int | None = None,
+        dead_letter_stream: str | None = None,
     ) -> None:
         self._redis = client or redis.Redis.from_url(
             redis_url or settings.REDIS_URL, decode_responses=True
@@ -117,8 +148,20 @@ class EventConsumer:
         self._skill_activations = skill_activations or RecordSkillActivation(
             DjangoSessionRepository()
         )
-        self._claim_idle_ms = (
-            claim_idle_ms if claim_idle_ms is not None else settings.EVENT_CLAIM_IDLE_MS
+        self._retry = EventRetryPolicy(
+            claim_idle_ms=(
+                claim_idle_ms if claim_idle_ms is not None else settings.EVENT_CLAIM_IDLE_MS
+            ),
+            max_deliveries=(
+                max_deliveries
+                if max_deliveries is not None
+                else settings.EVENT_MAX_DELIVERIES
+            ),
+            dead_letter_stream=(
+                dead_letter_stream
+                if dead_letter_stream is not None
+                else settings.EVENT_DEAD_LETTER_STREAM
+            ),
         )
         self._streams = EventStreamRegistry(self._redis, self._group)
 
@@ -373,18 +416,86 @@ class EventConsumer:
         for stream, entries in response or []:
             acked: list[str] = []
             for entry_id, fields in entries:
+                raw = fields.get("event")
+                event_id = ""
                 try:
-                    raw = fields.get("event")
                     if raw is not None:
                         event = SSEEvent.model_validate_json(raw)
+                        event_id = event.id
                         self.handle_event(event, entry_id)
                     acked.append(entry_id)
                     processed += 1
-                except Exception:
-                    logger.exception("failed to process event %s", entry_id)
+                except Exception as exc:
+                    if self._handle_failure(stream, entry_id, raw, exc, event_id):
+                        acked.append(entry_id)
+                        processed += 1
             if acked:
                 self._redis.xack(stream, self._group, *acked)
         return processed
+
+    def _handle_failure(
+        self, stream: str, entry_id: str, raw: str | None, exc: Exception, event_id: str
+    ) -> bool:
+        """Dead-letter permanent failures and exhausted retries; return True when acked."""
+        if self._is_permanent(exc):
+            return self._dead_letter(stream, entry_id, raw, exc, event_id, None)
+        try:
+            deliveries = self._delivery_count(stream, entry_id)
+        except Exception:
+            logger.exception("failed to read delivery count for event %s", entry_id)
+            return False
+        if deliveries >= self._retry.max_deliveries:
+            return self._dead_letter(stream, entry_id, raw, exc, event_id, deliveries)
+        logger.exception("failed to process event %s", entry_id)
+        return False
+
+    @staticmethod
+    def _is_permanent(exc: Exception) -> bool:
+        return isinstance(exc, PERMANENT_ERRORS)
+
+    def _delivery_count(self, stream: str, entry_id: str) -> int:
+        entries = self._redis.xpending_range(
+            stream, self._group, min=entry_id, max=entry_id, count=1
+        )
+        if not entries:
+            return 1
+        return int(entries[0]["times_delivered"])
+
+    def _dead_letter(
+        self,
+        stream: str,
+        entry_id: str,
+        raw: str | None,
+        exc: Exception,
+        event_id: str,
+        deliveries: int | None,
+    ) -> bool:
+        try:
+            self._redis.xadd(
+                self._retry.dead_letter_stream,
+                {
+                    "event_id": event_id,
+                    "stream": stream,
+                    "entry_id": entry_id,
+                    "error_type": type(exc).__name__,
+                    "error_message": str(exc),
+                    "payload": raw or "",
+                    "deliveries": "" if deliveries is None else str(deliveries),
+                    "failed_at": datetime.now(UTC).isoformat(),
+                },
+            )
+        except Exception:
+            logger.exception("failed to dead-letter event %s", entry_id)
+            return False
+        logger.warning(
+            "dead-lettered event %s from %s (%s): %s: %s",
+            entry_id,
+            stream,
+            event_id or "unknown",
+            type(exc).__name__,
+            exc,
+        )
+        return True
 
     def _reclaim(self, keys: list[str]) -> int:
         processed = 0
@@ -393,7 +504,7 @@ class EventConsumer:
                 key,
                 self._group,
                 CONSUMER_NAME,
-                min_idle_time=self._claim_idle_ms,
+                min_idle_time=self._retry.claim_idle_ms,
                 start_id="0-0",
                 count=50,
             )

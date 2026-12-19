@@ -1,21 +1,27 @@
 from __future__ import annotations
 
+import logging
 from datetime import UTC, datetime
 from uuid import UUID
 
+import pytest
 from adapter.events.consumer import EventConsumer
+from application.session.model import InvalidSessionInput, SessionNotWritable
 from sextans_contracts import SSEEvent, SSEEventType
 
 TENANT_ID = UUID("0190f000-0000-7000-8000-000000000001")
 SESSION_ID = UUID("0190f000-0000-7000-8000-000000000002")
 STREAM = f"session:{SESSION_ID}:events"
+DEAD_LETTER_STREAM = "events:dead-letter"
 
 
 class FakeRedis:
     def __init__(self) -> None:
         self.unread: dict[str, list[tuple[str, dict]]] = {}
         self.pending: dict[str, list[tuple[str, dict]]] = {}
+        self.deliveries: dict[tuple[str, str], int] = {}
         self.acked: list[tuple[str, tuple[str, ...]]] = []
+        self.dead_letters: list[tuple[str, dict]] = []
         self.streams: set[str] = set()
         self.registry: dict[str, float] = {}
         self.scan_calls = 0
@@ -63,6 +69,10 @@ class FakeRedis:
         for key, cursor in streams.items():
             if cursor == ">":
                 entries = self.unread.pop(key, [])
+                for entry_id, _fields in entries:
+                    self.deliveries[(key, entry_id)] = (
+                        self.deliveries.get((key, entry_id), 0) + 1
+                    )
                 self.pending.setdefault(key, []).extend(entries)
             else:
                 entries = list(self.pending.get(key, []))
@@ -71,7 +81,26 @@ class FakeRedis:
         return response
 
     def xautoclaim(self, key, group, consumer, min_idle_time, start_id="0-0", count=None):
-        return ("0-0", list(self.pending.get(key, [])), [])
+        entries = list(self.pending.get(key, []))
+        for entry_id, _fields in entries:
+            self.deliveries[(key, entry_id)] = self.deliveries.get((key, entry_id), 0) + 1
+        return ("0-0", entries, [])
+
+    def xpending_range(self, key, group, min, max, count, consumername=None):
+        return [
+            {
+                "message_id": entry_id,
+                "consumer": "consumer",
+                "time_since_delivered": 0,
+                "times_delivered": self.deliveries.get((key, entry_id), 0),
+            }
+            for entry_id, _fields in self.pending.get(key, [])
+            if min <= entry_id <= max
+        ][:count]
+
+    def xadd(self, key: str, fields: dict) -> str:
+        self.dead_letters.append((key, fields))
+        return f"{len(self.dead_letters)}-0"
 
     def xack(self, key: str, group: str, *ids: str) -> int:
         self.acked.append((key, ids))
@@ -80,24 +109,33 @@ class FakeRedis:
 
 
 class FakeRecord:
-    def __init__(self, fail_first: bool = False) -> None:
+    def __init__(
+        self,
+        fail_first: bool = False,
+        fail_always: bool = False,
+        error: Exception | None = None,
+    ) -> None:
         self.calls: list[tuple[UUID, UUID, list[dict], str]] = []
         self.fail_first = fail_first
+        self.fail_always = fail_always
+        self.error = error
         self.failed = False
 
     def execute(self, tenant_id, session_id, content, event_id, status="completed", stream_id=None):
-        if self.fail_first and not self.failed:
+        if self.fail_always or (self.fail_first and not self.failed):
             self.failed = True
-            raise RuntimeError("database unavailable")
+            raise self.error or RuntimeError("database unavailable")
         self.calls.append((tenant_id, session_id, content, event_id))
 
 
-def make_event(event_id: str) -> SSEEvent:
+def make_event(event_id: str, data: dict | None = None) -> SSEEvent:
     return SSEEvent(
         id=event_id,
         type=SSEEventType.MESSAGE_COMPLETED,
         session_id=str(SESSION_ID),
-        data={
+        data=data
+        if data is not None
+        else {
             "tenant_id": str(TENANT_ID),
             "content": [{"type": "text", "text": "回复"}],
         },
@@ -105,12 +143,17 @@ def make_event(event_id: str) -> SSEEvent:
     )
 
 
-def make_consumer(redis: FakeRedis, record: FakeRecord) -> EventConsumer:
+def make_consumer(
+    redis: FakeRedis,
+    record: FakeRecord,
+    max_deliveries: int | None = None,
+) -> EventConsumer:
     return EventConsumer(
         group="test-group",
         client=redis,
         record=record,
         claim_idle_ms=0,
+        max_deliveries=max_deliveries,
     )
 
 
@@ -123,6 +166,7 @@ def test_failed_event_is_reclaimed_and_acked_on_retry() -> None:
     assert consumer.poll_once(block_ms=0) == 0
     assert redis.acked == []
     assert record.calls == []
+    assert redis.dead_letters == []
 
     assert consumer.poll_once(block_ms=0) == 1
     assert redis.acked == [(STREAM, ("1-0",))]
@@ -141,6 +185,85 @@ def test_successful_events_are_acked_in_one_batch() -> None:
     assert consumer.poll_once(block_ms=0) == 2
     assert redis.acked == [(STREAM, ("1-0", "2-0"))]
     assert [call[3] for call in record.calls] == ["evt-1", "evt-2"]
+
+
+@pytest.mark.parametrize(
+    ("error", "expected_type"),
+    [
+        (SessionNotWritable("session status is archived"), "SessionNotWritable"),
+        (InvalidSessionInput("content cannot be empty"), "InvalidSessionInput"),
+        (KeyError("tenant_id"), "KeyError"),
+    ],
+)
+def test_permanent_failure_is_dead_lettered_and_acked(
+    error: Exception, expected_type: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    redis = FakeRedis()
+    raw = make_event("evt-bad").model_dump_json()
+    redis.add(STREAM, "1-0", {"event": raw})
+    record = FakeRecord(fail_first=True, error=error)
+    consumer = make_consumer(redis, record)
+
+    with caplog.at_level(logging.WARNING, logger="adapter.events.consumer"):
+        assert consumer.poll_once(block_ms=0) == 1
+
+    assert redis.acked == [(STREAM, ("1-0",))]
+    assert redis.pending == {STREAM: []}
+    assert len(redis.dead_letters) == 1
+    stream, fields = redis.dead_letters[0]
+    assert stream == DEAD_LETTER_STREAM
+    assert fields["event_id"] == "evt-bad"
+    assert fields["stream"] == STREAM
+    assert fields["entry_id"] == "1-0"
+    assert fields["error_type"] == expected_type
+    assert fields["error_message"] == str(error)
+    assert fields["payload"] == raw
+    assert any(record.levelno == logging.WARNING for record in caplog.records)
+
+    # The dead-lettered entry is not retried on later polls.
+    assert consumer.poll_once(block_ms=0) == 0
+    assert len(record.calls) == 0
+    assert len(redis.dead_letters) == 1
+
+
+def test_malformed_event_payload_is_dead_lettered_and_acked() -> None:
+    redis = FakeRedis()
+    redis.add(STREAM, "1-0", {"event": "{not json"})
+    record = FakeRecord()
+    consumer = make_consumer(redis, record)
+
+    assert consumer.poll_once(block_ms=0) == 1
+
+    assert redis.acked == [(STREAM, ("1-0",))]
+    stream, fields = redis.dead_letters[0]
+    assert stream == DEAD_LETTER_STREAM
+    assert fields["stream"] == STREAM
+    assert fields["entry_id"] == "1-0"
+    assert fields["payload"] == "{not json"
+    assert fields["error_type"] == "ValidationError"
+
+
+def test_event_exceeding_max_deliveries_is_dead_lettered_and_acked() -> None:
+    redis = FakeRedis()
+    redis.add(STREAM, "1-0", {"event": make_event("evt-flaky").model_dump_json()})
+    record = FakeRecord(fail_always=True)
+    consumer = make_consumer(redis, record, max_deliveries=2)
+
+    assert consumer.poll_once(block_ms=0) == 0
+    assert redis.dead_letters == []
+    assert redis.acked == []
+
+    assert consumer.poll_once(block_ms=0) == 1
+    assert redis.acked == [(STREAM, ("1-0",))]
+    stream, fields = redis.dead_letters[0]
+    assert stream == DEAD_LETTER_STREAM
+    assert fields["event_id"] == "evt-flaky"
+    assert fields["entry_id"] == "1-0"
+    assert fields["error_type"] == "RuntimeError"
+    assert fields["payload"] == make_event("evt-flaky").model_dump_json()
+
+    assert consumer.poll_once(block_ms=0) == 0
+    assert len(redis.dead_letters) == 1
 
 
 def test_consumer_discovers_stream_once_without_scanning_every_poll() -> None:
