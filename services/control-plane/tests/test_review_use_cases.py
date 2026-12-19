@@ -334,6 +334,7 @@ def test_resume_interrupt_forwards_idempotency_key_and_response() -> None:
     runtime = FakeRuntime()
     user = make_user()
     session = CreateSession(repo).execute(user)
+    repo.sessions[session.id] = Session(**{**session.__dict__, "run_state": "interrupted"})
     run_id = ResumeInterrupt(repo, runtime).execute(
         user,
         session.id,
