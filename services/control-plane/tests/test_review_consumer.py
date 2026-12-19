@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
 from uuid import UUID
 
@@ -88,8 +89,8 @@ class FakeAudit:
     def __init__(self) -> None:
         self.entries: list[Any] = []
 
-    def record(self, entry) -> None:
-        self.entries.append(entry)
+    def record(self, **kwargs) -> None:
+        self.entries.append(SimpleNamespace(**kwargs))
 
 
 def make_event(event_type: SSEEventType, data: dict[str, Any], event_id: str = "evt-1") -> SSEEvent:

@@ -15,7 +15,7 @@ from sextans_contracts import (
     SSEEvent,
 )
 
-from application.audit.model import AuditAction
+from application.audit.model import AuditAction, AuditOutcome
 from application.audit.repository import AuditSink
 from application.identity.model import User
 from application.session.access import SessionAccessGuard
@@ -339,10 +339,16 @@ class SetReviewMode:
 class ResumeInterrupt:
     """Forward a human gate decision to the agent runtime with an idempotency key."""
 
-    def __init__(self, sessions: SessionRepository, runtime: AgentRuntimeGateway) -> None:
+    def __init__(
+        self,
+        sessions: SessionRepository,
+        runtime: AgentRuntimeGateway,
+        audit: AuditSink | None = None,
+    ) -> None:
         self._sessions = sessions
         self._runtime = runtime
-        self._access = SessionAccessGuard(sessions)
+        self._audit = audit
+        self._access = SessionAccessGuard(sessions, audit)
 
     def execute(
         self,
@@ -394,6 +400,20 @@ class ResumeInterrupt:
         if claimed or session.run_state == "running":
             self._sessions.set_active_run(
                 session.tenant_id, session.id, run_id, datetime.now(UTC)
+            )
+        if self._audit is not None:
+            self._audit.record(
+                tenant_id=user.tenant_id,
+                actor_id=user.id,
+                action=AuditAction.REVIEW_DECIDED,
+                outcome=(
+                    AuditOutcome.DENIED
+                    if interrupt_action == InterruptAction.REJECT
+                    else AuditOutcome.SUCCESS
+                ),
+                resource_type="session",
+                resource_id=session.id,
+                detail={"interrupt_id": interrupt_id, "action": interrupt_action.value},
             )
         return run_id
 

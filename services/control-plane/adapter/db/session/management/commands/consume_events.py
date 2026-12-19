@@ -1,7 +1,9 @@
 import os
 
+from application.audit.use_case import AuditRecorder
 from django.core.management.base import BaseCommand
 
+from adapter.db.repositories import DjangoAuditRepository
 from adapter.events.consumer import EventConsumer
 from adapter.events.worker_health import EventConsumerReadiness, WorkerHealthEndpoint
 
@@ -10,7 +12,7 @@ class Command(BaseCommand):
     help = "Consume agent runtime events from Redis Streams and persist messages"
 
     def handle(self, *args, **options):
-        consumer = EventConsumer()
+        consumer = EventConsumer(audit=AuditRecorder(DjangoAuditRepository()))
         service = os.environ.get("SERVICE_NAME", "control-plane-consumer")
         endpoint = WorkerHealthEndpoint(
             service=service,
