@@ -118,6 +118,10 @@ class ArtifactPayloadRules:
         return float(value)
 
 
+class StorageUnavailable(ArtifactError):
+    """Raised when the artifact object store cannot be reached or fails."""
+
+
 @dataclass(frozen=True)
 class Artifact:
     id: UUID
