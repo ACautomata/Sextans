@@ -11,7 +11,13 @@ from sextans_llm_provider.config import (
     ProviderSettings,
 )
 from sextans_llm_provider.errors import ConnectivityCheck, ProviderStartupError
-from sextans_llm_provider.messages import ChatChunk, ChatMessage, ChatResponse, EmbeddingResponse
+from sextans_llm_provider.messages import (
+    ChatChunk,
+    ChatMessage,
+    ChatResponse,
+    EmbeddingResponse,
+    ToolSpec,
+)
 from sextans_llm_provider.openai_compatible import (
     OpenAICompatibleChatProvider,
     OpenAICompatibleEmbeddingProvider,
@@ -39,12 +45,22 @@ class ChatModel:
     def purpose(self) -> ModelPurpose:
         return self._endpoint.purpose
 
-    async def stream(self, messages: Sequence[ChatMessage]) -> AsyncIterator[ChatChunk]:
-        async for chunk in self._provider.stream(messages, self._endpoint):
+    async def stream(
+        self, messages: Sequence[ChatMessage], tools: Sequence[ToolSpec] = ()
+    ) -> AsyncIterator[ChatChunk]:
+        if not tools:
+            async for chunk in self._provider.stream(messages, self._endpoint):
+                yield chunk
+            return
+        async for chunk in self._provider.stream(messages, self._endpoint, tools=tools):
             yield chunk
 
-    async def complete(self, messages: Sequence[ChatMessage]) -> ChatResponse:
-        return await self._provider.complete(messages, self._endpoint)
+    async def complete(
+        self, messages: Sequence[ChatMessage], tools: Sequence[ToolSpec] = ()
+    ) -> ChatResponse:
+        if not tools:
+            return await self._provider.complete(messages, self._endpoint)
+        return await self._provider.complete(messages, self._endpoint, tools=tools)
 
     async def check_connectivity(self) -> None:
         await self._provider.check_connectivity(self._endpoint)
