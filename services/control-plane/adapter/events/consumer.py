@@ -51,11 +51,12 @@ CONSUMER_NAME = f"consumer-{socket.gethostname()}"
 
 
 class EventStreamRegistry:
-    """Discovers active session event streams and creates consumer groups once per stream.
+    """Discovers active durable session event streams and creates consumer groups.
 
-    The agent runtime registers each session stream in a Redis sorted set scored by the
-    stream's expiry time, so the consumer finds new streams without scanning the
-    keyspace and expired streams prune themselves.
+    The agent runtime writes events required for persistence to a durable stream per
+    session (separate from the bounded SSE replay stream) and registers it in a Redis
+    sorted set scored by the stream's expiry time, so the consumer finds new streams
+    without scanning the keyspace and expired streams prune themselves.
     """
 
     def __init__(self, client: Any, group: str) -> None:
@@ -77,7 +78,7 @@ class EventStreamRegistry:
 
     def discover(self) -> list[str]:
         now = time.time()
-        registry = SessionEventStream.registry_key()
+        registry = SessionEventStream.durable_registry_key()
         self._redis.zremrangebyscore(registry, "-inf", now)
         active = set(self._redis.zrangebyscore(registry, now, "+inf"))
         for key in active - self._known:
@@ -168,9 +169,6 @@ class EventConsumer:
     @property
     def redis_client(self) -> Any:
         return self._redis
-
-    def _ensure_groups(self) -> list[str]:
-        return self._streams.discover()
 
     def handle_event(self, event: SSEEvent, entry_id: str | None = None) -> None:
         if event.type == SSEEventType.MESSAGE_COMPLETED:
@@ -422,7 +420,7 @@ class EventConsumer:
                     if raw is not None:
                         event = SSEEvent.model_validate_json(raw)
                         event_id = event.id
-                        self.handle_event(event, entry_id)
+                        self.handle_event(event, fields.get("replay_id") or entry_id)
                     acked.append(entry_id)
                     processed += 1
                 except Exception as exc:
@@ -513,7 +511,7 @@ class EventConsumer:
         return processed
 
     def poll_once(self, block_ms: int = 2000) -> int:
-        keys = self._ensure_groups()
+        keys = self._streams.discover()
         if not keys:
             time.sleep(block_ms / 1000)
             return 0

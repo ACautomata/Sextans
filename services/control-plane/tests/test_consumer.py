@@ -2,16 +2,19 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 from adapter.events.consumer import EventConsumer
 from application.session.model import InvalidSessionInput, SessionNotWritable
+from django.conf import settings
+from runtime_app.events import RedisEventWriter
+from sextans_common import SessionEventStream
 from sextans_contracts import SSEEvent, SSEEventType
 
 TENANT_ID = UUID("0190f000-0000-7000-8000-000000000001")
 SESSION_ID = UUID("0190f000-0000-7000-8000-000000000002")
-STREAM = f"session:{SESSION_ID}:events"
+STREAM = SessionEventStream.durable_key(SESSION_ID)
 DEAD_LETTER_STREAM = "events:dead-letter"
 
 
@@ -116,6 +119,7 @@ class FakeRecord:
         error: Exception | None = None,
     ) -> None:
         self.calls: list[tuple[UUID, UUID, list[dict], str]] = []
+        self.stream_ids: list[str | None] = []
         self.fail_first = fail_first
         self.fail_always = fail_always
         self.error = error
@@ -126,6 +130,7 @@ class FakeRecord:
             self.failed = True
             raise self.error or RuntimeError("database unavailable")
         self.calls.append((tenant_id, session_id, content, event_id))
+        self.stream_ids.append(stream_id)
 
 
 def make_event(event_id: str, data: dict | None = None) -> SSEEvent:
@@ -288,7 +293,7 @@ def test_consumer_discovers_new_session_stream_after_first_poll() -> None:
     assert consumer.poll_once(block_ms=0) == 0
     assert redis.group_calls == []
 
-    new_stream = "session:0190f000-0000-7000-8000-000000000003:events"
+    new_stream = SessionEventStream.durable_key("0190f000-0000-7000-8000-000000000003")
     redis.add(new_stream, "1-0", {"event": make_event("evt-2").model_dump_json()})
     assert consumer.poll_once(block_ms=0) == 1
     assert redis.group_calls == [new_stream]
@@ -312,3 +317,72 @@ def test_consumer_recreates_group_for_stream_recreated_after_expiry() -> None:
     assert consumer.poll_once(block_ms=0) == 1
     assert redis.group_calls == [STREAM, STREAM]
     assert [call[3] for call in record.calls] == ["evt-1", "evt-2"]
+
+
+async def test_consumer_persists_event_from_durable_stream_after_replay_trimmed(
+    redis_client,
+) -> None:
+    session_id = uuid4()
+    replay_key = SessionEventStream.key(session_id)
+    durable_key = SessionEventStream.durable_key(session_id)
+    replay_registry = SessionEventStream.registry_key()
+    durable_registry = SessionEventStream.durable_registry_key()
+    writer = RedisEventWriter(settings.REDIS_URL, maxlen=4, ttl_seconds=60)
+    try:
+        redis_client.delete(replay_key, durable_key)
+        redis_client.zrem(replay_registry, replay_key)
+        redis_client.zrem(durable_registry, durable_key)
+        for index in range(3):
+            await writer.emit(
+                session_id,
+                SSEEventType.MESSAGE_DELTA,
+                {"run_id": "run-1", "delta": str(index)},
+            )
+        replay_id = await writer.emit(
+            session_id,
+            SSEEventType.MESSAGE_COMPLETED,
+            {"tenant_id": str(TENANT_ID), "content": [{"type": "text", "text": "回复"}]},
+        )
+        for index in range(3, 10):
+            await writer.emit(
+                session_id,
+                SSEEventType.MESSAGE_DELTA,
+                {"run_id": "run-1", "delta": str(index)},
+            )
+
+        assert redis_client.xlen(replay_key) <= 4
+        replay_types = [
+            SSEEvent.model_validate_json(fields["event"]).type
+            for _entry_id, fields in redis_client.xrange(replay_key)
+        ]
+        assert SSEEventType.MESSAGE_COMPLETED not in replay_types
+
+        durable_entry_id, durable_fields = redis_client.xrange(durable_key)[0]
+        persisted = SSEEvent.model_validate_json(durable_fields["event"])
+        assert persisted.type == SSEEventType.MESSAGE_COMPLETED
+        record = FakeRecord()
+        consumer = EventConsumer(
+            group=f"test-group-{uuid4().hex[:8]}",
+            client=redis_client,
+            record=record,
+            claim_idle_ms=0,
+        )
+
+        assert consumer.poll_once(block_ms=0) >= 1
+
+        assert record.calls == [
+            (
+                TENANT_ID,
+                session_id,
+                [{"type": "text", "text": "回复"}],
+                persisted.id,
+            )
+        ]
+        assert record.stream_ids == [replay_id]
+        assert redis_client.xlen(durable_key) == 1
+        assert durable_entry_id
+    finally:
+        redis_client.delete(replay_key, durable_key)
+        redis_client.zrem(replay_registry, replay_key)
+        redis_client.zrem(durable_registry, durable_key)
+        await writer.close()

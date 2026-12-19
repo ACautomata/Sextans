@@ -90,3 +90,8 @@ def test_redacting_filter_keeps_plain_messages() -> None:
 
 def test_session_event_stream_registry_key() -> None:
     assert SessionEventStream.registry_key() == "session:events:streams"
+
+
+def test_session_event_stream_durable_stream_keys() -> None:
+    assert SessionEventStream.durable_key("abc") == "session:abc:events:durable"
+    assert SessionEventStream.durable_registry_key() == "session:events:durable:streams"

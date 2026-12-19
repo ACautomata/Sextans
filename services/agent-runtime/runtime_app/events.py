@@ -17,12 +17,34 @@ class EventWriter(Protocol):
 
 
 class RedisEventWriter:
-    """Writes session events to a bounded, expiring Redis Stream.
+    """Writes session events to bounded replay streams and durable persistence streams.
 
-    Each stream keeps at most ``maxlen`` entries and expires after ``ttl_seconds``
-    without writes. The stream key is also registered in the session stream registry
-    (scored by its expiry time) so consumers discover new streams without scanning.
+    Every event goes to the per-session replay stream, which keeps at most ``maxlen``
+    entries and expires after ``ttl_seconds`` without writes, and is registered in the
+    replay stream registry for SSE readers. Events the control-plane must persist
+    (everything except incremental ``message.delta`` and replay-only ``run.completed``)
+    are also written to a per-session durable stream without a MAXLEN cap and
+    registered in the durable stream registry for the event consumer. The durable
+    stream expires after the same idle TTL so both streams share one retention window.
+    Each durable entry records the replay entry id in ``replay_id`` so the consumer's
+    ``last_event_id`` cursor stays valid for SSE replay.
     """
+
+    PERSISTED_EVENT_TYPES = frozenset(
+        {
+            SSEEventType.MESSAGE_COMPLETED,
+            SSEEventType.SESSION_STATUS,
+            SSEEventType.ERROR,
+            SSEEventType.REVIEW_DECIDED,
+            SSEEventType.TOOL_CALL_STARTED,
+            SSEEventType.TOOL_CALL_COMPLETED,
+            SSEEventType.INTERRUPT_REQUESTED,
+            SSEEventType.INTERRUPT_RESOLVED,
+            SSEEventType.ARTIFACT_CREATED,
+            SSEEventType.SKILL_ACTIVATED,
+            SSEEventType.SKILL_DEACTIVATED,
+        }
+    )
 
     def __init__(self, redis_url: str, maxlen: int = 1000, ttl_seconds: int = 3600) -> None:
         self._client = aioredis.from_url(redis_url, decode_responses=True)
@@ -37,21 +59,39 @@ class RedisEventWriter:
             data=data,
             created_at=datetime.now(UTC),
         )
-        key = SessionEventStream.key(session_id)
+        payload = event.model_dump_json()
+        replay_key = SessionEventStream.key(session_id)
+        expires_at = time.time() + self._ttl_seconds
+        if event_type not in self.PERSISTED_EVENT_TYPES:
+            async with self._client.pipeline(transaction=False) as pipe:
+                pipe.xadd(
+                    replay_key,
+                    {"event": payload},
+                    maxlen=self._maxlen,
+                    approximate=False,
+                )
+                pipe.expire(replay_key, self._ttl_seconds)
+                pipe.zadd(SessionEventStream.registry_key(), {replay_key: expires_at})
+                entry_id, _, _ = await pipe.execute()
+            return str(entry_id)
+        replay_id = await self._client.xadd(
+            replay_key,
+            {"event": payload},
+            maxlen=self._maxlen,
+            approximate=False,
+        )
+        durable_key = SessionEventStream.durable_key(session_id)
         async with self._client.pipeline(transaction=False) as pipe:
+            pipe.expire(replay_key, self._ttl_seconds)
+            pipe.zadd(SessionEventStream.registry_key(), {replay_key: expires_at})
             pipe.xadd(
-                key,
-                {"event": event.model_dump_json()},
-                maxlen=self._maxlen,
-                approximate=False,
+                durable_key,
+                {"event": payload, "replay_id": str(replay_id)},
             )
-            pipe.expire(key, self._ttl_seconds)
-            pipe.zadd(
-                SessionEventStream.registry_key(),
-                {key: time.time() + self._ttl_seconds},
-            )
-            entry_id, _, _ = await pipe.execute()
-        return str(entry_id)
+            pipe.expire(durable_key, self._ttl_seconds)
+            pipe.zadd(SessionEventStream.durable_registry_key(), {durable_key: expires_at})
+            await pipe.execute()
+        return str(replay_id)
 
     async def ping(self) -> bool:
         return bool(await self._client.ping())
