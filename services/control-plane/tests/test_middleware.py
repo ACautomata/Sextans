@@ -21,7 +21,7 @@ from adapter.web.middleware import (
 )
 from application.identity.model import User
 from application.session.model import Session
-from config.settings import ProxySSLConfig
+from config.settings import ProxySSLConfig, TrustedProxyConfig
 from django.conf import settings
 from django.contrib.auth.hashers import make_password
 from django.http import HttpResponse, StreamingHttpResponse
@@ -426,3 +426,79 @@ def test_x_forwarded_proto_https_is_recognized_when_proxy_header_enabled() -> No
     with override_settings(SECURE_PROXY_SSL_HEADER=header):
         assert factory.get("/healthz", HTTP_X_FORWARDED_PROTO="https").is_secure() is True
         assert factory.get("/healthz", HTTP_X_FORWARDED_PROTO="http").is_secure() is False
+
+
+def post_failed_login(client: Client, *, remote_addr: str, **headers: str):
+    return client.post(
+        "/api/auth/login",
+        data=json.dumps({"username": "nobody", "password": "wrong"}),
+        content_type="application/json",
+        REMOTE_ADDR=remote_addr,
+        **headers,
+    )
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_untrusted_forwarded_for_is_ignored_for_audit_ip() -> None:
+    response = post_failed_login(
+        Client(),
+        remote_addr="10.9.8.7",
+        HTTP_X_FORWARDED_FOR="203.0.113.9",
+        HTTP_X_REAL_IP="203.0.113.10",
+    )
+    assert response.status_code == 401
+    entry = AuditLogRow.objects.using("session").get(action="auth.login_failed")
+    assert entry.ip == "10.9.8.7"
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_trusted_proxy_forwarded_for_sets_audit_ip() -> None:
+    with override_settings(TRUSTED_PROXY_CIDRS=("10.9.0.0/16",)):
+        response = post_failed_login(
+            Client(),
+            remote_addr="10.9.0.5",
+            HTTP_X_FORWARDED_FOR="203.0.113.9",
+            HTTP_X_REAL_IP="203.0.113.9",
+        )
+    assert response.status_code == 401
+    entry = AuditLogRow.objects.using("session").get(action="auth.login_failed")
+    assert entry.ip == "203.0.113.9"
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_trusted_proxy_ignores_forged_left_forwarded_hops() -> None:
+    with override_settings(TRUSTED_PROXY_CIDRS=("10.9.0.0/16",)):
+        response = post_failed_login(
+            Client(),
+            remote_addr="10.9.0.5",
+            HTTP_X_FORWARDED_FOR="198.51.100.1, 203.0.113.9",
+            HTTP_X_REAL_IP="203.0.113.9",
+        )
+    assert response.status_code == 401
+    entry = AuditLogRow.objects.using("session").get(action="auth.login_failed")
+    assert entry.ip == "203.0.113.9"
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_trusted_proxy_uses_real_ip_header_when_forwarded_for_is_absent() -> None:
+    with override_settings(TRUSTED_PROXY_CIDRS=("10.9.0.0/16",)):
+        response = post_failed_login(
+            Client(),
+            remote_addr="10.9.0.5",
+            HTTP_X_REAL_IP="203.0.113.11",
+        )
+    assert response.status_code == 401
+    entry = AuditLogRow.objects.using("session").get(action="auth.login_failed")
+    assert entry.ip == "203.0.113.11"
+
+
+def test_trusted_proxy_config_is_driven_by_environment() -> None:
+    assert TrustedProxyConfig.from_env({}) == ()
+    assert TrustedProxyConfig.from_env({"TRUSTED_PROXY_CIDRS": "  "}) == ()
+    assert TrustedProxyConfig.from_env({"TRUSTED_PROXY_CIDRS": "10.0.0.0/8, ::1/128"}) == (
+        "10.0.0.0/8",
+        "::1/128",
+    )
+    assert settings.TRUSTED_PROXY_CIDRS == ()
+    with pytest.raises(RuntimeError):
+        TrustedProxyConfig.from_env({"TRUSTED_PROXY_CIDRS": "not-a-cidr"})
