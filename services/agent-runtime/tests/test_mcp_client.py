@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -194,6 +195,28 @@ async def test_returns_upstream_unavailable_after_retries_exhausted() -> None:
     assert payload["error"]["code"] == "UPSTREAM_UNAVAILABLE"
     assert payload["error"]["retryable"] is True
     assert len(factory.calls) == 3
+
+
+async def test_transport_exception_omits_raw_error_and_logs_traceback(caplog) -> None:
+    secret = "socket connect to 10.1.2.3:9000 refused"
+    factory = FakeClientFactory(responses=[ConnectionError(secret)])
+    client = make_client(factory, max_retries=0)
+    with caplog.at_level(logging.ERROR, logger="runtime_app.mcp.client"):
+        payload = await client.call_tool("search_compounds", {"query": "x"}, CONTEXT)
+    assert payload["ok"] is False
+    assert payload["error"]["code"] == "UPSTREAM_UNAVAILABLE"
+    assert payload["error"]["message"] == "该服务暂不可用"
+    serialized = json.dumps(payload, ensure_ascii=False)
+    assert secret not in serialized
+    assert "ConnectionError" not in serialized
+    failures = [
+        record
+        for record in caplog.records
+        if record.name == "runtime_app.mcp.client" and record.exc_info is not None
+    ]
+    assert len(failures) == 1
+    assert secret in str(failures[0].exc_info)
+    assert "search_compounds" in failures[0].getMessage()
 
 
 async def test_transport_timeout_maps_to_timeout_code() -> None:
