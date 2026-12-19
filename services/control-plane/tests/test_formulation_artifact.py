@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 from uuid import UUID, uuid4
@@ -74,8 +75,8 @@ class FakeAudit:
     def __init__(self) -> None:
         self.entries: list[Any] = []
 
-    def record(self, entry) -> None:
-        self.entries.append(entry)
+    def record(self, **kwargs) -> None:
+        self.entries.append(SimpleNamespace(**kwargs))
 
 
 FORMULATION_PAYLOAD = {

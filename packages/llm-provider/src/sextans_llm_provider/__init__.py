@@ -27,6 +27,8 @@ from sextans_llm_provider.messages import (
     ChatResponse,
     EmbeddingResponse,
     TokenUsage,
+    ToolCall,
+    ToolSpec,
 )
 from sextans_llm_provider.openai_compatible import (
     OpenAICompatibleChatProvider,
@@ -75,4 +77,6 @@ __all__ = [
     "ScriptedChatProvider",
     "ScriptedEmbeddingProvider",
     "TokenUsage",
+    "ToolCall",
+    "ToolSpec",
 ]

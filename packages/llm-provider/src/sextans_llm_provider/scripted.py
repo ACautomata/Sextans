@@ -11,6 +11,7 @@ from sextans_llm_provider.messages import (
     ChatMessage,
     ChatResponse,
     EmbeddingResponse,
+    ToolSpec,
 )
 
 DEFAULT_SCRIPTED_REPLY_TEMPLATE = (
@@ -46,7 +47,10 @@ class ScriptedChatProvider:
         return [text[i : i + size] for i in range(0, len(text), size)] or [""]
 
     async def stream(
-        self, messages: Sequence[ChatMessage], endpoint: ModelEndpoint
+        self,
+        messages: Sequence[ChatMessage],
+        endpoint: ModelEndpoint,
+        tools: Sequence[ToolSpec] = (),
     ) -> AsyncIterator[ChatChunk]:
         for piece in self._chunks(self._reply(messages)):
             if self._delay_seconds > 0:
@@ -54,7 +58,10 @@ class ScriptedChatProvider:
             yield ChatChunk(delta=piece)
 
     async def complete(
-        self, messages: Sequence[ChatMessage], endpoint: ModelEndpoint
+        self,
+        messages: Sequence[ChatMessage],
+        endpoint: ModelEndpoint,
+        tools: Sequence[ToolSpec] = (),
     ) -> ChatResponse:
         return ChatResponse(content=self._reply(messages), model=endpoint.model)
 

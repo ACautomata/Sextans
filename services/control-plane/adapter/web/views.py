@@ -385,6 +385,7 @@ class MessageListCreateView(APIView):
             HttpAgentRuntimeGateway(),
             audit=RequestAudit.recorder_of(request),
             max_message_length=settings.MAX_MESSAGE_CONTENT_LENGTH,
+            run_lease_seconds=settings.SESSION_RUN_LEASE_SECONDS,
         )
         message, run_id = use_case.execute(
             request.user, session_id, content, request.request_id
@@ -430,7 +431,11 @@ class InterruptResumeView(APIView):
             return ApiErrorResponse.build(
                 ErrorCode.INVALID_INPUT, "action is required", 400, request
             )
-        use_case = ResumeInterrupt(DjangoSessionRepository(), HttpAgentRuntimeGateway())
+        use_case = ResumeInterrupt(
+            DjangoSessionRepository(),
+            HttpAgentRuntimeGateway(),
+            audit=RequestAudit.recorder_of(request),
+        )
         run_id = use_case.execute(
             request.user,
             session_id,
