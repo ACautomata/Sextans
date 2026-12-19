@@ -37,6 +37,7 @@ from sextans_llm_provider import (
     ModelEndpoint,
     ModelPurpose,
     ProviderSettings,
+    ProviderUnavailableError,
     ScriptedChatProvider,
     ScriptedEmbeddingProvider,
 )
@@ -285,7 +286,85 @@ async def test_agentic_search_timeout_returns_partial_results_marked_low_confide
     assert result.low_confidence is True
 
 
-async def test_deep_reading_boosts_full_content_match_above_threshold(
+class FailingRewriter:
+    """Raises a provider error from rewrite() to exercise fallback degradation."""
+
+    def __init__(self, error: Exception) -> None:
+        self._error = error
+        self.calls = 0
+
+    async def rewrite(self, query: str, round_index: int) -> list[str]:
+        self.calls += 1
+        raise self._error
+
+
+class FailingChatResponder:
+    """Simulates the knowledge_search LLM endpoint being unavailable."""
+
+    def __call__(self, messages) -> str:
+        raise ProviderUnavailableError("knowledge_search endpoint unavailable")
+
+
+async def test_rewriter_provider_error_degrades_to_partial_results_marked_low_confidence(
+    repository, embedder, tmp_path
+) -> None:
+    await ingest_doc(
+        repository,
+        embedder,
+        tmp_path,
+        "zh.md",
+        CHINESE_DOC,
+        metadata=DocumentMetadata(title="中文文献", identifier="10.1/zh"),
+    )
+    rewriter = FailingRewriter(ProviderUnavailableError("rewriter endpoint down"))
+    engine = RetrievalEngine(
+        repository,
+        embedder,
+        rewriter=rewriter,
+        options=RetrievalOptions(low_confidence_threshold=1.01, fallback_enabled=True),
+    )
+    result = await engine.search(TENANT_A, "member", SearchCriteria.from_request("碳酸亚乙烯酯"))
+    assert result.fallback == AGENTIC_SEARCH_FALLBACK
+    assert result.passages
+    assert result.passages[0].document.identifier == "10.1/zh"
+    assert result.low_confidence is True
+    assert rewriter.calls == 1
+
+
+async def test_mcp_search_returns_partial_results_when_rewriter_provider_fails(
+    make_mcp_server, repository, embedder, tmp_path, issue_token, open_client
+) -> None:
+    await ingest_doc(
+        repository,
+        embedder,
+        tmp_path,
+        "zh.md",
+        CHINESE_DOC,
+        metadata=DocumentMetadata(title="中文文献", identifier="10.1/zh"),
+    )
+    provider = LLMProvider(
+        ProviderSettings.from_env({"LLM_PROVIDER": "scripted", "ALLOW_DEV_DEFAULTS": "true"}),
+        ScriptedChatProvider(responder=FailingChatResponder()),
+        ScriptedEmbeddingProvider(),
+    )
+    retrieval = RetrievalSettings(
+        fallback_enabled=True,
+        low_confidence_threshold=1.01,
+    )
+    async with (
+        make_mcp_server(llm_provider=provider, rewriter=None, retrieval=retrieval) as server,
+        open_client(server.base_url, issue_token(role="member")) as client,
+    ):
+        result = await client.call_tool_mcp("search_knowledge", {"query": "碳酸亚乙烯酯"})
+    output = SearchKnowledgeOutput.model_validate(tool_payload(result))
+    assert output.ok is True
+    assert output.fallback == AGENTIC_SEARCH_FALLBACK
+    assert output.low_confidence is True
+    assert output.passages
+    assert output.passages[0].identifier == "10.1/zh"
+
+
+async def test_deep_read_boost_does_not_clear_low_confidence(
     repository, embedder, tmp_path
 ) -> None:
     await ingest_doc(
@@ -308,8 +387,7 @@ async def test_deep_reading_boosts_full_content_match_above_threshold(
     assert result.fallback == AGENTIC_SEARCH_FALLBACK
     assert result.passages
     assert result.passages[0].score > 0.35
-    assert result.low_confidence is False
-    assert len(rewriter.calls) == 1
+    assert result.low_confidence is True
 
 
 async def test_external_search_tool_interface_is_consulted_during_fallback(
