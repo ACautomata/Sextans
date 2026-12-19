@@ -638,3 +638,55 @@ def test_handoff_document_persists_schema_version() -> None:
     assert confirmed.json()["handoff"]["schema_version"] == "1"
     row.refresh_from_db(using="session")
     assert row.schema_version == "1"
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_confirm_idempotency_key_is_scoped_to_from_session_not_whole_tenant() -> None:
+    tenant = create_tenant()
+    alice = create_user("member", tenant)
+    bob = create_user("member", tenant)
+    alice_session = create_session_row(alice)
+    bob_session = create_session_row(bob)
+    alice_client = Client()
+    login_client(alice_client, alice)
+    bob_client = Client()
+    login_client(bob_client, bob)
+    alice_draft = create_draft_via_api(alice_client, alice_session, [])
+    bob_draft = create_draft_via_api(bob_client, bob_session, [])
+
+    alice_confirm = post_json(
+        alice_client,
+        f"/api/sessions/{alice_session.id}/handoffs/{alice_draft['handoff_id']}/confirm",
+        {"prompt": "alice 的任务说明"},
+        HTTP_IDEMPOTENCY_KEY="shared-key",
+    )
+    assert alice_confirm.status_code == 200, alice_confirm.content
+    alice_downstream_id = alice_confirm.json()["session"]["id"]
+
+    bob_confirm = post_json(
+        bob_client,
+        f"/api/sessions/{bob_session.id}/handoffs/{bob_draft['handoff_id']}/confirm",
+        {"prompt": "bob 的任务说明"},
+        HTTP_IDEMPOTENCY_KEY="shared-key",
+    )
+    assert bob_confirm.status_code == 200, bob_confirm.content
+    body = bob_confirm.json()
+    assert body["handoff"]["handoff_id"] == bob_draft["handoff_id"]
+    assert body["handoff"]["prompt"] == "bob 的任务说明"
+    assert body["session"]["id"] != alice_downstream_id
+    assert body["session"]["parent_session_id"] == str(bob_session.id)
+    assert body["session"]["handoff_id"] == bob_draft["handoff_id"]
+
+    # Same user retrying with the same key still gets their own idempotent result.
+    bob_retry = post_json(
+        bob_client,
+        f"/api/sessions/{bob_session.id}/handoffs/{bob_draft['handoff_id']}/confirm",
+        {"prompt": "bob 的篡改"},
+        HTTP_IDEMPOTENCY_KEY="shared-key",
+    )
+    assert bob_retry.status_code == 200
+    assert bob_retry.json()["session"]["id"] == body["session"]["id"]
+    assert bob_retry.json()["handoff"]["prompt"] == "bob 的任务说明"
+    assert (
+        SessionRow.objects.using("session").filter(parent_session_id=bob_session.id).count() == 1
+    )

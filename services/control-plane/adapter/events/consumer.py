@@ -211,13 +211,13 @@ class EventConsumer:
     def _handle_session_status(self, event: SSEEvent) -> None:
         data = SessionStatusData.model_validate(event.data)
         self._status.execute(
-            UUID(data.tenant_id), UUID(event.session_id), data.status.value
+            UUID(data.tenant_id), UUID(event.session_id), data.status.value, data.run_id
         )
 
     def _handle_error(self, event: SSEEvent) -> None:
         data = ErrorEventData.model_validate(event.data)
         tenant_id = UUID(data.tenant_id)
-        self._status.execute(tenant_id, UUID(event.session_id), "idle")
+        self._status.execute(tenant_id, UUID(event.session_id), "idle", data.run_id)
         self._audit.record(
             tenant_id=tenant_id,
             actor_id=None,

@@ -120,7 +120,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="evals-$(date -u +%Y%m%d)"
+          TAG="evals-$(date -u +%Y%m%d)-${GITHUB_RUN_ID}"
           uv run sextans-evals publish \
             --report-dir evals/reports \
             --tag "$TAG" \

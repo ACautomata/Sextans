@@ -347,6 +347,22 @@ def test_record_session_status_rejects_unknown_state() -> None:
         RecordSessionStatus(repo).execute(uuid4(), uuid4(), "bogus")
 
 
+def test_record_session_status_ignores_events_from_another_run() -> None:
+    repo = InMemorySessions()
+    runtime = FakeRuntime()
+    user = make_user()
+    session = CreateSession(repo).execute(user)
+    SendMessage(repo, runtime).execute(user, session.id, "开始", "req-1")
+
+    RecordSessionStatus(repo).execute(user.tenant_id, session.id, "idle", run_id="run-0")
+    assert repo.sessions[session.id].run_state == "running"
+    assert repo.sessions[session.id].active_run_id == "run-1"
+
+    RecordSessionStatus(repo).execute(user.tenant_id, session.id, "idle", run_id="run-1")
+    assert repo.sessions[session.id].run_state == "idle"
+    assert repo.sessions[session.id].active_run_id is None
+
+
 def test_resume_marks_session_running_again() -> None:
     repo = InMemorySessions()
     runtime = FakeRuntime()
