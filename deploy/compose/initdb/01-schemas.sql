@@ -1,22 +1,49 @@
-CREATE ROLE control_plane LOGIN PASSWORD 'control_plane';
-CREATE ROLE agent_runtime LOGIN PASSWORD 'agent_runtime';
-CREATE ROLE mcp_compound LOGIN PASSWORD 'mcp_compound';
-CREATE ROLE mcp_knowledge LOGIN PASSWORD 'mcp_knowledge';
-CREATE ROLE mcp_formulation LOGIN PASSWORD 'mcp_formulation';
-CREATE ROLE mcp_templates LOGIN PASSWORD 'mcp_templates';
+-- Role credentials are injected from the environment (see docker-compose.yml / .env.example).
+-- The psql \set lines keep the previous defaults when the variables are not provided.
+\set control_plane_user control_plane
+\getenv control_plane_user CONTROL_PLANE_DB_USER
+\set control_plane_password control_plane
+\getenv control_plane_password CONTROL_PLANE_DB_PASSWORD
+\set agent_runtime_user agent_runtime
+\getenv agent_runtime_user AGENT_RUNTIME_DB_USER
+\set agent_runtime_password agent_runtime
+\getenv agent_runtime_password AGENT_RUNTIME_DB_PASSWORD
+\set mcp_compound_user mcp_compound
+\getenv mcp_compound_user MCP_COMPOUND_DB_USER
+\set mcp_compound_password mcp_compound
+\getenv mcp_compound_password MCP_COMPOUND_DB_PASSWORD
+\set mcp_knowledge_user mcp_knowledge
+\getenv mcp_knowledge_user MCP_KNOWLEDGE_DB_USER
+\set mcp_knowledge_password mcp_knowledge
+\getenv mcp_knowledge_password MCP_KNOWLEDGE_DB_PASSWORD
+\set mcp_formulation_user mcp_formulation
+\getenv mcp_formulation_user MCP_FORMULATION_DB_USER
+\set mcp_formulation_password mcp_formulation
+\getenv mcp_formulation_password MCP_FORMULATION_DB_PASSWORD
+\set mcp_templates_user mcp_templates
+\getenv mcp_templates_user MCP_TEMPLATES_DB_USER
+\set mcp_templates_password mcp_templates
+\getenv mcp_templates_password MCP_TEMPLATES_DB_PASSWORD
+
+CREATE ROLE :"control_plane_user" LOGIN PASSWORD :'control_plane_password';
+CREATE ROLE :"agent_runtime_user" LOGIN PASSWORD :'agent_runtime_password';
+CREATE ROLE :"mcp_compound_user" LOGIN PASSWORD :'mcp_compound_password';
+CREATE ROLE :"mcp_knowledge_user" LOGIN PASSWORD :'mcp_knowledge_password';
+CREATE ROLE :"mcp_formulation_user" LOGIN PASSWORD :'mcp_formulation_password';
+CREATE ROLE :"mcp_templates_user" LOGIN PASSWORD :'mcp_templates_password';
 
 \connect sextans
 
 CREATE EXTENSION IF NOT EXISTS vector;
 
-CREATE SCHEMA identity AUTHORIZATION control_plane;
-CREATE SCHEMA session AUTHORIZATION control_plane;
-CREATE SCHEMA runtime_checkpoint AUTHORIZATION agent_runtime;
-CREATE SCHEMA mcp_compound AUTHORIZATION mcp_compound;
-CREATE SCHEMA mcp_knowledge AUTHORIZATION mcp_knowledge;
-CREATE SCHEMA mcp_formulation AUTHORIZATION mcp_formulation;
-CREATE SCHEMA mcp_templates AUTHORIZATION mcp_templates;
+CREATE SCHEMA identity AUTHORIZATION :"control_plane_user";
+CREATE SCHEMA session AUTHORIZATION :"control_plane_user";
+CREATE SCHEMA runtime_checkpoint AUTHORIZATION :"agent_runtime_user";
+CREATE SCHEMA mcp_compound AUTHORIZATION :"mcp_compound_user";
+CREATE SCHEMA mcp_knowledge AUTHORIZATION :"mcp_knowledge_user";
+CREATE SCHEMA mcp_formulation AUTHORIZATION :"mcp_formulation_user";
+CREATE SCHEMA mcp_templates AUTHORIZATION :"mcp_templates_user";
 
-GRANT CONNECT ON DATABASE sextans TO control_plane, agent_runtime, mcp_compound, mcp_knowledge, mcp_formulation, mcp_templates;
-GRANT CREATE ON DATABASE sextans TO agent_runtime, mcp_compound, mcp_knowledge, mcp_formulation, mcp_templates;
-GRANT USAGE ON SCHEMA public TO control_plane, agent_runtime, mcp_compound, mcp_knowledge, mcp_formulation, mcp_templates;
+GRANT CONNECT ON DATABASE sextans TO :"control_plane_user", :"agent_runtime_user", :"mcp_compound_user", :"mcp_knowledge_user", :"mcp_formulation_user", :"mcp_templates_user";
+GRANT CREATE ON DATABASE sextans TO :"agent_runtime_user", :"mcp_compound_user", :"mcp_knowledge_user", :"mcp_formulation_user", :"mcp_templates_user";
+GRANT USAGE ON SCHEMA public TO :"control_plane_user", :"agent_runtime_user", :"mcp_compound_user", :"mcp_knowledge_user", :"mcp_formulation_user", :"mcp_templates_user";
