@@ -22,6 +22,8 @@ class ScriptedOpenAIServer:
     models: list[str] = field(default_factory=lambda: ["Qwen/Qwen2.5-72B-Instruct"])
     chat_chunks: list[str] = field(default_factory=lambda: ["你", "好"])
     chat_reply: str = "你好"
+    chat_tool_calls: list[dict[str, Any]] = field(default_factory=list)
+    tool_argument_fragments: int = 2
     embedding_dimension: int = 4
     error_status: int | None = None
     error_body: str = "upstream overloaded"
@@ -118,32 +120,75 @@ class ScriptedOpenAIHandler(BaseHTTPRequestHandler):
             return
         self._send_json(404, {"error": {"message": "not found"}})
 
+    def _fragments(self, text: str) -> list[str]:
+        count = max(1, self.state.tool_argument_fragments)
+        size = max(1, len(text) // count)
+        pieces = [text[index : index + size] for index in range(0, len(text), size)]
+        return pieces or [""]
+
+    def _stream_tool_chunks(self, model: str) -> list[str]:
+        lines: list[str] = []
+        for index, call in enumerate(self.state.chat_tool_calls):
+            function = call.get("function") or {}
+            for piece_index, piece in enumerate(self._fragments(function.get("arguments") or "")):
+                delta_call: dict[str, Any] = {
+                    "index": index,
+                    "type": "function",
+                    "function": {"arguments": piece},
+                }
+                if piece_index == 0:
+                    delta_call["id"] = call.get("id") or f"call-{index + 1}"
+                    delta_call["function"]["name"] = function.get("name")
+                chunk = {
+                    "id": "chatcmpl-1",
+                    "object": "chat.completion.chunk",
+                    "model": model,
+                    "choices": [
+                        {"index": 0, "delta": {"tool_calls": [delta_call]}, "finish_reason": None}
+                    ],
+                }
+                lines.append(f"data: {json.dumps(chunk)}\n\n")
+        return lines
+
     def _handle_chat(self, body: dict[str, Any]) -> None:
         if self.state.malformed_chat_body:
             self._send(200, b"not-json", "application/json")
             return
         model = body["model"]
+        has_tool_calls = bool(self.state.chat_tool_calls)
+        finish_reason = "tool_calls" if has_tool_calls else "stop"
         if body.get("stream"):
             lines: list[str] = []
-            for piece in self.state.chat_chunks:
-                chunk = {
-                    "id": "chatcmpl-1",
-                    "object": "chat.completion.chunk",
-                    "model": model,
-                    "choices": [{"index": 0, "delta": {"content": piece}, "finish_reason": None}],
-                }
-                lines.append(f"data: {json.dumps(chunk)}\n\n")
+            if has_tool_calls:
+                lines.extend(self._stream_tool_chunks(model))
+            else:
+                for piece in self.state.chat_chunks:
+                    chunk = {
+                        "id": "chatcmpl-1",
+                        "object": "chat.completion.chunk",
+                        "model": model,
+                        "choices": [
+                            {"index": 0, "delta": {"content": piece}, "finish_reason": None}
+                        ],
+                    }
+                    lines.append(f"data: {json.dumps(chunk)}\n\n")
             final = {
                 "id": "chatcmpl-1",
                 "object": "chat.completion.chunk",
                 "model": model,
-                "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+                "choices": [{"index": 0, "delta": {}, "finish_reason": finish_reason}],
                 "usage": {"prompt_tokens": 3, "completion_tokens": 2},
             }
             lines.append(f"data: {json.dumps(final)}\n\n")
             lines.append("data: [DONE]\n\n")
             self._send(200, "".join(lines).encode("utf-8"), "text/event-stream")
             return
+        content: str | None = self.state.chat_reply
+        if has_tool_calls and not content:
+            content = None
+        message: dict[str, Any] = {"role": "assistant", "content": content}
+        if has_tool_calls:
+            message["tool_calls"] = self.state.chat_tool_calls
         self._send_json(
             200,
             {
@@ -153,8 +198,8 @@ class ScriptedOpenAIHandler(BaseHTTPRequestHandler):
                 "choices": [
                     {
                         "index": 0,
-                        "message": {"role": "assistant", "content": self.state.chat_reply},
-                        "finish_reason": "stop",
+                        "message": message,
+                        "finish_reason": finish_reason,
                     }
                 ],
                 "usage": {"prompt_tokens": 3, "completion_tokens": 2},

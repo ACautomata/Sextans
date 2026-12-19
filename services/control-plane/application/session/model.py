@@ -21,6 +21,7 @@ EVENT_CURSOR_TAIL = "$"
 EVENT_CURSOR_ENTRY_ID = re.compile(r"^\d{1,20}-\d{1,20}$")
 DEFAULT_MAX_SESSION_TITLE_LENGTH = 200
 DEFAULT_MAX_MESSAGE_CONTENT_LENGTH = 10000
+DEFAULT_RUN_LEASE_SECONDS = 300
 
 
 class SessionError(Exception):
@@ -93,6 +94,7 @@ class Session:
     active_run_id: str | None = None
     last_event_id: str | None = None
     read_only: bool = False
+    run_claimed_at: datetime | None = None
 
     def __post_init__(self) -> None:
         if self.run_state not in RUN_STATES:
