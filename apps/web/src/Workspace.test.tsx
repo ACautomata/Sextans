@@ -398,4 +398,106 @@ describe("Workspace reconnect, stop and concurrency", () => {
     expect(await screen.findByText("回复生成超时，请重试")).toBeInTheDocument();
     expect(screen.getByPlaceholderText("描述你的研发目标…")).toBeEnabled();
   });
+
+  it("clears the pending confirmation and unlocks input when resume returns 409", async () => {
+    let emit: ((event: SSEEvent) => void) | null = null;
+    const api = fakeApi({
+      getSession: vi.fn().mockResolvedValue({
+        ...rootSession,
+        run_state: "interrupted",
+        last_event_id: "10-0",
+      }),
+      openEventStream: vi.fn().mockImplementation((_id, onEvent) => {
+        emit = onEvent;
+        return fakeSource();
+      }),
+      resumeInterrupt: vi
+        .fn()
+        .mockRejectedValue(new ApiError(409, "CONFLICT", "interrupt not pending")),
+    } as Partial<ApiClient>);
+    render(<Workspace api={api} user={user} onLogout={vi.fn()} />);
+    expect(await screen.findByPlaceholderText("等待您确认后继续…")).toBeDisabled();
+
+    act(() => {
+      emit?.(
+        sseEvent(
+          "interrupt.requested",
+          {
+            tenant_id: "t1",
+            run_id: "r1",
+            interrupt_id: "gate-1",
+            reviews: [
+              {
+                tool_call_id: "call-1",
+                tool_name: "search_compounds",
+                mcp_server: "compound",
+                input: { query: "成膜添加剂" },
+                reason: "批量检索需您确认",
+              },
+            ],
+          },
+          "11-0",
+        ),
+      );
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "确认" }));
+
+    expect(await screen.findByText("该确认已处理或已失效")).toBeInTheDocument();
+    expect(screen.queryByText("自动审核 · 需您确认")).not.toBeInTheDocument();
+    expect(screen.getByPlaceholderText("描述你的研发目标…")).toBeEnabled();
+  });
+
+  it("reuses the same idempotency key when retrying the same confirmation", async () => {
+    let emit: ((event: SSEEvent) => void) | null = null;
+    const resumeInterrupt = vi
+      .fn()
+      .mockRejectedValueOnce(new ApiError(502, "UPSTREAM_UNAVAILABLE", "down"))
+      .mockResolvedValueOnce({ run_id: "r2" });
+    const api = fakeApi({
+      getSession: vi.fn().mockResolvedValue({
+        ...rootSession,
+        run_state: "interrupted",
+        last_event_id: "10-0",
+      }),
+      openEventStream: vi.fn().mockImplementation((_id, onEvent) => {
+        emit = onEvent;
+        return fakeSource();
+      }),
+      resumeInterrupt,
+    } as Partial<ApiClient>);
+    render(<Workspace api={api} user={user} onLogout={vi.fn()} />);
+    expect(await screen.findByPlaceholderText("等待您确认后继续…")).toBeDisabled();
+
+    act(() => {
+      emit?.(
+        sseEvent(
+          "interrupt.requested",
+          {
+            tenant_id: "t1",
+            run_id: "r1",
+            interrupt_id: "gate-1",
+            reviews: [
+              {
+                tool_call_id: "call-1",
+                tool_name: "search_compounds",
+                mcp_server: "compound",
+                input: { query: "成膜添加剂" },
+                reason: "批量检索需您确认",
+              },
+            ],
+          },
+          "11-0",
+        ),
+      );
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "确认" }));
+    expect(await screen.findByText("提交确认失败，请重试")).toBeInTheDocument();
+
+    fireEvent.click(await screen.findByRole("button", { name: "确认" }));
+    await waitFor(() => expect(resumeInterrupt).toHaveBeenCalledTimes(2));
+    const firstKey = resumeInterrupt.mock.calls[0]?.[3];
+    const secondKey = resumeInterrupt.mock.calls[1]?.[3];
+    expect(firstKey).toBeTruthy();
+    expect(secondKey).toBe(firstKey);
+  });
 });

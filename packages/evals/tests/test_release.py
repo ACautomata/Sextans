@@ -11,18 +11,24 @@ from sextans_evals.adapter.release import ReleasePublisher
 @dataclass
 class FakeCompleted:
     returncode: int = 0
+    stderr: str = ""
 
 
 class FakeRunner:
-    def __init__(self, view_returncode: int = 1) -> None:
+    def __init__(
+        self, view_returncode: int = 1, fail_action: str | None = None
+    ) -> None:
         self.commands: list[list[str]] = []
         self._view_returncode = view_returncode
+        self._fail_action = fail_action
 
     def __call__(self, command: Any) -> FakeCompleted:
         command_list = list(command)
         self.commands.append(command_list)
         if command_list[1:3] == ["release", "view"]:
             return FakeCompleted(returncode=self._view_returncode)
+        if command_list[1:3] == ["release", self._fail_action]:
+            return FakeCompleted(returncode=1, stderr="simulated gh failure")
         return FakeCompleted(returncode=0)
 
 
@@ -67,3 +73,21 @@ def test_release_publisher_reuses_existing_release(tmp_path: Path) -> None:
 def test_release_publisher_requires_report_files(tmp_path: Path) -> None:
     with pytest.raises(FileNotFoundError, match="eval-report.json"):
         ReleasePublisher(runner=FakeRunner()).publish(tmp_path, "evals-empty")
+
+
+def test_release_publisher_raises_when_create_release_fails(tmp_path: Path) -> None:
+    write_reports(tmp_path)
+    runner = FakeRunner(view_returncode=1, fail_action="create")
+    with pytest.raises(RuntimeError, match="release create"):
+        ReleasePublisher(runner=runner).publish(tmp_path, "evals-20261219")
+    assert [command[1:3] for command in runner.commands] == [
+        ["release", "view"],
+        ["release", "create"],
+    ]
+
+
+def test_release_publisher_raises_when_upload_fails(tmp_path: Path) -> None:
+    write_reports(tmp_path)
+    runner = FakeRunner(view_returncode=0, fail_action="upload")
+    with pytest.raises(RuntimeError, match="release upload"):
+        ReleasePublisher(runner=runner).publish(tmp_path, "evals-20261219")

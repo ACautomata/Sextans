@@ -341,10 +341,15 @@ class RunOrchestrator:
             raise HandoffInitializationError("downstream first turn failed")
 
     async def begin_resume(self, request: RuntimeResumeRequest, run_id: str) -> str:
-        """Reserve an idempotency key for a resume; returns the run id that owns it."""
+        """Reserve a resume for an interrupt; returns the run id that owns it."""
         session_id = request.session_id
         session_key = str(session_id)
         existing = await self._idempotency.get(session_key, request.idempotency_key)
+        if existing is not None:
+            return existing.run_id
+        existing = await self._idempotency.get_by_interrupt(
+            session_key, request.interrupt_id
+        )
         if existing is not None:
             return existing.run_id
         config = self._config(session_id)

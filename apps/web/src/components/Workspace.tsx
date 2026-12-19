@@ -66,6 +66,7 @@ export function Workspace({
   const [retrying, setRetrying] = useState(false);
   const sourceRef = useRef<EventSource | null>(null);
   const selectionSeqRef = useRef(0);
+  const interruptKeyRef = useRef<{ interruptId: string; key: string } | null>(null);
 
   const activeSession = sessions.find((session) => session.id === activeId) ?? null;
   const readOnly = isSessionReadOnly(activeSession);
@@ -223,6 +224,12 @@ export function Workspace({
   async function resolveInterrupt(action: InterruptAction, args?: Record<string, unknown>) {
     const pending = stream.pendingInterrupt;
     if (!activeId || !pending || resolving) return;
+    const cached = interruptKeyRef.current;
+    const idempotencyKey =
+      cached && cached.interruptId === pending.interruptId
+        ? cached.key
+        : newIdempotencyKey();
+    interruptKeyRef.current = { interruptId: pending.interruptId, key: idempotencyKey };
     setResolving(true);
     setError(null);
     try {
@@ -230,12 +237,17 @@ export function Workspace({
         activeId,
         pending.interruptId,
         args === undefined ? { action } : { action, args },
-        newIdempotencyKey(),
+        idempotencyKey,
       );
       setStream((current) => ({ ...current, pendingInterrupt: null }));
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
         setError("该确认已处理或已失效");
+        setStream((current) => ({
+          ...current,
+          pendingInterrupt: null,
+          runState: current.runState === "interrupted" ? "idle" : current.runState,
+        }));
       } else {
         setError(apiErrorMessage(err, "提交确认失败，请重试"));
       }
