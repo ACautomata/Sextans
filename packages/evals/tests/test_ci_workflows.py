@@ -243,3 +243,22 @@ def test_claude_workflow_uses_minimal_permissions() -> None:
         "actions": "read",
     }
     assert "id-token" not in permissions
+
+
+def test_claude_workflow_allows_read_only_issue_access() -> None:
+    workflow = load_workflow(CLAUDE_WORKFLOW)
+    action = next(
+        step
+        for step in workflow["jobs"]["claude"]["steps"]
+        if str(step.get("uses", "")).startswith("ACautomata/claude-code-action@")
+    )
+    config = action["with"]
+    claude_args = str(config["claude_args"])
+    for tool in (
+        "Bash(gh issue view:*)",
+        "mcp__github__get_issue",
+        "mcp__github__get_issue_comments",
+        "mcp__github__list_issues",
+    ):
+        assert tool in claude_args
+    assert "allowed_non_write_users" not in config
