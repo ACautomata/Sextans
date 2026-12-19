@@ -176,12 +176,13 @@ async def test_graph_rank_candidates_through_real_properties_mcp_emits_artifact(
     assert completed[2]["status"] == "success"
 
 
-def test_knowledge_mcp_uses_fifteen_second_timeout_default(monkeypatch) -> None:
+def test_knowledge_mcp_timeout_default_covers_fallback_budget(monkeypatch) -> None:
     monkeypatch.setenv("MCP_KNOWLEDGE_URL", "http://knowledge:8004/mcp")
     application = RuntimeApplication()
     registry = application.build_mcp_registry(ToolCatalog.default())
     knowledge = registry._clients["knowledge"]  # noqa: SLF001
-    assert knowledge.config.timeout_seconds == 15.0
+    assert knowledge.config.timeout_seconds == 35.0
+    assert knowledge.call_budget_seconds > knowledge.config.timeout_seconds
 
     settings = Settings.from_env(
         {

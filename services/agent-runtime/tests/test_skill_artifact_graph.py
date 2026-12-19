@@ -216,6 +216,104 @@ async def test_graph_publishes_artifact_card_and_emits_artifact_created_event() 
     )
 
 
+async def test_activated_skills_persist_across_followup_messages() -> None:
+    calls: list[dict[str, Any]] = []
+
+    class ValidateInvoker:
+        async def invoke(self, args: dict[str, Any], context) -> dict[str, Any]:
+            calls.append(args)
+            return {"ok": True, "validated": True}
+
+    args = {"components": [{"name": "碳酸乙烯酯"}]}
+    model = ScriptedToolModel(
+        turns=[
+            tool_call("activate_skill", {"skill_id": "formulation_rules"}, "call-1"),
+            tool_call("deactivate_skill", {"skill_id": "literature_search"}, "call-2"),
+            AIMessage(content="已启用配方规则校验并停用文献检索"),
+            tool_call("validate_formulation", args, "call-3"),
+            AIMessage(content="第二轮校验完成"),
+        ]
+    )
+    writer = FakeEventWriter()
+    graph = ReActGraph(
+        model,
+        tools={"validate_formulation": ValidateInvoker()},
+        checkpointer=InMemorySaver(),
+        skills=SkillRegistry.default(),
+        catalog=ToolCatalog.default(),
+        events=writer,
+    ).compile()
+    orchestrator = RunOrchestrator(graph, writer)
+    request = make_request(["molecule_screening", "literature_search"])
+
+    await orchestrator.run(request, "run-1")
+    followup = request.model_copy(
+        update={
+            "message": RuntimeMessage(
+                id=uuid4(), seq=2, content=[{"type": "text", "text": "继续校验配方"}]
+            ),
+            "request_id": "req-followup",
+            "active_skills": [],
+        }
+    )
+    await orchestrator.run(followup, "run-2")
+
+    assert calls == [args]
+    reviews = [
+        data for _sid, kind, data in writer.events if kind == SSEEventType.REVIEW_DECIDED
+    ]
+    assert [review["decision"] for review in reviews] == ["allow"]
+    snapshot = await graph.aget_state(
+        {"configurable": {"thread_id": str(request.session_id)}}
+    )
+    assert snapshot.values["active_skills"] == [
+        "molecule_screening",
+        "formulation_rules",
+    ]
+
+
+async def test_deactivating_all_skills_persists_empty_selection() -> None:
+    model = ScriptedToolModel(
+        turns=[
+            tool_call("deactivate_skill", {"skill_id": "molecule_screening"}, "call-1"),
+            tool_call("deactivate_skill", {"skill_id": "literature_search"}, "call-2"),
+            AIMessage(content="已停用全部能力"),
+            AIMessage(content="第二轮回复"),
+        ]
+    )
+    graph = ReActGraph(
+        model,
+        tools={},
+        checkpointer=InMemorySaver(),
+        skills=SkillRegistry.default(),
+        catalog=ToolCatalog.default(),
+        events=FakeEventWriter(),
+    ).compile()
+    orchestrator = RunOrchestrator(graph, FakeEventWriter())
+    request = make_request([])
+
+    await orchestrator.run(request, "run-1")
+    snapshot = await graph.aget_state(
+        {"configurable": {"thread_id": str(request.session_id)}}
+    )
+    assert snapshot.values["active_skills"] == []
+
+    followup = request.model_copy(
+        update={
+            "message": RuntimeMessage(
+                id=uuid4(), seq=2, content=[{"type": "text", "text": "继续"}]
+            ),
+            "request_id": "req-followup",
+        }
+    )
+    await orchestrator.run(followup, "run-2")
+
+    snapshot = await graph.aget_state(
+        {"configurable": {"thread_id": str(request.session_id)}}
+    )
+    assert snapshot.values["active_skills"] == []
+
+
 async def test_agent_prompt_discloses_available_skills_and_active_instructions() -> None:
     captured: list[list[Any]] = []
 
