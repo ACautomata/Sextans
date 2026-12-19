@@ -7,6 +7,7 @@
 ## 前置条件
 
 - 已部署的 Sextans 栈（`docker compose up -d` 健康检查通过）。
+- 命令在安装目录（默认 `/opt/sextans/<version>`）下执行；离线包装机安装见 `deploy/README.md`。
 - `pgbackrest-repo` volume 可写；`BACKUP_DIR`（默认 `./backups`）可写。
 - 演练前记录基线数据：至少一个演示账号、一个会话与一条消息（`SEED_DEMO=true` 时可用 `demo` / `demo1234` 登录创建）。
 
