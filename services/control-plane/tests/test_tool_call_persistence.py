@@ -235,3 +235,128 @@ def test_tool_call_error_envelope_is_persisted() -> None:
     assert row.error == error
     assert row.output["ok"] is False
     assert audit.entries[0].outcome == "error"
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+@pytest.mark.parametrize("terminal_status", ["success", "error", "timeout"])
+def test_redelivered_tool_started_does_not_reset_finished_tool_call(
+    terminal_status: str,
+) -> None:
+    session = make_session()
+    consumer, redis, audit = make_consumer(session)
+    stream = f"session:{session.id}:events"
+    error = (
+        {"code": "TOOL_FAILED", "message": "执行失败", "retryable": False, "details": {}}
+        if terminal_status != "success"
+        else None
+    )
+    started_event = make_event(
+        session, SSEEventType.TOOL_CALL_STARTED, started_data(session), "e1"
+    ).model_dump_json()
+    redis.add(stream, "1-0", {"event": started_event})
+    redis.add(
+        stream,
+        "2-0",
+        {
+            "event": make_event(
+                session,
+                SSEEventType.TOOL_CALL_COMPLETED,
+                completed_data(
+                    session,
+                    status=terminal_status,
+                    output={"ok": terminal_status == "success"},
+                    error=error,
+                    duration_ms=11,
+                ),
+                "e2",
+            ).model_dump_json()
+        },
+    )
+    redis.add(stream, "3-0", {"event": started_event})
+
+    assert consumer.poll_once(block_ms=0) == 3
+
+    row = ToolCallRow.objects.using("session").get(session_id=session.id, tool_call_id="call-1")
+    assert row.status == terminal_status
+    assert row.output == {"ok": terminal_status == "success"}
+    assert row.error == error
+    assert row.duration_ms == 11
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_redelivered_review_decided_does_not_reset_finished_tool_call() -> None:
+    session = make_session()
+    consumer, redis, audit = make_consumer(session)
+    stream = f"session:{session.id}:events"
+    review = {
+        "tenant_id": str(session.tenant_id),
+        "tool_call_id": "call-1",
+        "tool_name": "search_compounds",
+        "mcp_server": "compound",
+        "input": {"query": "碳酸乙烯酯"},
+        "decision": "escalate",
+        "reason": "需人工确认",
+        "rule": "classifier",
+        "review_mode": "auto",
+    }
+    review_event = make_event(
+        session, SSEEventType.REVIEW_DECIDED, review, "e-review"
+    ).model_dump_json()
+    redis.add(stream, "1-0", {"event": review_event})
+    redis.add(
+        stream,
+        "2-0",
+        {
+            "event": make_event(
+                session, SSEEventType.TOOL_CALL_STARTED, started_data(session), "e1"
+            ).model_dump_json()
+        },
+    )
+    redis.add(
+        stream,
+        "3-0",
+        {
+            "event": make_event(
+                session, SSEEventType.TOOL_CALL_COMPLETED, completed_data(session), "e2"
+            ).model_dump_json()
+        },
+    )
+    redis.add(stream, "4-0", {"event": review_event})
+
+    assert consumer.poll_once(block_ms=0) == 4
+
+    row = ToolCallRow.objects.using("session").get(session_id=session.id, tool_call_id="call-1")
+    assert row.status == "success"
+    assert row.output["ok"] is True
+    assert row.duration_ms == 37
+    assert row.review_result == "allow"
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_redelivered_review_denied_is_idempotent() -> None:
+    session = make_session()
+    consumer, redis, audit = make_consumer(session)
+    stream = f"session:{session.id}:events"
+    review = {
+        "tenant_id": str(session.tenant_id),
+        "tool_call_id": "call-1",
+        "tool_name": "search_compounds",
+        "mcp_server": "compound",
+        "input": {"query": "碳酸乙烯酯"},
+        "decision": "deny",
+        "reason": "超出任务范围",
+        "rule": "classifier",
+        "review_mode": "auto",
+    }
+    review_event = make_event(
+        session, SSEEventType.REVIEW_DECIDED, review, "e-review"
+    ).model_dump_json()
+    redis.add(stream, "1-0", {"event": review_event})
+    redis.add(stream, "2-0", {"event": review_event})
+
+    assert consumer.poll_once(block_ms=0) == 2
+
+    row = ToolCallRow.objects.using("session").get(session_id=session.id, tool_call_id="call-1")
+    assert row.status == "error"
+    assert row.review_result == "deny"
+    assert row.error == {"code": "REVIEW_DENIED", "message": "超出任务范围"}
