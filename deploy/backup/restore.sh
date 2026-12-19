@@ -66,7 +66,7 @@ else
     --log-level-console=info restore
 fi
 run docker compose -f "${COMPOSE_FILE}" start postgres
-run bash -c "until docker compose -f '${COMPOSE_FILE}' exec -T postgres pg_isready -U postgres -d sextans >/dev/null 2>&1; do sleep 2; done"
+run bash -c "until docker compose -f '${COMPOSE_FILE}' exec -T postgres sh -c 'pg_isready -U \$POSTGRES_USER -d \$POSTGRES_DB' >/dev/null 2>&1; do sleep 2; done"
 run env BACKUP_DIR="${BACKUP_DIR}" docker compose -f "${COMPOSE_FILE}" \
   --profile backup run --rm minio-restore
 run docker compose -f "${COMPOSE_FILE}" up -d --no-build
