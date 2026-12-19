@@ -77,6 +77,24 @@ async def test_normal_run_emits_idle_status_and_completed_message() -> None:
     assert writer.of_type(SSEEventType.RUN_COMPLETED)[0]["status"] == RunStatus.COMPLETED.value
 
 
+async def test_completed_message_is_emitted_before_idle_status() -> None:
+    writer = FakeEventWriter()
+    graph = ReActGraph(ScriptedChatModel(delay_seconds=0), checkpointer=InMemorySaver()).compile()
+    orchestrator = RunOrchestrator(graph, writer)
+    request = make_request()
+
+    await orchestrator.run(request, "run-1")
+
+    persisted = [
+        kind
+        for _sid, kind, _data in writer.events
+        if kind in (SSEEventType.MESSAGE_COMPLETED, SSEEventType.SESSION_STATUS)
+    ]
+    assert persisted[-2:] == [SSEEventType.MESSAGE_COMPLETED, SSEEventType.SESSION_STATUS]
+    assert writer.of_type(SSEEventType.SESSION_STATUS)[-1]["status"] == RunState.IDLE.value
+    assert writer.events[-1][1] == SSEEventType.RUN_COMPLETED
+
+
 async def test_cancel_persists_partial_output_as_cancelled_message() -> None:
     writer = FakeEventWriter()
     model = ScriptedChatModel(delay_seconds=0.02, chunk_size=2)
