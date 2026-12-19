@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
+from dataclasses import dataclass, field
 from typing import Any
 from uuid import uuid4
 
@@ -10,6 +12,7 @@ from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResu
 from langgraph.checkpoint.memory import InMemorySaver
 from runtime_app.graph import ReActGraph
 from runtime_app.llm import ScriptedChatModel, ScriptedToolModel
+from runtime_app.mcp.client import McpServerConfig, McpTool, McpToolClient
 from runtime_app.runner import RunOrchestrator
 from runtime_app.skills.catalog import ToolCatalog
 from runtime_app.skills.registry import SkillRegistry
@@ -245,3 +248,103 @@ async def test_tools_node_executes_parallel_tool_calls_concurrently() -> None:
     tool_messages = [m for m in snapshot.values["messages"] if m.type == "tool"]
     assert [m.tool_call_id for m in tool_messages] == ["call-a", "call-b"]
     assert [json.loads(m.content)["tool"] for m in tool_messages] == ["a", "b"]
+
+
+@dataclass
+class FakeStructuredResult:
+    structured_content: dict[str, Any]
+    is_error: bool = False
+    content: list[Any] = field(default_factory=list)
+
+
+class DelayedMcpClient:
+    """Stands in for fastmcp.Client with a configurable response delay."""
+
+    def __init__(self, delay: float, result: FakeStructuredResult) -> None:
+        self._delay = delay
+        self._result = result
+
+    async def __aenter__(self) -> DelayedMcpClient:
+        return self
+
+    async def __aexit__(self, *exc: object) -> bool:
+        return False
+
+    async def call_tool_mcp(self, name: str, arguments: dict[str, Any]) -> FakeStructuredResult:
+        await asyncio.sleep(self._delay)
+        return self._result
+
+
+class DelayedMcpFactory:
+    def __init__(self, delay: float, result: FakeStructuredResult) -> None:
+        self._delay = delay
+        self._result = result
+
+    def __call__(self, server: McpServerConfig, token: str) -> DelayedMcpClient:
+        return DelayedMcpClient(self._delay, self._result)
+
+
+class McpToolFixture:
+    """Builds a timed McpTool wired to a delayed fake MCP transport."""
+
+    def __init__(
+        self,
+        factory: DelayedMcpFactory,
+        timeout_seconds: float,
+        max_retries: int = 0,
+    ) -> None:
+        client = McpToolClient(
+            McpServerConfig(
+                name="compound",
+                url="http://compound.local/mcp",
+                scope="mcp:compound",
+                timeout_seconds=timeout_seconds,
+                max_retries=max_retries,
+                retry_backoff_seconds=0.0,
+            ),
+            "test-internal-jwt-secret-for-runtime-mcp",
+            client_factory=factory,
+        )
+        self.tool = McpTool(client, "search_compounds")
+
+
+async def test_mcp_tool_budget_overrides_generic_graph_tool_timeout() -> None:
+    payload = {"ok": True, "items": [{"compound_id": "c1"}], "total": 1}
+    factory = DelayedMcpFactory(0.08, FakeStructuredResult(structured_content=payload))
+    tool = McpToolFixture(factory, timeout_seconds=0.5).tool
+    writer = FakeEventWriter()
+    graph = ReActGraph(
+        InvokingToolModel(delay_seconds=0),
+        tools={"search_compounds": tool},
+        checkpointer=InMemorySaver(),
+        events=writer,
+        tool_timeout_seconds=0.02,
+    ).compile()
+
+    await RunOrchestrator(graph, writer).run(make_request(), "run-budget")
+
+    completed = next(e for e in writer.events if e[1] == SSEEventType.TOOL_CALL_COMPLETED)[2]
+    assert completed["status"] == "success"
+    assert completed["output"] == payload
+
+
+async def test_mcp_client_timeout_is_reported_as_tool_timeout_status() -> None:
+    factory = DelayedMcpFactory(1.0, FakeStructuredResult(structured_content={"ok": True}))
+    tool = McpToolFixture(factory, timeout_seconds=0.03).tool
+    writer = FakeEventWriter()
+    graph = ReActGraph(
+        InvokingToolModel(delay_seconds=0),
+        tools={"search_compounds": tool},
+        checkpointer=InMemorySaver(),
+        events=writer,
+    ).compile()
+
+    started = time.monotonic()
+    await RunOrchestrator(graph, writer).run(make_request(), "run-timeout")
+    elapsed = time.monotonic() - started
+
+    completed = next(e for e in writer.events if e[1] == SSEEventType.TOOL_CALL_COMPLETED)[2]
+    assert completed["status"] == "timeout"
+    assert completed["error"]["code"] == "TIMEOUT"
+    assert completed["error"]["retryable"] is True
+    assert elapsed < 0.5

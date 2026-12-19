@@ -54,13 +54,13 @@ class RunOrchestrator:
         events: EventWriter,
         idempotency: IdempotencyStore | None = None,
         skills: SkillRegistry | None = None,
-        llm_timeout_seconds: float = 60.0,
+        run_timeout_seconds: float = 300.0,
     ) -> None:
         self._graph = graph
         self._events = events
         self._idempotency = idempotency or InMemoryIdempotencyStore()
         self._skills = skills or SkillRegistry.default()
-        self._llm_timeout_seconds = llm_timeout_seconds
+        self._run_timeout_seconds = run_timeout_seconds
 
     @staticmethod
     def _text_of(content: Any) -> str:
@@ -231,7 +231,7 @@ class RunOrchestrator:
         try:
             await asyncio.wait_for(
                 self._stream(graph_input, config, session_id, run_id, reply),
-                timeout=self._llm_timeout_seconds,
+                timeout=self._run_timeout_seconds,
             )
             await self._finish(session_id, tenant_id, run_id, reply.text, config)
             return True

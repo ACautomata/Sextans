@@ -35,8 +35,10 @@ Environment variables (highest precedence) and an optional JSON file pointed to 
 
 Shared settings: `LLM_PROVIDER` (`openai_compatible` or `scripted`), `VLLM_BASE_URL`
 (default `http://localhost:8000/v1`), `MODEL_NAME` (default `Qwen/Qwen2.5-72B-Instruct`), `API_KEY`
-(optional, per-purpose `<PURPOSE>_API_KEY` overrides), `LLM_TIMEOUT_SECONDS`,
-`LLM_CONNECTIVITY_TIMEOUT_SECONDS`, `FAKE_LLM_DELAY_SECONDS`.
+(optional, per-purpose `<PURPOSE>_API_KEY` overrides), `LLM_TIMEOUT_SECONDS`
+(per HTTP request, default 60s), `LLM_CONNECTIVITY_TIMEOUT_SECONDS`,
+`FAKE_LLM_DELAY_SECONDS`. The whole-run time budget is a separate agent-runtime
+setting (`RUN_TIMEOUT_SECONDS`, default 300s) and is not configured here.
 
 When `LLM_PROVIDER` is unset, dev defaults (`ALLOW_DEV_DEFAULTS=true`) select `scripted` so the walking
 skeleton runs without a model server; otherwise the default is `openai_compatible` pointing at the
