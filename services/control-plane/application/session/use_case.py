@@ -26,9 +26,11 @@ from application.session.model import (
     REVIEW_MODES,
     RUN_STATES,
     EventCursor,
+    InterruptNotPending,
     InvalidSessionInput,
     Message,
     Session,
+    SessionBusy,
     SessionForbidden,
     SessionNotFound,
     SessionNotWritable,
@@ -403,24 +405,22 @@ class ResumeInterrupt:
             response=InterruptResponse(action=interrupt_action, args=args),
             request_id=request_id,
         )
-        claimed = False
-        if session.run_state == "interrupted":
+        try:
             self._sessions.claim_run(
                 session.tenant_id, session.id, datetime.now(UTC), from_states=("interrupted",)
             )
-            claimed = True
+        except SessionBusy as exc:
+            raise InterruptNotPending(interrupt_id) from exc
         try:
             run_id = self._runtime.resume(request, idempotency_key)
         except Exception:
-            if claimed:
-                self._sessions.set_run_state(
-                    session.tenant_id, session.id, "interrupted", datetime.now(UTC)
-                )
-            raise
-        if claimed or session.run_state == "running":
-            self._sessions.set_active_run(
-                session.tenant_id, session.id, run_id, datetime.now(UTC)
+            self._sessions.set_run_state(
+                session.tenant_id, session.id, "interrupted", datetime.now(UTC)
             )
+            raise
+        self._sessions.set_active_run(
+            session.tenant_id, session.id, run_id, datetime.now(UTC)
+        )
         if self._audit is not None:
             self._audit.record(
                 tenant_id=user.tenant_id,

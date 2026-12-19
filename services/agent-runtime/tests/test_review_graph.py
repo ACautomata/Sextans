@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any
 from uuid import uuid4
@@ -411,3 +412,32 @@ async def test_tool_failure_is_reported_and_agent_continues() -> None:
     assert completed["error"]["code"] == "UPSTREAM_UNAVAILABLE"
     completed = events.of_type(SSEEventType.MESSAGE_COMPLETED)[0]
     assert completed["content"][0]["text"] == "已完成查询并整理结果"
+
+
+async def test_concurrent_resume_with_different_keys_executes_once() -> None:
+    calls: list[dict] = []
+
+    def search(args: dict) -> dict:
+        calls.append(args)
+        return {"ok": True}
+
+    classifier = ScriptedReviewClassifier(
+        {"search_compounds": ClassifierVerdict(ReviewDecision.ESCALATE, "需您确认")}
+    )
+    graph, events, orchestrator = build(
+        tool_call_model(), {"search_compounds": search}, classifier=classifier
+    )
+    request = make_request()
+    await orchestrator.run(request, "run-20")
+    interrupt_id = events.of_type(SSEEventType.INTERRUPT_REQUESTED)[0]["interrupt_id"]
+
+    first, second = await asyncio.gather(
+        orchestrator.resume(make_resume(request, interrupt_id, key="idem-a"), "run-21"),
+        orchestrator.resume(make_resume(request, interrupt_id, key="idem-b"), "run-22"),
+    )
+
+    assert first == second
+    assert first in {"run-21", "run-22"}
+    assert calls == [{"query": "成膜添加剂", "top_k": 5}]
+    assert len(events.of_type(SSEEventType.INTERRUPT_RESOLVED)) == 1
+    assert len(events.of_type(SSEEventType.MESSAGE_COMPLETED)) == 1

@@ -258,6 +258,11 @@ def test_resume_interrupt_api_records_human_decision_and_actor() -> None:
     member = create_user("member", tenant)
     admin = create_user("admin", tenant)
     session = create_session(member)
+    repo = DjangoSessionRepository()
+    now = datetime.now(UTC)
+    repo.claim_run(member.tenant_id, session.id, now)
+    repo.set_active_run(member.tenant_id, session.id, "run-1", now)
+    repo.set_run_state(member.tenant_id, session.id, "interrupted", now)
     client = Client()
     login_client(client, member)
 

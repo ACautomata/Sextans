@@ -342,6 +342,7 @@ def test_resume_interrupt_forwards_idempotency_key_and_response() -> None:
     runtime = FakeRuntime()
     user = make_user()
     session = CreateSession(repo).execute(user)
+    repo.sessions[session.id] = Session(**{**session.__dict__, "run_state": "interrupted"})
     run_id = ResumeInterrupt(repo, runtime).execute(
         user,
         session.id,
@@ -398,6 +399,7 @@ def test_resume_interrupt_audits_human_decision_with_actor(
     runtime = FakeRuntime()
     user = make_user()
     session = CreateSession(repo).execute(user)
+    repo.sessions[session.id] = Session(**{**session.__dict__, "run_state": "interrupted"})
     audit = FakeAudit()
 
     ResumeInterrupt(repo, runtime, audit=audit).execute(
@@ -431,6 +433,7 @@ def test_resume_interrupt_does_not_audit_when_runtime_resume_fails() -> None:
     runtime.resume = fail_resume
     user = make_user()
     session = CreateSession(repo).execute(user)
+    repo.sessions[session.id] = Session(**{**session.__dict__, "run_state": "interrupted"})
     audit = FakeAudit()
 
     with pytest.raises(RuntimeError):
