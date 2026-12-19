@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Coroutine
+from collections.abc import Callable, Coroutine
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Any
@@ -59,15 +59,20 @@ logger = logging.getLogger(__name__)
 class RuntimeApplication:
     """Owns the agent runtime's resources, routes, and request lifecycle."""
 
+    SCOPE_RUN = "runtime:run"
+    SCOPE_RESUME = "runtime:resume"
+    SCOPE_CANCEL = "runtime:cancel"
+    SCOPE_HANDOFF_DRAFT = "runtime:handoff_draft"
+
     def __init__(self, settings: Settings | None = None) -> None:
         self._settings = settings or Settings.from_env()
         self._verifiers = {
             scope: InternalTokenVerifier(self._settings.internal_jwt_secret, scope)
             for scope in (
-                "runtime:run",
-                "runtime:resume",
-                "runtime:cancel",
-                "runtime:handoff_draft",
+                self.SCOPE_RUN,
+                self.SCOPE_RESUME,
+                self.SCOPE_CANCEL,
+                self.SCOPE_HANDOFF_DRAFT,
             )
         }
         self._pool: AsyncConnectionPool | None = None
@@ -235,14 +240,15 @@ class RuntimeApplication:
         try:
             orphans = await self._runs.startup()
         except Exception:
-            logger.warning("failed to reconcile inflight runs on startup", exc_info=True)
+            logger.warning("failed to reconcile inflight runs", exc_info=True)
             return
         for orphan in orphans:
             with LogContext.bound(
                 tenant_id=orphan.tenant_id, session_id=orphan.session_id
             ):
                 logger.warning(
-                    "reconciling orphaned run %s after runtime restart", orphan.run_id
+                    "reconciling orphaned run %s after runtime restart or instance failure",
+                    orphan.run_id,
                 )
                 await self._report_run_failure(
                     orphan.session_id,
@@ -250,6 +256,12 @@ class RuntimeApplication:
                     orphan.run_id,
                     message="服务重启导致运行中断，请重试",
                 )
+
+    async def _reconcile_inflight_loop(self) -> None:
+        interval = self._settings.inflight_reconcile_interval_seconds
+        while True:
+            await asyncio.sleep(interval)
+            await self.reconcile_inflight_runs()
 
     async def _report_run_failure(
         self,
@@ -344,16 +356,22 @@ class RuntimeApplication:
             group=self._settings.handoff_consumer_group,
             claim_idle_ms=self._settings.handoff_claim_idle_ms,
         )
-        self._runs.attach_inflight(RedisInflightRunStore(self._settings.redis_url))
+        self._runs = RunRegistry(
+            max_concurrent_runs=self._settings.max_concurrent_runs,
+            inflight=RedisInflightRunStore(self._settings.redis_url),
+        )
         await self.reconcile_inflight_runs()
         handoff_task = (
             asyncio.create_task(self._handoff_consumer.run_forever())
             if self._settings.handoff_consumer_enabled
             else None
         )
+        reconcile_task = asyncio.create_task(self._reconcile_inflight_loop())
         try:
             yield
         finally:
+            reconcile_task.cancel()
+            await asyncio.gather(reconcile_task, return_exceptions=True)
             if handoff_task is not None:
                 handoff_task.cancel()
                 await asyncio.gather(handoff_task, return_exceptions=True)
@@ -443,35 +461,45 @@ class RuntimeApplication:
             status_code=200 if healthy else 503,
         )
 
+    async def _launch_run(
+        self,
+        session_id: str,
+        tenant_id: str,
+        run_id: str,
+        coro_factory: Callable[[], Coroutine[Any, Any, None]],
+    ) -> None:
+        try:
+            await self._runs.start(session_id, run_id, coro_factory, tenant_id=tenant_id)
+        except RunCapacityExceeded as exc:
+            raise HTTPException(status_code=429, detail="too many concurrent runs") from exc
+
     async def start_run(
         self,
         session_id: str,
         payload: RuntimeRunRequest,
         authorization: Annotated[str | None, Header()] = None,
     ) -> RunAccepted:
-        claims = self.verify_token("runtime:run", authorization)
+        claims = self.verify_token(self.SCOPE_RUN, authorization)
         if str(payload.session_id) != session_id:
             raise HTTPException(status_code=400, detail="session_id mismatch")
         if claims.get("tenant_id") != str(payload.tenant_id):
             raise HTTPException(status_code=403, detail="tenant mismatch")
-        if self._orchestrator is None:
+        orchestrator = self._orchestrator
+        if orchestrator is None:
             raise HTTPException(status_code=503, detail="runtime not ready")
-        try:
-            self._runs.ensure_capacity()
-        except RunCapacityExceeded as exc:
-            raise HTTPException(status_code=429, detail="too many concurrent runs") from exc
         run_id = str(Uuid7.new())
-        with LogContext.bound(tenant_id=str(payload.tenant_id), session_id=session_id):
-            self._runs.start(
+        tenant_id = str(payload.tenant_id)
+        with LogContext.bound(tenant_id=tenant_id, session_id=session_id):
+            await self._launch_run(
                 session_id,
+                tenant_id,
                 run_id,
-                self._guarded_run(
+                lambda: self._guarded_run(
                     session_id,
-                    str(payload.tenant_id),
+                    tenant_id,
                     run_id,
-                    self._orchestrator.run(payload, run_id),
+                    orchestrator.run(payload, run_id),
                 ),
-                tenant_id=str(payload.tenant_id),
             )
         return RunAccepted(run_id=run_id)
 
@@ -482,7 +510,7 @@ class RuntimeApplication:
         idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")],
         authorization: Annotated[str | None, Header()] = None,
     ) -> RunAccepted:
-        claims = self.verify_token("runtime:resume", authorization)
+        claims = self.verify_token(self.SCOPE_RESUME, authorization)
         if str(payload.session_id) != session_id:
             raise HTTPException(status_code=400, detail="session_id mismatch")
         if claims.get("tenant_id") != str(payload.tenant_id):
@@ -491,37 +519,32 @@ class RuntimeApplication:
             raise HTTPException(status_code=400, detail="Idempotency-Key header is required")
         if idempotency_key != payload.idempotency_key:
             raise HTTPException(status_code=400, detail="Idempotency-Key mismatch")
-        if self._orchestrator is None:
+        orchestrator = self._orchestrator
+        if orchestrator is None:
             raise HTTPException(status_code=503, detail="runtime not ready")
-        try:
-            self._runs.ensure_capacity()
-        except RunCapacityExceeded as exc:
-            raise HTTPException(status_code=429, detail="too many concurrent runs") from exc
         run_id = str(Uuid7.new())
-        with LogContext.bound(tenant_id=str(payload.tenant_id), session_id=session_id):
+        tenant_id = str(payload.tenant_id)
+        with LogContext.bound(tenant_id=tenant_id, session_id=session_id):
             try:
-                accepted = await self._orchestrator.begin_resume(payload, run_id)
+                accepted = await orchestrator.begin_resume(payload, run_id)
             except InterruptNotPending as exc:
                 raise HTTPException(status_code=409, detail="interrupt not pending") from exc
             if accepted == run_id:
                 try:
-                    self._runs.ensure_capacity()
-                except RunCapacityExceeded as exc:
-                    await self._orchestrator.discard_resume(payload)
-                    raise HTTPException(
-                        status_code=429, detail="too many concurrent runs"
-                    ) from exc
-                self._runs.start(
-                    session_id,
-                    run_id,
-                    self._guarded_run(
+                    await self._launch_run(
                         session_id,
-                        str(payload.tenant_id),
+                        tenant_id,
                         run_id,
-                        self._orchestrator.execute_resume(payload, run_id),
-                    ),
-                    tenant_id=str(payload.tenant_id),
-                )
+                        lambda: self._guarded_run(
+                            session_id,
+                            tenant_id,
+                            run_id,
+                            orchestrator.execute_resume(payload, run_id),
+                        ),
+                    )
+                except HTTPException:
+                    await orchestrator.discard_resume(payload)
+                    raise
         return RunAccepted(run_id=accepted)
 
     async def draft_handoff(
@@ -530,7 +553,7 @@ class RuntimeApplication:
         payload: HandoffDraftRequest,
         authorization: Annotated[str | None, Header()] = None,
     ) -> HandoffDraft:
-        claims = self.verify_token("runtime:handoff_draft", authorization)
+        claims = self.verify_token(self.SCOPE_HANDOFF_DRAFT, authorization)
         if str(payload.session_id) != session_id:
             raise HTTPException(status_code=400, detail="session_id mismatch")
         if claims.get("tenant_id") != str(payload.tenant_id):
@@ -551,7 +574,7 @@ class RuntimeApplication:
         payload: RuntimeCancelRequest,
         authorization: Annotated[str | None, Header()] = None,
     ) -> RunCancelled:
-        claims = self.verify_token("runtime:cancel", authorization)
+        claims = self.verify_token(self.SCOPE_CANCEL, authorization)
         if str(payload.session_id) != session_id:
             raise HTTPException(status_code=400, detail="session_id mismatch")
         if claims.get("tenant_id") != str(payload.tenant_id):

@@ -21,6 +21,7 @@ from runtime_app.review.model import ClassifierVerdict
 from runtime_app.review.policy import ReviewPolicy
 from runtime_app.review.rules import DeterministicReviewRules
 from runtime_app.runner import RunOrchestrator
+from runtime_app.runs import RunRegistry
 from runtime_app.skills.catalog import ToolCatalog
 from runtime_app.skills.registry import SkillRegistry
 from sextans_common import InternalToken
@@ -530,3 +531,53 @@ async def test_cancel_endpoint_rejects_tenant_mismatch_and_wrong_run(monkeypatch
         auth_for(run_request, scope="runtime:cancel"),
     )
     assert result.cancelled is False
+
+
+def test_settings_read_inflight_reconcile_interval() -> None:
+    settings = make_settings(inflight_reconcile_interval_seconds=5)
+    assert settings.inflight_reconcile_interval_seconds == 5.0
+    assert make_settings().inflight_reconcile_interval_seconds == 30.0
+
+
+class RecordingInflightStore:
+    def __init__(self) -> None:
+        self.added: list[tuple[str, str, str]] = []
+        self.removed: list[tuple[str, str]] = []
+
+    async def start(self) -> None:
+        return None
+
+    async def close(self) -> None:
+        return None
+
+    async def add(self, session_id: str, run_id: str, tenant_id: str) -> None:
+        self.added.append((session_id, run_id, tenant_id))
+
+    async def remove(self, session_id: str, run_id: str) -> None:
+        self.removed.append((session_id, run_id))
+
+    async def claim_orphans(self) -> list:
+        return []
+
+
+async def test_start_run_records_inflight_run_before_returning_accepted() -> None:
+    store = RecordingInflightStore()
+    runtime = RuntimeApplication(settings=make_settings())
+    runtime._runs = RunRegistry(inflight=store)
+    orchestrator = BlockingOrchestrator()
+    runtime._orchestrator = orchestrator
+    request = make_run_request()
+
+    accepted = await runtime.start_run(
+        str(request.session_id),
+        request,
+        auth_for(request, secret="injected-secret"),
+    )
+
+    assert store.added == [
+        (str(request.session_id), accepted.run_id, str(request.tenant_id))
+    ]
+    assert store.removed == []
+    orchestrator.release.set()
+    await asyncio.gather(*list(runtime._runs.tasks))
+    assert store.removed == [(str(request.session_id), accepted.run_id)]

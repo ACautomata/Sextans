@@ -101,8 +101,7 @@ async def test_run_registry_tracks_inflight_runs_in_store() -> None:
     async def run() -> None:
         await release.wait()
 
-    task = registry.start("session-1", "run-1", run(), tenant_id="tenant-1")
-    await asyncio.sleep(0)
+    task = await registry.start("session-1", "run-1", run, tenant_id="tenant-1")
     assert store.added == [("session-1", "run-1", "tenant-1")]
 
     release.set()
@@ -137,7 +136,7 @@ async def test_runtime_startup_reconciles_orphaned_run_and_emits_error_event(cap
     )
     runtime = RuntimeApplication(settings=settings)
     runtime._orchestrator = RecordingOrchestrator()
-    runtime._runs.attach_inflight(store)
+    runtime._runs = RunRegistry(inflight=store)
 
     with caplog.at_level(logging.WARNING):
         await runtime.reconcile_inflight_runs()
@@ -153,3 +152,72 @@ async def test_runtime_startup_reconciles_orphaned_run_and_emits_error_event(cap
         )
     ]
     assert any("run-orphan" in record.getMessage() for record in caplog.records)
+
+
+async def test_runtime_periodically_reconciles_orphans_after_startup(caplog) -> None:
+    orphan = InflightRun(
+        session_id=str(uuid4()), run_id="run-late-orphan", tenant_id=str(uuid4())
+    )
+    store = FakeInflightStore()
+    reported: list[tuple[Any, ...]] = []
+
+    class RecordingOrchestrator:
+        async def report_failure(
+            self,
+            session_id: UUID,
+            tenant_id: UUID,
+            run_id: str,
+            code: ErrorCode,
+            message: str,
+        ) -> None:
+            reported.append((session_id, tenant_id, run_id, code, message))
+
+    settings = Settings.from_env(
+        {
+            "INTERNAL_JWT_SECRET": "injected-secret",
+            "ALLOW_DEV_DEFAULTS": "true",
+            "LLM_PROVIDER": "scripted",
+            "INFLIGHT_RECONCILE_INTERVAL_SECONDS": "0.01",
+        }
+    )
+    runtime = RuntimeApplication(settings=settings)
+    runtime._orchestrator = RecordingOrchestrator()
+    runtime._runs = RunRegistry(inflight=store)
+    await runtime.reconcile_inflight_runs()
+    assert reported == []
+
+    # A peer replica dies after this runtime started: its heartbeat expires later.
+    store.orphans.append(orphan)
+    task = asyncio.create_task(runtime._reconcile_inflight_loop())
+    try:
+        for _ in range(200):
+            if reported:
+                break
+            await asyncio.sleep(0.01)
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+    assert reported == [
+        (
+            UUID(orphan.session_id),
+            UUID(orphan.tenant_id),
+            "run-late-orphan",
+            ErrorCode.INTERNAL,
+            "服务重启导致运行中断，请重试",
+        )
+    ]
+    assert store.started is True
+
+
+async def test_redis_inflight_store_start_is_idempotent_and_keeps_one_heartbeat() -> None:
+    redis = FakeRedis()
+    store = RedisInflightRunStore(
+        client=redis, instance_id="instance-1", heartbeat_interval_seconds=0.01
+    )
+    await store.start()
+    first_task = store._heartbeat_task
+    await store.start()
+    assert store._heartbeat_task is first_task
+    await store.close()
+    assert redis.closed is True

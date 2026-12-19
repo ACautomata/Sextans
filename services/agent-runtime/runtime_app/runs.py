@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections.abc import Coroutine
+from collections.abc import Callable, Coroutine
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -70,6 +70,8 @@ class RedisInflightRunStore:
         return f"{self.INSTANCE_KEY_PREFIX}{instance_id or self._instance_id}"
 
     async def start(self) -> None:
+        if self._heartbeat_task is not None and not self._heartbeat_task.done():
+            return
         await self._redis().set(
             self._heartbeat_key(), "1", ex=self._heartbeat_ttl_seconds
         )
@@ -156,12 +158,12 @@ class RunRegistry:
         self._active: dict[str, tuple[str, asyncio.Task[None]]] = {}
         self._max_concurrent_runs = max_concurrent_runs
         self._inflight = inflight
-
-    def attach_inflight(self, inflight: InflightRunStore) -> None:
-        self._inflight = inflight
+        self._reserved: int = 0
 
     def active_count(self) -> int:
-        return sum(1 for _run_id, task in self._active.values() if not task.done())
+        return self._reserved + sum(
+            1 for _run_id, task in self._active.values() if not task.done()
+        )
 
     def ensure_capacity(self) -> None:
         if self.active_count() >= self._max_concurrent_runs:
@@ -169,36 +171,44 @@ class RunRegistry:
                 f"concurrency limit {self._max_concurrent_runs} reached"
             )
 
-    def start(
+    async def start(
         self,
         session_id: str,
         run_id: str,
-        coro: Coroutine[Any, Any, None],
+        coro_factory: Callable[[], Coroutine[Any, Any, None]],
         tenant_id: str = "",
     ) -> asyncio.Task[None]:
         self.ensure_capacity()
-        task = asyncio.create_task(self._tracked(session_id, run_id, tenant_id, coro))
-        self.tasks.add(task)
-        self._active[session_id] = (run_id, task)
-        task.add_done_callback(lambda finished: self._forget(session_id, run_id, finished))
-        return task
+        self._reserved += 1
+        try:
+            await self._record_inflight(session_id, run_id, tenant_id)
+            task = asyncio.create_task(self._tracked(session_id, run_id, coro_factory()))
+            self.tasks.add(task)
+            self._active[session_id] = (run_id, task)
+            task.add_done_callback(lambda finished: self._forget(session_id, run_id, finished))
+            return task
+        finally:
+            self._reserved -= 1
+
+    async def _record_inflight(self, session_id: str, run_id: str, tenant_id: str) -> None:
+        inflight = self._inflight
+        if inflight is None:
+            return
+        try:
+            await inflight.add(session_id, run_id, tenant_id)
+        except Exception:
+            logger.warning("failed to record inflight run %s", run_id, exc_info=True)
 
     async def _tracked(
         self,
         session_id: str,
         run_id: str,
-        tenant_id: str,
         coro: Coroutine[Any, Any, None],
     ) -> None:
-        inflight = self._inflight
-        if inflight is not None:
-            try:
-                await inflight.add(session_id, run_id, tenant_id)
-            except Exception:
-                logger.warning("failed to record inflight run %s", run_id, exc_info=True)
         try:
             await coro
         finally:
+            inflight = self._inflight
             if inflight is not None:
                 try:
                     await inflight.remove(session_id, run_id)
