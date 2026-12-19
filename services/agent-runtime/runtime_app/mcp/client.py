@@ -18,6 +18,7 @@ from runtime_app.tools import ToolContext
 logger = logging.getLogger(__name__)
 
 RETRYABLE_ERROR_CODES = frozenset({MCPErrorCode.TIMEOUT, MCPErrorCode.UPSTREAM_UNAVAILABLE})
+CALL_BUDGET_GRACE_SECONDS = 1.0
 
 
 @dataclass(frozen=True)
@@ -74,6 +75,20 @@ class McpToolClient:
     @property
     def config(self) -> McpServerConfig:
         return self._server
+
+    @property
+    def call_budget_seconds(self) -> float:
+        """Worst-case duration of call_tool including retries, backoff and transport overhead."""
+        server = self._server
+        retries = max(0, server.max_retries)
+        backoff = sum(
+            server.retry_backoff_seconds * (2**attempt) for attempt in range(retries)
+        )
+        return (
+            server.timeout_seconds * (retries + 1)
+            + backoff
+            + CALL_BUDGET_GRACE_SECONDS
+        )
 
     def _token(
         self, tenant_id: str, user_id: str, request_id: str, role: str | None = None
@@ -215,6 +230,10 @@ class McpTool:
         self.name = name
         self.description = description
         self.input_schema = input_schema or {}
+
+    @property
+    def timeout_seconds(self) -> float:
+        return self._client.call_budget_seconds
 
     async def invoke(self, args: dict[str, Any], context: ToolContext) -> dict[str, Any]:
         return await self._client.call_tool(self.name, args, context)

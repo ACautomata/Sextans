@@ -15,6 +15,7 @@ MESSAGE_STATUSES = ("completed", "cancelled")
 RUN_STATES = ("idle", "running", "interrupted")
 REVIEW_MODES = ("auto", "manual")
 TOOL_CALL_STATUSES = ("pending", "success", "error", "timeout")
+TERMINAL_TOOL_CALL_STATUSES = ("success", "error", "timeout")
 REVIEW_RESULTS = ("allow", "escalate", "deny")
 EVENT_CURSOR_TAIL = "$"
 EVENT_CURSOR_ENTRY_ID = re.compile(r"^\d{1,20}-\d{1,20}$")

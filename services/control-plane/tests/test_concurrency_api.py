@@ -4,6 +4,8 @@ import json
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import UTC, datetime, timedelta
 from threading import Barrier, Event, Lock
+from types import SimpleNamespace
+from typing import Any
 from unittest.mock import patch
 from uuid import UUID, uuid4
 
@@ -243,10 +245,10 @@ class FakeRedis:
 
 class FakeAudit:
     def __init__(self) -> None:
-        self.entries: list = []
+        self.entries: list[Any] = []
 
-    def record(self, entry) -> None:
-        self.entries.append(entry)
+    def record(self, **kwargs) -> None:
+        self.entries.append(SimpleNamespace(**kwargs))
 
 
 def make_event(
@@ -395,6 +397,73 @@ def test_consumer_interrupt_requested_status_marks_session_interrupted() -> None
     session_row = SessionRow.objects.using("session").get(id=session.id)
     assert session_row.run_state == "interrupted"
 
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_consumer_ignores_redelivered_status_and_error_from_old_run() -> None:
+    tenant = create_tenant()
+    member = create_user("member", tenant)
+    session = create_session_row(member)
+    repo = DjangoSessionRepository()
+    repo.claim_run(member.tenant_id, session.id, datetime.now(UTC))
+    repo.set_active_run(member.tenant_id, session.id, "run-2", datetime.now(UTC))
+
+    stream = f"session:{session.id}:events"
+    redis = FakeRedis()
+    redis.add(
+        stream,
+        "1700000000000-0",
+        {
+            "event": make_event(
+                SSEEventType.SESSION_STATUS,
+                {"tenant_id": str(member.tenant_id), "run_id": "run-1", "status": "idle"},
+                "evt-old-idle",
+                session_id=session.id,
+            ).model_dump_json()
+        },
+    )
+    redis.add(
+        stream,
+        "1700000000001-0",
+        {
+            "event": make_event(
+                SSEEventType.ERROR,
+                {
+                    "run_id": "run-1",
+                    "tenant_id": str(member.tenant_id),
+                    "code": "TIMEOUT",
+                    "message": "回复生成超时，请重试",
+                },
+                "evt-old-error",
+                session_id=session.id,
+            ).model_dump_json()
+        },
+    )
+    consumer = EventConsumer(
+        group="test-group", client=redis, audit=FakeAudit(), claim_idle_ms=0
+    )
+    assert consumer.poll_once(block_ms=0) == 2
+
+    session_row = SessionRow.objects.using("session").get(id=session.id)
+    assert session_row.run_state == "running"
+    assert session_row.active_run_id == "run-2"
+
+    redis.add(
+        stream,
+        "1700000000002-0",
+        {
+            "event": make_event(
+                SSEEventType.SESSION_STATUS,
+                {"tenant_id": str(member.tenant_id), "run_id": "run-2", "status": "idle"},
+                "evt-new-idle",
+                session_id=session.id,
+            ).model_dump_json()
+        },
+    )
+    assert consumer.poll_once(block_ms=0) == 1
+    session_row.refresh_from_db(using="session")
+    assert session_row.run_state == "idle"
+    assert session_row.active_run_id is None
 
 def test_runtime_gateway_cancel_sends_scope_and_maps_errors() -> None:
     captured: dict = {}

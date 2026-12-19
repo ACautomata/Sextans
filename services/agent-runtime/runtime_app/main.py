@@ -346,7 +346,7 @@ class RuntimeApplication:
             events,
             idempotency=InMemoryIdempotencyStore(),
             skills=skills,
-            llm_timeout_seconds=self._settings.llm_timeout_seconds,
+            run_timeout_seconds=self._settings.run_timeout_seconds,
         )
         self._handoff_runner = HandoffDraftRunner(graph, HandoffDraftGraph(llm).compile(), skills)
         self._handoff_consumer = HandoffConsumer(

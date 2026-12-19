@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import os
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi import HTTPException
@@ -257,6 +257,40 @@ async def test_handoff_event_initializes_thread_with_handoff_state_and_runs_firs
         kind for _sid, kind, _data in events.events if kind == SSEEventType.RUN_COMPLETED
     ]
     assert len(completed) == 1
+
+
+async def test_handoff_suggested_skills_persist_into_followup_messages() -> None:
+    checkpointer = InMemorySaver()
+    model = DraftAwareModel()
+    graph = ReActGraph(model, checkpointer=checkpointer).compile()
+    events = FakeEventWriter()
+    orchestrator = RunOrchestrator(graph, events)
+    consumer = HandoffConsumer(RuntimeHandoffInitializer(graph, orchestrator), events)
+    event = make_event()
+
+    assert await consumer.handle_event("evt-skills", event.model_dump_json()) is True
+    assert event.suggested_skills == ["formulation_screening"]
+
+    followup = RuntimeRunRequest(
+        session_id=UUID(event.to_session_id),
+        tenant_id=UUID(event.tenant_id),
+        user_id=UUID(event.user_id),
+        stage="formulation",
+        message=RuntimeMessage(
+            id=uuid4(), seq=2, content=[{"type": "text", "text": "继续筛选配方"}]
+        ),
+        request_id="req-handoff-followup",
+        active_skills=[],
+    )
+    await orchestrator.run(followup, "run-followup")
+
+    snapshot = await graph.aget_state(
+        {"configurable": {"thread_id": event.to_session_id}}
+    )
+    assert snapshot.values["active_skills"] == ["formulation_screening"]
+    assert snapshot.values["active_skills"] != list(
+        SkillRegistry.default().default_for_stage("formulation")
+    )
 
 
 async def test_initialization_failure_emits_initializing_failed_and_retry_succeeds() -> None:
