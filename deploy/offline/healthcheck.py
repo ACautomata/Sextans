@@ -17,6 +17,7 @@ DEFAULT_SERVICES = [
     "experiment-templates",
     "agent-runtime",
     "control-plane",
+    "control-plane-celery-worker",
     "control-plane-consumer",
     "control-plane-outbox-relay",
     "knowledge-ingest",

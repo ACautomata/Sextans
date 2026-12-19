@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
+import logging
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -41,6 +42,8 @@ from runtime_app.skills.catalog import ToolCatalog
 from runtime_app.skills.prompt import AgentPromptBuilder
 from runtime_app.skills.registry import SkillRegistry
 from runtime_app.tools import TimedToolInvoker, ToolContext, ToolInvoker
+
+logger = logging.getLogger(__name__)
 
 
 class AgentState(TypedDict, total=False):
@@ -479,13 +482,25 @@ class ReActGraph:
                 },
             }
             payload = {"ok": False, "error": error}
-        except Exception as exc:
+        except Exception:
+            logger.exception(
+                "tool %s failed in session %s",
+                decision["tool_name"],
+                state.get("session_id", ""),
+                extra={
+                    "tool_name": decision["tool_name"],
+                    "tool_call_id": decision["tool_call_id"],
+                    "session_id": str(state.get("session_id", "")),
+                    "tenant_id": str(state.get("tenant_id", "")),
+                    "request_id": str(state.get("request_id", "")),
+                },
+            )
             status = ToolCallStatus.ERROR
             error = {
                 "code": "UPSTREAM_UNAVAILABLE",
                 "message": "该服务暂不可用",
                 "retryable": True,
-                "details": {"detail": str(exc)},
+                "details": {"tool": decision["tool_name"]},
             }
             payload = {"ok": False, "error": error}
         published_artifact_id: str | None = None

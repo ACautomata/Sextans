@@ -43,8 +43,8 @@ run() {
   fi
 }
 
-run bash -c "docker compose -f '${COMPOSE_FILE}' exec -T postgres pgbackrest --stanza=sextans info >/dev/null 2>&1 || docker compose -f '${COMPOSE_FILE}' exec -T postgres pgbackrest --stanza=sextans stanza-create"
-run docker compose -f "${COMPOSE_FILE}" exec -T postgres pgbackrest \
+run bash -c "docker compose -f '${COMPOSE_FILE}' exec -T -u postgres postgres pgbackrest --stanza=sextans info >/dev/null 2>&1 || docker compose -f '${COMPOSE_FILE}' exec -T -u postgres postgres pgbackrest --stanza=sextans stanza-create"
+run docker compose -f "${COMPOSE_FILE}" exec -T -u postgres postgres pgbackrest \
   --stanza=sextans --type="${BACKUP_TYPE}" --log-level-console=info backup
 run env BACKUP_DIR="${BACKUP_DIR}" docker compose -f "${COMPOSE_FILE}" \
   --profile backup run --rm minio-mirror

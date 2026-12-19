@@ -19,6 +19,7 @@
 | --- | --- | --- | --- |
 | `web` | 80 | `127.0.0.1:8080` | nginx 统一入口（前端 + `/api` 反代） |
 | `control-plane` | 8000 | `127.0.0.1:8000` | Django 控制面（REST + SSE） |
+| `control-plane-celery-worker` | 无 | 内部 | Celery worker（审计留存清理、Outbox 补发） |
 | `agent-runtime` | 8001 | 内部 | FastAPI + LangGraph |
 | `compound-library` | 8002 | 内部 | 化合物库 MCP |
 | `molecule-properties` | 8003 | 内部 | 物性数据库 MCP（无状态） |
@@ -50,6 +51,18 @@ CSRF_TRUSTED_ORIGINS=https://sextans.example.com
 - 客户端 IP 只信任 `TRUSTED_PROXY_CIDRS`（逗号分隔 CIDR，默认留空=只看 `REMOTE_ADDR`）中的代理设置的 `X-Forwarded-For` / `X-Real-IP`；内置 nginx 会以 `$remote_addr` 覆盖 `X-Forwarded-For`，客户端自带的伪造值不会透传。compose 默认将网络固定为 `172.28.0.0/24` 并据此配置控制面的 `TRUSTED_PROXY_CIDRS`。
 - 对外提供 HTTPS 时同时开启 `SESSION_COOKIE_SECURE` 并把实际访问来源写入 `CSRF_TRUSTED_ORIGINS`。
 - 输入长度上限通过 `MAX_SESSION_TITLE_LENGTH`（默认 200）与 `MAX_MESSAGE_CONTENT_LENGTH`（默认 10000）配置，超限请求返回 `400 INVALID_INPUT` 错误信封。
+
+## 凭据与 .env 配置
+
+以下凭据统一在 `.env` 中配置，并由 compose 透传到所有相关服务（无需修改 `docker-compose.yml`）：
+
+- **OIDC**：`OIDC_ISSUER`、`OIDC_CLIENT_ID`、`OIDC_CLIENT_SECRET`、`OIDC_REDIRECT_URI`、`OIDC_SCOPES`、`OIDC_PROVIDER_NAME`、`OIDC_POST_LOGIN_REDIRECT`、`OIDC_HTTP_TIMEOUT` 透传给 `control-plane`；全部留空时禁用 OIDC，仅使用本地账号。
+- **MinIO**：`MINIO_ACCESS_KEY` / `MINIO_SECRET_KEY` 同时用于 `minio` 根用户、`minio-init` bucket 初始化、`minio-mirror` / `minio-restore` 备份镜像，以及 `control-plane`、`knowledge`、`knowledge-ingest` 的读写。非开发部署请替换默认的 `minioadmin`（用户名至少 3 字符、密码至少 8 字符）。
+- **PostgreSQL**：
+  - `POSTGRES_USER` / `POSTGRES_PASSWORD`：数据库超级用户（也通过 `PGBACKREST_PG1_USER` 传给 pgBackRest，`restore.sh` 使用容器内环境探测就绪）。
+  - 各业务角色：`CONTROL_PLANE_DB_USER` / `CONTROL_PLANE_DB_PASSWORD`、`AGENT_RUNTIME_DB_USER` / `AGENT_RUNTIME_DB_PASSWORD`、`MCP_COMPOUND_DB_USER` / `MCP_COMPOUND_DB_PASSWORD`、`MCP_KNOWLEDGE_DB_USER` / `MCP_KNOWLEDGE_DB_PASSWORD`、`MCP_FORMULATION_DB_USER` / `MCP_FORMULATION_DB_PASSWORD`、`MCP_TEMPLATES_DB_USER` / `MCP_TEMPLATES_DB_PASSWORD`，分别注入 `initdb/01-schemas.sql` 的角色创建与各服务的 `DATABASE_URL` / `POSTGRES_*` 环境变量。
+  - 这些凭据只在 `pgdata` 卷**首次初始化**时由 `initdb` 写入数据库；对已有数据卷修改 `.env` 不会自动更新角色口令，需要重建卷或手动执行 `ALTER ROLE ... PASSWORD`。
+  - 若业务角色口令包含 `@`、`:`、`/` 等 URL 保留字符，请在 `DATABASE_URL` 中做 URL 编码（如 `@` 写作 `%40`）；`control-plane` 通过独立的 `POSTGRES_PASSWORD` 连接，不受影响。
 
 ## 健康检查、指标与日志
 
@@ -110,7 +123,7 @@ sudo ./deploy/offline/install.sh --package sextans-offline-0.1.0.tar.gz
 - 包内的 `docker-compose.yml` 与 `deploy/` 保留在安装目录中，compose 的相对 bind mount（`deploy/compose/initdb`、`deploy/backup/pgbackrest.conf`、`deploy/monitoring/*`）在容器重建与宿主机重启后仍然存在，pgBackRest WAL 归档可继续工作。不要删除安装目录。
 - `<install-dir>/.env` 是稳定的配置文件：首次安装时从 `.env.example` 生成；重复安装到同一目录时保留已有配置值，只把 `SEXTANS_VERSION` 更新为当前版本。后续的 `docker compose`、备份/恢复与升级脚本请在安装目录下执行（`cd /opt/sextans/<version>`）。
 
-非开发部署请在 `<install-dir>/.env` 中设置 `DJANGO_DEBUG=false`、`ALLOW_DEV_DEFAULTS=false`、真实的 `DJANGO_SECRET_KEY`、`INTERNAL_JWT_SECRET`，并关闭 `SEED_DEMO`。
+非开发部署请在 `<install-dir>/.env` 中设置 `DJANGO_DEBUG=false`、`ALLOW_DEV_DEFAULTS=false`、真实的 `DJANGO_SECRET_KEY`、`INTERNAL_JWT_SECRET`，并关闭 `SEED_DEMO`；同时替换默认的 PostgreSQL 与 MinIO 凭据（见上文「凭据与 .env 配置」）。
 
 ## 备份与恢复
 
@@ -132,6 +145,8 @@ sudo ./deploy/offline/install.sh --package sextans-offline-0.1.0.tar.gz
 # 时间点恢复（PITR）
 ./deploy/backup/restore.sh --target-time "2026-12-19 08:30:00+00"
 ```
+
+`restore.sh` 在停止任何服务前先校验目标时间格式与 pgBackRest 备份（`restore_validation.py`）；随后停止全部应用服务（含 `control-plane-celery-worker`）、PostgreSQL 与 Redis，把 `pgdata` 与 Redis 数据快照到 `BACKUP_DIR/snapshots/<时间戳>`，执行 `pgbackrest --delta restore`，等待 PostgreSQL 就绪（有超时）后清空 Redis 中的过期 Streams/队列状态并恢复 MinIO，再重启全栈并等待健康检查。若恢复失败、PostgreSQL/Redis 未在超时内就绪、MinIO 恢复或健康检查失败，会从快照恢复 `pgdata` 与 Redis 并重启原栈。`backup.sh` 与 WAL 归档均以 `postgres` 用户运行 `pgbackrest`，避免备份仓库目录属主冲突。
 
 恢复演练步骤与验收标准见 [`deploy/backup/restore-drill.md`](backup/restore-drill.md)。不内置异地备份，客户可将 `BACKUP_DIR` 与 `pgbackrest-repo` 同步到指定存储。
 
