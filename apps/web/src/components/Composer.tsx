@@ -52,6 +52,7 @@ export function Composer({
           disabled={locked}
           onKeyDown={(event) => {
             if (event.key === "Enter" && !event.shiftKey) {
+              if (event.nativeEvent.isComposing || event.keyCode === 229) return;
               event.preventDefault();
               event.currentTarget.form?.requestSubmit();
             }

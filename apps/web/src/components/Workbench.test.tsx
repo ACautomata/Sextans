@@ -213,4 +213,17 @@ describe("Composer run controls", () => {
     expect(screen.getByPlaceholderText("等待您确认后继续…")).toBeDisabled();
     expect(screen.queryByRole("button", { name: "停止" })).not.toBeInTheDocument();
   });
+
+  it("does not submit on Enter while an IME composition is active", () => {
+    const onSubmit = vi.fn();
+    render(<Composer value="筛选" onChange={vi.fn()} onSubmit={onSubmit} />);
+    const input = screen.getByPlaceholderText("描述你的研发目标…");
+
+    fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+    fireEvent.keyDown(input, { key: "Enter", keyCode: 229 });
+    expect(onSubmit).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onSubmit).toHaveBeenCalledOnce();
+  });
 });
