@@ -63,10 +63,12 @@ async def test_react_graph_streams_deltas_and_persists_checkpoint() -> None:
     await orchestrator.run(request, "run-1")
 
     types = [e[1] for e in writer.events]
-    assert types[-2] == SSEEventType.MESSAGE_COMPLETED
+    assert types[-3] == SSEEventType.MESSAGE_COMPLETED
+    assert types[-2] == SSEEventType.SESSION_STATUS
+    assert writer.events[-2][2]["status"] == "idle"
     assert types[-1] == SSEEventType.RUN_COMPLETED
     assert types.count(SSEEventType.MESSAGE_DELTA) > 1
-    completed = writer.events[-2][2]
+    completed = writer.events[-3][2]
     assert completed["tenant_id"] == str(request.tenant_id)
     assert "测试消息" in completed["content"][0]["text"]
     deltas = "".join(e[2]["delta"] for e in writer.events if e[1] == SSEEventType.MESSAGE_DELTA)
@@ -211,3 +213,8 @@ def test_settings_require_secret_outside_dev(monkeypatch) -> None:
     monkeypatch.delenv("ALLOW_DEV_DEFAULTS", raising=False)
     with pytest.raises(RuntimeError):
         Settings.from_env()
+
+
+def test_react_graph_instance_attributes_stay_within_standard_limit() -> None:
+    graph = ReActGraph(ScriptedChatModel(delay_seconds=0), checkpointer=InMemorySaver())
+    assert len(vars(graph)) <= 10

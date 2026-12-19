@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Protocol
 from uuid import UUID
@@ -17,6 +18,8 @@ DEFAULT_BUDGET_SECONDS = 30.0
 DEFAULT_LOW_CONFIDENCE_THRESHOLD = 0.35
 DEFAULT_DEEP_READ_LIMIT = 5
 DEFAULT_DEEP_READ_BOOST = 0.25
+
+logger = logging.getLogger(__name__)
 
 
 class QueryRewriter(Protocol):
@@ -63,9 +66,18 @@ class AgenticSearchOptions:
 
 
 @dataclass(frozen=True)
+class PassageHit:
+    """A merged passage together with the best raw (pre-deep-read) score seen for it."""
+
+    passage: ScoredPassage
+    raw_score: float
+
+
+@dataclass(frozen=True)
 class AgenticSearchResult:
     passages: list[ScoredPassage]
     timed_out: bool = False
+    low_confidence: bool = False
 
 
 class PassageDeepReader:
@@ -146,9 +158,13 @@ class AgenticSearch:
         initial: Sequence[ScoredPassage],
         started: float,
     ) -> AgenticSearchResult:
-        merged: dict[str, ScoredPassage] = {str(item.chunk.id): item for item in initial}
+        hits: dict[str, PassageHit] = {
+            str(item.chunk.id): PassageHit(passage=item, raw_score=item.score)
+            for item in initial
+        }
         deadline = started + self._options.budget_seconds
         timed_out = False
+        degraded = False
         for round_index in range(self._options.max_rounds):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -160,6 +176,12 @@ class AgenticSearch:
                 )
             except TimeoutError:
                 timed_out = True
+                break
+            except Exception:
+                logger.warning(
+                    "query rewriter failed; returning partial results", exc_info=True
+                )
+                degraded = True
                 break
             if not rewrites:
                 break
@@ -176,7 +198,7 @@ class AgenticSearch:
                 except TimeoutError:
                     timed_out = True
                     break
-                self._merge(merged, found)
+                self._merge(hits, found)
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     timed_out = True
@@ -189,7 +211,7 @@ class AgenticSearch:
                 except TimeoutError:
                     timed_out = True
                     break
-                self._merge(merged, external)
+                self._merge(hits, external)
             if timed_out:
                 break
             remaining = deadline - time.monotonic()
@@ -201,7 +223,9 @@ class AgenticSearch:
                     self._deep_reader.read(
                         tenant_id,
                         role,
-                        self._rank(merged.values(), criteria.top_k),
+                        self._rank(
+                            [hit.passage for hit in hits.values()], criteria.top_k
+                        ),
                         [criteria.query, *rewrites],
                     ),
                     timeout=remaining,
@@ -209,27 +233,58 @@ class AgenticSearch:
             except TimeoutError:
                 timed_out = True
                 break
-            merged = {str(item.chunk.id): item for item in ranked}
-            if ranked and not self._is_low_confidence(ranked):
+            hits = {
+                str(item.chunk.id): PassageHit(
+                    passage=item,
+                    raw_score=(
+                        hits[str(item.chunk.id)].raw_score
+                        if str(item.chunk.id) in hits
+                        else item.score
+                    ),
+                )
+                for item in ranked
+            }
+            if ranked and not self._is_low_confidence(ranked, hits):
                 break
+        final = self._rank([hit.passage for hit in hits.values()], criteria.top_k)
+        low_confidence = (
+            timed_out or degraded or self._is_low_confidence(final, hits)
+        )
         return AgenticSearchResult(
-            passages=self._rank(merged.values(), criteria.top_k), timed_out=timed_out
+            passages=final, timed_out=timed_out, low_confidence=low_confidence
         )
 
     @staticmethod
-    def _merge(merged: dict[str, ScoredPassage], passages: Sequence[ScoredPassage]) -> None:
+    def _merge(hits: dict[str, PassageHit], passages: Sequence[ScoredPassage]) -> None:
         for passage in passages:
             key = str(passage.chunk.id)
-            existing = merged.get(key)
-            if existing is None or passage.score > existing.score:
-                merged[key] = passage
+            existing = hits.get(key)
+            if existing is None:
+                hits[key] = PassageHit(passage=passage, raw_score=passage.score)
+                continue
+            best = (
+                passage if passage.score > existing.passage.score else existing.passage
+            )
+            hits[key] = PassageHit(
+                passage=best,
+                raw_score=max(existing.raw_score, passage.score),
+            )
 
     @staticmethod
     def _rank(passages: Sequence[ScoredPassage], top_k: int) -> list[ScoredPassage]:
         ordered = sorted(passages, key=lambda item: (-item.score, str(item.chunk.id)))
         return ordered[:top_k]
 
-    def _is_low_confidence(self, passages: Sequence[ScoredPassage]) -> bool:
+    def _is_low_confidence(
+        self,
+        passages: Sequence[ScoredPassage],
+        hits: Mapping[str, PassageHit],
+    ) -> bool:
         if not passages:
             return True
-        return passages[0].score < self._options.low_confidence_threshold
+        for passage in passages:
+            hit = hits.get(str(passage.chunk.id))
+            raw_score = hit.raw_score if hit is not None else passage.score
+            if raw_score >= self._options.low_confidence_threshold:
+                return False
+        return True

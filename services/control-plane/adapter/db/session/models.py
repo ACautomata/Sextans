@@ -18,6 +18,7 @@ class Session(models.Model):
     review_mode = models.TextField(default="auto")
     run_state = models.TextField(default="idle")
     active_run_id = models.TextField(null=True, blank=True)
+    run_claimed_at = models.DateTimeField(null=True, blank=True)
     last_event_id = models.TextField(null=True, blank=True)
     depth = models.SmallIntegerField(default=0)
     created_at = models.DateTimeField()
@@ -251,9 +252,9 @@ class HandoffDocument(models.Model):
         ]
         constraints = [
             models.UniqueConstraint(
-                fields=["tenant_id", "idempotency_key"],
+                fields=["tenant_id", "from_session_id", "idempotency_key"],
                 condition=models.Q(idempotency_key__isnull=False),
-                name="handoff_tenant_idempotency_unique",
+                name="handoff_tenant_session_idempotency_unique",
             ),
             models.CheckConstraint(
                 condition=models.Q(status__in=["draft", "confirmed", "failed"]),
@@ -267,6 +268,28 @@ class HandoffDocument(models.Model):
                 condition=models.Q(to_stage__in=["molecule", "formulation", "material"]),
                 name="handoff_to_stage_valid",
             ),
+        ]
+
+
+class InterruptResume(models.Model):
+    """Completed interrupt resume receipt keyed by session + Idempotency-Key."""
+
+    id = models.UUIDField(primary_key=True, default=Uuid7.new, editable=False)
+    tenant_id = models.UUIDField()
+    session = models.ForeignKey(Session, on_delete=models.CASCADE, db_column="session_id")
+    interrupt_id = models.TextField()
+    idempotency_key = models.TextField()
+    run_id = models.TextField()
+    created_at = models.DateTimeField()
+
+    class Meta:
+        app_label = "session_db"
+        db_table = "interrupt_resume"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["session", "idempotency_key"],
+                name="interrupt_resume_session_key_unique",
+            )
         ]
 
 

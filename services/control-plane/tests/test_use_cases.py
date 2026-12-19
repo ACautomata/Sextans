@@ -111,12 +111,26 @@ class InMemorySessions:
         session_id: UUID,
         now: datetime,
         from_states: tuple[str, ...] = ("idle",),
+        stale_before: datetime | None = None,
+        run_id: str | None = None,
     ) -> Session:
-
         session = self.sessions[session_id]
-        if session.run_state not in from_states:
+        stale = (
+            stale_before is not None
+            and session.run_state == "running"
+            and (session.run_claimed_at is None or session.run_claimed_at < stale_before)
+        )
+        if session.run_state not in from_states and not stale:
             raise SessionBusy(session.run_state)
-        updated = Session(**{**session.__dict__, "run_state": "running", "updated_at": now})
+        updated = Session(
+            **{
+                **session.__dict__,
+                "run_state": "running",
+                "active_run_id": run_id,
+                "run_claimed_at": now,
+                "updated_at": now,
+            }
+        )
         self.sessions[session_id] = updated
         return updated
 
@@ -124,8 +138,15 @@ class InMemorySessions:
         self, tenant_id: UUID, session_id: UUID, run_id: str, now: datetime
     ) -> Session:
         session = self.sessions[session_id]
+        if session.run_state != "running":
+            return session
         updated = Session(
-            **{**session.__dict__, "active_run_id": run_id, "updated_at": now}
+            **{
+                **session.__dict__,
+                "active_run_id": run_id,
+                "run_claimed_at": now,
+                "updated_at": now,
+            }
         )
         self.sessions[session_id] = updated
         return updated
@@ -133,23 +154,40 @@ class InMemorySessions:
     def release_run(self, tenant_id: UUID, session_id: UUID, now: datetime) -> Session:
         session = self.sessions[session_id]
         updated = Session(
-            **{**session.__dict__, "run_state": "idle", "active_run_id": None, "updated_at": now}
+            **{
+                **session.__dict__,
+                "run_state": "idle",
+                "active_run_id": None,
+                "run_claimed_at": None,
+                "updated_at": now,
+            }
         )
         self.sessions[session_id] = updated
         return updated
 
     def set_run_state(
-        self, tenant_id: UUID, session_id: UUID, run_state: str, now: datetime
+        self,
+        tenant_id: UUID,
+        session_id: UUID,
+        run_state: str,
+        now: datetime,
+        run_id: str | None = None,
     ) -> Session | None:
         session = self.sessions.get(session_id)
         if session is None:
             return None
-        active = None if run_state == "idle" else session.active_run_id
+        if run_state == "idle":
+            active = None
+        elif run_id is not None:
+            active = run_id
+        else:
+            active = session.active_run_id
         updated = Session(
             **{
                 **session.__dict__,
                 "run_state": run_state,
                 "active_run_id": active,
+                "run_claimed_at": now if run_state == "running" else None,
                 "updated_at": now,
             }
         )

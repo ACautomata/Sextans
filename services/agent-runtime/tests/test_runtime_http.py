@@ -332,6 +332,51 @@ def test_run_endpoint_uses_injected_secret_without_reading_env(monkeypatch) -> N
     assert len(orchestrator.calls) == 1
 
 
+def test_run_endpoint_honors_preallocated_run_id() -> None:
+    runtime = RuntimeApplication(settings=make_settings("injected-secret"))
+    orchestrator = FakeOrchestrator()
+    runtime._orchestrator = orchestrator
+    client = TestClient(runtime.app)
+    request = make_run_request().model_copy(update={"run_id": "run-preallocated"})
+    response = client.post(
+        f"/internal/sessions/{request.session_id}/runs",
+        json=request.model_dump(mode="json"),
+        headers={"Authorization": auth_for(request, secret="injected-secret")},
+    )
+    assert response.status_code == 202
+    assert response.json()["run_id"] == "run-preallocated"
+    assert orchestrator.calls[0][1] == "run-preallocated"
+
+
+async def test_resume_endpoint_honors_preallocated_run_id(monkeypatch) -> None:
+    monkeypatch.setenv("ALLOW_DEV_DEFAULTS", "true")
+    application, orchestrator, events, _calls = build_application()
+    run_request = make_run_request()
+    await orchestrator.run(run_request, "run-1")
+    interrupt_id = next(
+        data["interrupt_id"]
+        for _sid, kind, data in events.events
+        if kind == SSEEventType.INTERRUPT_REQUESTED
+    )
+    payload = make_resume(run_request, interrupt_id, key="idem-allocated").model_copy(
+        update={"run_id": "run-resume-allocated"}
+    )
+
+    accepted = await application.resume_run(
+        str(run_request.session_id),
+        payload,
+        "idem-allocated",
+        auth_for(run_request, scope="runtime:resume"),
+    )
+    await asyncio.gather(*list(application._runs.tasks))
+
+    assert accepted.run_id == "run-resume-allocated"
+    assert events.events[-1][1] in (
+        SSEEventType.RUN_COMPLETED,
+        SSEEventType.MESSAGE_COMPLETED,
+    )
+
+
 def test_run_endpoint_rejects_tenant_mismatch_with_403() -> None:
     runtime = RuntimeApplication(settings=make_settings("injected-secret"))
     runtime._orchestrator = FakeOrchestrator()

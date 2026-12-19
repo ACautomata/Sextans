@@ -18,6 +18,7 @@ from runtime_app.tools import ToolContext
 logger = logging.getLogger(__name__)
 
 RETRYABLE_ERROR_CODES = frozenset({MCPErrorCode.TIMEOUT, MCPErrorCode.UPSTREAM_UNAVAILABLE})
+CALL_BUDGET_GRACE_SECONDS = 1.0
 
 
 @dataclass(frozen=True)
@@ -75,6 +76,20 @@ class McpToolClient:
     def config(self) -> McpServerConfig:
         return self._server
 
+    @property
+    def call_budget_seconds(self) -> float:
+        """Worst-case duration of call_tool including retries, backoff and transport overhead."""
+        server = self._server
+        retries = max(0, server.max_retries)
+        backoff = sum(
+            server.retry_backoff_seconds * (2**attempt) for attempt in range(retries)
+        )
+        return (
+            server.timeout_seconds * (retries + 1)
+            + backoff
+            + CALL_BUDGET_GRACE_SECONDS
+        )
+
     def _token(
         self, tenant_id: str, user_id: str, request_id: str, role: str | None = None
     ) -> str:
@@ -125,13 +140,18 @@ class McpToolClient:
                     result = await client.call_tool_mcp(name, args)
         except TimeoutError:
             return self._error(MCPErrorCode.TIMEOUT, "该服务响应超时，请稍后重试", retryable=True)
-        except Exception as exc:
-            logger.warning("mcp call %s on %s failed: %s", name, self._server.name, exc)
+        except Exception:
+            logger.exception(
+                "mcp call %s on %s failed",
+                name,
+                self._server.name,
+                extra={"tool_name": name, "mcp_server": self._server.name},
+            )
             return self._error(
                 MCPErrorCode.UPSTREAM_UNAVAILABLE,
                 "该服务暂不可用",
                 retryable=True,
-                details={"detail": str(exc)},
+                details={"server": self._server.name, "tool": name},
             )
         return self._parse_result(result)
 
@@ -215,6 +235,10 @@ class McpTool:
         self.name = name
         self.description = description
         self.input_schema = input_schema or {}
+
+    @property
+    def timeout_seconds(self) -> float:
+        return self._client.call_budget_seconds
 
     async def invoke(self, args: dict[str, Any], context: ToolContext) -> dict[str, Any]:
         return await self._client.call_tool(self.name, args, context)

@@ -14,7 +14,13 @@ import {
   type Session,
   type User,
 } from "@sextans/api-client";
-import { collectCapabilities, flattenLineage, isSessionReadOnly } from "../domain";
+import {
+  apiErrorMessage,
+  collectCapabilities,
+  fallbackErrorMessage,
+  flattenLineage,
+  isSessionReadOnly,
+} from "../domain";
 import { applyStreamEvent, emptyStreamState, type StreamState } from "../stream";
 import { Composer } from "./Composer";
 import { ContextPanel } from "./ContextPanel";
@@ -66,6 +72,7 @@ export function Workspace({
   const [retrying, setRetrying] = useState(false);
   const sourceRef = useRef<EventSource | null>(null);
   const selectionSeqRef = useRef(0);
+  const interruptKeyRef = useRef<{ interruptId: string; key: string } | null>(null);
 
   const activeSession = sessions.find((session) => session.id === activeId) ?? null;
   const readOnly = isSessionReadOnly(activeSession);
@@ -130,8 +137,8 @@ export function Workspace({
           loadHandoffs,
           loadContext,
         ]);
-      } catch {
-        if (seq === selectionSeqRef.current) setError("无法加载历史消息");
+      } catch (err) {
+        if (seq === selectionSeqRef.current) setError(fallbackErrorMessage(err, "无法加载历史消息"));
         return;
       }
       if (seq !== selectionSeqRef.current) return;
@@ -177,7 +184,38 @@ export function Workspace({
         after,
       );
       source.onerror = () => {
-        // EventSource reconnects automatically with Last-Event-ID.
+        // EventSource reconnects automatically with Last-Event-ID; also verify the
+        // session is still reachable so an expired session does not stay stuck.
+        if (seq !== selectionSeqRef.current) return;
+        void api
+          .getSession(sessionId)
+          .then((latest) => {
+            if (seq !== selectionSeqRef.current) return;
+            setSessions((current) =>
+              current.map((item) => (item.id === latest.id ? latest : item)),
+            );
+            const runState = latest.run_state;
+            if (runState) {
+              setStream((current) => ({ ...current, runState }));
+            }
+          })
+          .catch((err: unknown) => {
+            if (seq !== selectionSeqRef.current) return;
+            const expired =
+              err instanceof ApiError &&
+              (err.status === 401 || err.status === 403 || err.status === 404);
+            setError(
+              fallbackErrorMessage(
+                err,
+                expired ? "会话已失效，请重新选择会话" : "连接已中断，请刷新会话状态",
+              ),
+            );
+            source.close();
+            if (sourceRef.current === source) sourceRef.current = null;
+            void loadSessions()
+              .then((list) => setSessions(list))
+              .catch(() => undefined);
+          });
       };
       sourceRef.current = source;
     },
@@ -190,7 +228,7 @@ export function Workspace({
         setSessions(list);
         if (list.length > 0) void selectSession(list[0].id);
       })
-      .catch(() => setError("无法加载会话列表"));
+      .catch((err) => setError(fallbackErrorMessage(err, "无法加载会话列表")));
   }, [loadSessions, selectSession]);
 
   useEffect(() => closeStream, [closeStream]);
@@ -201,13 +239,13 @@ export function Workspace({
       const session = await api.createSession({ stage: "molecule" });
       setSessions((current) => [session, ...current]);
       await selectSession(session.id);
-    } catch {
-      setError("创建会话失败");
+    } catch (err) {
+      setError(fallbackErrorMessage(err, "创建会话失败"));
     }
   }
 
   async function toggleReviewMode() {
-    if (!activeSession) return;
+    if (!activeSession || readOnly) return;
     const next = activeSession.review_mode === "manual" ? "auto" : "manual";
     setError(null);
     try {
@@ -215,14 +253,20 @@ export function Workspace({
       setSessions((current) =>
         current.map((session) => (session.id === updated.id ? updated : session)),
       );
-    } catch {
-      setError("切换审核模式失败");
+    } catch (err) {
+      setError(fallbackErrorMessage(err, "切换审核模式失败"));
     }
   }
 
   async function resolveInterrupt(action: InterruptAction, args?: Record<string, unknown>) {
     const pending = stream.pendingInterrupt;
     if (!activeId || !pending || resolving) return;
+    const cached = interruptKeyRef.current;
+    const idempotencyKey =
+      cached && cached.interruptId === pending.interruptId
+        ? cached.key
+        : newIdempotencyKey();
+    interruptKeyRef.current = { interruptId: pending.interruptId, key: idempotencyKey };
     setResolving(true);
     setError(null);
     try {
@@ -230,14 +274,19 @@ export function Workspace({
         activeId,
         pending.interruptId,
         args === undefined ? { action } : { action, args },
-        newIdempotencyKey(),
+        idempotencyKey,
       );
       setStream((current) => ({ ...current, pendingInterrupt: null }));
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
         setError("该确认已处理或已失效");
+        setStream((current) => ({
+          ...current,
+          pendingInterrupt: null,
+          runState: current.runState === "interrupted" ? "idle" : current.runState,
+        }));
       } else {
-        setError("提交确认失败，请重试");
+        setError(fallbackErrorMessage(err, "提交确认失败，请重试"));
       }
     } finally {
       setResolving(false);
@@ -248,8 +297,8 @@ export function Workspace({
     artifact: Artifact,
     action: ArtifactAction,
     payload?: Record<string, unknown>,
-  ) {
-    if (!activeId || decidingId) return;
+  ): Promise<boolean> {
+    if (!activeId || decidingId || readOnly) return false;
     setDecidingId(artifact.id);
     setError(null);
     try {
@@ -260,8 +309,10 @@ export function Workspace({
           item.id === updated.id ? updated : item,
         ),
       }));
-    } catch {
-      setError("产物操作失败，请重试");
+      return true;
+    } catch (err) {
+      setError(fallbackErrorMessage(err, "产物操作失败，请重试"));
+      return false;
     } finally {
       setDecidingId(null);
     }
@@ -280,7 +331,7 @@ export function Workspace({
   }
 
   async function exportArtifact(artifact: Artifact, format: ExportFormat) {
-    if (!activeId || exporting) return;
+    if (!activeId || exporting || readOnly) return;
     setExporting({ artifactId: artifact.id, format });
     setExportError(null);
     try {
@@ -296,7 +347,7 @@ export function Workspace({
     } catch (err) {
       setExportError({
         artifactId: artifact.id,
-        message: err instanceof ApiError ? err.message : "导出失败，请重试",
+        message: apiErrorMessage(err, "导出失败，请重试"),
       });
     } finally {
       setExporting(null);
@@ -309,8 +360,8 @@ export function Workspace({
     setError(null);
     try {
       await api.stopRun(activeId);
-    } catch {
-      setError("停止失败，请重试");
+    } catch (err) {
+      setError(fallbackErrorMessage(err, "停止失败，请重试"));
     } finally {
       setStopping(false);
     }
@@ -344,9 +395,7 @@ export function Workspace({
       const message =
         err instanceof ApiError && err.status === 409
           ? "当前会话正在运行，请等待完成或先停止"
-          : err instanceof ApiError
-            ? err.message
-            : "发送失败";
+          : apiErrorMessage(err, "发送失败");
       setStream((current) => ({
         ...current,
         messages: current.messages.filter((m) => m.id !== tempId),
@@ -374,9 +423,7 @@ export function Workspace({
       setHandoffDraft(draft);
       setHandoffStage("preview");
     } catch (err) {
-      setHandoffError(
-        err instanceof ApiError ? err.message : "生成交接文档失败，请重试",
-      );
+      setHandoffError(apiErrorMessage(err, "生成交接文档失败，请重试"));
     } finally {
       setHandoffBusy(false);
     }
@@ -403,9 +450,7 @@ export function Workspace({
       }
       await selectSession(session.id);
     } catch (err) {
-      setHandoffError(
-        err instanceof ApiError ? err.message : "交接确认失败，请留在当前会话重试",
-      );
+      setHandoffError(apiErrorMessage(err, "交接确认失败，请留在当前会话重试"));
     } finally {
       setHandoffBusy(false);
     }
@@ -421,8 +466,8 @@ export function Workspace({
         current.map((session) => (session.id === updated.id ? updated : session)),
       );
       await selectSession(updated.id);
-    } catch {
-      setError("重试初始化失败，请稍后再试");
+    } catch (err) {
+      setError(fallbackErrorMessage(err, "重试初始化失败，请稍后再试"));
     } finally {
       setRetrying(false);
     }
@@ -503,6 +548,7 @@ export function Workspace({
                 onExportArtifact={exportArtifact}
                 exporting={exporting}
                 exportError={exportError}
+                readOnly={readOnly}
               />
               <Composer
                 value={input}

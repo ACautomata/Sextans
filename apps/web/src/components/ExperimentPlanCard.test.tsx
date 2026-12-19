@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { Artifact } from "@sextans/api-client";
 import { ExperimentPlanCard } from "./ExperimentPlanCard";
@@ -146,6 +146,71 @@ describe("ExperimentPlanCard", () => {
     expect(updated.template_id).toBe("electrolyte_preparation");
   });
 
+  it("waits for the PATCH to resolve before leaving edit mode", async () => {
+    let settle: ((ok: boolean) => void) | null = null;
+    const onDecide = vi.fn().mockImplementation(
+      () =>
+        new Promise<boolean>((resolve) => {
+          settle = resolve;
+        }),
+    );
+    render(<ExperimentPlanCard artifact={artifact()} onDecide={onDecide} />);
+    fireEvent.click(screen.getByRole("button", { name: "编辑" }));
+    fireEvent.change(screen.getByLabelText("实验方案标题"), {
+      target: { value: "修订后的标题" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    expect(onDecide).toHaveBeenCalledOnce();
+    expect(screen.getByLabelText("实验方案标题")).toHaveValue("修订后的标题");
+    expect(screen.getByRole("button", { name: "取消" })).toBeInTheDocument();
+
+    await act(async () => settle?.(true));
+    expect(screen.queryByLabelText("实验方案标题")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "确认" })).toBeInTheDocument();
+  });
+
+  it("keeps the draft and shows an error when saving the edit fails", async () => {
+    const onDecide = vi.fn().mockResolvedValue(false);
+    render(<ExperimentPlanCard artifact={artifact()} onDecide={onDecide} />);
+    fireEvent.click(screen.getByRole("button", { name: "编辑" }));
+    fireEvent.change(screen.getByLabelText("实验方案标题"), {
+      target: { value: "修订后的标题" },
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    });
+    expect(screen.getByRole("alert")).toHaveTextContent("保存失败，修改已保留，请重试");
+    expect(screen.getByLabelText("实验方案标题")).toHaveValue("修订后的标题");
+    expect(screen.getByRole("button", { name: "保存" })).toBeInTheDocument();
+  });
+
+  it("rejects negative durations and out-of-range ratios before saving", async () => {
+    const onDecide = vi.fn().mockResolvedValue(true);
+    render(<ExperimentPlanCard artifact={artifact()} onDecide={onDecide} />);
+    fireEvent.click(screen.getByRole("button", { name: "编辑" }));
+
+    fireEvent.change(screen.getByLabelText("步骤耗时 1"), { target: { value: "-5" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    expect(screen.getByRole("alert")).toHaveTextContent("步骤耗时");
+    expect(onDecide).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByLabelText("步骤耗时 1"), { target: { value: "30" } });
+    fireEvent.change(screen.getByLabelText("物料配比 1"), { target: { value: "1.2" } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    });
+    expect(screen.getByRole("alert")).toHaveTextContent("物料配比");
+    expect(onDecide).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByLabelText("物料配比 1"), { target: { value: "0.3" } });
+    fireEvent.change(screen.getByLabelText("物料用量 1"), { target: { value: "-1" } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    });
+    expect(screen.getByRole("alert")).toHaveTextContent("物料用量");
+    expect(onDecide).not.toHaveBeenCalled();
+  });
+
   it("cancels editing without calling onDecide", () => {
     const onDecide = vi.fn();
     render(<ExperimentPlanCard artifact={artifact()} onDecide={onDecide} />);
@@ -248,6 +313,26 @@ describe("MessageStream experiment plan", () => {
       expect.objectContaining({ id: "art-plan-1" }),
       "pdf",
     );
+  });
+
+  it("disables artifact actions and exports when the session is read-only", () => {
+    const onDecideArtifact = vi.fn();
+    const onExportArtifact = vi.fn();
+    render(
+      <MessageStream
+        messages={[]}
+        streamingText={null}
+        error={null}
+        artifacts={[artifact()]}
+        onDecideArtifact={onDecideArtifact}
+        onExportArtifact={onExportArtifact}
+        readOnly
+      />,
+    );
+    expect(screen.queryByRole("button", { name: "确认" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "编辑" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "拒绝" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "导出 Word" })).not.toBeInTheDocument();
   });
 
   it("renders referenced experiment plans read-only", () => {

@@ -32,7 +32,14 @@ pnpm lint && pnpm test
 
 ## 配置
 
-Compose 默认使用开发配置（`DJANGO_DEBUG=true`、`ALLOW_DEV_DEFAULTS=true`、`SEED_DEMO=true`），可直接 `docker compose up`。需要覆盖时，将仓库根目录的 `.env.example` 复制为 `.env`。非开发部署请设置 `DJANGO_DEBUG=false`、`ALLOW_DEV_DEFAULTS=false` 并提供真实的 `DJANGO_SECRET_KEY` 与 `INTERNAL_JWT_SECRET`，否则服务会拒绝启动；同时关闭 `SEED_DEMO`，避免创建演示账号。
+Compose 默认使用开发配置（`DJANGO_DEBUG=true`、`ALLOW_DEV_DEFAULTS=true`、`SEED_DEMO=true`），可直接 `docker compose up`。需要覆盖时，将仓库根目录的 `.env.example` 复制为 `.env`。非开发部署请设置 `DJANGO_DEBUG=false`、`ALLOW_DEV_DEFAULTS=false` 并提供真实的 `DJANGO_SECRET_KEY` 与 `INTERNAL_JWT_SECRET`，否则服务会拒绝启动；同时关闭 `SEED_DEMO`，避免创建演示账号。关闭 `SEED_DEMO` 后，可用 `docker compose exec control-plane python manage.py create_tenant_admin ...` 初始化租户与管理员账号，参数与示例见 [`deploy/README.md`](deploy/README.md#初始化租户与管理员账号)。
+
+## 超时配置
+
+- 单次 LLM 请求：`LLM_TIMEOUT_SECONDS`（默认 60s，单次 HTTP 请求超时，可由各用途 `<PURPOSE>_TIMEOUT_SECONDS` 覆盖）。
+- 整轮 run：`RUN_TIMEOUT_SECONDS`（默认 300s，`agent-runtime` 一轮 ReAct 的总预算，覆盖其中的多轮 LLM 调用与全部工具调用）；超时后发出 `error(TIMEOUT)` 事件并回到 idle。
+- 上下文预算：`CONTEXT_MAX_TOKENS`（默认 32000，单次 LLM 调用的输入 token 上限，按字符启发式估算）；超出时保留系统提示与最近的消息块并丢弃更早历史，工具调用与结果成对保留，单个超大工具输出按预算截断。`TOOL_OUTPUT_MAX_CHARS`（默认 12000）限制单个工具输出进入对话内容的最大字符数，超出部分替换为截断摘要，完整输出仍随 `TOOL_CALL_COMPLETED` 事件发送。交接文档草稿生成共用同一预算。
+- 工具调用：MCP 工具的超时与重试预算由对应 MCP server 的配置决定（`MCP_TIMEOUT_SECONDS` 默认 10s、`MCP_PROPERTIES_TIMEOUT_SECONDS` 默认 30s、`MCP_KNOWLEDGE_TIMEOUT_SECONDS` 默认 35s），按最大重试次数与退避自动放宽整次调用的预算，不再被固定的 10s 截断。`MCP_KNOWLEDGE_TIMEOUT_SECONDS` 需大于 `KNOWLEDGE_FALLBACK_BUDGET_SECONDS`（默认 30s），以免真实模型下的兜底检索被客户端提前取消。
 
 ## LLM 模型配置
 
@@ -110,13 +117,13 @@ docker compose --profile vllm up --build
 
 ## 知识库（MCP 服务）
 
-`services/mcp/knowledge` 以 MCP Streamable HTTP（内部端口 8003，`/mcp`）暴露 `list_corpora`、`search_knowledge`、`fetch_passage`，使用内部 JWT（scope `mcp:knowledge`，租户与角色来自 token）鉴权。MCP server 无状态可水平扩展；`knowledge-ingest` 为单副本入库 worker。数据存放在 PostgreSQL 的 `mcp_knowledge` schema（Alembic 管理迁移），原始文档与解析产物存放在 MinIO `corpus` bucket（数据库只存 object key 与元数据）。
+`services/mcp/knowledge` 以 MCP Streamable HTTP（内部端口 8004，`/mcp`）暴露 `list_corpora`、`search_knowledge`、`fetch_passage`，使用内部 JWT（scope `mcp:knowledge`，租户与角色来自 token）鉴权。MCP server 无状态可水平扩展；`knowledge-ingest` 为单副本入库 worker。数据存放在 PostgreSQL 的 `mcp_knowledge` schema（Alembic 管理迁移），原始文档与解析产物存放在 MinIO `corpus` bucket（数据库只存 object key 与元数据）。
 
 - 语料与文档：`corpus`（`source_type`：`literature` / `patent` / `internal_report`；`visibility`：`tenant` / `restricted` + `allowed_roles`）、`document`（按 `(tenant_id, corpus_id, file_hash)` 幂等去重；同一标识的新文件自动升版本并归档旧版本；`status` 含 `pending` / `parsed` / `indexed` / `failed` / `archived`）、`chunk`、`retrieval_log`（保留 90 天，仅记录查询、过滤条件、得分、是否触发兜底与耗时，不含用户身份信息）。
 - 解析与切分：支持文本型 PDF（PyMuPDF）、Word（python-docx）、Excel（openpyxl）、Markdown/HTML；扫描件 OCR 留解析器接口（`OcrParser`）。结构感知切分约 500–800 tokens、重叠约 12%，保留 locator（页码/章节/工作表行号）。
 - 混合检索：pgvector HNSW（m=16, ef_construction=64）+ tsvector GIN + RRF（k=60）。本地 PostgreSQL 镜像不含 zhparser/pg_jieba，中文采用应用层分词（索引侧汉字单字+二元组，查询侧二元组），统一走内置 `simple` 配置，中英文均可检索。
 - 权限：检索 SQL 层强制 `tenant_id` 过滤；`restricted` 语料按 JWT 中的角色与 `allowed_roles` 过滤，助手无法绕过。
-- 兜底：无结果或归一化 RRF 分数低于阈值（默认 0.35，`KNOWLEDGE_LOW_CONFIDENCE_THRESHOLD`）时在 MCP 内部触发 agentic search：最多 3 轮（`KNOWLEDGE_FALLBACK_MAX_ROUNDS`）「查询改写 → 多步检索 → `fetch_passage` 深入阅读全文并按命中度加权」，总预算 30s（`KNOWLEDGE_FALLBACK_BUDGET_SECONDS`，超时返回已得结果并标低置信）；查询改写走共享 LLM provider 的 `knowledge_search` 用途。对外仍是同一个 `search_knowledge` 工具，返回带引用的证据卡片并附 `fallback: agentic_search` 与低置信标记（`low_confidence`），助手无感知。外部检索工具留 `ExternalSearchTool` 接口，首版为 no-op；reranker 为可插拔步骤，首版默认关闭。
+- 兜底：无结果或归一化 RRF 分数低于阈值（默认 0.35，`KNOWLEDGE_LOW_CONFIDENCE_THRESHOLD`）时在 MCP 内部触发 agentic search：最多 3 轮（`KNOWLEDGE_FALLBACK_MAX_ROUNDS`）「查询改写 → 多步检索 → `fetch_passage` 深入阅读全文并按命中度加权」，总预算 30s（`KNOWLEDGE_FALLBACK_BUDGET_SECONDS`，超时或查询改写模型报错时返回已得结果并标低置信；`agent-runtime` 侧对应的 `MCP_KNOWLEDGE_TIMEOUT_SECONDS` 默认 35s，高于该预算以免客户端提前取消）；查询改写走共享 LLM provider 的 `knowledge_search` 用途。对外仍是同一个 `search_knowledge` 工具，返回带引用的证据卡片并附 `fallback: agentic_search` 与低置信标记（`low_confidence`，基于深入阅读加权前的原始检索分数判定，加权不会把低置信结果变成高置信），助手无感知。外部检索工具留 `ExternalSearchTool` 接口，首版为 no-op；reranker 为可插拔步骤，首版默认关闭。
 - 导入 CLI（在服务目录或容器内执行）：
   - `knowledge-import --tenant-id <uuid> --corpus <名称> --source-type literature|patent|internal_report --file <路径> [--title ... --authors ... --year ... --identifier ... --source-url ... --visibility tenant|restricted --allowed-role admin] [--defer]`（`--defer` 仅登记为 `pending`，由 `knowledge-ingest` worker 索引）
   - `knowledge-archive --tenant-id <uuid> --document-id <uuid>` 或 `--identifier <DOI/专利号/内部编号> [--corpus <名称>]`（下架文档，不再参与检索）

@@ -80,11 +80,15 @@ class DjangoHandoffRepository:
         return self._from_row(row) if row else None
 
     def find_by_idempotency_key(
-        self, tenant_id: UUID, idempotency_key: str
+        self, tenant_id: UUID, from_session_id: UUID, idempotency_key: str
     ) -> HandoffDocument | None:
         row = (
             HandoffDocumentRow.objects.using("session")
-            .filter(tenant_id=tenant_id, idempotency_key=idempotency_key)
+            .filter(
+                tenant_id=tenant_id,
+                from_session_id=from_session_id,
+                idempotency_key=idempotency_key,
+            )
             .first()
         )
         return self._from_row(row) if row else None
@@ -129,7 +133,7 @@ class DjangoHandoffRepository:
             if handoff.idempotency_key is None:
                 raise
             existing = self.find_by_idempotency_key(
-                handoff.tenant_id, handoff.idempotency_key
+                handoff.tenant_id, handoff.from_session_id, handoff.idempotency_key
             )
             if existing is None or existing.to_session_id is None:
                 raise
@@ -163,6 +167,7 @@ class DjangoHandoffRepository:
                     HandoffDocumentRow.objects.using("session")
                     .filter(
                         tenant_id=handoff.tenant_id,
+                        from_session_id=handoff.from_session_id,
                         idempotency_key=handoff.idempotency_key,
                         status="confirmed",
                     )

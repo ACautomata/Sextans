@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import fnmatch
+import re
 from pathlib import Path
 from typing import Any
 
@@ -9,6 +11,8 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 WORKFLOWS = REPO_ROOT / ".github" / "workflows"
 CI_WORKFLOW = WORKFLOWS / "ci.yml"
 NIGHTLY_WORKFLOW = WORKFLOWS / "nightly.yml"
+CLAUDE_WORKFLOW = WORKFLOWS / "claude.yml"
+COMMIT_SHA_ACTION_REF = re.compile(r"^[^@\s]+@[0-9a-f]{40}$")
 
 
 def load_workflow(path: Path) -> dict[str, Any]:
@@ -86,6 +90,32 @@ def test_pr_gate_workflow_filters_by_path_and_runs_required_layers() -> None:
     assert "pnpm e2e:smoke" in smoke_run
 
 
+def test_python_filter_matches_deploy_files_so_deploy_only_prs_run_tests() -> None:
+    workflow = load_workflow(CI_WORKFLOW)
+    changes_steps = workflow["jobs"]["changes"]["steps"]
+    filter_steps = [
+        step for step in changes_steps if str(step.get("uses", "")).startswith("dorny/paths-filter")
+    ]
+    filters = yaml.safe_load(filter_steps[0]["with"]["filters"])
+    python_patterns = filters["python"]
+
+    for path in (
+        "deploy/offline/healthcheck.py",
+        "deploy/offline/tests/test_service_port_consistency.py",
+        "deploy/compose/nginx/nginx.conf",
+        "docker-compose.yml",
+        ".env.example",
+        "justfile",
+    ):
+        assert any(
+            fnmatch.fnmatchcase(path, pattern) for pattern in python_patterns
+        ), f"{path} must trigger the python filter (and therefore deploy tests)"
+
+    coverage = workflow["jobs"]["coverage"]
+    assert "needs.changes.outputs.python" in str(coverage.get("if", ""))
+    assert "uv run pytest" in job_runs(coverage)
+
+
 def test_nightly_workflow_runs_full_stack_full_e2e_and_evals() -> None:
     workflow = load_workflow(NIGHTLY_WORKFLOW)
     workflow_triggers = triggers(workflow)
@@ -115,6 +145,16 @@ def test_nightly_workflow_runs_full_stack_full_e2e_and_evals() -> None:
         if str(step.get("uses", "")).startswith("actions/upload-artifact")
     ]
     assert "evals/reports/" in str(upload_steps[0].get("with", {}).get("path", ""))
+
+
+def test_nightly_publish_tag_is_unique_per_run() -> None:
+    workflow = load_workflow(NIGHTLY_WORKFLOW)
+    eval_run = job_runs(workflow["jobs"]["evals"])
+    tag_lines = [
+        line.strip() for line in eval_run.splitlines() if line.strip().startswith("TAG=")
+    ]
+    assert len(tag_lines) == 1
+    assert "GITHUB_RUN_ID" in tag_lines[0] or "GITHUB_RUN_ATTEMPT" in tag_lines[0]
 
 
 def test_coverage_config_enforces_core_module_minimum() -> None:
@@ -177,3 +217,29 @@ def test_justfile_and_readme_document_eval_and_ci_commands() -> None:
     assert "sextans-evals publish" in readme
     assert "pnpm e2e:smoke" in readme
     assert "evals/reports/" in readme
+
+
+def test_claude_workflow_pins_actions_to_commit_sha() -> None:
+    workflow = load_workflow(CLAUDE_WORKFLOW)
+    uses = [
+        str(step.get("uses", ""))
+        for job in workflow["jobs"].values()
+        for step in job.get("steps", [])
+        if step.get("uses")
+    ]
+    assert any(item.startswith("ACautomata/claude-code-action@") for item in uses)
+    for item in uses:
+        assert not item.endswith("@main"), f"{item} must not follow upstream main"
+        assert COMMIT_SHA_ACTION_REF.match(item), f"{item} must be pinned to a 40-char commit SHA"
+
+
+def test_claude_workflow_uses_minimal_permissions() -> None:
+    workflow = load_workflow(CLAUDE_WORKFLOW)
+    permissions = workflow["jobs"]["claude"]["permissions"]
+    assert permissions == {
+        "contents": "write",
+        "pull-requests": "write",
+        "issues": "write",
+        "actions": "read",
+    }
+    assert "id-token" not in permissions

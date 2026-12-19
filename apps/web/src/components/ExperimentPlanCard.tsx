@@ -1,6 +1,7 @@
 import { useState } from "react";
-import type { Artifact, ArtifactAction, ExportFormat } from "@sextans/api-client";
+import type { Artifact, ExportFormat } from "@sextans/api-client";
 import { artifactKindLabel, artifactStatusLabel } from "../domain";
+import { useArtifactEdit, type ArtifactDecideHandler } from "./useArtifactEdit";
 
 export interface ExperimentPlanSectionEntry {
   title?: string;
@@ -70,6 +71,35 @@ function parseNumber(raw: string): number | null {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
+function validateDraft(draft: PlanDraft): string | null {
+  if (draft.title.trim() === "") return "实验方案标题不能为空";
+  for (const step of draft.steps) {
+    const raw = step.duration.trim();
+    if (raw === "") continue;
+    const duration = Number(raw);
+    if (!Number.isFinite(duration) || !Number.isInteger(duration) || duration < 0) {
+      return "步骤耗时必须是不小于 0 的整数分钟";
+    }
+  }
+  for (const material of draft.materials) {
+    const ratioRaw = material.ratio.trim();
+    if (ratioRaw !== "") {
+      const ratio = Number(ratioRaw);
+      if (!Number.isFinite(ratio) || ratio < 0 || ratio > 1) {
+        return "物料配比必须在 0 到 1 之间";
+      }
+    }
+    const amountRaw = material.amount.trim();
+    if (amountRaw !== "") {
+      const amount = Number(amountRaw);
+      if (!Number.isFinite(amount) || amount < 0) {
+        return "物料用量必须是不小于 0 的数字";
+      }
+    }
+  }
+  return null;
+}
+
 function formatRatio(ratio: unknown): string {
   if (typeof ratio !== "number" || !Number.isFinite(ratio)) return "—";
   const rounded = Math.round(ratio * 1000) / 10;
@@ -91,7 +121,7 @@ export function ExperimentPlanCard({
   readOnly = false,
 }: {
   artifact: Artifact;
-  onDecide?: (action: ArtifactAction, payload?: Record<string, unknown>) => void;
+  onDecide?: ArtifactDecideHandler;
   onExport?: (format: ExportFormat) => void;
   busy?: boolean;
   exporting?: ExportFormat | null;
@@ -108,7 +138,8 @@ export function ExperimentPlanCard({
   const templateName = textOf(payload.template_name);
   const templateVersion = payload.template_version;
   const objective = textOf(payload.objective);
-  const [editing, setEditing] = useState(false);
+  const { editing, saving, editError, beginEditing, cancelEditing, submitEdit } =
+    useArtifactEdit(onDecide);
   const [draft, setDraft] = useState<PlanDraft>({
     title: "",
     sections: [],
@@ -119,27 +150,28 @@ export function ExperimentPlanCard({
   const exportingAny = exporting !== null;
 
   function startEditing() {
-    setDraft({
-      title: artifact.title,
-      sections: sections.map((section) => ({
-        title: textOf(section.title),
-        content: textOf(section.content),
-      })),
-      steps: steps.map((step) => ({
-        title: textOf(step.title),
-        description: textOf(step.description),
-        duration: numberText(step.duration_min),
-      })),
-      materials: materials.map((material) => ({
-        name: textOf(material.name),
-        role: textOf(material.role),
-        ratio: numberText(material.ratio),
-        amount: numberText(material.amount),
-        unit: textOf(material.unit) || "g",
-        note: textOf(material.note),
-      })),
+    beginEditing(() => {
+      setDraft({
+        title: artifact.title,
+        sections: sections.map((section) => ({
+          title: textOf(section.title),
+          content: textOf(section.content),
+        })),
+        steps: steps.map((step) => ({
+          title: textOf(step.title),
+          description: textOf(step.description),
+          duration: numberText(step.duration_min),
+        })),
+        materials: materials.map((material) => ({
+          name: textOf(material.name),
+          role: textOf(material.role),
+          ratio: numberText(material.ratio),
+          amount: numberText(material.amount),
+          unit: textOf(material.unit) || "g",
+          note: textOf(material.note),
+        })),
+      });
     });
-    setEditing(true);
   }
 
   function updateSection(index: number, field: keyof SectionDraft, value: string) {
@@ -168,30 +200,31 @@ export function ExperimentPlanCard({
   }
 
   function saveEdit() {
-    const updated = {
-      ...payload,
-      title: draft.title,
-      sections: draft.sections.map((section) => ({
-        title: section.title,
-        content: section.content,
-      })),
-      steps: draft.steps.map((step, index) => ({
-        order: index + 1,
-        title: step.title,
-        description: step.description,
-        duration_min: parseNumber(step.duration),
-      })),
-      bill_of_materials: draft.materials.map((material) => ({
-        name: material.name,
-        role: material.role,
-        ratio: parseNumber(material.ratio),
-        amount: parseNumber(material.amount),
-        unit: material.unit,
-        note: material.note,
-      })),
-    };
-    setEditing(false);
-    onDecide?.("edit", updated);
+    return submitEdit(
+      () => validateDraft(draft),
+      () => ({
+        ...payload,
+        title: draft.title.trim(),
+        sections: draft.sections.map((section) => ({
+          title: section.title,
+          content: section.content,
+        })),
+        steps: draft.steps.map((step, index) => ({
+          order: index + 1,
+          title: step.title,
+          description: step.description,
+          duration_min: parseNumber(step.duration),
+        })),
+        bill_of_materials: draft.materials.map((material) => ({
+          name: material.name,
+          role: material.role,
+          ratio: parseNumber(material.ratio),
+          amount: parseNumber(material.amount),
+          unit: material.unit,
+          note: material.note,
+        })),
+      }),
+    );
   }
 
   const versionLabel =
@@ -446,14 +479,24 @@ export function ExperimentPlanCard({
             <button
               type="button"
               className="btn btn-primary btn-sm"
-              disabled={busy}
+              disabled={busy || saving}
               onClick={saveEdit}
             >
               保存
             </button>
-            <button type="button" className="btn btn-sm" onClick={() => setEditing(false)}>
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={saving}
+              onClick={cancelEditing}
+            >
               取消
             </button>
+          </div>
+        )}
+        {editError && (
+          <div className="artifact-note danger" role="alert">
+            {editError}
           </div>
         )}
         {!readOnly && onExport && (

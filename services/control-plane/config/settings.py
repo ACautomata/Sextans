@@ -1,12 +1,14 @@
 from __future__ import annotations
 
+import ipaddress
 import os
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from application.session.model import (
     DEFAULT_MAX_MESSAGE_CONTENT_LENGTH,
     DEFAULT_MAX_SESSION_TITLE_LENGTH,
+    DEFAULT_RUN_LEASE_SECONDS,
 )
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -135,6 +137,89 @@ SESSION_COOKIE_SECURE = os.environ.get("SESSION_COOKIE_SECURE", "false").lower()
 # Trust X-Forwarded-Proto from the reverse proxy only when explicitly configured,
 # e.g. SECURE_PROXY_SSL_HEADER=X-Forwarded-Proto:https.
 SECURE_PROXY_SSL_HEADER = ProxySSLConfig.from_env(os.environ)
+
+
+class TrustedProxyConfig:
+    """Normalizes trusted proxy CIDRs once and resolves client IPs from proxy headers."""
+
+    ENV_VAR = "TRUSTED_PROXY_CIDRS"
+
+    def __init__(self, cidrs: Sequence[str] = ()) -> None:
+        networks: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
+        for entry in cidrs:
+            cidr = str(entry).strip()
+            if not cidr:
+                continue
+            try:
+                networks.append(ipaddress.ip_network(cidr, strict=False))
+            except ValueError as error:
+                raise RuntimeError(
+                    f"{self.ENV_VAR} contains an invalid network: {cidr}"
+                ) from error
+        self._networks = tuple(networks)
+
+    @classmethod
+    def from_env(cls, environ: Mapping[str, str]) -> TrustedProxyConfig:
+        raw = environ.get(cls.ENV_VAR, "").strip()
+        if not raw:
+            return cls()
+        return cls(raw.split(","))
+
+    @property
+    def cidrs(self) -> tuple[str, ...]:
+        return tuple(str(network) for network in self._networks)
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, TrustedProxyConfig):
+            return NotImplemented
+        return self._networks == other._networks
+
+    def __repr__(self) -> str:
+        return f"TrustedProxyConfig({self.cidrs!r})"
+
+    def is_trusted_proxy(self, ip: str) -> bool:
+        try:
+            address = ipaddress.ip_address(ip)
+        except ValueError:
+            return False
+        return any(
+            network.version == address.version and address in network
+            for network in self._networks
+        )
+
+    def resolve_client_ip(
+        self,
+        remote_addr: str | None,
+        forwarded_for: str | None = None,
+        real_ip: str | None = None,
+    ) -> str | None:
+        remote = self.normalize_ip(remote_addr)
+        if remote is None or not self.is_trusted_proxy(remote):
+            return remote
+        hops = [hop.strip() for hop in (forwarded_for or "").split(",") if hop.strip()]
+        if hops:
+            nearest = self.normalize_ip(hops[-1])
+            if nearest is not None:
+                return nearest
+        resolved_real_ip = self.normalize_ip(real_ip)
+        if resolved_real_ip is not None:
+            return resolved_real_ip
+        return remote
+
+    @staticmethod
+    def normalize_ip(raw: str | None) -> str | None:
+        if not raw:
+            return None
+        try:
+            return str(ipaddress.ip_address(raw.strip()))
+        except ValueError:
+            return None
+
+
+# Only these peers may supply X-Forwarded-For / X-Real-IP as the client address.
+# Empty by default: every request uses REMOTE_ADDR unless explicitly behind a proxy.
+TRUSTED_PROXY_CONFIG = TrustedProxyConfig.from_env(os.environ)
+TRUSTED_PROXY_CIDRS = TRUSTED_PROXY_CONFIG.cidrs
 CSRF_COOKIE_SAMESITE = "Lax"
 CSRF_TRUSTED_ORIGINS = [
     o for o in os.environ.get("CSRF_TRUSTED_ORIGINS", "").split(",") if o
@@ -192,12 +277,41 @@ MINIO_SECRET_KEY = os.environ.get("MINIO_SECRET_KEY", "minioadmin")
 MINIO_ARTIFACTS_BUCKET = os.environ.get("MINIO_ARTIFACTS_BUCKET", "artifacts")
 MINIO_SECURE = os.environ.get("MINIO_SECURE", "false").lower() == "true"
 
+
+class RateLimitConfig:
+    """Parses a "<limit>,<window_seconds>" env var into a rate-limit threshold pair."""
+
+    @staticmethod
+    def from_env(
+        environ: Mapping[str, str], name: str, default: tuple[int, int]
+    ) -> tuple[int, int]:
+        raw = environ.get(name, "").strip()
+        if not raw:
+            return default
+        parts = [part.strip() for part in raw.split(",")]
+        if len(parts) != 2:
+            raise RuntimeError(
+                f"{name} must be in the form 'limit,window_seconds' (e.g. 60,60)"
+            )
+        try:
+            limit = int(parts[0])
+            window_seconds = int(parts[1])
+        except ValueError as error:
+            raise RuntimeError(
+                f"{name} must be in the form 'limit,window_seconds' (e.g. 60,60)"
+            ) from error
+        if limit < 1 or window_seconds < 1:
+            raise RuntimeError(f"{name} limit and window_seconds must be positive integers")
+        return (limit, window_seconds)
+
+
 # Rate limits: (max requests, window seconds). Login is keyed per client IP
 # and per submitted username; writes and reads per authenticated user.
+# RATE_LIMIT_READ / RATE_LIMIT_WRITE accept "limit,window_seconds" env overrides.
 RATE_LIMIT_LOGIN = (5, 60)
 RATE_LIMIT_LOGIN_USERNAME = (10, 60)
-RATE_LIMIT_WRITE = (10, 60)
-RATE_LIMIT_READ = (120, 60)
+RATE_LIMIT_WRITE = RateLimitConfig.from_env(os.environ, "RATE_LIMIT_WRITE", (10, 60))
+RATE_LIMIT_READ = RateLimitConfig.from_env(os.environ, "RATE_LIMIT_READ", (120, 60))
 RATE_LIMIT_KEY_PREFIX = os.environ.get("RATE_LIMIT_KEY_PREFIX", "ratelimit")
 
 # Input limits for session titles and message content; over-limit input is rejected
@@ -207,6 +321,9 @@ MAX_SESSION_TITLE_LENGTH = int(
 )
 MAX_MESSAGE_CONTENT_LENGTH = int(
     os.environ.get("MAX_MESSAGE_CONTENT_LENGTH", str(DEFAULT_MAX_MESSAGE_CONTENT_LENGTH))
+)
+SESSION_RUN_LEASE_SECONDS = int(
+    os.environ.get("SESSION_RUN_LEASE_SECONDS", str(DEFAULT_RUN_LEASE_SECONDS))
 )
 
 # AuditLog retention is 180 days; purging is an operational partition task.

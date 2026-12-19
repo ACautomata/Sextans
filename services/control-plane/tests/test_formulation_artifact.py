@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 from uuid import UUID, uuid4
@@ -74,8 +75,8 @@ class FakeAudit:
     def __init__(self) -> None:
         self.entries: list[Any] = []
 
-    def record(self, entry) -> None:
-        self.entries.append(entry)
+    def record(self, **kwargs) -> None:
+        self.entries.append(SimpleNamespace(**kwargs))
 
 
 FORMULATION_PAYLOAD = {
@@ -268,6 +269,32 @@ def test_formulation_artifact_confirm_edit_reject_through_api() -> None:
         .values_list("action", flat=True)
     )
     assert actions == ["artifact.confirmed", "artifact.edited", "artifact.rejected"]
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_formulation_edit_rejects_ratio_outside_unit_interval() -> None:
+    tenant = create_tenant()
+    member = create_user("member", tenant)
+    session = create_session_row(member)
+    artifact_id = seed_formulation_artifact(session)
+    client = Client()
+    login_client(client, member)
+    url = f"/api/sessions/{session.id}/artifacts/{artifact_id}"
+
+    for ratio in (-0.1, 1.2, "half"):
+        payload = json.loads(json.dumps(FORMULATION_PAYLOAD))
+        payload["candidates"][0]["components"][0]["ratio"] = ratio
+        response = patch_json(client, url, {"action": "edit", "payload": payload})
+        assert response.status_code == 400
+        assert response.json()["code"] == "INVALID_INPUT"
+    row = ArtifactRow.objects.using("session").get(id=artifact_id)
+    assert row.status == "pending_review"
+    assert row.payload["candidates"][0]["components"][0]["ratio"] == 0.30
+
+    payload = json.loads(json.dumps(FORMULATION_PAYLOAD))
+    payload["candidates"][0]["components"][0]["ratio"] = 0
+    ok = patch_json(client, url, {"action": "edit", "payload": payload})
+    assert ok.status_code == 200
 
 
 @pytest.mark.django_db(databases=["default", "session"])

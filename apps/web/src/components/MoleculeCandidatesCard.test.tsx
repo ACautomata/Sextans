@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { Artifact } from "@sextans/api-client";
 import { MoleculeCandidatesCard } from "./MoleculeCandidatesCard";
@@ -83,6 +83,58 @@ describe("MoleculeCandidatesCard", () => {
     expect(candidates[0].name).toBe("碳酸乙烯酯（优选）");
     expect(candidates[0].rationale).toBe("人工确认：成膜性能更佳");
     expect(candidates[1].name).toBe("1,3-丙烷磺酸内酯");
+  });
+
+  it("keeps the draft and shows an error when saving fails, and leaves edit mode on success", async () => {
+    let settle: ((ok: boolean) => void) | null = null;
+    const onDecide = vi.fn().mockImplementation(
+      () =>
+        new Promise<boolean>((resolve) => {
+          settle = resolve;
+        }),
+    );
+    render(<MoleculeCandidatesCard artifact={artifact()} onDecide={onDecide} />);
+    fireEvent.click(screen.getByRole("button", { name: "编辑" }));
+    fireEvent.change(screen.getAllByLabelText("名称")[0], {
+      target: { value: "碳酸乙烯酯（修订）" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    expect(screen.getAllByLabelText("名称")[0]).toHaveValue("碳酸乙烯酯（修订）");
+
+    await act(async () => settle?.(false));
+    expect(screen.getByRole("alert")).toHaveTextContent("保存失败，修改已保留，请重试");
+    expect(screen.getAllByLabelText("名称")[0]).toHaveValue("碳酸乙烯酯（修订）");
+
+    onDecide.mockImplementation(() => Promise.resolve(true));
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    });
+    expect(screen.queryByLabelText("名称")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "确认" })).toBeInTheDocument();
+  });
+
+  it("keeps the draft and allows retry when saving throws", async () => {
+    const onDecide = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("network down"))
+      .mockResolvedValueOnce(true);
+    render(<MoleculeCandidatesCard artifact={artifact()} onDecide={onDecide} />);
+    fireEvent.click(screen.getByRole("button", { name: "编辑" }));
+    fireEvent.change(screen.getAllByLabelText("名称")[0], {
+      target: { value: "碳酸乙烯酯（修订）" },
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    });
+    expect(screen.getByRole("alert")).toHaveTextContent("保存失败，修改已保留，请重试");
+    expect(screen.getAllByLabelText("名称")[0]).toHaveValue("碳酸乙烯酯（修订）");
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    });
+    expect(onDecide).toHaveBeenCalledTimes(2);
+    expect(screen.queryByLabelText("名称")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "确认" })).toBeInTheDocument();
   });
 
   it("cancels editing without calling onDecide", () => {

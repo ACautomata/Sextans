@@ -73,7 +73,7 @@ class ReleasePublisher:
             if repo:
                 create.extend(["--repo", repo])
             commands.append(tuple(create))
-            self._runner(create)
+            self._run_checked(create)
         upload = [
             self._gh_bin,
             "release",
@@ -86,10 +86,21 @@ class ReleasePublisher:
         if repo:
             upload.extend(["--repo", repo])
         commands.append(tuple(upload))
-        self._runner(upload)
+        self._run_checked(upload)
         return PublishResult(
             tag=tag,
             created_release=created,
             commands=tuple(commands),
             assets=(str(json_path), str(markdown_path)),
         )
+
+    def _run_checked(self, command: list[str]) -> Any:
+        result = self._runner(command)
+        returncode = getattr(result, "returncode", 1)
+        if returncode != 0:
+            stderr = str(getattr(result, "stderr", "") or "").strip()
+            detail = f": {stderr}" if stderr else ""
+            raise RuntimeError(
+                f"gh command failed (exit {returncode}): {' '.join(command)}{detail}"
+            )
+        return result

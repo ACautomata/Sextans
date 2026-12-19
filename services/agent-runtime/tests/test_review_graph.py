@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any
 from uuid import uuid4
@@ -223,6 +224,26 @@ async def test_escalate_interrupts_then_confirm_resumes_and_executes() -> None:
     assert [m.type for m in snapshot.values["messages"]] == ["human", "ai", "tool", "ai"]
 
 
+async def test_interrupt_status_is_emitted_before_interrupt_requested() -> None:
+    classifier = ScriptedReviewClassifier(
+        {"search_compounds": ClassifierVerdict(ReviewDecision.ESCALATE, "批量检索需您确认")}
+    )
+    _graph, events, orchestrator = build(
+        tool_call_model(),
+        {"search_compounds": lambda _args: {"ok": True, "items": []}},
+        classifier=classifier,
+    )
+    request = make_request()
+    await orchestrator.run(request, "run-3")
+
+    kinds = [kind for _sid, kind, _data in events.events]
+    interrupt_index = kinds.index(SSEEventType.INTERRUPT_REQUESTED)
+    assert interrupt_index >= 1
+    assert kinds[interrupt_index - 1] == SSEEventType.SESSION_STATUS
+    assert events.events[interrupt_index - 1][2]["status"] == "interrupted"
+    assert events.events[interrupt_index - 1][2]["run_id"] == "run-3"
+
+
 async def test_resume_is_idempotent_by_key_and_does_not_reexecute() -> None:
     calls: list[dict] = []
 
@@ -411,3 +432,32 @@ async def test_tool_failure_is_reported_and_agent_continues() -> None:
     assert completed["error"]["code"] == "UPSTREAM_UNAVAILABLE"
     completed = events.of_type(SSEEventType.MESSAGE_COMPLETED)[0]
     assert completed["content"][0]["text"] == "已完成查询并整理结果"
+
+
+async def test_concurrent_resume_with_different_keys_executes_once() -> None:
+    calls: list[dict] = []
+
+    def search(args: dict) -> dict:
+        calls.append(args)
+        return {"ok": True}
+
+    classifier = ScriptedReviewClassifier(
+        {"search_compounds": ClassifierVerdict(ReviewDecision.ESCALATE, "需您确认")}
+    )
+    graph, events, orchestrator = build(
+        tool_call_model(), {"search_compounds": search}, classifier=classifier
+    )
+    request = make_request()
+    await orchestrator.run(request, "run-20")
+    interrupt_id = events.of_type(SSEEventType.INTERRUPT_REQUESTED)[0]["interrupt_id"]
+
+    first, second = await asyncio.gather(
+        orchestrator.resume(make_resume(request, interrupt_id, key="idem-a"), "run-21"),
+        orchestrator.resume(make_resume(request, interrupt_id, key="idem-b"), "run-22"),
+    )
+
+    assert first == second
+    assert first in {"run-21", "run-22"}
+    assert calls == [{"query": "成膜添加剂", "top_k": 5}]
+    assert len(events.of_type(SSEEventType.INTERRUPT_RESOLVED)) == 1
+    assert len(events.of_type(SSEEventType.MESSAGE_COMPLETED)) == 1

@@ -1,7 +1,6 @@
 import { Fragment } from "react";
 import type {
   Artifact,
-  ArtifactAction,
   ExportFormat,
   HandoffDocument,
   InterruptAction,
@@ -21,6 +20,7 @@ import { FormulationCandidatesCard } from "./FormulationCandidatesCard";
 import { MoleculeCandidatesCard } from "./MoleculeCandidatesCard";
 import { hasQueryRecord, QueryRecordCard } from "./QueryRecordCard";
 import { ReviewBar } from "./ReviewBar";
+import type { ArtifactDecisionHandler } from "./useArtifactEdit";
 
 export function MessageStream({
   messages,
@@ -39,6 +39,7 @@ export function MessageStream({
   onExportArtifact,
   exporting = null,
   exportError = null,
+  readOnly = false,
 }: {
   messages: Message[];
   streamingText: string | null;
@@ -48,11 +49,7 @@ export function MessageStream({
   onResolveInterrupt?: (action: InterruptAction, args?: Record<string, unknown>) => void;
   resolving?: boolean;
   artifacts?: Artifact[];
-  onDecideArtifact?: (
-    artifact: Artifact,
-    action: ArtifactAction,
-    payload?: Record<string, unknown>,
-  ) => void;
+  onDecideArtifact?: ArtifactDecisionHandler;
   decidingId?: string | null;
   handoffDocument?: HandoffDocument | null;
   handoffFromTitle?: string;
@@ -60,6 +57,7 @@ export function MessageStream({
   onExportArtifact?: (artifact: Artifact, format: ExportFormat) => void;
   exporting?: { artifactId: string; format: ExportFormat } | null;
   exportError?: { artifactId: string; message: string } | null;
+  readOnly?: boolean;
 }) {
   const empty =
     messages.length === 0 &&
@@ -121,6 +119,7 @@ export function MessageStream({
           <MoleculeCandidatesCard
             key={artifact.id}
             artifact={artifact}
+            readOnly={readOnly}
             busy={decidingId === artifact.id}
             onDecide={(action, payload) => onDecideArtifact?.(artifact, action, payload)}
           />
@@ -128,6 +127,7 @@ export function MessageStream({
           <FormulationCandidatesCard
             key={artifact.id}
             artifact={artifact}
+            readOnly={readOnly}
             busy={decidingId === artifact.id}
             onDecide={(action, payload) => onDecideArtifact?.(artifact, action, payload)}
           />
@@ -135,6 +135,7 @@ export function MessageStream({
           <ExperimentPlanCard
             key={artifact.id}
             artifact={artifact}
+            readOnly={readOnly}
             busy={decidingId === artifact.id}
             onDecide={(action, payload) => onDecideArtifact?.(artifact, action, payload)}
             onExport={
@@ -153,6 +154,7 @@ export function MessageStream({
             kind={artifact.artifact_type}
             title={artifact.title}
             status={artifact.status}
+            readOnly={readOnly}
           >
             <p>{artifact.summary}</p>
           </ArtifactCard>

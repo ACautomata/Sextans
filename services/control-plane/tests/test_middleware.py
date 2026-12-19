@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import subprocess
+import sys
 from datetime import UTC, datetime
 from unittest.mock import patch
 from uuid import uuid4
@@ -20,8 +23,8 @@ from adapter.web.middleware import (
     TenantMiddleware,
 )
 from application.identity.model import User
-from application.session.model import Session
-from config.settings import ProxySSLConfig
+from application.session.model import DEFAULT_RUN_LEASE_SECONDS, Session
+from config.settings import ProxySSLConfig, RateLimitConfig, TrustedProxyConfig
 from django.conf import settings
 from django.contrib.auth.hashers import make_password
 from django.http import HttpResponse, StreamingHttpResponse
@@ -426,3 +429,153 @@ def test_x_forwarded_proto_https_is_recognized_when_proxy_header_enabled() -> No
     with override_settings(SECURE_PROXY_SSL_HEADER=header):
         assert factory.get("/healthz", HTTP_X_FORWARDED_PROTO="https").is_secure() is True
         assert factory.get("/healthz", HTTP_X_FORWARDED_PROTO="http").is_secure() is False
+
+
+def post_failed_login(client: Client, *, remote_addr: str, **headers: str):
+    return client.post(
+        "/api/auth/login",
+        data=json.dumps({"username": "nobody", "password": "wrong"}),
+        content_type="application/json",
+        REMOTE_ADDR=remote_addr,
+        **headers,
+    )
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_untrusted_forwarded_for_is_ignored_for_audit_ip() -> None:
+    response = post_failed_login(
+        Client(),
+        remote_addr="10.9.8.7",
+        HTTP_X_FORWARDED_FOR="203.0.113.9",
+        HTTP_X_REAL_IP="203.0.113.10",
+    )
+    assert response.status_code == 401
+    entry = AuditLogRow.objects.using("session").get(action="auth.login_failed")
+    assert entry.ip == "10.9.8.7"
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_trusted_proxy_forwarded_for_sets_audit_ip() -> None:
+    with override_settings(TRUSTED_PROXY_CONFIG=TrustedProxyConfig(("10.9.0.0/16",))):
+        response = post_failed_login(
+            Client(),
+            remote_addr="10.9.0.5",
+            HTTP_X_FORWARDED_FOR="203.0.113.9",
+            HTTP_X_REAL_IP="203.0.113.9",
+        )
+    assert response.status_code == 401
+    entry = AuditLogRow.objects.using("session").get(action="auth.login_failed")
+    assert entry.ip == "203.0.113.9"
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_trusted_proxy_ignores_forged_left_forwarded_hops() -> None:
+    with override_settings(TRUSTED_PROXY_CONFIG=TrustedProxyConfig(("10.9.0.0/16",))):
+        response = post_failed_login(
+            Client(),
+            remote_addr="10.9.0.5",
+            HTTP_X_FORWARDED_FOR="198.51.100.1, 203.0.113.9",
+            HTTP_X_REAL_IP="203.0.113.9",
+        )
+    assert response.status_code == 401
+    entry = AuditLogRow.objects.using("session").get(action="auth.login_failed")
+    assert entry.ip == "203.0.113.9"
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_trusted_proxy_uses_real_ip_header_when_forwarded_for_is_absent() -> None:
+    with override_settings(TRUSTED_PROXY_CONFIG=TrustedProxyConfig(("10.9.0.0/16",))):
+        response = post_failed_login(
+            Client(),
+            remote_addr="10.9.0.5",
+            HTTP_X_REAL_IP="203.0.113.11",
+        )
+    assert response.status_code == 401
+    entry = AuditLogRow.objects.using("session").get(action="auth.login_failed")
+    assert entry.ip == "203.0.113.11"
+
+
+def test_trusted_proxy_config_is_driven_by_environment() -> None:
+    assert TrustedProxyConfig.from_env({}).cidrs == ()
+    assert TrustedProxyConfig.from_env({"TRUSTED_PROXY_CIDRS": "  "}).cidrs == ()
+    assert TrustedProxyConfig.from_env(
+        {"TRUSTED_PROXY_CIDRS": "10.0.0.0/8, ::1/128"}
+    ).cidrs == ("10.0.0.0/8", "::1/128")
+    assert settings.TRUSTED_PROXY_CIDRS == ()
+    assert settings.TRUSTED_PROXY_CONFIG.cidrs == ()
+    with pytest.raises(RuntimeError):
+        TrustedProxyConfig.from_env({"TRUSTED_PROXY_CIDRS": "not-a-cidr"})
+
+
+def test_trusted_proxy_config_parses_once_and_resolves_headers(monkeypatch) -> None:
+    config = TrustedProxyConfig.from_env({"TRUSTED_PROXY_CIDRS": "10.9.0.0/16, ::1/128"})
+    assert config.is_trusted_proxy("10.9.1.2") is True
+    assert config.is_trusted_proxy("11.0.0.1") is False
+    assert config.is_trusted_proxy("::1") is True
+    assert config.is_trusted_proxy("not-an-ip") is False
+    assert config.resolve_client_ip("203.0.113.5", "198.51.100.1", "203.0.113.9") == "203.0.113.5"
+    assert (
+        config.resolve_client_ip("10.9.0.5", "198.51.100.1, 203.0.113.9", "203.0.113.9")
+        == "203.0.113.9"
+    )
+    assert config.resolve_client_ip("10.9.0.5", "", "203.0.113.11") == "203.0.113.11"
+    assert config.resolve_client_ip("10.9.0.5", "", "") == "10.9.0.5"
+    assert config.resolve_client_ip("::1", "203.0.113.12", None) == "203.0.113.12"
+
+    def fail_if_reparsed(_cidr, **_kwargs):
+        raise AssertionError("CIDR networks must be parsed once, not per request")
+
+    monkeypatch.setattr("config.settings.ipaddress.ip_network", fail_if_reparsed)
+    assert (
+        config.resolve_client_ip("10.9.0.5", "198.51.100.1, 203.0.113.9", "203.0.113.9")
+        == "203.0.113.9"
+    )
+
+
+def test_default_run_lease_exceeds_default_runtime_timeout() -> None:
+    assert DEFAULT_RUN_LEASE_SECONDS == 600
+    assert settings.SESSION_RUN_LEASE_SECONDS == DEFAULT_RUN_LEASE_SECONDS
+    assert DEFAULT_RUN_LEASE_SECONDS > 300
+
+
+def test_rate_limit_config_is_driven_by_environment() -> None:
+    default = (10, 60)
+    assert RateLimitConfig.from_env({}, "RATE_LIMIT_WRITE", default) == default
+    assert RateLimitConfig.from_env(
+        {"RATE_LIMIT_WRITE": "  "}, "RATE_LIMIT_WRITE", default
+    ) == default
+    assert RateLimitConfig.from_env({"RATE_LIMIT_WRITE": "60,30"}, "RATE_LIMIT_WRITE", default) == (
+        60,
+        30,
+    )
+    assert RateLimitConfig.from_env(
+        {"RATE_LIMIT_WRITE": " 30 , 120 "}, "RATE_LIMIT_WRITE", default
+    ) == (30, 120)
+    assert settings.RATE_LIMIT_WRITE == (10, 60)
+    assert settings.RATE_LIMIT_READ == (120, 60)
+    for invalid in ("60", "60,", ",60", "60,60,60", "a,60", "60,b", "0,60", "60,0", "-1,60"):
+        with pytest.raises(RuntimeError):
+            RateLimitConfig.from_env({"RATE_LIMIT_WRITE": invalid}, "RATE_LIMIT_WRITE", default)
+
+
+def test_rate_limit_thresholds_settings_follow_environment_overrides() -> None:
+    env = {
+        **os.environ,
+        "DJANGO_DEBUG": "true",
+        "RATE_LIMIT_READ": "30,15",
+        "RATE_LIMIT_WRITE": "42,20",
+        "PYTHONPATH": os.pathsep.join(sys.path),
+    }
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from config.settings import RATE_LIMIT_READ, RATE_LIMIT_WRITE; "
+            "print(RATE_LIMIT_READ); print(RATE_LIMIT_WRITE)",
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert result.stdout.splitlines()[-2:] == ["(30, 15)", "(42, 20)"]

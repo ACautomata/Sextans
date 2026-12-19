@@ -86,6 +86,18 @@
       "default": null,
       "title": "Role"
     },
+    "run_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Run Id"
+    },
     "session_id": {
       "format": "uuid",
       "title": "Session Id",

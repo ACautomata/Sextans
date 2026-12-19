@@ -54,13 +54,13 @@ class RunOrchestrator:
         events: EventWriter,
         idempotency: IdempotencyStore | None = None,
         skills: SkillRegistry | None = None,
-        llm_timeout_seconds: float = 60.0,
+        run_timeout_seconds: float = 300.0,
     ) -> None:
         self._graph = graph
         self._events = events
         self._idempotency = idempotency or InMemoryIdempotencyStore()
         self._skills = skills or SkillRegistry.default()
-        self._llm_timeout_seconds = llm_timeout_seconds
+        self._run_timeout_seconds = run_timeout_seconds
 
     @staticmethod
     def _text_of(content: Any) -> str:
@@ -158,22 +158,24 @@ class RunOrchestrator:
                     PendingReviewItem(**item) for item in value.get("reviews", [])
                 ],
             )
+            # Mark the session interrupted before advertising the pending gate so a
+            # confirmation arriving right after the card is shown can claim the session.
+            await self._emit_status(session_id, tenant_id, run_id, RunState.INTERRUPTED)
             await self._events.emit(
                 session_id,
                 SSEEventType.INTERRUPT_REQUESTED,
                 requested.model_dump(mode="json"),
             )
-            await self._emit_status(session_id, tenant_id, run_id, RunState.INTERRUPTED)
             return True
         final_text = streamed
         for message in reversed(snapshot.values.get("messages", [])):
             if isinstance(message, AIMessage) and not message.tool_calls:
                 final_text = self._text_of(message.content)
                 break
-        await self._emit_status(session_id, tenant_id, run_id, RunState.IDLE)
         await self._emit_message_completed(
             session_id, tenant_id, run_id, final_text, MessageStatus.COMPLETED
         )
+        await self._emit_status(session_id, tenant_id, run_id, RunState.IDLE)
         await self._emit_run_completed(session_id, run_id, RunStatus.COMPLETED)
         return False
 
@@ -231,7 +233,7 @@ class RunOrchestrator:
         try:
             await asyncio.wait_for(
                 self._stream(graph_input, config, session_id, run_id, reply),
-                timeout=self._llm_timeout_seconds,
+                timeout=self._run_timeout_seconds,
             )
             await self._finish(session_id, tenant_id, run_id, reply.text, config)
             return True
@@ -251,12 +253,38 @@ class RunOrchestrator:
             )
             return False
 
+    async def _existing_active_skills(
+        self, config: dict[str, Any]
+    ) -> list[str] | None:
+        snapshot = await self._graph.aget_state(config)
+        values = snapshot.values or {}
+        if "active_skills" not in values:
+            return None
+        return list(values["active_skills"])
+
+    async def _run_active_skills(
+        self, request: RuntimeRunRequest, config: dict[str, Any]
+    ) -> list[str]:
+        if request.active_skills:
+            return list(request.active_skills)
+        existing = await self._existing_active_skills(config)
+        if existing is not None:
+            return existing
+        return list(self._skills.default_for_stage(request.stage))
+
+    async def _handoff_active_skills(
+        self, event: HandoffConfirmedEvent, config: dict[str, Any]
+    ) -> list[str]:
+        existing = await self._existing_active_skills(config)
+        if existing is not None:
+            return existing
+        suggested = [skill for skill in event.suggested_skills if self._skills.get(skill)]
+        return suggested or list(self._skills.default_for_stage(event.stage))
+
     async def run(self, request: RuntimeRunRequest, run_id: str) -> None:
         session_id = request.session_id
         config = self._config(session_id)
-        active_skills = list(request.active_skills) or list(
-            self._skills.default_for_stage(request.stage)
-        )
+        active_skills = await self._run_active_skills(request, config)
         user_text = "".join(block.text for block in request.message.content)
         state: AgentState = {
             "messages": [HumanMessage(content=user_text)],
@@ -283,8 +311,7 @@ class RunOrchestrator:
         """Initialize a downstream thread from a handoff document and run its first turn."""
         session_id = UUID(event.to_session_id)
         config = self._config(session_id)
-        suggested = [skill for skill in event.suggested_skills if self._skills.get(skill)]
-        active_skills = suggested or list(self._skills.default_for_stage(event.stage))
+        active_skills = await self._handoff_active_skills(event, config)
         handoff_context: dict[str, Any] = {
             "handoff_id": event.handoff_id,
             "from_session_id": event.from_session_id,
@@ -316,10 +343,15 @@ class RunOrchestrator:
             raise HandoffInitializationError("downstream first turn failed")
 
     async def begin_resume(self, request: RuntimeResumeRequest, run_id: str) -> str:
-        """Reserve an idempotency key for a resume; returns the run id that owns it."""
+        """Reserve a resume for an interrupt; returns the run id that owns it."""
         session_id = request.session_id
         session_key = str(session_id)
         existing = await self._idempotency.get(session_key, request.idempotency_key)
+        if existing is not None:
+            return existing.run_id
+        existing = await self._idempotency.get_by_interrupt(
+            session_key, request.interrupt_id
+        )
         if existing is not None:
             return existing.run_id
         config = self._config(session_id)

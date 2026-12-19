@@ -1,0 +1,429 @@
+from __future__ import annotations
+
+import json
+import logging
+from typing import Any
+from uuid import uuid4
+
+from langchain_core.messages import (
+    AIMessage,
+    AIMessageChunk,
+    BaseMessage,
+    HumanMessage,
+    ToolMessage,
+)
+from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
+from langgraph.checkpoint.memory import InMemorySaver
+from runtime_app.config import Settings
+from runtime_app.context import ContextBudget
+from runtime_app.graph import ReActGraph
+from runtime_app.handoff.draft import HandoffDraftGraph
+from runtime_app.llm import ScriptedChatModel
+from runtime_app.runner import RunOrchestrator
+from sextans_contracts import RuntimeMessage, RuntimeRunRequest, SSEEventType
+
+
+class FakeEventWriter:
+    def __init__(self) -> None:
+        self.events: list[tuple[str, SSEEventType, dict[str, Any]]] = []
+
+    async def emit(self, session_id, event_type, data) -> str:
+        self.events.append((str(session_id), event_type, data))
+        return str(len(self.events))
+
+
+class RecordingResponder:
+    def __init__(self, reply: str = "已收到你的消息") -> None:
+        self.reply = reply
+        self.seen: list[list[BaseMessage]] = []
+
+    def __call__(self, messages: list[BaseMessage]) -> str:
+        self.seen.append(list(messages))
+        return self.reply
+
+
+class ToolCallingModel(ScriptedChatModel):
+    """Emits one search_compounds call, then a final reply, recording every prompt."""
+
+    seen: list[list[BaseMessage]] = []
+
+    def _turn(self, messages: list[BaseMessage]) -> AIMessage:
+        self.seen.append(list(messages))
+        if any(m.type == "tool" for m in messages):
+            return AIMessage(content="已整理完成")
+        return AIMessage(
+            content="",
+            tool_calls=[
+                {
+                    "name": "search_compounds",
+                    "args": {"query": "碳酸乙烯酯", "top_k": 3},
+                    "id": "call-1",
+                }
+            ],
+        )
+
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs) -> ChatResult:
+        return ChatResult(generations=[ChatGeneration(message=self._turn(messages))])
+
+    async def _astream(self, messages, stop=None, run_manager=None, **kwargs):
+        message = self._turn(messages)
+        if message.tool_calls:
+            yield ChatGenerationChunk(
+                message=AIMessageChunk(
+                    content="",
+                    tool_call_chunks=[
+                        {
+                            "name": call["name"],
+                            "args": json.dumps(call["args"], ensure_ascii=False),
+                            "id": call["id"],
+                            "index": index,
+                            "type": "tool_call_chunk",
+                        }
+                        for index, call in enumerate(message.tool_calls)
+                    ],
+                )
+            )
+            return
+        yield ChatGenerationChunk(message=AIMessageChunk(content=str(message.content)))
+
+
+def make_request(
+    text: str = "找适合高镍三元电解液的成膜添加剂", session_id=None
+) -> RuntimeRunRequest:
+    return RuntimeRunRequest(
+        session_id=session_id or uuid4(),
+        tenant_id=uuid4(),
+        user_id=uuid4(),
+        stage="molecule",
+        message=RuntimeMessage(id=uuid4(), seq=1, content=[{"type": "text", "text": text}]),
+        request_id="req-context",
+        active_skills=["molecule_screening"],
+    )
+
+
+def make_context_settings(environ: dict[str, str] | None = None) -> Settings:
+    base = {
+        "INTERNAL_JWT_SECRET": "injected-secret",
+        "ALLOW_DEV_DEFAULTS": "true",
+        "LLM_PROVIDER": "scripted",
+    }
+    return Settings.from_env({**base, **(environ or {})})
+
+
+def prompt_text(messages: list[BaseMessage]) -> str:
+    return "\n".join(str(message.content) for message in messages)
+
+
+def test_settings_expose_context_budget_from_env() -> None:
+    settings = make_context_settings(
+        {"CONTEXT_MAX_TOKENS": "1200", "TOOL_OUTPUT_MAX_CHARS": "800"}
+    )
+    assert settings.context_max_tokens == 1200
+    assert settings.tool_output_max_chars == 800
+
+
+def test_default_context_budget_keeps_normal_sessions_intact() -> None:
+    settings = make_context_settings()
+    assert settings.context_max_tokens >= 8000
+    assert settings.tool_output_max_chars >= 4000
+
+
+async def test_long_conversation_trims_old_turns_instead_of_overflowing() -> None:
+    recorder = RecordingResponder()
+    model = ScriptedChatModel(responder=recorder)
+    graph = ReActGraph(
+        model,
+        checkpointer=InMemorySaver(),
+        context_budget=ContextBudget(max_tokens=2200, tool_output_max_chars=400),
+    ).compile()
+    writer = FakeEventWriter()
+    session_id = uuid4()
+    turns = [f"第{index}轮：" + ("旧历史内容" * 40) for index in range(1, 8)]
+    for index, text in enumerate(turns, start=1):
+        request = make_request(text, session_id=session_id)
+        await RunOrchestrator(graph, writer).run(request, f"run-{index}")
+
+    assert len(recorder.seen) == len(turns)
+    last_prompt = recorder.seen[-1]
+    assert last_prompt[0].type == "system"
+    assert "分子筛查" in str(last_prompt[0].content)
+    humans = [m for m in last_prompt if isinstance(m, HumanMessage)]
+    assert humans[-1].content == turns[-1]
+    assert 1 <= len(humans) < len(turns)
+    text = prompt_text(last_prompt)
+    assert turns[0] not in text
+    assert turns[-1] in text
+    assert not [e for e in writer.events if e[1] == SSEEventType.ERROR]
+    assert len([e for e in writer.events if e[1] == SSEEventType.MESSAGE_COMPLETED]) == len(
+        turns
+    )
+
+
+async def test_context_trimming_keeps_tool_call_blocks_consistent() -> None:
+    recorder = RecordingResponder(reply="新回答")
+    model = ScriptedChatModel(responder=recorder)
+    graph = ReActGraph(
+        model,
+        checkpointer=InMemorySaver(),
+        context_budget=ContextBudget(max_tokens=2400, tool_output_max_chars=400),
+    ).compile()
+    messages: list[BaseMessage] = [
+        HumanMessage(content="旧问题：" + ("甲" * 3000)),
+        AIMessage(
+            content="",
+            tool_calls=[
+                {"name": "search_compounds", "args": {"query": "旧"}, "id": "call-old"}
+            ],
+        ),
+        ToolMessage(
+            content=json.dumps({"ok": True, "result": "旧结果"}, ensure_ascii=False),
+            tool_call_id="call-old",
+            name="search_compounds",
+        ),
+        AIMessage(content="旧回答：" + ("乙" * 50)),
+        HumanMessage(content="新问题：" + ("丙" * 100)),
+    ]
+    await graph.ainvoke(
+        {
+            "messages": messages,
+            "stage": "molecule",
+            "active_skills": [],
+            "available_skills": [],
+            "artifacts": [],
+            "review_mode": "auto",
+            "tool_call_times": [],
+        },
+        config={"configurable": {"thread_id": str(uuid4())}},
+    )
+    sent = recorder.seen[0]
+    assert sent[0].type == "system"
+    assert isinstance(sent[-1], HumanMessage)
+    assert str(sent[-1].content).startswith("新问题")
+    assert "旧问题" not in prompt_text(sent)
+    tool_indices = [index for index, m in enumerate(sent) if isinstance(m, ToolMessage)]
+    assert tool_indices, "工具调用块应完整保留"
+    for index in tool_indices:
+        assert isinstance(sent[index - 1], AIMessage)
+        call_ids = [call["id"] for call in sent[index - 1].tool_calls]
+        assert sent[index].tool_call_id in call_ids
+    for index, message in enumerate(sent):
+        if isinstance(message, AIMessage) and message.tool_calls:
+            following = [
+                m for m in sent[index + 1 :] if isinstance(m, ToolMessage)
+            ]
+            call_ids = {call["id"] for call in message.tool_calls}
+            assert call_ids <= {m.tool_call_id for m in following}
+
+
+async def test_tight_budget_drops_tool_block_without_orphan_tool_message() -> None:
+    recorder = RecordingResponder(reply="新回答")
+    model = ScriptedChatModel(responder=recorder)
+    graph = ReActGraph(
+        model,
+        checkpointer=InMemorySaver(),
+        context_budget=ContextBudget(max_tokens=2400, tool_output_max_chars=5000),
+    ).compile()
+    messages: list[BaseMessage] = [
+        AIMessage(
+            content="",
+            tool_calls=[
+                {"name": "search_compounds", "args": {"query": "旧"}, "id": "call-old"}
+            ],
+        ),
+        ToolMessage(
+            content=json.dumps({"ok": True, "result": "结" * 3000}, ensure_ascii=False),
+            tool_call_id="call-old",
+            name="search_compounds",
+        ),
+        HumanMessage(content="新问题：" + ("丙" * 50)),
+    ]
+    await graph.ainvoke(
+        {
+            "messages": messages,
+            "stage": "molecule",
+            "active_skills": [],
+            "available_skills": [],
+            "artifacts": [],
+            "review_mode": "auto",
+            "tool_call_times": [],
+        },
+        config={"configurable": {"thread_id": str(uuid4())}},
+    )
+    sent = recorder.seen[0]
+    assert sent[0].type == "system"
+    assert isinstance(sent[-1], HumanMessage)
+    assert not any(isinstance(m, ToolMessage) for m in sent)
+    assert not any(
+        isinstance(m, AIMessage) and m.tool_calls for m in sent
+    )
+
+
+async def test_oversized_latest_tool_output_is_truncated_within_budget() -> None:
+    recorder = RecordingResponder(reply="新回答")
+    model = ScriptedChatModel(responder=recorder)
+    graph = ReActGraph(
+        model,
+        checkpointer=InMemorySaver(),
+        context_budget=ContextBudget(max_tokens=2000, tool_output_max_chars=5000),
+    ).compile()
+    huge = "数据" * 4000
+    messages: list[BaseMessage] = [
+        AIMessage(
+            content="",
+            tool_calls=[
+                {"name": "search_compounds", "args": {"query": "大"}, "id": "call-big"}
+            ],
+        ),
+        ToolMessage(
+            content=json.dumps({"ok": True, "items": huge}, ensure_ascii=False),
+            tool_call_id="call-big",
+            name="search_compounds",
+        ),
+    ]
+    await graph.ainvoke(
+        {
+            "messages": messages,
+            "stage": "molecule",
+            "active_skills": [],
+            "available_skills": [],
+            "artifacts": [],
+            "review_mode": "auto",
+            "tool_call_times": [],
+        },
+        config={"configurable": {"thread_id": str(uuid4())}},
+    )
+    sent = recorder.seen[0]
+    tool_messages = [m for m in sent if isinstance(m, ToolMessage)]
+    assert len(tool_messages) == 1
+    assert tool_messages[0].tool_call_id == "call-big"
+    assert len(str(tool_messages[0].content)) < len(huge)
+    assert "截断" in str(tool_messages[0].content)
+    assert isinstance(sent[sent.index(tool_messages[0]) - 1], AIMessage)
+
+
+async def test_tool_output_longer_than_limit_is_truncated_in_state_and_llm_input() -> None:
+    model = ToolCallingModel()
+    model.seen = []
+    huge_payload = {
+        "ok": True,
+        "schema_version": "1",
+        "query": "碳酸乙烯酯",
+        "items": [
+            {"compound_id": f"c{index}", "name": "碳酸乙烯酯", "note": "说明" * 200}
+            for index in range(20)
+        ],
+        "total": 20,
+    }
+    writer = FakeEventWriter()
+    graph = ReActGraph(
+        model,
+        tools={"search_compounds": lambda args: huge_payload},
+        checkpointer=InMemorySaver(),
+        events=writer,
+        context_budget=ContextBudget(max_tokens=80000, tool_output_max_chars=600),
+    ).compile()
+    request = make_request()
+    await RunOrchestrator(graph, writer).run(request, "run-tool")
+
+    snapshot = await graph.aget_state({"configurable": {"thread_id": str(request.session_id)}})
+    tool_message = next(
+        m for m in snapshot.values["messages"] if isinstance(m, ToolMessage)
+    )
+    assert len(tool_message.content) <= 600
+    assert "截断" in tool_message.content
+    parsed = json.loads(tool_message.content)
+    assert parsed["truncated"] is True
+    assert parsed["original_chars"] > 600
+    assert len(model.seen[-1]) >= 3
+    sent_tool = next(m for m in model.seen[-1] if isinstance(m, ToolMessage))
+    assert len(sent_tool.content) <= 600
+
+    completed = next(e for e in writer.events if e[1] == SSEEventType.TOOL_CALL_COMPLETED)
+    assert completed[2]["output"] == huge_payload
+
+
+async def test_handoff_draft_trims_old_messages_to_budget() -> None:
+    draft = {
+        "prompt": "基于上游候选分子筛选满足高镍三元电解液要求的配方。",
+        "payload": {
+            "candidates": [
+                {
+                    "molecule_id": "M-001",
+                    "smiles": "O=S1(=O)CCCO1",
+                    "name": "1,3-丙烷磺酸内酯",
+                    "properties": {"homo_ev": -7.1},
+                    "rank": 1,
+                    "rationale": "成膜性能好",
+                }
+            ],
+            "criteria": {"weights": {"homo_ev": -1.0}},
+            "evidence_refs": ["P-1"],
+        },
+        "artifact_refs": [],
+        "suggested_skills": ["molecule_screening"],
+        "redaction_notes": [],
+    }
+    recorder = RecordingResponder(reply=json.dumps(draft, ensure_ascii=False))
+    model = ScriptedChatModel(responder=recorder)
+    graph = HandoffDraftGraph(
+        model,
+        context_budget=ContextBudget(max_tokens=1800, tool_output_max_chars=400),
+    ).compile()
+    messages: list[BaseMessage] = [
+        HumanMessage(content="最早的旧问题：" + ("甲" * 3000)),
+        AIMessage(content="最早的旧回答：" + ("乙" * 3000)),
+        HumanMessage(content="最近的问题：" + ("丙" * 100)),
+    ]
+    result = await graph.ainvoke(
+        {
+            "messages": messages,
+            "stage": "molecule",
+            "active_skills": ["molecule_screening"],
+            "artifacts": [],
+            "instruction": "优先考虑成膜性能",
+        }
+    )
+    assert result["output"]["prompt"] == draft["prompt"]
+    sent = recorder.seen[0]
+    assert sent[0].type == "system"
+    assert "交接文档草稿" in str(sent[0].content)
+    assert isinstance(sent[-1], HumanMessage)
+    assert "请生成交接文档草稿" in str(sent[-1].content)
+    text = prompt_text(sent)
+    assert "最早的旧问题" not in text
+    assert "最近的问题" in text
+
+
+async def test_trimmed_context_window_is_logged_with_counts(caplog) -> None:
+    recorder = RecordingResponder(reply="新回答")
+    graph = ReActGraph(
+        ScriptedChatModel(responder=recorder),
+        checkpointer=InMemorySaver(),
+        context_budget=ContextBudget(max_tokens=800, tool_output_max_chars=400),
+    ).compile()
+    messages: list[BaseMessage] = [
+        HumanMessage(content="旧问题：" + ("甲" * 2400)),
+        HumanMessage(content="新问题：" + ("乙" * 100)),
+    ]
+    with caplog.at_level(logging.INFO, logger="runtime_app.graph"):
+        await graph.ainvoke(
+            {
+                "messages": messages,
+                "session_id": str(uuid4()),
+                "stage": "molecule",
+                "active_skills": [],
+                "available_skills": [],
+                "artifacts": [],
+                "review_mode": "auto",
+                "tool_call_times": [],
+            },
+            config={"configurable": {"thread_id": str(uuid4())}},
+        )
+    records = [
+        record
+        for record in caplog.records
+        if record.name == "runtime_app.graph" and getattr(record, "dropped_messages", 0) > 0
+    ]
+    assert records
+    assert records[0].dropped_messages >= 1
+    assert hasattr(records[0], "truncated_messages")

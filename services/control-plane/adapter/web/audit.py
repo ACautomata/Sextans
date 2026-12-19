@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import ipaddress
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -8,6 +7,8 @@ from uuid import UUID
 
 from application.audit.model import AuditAction, AuditContext, AuditEntry, AuditOutcome
 from application.audit.use_case import AuditRecorder
+from config.settings import TrustedProxyConfig
+from django.conf import settings
 
 
 @dataclass(frozen=True)
@@ -19,22 +20,18 @@ class RequestMetadata:
     user_agent: str | None
 
     @staticmethod
-    def normalize_ip(raw: str | None) -> str | None:
-        if not raw:
-            return None
-        try:
-            return str(ipaddress.ip_address(raw.strip()))
-        except ValueError:
-            return None
-
-    @staticmethod
-    def from_request(request: Any) -> RequestMetadata:
-        forwarded = request.META.get("HTTP_X_FORWARDED_FOR", "")
-        raw_ip = forwarded.split(",")[0] if forwarded else request.META.get("REMOTE_ADDR")
+    def from_request(
+        request: Any, proxy_config: TrustedProxyConfig | None = None
+    ) -> RequestMetadata:
+        config = proxy_config or settings.TRUSTED_PROXY_CONFIG
         user_agent = request.META.get("HTTP_USER_AGENT")
         return RequestMetadata(
             request_id=getattr(request, "request_id", None),
-            ip=RequestMetadata.normalize_ip(raw_ip),
+            ip=config.resolve_client_ip(
+                request.META.get("REMOTE_ADDR"),
+                request.META.get("HTTP_X_FORWARDED_FOR"),
+                request.META.get("HTTP_X_REAL_IP"),
+            ),
             user_agent=user_agent[:512] if user_agent else None,
         )
 

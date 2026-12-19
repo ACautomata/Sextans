@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
@@ -8,6 +9,7 @@ from application.identity.model import User
 from application.session.model import (
     InvalidSessionInput,
     Message,
+    ResumeRecord,
     Session,
     SessionBusy,
     SessionForbidden,
@@ -45,6 +47,7 @@ class InMemorySessions:
         self.sessions: dict[UUID, Session] = {}
         self.messages: list[Message] = []
         self.tool_calls: dict[tuple[UUID, str], ToolCall] = {}
+        self.resumes: dict[tuple[UUID, str], tuple[str, str]] = {}
 
     def add(self, session: Session) -> None:
         self.sessions[session.id] = session
@@ -68,12 +71,26 @@ class InMemorySessions:
         session_id: UUID,
         now: datetime,
         from_states: tuple[str, ...] = ("idle",),
+        stale_before: datetime | None = None,
+        run_id: str | None = None,
     ) -> Session:
-
         session = self.sessions[session_id]
-        if session.run_state not in from_states:
+        stale = (
+            stale_before is not None
+            and session.run_state == "running"
+            and (session.run_claimed_at is None or session.run_claimed_at < stale_before)
+        )
+        if session.run_state not in from_states and not stale:
             raise SessionBusy(session.run_state)
-        updated = Session(**{**session.__dict__, "run_state": "running", "updated_at": now})
+        updated = Session(
+            **{
+                **session.__dict__,
+                "run_state": "running",
+                "active_run_id": run_id,
+                "run_claimed_at": now,
+                "updated_at": now,
+            }
+        )
         self.sessions[session_id] = updated
         return updated
 
@@ -96,22 +113,72 @@ class InMemorySessions:
         return updated
 
     def set_run_state(
-        self, tenant_id: UUID, session_id: UUID, run_state: str, now: datetime
+        self,
+        tenant_id: UUID,
+        session_id: UUID,
+        run_state: str,
+        now: datetime,
+        run_id: str | None = None,
     ) -> Session | None:
         session = self.sessions.get(session_id)
         if session is None:
             return None
-        active = None if run_state == "idle" else session.active_run_id
+        if run_state == "idle":
+            active = None
+        elif run_id is not None:
+            active = run_id
+        else:
+            active = session.active_run_id
         updated = Session(
             **{
                 **session.__dict__,
                 "run_state": run_state,
                 "active_run_id": active,
+                "run_claimed_at": now if run_state == "running" else None,
                 "updated_at": now,
             }
         )
         self.sessions[session_id] = updated
         return updated
+
+
+    def restore_interrupted(
+        self,
+        tenant_id: UUID,
+        session_id: UUID,
+        active_run_id: str | None,
+        now: datetime,
+    ) -> Session:
+        session = self.sessions[session_id]
+        updated = replace(
+            session,
+            run_state="interrupted",
+            active_run_id=active_run_id,
+            run_claimed_at=None,
+            updated_at=now,
+        )
+        self.sessions[session_id] = updated
+        return updated
+
+    def find_resume(
+        self, tenant_id: UUID, session_id: UUID, idempotency_key: str
+    ) -> ResumeRecord | None:
+        existing = self.resumes.get((session_id, idempotency_key))
+        if existing is None:
+            return None
+        return ResumeRecord(interrupt_id=existing[0], run_id=existing[1])
+
+    def record_resume(
+        self,
+        *,
+        tenant_id: UUID,
+        session_id: UUID,
+        interrupt_id: str,
+        idempotency_key: str,
+        run_id: str,
+        now: datetime,
+    ) -> None:
+        self.resumes.setdefault((session_id, idempotency_key), (interrupt_id, run_id))
 
     def append_message(
         self,
@@ -260,6 +327,14 @@ class InMemorySessions:
         return tool_call
 
 
+class FakeAudit:
+    def __init__(self) -> None:
+        self.entries: list[dict] = []
+
+    def record(self, **kwargs) -> None:
+        self.entries.append(kwargs)
+
+
 class FakeRuntime:
     def __init__(self) -> None:
         self.requests: list[RuntimeRunRequest] = []
@@ -320,6 +395,7 @@ def test_resume_interrupt_forwards_idempotency_key_and_response() -> None:
     runtime = FakeRuntime()
     user = make_user()
     session = CreateSession(repo).execute(user)
+    repo.sessions[session.id] = Session(**{**session.__dict__, "run_state": "interrupted"})
     run_id = ResumeInterrupt(repo, runtime).execute(
         user,
         session.id,
@@ -359,6 +435,65 @@ def test_resume_interrupt_validates_input_role_and_status() -> None:
     repo.sessions[session.id] = Session(**{**session.__dict__, "status": "archived"})
     with pytest.raises(SessionNotWritable):
         use_case.execute(owner, session.id, "gate-1", "confirm", None, "idem", "req")
+
+
+@pytest.mark.parametrize(
+    ("action", "args", "expected_outcome"),
+    [
+        ("confirm", None, "success"),
+        ("edit", {"top_k": 3}, "success"),
+        ("reject", None, "denied"),
+    ],
+)
+def test_resume_interrupt_audits_human_decision_with_actor(
+    action: str, args: dict | None, expected_outcome: str
+) -> None:
+    repo = InMemorySessions()
+    runtime = FakeRuntime()
+    user = make_user()
+    session = CreateSession(repo).execute(user)
+    repo.sessions[session.id] = Session(**{**session.__dict__, "run_state": "interrupted"})
+    audit = FakeAudit()
+
+    ResumeInterrupt(repo, runtime, audit=audit).execute(
+        user,
+        session.id,
+        "gate-1",
+        action=action,
+        args=args,
+        idempotency_key="idem-1",
+        request_id="req-2",
+    )
+
+    assert len(audit.entries) == 1
+    entry = audit.entries[0]
+    assert entry["tenant_id"] == user.tenant_id
+    assert entry["actor_id"] == user.id
+    assert entry["action"] == "review.decided"
+    assert entry["outcome"] == expected_outcome
+    assert entry["resource_type"] == "session"
+    assert entry["resource_id"] == session.id
+    assert entry["detail"] == {"interrupt_id": "gate-1", "action": action}
+
+
+def test_resume_interrupt_does_not_audit_when_runtime_resume_fails() -> None:
+    repo = InMemorySessions()
+    runtime = FakeRuntime()
+
+    def fail_resume(_request, _key):
+        raise RuntimeError("down")
+
+    runtime.resume = fail_resume
+    user = make_user()
+    session = CreateSession(repo).execute(user)
+    repo.sessions[session.id] = Session(**{**session.__dict__, "run_state": "interrupted"})
+    audit = FakeAudit()
+
+    with pytest.raises(RuntimeError):
+        ResumeInterrupt(repo, runtime, audit=audit).execute(
+            user, session.id, "gate-1", "confirm", None, "idem-1", "req-2"
+        )
+    assert audit.entries == []
 
 
 def test_record_tool_call_use_case_upserts_review_and_completion() -> None:

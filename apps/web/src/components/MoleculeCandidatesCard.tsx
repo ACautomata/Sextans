@@ -1,6 +1,7 @@
 import { useState } from "react";
-import type { Artifact, ArtifactAction } from "@sextans/api-client";
+import type { Artifact } from "@sextans/api-client";
 import { artifactKindLabel, artifactStatusLabel, propertyLabel } from "../domain";
+import { useArtifactEdit, type ArtifactDecideHandler } from "./useArtifactEdit";
 
 export interface CandidateEntry {
   molecule_id?: string;
@@ -43,23 +44,25 @@ export function MoleculeCandidatesCard({
   readOnly = false,
 }: {
   artifact: Artifact;
-  onDecide?: (action: ArtifactAction, payload?: Record<string, unknown>) => void;
+  onDecide?: ArtifactDecideHandler;
   busy?: boolean;
   readOnly?: boolean;
 }) {
   const candidates = candidatesOf(artifact);
-  const [editing, setEditing] = useState(false);
+  const { editing, saving, editError, beginEditing, cancelEditing, submitEdit } =
+    useArtifactEdit(onDecide);
   const [drafts, setDrafts] = useState<CandidateDraft[]>([]);
   const pending = artifact.status === "pending_review" && !readOnly;
 
   function startEditing() {
-    setDrafts(
-      candidates.map((candidate) => ({
-        name: candidate.name ?? "",
-        rationale: candidate.rationale ?? "",
-      })),
-    );
-    setEditing(true);
+    beginEditing(() => {
+      setDrafts(
+        candidates.map((candidate) => ({
+          name: candidate.name ?? "",
+          rationale: candidate.rationale ?? "",
+        })),
+      );
+    });
   }
 
   function updateDraft(index: number, field: keyof CandidateDraft, value: string) {
@@ -69,13 +72,17 @@ export function MoleculeCandidatesCard({
   }
 
   function saveEdit() {
-    const updated = candidates.map((candidate, index) => ({
-      ...candidate,
-      name: drafts[index]?.name ?? candidate.name ?? "",
-      rationale: drafts[index]?.rationale ?? candidate.rationale ?? "",
-    }));
-    setEditing(false);
-    onDecide?.("edit", { ...artifact.payload, candidates: updated });
+    return submitEdit(
+      () => null,
+      () => {
+        const updated = candidates.map((candidate, index) => ({
+          ...candidate,
+          name: drafts[index]?.name ?? candidate.name ?? "",
+          rationale: drafts[index]?.rationale ?? candidate.rationale ?? "",
+        }));
+        return { ...artifact.payload, candidates: updated };
+      },
+    );
   }
 
   return (
@@ -168,14 +175,24 @@ export function MoleculeCandidatesCard({
             <button
               type="button"
               className="btn btn-primary btn-sm"
-              disabled={busy}
+              disabled={busy || saving}
               onClick={saveEdit}
             >
               保存
             </button>
-            <button type="button" className="btn btn-sm" onClick={() => setEditing(false)}>
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={saving}
+              onClick={cancelEditing}
+            >
               取消
             </button>
+          </div>
+        )}
+        {editError && (
+          <div className="artifact-note danger" role="alert">
+            {editError}
           </div>
         )}
         {readOnly && (

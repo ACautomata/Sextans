@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 from collections.abc import AsyncGenerator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
+from sextans_common import Uuid7
 from sextans_contracts import (
     InterruptAction,
     InterruptResponse,
@@ -15,19 +16,22 @@ from sextans_contracts import (
     SSEEvent,
 )
 
-from application.audit.model import AuditAction
+from application.audit.model import AuditAction, AuditOutcome
 from application.audit.repository import AuditSink
 from application.identity.model import User
 from application.session.access import SessionAccessGuard
 from application.session.model import (
     DEFAULT_MAX_MESSAGE_CONTENT_LENGTH,
     DEFAULT_MAX_SESSION_TITLE_LENGTH,
+    DEFAULT_RUN_LEASE_SECONDS,
     REVIEW_MODES,
     RUN_STATES,
     EventCursor,
+    InterruptNotPending,
     InvalidSessionInput,
     Message,
     Session,
+    SessionBusy,
     SessionForbidden,
     SessionNotFound,
     SessionNotWritable,
@@ -133,12 +137,14 @@ class SendMessage:
         audit: AuditSink | None = None,
         *,
         max_message_length: int = DEFAULT_MAX_MESSAGE_CONTENT_LENGTH,
+        run_lease_seconds: int = DEFAULT_RUN_LEASE_SECONDS,
     ) -> None:
         self._sessions = sessions
         self._runtime = runtime
         self._audit = audit
         self._access = SessionAccessGuard(sessions, audit)
         self._max_message_length = max_message_length
+        self._run_lease_seconds = run_lease_seconds
 
     def execute(
         self,
@@ -153,33 +159,45 @@ class SendMessage:
             raise SessionNotWritable(f"session status is {session.status}")
         blocks = Message.normalize_content(content, max_text_length=self._max_message_length)
         now = datetime.now(UTC)
-        self._sessions.claim_run(session.tenant_id, session.id, now)
-        message = self._sessions.append_message(
-            tenant_id=session.tenant_id,
-            session_id=session.id,
-            role="user",
-            content=blocks,
-            now=now,
+        allocated_run_id = str(Uuid7.new())
+        self._sessions.claim_run(
+            session.tenant_id,
+            session.id,
+            now,
+            stale_before=now - timedelta(seconds=self._run_lease_seconds),
+            run_id=allocated_run_id,
         )
-        run_request = RuntimeRunRequest(
-            session_id=session.id,
-            tenant_id=session.tenant_id,
-            user_id=user.id,
-            stage=session.stage,
-            message=RuntimeMessage(id=message.id, seq=message.seq, content=blocks),
-            request_id=request_id,
-            review_mode=ReviewMode(session.review_mode),
-            role=user.role,
-        )
+        message: Message | None = None
+        started = False
         try:
+            message = self._sessions.append_message(
+                tenant_id=session.tenant_id,
+                session_id=session.id,
+                role="user",
+                content=blocks,
+                now=now,
+            )
+            run_request = RuntimeRunRequest(
+                session_id=session.id,
+                tenant_id=session.tenant_id,
+                user_id=user.id,
+                stage=session.stage,
+                message=RuntimeMessage(id=message.id, seq=message.seq, content=blocks),
+                request_id=request_id,
+                review_mode=ReviewMode(session.review_mode),
+                role=user.role,
+                run_id=allocated_run_id,
+            )
             run_id = self._runtime.start_run(run_request)
+            started = True
+            self._sessions.set_active_run(session.tenant_id, session.id, run_id, datetime.now(UTC))
         except Exception:
             try:
-                self._sessions.delete_message(session.tenant_id, session.id, message.id)
+                if message is not None and not started:
+                    self._sessions.delete_message(session.tenant_id, session.id, message.id)
             finally:
                 self._sessions.release_run(session.tenant_id, session.id, datetime.now(UTC))
             raise
-        self._sessions.set_active_run(session.tenant_id, session.id, run_id, datetime.now(UTC))
         if self._audit is not None:
             self._audit.record(
                 tenant_id=user.tenant_id,
@@ -257,18 +275,44 @@ class RecordSessionStatus:
     def __init__(self, sessions: SessionRepository) -> None:
         self._sessions = sessions
 
-    def execute(self, tenant_id: UUID, session_id: UUID, run_state: str) -> Session | None:
+    def execute(
+        self,
+        tenant_id: UUID,
+        session_id: UUID,
+        run_state: str,
+        run_id: str | None = None,
+    ) -> Session | None:
+        """Apply a status event only when it belongs to the session's active run.
+
+        Events that name a run must match ``active_run_id``. During a claim window the
+        claim records the new run id up front, so redelivered events from a superseded
+        run are ignored; an idle session with no active run ignores them as well.
+        Only a handoff session still ``initializing`` has no active run yet and adopts
+        the run id of its first status event. Events without a run id still apply.
+        """
+        if run_state != "initializing_failed" and run_state not in RUN_STATES:
+            raise InvalidSessionInput(f"unknown run state: {run_state}")
+        session = self._sessions.get(tenant_id, session_id)
+        if session is not None and not self._matches_active_run(session, run_id):
+            return session
         now = datetime.now(UTC)
         if run_state == "initializing_failed":
             return self._sessions.set_status(
                 tenant_id, session_id, "initializing_failed", now
             )
-        if run_state not in RUN_STATES:
-            raise InvalidSessionInput(f"unknown run state: {run_state}")
-        session = self._sessions.get(tenant_id, session_id)
         if session is not None and session.status == "initializing":
             self._sessions.set_status(tenant_id, session_id, "active", now)
-        return self._sessions.set_run_state(tenant_id, session_id, run_state, now)
+        return self._sessions.set_run_state(
+            tenant_id, session_id, run_state, now, run_id
+        )
+
+    @staticmethod
+    def _matches_active_run(session: Session, run_id: str | None) -> bool:
+        if run_id is None:
+            return True
+        if session.active_run_id is not None:
+            return session.active_run_id == run_id
+        return session.status == "initializing"
 
 
 class RecordSkillActivation:
@@ -327,10 +371,16 @@ class SetReviewMode:
 class ResumeInterrupt:
     """Forward a human gate decision to the agent runtime with an idempotency key."""
 
-    def __init__(self, sessions: SessionRepository, runtime: AgentRuntimeGateway) -> None:
+    def __init__(
+        self,
+        sessions: SessionRepository,
+        runtime: AgentRuntimeGateway,
+        audit: AuditSink | None = None,
+    ) -> None:
         self._sessions = sessions
         self._runtime = runtime
-        self._access = SessionAccessGuard(sessions)
+        self._audit = audit
+        self._access = SessionAccessGuard(sessions, audit)
 
     def execute(
         self,
@@ -356,6 +406,13 @@ class ResumeInterrupt:
             raise InvalidSessionInput("edit requires args")
         if args is not None and not isinstance(args, dict):
             raise InvalidSessionInput("args must be an object")
+        existing = self._sessions.find_resume(
+            session.tenant_id, session.id, idempotency_key
+        )
+        if existing is not None:
+            return existing.run_id
+        previous_run_id = session.active_run_id
+        allocated_run_id = str(Uuid7.new())
         request = RuntimeResumeRequest(
             session_id=session.id,
             tenant_id=session.tenant_id,
@@ -364,12 +421,55 @@ class ResumeInterrupt:
             idempotency_key=idempotency_key,
             response=InterruptResponse(action=interrupt_action, args=args),
             request_id=request_id,
+            run_id=allocated_run_id,
         )
-        run_id = self._runtime.resume(request, idempotency_key)
-        if session.run_state != "idle":
-            now = datetime.now(UTC)
-            self._sessions.set_run_state(session.tenant_id, session.id, "running", now)
-            self._sessions.set_active_run(session.tenant_id, session.id, run_id, now)
+        try:
+            self._sessions.claim_run(
+                session.tenant_id,
+                session.id,
+                datetime.now(UTC),
+                from_states=("interrupted",),
+                run_id=allocated_run_id,
+            )
+        except SessionBusy as exc:
+            existing = self._sessions.find_resume(
+                session.tenant_id, session.id, idempotency_key
+            )
+            if existing is not None:
+                return existing.run_id
+            raise InterruptNotPending(interrupt_id) from exc
+        try:
+            run_id = self._runtime.resume(request, idempotency_key)
+        except Exception:
+            self._sessions.restore_interrupted(
+                session.tenant_id, session.id, previous_run_id, datetime.now(UTC)
+            )
+            raise
+        self._sessions.record_resume(
+            tenant_id=session.tenant_id,
+            session_id=session.id,
+            interrupt_id=interrupt_id,
+            idempotency_key=idempotency_key,
+            run_id=run_id,
+            now=datetime.now(UTC),
+        )
+        self._sessions.set_active_run(
+            session.tenant_id, session.id, run_id, datetime.now(UTC)
+        )
+        if self._audit is not None:
+            self._audit.record(
+                tenant_id=user.tenant_id,
+                actor_id=user.id,
+                action=AuditAction.REVIEW_DECIDED,
+                outcome=(
+                    AuditOutcome.DENIED
+                    if interrupt_action == InterruptAction.REJECT
+                    else AuditOutcome.SUCCESS
+                ),
+                resource_type="session",
+                resource_id=session.id,
+                detail={"interrupt_id": interrupt_id, "action": interrupt_action.value},
+            )
         return run_id
 
 
@@ -390,7 +490,7 @@ class StopRun:
     def execute(self, user: User, session_id: UUID, request_id: str) -> tuple[Session, bool]:
         session = self._access.load(user, session_id)
         self._access.require_write(user, session)
-        if session.run_state != "running":
+        if session.run_state not in ("running", "interrupted"):
             return session, False
         request = RuntimeCancelRequest(
             session_id=session.id,
@@ -400,7 +500,13 @@ class StopRun:
             request_id=request_id,
         )
         cancelled = self._runtime.cancel(request)
-        if cancelled and self._audit is not None:
+        now = datetime.now(UTC)
+        if not cancelled:
+            # The runtime may have restarted and lost its in-process run; release
+            # the durable state so the session is not stuck busy forever.
+            released = self._sessions.release_run(session.tenant_id, session.id, now)
+            return released, False
+        if self._audit is not None:
             self._audit.record(
                 tenant_id=user.tenant_id,
                 actor_id=user.id,

@@ -20,7 +20,7 @@ class Settings:
     review_call_rate_limit: int = 30
     review_call_rate_window_seconds: int = 60
     fake_llm_script: str = ""
-    llm_timeout_seconds: float = 60.0
+    run_timeout_seconds: float = 300.0
     mcp_compound_url: str = "http://localhost:8002/mcp"
     mcp_compound_scope: str = "mcp:compound"
     mcp_properties_url: str = "http://localhost:8003/mcp"
@@ -29,7 +29,7 @@ class Settings:
     skills_dir: str = ""
     mcp_knowledge_url: str = "http://localhost:8004/mcp"
     mcp_knowledge_scope: str = "mcp:knowledge"
-    mcp_knowledge_timeout_seconds: float = 15.0
+    mcp_knowledge_timeout_seconds: float = 35.0
     mcp_formulation_url: str = "http://localhost:8005/mcp"
     mcp_formulation_scope: str = "mcp:formulation"
     mcp_templates_url: str = "http://localhost:8006/mcp"
@@ -44,6 +44,8 @@ class Settings:
     event_stream_maxlen: int = 1000
     event_stream_ttl_seconds: int = 3600
     inflight_reconcile_interval_seconds: float = 30.0
+    context_max_tokens: int = 32000
+    tool_output_max_chars: int = 12000
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None) -> Settings:
@@ -76,7 +78,7 @@ class Settings:
                 env.get("REVIEW_CALL_RATE_WINDOW_SECONDS", "60")
             ),
             fake_llm_script=env.get("FAKE_LLM_SCRIPT", ""),
-            llm_timeout_seconds=float(env.get("LLM_TIMEOUT_SECONDS", "60")),
+            run_timeout_seconds=float(env.get("RUN_TIMEOUT_SECONDS", "300")),
             mcp_compound_url=env.get("MCP_COMPOUND_URL", "http://localhost:8002/mcp"),
             mcp_compound_scope=env.get("MCP_COMPOUND_SCOPE", "mcp:compound"),
             mcp_properties_url=env.get("MCP_PROPERTIES_URL", "http://localhost:8003/mcp"),
@@ -88,7 +90,7 @@ class Settings:
             mcp_knowledge_url=env.get("MCP_KNOWLEDGE_URL", "http://localhost:8004/mcp"),
             mcp_knowledge_scope=env.get("MCP_KNOWLEDGE_SCOPE", "mcp:knowledge"),
             mcp_knowledge_timeout_seconds=float(
-                env.get("MCP_KNOWLEDGE_TIMEOUT_SECONDS", "15")
+                env.get("MCP_KNOWLEDGE_TIMEOUT_SECONDS", "35")
             ),
             mcp_formulation_url=env.get("MCP_FORMULATION_URL", "http://localhost:8005/mcp"),
             mcp_formulation_scope=env.get("MCP_FORMULATION_SCOPE", "mcp:formulation"),
@@ -107,6 +109,8 @@ class Settings:
             inflight_reconcile_interval_seconds=float(
                 env.get("INFLIGHT_RECONCILE_INTERVAL_SECONDS", "30")
             ),
+            context_max_tokens=int(env.get("CONTEXT_MAX_TOKENS", "32000")),
+            tool_output_max_chars=int(env.get("TOOL_OUTPUT_MAX_CHARS", "12000")),
         )
 
     def conninfo(self, schema: str) -> str:

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { Artifact, ArtifactAction } from "@sextans/api-client";
+import type { Artifact } from "@sextans/api-client";
 import {
   artifactKindLabel,
   artifactStatusLabel,
@@ -9,6 +9,7 @@ import {
   ruleCategoryLabel,
   ruleSeverityLabel,
 } from "../domain";
+import { useArtifactEdit, type ArtifactDecideHandler } from "./useArtifactEdit";
 
 export interface FormulationComponentEntry {
   name?: string;
@@ -48,7 +49,7 @@ interface ProcessParamDraft {
 
 interface CandidateDraft {
   name: string;
-  ratios: number[];
+  ratios: string[];
   params: ProcessParamDraft[];
 }
 
@@ -85,6 +86,22 @@ function parseParamValue(raw: string): unknown {
   return Number.isFinite(numeric) ? numeric : trimmed;
 }
 
+function ratioText(ratio: unknown): string {
+  return typeof ratio === "number" && Number.isFinite(ratio) ? String(ratio) : "";
+}
+
+function validateDrafts(drafts: CandidateDraft[]): string | null {
+  for (const draft of drafts) {
+    for (const raw of draft.ratios) {
+      const value = Number(raw.trim());
+      if (raw.trim() === "" || !Number.isFinite(value) || value < 0 || value > 1) {
+        return "配比必须在 0 到 1 之间";
+      }
+    }
+  }
+  return null;
+}
+
 function reportSummary(report: ValidationReportEntry | undefined): string {
   if (!report) return "暂无规则校验报告";
   const checked = typeof report.rules_checked === "number" ? report.rules_checked : 0;
@@ -109,24 +126,26 @@ export function FormulationCandidatesCard({
   readOnly = false,
 }: {
   artifact: Artifact;
-  onDecide?: (action: ArtifactAction, payload?: Record<string, unknown>) => void;
+  onDecide?: ArtifactDecideHandler;
   busy?: boolean;
   readOnly?: boolean;
 }) {
   const candidates = candidatesOf(artifact);
-  const [editing, setEditing] = useState(false);
+  const { editing, saving, editError, beginEditing, cancelEditing, submitEdit } =
+    useArtifactEdit(onDecide);
   const [drafts, setDrafts] = useState<CandidateDraft[]>([]);
   const pending = artifact.status === "pending_review" && !readOnly;
 
   function startEditing() {
-    setDrafts(
-      candidates.map((candidate) => ({
-        name: candidate.name ?? "",
-        ratios: componentsOf(candidate).map((component) => component.ratio ?? 0),
-        params: paramsOf(candidate),
-      })),
-    );
-    setEditing(true);
+    beginEditing(() => {
+      setDrafts(
+        candidates.map((candidate) => ({
+          name: candidate.name ?? "",
+          ratios: componentsOf(candidate).map((component) => ratioText(component.ratio ?? 0)),
+          params: paramsOf(candidate),
+        })),
+      );
+    });
   }
 
   function updateName(index: number, value: string) {
@@ -136,14 +155,12 @@ export function FormulationCandidatesCard({
   }
 
   function updateRatio(candidateIndex: number, componentIndex: number, value: string) {
-    const parsed = Number(value);
-    const ratio = Number.isFinite(parsed) ? parsed : 0;
     setDrafts((current) =>
       current.map((draft, i) =>
         i === candidateIndex
           ? {
               ...draft,
-              ratios: draft.ratios.map((item, j) => (j === componentIndex ? ratio : item)),
+              ratios: draft.ratios.map((item, j) => (j === componentIndex ? value : item)),
             }
           : draft,
       ),
@@ -166,25 +183,29 @@ export function FormulationCandidatesCard({
   }
 
   function saveEdit() {
-    const updated = candidates.map((candidate, index) => {
-      const draft = drafts[index];
-      const components = componentsOf(candidate).map((component, componentIndex) => ({
-        ...component,
-        ratio: draft?.ratios[componentIndex] ?? component.ratio ?? 0,
-      }));
-      const process_params: Record<string, unknown> = {};
-      for (const param of draft?.params ?? []) {
-        process_params[param.key] = parseParamValue(param.value);
-      }
-      return {
-        ...candidate,
-        name: draft?.name ?? candidate.name ?? "",
-        components,
-        process_params,
-      };
-    });
-    setEditing(false);
-    onDecide?.("edit", { ...artifact.payload, candidates: updated });
+    return submitEdit(
+      () => validateDrafts(drafts),
+      () => {
+        const updated = candidates.map((candidate, index) => {
+          const draft = drafts[index];
+          const components = componentsOf(candidate).map((component, componentIndex) => ({
+            ...component,
+            ratio: Number(draft?.ratios[componentIndex] ?? component.ratio ?? 0),
+          }));
+          const process_params: Record<string, unknown> = {};
+          for (const param of draft?.params ?? []) {
+            process_params[param.key] = parseParamValue(param.value);
+          }
+          return {
+            ...candidate,
+            name: draft?.name ?? candidate.name ?? "",
+            components,
+            process_params,
+          };
+        });
+        return { ...artifact.payload, candidates: updated };
+      },
+    );
   }
 
   return (
@@ -243,7 +264,7 @@ export function FormulationCandidatesCard({
                                 min="0"
                                 max="1"
                                 className="inline-input ratio-input"
-                                value={drafts[index]?.ratios[componentIndex] ?? 0}
+                                value={drafts[index]?.ratios[componentIndex] ?? ""}
                                 onChange={(event) =>
                                   updateRatio(index, componentIndex, event.target.value)
                                 }
@@ -347,14 +368,24 @@ export function FormulationCandidatesCard({
             <button
               type="button"
               className="btn btn-primary btn-sm"
-              disabled={busy}
+              disabled={busy || saving}
               onClick={saveEdit}
             >
               保存
             </button>
-            <button type="button" className="btn btn-sm" onClick={() => setEditing(false)}>
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={saving}
+              onClick={cancelEditing}
+            >
               取消
             </button>
+          </div>
+        )}
+        {editError && (
+          <div className="artifact-note danger" role="alert">
+            {editError}
           </div>
         )}
         {readOnly && <div className="artifact-note">来自上级会话 · 只读</div>}

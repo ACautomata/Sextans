@@ -9,7 +9,8 @@ from adapter.db.identity.models import User as UserRow
 from adapter.ratelimit.redis_window import RedisSlidingWindowLimiter
 from application.identity.model import User
 from application.ratelimit.model import RateLimitRule
-from django.test import Client
+from config.settings import TrustedProxyConfig
+from django.test import Client, override_settings
 
 
 def create_user(role: str = "member", username: str | None = None) -> User:
@@ -112,6 +113,35 @@ def test_read_rate_limit_is_120_per_minute_per_user(redis_client) -> None:
 
 
 @pytest.mark.django_db(databases=["default", "session"])
+def test_read_and_write_thresholds_are_configurable(redis_client) -> None:
+    user = create_user(role="member")
+    client = Client()
+    login_client(client, user)
+    with override_settings(RATE_LIMIT_WRITE=(2, 60), RATE_LIMIT_READ=(3, 60)):
+        for index in range(2):
+            response = client.post(
+                "/api/sessions",
+                data=json.dumps({"stage": "molecule", "title": f"会话 {index}"}),
+                content_type="application/json",
+            )
+            assert response.status_code == 201
+        blocked_write = client.post(
+            "/api/sessions",
+            data=json.dumps({"stage": "molecule"}),
+            content_type="application/json",
+        )
+        assert blocked_write.status_code == 429
+        assert blocked_write.json()["code"] == "RATE_LIMITED"
+
+        for _ in range(3):
+            response = client.get("/api/sessions")
+            assert response.status_code == 200
+        blocked_read = client.get("/api/sessions")
+        assert blocked_read.status_code == 429
+        assert blocked_read.json()["code"] == "RATE_LIMITED"
+
+
+@pytest.mark.django_db(databases=["default", "session"])
 def test_login_rate_limit_is_enforced_per_username_across_ips(redis_client) -> None:
     client = Client()
     payload = json.dumps({"username": "victim", "password": "wrong"})
@@ -141,3 +171,75 @@ def test_login_rate_limit_is_enforced_per_username_across_ips(redis_client) -> N
         REMOTE_ADDR="10.2.0.201",
     )
     assert other.status_code == 401
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_forged_forwarded_for_does_not_bypass_login_rate_limit(redis_client) -> None:
+    client = Client()
+    payload = json.dumps({"username": "nobody", "password": "wrong"})
+    for index in range(5):
+        response = client.post(
+            "/api/auth/login",
+            data=payload,
+            content_type="application/json",
+            REMOTE_ADDR="10.3.0.5",
+            HTTP_X_FORWARDED_FOR=f"203.0.113.{index + 1}",
+            HTTP_X_REAL_IP=f"203.0.113.{index + 1}",
+        )
+        assert response.status_code == 401
+
+    blocked = client.post(
+        "/api/auth/login",
+        data=payload,
+        content_type="application/json",
+        REMOTE_ADDR="10.3.0.5",
+        HTTP_X_FORWARDED_FOR="203.0.113.200",
+        HTTP_X_REAL_IP="203.0.113.200",
+    )
+    assert blocked.status_code == 429
+    assert blocked.json()["code"] == "RATE_LIMITED"
+
+    other_source = client.post(
+        "/api/auth/login",
+        data=payload,
+        content_type="application/json",
+        REMOTE_ADDR="10.3.0.6",
+        HTTP_X_FORWARDED_FOR="203.0.113.1",
+        HTTP_X_REAL_IP="203.0.113.1",
+    )
+    assert other_source.status_code == 401
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_trusted_proxy_rate_limits_by_real_client_ip(redis_client) -> None:
+    client = Client()
+    payload = json.dumps({"username": "nobody", "password": "wrong"})
+    with override_settings(TRUSTED_PROXY_CONFIG=TrustedProxyConfig(("10.9.0.0/16",))):
+        for _ in range(5):
+            response = client.post(
+                "/api/auth/login",
+                data=payload,
+                content_type="application/json",
+                REMOTE_ADDR="10.9.0.5",
+                HTTP_X_FORWARDED_FOR="203.0.113.9",
+                HTTP_X_REAL_IP="203.0.113.9",
+            )
+            assert response.status_code == 401
+        blocked = client.post(
+            "/api/auth/login",
+            data=payload,
+            content_type="application/json",
+            REMOTE_ADDR="10.9.0.5",
+            HTTP_X_FORWARDED_FOR="203.0.113.9",
+            HTTP_X_REAL_IP="203.0.113.9",
+        )
+        assert blocked.status_code == 429
+        other_client = client.post(
+            "/api/auth/login",
+            data=payload,
+            content_type="application/json",
+            REMOTE_ADDR="10.9.0.5",
+            HTTP_X_FORWARDED_FOR="203.0.113.10",
+            HTTP_X_REAL_IP="203.0.113.10",
+        )
+        assert other_client.status_code == 401

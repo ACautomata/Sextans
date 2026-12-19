@@ -1,15 +1,17 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 import pytest
 from adapter.runtime.client import RuntimeUnavailable
 from application.identity.model import User
 from application.session.model import (
+    InterruptNotPending,
     InvalidSessionInput,
     Message,
+    ResumeRecord,
     Session,
     SessionBusy,
     SessionForbidden,
@@ -46,6 +48,8 @@ class InMemorySessions:
     def __init__(self) -> None:
         self.sessions: dict[UUID, Session] = {}
         self.messages: list[Message] = []
+        self.resumes: dict[tuple[UUID, str], tuple[str, str]] = {}
+        self.fail_append = False
 
     def add(self, session: Session) -> None:
         self.sessions[session.id] = session
@@ -63,6 +67,16 @@ class InMemorySessions:
             if s.tenant_id == tenant_id and (include_all or s.user_id == user_id)
         ]
 
+    def set_status(
+        self, tenant_id: UUID, session_id: UUID, status: str, now: datetime
+    ) -> Session | None:
+        session = self.sessions.get(session_id)
+        if session is None or session.tenant_id != tenant_id:
+            return None
+        updated = replace(session, status=status, updated_at=now)
+        self.sessions[session_id] = updated
+        return updated
+
     def archive(self, tenant_id: UUID, session_id: UUID, now: datetime) -> Session:
         session = self.sessions[session_id]
         updated = replace(session, status="archived", updated_at=now)
@@ -75,36 +89,117 @@ class InMemorySessions:
         session_id: UUID,
         now: datetime,
         from_states: tuple[str, ...] = ("idle",),
+        stale_before: datetime | None = None,
+        run_id: str | None = None,
     ) -> Session:
         session = self.sessions[session_id]
-        if session.run_state not in from_states:
+        stale = (
+            stale_before is not None
+            and session.run_state == "running"
+            and (
+                session.run_claimed_at is None
+                or session.run_claimed_at < stale_before
+            )
+        )
+        if session.run_state not in from_states and not stale:
             raise SessionBusy(session.run_state)
-        updated = replace(session, run_state="running", updated_at=now)
+        updated = replace(
+            session,
+            run_state="running",
+            active_run_id=run_id,
+            run_claimed_at=now,
+            updated_at=now,
+        )
         self.sessions[session_id] = updated
         return updated
 
     def set_active_run(
         self, tenant_id: UUID, session_id: UUID, run_id: str, now: datetime
     ) -> Session:
-        updated = replace(self.sessions[session_id], active_run_id=run_id, updated_at=now)
+        session = self.sessions[session_id]
+        if session.run_state != "running":
+            return session
+        updated = replace(
+            session, active_run_id=run_id, run_claimed_at=now, updated_at=now
+        )
         self.sessions[session_id] = updated
         return updated
 
     def release_run(self, tenant_id: UUID, session_id: UUID, now: datetime) -> Session:
         updated = replace(
-            self.sessions[session_id], run_state="idle", active_run_id=None, updated_at=now
+            self.sessions[session_id],
+            run_state="idle",
+            active_run_id=None,
+            run_claimed_at=None,
+            updated_at=now,
         )
         self.sessions[session_id] = updated
         return updated
 
     def set_run_state(
-        self, tenant_id: UUID, session_id: UUID, run_state: str, now: datetime
+        self,
+        tenant_id: UUID,
+        session_id: UUID,
+        run_state: str,
+        now: datetime,
+        run_id: str | None = None,
     ) -> Session | None:
         session = self.sessions.get(session_id)
         if session is None:
             return None
-        active = None if run_state == "idle" else session.active_run_id
-        updated = replace(session, run_state=run_state, active_run_id=active, updated_at=now)
+        if run_state == "idle":
+            active = None
+        elif run_state == "running" and session.active_run_id is None and run_id is not None:
+            active = run_id
+        else:
+            active = session.active_run_id
+        claimed = now if run_state == "running" else None
+        updated = replace(
+            session,
+            run_state=run_state,
+            active_run_id=active,
+            run_claimed_at=claimed,
+            updated_at=now,
+        )
+        self.sessions[session_id] = updated
+        return updated
+
+
+    def find_resume(
+        self, tenant_id: UUID, session_id: UUID, idempotency_key: str
+    ) -> ResumeRecord | None:
+        existing = self.resumes.get((session_id, idempotency_key))
+        if existing is None:
+            return None
+        return ResumeRecord(interrupt_id=existing[0], run_id=existing[1])
+
+    def record_resume(
+        self,
+        *,
+        tenant_id: UUID,
+        session_id: UUID,
+        interrupt_id: str,
+        idempotency_key: str,
+        run_id: str,
+        now: datetime,
+    ) -> None:
+        self.resumes.setdefault((session_id, idempotency_key), (interrupt_id, run_id))
+
+    def restore_interrupted(
+        self,
+        tenant_id: UUID,
+        session_id: UUID,
+        active_run_id: str | None,
+        now: datetime,
+    ) -> Session:
+        session = self.sessions[session_id]
+        updated = replace(
+            session,
+            run_state="interrupted",
+            active_run_id=active_run_id,
+            run_claimed_at=None,
+            updated_at=now,
+        )
         self.sessions[session_id] = updated
         return updated
 
@@ -120,6 +215,8 @@ class InMemorySessions:
         status="completed",
         stream_id=None,
     ) -> Message:
+        if self.fail_append:
+            raise RuntimeError("append failed")
         if event_id is not None:
             existing = next((m for m in self.messages if m.event_id == event_id), None)
             if existing is not None:
@@ -158,12 +255,19 @@ class InMemorySessions:
 
 
 class FakeRuntime:
-    def __init__(self, fail_start: bool = False, cancel_result: bool = True) -> None:
+    def __init__(
+        self,
+        fail_start: bool = False,
+        cancel_result: bool = True,
+        fail_resume: bool = False,
+    ) -> None:
         self.requests: list[RuntimeRunRequest] = []
         self.resumes: list[RuntimeResumeRequest] = []
         self.cancels: list[RuntimeCancelRequest] = []
         self.fail_start = fail_start
         self.cancel_result = cancel_result
+        self.fail_resume = fail_resume
+        self.on_resume = None
 
     def start_run(self, request: RuntimeRunRequest) -> str:
         if self.fail_start:
@@ -173,6 +277,10 @@ class FakeRuntime:
 
     def resume(self, request: RuntimeResumeRequest, idempotency_key: str) -> str:
         self.resumes.append(request)
+        if self.on_resume is not None:
+            self.on_resume()
+        if self.fail_resume:
+            raise RuntimeUnavailable("down")
         return "run-2"
 
     def cancel(self, request: RuntimeCancelRequest) -> bool:
@@ -302,6 +410,22 @@ def test_record_session_status_rejects_unknown_state() -> None:
         RecordSessionStatus(repo).execute(uuid4(), uuid4(), "bogus")
 
 
+def test_record_session_status_ignores_events_from_another_run() -> None:
+    repo = InMemorySessions()
+    runtime = FakeRuntime()
+    user = make_user()
+    session = CreateSession(repo).execute(user)
+    SendMessage(repo, runtime).execute(user, session.id, "开始", "req-1")
+
+    RecordSessionStatus(repo).execute(user.tenant_id, session.id, "idle", run_id="run-0")
+    assert repo.sessions[session.id].run_state == "running"
+    assert repo.sessions[session.id].active_run_id == "run-1"
+
+    RecordSessionStatus(repo).execute(user.tenant_id, session.id, "idle", run_id="run-1")
+    assert repo.sessions[session.id].run_state == "idle"
+    assert repo.sessions[session.id].active_run_id is None
+
+
 def test_resume_marks_session_running_again() -> None:
     repo = InMemorySessions()
     runtime = FakeRuntime()
@@ -316,3 +440,307 @@ def test_resume_marks_session_running_again() -> None:
     assert run_id == "run-2"
     assert repo.sessions[session.id].run_state == "running"
     assert repo.sessions[session.id].active_run_id == "run-2"
+
+
+def test_append_message_failure_releases_run_lock() -> None:
+    repo = InMemorySessions()
+    user = make_user()
+    session = CreateSession(repo).execute(user)
+    repo.fail_append = True
+    with pytest.raises(RuntimeError):
+        SendMessage(repo, FakeRuntime()).execute(user, session.id, "第一条", "req-1")
+    assert repo.sessions[session.id].run_state == "idle"
+    assert repo.sessions[session.id].active_run_id is None
+    assert repo.sessions[session.id].run_claimed_at is None
+
+    repo.fail_append = False
+    message, run_id = SendMessage(repo, FakeRuntime()).execute(user, session.id, "重发", "req-2")
+    assert run_id == "run-1"
+    assert message.seq == 1
+
+
+def test_stop_run_releases_session_when_runtime_lost_the_run() -> None:
+    repo = InMemorySessions()
+    user = make_user()
+    session = CreateSession(repo).execute(user)
+    SendMessage(repo, FakeRuntime()).execute(user, session.id, "开始", "req-1")
+    restarted = FakeRuntime(cancel_result=False)
+
+    stopped, cancelled = StopRun(repo, restarted).execute(user, session.id, "req-stop")
+    assert cancelled is False
+    assert stopped.run_state == "idle"
+    assert stopped.active_run_id is None
+    assert repo.sessions[session.id].run_state == "idle"
+    assert repo.sessions[session.id].run_claimed_at is None
+
+    message, run_id = SendMessage(repo, FakeRuntime()).execute(user, session.id, "重发", "req-2")
+    assert run_id == "run-1"
+    assert message.seq == 2
+
+
+def test_stop_run_cancels_interrupted_session() -> None:
+    repo = InMemorySessions()
+    runtime = FakeRuntime(cancel_result=False)
+    user = make_user()
+    session = CreateSession(repo).execute(user)
+    SendMessage(repo, FakeRuntime()).execute(user, session.id, "开始", "req-1")
+    RecordSessionStatus(repo).execute(user.tenant_id, session.id, "interrupted")
+
+    stopped, cancelled = StopRun(repo, runtime).execute(user, session.id, "req-stop")
+    assert cancelled is False
+    assert len(runtime.cancels) == 1
+    assert stopped.run_state == "idle"
+    assert repo.sessions[session.id].run_state == "idle"
+    assert repo.sessions[session.id].active_run_id is None
+
+
+def test_stale_running_session_is_reclaimed_on_next_message() -> None:
+    repo = InMemorySessions()
+    user = make_user()
+    session = CreateSession(repo).execute(user)
+    stale_at = datetime.now(UTC) - timedelta(hours=1)
+    repo.claim_run(user.tenant_id, session.id, stale_at)
+    repo.set_active_run(user.tenant_id, session.id, "run-dead", stale_at)
+
+    message, run_id = SendMessage(repo, FakeRuntime()).execute(user, session.id, "重试", "req-2")
+    assert run_id == "run-1"
+    assert message.seq == 1
+    assert repo.sessions[session.id].run_state == "running"
+    assert repo.sessions[session.id].active_run_id == "run-1"
+
+
+def test_runtime_status_event_refreshes_running_lease() -> None:
+    repo = InMemorySessions()
+    user = make_user()
+    session = CreateSession(repo).execute(user)
+    SendMessage(repo, FakeRuntime()).execute(user, session.id, "开始", "req-1")
+    stale_at = datetime.now(UTC) - timedelta(hours=1)
+    repo.sessions[session.id] = replace(repo.sessions[session.id], run_claimed_at=stale_at)
+
+    RecordSessionStatus(repo).execute(user.tenant_id, session.id, "running")
+    assert repo.sessions[session.id].run_claimed_at > stale_at
+    with pytest.raises(SessionBusy):
+        SendMessage(repo, FakeRuntime()).execute(user, session.id, "再来", "req-2")
+
+
+def test_resume_claims_interrupted_session_before_calling_runtime() -> None:
+    repo = InMemorySessions()
+    runtime = FakeRuntime()
+    user = make_user()
+    session = CreateSession(repo).execute(user)
+    SendMessage(repo, runtime).execute(user, session.id, "开始", "req-1")
+    RecordSessionStatus(repo).execute(user.tenant_id, session.id, "interrupted")
+    observed: list[str] = []
+    runtime.on_resume = lambda: observed.append(repo.sessions[session.id].run_state)
+
+    run_id = ResumeInterrupt(repo, runtime).execute(
+        user, session.id, "gate-1", InterruptAction.CONFIRM.value, None, "idem-1", "req-2"
+    )
+    assert run_id == "run-2"
+    assert observed == ["running"]
+    assert repo.sessions[session.id].run_state == "running"
+    assert repo.sessions[session.id].active_run_id == "run-2"
+
+
+def test_resume_does_not_overwrite_session_that_finished_to_idle() -> None:
+    repo = InMemorySessions()
+    runtime = FakeRuntime()
+    user = make_user()
+    session = CreateSession(repo).execute(user)
+    SendMessage(repo, FakeRuntime()).execute(user, session.id, "开始", "req-1")
+    RecordSessionStatus(repo).execute(user.tenant_id, session.id, "interrupted")
+    runtime.on_resume = lambda: RecordSessionStatus(repo).execute(
+        user.tenant_id, session.id, "idle"
+    )
+
+    run_id = ResumeInterrupt(repo, runtime).execute(
+        user, session.id, "gate-1", InterruptAction.CONFIRM.value, None, "idem-1", "req-2"
+    )
+    assert run_id == "run-2"
+    assert repo.sessions[session.id].run_state == "idle"
+    assert repo.sessions[session.id].active_run_id is None
+
+
+def test_resume_runtime_failure_restores_interrupted_state() -> None:
+    repo = InMemorySessions()
+    runtime = FakeRuntime(fail_resume=True)
+    user = make_user()
+    session = CreateSession(repo).execute(user)
+    SendMessage(repo, FakeRuntime()).execute(user, session.id, "开始", "req-1")
+    RecordSessionStatus(repo).execute(user.tenant_id, session.id, "interrupted")
+
+    with pytest.raises(RuntimeUnavailable):
+        ResumeInterrupt(repo, runtime).execute(
+            user, session.id, "gate-1", InterruptAction.CONFIRM.value, None, "idem-1", "req-2"
+        )
+    assert repo.sessions[session.id].run_state == "interrupted"
+
+
+def test_duplicate_resume_with_different_key_does_not_call_runtime_again() -> None:
+    repo = InMemorySessions()
+    runtime = FakeRuntime()
+    user = make_user()
+    session = CreateSession(repo).execute(user)
+    SendMessage(repo, runtime).execute(user, session.id, "开始", "req-1")
+    RecordSessionStatus(repo).execute(user.tenant_id, session.id, "interrupted")
+    first = ResumeInterrupt(repo, runtime).execute(
+        user, session.id, "gate-1", InterruptAction.CONFIRM.value, None, "idem-1", "req-2"
+    )
+    assert first == "run-2"
+
+    with pytest.raises(InterruptNotPending):
+        ResumeInterrupt(repo, runtime).execute(
+            user, session.id, "gate-1", InterruptAction.CONFIRM.value, None, "idem-2", "req-3"
+        )
+    assert len(runtime.resumes) == 1
+    assert repo.sessions[session.id].run_state == "running"
+    assert repo.sessions[session.id].active_run_id == "run-2"
+
+
+def test_resume_when_session_is_not_interrupted_does_not_call_runtime() -> None:
+    repo = InMemorySessions()
+    runtime = FakeRuntime()
+    user = make_user()
+    session = CreateSession(repo).execute(user)
+
+    with pytest.raises(InterruptNotPending):
+        ResumeInterrupt(repo, runtime).execute(
+            user, session.id, "gate-1", InterruptAction.CONFIRM.value, None, "idem-1", "req-2"
+        )
+    assert runtime.resumes == []
+    assert repo.sessions[session.id].run_state == "idle"
+
+
+def test_duplicate_resume_with_same_key_is_idempotent_after_success() -> None:
+    repo = InMemorySessions()
+    runtime = FakeRuntime()
+    user = make_user()
+    session = CreateSession(repo).execute(user)
+    SendMessage(repo, runtime).execute(user, session.id, "开始", "req-1")
+    RecordSessionStatus(repo).execute(user.tenant_id, session.id, "interrupted")
+
+    first = ResumeInterrupt(repo, runtime).execute(
+        user, session.id, "gate-1", InterruptAction.CONFIRM.value, None, "idem-1", "req-2"
+    )
+    replay = ResumeInterrupt(repo, runtime).execute(
+        user, session.id, "gate-1", InterruptAction.CONFIRM.value, None, "idem-1", "req-3"
+    )
+    assert first == replay == "run-2"
+    assert len(runtime.resumes) == 1
+    assert repo.sessions[session.id].run_state == "running"
+    assert repo.sessions[session.id].active_run_id == "run-2"
+
+    repo.set_run_state(user.tenant_id, session.id, "idle", NOW)
+    late_replay = ResumeInterrupt(repo, runtime).execute(
+        user, session.id, "gate-1", InterruptAction.CONFIRM.value, None, "idem-1", "req-4"
+    )
+    assert late_replay == "run-2"
+    assert len(runtime.resumes) == 1
+    assert repo.sessions[session.id].run_state == "idle"
+
+
+def test_resume_claims_a_preallocated_run_id_before_calling_runtime() -> None:
+    repo = InMemorySessions()
+    runtime = FakeRuntime()
+    user = make_user()
+    session = CreateSession(repo).execute(user)
+    SendMessage(repo, runtime).execute(user, session.id, "开始", "req-1")
+    RecordSessionStatus(repo).execute(user.tenant_id, session.id, "interrupted")
+    observed: list[tuple[str, str | None, str | None]] = []
+
+    def on_resume() -> None:
+        request = runtime.resumes[-1]
+        current = repo.sessions[session.id]
+        observed.append((current.run_state, current.active_run_id, request.run_id))
+
+    runtime.on_resume = on_resume
+    ResumeInterrupt(repo, runtime).execute(
+        user, session.id, "gate-1", InterruptAction.CONFIRM.value, None, "idem-1", "req-2"
+    )
+    assert observed == [("running", observed[0][2], observed[0][2])]
+    assert observed[0][2]
+
+
+def test_send_message_claims_a_preallocated_run_id_before_calling_runtime() -> None:
+    repo = InMemorySessions()
+    user = make_user()
+    session = CreateSession(repo).execute(user)
+    seen: list[tuple[str | None, str | None]] = []
+
+    class ObservingRuntime(FakeRuntime):
+        def start_run(self, request: RuntimeRunRequest) -> str:
+            seen.append((repo.sessions[session.id].active_run_id, request.run_id))
+            return super().start_run(request)
+
+    _, run_id = SendMessage(repo, ObservingRuntime()).execute(
+        user, session.id, "开始", "req-1"
+    )
+    assert seen and seen[0][0] == seen[0][1]
+    assert seen[0][1] is not None
+    assert run_id == "run-1"
+    assert repo.sessions[session.id].active_run_id == "run-1"
+
+
+def test_claim_window_and_idle_ignore_redelivered_events_from_old_run() -> None:
+    repo = InMemorySessions()
+    runtime = FakeRuntime()
+    user = make_user()
+    session = CreateSession(repo).execute(user)
+    SendMessage(repo, runtime).execute(user, session.id, "开始", "req-1")
+    assert repo.sessions[session.id].active_run_id == "run-1"
+    RecordSessionStatus(repo).execute(user.tenant_id, session.id, "idle", run_id="run-1")
+    assert repo.sessions[session.id].run_state == "idle"
+
+    repo.claim_run(user.tenant_id, session.id, NOW)
+    assert repo.sessions[session.id].run_state == "running"
+    assert repo.sessions[session.id].active_run_id is None
+
+    RecordSessionStatus(repo).execute(user.tenant_id, session.id, "idle", run_id="run-1")
+    RecordSessionStatus(repo).execute(user.tenant_id, session.id, "running", run_id="run-1")
+    RecordSessionStatus(repo).execute(user.tenant_id, session.id, "idle", run_id="run-0")
+    assert repo.sessions[session.id].run_state == "running"
+    assert repo.sessions[session.id].active_run_id is None
+
+    repo.set_active_run(user.tenant_id, session.id, "run-2", NOW)
+    RecordSessionStatus(repo).execute(user.tenant_id, session.id, "idle", run_id="run-1")
+    assert repo.sessions[session.id].run_state == "running"
+    assert repo.sessions[session.id].active_run_id == "run-2"
+
+    RecordSessionStatus(repo).execute(user.tenant_id, session.id, "running", run_id="run-2")
+    assert repo.sessions[session.id].run_state == "running"
+    assert repo.sessions[session.id].active_run_id == "run-2"
+    RecordSessionStatus(repo).execute(user.tenant_id, session.id, "idle", run_id="run-2")
+    assert repo.sessions[session.id].run_state == "idle"
+    assert repo.sessions[session.id].active_run_id is None
+
+    RecordSessionStatus(repo).execute(user.tenant_id, session.id, "running", run_id="run-1")
+    RecordSessionStatus(repo).execute(user.tenant_id, session.id, "idle", run_id="run-1")
+    assert repo.sessions[session.id].run_state == "idle"
+    assert repo.sessions[session.id].active_run_id is None
+
+
+def test_claim_run_can_record_the_preallocated_run_id_atomically() -> None:
+    repo = InMemorySessions()
+    user = make_user()
+    session = CreateSession(repo).execute(user)
+    claimed = repo.claim_run(user.tenant_id, session.id, NOW, run_id="run-preallocated")
+    assert claimed.run_state == "running"
+    assert claimed.active_run_id == "run-preallocated"
+    RecordSessionStatus(repo).execute(
+        user.tenant_id, session.id, "idle", run_id="run-preallocated"
+    )
+    assert repo.sessions[session.id].run_state == "idle"
+
+
+def test_initializing_session_adopts_first_run_id_from_status_event() -> None:
+    repo = InMemorySessions()
+    user = make_user()
+    session = CreateSession(repo).execute(user)
+    repo.sessions[session.id] = replace(session, status="initializing")
+    RecordSessionStatus(repo).execute(user.tenant_id, session.id, "running", run_id="run-h")
+    assert repo.sessions[session.id].status == "active"
+    assert repo.sessions[session.id].run_state == "running"
+    assert repo.sessions[session.id].active_run_id == "run-h"
+    RecordSessionStatus(repo).execute(user.tenant_id, session.id, "idle", run_id="run-h")
+    assert repo.sessions[session.id].run_state == "idle"
+    assert repo.sessions[session.id].active_run_id is None

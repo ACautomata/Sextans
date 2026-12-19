@@ -15,12 +15,13 @@ from adapter.db.session.models import Artifact as ArtifactRow
 from adapter.db.session.models import AuditLog as AuditLogRow
 from adapter.db.session.models import OutboxEvent as OutboxEventRow
 from application.artifact.export import ExperimentPlanDocument, ExportFormat
-from application.artifact.model import Artifact
+from application.artifact.model import Artifact, InvalidArtifactInput
 from application.artifact.use_case import RecordArtifact
 from application.session.model import Session
 from django.contrib.auth.hashers import make_password
 from django.test import Client
 from docx import Document
+from minio.error import S3Error
 from sextans_contracts import HandoffDraft
 
 COMPONENTS = [
@@ -99,6 +100,37 @@ class FakeArtifactStore:
 
     def content_type(self, key: str) -> str:
         return self.objects[key][1]
+
+
+class UnavailableMinioClient:
+    def bucket_exists(self, bucket: str) -> bool:
+        raise ConnectionError("minio unavailable")
+
+    def make_bucket(self, bucket: str) -> None:
+        raise ConnectionError("minio unavailable")
+
+    def put_object(self, *args, **kwargs):
+        raise ConnectionError("minio unavailable")
+
+    def stat_object(self, bucket: str, key: str):
+        raise ConnectionError("minio unavailable")
+
+    def get_object(self, bucket: str, key: str):
+        raise ConnectionError("minio unavailable")
+
+
+class MissingObjectMinioClient:
+    def stat_object(self, bucket: str, key: str):
+        raise S3Error(
+            response=None,
+            code="NoSuchKey",
+            message="Object does not exist",
+            resource=f"/{bucket}/{key}",
+            request_id="req-1",
+            host_id="host-1",
+            bucket_name=bucket,
+            object_name=key,
+        )
 
 
 def create_tenant() -> TenantRow:
@@ -331,6 +363,43 @@ def test_download_before_export_returns_404_and_invalid_format_returns_400() -> 
 
 
 @pytest.mark.django_db(databases=["default", "session"])
+def test_storage_outage_returns_503_instead_of_404() -> None:
+    tenant = create_tenant()
+    member = create_user("member", tenant)
+    session = create_session_row(member)
+    artifact = seed_plan_artifact(session)
+    client = Client()
+    login_client(client, member)
+    base = f"/api/sessions/{session.id}/artifacts/{artifact.id}"
+
+    with patch("adapter.storage.minio.Minio") as minio_cls:
+        minio_cls.return_value = UnavailableMinioClient()
+        download = client.get(f"{base}/export/docx")
+        assert download.status_code == 503, download.content
+        assert download.json()["code"] == "UPSTREAM_UNAVAILABLE"
+        export = post_json(client, f"{base}/export", {"format": "docx"})
+        assert export.status_code == 503, export.content
+        assert export.json()["code"] == "UPSTREAM_UNAVAILABLE"
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_download_returns_404_when_export_object_is_missing() -> None:
+    tenant = create_tenant()
+    member = create_user("member", tenant)
+    session = create_session_row(member)
+    artifact = seed_plan_artifact(session)
+    client = Client()
+    login_client(client, member)
+    base = f"/api/sessions/{session.id}/artifacts/{artifact.id}"
+
+    with patch("adapter.storage.minio.Minio") as minio_cls:
+        minio_cls.return_value = MissingObjectMinioClient()
+        response = client.get(f"{base}/export/docx")
+    assert response.status_code == 404, response.content
+    assert response.json()["code"] == "NOT_FOUND"
+
+
+@pytest.mark.django_db(databases=["default", "session"])
 def test_export_rbac_tenant_isolation_and_artifact_type_checks() -> None:
     tenant = create_tenant()
     member = create_user("member", tenant)
@@ -485,3 +554,93 @@ def test_end_to_end_formulation_handoff_to_material_plan_export() -> None:
         )
         assert "碳酸乙烯酯" in table_text
         assert "六氟磷酸锂" in table_text
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_edit_plan_title_updates_authoritative_title_and_export() -> None:
+    tenant = create_tenant()
+    member = create_user("member", tenant)
+    session = create_session_row(member)
+    artifact = seed_plan_artifact(session)
+    client = Client()
+    login_client(client, member)
+    base = f"/api/sessions/{session.id}/artifacts/{artifact.id}"
+    edited_payload = json.loads(json.dumps(PLAN_PAYLOAD))
+    edited_payload["title"] = "实验方案：修订版高镍三元电解液"
+    response = client.patch(
+        base,
+        data=json.dumps({"action": "edit", "payload": edited_payload}),
+        content_type="application/json",
+    )
+    assert response.status_code == 200, response.content
+    body = response.json()["artifact"]
+    assert body["title"] == "实验方案：修订版高镍三元电解液"
+    assert body["payload"]["title"] == "实验方案：修订版高镍三元电解液"
+    row = ArtifactRow.objects.using("session").get(id=artifact.id)
+    assert row.title == "实验方案：修订版高镍三元电解液"
+
+    empty_title = {**edited_payload, "title": "   "}
+    rejected = client.patch(
+        base,
+        data=json.dumps({"action": "edit", "payload": empty_title}),
+        content_type="application/json",
+    )
+    assert rejected.status_code == 400
+
+    store = FakeArtifactStore()
+    with patch_store(store):
+        exported = post_json(client, f"{base}/export", {"format": "docx"})
+        assert exported.status_code == 200, exported.content
+        parsed = Document(io.BytesIO(store.get(exported.json()["export"]["object_key"])))
+    text = "\n".join(paragraph.text for paragraph in parsed.paragraphs)
+    assert "实验方案：修订版高镍三元电解液" in text
+    assert "实验方案：高镍三元电解液候选配方 A" not in text
+
+
+def test_experiment_plan_document_rejects_invalid_steps() -> None:
+    artifact = Artifact.create(
+        tenant_id=uuid4(),
+        session_id=uuid4(),
+        artifact_type="experiment_plan",
+        title="实验方案：A",
+        summary="摘要",
+        payload={**PLAN_PAYLOAD, "steps": ["bad"]},
+        now=datetime.now(UTC),
+    )
+    with pytest.raises(InvalidArtifactInput):
+        ExperimentPlanDocument.from_artifact(artifact)
+
+    negative = Artifact.create(
+        tenant_id=uuid4(),
+        session_id=uuid4(),
+        artifact_type="experiment_plan",
+        title="实验方案：A",
+        summary="摘要",
+        payload={
+            **PLAN_PAYLOAD,
+            "steps": [{**PLAN_PAYLOAD["steps"][0], "duration_min": -5}],
+        },
+        now=datetime.now(UTC),
+    )
+    with pytest.raises(InvalidArtifactInput):
+        ExperimentPlanDocument.from_artifact(negative)
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_export_rejects_stored_artifact_with_invalid_steps() -> None:
+    tenant = create_tenant()
+    member = create_user("member", tenant)
+    session = create_session_row(member)
+    artifact = seed_plan_artifact(session)
+    ArtifactRow.objects.using("session").filter(id=artifact.id).update(
+        payload={**PLAN_PAYLOAD, "steps": [{"order": 1, "title": "称量"}]}
+    )
+    client = Client()
+    login_client(client, member)
+    base = f"/api/sessions/{session.id}/artifacts/{artifact.id}"
+    store = FakeArtifactStore()
+    with patch_store(store):
+        response = post_json(client, f"{base}/export", {"format": "docx"})
+    assert response.status_code == 400
+    assert response.json()["code"] == "INVALID_INPUT"
+    assert store.objects == {}

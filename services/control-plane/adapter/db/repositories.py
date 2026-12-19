@@ -4,11 +4,18 @@ from datetime import datetime
 from uuid import UUID
 
 from application.audit.model import AuditEntry
-from application.identity.model import Tenant, User
-from application.session.model import Message, Session, SessionBusy, ToolCall
-from django.contrib.auth.hashers import check_password
+from application.identity.model import InvalidIdentityInput, Tenant, User
+from application.session.model import (
+    TERMINAL_TOOL_CALL_STATUSES,
+    Message,
+    ResumeRecord,
+    Session,
+    SessionBusy,
+    ToolCall,
+)
+from django.contrib.auth.hashers import check_password, make_password
 from django.db import IntegrityError, connections, transaction
-from django.db.models import Max
+from django.db.models import Max, Q
 from django.db.models.functions import Lower
 
 from adapter.db.identity.models import Tenant as TenantRow
@@ -16,6 +23,7 @@ from adapter.db.identity.models import User as UserRow
 from adapter.db.identity.models import UserIdentity as UserIdentityRow
 from adapter.db.session.models import AuditLog as AuditLogRow
 from adapter.db.session.models import HandoffDocument as HandoffDocumentRow
+from adapter.db.session.models import InterruptResume as InterruptResumeRow
 from adapter.db.session.models import Message as MessageRow
 from adapter.db.session.models import Session as SessionRow
 from adapter.db.session.models import ToolCall as ToolCallRow
@@ -83,6 +91,34 @@ class DjangoUserRepository:
         row = TenantRow.objects.using("default").filter(id=tenant_id).first()
         return self._tenant_from_row(row) if row else None
 
+    def find_tenant_by_slug(self, slug: str) -> Tenant | None:
+        row = TenantRow.objects.using("default").filter(slug=slug).first()
+        return self._tenant_from_row(row) if row else None
+
+    def create_tenant_admin(self, tenant: Tenant, admin: User) -> None:
+        try:
+            with transaction.atomic(using="default"):
+                TenantRow.objects.using("default").create(
+                    id=tenant.id,
+                    name=tenant.name,
+                    slug=tenant.slug,
+                    status=tenant.status,
+                )
+                UserRow.objects.using("default").create(
+                    id=admin.id,
+                    tenant_id=admin.tenant_id,
+                    username=admin.username,
+                    email=admin.email,
+                    password_hash=admin.password_hash,
+                    display_name=admin.display_name,
+                    role=admin.role,
+                    is_active=admin.is_active,
+                )
+        except IntegrityError as error:
+            raise InvalidIdentityInput(
+                "tenant slug or username already exists"
+            ) from error
+
     def record_login_failure(self, user_id: UUID, now: datetime) -> User:
         with transaction.atomic(using="default"):
             row = UserRow.objects.using("default").select_for_update().get(id=user_id)
@@ -117,6 +153,9 @@ class DjangoUserRepository:
 
 
 class DjangoPasswordHasher:
+    def hash(self, raw_password: str) -> str:
+        return make_password(raw_password)
+
     def verify(self, raw_password: str, encoded: str) -> bool:
         return check_password(raw_password, encoded)
 
@@ -141,6 +180,7 @@ class DjangoSessionRepository:
             run_state=row.run_state,
             active_run_id=row.active_run_id,
             last_event_id=row.last_event_id,
+            run_claimed_at=row.run_claimed_at,
             read_only=read_only,
         )
 
@@ -208,6 +248,7 @@ class DjangoSessionRepository:
             review_mode=session.review_mode,
             run_state=session.run_state,
             active_run_id=session.active_run_id,
+            run_claimed_at=session.run_claimed_at,
             last_event_id=session.last_event_id,
             depth=session.depth,
             created_at=session.created_at,
@@ -310,18 +351,25 @@ class DjangoSessionRepository:
         session_id: UUID,
         now: datetime,
         from_states: tuple[str, ...] = ("idle",),
+        stale_before: datetime | None = None,
+        run_id: str | None = None,
     ) -> Session:
         with transaction.atomic(using="session"):
-            updated = (
-                SessionRow.objects.using("session")
-                .filter(tenant_id=tenant_id, id=session_id, run_state__in=from_states)
-                .update(run_state="running", updated_at=now)
+            sessions = SessionRow.objects.using("session").filter(
+                tenant_id=tenant_id, id=session_id
             )
-            row = (
-                SessionRow.objects.using("session")
-                .filter(tenant_id=tenant_id, id=session_id)
-                .first()
+            claimable = Q(run_state__in=from_states)
+            if stale_before is not None:
+                claimable |= Q(run_state="running") & (
+                    Q(run_claimed_at__isnull=True) | Q(run_claimed_at__lt=stale_before)
+                )
+            updated = sessions.filter(claimable).update(
+                run_state="running",
+                active_run_id=run_id,
+                run_claimed_at=now,
+                updated_at=now,
             )
+            row = sessions.first()
             if row is None:
                 raise SessionBusy("missing")
             if not updated:
@@ -332,24 +380,35 @@ class DjangoSessionRepository:
         self, tenant_id: UUID, session_id: UUID, run_id: str, now: datetime
     ) -> Session:
         SessionRow.objects.using("session").filter(
-            tenant_id=tenant_id, id=session_id
-        ).update(active_run_id=run_id, updated_at=now)
+            tenant_id=tenant_id, id=session_id, run_state="running"
+        ).update(active_run_id=run_id, run_claimed_at=now, updated_at=now)
         row = SessionRow.objects.using("session").get(tenant_id=tenant_id, id=session_id)
         return self._session_from_row(row)
 
     def release_run(self, tenant_id: UUID, session_id: UUID, now: datetime) -> Session:
         SessionRow.objects.using("session").filter(
             tenant_id=tenant_id, id=session_id
-        ).update(run_state="idle", active_run_id=None, updated_at=now)
+        ).update(run_state="idle", active_run_id=None, run_claimed_at=None, updated_at=now)
         row = SessionRow.objects.using("session").get(tenant_id=tenant_id, id=session_id)
         return self._session_from_row(row)
 
     def set_run_state(
-        self, tenant_id: UUID, session_id: UUID, run_state: str, now: datetime
+        self,
+        tenant_id: UUID,
+        session_id: UUID,
+        run_state: str,
+        now: datetime,
+        run_id: str | None = None,
     ) -> Session | None:
-        updates: dict = {"run_state": run_state, "updated_at": now}
+        updates: dict = {
+            "run_state": run_state,
+            "run_claimed_at": now if run_state == "running" else None,
+            "updated_at": now,
+        }
         if run_state == "idle":
             updates["active_run_id"] = None
+        elif run_id is not None:
+            updates["active_run_id"] = run_id
         SessionRow.objects.using("session").filter(
             tenant_id=tenant_id, id=session_id
         ).update(**updates)
@@ -359,6 +418,63 @@ class DjangoSessionRepository:
             .first()
         )
         return self._session_from_row(row) if row else None
+
+    def restore_interrupted(
+        self,
+        tenant_id: UUID,
+        session_id: UUID,
+        active_run_id: str | None,
+        now: datetime,
+    ) -> Session:
+        SessionRow.objects.using("session").filter(
+            tenant_id=tenant_id, id=session_id
+        ).update(
+            run_state="interrupted",
+            active_run_id=active_run_id,
+            run_claimed_at=None,
+            updated_at=now,
+        )
+        row = SessionRow.objects.using("session").get(tenant_id=tenant_id, id=session_id)
+        return self._session_from_row(row)
+
+    def find_resume(
+        self, tenant_id: UUID, session_id: UUID, idempotency_key: str
+    ) -> ResumeRecord | None:
+        row = (
+            InterruptResumeRow.objects.using("session")
+            .filter(
+                tenant_id=tenant_id,
+                session_id=session_id,
+                idempotency_key=idempotency_key,
+            )
+            .first()
+        )
+        if row is None:
+            return None
+        return ResumeRecord(interrupt_id=row.interrupt_id, run_id=row.run_id)
+
+    def record_resume(
+        self,
+        *,
+        tenant_id: UUID,
+        session_id: UUID,
+        interrupt_id: str,
+        idempotency_key: str,
+        run_id: str,
+        now: datetime,
+    ) -> None:
+        try:
+            with transaction.atomic(using="session"):
+                InterruptResumeRow.objects.using("session").create(
+                    tenant_id=tenant_id,
+                    session_id=session_id,
+                    interrupt_id=interrupt_id,
+                    idempotency_key=idempotency_key,
+                    run_id=run_id,
+                    created_at=now,
+                )
+        except IntegrityError:
+            return
 
     def append_message(
         self,
@@ -444,6 +560,37 @@ class DjangoSessionRepository:
             row.save(using="session", update_fields=["review_mode", "updated_at"])
         return self._session_from_row(row)
 
+    @staticmethod
+    def _upsert_tool_call(
+        *,
+        tenant_id: UUID,
+        session_id: UUID,
+        tool_call_id: str,
+        now: datetime,
+        create_values: dict[str, object],
+        update_values: dict[str, object],
+    ) -> ToolCallRow:
+        with transaction.atomic(using="session"):
+            row = (
+                ToolCallRow.objects.using("session")
+                .select_for_update()
+                .filter(session_id=session_id, tool_call_id=tool_call_id)
+                .first()
+            )
+            if row is None:
+                row = ToolCallRow.objects.using("session").create(
+                    tenant_id=tenant_id,
+                    session_id=session_id,
+                    tool_call_id=tool_call_id,
+                    created_at=now,
+                    **create_values,
+                )
+            elif row.status not in TERMINAL_TOOL_CALL_STATUSES:
+                for field, value in update_values.items():
+                    setattr(row, field, value)
+                row.save(using="session", update_fields=list(update_values))
+        return row
+
     def record_tool_call_review(
         self,
         *,
@@ -458,29 +605,31 @@ class DjangoSessionRepository:
         now: datetime,
     ) -> ToolCall:
         denied = decision == "deny"
-        row, _created = ToolCallRow.objects.using("session").update_or_create(
+        status_value = "error" if denied else "pending"
+        error = {"code": "REVIEW_DENIED", "message": reason} if denied else None
+        row = self._upsert_tool_call(
+            tenant_id=tenant_id,
             session_id=session_id,
             tool_call_id=tool_call_id,
-            defaults={
-                "tenant_id": tenant_id,
+            now=now,
+            create_values={
                 "tool_name": tool_name,
                 "mcp_server": mcp_server,
                 "input": input,
                 "review_result": decision,
                 "review_reason": reason,
-                "status": "error" if denied else "pending",
-                "error": {"code": "REVIEW_DENIED", "message": reason} if denied else None,
+                "status": status_value,
+                "error": error,
             },
-            create_defaults={
+            update_values={
                 "tenant_id": tenant_id,
                 "tool_name": tool_name,
                 "mcp_server": mcp_server,
                 "input": input,
                 "review_result": decision,
                 "review_reason": reason,
-                "status": "error" if denied else "pending",
-                "error": {"code": "REVIEW_DENIED", "message": reason} if denied else None,
-                "created_at": now,
+                "status": status_value,
+                "error": error,
             },
         )
         return self._tool_call_from_row(row)
@@ -497,25 +646,25 @@ class DjangoSessionRepository:
         review_result: str,
         now: datetime,
     ) -> ToolCall:
-        row, _created = ToolCallRow.objects.using("session").update_or_create(
+        row = self._upsert_tool_call(
+            tenant_id=tenant_id,
             session_id=session_id,
             tool_call_id=tool_call_id,
-            defaults={
-                "tenant_id": tenant_id,
+            now=now,
+            create_values={
                 "tool_name": tool_name,
                 "mcp_server": mcp_server,
                 "input": input,
                 "review_result": review_result,
                 "status": "pending",
             },
-            create_defaults={
+            update_values={
                 "tenant_id": tenant_id,
                 "tool_name": tool_name,
                 "mcp_server": mcp_server,
                 "input": input,
                 "review_result": review_result,
                 "status": "pending",
-                "created_at": now,
             },
         )
         return self._tool_call_from_row(row)

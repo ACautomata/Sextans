@@ -47,11 +47,12 @@ BUILTIN_TOOLS = (
 class EvalChatModel(BaseChatModel):
     """LangChain chat model for offline evaluation over the shared LLM provider.
 
-    The runtime's production adapter does not yet negotiate native tool calls, so the
-    evaluation adapter defines a small JSON tool-calling protocol: the model replies with
-    ``{"tool_calls": [{"name": ..., "args": {...}}], "content": "..."}`` when it wants to
-    call tools, and with plain prose when it is done. Review-classifier and handoff-draft
-    prompts are passed through unchanged because they already ask for their own JSON.
+    The production adapter negotiates native tool calls; evaluation keeps its own small JSON
+    tool-calling protocol so recorded datasets and replay fixtures stay comparable: the model
+    replies with ``{"tool_calls": [{"name": ..., "args": {...}}], "content": "..."}`` when it
+    wants to call tools, and with plain prose when it is done. Review-classifier and
+    handoff-draft prompts are passed through unchanged because they already ask for their own
+    JSON.
     """
 
     _chat_model: ChatModel = PrivateAttr()
@@ -65,6 +66,9 @@ class EvalChatModel(BaseChatModel):
     @property
     def _llm_type(self) -> str:
         return "sextans-eval"
+
+    def bind_tools(self, tools: Any, **kwargs: Any) -> EvalChatModel:
+        return self
 
     @staticmethod
     def _text_of(message: BaseMessage) -> str:
