@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
@@ -15,6 +16,8 @@ RUN_STATES = ("idle", "running", "interrupted")
 REVIEW_MODES = ("auto", "manual")
 TOOL_CALL_STATUSES = ("pending", "success", "error", "timeout")
 REVIEW_RESULTS = ("allow", "escalate", "deny")
+EVENT_CURSOR_TAIL = "$"
+EVENT_CURSOR_ENTRY_ID = re.compile(r"^\d{1,20}-\d{1,20}$")
 
 
 class SessionError(Exception):
@@ -47,6 +50,21 @@ class SessionBusy(SessionError):
     def __init__(self, run_state: str) -> None:
         self.run_state = run_state
         super().__init__(f"session is {run_state}")
+
+
+@dataclass(frozen=True)
+class EventCursor:
+    """Resume position in a session's event stream: the tail or a stream entry id."""
+
+    value: str
+
+    def __post_init__(self) -> None:
+        if self.value != EVENT_CURSOR_TAIL and not EVENT_CURSOR_ENTRY_ID.fullmatch(self.value):
+            raise InvalidSessionInput("invalid event cursor")
+
+    @property
+    def is_tail(self) -> bool:
+        return self.value == EVENT_CURSOR_TAIL
 
 
 @dataclass(frozen=True)
