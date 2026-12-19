@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from datetime import datetime
 from typing import Protocol
 from uuid import UUID
@@ -128,4 +128,4 @@ class AgentRuntimeGateway(Protocol):
 class EventStreamReader(Protocol):
     def read_after(
         self, session_id: UUID, after_id: str, block_ms: int
-    ) -> AsyncIterator[tuple[str, SSEEvent] | None]: ...
+    ) -> AsyncGenerator[tuple[str, SSEEvent] | None, None]: ...

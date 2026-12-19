@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from datetime import UTC, datetime
 from uuid import UUID
 
@@ -22,6 +22,7 @@ from application.session.access import SessionAccessGuard
 from application.session.model import (
     REVIEW_MODES,
     RUN_STATES,
+    EventCursor,
     InvalidSessionInput,
     Message,
     Session,
@@ -495,9 +496,10 @@ class StreamSessionEvents:
 
     def execute(
         self, user: User, session_id: UUID, after_id: str, block_ms: int = 15000
-    ) -> AsyncIterator[tuple[str, SSEEvent] | None]:
+    ) -> AsyncGenerator[tuple[str, SSEEvent] | None, None]:
         session = GetSession(self._sessions, self._audit).execute(user, session_id)
-        return self._events.read_after(session.id, after_id, block_ms)
+        cursor = EventCursor(after_id)
+        return self._events.read_after(session.id, cursor.value, block_ms)
 
 
 __all__ = [
