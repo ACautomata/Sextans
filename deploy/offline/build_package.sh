@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# Builds the offline delivery package: docker save all images + manifest with SHA256.
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+VERSION="$(tr -d '[:space:]' < "${ROOT_DIR}/VERSION")"
+OUTPUT_DIR="${ROOT_DIR}/dist"
+DRY_RUN=0
+SKIP_BUILD=0
+INCLUDE_VLLM=0
+
+usage() {
+  cat <<'EOF'
+Usage: build_package.sh [--version X.Y.Z] [--output DIR] [--dry-run] [--skip-build] [--include-vllm]
+
+Builds all Sextans images and packages them into an offline tarball:
+  <output>/sextans-offline-<version>.tar.gz (+ .sha256)
+The package contains images.tar, docker-compose.yml, deploy/, VERSION, CHANGELOG.md,
+manifest.json and SHA256SUMS.
+EOF
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --version) VERSION="$2"; shift 2 ;;
+    --output) OUTPUT_DIR="$2"; shift 2 ;;
+    --dry-run) DRY_RUN=1; shift ;;
+    --skip-build) SKIP_BUILD=1; shift ;;
+    --include-vllm) INCLUDE_VLLM=1; shift ;;
+    -h|--help) usage; exit 0 ;;
+    *) echo "unknown option: $1" >&2; usage >&2; exit 2 ;;
+  esac
+done
+
+run() {
+  if [ "$DRY_RUN" -eq 1 ]; then
+    printf '[dry-run] %s\n' "$*"
+  else
+    "$@"
+  fi
+}
+
+BUILT_IMAGES=(
+  "sextans-postgres:${VERSION}"
+  "sextans-control-plane:${VERSION}"
+  "sextans-agent-runtime:${VERSION}"
+  "sextans-compound-library:${VERSION}"
+  "sextans-molecule-properties:${VERSION}"
+  "sextans-knowledge:${VERSION}"
+  "sextans-formulation-rules:${VERSION}"
+  "sextans-experiment-templates:${VERSION}"
+  "sextans-web:${VERSION}"
+)
+THIRD_PARTY_IMAGES=(
+  "redis:7-alpine"
+  "bitnamilegacy/minio:latest"
+  "alpine:3.20"
+  "prom/prometheus:v2.55.1"
+  "grafana/grafana:11.3.0"
+)
+if [ "$INCLUDE_VLLM" -eq 1 ]; then
+  THIRD_PARTY_IMAGES+=("vllm/vllm-openai:latest")
+fi
+IMAGES=("${BUILT_IMAGES[@]}" "${THIRD_PARTY_IMAGES[@]}")
+IMAGES_CSV="$(IFS=,; echo "${IMAGES[*]}")"
+
+STAGE_DIR="${OUTPUT_DIR}/sextans-offline-${VERSION}"
+TARBALL="${OUTPUT_DIR}/sextans-offline-${VERSION}.tar.gz"
+
+if [ "$SKIP_BUILD" -eq 0 ]; then
+  run env SEXTANS_VERSION="${VERSION}" docker compose -f "${ROOT_DIR}/docker-compose.yml" build
+fi
+
+run mkdir -p "${STAGE_DIR}"
+run docker save -o "${STAGE_DIR}/images.tar" "${IMAGES[@]}"
+run cp "${ROOT_DIR}/docker-compose.yml" "${STAGE_DIR}/docker-compose.yml"
+run cp "${ROOT_DIR}/.env.example" "${STAGE_DIR}/.env.example"
+run cp "${ROOT_DIR}/CHANGELOG.md" "${STAGE_DIR}/CHANGELOG.md"
+run cp "${ROOT_DIR}/VERSION" "${STAGE_DIR}/VERSION"
+run cp "${ROOT_DIR}/README.md" "${STAGE_DIR}/README.md"
+run cp -R "${ROOT_DIR}/deploy" "${STAGE_DIR}/deploy"
+run python3 "${ROOT_DIR}/deploy/offline/manifest.py" generate \
+  --version "${VERSION}" \
+  --images "${IMAGES_CSV}" \
+  --directory "${STAGE_DIR}"
+run tar -czf "${TARBALL}" -C "${OUTPUT_DIR}" "sextans-offline-${VERSION}"
+run bash -c "cd '${OUTPUT_DIR}' && sha256sum 'sextans-offline-${VERSION}.tar.gz' > 'sextans-offline-${VERSION}.tar.gz.sha256'"
+
+echo "offline package ready: ${TARBALL}"

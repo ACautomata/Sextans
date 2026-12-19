@@ -1,0 +1,48 @@
+# Alert rule interface for Sextans.
+#
+# This file intentionally ships with no built-in alert rules: customers define
+# their own thresholds and notification routing. Add rule groups below (or mount
+# extra rule files in prometheus.yml) using the metric families exposed by every
+# service at /metrics.
+#
+# Metric families:
+#   sextans_http_requests_total{service,method,route,status}
+#   sextans_http_errors_total{service,method,route,status}
+#   sextans_http_request_duration_seconds_bucket{service,method,route,le}
+#   sextans_sse_connections{service}
+#   sextans_tool_call_duration_seconds_bucket{service,status,tool,le}
+#   sextans_llm_tokens_total{service,model,purpose,kind}
+#   sextans_queue_depth{service,queue}
+#   sextans_outbox_backlog{service}
+#   sextans_build_info{service,version}
+#
+# Example expressions (copy into a rule group and set your thresholds):
+#   - alert: SextansHighErrorRate
+#     expr: |
+#       sum(rate(sextans_http_errors_total[5m])) by (service)
+#       / sum(rate(sextans_http_requests_total[5m])) by (service) > 0.05
+#     for: 10m
+#   - alert: SextansHighLatency
+#     expr: |
+#       histogram_quantile(0.95,
+#         sum(rate(sextans_http_request_duration_seconds_bucket[5m])) by (le, service)
+#       ) > 2
+#     for: 10m
+#   - alert: SextansOutboxBacklog
+#     expr: max(sextans_outbox_backlog) by (service) > 100
+#     for: 15m
+#   - alert: SextansQueueDepth
+#     expr: max(sextans_queue_depth) by (queue, service) > 100
+#     for: 15m
+#   - alert: SextansSseConnections
+#     expr: sum(sextans_sse_connections) by (service) > 500
+#     for: 10m
+#   - alert: SextansSlowToolCalls
+#     expr: |
+#       histogram_quantile(0.95,
+#         sum(rate(sextans_tool_call_duration_seconds_bucket[5m])) by (le, tool)
+#       ) > 5
+#     for: 10m
+groups:
+  - name: sextans-interface
+    rules: []

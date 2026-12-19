@@ -1,0 +1,66 @@
+{
+  "$defs": {
+    "FormulationComponentInput": {
+      "additionalProperties": false,
+      "description": "One component of a formulation: name, functional role and mass fraction ratio.",
+      "properties": {
+        "name": {
+          "maxLength": 100,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "ratio": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Ratio",
+          "type": "number"
+        },
+        "role": {
+          "default": "",
+          "maxLength": 50,
+          "title": "Role",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "ratio"
+      ],
+      "title": "FormulationComponentInput",
+      "type": "object"
+    },
+    "FormulationSpecQuery": {
+      "additionalProperties": false,
+      "description": "Spec of a formulation used to find similar historical formulations.",
+      "properties": {
+        "components": {
+          "items": {
+            "$ref": "#/$defs/FormulationComponentInput"
+          },
+          "maxItems": 50,
+          "title": "Components",
+          "type": "array"
+        },
+        "process_params": {
+          "additionalProperties": true,
+          "title": "Process Params",
+          "type": "object"
+        }
+      },
+      "title": "FormulationSpecQuery",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "spec": {
+      "$ref": "#/$defs/FormulationSpecQuery"
+    }
+  },
+  "required": [
+    "spec"
+  ],
+  "title": "FindSimilarFormulationsInput",
+  "type": "object"
+}

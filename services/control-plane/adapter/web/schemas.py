@@ -1,0 +1,266 @@
+from __future__ import annotations
+
+from rest_framework import serializers
+
+
+class ErrorResponseSerializer(serializers.Serializer):
+    code = serializers.CharField()
+    message = serializers.CharField()
+    request_id = serializers.CharField(allow_null=True, required=False)
+
+
+class UserSerializer(serializers.Serializer):
+    id = serializers.CharField()
+    tenant_id = serializers.CharField()
+    username = serializers.CharField()
+    display_name = serializers.CharField(allow_null=True)
+    role = serializers.ChoiceField(choices=["admin", "member", "viewer"])
+
+
+class SessionSerializer(serializers.Serializer):
+    id = serializers.CharField()
+    tenant_id = serializers.CharField()
+    user_id = serializers.CharField()
+    stage = serializers.ChoiceField(choices=["molecule", "formulation", "material"])
+    title = serializers.CharField(allow_null=True)
+    status = serializers.ChoiceField(
+        choices=["initializing", "initializing_failed", "active", "archived"]
+    )
+    review_mode = serializers.ChoiceField(choices=["auto", "manual"])
+    run_state = serializers.ChoiceField(choices=["idle", "running", "interrupted"])
+    active_run_id = serializers.CharField(allow_null=True)
+    last_event_id = serializers.CharField(allow_null=True)
+    depth = serializers.IntegerField()
+    parent_session_id = serializers.CharField(allow_null=True)
+    handoff_id = serializers.CharField(allow_null=True)
+    read_only = serializers.BooleanField()
+    created_at = serializers.DateTimeField()
+    updated_at = serializers.DateTimeField()
+    last_message_at = serializers.DateTimeField(allow_null=True)
+
+
+class ContentBlockSerializer(serializers.Serializer):
+    type = serializers.CharField()
+    text = serializers.CharField()
+
+
+class MessageSerializer(serializers.Serializer):
+    id = serializers.CharField()
+    session_id = serializers.CharField()
+    seq = serializers.IntegerField()
+    role = serializers.ChoiceField(choices=["user", "assistant", "tool", "system"])
+    content = ContentBlockSerializer(many=True)
+    artifact_refs = serializers.ListField(child=serializers.CharField())
+    skill_activations = serializers.ListField(child=serializers.DictField())
+    status = serializers.ChoiceField(choices=["completed", "cancelled"])
+    event_id = serializers.CharField(allow_null=True)
+    created_at = serializers.DateTimeField()
+
+
+class ArtifactSerializer(serializers.Serializer):
+    id = serializers.CharField()
+    tenant_id = serializers.CharField()
+    session_id = serializers.CharField()
+    artifact_type = serializers.ChoiceField(
+        choices=[
+            "molecule_candidates",
+            "formulation_candidates",
+            "evidence_list",
+            "experiment_plan",
+        ]
+    )
+    title = serializers.CharField()
+    summary = serializers.CharField()
+    payload = serializers.DictField()
+    object_key = serializers.CharField(allow_null=True)
+    status = serializers.ChoiceField(choices=["pending_review", "approved", "rejected"])
+    created_at = serializers.DateTimeField()
+    updated_at = serializers.DateTimeField(allow_null=True)
+
+
+class ArtifactExportSerializer(serializers.Serializer):
+    artifact_id = serializers.CharField()
+    format = serializers.ChoiceField(choices=["docx", "pdf"])
+    object_key = serializers.CharField()
+    filename = serializers.CharField()
+    content_type = serializers.CharField()
+    size = serializers.IntegerField()
+
+
+class HandoffSerializer(serializers.Serializer):
+    id = serializers.CharField()
+    handoff_id = serializers.CharField()
+    schema_version = serializers.CharField()
+    tenant_id = serializers.CharField()
+    from_session_id = serializers.CharField()
+    to_session_id = serializers.CharField(allow_null=True)
+    from_stage = serializers.ChoiceField(choices=["molecule", "formulation", "material"])
+    to_stage = serializers.ChoiceField(choices=["molecule", "formulation", "material"])
+    instruction = serializers.CharField()
+    prompt = serializers.CharField()
+    payload = serializers.DictField()
+    artifact_refs = serializers.ListField(child=serializers.CharField())
+    suggested_skills = serializers.ListField(child=serializers.CharField())
+    redaction_notes = serializers.ListField(child=serializers.CharField())
+    status = serializers.ChoiceField(choices=["draft", "confirmed", "failed"])
+    created_by = serializers.CharField(allow_null=True)
+    created_at = serializers.DateTimeField()
+    confirmed_at = serializers.DateTimeField(allow_null=True)
+    idempotency_key = serializers.CharField(allow_null=True)
+
+
+class AuditEntrySerializer(serializers.Serializer):
+    id = serializers.CharField()
+    tenant_id = serializers.CharField()
+    actor_id = serializers.CharField(allow_null=True)
+    action = serializers.CharField()
+    resource_type = serializers.CharField(allow_null=True)
+    resource_id = serializers.CharField(allow_null=True)
+    outcome = serializers.ChoiceField(choices=["success", "denied", "error"])
+    request_id = serializers.CharField(allow_null=True)
+    ip = serializers.CharField(allow_null=True)
+    user_agent = serializers.CharField(allow_null=True)
+    detail = serializers.DictField()
+    created_at = serializers.DateTimeField()
+
+
+class LineageNodeSerializer(serializers.Serializer):
+    id = serializers.CharField()
+    tenant_id = serializers.CharField()
+    user_id = serializers.CharField()
+    stage = serializers.ChoiceField(choices=["molecule", "formulation", "material"])
+    title = serializers.CharField(allow_null=True)
+    status = serializers.ChoiceField(
+        choices=["initializing", "initializing_failed", "active", "archived"]
+    )
+    depth = serializers.IntegerField()
+    parent_session_id = serializers.CharField(allow_null=True)
+    read_only = serializers.BooleanField()
+    children = serializers.ListField(child=serializers.DictField())
+
+
+class AuthMeEnvelopeSerializer(serializers.Serializer):
+    user = UserSerializer(allow_null=True)
+
+
+class LoginRequestSerializer(serializers.Serializer):
+    username = serializers.CharField()
+    password = serializers.CharField()
+
+
+class LoginEnvelopeSerializer(serializers.Serializer):
+    user = UserSerializer()
+
+
+class SessionEnvelopeSerializer(serializers.Serializer):
+    session = SessionSerializer()
+
+
+class SessionsEnvelopeSerializer(serializers.Serializer):
+    sessions = SessionSerializer(many=True)
+
+
+class LineageEnvelopeSerializer(serializers.Serializer):
+    roots = LineageNodeSerializer(many=True)
+
+
+class MessageEnvelopeSerializer(serializers.Serializer):
+    message = MessageSerializer()
+    run_id = serializers.CharField()
+
+
+class MessagesEnvelopeSerializer(serializers.Serializer):
+    messages = MessageSerializer(many=True)
+
+
+class ArtifactEnvelopeSerializer(serializers.Serializer):
+    artifact = ArtifactSerializer()
+
+
+class ArtifactsEnvelopeSerializer(serializers.Serializer):
+    artifacts = ArtifactSerializer(many=True)
+
+
+class ArtifactExportEnvelopeSerializer(serializers.Serializer):
+    artifact = ArtifactSerializer()
+    export = ArtifactExportSerializer()
+
+
+class HandoffEnvelopeSerializer(serializers.Serializer):
+    handoff = HandoffSerializer()
+
+
+class HandoffsEnvelopeSerializer(serializers.Serializer):
+    handoffs = HandoffSerializer(many=True)
+    incoming = HandoffSerializer(allow_null=True)
+
+
+class HandoffConfirmEnvelopeSerializer(serializers.Serializer):
+    handoff = HandoffSerializer()
+    session = SessionSerializer()
+
+
+class HandoffContextEnvelopeSerializer(serializers.Serializer):
+    handoff = HandoffSerializer(allow_null=True)
+    artifacts = ArtifactSerializer(many=True)
+
+
+class AuditEntriesEnvelopeSerializer(serializers.Serializer):
+    entries = AuditEntrySerializer(many=True)
+
+
+class RunIdEnvelopeSerializer(serializers.Serializer):
+    run_id = serializers.CharField()
+
+
+class CancelledEnvelopeSerializer(serializers.Serializer):
+    cancelled = serializers.BooleanField()
+
+
+class HealthSerializer(serializers.Serializer):
+    status = serializers.CharField()
+    checks = serializers.DictField(child=serializers.CharField())
+
+
+class CreateSessionRequestSerializer(serializers.Serializer):
+    stage = serializers.ChoiceField(
+        choices=["molecule", "formulation", "material"], required=False
+    )
+    title = serializers.CharField(required=False, allow_null=True)
+
+
+class SendMessageRequestSerializer(serializers.Serializer):
+    content = serializers.JSONField()
+
+
+class ReviewModeRequestSerializer(serializers.Serializer):
+    mode = serializers.ChoiceField(choices=["auto", "manual"])
+
+
+class InterruptResumeRequestSerializer(serializers.Serializer):
+    action = serializers.ChoiceField(choices=["confirm", "edit", "reject"])
+    args = serializers.DictField(required=False, allow_null=True)
+
+
+class ArtifactDecisionRequestSerializer(serializers.Serializer):
+    action = serializers.ChoiceField(choices=["confirm", "edit", "reject"])
+    payload = serializers.DictField(required=False, allow_null=True)
+
+
+class ArtifactExportRequestSerializer(serializers.Serializer):
+    format = serializers.ChoiceField(choices=["docx", "pdf"])
+
+
+class HandoffDraftRequestSerializer(serializers.Serializer):
+    instruction = serializers.CharField(required=False, allow_blank=True)
+
+
+class HandoffConfirmRequestSerializer(serializers.Serializer):
+    prompt = serializers.CharField(required=False)
+    payload = serializers.DictField(required=False)
+    artifact_refs = serializers.ListField(
+        child=serializers.CharField(), required=False
+    )
+    suggested_skills = serializers.ListField(
+        child=serializers.CharField(), required=False
+    )

@@ -15,7 +15,7 @@ docker compose up --build
 | `demo` | `demo1234` | member |
 | `admin` | `admin1234` | admin |
 
-服务：`web`（nginx，8080）、`control-plane`（Django，8000）、`agent-runtime`（FastAPI + LangGraph，内部 8001）、`control-plane-consumer`（事件落库）、PostgreSQL、Redis、MinIO。
+服务：`web`（nginx，8080）、`control-plane`（Django，8000）、`agent-runtime`（FastAPI + LangGraph，内部 8001）、`compound-library`（化合物库 MCP，内部 8002）、`molecule-properties`（物性数据库 MCP，内部 8003）、`knowledge`（知识库 MCP，内部 8004）、`formulation-rules`（配方规则库 MCP，内部 8005）、`experiment-templates`（实验模板库 MCP，内部 8006）、`knowledge-ingest`（知识库入库 worker，单副本）、`control-plane-consumer`（事件落库）、`control-plane-outbox-relay`（Outbox 中继到 Redis Streams）、PostgreSQL（pgvector/pgvector:pg16）、Redis、MinIO。
 
 ## 本地开发
 
@@ -26,10 +26,175 @@ uv run ruff check . && uv run pytest
 pnpm lint && pnpm test
 ```
 
-目录结构见 `docs/adr/0002-service-boundaries.md`：`apps/web`、`services/control-plane`、`services/agent-runtime`、`packages/contracts`、`packages/common`、`packages/api-client`、`deploy/`。
+目录结构见 `docs/adr/0002-service-boundaries.md`：`apps/web`、`services/control-plane`、`services/agent-runtime`、`services/mcp/compound-library`、`services/mcp/molecule-properties`、`services/mcp/knowledge`、`services/mcp/formulation-rules`、`services/mcp/experiment-templates`、`packages/contracts`、`packages/common`、`packages/llm-provider`、`packages/api-client`、`deploy/`。
 
 > 说明：Docker Hub 已下架 `minio/minio` 官方镜像，Compose 中 MinIO 使用 `bitnamilegacy/minio`（内含 `minio` 与 `mc`），接口与 S3 兼容。
 
 ## 配置
 
 Compose 默认使用开发配置（`DJANGO_DEBUG=true`、`ALLOW_DEV_DEFAULTS=true`、`SEED_DEMO=true`），可直接 `docker compose up`。需要覆盖时，将仓库根目录的 `.env.example` 复制为 `.env`。非开发部署请设置 `DJANGO_DEBUG=false`、`ALLOW_DEV_DEFAULTS=false` 并提供真实的 `DJANGO_SECRET_KEY` 与 `INTERNAL_JWT_SECRET`，否则服务会拒绝启动；同时关闭 `SEED_DEMO`，避免创建演示账号。
+
+## LLM 模型配置
+
+`agent-runtime` 与后续知识库服务共用 `packages/llm-provider` 的 OpenAI 兼容 provider 抽象，默认指向内网 vLLM（`VLLM_BASE_URL`、`MODEL_NAME`，`API_KEY` 可空），按用途分别配置主模型、自动审核分类器、知识库检索与 embedding（`AGENT_MAIN_MODEL`、`AUTO_REVIEW_MODEL`、`KNOWLEDGE_SEARCH_MODEL`、`EMBEDDING_MODEL`），embedding 走 `/v1/embeddings`。配置可来自环境变量与 `LLM_CONFIG_FILE` 指定的 JSON 文件（环境变量优先），详见 `packages/llm-provider/README.md`。
+
+开发默认 `LLM_PROVIDER=scripted`（脚本化假模型，无需模型服务）；接入真实 vLLM 时启动可选 profile 并切换 provider，无需改代码：
+
+```bash
+docker compose --profile vllm up --build
+# .env 中设置 LLM_PROVIDER=openai_compatible
+```
+
+服务启动时会校验 LLM 与 embedding 连通性，失败时给出包含用途、模型与端点的明确错误；`/readyz` 同时报告 `llm` 与 `embedding` 检查结果。
+
+## 化合物库（MCP 服务）
+
+`services/mcp/compound-library` 以 MCP Streamable HTTP（内部端口 8002，`/mcp`）暴露 `search_compounds`、`get_compound`、`import_compounds`，使用内部 JWT（scope `mcp:compound`，租户来自 token）鉴权，数据存放在 PostgreSQL 的 `mcp_compound` schema（Alembic 管理迁移）。工具统一返回结构化 JSON + 摘要；「无结果」是 `ok: true` + 空列表，错误返回 `{ ok: false, error: { code, message, retryable, details } }`，错误码为固定枚举（`INVALID_INPUT` / `NOT_FOUND` / `DATA_MISSING` / `TIMEOUT` / `UPSTREAM_UNAVAILABLE` / `RATE_LIMITED`）。
+
+- 种子数据：`src/compound/seed/compounds.csv`，容器启动时由 `compound-seed` 幂等加载到演示租户（`SEED_TENANT_ID`，默认与 `seed_demo` 创建的演示租户一致）。
+- 导入 CLI：`compound-import --tenant-id <uuid> --source <csv|xlsx> [--format csv|xlsx]`（在服务目录或容器内执行），也可通过 MCP 工具 `import_compounds(source)` 导入。
+- 契约与 JSON Schema 快照在 `packages/contracts`（`uv run python scripts/export_schemas.py` 更新快照）。
+- 开发默认 `FAKE_LLM_SCRIPT=compound_demo`：脚本化假模型会调用 `search_compounds`，消息流中出现可展开的查询记录（参数、结果表），服务名显示为「化合物库」。
+
+## 物性数据库（MCP 服务）
+
+`services/mcp/molecule-properties` 以 MCP Streamable HTTP（内部端口 8003，`/mcp`）暴露 `compute_properties(smiles[], properties[])` 与 `rank_candidates(candidates[], criteria)`，使用内部 JWT（scope `mcp:properties`）鉴权。服务无状态、不建表，可水平扩展。
+
+- 确定性计算：内置轻量 SMILES 解析与原子/基团加和模型，计算分子式、分子量、HOMO/LUMO 能级、logP、TPSA、氢键供体/受体数、可旋转键数与重原子数；结果可复现，不依赖外部模型或 RDKit。模型为工程近似（用于候选比较与排序），不替代量子化学计算。
+- `compute_properties`：批量计算，无效 SMILES 在结果中逐条标记 `valid: false` 与原因；不支持的物性名或空输入返回 `INVALID_INPUT` 错误信封。
+- `rank_candidates`：按 `criteria.weights` 加权排序（正权重偏好高值、负权重偏好低值，按候选间 min-max 归一化），支持 `criteria.ranges` 硬过滤与 `top_k`；候选缺少性质时可用其 SMILES 现算。返回排序结果、排序理由与 `artifact_card`（`molecule_candidates` 产物卡片）；无满足条件候选时 `ok: true` 且 `artifact_card` 为空。
+- 契约与 JSON Schema 快照在 `packages/contracts`（`uv run python scripts/export_schemas.py` 更新快照）。
+
+## 配方规则库（MCP 服务）
+
+`services/mcp/formulation-rules` 以 MCP Streamable HTTP（内部端口 8005，`/mcp`）暴露 `validate_formulation(components, process_params?, name?)` 与 `find_similar_formulations(spec)`，使用内部 JWT（scope `mcp:formulation`，租户来自 token）鉴权，数据存放在 PostgreSQL 的 `mcp_formulation` schema（Alembic 管理迁移）。
+
+- 数据表：`formulation`（`name`、`components jsonb`、`spec jsonb`、`source`）与 `rule`（`rule_key`、`description`、`expression jsonb`、`severity` `error|warning`、`active`；`UNIQUE(tenant_id, rule_key)`）。
+- 规则表达式：声明式 JSON，由确定性求值器解释（`ratio_sum`、`component_limit`、`component_ratio`、`component_presence`、`forbidden_component`、`process_param_range`、`incompatible_pair`），不依赖 LLM。
+- 种子数据：`src/formulation/seed/rules.json`（10 条规则，覆盖相容性、安全、成本、法规四类硬约束与提示）与 `src/formulation/seed/formulations.json`（3 个历史配方）；容器启动时由 `formulation-seed` 幂等加载到演示租户（`SEED_FORMULATION`、`SEED_TENANT_ID`）。
+- `validate_formulation`：返回 `{ ok: true, passed, report, artifact_card, summary }`，`report.findings` 列出每条规则的类别、严重级别、通过情况与说明；通过全部硬约束时返回 `formulation_candidates` 产物卡片（组成、配比、工艺参数、规则校验报告），未通过时 `passed=false` 且不产出产物卡片（未通过校验是正常结果，不是错误）。
+- `find_similar_formulations`：按组分 Jaccard 相似度（0.7）与工艺参数一致率（0.3）对历史配方打分排序，返回相似度与匹配理由；无结果时 `ok: true` + 空列表。
+- 契约与 JSON Schema 快照在 `packages/contracts`（`uv run python scripts/export_schemas.py` 更新快照）。
+
+## 实验模板库（MCP 服务）
+
+`services/mcp/experiment-templates` 以 MCP Streamable HTTP（内部端口 8006，`/mcp`）暴露 `list_templates()` 与 `render_experiment_plan(template_id, params)`，使用内部 JWT（scope `mcp:templates`，租户来自 token）鉴权，数据存放在 PostgreSQL 的 `mcp_templates` schema（Alembic 管理迁移）。
+
+- 数据表：`template`（`name`、`description`、`body jsonb`、`version`、`active`；`UNIQUE(tenant_id, name, version)`）。
+- 版本化模板文件：`src/templates/seed/templates/<模板名>/v<版本>.yaml`（内置 `electrolyte_preparation` v1/v2 与 `electrode_slurry_preparation` v1）；容器启动时由 `templates-seed` 幂等加载到演示租户（`SEED_TEMPLATES`、`SEED_TENANT_ID`）。
+- `list_templates`：返回每个模板的最新启用版本及参数定义；无模板时 `ok: true` + 空列表。
+- `render_experiment_plan`：`template_id` 为模板名（最新启用版本）或「模板名@版本」；按 `params`（配方名称、组分、工艺参数、批次质量、文献依据等）确定性渲染章节、步骤与物料清单，返回 `experiment_plan` 产物卡片。必填参数缺失/类型不符返回 `INVALID_INPUT`，模板不存在返回 `NOT_FOUND`。
+- 契约与 JSON Schema 快照在 `packages/contracts`（`uv run python scripts/export_schemas.py` 更新快照）。详见 `services/mcp/experiment-templates/README.md`。
+
+## 实验材料编写与实验方案导出
+
+- 阶段能力：实验材料编写阶段默认启用「实验材料撰写」（`material_writing`），绑定实验模板库工具 `list_templates` 与 `render_experiment_plan`。
+- 交接：配方筛查→实验材料编写使用类型化 payload `{ formulation: { components: [{ name, role, ratio }], process_params }, validation_report, evidence_refs[] }`；确认交接后下游会话自动初始化并运行第一轮，预置 `material_writing` 能力。
+- 实验方案产物卡片：前端按 `artifact_type=experiment_plan` 渲染实验方案卡片，展示章节、步骤与物料清单，支持确认、编辑（标题、章节、步骤、物料清单）与拒绝，复用 `PATCH /api/sessions/{id}/artifacts/{artifact_id}` 与审计。
+- 导出与下载：`POST /api/sessions/{id}/artifacts/{artifact_id}/export`（body `{ "format": "docx" | "pdf" }`）将实验方案渲染为 Word（python-docx）或 PDF（reportlab，内置中文字体，确定性输出），存入 MinIO `artifacts` bucket 并把 `object_key` 写回 `artifact`（`artifacts/<tenant>/<session>/<artifact>/experiment_plan.<ext>`）；`GET /api/sessions/{id}/artifacts/{artifact_id}/export/{format}` 下载文件。导出需写权限（`admin`/`member` 本人会话），下载按会话访问权限校验并做租户隔离；导出与下载写入审计（`artifact.exported` / `artifact.downloaded`）。前端实验方案卡片提供「导出 Word」「导出 PDF」按钮。
+- 演示：设置 `FAKE_LLM_SCRIPT=material_demo`（脚本化假模型调用 `list_templates`、`render_experiment_plan`）；从配方筛查交接进入实验材料编写会话后，下游会话自动生成实验方案并可导出文件。
+
+## 配方筛查与候选配方
+
+- 阶段能力：配方筛查阶段默认启用「配方筛查」（`formulation_screening`）、「配方规则校验」（`formulation_rules`）与「文献检索」（`literature_search`）；配方筛查会话可调用配方规则库与知识库工具，查询记录中显示可追溯的文献依据。
+- 下游会话预置：交接文档的 `suggested_skills` 在初始化下游会话时预置为已启用能力；草稿未给出建议能力时按目标阶段默认能力回退（配方筛查为上述三项）。
+- 候选配方产物卡片：前端按 `artifact_type=formulation_candidates` 渲染候选配方卡片，展示配方组成、配比、工艺参数与规则校验报告（每条规则的类别、严重级别、通过情况与说明），支持确认、编辑（配方名称、组分比例、工艺参数）与拒绝，复用 `PATCH /api/sessions/{id}/artifacts/{artifact_id}` 与审计。
+- 演示：设置 `FAKE_LLM_SCRIPT=formulation_demo`（脚本化假模型调用 `validate_formulation`、`find_similar_formulations`、`search_knowledge`），消息流中出现候选配方产物卡片与规则校验报告；从分子筛查交接进入配方筛查会话后，下游会话自动开始第一轮并产出候选配方。
+
+## 能力（SKILL.md）与产物
+
+- 能力以 `SKILL.md`（YAML frontmatter：`name`、`description`、`bound_tools`、`input_conventions`、`output_conventions`，正文为完整 instructions）随 `agent-runtime` 发布，位于 `services/agent-runtime/runtime_app/skills/skills/<skill_id>/SKILL.md`。`skill_id` 即目录名，不带版本号；启动时校验 `bound_tools` 均存在于 MCP 工具清单。客户部署时可通过 `SKILLS_DIR` 挂载自定义目录增删或替换能力。
+- graph 内置非 MCP 工具 `activate_skill(skill_id)` / `deactivate_skill(skill_id)`，激活/停用产生 `skill.activated` / `skill.deactivated` 事件；前端上下文面板「已启用能力」与消息流同步显示，用户可用自然语言要求助手切换能力。
+- 工具返回的 `artifact_card` 由 runtime 分配 `artifact_id` 并发出 `artifact.created` 事件，控制面消费者落 `artifact` 表（`status` 默认 `pending_review`），`refs` 指向 `Artifact.id`。前端候选分子卡片展示分子编号、名称、性质表与排序理由，支持确认、编辑、拒绝：`GET /api/sessions/{id}/artifacts`、`PATCH /api/sessions/{id}/artifacts/{artifact_id}`（`action: confirm | edit | reject`，编辑时带 `payload`），决策写入审计。
+- 开发默认 `FAKE_LLM_SCRIPT=molecule_demo`：脚本化假模型调用 `rank_candidates`，消息流中出现候选分子产物卡片，可在卡片上确认、编辑或拒绝；`FAKE_LLM_SCRIPT=formulation_demo` 演示配方筛查并产出候选配方卡片。
+
+## 知识库（MCP 服务）
+
+`services/mcp/knowledge` 以 MCP Streamable HTTP（内部端口 8003，`/mcp`）暴露 `list_corpora`、`search_knowledge`、`fetch_passage`，使用内部 JWT（scope `mcp:knowledge`，租户与角色来自 token）鉴权。MCP server 无状态可水平扩展；`knowledge-ingest` 为单副本入库 worker。数据存放在 PostgreSQL 的 `mcp_knowledge` schema（Alembic 管理迁移），原始文档与解析产物存放在 MinIO `corpus` bucket（数据库只存 object key 与元数据）。
+
+- 语料与文档：`corpus`（`source_type`：`literature` / `patent` / `internal_report`；`visibility`：`tenant` / `restricted` + `allowed_roles`）、`document`（按 `(tenant_id, corpus_id, file_hash)` 幂等去重；同一标识的新文件自动升版本并归档旧版本；`status` 含 `pending` / `parsed` / `indexed` / `failed` / `archived`）、`chunk`、`retrieval_log`（保留 90 天，仅记录查询、过滤条件、得分、是否触发兜底与耗时，不含用户身份信息）。
+- 解析与切分：支持文本型 PDF（PyMuPDF）、Word（python-docx）、Excel（openpyxl）、Markdown/HTML；扫描件 OCR 留解析器接口（`OcrParser`）。结构感知切分约 500–800 tokens、重叠约 12%，保留 locator（页码/章节/工作表行号）。
+- 混合检索：pgvector HNSW（m=16, ef_construction=64）+ tsvector GIN + RRF（k=60）。本地 PostgreSQL 镜像不含 zhparser/pg_jieba，中文采用应用层分词（索引侧汉字单字+二元组，查询侧二元组），统一走内置 `simple` 配置，中英文均可检索。
+- 权限：检索 SQL 层强制 `tenant_id` 过滤；`restricted` 语料按 JWT 中的角色与 `allowed_roles` 过滤，助手无法绕过。
+- 兜底：无结果或归一化 RRF 分数低于阈值（默认 0.35，`KNOWLEDGE_LOW_CONFIDENCE_THRESHOLD`）时在 MCP 内部触发 agentic search：最多 3 轮（`KNOWLEDGE_FALLBACK_MAX_ROUNDS`）「查询改写 → 多步检索 → `fetch_passage` 深入阅读全文并按命中度加权」，总预算 30s（`KNOWLEDGE_FALLBACK_BUDGET_SECONDS`，超时返回已得结果并标低置信）；查询改写走共享 LLM provider 的 `knowledge_search` 用途。对外仍是同一个 `search_knowledge` 工具，返回带引用的证据卡片并附 `fallback: agentic_search` 与低置信标记（`low_confidence`），助手无感知。外部检索工具留 `ExternalSearchTool` 接口，首版为 no-op；reranker 为可插拔步骤，首版默认关闭。
+- 导入 CLI（在服务目录或容器内执行）：
+  - `knowledge-import --tenant-id <uuid> --corpus <名称> --source-type literature|patent|internal_report --file <路径> [--title ... --authors ... --year ... --identifier ... --source-url ... --visibility tenant|restricted --allowed-role admin] [--defer]`（`--defer` 仅登记为 `pending`，由 `knowledge-ingest` worker 索引）
+  - `knowledge-archive --tenant-id <uuid> --document-id <uuid>` 或 `--identifier <DOI/专利号/内部编号> [--corpus <名称>]`（下架文档，不再参与检索）
+  - `knowledge-purge --days 90`（清理过期检索日志）
+- 证据卡片（`EvidenceCard`）字段：`passage_id`、`corpus_id`、`source_type`、`title`、`authors_or_assignee`、`year`、`identifier`、`locator`、`excerpt`、`score`、`url?`；前端查询记录展开后显示「文献依据」，可追溯到原文位置（页码/章节）。
+- 契约与 JSON Schema 快照在 `packages/contracts`（`uv run python scripts/export_schemas.py` 更新快照）。检索黄金集测试位于 `services/mcp/knowledge/tests/test_golden_set.py`（`fixtures/golden/`）。
+- 演示：设置 `FAKE_LLM_SCRIPT=knowledge_demo`（脚本化假模型调用 `search_knowledge`），导入文档后消息流查询记录显示「文献依据」。
+
+## 交接与会话脉络
+
+阶段之间通过显式交接连接：分子筛查 → 配方筛查 → 实验材料编写（实验材料编写无交接，最大层级 3）。
+
+- **草稿**：`POST /api/sessions/{id}/handoff/drafts`（body：`instruction` 可选）→ 控制面调用 `agent-runtime` 内部接口 `POST /internal/sessions/{id}/handoff-draft`（scope `runtime:handoff_draft`）→ runtime 在同一 thread 上运行专用 `handoff_draft` 节点，读取当前会话状态，由 LLM 结构化输出交接文档草稿（任务说明、类型化 payload、引用产物、建议启用能力、脱敏说明），不写入对话消息 → 控制面保存为 `draft`。
+- **类型化 payload**：分子筛查→配方筛查 `{ candidates: [{ molecule_id, smiles, name, properties, rank, rationale }], criteria, evidence_refs[] }`；配方筛查→实验材料编写 `{ formulation: { components: [{ name, role, ratio }], process_params }, validation_report, evidence_refs[] }`（契约见 `packages/contracts/src/sextans_contracts/handoff.py`）。
+- **预览与确认**：前端弹窗展示目标阶段、引用产物、建议启用能力与下游会话摘要；任务说明可编辑、payload 条目可勾选/取消，用户编辑为准。`POST /api/sessions/{id}/handoffs/{handoff_id}/confirm` 需带 `Idempotency-Key`，在单个数据库事务内写入 `HandoffDocument(confirmed)`、下游 `Session(parent_session_id, handoff_id, depth=parent.depth+1, stage=下一阶段, status=initializing)` 与 `OutboxEvent`；重复提交返回同一会话；失败回滚且草稿保留。
+- **投递与初始化**：`control-plane-outbox-relay`（`python manage.py relay_outbox`）轮询 `outbox_event` 并发布到 Redis Streams `handoff:events`；`agent-runtime` 消费事件（按 event_id 幂等），以交接文档为初始 state 新建 thread（预置 `suggested_skills`）并自动运行第一轮。初始化失败时 runtime 发出 `session.status=initializing_failed`，下游会话标记 `initializing_failed`，前端可调用 `POST /api/sessions/{id}/handoff/retry` 重试且不丢交接文档。
+- **上下文边界**：下游会话只看到交接文档（任务说明 + payload + 建议启用能力），可通过 `GET /api/sessions/{id}/handoff-context` 与 `GET /api/sessions/{id}/referenced-artifacts/{artifact_id}` 按 `artifact_refs` 只读访问上游产物，看不到上游聊天记录；未列入 `artifact_refs` 的上游内容不可见。上游会话交接后只读（写请求返回 409），仍可再次交接产生分叉；确认后的交接文档不可修改。
+- **会话脉络**：`GET /api/sessions/lineage` 使用递归 CTE 返回嵌套树（含分叉、归档与只读标记）；前端左侧会话脉络树展示上级/下游会话、分叉与归档，右侧上下文面板展示交接记录。
+
+## 评测与 CI 分层
+
+### 评测集
+
+三个阶段各有一份 JSONL 评测集（每阶段 20 条种子用例，随业务反馈扩充），以及一份人工标注的自动审核样本集：
+
+- `evals/datasets/molecule.jsonl`（20 条）：分子筛查任务 → 期望工具调用序列、期望引用、期望产物要点、期望交接要点
+- `evals/datasets/formulation.jsonl`（20 条）：配方筛查任务（含规则校验、相似配方、文献依据）
+- `evals/datasets/material.jsonl`（20 条）：实验材料编写任务（模板列表 → 实验方案渲染）
+- `evals/datasets/auto_review.jsonl`（31 条）：人工标注的 `allow` / `escalate` / `deny` 样本（含标注理由与标注人）
+
+每条阶段用例字段：`case_id`、`stage`、`task`、`active_skills`、`expected_tool_calls`（`tool` + 精确子集参数 `args` / 文本包含 `arg_contains`）、`expected_citations`、`expected_artifact`、`expected_handoff`。`uv run sextans-evals validate` 会校验 schema、条数（20–50）、能力与工具绑定关系以及阶段交接约束。
+
+`evals/replay/` 是离线回放夹具（知识库语料、化合物、配方、实验模板），用于 `--tools replay` 与测试，不依赖网络。
+
+### 离线评测脚本
+
+评测脚本自建（`packages/evals`，命令 `sextans-evals`），不引入外部 SaaS 评测平台。它通过共享 `LLMProvider`（`packages/llm-provider`）接入真实内网模型，用真实 ReAct 图、自动审核策略与交接草稿节点跑完每条用例，并计算四项指标：
+
+1. **工具调用正确率**：工具选择（有序序列）+ 参数正确（`args` 精确子集与 `arg_contains` 文本包含），分阶段与总体报告。
+2. **引用准确性**：回答/产物/交接中的引用标识（DOI、专利号、内部规范号、片段号）是否可追溯到知识库工具返回的真实 passage/DOI，无编造；同时统计期望引用覆盖率。
+3. **交接文档质量**：结构完整（任务说明、类型化 payload、建议能力、脱敏说明）、下游可独立理解（必需术语与禁用技术术语检查）、`artifact_refs` 有效、产物要点命中。
+4. **自动审核误报率 / 漏报率**：对照 `auto_review.jsonl` 人工标注，误报 = `allow` 被判为 `escalate/deny`，漏报 = `escalate/deny` 被判为 `allow`，并输出 3×3 混淆矩阵。
+
+命令：
+
+```bash
+# 校验评测集
+uv run sextans-evals validate
+
+# 跑真实内网模型（环境变量同 agent-runtime：LLM_PROVIDER=openai_compatible、VLLM_BASE_URL、MODEL_NAME、AUTO_REVIEW_MODEL 等）
+uv run sextans-evals run --provider env --tools replay --output-dir evals/reports
+
+# 本地演示 / 测试：回放假模型 + 回放工具（不访问网络）
+uv run sextans-evals run --provider replay --tools replay --output-dir evals/reports
+
+# 对接真实 MCP 服务（全栈已启动时）
+uv run sextans-evals run --provider env --tools mcp --output-dir evals/reports
+
+# 将报告作为 GitHub Release 资产上传（gh CLI，需 GH_TOKEN）
+uv run sextans-evals publish --report-dir evals/reports --tag evals-20261219
+```
+
+报告输出 `evals/reports/eval-report.json` 与 `eval-report.md`。按实验日志规则，评测报告**不入 git**（`.gitignore` 已忽略 `evals/reports/`），只作为 CI artifact 与 GitHub Release 资产归档。首版只做报告与基线跟踪，不做 PR 硬门禁。
+
+### CI 分层与门禁
+
+- **PR 门禁**（`.github/workflows/ci.yml`）：`changes` 作业用路径过滤只运行受影响的服务 —— `python-lint`（ruff）、`contracts`（契约测试 + JSON Schema 快照）、`control-plane-api`（控制面 API 测试，Postgres + Redis service containers）、`agent-runtime`、`mcp-services`、`evals`（评测集校验 + 评测框架 + CI 配置测试）、`coverage`（核心模块覆盖率最低线 70%，配置见根 `pyproject.toml` 的 `[tool.coverage.*]`）、`web`（eslint、tsc、Vitest 组件测试、构建）、`e2e-smoke`（Playwright 冒烟子集 `@smoke`）。
+- **nightly / 手动触发**（`.github/workflows/nightly.yml`）：`full-stack-integration`（`docker compose up -d --build --wait` 后跑完整集成测试）、`e2e-full`（全部 Playwright E2E）、`evals`（评测集跑分 → 上传 artifact → 按计划或手动勾选发布到 GitHub Release）。
+- 覆盖率最低线：`uv run pytest -q --cov --cov-fail-under=70`，覆盖核心模块（agent-runtime、control-plane application、contracts、llm-provider、evals、各 MCP application 层）。
+
+### Playwright E2E
+
+E2E 位于 `apps/web/e2e/`，使用 `apps/web/e2e/mock-api.mjs` 模拟控制面 API 与 SSE 流（无需数据库/Redis/runtime/MCP），覆盖关键路径：登录 → 发送消息流式回复 → 工具调用展示 → 自动审核升级 → 人工确认恢复 → 交接说明/预览/确认 → 跳转下游会话 → 下游只读访问上级产物、上级会话只读；完整套件另含拒绝路径、编辑参数、产物确认、审核模式切换、下游初始化失败重试、退出登录。
+
+```bash
+pnpm --filter @sextans/web e2e:install   # 首次安装 Chromium
+pnpm e2e:smoke                           # PR 门禁冒烟子集（@smoke）
+pnpm e2e                                 # 完整 E2E
+```
+
+`just evals`、`just evals-validate`、`just evals-publish <tag>`、`just coverage`、`just e2e`、`just e2e-smoke` 提供等价快捷命令。

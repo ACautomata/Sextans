@@ -1,0 +1,97 @@
+{
+  "$defs": {
+    "InterruptAction": {
+      "enum": [
+        "confirm",
+        "edit",
+        "reject"
+      ],
+      "title": "InterruptAction",
+      "type": "string"
+    },
+    "InterruptResponse": {
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/InterruptAction"
+        },
+        "args": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Args"
+        },
+        "edits": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Edits"
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "title": "InterruptResponse",
+      "type": "object"
+    }
+  },
+  "properties": {
+    "idempotency_key": {
+      "title": "Idempotency Key",
+      "type": "string"
+    },
+    "interrupt_id": {
+      "title": "Interrupt Id",
+      "type": "string"
+    },
+    "request_id": {
+      "title": "Request Id",
+      "type": "string"
+    },
+    "response": {
+      "$ref": "#/$defs/InterruptResponse"
+    },
+    "session_id": {
+      "format": "uuid",
+      "title": "Session Id",
+      "type": "string"
+    },
+    "tenant_id": {
+      "format": "uuid",
+      "title": "Tenant Id",
+      "type": "string"
+    },
+    "user_id": {
+      "format": "uuid",
+      "title": "User Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "session_id",
+    "tenant_id",
+    "user_id",
+    "interrupt_id",
+    "idempotency_key",
+    "response",
+    "request_id"
+  ],
+  "title": "RuntimeResumeRequest",
+  "type": "object"
+}

@@ -5,12 +5,67 @@ from adapter.web import views
 urlpatterns = [
     path("healthz", views.HealthzView.as_view()),
     path("readyz", views.ReadyzView.as_view()),
+    path("metrics", views.MetricsView.as_view()),
     path("api/schema/", views.OpenAPIView.as_view()),
     path("api/auth/me", views.AuthMeView.as_view()),
     path("api/auth/login", views.LoginView.as_view()),
     path("api/auth/logout", views.LogoutView.as_view()),
+    path("api/auth/oidc/login", views.OidcLoginView.as_view()),
+    path("api/auth/oidc/callback", views.OidcCallbackView.as_view()),
     path("api/sessions", views.SessionListCreateView.as_view()),
+    path("api/sessions/lineage", views.SessionLineageView.as_view()),
     path("api/sessions/<uuid:session_id>", views.SessionDetailView.as_view()),
+    path("api/sessions/<uuid:session_id>/archive", views.SessionArchiveView.as_view()),
     path("api/sessions/<uuid:session_id>/messages", views.MessageListCreateView.as_view()),
+    path(
+        "api/sessions/<uuid:session_id>/review-mode",
+        views.SessionReviewModeView.as_view(),
+    ),
+    path(
+        "api/sessions/<uuid:session_id>/interrupts/<str:interrupt_id>/resume",
+        views.InterruptResumeView.as_view(),
+    ),
+    path("api/sessions/<uuid:session_id>/stop", views.SessionStopView.as_view()),
+    path(
+        "api/sessions/<uuid:session_id>/artifacts",
+        views.SessionArtifactListView.as_view(),
+    ),
+    path(
+        "api/sessions/<uuid:session_id>/artifacts/<uuid:artifact_id>",
+        views.SessionArtifactDetailView.as_view(),
+    ),
+    path(
+        "api/sessions/<uuid:session_id>/artifacts/<uuid:artifact_id>/export",
+        views.SessionArtifactExportView.as_view(),
+    ),
+    path(
+        "api/sessions/<uuid:session_id>/artifacts/<uuid:artifact_id>/export/<str:export_format>",
+        views.SessionArtifactExportDownloadView.as_view(),
+    ),
     path("api/sessions/<uuid:session_id>/events", views.SessionEventsView.as_view()),
+    path(
+        "api/sessions/<uuid:session_id>/handoff/drafts",
+        views.SessionHandoffDraftView.as_view(),
+    ),
+    path(
+        "api/sessions/<uuid:session_id>/handoff/retry",
+        views.SessionHandoffRetryView.as_view(),
+    ),
+    path(
+        "api/sessions/<uuid:session_id>/handoffs",
+        views.SessionHandoffListView.as_view(),
+    ),
+    path(
+        "api/sessions/<uuid:session_id>/handoffs/<uuid:handoff_id>/confirm",
+        views.HandoffConfirmView.as_view(),
+    ),
+    path(
+        "api/sessions/<uuid:session_id>/handoff-context",
+        views.SessionHandoffContextView.as_view(),
+    ),
+    path(
+        "api/sessions/<uuid:session_id>/referenced-artifacts/<uuid:artifact_id>",
+        views.SessionReferencedArtifactView.as_view(),
+    ),
+    path("api/admin/audit-logs", views.AdminAuditLogListView.as_view()),
 ]

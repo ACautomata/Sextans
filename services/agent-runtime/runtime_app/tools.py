@@ -1,0 +1,21 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, Protocol, runtime_checkable
+
+
+@dataclass(frozen=True)
+class ToolContext:
+    """Per-call identity forwarded to MCP servers as an internal JWT."""
+
+    tenant_id: str
+    user_id: str
+    session_id: str
+    request_id: str
+    tool_call_id: str
+    role: str | None = None
+
+
+@runtime_checkable
+class ToolInvoker(Protocol):
+    async def invoke(self, args: dict[str, Any], context: ToolContext) -> dict[str, Any]: ...

@@ -1,0 +1,58 @@
+template_id: electrolyte_preparation
+version: 2
+title: 电解液配制实验方案
+description: 面向锂离子电池电解液的配制实验方案（v2：增加质量检验章节与水分检测步骤）。
+active: true
+parameters:
+  - name: formulation_name
+    label: 配方名称
+    type: string
+    required: true
+    description: 待配制的候选配方名称
+  - name: batch_size_g
+    label: 配制批次质量（g）
+    type: number
+    default: 100
+    description: 本批次配制的总质量，用于计算物料清单用量
+  - name: objective
+    label: 实验目的
+    type: string
+    default: 验证候选配方在高镍三元正极体系中的成膜与循环性能
+  - name: target_water_ppm
+    label: 目标水分（ppm）
+    type: number
+    default: 20
+    description: 成品电解液的水分控制上限
+sections:
+  - title: 实验目的
+    content: "{{ objective }}"
+  - title: 配方组成
+    content: "配方名称：{{ formulation_name }}\n{{ formulation_summary }}"
+  - title: 工艺参数
+    content: "{{ process_params_summary }}"
+  - title: 安全注意事项
+    content: "配制过程应在通风橱中进行，佩戴防护手套与护目镜；锂盐与有机溶剂远离火源，废液分类收集。"
+  - title: 质量检验
+    content: "成品水分应不高于 {{ target_water_ppm }} ppm，外观澄清无悬浮物，并记录电导率与密度。"
+steps:
+  - title: 原料准备与称量
+    description: "按物料清单称量 {{ formulation_name }} 的各组分，配制总量 {{ batch_size_g }} g。"
+    duration_min: 30
+  - title: 溶剂预混
+    description: "将溶剂组分加入干燥容器，在 {{ temperature_c }} ℃ 下搅拌 {{ mixing_time_min }} 分钟至混合均匀。"
+    duration_min: 40
+  - title: 锂盐溶解与添加剂加入
+    description: "分批加入锂盐并持续搅拌，待完全溶解后加入添加剂，继续搅拌 20 分钟。"
+    duration_min: 30
+  - title: 过滤与灌装
+    description: "经 0.22 μm 滤膜过滤后灌装至干燥试剂瓶。"
+    duration_min: 20
+  - title: 水分与电导率检测
+    description: "使用卡尔费休水分仪检测成品水分，确认不高于 {{ target_water_ppm }} ppm 后记录电导率。"
+    duration_min: 15
+bill_of_materials:
+  - name: "{{ component.name }}"
+    role: "{{ component.role_label }}"
+    ratio: "{{ component.ratio }}"
+    amount: "{{ component.amount }}"
+    unit: g

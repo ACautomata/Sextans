@@ -3,6 +3,7 @@ from __future__ import annotations
 from django.contrib.postgres.fields import ArrayField
 from django.db import models
 from sextans_common import Uuid7
+from sextans_contracts import SCHEMA_VERSION
 
 
 class Session(models.Model):
@@ -14,6 +15,10 @@ class Session(models.Model):
     parent_session_id = models.UUIDField(null=True, blank=True)
     handoff_id = models.UUIDField(null=True, blank=True)
     status = models.TextField(default="active")
+    review_mode = models.TextField(default="auto")
+    run_state = models.TextField(default="idle")
+    active_run_id = models.TextField(null=True, blank=True)
+    last_event_id = models.TextField(null=True, blank=True)
     depth = models.SmallIntegerField(default=0)
     created_at = models.DateTimeField()
     updated_at = models.DateTimeField()
@@ -45,6 +50,14 @@ class Session(models.Model):
                 condition=models.Q(depth__gte=0, depth__lte=3), name="session_depth_valid"
             ),
             models.CheckConstraint(
+                condition=models.Q(review_mode__in=["auto", "manual"]),
+                name="session_review_mode_valid",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(run_state__in=["idle", "running", "interrupted"]),
+                name="session_run_state_valid",
+            ),
+            models.CheckConstraint(
                 condition=~models.Q(id=models.F("parent_session_id")), name="session_no_self_parent"
             ),
         ]
@@ -60,6 +73,7 @@ class Message(models.Model):
     artifact_refs = ArrayField(models.UUIDField(), default=list)
     skill_activations = models.JSONField(default=list)
     event_id = models.TextField(null=True, blank=True)
+    status = models.TextField(default="completed")
     created_at = models.DateTimeField()
 
     class Meta:
@@ -76,10 +90,214 @@ class Message(models.Model):
                 condition=models.Q(role__in=["user", "assistant", "tool", "system"]),
                 name="message_role_valid",
             ),
+            models.CheckConstraint(
+                condition=models.Q(status__in=["completed", "cancelled"]),
+                name="message_status_valid",
+            ),
             models.CheckConstraint(condition=models.Q(seq__gte=1), name="message_seq_positive"),
         ]
         indexes = [
             models.Index(
                 fields=["tenant_id", "session", "seq"], name="message_tenant_session_seq_idx"
             )
+        ]
+
+
+class AuditLog(models.Model):
+    """Append-only audit trail (180-day retention, enforced by a DB trigger)."""
+
+    id = models.UUIDField(primary_key=True, default=Uuid7.new, editable=False)
+    tenant_id = models.UUIDField()
+    actor_id = models.UUIDField(null=True, blank=True)
+    action = models.TextField()
+    resource_type = models.TextField(null=True, blank=True)
+    resource_id = models.UUIDField(null=True, blank=True)
+    outcome = models.TextField()
+    request_id = models.TextField(null=True, blank=True)
+    ip = models.GenericIPAddressField(null=True, blank=True)
+    user_agent = models.TextField(null=True, blank=True)
+    detail = models.JSONField(default=dict)
+    created_at = models.DateTimeField()
+
+    class Meta:
+        app_label = "session_db"
+        db_table = "audit_log"
+        indexes = [
+            models.Index(fields=["tenant_id", "-created_at"], name="audit_tenant_created_idx"),
+            models.Index(
+                fields=["tenant_id", "resource_type", "resource_id"],
+                name="audit_tenant_resource_idx",
+            ),
+        ]
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(outcome__in=["success", "denied", "error"]),
+                name="audit_outcome_valid",
+            )
+        ]
+
+
+class ToolCall(models.Model):
+    id = models.UUIDField(primary_key=True, default=Uuid7.new, editable=False)
+    tenant_id = models.UUIDField()
+    session = models.ForeignKey(Session, on_delete=models.CASCADE, db_column="session_id")
+    message_id = models.UUIDField(null=True, blank=True)
+    tool_call_id = models.TextField()
+    mcp_server = models.TextField()
+    tool_name = models.TextField()
+    input = models.JSONField(default=dict)
+    output = models.JSONField(null=True, blank=True)
+    status = models.TextField(default="pending")
+    error = models.JSONField(null=True, blank=True)
+    duration_ms = models.IntegerField(null=True, blank=True)
+    review_result = models.TextField(null=True, blank=True)
+    review_reason = models.TextField(null=True, blank=True)
+    created_at = models.DateTimeField()
+
+    class Meta:
+        app_label = "session_db"
+        db_table = "tool_call"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["session", "tool_call_id"], name="tool_call_session_call_unique"
+            ),
+            models.CheckConstraint(
+                condition=models.Q(status__in=["pending", "success", "error", "timeout"]),
+                name="tool_call_status_valid",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(review_result__isnull=True)
+                | models.Q(review_result__in=["allow", "escalate", "deny"]),
+                name="tool_call_review_result_valid",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=["tenant_id", "session", "created_at"],
+                name="tool_call_tenant_session_idx",
+            )
+        ]
+
+
+class Artifact(models.Model):
+    id = models.UUIDField(primary_key=True, default=Uuid7.new, editable=False)
+    tenant_id = models.UUIDField()
+    session = models.ForeignKey(Session, on_delete=models.CASCADE, db_column="session_id")
+    artifact_type = models.TextField()
+    title = models.TextField()
+    summary = models.TextField(default="")
+    payload = models.JSONField(default=dict)
+    object_key = models.TextField(null=True, blank=True)
+    status = models.TextField(default="pending_review")
+    created_at = models.DateTimeField()
+    updated_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        app_label = "session_db"
+        db_table = "artifact"
+        indexes = [
+            models.Index(
+                fields=["tenant_id", "session", "created_at"],
+                name="artifact_tenant_session_idx",
+            )
+        ]
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(
+                    artifact_type__in=[
+                        "molecule_candidates",
+                        "formulation_candidates",
+                        "evidence_list",
+                        "experiment_plan",
+                    ]
+                ),
+                name="artifact_type_valid",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(status__in=["pending_review", "approved", "rejected"]),
+                name="artifact_status_valid",
+            ),
+        ]
+
+
+class HandoffDocument(models.Model):
+    id = models.UUIDField(primary_key=True, default=Uuid7.new, editable=False)
+    schema_version = models.TextField(default=SCHEMA_VERSION)
+    tenant_id = models.UUIDField()
+    from_session_id = models.UUIDField()
+    to_session_id = models.UUIDField(null=True, blank=True)
+    from_stage = models.TextField()
+    to_stage = models.TextField()
+    instruction = models.TextField(default="")
+    prompt = models.TextField()
+    payload = models.JSONField(default=dict)
+    artifact_refs = ArrayField(models.UUIDField(), default=list)
+    suggested_skills = ArrayField(models.TextField(), default=list)
+    redaction_notes = ArrayField(models.TextField(), default=list)
+    status = models.TextField(default="draft")
+    created_by = models.UUIDField(null=True, blank=True)
+    created_at = models.DateTimeField()
+    confirmed_at = models.DateTimeField(null=True, blank=True)
+    idempotency_key = models.TextField(null=True, blank=True)
+
+    class Meta:
+        app_label = "session_db"
+        db_table = "handoff_document"
+        indexes = [
+            models.Index(
+                fields=["tenant_id", "from_session_id"], name="handoff_tenant_from_idx"
+            ),
+            models.Index(fields=["tenant_id", "to_session_id"], name="handoff_tenant_to_idx"),
+        ]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["tenant_id", "idempotency_key"],
+                condition=models.Q(idempotency_key__isnull=False),
+                name="handoff_tenant_idempotency_unique",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(status__in=["draft", "confirmed", "failed"]),
+                name="handoff_status_valid",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(from_stage__in=["molecule", "formulation", "material"]),
+                name="handoff_from_stage_valid",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(to_stage__in=["molecule", "formulation", "material"]),
+                name="handoff_to_stage_valid",
+            ),
+        ]
+
+
+class OutboxEvent(models.Model):
+    id = models.UUIDField(primary_key=True, default=Uuid7.new, editable=False)
+    tenant_id = models.UUIDField()
+    aggregate_type = models.TextField()
+    aggregate_id = models.UUIDField()
+    event_type = models.TextField()
+    payload = models.JSONField(default=dict)
+    status = models.TextField(default="pending")
+    attempts = models.IntegerField(default=0)
+    created_at = models.DateTimeField()
+    published_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        app_label = "session_db"
+        db_table = "outbox_event"
+        indexes = [
+            models.Index(
+                fields=["status", "created_at"],
+                name="outbox_pending_idx",
+                condition=models.Q(status="pending"),
+            )
+        ]
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(status__in=["pending", "published", "failed"]),
+                name="outbox_status_valid",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(attempts__gte=0), name="outbox_attempts_valid"
+            ),
         ]

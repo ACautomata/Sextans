@@ -1,0 +1,127 @@
+{
+  "$defs": {
+    "CompoundRecord": {
+      "properties": {
+        "cas_number": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cas Number"
+        },
+        "compound_id": {
+          "title": "Compound Id",
+          "type": "string"
+        },
+        "molecular_formula": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Molecular Formula"
+        },
+        "molecular_weight": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Molecular Weight"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "properties": {
+          "additionalProperties": true,
+          "title": "Properties",
+          "type": "object"
+        },
+        "smiles": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Smiles"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source"
+        }
+      },
+      "required": [
+        "compound_id",
+        "name"
+      ],
+      "title": "CompoundRecord",
+      "type": "object"
+    }
+  },
+  "description": "Search result; \"no results\" is a successful empty list, not an error.",
+  "properties": {
+    "items": {
+      "items": {
+        "$ref": "#/$defs/CompoundRecord"
+      },
+      "title": "Items",
+      "type": "array"
+    },
+    "ok": {
+      "const": true,
+      "default": true,
+      "title": "Ok",
+      "type": "boolean"
+    },
+    "query": {
+      "title": "Query",
+      "type": "string"
+    },
+    "schema_version": {
+      "default": "1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "summary": {
+      "title": "Summary",
+      "type": "string"
+    },
+    "total": {
+      "default": 0,
+      "title": "Total",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "query",
+    "summary"
+  ],
+  "title": "SearchCompoundsOutput",
+  "type": "object"
+}

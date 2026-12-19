@@ -1,10 +1,12 @@
-export interface User {
-  id: string;
-  tenant_id: string;
-  username: string;
-  display_name: string | null;
-  role: "admin" | "member" | "viewer";
-}
+import type { components } from "./generated";
+
+export * from "./generated";
+
+export type ApiSchemas = components["schemas"];
+export type ApiErrorResponse = ApiSchemas["ErrorResponse"];
+export type User = ApiSchemas["User"];
+
+export type RunState = "idle" | "running" | "interrupted";
 
 export interface Session {
   id: string;
@@ -13,8 +15,14 @@ export interface Session {
   stage: "molecule" | "formulation" | "material";
   title: string | null;
   status: "initializing" | "initializing_failed" | "active" | "archived";
+  review_mode?: "auto" | "manual";
+  run_state?: RunState;
+  active_run_id?: string | null;
+  last_event_id?: string | null;
   depth: number;
   parent_session_id: string | null;
+  handoff_id?: string | null;
+  read_only?: boolean;
   created_at: string;
   updated_at: string;
   last_message_at: string | null;
@@ -33,7 +41,95 @@ export interface Message {
   content: ContentBlock[];
   artifact_refs: string[];
   skill_activations: unknown[];
+  status?: "completed" | "cancelled";
+  event_id?: string | null;
   created_at: string;
+}
+
+export type ArtifactType =
+  | "molecule_candidates"
+  | "formulation_candidates"
+  | "evidence_list"
+  | "experiment_plan";
+
+export type ArtifactStatus = "pending_review" | "approved" | "rejected";
+export type ArtifactAction = "confirm" | "edit" | "reject";
+export type ExportFormat = "docx" | "pdf";
+
+export interface ArtifactExport {
+  artifact_id: string;
+  format: ExportFormat;
+  object_key: string;
+  filename: string;
+  content_type: string;
+  size: number;
+}
+
+export interface ArtifactExportResult {
+  artifact: Artifact;
+  export: ArtifactExport;
+}
+
+export interface ArtifactDownload {
+  blob: Blob;
+  filename: string;
+}
+
+export interface Artifact {
+  id: string;
+  tenant_id: string;
+  session_id: string;
+  artifact_type: ArtifactType;
+  title: string;
+  summary: string;
+  payload: Record<string, unknown>;
+  object_key?: string | null;
+  status: ArtifactStatus;
+  created_at: string;
+  updated_at?: string | null;
+}
+
+export interface HandoffDocument {
+  id: string;
+  handoff_id: string;
+  tenant_id: string;
+  from_session_id: string;
+  to_session_id: string | null;
+  from_stage: "molecule" | "formulation" | "material";
+  to_stage: "molecule" | "formulation" | "material";
+  instruction: string;
+  prompt: string;
+  payload: Record<string, unknown>;
+  artifact_refs: string[];
+  suggested_skills: string[];
+  redaction_notes: string[];
+  status: "draft" | "confirmed" | "failed";
+  created_by: string | null;
+  created_at: string;
+  confirmed_at: string | null;
+  idempotency_key: string | null;
+  schema_version?: string;
+}
+
+export interface HandoffEdits {
+  prompt?: string;
+  payload?: Record<string, unknown>;
+  artifact_refs?: string[];
+  suggested_skills?: string[];
+}
+
+export interface HandoffList {
+  handoffs: HandoffDocument[];
+  incoming: HandoffDocument | null;
+}
+
+export interface HandoffContext {
+  handoff: HandoffDocument | null;
+  artifacts: Artifact[];
+}
+
+export interface LineageTreeNode extends Session {
+  children: LineageTreeNode[];
 }
 
 export type SSEEventType =
@@ -58,6 +154,64 @@ export interface SSEEvent {
   session_id: string;
   data: Record<string, unknown>;
   created_at: string;
+}
+
+export type ReviewDecision = "allow" | "escalate" | "deny";
+export type ReviewMode = "auto" | "manual";
+export type InterruptAction = "confirm" | "edit" | "reject";
+
+export interface ReviewDecisionData {
+  tenant_id: string;
+  tool_call_id: string;
+  tool_name: string;
+  mcp_server: string;
+  input: Record<string, unknown>;
+  decision: ReviewDecision;
+  reason: string;
+  rule: string;
+  review_mode: ReviewMode;
+}
+
+export interface PendingReviewItem {
+  tool_call_id: string;
+  tool_name: string;
+  mcp_server: string;
+  input: Record<string, unknown>;
+  reason: string;
+}
+
+export interface InterruptRequestedData {
+  tenant_id: string;
+  run_id: string;
+  interrupt_id: string;
+  reviews: PendingReviewItem[];
+}
+
+export interface InterruptResolvedData {
+  tenant_id: string;
+  interrupt_id: string;
+  action: InterruptAction;
+  decisions: ReviewDecisionData[];
+}
+
+export interface ToolCallStartedData {
+  tenant_id: string;
+  tool_call_id: string;
+  tool_name: string;
+  mcp_server: string;
+  input: Record<string, unknown>;
+  review_result: ReviewDecision;
+}
+
+export interface ToolCallCompletedData {
+  tenant_id: string;
+  tool_call_id: string;
+  tool_name: string;
+  status: "pending" | "success" | "error" | "timeout";
+  output: unknown;
+  error: Record<string, unknown> | null;
+  duration_ms: number;
+  review_result: ReviewDecision;
 }
 
 export class ApiError extends Error {
@@ -92,7 +246,8 @@ export class ApiClient {
       credentials: "include",
     });
     if (response.status === 204) return undefined as T;
-    const payload = await response.json().catch(() => ({}));
+    const payload = (await response.json().catch(() => ({}))) as Partial<ApiErrorResponse> &
+      Record<string, unknown>;
     if (!response.ok) {
       throw new ApiError(
         response.status,
@@ -133,11 +288,114 @@ export class ApiClient {
     return data.session;
   }
 
+  async lineage(): Promise<LineageTreeNode[]> {
+    const data = await this.request<{ roots: LineageTreeNode[] }>("/api/sessions/lineage");
+    return data.roots;
+  }
+
+  async createHandoffDraft(sessionId: string, instruction: string): Promise<HandoffDocument> {
+    const data = await this.request<{ handoff: HandoffDocument }>(
+      `/api/sessions/${sessionId}/handoff/drafts`,
+      { method: "POST", body: JSON.stringify({ instruction }) },
+    );
+    return data.handoff;
+  }
+
+  async confirmHandoff(
+    sessionId: string,
+    handoffId: string,
+    edits: HandoffEdits,
+    idempotencyKey: string,
+  ): Promise<{ handoff: HandoffDocument; session: Session }> {
+    return this.request(`/api/sessions/${sessionId}/handoffs/${handoffId}/confirm`, {
+      method: "POST",
+      headers: { "Idempotency-Key": idempotencyKey },
+      body: JSON.stringify(edits),
+    });
+  }
+
+  async listHandoffs(sessionId: string): Promise<HandoffList> {
+    return this.request(`/api/sessions/${sessionId}/handoffs`);
+  }
+
+  async getHandoffContext(sessionId: string): Promise<HandoffContext> {
+    return this.request(`/api/sessions/${sessionId}/handoff-context`);
+  }
+
+  async retryHandoffInitialization(sessionId: string): Promise<Session> {
+    const data = await this.request<{ session: Session }>(
+      `/api/sessions/${sessionId}/handoff/retry`,
+      { method: "POST" },
+    );
+    return data.session;
+  }
+
+  async getSession(sessionId: string): Promise<Session> {
+    const data = await this.request<{ session: Session }>(`/api/sessions/${sessionId}`);
+    return data.session;
+  }
+
   async listMessages(sessionId: string): Promise<Message[]> {
     const data = await this.request<{ messages: Message[] }>(
       `/api/sessions/${sessionId}/messages`,
     );
     return data.messages;
+  }
+
+  async listArtifacts(sessionId: string): Promise<Artifact[]> {
+    const data = await this.request<{ artifacts: Artifact[] }>(
+      `/api/sessions/${sessionId}/artifacts`,
+    );
+    return data.artifacts;
+  }
+
+  async decideArtifact(
+    sessionId: string,
+    artifactId: string,
+    action: ArtifactAction,
+    payload?: Record<string, unknown>,
+  ): Promise<Artifact> {
+    const body: Record<string, unknown> = { action };
+    if (payload !== undefined) body.payload = payload;
+    const data = await this.request<{ artifact: Artifact }>(
+      `/api/sessions/${sessionId}/artifacts/${artifactId}`,
+      { method: "PATCH", body: JSON.stringify(body) },
+    );
+    return data.artifact;
+  }
+
+  async exportArtifact(
+    sessionId: string,
+    artifactId: string,
+    format: ExportFormat,
+  ): Promise<ArtifactExportResult> {
+    return this.request(`/api/sessions/${sessionId}/artifacts/${artifactId}/export`, {
+      method: "POST",
+      body: JSON.stringify({ format }),
+    });
+  }
+
+  async downloadArtifact(
+    sessionId: string,
+    artifactId: string,
+    format: ExportFormat,
+  ): Promise<ArtifactDownload> {
+    const response = await fetch(
+      `${this.baseUrl}/api/sessions/${sessionId}/artifacts/${artifactId}/export/${format}`,
+      { credentials: "include" },
+    );
+    if (!response.ok) {
+      const payload = await response.json().catch(() => ({}));
+      throw new ApiError(
+        response.status,
+        payload.code ?? "INTERNAL",
+        payload.message ?? response.statusText,
+      );
+    }
+    const disposition = response.headers.get("Content-Disposition") ?? "";
+    const match = disposition.match(/filename="?([^";]+)"?/);
+    const filename = match ? match[1] : `experiment-plan-${artifactId}.${format}`;
+    return { blob: await response.blob(), filename };
   }
 
   async sendMessage(sessionId: string, content: string): Promise<{ message: Message; run_id: string }> {
@@ -147,8 +405,41 @@ export class ApiClient {
     });
   }
 
-  openEventStream(sessionId: string, onEvent: (event: SSEEvent) => void): EventSource {
-    const source = new EventSource(`${this.baseUrl}/api/sessions/${sessionId}/events`, {
+  async stopRun(sessionId: string): Promise<{ cancelled: boolean }> {
+    return this.request(`/api/sessions/${sessionId}/stop`, { method: "POST" });
+  }
+
+  async setReviewMode(sessionId: string, mode: ReviewMode): Promise<Session> {
+    const data = await this.request<{ session: Session }>(
+      `/api/sessions/${sessionId}/review-mode`,
+      {
+        method: "PATCH",
+        body: JSON.stringify({ mode }),
+      },
+    );
+    return data.session;
+  }
+
+  async resumeInterrupt(
+    sessionId: string,
+    interruptId: string,
+    input: { action: InterruptAction; args?: Record<string, unknown> },
+    idempotencyKey: string,
+  ): Promise<{ run_id: string }> {
+    return this.request(`/api/sessions/${sessionId}/interrupts/${interruptId}/resume`, {
+      method: "POST",
+      headers: { "Idempotency-Key": idempotencyKey },
+      body: JSON.stringify(input),
+    });
+  }
+
+  openEventStream(
+    sessionId: string,
+    onEvent: (event: SSEEvent) => void,
+    after?: string | null,
+  ): EventSource {
+    const query = after ? `?after=${encodeURIComponent(after)}` : "";
+    const source = new EventSource(`${this.baseUrl}/api/sessions/${sessionId}/events${query}`, {
       withCredentials: true,
     });
     source.onmessage = (raw) => {

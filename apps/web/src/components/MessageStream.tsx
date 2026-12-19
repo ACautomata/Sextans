@@ -1,0 +1,184 @@
+import { Fragment } from "react";
+import type {
+  Artifact,
+  ArtifactAction,
+  ExportFormat,
+  HandoffDocument,
+  InterruptAction,
+  Message,
+} from "@sextans/api-client";
+import { messageText, type PendingInterrupt, type ReviewRecord } from "../stream";
+import { ConfirmCard } from "./ConfirmCard";
+import {
+  ArtifactCard,
+  AssistantReply,
+  HandoffDocumentCard,
+  SystemNote,
+  UserInstructionBlock,
+} from "./message-elements";
+import { ExperimentPlanCard } from "./ExperimentPlanCard";
+import { FormulationCandidatesCard } from "./FormulationCandidatesCard";
+import { MoleculeCandidatesCard } from "./MoleculeCandidatesCard";
+import { hasQueryRecord, QueryRecordCard } from "./QueryRecordCard";
+import { ReviewBar } from "./ReviewBar";
+
+export function MessageStream({
+  messages,
+  streamingText,
+  error,
+  reviews = [],
+  pendingInterrupt = null,
+  onResolveInterrupt,
+  resolving = false,
+  artifacts = [],
+  onDecideArtifact,
+  decidingId = null,
+  handoffDocument = null,
+  handoffFromTitle = "上级会话",
+  referencedArtifacts = [],
+  onExportArtifact,
+  exporting = null,
+  exportError = null,
+}: {
+  messages: Message[];
+  streamingText: string | null;
+  error: string | null;
+  reviews?: ReviewRecord[];
+  pendingInterrupt?: PendingInterrupt | null;
+  onResolveInterrupt?: (action: InterruptAction, args?: Record<string, unknown>) => void;
+  resolving?: boolean;
+  artifacts?: Artifact[];
+  onDecideArtifact?: (
+    artifact: Artifact,
+    action: ArtifactAction,
+    payload?: Record<string, unknown>,
+  ) => void;
+  decidingId?: string | null;
+  handoffDocument?: HandoffDocument | null;
+  handoffFromTitle?: string;
+  referencedArtifacts?: Artifact[];
+  onExportArtifact?: (artifact: Artifact, format: ExportFormat) => void;
+  exporting?: { artifactId: string; format: ExportFormat } | null;
+  exportError?: { artifactId: string; message: string } | null;
+}) {
+  const empty =
+    messages.length === 0 &&
+    streamingText === null &&
+    !error &&
+    reviews.length === 0 &&
+    pendingInterrupt === null &&
+    handoffDocument === null &&
+    referencedArtifacts.length === 0;
+  const referencedTitles = referencedArtifacts.map((artifact) => artifact.title);
+  return (
+    <section className="message-stream" aria-label="消息流">
+      {empty && <p className="empty">描述你的研发目标，助手将自动推进并产出结果。</p>}
+      {handoffDocument && (
+        <HandoffDocumentCard
+          fromTitle={handoffFromTitle}
+          summary={handoffDocument.prompt}
+          artifactRefs={
+            referencedTitles.length > 0 ? referencedTitles : handoffDocument.artifact_refs
+          }
+          suggestedCapabilities={handoffDocument.suggested_skills}
+        />
+      )}
+      {referencedArtifacts.map((artifact) =>
+        artifact.artifact_type === "molecule_candidates" ? (
+          <MoleculeCandidatesCard key={`ref-${artifact.id}`} artifact={artifact} readOnly />
+        ) : artifact.artifact_type === "formulation_candidates" ? (
+          <FormulationCandidatesCard key={`ref-${artifact.id}`} artifact={artifact} readOnly />
+        ) : artifact.artifact_type === "experiment_plan" ? (
+          <ExperimentPlanCard key={`ref-${artifact.id}`} artifact={artifact} readOnly />
+        ) : (
+          <ArtifactCard
+            key={`ref-${artifact.id}`}
+            kind={artifact.artifact_type}
+            title={artifact.title}
+            status={artifact.status}
+            readOnly
+          >
+            <p>{artifact.summary}</p>
+          </ArtifactCard>
+        ),
+      )}
+      {messages.map((message) => {
+        const text = messageText(message);
+        if (message.role === "user") {
+          return <UserInstructionBlock key={message.id}>{text}</UserInstructionBlock>;
+        }
+        if (message.role === "assistant") {
+          return (
+            <AssistantReply key={message.id} cancelled={message.status === "cancelled"}>
+              {text}
+            </AssistantReply>
+          );
+        }
+        return <SystemNote key={message.id}>{text}</SystemNote>;
+      })}
+      {artifacts.map((artifact) =>
+        artifact.artifact_type === "molecule_candidates" ? (
+          <MoleculeCandidatesCard
+            key={artifact.id}
+            artifact={artifact}
+            busy={decidingId === artifact.id}
+            onDecide={(action, payload) => onDecideArtifact?.(artifact, action, payload)}
+          />
+        ) : artifact.artifact_type === "formulation_candidates" ? (
+          <FormulationCandidatesCard
+            key={artifact.id}
+            artifact={artifact}
+            busy={decidingId === artifact.id}
+            onDecide={(action, payload) => onDecideArtifact?.(artifact, action, payload)}
+          />
+        ) : artifact.artifact_type === "experiment_plan" ? (
+          <ExperimentPlanCard
+            key={artifact.id}
+            artifact={artifact}
+            busy={decidingId === artifact.id}
+            onDecide={(action, payload) => onDecideArtifact?.(artifact, action, payload)}
+            onExport={
+              onExportArtifact
+                ? (format) => onExportArtifact(artifact, format)
+                : undefined
+            }
+            exporting={exporting?.artifactId === artifact.id ? exporting.format : null}
+            exportError={
+              exportError?.artifactId === artifact.id ? exportError.message : null
+            }
+          />
+        ) : (
+          <ArtifactCard
+            key={artifact.id}
+            kind={artifact.artifact_type}
+            title={artifact.title}
+            status={artifact.status}
+          >
+            <p>{artifact.summary}</p>
+          </ArtifactCard>
+        ),
+      )}
+      {reviews.map((review) => (
+        <Fragment key={review.toolCallId}>
+          <ReviewBar review={review} />
+          {hasQueryRecord(review) && <QueryRecordCard review={review} />}
+        </Fragment>
+      ))}
+      {pendingInterrupt && onResolveInterrupt && (
+        <ConfirmCard
+          interrupt={pendingInterrupt}
+          onResolve={onResolveInterrupt}
+          busy={resolving}
+        />
+      )}
+      {streamingText !== null && (
+        <AssistantReply streaming>{streamingText || "…"}</AssistantReply>
+      )}
+      {error && (
+        <p className="error" role="alert">
+          {error}
+        </p>
+      )}
+    </section>
+  );
+}

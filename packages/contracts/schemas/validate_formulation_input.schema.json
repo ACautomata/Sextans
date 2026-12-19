@@ -1,0 +1,70 @@
+{
+  "$defs": {
+    "FormulationComponentInput": {
+      "additionalProperties": false,
+      "description": "One component of a formulation: name, functional role and mass fraction ratio.",
+      "properties": {
+        "name": {
+          "maxLength": 100,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "ratio": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Ratio",
+          "type": "number"
+        },
+        "role": {
+          "default": "",
+          "maxLength": 50,
+          "title": "Role",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "ratio"
+      ],
+      "title": "FormulationComponentInput",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "components": {
+      "items": {
+        "$ref": "#/$defs/FormulationComponentInput"
+      },
+      "maxItems": 50,
+      "minItems": 1,
+      "title": "Components",
+      "type": "array"
+    },
+    "name": {
+      "anyOf": [
+        {
+          "maxLength": 100,
+          "minLength": 1,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Name"
+    },
+    "process_params": {
+      "additionalProperties": true,
+      "title": "Process Params",
+      "type": "object"
+    }
+  },
+  "required": [
+    "components"
+  ],
+  "title": "ValidateFormulationInput",
+  "type": "object"
+}

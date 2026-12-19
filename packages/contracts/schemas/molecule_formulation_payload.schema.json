@@ -1,0 +1,66 @@
+{
+  "$defs": {
+    "HandoffCandidate": {
+      "properties": {
+        "molecule_id": {
+          "title": "Molecule Id",
+          "type": "string"
+        },
+        "name": {
+          "default": "",
+          "title": "Name",
+          "type": "string"
+        },
+        "properties": {
+          "additionalProperties": true,
+          "title": "Properties",
+          "type": "object"
+        },
+        "rank": {
+          "default": 0,
+          "title": "Rank",
+          "type": "integer"
+        },
+        "rationale": {
+          "default": "",
+          "title": "Rationale",
+          "type": "string"
+        },
+        "smiles": {
+          "default": "",
+          "title": "Smiles",
+          "type": "string"
+        }
+      },
+      "required": [
+        "molecule_id"
+      ],
+      "title": "HandoffCandidate",
+      "type": "object"
+    }
+  },
+  "description": "Typed payload for molecule screening -> formulation screening.",
+  "properties": {
+    "candidates": {
+      "items": {
+        "$ref": "#/$defs/HandoffCandidate"
+      },
+      "title": "Candidates",
+      "type": "array"
+    },
+    "criteria": {
+      "additionalProperties": true,
+      "title": "Criteria",
+      "type": "object"
+    },
+    "evidence_refs": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Evidence Refs",
+      "type": "array"
+    }
+  },
+  "title": "MoleculeFormulationPayload",
+  "type": "object"
+}

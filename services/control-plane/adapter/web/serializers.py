@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+from application.artifact.export import ArtifactExport
+from application.artifact.model import Artifact
+from application.audit.model import AuditEntry
+from application.handoff.model import HandoffDocument
 from application.identity.model import User
 from application.session.model import Message, Session
 
@@ -26,10 +30,16 @@ class ApiSerializer:
             "stage": session.stage,
             "title": session.title,
             "status": session.status,
+            "review_mode": session.review_mode,
+            "run_state": session.run_state,
+            "active_run_id": session.active_run_id,
+            "last_event_id": session.last_event_id,
             "depth": session.depth,
             "parent_session_id": (
                 str(session.parent_session_id) if session.parent_session_id else None
             ),
+            "handoff_id": str(session.handoff_id) if session.handoff_id else None,
+            "read_only": session.read_only,
             "created_at": session.created_at.isoformat(),
             "updated_at": session.updated_at.isoformat(),
             "last_message_at": (
@@ -47,5 +57,99 @@ class ApiSerializer:
             "content": message.content,
             "artifact_refs": message.artifact_refs or [],
             "skill_activations": message.skill_activations or [],
+            "status": message.status,
+            "event_id": message.event_id,
             "created_at": message.created_at.isoformat(),
+        }
+
+    @staticmethod
+    def artifact(artifact: Artifact) -> dict:
+        return {
+            "id": str(artifact.id),
+            "tenant_id": str(artifact.tenant_id),
+            "session_id": str(artifact.session_id),
+            "artifact_type": artifact.artifact_type,
+            "title": artifact.title,
+            "summary": artifact.summary,
+            "payload": artifact.payload,
+            "object_key": artifact.object_key,
+            "status": artifact.status,
+            "created_at": artifact.created_at.isoformat(),
+            "updated_at": artifact.updated_at.isoformat() if artifact.updated_at else None,
+        }
+
+    @staticmethod
+    def artifact_export(export: ArtifactExport) -> dict:
+        return {
+            "artifact_id": str(export.artifact_id),
+            "format": export.format.value,
+            "object_key": export.object_key,
+            "filename": export.filename,
+            "content_type": export.content_type,
+            "size": export.size,
+        }
+
+    @staticmethod
+    def handoff(document: HandoffDocument) -> dict:
+        return {
+            "id": str(document.id),
+            "handoff_id": str(document.id),
+            "schema_version": document.schema_version,
+            "tenant_id": str(document.tenant_id),
+            "from_session_id": str(document.from_session_id),
+            "to_session_id": (
+                str(document.to_session_id) if document.to_session_id else None
+            ),
+            "from_stage": document.from_stage,
+            "to_stage": document.to_stage,
+            "instruction": document.instruction,
+            "prompt": document.prompt,
+            "payload": document.payload,
+            "artifact_refs": document.artifact_refs,
+            "suggested_skills": document.suggested_skills,
+            "redaction_notes": document.redaction_notes,
+            "status": document.status,
+            "created_by": str(document.created_by) if document.created_by else None,
+            "created_at": document.created_at.isoformat(),
+            "confirmed_at": (
+                document.confirmed_at.isoformat() if document.confirmed_at else None
+            ),
+            "idempotency_key": document.idempotency_key,
+        }
+
+    @staticmethod
+    def lineage(sessions: list[Session]) -> list[dict]:
+        nodes: dict[str, dict] = {
+            str(session.id): {**ApiSerializer.session(session), "children": []}
+            for session in sessions
+        }
+        roots: list[dict] = []
+        for session in sessions:
+            node = nodes[str(session.id)]
+            parent = (
+                nodes.get(str(session.parent_session_id))
+                if session.parent_session_id
+                else None
+            )
+            if parent is not None:
+                parent["children"].append(node)
+            else:
+                roots.append(node)
+        return roots
+
+    @staticmethod
+    def audit_entry(entry: AuditEntry) -> dict:
+        return {
+            "id": str(entry.id),
+            "tenant_id": str(entry.tenant_id),
+            "actor_id": str(entry.actor_id) if entry.actor_id else None,
+            "action": entry.action,
+            "resource_type": entry.resource_type,
+            "resource_id": str(entry.resource_id) if entry.resource_id else None,
+            "outcome": entry.outcome,
+            "request_id": entry.request_id,
+            "ip": entry.ip,
+            "user_agent": entry.user_agent,
+            "detail": entry.detail,
+            "created_at": entry.created_at.isoformat(),
         }

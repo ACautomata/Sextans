@@ -24,14 +24,27 @@ INSTALLED_APPS = [
     "adapter.db.session",
 ]
 
+# 8 layers, outer to inner:
+# RequestID -> Tenant -> Authentication -> Authorization -> Audit -> RateLimit
+# -> Django built-ins (Security / Common / CSRF / response buffering) -> ExceptionLogging.
+# SessionMiddleware sits between Tenant and Authentication because the domain
+# authentication layer reads the Django session cookie.
+# MetricsMiddleware (after RequestID) and ResponseBufferingMiddleware (with the
+# built-ins) are additive observability layers: they record HTTP metrics and force
+# non-streaming responses to render without changing the spec's security order.
 MIDDLEWARE = [
     "adapter.web.middleware.RequestIDMiddleware",
-    "django.middleware.security.SecurityMiddleware",
+    "adapter.web.metrics.MetricsMiddleware",
+    "adapter.web.middleware.TenantMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
+    "adapter.web.middleware.SessionAuthMiddleware",
+    "adapter.web.middleware.AuthorizationMiddleware",
+    "adapter.web.middleware.AuditMiddleware",
+    "adapter.web.middleware.RateLimitMiddleware",
+    "django.middleware.security.SecurityMiddleware",
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
-    "adapter.web.middleware.SessionAuthMiddleware",
-    "adapter.web.middleware.TenantMiddleware",
+    "adapter.web.middleware.ResponseBufferingMiddleware",
     "adapter.web.middleware.ExceptionLoggingMiddleware",
 ]
 
@@ -53,11 +66,13 @@ _DB_USER = os.environ.get("POSTGRES_USER", "control_plane")
 _DB_PASSWORD = os.environ.get("POSTGRES_PASSWORD", "control_plane")
 _DB_HOST = os.environ.get("POSTGRES_HOST", "localhost")
 _DB_PORT = os.environ.get("POSTGRES_PORT", "5432")
+_TEST_DB_NAME = os.environ.get("POSTGRES_TEST_DB", f"test_sextans_cp_{os.getpid()}")
 
 
 class DatabaseConfig:
     @staticmethod
-    def postgres(schema: str) -> dict:
+    def postgres(schema: str, *, mirror: str | None = None) -> dict:
+        test = {"MIRROR": mirror} if mirror else {"NAME": _TEST_DB_NAME}
         return {
             "ENGINE": "django.db.backends.postgresql",
             "NAME": _DB_NAME,
@@ -67,12 +82,15 @@ class DatabaseConfig:
             "PORT": _DB_PORT,
             "OPTIONS": {"options": f"-c search_path={schema},public"},
             "CONN_MAX_AGE": 60,
+            "TEST": test,
         }
 
 
 DATABASES = {
     "default": DatabaseConfig.postgres("identity"),
-    "session": DatabaseConfig.postgres("session"),
+    # Both aliases point at the same database in production; tests mirror the
+    # default test database and migrate the session schema onto it explicitly.
+    "session": DatabaseConfig.postgres("session", mirror="default"),
 }
 
 DATABASE_ROUTERS = ["adapter.db.router.ControlPlaneRouter"]
@@ -98,6 +116,7 @@ REST_FRAMEWORK = {
     "DEFAULT_RENDERER_CLASSES": ["rest_framework.renderers.JSONRenderer"],
     "UNAUTHENTICATED_USER": None,
     "EXCEPTION_HANDLER": "adapter.web.errors.api_exception_handler",
+    "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
 }
 
 SPECTACULAR_SETTINGS = {"TITLE": "Sextans Control Plane API", "VERSION": "0.1.0"}
@@ -114,8 +133,52 @@ if not DEBUG and _INTERNAL_JWT_SECRET == "dev-internal-jwt-secret":
     )
 INTERNAL_JWT_SECRET = _INTERNAL_JWT_SECRET
 REDIS_URL = os.environ.get("REDIS_URL", "redis://localhost:6379/0")
+# Celery (Redis broker) runs handoff/background tasks: audit retention purge and
+# periodic outbox flushing. Workers are started with `celery -A config worker`.
+CELERY_BROKER_URL = os.environ.get("CELERY_BROKER_URL", REDIS_URL)
+CELERY_RESULT_BACKEND = os.environ.get("CELERY_RESULT_BACKEND", REDIS_URL)
+CELERY_TASK_ALWAYS_EAGER = os.environ.get("CELERY_TASK_ALWAYS_EAGER", "false").lower() == "true"
+CELERY_TIMEZONE = "UTC"
+CELERY_BEAT_SCHEDULE = {
+    "purge-audit-logs-daily": {
+        "task": "adapter.tasks.purge_audit_logs",
+        "schedule": 86400.0,
+    },
+    "relay-outbox-periodic": {
+        "task": "adapter.tasks.relay_outbox_once",
+        "schedule": 60.0,
+    },
+}
 EVENT_CONSUMER_GROUP = os.environ.get("EVENT_CONSUMER_GROUP", "control-plane")
 EVENT_CLAIM_IDLE_MS = int(os.environ.get("EVENT_CLAIM_IDLE_MS", "60000"))
+HANDOFF_STREAM = os.environ.get("HANDOFF_STREAM", "handoff:events")
+
+# MinIO object storage for exported artifact files (Word/PDF experiment plans).
+MINIO_ENDPOINT = os.environ.get("MINIO_ENDPOINT", "localhost:9000")
+MINIO_ACCESS_KEY = os.environ.get("MINIO_ACCESS_KEY", "minioadmin")
+MINIO_SECRET_KEY = os.environ.get("MINIO_SECRET_KEY", "minioadmin")
+MINIO_ARTIFACTS_BUCKET = os.environ.get("MINIO_ARTIFACTS_BUCKET", "artifacts")
+MINIO_SECURE = os.environ.get("MINIO_SECURE", "false").lower() == "true"
+
+# Rate limits: (max requests, window seconds). Login is keyed per client IP,
+# writes and reads per authenticated user.
+RATE_LIMIT_LOGIN = (5, 60)
+RATE_LIMIT_WRITE = (10, 60)
+RATE_LIMIT_READ = (120, 60)
+RATE_LIMIT_KEY_PREFIX = os.environ.get("RATE_LIMIT_KEY_PREFIX", "ratelimit")
+
+# AuditLog retention is 180 days; purging is an operational partition task.
+AUDIT_RETENTION_DAYS = int(os.environ.get("AUDIT_RETENTION_DAYS", "180"))
+
+# OIDC (Authorization Code + PKCE). Disabled unless issuer and client id are set.
+OIDC_ISSUER = os.environ.get("OIDC_ISSUER", "")
+OIDC_CLIENT_ID = os.environ.get("OIDC_CLIENT_ID", "")
+OIDC_CLIENT_SECRET = os.environ.get("OIDC_CLIENT_SECRET", "")
+OIDC_REDIRECT_URI = os.environ.get("OIDC_REDIRECT_URI", "")
+OIDC_SCOPES = os.environ.get("OIDC_SCOPES", "openid profile email")
+OIDC_PROVIDER_NAME = os.environ.get("OIDC_PROVIDER_NAME", "oidc")
+OIDC_POST_LOGIN_REDIRECT = os.environ.get("OIDC_POST_LOGIN_REDIRECT", "/")
+OIDC_HTTP_TIMEOUT = float(os.environ.get("OIDC_HTTP_TIMEOUT", "5"))
 
 LOGGING = {
     "version": 1,
@@ -123,7 +186,8 @@ LOGGING = {
     "filters": {"redact": {"()": "sextans_common.RedactingFilter"}},
     "formatters": {
         "json": {
-            "format": '{"level":"%(levelname)s","logger":"%(name)s","message":"%(message)s"}',
+            "()": "sextans_common.JsonLogFormatter",
+            "service": os.environ.get("SERVICE_NAME", "control-plane"),
         }
     },
     "handlers": {

@@ -1,0 +1,177 @@
+{
+  "$defs": {
+    "BillOfMaterialsItem": {
+      "properties": {
+        "amount": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Amount"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "note": {
+          "default": "",
+          "title": "Note",
+          "type": "string"
+        },
+        "ratio": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ratio"
+        },
+        "role": {
+          "default": "",
+          "title": "Role",
+          "type": "string"
+        },
+        "unit": {
+          "default": "g",
+          "title": "Unit",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "BillOfMaterialsItem",
+      "type": "object"
+    },
+    "ExperimentPlanSection": {
+      "properties": {
+        "content": {
+          "title": "Content",
+          "type": "string"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "content"
+      ],
+      "title": "ExperimentPlanSection",
+      "type": "object"
+    },
+    "ExperimentStep": {
+      "properties": {
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "duration_min": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Duration Min"
+        },
+        "order": {
+          "minimum": 1,
+          "title": "Order",
+          "type": "integer"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        }
+      },
+      "required": [
+        "order",
+        "title",
+        "description"
+      ],
+      "title": "ExperimentStep",
+      "type": "object"
+    }
+  },
+  "description": "Payload of the experiment_plan ArtifactCard: sections, steps and bill of materials.",
+  "properties": {
+    "bill_of_materials": {
+      "items": {
+        "$ref": "#/$defs/BillOfMaterialsItem"
+      },
+      "title": "Bill Of Materials",
+      "type": "array"
+    },
+    "evidence_refs": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Evidence Refs",
+      "type": "array"
+    },
+    "objective": {
+      "default": "",
+      "title": "Objective",
+      "type": "string"
+    },
+    "params": {
+      "additionalProperties": true,
+      "title": "Params",
+      "type": "object"
+    },
+    "sections": {
+      "items": {
+        "$ref": "#/$defs/ExperimentPlanSection"
+      },
+      "title": "Sections",
+      "type": "array"
+    },
+    "steps": {
+      "items": {
+        "$ref": "#/$defs/ExperimentStep"
+      },
+      "title": "Steps",
+      "type": "array"
+    },
+    "template_id": {
+      "title": "Template Id",
+      "type": "string"
+    },
+    "template_name": {
+      "title": "Template Name",
+      "type": "string"
+    },
+    "template_version": {
+      "minimum": 1,
+      "title": "Template Version",
+      "type": "integer"
+    },
+    "title": {
+      "title": "Title",
+      "type": "string"
+    }
+  },
+  "required": [
+    "template_id",
+    "template_name",
+    "template_version",
+    "title"
+  ],
+  "title": "ExperimentPlanPayload",
+  "type": "object"
+}

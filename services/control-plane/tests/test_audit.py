@@ -1,0 +1,301 @@
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime, timedelta
+from uuid import UUID, uuid4
+
+import pytest
+from application.audit.model import (
+    AuditAction,
+    AuditContext,
+    AuditEntry,
+    AuditForbidden,
+    AuditOutcome,
+    AuditQuery,
+)
+from application.audit.redaction import AuditRedactor
+from application.audit.use_case import AuditRecorder, ListAuditLogs
+from application.identity.model import User
+from django.db import DatabaseError, connection
+
+TENANT_A = UUID("11111111-1111-7111-8111-111111111111")
+TENANT_B = UUID("22222222-2222-7222-8222-222222222222")
+
+
+class InMemoryAuditRepository:
+    def __init__(self) -> None:
+        self.entries: list[AuditEntry] = []
+
+    def append(self, entry: AuditEntry) -> None:
+        self.entries.append(entry)
+
+    def list_for_tenant(self, tenant_id, **kwargs):
+        return [e for e in self.entries if e.tenant_id == tenant_id]
+
+
+def make_user(role: str = "admin", tenant_id: UUID = TENANT_A) -> User:
+    return User(id=uuid4(), tenant_id=tenant_id, username="demo", role=role)
+
+
+def test_redactor_masks_credentials_but_keeps_token_usage() -> None:
+    detail = {
+        "password": "hunter2",
+        "access_token": "eyJhbGciOi",
+        "client_secret": "shh",
+        "token_usage": {"prompt_tokens": 12, "completion_tokens": 4},
+        "model": "qwen2.5-72b",
+    }
+    redacted = AuditRedactor.redact_detail(detail)
+    assert redacted["password"] == "[REDACTED]"
+    assert redacted["access_token"] == "[REDACTED]"
+    assert redacted["client_secret"] == "[REDACTED]"
+    assert redacted["token_usage"] == {"prompt_tokens": 12, "completion_tokens": 4}
+    assert redacted["model"] == "qwen2.5-72b"
+
+
+def test_redactor_masks_personal_information() -> None:
+    redacted = AuditRedactor.redact_detail(
+        {"email": "alice@example.com", "phone": "13800138000", "display_name": "张三"}
+    )
+    assert redacted["email"] == "a***@example.com"
+    assert redacted["phone"] == "138****8000"
+    assert redacted["display_name"] == "张***"
+
+
+def test_redactor_drops_business_payloads() -> None:
+    secret_smiles = "CC(=O)Oc1ccccc1C(=O)O"
+    secret_recipe = "高镍三元配方-内部机密"
+    detail = {
+        "content": secret_recipe,
+        "prompt": "完整提示词",
+        "smiles": secret_smiles,
+        "formulation": {"components": [{"name": secret_recipe}]},
+        "tool": {"name": "compute_properties", "input": {"smiles": secret_smiles}},
+        "reason": "超出当前阶段允许的工具范围",
+    }
+    redacted = AuditRedactor.redact_detail(detail)
+    serialized = json.dumps(redacted, ensure_ascii=False)
+    assert secret_smiles not in serialized
+    assert secret_recipe not in serialized
+    assert "完整提示词" not in serialized
+    assert redacted["tool"] == {"name": "compute_properties"}
+    assert redacted["reason"] == "超出当前阶段允许的工具范围"
+
+
+def test_redactor_masks_free_text_credentials_and_contacts() -> None:
+    redacted = AuditRedactor.redact_detail(
+        {"reason": "login failed for alice@example.com password=hunter2 Bearer abc.def"}
+    )
+    reason = redacted["reason"]
+    assert "alice@example.com" not in reason
+    assert "hunter2" not in reason
+    assert "abc.def" not in reason
+    assert "a***@example.com" in reason
+
+
+def test_recorder_redacts_and_attaches_request_context() -> None:
+    repo = InMemoryAuditRepository()
+    recorder = AuditRecorder(repo).with_context(
+        AuditContext(request_id="req-1", ip="10.0.0.1", user_agent="pytest")
+    )
+    entry = recorder.record(
+        tenant_id=TENANT_A,
+        actor_id=uuid4(),
+        action=AuditAction.MESSAGE_SENT,
+        resource_type="session",
+        resource_id=uuid4(),
+        detail={"content": "机密配方", "seq": 1},
+    )
+    assert entry.request_id == "req-1"
+    assert entry.ip == "10.0.0.1"
+    assert entry.detail == {"seq": 1}
+    assert repo.entries == [entry]
+
+
+def test_recorder_supports_tool_call_review_audit_for_review_module() -> None:
+    repo = InMemoryAuditRepository()
+    entry = AuditRecorder(repo).record(
+        tenant_id=TENANT_A,
+        actor_id=uuid4(),
+        action=AuditAction.TOOL_CALL_REVIEWED,
+        resource_type="tool_call",
+        resource_id=uuid4(),
+        detail={
+            "review_result": "escalate",
+            "reason": "超出当前阶段允许的工具范围",
+            "model": "qwen2.5-72b",
+            "token_usage": {"prompt_tokens": 30, "completion_tokens": 5},
+            "prompt": "完整提示词",
+            "input": {"smiles": "CCO"},
+        },
+    )
+    assert entry.action == "tool_call.reviewed"
+    assert entry.detail["review_result"] == "escalate"
+    assert entry.detail["reason"] == "超出当前阶段允许的工具范围"
+    assert entry.detail["model"] == "qwen2.5-72b"
+    assert entry.detail["token_usage"] == {"prompt_tokens": 30, "completion_tokens": 5}
+    assert "prompt" not in entry.detail
+    assert "input" not in entry.detail
+
+
+def test_audit_actions_cover_handoff_and_tool_review() -> None:
+    assert AuditAction.HANDOFF_DRAFT_CREATED == "handoff.draft_created"
+    assert AuditAction.HANDOFF_CONFIRMED == "handoff.confirmed"
+    assert AuditAction.TOOL_CALL_REVIEWED == "tool_call.reviewed"
+
+
+def test_list_audit_logs_requires_admin_role() -> None:
+    repo = InMemoryAuditRepository()
+    with pytest.raises(AuditForbidden):
+        ListAuditLogs(repo).execute(make_user(role="member"))
+    with pytest.raises(AuditForbidden):
+        ListAuditLogs(repo).execute(make_user(role="viewer"))
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_audit_log_is_append_only_in_database() -> None:
+    from adapter.db.repositories import DjangoAuditRepository
+
+    repo = DjangoAuditRepository()
+    entry = AuditRecorder(repo).record(
+        tenant_id=TENANT_A,
+        actor_id=uuid4(),
+        action=AuditAction.SESSION_CREATED,
+        resource_type="session",
+        resource_id=uuid4(),
+    )
+    with pytest.raises(DatabaseError), connection.cursor() as cursor:
+        cursor.execute("UPDATE audit_log SET action = 'tampered' WHERE id = %s", [entry.id])
+    with pytest.raises(DatabaseError), connection.cursor() as cursor:
+        cursor.execute("DELETE FROM audit_log WHERE id = %s", [entry.id])
+    assert [e.id for e in repo.list_for_tenant(TENANT_A)] == [entry.id]
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_audit_repository_filters_by_tenant_and_query() -> None:
+    from adapter.db.repositories import DjangoAuditRepository
+
+    repo = DjangoAuditRepository()
+    recorder = AuditRecorder(repo)
+    session_id = uuid4()
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    for index in range(3):
+        recorder.record(
+            tenant_id=TENANT_A,
+            actor_id=uuid4(),
+            action=AuditAction.MESSAGE_SENT if index < 2 else AuditAction.SESSION_CREATED,
+            resource_type="session",
+            resource_id=session_id,
+            outcome=AuditOutcome.SUCCESS,
+            now=now + timedelta(seconds=index),
+        )
+    recorder.record(
+        tenant_id=TENANT_B,
+        actor_id=uuid4(),
+        action=AuditAction.MESSAGE_SENT,
+        resource_type="session",
+        resource_id=session_id,
+        now=now,
+    )
+
+    all_a = repo.list_for_tenant(TENANT_A)
+    assert len(all_a) == 3
+    assert all(e.tenant_id == TENANT_A for e in all_a)
+    assert [e.created_at for e in all_a] == sorted(
+        [e.created_at for e in all_a], reverse=True
+    )
+
+    messages = repo.list_for_tenant(TENANT_A, action=AuditAction.MESSAGE_SENT)
+    assert len(messages) == 2
+    assert all(e.action == "message.sent" for e in messages)
+
+    page = repo.list_for_tenant(TENANT_A, limit=1, offset=1)
+    assert len(page) == 1
+    assert page[0].id == all_a[1].id
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_list_audit_logs_admin_sees_only_own_tenant() -> None:
+    from adapter.db.repositories import DjangoAuditRepository
+
+    repo = DjangoAuditRepository()
+    recorder = AuditRecorder(repo)
+    other = recorder.record(
+        tenant_id=TENANT_B,
+        actor_id=uuid4(),
+        action=AuditAction.LOGIN,
+    )
+    own = recorder.record(
+        tenant_id=TENANT_A,
+        actor_id=uuid4(),
+        action=AuditAction.LOGIN,
+    )
+    admin = make_user(role="admin", tenant_id=TENANT_A)
+    entries = ListAuditLogs(repo).execute(admin, AuditQuery(action="auth.login"))
+    assert [e.id for e in entries] == [own.id]
+    assert other.id not in {e.id for e in entries}
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_purge_audit_logs_removes_only_entries_past_retention() -> None:
+    from adapter.db.repositories import DjangoAuditRepository
+    from django.core.management import call_command
+    from django.test import override_settings
+
+    repo = DjangoAuditRepository()
+    recorder = AuditRecorder(repo)
+    now = datetime.now(UTC)
+    old = recorder.record(
+        tenant_id=TENANT_A,
+        actor_id=uuid4(),
+        action=AuditAction.LOGIN,
+        now=now - timedelta(days=200),
+    )
+    recent = recorder.record(
+        tenant_id=TENANT_A,
+        actor_id=uuid4(),
+        action=AuditAction.LOGIN,
+        now=now - timedelta(days=10),
+    )
+
+    with override_settings(AUDIT_RETENTION_DAYS=180):
+        call_command("purge_audit_logs")
+
+    remaining = {entry.id for entry in repo.list_for_tenant(TENANT_A)}
+    assert old.id not in remaining
+    assert recent.id in remaining
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_purge_audit_logs_command_honors_days_override() -> None:
+    from adapter.db.repositories import DjangoAuditRepository
+    from django.core.management import call_command
+
+    repo = DjangoAuditRepository()
+    recorder = AuditRecorder(repo)
+    now = datetime.now(UTC)
+    old = recorder.record(
+        tenant_id=TENANT_A,
+        actor_id=uuid4(),
+        action=AuditAction.LOGIN,
+        now=now - timedelta(days=45),
+    )
+    recent = recorder.record(
+        tenant_id=TENANT_A,
+        actor_id=uuid4(),
+        action=AuditAction.LOGIN,
+        now=now - timedelta(days=5),
+    )
+
+    call_command("purge_audit_logs", "--days", "30")
+
+    remaining = {entry.id for entry in repo.list_for_tenant(TENANT_A)}
+    assert old.id not in remaining
+    assert recent.id in remaining
+
+
+def test_purge_audit_logs_rejects_non_positive_retention() -> None:
+    from application.audit.use_case import PurgeAuditLogs
+
+    with pytest.raises(ValueError):
+        PurgeAuditLogs(InMemoryAuditRepository()).execute(0)

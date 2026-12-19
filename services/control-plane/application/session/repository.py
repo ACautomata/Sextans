@@ -5,9 +5,14 @@ from datetime import datetime
 from typing import Protocol
 from uuid import UUID
 
-from sextans_contracts import RuntimeRunRequest, SSEEvent
+from sextans_contracts import (
+    RuntimeCancelRequest,
+    RuntimeResumeRequest,
+    RuntimeRunRequest,
+    SSEEvent,
+)
 
-from application.session.model import Message, Session
+from application.session.model import Message, Session, ToolCall
 
 
 class SessionRepository(Protocol):
@@ -19,6 +24,34 @@ class SessionRepository(Protocol):
         self, tenant_id: UUID, user_id: UUID, include_all: bool
     ) -> list[Session]: ...
 
+    def lineage_for_user(
+        self, tenant_id: UUID, user_id: UUID, include_all: bool
+    ) -> list[Session]: ...
+
+    def set_status(
+        self, tenant_id: UUID, session_id: UUID, status: str, now: datetime
+    ) -> Session | None: ...
+
+    def archive(self, tenant_id: UUID, session_id: UUID, now: datetime) -> Session: ...
+
+    def claim_run(
+        self,
+        tenant_id: UUID,
+        session_id: UUID,
+        now: datetime,
+        from_states: tuple[str, ...] = ("idle",),
+    ) -> Session: ...
+
+    def set_active_run(
+        self, tenant_id: UUID, session_id: UUID, run_id: str, now: datetime
+    ) -> Session: ...
+
+    def release_run(self, tenant_id: UUID, session_id: UUID, now: datetime) -> Session: ...
+
+    def set_run_state(
+        self, tenant_id: UUID, session_id: UUID, run_state: str, now: datetime
+    ) -> Session | None: ...
+
     def append_message(
         self,
         *,
@@ -28,13 +61,66 @@ class SessionRepository(Protocol):
         content: list[dict],
         now: datetime,
         event_id: str | None = None,
+        status: str = "completed",
+        stream_id: str | None = None,
+        skill_activations: list[dict] | None = None,
     ) -> Message: ...
 
     def list_messages(self, tenant_id: UUID, session_id: UUID) -> list[Message]: ...
 
+    def set_review_mode(
+        self, tenant_id: UUID, session_id: UUID, mode: str, now: datetime
+    ) -> Session: ...
+
+    def record_tool_call_review(
+        self,
+        *,
+        tenant_id: UUID,
+        session_id: UUID,
+        tool_call_id: str,
+        tool_name: str,
+        mcp_server: str,
+        input: dict,
+        decision: str,
+        reason: str,
+        now: datetime,
+    ) -> ToolCall: ...
+
+    def record_tool_call_started(
+        self,
+        *,
+        tenant_id: UUID,
+        session_id: UUID,
+        tool_call_id: str,
+        tool_name: str,
+        mcp_server: str,
+        input: dict,
+        review_result: str,
+        now: datetime,
+    ) -> ToolCall: ...
+
+    def record_tool_call_completed(
+        self,
+        *,
+        tenant_id: UUID,
+        session_id: UUID,
+        tool_call_id: str,
+        tool_name: str,
+        status: str,
+        output: object,
+        error: dict | None,
+        duration_ms: int,
+        review_result: str,
+        now: datetime,
+    ) -> ToolCall: ...
+
 
 class AgentRuntimeGateway(Protocol):
     def start_run(self, request: RuntimeRunRequest) -> str: ...
+
+    def resume(self, request: RuntimeResumeRequest, idempotency_key: str) -> str: ...
+
+    def cancel(self, request: RuntimeCancelRequest) -> bool: ...
 
 
 class EventStreamReader(Protocol):

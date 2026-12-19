@@ -1,0 +1,65 @@
+{
+  "$defs": {
+    "ContentBlock": {
+      "properties": {
+        "text": {
+          "title": "Text",
+          "type": "string"
+        },
+        "type": {
+          "const": "text",
+          "default": "text",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "title": "ContentBlock",
+      "type": "object"
+    },
+    "MessageStatus": {
+      "enum": [
+        "completed",
+        "cancelled"
+      ],
+      "title": "MessageStatus",
+      "type": "string"
+    }
+  },
+  "properties": {
+    "content": {
+      "items": {
+        "$ref": "#/$defs/ContentBlock"
+      },
+      "title": "Content",
+      "type": "array"
+    },
+    "role": {
+      "const": "assistant",
+      "default": "assistant",
+      "title": "Role",
+      "type": "string"
+    },
+    "run_id": {
+      "title": "Run Id",
+      "type": "string"
+    },
+    "status": {
+      "$ref": "#/$defs/MessageStatus",
+      "default": "completed"
+    },
+    "tenant_id": {
+      "title": "Tenant Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "run_id",
+    "tenant_id",
+    "content"
+  ],
+  "title": "MessageCompletedData",
+  "type": "object"
+}

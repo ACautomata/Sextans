@@ -1,16 +1,219 @@
-import type { ContentBlock, Message, SSEEvent } from "@sextans/api-client";
+import type {
+  Artifact,
+  ArtifactType,
+  ContentBlock,
+  InterruptAction,
+  InterruptRequestedData,
+  InterruptResolvedData,
+  Message,
+  PendingReviewItem,
+  ReviewDecision,
+  ReviewDecisionData,
+  ReviewMode,
+  RunState,
+  SSEEvent,
+  ToolCallCompletedData,
+  ToolCallStartedData,
+} from "@sextans/api-client";
+import { mcpServerForTool } from "./toolNames";
+
+export interface ReviewRecord {
+  toolCallId: string;
+  toolName: string;
+  mcpServer: string;
+  input: Record<string, unknown>;
+  decision: ReviewDecision;
+  reason: string;
+  rule: string;
+  reviewMode: ReviewMode;
+  status: "reviewed" | "running" | "success" | "error";
+  output?: unknown;
+  error?: unknown;
+  durationMs?: number;
+}
+
+export interface PendingInterrupt {
+  interruptId: string;
+  runId: string;
+  reviews: PendingReviewItem[];
+}
+
+export interface ResolvedInterrupt {
+  interruptId: string;
+  action: InterruptAction;
+}
 
 export interface StreamState {
   messages: Message[];
+  artifacts: Artifact[];
+  activeSkills: string[];
   streamingText: string | null;
   error: string | null;
+  reviews: ReviewRecord[];
+  pendingInterrupt: PendingInterrupt | null;
+  lastResolvedInterrupt: ResolvedInterrupt | null;
+  runState: RunState;
 }
 
 export const emptyStreamState: StreamState = {
   messages: [],
+  artifacts: [],
+  activeSkills: [],
   streamingText: null,
   error: null,
+  reviews: [],
+  pendingInterrupt: null,
+  lastResolvedInterrupt: null,
+  runState: "idle",
 };
+
+function applySessionStatus(state: StreamState, data: Record<string, unknown>): StreamState {
+  const status = data.status;
+  if (status === "idle" || status === "running" || status === "interrupted") {
+    return { ...state, runState: status };
+  }
+  return state;
+}
+
+function upsertReview(reviews: ReviewRecord[], next: ReviewRecord): ReviewRecord[] {
+  const index = reviews.findIndex((item) => item.toolCallId === next.toolCallId);
+  if (index === -1) return [...reviews, next];
+  return reviews.map((item, i) => (i === index ? { ...item, ...next } : item));
+}
+
+function reviewFromDecision(data: ReviewDecisionData): ReviewRecord {
+  return {
+    toolCallId: data.tool_call_id,
+    toolName: data.tool_name,
+    mcpServer: data.mcp_server,
+    input: data.input ?? {},
+    decision: data.decision,
+    reason: data.reason,
+    rule: data.rule,
+    reviewMode: data.review_mode,
+    status: data.decision === "deny" ? "error" : "reviewed",
+  };
+}
+
+function applyReviewDecided(state: StreamState, data: ReviewDecisionData): StreamState {
+  return { ...state, reviews: upsertReview(state.reviews, reviewFromDecision(data)) };
+}
+
+function applyToolCallStarted(state: StreamState, data: ToolCallStartedData): StreamState {
+  const existing = state.reviews.find((item) => item.toolCallId === data.tool_call_id);
+  const next: ReviewRecord = {
+    toolCallId: data.tool_call_id,
+    toolName: data.tool_name,
+    mcpServer: data.mcp_server,
+    input: data.input ?? {},
+    decision: existing?.decision ?? data.review_result,
+    reason: existing?.reason ?? "",
+    rule: existing?.rule ?? "",
+    reviewMode: existing?.reviewMode ?? "auto",
+    status: "running",
+  };
+  return { ...state, reviews: upsertReview(state.reviews, next) };
+}
+
+function applyToolCallCompleted(state: StreamState, data: ToolCallCompletedData): StreamState {
+  const existing = state.reviews.find((item) => item.toolCallId === data.tool_call_id);
+  const next: ReviewRecord = {
+    toolCallId: data.tool_call_id,
+    toolName: data.tool_name,
+    mcpServer: existing?.mcpServer ?? mcpServerForTool(data.tool_name),
+    input: existing?.input ?? {},
+    decision: existing?.decision ?? data.review_result,
+    reason: existing?.reason ?? "",
+    rule: existing?.rule ?? "",
+    reviewMode: existing?.reviewMode ?? "auto",
+    status: data.status === "success" ? "success" : "error",
+    output: data.output,
+    error: data.error,
+    durationMs: data.duration_ms,
+  };
+  return { ...state, reviews: upsertReview(state.reviews, next) };
+}
+
+function applyInterruptRequested(state: StreamState, data: InterruptRequestedData): StreamState {
+  return {
+    ...state,
+    runState: "interrupted",
+    pendingInterrupt: {
+      interruptId: data.interrupt_id,
+      runId: data.run_id,
+      reviews: data.reviews ?? [],
+    },
+  };
+}
+
+function applyInterruptResolved(state: StreamState, data: InterruptResolvedData): StreamState {
+  let reviews = state.reviews;
+  for (const decision of data.decisions ?? []) {
+    reviews = upsertReview(reviews, {
+      ...reviewFromDecision(decision),
+      status: decision.decision === "deny" ? "error" : "reviewed",
+    });
+  }
+  const pendingInterrupt =
+    state.pendingInterrupt?.interruptId === data.interrupt_id ? null : state.pendingInterrupt;
+  return {
+    ...state,
+    reviews,
+    pendingInterrupt,
+    runState: "running",
+    lastResolvedInterrupt: { interruptId: data.interrupt_id, action: data.action },
+  };
+}
+
+function applyArtifactCreated(state: StreamState, event: SSEEvent): StreamState {
+  const data = event.data;
+  const artifactId = typeof data.artifact_id === "string" ? data.artifact_id : "";
+  if (!artifactId) return state;
+  const artifact: Artifact = {
+    id: artifactId,
+    tenant_id: typeof data.tenant_id === "string" ? data.tenant_id : "",
+    session_id: event.session_id,
+    artifact_type: (typeof data.artifact_type === "string"
+      ? data.artifact_type
+      : "molecule_candidates") as ArtifactType,
+    title: typeof data.title === "string" ? data.title : "产物",
+    summary: typeof data.summary === "string" ? data.summary : "",
+    payload:
+      data.payload && typeof data.payload === "object"
+        ? (data.payload as Record<string, unknown>)
+        : {},
+    status: "pending_review",
+    created_at: event.created_at,
+  };
+  const exists = state.artifacts.some((item) => item.id === artifact.id);
+  return {
+    ...state,
+    artifacts: exists
+      ? state.artifacts.map((item) => (item.id === artifact.id ? artifact : item))
+      : [...state.artifacts, artifact],
+  };
+}
+
+function applySkillEvent(
+  state: StreamState,
+  type: "skill.activated" | "skill.deactivated",
+  data: Record<string, unknown>,
+): StreamState {
+  const skillId = typeof data.skill_id === "string" ? data.skill_id : "";
+  if (Array.isArray(data.active_skills)) {
+    const activeSkills = data.active_skills.filter(
+      (item): item is string => typeof item === "string",
+    );
+    return { ...state, activeSkills };
+  }
+  if (!skillId) return state;
+  if (type === "skill.activated") {
+    return state.activeSkills.includes(skillId)
+      ? state
+      : { ...state, activeSkills: [...state.activeSkills, skillId] };
+  }
+  return { ...state, activeSkills: state.activeSkills.filter((item) => item !== skillId) };
+}
 
 export function applyStreamEvent(state: StreamState, event: SSEEvent): StreamState {
   switch (event.type) {
@@ -22,6 +225,10 @@ export function applyStreamEvent(state: StreamState, event: SSEEvent): StreamSta
       const blocks = Array.isArray(event.data.content)
         ? (event.data.content as ContentBlock[])
         : [];
+      const status = event.data.status === "cancelled" ? "cancelled" : "completed";
+      if (state.messages.some((item) => item.event_id === event.id)) {
+        return { ...state, streamingText: null, error: null };
+      }
       const last = state.messages[state.messages.length - 1];
       const message: Message = {
         id: `stream-${event.id}`,
@@ -31,6 +238,8 @@ export function applyStreamEvent(state: StreamState, event: SSEEvent): StreamSta
         content: blocks,
         artifact_refs: [],
         skill_activations: [],
+        status,
+        event_id: event.id,
         created_at: event.created_at,
       };
       return {
@@ -40,10 +249,29 @@ export function applyStreamEvent(state: StreamState, event: SSEEvent): StreamSta
         error: null,
       };
     }
+    case "session.status":
+      return applySessionStatus(state, event.data);
+    case "run.completed":
+      return { ...state, runState: "idle" };
+    case "review.decided":
+      return applyReviewDecided(state, event.data as unknown as ReviewDecisionData);
+    case "tool_call.started":
+      return applyToolCallStarted(state, event.data as unknown as ToolCallStartedData);
+    case "tool_call.completed":
+      return applyToolCallCompleted(state, event.data as unknown as ToolCallCompletedData);
+    case "interrupt.requested":
+      return applyInterruptRequested(state, event.data as unknown as InterruptRequestedData);
+    case "interrupt.resolved":
+      return applyInterruptResolved(state, event.data as unknown as InterruptResolvedData);
+    case "artifact.created":
+      return applyArtifactCreated(state, event);
+    case "skill.activated":
+    case "skill.deactivated":
+      return applySkillEvent(state, event.type, event.data);
     case "error": {
       const message =
-        typeof event.data.message === "string" ? event.data.message : "回复生成失败";
-      return { ...state, streamingText: null, error: message };
+        typeof event.data.message === "string" ? event.data.message : "回复生成失败，请重试";
+      return { ...state, streamingText: null, error: message, runState: "idle" };
     }
     default:
       return state;

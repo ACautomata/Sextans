@@ -7,6 +7,8 @@
     "build": "pnpm --filter @sextans/web build",
     "lint": "pnpm -r --if-present lint",
     "test": "pnpm -r --if-present test",
-    "typecheck": "pnpm -r --if-present typecheck"
+    "typecheck": "pnpm -r --if-present typecheck",
+    "e2e": "pnpm --filter @sextans/web e2e",
+    "e2e:smoke": "pnpm --filter @sextans/web e2e:smoke"
   }
 }

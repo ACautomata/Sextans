@@ -1,0 +1,141 @@
+# Sextans 部署与运维手册
+
+本目录包含首版 Docker Compose 离线交付与运维所需的全部配置与脚本：
+
+| 路径 | 说明 |
+| --- | --- |
+| `compose/nginx/nginx.conf` | nginx 统一入口：`/` → 前端静态资源，`/api/` → 控制面（SSE 关闭缓冲、长读超时），`/healthz` `/readyz` → 控制面 |
+| `compose/initdb/` | PostgreSQL 初始化：schema 与角色 |
+| `compose/entrypoint-*.sh` | 各服务容器启动脚本（迁移、种子数据） |
+| `postgres/Dockerfile` | 基于 `pgvector/pgvector:pg16` 加装 pgBackRest |
+| `backup/` | pgBackRest 配置、备份/恢复脚本与恢复演练文档 |
+| `upgrade/` | 升级/回滚/冒烟验证脚本 |
+| `offline/` | 离线交付包打包/安装脚本、版本清单与健康检查工具 |
+| `monitoring/` | 可选 Prometheus + Grafana profile 配置与预置 dashboard |
+
+## 服务与端口
+
+| 服务 | 内部端口 | 暴露 | 说明 |
+| --- | --- | --- | --- |
+| `web` | 80 | `127.0.0.1:8080` | nginx 统一入口（前端 + `/api` 反代） |
+| `control-plane` | 8000 | `127.0.0.1:8000` | Django 控制面（REST + SSE） |
+| `agent-runtime` | 8001 | 内部 | FastAPI + LangGraph |
+| `compound-library` | 8002 | 内部 | 化合物库 MCP |
+| `molecule-properties` | 8003 | 内部 | 物性数据库 MCP（无状态） |
+| `knowledge` | 8004 | 内部 | 知识库 MCP |
+| `formulation-rules` | 8005 | 内部 | 配方规则库 MCP |
+| `experiment-templates` | 8006 | 内部 | 实验模板库 MCP |
+| `knowledge-ingest` | 8010 | 内部 | 知识库入库 worker（单副本） |
+| `control-plane-outbox-relay` | 8011 | 内部 | Outbox 中继 worker |
+| `control-plane-consumer` | 8012 | 内部 | 事件落库 worker |
+| `postgres` | 5432 | `127.0.0.1:5432` | PostgreSQL 16 + pgvector + pgBackRest |
+| `redis` | 6379 | `127.0.0.1:6379` | Redis 7（AOF） |
+| `minio` | 9000 / 9001 | `127.0.0.1:9000/9001` | MinIO（artifacts / corpus bucket，启用版本化） |
+| `prometheus` | 9090 | `127.0.0.1:9090` | 可选 `monitoring` profile |
+| `grafana` | 3000 | `127.0.0.1:3000` | 可选 `monitoring` profile |
+
+启动顺序由 `depends_on: condition: service_healthy` 保证：基础设施（PostgreSQL、Redis、MinIO 含 bucket 初始化）先行，随后 MCP 服务、agent-runtime、control-plane、worker 与 web。全部常驻服务均配置 healthcheck，并统一使用 Docker `json-file` 日志驱动（单文件 50MB、保留 5 个）。
+
+## 健康检查、指标与日志
+
+- 每个服务暴露：
+  - `GET /healthz`：存活探针（进程可响应即 200）。
+  - `GET /readyz`：依赖就绪检查（PostgreSQL / Redis / MinIO / vLLM / worker 循环等，按服务适用；任一失败返回 503 与 `checks` 明细）。
+  - `GET /metrics`：Prometheus 文本格式指标，包含：
+    - `sextans_http_requests_total{service,method,route,status}`、`sextans_http_errors_total`、`sextans_http_request_duration_seconds`
+    - `sextans_sse_connections{service}`
+    - `sextans_tool_call_duration_seconds{service,status,tool}`
+    - `sextans_llm_tokens_total{service,model,purpose,kind}`（只记 token 用量与模型名）
+    - `sextans_queue_depth{service,queue}`（`handoff_events`、`knowledge_ingest`）
+    - `sextans_outbox_backlog{service}`
+    - `sextans_build_info{service,version}`
+- 日志：全部服务向 stdout 输出单行 JSON（`timestamp`、`level`、`service`、`logger`、`message`，以及请求上下文 `request_id`、`tenant_id`、`session_id`），统一经过 `sextans_common.RedactingFilter` 脱敏（凭据、Bearer token、数据库 URL 密码、邮箱、手机号）。nginx 访问日志同样为 JSON 格式。审计日志在 PostgreSQL `audit_log` 表，与运行日志分离。
+- 可选接入客户日志系统：采集容器 stdout（Docker json-file）即可。
+
+## 监控（可选）
+
+```bash
+docker compose --profile monitoring up -d
+```
+
+- Prometheus：<http://127.0.0.1:9090>，抓取配置见 `deploy/monitoring/prometheus.yml`，覆盖全部 10 个暴露 `/metrics` 的服务。
+- Grafana：<http://127.0.0.1:3000>（默认 `admin` / `admin`，通过 `GRAFANA_ADMIN_USER` / `GRAFANA_ADMIN_PASSWORD` 覆盖），自动预置 Prometheus 数据源与「Sextans 运维总览」dashboard（请求量、错误率、延迟、SSE 连接数、工具调用耗时、LLM token 用量、队列深度、Outbox 积压）。
+- 告警：`deploy/monitoring/alerts.yml` 仅提供规则接口（默认无内置规则），按注释中的指标族与示例表达式配置客户自己的阈值与通知路由。
+
+## 离线交付包
+
+### 构建（联网/构建机）
+
+```bash
+./deploy/offline/build_package.sh --version 0.1.0
+# 可选：--include-vllm 一并打包 vLLM 镜像；--output DIR 指定输出目录（默认 dist/）
+```
+
+产物：
+
+- `dist/sextans-offline-<version>.tar.gz` 及 `.sha256`
+- 包内包含：`images.tar`（全部镜像 `docker save`）、`docker-compose.yml`、`.env.example`、`deploy/`、`VERSION`、`CHANGELOG.md`、`manifest.json`（版本、镜像列表、每个文件的 SHA256 与大小）与 `SHA256SUMS`。
+
+说明：
+
+- Python/Node 依赖在镜像构建阶段打入镜像，内网无需联网安装依赖。
+- LLM 与 embedding 模型权重单独打包或由客户提供，通过 `VLLM_MODEL_DIR` 挂载到 `vllm` / `vllm-embedding` 服务（`--profile vllm`）。
+- 基础镜像可直接 `docker load`，或先同步到客户内网 Harbor 后修改 compose 镜像地址。
+
+### 安装（内网离线主机）
+
+```bash
+sha256sum -c sextans-offline-0.1.0.tar.gz.sha256
+./deploy/offline/install.sh --package sextans-offline-0.1.0.tar.gz
+```
+
+安装脚本依次执行：解包 → 校验 `SHA256SUMS` 与 `manifest.json` → `docker load -i images.tar` → `docker compose up -d --no-build` → 等待全部服务健康（`deploy/offline/healthcheck.py`）。`--dry-run` 只打印将执行的命令。
+
+非开发部署请在 `.env` 中设置 `DJANGO_DEBUG=false`、`ALLOW_DEV_DEFAULTS=false`、真实的 `DJANGO_SECRET_KEY`、`INTERNAL_JWT_SECRET`，并关闭 `SEED_DEMO`。
+
+## 备份与恢复
+
+- PostgreSQL：`postgres` 服务启用 `archive_mode=on`，`archive_command` 调用 `pgbackrest --stanza=sextans archive-push %p`（WAL 归档，支持 PITR）；`pgbackrest.conf` 默认保留 30 天全量备份（`repo1-retention-full=30`，可配置）。备份仓库位于 Docker volume `pgbackrest-repo`（`/var/lib/pgbackrest`）。
+- MinIO：`minio-init` 对 `artifacts`、`corpus` 两个 bucket 启用版本化；`backup.sh` 通过 `minio-mirror`（`backup` profile）把 bucket 镜像到 `BACKUP_DIR`（默认 `./backups/minio`）。
+- Redis：仅 AOF（`--appendonly yes`），不是权威数据源（权威数据在 PostgreSQL 与 Outbox）。
+
+```bash
+# 每日全量（可配合 cron/systemd timer）
+./deploy/backup/backup.sh --type full
+
+# 增量 / 差异备份
+./deploy/backup/backup.sh --type incr
+./deploy/backup/backup.sh --type diff
+
+# 恢复到最新备份
+./deploy/backup/restore.sh
+
+# 时间点恢复（PITR）
+./deploy/backup/restore.sh --target-time "2026-12-19 08:30:00+00"
+```
+
+恢复演练步骤与验收标准见 [`deploy/backup/restore-drill.md`](backup/restore-drill.md)。不内置异地备份，客户可将 `BACKUP_DIR` 与 `pgbackrest-repo` 同步到指定存储。
+
+## 升级与回滚
+
+版本号遵循语义化版本（`VERSION` 文件），每次发布在 `CHANGELOG.md` 记录条目。迁移只做向后兼容变更（先加列/双写、再切换、后删列），因此回滚只需切回上一版镜像，无需 down migration。
+
+```bash
+# 升级到新离线包
+./deploy/upgrade/upgrade.sh --package sextans-offline-0.2.0.tar.gz
+
+# 回滚到上一版离线包
+./deploy/upgrade/rollback.sh --package sextans-offline-0.1.0.tar.gz
+```
+
+`upgrade.sh` 步骤：
+
+1. 校验目标版本大于当前 `VERSION` 且 `CHANGELOG.md` 有对应条目，校验离线包 manifest。
+2. 全量备份（`deploy/backup/backup.sh --type full`）。
+3. `docker load -i images.tar` 加载新镜像。
+4. 按依赖顺序执行数据库迁移：控制面 `python manage.py migrate`（default + session），随后各 MCP 服务 `alembic upgrade head`（compound-library、knowledge、formulation-rules、experiment-templates）。
+5. 按依赖顺序滚动重启应用服务（MCP → agent-runtime → control-plane → worker → web；基础设施保持运行）。
+6. 等待全部服务健康（`deploy/offline/healthcheck.py`）。
+7. 冒烟验证（`deploy/upgrade/smoke.sh`：web `/healthz` `/readyz` `/`、控制面 `/metrics`）。
+
+升级后请把 `SEXTANS_VERSION=<新版本>` 写入 `.env`，保证后续 `docker compose` 命令使用新镜像标签。`rollback.sh` 加载上一版镜像并按逆序重启应用服务、做健康检查与冒烟验证；若数据需要回退，使用 `deploy/backup/restore.sh --target-time ...` 做 PITR。首版不做蓝绿/灰度。

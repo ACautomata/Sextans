@@ -19,6 +19,14 @@
       "title": "ContentBlock",
       "type": "object"
     },
+    "ReviewMode": {
+      "enum": [
+        "auto",
+        "manual"
+      ],
+      "title": "ReviewMode",
+      "type": "string"
+    },
     "RuntimeMessage": {
       "properties": {
         "content": {
@@ -48,12 +56,35 @@
     }
   },
   "properties": {
+    "active_skills": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Active Skills",
+      "type": "array"
+    },
     "message": {
       "$ref": "#/$defs/RuntimeMessage"
     },
     "request_id": {
       "title": "Request Id",
       "type": "string"
+    },
+    "review_mode": {
+      "$ref": "#/$defs/ReviewMode",
+      "default": "auto"
+    },
+    "role": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Role"
     },
     "session_id": {
       "format": "uuid",

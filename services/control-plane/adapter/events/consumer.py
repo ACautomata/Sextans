@@ -3,14 +3,38 @@ from __future__ import annotations
 import logging
 import socket
 import time
+from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
 import redis
-from application.session.use_case import RecordAssistantMessage
+from application.artifact.use_case import RecordArtifact
+from application.audit.recorder import AuditEntry, AuditRecorder, LoggingAuditRecorder
+from application.session.use_case import (
+    RecordAssistantMessage,
+    RecordSessionStatus,
+    RecordSkillActivation,
+    RecordToolCall,
+)
 from django.conf import settings
-from sextans_contracts import SSEEvent, SSEEventType
+from sextans_contracts import (
+    ArtifactCreatedData,
+    ErrorEventData,
+    InterruptAction,
+    InterruptRequestedData,
+    InterruptResolvedData,
+    ReviewDecision,
+    ReviewDecisionData,
+    SessionStatusData,
+    SkillActivationData,
+    SSEEvent,
+    SSEEventType,
+    ToolCallCompletedData,
+    ToolCallStartedData,
+    ToolCallStatus,
+)
 
+from adapter.db.artifact_repository import DjangoArtifactRepository
 from adapter.db.repositories import DjangoSessionRepository
 
 logger = logging.getLogger(__name__)
@@ -19,11 +43,11 @@ STREAM_PATTERN = "session:*:events"
 
 
 class EventConsumer:
-    """Reads runtime events from Redis Streams and persists assistant messages.
+    """Reads runtime events from Redis Streams and persists messages, tool calls, and audit.
 
     Delivery is at-least-once: entries are acknowledged only after processing
     succeeds, idle pending entries are reclaimed with XAUTOCLAIM, and persisted
-    messages carry the event id so redelivery is idempotent.
+    records are keyed by event id / tool call id so redelivery is idempotent.
     """
 
     def __init__(
@@ -32,6 +56,11 @@ class EventConsumer:
         group: str | None = None,
         client: Any | None = None,
         record: RecordAssistantMessage | None = None,
+        audit: AuditRecorder | None = None,
+        tool_calls: RecordToolCall | None = None,
+        status: RecordSessionStatus | None = None,
+        artifacts: RecordArtifact | None = None,
+        skill_activations: RecordSkillActivation | None = None,
         claim_idle_ms: int | None = None,
     ) -> None:
         self._redis = client or redis.Redis.from_url(
@@ -40,9 +69,20 @@ class EventConsumer:
         self._group = group or settings.EVENT_CONSUMER_GROUP
         self._consumer = f"consumer-{socket.gethostname()}"
         self._record = record or RecordAssistantMessage(DjangoSessionRepository())
+        self._audit = audit or LoggingAuditRecorder()
+        self._tool_calls = tool_calls or RecordToolCall(DjangoSessionRepository())
+        self._status = status or RecordSessionStatus(DjangoSessionRepository())
+        self._artifacts = artifacts or RecordArtifact(DjangoArtifactRepository())
+        self._skill_activations = skill_activations or RecordSkillActivation(
+            DjangoSessionRepository()
+        )
         self._claim_idle_ms = (
             claim_idle_ms if claim_idle_ms is not None else settings.EVENT_CLAIM_IDLE_MS
         )
+
+    @property
+    def redis_client(self) -> Any:
+        return self._redis
 
     def _ensure_groups(self) -> list[str]:
         keys = list(self._redis.scan_iter(match=STREAM_PATTERN))
@@ -54,12 +94,244 @@ class EventConsumer:
                     raise
         return keys
 
-    def handle_event(self, event: SSEEvent) -> None:
-        if event.type != SSEEventType.MESSAGE_COMPLETED:
+    def handle_event(self, event: SSEEvent, entry_id: str | None = None) -> None:
+        if event.type == SSEEventType.MESSAGE_COMPLETED:
+            self._handle_message_completed(event, entry_id)
             return
+        if event.type == SSEEventType.SESSION_STATUS:
+            self._handle_session_status(event)
+            return
+        if event.type == SSEEventType.ERROR:
+            self._handle_error(event)
+            return
+        handlers = {
+            SSEEventType.REVIEW_DECIDED: self._handle_review_decided,
+            SSEEventType.TOOL_CALL_STARTED: self._handle_tool_call_started,
+            SSEEventType.TOOL_CALL_COMPLETED: self._handle_tool_call_completed,
+            SSEEventType.INTERRUPT_REQUESTED: self._handle_interrupt_requested,
+            SSEEventType.INTERRUPT_RESOLVED: self._handle_interrupt_resolved,
+            SSEEventType.ARTIFACT_CREATED: self._handle_artifact_created,
+            SSEEventType.SKILL_ACTIVATED: self._handle_skill_activation,
+            SSEEventType.SKILL_DEACTIVATED: self._handle_skill_activation,
+        }
+        handler = handlers.get(event.type)
+        if handler is not None:
+            handler(event)
+
+    def _handle_message_completed(self, event: SSEEvent, entry_id: str | None = None) -> None:
         tenant_id = UUID(event.data["tenant_id"])
         content = event.data.get("content") or []
-        self._record.execute(tenant_id, UUID(event.session_id), content, event.id)
+        status = event.data.get("status", "completed")
+        self._record.execute(
+            tenant_id,
+            UUID(event.session_id),
+            content,
+            event.id,
+            status=status,
+            stream_id=entry_id,
+        )
+
+    def _handle_session_status(self, event: SSEEvent) -> None:
+        data = SessionStatusData.model_validate(event.data)
+        self._status.execute(
+            UUID(data.tenant_id), UUID(event.session_id), data.status.value
+        )
+
+    def _handle_error(self, event: SSEEvent) -> None:
+        data = ErrorEventData.model_validate(event.data)
+        tenant_id = UUID(data.tenant_id)
+        self._status.execute(tenant_id, UUID(event.session_id), "idle")
+        self._audit.record(
+            AuditEntry(
+                tenant_id=tenant_id,
+                action="run.failed",
+                resource_type="session",
+                resource_id=event.session_id,
+                outcome="error",
+                detail={"run_id": data.run_id, "code": data.code.value},
+            )
+        )
+
+    def _handle_review_decided(self, event: SSEEvent) -> None:
+        data = ReviewDecisionData.model_validate(event.data)
+        tenant_id = UUID(data.tenant_id)
+        self._tool_calls.review_decided(
+            tenant_id=tenant_id,
+            session_id=UUID(event.session_id),
+            tool_call_id=data.tool_call_id,
+            tool_name=data.tool_name,
+            mcp_server=data.mcp_server,
+            input=data.input,
+            decision=data.decision.value,
+            reason=data.reason,
+            now=datetime.now(UTC),
+        )
+        self._audit.record(
+            AuditEntry(
+                tenant_id=tenant_id,
+                action="tool_call.reviewed",
+                resource_type="tool_call",
+                resource_id=f"{event.session_id}:{data.tool_call_id}",
+                outcome="denied" if data.decision == ReviewDecision.DENY else "success",
+                detail={
+                    "tool_call_id": data.tool_call_id,
+                    "tool_name": data.tool_name,
+                    "mcp_server": data.mcp_server,
+                    "decision": data.decision.value,
+                    "reason": data.reason,
+                    "rule": data.rule,
+                    "review_mode": data.review_mode.value,
+                },
+            )
+        )
+
+    def _handle_tool_call_started(self, event: SSEEvent) -> None:
+        data = ToolCallStartedData.model_validate(event.data)
+        self._tool_calls.started(
+            tenant_id=UUID(data.tenant_id),
+            session_id=UUID(event.session_id),
+            tool_call_id=data.tool_call_id,
+            tool_name=data.tool_name,
+            mcp_server=data.mcp_server,
+            input=data.input,
+            review_result=data.review_result.value,
+            now=datetime.now(UTC),
+        )
+
+    def _handle_tool_call_completed(self, event: SSEEvent) -> None:
+        data = ToolCallCompletedData.model_validate(event.data)
+        tenant_id = UUID(data.tenant_id)
+        self._tool_calls.completed(
+            tenant_id=tenant_id,
+            session_id=UUID(event.session_id),
+            tool_call_id=data.tool_call_id,
+            tool_name=data.tool_name,
+            status=data.status.value,
+            output=data.output,
+            error=data.error,
+            duration_ms=data.duration_ms,
+            review_result=data.review_result.value,
+            now=datetime.now(UTC),
+        )
+        self._audit.record(
+            AuditEntry(
+                tenant_id=tenant_id,
+                action="tool_call.completed",
+                resource_type="tool_call",
+                resource_id=f"{event.session_id}:{data.tool_call_id}",
+                outcome="success" if data.status == ToolCallStatus.SUCCESS else "error",
+                detail={
+                    "tool_call_id": data.tool_call_id,
+                    "tool_name": data.tool_name,
+                    "status": data.status.value,
+                    "duration_ms": data.duration_ms,
+                    "review_result": data.review_result.value,
+                },
+            )
+        )
+
+    def _handle_interrupt_requested(self, event: SSEEvent) -> None:
+        data = InterruptRequestedData.model_validate(event.data)
+        self._audit.record(
+            AuditEntry(
+                tenant_id=UUID(data.tenant_id),
+                action="review.interrupt_requested",
+                resource_type="session",
+                resource_id=event.session_id,
+                outcome="success",
+                detail={
+                    "interrupt_id": data.interrupt_id,
+                    "reviews": [
+                        {
+                            "tool_call_id": item.tool_call_id,
+                            "tool_name": item.tool_name,
+                            "reason": item.reason,
+                        }
+                        for item in data.reviews
+                    ],
+                },
+            )
+        )
+
+    def _handle_interrupt_resolved(self, event: SSEEvent) -> None:
+        data = InterruptResolvedData.model_validate(event.data)
+        self._audit.record(
+            AuditEntry(
+                tenant_id=UUID(data.tenant_id),
+                action="review.interrupt_resolved",
+                resource_type="session",
+                resource_id=event.session_id,
+                outcome="denied" if data.action == InterruptAction.REJECT else "success",
+                detail={
+                    "interrupt_id": data.interrupt_id,
+                    "action": data.action.value,
+                    "decisions": [
+                        {
+                            "tool_call_id": item.tool_call_id,
+                            "tool_name": item.tool_name,
+                            "decision": item.decision.value,
+                            "reason": item.reason,
+                            "rule": item.rule,
+                        }
+                        for item in data.decisions
+                    ],
+                },
+            )
+        )
+
+    def _handle_artifact_created(self, event: SSEEvent) -> None:
+        data = ArtifactCreatedData.model_validate(event.data)
+        tenant_id = UUID(data.tenant_id)
+        artifact = self._artifacts.execute(
+            tenant_id=tenant_id,
+            session_id=UUID(event.session_id),
+            artifact_id=UUID(data.artifact_id),
+            artifact_type=data.artifact_type.value,
+            title=data.title,
+            summary=data.summary,
+            payload=data.payload,
+        )
+        self._audit.record(
+            AuditEntry(
+                tenant_id=tenant_id,
+                action="artifact.created",
+                resource_type="artifact",
+                resource_id=artifact.id,
+                outcome="success",
+                detail={
+                    "session_id": event.session_id,
+                    "artifact_type": artifact.artifact_type,
+                    "title": artifact.title,
+                    "tool_call_id": data.tool_call_id,
+                },
+            )
+        )
+
+    def _handle_skill_activation(self, event: SSEEvent) -> None:
+        data = SkillActivationData.model_validate(event.data)
+        tenant_id = UUID(data.tenant_id)
+        self._skill_activations.execute(
+            tenant_id,
+            UUID(event.session_id),
+            event.id,
+            data.skill_id,
+            data.name,
+            data.action,
+        )
+        self._audit.record(
+            AuditEntry(
+                tenant_id=tenant_id,
+                action=f"skill.{data.action}",
+                resource_type="session",
+                resource_id=event.session_id,
+                outcome="success",
+                detail={
+                    "skill_id": data.skill_id,
+                    "name": data.name,
+                    "active_skills": data.active_skills,
+                },
+            )
+        )
 
     def _process(self, response) -> int:
         processed = 0
@@ -70,7 +342,7 @@ class EventConsumer:
                     raw = fields.get("event")
                     if raw is not None:
                         event = SSEEvent.model_validate_json(raw)
-                        self.handle_event(event)
+                        self.handle_event(event, entry_id)
                     acked.append(entry_id)
                     processed += 1
                 except Exception:

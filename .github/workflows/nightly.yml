@@ -1,0 +1,127 @@
+name: Nightly
+
+on:
+  schedule:
+    - cron: "0 18 * * *"
+  workflow_dispatch:
+    inputs:
+      run_evals:
+        description: "运行 LLM 评测集跑分"
+        type: boolean
+        default: true
+      eval_provider:
+        description: "评测模型提供方（env=真实内网模型，replay=回放假模型，scripted=脚本化假模型）"
+        type: choice
+        options: [env, replay, scripted]
+        default: env
+      publish_release:
+        description: "将评测报告发布到 GitHub Release"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: nightly-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  full-stack-integration:
+    name: Full-stack integration (Docker Compose)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - run: uv sync --frozen --all-packages
+      - name: Start full stack
+        run: docker compose up -d --build --wait
+      - name: Run full integration test suite
+        env:
+          POSTGRES_HOST: 127.0.0.1
+          POSTGRES_PORT: "5432"
+          POSTGRES_DB: sextans
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          REDIS_URL: redis://127.0.0.1:6379/0
+          ALLOW_DEV_DEFAULTS: "true"
+        run: uv run pytest -q
+      - name: Dump compose logs on failure
+        if: failure()
+        run: docker compose logs --tail=300
+      - name: Stop full stack
+        if: always()
+        run: docker compose down -v
+
+  e2e-full:
+    name: Full Playwright E2E suite
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @sextans/web exec playwright install --with-deps chromium
+      - run: pnpm e2e
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: playwright-full-report
+          path: |
+            apps/web/playwright-report
+            apps/web/test-results
+          retention-days: 14
+
+  evals:
+    name: Offline LLM evaluation
+    if: github.event_name == 'schedule' || inputs.run_evals == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - run: uv sync --frozen --all-packages
+      - name: Validate eval datasets
+        run: uv run sextans-evals validate
+      - name: Run offline evaluation
+        env:
+          LLM_PROVIDER: openai_compatible
+          VLLM_BASE_URL: ${{ vars.VLLM_BASE_URL }}
+          MODEL_NAME: ${{ vars.MODEL_NAME }}
+          AUTO_REVIEW_MODEL: ${{ vars.AUTO_REVIEW_MODEL }}
+          API_KEY: ${{ secrets.LLM_API_KEY }}
+        run: |
+          PROVIDER="${{ inputs.eval_provider || 'env' }}"
+          if [ "$PROVIDER" = "env" ] && [ -z "$VLLM_BASE_URL" ]; then
+            echo "VLLM_BASE_URL is not configured; falling back to replay provider"
+            PROVIDER="replay"
+          fi
+          uv run sextans-evals run \
+            --provider "$PROVIDER" \
+            --tools replay \
+            --output-dir evals/reports \
+            --tag "nightly-${GITHUB_RUN_ID}"
+      - name: Upload eval report artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-report-${{ github.run_id }}
+          path: evals/reports/
+          retention-days: 30
+      - name: Publish eval report to GitHub Release
+        if: github.event_name == 'schedule' || inputs.publish_release == true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="evals-$(date -u +%Y%m%d)"
+          uv run sextans-evals publish \
+            --report-dir evals/reports \
+            --tag "$TAG" \
+            --repo "${{ github.repository }}"

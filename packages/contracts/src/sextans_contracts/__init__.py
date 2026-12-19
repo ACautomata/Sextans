@@ -7,7 +7,91 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field
 
-SCHEMA_VERSION = "1"
+from sextans_contracts.artifacts import ArtifactCard, ArtifactCreatedData, ArtifactType
+from sextans_contracts.formulation import (
+    FindSimilarFormulationsInput,
+    FindSimilarFormulationsOutput,
+    FormulationCandidateRecord,
+    FormulationCandidatesPayload,
+    FormulationComponentInput,
+    FormulationSpecQuery,
+    FormulationValidationReport,
+    RuleSeverity,
+    SimilarFormulationRecord,
+    ValidateFormulationInput,
+    ValidateFormulationOutput,
+    ValidationFinding,
+)
+from sextans_contracts.handoff import (
+    MAX_HANDOFF_DEPTH,
+    STAGE_ORDER,
+    FormulationComponent,
+    FormulationMaterialPayload,
+    FormulationSpec,
+    HandoffCandidate,
+    HandoffConfirmedEvent,
+    HandoffDocument,
+    HandoffDraft,
+    HandoffDraftOutput,
+    HandoffDraftRequest,
+    HandoffPayloadValidator,
+    HandoffStatus,
+    MoleculeFormulationPayload,
+    StageChain,
+)
+from sextans_contracts.knowledge import (
+    CorpusRecord,
+    CorpusVisibility,
+    EvidenceCard,
+    FetchPassageInput,
+    FetchPassageOutput,
+    KnowledgeFilters,
+    ListCorporaOutput,
+    PassageDetail,
+    PassageLocator,
+    SearchKnowledgeInput,
+    SearchKnowledgeOutput,
+    SourceType,
+)
+from sextans_contracts.mcp import (
+    CompoundFilters,
+    CompoundRecord,
+    GetCompoundInput,
+    GetCompoundOutput,
+    ImportCompoundsInput,
+    ImportCompoundsOutput,
+    MCPError,
+    MCPErrorCode,
+    MCPErrorEnvelope,
+    NumericRange,
+    SearchCompoundsInput,
+    SearchCompoundsOutput,
+)
+from sextans_contracts.properties import (
+    SUPPORTED_PROPERTIES,
+    ComputePropertiesInput,
+    ComputePropertiesOutput,
+    ExcludedCandidate,
+    MoleculeProperties,
+    RankCandidate,
+    RankCandidatesInput,
+    RankCandidatesOutput,
+    RankCriteria,
+    RankedCandidate,
+)
+from sextans_contracts.skills import SkillActivationData
+from sextans_contracts.templates import (
+    BillOfMaterialsItem,
+    ExperimentPlanPayload,
+    ExperimentPlanSection,
+    ExperimentStep,
+    ListTemplatesOutput,
+    RenderExperimentPlanInput,
+    RenderExperimentPlanOutput,
+    TemplateParameter,
+    TemplateSummary,
+)
+from sextans_contracts.version import SCHEMA_VERSION
 
 
 class ErrorCode(StrEnum):
@@ -39,6 +123,48 @@ class SSEEventType(StrEnum):
     RUN_COMPLETED = "run.completed"
 
 
+class ReviewDecision(StrEnum):
+    ALLOW = "allow"
+    ESCALATE = "escalate"
+    DENY = "deny"
+
+
+class ReviewMode(StrEnum):
+    AUTO = "auto"
+    MANUAL = "manual"
+
+
+class InterruptAction(StrEnum):
+    CONFIRM = "confirm"
+    EDIT = "edit"
+    REJECT = "reject"
+
+
+class ToolCallStatus(StrEnum):
+    PENDING = "pending"
+    SUCCESS = "success"
+    ERROR = "error"
+    TIMEOUT = "timeout"
+
+
+class RunState(StrEnum):
+    IDLE = "idle"
+    RUNNING = "running"
+    INTERRUPTED = "interrupted"
+    INITIALIZING_FAILED = "initializing_failed"
+
+
+class MessageStatus(StrEnum):
+    COMPLETED = "completed"
+    CANCELLED = "cancelled"
+
+
+class RunStatus(StrEnum):
+    COMPLETED = "completed"
+    CANCELLED = "cancelled"
+    ERROR = "error"
+
+
 class ContentBlock(BaseModel):
     type: Literal["text"] = "text"
     text: str
@@ -66,10 +192,122 @@ class RuntimeRunRequest(BaseModel):
     stage: Literal["molecule", "formulation", "material"]
     message: RuntimeMessage
     request_id: str
+    review_mode: ReviewMode = ReviewMode.AUTO
+    active_skills: list[str] = Field(default_factory=list)
+    role: str | None = None
+
+
+class InterruptResponse(BaseModel):
+    action: InterruptAction
+    args: dict[str, Any] | None = None
+    edits: dict[str, dict[str, Any]] | None = None
+
+
+class RuntimeResumeRequest(BaseModel):
+    session_id: UUID
+    tenant_id: UUID
+    user_id: UUID
+    interrupt_id: str
+    idempotency_key: str
+    response: InterruptResponse
+    request_id: str
 
 
 class RunAccepted(BaseModel):
     run_id: str
+
+
+class RuntimeCancelRequest(BaseModel):
+    session_id: UUID
+    tenant_id: UUID
+    user_id: UUID
+    run_id: str | None = None
+    request_id: str
+
+
+class RunCancelled(BaseModel):
+    cancelled: bool
+    run_id: str | None = None
+
+
+class ReviewDecisionData(BaseModel):
+    tenant_id: str
+    tool_call_id: str
+    tool_name: str
+    mcp_server: str
+    input: dict[str, Any] = Field(default_factory=dict)
+    decision: ReviewDecision
+    reason: str
+    rule: str
+    review_mode: ReviewMode = ReviewMode.AUTO
+
+
+class PendingReviewItem(BaseModel):
+    tool_call_id: str
+    tool_name: str
+    mcp_server: str
+    input: dict[str, Any] = Field(default_factory=dict)
+    reason: str
+
+
+class InterruptRequestedData(BaseModel):
+    tenant_id: str
+    run_id: str
+    interrupt_id: str
+    reviews: list[PendingReviewItem]
+
+
+class InterruptResolvedData(BaseModel):
+    tenant_id: str
+    interrupt_id: str
+    action: InterruptAction
+    decisions: list[ReviewDecisionData]
+
+
+class ToolCallStartedData(BaseModel):
+    tenant_id: str
+    tool_call_id: str
+    tool_name: str
+    mcp_server: str
+    input: dict[str, Any] = Field(default_factory=dict)
+    review_result: ReviewDecision
+
+
+class ToolCallCompletedData(BaseModel):
+    tenant_id: str
+    tool_call_id: str
+    tool_name: str
+    status: ToolCallStatus
+    output: Any = None
+    error: dict[str, Any] | None = None
+    duration_ms: int = 0
+    review_result: ReviewDecision
+
+
+class MessageCompletedData(BaseModel):
+    run_id: str
+    tenant_id: str
+    role: Literal["assistant"] = "assistant"
+    content: list[ContentBlock]
+    status: MessageStatus = MessageStatus.COMPLETED
+
+
+class SessionStatusData(BaseModel):
+    tenant_id: str
+    run_id: str
+    status: RunState
+
+
+class RunCompletedData(BaseModel):
+    run_id: str
+    status: RunStatus = RunStatus.COMPLETED
+
+
+class ErrorEventData(BaseModel):
+    run_id: str
+    tenant_id: str
+    code: ErrorCode
+    message: str
 
 
 class ErrorResponse(BaseModel):
@@ -86,19 +324,186 @@ class SchemaExporter:
         return {
             "sse_event.schema.json": SSEEvent.model_json_schema(),
             "runtime_run_request.schema.json": RuntimeRunRequest.model_json_schema(),
+            "runtime_resume_request.schema.json": RuntimeResumeRequest.model_json_schema(),
+            "review_decision_data.schema.json": ReviewDecisionData.model_json_schema(),
+            "interrupt_requested_data.schema.json": InterruptRequestedData.model_json_schema(),
+            "interrupt_resolved_data.schema.json": InterruptResolvedData.model_json_schema(),
+            "tool_call_started_data.schema.json": ToolCallStartedData.model_json_schema(),
+            "tool_call_completed_data.schema.json": ToolCallCompletedData.model_json_schema(),
+            "message_completed_data.schema.json": MessageCompletedData.model_json_schema(),
+            "session_status_data.schema.json": SessionStatusData.model_json_schema(),
+            "run_completed_data.schema.json": RunCompletedData.model_json_schema(),
+            "error_event_data.schema.json": ErrorEventData.model_json_schema(),
+            "runtime_cancel_request.schema.json": RuntimeCancelRequest.model_json_schema(),
+            "run_cancelled.schema.json": RunCancelled.model_json_schema(),
             "error_response.schema.json": ErrorResponse.model_json_schema(),
+            "artifact_card.schema.json": ArtifactCard.model_json_schema(),
+            "mcp_error_envelope.schema.json": MCPErrorEnvelope.model_json_schema(),
+            "compound_filters.schema.json": CompoundFilters.model_json_schema(),
+            "compound_record.schema.json": CompoundRecord.model_json_schema(),
+            "search_compounds_input.schema.json": SearchCompoundsInput.model_json_schema(),
+            "search_compounds_output.schema.json": SearchCompoundsOutput.model_json_schema(),
+            "get_compound_input.schema.json": GetCompoundInput.model_json_schema(),
+            "get_compound_output.schema.json": GetCompoundOutput.model_json_schema(),
+            "import_compounds_input.schema.json": ImportCompoundsInput.model_json_schema(),
+            "import_compounds_output.schema.json": ImportCompoundsOutput.model_json_schema(),
+            "compute_properties_input.schema.json": ComputePropertiesInput.model_json_schema(),
+            "compute_properties_output.schema.json": ComputePropertiesOutput.model_json_schema(),
+            "rank_candidates_input.schema.json": RankCandidatesInput.model_json_schema(),
+            "rank_candidates_output.schema.json": RankCandidatesOutput.model_json_schema(),
+            "artifact_created_data.schema.json": ArtifactCreatedData.model_json_schema(),
+            "skill_activation_data.schema.json": SkillActivationData.model_json_schema(),
+            "corpus_record.schema.json": CorpusRecord.model_json_schema(),
+            "list_corpora_output.schema.json": ListCorporaOutput.model_json_schema(),
+            "knowledge_filters.schema.json": KnowledgeFilters.model_json_schema(),
+            "search_knowledge_input.schema.json": SearchKnowledgeInput.model_json_schema(),
+            "evidence_card.schema.json": EvidenceCard.model_json_schema(),
+            "search_knowledge_output.schema.json": SearchKnowledgeOutput.model_json_schema(),
+            "fetch_passage_input.schema.json": FetchPassageInput.model_json_schema(),
+            "passage_detail.schema.json": PassageDetail.model_json_schema(),
+            "fetch_passage_output.schema.json": FetchPassageOutput.model_json_schema(),
+            "handoff_document.schema.json": HandoffDocument.model_json_schema(),
+            "handoff_draft.schema.json": HandoffDraft.model_json_schema(),
+            "handoff_draft_request.schema.json": HandoffDraftRequest.model_json_schema(),
+            "handoff_confirmed_event.schema.json": HandoffConfirmedEvent.model_json_schema(),
+            "molecule_formulation_payload.schema.json": (
+                MoleculeFormulationPayload.model_json_schema()
+            ),
+            "formulation_material_payload.schema.json": (
+                FormulationMaterialPayload.model_json_schema()
+            ),
+            "validate_formulation_input.schema.json": (
+                ValidateFormulationInput.model_json_schema()
+            ),
+            "validate_formulation_output.schema.json": (
+                ValidateFormulationOutput.model_json_schema()
+            ),
+            "find_similar_formulations_input.schema.json": (
+                FindSimilarFormulationsInput.model_json_schema()
+            ),
+            "find_similar_formulations_output.schema.json": (
+                FindSimilarFormulationsOutput.model_json_schema()
+            ),
+            "formulation_candidates_payload.schema.json": (
+                FormulationCandidatesPayload.model_json_schema()
+            ),
+            "list_templates_output.schema.json": ListTemplatesOutput.model_json_schema(),
+            "render_experiment_plan_input.schema.json": (
+                RenderExperimentPlanInput.model_json_schema()
+            ),
+            "render_experiment_plan_output.schema.json": (
+                RenderExperimentPlanOutput.model_json_schema()
+            ),
+            "experiment_plan_payload.schema.json": (
+                ExperimentPlanPayload.model_json_schema()
+            ),
         }
 
 
 __all__ = [
     "SCHEMA_VERSION",
+    "SUPPORTED_PROPERTIES",
+    "ArtifactCard",
+    "ArtifactCreatedData",
+    "ArtifactType",
+    "ComputePropertiesInput",
+    "ComputePropertiesOutput",
+    "ExcludedCandidate",
+    "MoleculeProperties",
+    "RankCandidate",
+    "RankCandidatesInput",
+    "RankCandidatesOutput",
+    "RankCriteria",
+    "RankedCandidate",
+    "SkillActivationData",
+    "MAX_HANDOFF_DEPTH",
+    "STAGE_ORDER",
+    "FormulationCandidateRecord",
+    "FormulationCandidatesPayload",
+    "FormulationComponent",
+    "FormulationComponentInput",
+    "FormulationMaterialPayload",
+    "FormulationSpec",
+    "FormulationSpecQuery",
+    "FormulationValidationReport",
+    "FindSimilarFormulationsInput",
+    "FindSimilarFormulationsOutput",
+    "RuleSeverity",
+    "SimilarFormulationRecord",
+    "ValidateFormulationInput",
+    "ValidateFormulationOutput",
+    "ValidationFinding",
+    "HandoffCandidate",
+    "HandoffConfirmedEvent",
+    "HandoffDocument",
+    "HandoffDraft",
+    "HandoffDraftOutput",
+    "HandoffDraftRequest",
+    "HandoffPayloadValidator",
+    "HandoffStatus",
+    "MoleculeFormulationPayload",
+    "StageChain",
+    "CompoundFilters",
+    "CompoundRecord",
     "ContentBlock",
+    "CorpusRecord",
+    "CorpusVisibility",
     "ErrorCode",
+    "ErrorEventData",
     "ErrorResponse",
+    "EvidenceCard",
+    "FetchPassageInput",
+    "FetchPassageOutput",
+    "GetCompoundInput",
+    "GetCompoundOutput",
+    "ImportCompoundsInput",
+    "ImportCompoundsOutput",
+    "InterruptAction",
+    "InterruptRequestedData",
+    "InterruptResolvedData",
+    "InterruptResponse",
+    "KnowledgeFilters",
+    "ListCorporaOutput",
+    "MCPError",
+    "MCPErrorCode",
+    "MCPErrorEnvelope",
+    "MessageCompletedData",
+    "MessageStatus",
+    "NumericRange",
+    "PassageDetail",
+    "PassageLocator",
+    "PendingReviewItem",
+    "ReviewDecision",
+    "ReviewDecisionData",
+    "ReviewMode",
     "RunAccepted",
+    "RunCancelled",
+    "RunCompletedData",
+    "RunState",
+    "RunStatus",
+    "RuntimeCancelRequest",
     "RuntimeMessage",
+    "RuntimeResumeRequest",
     "RuntimeRunRequest",
     "SSEEvent",
+    "SearchCompoundsInput",
+    "SearchCompoundsOutput",
+    "SearchKnowledgeInput",
+    "SearchKnowledgeOutput",
     "SSEEventType",
     "SchemaExporter",
+    "SessionStatusData",
+    "SourceType",
+    "ToolCallCompletedData",
+    "ToolCallStartedData",
+    "ToolCallStatus",
+    "BillOfMaterialsItem",
+    "ExperimentPlanPayload",
+    "ExperimentPlanSection",
+    "ExperimentStep",
+    "ListTemplatesOutput",
+    "RenderExperimentPlanInput",
+    "RenderExperimentPlanOutput",
+    "TemplateParameter",
+    "TemplateSummary",
 ]

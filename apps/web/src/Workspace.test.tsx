@@ -1,0 +1,325 @@
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import { ApiError, type ApiClient, type Message, type SSEEvent, type Session, type User } from "@sextans/api-client";
+import { Workspace } from "./components/Workspace";
+
+const user: User = {
+  id: "u1",
+  tenant_id: "t1",
+  username: "lin",
+  display_name: "林工",
+  role: "member",
+};
+
+const rootSession: Session = {
+  id: "s1",
+  tenant_id: "t1",
+  user_id: "u1",
+  stage: "molecule",
+  title: "高镍三元电解液添加剂筛查",
+  status: "active",
+  depth: 0,
+  parent_session_id: null,
+  created_at: "2026-01-01T00:00:00Z",
+  updated_at: "2026-01-01T00:00:00Z",
+  last_message_at: null,
+};
+
+const childSession: Session = {
+  ...rootSession,
+  id: "s2",
+  stage: "formulation",
+  title: "NCM811 电解液配方筛查（PS 路线）",
+  depth: 1,
+  parent_session_id: "s1",
+};
+
+const messages: Message[] = [
+  {
+    id: "m1",
+    session_id: "s1",
+    seq: 1,
+    role: "user",
+    content: [{ type: "text", text: "找适合高镍三元电解液的成膜添加剂" }],
+    artifact_refs: [],
+    skill_activations: [],
+    created_at: "2026-01-01T00:00:00Z",
+  },
+  {
+    id: "m2",
+    session_id: "s1",
+    seq: 2,
+    role: "assistant",
+    content: [{ type: "text", text: "我先检索文献与专利。" }],
+    artifact_refs: ["art-1"],
+    skill_activations: ["molecule-screening", "literature-evidence"],
+    created_at: "2026-01-01T00:00:01Z",
+  },
+];
+
+function fakeSource(): EventSource {
+  return { close: vi.fn(), onerror: null } as unknown as EventSource;
+}
+
+function sseEvent(type: SSEEvent["type"], data: Record<string, unknown>, id = "1-0"): SSEEvent {
+  return {
+    schema_version: "1",
+    id,
+    type,
+    session_id: "s1",
+    data,
+    created_at: "2026-01-01T00:00:00Z",
+  };
+}
+
+function fakeApi(overrides: Partial<ApiClient> = {}): ApiClient {
+  return {
+    listSessions: vi.fn().mockResolvedValue([rootSession, childSession]),
+    getSession: vi.fn().mockImplementation((id: string) =>
+      Promise.resolve(id === "s2" ? childSession : rootSession),
+    ),
+    listMessages: vi.fn().mockResolvedValue(messages),
+    createSession: vi.fn().mockResolvedValue(childSession),
+    sendMessage: vi.fn().mockResolvedValue({
+      message: { ...messages[0], id: "m3", seq: 3, content: [{ type: "text", text: "筛选含硫添加剂" }] },
+      run_id: "r1",
+    }),
+    stopRun: vi.fn().mockResolvedValue({ cancelled: true }),
+    openEventStream: vi.fn().mockReturnValue(fakeSource()),
+    logout: vi.fn().mockResolvedValue(undefined),
+    ...overrides,
+  } as unknown as ApiClient;
+}
+
+describe("Workspace workbench", () => {
+  it("renders the three-column workbench with top bar, lineage, stream, composer and context panel", async () => {
+    const api = fakeApi();
+    render(<Workspace api={api} user={user} onLogout={vi.fn()} />);
+
+    const lineage = await screen.findByRole("complementary", { name: "会话脉络" });
+    const context = screen.getByRole("complementary", { name: "上下文面板" });
+    const center = screen.getByRole("main");
+
+    // Top bar
+    expect(screen.getByText("LISHEN")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "高镍三元电解液添加剂筛查" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "交接 → 配方筛查" })).toBeInTheDocument();
+    expect(screen.getByText("林工")).toBeInTheDocument();
+
+    // Lineage tree
+    expect(within(lineage).getByText("会话脉络")).toBeInTheDocument();
+    expect(within(lineage).getByText("NCM811 电解液配方筛查（PS 路线）")).toBeInTheDocument();
+    expect(within(lineage).getByText("下游会话")).toBeInTheDocument();
+
+    // Message stream
+    expect(within(center).getByText("用户指令")).toBeInTheDocument();
+    expect(within(center).getByText("找适合高镍三元电解液的成膜添加剂")).toBeInTheDocument();
+    expect(within(center).getByText("我先检索文献与专利。")).toBeInTheDocument();
+
+    // Context panel populated from available data
+    expect(within(context).getByText("分子筛查")).toBeInTheDocument();
+    expect(within(context).getByText("文献检索")).toBeInTheDocument();
+    expect(within(context).getByText("产物 1")).toBeInTheDocument();
+    expect(
+      within(context).getByText("→ 下游会话「NCM811 电解液配方筛查（PS 路线）」"),
+    ).toBeInTheDocument();
+
+    // Composer
+    expect(within(center).getByPlaceholderText("描述你的研发目标…")).toBeInTheDocument();
+    expect(within(center).getByRole("button", { name: "发送" })).toBeInTheDocument();
+  });
+
+  it("sends a message through the composer", async () => {
+    const api = fakeApi();
+    render(<Workspace api={api} user={user} onLogout={vi.fn()} />);
+    const input = await screen.findByPlaceholderText("描述你的研发目标…");
+    fireEvent.change(input, { target: { value: "筛选含硫添加剂" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    await waitFor(() =>
+      expect(api.sendMessage).toHaveBeenCalledWith("s1", "筛选含硫添加剂"),
+    );
+  });
+
+  it("switches sessions from the lineage tree", async () => {
+    const api = fakeApi();
+    render(<Workspace api={api} user={user} onLogout={vi.fn()} />);
+    const lineage = await screen.findByRole("complementary", { name: "会话脉络" });
+    fireEvent.click(
+      within(lineage).getByRole("button", { name: /NCM811 电解液配方筛查（PS 路线）/ }),
+    );
+    await waitFor(() => expect(api.listMessages).toHaveBeenCalledWith("s2"));
+    await waitFor(() =>
+      expect(
+        screen.getByRole("heading", { name: "NCM811 电解液配方筛查（PS 路线）" }),
+      ).toBeInTheDocument(),
+    );
+  });
+
+  it("never shows framework or AI terminology in the workbench", async () => {
+    const api = fakeApi();
+    render(<Workspace api={api} user={user} onLogout={vi.fn()} />);
+    await screen.findByRole("complementary", { name: "会话脉络" });
+    const text = document.body.textContent ?? "";
+    expect(text).not.toMatch(/Loop|LLM|MCP|Skill|Agent|HITL|auto_review|EvidenceCard|prompt/i);
+  });
+});
+
+describe("Workspace reconnect, stop and concurrency", () => {
+  it("restores a running session, reconnects from the last persisted event and resumes output", async () => {
+    let emit: ((event: SSEEvent) => void) | null = null;
+    const runningSession: Session = {
+      ...rootSession,
+      run_state: "running",
+      active_run_id: "r1",
+      last_event_id: "10-0",
+    };
+    const api = fakeApi({
+      getSession: vi.fn().mockResolvedValue(runningSession),
+      openEventStream: vi.fn().mockImplementation((_id, onEvent) => {
+        emit = onEvent;
+        return fakeSource();
+      }),
+    });
+    render(<Workspace api={api} user={user} onLogout={vi.fn()} />);
+
+    const input = await screen.findByPlaceholderText("助手正在处理…");
+    expect(input).toBeDisabled();
+    expect(api.openEventStream).toHaveBeenCalledWith("s1", expect.any(Function), "10-0");
+    expect(screen.getByRole("button", { name: "停止" })).toBeInTheDocument();
+
+    act(() => {
+      emit?.(sseEvent("message.delta", { run_id: "r1", delta: "继续" }, "11-0"));
+    });
+    expect(screen.getByText("继续")).toBeInTheDocument();
+
+    act(() => {
+      emit?.(
+        sseEvent(
+          "message.completed",
+          { run_id: "r1", content: [{ type: "text", text: "继续输出完成" }], status: "completed" },
+          "12-0",
+        ),
+      );
+      emit?.(
+        sseEvent(
+          "session.status",
+          { tenant_id: "t1", run_id: "r1", status: "idle" },
+          "13-0",
+        ),
+      );
+    });
+    expect(await screen.findByText("继续输出完成")).toBeInTheDocument();
+    expect(screen.getByPlaceholderText("描述你的研发目标…")).toBeEnabled();
+  });
+
+  it("replays from the beginning when a running session has no persisted cursor yet", async () => {
+    const api = fakeApi({
+      getSession: vi.fn().mockResolvedValue({ ...rootSession, run_state: "running", last_event_id: null }),
+    });
+    render(<Workspace api={api} user={user} onLogout={vi.fn()} />);
+    await screen.findByPlaceholderText("助手正在处理…");
+    expect(api.openEventStream).toHaveBeenCalledWith("s1", expect.any(Function), "0-0");
+  });
+
+  it("stops the active run and renders the cancelled partial message", async () => {
+    let emit: ((event: SSEEvent) => void) | null = null;
+    const api = fakeApi({
+      getSession: vi.fn().mockResolvedValue({ ...rootSession, run_state: "running", last_event_id: "10-0" }),
+      openEventStream: vi.fn().mockImplementation((_id, onEvent) => {
+        emit = onEvent;
+        return fakeSource();
+      }),
+    });
+    render(<Workspace api={api} user={user} onLogout={vi.fn()} />);
+    const stop = await screen.findByRole("button", { name: "停止" });
+    fireEvent.click(stop);
+    await waitFor(() => expect(api.stopRun).toHaveBeenCalledWith("s1"));
+
+    act(() => {
+      emit?.(
+        sseEvent(
+          "message.completed",
+          { run_id: "r1", content: [{ type: "text", text: "已输出的部分" }], status: "cancelled" },
+          "11-0",
+        ),
+      );
+      emit?.(sseEvent("session.status", { tenant_id: "t1", run_id: "r1", status: "idle" }, "12-0"));
+    });
+    expect(await screen.findByText("已输出的部分")).toBeInTheDocument();
+    expect(screen.getByText("已停止生成")).toBeInTheDocument();
+    expect(screen.getByPlaceholderText("描述你的研发目标…")).toBeEnabled();
+  });
+
+  it("restores an interrupted session and replays the pending confirmation", async () => {
+    let emit: ((event: SSEEvent) => void) | null = null;
+    const api = fakeApi({
+      getSession: vi.fn().mockResolvedValue({
+        ...rootSession,
+        run_state: "interrupted",
+        last_event_id: "10-0",
+      }),
+      openEventStream: vi.fn().mockImplementation((_id, onEvent) => {
+        emit = onEvent;
+        return fakeSource();
+      }),
+    });
+    render(<Workspace api={api} user={user} onLogout={vi.fn()} />);
+    expect(await screen.findByPlaceholderText("等待您确认后继续…")).toBeDisabled();
+    expect(api.openEventStream).toHaveBeenCalledWith("s1", expect.any(Function), "10-0");
+
+    act(() => {
+      emit?.(
+        sseEvent(
+          "interrupt.requested",
+          {
+            tenant_id: "t1",
+            run_id: "r1",
+            interrupt_id: "gate-1",
+            reviews: [
+              {
+                tool_call_id: "call-1",
+                tool_name: "search_compounds",
+                mcp_server: "compound",
+                input: { query: "成膜添加剂" },
+                reason: "批量检索需您确认",
+              },
+            ],
+          },
+          "11-0",
+        ),
+      );
+    });
+    expect(await screen.findByText("自动审核 · 需您确认")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "停止" })).not.toBeInTheDocument();
+  });
+
+  it("shows a conflict message when the server rejects a message because the session is busy", async () => {
+    const api = fakeApi({
+      sendMessage: vi.fn().mockRejectedValue(new ApiError(409, "CONFLICT", "session is running")),
+    });
+    render(<Workspace api={api} user={user} onLogout={vi.fn()} />);
+    const input = await screen.findByPlaceholderText("描述你的研发目标…");
+    fireEvent.change(input, { target: { value: "再发一条" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    expect(await screen.findByText("当前会话正在运行，请等待完成或先停止")).toBeInTheDocument();
+    expect(screen.getByPlaceholderText("描述你的研发目标…")).toHaveValue("再发一条");
+  });
+
+  it("returns to idle after an error event so the user can resend", async () => {
+    let emit: ((event: SSEEvent) => void) | null = null;
+    const api = fakeApi({
+      getSession: vi.fn().mockResolvedValue({ ...rootSession, run_state: "running", last_event_id: "10-0" }),
+      openEventStream: vi.fn().mockImplementation((_id, onEvent) => {
+        emit = onEvent;
+        return fakeSource();
+      }),
+    });
+    render(<Workspace api={api} user={user} onLogout={vi.fn()} />);
+    await screen.findByPlaceholderText("助手正在处理…");
+    act(() => {
+      emit?.(sseEvent("error", { run_id: "r1", code: "TIMEOUT", message: "回复生成超时，请重试" }, "11-0"));
+    });
+    expect(await screen.findByText("回复生成超时，请重试")).toBeInTheDocument();
+    expect(screen.getByPlaceholderText("描述你的研发目标…")).toBeEnabled();
+  });
+});

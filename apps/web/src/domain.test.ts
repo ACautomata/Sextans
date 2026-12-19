@@ -1,0 +1,168 @@
+import { describe, expect, it } from "vitest";
+import type { Message, Session } from "@sextans/api-client";
+import {
+  artifactKindLabel,
+  artifactStatusLabel,
+  buildLineage,
+  canHandoff,
+  capabilityLabel,
+  collectArtifactRefs,
+  formatRatio,
+  formulationRoleLabel,
+  collectCapabilities,
+  handoffTargetLabel,
+  processParamLabel,
+  queryLabel,
+  reviewDecisionLabel,
+  ruleCategoryLabel,
+  ruleSeverityLabel,
+  serviceLabel,
+  sessionStatusLabel,
+  stageLabel,
+} from "./domain";
+
+function session(overrides: Partial<Session>): Session {
+  return {
+    id: "s1",
+    tenant_id: "t1",
+    user_id: "u1",
+    stage: "molecule",
+    title: "会话",
+    status: "active",
+    depth: 0,
+    parent_session_id: null,
+    created_at: "2026-01-01T00:00:00Z",
+    updated_at: "2026-01-01T00:00:00Z",
+    last_message_at: null,
+    ...overrides,
+  };
+}
+
+function message(overrides: Partial<Message>): Message {
+  return {
+    id: "m1",
+    session_id: "s1",
+    seq: 1,
+    role: "assistant",
+    content: [{ type: "text", text: "内容" }],
+    artifact_refs: [],
+    skill_activations: [],
+    created_at: "2026-01-01T00:00:00Z",
+    ...overrides,
+  };
+}
+
+describe("domain labels", () => {
+  it("maps stages to Chinese business names", () => {
+    expect(stageLabel("molecule")).toBe("分子筛查");
+    expect(stageLabel("formulation")).toBe("配方筛查");
+    expect(stageLabel("material")).toBe("实验材料编写");
+    expect(stageLabel("unknown")).toBe("阶段");
+  });
+
+  it("maps formulation capabilities, roles, process params and rule categories", () => {
+    expect(capabilityLabel("formulation_rules")).toBe("配方规则校验");
+    expect(formulationRoleLabel("solvent")).toBe("溶剂");
+    expect(formulationRoleLabel("lithium_salt")).toBe("锂盐");
+    expect(formulationRoleLabel("unknown_role")).toBe("unknown_role");
+    expect(processParamLabel("temperature_c")).toBe("温度（℃）");
+    expect(processParamLabel("water_content_ppm")).toBe("水分（ppm）");
+    expect(ruleCategoryLabel("compatibility")).toBe("相容性");
+    expect(ruleCategoryLabel("safety")).toBe("安全");
+    expect(ruleCategoryLabel("cost")).toBe("成本");
+    expect(ruleCategoryLabel("regulatory")).toBe("法规");
+    expect(ruleSeverityLabel("error")).toBe("硬约束");
+    expect(ruleSeverityLabel("warning")).toBe("提示");
+    expect(formatRatio(0.3)).toBe("30%");
+    expect(formatRatio(0.045)).toBe("4.5%");
+  });
+
+  it("maps capabilities to Chinese business names and hides raw ids", () => {
+    expect(capabilityLabel("molecule-screening")).toBe("分子筛查");
+    expect(capabilityLabel("literature-evidence")).toBe("文献检索");
+    expect(capabilityLabel("formulation-rules")).toBe("配方规则校验");
+    expect(capabilityLabel("experiment-writing")).toBe("实验材料撰写");
+    expect(capabilityLabel("experiment-templates")).toBe("实验模板");
+    expect(capabilityLabel("some-raw-id")).toBe("领域能力");
+  });
+
+  it("maps services and queries to Chinese business names", () => {
+    expect(serviceLabel("knowledge")).toBe("知识库");
+    expect(serviceLabel("compound-library")).toBe("化合物库");
+    expect(serviceLabel("compound")).toBe("化合物库");
+    expect(serviceLabel("molecule-properties")).toBe("物性数据库");
+    expect(serviceLabel("formulation-rules")).toBe("配方规则库");
+    expect(serviceLabel("experiment-templates")).toBe("实验模板库");
+    expect(serviceLabel("raw-service")).toBe("领域服务");
+    expect(queryLabel("search_knowledge")).toBe("知识库检索");
+    expect(queryLabel("search_compounds")).toBe("化合物检索");
+    expect(queryLabel("raw_query")).toBe("领域查询");
+  });
+
+  it("maps statuses and review decisions", () => {
+    expect(sessionStatusLabel("active")).toBe("进行中");
+    expect(sessionStatusLabel("archived")).toBe("已归档");
+    expect(artifactKindLabel("molecule_candidates")).toBe("候选分子");
+    expect(artifactKindLabel("formulation_candidates")).toBe("候选配方");
+    expect(artifactKindLabel("experiment_plan")).toBe("实验方案");
+    expect(artifactStatusLabel("pending_review")).toBe("待确认");
+    expect(artifactStatusLabel("approved")).toBe("已确认");
+    expect(artifactStatusLabel("rejected")).toBe("已拒绝");
+    expect(reviewDecisionLabel("allow")).toBe("放行");
+    expect(reviewDecisionLabel("escalate")).toBe("需您确认");
+    expect(reviewDecisionLabel("deny")).toBe("拒绝");
+  });
+});
+
+describe("handoff rules", () => {
+  it("allows handoff only from an active, non-final stage below max depth", () => {
+    expect(canHandoff(session({ stage: "molecule", depth: 0 }))).toBe(true);
+    expect(canHandoff(session({ stage: "formulation", depth: 1 }))).toBe(true);
+    expect(canHandoff(session({ stage: "material", depth: 2 }))).toBe(false);
+    expect(canHandoff(session({ stage: "molecule", status: "archived" }))).toBe(false);
+    expect(canHandoff(session({ stage: "molecule", depth: 2 }))).toBe(false);
+    expect(canHandoff(null)).toBe(false);
+  });
+
+  it("names the next stage for the handoff button", () => {
+    expect(handoffTargetLabel(session({ stage: "molecule" }))).toBe("配方筛查");
+    expect(handoffTargetLabel(session({ stage: "formulation" }))).toBe("实验材料编写");
+    expect(handoffTargetLabel(session({ stage: "material" }))).toBeNull();
+  });
+});
+
+describe("lineage and context data", () => {
+  it("builds a tree from flat sessions including forks", () => {
+    const root = session({ id: "s1" });
+    const childA = session({ id: "s2", parent_session_id: "s1", stage: "formulation", depth: 1 });
+    const childB = session({
+      id: "s3",
+      parent_session_id: "s1",
+      stage: "formulation",
+      depth: 1,
+      status: "archived",
+    });
+    const grandchild = session({ id: "s4", parent_session_id: "s2", stage: "material", depth: 2 });
+    const tree = buildLineage([grandchild, childB, root, childA]);
+    expect(tree).toHaveLength(1);
+    expect(tree[0].session.id).toBe("s1");
+    expect(tree[0].children.map((n) => n.session.id)).toEqual(["s2", "s3"]);
+    expect(tree[0].children[0].children.map((n) => n.session.id)).toEqual(["s4"]);
+  });
+
+  it("treats sessions whose parent is missing as roots", () => {
+    const orphan = session({ id: "s9", parent_session_id: "missing", depth: 1 });
+    const tree = buildLineage([orphan]);
+    expect(tree.map((n) => n.session.id)).toEqual(["s9"]);
+  });
+
+  it("collects enabled capabilities and artifact refs from messages", () => {
+    const messages = [
+      message({ id: "m1", skill_activations: ["molecule-screening", { skill_id: "literature-evidence" }] }),
+      message({ id: "m2", skill_activations: [{ skill: "molecule-screening" }], artifact_refs: ["art-1"] }),
+      message({ id: "m3", artifact_refs: ["art-1", "art-2"] }),
+    ];
+    expect(collectCapabilities(messages)).toEqual(["molecule-screening", "literature-evidence"]);
+    expect(collectArtifactRefs(messages)).toEqual(["art-1", "art-2"]);
+  });
+});

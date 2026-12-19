@@ -1,0 +1,74 @@
+{
+  "$defs": {
+    "ReviewDecision": {
+      "enum": [
+        "allow",
+        "escalate",
+        "deny"
+      ],
+      "title": "ReviewDecision",
+      "type": "string"
+    },
+    "ToolCallStatus": {
+      "enum": [
+        "pending",
+        "success",
+        "error",
+        "timeout"
+      ],
+      "title": "ToolCallStatus",
+      "type": "string"
+    }
+  },
+  "properties": {
+    "duration_ms": {
+      "default": 0,
+      "title": "Duration Ms",
+      "type": "integer"
+    },
+    "error": {
+      "anyOf": [
+        {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Error"
+    },
+    "output": {
+      "default": null,
+      "title": "Output"
+    },
+    "review_result": {
+      "$ref": "#/$defs/ReviewDecision"
+    },
+    "status": {
+      "$ref": "#/$defs/ToolCallStatus"
+    },
+    "tenant_id": {
+      "title": "Tenant Id",
+      "type": "string"
+    },
+    "tool_call_id": {
+      "title": "Tool Call Id",
+      "type": "string"
+    },
+    "tool_name": {
+      "title": "Tool Name",
+      "type": "string"
+    }
+  },
+  "required": [
+    "tenant_id",
+    "tool_call_id",
+    "tool_name",
+    "status",
+    "review_result"
+  ],
+  "title": "ToolCallCompletedData",
+  "type": "object"
+}

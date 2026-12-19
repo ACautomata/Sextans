@@ -1,7 +1,8 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
+from typing import Any
 from uuid import UUID
 
 from sextans_common import Uuid7
@@ -9,6 +10,11 @@ from sextans_common import Uuid7
 STAGES = ("molecule", "formulation", "material")
 STATUSES = ("initializing", "initializing_failed", "active", "archived")
 MESSAGE_ROLES = ("user", "assistant", "tool", "system")
+MESSAGE_STATUSES = ("completed", "cancelled")
+RUN_STATES = ("idle", "running", "interrupted")
+REVIEW_MODES = ("auto", "manual")
+TOOL_CALL_STATUSES = ("pending", "success", "error", "timeout")
+REVIEW_RESULTS = ("allow", "escalate", "deny")
 
 
 class SessionError(Exception):
@@ -31,6 +37,18 @@ class SessionNotWritable(SessionError):
     pass
 
 
+class InterruptNotPending(SessionError):
+    pass
+
+
+class SessionBusy(SessionError):
+    """Raised when a session already has an active run or awaits confirmation."""
+
+    def __init__(self, run_state: str) -> None:
+        self.run_state = run_state
+        super().__init__(f"session is {run_state}")
+
+
 @dataclass(frozen=True)
 class Session:
     id: UUID
@@ -45,6 +63,15 @@ class Session:
     last_message_at: datetime | None = None
     parent_session_id: UUID | None = None
     handoff_id: UUID | None = None
+    review_mode: str = "auto"
+    run_state: str = "idle"
+    active_run_id: str | None = None
+    last_event_id: str | None = None
+    read_only: bool = False
+
+    def __post_init__(self) -> None:
+        if self.run_state not in RUN_STATES:
+            raise InvalidSessionInput(f"unknown run state: {self.run_state}")
 
     @classmethod
     def create(
@@ -69,11 +96,56 @@ class Session:
             depth=0,
             created_at=now,
             updated_at=now,
+            review_mode="auto",
+        )
+
+    @classmethod
+    def create_downstream(
+        cls,
+        *,
+        parent: Session,
+        handoff_id: UUID,
+        stage: str,
+        title: str | None,
+        now: datetime,
+    ) -> Session:
+        if stage not in STAGES:
+            raise InvalidSessionInput(f"unknown stage: {stage}")
+        depth = parent.depth + 1
+        if depth > 3:
+            raise InvalidSessionInput("maximum handoff depth exceeded")
+        clean_title = (title or "").strip() or "新会话"
+        return cls(
+            id=Uuid7.new(),
+            tenant_id=parent.tenant_id,
+            user_id=parent.user_id,
+            stage=stage,
+            title=clean_title,
+            status="initializing",
+            depth=depth,
+            created_at=now,
+            updated_at=now,
+            parent_session_id=parent.id,
+            handoff_id=handoff_id,
+            review_mode="auto",
         )
 
     @property
     def accepts_messages(self) -> bool:
-        return self.status == "active"
+        return self.status == "active" and not self.read_only
+
+    @property
+    def can_handoff(self) -> bool:
+        return self.status == "active" and self.depth < 2 and self.stage != "material"
+
+    @property
+    def is_busy(self) -> bool:
+        return self.run_state != "idle"
+
+    def archive(self, now: datetime) -> Session:
+        if self.status == "archived":
+            return self
+        return replace(self, status="archived", updated_at=now)
 
 
 @dataclass(frozen=True)
@@ -88,10 +160,13 @@ class Message:
     artifact_refs: list[str] | None = None
     skill_activations: list[dict] | None = None
     event_id: str | None = None
+    status: str = "completed"
 
     def __post_init__(self) -> None:
         if self.role not in MESSAGE_ROLES:
             raise InvalidSessionInput(f"unknown role: {self.role}")
+        if self.status not in MESSAGE_STATUSES:
+            raise InvalidSessionInput(f"unknown message status: {self.status}")
         if self.seq < 1:
             raise InvalidSessionInput("seq must be positive")
 
@@ -120,3 +195,28 @@ class Message:
     @staticmethod
     def text_of(blocks: list[dict]) -> str:
         return "".join(b.get("text", "") for b in blocks if b.get("type") == "text")
+
+
+@dataclass(frozen=True)
+class ToolCall:
+    id: UUID
+    tenant_id: UUID
+    session_id: UUID
+    tool_call_id: str
+    mcp_server: str
+    tool_name: str
+    input: dict[str, Any]
+    status: str
+    created_at: datetime
+    message_id: UUID | None = None
+    output: Any = None
+    error: dict[str, Any] | None = None
+    duration_ms: int | None = None
+    review_result: str | None = None
+    review_reason: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.status not in TOOL_CALL_STATUSES:
+            raise InvalidSessionInput(f"unknown tool call status: {self.status}")
+        if self.review_result is not None and self.review_result not in REVIEW_RESULTS:
+            raise InvalidSessionInput(f"unknown review result: {self.review_result}")

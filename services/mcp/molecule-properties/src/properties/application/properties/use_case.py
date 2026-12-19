@@ -1,0 +1,144 @@
+from __future__ import annotations
+
+from math import isfinite
+
+from sextans_contracts import (
+    SUPPORTED_PROPERTIES,
+    ArtifactCard,
+    ArtifactType,
+    ComputePropertiesOutput,
+    ExcludedCandidate,
+    MoleculeProperties,
+    RankCandidate,
+    RankCandidatesOutput,
+    RankCriteria,
+    RankedCandidate,
+)
+
+from properties.application.properties.model import (
+    InvalidPropertyRequest,
+    InvalidSmiles,
+    Molecule,
+)
+from properties.application.properties.ranking import CandidateRanker
+
+
+class ComputeProperties:
+    """Stateless use case: compute deterministic properties for a batch of SMILES."""
+
+    def execute(self, smiles: list[str], properties: list[str]) -> ComputePropertiesOutput:
+        if not smiles:
+            raise InvalidPropertyRequest("smiles 不能为空")
+        if len(smiles) > 200:
+            raise InvalidPropertyRequest("一次最多计算 200 个分子")
+        if not properties:
+            raise InvalidPropertyRequest("properties 不能为空")
+        requested = list(dict.fromkeys(properties))
+        unknown = [name for name in requested if name not in SUPPORTED_PROPERTIES]
+        if unknown:
+            raise InvalidPropertyRequest(f"不支持的性质：{'、'.join(unknown)}")
+        results: list[MoleculeProperties] = []
+        valid_count = 0
+        invalid_count = 0
+        for item in smiles:
+            try:
+                molecule = Molecule.parse(item)
+            except InvalidSmiles as exc:
+                invalid_count += 1
+                results.append(
+                    MoleculeProperties(smiles=item, valid=False, error=str(exc))
+                )
+                continue
+            valid_count += 1
+            results.append(
+                MoleculeProperties(
+                    smiles=item,
+                    valid=True,
+                    molecular_formula=molecule.molecular_formula(),
+                    molecular_weight=molecule.molecular_weight(),
+                    properties=molecule.properties(requested),
+                )
+            )
+        summary = f"共计算 {len(smiles)} 个分子，成功 {valid_count} 个，无效 {invalid_count} 个"
+        return ComputePropertiesOutput(
+            results=results,
+            valid_count=valid_count,
+            invalid_count=invalid_count,
+            summary=summary,
+        )
+
+
+class RankCandidates:
+    """Stateless use case: rank candidates by weighted criteria and build an artifact card."""
+
+    def execute(
+        self, candidates: list[RankCandidate], criteria: RankCriteria
+    ) -> RankCandidatesOutput:
+        if not candidates:
+            raise InvalidPropertyRequest("candidates 不能为空")
+        if len(candidates) > 200:
+            raise InvalidPropertyRequest("一次最多排序 200 个候选分子")
+        if not criteria.weights:
+            raise InvalidPropertyRequest("criteria.weights 不能为空")
+        for name, weight in criteria.weights.items():
+            if name not in SUPPORTED_PROPERTIES:
+                raise InvalidPropertyRequest(f"不支持的性质：{name}")
+            if not isfinite(float(weight)):
+                raise InvalidPropertyRequest(f"权重无效：{name}")
+        for name in criteria.ranges:
+            if name not in SUPPORTED_PROPERTIES:
+                raise InvalidPropertyRequest(f"不支持的性质：{name}")
+        outcome = CandidateRanker().rank(candidates, criteria)
+        summary = self._summary(outcome.ranked, outcome.excluded)
+        card = self._artifact_card(outcome.ranked, outcome.excluded, criteria, summary)
+        return RankCandidatesOutput(
+            ranked=outcome.ranked,
+            excluded=outcome.excluded,
+            criteria=criteria,
+            artifact_card=card,
+            summary=summary,
+        )
+
+    @staticmethod
+    def _summary(ranked: list[RankedCandidate], excluded: list[ExcludedCandidate]) -> str:
+        if not ranked:
+            if excluded:
+                return f"没有满足条件的候选分子，已排除 {len(excluded)} 个"
+            return "没有满足条件的候选分子"
+        top = "、".join(item.molecule_id for item in ranked[:3])
+        text = f"已按 {len(ranked)} 个候选分子排序，前列：{top}"
+        if excluded:
+            text += f"，排除 {len(excluded)} 个"
+        return text
+
+    @staticmethod
+    def _artifact_card(
+        ranked: list[RankedCandidate],
+        excluded: list[ExcludedCandidate],
+        criteria: RankCriteria,
+        summary: str,
+    ) -> ArtifactCard | None:
+        if not ranked:
+            return None
+        payload = {
+            "candidates": [
+                {
+                    "molecule_id": item.molecule_id,
+                    "name": item.name,
+                    "smiles": item.smiles,
+                    "properties": item.properties,
+                    "rank": item.rank,
+                    "score": item.score,
+                    "rationale": item.rationale,
+                }
+                for item in ranked
+            ],
+            "excluded": [item.model_dump(mode="json") for item in excluded],
+            "criteria": criteria.model_dump(mode="json"),
+        }
+        return ArtifactCard(
+            artifact_type=ArtifactType.MOLECULE_CANDIDATES,
+            title=f"候选分子（{len(ranked)} 个）",
+            summary=summary,
+            payload=payload,
+        )

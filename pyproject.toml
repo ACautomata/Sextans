@@ -4,13 +4,14 @@ version = "0.1.0"
 requires-python = ">=3.12,<3.14"
 
 [tool.uv.workspace]
-members = ["packages/contracts", "packages/common", "services/control-plane", "services/agent-runtime"]
+members = ["packages/contracts", "packages/common", "packages/llm-provider", "packages/evals", "services/control-plane", "services/agent-runtime", "services/mcp/compound-library", "services/mcp/molecule-properties", "services/mcp/knowledge", "services/mcp/formulation-rules", "services/mcp/experiment-templates"]
 
 [dependency-groups]
 dev = [
     "pytest>=8.3",
     "pytest-asyncio>=0.24",
     "pytest-django>=4.9",
+    "pytest-cov>=5",
     "ruff>=0.8",
     "httpx>=0.28",
 ]
@@ -18,8 +19,8 @@ dev = [
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
-testpaths = ["packages", "services"]
-pythonpath = ["packages/contracts/src", "packages/common/src", "services/control-plane", "services/agent-runtime"]
+testpaths = ["packages", "services", "deploy"]
+pythonpath = ["deploy", "packages/contracts/src", "packages/common/src", "packages/llm-provider/src", "packages/evals/src", "services/control-plane", "services/agent-runtime", "services/mcp/compound-library/src", "services/mcp/molecule-properties/src", "services/mcp/knowledge/src", "services/mcp/formulation-rules/src", "services/mcp/experiment-templates/src"]
 
 [tool.ruff]
 line-length = 100
@@ -28,3 +29,22 @@ extend-exclude = [".venv", "apps/web", "**/migrations"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.coverage.run]
+source = [
+    "services/agent-runtime/runtime_app",
+    "services/control-plane/application",
+    "packages/contracts/src/sextans_contracts",
+    "packages/llm-provider/src/sextans_llm_provider",
+    "packages/evals/src/sextans_evals",
+    "services/mcp/compound-library/src/compound/application",
+    "services/mcp/molecule-properties/src/properties/application",
+    "services/mcp/knowledge/src/knowledge/application",
+    "services/mcp/formulation-rules/src/formulation/application",
+    "services/mcp/experiment-templates/src/templates/application",
+]
+
+[tool.coverage.report]
+fail_under = 70
+show_missing = true
+skip_covered = true

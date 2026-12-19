@@ -1,8 +1,27 @@
 from __future__ import annotations
 
+import logging
+
+from application.artifact.model import (
+    ArtifactNotFound,
+    ExportNotFound,
+    InvalidArtifactInput,
+    UnsupportedArtifactType,
+)
+from application.audit.model import AuditForbidden
+from application.handoff.model import (
+    HandoffDraftUnavailable,
+    HandoffImmutable,
+    HandoffInitializationNotRetryable,
+    HandoffNotAllowed,
+    HandoffNotFound,
+    InvalidHandoffInput,
+)
 from application.identity.model import AccountLocked, InvalidCredentials
 from application.session.model import (
+    InterruptNotPending,
     InvalidSessionInput,
+    SessionBusy,
     SessionForbidden,
     SessionNotFound,
     SessionNotWritable,
@@ -14,6 +33,8 @@ from rest_framework.views import exception_handler
 from sextans_contracts import ErrorCode
 
 from adapter.runtime.client import RuntimeUnavailable
+
+logger = logging.getLogger(__name__)
 
 
 class ApiErrorResponse:
@@ -41,15 +62,51 @@ class ApiExceptionHandler:
             return ApiErrorResponse.build(
                 ErrorCode.NOT_FOUND, "session not found", status.HTTP_404_NOT_FOUND, request
             )
-        if isinstance(exc, SessionForbidden):
+        if isinstance(exc, (SessionForbidden, AuditForbidden)):
             return ApiErrorResponse.build(
                 ErrorCode.FORBIDDEN, "forbidden", status.HTTP_403_FORBIDDEN, request
             )
-        if isinstance(exc, SessionNotWritable):
+        if isinstance(exc, (SessionNotWritable, SessionBusy)):
             return ApiErrorResponse.build(
                 ErrorCode.CONFLICT, str(exc), status.HTTP_409_CONFLICT, request
             )
-        if isinstance(exc, InvalidSessionInput):
+        if isinstance(exc, InterruptNotPending):
+            return ApiErrorResponse.build(
+                ErrorCode.CONFLICT, "interrupt not pending", status.HTTP_409_CONFLICT, request
+            )
+        if isinstance(exc, ArtifactNotFound):
+            return ApiErrorResponse.build(
+                ErrorCode.NOT_FOUND, "artifact not found", status.HTTP_404_NOT_FOUND, request
+            )
+        if isinstance(exc, ExportNotFound):
+            return ApiErrorResponse.build(
+                ErrorCode.NOT_FOUND, "artifact export not found", status.HTTP_404_NOT_FOUND, request
+            )
+        if isinstance(exc, HandoffNotFound):
+            return ApiErrorResponse.build(
+                ErrorCode.NOT_FOUND, "handoff not found", status.HTTP_404_NOT_FOUND, request
+            )
+        if isinstance(
+            exc,
+            (
+                HandoffNotAllowed,
+                HandoffImmutable,
+                HandoffInitializationNotRetryable,
+                HandoffDraftUnavailable,
+            ),
+        ):
+            return ApiErrorResponse.build(
+                ErrorCode.CONFLICT, str(exc), status.HTTP_409_CONFLICT, request
+            )
+        if isinstance(
+            exc,
+            (
+                InvalidSessionInput,
+                InvalidArtifactInput,
+                UnsupportedArtifactType,
+                InvalidHandoffInput,
+            ),
+        ):
             return ApiErrorResponse.build(
                 ErrorCode.INVALID_INPUT, str(exc), status.HTTP_400_BAD_REQUEST, request
             )
@@ -62,7 +119,17 @@ class ApiExceptionHandler:
             )
         response = exception_handler(exc, context)
         if response is None:
-            return None
+            logger.error(
+                "unhandled API error request_id=%s",
+                getattr(request, "request_id", None),
+                exc_info=exc,
+            )
+            return ApiErrorResponse.build(
+                ErrorCode.INTERNAL,
+                "internal server error",
+                status.HTTP_500_INTERNAL_SERVER_ERROR,
+                request,
+            )
         if isinstance(exc, APIException):
             if response.status_code == 401:
                 code = ErrorCode.UNAUTHENTICATED

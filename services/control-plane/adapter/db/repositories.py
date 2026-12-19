@@ -3,16 +3,21 @@ from __future__ import annotations
 from datetime import datetime
 from uuid import UUID
 
+from application.audit.model import AuditEntry
 from application.identity.model import Tenant, User
-from application.session.model import Message, Session
+from application.session.model import Message, Session, SessionBusy, ToolCall
 from django.contrib.auth.hashers import check_password
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, connections, transaction
 from django.db.models import Max
 
 from adapter.db.identity.models import Tenant as TenantRow
 from adapter.db.identity.models import User as UserRow
+from adapter.db.identity.models import UserIdentity as UserIdentityRow
+from adapter.db.session.models import AuditLog as AuditLogRow
+from adapter.db.session.models import HandoffDocument as HandoffDocumentRow
 from adapter.db.session.models import Message as MessageRow
 from adapter.db.session.models import Session as SessionRow
+from adapter.db.session.models import ToolCall as ToolCallRow
 
 
 class DjangoUserRepository:
@@ -45,6 +50,29 @@ class DjangoUserRepository:
         row = UserRow.objects.using("default").filter(id=user_id).first()
         return self._user_from_row(row) if row else None
 
+    def find_by_email(self, email: str) -> User | None:
+        row = (
+            UserRow.objects.using("default")
+            .filter(email__iexact=email, is_active=True)
+            .order_by("created_at")
+            .first()
+        )
+        return self._user_from_row(row) if row else None
+
+    def find_by_external_identity(self, provider: str, subject: str) -> User | None:
+        identity = (
+            UserIdentityRow.objects.using("default")
+            .filter(provider=provider, subject=subject)
+            .select_related("user")
+            .first()
+        )
+        return self._user_from_row(identity.user) if identity else None
+
+    def link_external_identity(self, provider: str, subject: str, user_id: UUID) -> None:
+        UserIdentityRow.objects.using("default").get_or_create(
+            provider=provider, subject=subject, defaults={"user_id": user_id}
+        )
+
     def find_tenant(self, tenant_id: UUID) -> Tenant | None:
         row = TenantRow.objects.using("default").filter(id=tenant_id).first()
         return self._tenant_from_row(row) if row else None
@@ -70,7 +98,7 @@ class DjangoPasswordHasher:
 
 class DjangoSessionRepository:
     @staticmethod
-    def _session_from_row(row: SessionRow) -> Session:
+    def _session_from_row(row: SessionRow, read_only: bool = False) -> Session:
         return Session(
             id=row.id,
             tenant_id=row.tenant_id,
@@ -84,6 +112,45 @@ class DjangoSessionRepository:
             last_message_at=row.last_message_at,
             parent_session_id=row.parent_session_id,
             handoff_id=row.handoff_id,
+            review_mode=row.review_mode,
+            run_state=row.run_state,
+            active_run_id=row.active_run_id,
+            last_event_id=row.last_event_id,
+            read_only=read_only,
+        )
+
+    @staticmethod
+    def _confirmed_from_ids(tenant_id: UUID, session_ids: list[UUID]) -> set[UUID]:
+        if not session_ids:
+            return set()
+        return set(
+            HandoffDocumentRow.objects.using("session")
+            .filter(
+                tenant_id=tenant_id,
+                status="confirmed",
+                from_session_id__in=session_ids,
+            )
+            .values_list("from_session_id", flat=True)
+        )
+
+    @staticmethod
+    def _tool_call_from_row(row: ToolCallRow) -> ToolCall:
+        return ToolCall(
+            id=row.id,
+            tenant_id=row.tenant_id,
+            session_id=row.session_id,
+            tool_call_id=row.tool_call_id,
+            mcp_server=row.mcp_server,
+            tool_name=row.tool_name,
+            input=row.input or {},
+            status=row.status,
+            created_at=row.created_at,
+            message_id=row.message_id,
+            output=row.output,
+            error=row.error,
+            duration_ms=row.duration_ms,
+            review_result=row.review_result,
+            review_reason=row.review_reason,
         )
 
 
@@ -100,6 +167,7 @@ class DjangoSessionRepository:
             artifact_refs=[str(a) for a in (row.artifact_refs or [])],
             skill_activations=row.skill_activations or [],
             event_id=row.event_id,
+            status=row.status,
         )
 
     def add(self, session: Session) -> None:
@@ -112,6 +180,10 @@ class DjangoSessionRepository:
             parent_session_id=session.parent_session_id,
             handoff_id=session.handoff_id,
             status=session.status,
+            review_mode=session.review_mode,
+            run_state=session.run_state,
+            active_run_id=session.active_run_id,
+            last_event_id=session.last_event_id,
             depth=session.depth,
             created_at=session.created_at,
             updated_at=session.updated_at,
@@ -124,7 +196,10 @@ class DjangoSessionRepository:
             .filter(tenant_id=tenant_id, id=session_id)
             .first()
         )
-        return self._session_from_row(row) if row else None
+        if row is None:
+            return None
+        read_only = bool(self._confirmed_from_ids(tenant_id, [row.id]))
+        return self._session_from_row(row, read_only=read_only)
 
     def list_for_user(
         self, tenant_id: UUID, user_id: UUID, include_all: bool
@@ -132,11 +207,133 @@ class DjangoSessionRepository:
         qs = SessionRow.objects.using("session").filter(tenant_id=tenant_id)
         if not include_all:
             qs = qs.filter(user_id=user_id)
-        return [self._session_from_row(row) for row in qs.order_by("-updated_at")]
+        rows = list(qs.order_by("-updated_at"))
+        read_only_ids = self._confirmed_from_ids(tenant_id, [row.id for row in rows])
+        return [
+            self._session_from_row(row, read_only=row.id in read_only_ids) for row in rows
+        ]
+
+    def lineage_for_user(
+        self, tenant_id: UUID, user_id: UUID, include_all: bool
+    ) -> list[Session]:
+        """Return the session lineage tree via a recursive CTE, ordered parents first."""
+        owner_filter = "" if include_all else "AND user_id = %s"
+        params: list[object] = [tenant_id]
+        if not include_all:
+            params.append(user_id)
+        params.extend([tenant_id])
+        if not include_all:
+            params.append(user_id)
+        sql = f"""
+            WITH RECURSIVE tree AS (
+                SELECT id, 0 AS level, ARRAY[id::text] AS path
+                FROM session
+                WHERE tenant_id = %s AND parent_session_id IS NULL {owner_filter}
+                UNION ALL
+                SELECT s.id, tree.level + 1, tree.path || s.id::text
+                FROM session s
+                JOIN tree ON s.parent_session_id = tree.id
+                WHERE s.tenant_id = %s AND tree.level < 3 {owner_filter}
+            )
+            SELECT id FROM tree ORDER BY level, path
+        """
+        with connections["session"].cursor() as cursor:
+            cursor.execute(sql, params)
+            ordered_ids = [row[0] for row in cursor.fetchall()]
+        if not ordered_ids:
+            return []
+        rows = {
+            row.id: row
+            for row in SessionRow.objects.using("session").filter(
+                tenant_id=tenant_id, id__in=ordered_ids
+            )
+        }
+        read_only_ids = self._confirmed_from_ids(tenant_id, ordered_ids)
+        return [
+            self._session_from_row(rows[session_id], read_only=session_id in read_only_ids)
+            for session_id in ordered_ids
+            if session_id in rows
+        ]
+
+    def set_status(
+        self, tenant_id: UUID, session_id: UUID, status: str, now: datetime
+    ) -> Session | None:
+        SessionRow.objects.using("session").filter(
+            tenant_id=tenant_id, id=session_id
+        ).update(status=status, updated_at=now)
+        return self.get(tenant_id, session_id)
+
+    def archive(self, tenant_id: UUID, session_id: UUID, now: datetime) -> Session:
+        with transaction.atomic(using="session"):
+            row = (
+                SessionRow.objects.using("session")
+                .select_for_update()
+                .get(tenant_id=tenant_id, id=session_id)
+            )
+            row.status = "archived"
+            row.updated_at = now
+            row.save(using="session", update_fields=["status", "updated_at"])
+        return self._session_from_row(row)
 
     def _find_by_event_id(self, event_id: str) -> Message | None:
         row = MessageRow.objects.using("session").filter(event_id=event_id).first()
         return self._message_from_row(row) if row else None
+
+    def claim_run(
+        self,
+        tenant_id: UUID,
+        session_id: UUID,
+        now: datetime,
+        from_states: tuple[str, ...] = ("idle",),
+    ) -> Session:
+        with transaction.atomic(using="session"):
+            updated = (
+                SessionRow.objects.using("session")
+                .filter(tenant_id=tenant_id, id=session_id, run_state__in=from_states)
+                .update(run_state="running", updated_at=now)
+            )
+            row = (
+                SessionRow.objects.using("session")
+                .filter(tenant_id=tenant_id, id=session_id)
+                .first()
+            )
+            if row is None:
+                raise SessionBusy("missing")
+            if not updated:
+                raise SessionBusy(row.run_state)
+        return self._session_from_row(row)
+
+    def set_active_run(
+        self, tenant_id: UUID, session_id: UUID, run_id: str, now: datetime
+    ) -> Session:
+        SessionRow.objects.using("session").filter(
+            tenant_id=tenant_id, id=session_id
+        ).update(active_run_id=run_id, updated_at=now)
+        row = SessionRow.objects.using("session").get(tenant_id=tenant_id, id=session_id)
+        return self._session_from_row(row)
+
+    def release_run(self, tenant_id: UUID, session_id: UUID, now: datetime) -> Session:
+        SessionRow.objects.using("session").filter(
+            tenant_id=tenant_id, id=session_id
+        ).update(run_state="idle", active_run_id=None, updated_at=now)
+        row = SessionRow.objects.using("session").get(tenant_id=tenant_id, id=session_id)
+        return self._session_from_row(row)
+
+    def set_run_state(
+        self, tenant_id: UUID, session_id: UUID, run_state: str, now: datetime
+    ) -> Session | None:
+        updates: dict = {"run_state": run_state, "updated_at": now}
+        if run_state == "idle":
+            updates["active_run_id"] = None
+        SessionRow.objects.using("session").filter(
+            tenant_id=tenant_id, id=session_id
+        ).update(**updates)
+        row = (
+            SessionRow.objects.using("session")
+            .filter(tenant_id=tenant_id, id=session_id)
+            .first()
+        )
+        return self._session_from_row(row) if row else None
 
     def append_message(
         self,
@@ -147,6 +344,9 @@ class DjangoSessionRepository:
         content: list[dict],
         now: datetime,
         event_id: str | None = None,
+        status: str = "completed",
+        stream_id: str | None = None,
+        skill_activations: list[dict] | None = None,
     ) -> Message:
         if event_id is not None:
             existing = self._find_by_event_id(event_id)
@@ -173,10 +373,16 @@ class DjangoSessionRepository:
                     content=content,
                     created_at=now,
                     event_id=event_id,
+                    status=status,
+                    skill_activations=skill_activations or [],
                 )
                 session_row.last_message_at = now
                 session_row.updated_at = now
-                session_row.save(using="session", update_fields=["last_message_at", "updated_at"])
+                update_fields = ["last_message_at", "updated_at"]
+                if stream_id is not None:
+                    session_row.last_event_id = stream_id
+                    update_fields.append("last_event_id")
+                session_row.save(using="session", update_fields=update_fields)
         except IntegrityError:
             if event_id is None:
                 raise
@@ -193,3 +399,199 @@ class DjangoSessionRepository:
             .order_by("seq")
         )
         return [self._message_from_row(row) for row in rows]
+
+
+    def set_review_mode(
+        self, tenant_id: UUID, session_id: UUID, mode: str, now: datetime
+    ) -> Session:
+        with transaction.atomic(using="session"):
+            row = (
+                SessionRow.objects.using("session")
+                .select_for_update()
+                .get(tenant_id=tenant_id, id=session_id)
+            )
+            row.review_mode = mode
+            row.updated_at = now
+            row.save(using="session", update_fields=["review_mode", "updated_at"])
+        return self._session_from_row(row)
+
+    def record_tool_call_review(
+        self,
+        *,
+        tenant_id: UUID,
+        session_id: UUID,
+        tool_call_id: str,
+        tool_name: str,
+        mcp_server: str,
+        input: dict,
+        decision: str,
+        reason: str,
+        now: datetime,
+    ) -> ToolCall:
+        denied = decision == "deny"
+        row, _created = ToolCallRow.objects.using("session").update_or_create(
+            session_id=session_id,
+            tool_call_id=tool_call_id,
+            defaults={
+                "tenant_id": tenant_id,
+                "tool_name": tool_name,
+                "mcp_server": mcp_server,
+                "input": input,
+                "review_result": decision,
+                "review_reason": reason,
+                "status": "error" if denied else "pending",
+                "error": {"code": "REVIEW_DENIED", "message": reason} if denied else None,
+            },
+            create_defaults={
+                "tenant_id": tenant_id,
+                "tool_name": tool_name,
+                "mcp_server": mcp_server,
+                "input": input,
+                "review_result": decision,
+                "review_reason": reason,
+                "status": "error" if denied else "pending",
+                "error": {"code": "REVIEW_DENIED", "message": reason} if denied else None,
+                "created_at": now,
+            },
+        )
+        return self._tool_call_from_row(row)
+
+    def record_tool_call_started(
+        self,
+        *,
+        tenant_id: UUID,
+        session_id: UUID,
+        tool_call_id: str,
+        tool_name: str,
+        mcp_server: str,
+        input: dict,
+        review_result: str,
+        now: datetime,
+    ) -> ToolCall:
+        row, _created = ToolCallRow.objects.using("session").update_or_create(
+            session_id=session_id,
+            tool_call_id=tool_call_id,
+            defaults={
+                "tenant_id": tenant_id,
+                "tool_name": tool_name,
+                "mcp_server": mcp_server,
+                "input": input,
+                "review_result": review_result,
+                "status": "pending",
+            },
+            create_defaults={
+                "tenant_id": tenant_id,
+                "tool_name": tool_name,
+                "mcp_server": mcp_server,
+                "input": input,
+                "review_result": review_result,
+                "status": "pending",
+                "created_at": now,
+            },
+        )
+        return self._tool_call_from_row(row)
+
+    def record_tool_call_completed(
+        self,
+        *,
+        tenant_id: UUID,
+        session_id: UUID,
+        tool_call_id: str,
+        tool_name: str,
+        status: str,
+        output: object,
+        error: dict | None,
+        duration_ms: int,
+        review_result: str,
+        now: datetime,
+    ) -> ToolCall:
+        row, _created = ToolCallRow.objects.using("session").update_or_create(
+            session_id=session_id,
+            tool_call_id=tool_call_id,
+            defaults={
+                "tenant_id": tenant_id,
+                "tool_name": tool_name,
+                "status": status,
+                "output": output,
+                "error": error,
+                "duration_ms": duration_ms,
+                "review_result": review_result,
+            },
+            create_defaults={
+                "tenant_id": tenant_id,
+                "tool_name": tool_name,
+                "mcp_server": "unknown",
+                "input": {},
+                "status": status,
+                "output": output,
+                "error": error,
+                "duration_ms": duration_ms,
+                "review_result": review_result,
+                "created_at": now,
+            },
+        )
+        return self._tool_call_from_row(row)
+
+
+class DjangoAuditRepository:
+    @staticmethod
+    def _entry_from_row(row: AuditLogRow) -> AuditEntry:
+        return AuditEntry(
+            id=row.id,
+            tenant_id=row.tenant_id,
+            actor_id=row.actor_id,
+            action=row.action,
+            outcome=row.outcome,
+            resource_type=row.resource_type,
+            resource_id=row.resource_id,
+            request_id=row.request_id,
+            ip=row.ip,
+            user_agent=row.user_agent,
+            detail=row.detail or {},
+            created_at=row.created_at,
+        )
+
+    def append(self, entry: AuditEntry) -> None:
+        AuditLogRow.objects.using("session").create(
+            id=entry.id,
+            tenant_id=entry.tenant_id,
+            actor_id=entry.actor_id,
+            action=entry.action,
+            outcome=entry.outcome,
+            resource_type=entry.resource_type,
+            resource_id=entry.resource_id,
+            request_id=entry.request_id,
+            ip=entry.ip,
+            user_agent=entry.user_agent,
+            detail=entry.detail,
+            created_at=entry.created_at,
+        )
+
+    def list_for_tenant(
+        self,
+        tenant_id: UUID,
+        *,
+        action: str | None = None,
+        resource_type: str | None = None,
+        resource_id: UUID | None = None,
+        outcome: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> list[AuditEntry]:
+        qs = AuditLogRow.objects.using("session").filter(tenant_id=tenant_id)
+        if action is not None:
+            qs = qs.filter(action=action)
+        if resource_type is not None:
+            qs = qs.filter(resource_type=resource_type)
+        if resource_id is not None:
+            qs = qs.filter(resource_id=resource_id)
+        if outcome is not None:
+            qs = qs.filter(outcome=outcome)
+        rows = qs.order_by("-created_at", "-id")[offset : offset + limit]
+        return [self._entry_from_row(row) for row in rows]
+
+    def purge_before(self, cutoff: datetime) -> int:
+        with connections["session"].cursor() as cursor:
+            cursor.execute("SELECT purge_audit_logs_before(%s)", [cutoff])
+            row = cursor.fetchone()
+        return int(row[0]) if row else 0

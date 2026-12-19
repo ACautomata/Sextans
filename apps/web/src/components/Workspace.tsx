@@ -1,26 +1,96 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ApiClient, ApiError, type Message, type Session, type User } from "@sextans/api-client";
-import { applyStreamEvent, emptyStreamState, messageText, type StreamState } from "../stream";
+import {
+  ApiClient,
+  ApiError,
+  type Artifact,
+  type ArtifactAction,
+  type ExportFormat,
+  type HandoffContext,
+  type HandoffDocument,
+  type HandoffEdits,
+  type HandoffList,
+  type InterruptAction,
+  type Message,
+  type Session,
+  type User,
+} from "@sextans/api-client";
+import { collectCapabilities, flattenLineage, isSessionReadOnly } from "../domain";
+import { applyStreamEvent, emptyStreamState, type StreamState } from "../stream";
+import { Composer } from "./Composer";
+import { ContextPanel } from "./ContextPanel";
+import { HandoffDialog } from "./HandoffDialog";
+import { HandoffPreviewDialog } from "./HandoffPreviewDialog";
+import { LineagePane } from "./LineagePane";
+import { MessageStream } from "./MessageStream";
+import { TopBar } from "./TopBar";
 
-const STAGE_LABELS: Record<string, string> = {
-  molecule: "分子筛查",
-  formulation: "配方筛查",
-  material: "实验材料编写",
-};
+function newIdempotencyKey(): string {
+  if (typeof crypto !== "undefined" && "randomUUID" in crypto) {
+    return crypto.randomUUID();
+  }
+  return `idem-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+}
 
-export function Workspace({ api, user, onLogout }: { api: ApiClient; user: User; onLogout: () => void }) {
+export function Workspace({
+  api,
+  user,
+  onLogout,
+}: {
+  api: ApiClient;
+  user: User;
+  onLogout: () => void;
+}) {
   const [sessions, setSessions] = useState<Session[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [stream, setStream] = useState<StreamState>(emptyStreamState);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
+  const [resolving, setResolving] = useState(false);
+  const [stopping, setStopping] = useState(false);
+  const [decidingId, setDecidingId] = useState<string | null>(null);
+  const [exporting, setExporting] = useState<{
+    artifactId: string;
+    format: ExportFormat;
+  } | null>(null);
+  const [exportError, setExportError] = useState<{
+    artifactId: string;
+    message: string;
+  } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [handoffs, setHandoffs] = useState<HandoffList | null>(null);
+  const [handoffContext, setHandoffContext] = useState<HandoffContext | null>(null);
+  const [handoffStage, setHandoffStage] = useState<"instruction" | "preview" | null>(null);
+  const [handoffDraft, setHandoffDraft] = useState<HandoffDocument | null>(null);
+  const [handoffBusy, setHandoffBusy] = useState(false);
+  const [handoffError, setHandoffError] = useState<string | null>(null);
+  const [retrying, setRetrying] = useState(false);
   const sourceRef = useRef<EventSource | null>(null);
+
+  const activeSession = sessions.find((session) => session.id === activeId) ?? null;
+  const readOnly = isSessionReadOnly(activeSession);
+  const sessionActive = activeSession?.status === "active";
+  const composerDisabled = readOnly || !sessionActive;
+  const readOnlyReason = readOnly
+    ? activeSession?.status === "archived"
+      ? "归档会话只读"
+      : "上级会话只读"
+    : "会话初始化中";
+  const running = stream.runState === "running";
+  const interrupted = stream.runState === "interrupted";
+  const busy = running || interrupted;
 
   const closeStream = useCallback(() => {
     sourceRef.current?.close();
     sourceRef.current = null;
   }, []);
+
+  const loadSessions = useCallback(async (): Promise<Session[]> => {
+    if (typeof api.lineage === "function") {
+      const roots = await api.lineage();
+      return flattenLineage(roots);
+    }
+    return api.listSessions();
+  }, [api]);
 
   const selectSession = useCallback(
     async (sessionId: string) => {
@@ -28,16 +98,81 @@ export function Workspace({ api, user, onLogout }: { api: ApiClient; user: User;
       setActiveId(sessionId);
       setError(null);
       setStream(emptyStreamState);
+      setHandoffStage(null);
+      setHandoffDraft(null);
+      setHandoffError(null);
+      setExporting(null);
+      setExportError(null);
+      let session: Session;
+      let messages: Message[];
+      let artifacts: Artifact[];
+      let handoffList: HandoffList | null;
+      let context: HandoffContext | null;
       try {
-        const messages = await api.listMessages(sessionId);
-        setStream({ messages, streamingText: null, error: null });
+        const loadArtifacts =
+          typeof api.listArtifacts === "function"
+            ? api.listArtifacts(sessionId)
+            : Promise.resolve([] as Artifact[]);
+        const loadHandoffs =
+          typeof api.listHandoffs === "function"
+            ? api.listHandoffs(sessionId)
+            : Promise.resolve(null);
+        const loadContext =
+          typeof api.getHandoffContext === "function"
+            ? api.getHandoffContext(sessionId)
+            : Promise.resolve(null);
+        [session, messages, artifacts, handoffList, context] = await Promise.all([
+          api.getSession(sessionId),
+          api.listMessages(sessionId),
+          loadArtifacts,
+          loadHandoffs,
+          loadContext,
+        ]);
       } catch {
         setError("无法加载历史消息");
         return;
       }
-      const source = api.openEventStream(sessionId, (event) => {
-        setStream((current) => applyStreamEvent(current, event));
+      setSessions((current) =>
+        current.map((item) => (item.id === session.id ? session : item)),
+      );
+      setHandoffs(handoffList);
+      setHandoffContext(context);
+      const runState = session.run_state ?? "idle";
+      setStream({
+        ...emptyStreamState,
+        messages,
+        artifacts,
+        activeSkills: collectCapabilities(messages),
+        runState,
       });
+      const after =
+        session.last_event_id ??
+        (runState === "running" || runState === "interrupted" ? "0-0" : null);
+      const source = api.openEventStream(
+        sessionId,
+        (event) => {
+          setStream((current) => applyStreamEvent(current, event));
+          if (event.type === "session.status") {
+            const status = String(event.data.status ?? "");
+            if (status === "initializing_failed") {
+              setSessions((current) =>
+                current.map((item) =>
+                  item.id === sessionId ? { ...item, status: "initializing_failed" } : item,
+                ),
+              );
+            } else if (status === "running" || status === "idle" || status === "interrupted") {
+              setSessions((current) =>
+                current.map((item) =>
+                  item.id === sessionId && item.status === "initializing"
+                    ? { ...item, status: "active" }
+                    : item,
+                ),
+              );
+            }
+          }
+        },
+        after,
+      );
       source.onerror = () => {
         // EventSource reconnects automatically with Last-Event-ID.
       };
@@ -47,14 +182,13 @@ export function Workspace({ api, user, onLogout }: { api: ApiClient; user: User;
   );
 
   useEffect(() => {
-    api
-      .listSessions()
+    loadSessions()
       .then((list) => {
         setSessions(list);
         if (list.length > 0) void selectSession(list[0].id);
       })
       .catch(() => setError("无法加载会话列表"));
-  }, [api, selectSession]);
+  }, [loadSessions, selectSession]);
 
   useEffect(() => closeStream, [closeStream]);
 
@@ -69,10 +203,119 @@ export function Workspace({ api, user, onLogout }: { api: ApiClient; user: User;
     }
   }
 
-  async function sendMessage(event: React.FormEvent) {
-    event.preventDefault();
+  async function toggleReviewMode() {
+    if (!activeSession) return;
+    const next = activeSession.review_mode === "manual" ? "auto" : "manual";
+    setError(null);
+    try {
+      const updated = await api.setReviewMode(activeSession.id, next);
+      setSessions((current) =>
+        current.map((session) => (session.id === updated.id ? updated : session)),
+      );
+    } catch {
+      setError("切换审核模式失败");
+    }
+  }
+
+  async function resolveInterrupt(action: InterruptAction, args?: Record<string, unknown>) {
+    const pending = stream.pendingInterrupt;
+    if (!activeId || !pending || resolving) return;
+    setResolving(true);
+    setError(null);
+    try {
+      await api.resumeInterrupt(
+        activeId,
+        pending.interruptId,
+        args === undefined ? { action } : { action, args },
+        newIdempotencyKey(),
+      );
+      setStream((current) => ({ ...current, pendingInterrupt: null }));
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        setError("该确认已处理或已失效");
+      } else {
+        setError("提交确认失败，请重试");
+      }
+    } finally {
+      setResolving(false);
+    }
+  }
+
+  async function decideArtifact(
+    artifact: Artifact,
+    action: ArtifactAction,
+    payload?: Record<string, unknown>,
+  ) {
+    if (!activeId || decidingId) return;
+    setDecidingId(artifact.id);
+    setError(null);
+    try {
+      const updated = await api.decideArtifact(activeId, artifact.id, action, payload);
+      setStream((current) => ({
+        ...current,
+        artifacts: current.artifacts.map((item) =>
+          item.id === updated.id ? updated : item,
+        ),
+      }));
+    } catch {
+      setError("产物操作失败，请重试");
+    } finally {
+      setDecidingId(null);
+    }
+  }
+
+  function triggerDownload(blob: Blob, filename: string) {
+    if (typeof URL === "undefined" || typeof URL.createObjectURL !== "function") return;
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = filename;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    URL.revokeObjectURL(url);
+  }
+
+  async function exportArtifact(artifact: Artifact, format: ExportFormat) {
+    if (!activeId || exporting) return;
+    setExporting({ artifactId: artifact.id, format });
+    setExportError(null);
+    try {
+      const result = await api.exportArtifact(activeId, artifact.id, format);
+      setStream((current) => ({
+        ...current,
+        artifacts: current.artifacts.map((item) =>
+          item.id === result.artifact.id ? result.artifact : item,
+        ),
+      }));
+      const download = await api.downloadArtifact(activeId, artifact.id, format);
+      triggerDownload(download.blob, download.filename);
+    } catch (err) {
+      setExportError({
+        artifactId: artifact.id,
+        message: err instanceof ApiError ? err.message : "导出失败，请重试",
+      });
+    } finally {
+      setExporting(null);
+    }
+  }
+
+  async function stopRun() {
+    if (!activeId || stopping) return;
+    setStopping(true);
+    setError(null);
+    try {
+      await api.stopRun(activeId);
+    } catch {
+      setError("停止失败，请重试");
+    } finally {
+      setStopping(false);
+    }
+  }
+
+  async function sendMessage() {
     const text = input.trim();
-    if (!activeId || !text || sending) return;
+    if (!activeId || !text || sending || readOnly || !sessionActive || busy) return;
     setSending(true);
     setError(null);
     const tempId = `temp-${Date.now()}`;
@@ -95,14 +338,90 @@ export function Workspace({ api, user, onLogout }: { api: ApiClient; user: User;
         messages: current.messages.map((m) => (m.id === tempId ? message : m)),
       }));
     } catch (err) {
+      const message =
+        err instanceof ApiError && err.status === 409
+          ? "当前会话正在运行，请等待完成或先停止"
+          : err instanceof ApiError
+            ? err.message
+            : "发送失败";
       setStream((current) => ({
         ...current,
         messages: current.messages.filter((m) => m.id !== tempId),
-        error: err instanceof ApiError ? err.message : "发送失败",
+        error: message,
       }));
       setInput(text);
     } finally {
       setSending(false);
+    }
+  }
+
+  function openHandoff() {
+    if (!activeSession) return;
+    setHandoffError(null);
+    setHandoffDraft(null);
+    setHandoffStage("instruction");
+  }
+
+  async function generateHandoffDraft(instruction: string) {
+    if (!activeId || handoffBusy) return;
+    setHandoffBusy(true);
+    setHandoffError(null);
+    try {
+      const draft = await api.createHandoffDraft(activeId, instruction);
+      setHandoffDraft(draft);
+      setHandoffStage("preview");
+    } catch (err) {
+      setHandoffError(
+        err instanceof ApiError ? err.message : "生成交接文档失败，请重试",
+      );
+    } finally {
+      setHandoffBusy(false);
+    }
+  }
+
+  async function confirmHandoff(edits: HandoffEdits) {
+    if (!activeId || !handoffDraft || handoffBusy) return;
+    setHandoffBusy(true);
+    setHandoffError(null);
+    try {
+      const { session } = await api.confirmHandoff(
+        activeId,
+        handoffDraft.handoff_id,
+        edits,
+        newIdempotencyKey(),
+      );
+      setHandoffStage(null);
+      setHandoffDraft(null);
+      try {
+        const list = await loadSessions();
+        setSessions(list);
+      } catch {
+        setSessions((current) => [...current, session]);
+      }
+      await selectSession(session.id);
+    } catch (err) {
+      setHandoffError(
+        err instanceof ApiError ? err.message : "交接确认失败，请留在当前会话重试",
+      );
+    } finally {
+      setHandoffBusy(false);
+    }
+  }
+
+  async function retryInitialization() {
+    if (!activeId || retrying) return;
+    setRetrying(true);
+    setError(null);
+    try {
+      const updated = await api.retryHandoffInitialization(activeId);
+      setSessions((current) =>
+        current.map((session) => (session.id === updated.id ? updated : session)),
+      );
+      await selectSession(updated.id);
+    } catch {
+      setError("重试初始化失败，请稍后再试");
+    } finally {
+      setRetrying(false);
     }
   }
 
@@ -115,73 +434,122 @@ export function Workspace({ api, user, onLogout }: { api: ApiClient; user: User;
     }
   }
 
-  return (
-    <div className="workspace">
-      <aside className="sidebar">
-        <header className="brand">
-          <strong>电池化工智能工作台</strong>
-          <span className="muted">{user.display_name ?? user.username}</span>
-        </header>
-        <button className="primary" onClick={createSession}>
-          新建会话
-        </button>
-        <ul className="session-list">
-          {sessions.map((session) => (
-            <li key={session.id}>
-              <button
-                className={session.id === activeId ? "session-item active" : "session-item"}
-                onClick={() => selectSession(session.id)}
-              >
-                <span>{session.title ?? "新会话"}</span>
-                <small>{STAGE_LABELS[session.stage] ?? session.stage}</small>
-              </button>
-            </li>
-          ))}
-        </ul>
-        <button className="link" onClick={logout}>
-          退出登录
-        </button>
-      </aside>
+  const parentTitle = handoffContext?.handoff
+    ? sessions.find((session) => session.id === handoffContext.handoff?.from_session_id)
+        ?.title ?? "上级会话"
+    : "上级会话";
 
-      <main className="conversation">
-        {!activeId && <p className="empty">请选择或新建一个会话开始对话</p>}
-        {activeId && (
-          <>
-            <section className="messages">
-              {stream.messages.map((message) => (
-                <article key={message.id} className={`message ${message.role}`}>
-                  <header>{message.role === "user" ? "我" : "助手"}</header>
-                  <p>{messageText(message)}</p>
-                </article>
-              ))}
-              {stream.streamingText !== null && (
-                <article className="message assistant streaming">
-                  <header>助手</header>
-                  <p>{stream.streamingText || "…"}</p>
-                </article>
+  return (
+    <div className="workbench">
+      <TopBar
+        session={activeSession}
+        user={user}
+        onHandoff={openHandoff}
+        onToggleReviewMode={toggleReviewMode}
+      />
+      <div className="workbench-body">
+        <LineagePane
+          sessions={sessions}
+          activeId={activeId}
+          onSelect={selectSession}
+          onCreate={createSession}
+          onLogout={logout}
+        />
+        <main className="workbench-center">
+          {!activeId ? (
+            <>
+              <p className="empty">请选择或新建一个会话开始对话</p>
+              {error && (
+                <p className="error" role="alert">
+                  {error}
+                </p>
               )}
-              {(stream.error || error) && <p className="error">{stream.error ?? error}</p>}
-            </section>
-            <form className="composer" onSubmit={sendMessage}>
-              <textarea
-                value={input}
-                onChange={(e) => setInput(e.target.value)}
-                placeholder="描述你的研发目标…"
-                rows={2}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.shiftKey) {
-                    e.preventDefault();
-                    e.currentTarget.form?.requestSubmit();
-                  }
-                }}
+            </>
+          ) : (
+            <>
+              {activeSession?.status === "initializing_failed" && (
+                <div className="init-failed" role="alert">
+                  <p>下游会话初始化失败，交接文档已保留。</p>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={retryInitialization}
+                    disabled={retrying}
+                  >
+                    {retrying ? "正在重试…" : "重试初始化"}
+                  </button>
+                </div>
+              )}
+              {activeSession?.status === "initializing" && (
+                <p className="init-note">正在初始化下游会话…</p>
+              )}
+              <MessageStream
+                messages={stream.messages}
+                streamingText={stream.streamingText}
+                error={stream.error ?? error}
+                reviews={stream.reviews}
+                pendingInterrupt={stream.pendingInterrupt}
+                onResolveInterrupt={resolveInterrupt}
+                resolving={resolving}
+                artifacts={stream.artifacts}
+                onDecideArtifact={decideArtifact}
+                decidingId={decidingId}
+                handoffDocument={handoffContext?.handoff ?? null}
+                handoffFromTitle={parentTitle}
+                referencedArtifacts={handoffContext?.artifacts ?? []}
+                onExportArtifact={exportArtifact}
+                exporting={exporting}
+                exportError={exportError}
               />
-              <button type="submit" disabled={sending || !input.trim()}>
-                发送
-              </button>
-            </form>
-          </>
-        )}
-      </main>
+              <Composer
+                value={input}
+                onChange={setInput}
+                onSubmit={sendMessage}
+                onStop={stopRun}
+                disabled={composerDisabled}
+                readOnlyReason={readOnlyReason}
+                sending={sending}
+                running={running && !composerDisabled}
+                interrupted={interrupted && !composerDisabled}
+                stopping={stopping}
+              />
+            </>
+          )}
+        </main>
+        <ContextPanel
+          session={activeSession}
+          sessions={sessions}
+          messages={stream.messages}
+          artifacts={stream.artifacts}
+          activeSkills={stream.activeSkills}
+          handoffs={handoffs}
+        />
+      </div>
+      {handoffStage === "instruction" && activeSession && (
+        <HandoffDialog
+          targetLabel={
+            activeSession.stage === "molecule"
+              ? "配方筛查"
+              : activeSession.stage === "formulation"
+                ? "实验材料编写"
+                : "下一阶段"
+          }
+          onGenerate={generateHandoffDraft}
+          onCancel={() => setHandoffStage(null)}
+          busy={handoffBusy}
+          error={handoffError}
+        />
+      )}
+      {handoffStage === "preview" && handoffDraft && (
+        <HandoffPreviewDialog
+          draft={handoffDraft}
+          artifacts={stream.artifacts}
+          onConfirm={confirmHandoff}
+          onCancel={() => setHandoffStage(null)}
+          busy={handoffBusy}
+          error={handoffError}
+        />
+      )}
     </div>
   );
 }

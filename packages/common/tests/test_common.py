@@ -18,6 +18,18 @@ def test_internal_token_roundtrip() -> None:
     assert payload["scope"] == "runtime:run"
 
 
+def test_internal_token_carries_optional_role_claim() -> None:
+    token = InternalToken.issue(
+        secret="s", tenant_id="t", user_id="u", request_id="r", scope="mcp:knowledge", role="admin"
+    )
+    payload = InternalToken.verify(token, secret="s", required_scope="mcp:knowledge")
+    assert payload["role"] == "admin"
+    plain = InternalToken.issue(
+        secret="s", tenant_id="t", user_id="u", request_id="r", scope="mcp:knowledge"
+    )
+    assert "role" not in InternalToken.verify(plain, secret="s")
+
+
 def test_internal_token_rejects_wrong_scope() -> None:
     token = InternalToken.issue(
         secret="s", tenant_id="t", user_id="u", request_id="r", scope="runtime:run"
@@ -28,3 +40,49 @@ def test_internal_token_rejects_wrong_scope() -> None:
 
 def test_session_event_stream_key() -> None:
     assert SessionEventStream.key("abc") == "session:abc:events"
+
+
+def test_redacting_filter_masks_credentials_and_personal_data() -> None:
+    import logging
+
+    from sextans_common import RedactingFilter
+
+    record = logging.LogRecord(
+        name="test",
+        level=logging.INFO,
+        pathname=__file__,
+        lineno=1,
+        msg=(
+            "login password=hunter2 Authorization: Bearer tok.abc.def "
+            "email=alice@example.com phone=13800138000"
+        ),
+        args=(),
+        exc_info=None,
+    )
+    assert RedactingFilter().filter(record) is True
+    message = record.getMessage()
+    assert "hunter2" not in message
+    assert "tok.abc.def" not in message
+    assert "alice@example.com" not in message
+    assert "13800138000" not in message
+    assert "password=[REDACTED]" in message
+    assert "a***@example.com" in message
+    assert "138****8000" in message
+
+
+def test_redacting_filter_keeps_plain_messages() -> None:
+    import logging
+
+    from sextans_common import RedactingFilter
+
+    record = logging.LogRecord(
+        name="test",
+        level=logging.INFO,
+        pathname=__file__,
+        lineno=1,
+        msg="request request_id=abc status=200 token_usage=12",
+        args=(),
+        exc_info=None,
+    )
+    RedactingFilter().filter(record)
+    assert record.getMessage() == "request request_id=abc status=200 token_usage=12"

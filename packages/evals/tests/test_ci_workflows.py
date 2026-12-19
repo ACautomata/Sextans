@@ -1,0 +1,178 @@
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+WORKFLOWS = REPO_ROOT / ".github" / "workflows"
+CI_WORKFLOW = WORKFLOWS / "ci.yml"
+NIGHTLY_WORKFLOW = WORKFLOWS / "nightly.yml"
+
+
+def load_workflow(path: Path) -> dict[str, Any]:
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert isinstance(data, dict)
+    return data
+
+
+def triggers(workflow: dict[str, Any]) -> dict[str, Any]:
+    # PyYAML parses the YAML 1.1 key `on` as boolean True.
+    value = workflow.get("on", workflow.get(True))
+    assert isinstance(value, dict)
+    return value
+
+
+def job_runs(job: dict[str, Any]) -> str:
+    return "\n".join(str(step.get("run", "")) for step in job.get("steps", []))
+
+
+def test_pr_gate_workflow_filters_by_path_and_runs_required_layers() -> None:
+    workflow = load_workflow(CI_WORKFLOW)
+    assert "pull_request" in triggers(workflow)
+    jobs = workflow["jobs"]
+    required = {
+        "changes",
+        "python-lint",
+        "contracts",
+        "control-plane-api",
+        "agent-runtime",
+        "mcp-services",
+        "evals",
+        "coverage",
+        "web",
+        "e2e-smoke",
+    }
+    assert required.issubset(jobs)
+
+    changes_steps = jobs["changes"]["steps"]
+    filter_steps = [
+        step for step in changes_steps if str(step.get("uses", "")).startswith("dorny/paths-filter")
+    ]
+    assert filter_steps, "PR gate must filter affected paths"
+    filters = filter_steps[0]["with"]["filters"]
+    for area in ("python", "contracts", "control_plane", "agent_runtime", "mcp", "evals", "web"):
+        assert f"{area}:" in filters
+    assert "services/control-plane/**" in filters
+    assert "services/agent-runtime/**" in filters
+    assert "services/mcp/**" in filters
+    assert "apps/web/**" in filters
+
+    for name in required - {"changes"}:
+        condition = str(jobs[name].get("if", ""))
+        assert "needs.changes.outputs." in condition, f"{name} must be path-filtered"
+
+    assert "ruff check" in job_runs(jobs["python-lint"])
+    assert "packages/contracts" in job_runs(jobs["contracts"])
+    assert "services/control-plane" in job_runs(jobs["control-plane-api"])
+    assert "services/agent-runtime" in job_runs(jobs["agent-runtime"])
+    assert "services/mcp" in job_runs(jobs["mcp-services"])
+    assert "sextans-evals validate" in job_runs(jobs["evals"])
+    assert "packages/evals" in job_runs(jobs["evals"])
+    assert {"postgres", "redis"}.issubset(jobs["control-plane-api"]["services"])
+
+    coverage_run = job_runs(jobs["coverage"])
+    assert "--cov" in coverage_run
+    assert "--cov-fail-under=70" in coverage_run
+
+    web_run = job_runs(jobs["web"])
+    for command in ("pnpm lint", "pnpm typecheck", "pnpm test", "pnpm build"):
+        assert command in web_run
+
+    smoke_run = job_runs(jobs["e2e-smoke"])
+    assert "playwright install" in smoke_run
+    assert "pnpm e2e:smoke" in smoke_run
+
+
+def test_nightly_workflow_runs_full_stack_full_e2e_and_evals() -> None:
+    workflow = load_workflow(NIGHTLY_WORKFLOW)
+    workflow_triggers = triggers(workflow)
+    assert "schedule" in workflow_triggers
+    assert "workflow_dispatch" in workflow_triggers
+    jobs = workflow["jobs"]
+    assert {"full-stack-integration", "e2e-full", "evals"}.issubset(jobs)
+
+    integration_run = job_runs(jobs["full-stack-integration"])
+    assert "docker compose up" in integration_run
+    assert "uv run pytest" in integration_run
+    assert "docker compose down" in integration_run
+
+    e2e_run = job_runs(jobs["e2e-full"])
+    assert "playwright install" in e2e_run
+    assert "pnpm e2e" in e2e_run
+
+    eval_job = jobs["evals"]
+    eval_run = job_runs(eval_job)
+    assert "sextans-evals run" in eval_run
+    assert "sextans-evals publish" in eval_run
+    uses = [str(step.get("uses", "")) for step in eval_job["steps"]]
+    assert any(item.startswith("actions/upload-artifact") for item in uses)
+    upload_steps = [
+        step
+        for step in eval_job["steps"]
+        if str(step.get("uses", "")).startswith("actions/upload-artifact")
+    ]
+    assert "evals/reports/" in str(upload_steps[0].get("with", {}).get("path", ""))
+
+
+def test_coverage_config_enforces_core_module_minimum() -> None:
+    pyproject = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    assert "[tool.coverage.run]" in pyproject
+    assert "[tool.coverage.report]" in pyproject
+    assert "fail_under = 70" in pyproject
+    for core in (
+        "services/agent-runtime/runtime_app",
+        "services/control-plane/application",
+        "packages/contracts/src/sextans_contracts",
+        "packages/llm-provider/src/sextans_llm_provider",
+        "packages/evals/src/sextans_evals",
+    ):
+        assert core in pyproject
+
+
+def test_eval_reports_and_playwright_artifacts_are_gitignored() -> None:
+    gitignore = (REPO_ROOT / ".gitignore").read_text(encoding="utf-8")
+    for entry in (
+        "evals/reports/",
+        "apps/web/playwright-report/",
+        "apps/web/test-results/",
+        ".coverage",
+        "htmlcov/",
+        "coverage.xml",
+    ):
+        assert entry in gitignore
+    reports_dir = REPO_ROOT / "evals" / "reports"
+    if reports_dir.exists():
+        committed = [
+            path
+            for path in reports_dir.rglob("*")
+            if path.is_file() and path.suffix in {".json", ".md"}
+        ]
+        assert committed == [], "eval reports must not be committed to git"
+
+
+def test_playwright_e2e_setup_and_smoke_subset_exist() -> None:
+    web = REPO_ROOT / "apps" / "web"
+    config = (web / "playwright.config.ts").read_text(encoding="utf-8")
+    assert "testMatch" in config and ".e2e.ts" in config
+    assert "mock-api.mjs" in config
+    assert (web / "e2e" / "mock-api.mjs").is_file()
+    smoke = (web / "e2e" / "key-path.e2e.ts").read_text(encoding="utf-8")
+    assert "@smoke" in smoke
+    for step in ("登录", "自动审核", "确认", "交接", "配方筛查", "只读"):
+        assert step in smoke
+    package_json = (web / "package.json").read_text(encoding="utf-8")
+    assert "@playwright/test" in package_json
+    assert "e2e:smoke" in package_json
+
+
+def test_justfile_and_readme_document_eval_and_ci_commands() -> None:
+    justfile = (REPO_ROOT / "justfile").read_text(encoding="utf-8")
+    for recipe in ("evals:", "evals-validate:", "evals-publish", "coverage:", "e2e:", "e2e-smoke:"):
+        assert recipe in justfile
+    readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+    assert "sextans-evals run" in readme
+    assert "sextans-evals publish" in readme
+    assert "pnpm e2e:smoke" in readme
+    assert "evals/reports/" in readme

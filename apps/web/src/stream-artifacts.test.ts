@@ -1,0 +1,115 @@
+import { describe, expect, it } from "vitest";
+import type { SSEEvent } from "@sextans/api-client";
+import { applyStreamEvent, emptyStreamState } from "./stream";
+
+function event(type: SSEEvent["type"], data: Record<string, unknown>, id = "1-0"): SSEEvent {
+  return {
+    schema_version: "1",
+    id,
+    type,
+    session_id: "s1",
+    data,
+    created_at: "2026-01-01T00:00:00Z",
+  };
+}
+
+function artifactData(artifactId = "art-1") {
+  return {
+    schema_version: "1",
+    tenant_id: "t1",
+    artifact_id: artifactId,
+    artifact_type: "molecule_candidates",
+    title: "候选分子（2 个）",
+    summary: "已按 2 个候选分子排序",
+    payload: {
+      candidates: [
+        { molecule_id: "M-002", name: "碳酸乙烯酯", rank: 1, rationale: "HOMO 能级 -7.1" },
+      ],
+    },
+    refs: [artifactId],
+    tool_call_id: "call-rank",
+  };
+}
+
+describe("artifact and skill events", () => {
+  it("starts with no artifacts and no active skills", () => {
+    expect(emptyStreamState.artifacts).toEqual([]);
+    expect(emptyStreamState.activeSkills).toEqual([]);
+  });
+
+  it("adds an artifact from artifact.created and upserts on replay", () => {
+    const state = applyStreamEvent(
+      emptyStreamState,
+      event("artifact.created", artifactData(), "1-0"),
+    );
+    expect(state.artifacts).toHaveLength(1);
+    expect(state.artifacts[0].id).toBe("art-1");
+    expect(state.artifacts[0].artifact_type).toBe("molecule_candidates");
+    expect(state.artifacts[0].status).toBe("pending_review");
+    expect(state.artifacts[0].title).toBe("候选分子（2 个）");
+    expect(state.artifacts[0].payload.candidates).toBeDefined();
+
+    const replayed = applyStreamEvent(
+      state,
+      event("artifact.created", artifactData(), "1-0"),
+    );
+    expect(replayed.artifacts).toHaveLength(1);
+  });
+
+  it("tracks skill.activated and skill.deactivated events", () => {
+    let state = applyStreamEvent(
+      emptyStreamState,
+      event(
+        "skill.activated",
+        {
+          schema_version: "1",
+          tenant_id: "t1",
+          skill_id: "formulation_screening",
+          name: "配方筛查",
+          action: "activated",
+          active_skills: ["molecule_screening", "formulation_screening"],
+        },
+        "1-0",
+      ),
+    );
+    expect(state.activeSkills).toEqual(["molecule_screening", "formulation_screening"]);
+
+    state = applyStreamEvent(
+      state,
+      event(
+        "skill.deactivated",
+        {
+          schema_version: "1",
+          tenant_id: "t1",
+          skill_id: "molecule_screening",
+          name: "分子筛查",
+          action: "deactivated",
+          active_skills: ["formulation_screening"],
+        },
+        "1-1",
+      ),
+    );
+    expect(state.activeSkills).toEqual(["formulation_screening"]);
+  });
+
+  it("falls back to adding or removing the single skill when active_skills is absent", () => {
+    let state = applyStreamEvent(
+      emptyStreamState,
+      event(
+        "skill.activated",
+        { tenant_id: "t1", skill_id: "literature_search", name: "文献检索", action: "activated" },
+        "1-0",
+      ),
+    );
+    expect(state.activeSkills).toEqual(["literature_search"]);
+    state = applyStreamEvent(
+      state,
+      event(
+        "skill.deactivated",
+        { tenant_id: "t1", skill_id: "literature_search", name: "文献检索", action: "deactivated" },
+        "1-1",
+      ),
+    );
+    expect(state.activeSkills).toEqual([]);
+  });
+});

@@ -1,0 +1,16 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "passage_id": {
+      "maxLength": 100,
+      "minLength": 1,
+      "title": "Passage Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "passage_id"
+  ],
+  "title": "FetchPassageInput",
+  "type": "object"
+}

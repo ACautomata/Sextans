@@ -1,0 +1,34 @@
+{
+  "$defs": {
+    "RunState": {
+      "enum": [
+        "idle",
+        "running",
+        "interrupted",
+        "initializing_failed"
+      ],
+      "title": "RunState",
+      "type": "string"
+    }
+  },
+  "properties": {
+    "run_id": {
+      "title": "Run Id",
+      "type": "string"
+    },
+    "status": {
+      "$ref": "#/$defs/RunState"
+    },
+    "tenant_id": {
+      "title": "Tenant Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "tenant_id",
+    "run_id",
+    "status"
+  ],
+  "title": "SessionStatusData",
+  "type": "object"
+}

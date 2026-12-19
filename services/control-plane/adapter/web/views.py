@@ -3,20 +3,48 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from uuid import UUID
 
-import redis
+from application.artifact.export import (
+    DownloadArtifactExport,
+    ExportArtifact,
+    ExportFormat,
+    PlanRendererRegistry,
+)
+from application.artifact.use_case import DecideArtifact, ListArtifacts
+from application.audit.model import AUDIT_OUTCOMES, AuditAction, AuditQuery
+from application.audit.use_case import ListAuditLogs
+from application.handoff.use_case import (
+    ConfirmHandoff,
+    CreateHandoffDraft,
+    GetHandoffContext,
+    ListHandoffs,
+    RetryHandoffInitialization,
+)
+from application.identity.oidc import (
+    CompleteOidcLogin,
+    OidcAccountNotLinked,
+    OidcProviderError,
+    OidcStateMismatch,
+    OidcTokenInvalid,
+    StartOidcLogin,
+)
 from application.identity.use_case import AuthenticateUser
 from application.session.use_case import (
+    ArchiveSession,
     CreateSession,
+    GetLineage,
     GetSession,
     ListMessages,
     ListSessions,
+    ResumeInterrupt,
     SendMessage,
+    SetReviewMode,
+    StopRun,
     StreamSessionEvents,
 )
-from django.conf import settings
-from django.db import connections
-from django.http import StreamingHttpResponse
+from django.http import HttpResponse, HttpResponseRedirect, StreamingHttpResponse
 from django.middleware.csrf import get_token, rotate_token
+from drf_spectacular.generators import SchemaGenerator
+from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import extend_schema
 from rest_framework import status
 from rest_framework.permissions import AllowAny, IsAuthenticated
@@ -24,44 +52,79 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 from sextans_contracts import ErrorCode
 
+from adapter.db.artifact_repository import DjangoArtifactRepository
+from adapter.db.handoff_repository import (
+    DjangoHandoffRepository,
+    DjangoOutboxRepository,
+)
 from adapter.db.repositories import (
+    DjangoAuditRepository,
     DjangoPasswordHasher,
     DjangoSessionRepository,
     DjangoUserRepository,
 )
 from adapter.events.redis_stream import RedisEventStreamReader
+from adapter.export.docx_renderer import DocxPlanRenderer
+from adapter.export.pdf_renderer import PdfPlanRenderer
+from adapter.identity.oidc_client import OidcClientFactory, OidcSettings
 from adapter.runtime.client import HttpAgentRuntimeGateway
+from adapter.storage.minio import MinioArtifactStore
+from adapter.web.audit import RequestAudit
 from adapter.web.auth import CsrfEnforcer
 from adapter.web.errors import ApiErrorResponse
+from adapter.web.health import ReadinessProbe
+from adapter.web.metrics import ControlPlaneMetrics
+from adapter.web.schemas import (
+    ArtifactDecisionRequestSerializer,
+    ArtifactEnvelopeSerializer,
+    ArtifactExportEnvelopeSerializer,
+    ArtifactExportRequestSerializer,
+    ArtifactsEnvelopeSerializer,
+    AuditEntriesEnvelopeSerializer,
+    AuthMeEnvelopeSerializer,
+    CancelledEnvelopeSerializer,
+    CreateSessionRequestSerializer,
+    ErrorResponseSerializer,
+    HandoffConfirmEnvelopeSerializer,
+    HandoffConfirmRequestSerializer,
+    HandoffContextEnvelopeSerializer,
+    HandoffDraftRequestSerializer,
+    HandoffEnvelopeSerializer,
+    HandoffsEnvelopeSerializer,
+    HealthSerializer,
+    InterruptResumeRequestSerializer,
+    LineageEnvelopeSerializer,
+    LoginEnvelopeSerializer,
+    LoginRequestSerializer,
+    MessageEnvelopeSerializer,
+    MessagesEnvelopeSerializer,
+    ReviewModeRequestSerializer,
+    RunIdEnvelopeSerializer,
+    SendMessageRequestSerializer,
+    SessionEnvelopeSerializer,
+    SessionsEnvelopeSerializer,
+)
 from adapter.web.serializers import ApiSerializer
 
 
 class HealthzView(APIView):
+    anonymous_allowed = True
     authentication_classes = []
     permission_classes = [AllowAny]
 
+    @extend_schema(responses=HealthSerializer)
     def get(self, request):
         return Response({"status": "ok"})
 
 
 class ReadyzView(APIView):
+    anonymous_allowed = True
     authentication_classes = []
     permission_classes = [AllowAny]
 
+    @extend_schema(responses=HealthSerializer)
     def get(self, request):
-        checks = {}
-        try:
-            for alias in ("default", "session"):
-                with connections[alias].cursor() as cursor:
-                    cursor.execute("SELECT 1")
-            checks["postgres"] = "ok"
-        except Exception:
-            checks["postgres"] = "error"
-        try:
-            redis.Redis.from_url(settings.REDIS_URL, socket_timeout=2).ping()
-            checks["redis"] = "ok"
-        except Exception:
-            checks["redis"] = "error"
+        checks = ReadinessProbe.checks()
         healthy = all(v == "ok" for v in checks.values())
         return Response(
             {"status": "ok" if healthy else "degraded", "checks": checks},
@@ -69,10 +132,23 @@ class ReadyzView(APIView):
         )
 
 
-class AuthMeView(APIView):
+class MetricsView(APIView):
+    anonymous_allowed = True
     authentication_classes = []
     permission_classes = [AllowAny]
 
+    @extend_schema(responses={(200, "text/plain"): OpenApiTypes.STR})
+    def get(self, request):
+        metrics = ControlPlaneMetrics.service()
+        return HttpResponse(metrics.render(), content_type=metrics.content_type)
+
+
+class AuthMeView(APIView):
+    anonymous_allowed = True
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    @extend_schema(responses=AuthMeEnvelopeSerializer)
     def get(self, request):
         get_token(request)  # ensure csrftoken cookie is set for the SPA
         user = getattr(request._request, "user", None)
@@ -80,9 +156,18 @@ class AuthMeView(APIView):
 
 
 class LoginView(APIView):
+    anonymous_allowed = True
     authentication_classes = []
     permission_classes = [AllowAny]
 
+    @extend_schema(
+        request=LoginRequestSerializer,
+        responses={
+            200: LoginEnvelopeSerializer,
+            400: ErrorResponseSerializer,
+            429: ErrorResponseSerializer,
+        },
+    )
     def post(self, request):
         CsrfEnforcer.enforce(request)
         username = request.data.get("username")
@@ -91,7 +176,9 @@ class LoginView(APIView):
             return ApiErrorResponse.build(
                 ErrorCode.INVALID_INPUT, "username and password are required", 400, request
             )
-        use_case = AuthenticateUser(DjangoUserRepository(), DjangoPasswordHasher())
+        use_case = AuthenticateUser(
+            DjangoUserRepository(), DjangoPasswordHasher(), audit=RequestAudit.recorder_of(request)
+        )
         user = use_case.execute(username, password, datetime.now(UTC))
         session = request._request.session
         session.cycle_key()
@@ -102,19 +189,133 @@ class LoginView(APIView):
 
 class LogoutView(APIView):
     permission_classes = [IsAuthenticated]
+    write_roles = ("admin", "member", "viewer")
 
+    @extend_schema(request=None, responses={204: None})
     def post(self, request):
+        request_audit = RequestAudit.of(request)
+        if request_audit is not None:
+            request_audit.record(
+                tenant_id=request.user.tenant_id,
+                actor_id=request.user.id,
+                action=AuditAction.LOGOUT,
+                resource_type="user",
+                resource_id=request.user.id,
+            )
         request._request.session.flush()
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class OidcLoginView(APIView):
+    anonymous_allowed = True
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    def get(self, request):
+        config = OidcSettings.load()
+        if not config.enabled:
+            return ApiErrorResponse.build(
+                ErrorCode.NOT_FOUND, "OIDC is not configured", 404, request
+            )
+        try:
+            auth_request = StartOidcLogin(config, OidcClientFactory.create()).execute()
+        except Exception:
+            return ApiErrorResponse.build(
+                ErrorCode.UPSTREAM_UNAVAILABLE,
+                "identity provider unavailable",
+                502,
+                request,
+            )
+        session = request._request.session
+        session["oidc_state"] = auth_request.state
+        session["oidc_nonce"] = auth_request.nonce
+        session["oidc_code_verifier"] = auth_request.code_verifier
+        return HttpResponseRedirect(auth_request.authorization_url)
+
+
+class OidcCallbackView(APIView):
+    anonymous_allowed = True
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    def get(self, request):
+        config = OidcSettings.load()
+        if not config.enabled:
+            return ApiErrorResponse.build(
+                ErrorCode.NOT_FOUND, "OIDC is not configured", 404, request
+            )
+        session = request._request.session
+        expected_state = session.pop("oidc_state", None)
+        expected_nonce = session.pop("oidc_nonce", None)
+        code_verifier = session.pop("oidc_code_verifier", None)
+        if request.query_params.get("error"):
+            return ApiErrorResponse.build(
+                ErrorCode.UNAUTHENTICATED, "identity provider rejected login", 401, request
+            )
+        code = request.query_params.get("code")
+        state = request.query_params.get("state")
+        if not code or not state or not expected_state or not code_verifier:
+            return ApiErrorResponse.build(
+                ErrorCode.INVALID_INPUT, "invalid OIDC callback", 400, request
+            )
+        use_case = CompleteOidcLogin(
+            DjangoUserRepository(),
+            OidcClientFactory.create(),
+            config,
+            audit=RequestAudit.recorder_of(request),
+        )
+        try:
+            user = use_case.execute(
+                code=code,
+                state=state,
+                expected_state=expected_state,
+                expected_nonce=expected_nonce,
+                code_verifier=code_verifier,
+                now=datetime.now(UTC),
+            )
+        except OidcStateMismatch:
+            return ApiErrorResponse.build(
+                ErrorCode.INVALID_INPUT, "invalid OIDC state", 400, request
+            )
+        except OidcAccountNotLinked:
+            return ApiErrorResponse.build(
+                ErrorCode.FORBIDDEN, "account is not linked", 403, request
+            )
+        except (OidcProviderError, OidcTokenInvalid):
+            return ApiErrorResponse.build(
+                ErrorCode.UNAUTHENTICATED, "OIDC login failed", 401, request
+            )
+        session.cycle_key()
+        session["user_id"] = str(user.id)
+        rotate_token(request._request)
+        return HttpResponseRedirect(config.post_login_redirect)
 
 
 class SessionListCreateView(APIView):
     permission_classes = [IsAuthenticated]
 
+    @extend_schema(
+        responses={
+            200: SessionsEnvelopeSerializer,
+            401: ErrorResponseSerializer,
+            403: ErrorResponseSerializer,
+            429: ErrorResponseSerializer,
+        }
+    )
     def get(self, request):
         sessions = ListSessions(DjangoSessionRepository()).execute(request.user)
         return Response({"sessions": [ApiSerializer.session(s) for s in sessions]})
 
+    @extend_schema(
+        request=CreateSessionRequestSerializer,
+        responses={
+            201: SessionEnvelopeSerializer,
+            400: ErrorResponseSerializer,
+            401: ErrorResponseSerializer,
+            403: ErrorResponseSerializer,
+            429: ErrorResponseSerializer,
+        },
+    )
     def post(self, request):
         stage = request.data.get("stage", "molecule")
         title = request.data.get("title")
@@ -122,34 +323,65 @@ class SessionListCreateView(APIView):
             return ApiErrorResponse.build(
                 ErrorCode.INVALID_INPUT, "invalid stage or title", 400, request
             )
-        session = CreateSession(DjangoSessionRepository()).execute(
-            request.user, stage=stage, title=title
-        )
+        session = CreateSession(
+            DjangoSessionRepository(), audit=RequestAudit.recorder_of(request)
+        ).execute(request.user, stage=stage, title=title)
         return Response({"session": ApiSerializer.session(session)}, status=status.HTTP_201_CREATED)
+
+
+class SessionLineageView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(responses=LineageEnvelopeSerializer)
+    def get(self, request):
+        sessions = GetLineage(DjangoSessionRepository()).execute(request.user)
+        return Response({"roots": ApiSerializer.lineage(sessions)})
 
 
 class SessionDetailView(APIView):
     permission_classes = [IsAuthenticated]
 
+    @extend_schema(responses=SessionEnvelopeSerializer)
     def get(self, request, session_id: UUID):
-        session = GetSession(DjangoSessionRepository()).execute(request.user, session_id)
+        session = GetSession(
+            DjangoSessionRepository(), audit=RequestAudit.recorder_of(request)
+        ).execute(request.user, session_id)
+        return Response({"session": ApiSerializer.session(session)})
+
+
+class SessionArchiveView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(request=None, responses=SessionEnvelopeSerializer)
+    def post(self, request, session_id: UUID):
+        session = ArchiveSession(
+            DjangoSessionRepository(), audit=RequestAudit.recorder_of(request)
+        ).execute(request.user, session_id)
         return Response({"session": ApiSerializer.session(session)})
 
 
 class MessageListCreateView(APIView):
     permission_classes = [IsAuthenticated]
 
+    @extend_schema(responses=MessagesEnvelopeSerializer)
     def get(self, request, session_id: UUID):
-        messages = ListMessages(DjangoSessionRepository()).execute(request.user, session_id)
+        messages = ListMessages(
+            DjangoSessionRepository(), audit=RequestAudit.recorder_of(request)
+        ).execute(request.user, session_id)
         return Response({"messages": [ApiSerializer.message(m) for m in messages]})
 
+    @extend_schema(request=SendMessageRequestSerializer, responses={202: MessageEnvelopeSerializer})
     def post(self, request, session_id: UUID):
         content = request.data.get("content")
         if not isinstance(content, (str, list)):
             return ApiErrorResponse.build(
                 ErrorCode.INVALID_INPUT, "content is required", 400, request
             )
-        use_case = SendMessage(DjangoSessionRepository(), HttpAgentRuntimeGateway())
+        use_case = SendMessage(
+            DjangoSessionRepository(),
+            HttpAgentRuntimeGateway(),
+            audit=RequestAudit.recorder_of(request),
+        )
         message, run_id = use_case.execute(
             request.user, session_id, content, request.request_id
         )
@@ -159,21 +391,93 @@ class MessageListCreateView(APIView):
         )
 
 
+class SessionReviewModeView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(request=ReviewModeRequestSerializer, responses=SessionEnvelopeSerializer)
+    def patch(self, request, session_id: UUID):
+        mode = request.data.get("mode")
+        if not isinstance(mode, str):
+            return ApiErrorResponse.build(
+                ErrorCode.INVALID_INPUT, "mode is required", 400, request
+            )
+        session = SetReviewMode(DjangoSessionRepository()).execute(
+            request.user, session_id, mode
+        )
+        return Response({"session": ApiSerializer.session(session)})
+
+
+class InterruptResumeView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(
+        request=InterruptResumeRequestSerializer,
+        responses={202: RunIdEnvelopeSerializer},
+    )
+    def post(self, request, session_id: UUID, interrupt_id: str):
+        idempotency_key = request.headers.get("Idempotency-Key")
+        if not idempotency_key:
+            return ApiErrorResponse.build(
+                ErrorCode.INVALID_INPUT, "Idempotency-Key header is required", 400, request
+            )
+        action = request.data.get("action")
+        args = request.data.get("args")
+        if not isinstance(action, str):
+            return ApiErrorResponse.build(
+                ErrorCode.INVALID_INPUT, "action is required", 400, request
+            )
+        use_case = ResumeInterrupt(DjangoSessionRepository(), HttpAgentRuntimeGateway())
+        run_id = use_case.execute(
+            request.user,
+            session_id,
+            interrupt_id,
+            action,
+            args,
+            idempotency_key,
+            request.request_id,
+        )
+        return Response({"run_id": run_id}, status=status.HTTP_202_ACCEPTED)
+
+
+class SessionStopView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(request=None, responses={202: CancelledEnvelopeSerializer})
+    def post(self, request, session_id: UUID):
+        _session, cancelled = StopRun(
+            DjangoSessionRepository(),
+            HttpAgentRuntimeGateway(),
+            audit=RequestAudit.recorder_of(request),
+        ).execute(request.user, session_id, request.request_id)
+        return Response({"cancelled": cancelled}, status=status.HTTP_202_ACCEPTED)
+
+
 class SessionEventsView(APIView):
     permission_classes = [IsAuthenticated]
 
+    @extend_schema(responses={(200, "text/event-stream"): OpenApiTypes.STR})
     def get(self, request, session_id: UUID):
         after = request.headers.get("Last-Event-ID") or request.query_params.get("after") or "$"
-        use_case = StreamSessionEvents(DjangoSessionRepository(), RedisEventStreamReader())
+        use_case = StreamSessionEvents(
+            DjangoSessionRepository(),
+            RedisEventStreamReader(),
+            audit=RequestAudit.recorder_of(request),
+        )
         events = use_case.execute(request.user, session_id, after)
 
+        metrics = ControlPlaneMetrics.service()
+
         async def event_stream():
-            async for item in events:
-                if item is None:
-                    yield ": keepalive\n\n"
-                    continue
-                entry_id, event = item
-                yield f"id: {entry_id}\ndata: {event.model_dump_json()}\n\n"
+            metrics.sse_connected()
+            try:
+                async for item in events:
+                    if item is None:
+                        yield ": keepalive\n\n"
+                        continue
+                    entry_id, event = item
+                    yield f"id: {entry_id}\ndata: {event.model_dump_json()}\n\n"
+            finally:
+                metrics.sse_disconnected()
 
         response = StreamingHttpResponse(event_stream(), content_type="text/event-stream")
         response["Cache-Control"] = "no-cache"
@@ -181,13 +485,289 @@ class SessionEventsView(APIView):
         return response
 
 
+class SessionArtifactListView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(responses=ArtifactsEnvelopeSerializer)
+    def get(self, request, session_id: UUID):
+        artifacts = ListArtifacts(
+            DjangoSessionRepository(),
+            DjangoArtifactRepository(),
+            audit=RequestAudit.recorder_of(request),
+        ).execute(request.user, session_id)
+        return Response({"artifacts": [ApiSerializer.artifact(a) for a in artifacts]})
+
+
+class SessionArtifactDetailView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(request=ArtifactDecisionRequestSerializer, responses=ArtifactEnvelopeSerializer)
+    def patch(self, request, session_id: UUID, artifact_id: UUID):
+        action = request.data.get("action")
+        payload = request.data.get("payload")
+        if not isinstance(action, str):
+            return ApiErrorResponse.build(
+                ErrorCode.INVALID_INPUT, "action is required", 400, request
+            )
+        artifact = DecideArtifact(
+            DjangoSessionRepository(),
+            DjangoArtifactRepository(),
+            audit=RequestAudit.recorder_of(request),
+        ).execute(request.user, session_id, artifact_id, action, payload)
+        return Response({"artifact": ApiSerializer.artifact(artifact)})
+
+
+class SessionArtifactExportView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(
+        request=ArtifactExportRequestSerializer,
+        responses=ArtifactExportEnvelopeSerializer,
+    )
+    def post(self, request, session_id: UUID, artifact_id: UUID):
+        export_format = request.data.get("format")
+        if not isinstance(export_format, str):
+            return ApiErrorResponse.build(
+                ErrorCode.INVALID_INPUT, "format is required", 400, request
+            )
+        artifact, export = ExportArtifact(
+            DjangoSessionRepository(),
+            DjangoArtifactRepository(),
+            MinioArtifactStore.from_settings(),
+            PlanRendererRegistry(
+                {ExportFormat.DOCX: DocxPlanRenderer(), ExportFormat.PDF: PdfPlanRenderer()}
+            ),
+            audit=RequestAudit.recorder_of(request),
+        ).execute(request.user, session_id, artifact_id, export_format)
+        return Response(
+            {
+                "artifact": ApiSerializer.artifact(artifact),
+                "export": ApiSerializer.artifact_export(export),
+            }
+        )
+
+
+class SessionArtifactExportDownloadView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(responses={(200, "application/octet-stream"): OpenApiTypes.BINARY})
+    def get(self, request, session_id: UUID, artifact_id: UUID, export_format: str):
+        export, data = DownloadArtifactExport(
+            DjangoSessionRepository(),
+            DjangoArtifactRepository(),
+            MinioArtifactStore.from_settings(),
+            audit=RequestAudit.recorder_of(request),
+        ).execute(request.user, session_id, artifact_id, export_format)
+        response = HttpResponse(data, content_type=export.content_type)
+        response["Content-Disposition"] = f'attachment; filename="{export.filename}"'
+        response["Content-Length"] = str(len(data))
+        return response
+
+
+class SessionHandoffDraftView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(
+        request=HandoffDraftRequestSerializer,
+        responses={201: HandoffEnvelopeSerializer},
+    )
+    def post(self, request, session_id: UUID):
+        instruction = request.data.get("instruction", "")
+        if not isinstance(instruction, str):
+            return ApiErrorResponse.build(
+                ErrorCode.INVALID_INPUT, "instruction must be a string", 400, request
+            )
+        use_case = CreateHandoffDraft(
+            DjangoSessionRepository(),
+            DjangoHandoffRepository(),
+            HttpAgentRuntimeGateway(),
+            audit=RequestAudit.recorder_of(request),
+        )
+        document = use_case.execute(
+            request.user, session_id, instruction, request.request_id
+        )
+        return Response(
+            {"handoff": ApiSerializer.handoff(document)}, status=status.HTTP_201_CREATED
+        )
+
+
+class SessionHandoffListView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(responses=HandoffsEnvelopeSerializer)
+    def get(self, request, session_id: UUID):
+        outgoing, incoming = ListHandoffs(
+            DjangoSessionRepository(),
+            DjangoHandoffRepository(),
+            audit=RequestAudit.recorder_of(request),
+        ).execute(request.user, session_id)
+        return Response(
+            {
+                "handoffs": [ApiSerializer.handoff(doc) for doc in outgoing],
+                "incoming": ApiSerializer.handoff(incoming) if incoming else None,
+            }
+        )
+
+
+class HandoffConfirmView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(
+        request=HandoffConfirmRequestSerializer,
+        responses=HandoffConfirmEnvelopeSerializer,
+    )
+    def post(self, request, session_id: UUID, handoff_id: UUID):
+        idempotency_key = request.headers.get("Idempotency-Key")
+        if not idempotency_key:
+            return ApiErrorResponse.build(
+                ErrorCode.INVALID_INPUT, "Idempotency-Key header is required", 400, request
+            )
+        edits: dict = {}
+        for field in ("prompt", "payload", "artifact_refs", "suggested_skills"):
+            if field in request.data:
+                edits[field] = request.data.get(field)
+        if "prompt" in edits and not isinstance(edits["prompt"], str):
+            return ApiErrorResponse.build(
+                ErrorCode.INVALID_INPUT, "prompt must be a string", 400, request
+            )
+        if "payload" in edits and not isinstance(edits["payload"], dict):
+            return ApiErrorResponse.build(
+                ErrorCode.INVALID_INPUT, "payload must be an object", 400, request
+            )
+        for field in ("artifact_refs", "suggested_skills"):
+            if field in edits and not (
+                isinstance(edits[field], list)
+                and all(isinstance(item, str) for item in edits[field])
+            ):
+                return ApiErrorResponse.build(
+                    ErrorCode.INVALID_INPUT, f"{field} must be a list of strings", 400, request
+                )
+        use_case = ConfirmHandoff(
+            DjangoSessionRepository(),
+            DjangoHandoffRepository(),
+            DjangoOutboxRepository(),
+            audit=RequestAudit.recorder_of(request),
+        )
+        document, downstream = use_case.execute(
+            request.user,
+            session_id,
+            handoff_id,
+            idempotency_key,
+            edits,
+            request.request_id,
+        )
+        return Response(
+            {
+                "handoff": ApiSerializer.handoff(document),
+                "session": ApiSerializer.session(downstream),
+            }
+        )
+
+
+class SessionHandoffRetryView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(request=None, responses={202: SessionEnvelopeSerializer})
+    def post(self, request, session_id: UUID):
+        session = RetryHandoffInitialization(
+            DjangoSessionRepository(),
+            DjangoHandoffRepository(),
+            DjangoOutboxRepository(),
+            audit=RequestAudit.recorder_of(request),
+        ).execute(request.user, session_id, request.request_id)
+        return Response(
+            {"session": ApiSerializer.session(session)}, status=status.HTTP_202_ACCEPTED
+        )
+
+
+class SessionHandoffContextView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(responses=HandoffContextEnvelopeSerializer)
+    def get(self, request, session_id: UUID):
+        handoff, artifacts = GetHandoffContext(
+            DjangoSessionRepository(),
+            DjangoHandoffRepository(),
+            DjangoArtifactRepository(),
+            audit=RequestAudit.recorder_of(request),
+        ).execute(request.user, session_id)
+        return Response(
+            {
+                "handoff": ApiSerializer.handoff(handoff) if handoff else None,
+                "artifacts": [ApiSerializer.artifact(a) for a in artifacts],
+            }
+        )
+
+
+class SessionReferencedArtifactView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(responses=ArtifactEnvelopeSerializer)
+    def get(self, request, session_id: UUID, artifact_id: UUID):
+        artifact = GetHandoffContext(
+            DjangoSessionRepository(),
+            DjangoHandoffRepository(),
+            DjangoArtifactRepository(),
+            audit=RequestAudit.recorder_of(request),
+        ).referenced_artifact(request.user, session_id, artifact_id)
+        return Response({"artifact": ApiSerializer.artifact(artifact)})
+
+
+class AdminAuditLogListView(APIView):
+    permission_classes = [IsAuthenticated]
+    required_roles = ("admin",)
+
+    @extend_schema(responses=AuditEntriesEnvelopeSerializer)
+    def get(self, request):
+        params = request.query_params
+        resource_id_raw = params.get("resource_id")
+        resource_id = None
+        if resource_id_raw:
+            try:
+                resource_id = UUID(resource_id_raw)
+            except ValueError:
+                return ApiErrorResponse.build(
+                    ErrorCode.INVALID_INPUT, "invalid resource_id", 400, request
+                )
+        outcome = params.get("outcome")
+        if outcome is not None and outcome not in AUDIT_OUTCOMES:
+            return ApiErrorResponse.build(
+                ErrorCode.INVALID_INPUT, "invalid outcome", 400, request
+            )
+        try:
+            limit = int(params.get("limit", "50"))
+            offset = int(params.get("offset", "0"))
+        except ValueError:
+            return ApiErrorResponse.build(
+                ErrorCode.INVALID_INPUT, "invalid limit or offset", 400, request
+            )
+        query = AuditQuery(
+            action=params.get("action"),
+            resource_type=params.get("resource_type"),
+            resource_id=resource_id,
+            outcome=outcome,
+            limit=limit,
+            offset=offset,
+        )
+        entries = ListAuditLogs(DjangoAuditRepository()).execute(request.user, query)
+        request_audit = RequestAudit.of(request)
+        if request_audit is not None:
+            request_audit.record(
+                tenant_id=request.user.tenant_id,
+                actor_id=request.user.id,
+                action=AuditAction.ADMIN_AUDIT_VIEWED,
+                resource_type="audit_log",
+                detail={"filters": {k: v for k, v in params.items() if v}},
+            )
+        return Response({"entries": [ApiSerializer.audit_entry(e) for e in entries]})
+
+
 @extend_schema(exclude=True)
 class OpenAPIView(APIView):
+    anonymous_allowed = True
     authentication_classes = []
     permission_classes = [AllowAny]
 
     def get(self, request):
-        from drf_spectacular.generators import SchemaGenerator
-
         schema = SchemaGenerator().get_schema(request=request, public=True)
         return Response(schema)

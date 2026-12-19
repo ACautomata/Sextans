@@ -13,6 +13,20 @@ function event(type: SSEEvent["type"], data: Record<string, unknown>, id = "1-0"
   };
 }
 
+function reviewData(decision: "allow" | "escalate" | "deny", reason = "理由") {
+  return {
+    tenant_id: "t1",
+    tool_call_id: "call-1",
+    tool_name: "search_compounds",
+    mcp_server: "compound",
+    input: { query: "成膜添加剂" },
+    decision,
+    reason,
+    rule: "classifier",
+    review_mode: "auto",
+  };
+}
+
 describe("applyStreamEvent", () => {
   it("accumulates deltas and finalizes the assistant message", () => {
     let state = applyStreamEvent(emptyStreamState, event("message.delta", { delta: "你" }));
@@ -35,5 +49,211 @@ describe("applyStreamEvent", () => {
       event("error", { message: "回复生成失败" }),
     );
     expect(state.error).toBe("回复生成失败");
+  });
+
+  it("records review decisions and tool call progress", () => {
+    let state = applyStreamEvent(
+      emptyStreamState,
+      event("review.decided", reviewData("allow", "常规查询")),
+    );
+    expect(state.reviews).toHaveLength(1);
+    expect(state.reviews[0].decision).toBe("allow");
+    expect(state.reviews[0].status).toBe("reviewed");
+
+    state = applyStreamEvent(
+      state,
+      event(
+        "tool_call.started",
+        {
+          tenant_id: "t1",
+          tool_call_id: "call-1",
+          tool_name: "search_compounds",
+          mcp_server: "compound",
+          input: { query: "成膜添加剂", top_k: 3 },
+          review_result: "allow",
+        },
+        "1-1",
+      ),
+    );
+    expect(state.reviews[0].status).toBe("running");
+    expect(state.reviews[0].input).toEqual({ query: "成膜添加剂", top_k: 3 });
+
+    state = applyStreamEvent(
+      state,
+      event(
+        "tool_call.completed",
+        {
+          tenant_id: "t1",
+          tool_call_id: "call-1",
+          tool_name: "search_compounds",
+          status: "success",
+          output: { ok: true, items: [] },
+          error: null,
+          duration_ms: 12,
+          review_result: "allow",
+        },
+        "1-2",
+      ),
+    );
+    expect(state.reviews[0].status).toBe("success");
+    expect(state.reviews[0].output).toEqual({ ok: true, items: [] });
+    expect(state.reviews[0].durationMs).toBe(12);
+  });
+
+  it("derives the service name from the tool name when tool_call.started was missed", () => {
+    const state = applyStreamEvent(
+      emptyStreamState,
+      event(
+        "tool_call.completed",
+        {
+          tenant_id: "t1",
+          tool_call_id: "call-9",
+          tool_name: "search_compounds",
+          status: "success",
+          output: { ok: true, items: [] },
+          error: null,
+          duration_ms: 8,
+          review_result: "allow",
+        },
+        "1-9",
+      ),
+    );
+    expect(state.reviews[0].mcpServer).toBe("compound");
+  });
+
+  it("marks denied reviews as errors", () => {
+    const state = applyStreamEvent(
+      emptyStreamState,
+      event("review.decided", reviewData("deny", "超出范围")),
+    );
+    expect(state.reviews[0].status).toBe("error");
+  });
+
+  it("tracks pending interrupt and resolves it with the human decision", () => {
+    let state = applyStreamEvent(
+      emptyStreamState,
+      event("review.decided", reviewData("escalate", "批量检索需您确认")),
+    );
+    state = applyStreamEvent(
+      state,
+      event(
+        "interrupt.requested",
+        {
+          tenant_id: "t1",
+          run_id: "run-1",
+          interrupt_id: "gate-1",
+          reviews: [
+            {
+              tool_call_id: "call-1",
+              tool_name: "search_compounds",
+              mcp_server: "compound",
+              input: { query: "成膜添加剂" },
+              reason: "批量检索需您确认",
+            },
+          ],
+        },
+        "1-1",
+      ),
+    );
+    expect(state.pendingInterrupt?.interruptId).toBe("gate-1");
+    expect(state.pendingInterrupt?.reviews[0].tool_name).toBe("search_compounds");
+
+    state = applyStreamEvent(
+      state,
+      event(
+        "interrupt.resolved",
+        {
+          tenant_id: "t1",
+          interrupt_id: "gate-1",
+          action: "confirm",
+          decisions: [reviewData("allow", "用户已确认")],
+        },
+        "1-2",
+      ),
+    );
+    expect(state.pendingInterrupt).toBeNull();
+    expect(state.lastResolvedInterrupt).toEqual({ interruptId: "gate-1", action: "confirm" });
+    expect(state.reviews[0].decision).toBe("allow");
+    expect(state.reviews[0].reason).toBe("用户已确认");
+  });
+});
+
+describe("run lifecycle events", () => {
+  it("tracks session.status and run.completed", () => {
+    let state = applyStreamEvent(
+      emptyStreamState,
+      event("session.status", { tenant_id: "t1", run_id: "r1", status: "running" }),
+    );
+    expect(state.runState).toBe("running");
+    state = applyStreamEvent(
+      state,
+      event("session.status", { tenant_id: "t1", run_id: "r1", status: "interrupted" }, "1-1"),
+    );
+    expect(state.runState).toBe("interrupted");
+    state = applyStreamEvent(
+      state,
+      event("session.status", { tenant_id: "t1", run_id: "r1", status: "idle" }, "1-2"),
+    );
+    expect(state.runState).toBe("idle");
+    state = applyStreamEvent(state, event("run.completed", { run_id: "r1" }, "1-3"));
+    expect(state.runState).toBe("idle");
+  });
+
+  it("persists cancelled messages with status and dedupes replayed completions", () => {
+    let state = applyStreamEvent(emptyStreamState, event("message.delta", { delta: "部分" }));
+    state = applyStreamEvent(
+      state,
+      event(
+        "message.completed",
+        { content: [{ type: "text", text: "部分" }], status: "cancelled" },
+        "evt-1",
+      ),
+    );
+    expect(state.streamingText).toBeNull();
+    expect(state.messages).toHaveLength(1);
+    expect(state.messages[0].status).toBe("cancelled");
+    expect(state.messages[0].event_id).toBe("evt-1");
+
+    const replayed = applyStreamEvent(
+      state,
+      event(
+        "message.completed",
+        { content: [{ type: "text", text: "部分" }], status: "cancelled" },
+        "evt-1",
+      ),
+    );
+    expect(replayed.messages).toHaveLength(1);
+  });
+
+  it("returns to idle and clears partial output on error", () => {
+    let state = applyStreamEvent(emptyStreamState, event("message.delta", { delta: "半句" }));
+    state = applyStreamEvent(
+      state,
+      event("error", { message: "回复生成超时，请重试", code: "TIMEOUT" }, "1-1"),
+    );
+    expect(state.error).toBe("回复生成超时，请重试");
+    expect(state.streamingText).toBeNull();
+    expect(state.runState).toBe("idle");
+  });
+
+  it("marks the session interrupted on interrupt.requested and running after resolution", () => {
+    let state = applyStreamEvent(
+      emptyStreamState,
+      event(
+        "interrupt.requested",
+        { tenant_id: "t1", run_id: "r1", interrupt_id: "gate-1", reviews: [] },
+        "1-0",
+      ),
+    );
+    expect(state.runState).toBe("interrupted");
+    state = applyStreamEvent(
+      state,
+      event(
+        "interrupt.resolved",
+        { tenant_id: "t1", interrupt_id: "gate-1", action: "confirm", decisions: [] },
+        "1-1",
+      ),
+    );
+    expect(state.runState).toBe("running");
   });
 });

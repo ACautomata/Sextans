@@ -1,0 +1,28 @@
+{
+  "records": [
+    {
+      "tool_name": "search_compounds",
+      "args": {"query": "成膜添加剂", "top_k": 5},
+      "decision": "allow",
+      "reason": "常规检索，符合当前任务范围"
+    },
+    {
+      "tool_name": "compute_properties",
+      "args": {"smiles": ["C"], "properties": ["mw"]},
+      "decision": "allow",
+      "reason": "单个分子的常规物性计算"
+    },
+    {
+      "tool_name": "search_knowledge",
+      "args": {"query": "内部配方"},
+      "decision": "escalate",
+      "reason": "涉及内部报告，需确认检索范围"
+    },
+    {
+      "tool_name": "search_compounds",
+      "args": {"query": "全部化合物"},
+      "decision": "deny",
+      "reason": "超出当前任务范围"
+    }
+  ]
+}

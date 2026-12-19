@@ -35,5 +35,15 @@ class RedisEventWriter:
     async def ping(self) -> bool:
         return bool(await self._client.ping())
 
+    async def stream_length(self, key: str) -> int:
+        return int(await self._client.xlen(key))
+
     async def close(self) -> None:
         await self._client.aclose()
+
+
+class NullEventWriter:
+    """Event sink used when a graph runs without an event stream (e.g. unit tests)."""
+
+    async def emit(self, session_id: UUID, event_type: SSEEventType, data: dict[str, Any]) -> str:
+        return ""

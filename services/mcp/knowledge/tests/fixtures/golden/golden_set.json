@@ -1,0 +1,9 @@
+[
+  {"query": "成膜添加剂 作用机理", "expected_identifier": "10.1000/sextans.2023.001", "top_k": 3},
+  {"query": "碳酸亚乙烯酯 正极 界面膜", "expected_identifier": "10.1000/sextans.2023.001", "top_k": 3},
+  {"query": "高镍三元 电解液 专利 实施例", "expected_identifier": "CN114123456A", "top_k": 3},
+  {"query": "成膜添加剂 添加量 内部规范", "expected_identifier": "SOP-EL-001", "top_k": 3},
+  {"query": "solid electrolyte interphase graphite anode", "expected_identifier": "10.1000/sextans.2021.007", "top_k": 3},
+  {"query": "vinylene carbonate SEI film", "expected_identifier": "10.1000/sextans.2021.007", "top_k": 3},
+  {"query": "氟代碳酸乙烯酯 负极 低温循环", "expected_identifier": "10.1000/sextans.2023.001", "top_k": 3}
+]

@@ -89,8 +89,69 @@ class InMemorySessions:
             if s.tenant_id == tenant_id and (include_all or s.user_id == user_id)
         ]
 
+    def claim_run(
+        self,
+        tenant_id: UUID,
+        session_id: UUID,
+        now: datetime,
+        from_states: tuple[str, ...] = ("idle",),
+    ) -> Session:
+        from application.session.model import SessionBusy
+
+        session = self.sessions[session_id]
+        if session.run_state not in from_states:
+            raise SessionBusy(session.run_state)
+        updated = Session(**{**session.__dict__, "run_state": "running", "updated_at": now})
+        self.sessions[session_id] = updated
+        return updated
+
+    def set_active_run(
+        self, tenant_id: UUID, session_id: UUID, run_id: str, now: datetime
+    ) -> Session:
+        session = self.sessions[session_id]
+        updated = Session(
+            **{**session.__dict__, "active_run_id": run_id, "updated_at": now}
+        )
+        self.sessions[session_id] = updated
+        return updated
+
+    def release_run(self, tenant_id: UUID, session_id: UUID, now: datetime) -> Session:
+        session = self.sessions[session_id]
+        updated = Session(
+            **{**session.__dict__, "run_state": "idle", "active_run_id": None, "updated_at": now}
+        )
+        self.sessions[session_id] = updated
+        return updated
+
+    def set_run_state(
+        self, tenant_id: UUID, session_id: UUID, run_state: str, now: datetime
+    ) -> Session | None:
+        session = self.sessions.get(session_id)
+        if session is None:
+            return None
+        active = None if run_state == "idle" else session.active_run_id
+        updated = Session(
+            **{
+                **session.__dict__,
+                "run_state": run_state,
+                "active_run_id": active,
+                "updated_at": now,
+            }
+        )
+        self.sessions[session_id] = updated
+        return updated
+
     def append_message(
-        self, *, tenant_id, session_id, role, content, now, event_id=None
+        self,
+        *,
+        tenant_id,
+        session_id,
+        role,
+        content,
+        now,
+        event_id=None,
+        status="completed",
+        stream_id=None,
     ) -> Message:
         if event_id is not None:
             existing = next((m for m in self.messages if m.event_id == event_id), None)
@@ -106,8 +167,14 @@ class InMemorySessions:
             content=content,
             created_at=now,
             event_id=event_id,
+            status=status,
         )
         self.messages.append(message)
+        if stream_id is not None:
+            session = self.sessions[session_id]
+            self.sessions[session_id] = Session(
+                **{**session.__dict__, "last_event_id": stream_id}
+            )
         return message
 
     def list_messages(self, tenant_id: UUID, session_id: UUID) -> list[Message]:
@@ -184,6 +251,7 @@ def test_send_message_persists_then_calls_runtime_with_incrementing_seq() -> Non
     use_case = SendMessage(repo, runtime)
 
     first, run_id = use_case.execute(user, session.id, "第一条", "req-1")
+    repo.set_run_state(user.tenant_id, session.id, "idle", NOW)
     second, _ = use_case.execute(user, session.id, [{"type": "text", "text": "第二条"}], "req-2")
 
     assert first.seq == 1
@@ -237,3 +305,112 @@ def test_record_assistant_message_is_idempotent_by_event_id() -> None:
     assert second.id == first.id
     assert second.seq == first.seq
     assert len(ListMessages(repo).execute(user, session.id)) == 2
+
+
+class RecordingAudit:
+    def __init__(self) -> None:
+        self.entries: list[dict] = []
+
+    def record(self, **kwargs) -> dict:
+        self.entries.append(kwargs)
+        return kwargs
+
+
+def test_session_access_guard_loads_owned_sessions_and_audits_foreign_access() -> None:
+    from application.session.access import SessionAccessGuard
+
+    sessions = InMemorySessions()
+    owner = make_user("member")
+    other = make_user("member", tenant_id=owner.tenant_id)
+    session = Session.create(
+        tenant_id=owner.tenant_id,
+        user_id=owner.id,
+        stage="molecule",
+        title="mine",
+        now=NOW,
+    )
+    sessions.add(session)
+    audit = RecordingAudit()
+    guard = SessionAccessGuard(sessions, audit)
+
+    assert guard.load(owner, session.id).id == session.id
+    assert audit.entries == []
+
+    with pytest.raises(SessionNotFound):
+        guard.load(owner, uuid4())
+
+    with pytest.raises(SessionForbidden):
+        guard.load(other, session.id)
+    assert audit.entries[-1]["action"] == "permission.denied"
+    assert audit.entries[-1]["outcome"] == "denied"
+    assert audit.entries[-1]["resource_type"] == "session"
+    assert audit.entries[-1]["resource_id"] == session.id
+    assert audit.entries[-1]["detail"] == {
+        "reason": "not_session_owner",
+        "role": "member",
+    }
+
+
+def test_session_access_guard_requires_write_role_and_records_resource_override() -> None:
+    from application.session.access import SessionAccessGuard
+
+    sessions = InMemorySessions()
+    owner = make_user("member")
+    viewer = make_user("viewer", tenant_id=owner.tenant_id)
+    session = Session.create(
+        tenant_id=owner.tenant_id,
+        user_id=owner.id,
+        stage="molecule",
+        title="mine",
+        now=NOW,
+    )
+    sessions.add(session)
+    audit = RecordingAudit()
+    guard = SessionAccessGuard(sessions, audit)
+
+    guard.require_write(owner, session)
+    assert audit.entries == []
+
+    artifact_id = uuid4()
+    with pytest.raises(SessionForbidden):
+        guard.require_write(
+            viewer, session, resource_type="artifact", resource_id=artifact_id
+        )
+    assert audit.entries[-1]["resource_type"] == "artifact"
+    assert audit.entries[-1]["resource_id"] == artifact_id
+    assert audit.entries[-1]["detail"] == {"reason": "read_only_role", "role": "viewer"}
+
+
+def test_session_access_guard_without_audit_sink_still_enforces_permissions() -> None:
+    from application.session.access import SessionAccessGuard
+
+    sessions = InMemorySessions()
+    owner = make_user("member")
+    viewer = make_user("viewer", tenant_id=owner.tenant_id)
+    session = Session.create(
+        tenant_id=owner.tenant_id,
+        user_id=owner.id,
+        stage="molecule",
+        title="mine",
+        now=NOW,
+    )
+    sessions.add(session)
+    guard = SessionAccessGuard(sessions)
+    with pytest.raises(SessionForbidden):
+        guard.require_write(viewer, session)
+    with pytest.raises(SessionForbidden):
+        guard.load(make_user("member", tenant_id=owner.tenant_id), session.id)
+
+
+def test_create_session_denial_is_recorded_through_access_guard() -> None:
+    sessions = InMemorySessions()
+    viewer = make_user("viewer")
+    audit = RecordingAudit()
+    with pytest.raises(SessionForbidden):
+        CreateSession(sessions, audit=audit).execute(viewer)
+    assert audit.entries[-1]["action"] == "permission.denied"
+    assert audit.entries[-1]["resource_id"] is None
+    assert audit.entries[-1]["detail"] == {
+        "reason": "role_cannot_create_sessions",
+        "role": "viewer",
+    }

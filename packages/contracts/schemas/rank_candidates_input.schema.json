@@ -1,0 +1,136 @@
+{
+  "$defs": {
+    "NumericRange": {
+      "additionalProperties": false,
+      "properties": {
+        "max": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max"
+        },
+        "min": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Min"
+        }
+      },
+      "title": "NumericRange",
+      "type": "object"
+    },
+    "RankCandidate": {
+      "additionalProperties": false,
+      "properties": {
+        "molecule_id": {
+          "maxLength": 100,
+          "minLength": 1,
+          "title": "Molecule Id",
+          "type": "string"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Name"
+        },
+        "properties": {
+          "additionalProperties": {
+            "type": "number"
+          },
+          "title": "Properties",
+          "type": "object"
+        },
+        "smiles": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Smiles"
+        }
+      },
+      "required": [
+        "molecule_id"
+      ],
+      "title": "RankCandidate",
+      "type": "object"
+    },
+    "RankCriteria": {
+      "additionalProperties": false,
+      "description": "Weighted ranking criteria: positive weight prefers higher values, negative prefers lower.",
+      "properties": {
+        "ranges": {
+          "additionalProperties": {
+            "$ref": "#/$defs/NumericRange"
+          },
+          "title": "Ranges",
+          "type": "object"
+        },
+        "top_k": {
+          "default": 10,
+          "maximum": 100,
+          "minimum": 1,
+          "title": "Top K",
+          "type": "integer"
+        },
+        "weights": {
+          "additionalProperties": {
+            "type": "number"
+          },
+          "minProperties": 1,
+          "title": "Weights",
+          "type": "object"
+        }
+      },
+      "required": [
+        "weights"
+      ],
+      "title": "RankCriteria",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "candidates": {
+      "items": {
+        "$ref": "#/$defs/RankCandidate"
+      },
+      "maxItems": 200,
+      "minItems": 1,
+      "title": "Candidates",
+      "type": "array"
+    },
+    "criteria": {
+      "$ref": "#/$defs/RankCriteria"
+    }
+  },
+  "required": [
+    "candidates",
+    "criteria"
+  ],
+  "title": "RankCandidatesInput",
+  "type": "object"
+}
