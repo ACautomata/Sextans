@@ -15,11 +15,14 @@ from adapter.db.session.models import HandoffDocument as HandoffDocumentRow
 from adapter.db.session.models import Message as MessageRow
 from adapter.db.session.models import OutboxEvent as OutboxEventRow
 from adapter.db.session.models import Session as SessionRow
+from adapter.events.consumer import EventConsumer
+from adapter.runtime.client import RuntimeUnavailable
 from application.artifact.use_case import RecordArtifact
+from application.handoff.model import HandoffDraftUnavailable
 from application.session.model import Session
 from django.contrib.auth.hashers import make_password
 from django.test import Client
-from sextans_contracts import HandoffDraft
+from sextans_contracts import HandoffDraft, SSEEvent, SSEEventType
 
 
 def create_tenant() -> TenantRow:
@@ -219,8 +222,6 @@ def test_handoff_draft_rejects_final_stage_max_depth_and_viewer() -> None:
 
 @pytest.mark.django_db(databases=["default", "session"])
 def test_handoff_draft_maps_runtime_unavailable_and_conflict() -> None:
-    from adapter.runtime.client import RuntimeUnavailable
-    from application.handoff.model import HandoffDraftUnavailable
 
     tenant = create_tenant()
     member = create_user("member", tenant)
@@ -582,8 +583,6 @@ def test_lineage_api_returns_recursive_tree_with_forks_and_read_only() -> None:
 
 @pytest.mark.django_db(databases=["default", "session"])
 def test_consumer_marks_initializing_failed_and_activates_on_first_status() -> None:
-    from adapter.events.consumer import EventConsumer
-    from sextans_contracts import SSEEvent, SSEEventType
 
     tenant = create_tenant()
     member = create_user("member", tenant)
@@ -617,7 +616,6 @@ def test_consumer_marks_initializing_failed_and_activates_on_first_status() -> N
 
 @pytest.mark.django_db(databases=["default", "session"])
 def test_handoff_document_persists_schema_version() -> None:
-    from adapter.db.session.models import HandoffDocument as HandoffDocumentRow
 
     tenant = create_tenant()
     member = create_user("member", tenant)

@@ -218,8 +218,10 @@ class CompleteOidcLogin:
         if tenant is None or not tenant.is_active:
             self._record_failure(user, "inactive_tenant")
             raise InvalidCredentials("invalid account")
-        logged_in = user.record_login_success(now)
-        self._users.save_login_success(logged_in, now)
+        logged_in = self._users.save_login_success(user, now)
+        if logged_in is None:
+            self._record_failure(user, "account_locked")
+            raise AccountLocked("account temporarily locked")
         if self._audit is not None:
             self._audit.record(
                 tenant_id=logged_in.tenant_id,

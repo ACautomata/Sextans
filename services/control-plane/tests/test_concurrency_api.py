@@ -15,9 +15,10 @@ from adapter.db.session.models import Message as MessageRow
 from adapter.db.session.models import Session as SessionRow
 from adapter.events.consumer import EventConsumer
 from adapter.runtime.client import HttpAgentRuntimeGateway, RuntimeUnavailable
-from application.session.model import Session
+from application.session.model import RuntimeRateLimited, Session, SessionBusy
 from django.contrib.auth.hashers import make_password
-from django.test import Client
+from django.test import Client, override_settings
+from sextans_common import InternalToken
 from sextans_contracts import RuntimeCancelRequest, SSEEvent, SSEEventType
 
 TENANT_ID = UUID("0190f000-0000-7000-8000-000000000001")
@@ -102,6 +103,42 @@ def test_second_message_while_running_returns_409_and_detail_shows_running() -> 
 
 
 @pytest.mark.django_db(databases=["default", "session"])
+def test_runtime_start_failure_removes_orphan_message_and_returns_session_to_idle() -> None:
+    tenant = create_tenant()
+    member = create_user("member", tenant)
+    client = Client()
+    login_client(client, member)
+    created = post_json(client, "/api/sessions", {"stage": "molecule"})
+    session_id = created.json()["session"]["id"]
+
+    with patch("adapter.web.views.HttpAgentRuntimeGateway") as gateway:
+        gateway.return_value.start_run.side_effect = RuntimeUnavailable("down")
+        failed = post_json(client, f"/api/sessions/{session_id}/messages", {"content": "第一条"})
+    assert failed.status_code == 502
+    assert failed.json()["code"] == "UPSTREAM_UNAVAILABLE"
+    assert MessageRow.objects.using("session").filter(session_id=session_id).count() == 0
+    detail = client.get(f"/api/sessions/{session_id}")
+    assert detail.json()["session"]["run_state"] == "idle"
+    assert detail.json()["session"]["active_run_id"] is None
+
+    with patch("adapter.web.views.HttpAgentRuntimeGateway") as gateway:
+        gateway.return_value.start_run.side_effect = SessionBusy("running")
+        conflict = post_json(client, f"/api/sessions/{session_id}/messages", {"content": "重发"})
+    assert conflict.status_code == 409
+    assert conflict.json()["code"] == "CONFLICT"
+    assert MessageRow.objects.using("session").filter(session_id=session_id).count() == 0
+    assert SessionRow.objects.using("session").get(id=session_id).run_state == "idle"
+
+    with patch("adapter.web.views.HttpAgentRuntimeGateway") as gateway:
+        gateway.return_value.start_run.side_effect = RuntimeRateLimited("too many concurrent runs")
+        limited = post_json(client, f"/api/sessions/{session_id}/messages", {"content": "重发"})
+    assert limited.status_code == 429
+    assert limited.json()["code"] == "RATE_LIMITED"
+    assert MessageRow.objects.using("session").filter(session_id=session_id).count() == 0
+    assert SessionRow.objects.using("session").get(id=session_id).run_state == "idle"
+
+
+@pytest.mark.django_db(databases=["default", "session"])
 def test_stop_endpoint_cancels_active_run_and_audits() -> None:
     tenant = create_tenant()
     member = create_user("member", tenant)
@@ -147,13 +184,33 @@ def test_stop_endpoint_requires_write_permission() -> None:
 class FakeRedis:
     def __init__(self) -> None:
         self.unread: dict[str, list[tuple[str, dict]]] = {}
+        self.registry: dict[str, float] = {}
         self.acked: list[tuple[str, tuple[str, ...]]] = []
 
     def add(self, key: str, entry_id: str, fields: dict) -> None:
         self.unread.setdefault(key, []).append((entry_id, fields))
+        self.registry[key] = float("inf")
 
     def scan_iter(self, match: str | None = None):
         return list(self.unread.keys())
+
+    def zadd(self, name: str, mapping: dict[str, float]) -> int:
+        self.registry.update(mapping)
+        return len(mapping)
+
+    def zremrangebyscore(self, name: str, min: float | str, max: float | str) -> int:
+        return 0
+
+    def zrangebyscore(self, name: str, min: float | str, max: float | str) -> list[str]:
+        return list(self.registry)
+
+    def zrem(self, name: str, *members: str) -> int:
+        for member in members:
+            self.registry.pop(member, None)
+        return len(members)
+
+    def exists(self, key: str) -> int:
+        return int(key in self.registry)
 
     def xgroup_create(self, key: str, group: str, id: str = "0", mkstream: bool = False):
         return True
@@ -332,11 +389,15 @@ def test_consumer_interrupt_requested_status_marks_session_interrupted() -> None
 def test_runtime_gateway_cancel_sends_scope_and_maps_errors() -> None:
     captured: dict = {}
 
-    def fake_post(url, json=None, headers=None, timeout=None):
-        captured.update({"url": url, "json": json, "headers": headers})
-        return httpx.Response(
-            200, json={"cancelled": True, "run_id": "run-1"}, request=httpx.Request("POST", url)
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.update(
+            {
+                "url": str(request.url),
+                "json": json.loads(request.content),
+                "headers": request.headers,
+            }
         )
+        return httpx.Response(200, json={"cancelled": True, "run_id": "run-1"})
 
     request = RuntimeCancelRequest(
         session_id=SESSION_ID,
@@ -345,21 +406,102 @@ def test_runtime_gateway_cancel_sends_scope_and_maps_errors() -> None:
         run_id="run-1",
         request_id="req-1",
     )
-    with patch("adapter.runtime.client.httpx.post", side_effect=fake_post):
-        cancelled = HttpAgentRuntimeGateway(base_url="http://runtime", secret="s" * 32).cancel(
-            request
-        )
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    gateway = HttpAgentRuntimeGateway(base_url="http://runtime", secret="s" * 32, client=client)
+    cancelled = gateway.cancel(request)
     assert cancelled is True
     assert captured["url"] == f"http://runtime/internal/sessions/{SESSION_ID}/cancel"
     assert captured["json"]["run_id"] == "run-1"
     token = captured["headers"]["Authorization"].removeprefix("Bearer ")
-    from sextans_common import InternalToken
 
     claims = InternalToken.verify(token, secret="s" * 32, required_scope="runtime:cancel")
     assert claims["tenant_id"] == str(TENANT_ID)
 
-    with (
-        patch("adapter.runtime.client.httpx.post", side_effect=httpx.ConnectError("down")),
-        pytest.raises(RuntimeUnavailable),
-    ):
-        HttpAgentRuntimeGateway(base_url="http://runtime", secret="s" * 32).cancel(request)
+    def offline(_request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("down", request=_request)
+
+    offline_client = httpx.Client(transport=httpx.MockTransport(offline))
+    with pytest.raises(RuntimeUnavailable):
+        HttpAgentRuntimeGateway(
+            base_url="http://runtime", secret="s" * 32, client=offline_client
+        ).cancel(request)
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_session_title_over_limit_returns_400_envelope() -> None:
+    member = create_user("member")
+    client = Client()
+    login_client(client, member)
+    response = post_json(
+        client,
+        "/api/sessions",
+        {"stage": "molecule", "title": "x" * 201},
+        HTTP_X_REQUEST_ID="req-title",
+    )
+    assert response.status_code == 400
+    payload = response.json()
+    assert payload["code"] == "INVALID_INPUT"
+    assert payload["request_id"] == "req-title"
+    assert SessionRow.objects.using("session").count() == 0
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_message_content_over_limit_returns_400_envelope() -> None:
+    member = create_user("member")
+    session = create_session_row(member)
+    client = Client()
+    login_client(client, member)
+    with patch("adapter.web.views.HttpAgentRuntimeGateway") as gateway:
+        response = post_json(
+            client,
+            f"/api/sessions/{session.id}/messages",
+            {"content": "x" * 10001},
+            HTTP_X_REQUEST_ID="req-msg",
+        )
+    assert response.status_code == 400
+    payload = response.json()
+    assert payload["code"] == "INVALID_INPUT"
+    assert payload["request_id"] == "req-msg"
+    gateway.return_value.start_run.assert_not_called()
+    assert MessageRow.objects.using("session").filter(session_id=session.id).count() == 0
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+@override_settings(MAX_SESSION_TITLE_LENGTH=5, MAX_MESSAGE_CONTENT_LENGTH=5)
+def test_length_limits_follow_settings() -> None:
+    member = create_user("member")
+    client = Client()
+    login_client(client, member)
+
+    too_long_title = post_json(
+        client, "/api/sessions", {"stage": "molecule", "title": "123456"}
+    )
+    assert too_long_title.status_code == 400
+    assert too_long_title.json()["code"] == "INVALID_INPUT"
+
+    created = post_json(
+        client, "/api/sessions", {"stage": "molecule", "title": "12345"}
+    )
+    assert created.status_code == 201
+    session_id = created.json()["session"]["id"]
+
+    with patch("adapter.web.views.HttpAgentRuntimeGateway") as gateway:
+        gateway.return_value.start_run.return_value = "run-1"
+        too_long = post_json(
+            client, f"/api/sessions/{session_id}/messages", {"content": "123456"}
+        )
+        assert too_long.status_code == 400
+        assert too_long.json()["code"] == "INVALID_INPUT"
+
+        blocks_too_long = post_json(
+            client,
+            f"/api/sessions/{session_id}/messages",
+            {"content": [{"type": "text", "text": "123"}, {"type": "text", "text": "456"}]},
+        )
+        assert blocks_too_long.status_code == 400
+
+        accepted = post_json(
+            client, f"/api/sessions/{session_id}/messages", {"content": "12345"}
+        )
+        assert accepted.status_code == 202
+        assert gateway.return_value.start_run.call_count == 1

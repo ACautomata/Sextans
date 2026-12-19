@@ -15,6 +15,7 @@ from adapter.db.session.models import Artifact as ArtifactRow
 from adapter.db.session.models import AuditLog as AuditLogRow
 from adapter.db.session.models import OutboxEvent as OutboxEventRow
 from application.artifact.export import ExperimentPlanDocument, ExportFormat
+from application.artifact.model import Artifact
 from application.artifact.use_case import RecordArtifact
 from application.session.model import Session
 from django.contrib.auth.hashers import make_password
@@ -190,7 +191,6 @@ def test_export_format_object_key_and_filename() -> None:
 
 def test_experiment_plan_document_parses_payload_defensively() -> None:
     session_id = uuid4()
-    from application.artifact.model import Artifact
 
     artifact = Artifact.create(
         tenant_id=uuid4(),

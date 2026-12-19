@@ -4,12 +4,20 @@ from datetime import datetime
 
 from application.audit.model import UNKNOWN_TENANT_ID, AuditAction, AuditOutcome
 from application.audit.repository import AuditSink
-from application.identity.model import AccountLocked, InvalidCredentials, User
+from application.identity.model import InvalidCredentials, User
 from application.identity.repository import PasswordHasher, UserRepository
+
+# Verified against unknown usernames so their timing matches a real account.
+DUMMY_PASSWORD_HASH = (
+    "pbkdf2_sha256$1000000$CXnXzdNqjpe26TbnJBSYK0$"
+    "fLIZC0xus8sdwVXH6GwDZSlZLjpPJzfzr8qvy/Hd/9w="
+)
 
 
 class AuthenticateUser:
     """Local account login with lockout after repeated failures."""
+
+    INVALID_MESSAGE = "invalid username or password"
 
     def __init__(
         self, users: UserRepository, hasher: PasswordHasher, audit: AuditSink | None = None
@@ -21,28 +29,31 @@ class AuthenticateUser:
     def execute(self, username: str, password: str, now: datetime) -> User:
         normalized = username.strip().lower()
         user = self._users.find_by_username(normalized)
-        if user is None or user.password_hash is None:
+        has_password = user is not None and user.password_hash is not None
+        encoded = user.password_hash if has_password else DUMMY_PASSWORD_HASH
+        password_matches = self._hasher.verify(password, encoded)
+        if user is None or not has_password:
             self._record_failure(None, normalized, "invalid_credentials")
-            raise InvalidCredentials("invalid username or password")
+            raise InvalidCredentials(self.INVALID_MESSAGE)
         if not user.is_active:
             self._record_failure(user, normalized, "inactive_account")
-            raise InvalidCredentials("invalid username or password")
+            raise InvalidCredentials(self.INVALID_MESSAGE)
         if user.is_locked(now):
             self._record_failure(user, normalized, "account_locked")
-            raise AccountLocked("account temporarily locked")
+            raise InvalidCredentials(self.INVALID_MESSAGE)
         tenant = self._users.find_tenant(user.tenant_id)
         if tenant is None or not tenant.is_active:
             self._record_failure(user, normalized, "inactive_tenant")
-            raise InvalidCredentials("invalid username or password")
-        if not user.can_login(now):
+            raise InvalidCredentials(self.INVALID_MESSAGE)
+        if not password_matches:
+            self._users.record_login_failure(user.id, now)
             self._record_failure(user, normalized, "invalid_credentials")
-            raise InvalidCredentials("invalid username or password")
-        if not self._hasher.verify(password, user.password_hash):
-            self._users.save_login_failure(user.record_login_failure(now))
-            self._record_failure(user, normalized, "invalid_credentials")
-            raise InvalidCredentials("invalid username or password")
-        logged_in = user.record_login_success(now)
-        self._users.save_login_success(logged_in, now)
+            raise InvalidCredentials(self.INVALID_MESSAGE)
+        logged_in = self._users.save_login_success(user, now)
+        if logged_in is None:
+            # Another request locked the account after our snapshot was read.
+            self._record_failure(user, normalized, "account_locked")
+            raise InvalidCredentials(self.INVALID_MESSAGE)
         self._record_success(logged_in)
         return logged_in
 

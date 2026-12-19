@@ -3,13 +3,19 @@ from __future__ import annotations
 import logging
 import socket
 import time
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
 import redis
+from application.artifact.model import ArtifactError
 from application.artifact.use_case import RecordArtifact
+from application.audit.model import AuditError
 from application.audit.recorder import AuditEntry, AuditRecorder, LoggingAuditRecorder
+from application.handoff.model import HandoffError
+from application.identity.model import IdentityError
+from application.session.model import SessionError
 from application.session.use_case import (
     RecordAssistantMessage,
     RecordSessionStatus,
@@ -17,6 +23,8 @@ from application.session.use_case import (
     RecordToolCall,
 )
 from django.conf import settings
+from pydantic import ValidationError
+from sextans_common import SessionEventStream
 from sextans_contracts import (
     ArtifactCreatedData,
     ErrorEventData,
@@ -39,7 +47,71 @@ from adapter.db.repositories import DjangoSessionRepository
 
 logger = logging.getLogger(__name__)
 
-STREAM_PATTERN = "session:*:events"
+CONSUMER_NAME = f"consumer-{socket.gethostname()}"
+
+
+class EventStreamRegistry:
+    """Discovers active durable session event streams and creates consumer groups.
+
+    The agent runtime writes events required for persistence to a durable stream per
+    session (separate from the bounded SSE replay stream) and registers it in a Redis
+    sorted set scored by the stream's expiry time, so the consumer finds new streams
+    without scanning the keyspace and expired streams prune themselves.
+    """
+
+    def __init__(self, client: Any, group: str) -> None:
+        self._redis = client
+        self._group = group
+        self._known: set[str] = set()
+
+    def _create_group(self, key: str) -> bool:
+        try:
+            self._redis.xgroup_create(key, self._group, id="0")
+        except redis.ResponseError as exc:
+            message = str(exc)
+            if "BUSYGROUP" in message:
+                return True
+            if "requires the key to exist" in message:
+                return False
+            raise
+        return True
+
+    def discover(self) -> list[str]:
+        now = time.time()
+        registry = SessionEventStream.durable_registry_key()
+        self._redis.zremrangebyscore(registry, "-inf", now)
+        active = set(self._redis.zrangebyscore(registry, now, "+inf"))
+        for key in active - self._known:
+            if not self._redis.exists(key) or not self._create_group(key):
+                self._redis.zrem(registry, key)
+                active.discard(key)
+        self._known = active
+        return sorted(active)
+
+    def forget(self) -> None:
+        self._known.clear()
+
+
+# Errors that will fail the same way on every redelivery: malformed payloads,
+# invalid input, and domain rule violations. Anything else is treated as an
+# infrastructure failure and left pending for retry.
+PERMANENT_ERRORS = (
+    ValidationError,
+    SessionError,
+    HandoffError,
+    ArtifactError,
+    AuditError,
+    IdentityError,
+    ValueError,
+    KeyError,
+)
+
+
+@dataclass(frozen=True)
+class EventRetryPolicy:
+    claim_idle_ms: int
+    max_deliveries: int
+    dead_letter_stream: str
 
 
 class EventConsumer:
@@ -62,12 +134,13 @@ class EventConsumer:
         artifacts: RecordArtifact | None = None,
         skill_activations: RecordSkillActivation | None = None,
         claim_idle_ms: int | None = None,
+        max_deliveries: int | None = None,
+        dead_letter_stream: str | None = None,
     ) -> None:
         self._redis = client or redis.Redis.from_url(
             redis_url or settings.REDIS_URL, decode_responses=True
         )
         self._group = group or settings.EVENT_CONSUMER_GROUP
-        self._consumer = f"consumer-{socket.gethostname()}"
         self._record = record or RecordAssistantMessage(DjangoSessionRepository())
         self._audit = audit or LoggingAuditRecorder()
         self._tool_calls = tool_calls or RecordToolCall(DjangoSessionRepository())
@@ -76,23 +149,26 @@ class EventConsumer:
         self._skill_activations = skill_activations or RecordSkillActivation(
             DjangoSessionRepository()
         )
-        self._claim_idle_ms = (
-            claim_idle_ms if claim_idle_ms is not None else settings.EVENT_CLAIM_IDLE_MS
+        self._retry = EventRetryPolicy(
+            claim_idle_ms=(
+                claim_idle_ms if claim_idle_ms is not None else settings.EVENT_CLAIM_IDLE_MS
+            ),
+            max_deliveries=(
+                max_deliveries
+                if max_deliveries is not None
+                else settings.EVENT_MAX_DELIVERIES
+            ),
+            dead_letter_stream=(
+                dead_letter_stream
+                if dead_letter_stream is not None
+                else settings.EVENT_DEAD_LETTER_STREAM
+            ),
         )
+        self._streams = EventStreamRegistry(self._redis, self._group)
 
     @property
     def redis_client(self) -> Any:
         return self._redis
-
-    def _ensure_groups(self) -> list[str]:
-        keys = list(self._redis.scan_iter(match=STREAM_PATTERN))
-        for key in keys:
-            try:
-                self._redis.xgroup_create(key, self._group, id="0", mkstream=True)
-            except redis.ResponseError as exc:
-                if "BUSYGROUP" not in str(exc):
-                    raise
-        return keys
 
     def handle_event(self, event: SSEEvent, entry_id: str | None = None) -> None:
         if event.type == SSEEventType.MESSAGE_COMPLETED:
@@ -338,18 +414,86 @@ class EventConsumer:
         for stream, entries in response or []:
             acked: list[str] = []
             for entry_id, fields in entries:
+                raw = fields.get("event")
+                event_id = ""
                 try:
-                    raw = fields.get("event")
                     if raw is not None:
                         event = SSEEvent.model_validate_json(raw)
-                        self.handle_event(event, entry_id)
+                        event_id = event.id
+                        self.handle_event(event, fields.get("replay_id") or entry_id)
                     acked.append(entry_id)
                     processed += 1
-                except Exception:
-                    logger.exception("failed to process event %s", entry_id)
+                except Exception as exc:
+                    if self._handle_failure(stream, entry_id, raw, exc, event_id):
+                        acked.append(entry_id)
+                        processed += 1
             if acked:
                 self._redis.xack(stream, self._group, *acked)
         return processed
+
+    def _handle_failure(
+        self, stream: str, entry_id: str, raw: str | None, exc: Exception, event_id: str
+    ) -> bool:
+        """Dead-letter permanent failures and exhausted retries; return True when acked."""
+        if self._is_permanent(exc):
+            return self._dead_letter(stream, entry_id, raw, exc, event_id, None)
+        try:
+            deliveries = self._delivery_count(stream, entry_id)
+        except Exception:
+            logger.exception("failed to read delivery count for event %s", entry_id)
+            return False
+        if deliveries >= self._retry.max_deliveries:
+            return self._dead_letter(stream, entry_id, raw, exc, event_id, deliveries)
+        logger.exception("failed to process event %s", entry_id)
+        return False
+
+    @staticmethod
+    def _is_permanent(exc: Exception) -> bool:
+        return isinstance(exc, PERMANENT_ERRORS)
+
+    def _delivery_count(self, stream: str, entry_id: str) -> int:
+        entries = self._redis.xpending_range(
+            stream, self._group, min=entry_id, max=entry_id, count=1
+        )
+        if not entries:
+            return 1
+        return int(entries[0]["times_delivered"])
+
+    def _dead_letter(
+        self,
+        stream: str,
+        entry_id: str,
+        raw: str | None,
+        exc: Exception,
+        event_id: str,
+        deliveries: int | None,
+    ) -> bool:
+        try:
+            self._redis.xadd(
+                self._retry.dead_letter_stream,
+                {
+                    "event_id": event_id,
+                    "stream": stream,
+                    "entry_id": entry_id,
+                    "error_type": type(exc).__name__,
+                    "error_message": str(exc),
+                    "payload": raw or "",
+                    "deliveries": "" if deliveries is None else str(deliveries),
+                    "failed_at": datetime.now(UTC).isoformat(),
+                },
+            )
+        except Exception:
+            logger.exception("failed to dead-letter event %s", entry_id)
+            return False
+        logger.warning(
+            "dead-lettered event %s from %s (%s): %s: %s",
+            entry_id,
+            stream,
+            event_id or "unknown",
+            type(exc).__name__,
+            exc,
+        )
+        return True
 
     def _reclaim(self, keys: list[str]) -> int:
         processed = 0
@@ -357,8 +501,8 @@ class EventConsumer:
             result = self._redis.xautoclaim(
                 key,
                 self._group,
-                self._consumer,
-                min_idle_time=self._claim_idle_ms,
+                CONSUMER_NAME,
+                min_idle_time=self._retry.claim_idle_ms,
                 start_id="0-0",
                 count=50,
             )
@@ -367,14 +511,20 @@ class EventConsumer:
         return processed
 
     def poll_once(self, block_ms: int = 2000) -> int:
-        keys = self._ensure_groups()
+        keys = self._streams.discover()
         if not keys:
             time.sleep(block_ms / 1000)
             return 0
         processed = self._reclaim(keys)
-        response = self._redis.xreadgroup(
-            self._group, self._consumer, {key: ">" for key in keys}, count=50, block=block_ms
-        )
+        try:
+            response = self._redis.xreadgroup(
+                self._group, CONSUMER_NAME, {key: ">" for key in keys}, count=50, block=block_ms
+            )
+        except redis.ResponseError as exc:
+            if "NOGROUP" not in str(exc):
+                raise
+            self._streams.forget()
+            return processed
         return processed + self._process(response)
 
     def run_forever(self) -> None:

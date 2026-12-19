@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 from typing import Any
+from unittest.mock import patch
 from uuid import UUID, uuid4
 
 import pytest
@@ -18,18 +19,38 @@ from application.artifact.use_case import RecordArtifact
 from application.session.model import Session
 from django.contrib.auth.hashers import make_password
 from django.test import Client
-from sextans_contracts import SSEEvent, SSEEventType
+from sextans_contracts import HandoffDraft, SSEEvent, SSEEventType
 
 
 class FakeRedis:
     def __init__(self) -> None:
         self.unread: dict[str, list[tuple[str, dict]]] = {}
+        self.registry: dict[str, float] = {}
 
     def add(self, key: str, entry_id: str, fields: dict) -> None:
         self.unread.setdefault(key, []).append((entry_id, fields))
+        self.registry[key] = float("inf")
 
     def scan_iter(self, match: str | None = None):
         return list(self.unread.keys())
+
+    def zadd(self, name: str, mapping: dict[str, float]) -> int:
+        self.registry.update(mapping)
+        return len(mapping)
+
+    def zremrangebyscore(self, name: str, min: float | str, max: float | str) -> int:
+        return 0
+
+    def zrangebyscore(self, name: str, min: float | str, max: float | str) -> list[str]:
+        return list(self.registry)
+
+    def zrem(self, name: str, *members: str) -> int:
+        for member in members:
+            self.registry.pop(member, None)
+        return len(members)
+
+    def exists(self, key: str) -> int:
+        return int(key in self.registry)
 
     def xgroup_create(self, key: str, group: str, id: str = "0", mkstream: bool = False):
         return True
@@ -258,9 +279,7 @@ def test_formulation_artifact_is_read_only_for_downstream_material_session() -> 
     client = Client()
     login_client(client, member)
 
-    from unittest.mock import patch
 
-    from sextans_contracts import HandoffDraft
 
     draft = HandoffDraft(
         from_stage="formulation",

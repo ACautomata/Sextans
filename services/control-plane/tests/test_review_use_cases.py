@@ -9,6 +9,7 @@ from application.session.model import (
     InvalidSessionInput,
     Message,
     Session,
+    SessionBusy,
     SessionForbidden,
     SessionNotWritable,
     ToolCall,
@@ -68,7 +69,6 @@ class InMemorySessions:
         now: datetime,
         from_states: tuple[str, ...] = ("idle",),
     ) -> Session:
-        from application.session.model import SessionBusy
 
         session = self.sessions[session_id]
         if session.run_state not in from_states:
@@ -147,6 +147,13 @@ class InMemorySessions:
 
     def list_messages(self, tenant_id: UUID, session_id: UUID) -> list[Message]:
         return [m for m in self.messages if m.session_id == session_id]
+
+    def delete_message(self, tenant_id: UUID, session_id: UUID, message_id: UUID) -> None:
+        self.messages = [
+            m
+            for m in self.messages
+            if not (m.id == message_id and m.session_id == session_id and m.tenant_id == tenant_id)
+        ]
 
     def set_review_mode(
         self, tenant_id: UUID, session_id: UUID, mode: str, now: datetime

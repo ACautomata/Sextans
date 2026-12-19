@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 import pytest
+from adapter.db.repositories import DjangoAuditRepository
 from application.audit.model import (
     AuditAction,
     AuditContext,
@@ -14,9 +15,11 @@ from application.audit.model import (
     AuditQuery,
 )
 from application.audit.redaction import AuditRedactor
-from application.audit.use_case import AuditRecorder, ListAuditLogs
+from application.audit.use_case import AuditRecorder, ListAuditLogs, PurgeAuditLogs
 from application.identity.model import User
+from django.core.management import call_command
 from django.db import DatabaseError, connection
+from django.test import override_settings
 
 TENANT_A = UUID("11111111-1111-7111-8111-111111111111")
 TENANT_B = UUID("22222222-2222-7222-8222-222222222222")
@@ -154,7 +157,6 @@ def test_list_audit_logs_requires_admin_role() -> None:
 
 @pytest.mark.django_db(databases=["default", "session"])
 def test_audit_log_is_append_only_in_database() -> None:
-    from adapter.db.repositories import DjangoAuditRepository
 
     repo = DjangoAuditRepository()
     entry = AuditRecorder(repo).record(
@@ -173,7 +175,6 @@ def test_audit_log_is_append_only_in_database() -> None:
 
 @pytest.mark.django_db(databases=["default", "session"])
 def test_audit_repository_filters_by_tenant_and_query() -> None:
-    from adapter.db.repositories import DjangoAuditRepository
 
     repo = DjangoAuditRepository()
     recorder = AuditRecorder(repo)
@@ -216,7 +217,6 @@ def test_audit_repository_filters_by_tenant_and_query() -> None:
 
 @pytest.mark.django_db(databases=["default", "session"])
 def test_list_audit_logs_admin_sees_only_own_tenant() -> None:
-    from adapter.db.repositories import DjangoAuditRepository
 
     repo = DjangoAuditRepository()
     recorder = AuditRecorder(repo)
@@ -238,9 +238,6 @@ def test_list_audit_logs_admin_sees_only_own_tenant() -> None:
 
 @pytest.mark.django_db(databases=["default", "session"])
 def test_purge_audit_logs_removes_only_entries_past_retention() -> None:
-    from adapter.db.repositories import DjangoAuditRepository
-    from django.core.management import call_command
-    from django.test import override_settings
 
     repo = DjangoAuditRepository()
     recorder = AuditRecorder(repo)
@@ -268,8 +265,6 @@ def test_purge_audit_logs_removes_only_entries_past_retention() -> None:
 
 @pytest.mark.django_db(databases=["default", "session"])
 def test_purge_audit_logs_command_honors_days_override() -> None:
-    from adapter.db.repositories import DjangoAuditRepository
-    from django.core.management import call_command
 
     repo = DjangoAuditRepository()
     recorder = AuditRecorder(repo)
@@ -295,7 +290,6 @@ def test_purge_audit_logs_command_honors_days_override() -> None:
 
 
 def test_purge_audit_logs_rejects_non_positive_retention() -> None:
-    from application.audit.use_case import PurgeAuditLogs
 
     with pytest.raises(ValueError):
         PurgeAuditLogs(InMemoryAuditRepository()).execute(0)

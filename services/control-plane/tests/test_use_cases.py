@@ -1,20 +1,22 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 import pytest
 from application.identity.model import (
-    AccountLocked,
     InvalidCredentials,
     Tenant,
     User,
 )
 from application.identity.use_case import AuthenticateUser
+from application.session.access import SessionAccessGuard
 from application.session.model import (
     InvalidSessionInput,
     Message,
     Session,
+    SessionBusy,
     SessionForbidden,
     SessionNotFound,
     SessionNotWritable,
@@ -56,15 +58,29 @@ class InMemoryUsers:
     def find_tenant(self, tenant_id: UUID) -> Tenant | None:
         return self.tenant if self.tenant.id == tenant_id else None
 
-    def save_login_failure(self, user: User) -> None:
-        self.user = user
+    def record_login_failure(self, user_id: UUID, now: datetime) -> User:
+        if self.user.id == user_id:
+            self.user = self.user.record_login_failure(now)
+        return self.user
 
-    def save_login_success(self, user: User, now: datetime) -> None:
-        self.user = user
+    def save_login_success(self, user: User, now: datetime) -> User | None:
+        if self.user.is_locked(now):
+            return None
+        self.user = self.user.record_login_success(now)
+        return self.user
 
 
 class PlainHasher:
     def verify(self, raw_password: str, encoded: str) -> bool:
+        return raw_password == encoded
+
+
+class RecordingHasher:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str]] = []
+
+    def verify(self, raw_password: str, encoded: str) -> bool:
+        self.calls.append((raw_password, encoded))
         return raw_password == encoded
 
 
@@ -96,7 +112,6 @@ class InMemorySessions:
         now: datetime,
         from_states: tuple[str, ...] = ("idle",),
     ) -> Session:
-        from application.session.model import SessionBusy
 
         session = self.sessions[session_id]
         if session.run_state not in from_states:
@@ -183,6 +198,13 @@ class InMemorySessions:
             key=lambda m: m.seq,
         )
 
+    def delete_message(self, tenant_id: UUID, session_id: UUID, message_id: UUID) -> None:
+        self.messages = [
+            m
+            for m in self.messages
+            if not (m.id == message_id and m.session_id == session_id and m.tenant_id == tenant_id)
+        ]
+
 
 class FakeRuntime:
     def __init__(self) -> None:
@@ -203,11 +225,76 @@ def test_login_success_and_lockout() -> None:
     assert logged_in.last_login_at == NOW
 
     for _ in range(5):
-        with pytest.raises(InvalidCredentials):
+        with pytest.raises(InvalidCredentials) as failure:
             use_case.execute("demo", "wrong", NOW)
-    with pytest.raises(AccountLocked):
+        assert str(failure.value) == "invalid username or password"
+    with pytest.raises(InvalidCredentials) as locked:
         use_case.execute("demo", "hash", NOW)
+    assert str(locked.value) == "invalid username or password"
     assert repo.user.locked_until == NOW + timedelta(minutes=15)
+
+
+class LockingHasher:
+    """Locks the account in the repository while a correct password is verified."""
+
+    def __init__(self, repo: InMemoryUsers, now: datetime) -> None:
+        self._repo = repo
+        self._now = now
+
+    def verify(self, raw_password: str, encoded: str) -> bool:
+        for _ in range(5):
+            self._repo.record_login_failure(self._repo.user.id, self._now)
+        return raw_password == encoded
+
+
+def test_correct_password_cannot_unlock_account_locked_during_verification() -> None:
+    user = make_user()
+    tenant = Tenant(id=user.tenant_id, name="demo", slug="demo")
+    repo = InMemoryUsers(user, tenant)
+    use_case = AuthenticateUser(repo, LockingHasher(repo, NOW))
+
+    with pytest.raises(InvalidCredentials) as failure:
+        use_case.execute("demo", "hash", NOW)
+
+    assert str(failure.value) == "invalid username or password"
+    assert repo.user.failed_login_count == 5
+    assert repo.user.locked_until == NOW + timedelta(minutes=15)
+    assert repo.user.last_login_at is None
+
+
+def test_all_login_failure_modes_share_one_error() -> None:
+    user = make_user()
+    tenant = Tenant(id=user.tenant_id, name="demo", slug="demo")
+    locked_at = NOW + timedelta(minutes=15)
+    scenarios = [
+        (user, tenant, "ghost", "hash"),
+        (user, tenant, "demo", "wrong"),
+        (replace(user, is_active=False), tenant, "demo", "hash"),
+        (user, replace(tenant, status="suspended"), "demo", "hash"),
+        (replace(user, locked_until=locked_at), tenant, "demo", "hash"),
+    ]
+    messages = set()
+    for scenario_user, scenario_tenant, username, password in scenarios:
+        repo = InMemoryUsers(scenario_user, scenario_tenant)
+        use_case = AuthenticateUser(repo, PlainHasher())
+        with pytest.raises(InvalidCredentials) as failure:
+            use_case.execute(username, password, NOW)
+        messages.add(str(failure.value))
+    assert messages == {"invalid username or password"}
+
+
+def test_unknown_username_still_verifies_a_password_hash() -> None:
+    user = make_user()
+    tenant = Tenant(id=user.tenant_id, name="demo", slug="demo")
+    hasher = RecordingHasher()
+    use_case = AuthenticateUser(InMemoryUsers(user, tenant), hasher)
+
+    with pytest.raises(InvalidCredentials):
+        use_case.execute("ghost", "secret", NOW)
+
+    assert len(hasher.calls) == 1
+    assert hasher.calls[0][0] == "secret"
+    assert hasher.calls[0][1]
 
 
 def test_create_session_requires_writable_role() -> None:
@@ -221,6 +308,54 @@ def test_create_session_requires_writable_role() -> None:
     assert session.status == "active"
     with pytest.raises(InvalidSessionInput):
         CreateSession(repo).execute(member, stage="unknown")
+
+
+def test_user_title_is_rejected_over_limit_while_derived_handoff_title_is_truncated() -> None:
+    user = make_user()
+    with pytest.raises(InvalidSessionInput):
+        Session.create(
+            tenant_id=user.tenant_id,
+            user_id=user.id,
+            stage="molecule",
+            title="x" * 11,
+            now=NOW,
+            max_title_length=10,
+        )
+    parent = Session.create(
+        tenant_id=user.tenant_id,
+        user_id=user.id,
+        stage="molecule",
+        title="x" * 8,
+        now=NOW,
+        max_title_length=10,
+    )
+    derived_title = "x" * 8 + " · 配方设计"
+    downstream = Session.create_downstream(
+        parent=parent,
+        handoff_id=uuid4(),
+        stage="formulation",
+        title=derived_title,
+        now=NOW,
+        max_title_length=10,
+    )
+    assert downstream.title == derived_title[:10]
+    assert len(downstream.title) == 10
+
+    full_parent = Session.create(
+        tenant_id=user.tenant_id,
+        user_id=user.id,
+        stage="molecule",
+        title="x" * 200,
+        now=NOW,
+    )
+    full_downstream = Session.create_downstream(
+        parent=full_parent,
+        handoff_id=uuid4(),
+        stage="formulation",
+        title="x" * 200 + " · 配方设计",
+        now=NOW,
+    )
+    assert len(full_downstream.title) == 200
 
 
 def test_tenant_isolation_hides_sessions() -> None:
@@ -317,7 +452,6 @@ class RecordingAudit:
 
 
 def test_session_access_guard_loads_owned_sessions_and_audits_foreign_access() -> None:
-    from application.session.access import SessionAccessGuard
 
     sessions = InMemorySessions()
     owner = make_user("member")
@@ -352,7 +486,6 @@ def test_session_access_guard_loads_owned_sessions_and_audits_foreign_access() -
 
 
 def test_session_access_guard_requires_write_role_and_records_resource_override() -> None:
-    from application.session.access import SessionAccessGuard
 
     sessions = InMemorySessions()
     owner = make_user("member")
@@ -382,7 +515,6 @@ def test_session_access_guard_requires_write_role_and_records_resource_override(
 
 
 def test_session_access_guard_without_audit_sink_still_enforces_permissions() -> None:
-    from application.session.access import SessionAccessGuard
 
     sessions = InMemorySessions()
     owner = make_user("member")
@@ -414,3 +546,44 @@ def test_create_session_denial_is_recorded_through_access_guard() -> None:
         "reason": "role_cannot_create_sessions",
         "role": "viewer",
     }
+
+
+def test_viewer_sees_and_reads_all_sessions_in_tenant_only() -> None:
+    repo = InMemorySessions()
+    owner = make_user("member")
+    viewer = make_user("viewer", tenant_id=owner.tenant_id)
+    other_viewer = make_user("viewer")
+    session = CreateSession(repo).execute(owner)
+    assert [s.id for s in ListSessions(repo).execute(viewer)] == [session.id]
+    assert GetSession(repo).execute(viewer, session.id).id == session.id
+    assert ListSessions(repo).execute(other_viewer) == []
+    with pytest.raises(SessionNotFound):
+        GetSession(repo).execute(other_viewer, session.id)
+
+
+def test_admin_can_write_only_own_sessions() -> None:
+
+    repo = InMemorySessions()
+    owner = make_user("member")
+    admin = make_user("admin", tenant_id=owner.tenant_id)
+    owner_session = CreateSession(repo).execute(owner)
+    admin_session = CreateSession(repo).execute(admin)
+    audit = RecordingAudit()
+    guard = SessionAccessGuard(repo, audit)
+
+    assert {s.id for s in ListSessions(repo).execute(admin)} == {
+        owner_session.id,
+        admin_session.id,
+    }
+    assert GetSession(repo).execute(admin, owner_session.id).id == owner_session.id
+    with pytest.raises(SessionForbidden):
+        SendMessage(repo, FakeRuntime()).execute(admin, owner_session.id, "越权", "req-1")
+    with pytest.raises(SessionForbidden):
+        guard.require_write(admin, owner_session)
+    assert audit.entries[-1]["detail"] == {"reason": "not_session_owner", "role": "admin"}
+
+    guard.require_write(admin, admin_session)
+    message, _ = SendMessage(repo, FakeRuntime()).execute(
+        admin, admin_session.id, "自己的会话", "req-2"
+    )
+    assert message.seq == 1

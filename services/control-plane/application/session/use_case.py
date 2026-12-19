@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from datetime import UTC, datetime
 from uuid import UUID
 
@@ -20,8 +20,11 @@ from application.audit.repository import AuditSink
 from application.identity.model import User
 from application.session.access import SessionAccessGuard
 from application.session.model import (
+    DEFAULT_MAX_MESSAGE_CONTENT_LENGTH,
+    DEFAULT_MAX_SESSION_TITLE_LENGTH,
     REVIEW_MODES,
     RUN_STATES,
+    EventCursor,
     InvalidSessionInput,
     Message,
     Session,
@@ -38,10 +41,17 @@ from application.session.repository import (
 
 
 class CreateSession:
-    def __init__(self, sessions: SessionRepository, audit: AuditSink | None = None) -> None:
+    def __init__(
+        self,
+        sessions: SessionRepository,
+        audit: AuditSink | None = None,
+        *,
+        max_title_length: int = DEFAULT_MAX_SESSION_TITLE_LENGTH,
+    ) -> None:
         self._sessions = sessions
         self._audit = audit
         self._access = SessionAccessGuard(sessions, audit)
+        self._max_title_length = max_title_length
 
     def execute(self, user: User, *, stage: str = "molecule", title: str | None = None) -> Session:
         if not user.can_create_session():
@@ -58,6 +68,7 @@ class CreateSession:
             stage=stage,
             title=title,
             now=datetime.now(UTC),
+            max_title_length=self._max_title_length,
         )
         self._sessions.add(session)
         if self._audit is not None:
@@ -78,7 +89,7 @@ class ListSessions:
 
     def execute(self, user: User) -> list[Session]:
         return self._sessions.list_for_user(
-            user.tenant_id, user.id, include_all=user.role == "admin"
+            user.tenant_id, user.id, include_all=user.can_view_all_sessions()
         )
 
 
@@ -90,7 +101,7 @@ class GetLineage:
 
     def execute(self, user: User) -> list[Session]:
         return self._sessions.lineage_for_user(
-            user.tenant_id, user.id, include_all=user.role == "admin"
+            user.tenant_id, user.id, include_all=user.can_view_all_sessions()
         )
 
 
@@ -120,11 +131,14 @@ class SendMessage:
         sessions: SessionRepository,
         runtime: AgentRuntimeGateway,
         audit: AuditSink | None = None,
+        *,
+        max_message_length: int = DEFAULT_MAX_MESSAGE_CONTENT_LENGTH,
     ) -> None:
         self._sessions = sessions
         self._runtime = runtime
         self._audit = audit
         self._access = SessionAccessGuard(sessions, audit)
+        self._max_message_length = max_message_length
 
     def execute(
         self,
@@ -137,7 +151,7 @@ class SendMessage:
         self._access.require_write(user, session)
         if not session.accepts_messages:
             raise SessionNotWritable(f"session status is {session.status}")
-        blocks = Message.normalize_content(content)
+        blocks = Message.normalize_content(content, max_text_length=self._max_message_length)
         now = datetime.now(UTC)
         self._sessions.claim_run(session.tenant_id, session.id, now)
         message = self._sessions.append_message(
@@ -160,7 +174,10 @@ class SendMessage:
         try:
             run_id = self._runtime.start_run(run_request)
         except Exception:
-            self._sessions.release_run(session.tenant_id, session.id, datetime.now(UTC))
+            try:
+                self._sessions.delete_message(session.tenant_id, session.id, message.id)
+            finally:
+                self._sessions.release_run(session.tenant_id, session.id, datetime.now(UTC))
             raise
         self._sessions.set_active_run(session.tenant_id, session.id, run_id, datetime.now(UTC))
         if self._audit is not None:
@@ -492,9 +509,10 @@ class StreamSessionEvents:
 
     def execute(
         self, user: User, session_id: UUID, after_id: str, block_ms: int = 15000
-    ) -> AsyncIterator[tuple[str, SSEEvent] | None]:
+    ) -> AsyncGenerator[tuple[str, SSEEvent] | None, None]:
         session = GetSession(self._sessions, self._audit).execute(user, session_id)
-        return self._events.read_after(session.id, after_id, block_ms)
+        cursor = EventCursor(after_id)
+        return self._events.read_after(session.id, cursor.value, block_ms)
 
 
 __all__ = [

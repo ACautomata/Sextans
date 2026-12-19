@@ -3,8 +3,9 @@ from __future__ import annotations
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
+from psycopg.conninfo import make_conninfo
 from sextans_llm_provider import ProviderSettings
 
 
@@ -39,6 +40,10 @@ class Settings:
     handoff_consumer_enabled: bool = True
     handoff_consumer_group: str = "agent-runtime"
     handoff_claim_idle_ms: int = 60000
+    max_concurrent_runs: int = 8
+    event_stream_maxlen: int = 1000
+    event_stream_ttl_seconds: int = 3600
+    inflight_reconcile_interval_seconds: float = 30.0
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None) -> Settings:
@@ -96,17 +101,21 @@ class Settings:
             == "true",
             handoff_consumer_group=env.get("HANDOFF_CONSUMER_GROUP", "agent-runtime"),
             handoff_claim_idle_ms=int(env.get("HANDOFF_CLAIM_IDLE_MS", "60000")),
+            max_concurrent_runs=int(env.get("MAX_CONCURRENT_RUNS", "8")),
+            event_stream_maxlen=int(env.get("EVENT_STREAM_MAXLEN", "1000")),
+            event_stream_ttl_seconds=int(env.get("EVENT_STREAM_TTL_SECONDS", "3600")),
+            inflight_reconcile_interval_seconds=float(
+                env.get("INFLIGHT_RECONCILE_INTERVAL_SECONDS", "30")
+            ),
         )
 
     def conninfo(self, schema: str) -> str:
         parsed = urlparse(self.database_url)
-        return " ".join(
-            [
-                f"host={parsed.hostname or 'localhost'}",
-                f"port={parsed.port or 5432}",
-                f"dbname={parsed.path.lstrip('/')}",
-                f"user={parsed.username or ''}",
-                f"password={parsed.password or ''}",
-                f"options='-c search_path={schema}'",
-            ]
+        return make_conninfo(
+            host=parsed.hostname or "localhost",
+            port=parsed.port or 5432,
+            dbname=unquote(parsed.path.lstrip("/")),
+            user=unquote(parsed.username or ""),
+            password=unquote(parsed.password or ""),
+            options=f"-c search_path={schema}",
         )

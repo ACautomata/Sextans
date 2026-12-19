@@ -112,28 +112,40 @@ def test_admin_sees_all_tenant_sessions_but_not_other_tenants() -> None:
     ids = {s["id"] for s in listed.json()["sessions"]}
     assert ids == {str(session_a.id), str(session_b.id)}
     assert str(session_other.id) not in ids
+    assert client.get(f"/api/sessions/{session_a.id}").status_code == 200
+    assert client.get(f"/api/sessions/{session_a.id}/messages").status_code == 200
     assert client.get(f"/api/sessions/{session_other.id}").status_code == 404
 
 
 @pytest.mark.django_db(databases=["default", "session"])
-def test_viewer_is_read_only() -> None:
+def test_viewer_reads_all_tenant_sessions_but_cannot_write() -> None:
     tenant = create_tenant()
+    member = create_user("member", tenant)
     viewer = create_user("viewer", tenant)
-    own_session = create_session_row(viewer)
+    outsider = create_user("member")
+    session = create_session_row(member)
+    other_tenant_session = create_session_row(outsider)
 
     client = Client()
     login_client(client, viewer)
-    assert client.get("/api/sessions").status_code == 200
-    assert client.get(f"/api/sessions/{own_session.id}").status_code == 200
-    assert client.get(f"/api/sessions/{own_session.id}/messages").status_code == 200
+    listed = client.get("/api/sessions")
+    assert listed.status_code == 200
+    assert [s["id"] for s in listed.json()["sessions"]] == [str(session.id)]
+    assert client.get(f"/api/sessions/{session.id}").status_code == 200
+    assert client.get(f"/api/sessions/{session.id}/messages").status_code == 200
+    assert client.get(f"/api/sessions/{session.id}/artifacts").status_code == 200
+    lineage = client.get("/api/sessions/lineage")
+    assert lineage.status_code == 200
+    assert [root["id"] for root in lineage.json()["roots"]] == [str(session.id)]
+    assert client.get(f"/api/sessions/{other_tenant_session.id}").status_code == 404
 
     create_denied = post_json(client, "/api/sessions", {"stage": "molecule"})
     assert create_denied.status_code == 403
     message_denied = post_json(
-        client, f"/api/sessions/{own_session.id}/messages", {"content": "只读用户不能发消息"}
+        client, f"/api/sessions/{session.id}/messages", {"content": "只读用户不能发消息"}
     )
     assert message_denied.status_code == 403
-    archive_denied = client.post(f"/api/sessions/{own_session.id}/archive")
+    archive_denied = client.post(f"/api/sessions/{session.id}/archive")
     assert archive_denied.status_code == 403
 
     denials = AuditLogRow.objects.using("session").filter(
@@ -144,6 +156,49 @@ def test_viewer_is_read_only() -> None:
 
     logout = client.post("/api/auth/logout")
     assert logout.status_code == 204
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_admin_cannot_write_to_other_members_session_but_can_write_own() -> None:
+    tenant = create_tenant()
+    member = create_user("member", tenant)
+    admin = create_user("admin", tenant)
+    session = create_session_row(member)
+
+    client = Client()
+    login_client(client, admin)
+    assert client.get(f"/api/sessions/{session.id}").status_code == 200
+    with patch("adapter.web.views.HttpAgentRuntimeGateway") as gateway:
+        message_denied = post_json(
+            client, f"/api/sessions/{session.id}/messages", {"content": "越权"}
+        )
+    assert message_denied.status_code == 403
+    assert gateway.return_value.start_run.call_count == 0
+    assert client.post(f"/api/sessions/{session.id}/archive").status_code == 403
+    assert client.post(f"/api/sessions/{session.id}/stop").status_code == 403
+    review_denied = client.patch(
+        f"/api/sessions/{session.id}/review-mode",
+        data=json.dumps({"mode": "manual"}),
+        content_type="application/json",
+    )
+    assert review_denied.status_code == 403
+
+    entries = AuditLogRow.objects.using("session").filter(
+        action="permission.denied", actor_id=admin.id
+    )
+    assert entries.count() == 3
+    assert all(entry.detail["reason"] == "not_session_owner" for entry in entries)
+
+    own_created = post_json(client, "/api/sessions", {"stage": "molecule"})
+    assert own_created.status_code == 201
+    own_id = own_created.json()["session"]["id"]
+    with patch("adapter.web.views.HttpAgentRuntimeGateway") as gateway:
+        gateway.return_value.start_run.return_value = "run-1"
+        sent = post_json(
+            client, f"/api/sessions/{own_id}/messages", {"content": "自己的会话"}
+        )
+    assert sent.status_code == 202
+    assert client.post(f"/api/sessions/{own_id}/archive").status_code == 200
 
 
 @pytest.mark.django_db(databases=["default", "session"])
@@ -308,8 +363,9 @@ def test_login_lockout_after_five_failures() -> None:
         {"username": "demo", "password": "demo1234"},
         REMOTE_ADDR="10.6.0.99",
     )
-    assert locked.status_code == 429
-    assert locked.json()["code"] == "RATE_LIMITED"
+    assert locked.status_code == 401
+    assert locked.json()["code"] == "UNAUTHENTICATED"
+    assert locked.json()["message"] == "invalid username or password"
     assert (
         AuditLogRow.objects.using("session")
         .filter(action="auth.login_failed", detail__reason="account_locked")

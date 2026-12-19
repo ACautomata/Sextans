@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from uuid import uuid4
 
 import pytest
+from adapter.db.artifact_repository import DjangoArtifactRepository
 from adapter.db.identity.models import Tenant as TenantRow
 from adapter.db.identity.models import User as UserRow
 from adapter.db.repositories import DjangoSessionRepository
@@ -55,7 +56,6 @@ def create_session_row(user: UserRow, status: str = "active") -> Session:
 
 
 def seed_artifact(session: Session) -> Artifact:
-    from adapter.db.artifact_repository import DjangoArtifactRepository
 
     return RecordArtifact(DjangoArtifactRepository()).execute(
         tenant_id=session.tenant_id,
@@ -106,7 +106,9 @@ def test_list_artifacts_returns_session_artifacts_for_owner_and_viewer() -> None
 
     viewer_client = Client()
     login_client(viewer_client, viewer)
-    assert viewer_client.get(f"/api/sessions/{session.id}/artifacts").status_code == 403
+    viewer_response = viewer_client.get(f"/api/sessions/{session.id}/artifacts")
+    assert viewer_response.status_code == 200
+    assert [item["id"] for item in viewer_response.json()["artifacts"]] == [str(artifact.id)]
 
 
 @pytest.mark.django_db(databases=["default", "session"])

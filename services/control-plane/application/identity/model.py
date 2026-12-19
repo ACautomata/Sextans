@@ -64,14 +64,19 @@ class User:
     def can_create_session(self) -> bool:
         return self.is_active and self.role in ("admin", "member")
 
+    def can_view_all_sessions(self) -> bool:
+        return self.role in ("admin", "viewer")
+
     def can_access_session(self, session_owner_id: UUID, session_tenant_id: UUID) -> bool:
         if session_tenant_id != self.tenant_id:
             return False
-        return self.role == "admin" or session_owner_id == self.id
+        return self.can_view_all_sessions() or session_owner_id == self.id
 
     def can_write_session(self, session_owner_id: UUID, session_tenant_id: UUID) -> bool:
-        return self.can_create_session() and self.can_access_session(
-            session_owner_id, session_tenant_id
+        return (
+            self.can_create_session()
+            and session_tenant_id == self.tenant_id
+            and session_owner_id == self.id
         )
 
     def record_login_failure(self, now: datetime) -> User:

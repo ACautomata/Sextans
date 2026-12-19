@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
@@ -15,6 +16,10 @@ RUN_STATES = ("idle", "running", "interrupted")
 REVIEW_MODES = ("auto", "manual")
 TOOL_CALL_STATUSES = ("pending", "success", "error", "timeout")
 REVIEW_RESULTS = ("allow", "escalate", "deny")
+EVENT_CURSOR_TAIL = "$"
+EVENT_CURSOR_ENTRY_ID = re.compile(r"^\d{1,20}-\d{1,20}$")
+DEFAULT_MAX_SESSION_TITLE_LENGTH = 200
+DEFAULT_MAX_MESSAGE_CONTENT_LENGTH = 10000
 
 
 class SessionError(Exception):
@@ -47,6 +52,25 @@ class SessionBusy(SessionError):
     def __init__(self, run_state: str) -> None:
         self.run_state = run_state
         super().__init__(f"session is {run_state}")
+
+
+class RuntimeRateLimited(SessionError):
+    """Raised when the agent runtime rejects a request due to capacity limits."""
+
+
+@dataclass(frozen=True)
+class EventCursor:
+    """Resume position in a session's event stream: the tail or a stream entry id."""
+
+    value: str
+
+    def __post_init__(self) -> None:
+        if self.value != EVENT_CURSOR_TAIL and not EVENT_CURSOR_ENTRY_ID.fullmatch(self.value):
+            raise InvalidSessionInput("invalid event cursor")
+
+    @property
+    def is_tail(self) -> bool:
+        return self.value == EVENT_CURSOR_TAIL
 
 
 @dataclass(frozen=True)
@@ -82,10 +106,11 @@ class Session:
         stage: str,
         title: str | None,
         now: datetime,
+        max_title_length: int = DEFAULT_MAX_SESSION_TITLE_LENGTH,
     ) -> Session:
         if stage not in STAGES:
             raise InvalidSessionInput(f"unknown stage: {stage}")
-        clean_title = (title or "").strip() or "新会话"
+        clean_title = cls._validated_title(title, max_title_length)
         return cls(
             id=Uuid7.new(),
             tenant_id=tenant_id,
@@ -108,13 +133,14 @@ class Session:
         stage: str,
         title: str | None,
         now: datetime,
+        max_title_length: int = DEFAULT_MAX_SESSION_TITLE_LENGTH,
     ) -> Session:
         if stage not in STAGES:
             raise InvalidSessionInput(f"unknown stage: {stage}")
         depth = parent.depth + 1
         if depth > 3:
             raise InvalidSessionInput("maximum handoff depth exceeded")
-        clean_title = (title or "").strip() or "新会话"
+        clean_title = cls._derived_title(title, max_title_length)
         return cls(
             id=Uuid7.new(),
             tenant_id=parent.tenant_id,
@@ -129,6 +155,23 @@ class Session:
             handoff_id=handoff_id,
             review_mode="auto",
         )
+
+    @staticmethod
+    def _clean_title(title: str | None) -> str:
+        return (title or "").strip() or "新会话"
+
+    @classmethod
+    def _validated_title(cls, title: str | None, max_title_length: int) -> str:
+        """User-supplied titles must fit the limit; over-long input is rejected."""
+        clean = cls._clean_title(title)
+        if len(clean) > max_title_length:
+            raise InvalidSessionInput(f"title exceeds {max_title_length} characters")
+        return clean
+
+    @classmethod
+    def _derived_title(cls, title: str | None, max_title_length: int) -> str:
+        """Derived handoff titles append a stage label, so they are truncated to fit."""
+        return cls._clean_title(title)[:max_title_length]
 
     @property
     def accepts_messages(self) -> bool:
@@ -172,7 +215,9 @@ class Message:
 
 
     @staticmethod
-    def normalize_content(raw: str | list[dict]) -> list[dict]:
+    def normalize_content(
+        raw: str | list[dict], *, max_text_length: int | None = None
+    ) -> list[dict]:
         """Accept plain text or structured content blocks and validate them."""
         if isinstance(raw, str):
             blocks = [{"type": "text", "text": raw}]
@@ -190,6 +235,10 @@ class Message:
             if not isinstance(text, str) or not text.strip():
                 raise InvalidSessionInput("text block cannot be empty")
             normalized.append({"type": "text", "text": text})
+        if max_text_length is not None:
+            total = sum(len(block["text"]) for block in normalized)
+            if total > max_text_length:
+                raise InvalidSessionInput(f"content exceeds {max_text_length} characters")
         return normalized
 
     @staticmethod

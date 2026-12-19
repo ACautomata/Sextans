@@ -32,11 +32,37 @@ DEMO_TENANT_ID = "0190f000-0000-7000-8000-000000000001"
 
 
 class SessionEventStream:
-    """Redis Stream key convention for per-session runtime events."""
+    """Redis Stream key conventions for per-session runtime events.
+
+    Every event is written to the bounded replay stream (``key``) used by SSE clients.
+    Events the control-plane must persist are also written to a separate durable stream
+    (``durable_key``) without a MAXLEN cap, so trimming the replay stream cannot drop
+    them before the consumer processes them.
+
+    Active streams are registered in sorted sets scored by their expiry timestamp
+    (``REGISTRY_KEY`` for replay streams, ``DURABLE_REGISTRY_KEY`` for durable streams),
+    so consumers discover streams without scanning the keyspace and expired streams
+    prune themselves.
+    """
+
+    REGISTRY_KEY = "session:events:streams"
+    DURABLE_REGISTRY_KEY = "session:events:durable:streams"
 
     @staticmethod
     def key(session_id: object) -> str:
         return f"session:{session_id}:events"
+
+    @staticmethod
+    def registry_key() -> str:
+        return SessionEventStream.REGISTRY_KEY
+
+    @staticmethod
+    def durable_key(session_id: object) -> str:
+        return f"session:{session_id}:events:durable"
+
+    @staticmethod
+    def durable_registry_key() -> str:
+        return SessionEventStream.DURABLE_REGISTRY_KEY
 
 
 class HandoffEventStream:

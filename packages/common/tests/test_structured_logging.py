@@ -117,3 +117,49 @@ def test_formatter_renders_exception_field() -> None:
     payload = json.loads(formatter.format(record))
     assert "RuntimeError: boom" in payload["exception"]
     assert "leaked" not in payload["exception"]
+
+
+def test_redacting_filter_masks_json_formatted_secrets_in_message() -> None:
+    record = make_record(
+        'login {"password": "hunter2", "token": "abc", "token_usage": 12, "user": "alice"}'
+    )
+    assert RedactingFilter().filter(record) is True
+    message = record.getMessage()
+    assert "hunter2" not in message
+    assert "abc" not in message
+    payload = json.loads(message.removeprefix("login "))
+    assert payload == {
+        "password": "[REDACTED]",
+        "token": "[REDACTED]",
+        "token_usage": 12,
+        "user": "alice",
+    }
+
+
+def test_redacting_filter_masks_compact_json_secrets_in_string_fields() -> None:
+    record = make_record(
+        "event", body='{"password":"hunter2","token":"abc","token_usage":12}'
+    )
+    RedactingFilter().filter(record)
+    assert "hunter2" not in record.body
+    assert "abc" not in record.body
+    assert json.loads(record.body) == {
+        "password": "[REDACTED]",
+        "token": "[REDACTED]",
+        "token_usage": 12,
+    }
+
+
+def test_redacting_filter_masks_secrets_in_nested_json_fields() -> None:
+    formatter = JsonLogFormatter(service="control-plane")
+    record = make_record(
+        "request body",
+        payload={"password": "hunter2", "token": "abc", "user": "alice"},
+    )
+    RedactingFilter().filter(record)
+    payload = json.loads(formatter.format(record))
+    assert payload["payload"] == {
+        "password": "[REDACTED]",
+        "token": "[REDACTED]",
+        "user": "alice",
+    }

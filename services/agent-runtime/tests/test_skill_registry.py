@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 
 import pytest
 from runtime_app.skills.catalog import ToolCatalog
-from runtime_app.skills.registry import SkillRegistry
+from runtime_app.skills.registry import SkillDefinition, SkillRegistry
 
 SHIPPED_SKILLS = Path(__file__).resolve().parents[1] / "runtime_app" / "skills" / "skills"
 
@@ -106,16 +107,12 @@ def test_customers_can_add_remove_and_replace_skills(tmp_path: Path) -> None:
     assert replaced.get("custom_skill").name == "替换后的能力"
     assert "新的说明" in replaced.get("custom_skill").instructions
 
-    import shutil
-
     shutil.rmtree(root / "custom_skill")
     removed = SkillRegistry.from_directory(root)
     assert removed.get("custom_skill") is None
 
 
 def test_registry_rejects_duplicate_skill_ids() -> None:
-    from runtime_app.skills.registry import SkillDefinition
-
     skill = SkillDefinition(
         id="dup",
         name="重复",

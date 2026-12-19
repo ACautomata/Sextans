@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from collections.abc import AsyncIterator, Sequence
 from typing import Any
 from uuid import uuid4
@@ -17,7 +18,7 @@ from runtime_app.metrics import RuntimeMetrics
 from runtime_app.runner import RunOrchestrator
 from runtime_app.skills.catalog import ToolCatalog
 from runtime_app.skills.registry import SkillRegistry
-from sextans_common import LogContext
+from sextans_common import InternalToken, LogContext
 from sextans_contracts import (
     RuntimeMessage,
     RuntimeRunRequest,
@@ -225,8 +226,14 @@ async def test_start_run_binds_tenant_and_session_log_context(monkeypatch) -> No
             await asyncio.sleep(0)
 
     runtime._orchestrator = CapturingOrchestrator()
-    claims = {"tenant_id": str(run_request.tenant_id), "user_id": str(run_request.user_id)}
-    await runtime.start_run(str(run_request.session_id), run_request, claims)
-    await asyncio.gather(*list(runtime._tasks))
+    token = InternalToken.issue(
+        secret=os.environ["INTERNAL_JWT_SECRET"],
+        tenant_id=str(run_request.tenant_id),
+        user_id=str(run_request.user_id),
+        request_id=run_request.request_id,
+        scope="runtime:run",
+    )
+    await runtime.start_run(str(run_request.session_id), run_request, f"Bearer {token}")
+    await asyncio.gather(*list(runtime._runs.tasks))
     assert captured["tenant_id"] == str(run_request.tenant_id)
     assert captured["session_id"] == str(run_request.session_id)

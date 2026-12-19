@@ -3,14 +3,16 @@ from __future__ import annotations
 import asyncio
 import json
 from datetime import UTC, datetime
+from unittest.mock import patch
 from uuid import UUID, uuid4
 
 import pytest
+import redis.asyncio as aioredis
 from adapter.db.identity.models import Tenant as TenantRow
 from adapter.db.identity.models import User as UserRow
 from adapter.db.repositories import DjangoSessionRepository
 from adapter.events.redis_stream import RedisEventStreamReader
-from application.session.model import Session
+from application.session.model import InvalidSessionInput, Session
 from django.conf import settings
 from django.contrib.auth.hashers import make_password
 from django.test import Client
@@ -58,7 +60,6 @@ def make_event(event_id: str, delta: str) -> SSEEvent:
 
 
 async def test_redis_reader_replays_events_after_last_event_id() -> None:
-    import redis.asyncio as aioredis
 
     client = aioredis.from_url(settings.REDIS_URL, decode_responses=True)
     session_id = uuid4()
@@ -89,7 +90,6 @@ async def test_redis_reader_replays_events_after_last_event_id() -> None:
 
 
 async def test_redis_reader_tails_new_events_after_dollar_cursor() -> None:
-    import redis.asyncio as aioredis
 
     client = aioredis.from_url(settings.REDIS_URL, decode_responses=True)
     session_id = uuid4()
@@ -140,7 +140,6 @@ def test_sse_endpoint_replays_from_last_event_id_header() -> None:
     login_client(client, user)
     reader = FakeEventReader()
 
-    from unittest.mock import patch
 
     with patch("adapter.web.views.RedisEventStreamReader", return_value=reader):
         response = client.get(
@@ -165,7 +164,6 @@ def test_sse_endpoint_accepts_after_query_and_defaults_to_dollar() -> None:
     session = create_session_row(user)
     client = Client()
     login_client(client, user)
-    from unittest.mock import patch
 
     reader = FakeEventReader()
     with patch("adapter.web.views.RedisEventStreamReader", return_value=reader):
@@ -175,3 +173,223 @@ def test_sse_endpoint_accepts_after_query_and_defaults_to_dollar() -> None:
         response = client.get(f"/api/sessions/{session.id}/events")
         _ = read_stream(response)
         assert reader.calls[1][1] == "$"
+
+
+class ExplodingEventReader:
+    def read_after(self, session_id: UUID, after_id: str, block_ms: int):
+        raise AssertionError("event reader must not be called for an invalid cursor")
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+@pytest.mark.parametrize(
+    ("path_suffix", "headers"),
+    [
+        ("?after=not-a-cursor", {}),
+        ("?after=10", {}),
+        ("?after=10-0-0", {}),
+        ("?after=10-", {}),
+        ("", {"HTTP_LAST_EVENT_ID": "not-a-cursor"}),
+        ("", {"HTTP_LAST_EVENT_ID": "1700000000000"}),
+    ],
+)
+def test_sse_endpoint_rejects_invalid_cursor_with_400_envelope(
+    path_suffix: str, headers: dict[str, str]
+) -> None:
+    user = create_user()
+    session = create_session_row(user)
+    client = Client()
+    login_client(client, user)
+
+
+    with patch("adapter.web.views.RedisEventStreamReader", return_value=ExplodingEventReader()):
+        response = client.get(f"/api/sessions/{session.id}/events{path_suffix}", **headers)
+
+    assert response.status_code == 400
+    payload = response.json()
+    assert payload["code"] == "INVALID_INPUT"
+    assert "cursor" in payload["message"]
+    assert payload["request_id"]
+
+
+async def test_redis_reader_rejects_invalid_cursor_without_connecting() -> None:
+
+
+    def fail_from_url(*args, **kwargs):
+        raise AssertionError("redis must not be contacted for an invalid cursor")
+
+    reader = RedisEventStreamReader()
+    with (
+        patch("adapter.events.redis_stream.aioredis.from_url", side_effect=fail_from_url),
+        pytest.raises(InvalidSessionInput),
+    ):
+        await anext(reader.read_after(uuid4(), "not-a-cursor", block_ms=50))
+
+
+class HangingRedisClient:
+    def __init__(self) -> None:
+        self.closed = False
+
+    async def xrevrange(self, key, count=1):
+        return []
+
+    async def xread(self, streams, block, count):
+        await asyncio.Event().wait()
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+async def test_redis_reader_closes_client_when_consumer_cancels() -> None:
+
+    fake = HangingRedisClient()
+    reader = RedisEventStreamReader()
+    with patch("adapter.events.redis_stream.aioredis.from_url", return_value=fake):
+        stream = reader.read_after(uuid4(), "0-0", block_ms=1000)
+        pending = asyncio.create_task(anext(stream))
+        await asyncio.sleep(0.05)
+        assert fake.closed is False
+        pending.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+    assert fake.closed is True
+
+
+class OneEntryRedisClient:
+    def __init__(self) -> None:
+        self.closed = False
+
+    async def xrevrange(self, key, count=1):
+        return []
+
+    async def xread(self, streams, block, count):
+        return [("session:events", [("11-0", {"event": make_event("e2", "x").model_dump_json()})])]
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+async def test_redis_reader_closes_client_when_stream_is_closed() -> None:
+
+    fake = OneEntryRedisClient()
+    reader = RedisEventStreamReader()
+    with patch("adapter.events.redis_stream.aioredis.from_url", return_value=fake):
+        stream = reader.read_after(uuid4(), "0-0", block_ms=1000)
+        entry_id, _event = await anext(stream)
+        assert entry_id == "11-0"
+        assert fake.closed is False
+        await stream.aclose()
+    assert fake.closed is True
+
+
+class BlockingEventReader:
+    def __init__(self) -> None:
+        self.closed = False
+
+    def read_after(self, session_id: UUID, after_id: str, block_ms: int):
+        closed = self
+
+        async def iterate():
+            try:
+                yield "11-0", make_event("e2", "继续输出")
+                await asyncio.Event().wait()
+            finally:
+                closed.closed = True
+
+        return iterate()
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_sse_endpoint_closes_reader_stream_when_client_disconnects() -> None:
+    user = create_user()
+    session = create_session_row(user)
+    client = Client()
+    login_client(client, user)
+    reader = BlockingEventReader()
+
+    with patch("adapter.web.views.RedisEventStreamReader", return_value=reader):
+        response = client.get(f"/api/sessions/{session.id}/events")
+
+    async def consume_then_disconnect() -> None:
+        iterator = response.streaming_content.__aiter__()
+        first = await iterator.__anext__()
+        text = first.decode() if isinstance(first, bytes) else first
+        assert "id: 11-0" in text
+        pending = asyncio.create_task(iterator.__anext__())
+        await asyncio.sleep(0.05)
+        assert reader.closed is False
+        pending.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+
+    asyncio.run(consume_then_disconnect())
+    assert reader.closed is True
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_sse_id_round_trips_as_resume_cursor_and_payload_keeps_domain_event_id() -> None:
+
+    user = create_user()
+    session = create_session_row(user)
+    client = Client()
+    login_client(client, user)
+    key = SessionEventStream.key(session.id)
+
+    async def seed() -> list[str]:
+        redis_client = aioredis.from_url(settings.REDIS_URL, decode_responses=True)
+        try:
+            await redis_client.delete(key)
+            ids = []
+            for n in (1, 2, 3):
+                raw = make_event(f"e{n}", str(n)).model_dump_json()
+                ids.append(await redis_client.xadd(key, {"event": raw}))
+            return ids
+        finally:
+            await redis_client.aclose()
+
+    async def clean() -> None:
+        redis_client = aioredis.from_url(settings.REDIS_URL, decode_responses=True)
+        try:
+            await redis_client.delete(key)
+        finally:
+            await redis_client.aclose()
+
+    entry_ids = asyncio.run(seed())
+    try:
+
+        def read_frames(
+            query: str, headers: dict[str, str], limit: int
+        ) -> list[tuple[str, dict]]:
+            response = client.get(f"/api/sessions/{session.id}/events{query}", **headers)
+            assert response.status_code == 200
+
+            async def collect() -> list[tuple[str, dict]]:
+                frames: list[tuple[str, dict]] = []
+                iterator = response.streaming_content.__aiter__()
+                try:
+                    while len(frames) < limit:
+                        chunk = await iterator.__anext__()
+                        text = chunk.decode() if isinstance(chunk, bytes) else chunk
+                        id_line, data_line = text.strip().split("\n", 1)
+                        frames.append(
+                            (
+                                id_line.removeprefix("id: "),
+                                json.loads(data_line.removeprefix("data: ")),
+                            )
+                        )
+                finally:
+                    await iterator.aclose()
+                return frames
+
+            return asyncio.run(collect())
+
+        replayed = read_frames(f"?after={entry_ids[0]}", {}, limit=2)
+        assert [frame_id for frame_id, _ in replayed] == [entry_ids[1], entry_ids[2]]
+        assert [payload["id"] for _, payload in replayed] == ["e2", "e3"]
+        assert all(payload["id"] not in entry_ids for _, payload in replayed)
+
+        resumed = read_frames("", {"HTTP_LAST_EVENT_ID": replayed[0][0]}, limit=1)
+        assert resumed == [replayed[1]]
+        assert resumed[0][0] == entry_ids[2]
+        assert resumed[0][1]["id"] == "e3"
+    finally:
+        asyncio.run(clean())

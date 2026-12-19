@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import UTC, datetime
 from unittest.mock import patch
@@ -8,16 +9,24 @@ from uuid import uuid4
 import pytest
 from adapter.db.identity.models import Tenant as TenantRow
 from adapter.db.identity.models import User as UserRow
+from adapter.db.repositories import DjangoSessionRepository
 from adapter.db.session.models import AuditLog as AuditLogRow
 from adapter.web.middleware import (
     ExceptionLoggingMiddleware,
+    RateLimitMiddleware,
+    RequestIDMiddleware,
     ResponseBufferingMiddleware,
+    SessionAuthMiddleware,
     TenantMiddleware,
 )
 from application.identity.model import User
+from application.session.model import Session
+from config.settings import ProxySSLConfig
 from django.conf import settings
+from django.contrib.auth.hashers import make_password
 from django.http import HttpResponse, StreamingHttpResponse
-from django.test import Client, RequestFactory
+from django.test import Client, RequestFactory, override_settings
+from sextans_common import LogContext
 from sextans_contracts import SSEEvent, SSEEventType
 
 
@@ -69,23 +78,85 @@ def test_request_id_is_propagated_and_generated() -> None:
     assert generated["X-Request-ID"] != "req-abc"
 
 
-def test_tenant_middleware_resolves_header_and_rejects_malformed() -> None:
+def test_tenant_middleware_parses_requested_tenant_without_trusting_it() -> None:
     factory = RequestFactory()
     captured = {}
 
     def get_response(request):
-        captured["tenant_id"] = request.tenant_id
+        captured["requested_tenant_id"] = request.requested_tenant_id
+        captured["tenant_id"] = getattr(request, "tenant_id", None)
+        captured["log_tenant_id"] = LogContext.snapshot()["tenant_id"]
         return HttpResponse("ok")
 
     middleware = TenantMiddleware(get_response)
     tenant_id = uuid4()
     request = factory.get("/api/sessions", HTTP_X_TENANT_ID=str(tenant_id))
-    middleware(request)
-    assert captured["tenant_id"] == tenant_id
+    assert middleware(request).status_code == 200
+    assert captured == {
+        "requested_tenant_id": tenant_id,
+        "tenant_id": None,
+        "log_tenant_id": None,
+    }
 
     bad = middleware(factory.get("/api/sessions", HTTP_X_TENANT_ID="not-a-uuid"))
     assert bad.status_code == 400
     assert json.loads(bad.content)["code"] == "INVALID_INPUT"
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_session_auth_middleware_is_single_owner_of_tenant_context() -> None:
+    user = create_user()
+    factory = RequestFactory()
+
+    def run(header_value: str | None, *, authenticated: bool):
+        captured = {}
+
+        def get_response(request):
+            captured["tenant_id"] = request.tenant_id
+            captured["log_tenant_id"] = LogContext.snapshot()["tenant_id"]
+            return HttpResponse("ok")
+
+        request = factory.get("/api/sessions")
+        request.requested_tenant_id = header_value
+        request.session = {"user_id": str(user.id)} if authenticated else {}
+        SessionAuthMiddleware(get_response)(request)
+        return captured
+
+    assert run(None, authenticated=True) == {
+        "tenant_id": user.tenant_id,
+        "log_tenant_id": str(user.tenant_id),
+    }
+    assert run(str(uuid4()), authenticated=False) == {
+        "tenant_id": None,
+        "log_tenant_id": None,
+    }
+
+
+def test_illegal_request_id_header_is_replaced() -> None:
+    client = Client()
+    forged = "bad id<script>"
+    response = client.get("/healthz", HTTP_X_REQUEST_ID=forged)
+    assert response["X-Request-ID"] != forged
+    assert response["X-Request-ID"]
+    too_long = "a" * 200
+    response = client.get("/healthz", HTTP_X_REQUEST_ID=too_long)
+    assert response["X-Request-ID"] != too_long
+    assert len(response["X-Request-ID"]) <= 128
+
+
+def test_illegal_request_id_is_not_bound_to_log_context() -> None:
+    factory = RequestFactory()
+    captured = {}
+
+    def get_response(request):
+        captured.update(LogContext.snapshot())
+        return HttpResponse("ok")
+
+    response = RequestIDMiddleware(get_response)(
+        factory.get("/healthz", HTTP_X_REQUEST_ID="forged id<script>")
+    )
+    assert captured["request_id"] == response["X-Request-ID"]
+    assert captured["request_id"] != "forged id<script>"
 
 
 @pytest.mark.django_db(databases=["default", "session"])
@@ -99,6 +170,21 @@ def test_tenant_mismatch_is_rejected_and_audited() -> None:
     assert entry is not None
     assert entry.actor_id == user.id
     assert entry.detail["reason"] == "tenant_mismatch"
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_unknown_api_path_returns_json_not_found_envelope() -> None:
+    client = Client()
+    for path in ("/api/does-not-exist", "/api/sessions/not-a-uuid", "/api"):
+        response = client.get(path, HTTP_X_REQUEST_ID="req-404")
+        assert response.status_code == 404
+        assert response["Content-Type"].startswith("application/json")
+        assert response.json() == {
+            "code": "NOT_FOUND",
+            "message": "resource not found",
+            "request_id": "req-404",
+        }
+        assert response["X-Request-ID"] == "req-404"
 
 
 @pytest.mark.django_db(databases=["default", "session"])
@@ -135,8 +221,6 @@ def test_viewer_write_is_denied_by_authorization_layer_and_audited() -> None:
 
 @pytest.mark.django_db(databases=["default", "session"])
 def test_audit_middleware_flushes_login_with_request_metadata() -> None:
-    from django.contrib.auth.hashers import make_password
-
     tenant = TenantRow.objects.using("default").create(name="demo", slug=f"demo-{uuid4().hex[:8]}")
     user = UserRow.objects.using("default").create(
         tenant=tenant,
@@ -215,8 +299,6 @@ def test_response_buffering_middleware_skips_streaming_responses() -> None:
 
 @pytest.mark.django_db(databases=["default", "session"])
 def test_sse_endpoint_skips_buffering_and_sets_no_accel_buffering() -> None:
-    from application.session.model import Session
-
     user = create_user()
     session = Session.create(
         tenant_id=user.tenant_id,
@@ -225,8 +307,6 @@ def test_sse_endpoint_skips_buffering_and_sets_no_accel_buffering() -> None:
         title="sse",
         now=datetime.now(UTC),
     )
-    from adapter.db.repositories import DjangoSessionRepository
-
     DjangoSessionRepository().add(session)
     client = Client()
     login_client(client, user)
@@ -257,8 +337,6 @@ def test_sse_endpoint_skips_buffering_and_sets_no_accel_buffering() -> None:
             chunks.append(chunk)
         return b"".join(chunks).decode()
 
-    import asyncio
-
     body = asyncio.run(collect())
     assert "data: " in body
     assert "message.delta" in body
@@ -266,8 +344,6 @@ def test_sse_endpoint_skips_buffering_and_sets_no_accel_buffering() -> None:
 
 @pytest.mark.django_db(databases=["default", "session"])
 def test_authorization_runs_before_rate_limit_for_forbidden_writes() -> None:
-    from adapter.web.middleware import RateLimitMiddleware
-
     viewer = create_user(role="viewer")
     client = Client()
     login_client(client, viewer)
@@ -291,8 +367,6 @@ def test_authorization_runs_before_rate_limit_for_forbidden_writes() -> None:
 
 @pytest.mark.django_db(databases=["default", "session"])
 def test_authorization_runs_before_rate_limit_for_unauthenticated_requests() -> None:
-    from adapter.web.middleware import RateLimitMiddleware
-
     calls: list[str] = []
 
     class RecordingLimiter:
@@ -308,8 +382,6 @@ def test_authorization_runs_before_rate_limit_for_unauthenticated_requests() -> 
 
 @pytest.mark.django_db(databases=["default", "session"])
 def test_authorized_request_still_reaches_rate_limit_and_view() -> None:
-    from adapter.web.middleware import RateLimitMiddleware
-
     member = create_user(role="member")
     client = Client()
     login_client(client, member)
@@ -333,3 +405,24 @@ def test_authorized_request_still_reaches_rate_limit_and_view() -> None:
         )
     assert response.status_code == 201
     assert calls == ["write"]
+
+
+def test_proxy_ssl_header_is_driven_by_environment() -> None:
+
+    assert ProxySSLConfig.from_env({}) is None
+    assert ProxySSLConfig.from_env({"SECURE_PROXY_SSL_HEADER": "  "}) is None
+    assert ProxySSLConfig.from_env({"SECURE_PROXY_SSL_HEADER": "X-Forwarded-Proto:https"}) == (
+        "HTTP_X_FORWARDED_PROTO",
+        "https",
+    )
+    assert settings.SECURE_PROXY_SSL_HEADER is None
+    with pytest.raises(RuntimeError):
+        ProxySSLConfig.from_env({"SECURE_PROXY_SSL_HEADER": "X-Forwarded-Proto"})
+
+
+def test_x_forwarded_proto_https_is_recognized_when_proxy_header_enabled() -> None:
+    header = ProxySSLConfig.from_env({"SECURE_PROXY_SSL_HEADER": "X-Forwarded-Proto:https"})
+    factory = RequestFactory()
+    with override_settings(SECURE_PROXY_SSL_HEADER=header):
+        assert factory.get("/healthz", HTTP_X_FORWARDED_PROTO="https").is_secure() is True
+        assert factory.get("/healthz", HTTP_X_FORWARDED_PROTO="http").is_secure() is False
