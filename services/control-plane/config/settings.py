@@ -1,7 +1,13 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Mapping
 from pathlib import Path
+
+from application.session.model import (
+    DEFAULT_MAX_MESSAGE_CONTENT_LENGTH,
+    DEFAULT_MAX_SESSION_TITLE_LENGTH,
+)
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
@@ -86,6 +92,27 @@ class DatabaseConfig:
         }
 
 
+class ProxySSLConfig:
+    """Parses the SECURE_PROXY_SSL_HEADER env ("Header-Name:value") into Django's setting."""
+
+    ENV_VAR = "SECURE_PROXY_SSL_HEADER"
+
+    @staticmethod
+    def from_env(environ: Mapping[str, str]) -> tuple[str, str] | None:
+        raw = environ.get(ProxySSLConfig.ENV_VAR, "").strip()
+        if not raw:
+            return None
+        header, separator, expected = raw.partition(":")
+        name = header.strip().upper().replace("-", "_")
+        if not separator or not name or not expected.strip():
+            raise RuntimeError(
+                "SECURE_PROXY_SSL_HEADER must be in the form 'Header-Name:value'"
+            )
+        if not name.startswith("HTTP_"):
+            name = f"HTTP_{name}"
+        return (name, expected.strip())
+
+
 DATABASES = {
     "default": DatabaseConfig.postgres("identity"),
     # Both aliases point at the same database in production; tests mirror the
@@ -105,6 +132,9 @@ SESSION_ENGINE = "django.contrib.sessions.backends.db"
 SESSION_COOKIE_HTTPONLY = True
 SESSION_COOKIE_SAMESITE = "Lax"
 SESSION_COOKIE_SECURE = os.environ.get("SESSION_COOKIE_SECURE", "false").lower() == "true"
+# Trust X-Forwarded-Proto from the reverse proxy only when explicitly configured,
+# e.g. SECURE_PROXY_SSL_HEADER=X-Forwarded-Proto:https.
+SECURE_PROXY_SSL_HEADER = ProxySSLConfig.from_env(os.environ)
 CSRF_COOKIE_SAMESITE = "Lax"
 CSRF_TRUSTED_ORIGINS = [
     o for o in os.environ.get("CSRF_TRUSTED_ORIGINS", "").split(",") if o
@@ -169,6 +199,15 @@ RATE_LIMIT_LOGIN_USERNAME = (10, 60)
 RATE_LIMIT_WRITE = (10, 60)
 RATE_LIMIT_READ = (120, 60)
 RATE_LIMIT_KEY_PREFIX = os.environ.get("RATE_LIMIT_KEY_PREFIX", "ratelimit")
+
+# Input limits for session titles and message content; over-limit input is rejected
+# with a 400 INVALID_INPUT error envelope. Defaults mirror the domain model.
+MAX_SESSION_TITLE_LENGTH = int(
+    os.environ.get("MAX_SESSION_TITLE_LENGTH", str(DEFAULT_MAX_SESSION_TITLE_LENGTH))
+)
+MAX_MESSAGE_CONTENT_LENGTH = int(
+    os.environ.get("MAX_MESSAGE_CONTENT_LENGTH", str(DEFAULT_MAX_MESSAGE_CONTENT_LENGTH))
+)
 
 # AuditLog retention is 180 days; purging is an operational partition task.
 AUDIT_RETENTION_DAYS = int(os.environ.get("AUDIT_RETENTION_DAYS", "180"))

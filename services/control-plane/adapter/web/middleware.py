@@ -37,6 +37,18 @@ class RequestPathSession:
         return match.group(1) if match else None
 
 
+class RequestId:
+    """Accepts client-supplied X-Request-ID values only when they are safe to echo and log."""
+
+    PATTERN = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
+
+    @staticmethod
+    def resolve(candidate: str | None) -> str:
+        if candidate and RequestId.PATTERN.fullmatch(candidate):
+            return candidate
+        return str(Uuid7.new())
+
+
 class RequestIDMiddleware:
     """Layer 1: assign or propagate X-Request-ID and bind request log context."""
 
@@ -44,7 +56,7 @@ class RequestIDMiddleware:
         self.get_response = get_response
 
     def __call__(self, request):
-        request.request_id = request.headers.get("X-Request-ID") or str(Uuid7.new())
+        request.request_id = RequestId.resolve(request.headers.get("X-Request-ID"))
         tokens = LogContext.bind(
             request_id=request.request_id,
             session_id=RequestPathSession.extract(request.path),
@@ -58,17 +70,21 @@ class RequestIDMiddleware:
 
 
 class TenantMiddleware:
-    """Layer 2: resolve the requested tenant (X-Tenant-ID) before authentication."""
+    """Layer 2: parse the requested tenant (X-Tenant-ID) before authentication.
+
+    Only records the client-requested tenant. SessionAuthMiddleware is the single
+    owner of the effective tenant id, the tenant log context, and the mismatch check.
+    """
 
     def __init__(self, get_response) -> None:
         self.get_response = get_response
 
     def __call__(self, request):
-        request.tenant_id = None
+        request.requested_tenant_id = None
         header = request.headers.get("X-Tenant-ID")
         if header:
             try:
-                request.tenant_id = UUID(header)
+                request.requested_tenant_id = UUID(header)
             except ValueError:
                 return JsonResponse(
                     {
@@ -78,13 +94,7 @@ class TenantMiddleware:
                     },
                     status=400,
                 )
-        if request.tenant_id is None:
-            return self.get_response(request)
-        tokens = LogContext.bind(tenant_id=str(request.tenant_id))
-        try:
-            return self.get_response(request)
-        finally:
-            LogContext.reset(tokens)
+        return self.get_response(request)
 
 
 class SessionAuthMiddleware:
@@ -96,7 +106,8 @@ class SessionAuthMiddleware:
 
     def __call__(self, request):
         request.user = None
-        requested_tenant = getattr(request, "tenant_id", None)
+        request.tenant_id = None
+        requested_tenant = getattr(request, "requested_tenant_id", None)
         user_id = request.session.get("user_id") if hasattr(request, "session") else None
         if user_id:
             try:
@@ -155,13 +166,36 @@ class AuthorizationMiddleware:
         self._audit = AuditRecorder(DjangoAuditRepository())
 
     def __call__(self, request):
-        denied = self._authorize(request)
+        match = self._match(request)
+        if match is None:
+            if self.is_api_path(request.path_info):
+                return JsonResponse(
+                    {
+                        "code": ErrorCode.NOT_FOUND.value,
+                        "message": "resource not found",
+                        "request_id": getattr(request, "request_id", None),
+                    },
+                    status=404,
+                )
+            return self.get_response(request)
+        denied = self._authorize(request, match)
         if denied is not None:
             return denied
         return self.get_response(request)
 
-    def _authorize(self, request):
-        view_class = self._view_class(request)
+    @staticmethod
+    def is_api_path(path: str) -> bool:
+        return path == "/api" or path.startswith("/api/")
+
+    @staticmethod
+    def _match(request):
+        try:
+            return resolve(request.path_info)
+        except Resolver404:
+            return None
+
+    def _authorize(self, request, match):
+        view_class = self._view_class(match)
         if view_class is None or getattr(view_class, "anonymous_allowed", False):
             return None
         user = getattr(request, "user", None)
@@ -184,11 +218,7 @@ class AuthorizationMiddleware:
         return None
 
     @staticmethod
-    def _view_class(request):
-        try:
-            match = resolve(request.path_info)
-        except Resolver404:
-            return None
+    def _view_class(match):
         view_func = match.func
         return getattr(view_func, "cls", None) or getattr(view_func, "view_class", None)
 

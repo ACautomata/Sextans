@@ -36,6 +36,20 @@
 
 启动顺序由 `depends_on: condition: service_healthy` 保证：基础设施（PostgreSQL、Redis、MinIO 含 bucket 初始化）先行，随后 MCP 服务、agent-runtime、control-plane、worker 与 web。全部常驻服务均配置 healthcheck，并统一使用 Docker `json-file` 日志驱动（单文件 50MB、保留 5 个）。
 
+## HTTPS 与反向代理
+
+内置 `web`（nginx）已为 `/api/` 请求设置 `X-Forwarded-Proto $scheme`，但控制面默认不信任该请求头（避免客户端伪造）。当在 nginx 前终止 TLS 或由受信反向代理转发 HTTPS 时，在 `.env` 中启用：
+
+```dotenv
+SECURE_PROXY_SSL_HEADER=X-Forwarded-Proto:https
+SESSION_COOKIE_SECURE=true
+CSRF_TRUSTED_ORIGINS=https://sextans.example.com
+```
+
+- `SECURE_PROXY_SSL_HEADER` 格式为 `Header-Name:value`（默认关闭/留空）。仅当控制面只能经由受信反代访问时启用；`X-Forwarded-Proto: https` 会被识别为安全请求（`request.is_secure() == True`）。
+- 对外提供 HTTPS 时同时开启 `SESSION_COOKIE_SECURE` 并把实际访问来源写入 `CSRF_TRUSTED_ORIGINS`。
+- 输入长度上限通过 `MAX_SESSION_TITLE_LENGTH`（默认 200）与 `MAX_MESSAGE_CONTENT_LENGTH`（默认 10000）配置，超限请求返回 `400 INVALID_INPUT` 错误信封。
+
 ## 健康检查、指标与日志
 
 - 每个服务暴露：

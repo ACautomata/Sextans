@@ -41,6 +41,7 @@ from application.session.use_case import (
     StopRun,
     StreamSessionEvents,
 )
+from django.conf import settings
 from django.http import HttpResponse, HttpResponseRedirect, StreamingHttpResponse
 from django.middleware.csrf import get_token, rotate_token
 from drf_spectacular.generators import SchemaGenerator
@@ -324,7 +325,9 @@ class SessionListCreateView(APIView):
                 ErrorCode.INVALID_INPUT, "invalid stage or title", 400, request
             )
         session = CreateSession(
-            DjangoSessionRepository(), audit=RequestAudit.recorder_of(request)
+            DjangoSessionRepository(),
+            audit=RequestAudit.recorder_of(request),
+            max_title_length=settings.MAX_SESSION_TITLE_LENGTH,
         ).execute(request.user, stage=stage, title=title)
         return Response({"session": ApiSerializer.session(session)}, status=status.HTTP_201_CREATED)
 
@@ -381,6 +384,7 @@ class MessageListCreateView(APIView):
             DjangoSessionRepository(),
             HttpAgentRuntimeGateway(),
             audit=RequestAudit.recorder_of(request),
+            max_message_length=settings.MAX_MESSAGE_CONTENT_LENGTH,
         )
         message, run_id = use_case.execute(
             request.user, session_id, content, request.request_id
