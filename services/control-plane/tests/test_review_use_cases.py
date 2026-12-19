@@ -68,12 +68,25 @@ class InMemorySessions:
         session_id: UUID,
         now: datetime,
         from_states: tuple[str, ...] = ("idle",),
+        stale_before: datetime | None = None,
     ) -> Session:
-
         session = self.sessions[session_id]
-        if session.run_state not in from_states:
+        stale = (
+            stale_before is not None
+            and session.run_state == "running"
+            and (session.run_claimed_at is None or session.run_claimed_at < stale_before)
+        )
+        if session.run_state not in from_states and not stale:
             raise SessionBusy(session.run_state)
-        updated = Session(**{**session.__dict__, "run_state": "running", "updated_at": now})
+        updated = Session(
+            **{
+                **session.__dict__,
+                "run_state": "running",
+                "active_run_id": None,
+                "run_claimed_at": now,
+                "updated_at": now,
+            }
+        )
         self.sessions[session_id] = updated
         return updated
 
@@ -107,6 +120,7 @@ class InMemorySessions:
                 **session.__dict__,
                 "run_state": run_state,
                 "active_run_id": active,
+                "run_claimed_at": now if run_state == "running" else None,
                 "updated_at": now,
             }
         )

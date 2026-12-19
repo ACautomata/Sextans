@@ -37,7 +37,7 @@ describe("artifact and skill events", () => {
     expect(emptyStreamState.activeSkills).toEqual([]);
   });
 
-  it("adds an artifact from artifact.created and upserts on replay", () => {
+  it("adds an artifact from artifact.created and ignores replay of an existing artifact", () => {
     const state = applyStreamEvent(
       emptyStreamState,
       event("artifact.created", artifactData(), "1-0"),
@@ -54,6 +54,35 @@ describe("artifact and skill events", () => {
       event("artifact.created", artifactData(), "1-0"),
     );
     expect(replayed.artifacts).toHaveLength(1);
+  });
+
+  it("keeps an approved edited artifact intact when artifact.created is replayed", () => {
+    const editedPayload = {
+      candidates: [
+        { molecule_id: "M-002", name: "碳酸乙烯酯", rank: 1, rationale: "用户编辑后的排序" },
+      ],
+    };
+    const existing = {
+      id: "art-1",
+      tenant_id: "t1",
+      session_id: "s1",
+      artifact_type: "molecule_candidates" as const,
+      title: "候选分子（2 个）",
+      summary: "已按 2 个候选分子排序",
+      payload: editedPayload,
+      status: "approved" as const,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T01:00:00Z",
+    };
+    const state = {
+      ...emptyStreamState,
+      artifacts: [existing],
+    };
+    const replayed = applyStreamEvent(
+      state,
+      event("artifact.created", artifactData(), "1-0"),
+    );
+    expect(replayed.artifacts).toEqual([existing]);
   });
 
   it("tracks skill.activated and skill.deactivated events", () => {

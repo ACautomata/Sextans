@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 from uuid import UUID, uuid4
 
@@ -505,3 +505,165 @@ def test_length_limits_follow_settings() -> None:
         )
         assert accepted.status_code == 202
         assert gateway.return_value.start_run.call_count == 1
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_claim_run_reclaims_expired_lease_and_status_event_refreshes_it() -> None:
+    tenant = create_tenant()
+    member = create_user("member", tenant)
+    session = create_session_row(member)
+    repo = DjangoSessionRepository()
+    now = datetime.now(UTC)
+    repo.claim_run(member.tenant_id, session.id, now)
+    with pytest.raises(SessionBusy):
+        repo.claim_run(member.tenant_id, session.id, now, stale_before=now - timedelta(minutes=5))
+
+    refreshed = repo.set_run_state(
+        member.tenant_id, session.id, "running", now + timedelta(seconds=10)
+    )
+    assert refreshed is not None
+    assert refreshed.run_claimed_at == now + timedelta(seconds=10)
+    with pytest.raises(SessionBusy):
+        repo.claim_run(member.tenant_id, session.id, now, stale_before=now + timedelta(seconds=5))
+
+    reclaimed = repo.claim_run(
+        member.tenant_id, session.id, now, stale_before=now + timedelta(seconds=20)
+    )
+    assert reclaimed.run_state == "running"
+    assert reclaimed.active_run_id is None
+    assert reclaimed.run_claimed_at == now
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_stale_running_session_is_reclaimed_by_next_message() -> None:
+    tenant = create_tenant()
+    member = create_user("member", tenant)
+    session = create_session_row(member)
+    repo = DjangoSessionRepository()
+    stale = datetime.now(UTC) - timedelta(hours=1)
+    repo.claim_run(member.tenant_id, session.id, stale)
+    SessionRow.objects.using("session").filter(id=session.id).update(
+        active_run_id="run-dead", run_claimed_at=stale
+    )
+    client = Client()
+    login_client(client, member)
+
+    with patch("adapter.web.views.HttpAgentRuntimeGateway") as gateway:
+        gateway.return_value.start_run.return_value = "run-new"
+        sent = post_json(client, f"/api/sessions/{session.id}/messages", {"content": "重试"})
+    assert sent.status_code == 202
+    assert sent.json()["run_id"] == "run-new"
+    row = SessionRow.objects.using("session").get(id=session.id)
+    assert row.run_state == "running"
+    assert row.active_run_id == "run-new"
+    assert row.run_claimed_at is not None
+    assert row.run_claimed_at > stale
+    assert MessageRow.objects.using("session").filter(session_id=session.id).count() == 1
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_fresh_running_session_is_not_reclaimed_by_next_message() -> None:
+    tenant = create_tenant()
+    member = create_user("member", tenant)
+    session = create_session_row(member)
+    repo = DjangoSessionRepository()
+    repo.claim_run(member.tenant_id, session.id, datetime.now(UTC))
+    repo.set_active_run(member.tenant_id, session.id, "run-live", datetime.now(UTC))
+    client = Client()
+    login_client(client, member)
+
+    with patch("adapter.web.views.HttpAgentRuntimeGateway") as gateway:
+        blocked = post_json(client, f"/api/sessions/{session.id}/messages", {"content": "第二条"})
+    assert blocked.status_code == 409
+    gateway.return_value.start_run.assert_not_called()
+    row = SessionRow.objects.using("session").get(id=session.id)
+    assert row.active_run_id == "run-live"
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_stop_endpoint_releases_run_when_runtime_lost_inflight_run() -> None:
+    tenant = create_tenant()
+    member = create_user("member", tenant)
+    session = create_session_row(member)
+    repo = DjangoSessionRepository()
+    repo.claim_run(member.tenant_id, session.id, datetime.now(UTC))
+    repo.set_active_run(member.tenant_id, session.id, "run-1", datetime.now(UTC))
+    client = Client()
+    login_client(client, member)
+
+    with patch("adapter.web.views.HttpAgentRuntimeGateway") as gateway:
+        gateway.return_value.cancel.return_value = False
+        response = client.post(f"/api/sessions/{session.id}/stop")
+        assert response.status_code == 202
+        assert response.json()["cancelled"] is False
+
+        gateway.return_value.start_run.return_value = "run-2"
+        sent = post_json(client, f"/api/sessions/{session.id}/messages", {"content": "重发"})
+        assert sent.status_code == 202
+        assert sent.json()["run_id"] == "run-2"
+
+    row = SessionRow.objects.using("session").get(id=session.id)
+    assert row.run_state == "running"
+    assert row.active_run_id == "run-2"
+    assert AuditLogRow.objects.using("session").filter(action="run.stopped").count() == 0
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_stop_endpoint_cancels_interrupted_session() -> None:
+    tenant = create_tenant()
+    member = create_user("member", tenant)
+    session = create_session_row(member)
+    repo = DjangoSessionRepository()
+    repo.claim_run(member.tenant_id, session.id, datetime.now(UTC))
+    repo.set_active_run(member.tenant_id, session.id, "run-1", datetime.now(UTC))
+    repo.set_run_state(member.tenant_id, session.id, "interrupted", datetime.now(UTC))
+    client = Client()
+    login_client(client, member)
+
+    with patch("adapter.web.views.HttpAgentRuntimeGateway") as gateway:
+        gateway.return_value.cancel.return_value = False
+        response = client.post(f"/api/sessions/{session.id}/stop")
+    assert response.status_code == 202
+    assert response.json()["cancelled"] is False
+    cancel_request = gateway.return_value.cancel.call_args.args[0]
+    assert cancel_request.run_id == "run-1"
+    row = SessionRow.objects.using("session").get(id=session.id)
+    assert row.run_state == "idle"
+    assert row.active_run_id is None
+    assert row.run_claimed_at is None
+
+    with patch("adapter.web.views.HttpAgentRuntimeGateway") as gateway:
+        gateway.return_value.start_run.return_value = "run-2"
+        sent = post_json(client, f"/api/sessions/{session.id}/messages", {"content": "新消息"})
+    assert sent.status_code == 202
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_resume_does_not_overwrite_fast_failed_session_back_to_running() -> None:
+    tenant = create_tenant()
+    member = create_user("member", tenant)
+    session = create_session_row(member)
+    repo = DjangoSessionRepository()
+    repo.claim_run(member.tenant_id, session.id, datetime.now(UTC))
+    repo.set_active_run(member.tenant_id, session.id, "run-1", datetime.now(UTC))
+    repo.set_run_state(member.tenant_id, session.id, "interrupted", datetime.now(UTC))
+    client = Client()
+    login_client(client, member)
+
+    def fast_fail(_request, _key: str) -> str:
+        repo.set_run_state(member.tenant_id, session.id, "idle", datetime.now(UTC))
+        return "run-2"
+
+    with patch("adapter.web.views.HttpAgentRuntimeGateway") as gateway:
+        gateway.return_value.resume.side_effect = fast_fail
+        response = client.post(
+            f"/api/sessions/{session.id}/interrupts/gate-1/resume",
+            data=json.dumps({"action": "confirm"}),
+            content_type="application/json",
+            HTTP_IDEMPOTENCY_KEY="idem-1",
+        )
+    assert response.status_code == 202
+    assert response.json()["run_id"] == "run-2"
+    row = SessionRow.objects.using("session").get(id=session.id)
+    assert row.run_state == "idle"
+    assert row.active_run_id is None
