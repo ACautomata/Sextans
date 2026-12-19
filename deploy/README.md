@@ -89,7 +89,7 @@ docker compose --profile monitoring up -d
 产物：
 
 - `dist/sextans-offline-<version>.tar.gz` 及 `.sha256`
-- 包内包含：`images.tar`（全部镜像 `docker save`）、`docker-compose.yml`、`.env.example`、`deploy/`、`VERSION`、`CHANGELOG.md`、`manifest.json`（版本、镜像列表、每个文件的 SHA256 与大小）与 `SHA256SUMS`。
+- 包内包含：`images.tar`（全部镜像 `docker save`）、`docker-compose.yml`、`.env.example`（`SEXTANS_VERSION` 写成所构建的版本）、`deploy/`、`VERSION`、`CHANGELOG.md`、`manifest.json`（版本、镜像列表、每个文件的 SHA256 与大小）与 `SHA256SUMS`。
 
 说明：
 
@@ -101,12 +101,16 @@ docker compose --profile monitoring up -d
 
 ```bash
 sha256sum -c sextans-offline-0.1.0.tar.gz.sha256
-./deploy/offline/install.sh --package sextans-offline-0.1.0.tar.gz
+sudo ./deploy/offline/install.sh --package sextans-offline-0.1.0.tar.gz
 ```
 
-安装脚本依次执行：解包 → 校验 `SHA256SUMS` 与 `manifest.json` → `docker load -i images.tar` → `docker compose up -d --no-build` → 等待全部服务健康（`deploy/offline/healthcheck.py`）。`--dry-run` 只打印将执行的命令。
+安装脚本依次执行：校验 `SHA256SUMS` 与 `manifest.json` → 解压并持久安装到安装目录 → 初始化 `.env` → `docker load -i images.tar` → `docker compose up -d --no-build` → 等待全部服务健康（`deploy/offline/healthcheck.py`）。`--dry-run` 只打印将执行的命令。
 
-非开发部署请在 `.env` 中设置 `DJANGO_DEBUG=false`、`ALLOW_DEV_DEFAULTS=false`、真实的 `DJANGO_SECRET_KEY`、`INTERNAL_JWT_SECRET`，并关闭 `SEED_DEMO`。
+- 安装目录默认为 `/opt/sextans/<version>`（例如 `/opt/sextans/0.1.0`），可通过 `--install-dir DIR` 或环境变量 `SEXTANS_INSTALL_DIR` 覆盖；需要对该目录有写权限（默认路径通常以 `sudo` 执行）。
+- 包内的 `docker-compose.yml` 与 `deploy/` 保留在安装目录中，compose 的相对 bind mount（`deploy/compose/initdb`、`deploy/backup/pgbackrest.conf`、`deploy/monitoring/*`）在容器重建与宿主机重启后仍然存在，pgBackRest WAL 归档可继续工作。不要删除安装目录。
+- `<install-dir>/.env` 是稳定的配置文件：首次安装时从 `.env.example` 生成；重复安装到同一目录时保留已有配置值，只把 `SEXTANS_VERSION` 更新为当前版本。后续的 `docker compose`、备份/恢复与升级脚本请在安装目录下执行（`cd /opt/sextans/<version>`）。
+
+非开发部署请在 `<install-dir>/.env` 中设置 `DJANGO_DEBUG=false`、`ALLOW_DEV_DEFAULTS=false`、真实的 `DJANGO_SECRET_KEY`、`INTERNAL_JWT_SECRET`，并关闭 `SEED_DEMO`。
 
 ## 备份与恢复
 
@@ -133,7 +137,7 @@ sha256sum -c sextans-offline-0.1.0.tar.gz.sha256
 
 ## 升级与回滚
 
-版本号遵循语义化版本（`VERSION` 文件），每次发布在 `CHANGELOG.md` 记录条目。迁移只做向后兼容变更（先加列/双写、再切换、后删列），因此回滚只需切回上一版镜像，无需 down migration。
+版本号遵循语义化版本（`VERSION` 文件），每次发布在 `CHANGELOG.md` 记录条目。迁移只做向后兼容变更（先加列/双写、再切换、后删列），因此回滚只需切回上一版镜像，无需 down migration。以下命令在安装目录（默认 `/opt/sextans/<version>`，见「离线交付包」）下执行；安装目录中的 bind mount 目标与 `.env` 会持续保留。
 
 ```bash
 # 升级到新离线包
@@ -153,4 +157,4 @@ sha256sum -c sextans-offline-0.1.0.tar.gz.sha256
 6. 等待全部服务健康（`deploy/offline/healthcheck.py`）。
 7. 冒烟验证（`deploy/upgrade/smoke.sh`：web `/healthz` `/readyz` `/`、控制面 `/metrics`）。
 
-升级后请把 `SEXTANS_VERSION=<新版本>` 写入 `.env`，保证后续 `docker compose` 命令使用新镜像标签。`rollback.sh` 加载上一版镜像并按逆序重启应用服务、做健康检查与冒烟验证；若数据需要回退，使用 `deploy/backup/restore.sh --target-time ...` 做 PITR。首版不做蓝绿/灰度。
+升级后请把 `SEXTANS_VERSION=<新版本>` 写入安装目录下的 `<install-dir>/.env`，保证后续 `docker compose` 命令使用新镜像标签。`rollback.sh` 加载上一版镜像并按逆序重启应用服务、做健康检查与冒烟验证；若数据需要回退，使用 `deploy/backup/restore.sh --target-time ...` 做 PITR。首版不做蓝绿/灰度。
