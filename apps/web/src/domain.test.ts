@@ -3,6 +3,7 @@ import { ApiError, type Message, type Session } from "@sextans/api-client";
 import {
   apiErrorMessage,
   artifactKindLabel,
+  fallbackErrorMessage,
   artifactStatusLabel,
   buildLineage,
   canHandoff,
@@ -128,6 +129,12 @@ describe("domain labels", () => {
       "internal server error",
     );
     expect(apiErrorMessage(new Error("boom"), "发送失败")).toBe("发送失败");
+    expect(fallbackErrorMessage(new ApiError(429, "RATE_LIMITED", "too many requests"), "停止失败")).toBe(
+      "操作过于频繁，请稍后再试",
+    );
+    expect(fallbackErrorMessage(new ApiError(502, "UPSTREAM_UNAVAILABLE", "down"), "停止失败")).toBe(
+      "停止失败",
+    );
   });
 });
 

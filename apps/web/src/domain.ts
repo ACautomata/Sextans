@@ -9,14 +9,22 @@ export function rateLimitedMessage(retryAfter?: number | null): string {
   return RATE_LIMITED_MESSAGE;
 }
 
-export function apiErrorMessage(error: unknown, fallback: string): string {
-  if (error instanceof ApiError) {
-    if (error.status === 429 || error.code === "RATE_LIMITED") {
-      return rateLimitedMessage(error.retryAfter);
-    }
-    return error.message || fallback;
+export function rateLimitedErrorMessage(error: unknown): string | null {
+  if (error instanceof ApiError && (error.status === 429 || error.code === "RATE_LIMITED")) {
+    return rateLimitedMessage(error.retryAfter);
   }
+  return null;
+}
+
+export function apiErrorMessage(error: unknown, fallback: string): string {
+  const rateLimited = rateLimitedErrorMessage(error);
+  if (rateLimited) return rateLimited;
+  if (error instanceof ApiError) return error.message || fallback;
   return fallback;
+}
+
+export function fallbackErrorMessage(error: unknown, fallback: string): string {
+  return rateLimitedErrorMessage(error) ?? fallback;
 }
 
 export const STAGE_ORDER = ["molecule", "formulation", "material"] as const;

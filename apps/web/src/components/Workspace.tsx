@@ -14,7 +14,13 @@ import {
   type Session,
   type User,
 } from "@sextans/api-client";
-import { apiErrorMessage, collectCapabilities, flattenLineage, isSessionReadOnly } from "../domain";
+import {
+  apiErrorMessage,
+  collectCapabilities,
+  fallbackErrorMessage,
+  flattenLineage,
+  isSessionReadOnly,
+} from "../domain";
 import { applyStreamEvent, emptyStreamState, type StreamState } from "../stream";
 import { Composer } from "./Composer";
 import { ContextPanel } from "./ContextPanel";
@@ -132,7 +138,7 @@ export function Workspace({
           loadContext,
         ]);
       } catch (err) {
-        if (seq === selectionSeqRef.current) setError(apiErrorMessage(err, "无法加载历史消息"));
+        if (seq === selectionSeqRef.current) setError(fallbackErrorMessage(err, "无法加载历史消息"));
         return;
       }
       if (seq !== selectionSeqRef.current) return;
@@ -191,7 +197,7 @@ export function Workspace({
         setSessions(list);
         if (list.length > 0) void selectSession(list[0].id);
       })
-      .catch((err) => setError(apiErrorMessage(err, "无法加载会话列表")));
+      .catch((err) => setError(fallbackErrorMessage(err, "无法加载会话列表")));
   }, [loadSessions, selectSession]);
 
   useEffect(() => closeStream, [closeStream]);
@@ -203,7 +209,7 @@ export function Workspace({
       setSessions((current) => [session, ...current]);
       await selectSession(session.id);
     } catch (err) {
-      setError(apiErrorMessage(err, "创建会话失败"));
+      setError(fallbackErrorMessage(err, "创建会话失败"));
     }
   }
 
@@ -217,7 +223,7 @@ export function Workspace({
         current.map((session) => (session.id === updated.id ? updated : session)),
       );
     } catch (err) {
-      setError(apiErrorMessage(err, "切换审核模式失败"));
+      setError(fallbackErrorMessage(err, "切换审核模式失败"));
     }
   }
 
@@ -249,7 +255,7 @@ export function Workspace({
           runState: current.runState === "interrupted" ? "idle" : current.runState,
         }));
       } else {
-        setError(apiErrorMessage(err, "提交确认失败，请重试"));
+        setError(fallbackErrorMessage(err, "提交确认失败，请重试"));
       }
     } finally {
       setResolving(false);
@@ -273,7 +279,7 @@ export function Workspace({
         ),
       }));
     } catch (err) {
-      setError(apiErrorMessage(err, "产物操作失败，请重试"));
+      setError(fallbackErrorMessage(err, "产物操作失败，请重试"));
     } finally {
       setDecidingId(null);
     }
@@ -322,7 +328,7 @@ export function Workspace({
     try {
       await api.stopRun(activeId);
     } catch (err) {
-      setError(apiErrorMessage(err, "停止失败，请重试"));
+      setError(fallbackErrorMessage(err, "停止失败，请重试"));
     } finally {
       setStopping(false);
     }
@@ -428,7 +434,7 @@ export function Workspace({
       );
       await selectSession(updated.id);
     } catch (err) {
-      setError(apiErrorMessage(err, "重试初始化失败，请稍后再试"));
+      setError(fallbackErrorMessage(err, "重试初始化失败，请稍后再试"));
     } finally {
       setRetrying(false);
     }
