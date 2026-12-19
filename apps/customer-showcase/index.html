@@ -1,0 +1,312 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      name="description"
+      content="面向化工与电池化工企业的研发工作台：从分子筛查、配方筛查到实验材料编写，把企业资料、专业计算与人工确认连成一条可追溯的研发路径。"
+    />
+    <meta name="theme-color" content="#f4f3ee" />
+    <meta name="color-scheme" content="light" />
+    <title>Sextans｜化工研发智能工作台</title>
+    <link rel="icon" href="./assets/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="./assets/styles.css" />
+    <script src="./assets/main.js" type="module"></script>
+  </head>
+  <body>
+    <a class="skip-link" href="#architecture">跳至主要内容</a>
+    <header class="site-header">
+      <a class="brand" href="#architecture" aria-label="Sextans 化工研发智能工作台首页">
+        <svg class="brand-symbol" viewBox="0 0 36 36" aria-hidden="true">
+          <path d="M5 7h26L18 29Z" fill="none" stroke="currentColor" stroke-width="1.7" />
+          <path d="m5 7 13 7L31 7M18 14v15" fill="none" stroke="currentColor" stroke-width="1.3" />
+          <circle cx="5" cy="7" r="3" />
+          <circle cx="31" cy="7" r="3" />
+          <circle cx="18" cy="29" r="3" />
+        </svg>
+        <span class="brand-name">SEXTANS</span>
+        <span class="brand-description">化工研发智能工作台</span>
+      </a>
+      <nav class="main-nav" aria-label="页面目录">
+        <a href="#architecture" aria-current="location"><span>01</span> 工作流程</a>
+        <a href="#capabilities"><span>02</span> 专业能力</a>
+        <a href="#interface"><span>03</span> 工作台界面</a>
+        <a href="#roles"><span>04</span> 使用角色</a>
+      </nav>
+      <a class="header-link" href="#interface">查看界面示意 <span aria-hidden="true">↘</span></a>
+    </header>
+
+    <main>
+      <section class="section architecture-section" id="architecture" aria-labelledby="architecture-title">
+        <div class="section-heading">
+          <p class="eyebrow"><span>01</span> 从研发目标到实验材料</p>
+          <h1 id="architecture-title">让每一份专业积累，<br />进入下一次研发判断。</h1>
+          <p class="section-intro">
+            面向化工与电池化工企业，把分散的资料、物质数据、配方经验和实验规范连接起来。研发人员始终掌握判断权，每一步都有来源、有过程、有交接。
+          </p>
+        </div>
+
+        <figure class="layered-architecture" aria-labelledby="layered-map-title">
+          <figcaption class="map-title" id="layered-map-title" role="heading" aria-level="2">
+            <span>分层能力框架</span>
+            <small>从业务使用到专业支撑，各层协同完成研发任务</small>
+          </figcaption>
+          <div class="architecture-layers">
+            <section class="architecture-layer experience-layer" aria-labelledby="layer-experience">
+              <h2 class="layer-label" id="layer-experience"><span>使用层</span><small>研发人员看到的界面</small></h2>
+              <div class="layer-content experience-content">
+                <div class="layer-box"><strong>研发工作台</strong><small>对话、查询与结果确认</small></div>
+                <div class="layer-box"><strong>任务脉络</strong><small>来源、交接与归档</small></div>
+                <div class="layer-box"><strong>成果中心</strong><small>候选、配方与实验方案</small></div>
+                <div class="layer-box"><strong>文件交付</strong><small>Word / PDF 导出</small></div>
+              </div>
+            </section>
+
+            <section class="architecture-layer workflow-layer" aria-labelledby="layer-workflow">
+              <h2 class="layer-label" id="layer-workflow"><span>研发层</span><small>三阶段逐步推进</small></h2>
+              <div class="layer-content">
+                <div class="workflow-band">
+                  <div class="band-caption">研发主流程 <span>确认后再交接至下一阶段</span></div>
+                  <div class="workflow-stages">
+                    <div class="layer-box"><span class="box-number">01</span><strong>分子筛查</strong><small>候选分子与排序理由</small></div>
+                    <span class="stage-arrow" aria-hidden="true">→</span>
+                    <div class="layer-box"><span class="box-number">02</span><strong>配方筛查</strong><small>候选配方与校验报告</small></div>
+                    <span class="stage-arrow" aria-hidden="true">→</span>
+                    <div class="layer-box"><span class="box-number">03</span><strong>实验材料编写</strong><small>步骤与物料清单</small></div>
+                  </div>
+                </div>
+                <div class="review-band">
+                  <span class="band-name">人工把关</span>
+                  <span>结果可确认、编辑或拒绝</span><i aria-hidden="true">·</i>
+                  <span>交接前可预览并选择内容</span><i aria-hidden="true">·</i>
+                  <span>导出前由实验人员复核</span>
+                </div>
+              </div>
+            </section>
+
+            <section class="architecture-layer capability-layer" aria-labelledby="layer-capability">
+              <h2 class="layer-label" id="layer-capability"><span>专业能力层</span><small>按研发目标协同查询</small></h2>
+              <div class="layer-content capability-boxes">
+                <a class="layer-box" href="#capability-knowledge"><strong>知识库</strong><small>文献、专利与内部报告</small><span>检索并追溯原文</span></a>
+                <a class="layer-box" href="#capability-compound"><strong>化合物库</strong><small>物质档案与基础数据</small><span>检索、读取与导入</span></a>
+                <a class="layer-box" href="#capability-properties"><strong>物性数据库</strong><small>性质计算与候选比较</small><span>计算、过滤与排序</span></a>
+                <a class="layer-box" href="#capability-formulation"><strong>配方规则库</strong><small>企业规则与历史配方</small><span>规则核对与相似查找</span></a>
+                <a class="layer-box" href="#capability-templates"><strong>实验模板库</strong><small>实验规范与材料模板</small><span>列出模板并编排方案</span></a>
+              </div>
+            </section>
+
+            <section class="architecture-layer foundation-layer" aria-labelledby="layer-foundation">
+              <h2 class="layer-label" id="layer-foundation"><span>数据支撑层</span><small>企业资料与记录存储</small></h2>
+              <div class="layer-content">
+                <div class="foundation-band">
+                  <div class="band-caption">企业数据与文件 <span>按客户组织隔离</span></div>
+                  <div class="foundation-boxes">
+                    <div class="layer-box"><strong>资料与物质数据</strong><small>文献、报告、化合物</small></div>
+                    <div class="layer-box"><strong>配方与规则数据</strong><small>历史配方、约束条件</small></div>
+                    <div class="layer-box"><strong>实验模板</strong><small>启用版本与参数定义</small></div>
+                    <div class="layer-box"><strong>会话与成果文件</strong><small>过程、产物与导出文件</small></div>
+                  </div>
+                </div>
+                <div class="deployment-band"><strong>企业专属运行环境</strong><span>资料存储</span><span>业务数据存储</span><span>任务协同与过程记录</span></div>
+              </div>
+            </section>
+          </div>
+          <aside class="architecture-guardrail" aria-label="贯穿各层的权限与留痕">
+            <h2>贯穿保障</h2>
+            <div><strong>客户组织隔离</strong><small>企业数据边界</small></div>
+            <div><strong>身份与角色权限</strong><small>资料与会话访问</small></div>
+            <div><strong>来源与依据追溯</strong><small>页码、章节与位置</small></div>
+            <div><strong>操作留痕</strong><small>查询、确认与导出</small></div>
+          </aside>
+          <p class="map-note">架构示意 · 各层按职责协同，专业能力在后台工作，用户通过统一研发工作台使用。</p>
+        </figure>
+
+        <div class="principle-strip" aria-label="工作台三项原则">
+          <div><strong>资料有出处</strong><span>文献、专利和内部报告可回到页码、章节或表格位置。</span></div>
+          <div><strong>过程看得见</strong><span>查询、计算、规则核对与人工确认保留在同一条研发记录中。</span></div>
+          <div><strong>企业数据有边界</strong><span>按客户组织隔离数据，受限资料按角色控制访问。</span></div>
+        </div>
+      </section>
+
+      <section class="section capabilities-section" id="capabilities" aria-labelledby="capabilities-title">
+        <div class="section-heading horizontal-heading">
+          <div>
+            <p class="eyebrow"><span>02</span> 五类专业资料与计算能力</p>
+            <h2 id="capabilities-title">让助手查询专业知识，<br />而不是凭空给出答案。</h2>
+          </div>
+          <p class="section-intro">
+            五类能力在后台按需要协同工作。研发人员不必关心技术连接方式，只需提出研发目标，就能查看查询内容、计算结果和依据。
+          </p>
+        </div>
+
+        <div class="capability-list">
+          <article class="capability-item" id="capability-knowledge">
+            <div class="capability-number">01</div>
+            <div class="capability-name">
+              <div class="capability-icon" aria-hidden="true"><svg viewBox="0 0 48 48"><path d="M12 7h21l5 5v29H12Z" /><path d="M33 7v6h6M18 21h14M18 27h14M18 33h9" /></svg></div>
+              <p>知识与经验</p><h3>知识库</h3>
+            </div>
+            <div class="capability-detail"><h4>找到依据，也能回到原文</h4><ul><li>查看当前可使用的资料范围。</li><li>检索文献、专利和内部研究报告。</li><li>读取相关段落，保留页码、章节或表格位置。</li></ul></div>
+            <div class="capability-example"><span>可以这样问</span><p>“关于这类溶剂组合，已有研究和我们的内部报告分别怎么说？”</p></div>
+          </article>
+
+          <article class="capability-item" id="capability-compound">
+            <div class="capability-number">02</div>
+            <div class="capability-name">
+              <div class="capability-icon" aria-hidden="true"><svg viewBox="0 0 48 48"><path d="m24 6 16 9v18l-16 9-16-9V15Z" /><path d="m8 15 16 9 16-9M24 24v18M16 10l16 9" /></svg></div>
+              <p>物质档案</p><h3>化合物库</h3>
+            </div>
+            <div class="capability-detail"><h4>用熟悉的信息找到目标物质</h4><ul><li>按名称、CAS 号、分子式、编号或 SMILES 检索。</li><li>按分子量和性质范围缩小候选范围。</li><li>查看物质详情，也可从 CSV 或 Excel 导入资料。</li></ul></div>
+            <div class="capability-example"><span>实际帮助</span><p>减少反复翻找物质档案的时间，让候选比较从同一组基础信息开始。</p></div>
+          </article>
+
+          <article class="capability-item" id="capability-properties">
+            <div class="capability-number">03</div>
+            <div class="capability-name">
+              <div class="capability-icon" aria-hidden="true"><svg viewBox="0 0 48 48"><path d="M7 36h34M11 31l8-9 7 5 12-16" /><path d="M31 11h7v7M10 9v27" /><circle cx="19" cy="22" r="2" /><circle cx="26" cy="27" r="2" /></svg></div>
+              <p>性质与比较</p><h3>物性数据库</h3>
+            </div>
+            <div class="capability-detail"><h4>把候选放在同一套指标下比较</h4><ul><li>批量计算分子量、HOMO/LUMO、logP、TPSA 等性质。</li><li>按目标范围过滤，按指标重要程度排序。</li><li>展示候选排序与理由，形成候选分子结果。</li></ul></div>
+            <div class="capability-example"><span>使用边界</span><p>工程近似结果用于候选比较与排序，不替代量子化学计算或实验验证。</p></div>
+          </article>
+
+          <article class="capability-item" id="capability-formulation">
+            <div class="capability-number">04</div>
+            <div class="capability-name">
+              <div class="capability-icon" aria-hidden="true"><svg viewBox="0 0 48 48"><path d="M16 6h16M20 6v13L9 37a3 3 0 0 0 3 4h24a3 3 0 0 0 3-4L28 19V6" /><path d="M14 31h20M18 25h12M22 34h.1M28 36h.1" /></svg></div>
+              <p>经验与约束</p><h3>配方规则库</h3>
+            </div>
+            <div class="capability-detail"><h4>先对照企业经验，再决定是否尝试</h4><ul><li>核对配比、组分限制、禁用组合和工艺范围。</li><li>查看相容性、安全、成本与法规类规则的逐项结果。</li><li>查找历史相似配方，并说明匹配原因。</li></ul></div>
+            <div class="capability-example"><span>使用边界</span><p>校验结论取决于已维护的规则与数据，不能替代专业安全评估、法规审查和实验验证。</p></div>
+          </article>
+
+          <article class="capability-item" id="capability-templates">
+            <div class="capability-number">05</div>
+            <div class="capability-name">
+              <div class="capability-icon" aria-hidden="true"><svg viewBox="0 0 48 48"><path d="M9 8h30v32H9Z" /><path d="M15 8v8h18V8M15 24h18M15 31h18M15 37h11" /><path d="m32 34 3 3 6-7" /></svg></div>
+              <p>规范与交付</p><h3>实验模板库</h3>
+            </div>
+            <div class="capability-detail"><h4>把已确认配方写成规范实验材料</h4><ul><li>列出当前启用且最新版本的实验模板。</li><li>按模板与配方参数编排章节、实验步骤和物料清单。</li><li>支持人工编辑、确认，以及 Word、PDF 导出。</li></ul></div>
+            <div class="capability-example"><span>适用场景</span><p>例如电解液配制、极片浆料制备等，可沿用企业已维护的实验模板。</p></div>
+          </article>
+        </div>
+        <p class="section-footnote">以上功能对应当前五类专业能力。实际可用资料、规则与模板以企业部署和维护的内容为准。</p>
+      </section>
+
+      <section class="section interface-section" id="interface" aria-labelledby="interface-title">
+        <div class="section-heading horizontal-heading">
+          <div><p class="eyebrow"><span>03</span> 一个工作台，看清研发来路</p><h2 id="interface-title">从提问到成果，<br />重要信息都在眼前。</h2></div>
+          <p class="section-intro">左侧查看研发任务脉络，中间与助手沟通并核对结果，右侧集中查看已启用能力、成果与交接记录。</p>
+        </div>
+
+        <div class="view-switcher">
+          <div class="view-tabs" role="tablist" aria-label="选择界面示意">
+            <button id="tab-overview" role="tab" aria-selected="true" aria-controls="panel-overview" tabindex="0"><span>01</span> 对话工作台</button>
+            <button id="tab-formulation" role="tab" aria-selected="false" aria-controls="panel-formulation" tabindex="-1"><span>02</span> 配方结果</button>
+            <button id="tab-plan" role="tab" aria-selected="false" aria-controls="panel-plan" tabindex="-1"><span>03</span> 实验方案</button>
+          </div>
+          <p><span class="demo-indicator" aria-hidden="true"></span>静态界面示意 · 内容为虚构示例</p>
+        </div>
+
+        <div class="interface-panels">
+          <section id="panel-overview" class="interface-panel" role="tabpanel" aria-labelledby="tab-overview">
+            <div class="app-window">
+              <div class="app-topbar">
+                <div class="app-brand">S<span>▼</span><small>电池化工智能工作台</small></div>
+                <div class="app-task"><span>分子筛查</span><strong>高电压电解液候选溶剂研究</strong></div>
+                <div class="app-actions"><span class="fake-button">自动模式</span><span class="fake-button accent">交接 → 配方筛查</span><span class="fake-avatar">研</span></div>
+              </div>
+              <div class="app-grid">
+                <aside class="app-sidebar">
+                  <div class="app-pane-heading"><span>会话脉络</span><span class="fake-small-button">＋ 新建会话</span></div>
+                  <div class="session-item active"><i></i><div><strong>高电压电解液候选溶剂研究</strong><small>分子筛查 · 进行中</small><em>当前会话</em></div></div>
+                  <div class="session-item"><i></i><div><strong>添加剂基础资料整理</strong><small>分子筛查 · 已归档</small></div></div>
+                  <div class="sidebar-note">研发任务脉络<br /><small>保留阶段、来源与交接关系</small></div>
+                </aside>
+                <div class="app-conversation">
+                  <div class="user-question">请结合已有资料和分子性质，筛选适合高电压电解液进一步研究的候选溶剂，并说明排序理由。</div>
+                  <div class="assistant-reply"><span class="assistant-label">助手</span><p>我会先检索相关文献与企业资料，再按目标性质比较候选物质。计算结果用于初筛，最终仍需实验验证。</p></div>
+                  <div class="query-record"><div class="query-record-head"><span><i></i> 知识库 · 检索相关文献</span><small>已完成</small></div><div class="evidence-item"><strong>高电压电解液溶剂研究资料</strong><p>文献 · 示例章节 · 第 12 页</p><span>查看原文摘录与出处 →</span></div></div>
+                  <div class="query-record compact"><div class="query-record-head"><span><i></i> 物性数据库 · 候选性质比较</span><small>已完成</small></div><p>已按设定的性质范围与指标权重完成比较。</p></div>
+                  <div class="mini-candidates"><div class="mini-card-title"><span>待确认 · 候选分子</span><small>3 项候选</small></div><strong>候选物质比较结果</strong><table><thead><tr><th>排名</th><th>候选</th><th>比较说明</th></tr></thead><tbody><tr><td>1</td><td>候选 A</td><td>目标性质覆盖较完整</td></tr><tr><td>2</td><td>候选 B</td><td>关键指标表现较好</td></tr></tbody></table><div><span class="fake-button primary">确认</span><span class="fake-button">编辑</span><span class="fake-button danger">拒绝</span></div></div>
+                  <div class="app-composer">描述你的研发目标…<span class="fake-button primary">发送</span></div>
+                </div>
+                <aside class="app-context"><div class="app-pane-heading"><span>上下文面板</span></div><div class="context-group"><h4>已启用能力</h4><span class="context-chip">分子筛查</span><span class="context-chip">文献检索</span></div><div class="context-group"><h4>产物</h4><div class="context-record"><strong>候选物质比较结果</strong><small>待确认</small></div></div><div class="context-group"><h4>交接记录</h4><p class="context-empty">尚未交接。确认候选后，可选择带入下一阶段的内容。</p></div></aside>
+              </div>
+            </div>
+            <div class="screen-legend"><div><span>A</span><strong>会话脉络</strong><p>查看研发任务的来源、下游与归档状态。</p></div><div><span>B</span><strong>查询与结果</strong><p>展开查询记录，核对参数、文献依据与结果。</p></div><div><span>C</span><strong>人工确认</strong><p>候选结果可确认、编辑或拒绝，不必照单全收。</p></div></div>
+          </section>
+
+          <section id="panel-formulation" class="interface-panel" role="tabpanel" aria-labelledby="tab-formulation">
+            <div class="app-window result-window">
+              <div class="app-topbar"><div class="app-brand">S<span>▼</span><small>电池化工智能工作台</small></div><div class="app-task"><span>配方筛查</span><strong>高电压电解液配方筛查</strong></div><div class="app-actions"><span class="fake-button accent">交接 → 实验材料编写</span></div></div>
+              <div class="result-content">
+                <div class="result-context-line"><span>来源：已确认的候选分子与文献依据</span><span>产物 · 候选配方 · 待确认</span></div>
+                <div class="result-title"><div><small>候选方案 01 · 虚构示例</small><h3>电解液候选配方 A</h3></div><span class="review-badge">等待研发人员确认</span></div>
+                <div class="result-columns">
+                  <div><h4>配方组成</h4><table class="demo-table"><thead><tr><th>组分</th><th>用途</th><th>配比</th></tr></thead><tbody><tr><td>碳酸乙烯酯</td><td>溶剂</td><td>30%</td></tr><tr><td>碳酸甲乙酯</td><td>溶剂</td><td>70%</td></tr><tr><td>示例锂盐</td><td>锂盐</td><td>按方案设定</td></tr></tbody></table><h4>工艺参数</h4><div class="parameter-row"><span>配制温度 <strong>25 ℃</strong></span><span>混合时间 <strong>60 min</strong></span></div></div>
+                  <div><h4>规则校验报告</h4><div class="rule-row passed"><span>✓</span><div><strong>组分比例检查</strong><p>已按当前维护规则完成核对</p></div><small>通过</small></div><div class="rule-row passed"><span>✓</span><div><strong>禁用组分检查</strong><p>未触发当前禁用组合</p></div><small>通过</small></div><div class="rule-row warning"><span>!</span><div><strong>工艺条件提示</strong><p>需由实验人员复核实际操作条件</p></div><small>提示</small></div><p class="result-disclaimer">仅表示对已维护规则的核对结果，不代表实验安全或法规合规结论。</p></div>
+                </div>
+                <div class="result-actions"><span class="fake-button primary">确认配方</span><span class="fake-button">编辑组成与参数</span><span class="fake-button danger">拒绝</span><small>确认后可作为下一阶段交接的引用产物</small></div>
+              </div>
+            </div>
+            <div class="screen-legend"><div><span>A</span><strong>配方组成</strong><p>组分、用途、配比与工艺参数集中呈现。</p></div><div><span>B</span><strong>逐项校验</strong><p>区分通过与提示，保留规则说明。</p></div><div><span>C</span><strong>研发判断</strong><p>系统提供依据，人员决定是否进入实验材料编写。</p></div></div>
+          </section>
+
+          <section id="panel-plan" class="interface-panel" role="tabpanel" aria-labelledby="tab-plan">
+            <div class="app-window result-window">
+              <div class="app-topbar"><div class="app-brand">S<span>▼</span><small>电池化工智能工作台</small></div><div class="app-task"><span>实验材料编写</span><strong>电解液配制实验方案</strong></div><div class="app-actions"><span class="fake-avatar">研</span></div></div>
+              <div class="result-content plan-content">
+                <div class="result-context-line"><span>使用模板：电解液配制 · 最新启用版本</span><span>产物 · 实验方案 · 待确认</span></div>
+                <div class="result-title"><div><small>实验方案 · 虚构示例</small><h3>候选配方 A 小试方案</h3></div><div><span class="fake-button">导出 Word</span> <span class="fake-button">导出 PDF</span></div></div>
+                <div class="plan-grid"><div><h4>实验步骤</h4><ol class="demo-steps"><li><span>01</span><div><strong>实验准备</strong><p>核对物料、设备与实验条件，完成实验前检查。</p><small>预计耗时：按模板设定</small></div></li><li><span>02</span><div><strong>物料配制</strong><p>依照已确认配方与工艺参数执行并记录。</p><small>预计耗时：60 分钟</small></div></li><li><span>03</span><div><strong>样品记录</strong><p>记录样品编号、实验现象与后续测试安排。</p></div></li></ol></div><div><h4>物料清单</h4><table class="demo-table"><thead><tr><th>物料</th><th>用途</th><th>用量</th></tr></thead><tbody><tr><td>碳酸乙烯酯</td><td>溶剂</td><td>30 g</td></tr><tr><td>碳酸甲乙酯</td><td>溶剂</td><td>70 g</td></tr><tr><td>示例锂盐</td><td>锂盐</td><td>按方案</td></tr></tbody></table><div class="plan-evidence"><h4>文献依据</h4><p>沿用已选定的文献片段与原文位置</p><span>查看依据 →</span></div></div></div>
+                <div class="result-actions"><span class="fake-button primary">确认方案</span><span class="fake-button">编辑步骤与清单</span><span class="fake-button danger">拒绝</span><small>导出前仍需由实验人员复核</small></div>
+              </div>
+            </div>
+            <div class="screen-legend"><div><span>A</span><strong>规范模板</strong><p>沿用企业启用的模板组织实验材料。</p></div><div><span>B</span><strong>步骤与清单</strong><p>实验步骤、预计耗时和物料用量一起查看。</p></div><div><span>C</span><strong>文件交付</strong><p>支持导出 Word 或 PDF，便于继续流转。</p></div></div>
+          </section>
+        </div>
+        <noscript><p class="noscript-note">当前未启用 JavaScript，三个静态界面示意已全部展开，可正常阅读。</p></noscript>
+      </section>
+
+      <section class="section roles-section" id="roles" aria-labelledby="roles-title">
+        <div class="section-heading horizontal-heading">
+          <div><p class="eyebrow"><span>04</span> 各自开展工作，权限清楚分明</p><h2 id="roles-title">研发人员专注研究，<br />管理员掌握全局。</h2></div>
+          <p class="section-intro">同一套专业能力，不同的数据查看范围。所有访问都以所属客户组织为边界，管理员也不会越权修改他人的研发会话。</p>
+        </div>
+
+        <div class="role-grid">
+          <article class="role-card member-role">
+            <div class="role-card-head"><span class="role-index">A</span><div><p>普通用户</p><h3>研发与实验人员</h3></div><span class="role-scope">自己的研发任务</span></div>
+            <p class="role-lead">从提出研发目标，到确认结果并形成实验材料，完成自己的完整工作流程。</p>
+            <ul class="role-actions"><li><span>01</span><div><strong>创建并推进研发任务</strong><p>从分子筛查开始，与助手沟通目标、约束和判断条件。</p></div></li><li><span>02</span><div><strong>查看自己任务中的查询与依据</strong><p>核对资料来源、计算结果和规则校验说明。</p></div></li><li><span>03</span><div><strong>确认、编辑或拒绝成果</strong><p>处理需要人工确认的事项，管理自己任务的审核方式。</p></div></li><li><span>04</span><div><strong>交接并导出实验材料</strong><p>选择带入下一阶段的内容，导出实验方案并归档会话。</p></div></li></ul>
+            <div class="role-boundary"><strong>访问边界</strong><p>只能访问和修改自己的会话；能否查看受限资料，取决于该资料配置的角色权限。</p></div>
+          </article>
+
+          <article class="role-card admin-role">
+            <div class="role-card-head"><span class="role-index">B</span><div><p>管理员</p><h3>企业研发管理人员</h3></div><span class="role-scope">本企业全局视图</span></div>
+            <p class="role-lead">在保留普通研发能力的基础上，查看本企业的研发全景与操作留痕，支持管理和追溯。</p>
+            <ul class="role-actions"><li><span>01</span><div><strong>开展自己的研发工作</strong><p>拥有与普通用户相同的会话创建、结果确认、交接和导出能力。</p></div></li><li><span>02</span><div><strong>查看本企业全部研发会话</strong><p>了解各研发任务的阶段、成果和交接关系，不以任务归属人为限。</p></div></li><li><span>03</span><div><strong>查看本企业操作记录</strong><p>按操作、对象和结果查询登录、确认、交接、导出及权限拒绝等留痕。</p></div></li><li><span>04</span><div><strong>按权限使用企业资料</strong><p>可访问明确向管理员角色开放的受限资料，仍受客户组织边界限制。</p></div></li></ul>
+            <div class="role-boundary"><strong>权限不等于代改</strong><p>可查看他人会话，但不能修改、确认或交接他人会话；写入操作仍仅限自己的会话。</p></div>
+          </article>
+        </div>
+
+        <div class="permission-summary">
+          <h3>权限范围一览</h3>
+          <div class="table-scroll" tabindex="0" role="region" aria-label="角色权限对照表，可横向滚动">
+            <table><thead><tr><th scope="col">可以做什么</th><th scope="col">普通用户</th><th scope="col">管理员</th></tr></thead><tbody><tr><th scope="row">创建并推进自己的研发任务</th><td><span class="yes">可以</span></td><td><span class="yes">可以</span></td></tr><tr><th scope="row">确认、编辑、交接和导出本人成果</th><td><span class="yes">可以</span></td><td><span class="yes">可以</span></td></tr><tr><th scope="row">查看本企业其他人的研发会话</th><td><span class="no">不可以</span></td><td><span class="yes">可以</span></td></tr><tr><th scope="row">修改或确认他人的研发成果</th><td><span class="no">不可以</span></td><td><span class="no">不可以</span></td></tr><tr><th scope="row">查看本企业操作留痕</th><td><span class="no">不可以</span></td><td><span class="yes">可以</span></td></tr></tbody></table>
+          </div>
+          <p>另设只读查看角色，可查看本企业全部会话，但不能创建会话或修改内容。本页按需求重点说明普通用户与管理员。</p>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div><span class="brand-name">SEXTANS</span><p>让专业知识参与每一次研发判断。</p></div>
+      <div><strong>面向化工与电池化工企业</strong><p>分子筛查 · 配方筛查 · 实验材料编写</p></div>
+      <a href="#architecture">返回工作流程 <span aria-hidden="true">↑</span></a>
+      <p class="footer-note">本页为产品静态介绍。界面数据均为虚构示例，不包含真实客户资料；功能可用范围以实际部署为准。</p>
+    </footer>
+  </body>
+</html>
