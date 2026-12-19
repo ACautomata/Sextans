@@ -34,6 +34,12 @@ pnpm lint && pnpm test
 
 Compose 默认使用开发配置（`DJANGO_DEBUG=true`、`ALLOW_DEV_DEFAULTS=true`、`SEED_DEMO=true`），可直接 `docker compose up`。需要覆盖时，将仓库根目录的 `.env.example` 复制为 `.env`。非开发部署请设置 `DJANGO_DEBUG=false`、`ALLOW_DEV_DEFAULTS=false` 并提供真实的 `DJANGO_SECRET_KEY` 与 `INTERNAL_JWT_SECRET`，否则服务会拒绝启动；同时关闭 `SEED_DEMO`，避免创建演示账号。
 
+## 超时配置
+
+- 单次 LLM 请求：`LLM_TIMEOUT_SECONDS`（默认 60s，单次 HTTP 请求超时，可由各用途 `<PURPOSE>_TIMEOUT_SECONDS` 覆盖）。
+- 整轮 run：`RUN_TIMEOUT_SECONDS`（默认 300s，`agent-runtime` 一轮 ReAct 的总预算，覆盖其中的多轮 LLM 调用与全部工具调用）；超时后发出 `error(TIMEOUT)` 事件并回到 idle。
+- 工具调用：MCP 工具的超时与重试预算由对应 MCP server 的配置决定（`MCP_TIMEOUT_SECONDS` 默认 10s、`MCP_PROPERTIES_TIMEOUT_SECONDS` 默认 30s、`MCP_KNOWLEDGE_TIMEOUT_SECONDS` 默认 35s），按最大重试次数与退避自动放宽整次调用的预算，不再被固定的 10s 截断。`MCP_KNOWLEDGE_TIMEOUT_SECONDS` 需大于 `KNOWLEDGE_FALLBACK_BUDGET_SECONDS`（默认 30s），以免真实模型下的兜底检索被客户端提前取消。
+
 ## LLM 模型配置
 
 `agent-runtime` 与后续知识库服务共用 `packages/llm-provider` 的 OpenAI 兼容 provider 抽象，默认指向内网 vLLM（`VLLM_BASE_URL`、`MODEL_NAME`，`API_KEY` 可空），按用途分别配置主模型、自动审核分类器、知识库检索与 embedding（`AGENT_MAIN_MODEL`、`AUTO_REVIEW_MODEL`、`KNOWLEDGE_SEARCH_MODEL`、`EMBEDDING_MODEL`），embedding 走 `/v1/embeddings`。配置可来自环境变量与 `LLM_CONFIG_FILE` 指定的 JSON 文件（环境变量优先），详见 `packages/llm-provider/README.md`。
@@ -116,7 +122,7 @@ docker compose --profile vllm up --build
 - 解析与切分：支持文本型 PDF（PyMuPDF）、Word（python-docx）、Excel（openpyxl）、Markdown/HTML；扫描件 OCR 留解析器接口（`OcrParser`）。结构感知切分约 500–800 tokens、重叠约 12%，保留 locator（页码/章节/工作表行号）。
 - 混合检索：pgvector HNSW（m=16, ef_construction=64）+ tsvector GIN + RRF（k=60）。本地 PostgreSQL 镜像不含 zhparser/pg_jieba，中文采用应用层分词（索引侧汉字单字+二元组，查询侧二元组），统一走内置 `simple` 配置，中英文均可检索。
 - 权限：检索 SQL 层强制 `tenant_id` 过滤；`restricted` 语料按 JWT 中的角色与 `allowed_roles` 过滤，助手无法绕过。
-- 兜底：无结果或归一化 RRF 分数低于阈值（默认 0.35，`KNOWLEDGE_LOW_CONFIDENCE_THRESHOLD`）时在 MCP 内部触发 agentic search：最多 3 轮（`KNOWLEDGE_FALLBACK_MAX_ROUNDS`）「查询改写 → 多步检索 → `fetch_passage` 深入阅读全文并按命中度加权」，总预算 30s（`KNOWLEDGE_FALLBACK_BUDGET_SECONDS`，超时或查询改写模型报错时返回已得结果并标低置信）；查询改写走共享 LLM provider 的 `knowledge_search` 用途。对外仍是同一个 `search_knowledge` 工具，返回带引用的证据卡片并附 `fallback: agentic_search` 与低置信标记（`low_confidence`，基于深入阅读加权前的原始检索分数判定，加权不会把低置信结果变成高置信），助手无感知。外部检索工具留 `ExternalSearchTool` 接口，首版为 no-op；reranker 为可插拔步骤，首版默认关闭。
+- 兜底：无结果或归一化 RRF 分数低于阈值（默认 0.35，`KNOWLEDGE_LOW_CONFIDENCE_THRESHOLD`）时在 MCP 内部触发 agentic search：最多 3 轮（`KNOWLEDGE_FALLBACK_MAX_ROUNDS`）「查询改写 → 多步检索 → `fetch_passage` 深入阅读全文并按命中度加权」，总预算 30s（`KNOWLEDGE_FALLBACK_BUDGET_SECONDS`，超时或查询改写模型报错时返回已得结果并标低置信；`agent-runtime` 侧对应的 `MCP_KNOWLEDGE_TIMEOUT_SECONDS` 默认 35s，高于该预算以免客户端提前取消）；查询改写走共享 LLM provider 的 `knowledge_search` 用途。对外仍是同一个 `search_knowledge` 工具，返回带引用的证据卡片并附 `fallback: agentic_search` 与低置信标记（`low_confidence`，基于深入阅读加权前的原始检索分数判定，加权不会把低置信结果变成高置信），助手无感知。外部检索工具留 `ExternalSearchTool` 接口，首版为 no-op；reranker 为可插拔步骤，首版默认关闭。
 - 导入 CLI（在服务目录或容器内执行）：
   - `knowledge-import --tenant-id <uuid> --corpus <名称> --source-type literature|patent|internal_report --file <路径> [--title ... --authors ... --year ... --identifier ... --source-url ... --visibility tenant|restricted --allowed-role admin] [--defer]`（`--defer` 仅登记为 `pending`，由 `knowledge-ingest` worker 索引）
   - `knowledge-archive --tenant-id <uuid> --document-id <uuid>` 或 `--identifier <DOI/专利号/内部编号> [--corpus <名称>]`（下架文档，不再参与检索）

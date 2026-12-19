@@ -19,3 +19,11 @@ class ToolContext:
 @runtime_checkable
 class ToolInvoker(Protocol):
     async def invoke(self, args: dict[str, Any], context: ToolContext) -> dict[str, Any]: ...
+
+
+@runtime_checkable
+class TimedToolInvoker(ToolInvoker, Protocol):
+    """A ToolInvoker that declares the time budget for one call, including retries."""
+
+    @property
+    def timeout_seconds(self) -> float: ...

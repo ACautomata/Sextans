@@ -39,7 +39,7 @@ from runtime_app.skills.activation import SkillActivationTools
 from runtime_app.skills.catalog import ToolCatalog
 from runtime_app.skills.prompt import AgentPromptBuilder
 from runtime_app.skills.registry import SkillRegistry
-from runtime_app.tools import ToolContext, ToolInvoker
+from runtime_app.tools import TimedToolInvoker, ToolContext, ToolInvoker
 
 
 class AgentState(TypedDict, total=False):
@@ -410,6 +410,11 @@ class ReActGraph:
             ).model_dump(mode="json"),
         )
 
+    def _timeout_for(self, fn: ToolFn) -> float:
+        if isinstance(fn, TimedToolInvoker):
+            return fn.timeout_seconds
+        return self._tool_timeout_seconds
+
     async def _run_tool(
         self, state: AgentState, decision: dict[str, Any]
     ) -> ToolExecution:
@@ -420,6 +425,7 @@ class ReActGraph:
             fn = self._registry.get(decision["tool_name"])
             if fn is None:
                 raise LookupError(f"tool not registered: {decision['tool_name']}")
+            timeout_seconds = self._timeout_for(fn)
             if isinstance(fn, ToolInvoker):
                 context = ToolContext(
                     tenant_id=str(state.get("tenant_id", "")),
@@ -431,17 +437,19 @@ class ReActGraph:
                 )
                 payload = await asyncio.wait_for(
                     fn.invoke(decision["args"], context),
-                    timeout=self._tool_timeout_seconds,
+                    timeout=timeout_seconds,
                 )
             else:
                 payload = fn(decision["args"])
                 if inspect.isawaitable(payload):
-                    payload = await asyncio.wait_for(
-                        payload, timeout=self._tool_timeout_seconds
-                    )
+                    payload = await asyncio.wait_for(payload, timeout=timeout_seconds)
             if isinstance(payload, dict) and payload.get("ok") is False:
-                status = ToolCallStatus.ERROR
                 error = payload.get("error")
+                status = (
+                    ToolCallStatus.TIMEOUT
+                    if isinstance(error, dict) and error.get("code") == "TIMEOUT"
+                    else ToolCallStatus.ERROR
+                )
         except TimeoutError:
             status = ToolCallStatus.TIMEOUT
             error = {
@@ -450,7 +458,7 @@ class ReActGraph:
                 "retryable": True,
                 "details": {
                     "tool": decision["tool_name"],
-                    "timeout_seconds": self._tool_timeout_seconds,
+                    "timeout_seconds": timeout_seconds,
                 },
             }
             payload = {"ok": False, "error": error}

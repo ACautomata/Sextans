@@ -158,11 +158,11 @@ async def test_llm_failure_emits_error_and_session_returns_to_idle_for_retry() -
     assert writer.of_type(SSEEventType.RUN_COMPLETED)[-1]["status"] == RunStatus.COMPLETED.value
 
 
-async def test_llm_timeout_emits_timeout_error_and_idle_status() -> None:
+async def test_whole_run_timeout_emits_timeout_error_and_idle_status() -> None:
     writer = FakeEventWriter()
     model = ScriptedChatModel(delay_seconds=0.05, chunk_size=1)
     graph = ReActGraph(model, checkpointer=InMemorySaver()).compile()
-    orchestrator = RunOrchestrator(graph, writer, llm_timeout_seconds=0.05)
+    orchestrator = RunOrchestrator(graph, writer, run_timeout_seconds=0.05)
     request = make_request("请详细说明成膜添加剂的作用机理")
 
     await orchestrator.run(request, "run-1")
@@ -248,3 +248,18 @@ async def test_tool_failure_payload_follows_mcp_error_contract() -> None:
     assert error["message"] == "该服务暂不可用"
     assert isinstance(error["details"], dict)
     assert writer.of_type(SSEEventType.MESSAGE_COMPLETED)[0]["content"][0]["text"] == "已完成"
+
+
+async def test_whole_run_timeout_completes_slow_stream_when_budget_allows() -> None:
+    writer = FakeEventWriter()
+    model = ScriptedChatModel(delay_seconds=0.02, chunk_size=1)
+    graph = ReActGraph(model, checkpointer=InMemorySaver()).compile()
+    orchestrator = RunOrchestrator(graph, writer, run_timeout_seconds=2.0)
+    request = make_request("简短问题")
+
+    await orchestrator.run(request, "run-1")
+
+    completed = writer.of_type(SSEEventType.MESSAGE_COMPLETED)
+    assert len(completed) == 1
+    assert completed[0]["status"] == MessageStatus.COMPLETED.value
+    assert writer.of_type(SSEEventType.RUN_COMPLETED)[0]["status"] == RunStatus.COMPLETED.value
