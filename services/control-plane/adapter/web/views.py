@@ -385,6 +385,7 @@ class MessageListCreateView(APIView):
             HttpAgentRuntimeGateway(),
             audit=RequestAudit.recorder_of(request),
             max_message_length=settings.MAX_MESSAGE_CONTENT_LENGTH,
+            run_lease_seconds=settings.SESSION_RUN_LEASE_SECONDS,
         )
         message, run_id = use_case.execute(
             request.user, session_id, content, request.request_id

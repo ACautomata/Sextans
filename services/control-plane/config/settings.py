@@ -8,6 +8,7 @@ from pathlib import Path
 from application.session.model import (
     DEFAULT_MAX_MESSAGE_CONTENT_LENGTH,
     DEFAULT_MAX_SESSION_TITLE_LENGTH,
+    DEFAULT_RUN_LEASE_SECONDS,
 )
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -237,6 +238,9 @@ MAX_SESSION_TITLE_LENGTH = int(
 )
 MAX_MESSAGE_CONTENT_LENGTH = int(
     os.environ.get("MAX_MESSAGE_CONTENT_LENGTH", str(DEFAULT_MAX_MESSAGE_CONTENT_LENGTH))
+)
+SESSION_RUN_LEASE_SECONDS = int(
+    os.environ.get("SESSION_RUN_LEASE_SECONDS", str(DEFAULT_RUN_LEASE_SECONDS))
 )
 
 # AuditLog retention is 180 days; purging is an operational partition task.

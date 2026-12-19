@@ -39,6 +39,10 @@ jobs:
               - 'services/**'
               - 'evals/**'
               - 'scripts/**'
+              - 'deploy/**'
+              - 'docker-compose.yml'
+              - '.env.example'
+              - 'justfile'
             contracts:
               - 'packages/contracts/**'
               - 'packages/common/**'
