@@ -29,8 +29,9 @@ RUN uv sync --frozen --no-dev --package sextans-mcp-knowledge \
 USER app
 
 ENV PATH="/app/.venv/bin:$PATH"
+ENV PORT=8004
 WORKDIR /app/services/mcp/knowledge
 
-EXPOSE 8003
+EXPOSE 8004
 ENTRYPOINT ["/usr/local/bin/entrypoint-knowledge.sh"]
-CMD ["uvicorn", "knowledge.main:app", "--host", "0.0.0.0", "--port", "8003"]
+CMD ["sh", "-c", "exec uvicorn knowledge.main:app --host 0.0.0.0 --port \"${PORT}\""]
