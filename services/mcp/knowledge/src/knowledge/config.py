@@ -13,7 +13,7 @@ DEFAULT_DATABASE_URL = "postgresql://mcp_knowledge:mcp_knowledge@localhost:5432/
 @dataclass(frozen=True)
 class ServerSettings:
     host: str = "0.0.0.0"
-    port: int = 8003
+    port: int = 8004
     required_scope: str = "mcp:knowledge"
 
 
@@ -67,7 +67,7 @@ class Settings:
             llm=ProviderSettings.from_env(env),
             server=ServerSettings(
                 host=env.get("HOST", "0.0.0.0"),
-                port=int(env.get("PORT", "8003")),
+                port=int(env.get("PORT", "8004")),
                 required_scope=env.get("MCP_KNOWLEDGE_SCOPE", "mcp:knowledge"),
             ),
             storage=StorageSettings(

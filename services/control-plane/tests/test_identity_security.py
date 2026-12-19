@@ -11,10 +11,10 @@ from uuid import uuid4
 import pytest
 from adapter.db.identity.models import Tenant as TenantRow
 from adapter.db.identity.models import User as UserRow
-from adapter.db.repositories import DjangoUserRepository
-from application.identity.model import InvalidCredentials
-from application.identity.use_case import AuthenticateUser
-from django.contrib.auth.hashers import check_password, make_password
+from adapter.db.repositories import DjangoPasswordHasher, DjangoUserRepository
+from application.identity.model import MAX_FAILED_LOGINS, InvalidCredentials
+from application.identity.use_case import DUMMY_PASSWORD_HASH, AuthenticateUser
+from django.contrib.auth.hashers import check_password, get_hasher, make_password
 from django.db import IntegrityError, connections, transaction
 from django.test import Client
 
@@ -197,3 +197,70 @@ def test_correct_password_after_concurrent_lockout_does_not_login() -> None:
     assert row.locked_until is not None
     assert row.locked_until > now
     assert row.last_login_at is None
+
+
+@pytest.mark.django_db(transaction=True, databases=["default", "session"])
+def test_concurrent_failed_logins_at_threshold_lock_the_account() -> None:
+    tenant = create_tenant()
+    row = create_user(tenant, username="demo")
+    workers = MAX_FAILED_LOGINS
+    barrier = Barrier(workers)
+    now = datetime.now(UTC)
+
+    def attempt(index: int) -> str:
+        try:
+            AuthenticateUser(DjangoUserRepository(), BarrierHasher(barrier)).execute(
+                "demo", f"wrong-{index}", now
+            )
+        except InvalidCredentials:
+            return "rejected"
+        finally:
+            connections.close_all()
+        return "accepted"
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        outcomes = list(pool.map(attempt, range(workers)))
+
+    assert outcomes == ["rejected"] * workers
+    row.refresh_from_db(using="default")
+    assert row.failed_login_count == MAX_FAILED_LOGINS
+    assert row.locked_until is not None
+    assert row.locked_until > now
+
+    with pytest.raises(InvalidCredentials):
+        AuthenticateUser(DjangoUserRepository(), DjangoPasswordHasher()).execute(
+            "demo", "demo1234", now + timedelta(seconds=1)
+        )
+
+
+def test_dummy_password_hash_matches_configured_hasher_work_factor() -> None:
+    hasher = get_hasher("default")
+    algorithm, iterations, salt, digest = DUMMY_PASSWORD_HASH.split("$")
+    assert algorithm == hasher.algorithm
+    assert int(iterations) == hasher.iterations
+    assert salt
+    assert digest
+    assert check_password("secret", DUMMY_PASSWORD_HASH) is False
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_unknown_user_and_wrong_password_verify_same_hasher_work_factor() -> None:
+    tenant = create_tenant()
+    row = create_user(tenant, username="demo")
+    calls: list[str] = []
+
+    class RecordingHasher:
+        def verify(self, raw_password: str, encoded: str) -> bool:
+            calls.append(encoded)
+            return check_password(raw_password, encoded)
+
+    use_case = AuthenticateUser(DjangoUserRepository(), RecordingHasher())
+    now = datetime.now(UTC)
+    for username, password in (("ghost", "secret"), ("demo", "wrong")):
+        with pytest.raises(InvalidCredentials):
+            use_case.execute(username, password, now)
+
+    assert len(calls) == 2
+    assert calls[0] == DUMMY_PASSWORD_HASH
+    assert calls[1] == row.password_hash
+    assert calls[0].split("$")[:2] == calls[1].split("$")[:2]
