@@ -22,7 +22,6 @@ jobs:
       contents: write
       pull-requests: write
       issues: write
-      id-token: write
       actions: read # Required for Claude to read CI results on PRs
     env:
       ANTHROPIC_BASE_URL: "https://open.bigmodel.cn/api/anthropic"
@@ -32,13 +31,13 @@ jobs:
       ANTHROPIC_DEFAULT_HAIKU_MODEL: "glm-5.3-flash[1m]"
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: 1
 
       - name: Run Claude Code
         id: claude
-        uses: ACautomata/claude-code-action@main
+        uses: ACautomata/claude-code-action@e7ba820d035e8ef761a9dbea3acf78bed5f895f6 # main
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
