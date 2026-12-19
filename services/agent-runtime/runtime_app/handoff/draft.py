@@ -15,6 +15,7 @@ from sextans_contracts import (
     StageChain,
 )
 
+from runtime_app.context import ContextBudget
 from runtime_app.skills.registry import SkillRegistry
 
 STAGE_NAMES: dict[str, str] = {
@@ -49,8 +50,11 @@ class HandoffDraftNode:
     It never appends to the conversation messages; its output is returned out of band.
     """
 
-    def __init__(self, llm: BaseChatModel) -> None:
+    def __init__(
+        self, llm: BaseChatModel, context_budget: ContextBudget | None = None
+    ) -> None:
         self._llm = llm
+        self._context = context_budget or ContextBudget()
 
     @staticmethod
     def build_system_prompt(state: HandoffDraftState) -> str:
@@ -101,7 +105,7 @@ class HandoffDraftNode:
             raise HandoffDraftError("handoff draft output does not match schema") from exc
 
     async def run(self, state: HandoffDraftState) -> dict[str, Any]:
-        system = SystemMessage(content=self.build_system_prompt(state))
+        system = self.build_system_prompt(state)
         messages = list(state.get("messages", []))
         instruction = str(state.get("instruction", "")).strip()
         ask = (
@@ -109,7 +113,10 @@ class HandoffDraftNode:
             if instruction
             else "请生成交接文档草稿。"
         )
-        response = await self._llm.ainvoke([system, *messages, HumanMessage(content=ask)])
+        window = self._context.fit(system, [*messages, HumanMessage(content=ask)])
+        response = await self._llm.ainvoke(
+            [SystemMessage(content=window.system_prompt), *window.messages]
+        )
         content = response.content
         if isinstance(content, list):
             text = "".join(
@@ -125,8 +132,10 @@ class HandoffDraftNode:
 class HandoffDraftGraph:
     """Single-node graph for handoff drafting; compiled without a checkpointer."""
 
-    def __init__(self, llm: BaseChatModel) -> None:
-        self._node = HandoffDraftNode(llm)
+    def __init__(
+        self, llm: BaseChatModel, context_budget: ContextBudget | None = None
+    ) -> None:
+        self._node = HandoffDraftNode(llm, context_budget=context_budget)
 
     async def _handoff_draft_node(self, state: HandoffDraftState) -> dict[str, Any]:
         return await self._node.run(state)

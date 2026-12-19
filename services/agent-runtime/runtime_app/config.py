@@ -44,6 +44,8 @@ class Settings:
     event_stream_maxlen: int = 1000
     event_stream_ttl_seconds: int = 3600
     inflight_reconcile_interval_seconds: float = 30.0
+    context_max_tokens: int = 32000
+    tool_output_max_chars: int = 12000
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None) -> Settings:
@@ -107,6 +109,8 @@ class Settings:
             inflight_reconcile_interval_seconds=float(
                 env.get("INFLIGHT_RECONCILE_INTERVAL_SECONDS", "30")
             ),
+            context_max_tokens=int(env.get("CONTEXT_MAX_TOKENS", "32000")),
+            tool_output_max_chars=int(env.get("TOOL_OUTPUT_MAX_CHARS", "12000")),
         )
 
     def conninfo(self, schema: str) -> str:
