@@ -61,8 +61,11 @@ class InMemoryUsers:
             self.user = self.user.record_login_failure(now)
         return self.user
 
-    def save_login_success(self, user: User, now: datetime) -> None:
-        self.user = user
+    def save_login_success(self, user: User, now: datetime) -> User | None:
+        if self.user.is_locked(now):
+            return None
+        self.user = self.user.record_login_success(now)
+        return self.user
 
 
 class PlainHasher:
@@ -228,6 +231,34 @@ def test_login_success_and_lockout() -> None:
         use_case.execute("demo", "hash", NOW)
     assert str(locked.value) == "invalid username or password"
     assert repo.user.locked_until == NOW + timedelta(minutes=15)
+
+
+class LockingHasher:
+    """Locks the account in the repository while a correct password is verified."""
+
+    def __init__(self, repo: InMemoryUsers, now: datetime) -> None:
+        self._repo = repo
+        self._now = now
+
+    def verify(self, raw_password: str, encoded: str) -> bool:
+        for _ in range(5):
+            self._repo.record_login_failure(self._repo.user.id, self._now)
+        return raw_password == encoded
+
+
+def test_correct_password_cannot_unlock_account_locked_during_verification() -> None:
+    user = make_user()
+    tenant = Tenant(id=user.tenant_id, name="demo", slug="demo")
+    repo = InMemoryUsers(user, tenant)
+    use_case = AuthenticateUser(repo, LockingHasher(repo, NOW))
+
+    with pytest.raises(InvalidCredentials) as failure:
+        use_case.execute("demo", "hash", NOW)
+
+    assert str(failure.value) == "invalid username or password"
+    assert repo.user.failed_login_count == 5
+    assert repo.user.locked_until == NOW + timedelta(minutes=15)
+    assert repo.user.last_login_at is None
 
 
 def test_all_login_failure_modes_share_one_error() -> None:

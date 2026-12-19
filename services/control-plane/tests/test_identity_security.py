@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import contextlib
 import json
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from threading import Barrier
 from uuid import uuid4
@@ -12,7 +14,7 @@ from adapter.db.identity.models import User as UserRow
 from adapter.db.repositories import DjangoUserRepository
 from application.identity.model import InvalidCredentials
 from application.identity.use_case import AuthenticateUser
-from django.contrib.auth.hashers import make_password
+from django.contrib.auth.hashers import check_password, make_password
 from django.db import IntegrityError, connections, transaction
 from django.test import Client
 
@@ -138,3 +140,60 @@ def test_login_matches_username_case_insensitively() -> None:
     response = post_login(Client(), "admin", "demo1234")
     assert response.status_code == 200
     assert response.json()["user"]["username"] == "Admin"
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_save_login_success_refuses_when_db_row_is_locked() -> None:
+    tenant = create_tenant()
+    now = datetime.now(UTC)
+    locked_until = now + timedelta(minutes=15)
+    row = create_user(tenant, username="racer", locked_until=locked_until)
+    row.failed_login_count = 5
+    row.save(using="default", update_fields=["failed_login_count"])
+    repo = DjangoUserRepository()
+    snapshot = repo.find_by_id(row.id)
+    assert snapshot is not None
+    stale_unlocked_snapshot = replace(snapshot, locked_until=None, failed_login_count=0)
+
+    assert repo.save_login_success(stale_unlocked_snapshot, now) is None
+
+    row.refresh_from_db(using="default")
+    assert row.failed_login_count == 5
+    assert row.locked_until == locked_until
+    assert row.last_login_at is None
+
+
+class LockoutDuringVerifyHasher:
+    """Locks the account through real DB writes while the password is verified."""
+
+    def __init__(self, now: datetime) -> None:
+        self._now = now
+        self._locked = False
+
+    def verify(self, raw_password: str, encoded: str) -> bool:
+        if not self._locked:
+            self._locked = True
+            failing = AuthenticateUser(DjangoUserRepository(), self)
+            for _ in range(5):
+                with contextlib.suppress(InvalidCredentials):
+                    failing.execute("demo", "wrong", self._now)
+        return check_password(raw_password, encoded)
+
+
+@pytest.mark.django_db(transaction=True, databases=["default", "session"])
+def test_correct_password_after_concurrent_lockout_does_not_login() -> None:
+    tenant = create_tenant()
+    row = create_user(tenant, username="demo")
+    now = datetime.now(UTC)
+
+    with pytest.raises(InvalidCredentials) as failure:
+        AuthenticateUser(DjangoUserRepository(), LockoutDuringVerifyHasher(now)).execute(
+            "demo", "demo1234", now
+        )
+
+    assert str(failure.value) == "invalid username or password"
+    row.refresh_from_db(using="default")
+    assert row.failed_login_count == 5
+    assert row.locked_until is not None
+    assert row.locked_until > now
+    assert row.last_login_at is None

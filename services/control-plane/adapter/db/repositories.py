@@ -93,12 +93,27 @@ class DjangoUserRepository:
             )
         return updated
 
-    def save_login_success(self, user: User, now: datetime) -> None:
-        UserRow.objects.using("default").filter(id=user.id).update(
-            failed_login_count=0,
-            locked_until=None,
-            last_login_at=now,
-        )
+    def save_login_success(self, user: User, now: datetime) -> User | None:
+        """Reset failures and record login under a row lock, unless locked meanwhile."""
+        with transaction.atomic(using="default"):
+            row = (
+                UserRow.objects.using("default")
+                .select_for_update()
+                .filter(id=user.id)
+                .first()
+            )
+            if row is None:
+                return None
+            current = self._user_from_row(row)
+            if current.is_locked(now):
+                return None
+            updated = current.record_login_success(now)
+            UserRow.objects.using("default").filter(id=user.id).update(
+                failed_login_count=updated.failed_login_count,
+                locked_until=updated.locked_until,
+                last_login_at=updated.last_login_at,
+            )
+        return updated
 
 
 class DjangoPasswordHasher:

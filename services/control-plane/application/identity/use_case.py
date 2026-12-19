@@ -49,8 +49,11 @@ class AuthenticateUser:
             self._users.record_login_failure(user.id, now)
             self._record_failure(user, normalized, "invalid_credentials")
             raise InvalidCredentials(self.INVALID_MESSAGE)
-        logged_in = user.record_login_success(now)
-        self._users.save_login_success(logged_in, now)
+        logged_in = self._users.save_login_success(user, now)
+        if logged_in is None:
+            # Another request locked the account after our snapshot was read.
+            self._record_failure(user, normalized, "account_locked")
+            raise InvalidCredentials(self.INVALID_MESSAGE)
         self._record_success(logged_in)
         return logged_in
 
