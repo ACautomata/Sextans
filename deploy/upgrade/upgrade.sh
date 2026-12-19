@@ -22,6 +22,7 @@ ROLLING_ORDER=(
   control-plane
   control-plane-consumer
   control-plane-outbox-relay
+  control-plane-celery-worker
   knowledge-ingest
   web
 )

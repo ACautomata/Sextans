@@ -140,13 +140,18 @@ class McpToolClient:
                     result = await client.call_tool_mcp(name, args)
         except TimeoutError:
             return self._error(MCPErrorCode.TIMEOUT, "该服务响应超时，请稍后重试", retryable=True)
-        except Exception as exc:
-            logger.warning("mcp call %s on %s failed: %s", name, self._server.name, exc)
+        except Exception:
+            logger.exception(
+                "mcp call %s on %s failed",
+                name,
+                self._server.name,
+                extra={"tool_name": name, "mcp_server": self._server.name},
+            )
             return self._error(
                 MCPErrorCode.UPSTREAM_UNAVAILABLE,
                 "该服务暂不可用",
                 retryable=True,
-                details={"detail": str(exc)},
+                details={"server": self._server.name, "tool": name},
             )
         return self._parse_result(result)
 

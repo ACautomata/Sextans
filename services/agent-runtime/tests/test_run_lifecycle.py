@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import logging
 from collections.abc import AsyncIterator
 from typing import Any
 from uuid import uuid4
@@ -73,6 +75,24 @@ async def test_normal_run_emits_idle_status_and_completed_message() -> None:
     completed = writer.of_type(SSEEventType.MESSAGE_COMPLETED)[0]
     assert completed["status"] == MessageStatus.COMPLETED.value
     assert writer.of_type(SSEEventType.RUN_COMPLETED)[0]["status"] == RunStatus.COMPLETED.value
+
+
+async def test_completed_message_is_emitted_before_idle_status() -> None:
+    writer = FakeEventWriter()
+    graph = ReActGraph(ScriptedChatModel(delay_seconds=0), checkpointer=InMemorySaver()).compile()
+    orchestrator = RunOrchestrator(graph, writer)
+    request = make_request()
+
+    await orchestrator.run(request, "run-1")
+
+    persisted = [
+        kind
+        for _sid, kind, _data in writer.events
+        if kind in (SSEEventType.MESSAGE_COMPLETED, SSEEventType.SESSION_STATUS)
+    ]
+    assert persisted[-2:] == [SSEEventType.MESSAGE_COMPLETED, SSEEventType.SESSION_STATUS]
+    assert writer.of_type(SSEEventType.SESSION_STATUS)[-1]["status"] == RunState.IDLE.value
+    assert writer.events[-1][1] == SSEEventType.RUN_COMPLETED
 
 
 async def test_cancel_persists_partial_output_as_cancelled_message() -> None:
@@ -216,6 +236,64 @@ async def test_tool_timeout_returns_contract_error_and_agent_continues() -> None
     assert message["content"][0]["text"] == "该服务暂不可用，我先整理已有结果"
     snapshot = await graph.aget_state({"configurable": {"thread_id": str(request.session_id)}})
     assert [m.type for m in snapshot.values["messages"]] == ["human", "ai", "tool", "ai"]
+
+
+async def test_tool_exception_hides_raw_error_and_logs_full_exception(caplog) -> None:
+    secret = "db password=hunter2 internal host 10.0.0.5"
+
+    def broken(args: dict) -> dict:
+        raise RuntimeError(secret)
+
+    model = ScriptedToolModel(
+        turns=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"name": "search_compounds", "args": {"query": "abc"}, "id": "call-1"}
+                ],
+            ),
+            AIMessage(content="已完成"),
+        ]
+    )
+    writer = FakeEventWriter()
+    graph = ReActGraph(
+        model, tools={"search_compounds": broken}, checkpointer=InMemorySaver(), events=writer
+    ).compile()
+    request = make_request()
+
+    with caplog.at_level(logging.ERROR, logger="runtime_app.graph"):
+        await RunOrchestrator(graph, writer).run(request, "run-1")
+
+    completed_tool = writer.of_type(SSEEventType.TOOL_CALL_COMPLETED)[0]
+    error = completed_tool["error"]
+    assert completed_tool["status"] == "error"
+    assert error["code"] == "UPSTREAM_UNAVAILABLE"
+    assert error["message"] == "该服务暂不可用"
+    assert error["retryable"] is True
+    serialized_event = json.dumps(completed_tool, ensure_ascii=False)
+    assert secret not in serialized_event
+    assert "RuntimeError" not in serialized_event
+    assert "detail" not in error["details"]
+
+    snapshot = await graph.aget_state({"configurable": {"thread_id": str(request.session_id)}})
+    tool_message = next(m for m in snapshot.values["messages"] if m.type == "tool")
+    assert secret not in tool_message.content
+    assert "RuntimeError" not in tool_message.content
+
+    failures = [
+        record
+        for record in caplog.records
+        if record.name == "runtime_app.graph" and record.exc_info is not None
+    ]
+    assert len(failures) == 1
+    failure = failures[0]
+    assert secret in str(failure.exc_info)
+    assert "search_compounds" in failure.getMessage()
+    assert failure.tool_name == "search_compounds"
+    assert failure.tool_call_id == "call-1"
+    assert failure.request_id == "req-1"
+    assert failure.session_id == str(request.session_id)
+    assert failure.tenant_id == str(request.tenant_id)
 
 
 async def test_tool_failure_payload_follows_mcp_error_contract() -> None:

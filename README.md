@@ -38,6 +38,7 @@ Compose 默认使用开发配置（`DJANGO_DEBUG=true`、`ALLOW_DEV_DEFAULTS=tru
 
 - 单次 LLM 请求：`LLM_TIMEOUT_SECONDS`（默认 60s，单次 HTTP 请求超时，可由各用途 `<PURPOSE>_TIMEOUT_SECONDS` 覆盖）。
 - 整轮 run：`RUN_TIMEOUT_SECONDS`（默认 300s，`agent-runtime` 一轮 ReAct 的总预算，覆盖其中的多轮 LLM 调用与全部工具调用）；超时后发出 `error(TIMEOUT)` 事件并回到 idle。
+- 上下文预算：`CONTEXT_MAX_TOKENS`（默认 32000，单次 LLM 调用的输入 token 上限，按字符启发式估算）；超出时保留系统提示与最近的消息块并丢弃更早历史，工具调用与结果成对保留，单个超大工具输出按预算截断。`TOOL_OUTPUT_MAX_CHARS`（默认 12000）限制单个工具输出进入对话内容的最大字符数，超出部分替换为截断摘要，完整输出仍随 `TOOL_CALL_COMPLETED` 事件发送。交接文档草稿生成共用同一预算。
 - 工具调用：MCP 工具的超时与重试预算由对应 MCP server 的配置决定（`MCP_TIMEOUT_SECONDS` 默认 10s、`MCP_PROPERTIES_TIMEOUT_SECONDS` 默认 30s、`MCP_KNOWLEDGE_TIMEOUT_SECONDS` 默认 35s），按最大重试次数与退避自动放宽整次调用的预算，不再被固定的 10s 截断。`MCP_KNOWLEDGE_TIMEOUT_SECONDS` 需大于 `KNOWLEDGE_FALLBACK_BUDGET_SECONDS`（默认 30s），以免真实模型下的兜底检索被客户端提前取消。
 
 ## LLM 模型配置

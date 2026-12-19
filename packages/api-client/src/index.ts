@@ -219,9 +219,16 @@ export class ApiError extends Error {
     public status: number,
     public code: string,
     message: string,
+    public retryAfter: number | null = null,
   ) {
     super(message);
   }
+}
+
+function parseRetryAfter(value: string | null): number | null {
+  if (!value) return null;
+  const seconds = Number.parseInt(value, 10);
+  return Number.isFinite(seconds) && seconds > 0 ? seconds : null;
 }
 
 function readCookie(name: string): string | null {
@@ -253,6 +260,7 @@ export class ApiClient {
         response.status,
         payload.code ?? "INTERNAL",
         payload.message ?? response.statusText,
+        parseRetryAfter(response.headers.get("Retry-After")),
       );
     }
     return payload as T;
@@ -390,6 +398,7 @@ export class ApiClient {
         response.status,
         payload.code ?? "INTERNAL",
         payload.message ?? response.statusText,
+        parseRetryAfter(response.headers.get("Retry-After")),
       );
     }
     const disposition = response.headers.get("Content-Disposition") ?? "";

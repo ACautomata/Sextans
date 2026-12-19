@@ -170,10 +170,10 @@ class RunOrchestrator:
             if isinstance(message, AIMessage) and not message.tool_calls:
                 final_text = self._text_of(message.content)
                 break
-        await self._emit_status(session_id, tenant_id, run_id, RunState.IDLE)
         await self._emit_message_completed(
             session_id, tenant_id, run_id, final_text, MessageStatus.COMPLETED
         )
+        await self._emit_status(session_id, tenant_id, run_id, RunState.IDLE)
         await self._emit_run_completed(session_id, run_id, RunStatus.COMPLETED)
         return False
 

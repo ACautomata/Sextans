@@ -112,6 +112,35 @@ def test_read_rate_limit_is_120_per_minute_per_user(redis_client) -> None:
 
 
 @pytest.mark.django_db(databases=["default", "session"])
+def test_read_and_write_thresholds_are_configurable(redis_client) -> None:
+    user = create_user(role="member")
+    client = Client()
+    login_client(client, user)
+    with override_settings(RATE_LIMIT_WRITE=(2, 60), RATE_LIMIT_READ=(3, 60)):
+        for index in range(2):
+            response = client.post(
+                "/api/sessions",
+                data=json.dumps({"stage": "molecule", "title": f"会话 {index}"}),
+                content_type="application/json",
+            )
+            assert response.status_code == 201
+        blocked_write = client.post(
+            "/api/sessions",
+            data=json.dumps({"stage": "molecule"}),
+            content_type="application/json",
+        )
+        assert blocked_write.status_code == 429
+        assert blocked_write.json()["code"] == "RATE_LIMITED"
+
+        for _ in range(3):
+            response = client.get("/api/sessions")
+            assert response.status_code == 200
+        blocked_read = client.get("/api/sessions")
+        assert blocked_read.status_code == 429
+        assert blocked_read.json()["code"] == "RATE_LIMITED"
+
+
+@pytest.mark.django_db(databases=["default", "session"])
 def test_login_rate_limit_is_enforced_per_username_across_ips(redis_client) -> None:
     client = Client()
     payload = json.dumps({"username": "victim", "password": "wrong"})

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
+import logging
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -29,6 +30,7 @@ from sextans_contracts import (
 )
 
 from runtime_app.artifacts import ArtifactPublisher
+from runtime_app.context import ContextBudget
 from runtime_app.events import EventWriter, NullEventWriter
 from runtime_app.gate.model import GateReviewItem, PendingGate
 from runtime_app.metrics import RuntimeMetrics
@@ -40,6 +42,8 @@ from runtime_app.skills.catalog import ToolCatalog
 from runtime_app.skills.prompt import AgentPromptBuilder
 from runtime_app.skills.registry import SkillRegistry
 from runtime_app.tools import TimedToolInvoker, ToolContext, ToolInvoker
+
+logger = logging.getLogger(__name__)
 
 
 class AgentState(TypedDict, total=False):
@@ -92,6 +96,7 @@ class ReActGraph:
         catalog: ToolCatalog | None = None,
         events: EventWriter | None = None,
         tool_timeout_seconds: float = 10.0,
+        context_budget: ContextBudget | None = None,
     ) -> None:
         self._llm = llm
         self._registry: dict[str, ToolFn] = tools or {}
@@ -106,14 +111,22 @@ class ReActGraph:
         self._skill_tools = SkillActivationTools(self._skills)
         self._prompt = AgentPromptBuilder(self._skills)
         self._artifacts = ArtifactPublisher()
+        self._context = context_budget or ContextBudget()
 
     def _tool_schemas(self) -> list[dict[str, Any]]:
         return [*self._catalog.tool_schemas(), *self._skill_tools.tool_schemas()]
 
     async def _agent_node(self, state: AgentState) -> dict[str, Any]:
-        prompt = SystemMessage(content=self._prompt.build(state))
-        llm = self._llm.bind_tools(self._tool_schemas())
-        response = await llm.ainvoke([prompt, *state["messages"]])
+        schemas = self._tool_schemas()
+        llm = self._llm.bind_tools(schemas)
+        extra_tokens = self._context.estimate_text(
+            json.dumps(schemas, ensure_ascii=False, default=str)
+        )
+        window = self._context.fit(
+            self._prompt.build(state), state["messages"], extra_tokens=extra_tokens
+        )
+        prompt = SystemMessage(content=window.system_prompt)
+        response = await llm.ainvoke([prompt, *window.messages])
         return {"messages": [response]}
 
     async def _emit(
@@ -348,7 +361,9 @@ class ReActGraph:
                     event_data["tenant_id"] = str(state.get("tenant_id", ""))
                     await self._emit(state, outcome.event_type, event_data)
                 results[index] = ToolMessage(
-                    content=json.dumps(outcome.payload, ensure_ascii=False),
+                    content=self._context.truncate_tool_output(
+                        outcome.payload, tool=decision["tool_name"]
+                    ),
                     tool_call_id=decision["tool_call_id"],
                     name=decision["tool_name"],
                 )
@@ -390,10 +405,11 @@ class ReActGraph:
         }
         return self._tool_message(decision, payload)
 
-    @staticmethod
-    def _tool_message(decision: dict[str, Any], payload: Any) -> ToolMessage:
+    def _tool_message(self, decision: dict[str, Any], payload: Any) -> ToolMessage:
         return ToolMessage(
-            content=json.dumps(payload, ensure_ascii=False, default=str),
+            content=self._context.truncate_tool_output(
+                payload, tool=decision["tool_name"]
+            ),
             tool_call_id=decision["tool_call_id"],
             name=decision["tool_name"],
         )
@@ -466,13 +482,25 @@ class ReActGraph:
                 },
             }
             payload = {"ok": False, "error": error}
-        except Exception as exc:
+        except Exception:
+            logger.exception(
+                "tool %s failed in session %s",
+                decision["tool_name"],
+                state.get("session_id", ""),
+                extra={
+                    "tool_name": decision["tool_name"],
+                    "tool_call_id": decision["tool_call_id"],
+                    "session_id": str(state.get("session_id", "")),
+                    "tenant_id": str(state.get("tenant_id", "")),
+                    "request_id": str(state.get("request_id", "")),
+                },
+            )
             status = ToolCallStatus.ERROR
             error = {
                 "code": "UPSTREAM_UNAVAILABLE",
                 "message": "该服务暂不可用",
                 "retryable": True,
-                "details": {"detail": str(exc)},
+                "details": {"tool": decision["tool_name"]},
             }
             payload = {"ok": False, "error": error}
         published_artifact_id: str | None = None

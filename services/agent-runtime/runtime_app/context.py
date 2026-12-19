@@ -1,0 +1,273 @@
+from __future__ import annotations
+
+import json
+import math
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from typing import Any
+
+from langchain_core.messages import AIMessage, AnyMessage, SystemMessage, ToolMessage
+
+DEFAULT_MAX_TOKENS = 32000
+DEFAULT_TOOL_OUTPUT_MAX_CHARS = 12000
+
+
+@dataclass(frozen=True)
+class ContextWindow:
+    """Messages that fit inside the configured token budget for one LLM call."""
+
+    system_prompt: str
+    messages: list[AnyMessage] = field(default_factory=list)
+    dropped_messages: int = 0
+    truncated_messages: int = 0
+
+
+class ContextBudget:
+    """Bounds the prompt sent to the LLM without depending on a model tokenizer.
+
+    Token usage is estimated per character: CJK characters count as one token and other
+    characters as a quarter token, plus a small per-message overhead. The budget trims
+    oldest conversation blocks first, keeps tool call/result pairs together, and
+    truncates oversized tool outputs.
+    """
+
+    _MESSAGE_OVERHEAD_TOKENS = 4
+    _PREVIEW_MARKER = "…（已截断）"
+
+    def __init__(
+        self,
+        max_tokens: int = DEFAULT_MAX_TOKENS,
+        tool_output_max_chars: int = DEFAULT_TOOL_OUTPUT_MAX_CHARS,
+    ) -> None:
+        self._max_tokens = max(1, int(max_tokens))
+        self._tool_output_max_chars = max(1, int(tool_output_max_chars))
+
+    @property
+    def max_tokens(self) -> int:
+        return self._max_tokens
+
+    @property
+    def tool_output_max_chars(self) -> int:
+        return self._tool_output_max_chars
+
+    def estimate_text(self, text: str) -> int:
+        if not text:
+            return 0
+        units = 0.0
+        for char in text:
+            units += 1.0 if self._is_wide_char(ord(char)) else 0.25
+        return max(1, math.ceil(units))
+
+    def estimate_message(self, message: AnyMessage) -> int:
+        tokens = self._MESSAGE_OVERHEAD_TOKENS + self.estimate_text(
+            self._message_text(message)
+        )
+        if isinstance(message, AIMessage) and message.tool_calls:
+            tokens += self.estimate_text(
+                json.dumps(message.tool_calls, ensure_ascii=False, default=str)
+            )
+        return tokens
+
+    def truncate_text(self, text: str, max_chars: int) -> str:
+        if max_chars <= 0:
+            return ""
+        if len(text) <= max_chars:
+            return text
+        marker = f"…（内容过长已截断，原长 {len(text)} 字符）"
+        if max_chars <= len(marker):
+            return marker[:max_chars]
+        return text[: max_chars - len(marker)] + marker
+
+    def truncate_tool_output(self, payload: Any, *, tool: str) -> str:
+        serialized = json.dumps(payload, ensure_ascii=False, default=str)
+        limit = self._tool_output_max_chars
+        if len(serialized) <= limit:
+            return serialized
+        ok = payload.get("ok", True) if isinstance(payload, dict) else True
+        base: dict[str, Any] = {
+            "ok": ok,
+            "truncated": True,
+            "tool": tool,
+            "original_chars": len(serialized),
+        }
+        probe = json.dumps({**base, "preview": ""}, ensure_ascii=False)
+        prefix_len = max(limit - len(probe) - len(self._PREVIEW_MARKER), 0)
+        while True:
+            preview = (
+                serialized[:prefix_len] + self._PREVIEW_MARKER
+                if prefix_len > 0
+                else self._PREVIEW_MARKER
+            )
+            text = json.dumps({**base, "preview": preview}, ensure_ascii=False)
+            if len(text) <= limit:
+                return text
+            if prefix_len == 0:
+                break
+            prefix_len = max(0, prefix_len - (len(text) - limit) - 1)
+        return self.truncate_text(serialized, limit)
+
+    def fit(
+        self,
+        system_prompt: str,
+        messages: Sequence[AnyMessage],
+        *,
+        extra_tokens: int = 0,
+    ) -> ContextWindow:
+        normalized, truncated = self._normalize(messages)
+        blocks = self._blocks(normalized)
+        available = max(1, self._max_tokens - max(0, extra_tokens))
+        reserve = max(1, available // 4)
+        system_prompt = self._fit_system_prompt(system_prompt, available - reserve)
+        system_tokens = self._MESSAGE_OVERHEAD_TOKENS + self.estimate_text(system_prompt)
+        remaining = max(0, available - system_tokens)
+        selected: list[list[AnyMessage]] = []
+        for block in reversed(blocks):
+            if not selected:
+                block_tokens = self._block_tokens(block)
+                if block_tokens > remaining:
+                    selected.append(self._truncate_block(block, remaining))
+                    truncated += 1
+                    break
+                selected.append(block)
+                remaining -= block_tokens
+                continue
+            block_tokens = self._block_tokens(block)
+            if block_tokens > remaining:
+                break
+            selected.append(block)
+            remaining -= block_tokens
+        selected.reverse()
+        sent = [message for block in selected for message in block]
+        kept = len(sent)
+        total = sum(len(block) for block in blocks)
+        return ContextWindow(
+            system_prompt=system_prompt,
+            messages=sent,
+            dropped_messages=max(0, total - kept),
+            truncated_messages=truncated,
+        )
+
+    @staticmethod
+    def _is_wide_char(code: int) -> bool:
+        return (
+            0x3000 <= code <= 0x303F
+            or 0x3400 <= code <= 0x4DBF
+            or 0x4E00 <= code <= 0x9FFF
+            or 0xF900 <= code <= 0xFAFF
+            or 0xFF00 <= code <= 0xFFEF
+        )
+
+    def _message_text(self, message: AnyMessage) -> str:
+        content = message.content
+        if isinstance(content, str):
+            return content
+        if isinstance(content, list):
+            return "".join(
+                part.get("text", "") if isinstance(part, dict) else str(part)
+                for part in content
+            )
+        return str(content)
+
+    def _normalize(
+        self, messages: Sequence[AnyMessage]
+    ) -> tuple[list[AnyMessage], int]:
+        normalized: list[AnyMessage] = []
+        truncated = 0
+        for message in messages:
+            if isinstance(message, ToolMessage):
+                text = self._message_text(message)
+                if len(text) > self._tool_output_max_chars:
+                    normalized.append(
+                        message.model_copy(
+                            update={
+                                "content": self.truncate_text(
+                                    text, self._tool_output_max_chars
+                                )
+                            }
+                        )
+                    )
+                    truncated += 1
+                    continue
+            normalized.append(message)
+        return normalized, truncated
+
+    def _blocks(self, messages: Sequence[AnyMessage]) -> list[list[AnyMessage]]:
+        blocks: list[list[AnyMessage]] = []
+        for message in messages:
+            if isinstance(message, SystemMessage):
+                continue
+            if isinstance(message, ToolMessage):
+                if blocks and self._accepts_tool_result(blocks[-1], message):
+                    blocks[-1].append(message)
+                continue
+            if isinstance(message, AIMessage) and message.tool_calls:
+                blocks.append([message])
+            else:
+                blocks.append([message])
+        return blocks
+
+    @staticmethod
+    def _accepts_tool_result(
+        block: list[AnyMessage], message: ToolMessage
+    ) -> bool:
+        head = block[0]
+        if not isinstance(head, AIMessage) or not head.tool_calls:
+            return False
+        return message.tool_call_id in {call.get("id") for call in head.tool_calls}
+
+    def _block_tokens(self, block: Sequence[AnyMessage]) -> int:
+        return sum(self.estimate_message(message) for message in block)
+
+    def _fit_system_prompt(self, system_prompt: str, limit_tokens: int) -> str:
+        budget = max(1, limit_tokens - self._MESSAGE_OVERHEAD_TOKENS)
+        if self.estimate_text(system_prompt) <= budget:
+            return system_prompt
+        return self._truncate_text_to_tokens(system_prompt, budget)
+
+    def _truncate_text_to_tokens(self, text: str, max_tokens: int) -> str:
+        if max_tokens <= 0:
+            return ""
+        if self.estimate_text(text) <= max_tokens:
+            return text
+        low = 0
+        high = len(text)
+        best = ""
+        while low <= high:
+            mid = (low + high) // 2
+            candidate = self.truncate_text(text, mid)
+            if self.estimate_text(candidate) <= max_tokens:
+                best = candidate
+                low = mid + 1
+            else:
+                high = mid - 1
+        return best
+
+    def _truncate_block(
+        self, block: list[AnyMessage], token_limit: int
+    ) -> list[AnyMessage]:
+        head = block[0]
+        if len(block) == 1:
+            budget = max(0, token_limit - self._MESSAGE_OVERHEAD_TOKENS)
+            if isinstance(head, AIMessage) and head.tool_calls:
+                metadata = self.estimate_text(
+                    json.dumps(head.tool_calls, ensure_ascii=False, default=str)
+                )
+                budget = max(0, budget - metadata)
+            return [self._with_truncated_content(head, budget)]
+        remaining = max(0, token_limit - self.estimate_message(head))
+        tools = block[1:]
+        per_tool = remaining // max(1, len(tools))
+        truncated: list[AnyMessage] = [head]
+        for tool_message in tools:
+            budget = max(0, per_tool - self._MESSAGE_OVERHEAD_TOKENS)
+            truncated.append(self._with_truncated_content(tool_message, budget))
+        return truncated
+
+    def _with_truncated_content(
+        self, message: AnyMessage, token_budget: int
+    ) -> AnyMessage:
+        text = self._message_text(message)
+        shortened = self._truncate_text_to_tokens(text, token_budget)
+        if shortened == text:
+            return message
+        return message.model_copy(update={"content": shortened})

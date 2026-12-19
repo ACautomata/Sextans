@@ -424,6 +424,34 @@ describe("Workspace reconnect, stop and concurrency", () => {
     expect(screen.getByPlaceholderText("描述你的研发目标…")).toHaveValue("再发一条");
   });
 
+  it("shows a Chinese rate limit message when the server returns 429", async () => {
+    const api = fakeApi({
+      sendMessage: vi
+        .fn()
+        .mockRejectedValue(new ApiError(429, "RATE_LIMITED", "too many requests", 15)),
+    });
+    render(<Workspace api={api} user={user} onLogout={vi.fn()} />);
+    const input = await screen.findByPlaceholderText("描述你的研发目标…");
+    fireEvent.change(input, { target: { value: "再发一条" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    expect(await screen.findByText("操作过于频繁，请 15 秒后重试")).toBeInTheDocument();
+    expect(screen.queryByText(/too many requests/i)).not.toBeInTheDocument();
+    expect(screen.getByPlaceholderText("描述你的研发目标…")).toHaveValue("再发一条");
+  });
+
+  it("shows a Chinese rate limit message when stopping a run is rate limited", async () => {
+    const api = fakeApi({
+      getSession: vi.fn().mockResolvedValue({ ...rootSession, run_state: "running", last_event_id: "10-0" }),
+      stopRun: vi
+        .fn()
+        .mockRejectedValue(new ApiError(429, "RATE_LIMITED", "too many requests")),
+    });
+    render(<Workspace api={api} user={user} onLogout={vi.fn()} />);
+    const stop = await screen.findByRole("button", { name: "停止" });
+    fireEvent.click(stop);
+    expect(await screen.findByText("操作过于频繁，请稍后再试")).toBeInTheDocument();
+  });
+
   it("returns to idle after an error event so the user can resend", async () => {
     let emit: ((event: SSEEvent) => void) | null = null;
     const api = fakeApi({
