@@ -4,6 +4,7 @@ import atexit
 import logging
 import threading
 from collections.abc import Callable
+from dataclasses import dataclass
 
 import httpx
 from application.handoff.model import (
@@ -38,9 +39,33 @@ class RuntimeUnavailable(Exception):
     pass
 
 
+@dataclass(frozen=True)
+class ClientErrorMapping:
+    """Maps agent-runtime HTTP 4xx responses onto domain exceptions."""
+
+    invalid: type[Exception]
+    not_found: type[Exception]
+    conflict: Callable[[str], Exception]
+
+
 class HttpAgentRuntimeGateway:
     _shared_client: httpx.Client | None = None
     _client_lock = threading.Lock()
+    SESSION_ERRORS = ClientErrorMapping(
+        invalid=InvalidSessionInput,
+        not_found=SessionNotFound,
+        conflict=lambda _detail: SessionBusy("running"),
+    )
+    RESUME_ERRORS = ClientErrorMapping(
+        invalid=InvalidSessionInput,
+        not_found=SessionNotFound,
+        conflict=InterruptNotPending,
+    )
+    HANDOFF_ERRORS = ClientErrorMapping(
+        invalid=InvalidHandoffInput,
+        not_found=HandoffNotFound,
+        conflict=HandoffDraftUnavailable,
+    )
 
     def __init__(
         self,
@@ -80,9 +105,7 @@ class HttpAgentRuntimeGateway:
             payload=request.model_dump(mode="json"),
             headers={"Authorization": f"Bearer {token}", "X-Request-ID": request.request_id},
             timeout=10.0,
-            invalid=InvalidSessionInput,
-            not_found=SessionNotFound,
-            conflict=lambda _detail: SessionBusy("running"),
+            errors=self.SESSION_ERRORS,
         )
         try:
             return RunAccepted.model_validate(response.json()).run_id
@@ -107,9 +130,7 @@ class HttpAgentRuntimeGateway:
                 "Idempotency-Key": idempotency_key,
             },
             timeout=10.0,
-            invalid=InvalidSessionInput,
-            not_found=SessionNotFound,
-            conflict=InterruptNotPending,
+            errors=self.RESUME_ERRORS,
         )
         try:
             return RunAccepted.model_validate(response.json()).run_id
@@ -130,9 +151,7 @@ class HttpAgentRuntimeGateway:
             payload=request.model_dump(mode="json"),
             headers={"Authorization": f"Bearer {token}", "X-Request-ID": request.request_id},
             timeout=60.0,
-            invalid=InvalidHandoffInput,
-            not_found=HandoffNotFound,
-            conflict=HandoffDraftUnavailable,
+            errors=self.HANDOFF_ERRORS,
         )
         try:
             return HandoffDraft.model_validate(response.json())
@@ -153,9 +172,7 @@ class HttpAgentRuntimeGateway:
             payload=request.model_dump(mode="json"),
             headers={"Authorization": f"Bearer {token}", "X-Request-ID": request.request_id},
             timeout=10.0,
-            invalid=InvalidSessionInput,
-            not_found=SessionNotFound,
-            conflict=lambda _detail: SessionBusy("running"),
+            errors=self.SESSION_ERRORS,
         )
         try:
             return RunCancelled.model_validate(response.json()).cancelled
@@ -170,9 +187,7 @@ class HttpAgentRuntimeGateway:
         payload: dict,
         headers: dict[str, str],
         timeout: float,
-        invalid: type[Exception],
-        not_found: type[Exception],
-        conflict: Callable[[str], Exception],
+        errors: ClientErrorMapping,
     ) -> httpx.Response:
         client = self._client if self._client is not None else self.shared_client()
         try:
@@ -184,32 +199,23 @@ class HttpAgentRuntimeGateway:
             logger.warning("agent runtime returned %s", response.status_code)
             raise RuntimeUnavailable(f"agent runtime returned {response.status_code}")
         if response.status_code >= 400:
-            raise self._client_error(
-                response, invalid=invalid, not_found=not_found, conflict=conflict
-            )
+            raise self._client_error(response, errors)
         return response
 
-    def _client_error(
-        self,
-        response: httpx.Response,
-        *,
-        invalid: type[Exception],
-        not_found: type[Exception],
-        conflict: Callable[[str], Exception],
-    ) -> Exception:
+    def _client_error(self, response: httpx.Response, errors: ClientErrorMapping) -> Exception:
         detail = self._detail(response)
         status_code = response.status_code
         if status_code in (400, 422):
-            return invalid(detail)
+            return errors.invalid(detail)
         if status_code in (401, 403):
             return SessionForbidden(detail)
         if status_code == 404:
-            return not_found(detail)
+            return errors.not_found(detail)
         if status_code == 409:
-            return conflict(detail)
+            return errors.conflict(detail)
         if status_code == 429:
             return RuntimeRateLimited(detail)
-        return invalid(detail)
+        return errors.invalid(detail)
 
     @staticmethod
     def _detail(response: httpx.Response) -> str:

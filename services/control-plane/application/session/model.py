@@ -110,9 +110,7 @@ class Session:
     ) -> Session:
         if stage not in STAGES:
             raise InvalidSessionInput(f"unknown stage: {stage}")
-        clean_title = (title or "").strip() or "新会话"
-        if len(clean_title) > max_title_length:
-            raise InvalidSessionInput(f"title exceeds {max_title_length} characters")
+        clean_title = cls._validated_title(title, max_title_length)
         return cls(
             id=Uuid7.new(),
             tenant_id=tenant_id,
@@ -142,7 +140,7 @@ class Session:
         depth = parent.depth + 1
         if depth > 3:
             raise InvalidSessionInput("maximum handoff depth exceeded")
-        clean_title = ((title or "").strip() or "新会话")[:max_title_length]
+        clean_title = cls._derived_title(title, max_title_length)
         return cls(
             id=Uuid7.new(),
             tenant_id=parent.tenant_id,
@@ -157,6 +155,23 @@ class Session:
             handoff_id=handoff_id,
             review_mode="auto",
         )
+
+    @staticmethod
+    def _clean_title(title: str | None) -> str:
+        return (title or "").strip() or "新会话"
+
+    @classmethod
+    def _validated_title(cls, title: str | None, max_title_length: int) -> str:
+        """User-supplied titles must fit the limit; over-long input is rejected."""
+        clean = cls._clean_title(title)
+        if len(clean) > max_title_length:
+            raise InvalidSessionInput(f"title exceeds {max_title_length} characters")
+        return clean
+
+    @classmethod
+    def _derived_title(cls, title: str | None, max_title_length: int) -> str:
+        """Derived handoff titles append a stage label, so they are truncated to fit."""
+        return cls._clean_title(title)[:max_title_length]
 
     @property
     def accepts_messages(self) -> bool:

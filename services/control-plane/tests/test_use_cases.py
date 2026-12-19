@@ -11,10 +11,12 @@ from application.identity.model import (
     User,
 )
 from application.identity.use_case import AuthenticateUser
+from application.session.access import SessionAccessGuard
 from application.session.model import (
     InvalidSessionInput,
     Message,
     Session,
+    SessionBusy,
     SessionForbidden,
     SessionNotFound,
     SessionNotWritable,
@@ -110,7 +112,6 @@ class InMemorySessions:
         now: datetime,
         from_states: tuple[str, ...] = ("idle",),
     ) -> Session:
-        from application.session.model import SessionBusy
 
         session = self.sessions[session_id]
         if session.run_state not in from_states:
@@ -309,6 +310,54 @@ def test_create_session_requires_writable_role() -> None:
         CreateSession(repo).execute(member, stage="unknown")
 
 
+def test_user_title_is_rejected_over_limit_while_derived_handoff_title_is_truncated() -> None:
+    user = make_user()
+    with pytest.raises(InvalidSessionInput):
+        Session.create(
+            tenant_id=user.tenant_id,
+            user_id=user.id,
+            stage="molecule",
+            title="x" * 11,
+            now=NOW,
+            max_title_length=10,
+        )
+    parent = Session.create(
+        tenant_id=user.tenant_id,
+        user_id=user.id,
+        stage="molecule",
+        title="x" * 8,
+        now=NOW,
+        max_title_length=10,
+    )
+    derived_title = "x" * 8 + " · 配方设计"
+    downstream = Session.create_downstream(
+        parent=parent,
+        handoff_id=uuid4(),
+        stage="formulation",
+        title=derived_title,
+        now=NOW,
+        max_title_length=10,
+    )
+    assert downstream.title == derived_title[:10]
+    assert len(downstream.title) == 10
+
+    full_parent = Session.create(
+        tenant_id=user.tenant_id,
+        user_id=user.id,
+        stage="molecule",
+        title="x" * 200,
+        now=NOW,
+    )
+    full_downstream = Session.create_downstream(
+        parent=full_parent,
+        handoff_id=uuid4(),
+        stage="formulation",
+        title="x" * 200 + " · 配方设计",
+        now=NOW,
+    )
+    assert len(full_downstream.title) == 200
+
+
 def test_tenant_isolation_hides_sessions() -> None:
     repo = InMemorySessions()
     owner = make_user()
@@ -403,7 +452,6 @@ class RecordingAudit:
 
 
 def test_session_access_guard_loads_owned_sessions_and_audits_foreign_access() -> None:
-    from application.session.access import SessionAccessGuard
 
     sessions = InMemorySessions()
     owner = make_user("member")
@@ -438,7 +486,6 @@ def test_session_access_guard_loads_owned_sessions_and_audits_foreign_access() -
 
 
 def test_session_access_guard_requires_write_role_and_records_resource_override() -> None:
-    from application.session.access import SessionAccessGuard
 
     sessions = InMemorySessions()
     owner = make_user("member")
@@ -468,7 +515,6 @@ def test_session_access_guard_requires_write_role_and_records_resource_override(
 
 
 def test_session_access_guard_without_audit_sink_still_enforces_permissions() -> None:
-    from application.session.access import SessionAccessGuard
 
     sessions = InMemorySessions()
     owner = make_user("member")
@@ -516,7 +562,6 @@ def test_viewer_sees_and_reads_all_sessions_in_tenant_only() -> None:
 
 
 def test_admin_can_write_only_own_sessions() -> None:
-    from application.session.access import SessionAccessGuard
 
     repo = InMemorySessions()
     owner = make_user("member")
