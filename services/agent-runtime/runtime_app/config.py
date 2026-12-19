@@ -39,6 +39,7 @@ class Settings:
     handoff_consumer_enabled: bool = True
     handoff_consumer_group: str = "agent-runtime"
     handoff_claim_idle_ms: int = 60000
+    max_concurrent_runs: int = 8
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None) -> Settings:
@@ -96,6 +97,7 @@ class Settings:
             == "true",
             handoff_consumer_group=env.get("HANDOFF_CONSUMER_GROUP", "agent-runtime"),
             handoff_claim_idle_ms=int(env.get("HANDOFF_CLAIM_IDLE_MS", "60000")),
+            max_concurrent_runs=int(env.get("MAX_CONCURRENT_RUNS", "8")),
         )
 
     def conninfo(self, schema: str) -> str:

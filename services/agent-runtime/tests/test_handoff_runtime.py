@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from typing import Any
 from uuid import uuid4
 
@@ -24,6 +25,7 @@ from runtime_app.llm import ScriptedChatModel
 from runtime_app.main import RuntimeApplication
 from runtime_app.runner import RunOrchestrator
 from runtime_app.skills.registry import SkillRegistry
+from sextans_common import InternalToken
 from sextans_contracts import (
     HandoffConfirmedEvent,
     HandoffDraftRequest,
@@ -190,13 +192,24 @@ async def test_handoff_draft_endpoint_returns_draft_and_checks_tenant() -> None:
         instruction="说明",
         request_id="req-draft",
     )
-    claims = {"tenant_id": str(request.tenant_id)}
-    draft = await application.draft_handoff(str(request.session_id), payload, claims)
+    def authorization(tenant_id: str) -> str:
+        token = InternalToken.issue(
+            secret=os.environ["INTERNAL_JWT_SECRET"],
+            tenant_id=tenant_id,
+            user_id=str(request.user_id),
+            request_id="req-draft",
+            scope="runtime:handoff_draft",
+        )
+        return f"Bearer {token}"
+
+    draft = await application.draft_handoff(
+        str(request.session_id), payload, authorization(str(request.tenant_id))
+    )
     assert draft.to_stage == "formulation"
 
     with pytest.raises(HTTPException) as mismatch:
         await application.draft_handoff(
-            str(request.session_id), payload, {"tenant_id": str(uuid4())}
+            str(request.session_id), payload, authorization(str(uuid4()))
         )
     assert mismatch.value.status_code == 403
 

@@ -1,13 +1,17 @@
 from __future__ import annotations
 
 import asyncio
+import logging
+import os
 from typing import Any
 from uuid import uuid4
 
 import pytest
 from fastapi import HTTPException
+from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage
 from langgraph.checkpoint.memory import InMemorySaver
+from runtime_app.config import Settings
 from runtime_app.gate.idempotency import InMemoryIdempotencyStore
 from runtime_app.graph import ReActGraph
 from runtime_app.llm import ScriptedChatModel, ScriptedToolModel
@@ -19,7 +23,9 @@ from runtime_app.review.rules import DeterministicReviewRules
 from runtime_app.runner import RunOrchestrator
 from runtime_app.skills.catalog import ToolCatalog
 from runtime_app.skills.registry import SkillRegistry
+from sextans_common import InternalToken
 from sextans_contracts import (
+    ErrorCode,
     InterruptAction,
     InterruptResponse,
     ReviewDecision,
@@ -118,8 +124,229 @@ def make_resume(
     )
 
 
-def claims_for(request: RuntimeRunRequest) -> dict[str, Any]:
-    return {"tenant_id": str(request.tenant_id), "user_id": str(request.user_id)}
+def auth_for(
+    request: RuntimeRunRequest,
+    *,
+    scope: str = "runtime:run",
+    tenant_id: str | None = None,
+    secret: str | None = None,
+) -> str:
+    token = InternalToken.issue(
+        secret=secret or os.environ["INTERNAL_JWT_SECRET"],
+        tenant_id=tenant_id or str(request.tenant_id),
+        user_id=str(request.user_id),
+        request_id=request.request_id,
+        scope=scope,
+    )
+    return f"Bearer {token}"
+
+
+def make_settings(secret: str = "injected-secret", **overrides: Any) -> Settings:
+    return Settings.from_env(
+        {
+            "INTERNAL_JWT_SECRET": secret,
+            "ALLOW_DEV_DEFAULTS": "true",
+            "LLM_PROVIDER": "scripted",
+            **{key.upper(): str(value) for key, value in overrides.items()},
+        }
+    )
+
+
+class FakeOrchestrator:
+    def __init__(self) -> None:
+        self.calls: list[tuple[RuntimeRunRequest, str]] = []
+
+    async def run(self, payload: RuntimeRunRequest, run_id: str) -> None:
+        self.calls.append((payload, run_id))
+
+    async def report_failure(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+
+class BlockingOrchestrator:
+    def __init__(self) -> None:
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def run(self, payload: RuntimeRunRequest, run_id: str) -> None:
+        self.started.set()
+        await self.release.wait()
+
+    async def begin_resume(self, payload: RuntimeResumeRequest, run_id: str) -> str:
+        return run_id
+
+    async def execute_resume(self, payload: RuntimeResumeRequest, run_id: str) -> None:
+        self.started.set()
+        await self.release.wait()
+
+    async def discard_resume(self, payload: RuntimeResumeRequest) -> None:
+        return None
+
+    async def report_failure(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+
+async def test_start_run_rejects_when_concurrency_limit_reached() -> None:
+    runtime = RuntimeApplication(settings=make_settings(max_concurrent_runs=1))
+    orchestrator = BlockingOrchestrator()
+    runtime._orchestrator = orchestrator
+    first = make_run_request()
+    second = make_run_request()
+
+    accepted = await runtime.start_run(
+        str(first.session_id),
+        first,
+        auth_for(first, secret="injected-secret"),
+    )
+    await orchestrator.started.wait()
+    with pytest.raises(HTTPException) as rejected:
+        await runtime.start_run(
+            str(second.session_id),
+            second,
+            auth_for(second, secret="injected-secret"),
+        )
+    assert rejected.value.status_code == 429
+
+    orchestrator.release.set()
+    await asyncio.gather(*list(runtime._runs.tasks))
+    retried = await runtime.start_run(
+        str(second.session_id),
+        second,
+        auth_for(second, secret="injected-secret"),
+    )
+    assert retried.run_id
+    await asyncio.gather(*list(runtime._runs.tasks))
+    assert accepted.run_id != retried.run_id
+
+
+async def test_resume_run_rejects_when_concurrency_limit_reached() -> None:
+    runtime = RuntimeApplication(settings=make_settings(max_concurrent_runs=1))
+    orchestrator = BlockingOrchestrator()
+    runtime._orchestrator = orchestrator
+    active = make_run_request()
+    await runtime.start_run(
+        str(active.session_id),
+        active,
+        auth_for(active, secret="injected-secret"),
+    )
+    await orchestrator.started.wait()
+
+    resume_request = make_run_request()
+    payload = make_resume(resume_request, "gate-1", key="idem-1")
+    with pytest.raises(HTTPException) as rejected:
+        await runtime.resume_run(
+            str(resume_request.session_id),
+            payload,
+            "idem-1",
+            auth_for(resume_request, scope="runtime:resume", secret="injected-secret"),
+        )
+    assert rejected.value.status_code == 429
+    orchestrator.release.set()
+    await asyncio.gather(*list(runtime._runs.tasks))
+
+
+class ExplodingSkills:
+    def default_for_stage(self, stage: str) -> list[str]:
+        return []
+
+    def all(self) -> list[Any]:
+        raise RuntimeError("skill registry corrupted")
+
+
+async def test_unexpected_run_failure_emits_error_event_and_logs(caplog) -> None:
+    writer = FakeEventWriter()
+    graph = ReActGraph(
+        ScriptedChatModel(delay_seconds=0), checkpointer=InMemorySaver()
+    ).compile()
+    orchestrator = RunOrchestrator(graph, writer, skills=ExplodingSkills())
+    runtime = RuntimeApplication(settings=make_settings())
+    runtime._orchestrator = orchestrator
+    request = make_run_request()
+
+    with caplog.at_level(logging.ERROR):
+        await runtime.start_run(
+            str(request.session_id),
+            request,
+            auth_for(request, secret="injected-secret"),
+        )
+        await asyncio.gather(*list(runtime._runs.tasks))
+
+    errors = [data for _sid, kind, data in writer.events if kind == SSEEventType.ERROR]
+    assert len(errors) == 1
+    assert errors[0]["tenant_id"] == str(request.tenant_id)
+    assert errors[0]["code"] == ErrorCode.INTERNAL.value
+    assert errors[0]["message"] == "回复生成失败，请重试"
+    statuses = [data for _sid, kind, data in writer.events if kind == SSEEventType.SESSION_STATUS]
+    assert statuses[-1]["status"] == "idle"
+    completed = [
+        data for _sid, kind, data in writer.events if kind == SSEEventType.RUN_COMPLETED
+    ]
+    assert completed[-1]["status"] == "error"
+    assert any(
+        "skill registry corrupted" in str(record.exc_info)
+        or "skill registry corrupted" in record.getMessage()
+        for record in caplog.records
+    )
+
+
+def test_settings_read_max_concurrent_runs() -> None:
+    settings = make_settings(max_concurrent_runs=3)
+    assert settings.max_concurrent_runs == 3
+    assert make_settings().max_concurrent_runs == 8
+
+
+def test_run_endpoint_uses_injected_secret_without_reading_env(monkeypatch) -> None:
+    settings = make_settings("injected-secret")
+    monkeypatch.setenv("INTERNAL_JWT_SECRET", "env-secret")
+    monkeypatch.setattr(
+        Settings,
+        "from_env",
+        lambda *args, **kwargs: pytest.fail("Settings.from_env must not be called"),
+    )
+    runtime = RuntimeApplication(settings=settings)
+    orchestrator = FakeOrchestrator()
+    runtime._orchestrator = orchestrator
+    client = TestClient(runtime.app)
+    request = make_run_request()
+    url = f"/internal/sessions/{request.session_id}/runs"
+    body = request.model_dump(mode="json")
+
+    missing = client.post(url, json=body)
+    assert missing.status_code == 401
+
+    wrong_secret = client.post(
+        url,
+        json=body,
+        headers={"Authorization": auth_for(request, secret="env-secret")},
+    )
+    assert wrong_secret.status_code == 401
+
+    accepted = client.post(
+        url,
+        json=body,
+        headers={"Authorization": auth_for(request, secret="injected-secret")},
+    )
+    assert accepted.status_code == 202
+    assert accepted.json()["run_id"]
+    assert len(orchestrator.calls) == 1
+
+
+def test_run_endpoint_rejects_tenant_mismatch_with_403() -> None:
+    runtime = RuntimeApplication(settings=make_settings("injected-secret"))
+    runtime._orchestrator = FakeOrchestrator()
+    client = TestClient(runtime.app)
+    request = make_run_request()
+    url = f"/internal/sessions/{request.session_id}/runs"
+    response = client.post(
+        url,
+        json=request.model_dump(mode="json"),
+        headers={
+            "Authorization": auth_for(
+                request, secret="injected-secret", tenant_id=str(uuid4())
+            )
+        },
+    )
+    assert response.status_code == 403
 
 
 async def test_resume_endpoint_accepts_once_and_dedupes_by_idempotency_key(monkeypatch) -> None:
@@ -135,11 +362,17 @@ async def test_resume_endpoint_accepts_once_and_dedupes_by_idempotency_key(monke
     payload = make_resume(run_request, interrupt_id, key="idem-1")
 
     first = await application.resume_run(
-        str(run_request.session_id), payload, "idem-1", claims_for(run_request)
+        str(run_request.session_id),
+        payload,
+        "idem-1",
+        auth_for(run_request, scope="runtime:resume"),
     )
-    await asyncio.gather(*list(application._tasks))
+    await asyncio.gather(*list(application._runs.tasks))
     second = await application.resume_run(
-        str(run_request.session_id), payload, "idem-1", claims_for(run_request)
+        str(run_request.session_id),
+        payload,
+        "idem-1",
+        auth_for(run_request, scope="runtime:resume"),
     )
 
     assert first.run_id == second.run_id
@@ -161,13 +394,19 @@ async def test_resume_endpoint_requires_matching_idempotency_header(monkeypatch)
 
     with pytest.raises(HTTPException) as missing:
         await application.resume_run(
-            str(run_request.session_id), payload, None, claims_for(run_request)
+            str(run_request.session_id),
+            payload,
+            None,
+            auth_for(run_request, scope="runtime:resume"),
         )
     assert missing.value.status_code == 400
 
     with pytest.raises(HTTPException) as mismatch:
         await application.resume_run(
-            str(run_request.session_id), payload, "other-key", claims_for(run_request)
+            str(run_request.session_id),
+            payload,
+            "other-key",
+            auth_for(run_request, scope="runtime:resume"),
         )
     assert mismatch.value.status_code == 400
 
@@ -180,7 +419,10 @@ async def test_resume_endpoint_returns_conflict_when_interrupt_not_pending(monke
 
     with pytest.raises(HTTPException) as conflict:
         await application.resume_run(
-            str(run_request.session_id), payload, "idem-1", claims_for(run_request)
+            str(run_request.session_id),
+            payload,
+            "idem-1",
+            auth_for(run_request, scope="runtime:resume"),
         )
     assert conflict.value.status_code == 409
 
@@ -193,13 +435,21 @@ async def test_resume_endpoint_rejects_tenant_and_session_mismatch(monkeypatch) 
 
     with pytest.raises(HTTPException) as tenant:
         await application.resume_run(
-            str(run_request.session_id), payload, "idem-1", {"tenant_id": str(uuid4())}
+            str(run_request.session_id),
+            payload,
+            "idem-1",
+            auth_for(
+                run_request, scope="runtime:resume", tenant_id=str(uuid4())
+            ),
         )
     assert tenant.value.status_code == 403
 
     with pytest.raises(HTTPException) as session:
         await application.resume_run(
-            str(uuid4()), payload, "idem-1", claims_for(run_request)
+            str(uuid4()),
+            payload,
+            "idem-1",
+            auth_for(run_request, scope="runtime:resume"),
         )
     assert session.value.status_code == 400
 
@@ -214,7 +464,9 @@ async def test_cancel_endpoint_cancels_active_run_and_emits_cancelled_message(mo
     application._orchestrator = orchestrator
     run_request = make_run_request()
     accepted = await application.start_run(
-        str(run_request.session_id), run_request, claims_for(run_request)
+        str(run_request.session_id),
+        run_request,
+        auth_for(run_request, scope="runtime:run"),
     )
     for _ in range(400):
         if any(kind == SSEEventType.MESSAGE_DELTA for _sid, kind, _data in writer.events):
@@ -229,7 +481,9 @@ async def test_cancel_endpoint_cancels_active_run_and_emits_cancelled_message(mo
         request_id="req-cancel",
     )
     result = await application.cancel_run(
-        str(run_request.session_id), cancel, claims_for(run_request)
+        str(run_request.session_id),
+        cancel,
+        auth_for(run_request, scope="runtime:cancel"),
     )
     assert result.cancelled is True
     completed = [
@@ -240,7 +494,9 @@ async def test_cancel_endpoint_cancels_active_run_and_emits_cancelled_message(mo
     assert completed[0]["content"][0]["text"]
 
     again = await application.cancel_run(
-        str(run_request.session_id), cancel, claims_for(run_request)
+        str(run_request.session_id),
+        cancel,
+        auth_for(run_request, scope="runtime:cancel"),
     )
     assert again.cancelled is False
 
@@ -258,13 +514,19 @@ async def test_cancel_endpoint_rejects_tenant_mismatch_and_wrong_run(monkeypatch
     )
     with pytest.raises(HTTPException) as tenant:
         await application.cancel_run(
-            str(run_request.session_id), cancel, {"tenant_id": str(uuid4())}
+            str(run_request.session_id),
+            cancel,
+            auth_for(run_request, scope="runtime:cancel", tenant_id=str(uuid4())),
         )
     assert tenant.value.status_code == 403
     with pytest.raises(HTTPException) as mismatch:
-        await application.cancel_run(str(uuid4()), cancel, claims_for(run_request))
+        await application.cancel_run(
+            str(uuid4()), cancel, auth_for(run_request, scope="runtime:cancel")
+        )
     assert mismatch.value.status_code == 400
     result = await application.cancel_run(
-        str(run_request.session_id), cancel, claims_for(run_request)
+        str(run_request.session_id),
+        cancel,
+        auth_for(run_request, scope="runtime:cancel"),
     )
     assert result.cancelled is False

@@ -3,19 +3,21 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import Coroutine
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Any
 from uuid import UUID
 
 import psycopg
-from fastapi import Depends, FastAPI, Header, HTTPException, Request, status
+from fastapi import FastAPI, Header, HTTPException, Request, status
 from fastapi.responses import JSONResponse, Response
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 from sextans_common import HandoffEventStream, LogContext, LoggingSetup, Uuid7
 from sextans_contracts import (
+    ErrorCode,
     HandoffDraft,
     HandoffDraftRequest,
     RunAccepted,
@@ -26,12 +28,7 @@ from sextans_contracts import (
 )
 from sextans_llm_provider import LLMProvider, ModelPurpose
 
-from runtime_app.auth import (
-    cancel_token_verifier,
-    handoff_token_verifier,
-    internal_token_verifier,
-    resume_token_verifier,
-)
+from runtime_app.auth import InternalTokenVerifier
 from runtime_app.config import Settings
 from runtime_app.demo import DemoScript
 from runtime_app.events import RedisEventWriter
@@ -52,12 +49,11 @@ from runtime_app.review.classifier import LlmReviewClassifier, ScriptedReviewCla
 from runtime_app.review.policy import ReviewPolicy
 from runtime_app.review.rules import DeterministicReviewRules
 from runtime_app.runner import RunOrchestrator
-from runtime_app.runs import RunRegistry
+from runtime_app.runs import RedisInflightRunStore, RunCapacityExceeded, RunRegistry
 from runtime_app.skills.catalog import ToolCatalog
 from runtime_app.skills.registry import SkillRegistry
 
 logger = logging.getLogger(__name__)
-LoggingSetup.configure_from_env("agent-runtime")
 
 
 class RuntimeApplication:
@@ -65,15 +61,22 @@ class RuntimeApplication:
 
     def __init__(self, settings: Settings | None = None) -> None:
         self._settings = settings or Settings.from_env()
+        self._verifiers = {
+            scope: InternalTokenVerifier(self._settings.internal_jwt_secret, scope)
+            for scope in (
+                "runtime:run",
+                "runtime:resume",
+                "runtime:cancel",
+                "runtime:handoff_draft",
+            )
+        }
         self._pool: AsyncConnectionPool | None = None
         self._events: RedisEventWriter | None = None
         self._orchestrator: RunOrchestrator | None = None
         self._llm_provider: LLMProvider | None = None
         self._handoff_runner: HandoffDraftRunner | None = None
         self._handoff_consumer: HandoffConsumer | None = None
-        self._handoff_task: asyncio.Task[None] | None = None
-        self._runs = RunRegistry()
-        self._tasks = self._runs.tasks
+        self._runs = RunRegistry(max_concurrent_runs=self._settings.max_concurrent_runs)
         self.app = FastAPI(title="Sextans Agent Runtime", lifespan=self.lifespan)
         self.app.middleware("http")(self.request_id_middleware)
         self.app.add_api_route("/healthz", self.healthz, methods=["GET"])
@@ -210,8 +213,68 @@ class RuntimeApplication:
         if provider is not None:
             await provider.aclose()
 
+    def verify_token(self, scope: str, authorization: str | None) -> dict[str, Any]:
+        return self._verifiers[scope](authorization)
+
+    async def _guarded_run(
+        self,
+        session_id: str,
+        tenant_id: str,
+        run_id: str,
+        coro: Coroutine[Any, Any, None],
+    ) -> None:
+        try:
+            await coro
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("run %s failed for session %s", run_id, session_id)
+            await self._report_run_failure(session_id, tenant_id, run_id)
+
+    async def reconcile_inflight_runs(self) -> None:
+        try:
+            orphans = await self._runs.startup()
+        except Exception:
+            logger.warning("failed to reconcile inflight runs on startup", exc_info=True)
+            return
+        for orphan in orphans:
+            with LogContext.bound(
+                tenant_id=orphan.tenant_id, session_id=orphan.session_id
+            ):
+                logger.warning(
+                    "reconciling orphaned run %s after runtime restart", orphan.run_id
+                )
+                await self._report_run_failure(
+                    orphan.session_id,
+                    orphan.tenant_id,
+                    orphan.run_id,
+                    message="服务重启导致运行中断，请重试",
+                )
+
+    async def _report_run_failure(
+        self,
+        session_id: str,
+        tenant_id: str,
+        run_id: str,
+        message: str = "回复生成失败，请重试",
+    ) -> None:
+        orchestrator = self._orchestrator
+        if orchestrator is None:
+            return
+        try:
+            await orchestrator.report_failure(
+                UUID(session_id),
+                UUID(tenant_id),
+                run_id,
+                ErrorCode.INTERNAL,
+                message,
+            )
+        except Exception:
+            logger.exception("failed to emit error event for run %s", run_id)
+
     @asynccontextmanager
     async def lifespan(self, app: FastAPI):
+        LoggingSetup.configure_from_env("agent-runtime")
         provider = self._ensure_llm_provider()
         try:
             await provider.validate_startup()
@@ -277,15 +340,19 @@ class RuntimeApplication:
             group=self._settings.handoff_consumer_group,
             claim_idle_ms=self._settings.handoff_claim_idle_ms,
         )
-        if self._settings.handoff_consumer_enabled:
-            self._handoff_task = asyncio.create_task(self._handoff_consumer.run_forever())
+        self._runs.attach_inflight(RedisInflightRunStore(self._settings.redis_url))
+        await self.reconcile_inflight_runs()
+        handoff_task = (
+            asyncio.create_task(self._handoff_consumer.run_forever())
+            if self._settings.handoff_consumer_enabled
+            else None
+        )
         try:
             yield
         finally:
-            if self._handoff_task is not None:
-                self._handoff_task.cancel()
-                await asyncio.gather(self._handoff_task, return_exceptions=True)
-                self._handoff_task = None
+            if handoff_task is not None:
+                handoff_task.cancel()
+                await asyncio.gather(handoff_task, return_exceptions=True)
             if self._handoff_consumer is not None:
                 await self._handoff_consumer.aclose()
                 self._handoff_consumer = None
@@ -376,17 +443,32 @@ class RuntimeApplication:
         self,
         session_id: str,
         payload: RuntimeRunRequest,
-        claims: Annotated[dict[str, Any], Depends(internal_token_verifier)],
+        authorization: Annotated[str | None, Header()] = None,
     ) -> RunAccepted:
+        claims = self.verify_token("runtime:run", authorization)
         if str(payload.session_id) != session_id:
             raise HTTPException(status_code=400, detail="session_id mismatch")
         if claims.get("tenant_id") != str(payload.tenant_id):
             raise HTTPException(status_code=403, detail="tenant mismatch")
         if self._orchestrator is None:
             raise HTTPException(status_code=503, detail="runtime not ready")
+        try:
+            self._runs.ensure_capacity()
+        except RunCapacityExceeded as exc:
+            raise HTTPException(status_code=429, detail="too many concurrent runs") from exc
         run_id = str(Uuid7.new())
         with LogContext.bound(tenant_id=str(payload.tenant_id), session_id=session_id):
-            self._runs.start(session_id, run_id, self._orchestrator.run(payload, run_id))
+            self._runs.start(
+                session_id,
+                run_id,
+                self._guarded_run(
+                    session_id,
+                    str(payload.tenant_id),
+                    run_id,
+                    self._orchestrator.run(payload, run_id),
+                ),
+                tenant_id=str(payload.tenant_id),
+            )
         return RunAccepted(run_id=run_id)
 
     async def resume_run(
@@ -394,8 +476,9 @@ class RuntimeApplication:
         session_id: str,
         payload: RuntimeResumeRequest,
         idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")],
-        claims: Annotated[dict[str, Any], Depends(resume_token_verifier)],
+        authorization: Annotated[str | None, Header()] = None,
     ) -> RunAccepted:
+        claims = self.verify_token("runtime:resume", authorization)
         if str(payload.session_id) != session_id:
             raise HTTPException(status_code=400, detail="session_id mismatch")
         if claims.get("tenant_id") != str(payload.tenant_id):
@@ -406,6 +489,10 @@ class RuntimeApplication:
             raise HTTPException(status_code=400, detail="Idempotency-Key mismatch")
         if self._orchestrator is None:
             raise HTTPException(status_code=503, detail="runtime not ready")
+        try:
+            self._runs.ensure_capacity()
+        except RunCapacityExceeded as exc:
+            raise HTTPException(status_code=429, detail="too many concurrent runs") from exc
         run_id = str(Uuid7.new())
         with LogContext.bound(tenant_id=str(payload.tenant_id), session_id=session_id):
             try:
@@ -413,8 +500,23 @@ class RuntimeApplication:
             except InterruptNotPending as exc:
                 raise HTTPException(status_code=409, detail="interrupt not pending") from exc
             if accepted == run_id:
+                try:
+                    self._runs.ensure_capacity()
+                except RunCapacityExceeded as exc:
+                    await self._orchestrator.discard_resume(payload)
+                    raise HTTPException(
+                        status_code=429, detail="too many concurrent runs"
+                    ) from exc
                 self._runs.start(
-                    session_id, run_id, self._orchestrator.execute_resume(payload, run_id)
+                    session_id,
+                    run_id,
+                    self._guarded_run(
+                        session_id,
+                        str(payload.tenant_id),
+                        run_id,
+                        self._orchestrator.execute_resume(payload, run_id),
+                    ),
+                    tenant_id=str(payload.tenant_id),
                 )
         return RunAccepted(run_id=accepted)
 
@@ -422,8 +524,9 @@ class RuntimeApplication:
         self,
         session_id: str,
         payload: HandoffDraftRequest,
-        claims: Annotated[dict[str, Any], Depends(handoff_token_verifier)],
+        authorization: Annotated[str | None, Header()] = None,
     ) -> HandoffDraft:
+        claims = self.verify_token("runtime:handoff_draft", authorization)
         if str(payload.session_id) != session_id:
             raise HTTPException(status_code=400, detail="session_id mismatch")
         if claims.get("tenant_id") != str(payload.tenant_id):
@@ -442,8 +545,9 @@ class RuntimeApplication:
         self,
         session_id: str,
         payload: RuntimeCancelRequest,
-        claims: Annotated[dict[str, Any], Depends(cancel_token_verifier)],
+        authorization: Annotated[str | None, Header()] = None,
     ) -> RunCancelled:
+        claims = self.verify_token("runtime:cancel", authorization)
         if str(payload.session_id) != session_id:
             raise HTTPException(status_code=400, detail="session_id mismatch")
         if claims.get("tenant_id") != str(payload.tenant_id):
@@ -455,4 +559,5 @@ class RuntimeApplication:
         return RunCancelled(cancelled=cancelled, run_id=payload.run_id)
 
 
-app = RuntimeApplication().app
+def main() -> FastAPI:
+    return RuntimeApplication().app

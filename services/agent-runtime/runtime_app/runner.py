@@ -198,6 +198,16 @@ class RunOrchestrator:
         await self._emit_status(session_id, tenant_id, run_id, RunState.IDLE)
         await self._emit_run_completed(session_id, run_id, RunStatus.ERROR)
 
+    async def report_failure(
+        self,
+        session_id: UUID,
+        tenant_id: UUID,
+        run_id: str,
+        code: ErrorCode,
+        message: str,
+    ) -> None:
+        await self._emit_error(session_id, tenant_id, run_id, code, message)
+
     async def _emit_cancelled(
         self, session_id: UUID, tenant_id: UUID, run_id: str, reply: StreamedReply
     ) -> None:
@@ -325,6 +335,9 @@ class RunOrchestrator:
             ResumeReceipt(run_id=run_id, interrupt_id=request.interrupt_id),
         )
         return receipt.run_id
+
+    async def discard_resume(self, request: RuntimeResumeRequest) -> None:
+        await self._idempotency.discard(str(request.session_id), request.idempotency_key)
 
     async def execute_resume(self, request: RuntimeResumeRequest, run_id: str) -> None:
         session_id = request.session_id
