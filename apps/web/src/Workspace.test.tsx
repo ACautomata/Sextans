@@ -155,6 +155,54 @@ describe("Workspace workbench", () => {
     );
   });
 
+  it("ignores a slow session load that finishes after a newer selection", async () => {
+    let resolveRootSession!: (value: Session) => void;
+    let resolveRootMessages!: (value: Message[]) => void;
+    const childMessages: Message[] = [
+      { ...messages[0], id: "m-child", session_id: "s2", content: [{ type: "text", text: "配方会话消息" }] },
+    ];
+    const api = fakeApi({
+      getSession: vi.fn().mockImplementation((id: string) => {
+        if (id === "s1") {
+          return new Promise<Session>((resolve) => {
+            resolveRootSession = resolve;
+          });
+        }
+        return Promise.resolve(childSession);
+      }),
+      listMessages: vi.fn().mockImplementation((id: string) => {
+        if (id === "s1") {
+          return new Promise<Message[]>((resolve) => {
+            resolveRootMessages = resolve;
+          });
+        }
+        return Promise.resolve(childMessages);
+      }),
+    });
+    render(<Workspace api={api} user={user} onLogout={vi.fn()} />);
+    const lineage = await screen.findByRole("complementary", { name: "会话脉络" });
+    fireEvent.click(
+      within(lineage).getByRole("button", { name: /NCM811 电解液配方筛查（PS 路线）/ }),
+    );
+    expect(await screen.findByText("配方会话消息")).toBeInTheDocument();
+
+    await act(async () => {
+      resolveRootSession(rootSession);
+      resolveRootMessages(messages);
+    });
+
+    expect(
+      screen.getByRole("heading", { name: "NCM811 电解液配方筛查（PS 路线）" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("配方会话消息")).toBeInTheDocument();
+    expect(screen.queryByText("找适合高镍三元电解液的成膜添加剂")).not.toBeInTheDocument();
+    expect(api.openEventStream).not.toHaveBeenCalledWith(
+      "s1",
+      expect.any(Function),
+      expect.anything(),
+    );
+  });
+
   it("never shows framework or AI terminology in the workbench", async () => {
     const api = fakeApi();
     render(<Workspace api={api} user={user} onLogout={vi.fn()} />);
