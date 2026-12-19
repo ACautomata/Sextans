@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import fnmatch
 from pathlib import Path
 from typing import Any
 
@@ -84,6 +85,32 @@ def test_pr_gate_workflow_filters_by_path_and_runs_required_layers() -> None:
     smoke_run = job_runs(jobs["e2e-smoke"])
     assert "playwright install" in smoke_run
     assert "pnpm e2e:smoke" in smoke_run
+
+
+def test_python_filter_matches_deploy_files_so_deploy_only_prs_run_tests() -> None:
+    workflow = load_workflow(CI_WORKFLOW)
+    changes_steps = workflow["jobs"]["changes"]["steps"]
+    filter_steps = [
+        step for step in changes_steps if str(step.get("uses", "")).startswith("dorny/paths-filter")
+    ]
+    filters = yaml.safe_load(filter_steps[0]["with"]["filters"])
+    python_patterns = filters["python"]
+
+    for path in (
+        "deploy/offline/healthcheck.py",
+        "deploy/offline/tests/test_service_port_consistency.py",
+        "deploy/compose/nginx/nginx.conf",
+        "docker-compose.yml",
+        ".env.example",
+        "justfile",
+    ):
+        assert any(
+            fnmatch.fnmatchcase(path, pattern) for pattern in python_patterns
+        ), f"{path} must trigger the python filter (and therefore deploy tests)"
+
+    coverage = workflow["jobs"]["coverage"]
+    assert "needs.changes.outputs.python" in str(coverage.get("if", ""))
+    assert "uv run pytest" in job_runs(coverage)
 
 
 def test_nightly_workflow_runs_full_stack_full_e2e_and_evals() -> None:
