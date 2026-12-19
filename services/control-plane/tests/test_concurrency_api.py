@@ -147,13 +147,33 @@ def test_stop_endpoint_requires_write_permission() -> None:
 class FakeRedis:
     def __init__(self) -> None:
         self.unread: dict[str, list[tuple[str, dict]]] = {}
+        self.registry: dict[str, float] = {}
         self.acked: list[tuple[str, tuple[str, ...]]] = []
 
     def add(self, key: str, entry_id: str, fields: dict) -> None:
         self.unread.setdefault(key, []).append((entry_id, fields))
+        self.registry[key] = float("inf")
 
     def scan_iter(self, match: str | None = None):
         return list(self.unread.keys())
+
+    def zadd(self, name: str, mapping: dict[str, float]) -> int:
+        self.registry.update(mapping)
+        return len(mapping)
+
+    def zremrangebyscore(self, name: str, min: float | str, max: float | str) -> int:
+        return 0
+
+    def zrangebyscore(self, name: str, min: float | str, max: float | str) -> list[str]:
+        return list(self.registry)
+
+    def zrem(self, name: str, *members: str) -> int:
+        for member in members:
+            self.registry.pop(member, None)
+        return len(members)
+
+    def exists(self, key: str) -> int:
+        return int(key in self.registry)
 
     def xgroup_create(self, key: str, group: str, id: str = "0", mkstream: bool = False):
         return True

@@ -86,3 +86,7 @@ def test_redacting_filter_keeps_plain_messages() -> None:
     )
     RedactingFilter().filter(record)
     assert record.getMessage() == "request request_id=abc status=200 token_usage=12"
+
+
+def test_session_event_stream_registry_key() -> None:
+    assert SessionEventStream.registry_key() == "session:events:streams"

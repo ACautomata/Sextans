@@ -17,6 +17,7 @@ from application.session.use_case import (
     RecordToolCall,
 )
 from django.conf import settings
+from sextans_common import SessionEventStream
 from sextans_contracts import (
     ArtifactCreatedData,
     ErrorEventData,
@@ -39,7 +40,48 @@ from adapter.db.repositories import DjangoSessionRepository
 
 logger = logging.getLogger(__name__)
 
-STREAM_PATTERN = "session:*:events"
+CONSUMER_NAME = f"consumer-{socket.gethostname()}"
+
+
+class EventStreamRegistry:
+    """Discovers active session event streams and creates consumer groups once per stream.
+
+    The agent runtime registers each session stream in a Redis sorted set scored by the
+    stream's expiry time, so the consumer finds new streams without scanning the
+    keyspace and expired streams prune themselves.
+    """
+
+    def __init__(self, client: Any, group: str) -> None:
+        self._redis = client
+        self._group = group
+        self._known: set[str] = set()
+
+    def _create_group(self, key: str) -> bool:
+        try:
+            self._redis.xgroup_create(key, self._group, id="0")
+        except redis.ResponseError as exc:
+            message = str(exc)
+            if "BUSYGROUP" in message:
+                return True
+            if "requires the key to exist" in message:
+                return False
+            raise
+        return True
+
+    def discover(self) -> list[str]:
+        now = time.time()
+        registry = SessionEventStream.registry_key()
+        self._redis.zremrangebyscore(registry, "-inf", now)
+        active = set(self._redis.zrangebyscore(registry, now, "+inf"))
+        for key in active - self._known:
+            if not self._redis.exists(key) or not self._create_group(key):
+                self._redis.zrem(registry, key)
+                active.discard(key)
+        self._known = active
+        return sorted(active)
+
+    def forget(self) -> None:
+        self._known.clear()
 
 
 class EventConsumer:
@@ -67,7 +109,6 @@ class EventConsumer:
             redis_url or settings.REDIS_URL, decode_responses=True
         )
         self._group = group or settings.EVENT_CONSUMER_GROUP
-        self._consumer = f"consumer-{socket.gethostname()}"
         self._record = record or RecordAssistantMessage(DjangoSessionRepository())
         self._audit = audit or LoggingAuditRecorder()
         self._tool_calls = tool_calls or RecordToolCall(DjangoSessionRepository())
@@ -79,20 +120,14 @@ class EventConsumer:
         self._claim_idle_ms = (
             claim_idle_ms if claim_idle_ms is not None else settings.EVENT_CLAIM_IDLE_MS
         )
+        self._streams = EventStreamRegistry(self._redis, self._group)
 
     @property
     def redis_client(self) -> Any:
         return self._redis
 
     def _ensure_groups(self) -> list[str]:
-        keys = list(self._redis.scan_iter(match=STREAM_PATTERN))
-        for key in keys:
-            try:
-                self._redis.xgroup_create(key, self._group, id="0", mkstream=True)
-            except redis.ResponseError as exc:
-                if "BUSYGROUP" not in str(exc):
-                    raise
-        return keys
+        return self._streams.discover()
 
     def handle_event(self, event: SSEEvent, entry_id: str | None = None) -> None:
         if event.type == SSEEventType.MESSAGE_COMPLETED:
@@ -357,7 +392,7 @@ class EventConsumer:
             result = self._redis.xautoclaim(
                 key,
                 self._group,
-                self._consumer,
+                CONSUMER_NAME,
                 min_idle_time=self._claim_idle_ms,
                 start_id="0-0",
                 count=50,
@@ -372,9 +407,15 @@ class EventConsumer:
             time.sleep(block_ms / 1000)
             return 0
         processed = self._reclaim(keys)
-        response = self._redis.xreadgroup(
-            self._group, self._consumer, {key: ">" for key in keys}, count=50, block=block_ms
-        )
+        try:
+            response = self._redis.xreadgroup(
+                self._group, CONSUMER_NAME, {key: ">" for key in keys}, count=50, block=block_ms
+            )
+        except redis.ResponseError as exc:
+            if "NOGROUP" not in str(exc):
+                raise
+            self._streams.forget()
+            return processed
         return processed + self._process(response)
 
     def run_forever(self) -> None:

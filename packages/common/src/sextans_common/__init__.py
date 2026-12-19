@@ -32,11 +32,22 @@ DEMO_TENANT_ID = "0190f000-0000-7000-8000-000000000001"
 
 
 class SessionEventStream:
-    """Redis Stream key convention for per-session runtime events."""
+    """Redis Stream key convention for per-session runtime events.
+
+    Active session streams are registered in ``REGISTRY_KEY``, a sorted set scored by
+    the stream's expiry timestamp, so consumers discover streams without scanning the
+    keyspace and expired streams prune themselves.
+    """
+
+    REGISTRY_KEY = "session:events:streams"
 
     @staticmethod
     def key(session_id: object) -> str:
         return f"session:{session_id}:events"
+
+    @staticmethod
+    def registry_key() -> str:
+        return SessionEventStream.REGISTRY_KEY
 
 
 class HandoffEventStream:
