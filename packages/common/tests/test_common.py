@@ -1,6 +1,8 @@
+import logging
+
 import jwt
 import pytest
-from sextans_common import InternalToken, SessionEventStream, Uuid7
+from sextans_common import InternalToken, RedactingFilter, SessionEventStream, Uuid7
 
 
 def test_uuid7_is_version_7_and_unique() -> None:
@@ -43,10 +45,6 @@ def test_session_event_stream_key() -> None:
 
 
 def test_redacting_filter_masks_credentials_and_personal_data() -> None:
-    import logging
-
-    from sextans_common import RedactingFilter
-
     record = logging.LogRecord(
         name="test",
         level=logging.INFO,
@@ -71,10 +69,6 @@ def test_redacting_filter_masks_credentials_and_personal_data() -> None:
 
 
 def test_redacting_filter_keeps_plain_messages() -> None:
-    import logging
-
-    from sextans_common import RedactingFilter
-
     record = logging.LogRecord(
         name="test",
         level=logging.INFO,
@@ -95,3 +89,48 @@ def test_session_event_stream_registry_key() -> None:
 def test_session_event_stream_durable_stream_keys() -> None:
     assert SessionEventStream.durable_key("abc") == "session:abc:events:durable"
     assert SessionEventStream.durable_registry_key() == "session:events:durable:streams"
+
+
+def test_redact_value_matches_whole_sensitive_keys_not_substrings() -> None:
+    payload = {
+        "token_usage": {"prompt_tokens": 12, "completion_tokens": 4},
+        "password": "hunter2",
+        "token": "abc",
+        "access_token": "xyz",
+        "client_secret": "s3cr3t",
+        "api_key": "key-123",
+        "user": "alice",
+        "nested": [{"refresh_token": "r1", "max_tokens": 50}],
+    }
+
+    redacted = RedactingFilter.redact_value(payload)
+
+    assert redacted == {
+        "token_usage": {"prompt_tokens": 12, "completion_tokens": 4},
+        "password": "[REDACTED]",
+        "token": "[REDACTED]",
+        "access_token": "[REDACTED]",
+        "client_secret": "[REDACTED]",
+        "api_key": "[REDACTED]",
+        "user": "alice",
+        "nested": [{"refresh_token": "[REDACTED]", "max_tokens": 50}],
+    }
+
+
+def test_redacting_filter_preserves_token_usage_extra_field() -> None:
+    record = logging.LogRecord(
+        name="test",
+        level=logging.INFO,
+        pathname=__file__,
+        lineno=1,
+        msg="llm call finished",
+        args=(),
+        exc_info=None,
+    )
+    record.token_usage = {"prompt_tokens": 12, "completion_tokens": 4}
+    record.secret_key = "topsecret"
+
+    RedactingFilter().filter(record)
+
+    assert record.token_usage == {"prompt_tokens": 12, "completion_tokens": 4}
+    assert record.secret_key == "[REDACTED]"
