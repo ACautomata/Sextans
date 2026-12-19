@@ -27,7 +27,7 @@
 
 确认：
 
-- `docker compose exec -T postgres pgbackrest --stanza=sextans info` 显示新的 full backup 且状态为 `ok`。
+- `docker compose exec -T -u postgres postgres pgbackrest --stanza=sextans info` 显示新的 full backup 且状态为 `ok`。
 - `backups/minio/artifacts` 与 `backups/minio/corpus` 包含基线对象。
 - `backups/last-backup.txt` 已更新。
 
@@ -43,7 +43,7 @@
 ./deploy/backup/restore.sh --target-time "<T_target>"
 ```
 
-脚本会停止应用服务与 PostgreSQL，调用 `pgbackrest --type=time --target=<T_target> --target-action=promote restore`，恢复 MinIO bucket，重启 PostgreSQL 与全部应用服务，并等待健康检查通过。
+脚本会先校验目标时间与 pgBackRest 备份（不通过则不会停止任何服务），随后停止全部应用服务（含 `control-plane-celery-worker`）、PostgreSQL 与 Redis，将 `pgdata` 与 Redis 数据快照到 `BACKUP_DIR/snapshots/<时间戳>`，调用 `pgbackrest --delta --type=time --target=<T_target> --target-action=promote restore` 恢复，等待 PostgreSQL 就绪（超时视为失败），清空 Redis 中的旧 Streams/队列状态，恢复 MinIO bucket，重启 PostgreSQL 与全部应用服务，并等待健康检查通过。若恢复失败或超时，脚本会从快照回退 `pgdata` 与 Redis 并重启原栈。
 
 ### 5. 验证
 
@@ -62,8 +62,9 @@
 
 | 现象 | 处理 |
 | --- | --- |
-| `pgbackrest` 报 stanza 不存在 | 运行 `docker compose exec -T postgres pgbackrest --stanza=sextans stanza-create` 后重新备份 |
+| `pgbackrest` 报 stanza 不存在 | 运行 `docker compose exec -T -u postgres postgres pgbackrest --stanza=sextans stanza-create` 后重新备份 |
 | `restore` 报目标时间超出 WAL 范围 | 检查 `pgbackrest --stanza=sextans info` 的 WAL 归档范围，确认 `archive_timeout` 与归档状态 |
 | 恢复后 `readyz` 中 `postgres` 为 `error` | 查看 `docker compose logs postgres`，确认数据目录权限与恢复日志 |
 | MinIO 恢复后对象缺失 | 检查 `BACKUP_DIR/minio` 内容与 `docker compose --profile backup run --rm minio-restore` 输出 |
+| 恢复失败或 PostgreSQL 就绪超时 | 脚本已自动从 `BACKUP_DIR/snapshots/<时间戳>` 回退 `pgdata` 与 Redis 并重启原栈；查看恢复日志，必要时调大 `PG_READY_TIMEOUT` 后重试 |
 | 需要恢复到最新备份而非指定时间 | 不传 `--target-time`，执行 `./deploy/backup/restore.sh` |
