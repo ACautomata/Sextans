@@ -11,3 +11,7 @@ The five canonical triage roles map to the default label strings (`needs-triage`
 ### Domain docs
 
 Single-context layout: `GLOSSARY.md` at the repo root and ADRs under `docs/adr/`. See `docs/agents/domain.md`.
+
+## Coding rules
+
+Language-specific coding rules (including the TypeScript exemption from the standalone-function rule) live in `docs/agents/coding-rules.md`.
