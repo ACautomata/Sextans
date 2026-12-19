@@ -71,6 +71,7 @@ def test_pr_gate_workflow_filters_by_path_and_runs_required_layers() -> None:
     assert "sextans-evals validate" in job_runs(jobs["evals"])
     assert "packages/evals" in job_runs(jobs["evals"])
     assert {"postgres", "redis"}.issubset(jobs["control-plane-api"]["services"])
+    assert "redis" in jobs["agent-runtime"]["services"]
 
     coverage_run = job_runs(jobs["coverage"])
     assert "--cov" in coverage_run
