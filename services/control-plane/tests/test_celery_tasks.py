@@ -6,8 +6,12 @@ from uuid import uuid4
 
 import pytest
 from adapter.db.repositories import DjangoAuditRepository
+from adapter.runtime import client as client_module
+from adapter.runtime.client import HttpAgentRuntimeGateway
+from adapter.tasks import purge_audit_logs, relay_outbox_once
 from application.audit.model import AuditAction
 from application.audit.use_case import AuditRecorder
+from celery.signals import worker_process_shutdown, worker_shutdown
 from config.celery import app
 from django.conf import settings
 from django.test import override_settings
@@ -26,8 +30,6 @@ def test_celery_app_uses_redis_broker_and_registers_task_module() -> None:
 
 @pytest.mark.django_db(databases=["default", "session"])
 def test_purge_audit_logs_task_runs_without_worker() -> None:
-    from adapter.tasks import purge_audit_logs
-
     repo = DjangoAuditRepository()
     recorder = AuditRecorder(repo)
     now = datetime.now(UTC)
@@ -56,8 +58,6 @@ def test_purge_audit_logs_task_runs_without_worker() -> None:
 
 @pytest.mark.django_db(databases=["default", "session"])
 def test_purge_audit_logs_task_accepts_explicit_days() -> None:
-    from adapter.tasks import purge_audit_logs
-
     repo = DjangoAuditRepository()
     recorder = AuditRecorder(repo)
     tenant_id = uuid4()
@@ -72,8 +72,6 @@ def test_purge_audit_logs_task_accepts_explicit_days() -> None:
 
 
 def test_relay_outbox_once_task_delegates_to_relay() -> None:
-    from adapter.tasks import relay_outbox_once
-
     class FakeRelay:
         def __init__(self) -> None:
             self.calls = 0
@@ -86,3 +84,33 @@ def test_relay_outbox_once_task_delegates_to_relay() -> None:
     with patch("adapter.tasks.OutboxRelay", return_value=relay):
         assert relay_outbox_once.apply().get() == 3
     assert relay.calls == 1
+
+
+def test_celery_worker_shutdown_closes_shared_runtime_http_client(monkeypatch) -> None:
+    created: list = []
+
+    class FakeClient:
+        def __init__(self, *, timeout=None):
+            self.timeout = timeout
+            self.closed = False
+            created.append(self)
+
+        def close(self) -> None:
+            self.closed = True
+
+    HttpAgentRuntimeGateway.close_shared_client()
+    monkeypatch.setattr(client_module.httpx, "Client", FakeClient)
+    try:
+        HttpAgentRuntimeGateway.shared_client()
+        assert len(created) == 1
+        assert created[0].closed is False
+
+        worker_shutdown.send(sender=None)
+        assert created[0].closed is True
+
+        HttpAgentRuntimeGateway.shared_client()
+        assert len(created) == 2
+        worker_process_shutdown.send(sender=None)
+        assert created[1].closed is True
+    finally:
+        HttpAgentRuntimeGateway.close_shared_client()
