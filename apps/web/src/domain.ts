@@ -1,4 +1,23 @@
-import type { HandoffDocument, LineageTreeNode, Message, Session } from "@sextans/api-client";
+import { ApiError, type HandoffDocument, type LineageTreeNode, type Message, type Session } from "@sextans/api-client";
+
+export const RATE_LIMITED_MESSAGE = "操作过于频繁，请稍后再试";
+
+export function rateLimitedMessage(retryAfter?: number | null): string {
+  if (typeof retryAfter === "number" && Number.isFinite(retryAfter) && retryAfter > 0) {
+    return `操作过于频繁，请 ${Math.ceil(retryAfter)} 秒后重试`;
+  }
+  return RATE_LIMITED_MESSAGE;
+}
+
+export function apiErrorMessage(error: unknown, fallback: string): string {
+  if (error instanceof ApiError) {
+    if (error.status === 429 || error.code === "RATE_LIMITED") {
+      return rateLimitedMessage(error.retryAfter);
+    }
+    return error.message || fallback;
+  }
+  return fallback;
+}
 
 export const STAGE_ORDER = ["molecule", "formulation", "material"] as const;
 

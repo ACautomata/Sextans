@@ -14,7 +14,7 @@ import {
   type Session,
   type User,
 } from "@sextans/api-client";
-import { collectCapabilities, flattenLineage, isSessionReadOnly } from "../domain";
+import { apiErrorMessage, collectCapabilities, flattenLineage, isSessionReadOnly } from "../domain";
 import { applyStreamEvent, emptyStreamState, type StreamState } from "../stream";
 import { Composer } from "./Composer";
 import { ContextPanel } from "./ContextPanel";
@@ -130,8 +130,8 @@ export function Workspace({
           loadHandoffs,
           loadContext,
         ]);
-      } catch {
-        if (seq === selectionSeqRef.current) setError("无法加载历史消息");
+      } catch (err) {
+        if (seq === selectionSeqRef.current) setError(apiErrorMessage(err, "无法加载历史消息"));
         return;
       }
       if (seq !== selectionSeqRef.current) return;
@@ -190,7 +190,7 @@ export function Workspace({
         setSessions(list);
         if (list.length > 0) void selectSession(list[0].id);
       })
-      .catch(() => setError("无法加载会话列表"));
+      .catch((err) => setError(apiErrorMessage(err, "无法加载会话列表")));
   }, [loadSessions, selectSession]);
 
   useEffect(() => closeStream, [closeStream]);
@@ -201,8 +201,8 @@ export function Workspace({
       const session = await api.createSession({ stage: "molecule" });
       setSessions((current) => [session, ...current]);
       await selectSession(session.id);
-    } catch {
-      setError("创建会话失败");
+    } catch (err) {
+      setError(apiErrorMessage(err, "创建会话失败"));
     }
   }
 
@@ -215,8 +215,8 @@ export function Workspace({
       setSessions((current) =>
         current.map((session) => (session.id === updated.id ? updated : session)),
       );
-    } catch {
-      setError("切换审核模式失败");
+    } catch (err) {
+      setError(apiErrorMessage(err, "切换审核模式失败"));
     }
   }
 
@@ -237,7 +237,7 @@ export function Workspace({
       if (err instanceof ApiError && err.status === 409) {
         setError("该确认已处理或已失效");
       } else {
-        setError("提交确认失败，请重试");
+        setError(apiErrorMessage(err, "提交确认失败，请重试"));
       }
     } finally {
       setResolving(false);
@@ -260,8 +260,8 @@ export function Workspace({
           item.id === updated.id ? updated : item,
         ),
       }));
-    } catch {
-      setError("产物操作失败，请重试");
+    } catch (err) {
+      setError(apiErrorMessage(err, "产物操作失败，请重试"));
     } finally {
       setDecidingId(null);
     }
@@ -296,7 +296,7 @@ export function Workspace({
     } catch (err) {
       setExportError({
         artifactId: artifact.id,
-        message: err instanceof ApiError ? err.message : "导出失败，请重试",
+        message: apiErrorMessage(err, "导出失败，请重试"),
       });
     } finally {
       setExporting(null);
@@ -309,8 +309,8 @@ export function Workspace({
     setError(null);
     try {
       await api.stopRun(activeId);
-    } catch {
-      setError("停止失败，请重试");
+    } catch (err) {
+      setError(apiErrorMessage(err, "停止失败，请重试"));
     } finally {
       setStopping(false);
     }
@@ -344,9 +344,7 @@ export function Workspace({
       const message =
         err instanceof ApiError && err.status === 409
           ? "当前会话正在运行，请等待完成或先停止"
-          : err instanceof ApiError
-            ? err.message
-            : "发送失败";
+          : apiErrorMessage(err, "发送失败");
       setStream((current) => ({
         ...current,
         messages: current.messages.filter((m) => m.id !== tempId),
@@ -374,9 +372,7 @@ export function Workspace({
       setHandoffDraft(draft);
       setHandoffStage("preview");
     } catch (err) {
-      setHandoffError(
-        err instanceof ApiError ? err.message : "生成交接文档失败，请重试",
-      );
+      setHandoffError(apiErrorMessage(err, "生成交接文档失败，请重试"));
     } finally {
       setHandoffBusy(false);
     }
@@ -403,9 +399,7 @@ export function Workspace({
       }
       await selectSession(session.id);
     } catch (err) {
-      setHandoffError(
-        err instanceof ApiError ? err.message : "交接确认失败，请留在当前会话重试",
-      );
+      setHandoffError(apiErrorMessage(err, "交接确认失败，请留在当前会话重试"));
     } finally {
       setHandoffBusy(false);
     }
@@ -421,8 +415,8 @@ export function Workspace({
         current.map((session) => (session.id === updated.id ? updated : session)),
       );
       await selectSession(updated.id);
-    } catch {
-      setError("重试初始化失败，请稍后再试");
+    } catch (err) {
+      setError(apiErrorMessage(err, "重试初始化失败，请稍后再试"));
     } finally {
       setRetrying(false);
     }

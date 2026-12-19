@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
-import type { Message, Session } from "@sextans/api-client";
+import { ApiError, type Message, type Session } from "@sextans/api-client";
 import {
+  apiErrorMessage,
   artifactKindLabel,
   artifactStatusLabel,
   buildLineage,
@@ -111,6 +112,22 @@ describe("domain labels", () => {
     expect(reviewDecisionLabel("allow")).toBe("放行");
     expect(reviewDecisionLabel("escalate")).toBe("需您确认");
     expect(reviewDecisionLabel("deny")).toBe("拒绝");
+  });
+
+  it("localizes rate limit errors to Chinese with an optional retry hint", () => {
+    expect(apiErrorMessage(new ApiError(429, "RATE_LIMITED", "too many requests"), "发送失败")).toBe(
+      "操作过于频繁，请稍后再试",
+    );
+    expect(
+      apiErrorMessage(new ApiError(429, "RATE_LIMITED", "too many requests", 12), "发送失败"),
+    ).toBe("操作过于频繁，请 12 秒后重试");
+    expect(apiErrorMessage(new ApiError(503, "RATE_LIMITED", "busy"), "发送失败")).toBe(
+      "操作过于频繁，请稍后再试",
+    );
+    expect(apiErrorMessage(new ApiError(500, "INTERNAL", "internal server error"), "发送失败")).toBe(
+      "internal server error",
+    );
+    expect(apiErrorMessage(new Error("boom"), "发送失败")).toBe("发送失败");
   });
 });
 
