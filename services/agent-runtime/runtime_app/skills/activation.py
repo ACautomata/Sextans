@@ -33,6 +33,33 @@ class SkillActivationTools:
     def handles(self, tool_name: str) -> bool:
         return tool_name in BUILTIN_TOOL_NAMES
 
+    @staticmethod
+    def tool_schemas() -> list[dict[str, Any]]:
+        parameters = {
+            "type": "object",
+            "properties": {"skill_id": {"type": "string", "minLength": 1}},
+            "required": ["skill_id"],
+            "additionalProperties": False,
+        }
+        return [
+            {
+                "name": "activate_skill",
+                "description": "启用一项能力，使当前会话可以使用该能力绑定的工具",
+                "parameters": {
+                    **parameters,
+                    "properties": dict(parameters["properties"]),
+                },
+            },
+            {
+                "name": "deactivate_skill",
+                "description": "停用一项能力",
+                "parameters": {
+                    **parameters,
+                    "properties": dict(parameters["properties"]),
+                },
+            },
+        ]
+
     def execute(
         self, tool_name: str, args: dict[str, Any], active_skills: list[str]
     ) -> SkillActivationOutcome:

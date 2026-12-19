@@ -95,6 +95,20 @@ def test_nginx_routes_frontend_api_sse_and_health() -> None:
     assert "log_format json_escape escape=json" in config
 
 
+def test_nginx_overwrites_client_supplied_forwarded_for() -> None:
+    config = (ROOT / "deploy/compose/nginx/nginx.conf").read_text(encoding="utf-8")
+    assert "proxy_set_header X-Forwarded-For $remote_addr;" in config
+    assert "proxy_add_x_forwarded_for" not in config
+    assert "proxy_set_header X-Real-IP $remote_addr;" in config
+
+
+def test_compose_control_plane_trusts_only_the_pinned_proxy_network() -> None:
+    compose = load_compose()
+    assert compose["networks"]["default"]["ipam"]["config"][0]["subnet"] == "172.28.0.0/24"
+    env = compose["services"]["control-plane"]["environment"]
+    assert env["TRUSTED_PROXY_CIDRS"] == "${TRUSTED_PROXY_CIDRS:-172.28.0.0/24}"
+
+
 def test_all_scripts_pass_bash_syntax_check() -> None:
     for script in SCRIPTS:
         result = subprocess.run(

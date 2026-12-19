@@ -8,6 +8,7 @@ from uuid import UUID
 
 from application.audit.model import AuditAction, AuditContext, AuditEntry, AuditOutcome
 from application.audit.use_case import AuditRecorder
+from django.conf import settings
 
 
 @dataclass(frozen=True)
@@ -28,13 +29,36 @@ class RequestMetadata:
             return None
 
     @staticmethod
-    def from_request(request: Any) -> RequestMetadata:
+    def is_trusted_proxy(ip: str) -> bool:
+        address = ipaddress.ip_address(ip)
+        for cidr in getattr(settings, "TRUSTED_PROXY_CIDRS", ()):
+            network = ipaddress.ip_network(cidr, strict=False)
+            if network.version == address.version and address in network:
+                return True
+        return False
+
+    @staticmethod
+    def resolve_client_ip(request: Any) -> str | None:
+        remote = RequestMetadata.normalize_ip(request.META.get("REMOTE_ADDR"))
+        if remote is None or not RequestMetadata.is_trusted_proxy(remote):
+            return remote
         forwarded = request.META.get("HTTP_X_FORWARDED_FOR", "")
-        raw_ip = forwarded.split(",")[0] if forwarded else request.META.get("REMOTE_ADDR")
+        hops = [hop.strip() for hop in forwarded.split(",") if hop.strip()]
+        if hops:
+            nearest = RequestMetadata.normalize_ip(hops[-1])
+            if nearest is not None:
+                return nearest
+        real_ip = RequestMetadata.normalize_ip(request.META.get("HTTP_X_REAL_IP"))
+        if real_ip is not None:
+            return real_ip
+        return remote
+
+    @staticmethod
+    def from_request(request: Any) -> RequestMetadata:
         user_agent = request.META.get("HTTP_USER_AGENT")
         return RequestMetadata(
             request_id=getattr(request, "request_id", None),
-            ip=RequestMetadata.normalize_ip(raw_ip),
+            ip=RequestMetadata.resolve_client_ip(request),
             user_agent=user_agent[:512] if user_agent else None,
         )
 

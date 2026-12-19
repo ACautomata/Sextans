@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
@@ -17,6 +18,8 @@ DEFAULT_BUDGET_SECONDS = 30.0
 DEFAULT_LOW_CONFIDENCE_THRESHOLD = 0.35
 DEFAULT_DEEP_READ_LIMIT = 5
 DEFAULT_DEEP_READ_BOOST = 0.25
+
+logger = logging.getLogger(__name__)
 
 
 class QueryRewriter(Protocol):
@@ -66,6 +69,7 @@ class AgenticSearchOptions:
 class AgenticSearchResult:
     passages: list[ScoredPassage]
     timed_out: bool = False
+    low_confidence: bool = False
 
 
 class PassageDeepReader:
@@ -147,8 +151,10 @@ class AgenticSearch:
         started: float,
     ) -> AgenticSearchResult:
         merged: dict[str, ScoredPassage] = {str(item.chunk.id): item for item in initial}
+        raw_scores: dict[str, float] = {str(item.chunk.id): item.score for item in initial}
         deadline = started + self._options.budget_seconds
         timed_out = False
+        degraded = False
         for round_index in range(self._options.max_rounds):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -160,6 +166,12 @@ class AgenticSearch:
                 )
             except TimeoutError:
                 timed_out = True
+                break
+            except Exception:
+                logger.warning(
+                    "query rewriter failed; returning partial results", exc_info=True
+                )
+                degraded = True
                 break
             if not rewrites:
                 break
@@ -176,7 +188,7 @@ class AgenticSearch:
                 except TimeoutError:
                     timed_out = True
                     break
-                self._merge(merged, found)
+                self._merge(merged, raw_scores, found)
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     timed_out = True
@@ -189,7 +201,7 @@ class AgenticSearch:
                 except TimeoutError:
                     timed_out = True
                     break
-                self._merge(merged, external)
+                self._merge(merged, raw_scores, external)
             if timed_out:
                 break
             remaining = deadline - time.monotonic()
@@ -210,16 +222,27 @@ class AgenticSearch:
                 timed_out = True
                 break
             merged = {str(item.chunk.id): item for item in ranked}
-            if ranked and not self._is_low_confidence(ranked):
+            if ranked and not self._is_low_confidence(ranked, raw_scores):
                 break
+        final = self._rank(merged.values(), criteria.top_k)
+        low_confidence = (
+            timed_out or degraded or self._is_low_confidence(final, raw_scores)
+        )
         return AgenticSearchResult(
-            passages=self._rank(merged.values(), criteria.top_k), timed_out=timed_out
+            passages=final, timed_out=timed_out, low_confidence=low_confidence
         )
 
     @staticmethod
-    def _merge(merged: dict[str, ScoredPassage], passages: Sequence[ScoredPassage]) -> None:
+    def _merge(
+        merged: dict[str, ScoredPassage],
+        raw_scores: dict[str, float],
+        passages: Sequence[ScoredPassage],
+    ) -> None:
         for passage in passages:
             key = str(passage.chunk.id)
+            existing_raw = raw_scores.get(key)
+            if existing_raw is None or passage.score > existing_raw:
+                raw_scores[key] = passage.score
             existing = merged.get(key)
             if existing is None or passage.score > existing.score:
                 merged[key] = passage
@@ -229,7 +252,15 @@ class AgenticSearch:
         ordered = sorted(passages, key=lambda item: (-item.score, str(item.chunk.id)))
         return ordered[:top_k]
 
-    def _is_low_confidence(self, passages: Sequence[ScoredPassage]) -> bool:
+    def _is_low_confidence(
+        self,
+        passages: Sequence[ScoredPassage],
+        raw_scores: dict[str, float],
+    ) -> bool:
         if not passages:
             return True
-        return passages[0].score < self._options.low_confidence_threshold
+        return all(
+            raw_scores.get(str(passage.chunk.id), passage.score)
+            < self._options.low_confidence_threshold
+            for passage in passages
+        )
