@@ -43,16 +43,22 @@ export function MoleculeCandidatesCard({
   readOnly = false,
 }: {
   artifact: Artifact;
-  onDecide?: (action: ArtifactAction, payload?: Record<string, unknown>) => void;
+  onDecide?: (
+    action: ArtifactAction,
+    payload?: Record<string, unknown>,
+  ) => void | Promise<boolean>;
   busy?: boolean;
   readOnly?: boolean;
 }) {
   const candidates = candidatesOf(artifact);
   const [editing, setEditing] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<CandidateDraft[]>([]);
   const pending = artifact.status === "pending_review" && !readOnly;
 
   function startEditing() {
+    setEditError(null);
     setDrafts(
       candidates.map((candidate) => ({
         name: candidate.name ?? "",
@@ -68,14 +74,26 @@ export function MoleculeCandidatesCard({
     );
   }
 
-  function saveEdit() {
+  async function saveEdit() {
     const updated = candidates.map((candidate, index) => ({
       ...candidate,
       name: drafts[index]?.name ?? candidate.name ?? "",
       rationale: drafts[index]?.rationale ?? candidate.rationale ?? "",
     }));
-    setEditing(false);
-    onDecide?.("edit", { ...artifact.payload, candidates: updated });
+    setEditError(null);
+    setSaving(true);
+    try {
+      const result = await onDecide?.("edit", { ...artifact.payload, candidates: updated });
+      if (result === false) {
+        setEditError("保存失败，修改已保留，请重试");
+        return;
+      }
+      setEditing(false);
+    } catch {
+      setEditError("保存失败，修改已保留，请重试");
+    } finally {
+      setSaving(false);
+    }
   }
 
   return (
@@ -168,14 +186,27 @@ export function MoleculeCandidatesCard({
             <button
               type="button"
               className="btn btn-primary btn-sm"
-              disabled={busy}
+              disabled={busy || saving}
               onClick={saveEdit}
             >
               保存
             </button>
-            <button type="button" className="btn btn-sm" onClick={() => setEditing(false)}>
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={saving}
+              onClick={() => {
+                setEditError(null);
+                setEditing(false);
+              }}
+            >
               取消
             </button>
+          </div>
+        )}
+        {editError && (
+          <div className="artifact-note danger" role="alert">
+            {editError}
           </div>
         )}
         {readOnly && (

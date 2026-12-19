@@ -187,6 +187,100 @@ def test_artifact_decision_validates_action_payload_and_ownership() -> None:
     assert patch_json(viewer_client, url, {"action": "confirm"}).status_code == 403
 
 
+PLAN_PAYLOAD = {
+    "template_id": "electrolyte_preparation",
+    "template_name": "电解液配制实验方案",
+    "template_version": 2,
+    "title": "实验方案：高镍三元电解液候选配方 A",
+    "objective": "验证候选配方成膜性能",
+    "sections": [{"title": "实验目的", "content": "验证性能"}],
+    "steps": [
+        {
+            "order": 1,
+            "title": "原料准备与称量",
+            "description": "按物料清单称量各组分。",
+            "duration_min": 30,
+        }
+    ],
+    "bill_of_materials": [
+        {"name": "碳酸乙烯酯", "role": "溶剂", "ratio": 0.3, "amount": 30, "unit": "g"}
+    ],
+    "params": {},
+    "evidence_refs": [],
+}
+
+
+def seed_plan_artifact(session: Session, payload: dict | None = None) -> Artifact:
+    return RecordArtifact(DjangoArtifactRepository()).execute(
+        tenant_id=session.tenant_id,
+        session_id=session.id,
+        artifact_id=uuid4(),
+        artifact_type="experiment_plan",
+        title="实验方案：高镍三元电解液候选配方 A",
+        summary="实验方案摘要",
+        payload=json.loads(json.dumps(PLAN_PAYLOAD if payload is None else payload)),
+    )
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_edit_and_confirm_reject_negative_or_out_of_range_numbers() -> None:
+    tenant = create_tenant()
+    member = create_user("member", tenant)
+    session = create_session_row(member)
+    artifact = seed_plan_artifact(session)
+    client = Client()
+    login_client(client, member)
+    url = f"/api/sessions/{session.id}/artifacts/{artifact.id}"
+
+    def edited(mutate) -> int:
+        payload = json.loads(json.dumps(PLAN_PAYLOAD))
+        mutate(payload)
+        return patch_json(client, url, {"action": "edit", "payload": payload}).status_code
+
+    assert edited(lambda p: p["steps"][0].__setitem__("duration_min", -5)) == 400
+    assert edited(lambda p: p["steps"][0].__setitem__("duration_min", "slow")) == 400
+    assert edited(lambda p: p["bill_of_materials"][0].__setitem__("ratio", -0.1)) == 400
+    assert edited(lambda p: p["bill_of_materials"][0].__setitem__("ratio", 1.2)) == 400
+    assert edited(lambda p: p["bill_of_materials"][0].__setitem__("amount", -1)) == 400
+    row = ArtifactRow.objects.using("session").get(id=artifact.id)
+    assert row.status == "pending_review"
+    assert row.payload["steps"][0]["duration_min"] == 30
+
+    bad_stored = seed_plan_artifact(
+        session,
+        {
+            **PLAN_PAYLOAD,
+            "bill_of_materials": [
+                {"name": "碳酸乙烯酯", "ratio": -0.2, "amount": 30, "unit": "g"}
+            ],
+        },
+    )
+    blocked = patch_json(
+        client,
+        f"/api/sessions/{session.id}/artifacts/{bad_stored.id}",
+        {"action": "confirm"},
+    )
+    assert blocked.status_code == 400
+    assert blocked.json()["code"] == "INVALID_INPUT"
+
+    accepted = patch_json(
+        client,
+        url,
+        {
+            "action": "edit",
+            "payload": {
+                **PLAN_PAYLOAD,
+                "steps": [{**PLAN_PAYLOAD["steps"][0], "duration_min": 0}],
+                "bill_of_materials": [
+                    {**PLAN_PAYLOAD["bill_of_materials"][0], "ratio": 0, "amount": 0}
+                ],
+            },
+        },
+    )
+    assert accepted.status_code == 200
+    assert accepted.json()["artifact"]["status"] == "approved"
+
+
 @pytest.mark.django_db(databases=["default", "session"])
 def test_artifact_decision_rejected_on_archived_session() -> None:
     tenant = create_tenant()

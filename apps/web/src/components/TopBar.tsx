@@ -1,5 +1,5 @@
 import type { Session, User } from "@sextans/api-client";
-import { canHandoff, handoffTargetLabel, stageLabel } from "../domain";
+import { canHandoff, handoffTargetLabel, isSessionReadOnly, stageLabel } from "../domain";
 
 function handoffBlockReason(session: Session | null): string {
   if (!session) return "请先选择会话";
@@ -69,7 +69,7 @@ export function TopBar({
             type="button"
             className="btn review-mode-btn"
             onClick={onToggleReviewMode}
-            disabled={session.status !== "active"}
+            disabled={isSessionReadOnly(session) || session.status !== "active"}
             title="切换自动审核模式"
           >
             {session.review_mode === "manual" ? "手动模式" : "自动模式"}

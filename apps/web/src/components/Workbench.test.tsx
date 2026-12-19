@@ -66,6 +66,29 @@ describe("TopBar", () => {
     expect(screen.getByRole("button", { name: "交接" })).toBeDisabled();
   });
 
+
+  it("disables the review mode toggle for read-only sessions", () => {
+    const onToggleReviewMode = vi.fn();
+    const { rerender } = render(
+      <TopBar
+        session={session({})}
+        user={user}
+        onToggleReviewMode={onToggleReviewMode}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "自动模式" }));
+    expect(onToggleReviewMode).toHaveBeenCalledOnce();
+
+    rerender(
+      <TopBar
+        session={session({ read_only: true })}
+        user={user}
+        onToggleReviewMode={onToggleReviewMode}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "自动模式" })).toBeDisabled();
+  });
+
   it("shows the username when no display name is set", () => {
     render(<TopBar session={null} user={{ ...user, display_name: null }} />);
     expect(screen.getByText("lin")).toBeInTheDocument();

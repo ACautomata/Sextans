@@ -260,6 +260,77 @@ describe("Workspace reconnect, stop and concurrency", () => {
     expect(screen.getByPlaceholderText("描述你的研发目标…")).toBeEnabled();
   });
 
+  it("refreshes the session and releases the running state when the event stream errors", async () => {
+    const captured: {
+      source: (EventSource & { onerror: ((event: Event) => void) | null }) | null;
+    } = { source: null };
+    const runningSession: Session = {
+      ...rootSession,
+      run_state: "running",
+      active_run_id: "r1",
+      last_event_id: "10-0",
+    };
+    const idleSession: Session = { ...runningSession, run_state: "idle", active_run_id: null };
+    const getSession = vi
+      .fn()
+      .mockResolvedValueOnce(runningSession)
+      .mockResolvedValueOnce(idleSession);
+    const api = fakeApi({
+      getSession,
+      openEventStream: vi.fn().mockImplementation(() => {
+        captured.source = fakeSource() as EventSource & {
+          onerror: ((event: Event) => void) | null;
+        };
+        return captured.source;
+      }),
+    });
+    render(<Workspace api={api} user={user} onLogout={vi.fn()} />);
+    await screen.findByPlaceholderText("助手正在处理…");
+    act(() => {
+      captured.source?.onerror?.(new Event("error"));
+    });
+    await waitFor(() => expect(getSession).toHaveBeenCalledTimes(2));
+    expect(await screen.findByPlaceholderText("描述你的研发目标…")).toBeEnabled();
+  });
+
+  it("shows an expiry message and refreshes the session list when the session is gone", async () => {
+    const captured: {
+      source: (EventSource & { onerror: ((event: Event) => void) | null }) | null;
+    } = { source: null };
+    const runningSession: Session = {
+      ...rootSession,
+      run_state: "running",
+      active_run_id: "r1",
+      last_event_id: "10-0",
+    };
+    const getSession = vi
+      .fn()
+      .mockResolvedValueOnce(runningSession)
+      .mockRejectedValueOnce(new ApiError(404, "NOT_FOUND", "session not found"));
+    const listSessions = vi
+      .fn()
+      .mockResolvedValueOnce([rootSession, childSession])
+      .mockResolvedValueOnce([childSession]);
+    const api = fakeApi({
+      getSession,
+      listSessions,
+      openEventStream: vi.fn().mockImplementation(() => {
+        captured.source = fakeSource() as EventSource & {
+          onerror: ((event: Event) => void) | null;
+        };
+        return captured.source;
+      }),
+    });
+    render(<Workspace api={api} user={user} onLogout={vi.fn()} />);
+    await screen.findByPlaceholderText("助手正在处理…");
+    act(() => {
+      captured.source?.onerror?.(new Event("error"));
+    });
+    expect(await screen.findByText("会话已失效，请重新选择会话")).toBeInTheDocument();
+    await waitFor(() => expect(listSessions).toHaveBeenCalledTimes(2));
+    expect(captured.source?.close).toHaveBeenCalled();
+  });
+
   it("replays from the beginning when a running session has no persisted cursor yet", async () => {
     const api = fakeApi({
       getSession: vi.fn().mockResolvedValue({ ...rootSession, run_state: "running", last_event_id: null }),

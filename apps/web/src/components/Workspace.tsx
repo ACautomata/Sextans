@@ -184,7 +184,38 @@ export function Workspace({
         after,
       );
       source.onerror = () => {
-        // EventSource reconnects automatically with Last-Event-ID.
+        // EventSource reconnects automatically with Last-Event-ID; also verify the
+        // session is still reachable so an expired session does not stay stuck.
+        if (seq !== selectionSeqRef.current) return;
+        void api
+          .getSession(sessionId)
+          .then((latest) => {
+            if (seq !== selectionSeqRef.current) return;
+            setSessions((current) =>
+              current.map((item) => (item.id === latest.id ? latest : item)),
+            );
+            const runState = latest.run_state;
+            if (runState) {
+              setStream((current) => ({ ...current, runState }));
+            }
+          })
+          .catch((err: unknown) => {
+            if (seq !== selectionSeqRef.current) return;
+            const expired =
+              err instanceof ApiError &&
+              (err.status === 401 || err.status === 403 || err.status === 404);
+            setError(
+              fallbackErrorMessage(
+                err,
+                expired ? "会话已失效，请重新选择会话" : "连接已中断，请刷新会话状态",
+              ),
+            );
+            source.close();
+            if (sourceRef.current === source) sourceRef.current = null;
+            void loadSessions()
+              .then((list) => setSessions(list))
+              .catch(() => undefined);
+          });
       };
       sourceRef.current = source;
     },
@@ -214,7 +245,7 @@ export function Workspace({
   }
 
   async function toggleReviewMode() {
-    if (!activeSession) return;
+    if (!activeSession || readOnly) return;
     const next = activeSession.review_mode === "manual" ? "auto" : "manual";
     setError(null);
     try {
@@ -266,8 +297,8 @@ export function Workspace({
     artifact: Artifact,
     action: ArtifactAction,
     payload?: Record<string, unknown>,
-  ) {
-    if (!activeId || decidingId) return;
+  ): Promise<boolean> {
+    if (!activeId || decidingId || readOnly) return false;
     setDecidingId(artifact.id);
     setError(null);
     try {
@@ -278,8 +309,10 @@ export function Workspace({
           item.id === updated.id ? updated : item,
         ),
       }));
+      return true;
     } catch (err) {
       setError(fallbackErrorMessage(err, "产物操作失败，请重试"));
+      return false;
     } finally {
       setDecidingId(null);
     }
@@ -298,7 +331,7 @@ export function Workspace({
   }
 
   async function exportArtifact(artifact: Artifact, format: ExportFormat) {
-    if (!activeId || exporting) return;
+    if (!activeId || exporting || readOnly) return;
     setExporting({ artifactId: artifact.id, format });
     setExportError(null);
     try {
@@ -515,6 +548,7 @@ export function Workspace({
                 onExportArtifact={exportArtifact}
                 exporting={exporting}
                 exportError={exportError}
+                readOnly={readOnly}
               />
               <Composer
                 value={input}

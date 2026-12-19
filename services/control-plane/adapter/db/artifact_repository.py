@@ -66,6 +66,7 @@ class DjangoArtifactRepository:
         ArtifactRow.objects.using("session").filter(
             tenant_id=artifact.tenant_id, id=artifact.id
         ).update(
+            title=artifact.title,
             status=artifact.status,
             payload=artifact.payload,
             object_key=artifact.object_key,

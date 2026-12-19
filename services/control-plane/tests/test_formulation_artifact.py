@@ -272,6 +272,32 @@ def test_formulation_artifact_confirm_edit_reject_through_api() -> None:
 
 
 @pytest.mark.django_db(databases=["default", "session"])
+def test_formulation_edit_rejects_ratio_outside_unit_interval() -> None:
+    tenant = create_tenant()
+    member = create_user("member", tenant)
+    session = create_session_row(member)
+    artifact_id = seed_formulation_artifact(session)
+    client = Client()
+    login_client(client, member)
+    url = f"/api/sessions/{session.id}/artifacts/{artifact_id}"
+
+    for ratio in (-0.1, 1.2, "half"):
+        payload = json.loads(json.dumps(FORMULATION_PAYLOAD))
+        payload["candidates"][0]["components"][0]["ratio"] = ratio
+        response = patch_json(client, url, {"action": "edit", "payload": payload})
+        assert response.status_code == 400
+        assert response.json()["code"] == "INVALID_INPUT"
+    row = ArtifactRow.objects.using("session").get(id=artifact_id)
+    assert row.status == "pending_review"
+    assert row.payload["candidates"][0]["components"][0]["ratio"] == 0.30
+
+    payload = json.loads(json.dumps(FORMULATION_PAYLOAD))
+    payload["candidates"][0]["components"][0]["ratio"] = 0
+    ok = patch_json(client, url, {"action": "edit", "payload": payload})
+    assert ok.status_code == 200
+
+
+@pytest.mark.django_db(databases=["default", "session"])
 def test_formulation_artifact_is_read_only_for_downstream_material_session() -> None:
     tenant = create_tenant()
     member = create_user("member", tenant)
