@@ -47,8 +47,7 @@ jobs:
           # Optional: Trigger when specific user is assigned to an issue
           # assignee_trigger: "claude-bot"
 
-          # Optional: Configure Claude's behavior with CLI arguments
-          # claude_args: |
-          #   --max-turns 10
-          #   --allowedTools "Bash(npm install),Bash(npm run build),Bash(npm run test:*),Bash(npm run lint:*)"
-          #   --system-prompt "Follow our coding standards. Ensure all new code has tests."
+          # Allow maintainers to inspect issues through the read-only GitHub MCP tools.
+          # issues: write remains necessary for the action's progress comments.
+          claude_args: |
+            --allowedTools "Bash(gh issue view:*),mcp__github__get_issue,mcp__github__get_issue_comments,mcp__github__list_issues"
