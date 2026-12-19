@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 from typing import Any
 
 from langchain_core.language_models.chat_models import BaseChatModel
@@ -12,13 +12,18 @@ from langchain_core.messages import (
     BaseMessage,
     HumanMessage,
     SystemMessage,
+    ToolMessage,
 )
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
+from langchain_core.utils.function_calling import convert_to_openai_tool
 from pydantic import Field, PrivateAttr
 from sextans_llm_provider import (
     DEFAULT_SCRIPTED_REPLY_TEMPLATE,
+    ChatChunk,
     ChatMessage,
     ChatModel,
+    ToolCall,
+    ToolSpec,
 )
 
 from runtime_app.metrics import RuntimeMetrics
@@ -35,6 +40,9 @@ class ScriptedChatModel(BaseChatModel):
     @property
     def _llm_type(self) -> str:
         return "scripted-fake"
+
+    def bind_tools(self, tools: Sequence[Any], **kwargs: Any) -> ScriptedChatModel:
+        return self
 
     def _reply(self, messages: list[BaseMessage]) -> str:
         if self.responder is not None:
@@ -117,16 +125,122 @@ class LangChainChatModel(BaseChatModel):
             )
         return str(content)
 
+    def bind_tools(
+        self,
+        tools: Sequence[Any],
+        *,
+        tool_choice: str | None = None,
+        **kwargs: Any,
+    ) -> Any:
+        return self.bind(tools=[convert_to_openai_tool(tool) for tool in tools], **kwargs)
+
+    @staticmethod
+    def _tool_specs(raw_tools: Any) -> tuple[ToolSpec, ...]:
+        if not isinstance(raw_tools, Sequence) or isinstance(raw_tools, (str, bytes)):
+            return ()
+        specs: list[ToolSpec] = []
+        for tool in raw_tools:
+            if not isinstance(tool, dict):
+                continue
+            function = tool.get("function") if tool.get("type") == "function" else tool
+            if not isinstance(function, dict):
+                continue
+            name = function.get("name")
+            if not isinstance(name, str) or not name:
+                continue
+            description = function.get("description")
+            parameters = function.get("parameters")
+            specs.append(
+                ToolSpec(
+                    name=name,
+                    description=description if isinstance(description, str) else "",
+                    parameters=(
+                        parameters
+                        if isinstance(parameters, dict)
+                        else {"type": "object", "properties": {}}
+                    ),
+                )
+            )
+        return tuple(specs)
+
+    @staticmethod
+    def _provider_tool_calls(message: AIMessage) -> tuple[ToolCall, ...]:
+        calls: list[ToolCall] = []
+        for index, call in enumerate(message.tool_calls):
+            name = call.get("name")
+            if not isinstance(name, str) or not name:
+                continue
+            args = call.get("args")
+            calls.append(
+                ToolCall(
+                    id=str(call.get("id") or f"call-{index + 1}"),
+                    name=name,
+                    arguments=json.dumps(
+                        args if isinstance(args, dict) else {}, ensure_ascii=False
+                    ),
+                )
+            )
+        return tuple(calls)
+
     @classmethod
     def _to_provider_messages(cls, messages: list[BaseMessage]) -> list[ChatMessage]:
         roles = {"human": "user", "ai": "assistant", "system": "system", "tool": "tool"}
-        return [
-            ChatMessage(
-                role=roles.get(message.type, message.type),
-                content=cls._text_of(message),
+        converted: list[ChatMessage] = []
+        for message in messages:
+            role = roles.get(message.type, message.type)
+            if isinstance(message, ToolMessage):
+                converted.append(
+                    ChatMessage(
+                        role=role,
+                        content=cls._text_of(message),
+                        name=message.name,
+                        tool_call_id=message.tool_call_id,
+                    )
+                )
+            elif isinstance(message, AIMessage):
+                converted.append(
+                    ChatMessage(
+                        role=role,
+                        content=cls._text_of(message),
+                        tool_calls=cls._provider_tool_calls(message),
+                    )
+                )
+            else:
+                converted.append(ChatMessage(role=role, content=cls._text_of(message)))
+        return converted
+
+    @staticmethod
+    def _ai_tool_calls(tool_calls: Sequence[ToolCall]) -> list[dict[str, Any]]:
+        calls: list[dict[str, Any]] = []
+        for index, call in enumerate(tool_calls):
+            try:
+                parsed = json.loads(call.arguments) if call.arguments.strip() else {}
+            except (TypeError, ValueError):
+                parsed = {}
+            calls.append(
+                {
+                    "name": call.name,
+                    "args": parsed if isinstance(parsed, dict) else {},
+                    "id": call.id or f"call-{index + 1}",
+                }
             )
-            for message in messages
+        return calls
+
+    @staticmethod
+    def _message_chunk(chunk: ChatChunk) -> AIMessageChunk | None:
+        tool_call_chunks = [
+            {
+                "name": call.name,
+                "args": call.arguments,
+                "id": call.id,
+                "index": index,
+                "type": "tool_call_chunk",
+            }
+            for index, call in enumerate(chunk.tool_calls)
         ]
+        if not chunk.delta and not tool_call_chunks:
+            return None
+        return AIMessageChunk(content=chunk.delta, tool_call_chunks=tool_call_chunks)
 
     def _generate(
         self,
@@ -144,7 +258,10 @@ class LangChainChatModel(BaseChatModel):
         run_manager: Any = None,
         **kwargs: Any,
     ) -> ChatResult:
-        response = await self._chat_model.complete(self._to_provider_messages(messages))
+        response = await self._chat_model.complete(
+            self._to_provider_messages(messages),
+            tools=self._tool_specs(kwargs.get("tools")),
+        )
         usage = response.usage
         RuntimeMetrics.record_llm_tokens(
             model=self.model_name,
@@ -152,7 +269,16 @@ class LangChainChatModel(BaseChatModel):
             prompt_tokens=usage.prompt_tokens if usage else None,
             completion_tokens=usage.completion_tokens if usage else None,
         )
-        return ChatResult(generations=[ChatGeneration(message=AIMessage(content=response.content))])
+        return ChatResult(
+            generations=[
+                ChatGeneration(
+                    message=AIMessage(
+                        content=response.content,
+                        tool_calls=self._ai_tool_calls(response.tool_calls),
+                    )
+                )
+            ]
+        )
 
     async def _astream(
         self,
@@ -162,11 +288,15 @@ class LangChainChatModel(BaseChatModel):
         **kwargs: Any,
     ) -> AsyncIterator[ChatGenerationChunk]:
         usage = None
-        async for chunk in self._chat_model.stream(self._to_provider_messages(messages)):
+        async for chunk in self._chat_model.stream(
+            self._to_provider_messages(messages),
+            tools=self._tool_specs(kwargs.get("tools")),
+        ):
             if chunk.usage is not None:
                 usage = chunk.usage
-            if chunk.delta:
-                yield ChatGenerationChunk(message=AIMessageChunk(content=chunk.delta))
+            message_chunk = self._message_chunk(chunk)
+            if message_chunk is not None:
+                yield ChatGenerationChunk(message=message_chunk)
         if usage is not None:
             RuntimeMetrics.record_llm_tokens(
                 model=self.model_name,
@@ -186,6 +316,9 @@ class ScriptedToolModel(BaseChatModel):
     @property
     def _llm_type(self) -> str:
         return "scripted-tool-fake"
+
+    def bind_tools(self, tools: Sequence[Any], **kwargs: Any) -> ScriptedToolModel:
+        return self
 
     def _turn_for(self, messages: list[BaseMessage]) -> AIMessage:
         index = sum(1 for message in messages if isinstance(message, AIMessage))

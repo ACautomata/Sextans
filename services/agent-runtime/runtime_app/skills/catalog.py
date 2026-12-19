@@ -9,6 +9,7 @@ class ToolDefinition:
     name: str
     mcp_server: str
     args_schema: dict[str, Any]
+    description: str = ""
 
 
 class ToolCatalog:
@@ -23,6 +24,7 @@ class ToolCatalog:
             [
                 ToolDefinition(
                     name="search_compounds",
+                    description="按关键词检索化合物库，返回匹配的化合物列表与摘要",
                     mcp_server="compound",
                     args_schema={
                         "type": "object",
@@ -37,6 +39,7 @@ class ToolCatalog:
                 ),
                 ToolDefinition(
                     name="get_compound",
+                    description="按 compound_id 获取单个化合物的详细信息",
                     mcp_server="compound",
                     args_schema={
                         "type": "object",
@@ -47,6 +50,7 @@ class ToolCatalog:
                 ),
                 ToolDefinition(
                     name="compute_properties",
+                    description="计算给定 SMILES 列表的分子物性（如分子量、HOMO/LUMO 等）",
                     mcp_server="properties",
                     args_schema={
                         "type": "object",
@@ -69,6 +73,7 @@ class ToolCatalog:
                 ),
                 ToolDefinition(
                     name="rank_candidates",
+                    description="按给定标准与权重对候选分子排序",
                     mcp_server="properties",
                     args_schema={
                         "type": "object",
@@ -82,6 +87,7 @@ class ToolCatalog:
                 ),
                 ToolDefinition(
                     name="validate_formulation",
+                    description="校验电解液配方的组分比例、工艺参数与约束规则",
                     mcp_server="formulation",
                     args_schema={
                         "type": "object",
@@ -100,6 +106,7 @@ class ToolCatalog:
                 ),
                 ToolDefinition(
                     name="find_similar_formulations",
+                    description="根据配方规格查找相似的历史配方",
                     mcp_server="formulation",
                     args_schema={
                         "type": "object",
@@ -110,6 +117,7 @@ class ToolCatalog:
                 ),
                 ToolDefinition(
                     name="list_corpora",
+                    description="列出知识库中可检索的语料库",
                     mcp_server="knowledge",
                     args_schema={
                         "type": "object",
@@ -119,6 +127,7 @@ class ToolCatalog:
                 ),
                 ToolDefinition(
                     name="search_knowledge",
+                    description="在知识库中检索文献、专利与内部报告片段并返回引用",
                     mcp_server="knowledge",
                     args_schema={
                         "type": "object",
@@ -141,6 +150,7 @@ class ToolCatalog:
                 ),
                 ToolDefinition(
                     name="fetch_passage",
+                    description="按 passage_id 读取知识库中的完整文献片段",
                     mcp_server="knowledge",
                     args_schema={
                         "type": "object",
@@ -151,6 +161,7 @@ class ToolCatalog:
                 ),
                 ToolDefinition(
                     name="list_templates",
+                    description="列出可用的实验方案模板",
                     mcp_server="templates",
                     args_schema={
                         "type": "object",
@@ -160,6 +171,7 @@ class ToolCatalog:
                 ),
                 ToolDefinition(
                     name="render_experiment_plan",
+                    description="按模板与参数渲染实验方案及物料清单",
                     mcp_server="templates",
                     args_schema={
                         "type": "object",
@@ -187,3 +199,13 @@ class ToolCatalog:
 
     def names(self) -> frozenset[str]:
         return frozenset(self._tools)
+
+    def tool_schemas(self) -> list[dict[str, Any]]:
+        return [
+            {
+                "name": tool.name,
+                "description": tool.description or f"领域工具 {tool.name}",
+                "parameters": tool.args_schema,
+            }
+            for _, tool in sorted(self._tools.items())
+        ]

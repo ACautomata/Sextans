@@ -107,9 +107,13 @@ class ReActGraph:
         self._prompt = AgentPromptBuilder(self._skills)
         self._artifacts = ArtifactPublisher()
 
+    def _tool_schemas(self) -> list[dict[str, Any]]:
+        return [*self._catalog.tool_schemas(), *self._skill_tools.tool_schemas()]
+
     async def _agent_node(self, state: AgentState) -> dict[str, Any]:
         prompt = SystemMessage(content=self._prompt.build(state))
-        response = await self._llm.ainvoke([prompt, *state["messages"]])
+        llm = self._llm.bind_tools(self._tool_schemas())
+        response = await llm.ainvoke([prompt, *state["messages"]])
         return {"messages": [response]}
 
     async def _emit(
