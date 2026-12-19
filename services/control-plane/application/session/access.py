@@ -40,11 +40,14 @@ class SessionAccessGuard:
     ) -> None:
         if user.can_write_session(session.user_id, session.tenant_id):
             return
+        reason = (
+            "read_only_role" if not user.can_create_session() else "not_session_owner"
+        )
         self.record_denied(
             user,
             resource_type=resource_type,
             resource_id=resource_id if resource_id is not None else session.id,
-            reason="read_only_role",
+            reason=reason,
         )
         raise SessionForbidden(str(session.id))
 

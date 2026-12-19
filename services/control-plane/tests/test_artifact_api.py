@@ -106,7 +106,9 @@ def test_list_artifacts_returns_session_artifacts_for_owner_and_viewer() -> None
 
     viewer_client = Client()
     login_client(viewer_client, viewer)
-    assert viewer_client.get(f"/api/sessions/{session.id}/artifacts").status_code == 403
+    viewer_response = viewer_client.get(f"/api/sessions/{session.id}/artifacts")
+    assert viewer_response.status_code == 200
+    assert [item["id"] for item in viewer_response.json()["artifacts"]] == [str(artifact.id)]
 
 
 @pytest.mark.django_db(databases=["default", "session"])

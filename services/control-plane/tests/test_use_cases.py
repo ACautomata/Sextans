@@ -469,3 +469,45 @@ def test_create_session_denial_is_recorded_through_access_guard() -> None:
         "reason": "role_cannot_create_sessions",
         "role": "viewer",
     }
+
+
+def test_viewer_sees_and_reads_all_sessions_in_tenant_only() -> None:
+    repo = InMemorySessions()
+    owner = make_user("member")
+    viewer = make_user("viewer", tenant_id=owner.tenant_id)
+    other_viewer = make_user("viewer")
+    session = CreateSession(repo).execute(owner)
+    assert [s.id for s in ListSessions(repo).execute(viewer)] == [session.id]
+    assert GetSession(repo).execute(viewer, session.id).id == session.id
+    assert ListSessions(repo).execute(other_viewer) == []
+    with pytest.raises(SessionNotFound):
+        GetSession(repo).execute(other_viewer, session.id)
+
+
+def test_admin_can_write_only_own_sessions() -> None:
+    from application.session.access import SessionAccessGuard
+
+    repo = InMemorySessions()
+    owner = make_user("member")
+    admin = make_user("admin", tenant_id=owner.tenant_id)
+    owner_session = CreateSession(repo).execute(owner)
+    admin_session = CreateSession(repo).execute(admin)
+    audit = RecordingAudit()
+    guard = SessionAccessGuard(repo, audit)
+
+    assert {s.id for s in ListSessions(repo).execute(admin)} == {
+        owner_session.id,
+        admin_session.id,
+    }
+    assert GetSession(repo).execute(admin, owner_session.id).id == owner_session.id
+    with pytest.raises(SessionForbidden):
+        SendMessage(repo, FakeRuntime()).execute(admin, owner_session.id, "越权", "req-1")
+    with pytest.raises(SessionForbidden):
+        guard.require_write(admin, owner_session)
+    assert audit.entries[-1]["detail"] == {"reason": "not_session_owner", "role": "admin"}
+
+    guard.require_write(admin, admin_session)
+    message, _ = SendMessage(repo, FakeRuntime()).execute(
+        admin, admin_session.id, "自己的会话", "req-2"
+    )
+    assert message.seq == 1

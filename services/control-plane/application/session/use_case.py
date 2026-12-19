@@ -79,7 +79,7 @@ class ListSessions:
 
     def execute(self, user: User) -> list[Session]:
         return self._sessions.list_for_user(
-            user.tenant_id, user.id, include_all=user.role == "admin"
+            user.tenant_id, user.id, include_all=user.can_view_all_sessions()
         )
 
 
@@ -91,7 +91,7 @@ class GetLineage:
 
     def execute(self, user: User) -> list[Session]:
         return self._sessions.lineage_for_user(
-            user.tenant_id, user.id, include_all=user.role == "admin"
+            user.tenant_id, user.id, include_all=user.can_view_all_sessions()
         )
 
 
