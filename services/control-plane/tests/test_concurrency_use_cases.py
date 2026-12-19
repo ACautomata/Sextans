@@ -8,6 +8,7 @@ import pytest
 from adapter.runtime.client import RuntimeUnavailable
 from application.identity.model import User
 from application.session.model import (
+    InterruptNotPending,
     InvalidSessionInput,
     Message,
     Session,
@@ -347,6 +348,22 @@ def test_record_session_status_rejects_unknown_state() -> None:
         RecordSessionStatus(repo).execute(uuid4(), uuid4(), "bogus")
 
 
+def test_record_session_status_ignores_events_from_another_run() -> None:
+    repo = InMemorySessions()
+    runtime = FakeRuntime()
+    user = make_user()
+    session = CreateSession(repo).execute(user)
+    SendMessage(repo, runtime).execute(user, session.id, "开始", "req-1")
+
+    RecordSessionStatus(repo).execute(user.tenant_id, session.id, "idle", run_id="run-0")
+    assert repo.sessions[session.id].run_state == "running"
+    assert repo.sessions[session.id].active_run_id == "run-1"
+
+    RecordSessionStatus(repo).execute(user.tenant_id, session.id, "idle", run_id="run-1")
+    assert repo.sessions[session.id].run_state == "idle"
+    assert repo.sessions[session.id].active_run_id is None
+
+
 def test_resume_marks_session_running_again() -> None:
     repo = InMemorySessions()
     runtime = FakeRuntime()
@@ -495,3 +512,38 @@ def test_resume_runtime_failure_restores_interrupted_state() -> None:
             user, session.id, "gate-1", InterruptAction.CONFIRM.value, None, "idem-1", "req-2"
         )
     assert repo.sessions[session.id].run_state == "interrupted"
+
+
+def test_duplicate_resume_with_different_key_does_not_call_runtime_again() -> None:
+    repo = InMemorySessions()
+    runtime = FakeRuntime()
+    user = make_user()
+    session = CreateSession(repo).execute(user)
+    SendMessage(repo, runtime).execute(user, session.id, "开始", "req-1")
+    RecordSessionStatus(repo).execute(user.tenant_id, session.id, "interrupted")
+    first = ResumeInterrupt(repo, runtime).execute(
+        user, session.id, "gate-1", InterruptAction.CONFIRM.value, None, "idem-1", "req-2"
+    )
+    assert first == "run-2"
+
+    with pytest.raises(InterruptNotPending):
+        ResumeInterrupt(repo, runtime).execute(
+            user, session.id, "gate-1", InterruptAction.CONFIRM.value, None, "idem-2", "req-3"
+        )
+    assert len(runtime.resumes) == 1
+    assert repo.sessions[session.id].run_state == "running"
+    assert repo.sessions[session.id].active_run_id == "run-2"
+
+
+def test_resume_when_session_is_not_interrupted_does_not_call_runtime() -> None:
+    repo = InMemorySessions()
+    runtime = FakeRuntime()
+    user = make_user()
+    session = CreateSession(repo).execute(user)
+
+    with pytest.raises(InterruptNotPending):
+        ResumeInterrupt(repo, runtime).execute(
+            user, session.id, "gate-1", InterruptAction.CONFIRM.value, None, "idem-1", "req-2"
+        )
+    assert runtime.resumes == []
+    assert repo.sessions[session.id].run_state == "idle"

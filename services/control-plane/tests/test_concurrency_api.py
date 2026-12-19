@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import UTC, datetime, timedelta
+from threading import Barrier, Event, Lock
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
@@ -17,8 +19,16 @@ from adapter.db.session.models import Message as MessageRow
 from adapter.db.session.models import Session as SessionRow
 from adapter.events.consumer import EventConsumer
 from adapter.runtime.client import HttpAgentRuntimeGateway, RuntimeUnavailable
-from application.session.model import RuntimeRateLimited, Session, SessionBusy
+from application.identity.model import User
+from application.session.model import (
+    InterruptNotPending,
+    RuntimeRateLimited,
+    Session,
+    SessionBusy,
+)
+from application.session.use_case import ResumeInterrupt
 from django.contrib.auth.hashers import make_password
+from django.db import connections
 from django.test import Client, override_settings
 from sextans_common import InternalToken
 from sextans_contracts import RuntimeCancelRequest, SSEEvent, SSEEventType
@@ -388,6 +398,73 @@ def test_consumer_interrupt_requested_status_marks_session_interrupted() -> None
     assert session_row.run_state == "interrupted"
 
 
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_consumer_ignores_redelivered_status_and_error_from_old_run() -> None:
+    tenant = create_tenant()
+    member = create_user("member", tenant)
+    session = create_session_row(member)
+    repo = DjangoSessionRepository()
+    repo.claim_run(member.tenant_id, session.id, datetime.now(UTC))
+    repo.set_active_run(member.tenant_id, session.id, "run-2", datetime.now(UTC))
+
+    stream = f"session:{session.id}:events"
+    redis = FakeRedis()
+    redis.add(
+        stream,
+        "1700000000000-0",
+        {
+            "event": make_event(
+                SSEEventType.SESSION_STATUS,
+                {"tenant_id": str(member.tenant_id), "run_id": "run-1", "status": "idle"},
+                "evt-old-idle",
+                session_id=session.id,
+            ).model_dump_json()
+        },
+    )
+    redis.add(
+        stream,
+        "1700000000001-0",
+        {
+            "event": make_event(
+                SSEEventType.ERROR,
+                {
+                    "run_id": "run-1",
+                    "tenant_id": str(member.tenant_id),
+                    "code": "TIMEOUT",
+                    "message": "回复生成超时，请重试",
+                },
+                "evt-old-error",
+                session_id=session.id,
+            ).model_dump_json()
+        },
+    )
+    consumer = EventConsumer(
+        group="test-group", client=redis, audit=FakeAudit(), claim_idle_ms=0
+    )
+    assert consumer.poll_once(block_ms=0) == 2
+
+    session_row = SessionRow.objects.using("session").get(id=session.id)
+    assert session_row.run_state == "running"
+    assert session_row.active_run_id == "run-2"
+
+    redis.add(
+        stream,
+        "1700000000002-0",
+        {
+            "event": make_event(
+                SSEEventType.SESSION_STATUS,
+                {"tenant_id": str(member.tenant_id), "run_id": "run-2", "status": "idle"},
+                "evt-new-idle",
+                session_id=session.id,
+            ).model_dump_json()
+        },
+    )
+    assert consumer.poll_once(block_ms=0) == 1
+    session_row.refresh_from_db(using="session")
+    assert session_row.run_state == "idle"
+    assert session_row.active_run_id is None
+
 def test_runtime_gateway_cancel_sends_scope_and_maps_errors() -> None:
     captured: dict = {}
 
@@ -669,3 +746,111 @@ def test_resume_does_not_overwrite_fast_failed_session_back_to_running() -> None
     row = SessionRow.objects.using("session").get(id=session.id)
     assert row.run_state == "idle"
     assert row.active_run_id is None
+
+
+class BlockingResumeRuntime:
+    """Test double that holds the first resume in flight so a rival can race it."""
+
+    def __init__(self) -> None:
+        self.started = Event()
+        self.release = Event()
+        self.keys: list[str] = []
+        self._lock = Lock()
+
+    def start_run(self, _request):
+        raise AssertionError("start_run should not be called")
+
+    def resume(self, _request, idempotency_key: str) -> str:
+        with self._lock:
+            self.keys.append(idempotency_key)
+        self.started.set()
+        self.release.wait(timeout=3)
+        return "run-2"
+
+    def cancel(self, _request) -> bool:
+        return False
+
+
+@pytest.mark.django_db(transaction=True, databases=["default", "session"])
+def test_concurrent_resume_requests_only_call_runtime_once() -> None:
+    tenant = create_tenant()
+    member = create_user("member", tenant)
+    session = create_session_row(member)
+    repo = DjangoSessionRepository()
+    now = datetime.now(UTC)
+    repo.claim_run(member.tenant_id, session.id, now)
+    repo.set_active_run(member.tenant_id, session.id, "run-1", now)
+    repo.set_run_state(member.tenant_id, session.id, "interrupted", now)
+    user = User(
+        id=member.id,
+        tenant_id=member.tenant_id,
+        username=member.username,
+        role=member.role,
+        password_hash=member.password_hash,
+    )
+    runtime = BlockingResumeRuntime()
+    barrier = Barrier(2)
+
+    def attempt(key: str) -> str:
+        barrier.wait(timeout=10)
+        try:
+            return ResumeInterrupt(repo, runtime).execute(
+                user, session.id, "gate-1", "confirm", None, key, f"req-{key}"
+            )
+        except InterruptNotPending:
+            return "conflict"
+        finally:
+            connections.close_all()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(attempt, key) for key in ("idem-a", "idem-b")]
+        assert runtime.started.wait(timeout=10)
+        done = next(as_completed(futures, timeout=10))
+        outcomes = [done.result()]
+        runtime.release.set()
+        outcomes.extend(future.result(timeout=10) for future in futures if future is not done)
+
+    assert sorted(outcomes) == ["conflict", "run-2"]
+    assert len(runtime.keys) == 1
+    row = SessionRow.objects.using("session").get(id=session.id)
+    assert row.run_state == "running"
+    assert row.active_run_id == "run-2"
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_duplicate_resume_with_new_key_returns_409_without_second_runtime_call() -> None:
+    tenant = create_tenant()
+    member = create_user("member", tenant)
+    session = create_session_row(member)
+    repo = DjangoSessionRepository()
+    now = datetime.now(UTC)
+    repo.claim_run(member.tenant_id, session.id, now)
+    repo.set_active_run(member.tenant_id, session.id, "run-1", now)
+    repo.set_run_state(member.tenant_id, session.id, "interrupted", now)
+    client = Client()
+    login_client(client, member)
+    url = f"/api/sessions/{session.id}/interrupts/gate-1/resume"
+
+    with patch("adapter.web.views.HttpAgentRuntimeGateway") as gateway:
+        gateway.return_value.resume.return_value = "run-2"
+        first = client.post(
+            url,
+            data=json.dumps({"action": "confirm"}),
+            content_type="application/json",
+            HTTP_IDEMPOTENCY_KEY="idem-1",
+        )
+        second = client.post(
+            url,
+            data=json.dumps({"action": "confirm"}),
+            content_type="application/json",
+            HTTP_IDEMPOTENCY_KEY="idem-2",
+        )
+
+    assert first.status_code == 202
+    assert first.json()["run_id"] == "run-2"
+    assert second.status_code == 409
+    assert second.json()["code"] == "CONFLICT"
+    assert gateway.return_value.resume.call_count == 1
+    row = SessionRow.objects.using("session").get(id=session.id)
+    assert row.run_state == "running"
+    assert row.active_run_id == "run-2"

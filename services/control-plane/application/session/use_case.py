@@ -26,9 +26,11 @@ from application.session.model import (
     REVIEW_MODES,
     RUN_STATES,
     EventCursor,
+    InterruptNotPending,
     InvalidSessionInput,
     Message,
     Session,
+    SessionBusy,
     SessionForbidden,
     SessionNotFound,
     SessionNotWritable,
@@ -269,18 +271,38 @@ class RecordSessionStatus:
     def __init__(self, sessions: SessionRepository) -> None:
         self._sessions = sessions
 
-    def execute(self, tenant_id: UUID, session_id: UUID, run_state: str) -> Session | None:
+    def execute(
+        self,
+        tenant_id: UUID,
+        session_id: UUID,
+        run_state: str,
+        run_id: str | None = None,
+    ) -> Session | None:
+        """Apply a status event, ignoring redelivered events from a superseded run.
+
+        When the session has an active run and the event names a different run, the
+        event belongs to an older run and must not touch the current run's state.
+        Events without a known active run (e.g. handoff initialisation) still apply.
+        """
+        if run_state != "initializing_failed" and run_state not in RUN_STATES:
+            raise InvalidSessionInput(f"unknown run state: {run_state}")
+        session = self._sessions.get(tenant_id, session_id)
+        if session is not None and not self._matches_active_run(session, run_id):
+            return session
         now = datetime.now(UTC)
         if run_state == "initializing_failed":
             return self._sessions.set_status(
                 tenant_id, session_id, "initializing_failed", now
             )
-        if run_state not in RUN_STATES:
-            raise InvalidSessionInput(f"unknown run state: {run_state}")
-        session = self._sessions.get(tenant_id, session_id)
         if session is not None and session.status == "initializing":
             self._sessions.set_status(tenant_id, session_id, "active", now)
         return self._sessions.set_run_state(tenant_id, session_id, run_state, now)
+
+    @staticmethod
+    def _matches_active_run(session: Session, run_id: str | None) -> bool:
+        if run_id is None or session.active_run_id is None:
+            return True
+        return session.active_run_id == run_id
 
 
 class RecordSkillActivation:
@@ -383,24 +405,22 @@ class ResumeInterrupt:
             response=InterruptResponse(action=interrupt_action, args=args),
             request_id=request_id,
         )
-        claimed = False
-        if session.run_state == "interrupted":
+        try:
             self._sessions.claim_run(
                 session.tenant_id, session.id, datetime.now(UTC), from_states=("interrupted",)
             )
-            claimed = True
+        except SessionBusy as exc:
+            raise InterruptNotPending(interrupt_id) from exc
         try:
             run_id = self._runtime.resume(request, idempotency_key)
         except Exception:
-            if claimed:
-                self._sessions.set_run_state(
-                    session.tenant_id, session.id, "interrupted", datetime.now(UTC)
-                )
-            raise
-        if claimed or session.run_state == "running":
-            self._sessions.set_active_run(
-                session.tenant_id, session.id, run_id, datetime.now(UTC)
+            self._sessions.set_run_state(
+                session.tenant_id, session.id, "interrupted", datetime.now(UTC)
             )
+            raise
+        self._sessions.set_active_run(
+            session.tenant_id, session.id, run_id, datetime.now(UTC)
+        )
         if self._audit is not None:
             self._audit.record(
                 tenant_id=user.tenant_id,

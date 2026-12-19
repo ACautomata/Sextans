@@ -144,6 +144,16 @@ def test_nightly_workflow_runs_full_stack_full_e2e_and_evals() -> None:
     assert "evals/reports/" in str(upload_steps[0].get("with", {}).get("path", ""))
 
 
+def test_nightly_publish_tag_is_unique_per_run() -> None:
+    workflow = load_workflow(NIGHTLY_WORKFLOW)
+    eval_run = job_runs(workflow["jobs"]["evals"])
+    tag_lines = [
+        line.strip() for line in eval_run.splitlines() if line.strip().startswith("TAG=")
+    ]
+    assert len(tag_lines) == 1
+    assert "GITHUB_RUN_ID" in tag_lines[0] or "GITHUB_RUN_ATTEMPT" in tag_lines[0]
+
+
 def test_coverage_config_enforces_core_module_minimum() -> None:
     pyproject = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
     assert "[tool.coverage.run]" in pyproject

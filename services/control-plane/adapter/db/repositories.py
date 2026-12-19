@@ -5,7 +5,13 @@ from uuid import UUID
 
 from application.audit.model import AuditEntry
 from application.identity.model import Tenant, User
-from application.session.model import Message, Session, SessionBusy, ToolCall
+from application.session.model import (
+    TERMINAL_TOOL_CALL_STATUSES,
+    Message,
+    Session,
+    SessionBusy,
+    ToolCall,
+)
 from django.contrib.auth.hashers import check_password
 from django.db import IntegrityError, connections, transaction
 from django.db.models import Max, Q
@@ -470,31 +476,49 @@ class DjangoSessionRepository:
         now: datetime,
     ) -> ToolCall:
         denied = decision == "deny"
-        row, _created = ToolCallRow.objects.using("session").update_or_create(
-            session_id=session_id,
-            tool_call_id=tool_call_id,
-            defaults={
-                "tenant_id": tenant_id,
-                "tool_name": tool_name,
-                "mcp_server": mcp_server,
-                "input": input,
-                "review_result": decision,
-                "review_reason": reason,
-                "status": "error" if denied else "pending",
-                "error": {"code": "REVIEW_DENIED", "message": reason} if denied else None,
-            },
-            create_defaults={
-                "tenant_id": tenant_id,
-                "tool_name": tool_name,
-                "mcp_server": mcp_server,
-                "input": input,
-                "review_result": decision,
-                "review_reason": reason,
-                "status": "error" if denied else "pending",
-                "error": {"code": "REVIEW_DENIED", "message": reason} if denied else None,
-                "created_at": now,
-            },
-        )
+        with transaction.atomic(using="session"):
+            row = (
+                ToolCallRow.objects.using("session")
+                .select_for_update()
+                .filter(session_id=session_id, tool_call_id=tool_call_id)
+                .first()
+            )
+            if row is None:
+                row = ToolCallRow.objects.using("session").create(
+                    tenant_id=tenant_id,
+                    session_id=session_id,
+                    tool_call_id=tool_call_id,
+                    tool_name=tool_name,
+                    mcp_server=mcp_server,
+                    input=input,
+                    review_result=decision,
+                    review_reason=reason,
+                    status="error" if denied else "pending",
+                    error={"code": "REVIEW_DENIED", "message": reason} if denied else None,
+                    created_at=now,
+                )
+            elif row.status not in TERMINAL_TOOL_CALL_STATUSES:
+                row.tenant_id = tenant_id
+                row.tool_name = tool_name
+                row.mcp_server = mcp_server
+                row.input = input
+                row.review_result = decision
+                row.review_reason = reason
+                row.status = "error" if denied else "pending"
+                row.error = {"code": "REVIEW_DENIED", "message": reason} if denied else None
+                row.save(
+                    using="session",
+                    update_fields=[
+                        "tenant_id",
+                        "tool_name",
+                        "mcp_server",
+                        "input",
+                        "review_result",
+                        "review_reason",
+                        "status",
+                        "error",
+                    ],
+                )
         return self._tool_call_from_row(row)
 
     def record_tool_call_started(
@@ -509,27 +533,43 @@ class DjangoSessionRepository:
         review_result: str,
         now: datetime,
     ) -> ToolCall:
-        row, _created = ToolCallRow.objects.using("session").update_or_create(
-            session_id=session_id,
-            tool_call_id=tool_call_id,
-            defaults={
-                "tenant_id": tenant_id,
-                "tool_name": tool_name,
-                "mcp_server": mcp_server,
-                "input": input,
-                "review_result": review_result,
-                "status": "pending",
-            },
-            create_defaults={
-                "tenant_id": tenant_id,
-                "tool_name": tool_name,
-                "mcp_server": mcp_server,
-                "input": input,
-                "review_result": review_result,
-                "status": "pending",
-                "created_at": now,
-            },
-        )
+        with transaction.atomic(using="session"):
+            row = (
+                ToolCallRow.objects.using("session")
+                .select_for_update()
+                .filter(session_id=session_id, tool_call_id=tool_call_id)
+                .first()
+            )
+            if row is None:
+                row = ToolCallRow.objects.using("session").create(
+                    tenant_id=tenant_id,
+                    session_id=session_id,
+                    tool_call_id=tool_call_id,
+                    tool_name=tool_name,
+                    mcp_server=mcp_server,
+                    input=input,
+                    review_result=review_result,
+                    status="pending",
+                    created_at=now,
+                )
+            elif row.status not in TERMINAL_TOOL_CALL_STATUSES:
+                row.tenant_id = tenant_id
+                row.tool_name = tool_name
+                row.mcp_server = mcp_server
+                row.input = input
+                row.review_result = review_result
+                row.status = "pending"
+                row.save(
+                    using="session",
+                    update_fields=[
+                        "tenant_id",
+                        "tool_name",
+                        "mcp_server",
+                        "input",
+                        "review_result",
+                        "status",
+                    ],
+                )
         return self._tool_call_from_row(row)
 
     def record_tool_call_completed(
