@@ -10,7 +10,53 @@ from sextans_llm_provider import (
     OpenAICompatibleEmbeddingProvider,
     ProviderResponseError,
     ProviderUnavailableError,
+    ToolCall,
+    ToolSpec,
 )
+
+SEARCH_TOOLS = [
+    ToolSpec(
+        name="search_compounds",
+        description="按关键词检索化合物库",
+        parameters={
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "minLength": 1},
+                "top_k": {"type": "integer", "minimum": 1, "maximum": 100},
+            },
+            "required": ["query"],
+            "additionalProperties": False,
+        },
+    )
+]
+
+SEARCH_TOOL_CALLS = [
+    {
+        "id": "call-1",
+        "type": "function",
+        "function": {
+            "name": "search_compounds",
+            "arguments": '{"query": "碳酸乙烯酯", "top_k": 2}',
+        },
+    }
+]
+
+SEARCH_TOOL_CALL = ToolCall(
+    id="call-1",
+    name="search_compounds",
+    arguments='{"query": "碳酸乙烯酯", "top_k": 2}',
+)
+
+SEARCH_TOOL_PAYLOAD = [
+    {
+        "type": "function",
+        "function": {
+            "name": "search_compounds",
+            "description": "按关键词检索化合物库",
+            "parameters": SEARCH_TOOLS[0].parameters,
+        },
+    }
+]
 
 
 def chat_endpoint(base_url: str, api_key: str | None = "secret") -> ModelEndpoint:
@@ -232,3 +278,133 @@ async def test_openai_embedding_provider_handles_empty_input(
         await provider.aclose()
     assert response.vectors == ()
     assert openai_server.requests == []
+
+
+async def test_openai_chat_provider_complete_sends_tools_and_parses_tool_calls(
+    openai_server: ScriptedOpenAIServer,
+) -> None:
+    openai_server.chat_tool_calls = SEARCH_TOOL_CALLS
+    openai_server.chat_reply = ""
+    provider = OpenAICompatibleChatProvider()
+    try:
+        response = await provider.complete(
+            [ChatMessage(role="user", content="找成膜添加剂")],
+            chat_endpoint(openai_server.base_url),
+            tools=SEARCH_TOOLS,
+        )
+    finally:
+        await provider.aclose()
+
+    assert response.content == ""
+    assert response.tool_calls == (SEARCH_TOOL_CALL,)
+    body = openai_server.requests[-1].body
+    assert body["tools"] == SEARCH_TOOL_PAYLOAD
+
+
+async def test_openai_chat_provider_stream_merges_tool_call_deltas(
+    openai_server: ScriptedOpenAIServer,
+) -> None:
+    openai_server.chat_tool_calls = SEARCH_TOOL_CALLS
+    provider = OpenAICompatibleChatProvider()
+    try:
+        chunks = [
+            chunk
+            async for chunk in provider.stream(
+                [ChatMessage(role="user", content="找成膜添加剂")],
+                chat_endpoint(openai_server.base_url),
+                tools=SEARCH_TOOLS,
+            )
+        ]
+    finally:
+        await provider.aclose()
+
+    merged = [chunk.tool_calls for chunk in chunks if chunk.tool_calls]
+    assert merged == [(SEARCH_TOOL_CALL,)]
+    assert "".join(chunk.delta for chunk in chunks) == ""
+    assert any(chunk.finish_reason == "tool_calls" for chunk in chunks)
+    assert openai_server.requests[-1].body["tools"] == SEARCH_TOOL_PAYLOAD
+
+
+async def test_openai_chat_provider_serializes_assistant_tool_calls_and_tool_results(
+    openai_server: ScriptedOpenAIServer,
+) -> None:
+    openai_server.chat_reply = "已完成检索"
+    provider = OpenAICompatibleChatProvider()
+    messages = [
+        ChatMessage(role="user", content="找成膜添加剂"),
+        ChatMessage(role="assistant", content="", tool_calls=(SEARCH_TOOL_CALL,)),
+        ChatMessage(
+            role="tool",
+            content='{"ok": true}',
+            tool_call_id="call-1",
+            name="search_compounds",
+        ),
+    ]
+    try:
+        response = await provider.complete(messages, chat_endpoint(openai_server.base_url))
+    finally:
+        await provider.aclose()
+
+    assert response.content == "已完成检索"
+    assert response.tool_calls == ()
+    body = openai_server.requests[-1].body
+    assert "tools" not in body
+    assert body["messages"] == [
+        {"role": "user", "content": "找成膜添加剂"},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": "call-1",
+                    "type": "function",
+                    "function": {
+                        "name": "search_compounds",
+                        "arguments": '{"query": "碳酸乙烯酯", "top_k": 2}',
+                    },
+                }
+            ],
+        },
+        {
+            "role": "tool",
+            "content": '{"ok": true}',
+            "name": "search_compounds",
+            "tool_call_id": "call-1",
+        },
+    ]
+
+
+async def test_openai_chat_provider_stream_merges_parallel_tool_calls(
+    openai_server: ScriptedOpenAIServer,
+) -> None:
+    openai_server.chat_tool_calls = [
+        {
+            "id": "call-1",
+            "type": "function",
+            "function": {"name": "search_compounds", "arguments": '{"query": "a"}'},
+        },
+        {
+            "id": "call-2",
+            "type": "function",
+            "function": {"name": "get_compound", "arguments": '{"compound_id": "c1"}'},
+        },
+    ]
+    provider = OpenAICompatibleChatProvider()
+    try:
+        chunks = [
+            chunk
+            async for chunk in provider.stream(
+                [ChatMessage(role="user", content="找化合物")],
+                chat_endpoint(openai_server.base_url),
+                tools=SEARCH_TOOLS,
+            )
+        ]
+    finally:
+        await provider.aclose()
+
+    assert [chunk.tool_calls for chunk in chunks if chunk.tool_calls] == [
+        (
+            ToolCall(id="call-1", name="search_compounds", arguments='{"query": "a"}'),
+            ToolCall(id="call-2", name="get_compound", arguments='{"compound_id": "c1"}'),
+        )
+    ]
