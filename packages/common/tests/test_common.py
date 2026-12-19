@@ -99,6 +99,8 @@ def test_redact_value_matches_whole_sensitive_keys_not_substrings() -> None:
         "access_token": "xyz",
         "client_secret": "s3cr3t",
         "api_key": "key-123",
+        "set-cookie": "sid=abc",
+        "credentials": {"user": "bob"},
         "user": "alice",
         "nested": [{"refresh_token": "r1", "max_tokens": 50}],
     }
@@ -112,6 +114,8 @@ def test_redact_value_matches_whole_sensitive_keys_not_substrings() -> None:
         "access_token": "[REDACTED]",
         "client_secret": "[REDACTED]",
         "api_key": "[REDACTED]",
+        "set-cookie": "[REDACTED]",
+        "credentials": "[REDACTED]",
         "user": "alice",
         "nested": [{"refresh_token": "[REDACTED]", "max_tokens": 50}],
     }

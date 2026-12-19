@@ -30,8 +30,9 @@ class RedactingFilter:
     # prefixed with snake_case qualifiers (``access_token``, ``my_secret_key``).
     # Anchoring keeps non-secret metrics such as ``token_usage`` readable.
     SENSITIVE_KEY_PATTERN = re.compile(
-        r"(?i)^(?:.*_)?(?:password|passwd|secret|secret_key|private_key|token|"
-        r"api_key|apikey|authorization|cookie|csrf|sessionid|code_verifier|credential)$"
+        r"(?i)^(?:.*[-_])?(?:password|passwd|password_hash|secret|secret_key|"
+        r"private_key|token|api_key|apikey|authorization|authorization_code|cookie|"
+        r"csrf|csrf_token|sessionid|session_key|code_verifier|credential|credentials)$"
     )
     EMAIL_PATTERN = re.compile(
         r"([A-Za-z0-9._%+-])[A-Za-z0-9._%+-]*@([A-Za-z0-9.-]+\.[A-Za-z]{2,})"
