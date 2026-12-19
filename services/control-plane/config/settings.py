@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ipaddress
 import os
 from collections.abc import Mapping
 from pathlib import Path
@@ -136,6 +137,35 @@ SESSION_COOKIE_SECURE = os.environ.get("SESSION_COOKIE_SECURE", "false").lower()
 # Trust X-Forwarded-Proto from the reverse proxy only when explicitly configured,
 # e.g. SECURE_PROXY_SSL_HEADER=X-Forwarded-Proto:https.
 SECURE_PROXY_SSL_HEADER = ProxySSLConfig.from_env(os.environ)
+
+
+class TrustedProxyConfig:
+    """Parses TRUSTED_PROXY_CIDRS into normalized networks trusted to set client IP headers."""
+
+    ENV_VAR = "TRUSTED_PROXY_CIDRS"
+
+    @staticmethod
+    def from_env(environ: Mapping[str, str]) -> tuple[str, ...]:
+        raw = environ.get(TrustedProxyConfig.ENV_VAR, "").strip()
+        if not raw:
+            return ()
+        networks: list[str] = []
+        for entry in raw.split(","):
+            cidr = entry.strip()
+            if not cidr:
+                continue
+            try:
+                networks.append(str(ipaddress.ip_network(cidr, strict=False)))
+            except ValueError as error:
+                raise RuntimeError(
+                    f"TRUSTED_PROXY_CIDRS contains an invalid network: {cidr}"
+                ) from error
+        return tuple(networks)
+
+
+# Only these peers may supply X-Forwarded-For / X-Real-IP as the client address.
+# Empty by default: every request uses REMOTE_ADDR unless explicitly behind a proxy.
+TRUSTED_PROXY_CIDRS = TrustedProxyConfig.from_env(os.environ)
 CSRF_COOKIE_SAMESITE = "Lax"
 CSRF_TRUSTED_ORIGINS = [
     o for o in os.environ.get("CSRF_TRUSTED_ORIGINS", "").split(",") if o

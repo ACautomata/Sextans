@@ -4,10 +4,12 @@ import json
 import os
 import shutil
 import subprocess
+import tarfile
 from pathlib import Path
 
 import pytest
 import yaml
+from offline.manifest import PackageManifest
 from offline.versioning import Changelog, SemanticVersion, VersionFile
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -23,18 +25,59 @@ SCRIPTS = [
 ]
 
 
-def run_script(script: Path, *args: str) -> subprocess.CompletedProcess[str]:
+def run_script(
+    script: Path, *args: str, env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["bash", str(script), *args],
         cwd=ROOT,
         capture_output=True,
         text=True,
         check=False,
+        env=env,
     )
 
 
 def load_compose() -> dict:
     return yaml.safe_load(COMPOSE_PATH.read_text(encoding="utf-8"))
+
+
+def compose_relative_bind_mount_sources() -> list[str]:
+    sources: set[str] = set()
+    for service in load_compose()["services"].values():
+        for volume in service.get("volumes", []):
+            if isinstance(volume, str) and volume.startswith("./"):
+                sources.add(volume.split(":", 1)[0].removeprefix("./"))
+    return sorted(sources)
+
+
+def build_offline_package(root: Path, version: str = "0.1.0") -> Path:
+    package = root / f"sextans-offline-{version}"
+    package.mkdir(parents=True)
+    for name in (".env.example", "CHANGELOG.md", "README.md", "VERSION"):
+        shutil.copy2(ROOT / name, package / name)
+    (package / "VERSION").write_text(f"{version}\n", encoding="utf-8")
+    shutil.copy2(ROOT / "docker-compose.yml", package / "docker-compose.yml")
+    shutil.copytree(ROOT / "deploy", package / "deploy")
+    (package / "images.tar").write_bytes(b"offline images")
+    manifest = PackageManifest.generate(version=version, images=[], directory=package)
+    manifest.write(package / "manifest.json")
+    manifest.write_checksums(package / "SHA256SUMS")
+    return package
+
+
+def make_docker_stub(bin_dir: Path) -> Path:
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    log = bin_dir / "docker.log"
+    docker = bin_dir / "docker"
+    docker.write_text(
+        "#!/usr/bin/env bash\n"
+        f"printf '%s|%s\\n' \"$PWD\" \"$*\" >> '{log}'\n"
+        "exit 0\n",
+        encoding="utf-8",
+    )
+    docker.chmod(0o755)
+    return log
 
 
 def test_nginx_routes_frontend_api_sse_and_health() -> None:
@@ -50,6 +93,20 @@ def test_nginx_routes_frontend_api_sse_and_health() -> None:
     assert "location = /readyz" in config
     assert "try_files $uri /index.html;" in config
     assert "log_format json_escape escape=json" in config
+
+
+def test_nginx_overwrites_client_supplied_forwarded_for() -> None:
+    config = (ROOT / "deploy/compose/nginx/nginx.conf").read_text(encoding="utf-8")
+    assert "proxy_set_header X-Forwarded-For $remote_addr;" in config
+    assert "proxy_add_x_forwarded_for" not in config
+    assert "proxy_set_header X-Real-IP $remote_addr;" in config
+
+
+def test_compose_control_plane_trusts_only_the_pinned_proxy_network() -> None:
+    compose = load_compose()
+    assert compose["networks"]["default"]["ipam"]["config"][0]["subnet"] == "172.28.0.0/24"
+    env = compose["services"]["control-plane"]["environment"]
+    assert env["TRUSTED_PROXY_CIDRS"] == "${TRUSTED_PROXY_CIDRS:-172.28.0.0/24}"
 
 
 def test_all_scripts_pass_bash_syntax_check() -> None:
@@ -209,6 +266,136 @@ def test_install_dry_run_prints_load_compose_and_health_steps(tmp_path) -> None:
     assert "docker load -i" in output
     assert "docker compose up -d --no-build" in output
     assert "healthcheck.py" in output
+
+
+def test_install_dry_run_targets_persistent_install_dir(tmp_path) -> None:
+    package = tmp_path / "sextans-offline-0.1.0"
+    package.mkdir()
+    result = run_script(
+        ROOT / "deploy/offline/install.sh", "--dry-run", "--package", str(package)
+    )
+    assert result.returncode == 0, result.stderr
+    assert "/opt/sextans/0.1.0" in result.stdout
+    (package / "VERSION").write_text("0.2.0\n", encoding="utf-8")
+    result = run_script(
+        ROOT / "deploy/offline/install.sh", "--dry-run", "--package", str(package)
+    )
+    assert result.returncode == 0, result.stderr
+    assert "/opt/sextans/0.2.0" in result.stdout
+    custom = tmp_path / "opt" / "sextans"
+    result = run_script(
+        ROOT / "deploy/offline/install.sh",
+        "--dry-run",
+        "--package",
+        str(package),
+        "--install-dir",
+        str(custom),
+    )
+    assert result.returncode == 0, result.stderr
+    assert str(custom) in result.stdout
+    assert not custom.exists()
+    env = {**os.environ, "SEXTANS_INSTALL_DIR": str(custom)}
+    result = run_script(
+        ROOT / "deploy/offline/install.sh", "--dry-run", "--package", str(package), env=env
+    )
+    assert result.returncode == 0, result.stderr
+    assert str(custom) in result.stdout
+
+
+def test_install_from_tarball_persists_mount_targets_and_env(tmp_path) -> None:
+    package = build_offline_package(tmp_path / "stage")
+    tarball = tmp_path / "sextans-offline-0.1.0.tar.gz"
+    with tarfile.open(tarball, "w:gz") as archive:
+        archive.add(package, arcname=package.name)
+    install_dir = tmp_path / "opt" / "sextans" / "0.1.0"
+    stub_bin = tmp_path / "bin"
+    docker_log = make_docker_stub(stub_bin)
+    env = {**os.environ, "PATH": f"{stub_bin}:{os.environ['PATH']}"}
+    result = run_script(
+        ROOT / "deploy/offline/install.sh",
+        "--package",
+        str(tarball),
+        "--install-dir",
+        str(install_dir),
+        "--skip-health",
+        env=env,
+    )
+    assert result.returncode == 0, result.stderr
+    assert (install_dir / "docker-compose.yml").is_file()
+    for relative in compose_relative_bind_mount_sources():
+        assert (install_dir / relative).exists(), f"bind mount source missing: {relative}"
+    env_file = install_dir / ".env"
+    assert env_file.is_file()
+    env_text = env_file.read_text(encoding="utf-8")
+    assert "SEXTANS_VERSION=0.1.0" in env_text
+    assert "DJANGO_SECRET_KEY=change-me" in env_text
+    docker_calls = docker_log.read_text(encoding="utf-8")
+    assert f"{install_dir}|compose up -d --no-build" in docker_calls
+    assert str(install_dir / "images.tar") in docker_calls
+
+
+def test_reinstall_preserves_env_values_and_updates_version(tmp_path) -> None:
+    install_dir = tmp_path / "opt" / "sextans" / "current"
+    stub_bin = tmp_path / "bin"
+    make_docker_stub(stub_bin)
+    env = {**os.environ, "PATH": f"{stub_bin}:{os.environ['PATH']}"}
+    first = build_offline_package(tmp_path / "stage-1", "0.1.0")
+    result = run_script(
+        ROOT / "deploy/offline/install.sh",
+        "--package",
+        str(first),
+        "--install-dir",
+        str(install_dir),
+        "--skip-health",
+        env=env,
+    )
+    assert result.returncode == 0, result.stderr
+    env_file = install_dir / ".env"
+    env_text = env_file.read_text(encoding="utf-8")
+    env_file.write_text(
+        env_text.replace("DJANGO_SECRET_KEY=change-me", "DJANGO_SECRET_KEY=prod-secret"),
+        encoding="utf-8",
+    )
+    backups = install_dir / "backups"
+    backups.mkdir()
+    (backups / "keep.txt").write_text("keep\n", encoding="utf-8")
+    second = build_offline_package(tmp_path / "stage-2", "0.2.0")
+    result = run_script(
+        ROOT / "deploy/offline/install.sh",
+        "--package",
+        str(second),
+        "--install-dir",
+        str(install_dir),
+        "--skip-health",
+        env=env,
+    )
+    assert result.returncode == 0, result.stderr
+    env_lines = env_file.read_text(encoding="utf-8").splitlines()
+    assert "DJANGO_SECRET_KEY=prod-secret" in env_lines
+    assert "SEXTANS_VERSION=0.2.0" in env_lines
+    assert sum(line.startswith("SEXTANS_VERSION=") for line in env_lines) == 1
+    assert (install_dir / "VERSION").read_text(encoding="utf-8").strip() == "0.2.0"
+    assert (backups / "keep.txt").read_text(encoding="utf-8") == "keep\n"
+
+
+def test_build_package_stamps_version_in_env_example(tmp_path) -> None:
+    stub_bin = tmp_path / "bin"
+    make_docker_stub(stub_bin)
+    env = {**os.environ, "PATH": f"{stub_bin}:{os.environ['PATH']}"}
+    dist = tmp_path / "dist"
+    result = run_script(
+        ROOT / "deploy/offline/build_package.sh",
+        "--version",
+        "0.2.0",
+        "--output",
+        str(dist),
+        "--skip-build",
+        env=env,
+    )
+    assert result.returncode == 0, result.stderr
+    env_example = (dist / "sextans-offline-0.2.0" / ".env.example").read_text(encoding="utf-8")
+    assert "SEXTANS_VERSION=0.2.0" in env_example
+    assert "SEXTANS_VERSION=0.1.0" not in env_example
 
 
 def test_backup_dry_run_prints_pgbackrest_and_minio_mirror() -> None:
@@ -379,6 +566,17 @@ def test_version_file_matches_changelog() -> None:
     version = VersionFile(ROOT / "VERSION").read()
     assert version == SemanticVersion.parse("0.1.0")
     assert Changelog(ROOT / "CHANGELOG.md").has_version(version)
+
+
+def test_deploy_docs_describe_persistent_tarball_install() -> None:
+    deploy_readme = (ROOT / "deploy/README.md").read_text(encoding="utf-8")
+    for phrase in (
+        "/opt/sextans/<version>",
+        "--install-dir",
+        "SEXTANS_INSTALL_DIR",
+        "<install-dir>/.env",
+    ):
+        assert phrase in deploy_readme, f"deploy/README.md missing: {phrase}"
 
 
 def test_restore_drill_and_deploy_docs_exist() -> None:
