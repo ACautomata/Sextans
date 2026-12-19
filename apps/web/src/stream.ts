@@ -169,6 +169,7 @@ function applyArtifactCreated(state: StreamState, event: SSEEvent): StreamState 
   const data = event.data;
   const artifactId = typeof data.artifact_id === "string" ? data.artifact_id : "";
   if (!artifactId) return state;
+  if (state.artifacts.some((item) => item.id === artifactId)) return state;
   const artifact: Artifact = {
     id: artifactId,
     tenant_id: typeof data.tenant_id === "string" ? data.tenant_id : "",
@@ -185,13 +186,7 @@ function applyArtifactCreated(state: StreamState, event: SSEEvent): StreamState 
     status: "pending_review",
     created_at: event.created_at,
   };
-  const exists = state.artifacts.some((item) => item.id === artifact.id);
-  return {
-    ...state,
-    artifacts: exists
-      ? state.artifacts.map((item) => (item.id === artifact.id ? artifact : item))
-      : [...state.artifacts, artifact],
-  };
+  return { ...state, artifacts: [...state.artifacts, artifact] };
 }
 
 function applySkillEvent(
