@@ -251,12 +251,38 @@ class RunOrchestrator:
             )
             return False
 
+    async def _existing_active_skills(
+        self, config: dict[str, Any]
+    ) -> list[str] | None:
+        snapshot = await self._graph.aget_state(config)
+        values = snapshot.values or {}
+        if "active_skills" not in values:
+            return None
+        return list(values["active_skills"])
+
+    async def _run_active_skills(
+        self, request: RuntimeRunRequest, config: dict[str, Any]
+    ) -> list[str]:
+        if request.active_skills:
+            return list(request.active_skills)
+        existing = await self._existing_active_skills(config)
+        if existing is not None:
+            return existing
+        return list(self._skills.default_for_stage(request.stage))
+
+    async def _handoff_active_skills(
+        self, event: HandoffConfirmedEvent, config: dict[str, Any]
+    ) -> list[str]:
+        existing = await self._existing_active_skills(config)
+        if existing is not None:
+            return existing
+        suggested = [skill for skill in event.suggested_skills if self._skills.get(skill)]
+        return suggested or list(self._skills.default_for_stage(event.stage))
+
     async def run(self, request: RuntimeRunRequest, run_id: str) -> None:
         session_id = request.session_id
         config = self._config(session_id)
-        active_skills = list(request.active_skills) or list(
-            self._skills.default_for_stage(request.stage)
-        )
+        active_skills = await self._run_active_skills(request, config)
         user_text = "".join(block.text for block in request.message.content)
         state: AgentState = {
             "messages": [HumanMessage(content=user_text)],
@@ -283,8 +309,7 @@ class RunOrchestrator:
         """Initialize a downstream thread from a handoff document and run its first turn."""
         session_id = UUID(event.to_session_id)
         config = self._config(session_id)
-        suggested = [skill for skill in event.suggested_skills if self._skills.get(skill)]
-        active_skills = suggested or list(self._skills.default_for_stage(event.stage))
+        active_skills = await self._handoff_active_skills(event, config)
         handoff_context: dict[str, Any] = {
             "handoff_id": event.handoff_id,
             "from_session_id": event.from_session_id,
