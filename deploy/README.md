@@ -19,6 +19,7 @@
 | --- | --- | --- | --- |
 | `web` | 80 | `127.0.0.1:8080` | nginx 统一入口（前端 + `/api` 反代） |
 | `control-plane` | 8000 | `127.0.0.1:8000` | Django 控制面（REST + SSE） |
+| `control-plane-celery-worker` | 无 | 内部 | Celery worker（审计留存清理、Outbox 补发） |
 | `agent-runtime` | 8001 | 内部 | FastAPI + LangGraph |
 | `compound-library` | 8002 | 内部 | 化合物库 MCP |
 | `molecule-properties` | 8003 | 内部 | 物性数据库 MCP（无状态） |
@@ -132,6 +133,8 @@ sudo ./deploy/offline/install.sh --package sextans-offline-0.1.0.tar.gz
 # 时间点恢复（PITR）
 ./deploy/backup/restore.sh --target-time "2026-12-19 08:30:00+00"
 ```
+
+`restore.sh` 在停止任何服务前先校验目标时间格式与 pgBackRest 备份（`restore_validation.py`）；随后停止全部应用服务（含 `control-plane-celery-worker`）、PostgreSQL 与 Redis，把 `pgdata` 与 Redis 数据快照到 `BACKUP_DIR/snapshots/<时间戳>`，执行 `pgbackrest --delta restore`，等待 PostgreSQL 就绪（有超时）后清空 Redis 中的过期 Streams/队列状态并恢复 MinIO，再重启全栈并等待健康检查。若恢复失败、PostgreSQL/Redis 未在超时内就绪、MinIO 恢复或健康检查失败，会从快照恢复 `pgdata` 与 Redis 并重启原栈。`backup.sh` 与 WAL 归档均以 `postgres` 用户运行 `pgbackrest`，避免备份仓库目录属主冲突。
 
 恢复演练步骤与验收标准见 [`deploy/backup/restore-drill.md`](backup/restore-drill.md)。不内置异地备份，客户可将 `BACKUP_DIR` 与 `pgbackrest-repo` 同步到指定存储。
 
