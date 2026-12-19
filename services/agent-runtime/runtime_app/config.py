@@ -3,8 +3,9 @@ from __future__ import annotations
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
+from psycopg.conninfo import make_conninfo
 from sextans_llm_provider import ProviderSettings
 
 
@@ -106,13 +107,11 @@ class Settings:
 
     def conninfo(self, schema: str) -> str:
         parsed = urlparse(self.database_url)
-        return " ".join(
-            [
-                f"host={parsed.hostname or 'localhost'}",
-                f"port={parsed.port or 5432}",
-                f"dbname={parsed.path.lstrip('/')}",
-                f"user={parsed.username or ''}",
-                f"password={parsed.password or ''}",
-                f"options='-c search_path={schema}'",
-            ]
+        return make_conninfo(
+            host=parsed.hostname or "localhost",
+            port=parsed.port or 5432,
+            dbname=unquote(parsed.path.lstrip("/")),
+            user=unquote(parsed.username or ""),
+            password=unquote(parsed.password or ""),
+            options=f"-c search_path={schema}",
         )

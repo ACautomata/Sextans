@@ -49,6 +49,10 @@ class SessionBusy(SessionError):
         super().__init__(f"session is {run_state}")
 
 
+class RuntimeRateLimited(SessionError):
+    """Raised when the agent runtime rejects a request due to capacity limits."""
+
+
 @dataclass(frozen=True)
 class Session:
     id: UUID

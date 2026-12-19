@@ -21,6 +21,7 @@ from application.identity.model import AccountLocked, InvalidCredentials
 from application.session.model import (
     InterruptNotPending,
     InvalidSessionInput,
+    RuntimeRateLimited,
     SessionBusy,
     SessionForbidden,
     SessionNotFound,
@@ -109,6 +110,10 @@ class ApiExceptionHandler:
         ):
             return ApiErrorResponse.build(
                 ErrorCode.INVALID_INPUT, str(exc), status.HTTP_400_BAD_REQUEST, request
+            )
+        if isinstance(exc, RuntimeRateLimited):
+            return ApiErrorResponse.build(
+                ErrorCode.RATE_LIMITED, str(exc), status.HTTP_429_TOO_MANY_REQUESTS, request
             )
         if isinstance(exc, RuntimeUnavailable):
             return ApiErrorResponse.build(

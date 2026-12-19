@@ -160,7 +160,10 @@ class SendMessage:
         try:
             run_id = self._runtime.start_run(run_request)
         except Exception:
-            self._sessions.release_run(session.tenant_id, session.id, datetime.now(UTC))
+            try:
+                self._sessions.delete_message(session.tenant_id, session.id, message.id)
+            finally:
+                self._sessions.release_run(session.tenant_id, session.id, datetime.now(UTC))
             raise
         self._sessions.set_active_run(session.tenant_id, session.id, run_id, datetime.now(UTC))
         if self._audit is not None:

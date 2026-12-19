@@ -1,10 +1,24 @@
 from __future__ import annotations
 
+import atexit
 import logging
+import threading
+from collections.abc import Callable
 
 import httpx
-from application.handoff.model import HandoffDraftUnavailable
-from application.session.model import InterruptNotPending
+from application.handoff.model import (
+    HandoffDraftUnavailable,
+    HandoffNotFound,
+    InvalidHandoffInput,
+)
+from application.session.model import (
+    InterruptNotPending,
+    InvalidSessionInput,
+    RuntimeRateLimited,
+    SessionBusy,
+    SessionForbidden,
+    SessionNotFound,
+)
 from django.conf import settings
 from sextans_common import InternalToken
 from sextans_contracts import (
@@ -25,9 +39,33 @@ class RuntimeUnavailable(Exception):
 
 
 class HttpAgentRuntimeGateway:
-    def __init__(self, base_url: str | None = None, secret: str | None = None) -> None:
+    _shared_client: httpx.Client | None = None
+    _client_lock = threading.Lock()
+
+    def __init__(
+        self,
+        base_url: str | None = None,
+        secret: str | None = None,
+        client: httpx.Client | None = None,
+    ) -> None:
         self._base_url = (base_url or settings.AGENT_RUNTIME_URL).rstrip("/")
         self._secret = secret or settings.INTERNAL_JWT_SECRET
+        self._client = client
+
+    @classmethod
+    def shared_client(cls) -> httpx.Client:
+        with cls._client_lock:
+            if cls._shared_client is None:
+                cls._shared_client = httpx.Client(timeout=10.0)
+            return cls._shared_client
+
+    @classmethod
+    def close_shared_client(cls) -> None:
+        with cls._client_lock:
+            client = cls._shared_client
+            cls._shared_client = None
+        if client is not None:
+            client.close()
 
     def start_run(self, request: RuntimeRunRequest) -> str:
         token = InternalToken.issue(
@@ -37,20 +75,20 @@ class HttpAgentRuntimeGateway:
             request_id=request.request_id,
             scope="runtime:run",
         )
-        url = f"{self._base_url}/internal/sessions/{request.session_id}/runs"
+        response = self._send(
+            f"{self._base_url}/internal/sessions/{request.session_id}/runs",
+            payload=request.model_dump(mode="json"),
+            headers={"Authorization": f"Bearer {token}", "X-Request-ID": request.request_id},
+            timeout=10.0,
+            invalid=InvalidSessionInput,
+            not_found=SessionNotFound,
+            conflict=lambda _detail: SessionBusy("running"),
+        )
         try:
-            response = httpx.post(
-                url,
-                json=request.model_dump(mode="json"),
-                headers={"Authorization": f"Bearer {token}", "X-Request-ID": request.request_id},
-                timeout=10.0,
-            )
-            response.raise_for_status()
             return RunAccepted.model_validate(response.json()).run_id
-        except (httpx.HTTPError, ValueError) as exc:
-            logger.warning("agent runtime start_run failed: %s", exc)
+        except ValueError as exc:
+            logger.warning("agent runtime start_run returned an invalid response: %s", exc)
             raise RuntimeUnavailable(str(exc)) from exc
-
 
     def resume(self, request: RuntimeResumeRequest, idempotency_key: str) -> str:
         token = InternalToken.issue(
@@ -60,26 +98,23 @@ class HttpAgentRuntimeGateway:
             request_id=request.request_id,
             scope="runtime:resume",
         )
-        url = f"{self._base_url}/internal/sessions/{request.session_id}/resumes"
+        response = self._send(
+            f"{self._base_url}/internal/sessions/{request.session_id}/resumes",
+            payload=request.model_dump(mode="json"),
+            headers={
+                "Authorization": f"Bearer {token}",
+                "X-Request-ID": request.request_id,
+                "Idempotency-Key": idempotency_key,
+            },
+            timeout=10.0,
+            invalid=InvalidSessionInput,
+            not_found=SessionNotFound,
+            conflict=InterruptNotPending,
+        )
         try:
-            response = httpx.post(
-                url,
-                json=request.model_dump(mode="json"),
-                headers={
-                    "Authorization": f"Bearer {token}",
-                    "X-Request-ID": request.request_id,
-                    "Idempotency-Key": idempotency_key,
-                },
-                timeout=10.0,
-            )
-            if response.status_code == 409:
-                raise InterruptNotPending(request.interrupt_id)
-            response.raise_for_status()
             return RunAccepted.model_validate(response.json()).run_id
-        except InterruptNotPending:
-            raise
-        except (httpx.HTTPError, ValueError) as exc:
-            logger.warning("agent runtime resume failed: %s", exc)
+        except ValueError as exc:
+            logger.warning("agent runtime resume returned an invalid response: %s", exc)
             raise RuntimeUnavailable(str(exc)) from exc
 
     def draft_handoff(self, request: HandoffDraftRequest) -> HandoffDraft:
@@ -90,22 +125,19 @@ class HttpAgentRuntimeGateway:
             request_id=request.request_id,
             scope="runtime:handoff_draft",
         )
-        url = f"{self._base_url}/internal/sessions/{request.session_id}/handoff-draft"
+        response = self._send(
+            f"{self._base_url}/internal/sessions/{request.session_id}/handoff-draft",
+            payload=request.model_dump(mode="json"),
+            headers={"Authorization": f"Bearer {token}", "X-Request-ID": request.request_id},
+            timeout=60.0,
+            invalid=InvalidHandoffInput,
+            not_found=HandoffNotFound,
+            conflict=HandoffDraftUnavailable,
+        )
         try:
-            response = httpx.post(
-                url,
-                json=request.model_dump(mode="json"),
-                headers={"Authorization": f"Bearer {token}", "X-Request-ID": request.request_id},
-                timeout=60.0,
-            )
-            if response.status_code == 409:
-                raise HandoffDraftUnavailable(response.text)
-            response.raise_for_status()
             return HandoffDraft.model_validate(response.json())
-        except HandoffDraftUnavailable:
-            raise
-        except (httpx.HTTPError, ValueError) as exc:
-            logger.warning("agent runtime draft_handoff failed: %s", exc)
+        except ValueError as exc:
+            logger.warning("agent runtime draft_handoff returned an invalid response: %s", exc)
             raise RuntimeUnavailable(str(exc)) from exc
 
     def cancel(self, request: RuntimeCancelRequest) -> bool:
@@ -116,16 +148,78 @@ class HttpAgentRuntimeGateway:
             request_id=request.request_id,
             scope="runtime:cancel",
         )
-        url = f"{self._base_url}/internal/sessions/{request.session_id}/cancel"
+        response = self._send(
+            f"{self._base_url}/internal/sessions/{request.session_id}/cancel",
+            payload=request.model_dump(mode="json"),
+            headers={"Authorization": f"Bearer {token}", "X-Request-ID": request.request_id},
+            timeout=10.0,
+            invalid=InvalidSessionInput,
+            not_found=SessionNotFound,
+            conflict=lambda _detail: SessionBusy("running"),
+        )
         try:
-            response = httpx.post(
-                url,
-                json=request.model_dump(mode="json"),
-                headers={"Authorization": f"Bearer {token}", "X-Request-ID": request.request_id},
-                timeout=10.0,
-            )
-            response.raise_for_status()
             return RunCancelled.model_validate(response.json()).cancelled
-        except (httpx.HTTPError, ValueError) as exc:
-            logger.warning("agent runtime cancel failed: %s", exc)
+        except ValueError as exc:
+            logger.warning("agent runtime cancel returned an invalid response: %s", exc)
             raise RuntimeUnavailable(str(exc)) from exc
+
+    def _send(
+        self,
+        url: str,
+        *,
+        payload: dict,
+        headers: dict[str, str],
+        timeout: float,
+        invalid: type[Exception],
+        not_found: type[Exception],
+        conflict: Callable[[str], Exception],
+    ) -> httpx.Response:
+        client = self._client if self._client is not None else self.shared_client()
+        try:
+            response = client.post(url, json=payload, headers=headers, timeout=timeout)
+        except httpx.HTTPError as exc:
+            logger.warning("agent runtime request failed: %s", exc)
+            raise RuntimeUnavailable(str(exc)) from exc
+        if response.status_code >= 500:
+            logger.warning("agent runtime returned %s", response.status_code)
+            raise RuntimeUnavailable(f"agent runtime returned {response.status_code}")
+        if response.status_code >= 400:
+            raise self._client_error(
+                response, invalid=invalid, not_found=not_found, conflict=conflict
+            )
+        return response
+
+    def _client_error(
+        self,
+        response: httpx.Response,
+        *,
+        invalid: type[Exception],
+        not_found: type[Exception],
+        conflict: Callable[[str], Exception],
+    ) -> Exception:
+        detail = self._detail(response)
+        status_code = response.status_code
+        if status_code in (400, 422):
+            return invalid(detail)
+        if status_code in (401, 403):
+            return SessionForbidden(detail)
+        if status_code == 404:
+            return not_found(detail)
+        if status_code == 409:
+            return conflict(detail)
+        if status_code == 429:
+            return RuntimeRateLimited(detail)
+        return invalid(detail)
+
+    @staticmethod
+    def _detail(response: httpx.Response) -> str:
+        try:
+            payload = response.json()
+        except ValueError:
+            return response.text
+        if isinstance(payload, dict) and isinstance(payload.get("detail"), str):
+            return payload["detail"]
+        return response.text
+
+
+atexit.register(HttpAgentRuntimeGateway.close_shared_client)

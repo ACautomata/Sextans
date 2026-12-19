@@ -129,9 +129,15 @@ def test_resume_interrupt_maps_not_pending_to_conflict() -> None:
 def test_runtime_gateway_resume_sends_idempotency_key_and_scope() -> None:
     captured: dict = {}
 
-    def fake_post(url, json=None, headers=None, timeout=None):
-        captured.update({"url": url, "json": json, "headers": headers})
-        return httpx.Response(202, json={"run_id": "run-5"}, request=httpx.Request("POST", url))
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.update(
+            {
+                "url": str(request.url),
+                "json": json.loads(request.content),
+                "headers": request.headers,
+            }
+        )
+        return httpx.Response(202, json={"run_id": "run-5"})
 
     request = RuntimeResumeRequest(
         session_id=SESSION_ID,
@@ -142,10 +148,9 @@ def test_runtime_gateway_resume_sends_idempotency_key_and_scope() -> None:
         response={"action": "confirm"},
         request_id="req-1",
     )
-    with patch("adapter.runtime.client.httpx.post", side_effect=fake_post):
-        run_id = HttpAgentRuntimeGateway(base_url="http://runtime", secret="s" * 32).resume(
-            request, "idem-1"
-        )
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    gateway = HttpAgentRuntimeGateway(base_url="http://runtime", secret="s" * 32, client=client)
+    run_id = gateway.resume(request, "idem-1")
     assert run_id == "run-5"
     assert captured["url"] == f"http://runtime/internal/sessions/{SESSION_ID}/resumes"
     assert captured["headers"]["Idempotency-Key"] == "idem-1"
@@ -166,20 +171,21 @@ def test_runtime_gateway_resume_maps_conflict_and_unavailable() -> None:
         response={"action": "confirm"},
         request_id="req-1",
     )
-    conflict = httpx.Response(
-        409, json={"detail": "interrupt not pending"}, request=httpx.Request("POST", "http://x")
+    conflict_client = httpx.Client(
+        transport=httpx.MockTransport(
+            lambda _request: httpx.Response(409, json={"detail": "interrupt not pending"})
+        )
     )
-    with (
-        patch("adapter.runtime.client.httpx.post", return_value=conflict),
-        pytest.raises(InterruptNotPending),
-    ):
-        HttpAgentRuntimeGateway(base_url="http://runtime", secret="s" * 32).resume(
-            request, "idem-1"
-        )
-    with (
-        patch("adapter.runtime.client.httpx.post", side_effect=httpx.ConnectError("down")),
-        pytest.raises(RuntimeUnavailable),
-    ):
-        HttpAgentRuntimeGateway(base_url="http://runtime", secret="s" * 32).resume(
-            request, "idem-1"
-        )
+    with pytest.raises(InterruptNotPending):
+        HttpAgentRuntimeGateway(
+            base_url="http://runtime", secret="s" * 32, client=conflict_client
+        ).resume(request, "idem-1")
+
+    def offline(_request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("down", request=_request)
+
+    offline_client = httpx.Client(transport=httpx.MockTransport(offline))
+    with pytest.raises(RuntimeUnavailable):
+        HttpAgentRuntimeGateway(
+            base_url="http://runtime", secret="s" * 32, client=offline_client
+        ).resume(request, "idem-1")
