@@ -18,6 +18,7 @@ class Session(models.Model):
     review_mode = models.TextField(default="auto")
     run_state = models.TextField(default="idle")
     active_run_id = models.TextField(null=True, blank=True)
+    run_claimed_at = models.DateTimeField(null=True, blank=True)
     last_event_id = models.TextField(null=True, blank=True)
     depth = models.SmallIntegerField(default=0)
     created_at = models.DateTimeField()

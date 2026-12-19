@@ -8,7 +8,7 @@ from application.identity.model import Tenant, User
 from application.session.model import Message, Session, SessionBusy, ToolCall
 from django.contrib.auth.hashers import check_password
 from django.db import IntegrityError, connections, transaction
-from django.db.models import Max
+from django.db.models import Max, Q
 from django.db.models.functions import Lower
 
 from adapter.db.identity.models import Tenant as TenantRow
@@ -141,6 +141,7 @@ class DjangoSessionRepository:
             run_state=row.run_state,
             active_run_id=row.active_run_id,
             last_event_id=row.last_event_id,
+            run_claimed_at=row.run_claimed_at,
             read_only=read_only,
         )
 
@@ -208,6 +209,7 @@ class DjangoSessionRepository:
             review_mode=session.review_mode,
             run_state=session.run_state,
             active_run_id=session.active_run_id,
+            run_claimed_at=session.run_claimed_at,
             last_event_id=session.last_event_id,
             depth=session.depth,
             created_at=session.created_at,
@@ -310,18 +312,24 @@ class DjangoSessionRepository:
         session_id: UUID,
         now: datetime,
         from_states: tuple[str, ...] = ("idle",),
+        stale_before: datetime | None = None,
     ) -> Session:
         with transaction.atomic(using="session"):
-            updated = (
-                SessionRow.objects.using("session")
-                .filter(tenant_id=tenant_id, id=session_id, run_state__in=from_states)
-                .update(run_state="running", updated_at=now)
+            sessions = SessionRow.objects.using("session").filter(
+                tenant_id=tenant_id, id=session_id
             )
-            row = (
-                SessionRow.objects.using("session")
-                .filter(tenant_id=tenant_id, id=session_id)
-                .first()
+            claimable = Q(run_state__in=from_states)
+            if stale_before is not None:
+                claimable |= Q(run_state="running") & (
+                    Q(run_claimed_at__isnull=True) | Q(run_claimed_at__lt=stale_before)
+                )
+            updated = sessions.filter(claimable).update(
+                run_state="running",
+                active_run_id=None,
+                run_claimed_at=now,
+                updated_at=now,
             )
+            row = sessions.first()
             if row is None:
                 raise SessionBusy("missing")
             if not updated:
@@ -332,22 +340,26 @@ class DjangoSessionRepository:
         self, tenant_id: UUID, session_id: UUID, run_id: str, now: datetime
     ) -> Session:
         SessionRow.objects.using("session").filter(
-            tenant_id=tenant_id, id=session_id
-        ).update(active_run_id=run_id, updated_at=now)
+            tenant_id=tenant_id, id=session_id, run_state="running"
+        ).update(active_run_id=run_id, run_claimed_at=now, updated_at=now)
         row = SessionRow.objects.using("session").get(tenant_id=tenant_id, id=session_id)
         return self._session_from_row(row)
 
     def release_run(self, tenant_id: UUID, session_id: UUID, now: datetime) -> Session:
         SessionRow.objects.using("session").filter(
             tenant_id=tenant_id, id=session_id
-        ).update(run_state="idle", active_run_id=None, updated_at=now)
+        ).update(run_state="idle", active_run_id=None, run_claimed_at=None, updated_at=now)
         row = SessionRow.objects.using("session").get(tenant_id=tenant_id, id=session_id)
         return self._session_from_row(row)
 
     def set_run_state(
         self, tenant_id: UUID, session_id: UUID, run_state: str, now: datetime
     ) -> Session | None:
-        updates: dict = {"run_state": run_state, "updated_at": now}
+        updates: dict = {
+            "run_state": run_state,
+            "run_claimed_at": now if run_state == "running" else None,
+            "updated_at": now,
+        }
         if run_state == "idle":
             updates["active_run_id"] = None
         SessionRow.objects.using("session").filter(
