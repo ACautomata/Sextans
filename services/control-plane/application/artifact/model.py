@@ -37,6 +37,10 @@ class ExportNotFound(ArtifactError):
     """Raised when an artifact has not been exported in the requested format."""
 
 
+class StorageUnavailable(ArtifactError):
+    """Raised when the artifact object store cannot be reached or fails."""
+
+
 @dataclass(frozen=True)
 class Artifact:
     id: UUID

@@ -21,6 +21,7 @@ from application.session.model import Session
 from django.contrib.auth.hashers import make_password
 from django.test import Client
 from docx import Document
+from minio.error import S3Error
 from sextans_contracts import HandoffDraft
 
 COMPONENTS = [
@@ -99,6 +100,37 @@ class FakeArtifactStore:
 
     def content_type(self, key: str) -> str:
         return self.objects[key][1]
+
+
+class UnavailableMinioClient:
+    def bucket_exists(self, bucket: str) -> bool:
+        raise ConnectionError("minio unavailable")
+
+    def make_bucket(self, bucket: str) -> None:
+        raise ConnectionError("minio unavailable")
+
+    def put_object(self, *args, **kwargs):
+        raise ConnectionError("minio unavailable")
+
+    def stat_object(self, bucket: str, key: str):
+        raise ConnectionError("minio unavailable")
+
+    def get_object(self, bucket: str, key: str):
+        raise ConnectionError("minio unavailable")
+
+
+class MissingObjectMinioClient:
+    def stat_object(self, bucket: str, key: str):
+        raise S3Error(
+            response=None,
+            code="NoSuchKey",
+            message="Object does not exist",
+            resource=f"/{bucket}/{key}",
+            request_id="req-1",
+            host_id="host-1",
+            bucket_name=bucket,
+            object_name=key,
+        )
 
 
 def create_tenant() -> TenantRow:
@@ -328,6 +360,43 @@ def test_download_before_export_returns_404_and_invalid_format_returns_400() -> 
         bad_download = client.get(f"{base}/export/xlsx")
         assert bad_download.status_code == 400
         assert store.objects == {}
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_storage_outage_returns_503_instead_of_404() -> None:
+    tenant = create_tenant()
+    member = create_user("member", tenant)
+    session = create_session_row(member)
+    artifact = seed_plan_artifact(session)
+    client = Client()
+    login_client(client, member)
+    base = f"/api/sessions/{session.id}/artifacts/{artifact.id}"
+
+    with patch("adapter.storage.minio.Minio") as minio_cls:
+        minio_cls.return_value = UnavailableMinioClient()
+        download = client.get(f"{base}/export/docx")
+        assert download.status_code == 503, download.content
+        assert download.json()["code"] == "UPSTREAM_UNAVAILABLE"
+        export = post_json(client, f"{base}/export", {"format": "docx"})
+        assert export.status_code == 503, export.content
+        assert export.json()["code"] == "UPSTREAM_UNAVAILABLE"
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_download_returns_404_when_export_object_is_missing() -> None:
+    tenant = create_tenant()
+    member = create_user("member", tenant)
+    session = create_session_row(member)
+    artifact = seed_plan_artifact(session)
+    client = Client()
+    login_client(client, member)
+    base = f"/api/sessions/{session.id}/artifacts/{artifact.id}"
+
+    with patch("adapter.storage.minio.Minio") as minio_cls:
+        minio_cls.return_value = MissingObjectMinioClient()
+        response = client.get(f"{base}/export/docx")
+    assert response.status_code == 404, response.content
+    assert response.json()["code"] == "NOT_FOUND"
 
 
 @pytest.mark.django_db(databases=["default", "session"])

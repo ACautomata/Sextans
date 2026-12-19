@@ -6,6 +6,7 @@ from application.artifact.model import (
     ArtifactNotFound,
     ExportNotFound,
     InvalidArtifactInput,
+    StorageUnavailable,
     UnsupportedArtifactType,
 )
 from application.audit.model import AuditForbidden
@@ -82,6 +83,13 @@ class ApiExceptionHandler:
         if isinstance(exc, ExportNotFound):
             return ApiErrorResponse.build(
                 ErrorCode.NOT_FOUND, "artifact export not found", status.HTTP_404_NOT_FOUND, request
+            )
+        if isinstance(exc, StorageUnavailable):
+            return ApiErrorResponse.build(
+                ErrorCode.UPSTREAM_UNAVAILABLE,
+                "artifact storage unavailable",
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                request,
             )
         if isinstance(exc, HandoffNotFound):
             return ApiErrorResponse.build(
