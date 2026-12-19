@@ -218,6 +218,28 @@ def test_runtime_failure_releases_run_lock_and_leaves_no_orphan_message() -> Non
     ]
 
 
+def test_session_title_and_message_content_respect_configured_limits() -> None:
+    repo = InMemorySessions()
+    user = make_user()
+    with pytest.raises(InvalidSessionInput):
+        CreateSession(repo, max_title_length=5).execute(user, title="123456")
+    session = CreateSession(repo, max_title_length=5).execute(user, title="12345")
+    assert session.title == "12345"
+
+    limited = SendMessage(repo, FakeRuntime(), max_message_length=5)
+    with pytest.raises(InvalidSessionInput):
+        limited.execute(user, session.id, "123456", "req-1")
+    with pytest.raises(InvalidSessionInput):
+        limited.execute(
+            user,
+            session.id,
+            [{"type": "text", "text": "123"}, {"type": "text", "text": "456"}],
+            "req-1",
+        )
+    message, _ = limited.execute(user, session.id, "12345", "req-1")
+    assert message.seq == 1
+
+
 def test_interrupted_session_rejects_new_message_until_resolved() -> None:
     repo = InMemorySessions()
     user = make_user()

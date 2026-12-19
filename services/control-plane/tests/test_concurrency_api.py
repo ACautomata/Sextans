@@ -17,7 +17,7 @@ from adapter.events.consumer import EventConsumer
 from adapter.runtime.client import HttpAgentRuntimeGateway, RuntimeUnavailable
 from application.session.model import RuntimeRateLimited, Session, SessionBusy
 from django.contrib.auth.hashers import make_password
-from django.test import Client
+from django.test import Client, override_settings
 from sextans_contracts import RuntimeCancelRequest, SSEEvent, SSEEventType
 
 TENANT_ID = UUID("0190f000-0000-7000-8000-000000000001")
@@ -425,3 +425,83 @@ def test_runtime_gateway_cancel_sends_scope_and_maps_errors() -> None:
         HttpAgentRuntimeGateway(
             base_url="http://runtime", secret="s" * 32, client=offline_client
         ).cancel(request)
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_session_title_over_limit_returns_400_envelope() -> None:
+    member = create_user("member")
+    client = Client()
+    login_client(client, member)
+    response = post_json(
+        client,
+        "/api/sessions",
+        {"stage": "molecule", "title": "x" * 201},
+        HTTP_X_REQUEST_ID="req-title",
+    )
+    assert response.status_code == 400
+    payload = response.json()
+    assert payload["code"] == "INVALID_INPUT"
+    assert payload["request_id"] == "req-title"
+    assert SessionRow.objects.using("session").count() == 0
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_message_content_over_limit_returns_400_envelope() -> None:
+    member = create_user("member")
+    session = create_session_row(member)
+    client = Client()
+    login_client(client, member)
+    with patch("adapter.web.views.HttpAgentRuntimeGateway") as gateway:
+        response = post_json(
+            client,
+            f"/api/sessions/{session.id}/messages",
+            {"content": "x" * 10001},
+            HTTP_X_REQUEST_ID="req-msg",
+        )
+    assert response.status_code == 400
+    payload = response.json()
+    assert payload["code"] == "INVALID_INPUT"
+    assert payload["request_id"] == "req-msg"
+    gateway.return_value.start_run.assert_not_called()
+    assert MessageRow.objects.using("session").filter(session_id=session.id).count() == 0
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+@override_settings(MAX_SESSION_TITLE_LENGTH=5, MAX_MESSAGE_CONTENT_LENGTH=5)
+def test_length_limits_follow_settings() -> None:
+    member = create_user("member")
+    client = Client()
+    login_client(client, member)
+
+    too_long_title = post_json(
+        client, "/api/sessions", {"stage": "molecule", "title": "123456"}
+    )
+    assert too_long_title.status_code == 400
+    assert too_long_title.json()["code"] == "INVALID_INPUT"
+
+    created = post_json(
+        client, "/api/sessions", {"stage": "molecule", "title": "12345"}
+    )
+    assert created.status_code == 201
+    session_id = created.json()["session"]["id"]
+
+    with patch("adapter.web.views.HttpAgentRuntimeGateway") as gateway:
+        gateway.return_value.start_run.return_value = "run-1"
+        too_long = post_json(
+            client, f"/api/sessions/{session_id}/messages", {"content": "123456"}
+        )
+        assert too_long.status_code == 400
+        assert too_long.json()["code"] == "INVALID_INPUT"
+
+        blocks_too_long = post_json(
+            client,
+            f"/api/sessions/{session_id}/messages",
+            {"content": [{"type": "text", "text": "123"}, {"type": "text", "text": "456"}]},
+        )
+        assert blocks_too_long.status_code == 400
+
+        accepted = post_json(
+            client, f"/api/sessions/{session_id}/messages", {"content": "12345"}
+        )
+        assert accepted.status_code == 202
+        assert gateway.return_value.start_run.call_count == 1

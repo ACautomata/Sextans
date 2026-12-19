@@ -18,6 +18,8 @@ TOOL_CALL_STATUSES = ("pending", "success", "error", "timeout")
 REVIEW_RESULTS = ("allow", "escalate", "deny")
 EVENT_CURSOR_TAIL = "$"
 EVENT_CURSOR_ENTRY_ID = re.compile(r"^\d{1,20}-\d{1,20}$")
+DEFAULT_MAX_SESSION_TITLE_LENGTH = 200
+DEFAULT_MAX_MESSAGE_CONTENT_LENGTH = 10000
 
 
 class SessionError(Exception):
@@ -104,10 +106,13 @@ class Session:
         stage: str,
         title: str | None,
         now: datetime,
+        max_title_length: int = DEFAULT_MAX_SESSION_TITLE_LENGTH,
     ) -> Session:
         if stage not in STAGES:
             raise InvalidSessionInput(f"unknown stage: {stage}")
         clean_title = (title or "").strip() or "新会话"
+        if len(clean_title) > max_title_length:
+            raise InvalidSessionInput(f"title exceeds {max_title_length} characters")
         return cls(
             id=Uuid7.new(),
             tenant_id=tenant_id,
@@ -130,13 +135,14 @@ class Session:
         stage: str,
         title: str | None,
         now: datetime,
+        max_title_length: int = DEFAULT_MAX_SESSION_TITLE_LENGTH,
     ) -> Session:
         if stage not in STAGES:
             raise InvalidSessionInput(f"unknown stage: {stage}")
         depth = parent.depth + 1
         if depth > 3:
             raise InvalidSessionInput("maximum handoff depth exceeded")
-        clean_title = (title or "").strip() or "新会话"
+        clean_title = ((title or "").strip() or "新会话")[:max_title_length]
         return cls(
             id=Uuid7.new(),
             tenant_id=parent.tenant_id,
@@ -194,7 +200,9 @@ class Message:
 
 
     @staticmethod
-    def normalize_content(raw: str | list[dict]) -> list[dict]:
+    def normalize_content(
+        raw: str | list[dict], *, max_text_length: int | None = None
+    ) -> list[dict]:
         """Accept plain text or structured content blocks and validate them."""
         if isinstance(raw, str):
             blocks = [{"type": "text", "text": raw}]
@@ -212,6 +220,10 @@ class Message:
             if not isinstance(text, str) or not text.strip():
                 raise InvalidSessionInput("text block cannot be empty")
             normalized.append({"type": "text", "text": text})
+        if max_text_length is not None:
+            total = sum(len(block["text"]) for block in normalized)
+            if total > max_text_length:
+                raise InvalidSessionInput(f"content exceeds {max_text_length} characters")
         return normalized
 
     @staticmethod
