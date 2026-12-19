@@ -10,9 +10,10 @@ from adapter.db.identity.models import Tenant as TenantRow
 from adapter.db.identity.models import User as UserRow
 from adapter.db.repositories import DjangoSessionRepository
 from adapter.web.health import ReadinessProbe
-from adapter.web.metrics import ControlPlaneMetrics
+from adapter.web.metrics import ControlPlaneMetrics, MetricsMiddleware
 from adapter.web.middleware import RequestIDMiddleware
 from application.session.model import Session
+from django.conf import settings
 from django.contrib.auth.hashers import make_password
 from django.http import HttpResponse
 from django.test import Client, RequestFactory
@@ -96,7 +97,6 @@ def test_metrics_endpoint_records_http_requests_and_errors() -> None:
 
 
 def test_metrics_endpoint_counts_500_as_error() -> None:
-    from adapter.web.metrics import MetricsMiddleware
 
     factory = RequestFactory()
     middleware = MetricsMiddleware(lambda _request: HttpResponse("boom", status=500))
@@ -169,7 +169,6 @@ def test_request_id_middleware_binds_log_context() -> None:
 
 
 def test_control_plane_logging_uses_json_formatter_with_redaction() -> None:
-    from django.conf import settings
 
     assert settings.LOGGING["formatters"]["json"]["()"] == "sextans_common.JsonLogFormatter"
     assert settings.LOGGING["filters"]["redact"]["()"] == "sextans_common.RedactingFilter"
@@ -177,7 +176,6 @@ def test_control_plane_logging_uses_json_formatter_with_redaction() -> None:
 
 
 def test_metrics_middleware_uses_resolved_route_template() -> None:
-    from adapter.web.metrics import MetricsMiddleware
 
     factory = RequestFactory()
 

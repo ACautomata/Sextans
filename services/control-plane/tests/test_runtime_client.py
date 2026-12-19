@@ -4,6 +4,7 @@ from uuid import UUID, uuid4
 
 import httpx
 import pytest
+from adapter.runtime import client as client_module
 from adapter.runtime.client import (
     HttpAgentRuntimeGateway,
     RuntimeUnavailable,
@@ -17,7 +18,13 @@ from application.session.model import (
     SessionForbidden,
     SessionNotFound,
 )
-from sextans_contracts import RuntimeMessage, RuntimeRunRequest
+from sextans_contracts import (
+    HandoffDraftRequest,
+    RuntimeCancelRequest,
+    RuntimeMessage,
+    RuntimeResumeRequest,
+    RuntimeRunRequest,
+)
 
 TENANT_ID = UUID("0190f000-0000-7000-8000-000000000001")
 SESSION_ID = UUID("0190f000-0000-7000-8000-000000000002")
@@ -108,8 +115,6 @@ def test_start_run_maps_server_and_network_errors_to_unavailable() -> None:
 
 
 def test_resume_maps_client_errors_to_domain_errors() -> None:
-    from sextans_contracts import RuntimeResumeRequest
-
     request = RuntimeResumeRequest(
         session_id=SESSION_ID,
         tenant_id=TENANT_ID,
@@ -133,8 +138,6 @@ def test_resume_maps_client_errors_to_domain_errors() -> None:
 
 
 def test_draft_handoff_maps_client_errors_to_handoff_domain_errors() -> None:
-    from sextans_contracts import HandoffDraftRequest
-
     request = HandoffDraftRequest(
         session_id=str(SESSION_ID),
         tenant_id=str(TENANT_ID),
@@ -157,8 +160,6 @@ def test_draft_handoff_maps_client_errors_to_handoff_domain_errors() -> None:
 
 
 def test_cancel_maps_client_errors_to_domain_errors() -> None:
-    from sextans_contracts import RuntimeCancelRequest
-
     request = RuntimeCancelRequest(
         session_id=SESSION_ID,
         tenant_id=TENANT_ID,
@@ -184,8 +185,6 @@ def test_cancel_maps_client_errors_to_domain_errors() -> None:
 
 
 def test_gateway_reuses_shared_http_client_and_releases_it_on_shutdown(monkeypatch) -> None:
-    from adapter.runtime import client as client_module
-
     created: list = []
 
     class FakeClient:

@@ -3,14 +3,16 @@ from __future__ import annotations
 import asyncio
 import json
 from datetime import UTC, datetime
+from unittest.mock import patch
 from uuid import UUID, uuid4
 
 import pytest
+import redis.asyncio as aioredis
 from adapter.db.identity.models import Tenant as TenantRow
 from adapter.db.identity.models import User as UserRow
 from adapter.db.repositories import DjangoSessionRepository
 from adapter.events.redis_stream import RedisEventStreamReader
-from application.session.model import Session
+from application.session.model import InvalidSessionInput, Session
 from django.conf import settings
 from django.contrib.auth.hashers import make_password
 from django.test import Client
@@ -58,7 +60,6 @@ def make_event(event_id: str, delta: str) -> SSEEvent:
 
 
 async def test_redis_reader_replays_events_after_last_event_id() -> None:
-    import redis.asyncio as aioredis
 
     client = aioredis.from_url(settings.REDIS_URL, decode_responses=True)
     session_id = uuid4()
@@ -89,7 +90,6 @@ async def test_redis_reader_replays_events_after_last_event_id() -> None:
 
 
 async def test_redis_reader_tails_new_events_after_dollar_cursor() -> None:
-    import redis.asyncio as aioredis
 
     client = aioredis.from_url(settings.REDIS_URL, decode_responses=True)
     session_id = uuid4()
@@ -140,7 +140,6 @@ def test_sse_endpoint_replays_from_last_event_id_header() -> None:
     login_client(client, user)
     reader = FakeEventReader()
 
-    from unittest.mock import patch
 
     with patch("adapter.web.views.RedisEventStreamReader", return_value=reader):
         response = client.get(
@@ -165,7 +164,6 @@ def test_sse_endpoint_accepts_after_query_and_defaults_to_dollar() -> None:
     session = create_session_row(user)
     client = Client()
     login_client(client, user)
-    from unittest.mock import patch
 
     reader = FakeEventReader()
     with patch("adapter.web.views.RedisEventStreamReader", return_value=reader):
@@ -202,7 +200,6 @@ def test_sse_endpoint_rejects_invalid_cursor_with_400_envelope(
     client = Client()
     login_client(client, user)
 
-    from unittest.mock import patch
 
     with patch("adapter.web.views.RedisEventStreamReader", return_value=ExplodingEventReader()):
         response = client.get(f"/api/sessions/{session.id}/events{path_suffix}", **headers)
@@ -215,9 +212,7 @@ def test_sse_endpoint_rejects_invalid_cursor_with_400_envelope(
 
 
 async def test_redis_reader_rejects_invalid_cursor_without_connecting() -> None:
-    from unittest.mock import patch
 
-    from application.session.model import InvalidSessionInput
 
     def fail_from_url(*args, **kwargs):
         raise AssertionError("redis must not be contacted for an invalid cursor")
@@ -245,7 +240,6 @@ class HangingRedisClient:
 
 
 async def test_redis_reader_closes_client_when_consumer_cancels() -> None:
-    from unittest.mock import patch
 
     fake = HangingRedisClient()
     reader = RedisEventStreamReader()
@@ -275,7 +269,6 @@ class OneEntryRedisClient:
 
 
 async def test_redis_reader_closes_client_when_stream_is_closed() -> None:
-    from unittest.mock import patch
 
     fake = OneEntryRedisClient()
     reader = RedisEventStreamReader()
@@ -312,7 +305,6 @@ def test_sse_endpoint_closes_reader_stream_when_client_disconnects() -> None:
     client = Client()
     login_client(client, user)
     reader = BlockingEventReader()
-    from unittest.mock import patch
 
     with patch("adapter.web.views.RedisEventStreamReader", return_value=reader):
         response = client.get(f"/api/sessions/{session.id}/events")
@@ -335,7 +327,6 @@ def test_sse_endpoint_closes_reader_stream_when_client_disconnects() -> None:
 
 @pytest.mark.django_db(databases=["default", "session"])
 def test_sse_id_round_trips_as_resume_cursor_and_payload_keeps_domain_event_id() -> None:
-    import redis.asyncio as aioredis
 
     user = create_user()
     session = create_session_row(user)

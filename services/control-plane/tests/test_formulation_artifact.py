@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 from typing import Any
+from unittest.mock import patch
 from uuid import UUID, uuid4
 
 import pytest
@@ -18,7 +19,7 @@ from application.artifact.use_case import RecordArtifact
 from application.session.model import Session
 from django.contrib.auth.hashers import make_password
 from django.test import Client
-from sextans_contracts import SSEEvent, SSEEventType
+from sextans_contracts import HandoffDraft, SSEEvent, SSEEventType
 
 
 class FakeRedis:
@@ -278,9 +279,7 @@ def test_formulation_artifact_is_read_only_for_downstream_material_session() -> 
     client = Client()
     login_client(client, member)
 
-    from unittest.mock import patch
 
-    from sextans_contracts import HandoffDraft
 
     draft = HandoffDraft(
         from_stage="formulation",

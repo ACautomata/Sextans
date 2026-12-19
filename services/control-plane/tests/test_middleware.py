@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import UTC, datetime
 from unittest.mock import patch
@@ -8,17 +9,24 @@ from uuid import uuid4
 import pytest
 from adapter.db.identity.models import Tenant as TenantRow
 from adapter.db.identity.models import User as UserRow
+from adapter.db.repositories import DjangoSessionRepository
 from adapter.db.session.models import AuditLog as AuditLogRow
 from adapter.web.middleware import (
     ExceptionLoggingMiddleware,
+    RateLimitMiddleware,
     RequestIDMiddleware,
     ResponseBufferingMiddleware,
+    SessionAuthMiddleware,
     TenantMiddleware,
 )
 from application.identity.model import User
+from application.session.model import Session
+from config.settings import ProxySSLConfig
 from django.conf import settings
+from django.contrib.auth.hashers import make_password
 from django.http import HttpResponse, StreamingHttpResponse
-from django.test import Client, RequestFactory
+from django.test import Client, RequestFactory, override_settings
+from sextans_common import LogContext
 from sextans_contracts import SSEEvent, SSEEventType
 
 
@@ -71,8 +79,6 @@ def test_request_id_is_propagated_and_generated() -> None:
 
 
 def test_tenant_middleware_parses_requested_tenant_without_trusting_it() -> None:
-    from sextans_common import LogContext
-
     factory = RequestFactory()
     captured = {}
 
@@ -99,9 +105,6 @@ def test_tenant_middleware_parses_requested_tenant_without_trusting_it() -> None
 
 @pytest.mark.django_db(databases=["default", "session"])
 def test_session_auth_middleware_is_single_owner_of_tenant_context() -> None:
-    from adapter.web.middleware import SessionAuthMiddleware
-    from sextans_common import LogContext
-
     user = create_user()
     factory = RequestFactory()
 
@@ -142,8 +145,6 @@ def test_illegal_request_id_header_is_replaced() -> None:
 
 
 def test_illegal_request_id_is_not_bound_to_log_context() -> None:
-    from sextans_common import LogContext
-
     factory = RequestFactory()
     captured = {}
 
@@ -220,8 +221,6 @@ def test_viewer_write_is_denied_by_authorization_layer_and_audited() -> None:
 
 @pytest.mark.django_db(databases=["default", "session"])
 def test_audit_middleware_flushes_login_with_request_metadata() -> None:
-    from django.contrib.auth.hashers import make_password
-
     tenant = TenantRow.objects.using("default").create(name="demo", slug=f"demo-{uuid4().hex[:8]}")
     user = UserRow.objects.using("default").create(
         tenant=tenant,
@@ -300,8 +299,6 @@ def test_response_buffering_middleware_skips_streaming_responses() -> None:
 
 @pytest.mark.django_db(databases=["default", "session"])
 def test_sse_endpoint_skips_buffering_and_sets_no_accel_buffering() -> None:
-    from application.session.model import Session
-
     user = create_user()
     session = Session.create(
         tenant_id=user.tenant_id,
@@ -310,8 +307,6 @@ def test_sse_endpoint_skips_buffering_and_sets_no_accel_buffering() -> None:
         title="sse",
         now=datetime.now(UTC),
     )
-    from adapter.db.repositories import DjangoSessionRepository
-
     DjangoSessionRepository().add(session)
     client = Client()
     login_client(client, user)
@@ -342,8 +337,6 @@ def test_sse_endpoint_skips_buffering_and_sets_no_accel_buffering() -> None:
             chunks.append(chunk)
         return b"".join(chunks).decode()
 
-    import asyncio
-
     body = asyncio.run(collect())
     assert "data: " in body
     assert "message.delta" in body
@@ -351,8 +344,6 @@ def test_sse_endpoint_skips_buffering_and_sets_no_accel_buffering() -> None:
 
 @pytest.mark.django_db(databases=["default", "session"])
 def test_authorization_runs_before_rate_limit_for_forbidden_writes() -> None:
-    from adapter.web.middleware import RateLimitMiddleware
-
     viewer = create_user(role="viewer")
     client = Client()
     login_client(client, viewer)
@@ -376,8 +367,6 @@ def test_authorization_runs_before_rate_limit_for_forbidden_writes() -> None:
 
 @pytest.mark.django_db(databases=["default", "session"])
 def test_authorization_runs_before_rate_limit_for_unauthenticated_requests() -> None:
-    from adapter.web.middleware import RateLimitMiddleware
-
     calls: list[str] = []
 
     class RecordingLimiter:
@@ -393,8 +382,6 @@ def test_authorization_runs_before_rate_limit_for_unauthenticated_requests() -> 
 
 @pytest.mark.django_db(databases=["default", "session"])
 def test_authorized_request_still_reaches_rate_limit_and_view() -> None:
-    from adapter.web.middleware import RateLimitMiddleware
-
     member = create_user(role="member")
     client = Client()
     login_client(client, member)
@@ -421,7 +408,6 @@ def test_authorized_request_still_reaches_rate_limit_and_view() -> None:
 
 
 def test_proxy_ssl_header_is_driven_by_environment() -> None:
-    from config.settings import ProxySSLConfig
 
     assert ProxySSLConfig.from_env({}) is None
     assert ProxySSLConfig.from_env({"SECURE_PROXY_SSL_HEADER": "  "}) is None
@@ -435,9 +421,6 @@ def test_proxy_ssl_header_is_driven_by_environment() -> None:
 
 
 def test_x_forwarded_proto_https_is_recognized_when_proxy_header_enabled() -> None:
-    from config.settings import ProxySSLConfig
-    from django.test import override_settings
-
     header = ProxySSLConfig.from_env({"SECURE_PROXY_SSL_HEADER": "X-Forwarded-Proto:https"})
     factory = RequestFactory()
     with override_settings(SECURE_PROXY_SSL_HEADER=header):

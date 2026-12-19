@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from uuid import uuid4
 
 import pytest
+from adapter.db.artifact_repository import DjangoArtifactRepository
 from adapter.db.identity.models import Tenant as TenantRow
 from adapter.db.identity.models import User as UserRow
 from adapter.db.repositories import DjangoSessionRepository
@@ -55,7 +56,6 @@ def create_session_row(user: UserRow, status: str = "active") -> Session:
 
 
 def seed_artifact(session: Session) -> Artifact:
-    from adapter.db.artifact_repository import DjangoArtifactRepository
 
     return RecordArtifact(DjangoArtifactRepository()).execute(
         tenant_id=session.tenant_id,

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any
 from uuid import uuid4
@@ -10,6 +11,8 @@ from langgraph.checkpoint.memory import InMemorySaver
 from runtime_app.graph import ReActGraph
 from runtime_app.llm import ScriptedChatModel, ScriptedToolModel
 from runtime_app.runner import RunOrchestrator
+from runtime_app.skills.catalog import ToolCatalog
+from runtime_app.skills.registry import SkillRegistry
 from runtime_app.tools import ToolContext
 from sextans_contracts import RuntimeMessage, RuntimeRunRequest, SSEEventType
 
@@ -171,11 +174,6 @@ async def test_tool_failure_returns_contract_error_to_llm_without_aborting_run()
 
 
 async def test_tools_node_executes_parallel_tool_calls_concurrently() -> None:
-    import asyncio
-
-    from runtime_app.skills.catalog import ToolCatalog
-    from runtime_app.skills.registry import SkillRegistry
-
     active = 0
     max_active = 0
     both_entered = asyncio.Event()

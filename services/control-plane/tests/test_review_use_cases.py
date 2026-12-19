@@ -9,6 +9,7 @@ from application.session.model import (
     InvalidSessionInput,
     Message,
     Session,
+    SessionBusy,
     SessionForbidden,
     SessionNotWritable,
     ToolCall,
@@ -68,7 +69,6 @@ class InMemorySessions:
         now: datetime,
         from_states: tuple[str, ...] = ("idle",),
     ) -> Session:
-        from application.session.model import SessionBusy
 
         session = self.sessions[session_id]
         if session.run_state not in from_states:

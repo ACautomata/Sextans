@@ -12,6 +12,7 @@ from adapter.web.views import InterruptResumeView, SessionReviewModeView
 from application.identity.model import User
 from application.session.model import InterruptNotPending, Session
 from django.test import RequestFactory
+from sextans_common import InternalToken
 from sextans_contracts import RuntimeResumeRequest
 
 TENANT_ID = UUID("0190f000-0000-7000-8000-000000000001")
@@ -155,7 +156,6 @@ def test_runtime_gateway_resume_sends_idempotency_key_and_scope() -> None:
     assert captured["url"] == f"http://runtime/internal/sessions/{SESSION_ID}/resumes"
     assert captured["headers"]["Idempotency-Key"] == "idem-1"
     token = captured["headers"]["Authorization"].removeprefix("Bearer ")
-    from sextans_common import InternalToken
 
     claims = InternalToken.verify(token, secret="s" * 32, required_scope="runtime:resume")
     assert claims["tenant_id"] == str(TENANT_ID)

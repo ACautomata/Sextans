@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import json
 from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
@@ -392,7 +393,6 @@ def test_oidc_callback_rejects_when_provider_has_no_jwks_endpoint() -> None:
 @pytest.mark.django_db(databases=["default", "session"])
 @override_settings(**OIDC_SETTINGS)
 def test_oidc_callback_rejects_tampered_id_token_claims() -> None:
-    import base64
 
     tenant = create_tenant()
     user = create_user(tenant, username="alice")

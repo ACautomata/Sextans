@@ -18,6 +18,7 @@ from adapter.runtime.client import HttpAgentRuntimeGateway, RuntimeUnavailable
 from application.session.model import RuntimeRateLimited, Session, SessionBusy
 from django.contrib.auth.hashers import make_password
 from django.test import Client, override_settings
+from sextans_common import InternalToken
 from sextans_contracts import RuntimeCancelRequest, SSEEvent, SSEEventType
 
 TENANT_ID = UUID("0190f000-0000-7000-8000-000000000001")
@@ -412,7 +413,6 @@ def test_runtime_gateway_cancel_sends_scope_and_maps_errors() -> None:
     assert captured["url"] == f"http://runtime/internal/sessions/{SESSION_ID}/cancel"
     assert captured["json"]["run_id"] == "run-1"
     token = captured["headers"]["Authorization"].removeprefix("Bearer ")
-    from sextans_common import InternalToken
 
     claims = InternalToken.verify(token, secret="s" * 32, required_scope="runtime:cancel")
     assert claims["tenant_id"] == str(TENANT_ID)
