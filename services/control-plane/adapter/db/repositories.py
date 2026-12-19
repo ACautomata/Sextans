@@ -4,7 +4,7 @@ from datetime import datetime
 from uuid import UUID
 
 from application.audit.model import AuditEntry
-from application.identity.model import Tenant, User
+from application.identity.model import InvalidIdentityInput, Tenant, User
 from application.session.model import (
     TERMINAL_TOOL_CALL_STATUSES,
     Message,
@@ -12,7 +12,7 @@ from application.session.model import (
     SessionBusy,
     ToolCall,
 )
-from django.contrib.auth.hashers import check_password
+from django.contrib.auth.hashers import check_password, make_password
 from django.db import IntegrityError, connections, transaction
 from django.db.models import Max, Q
 from django.db.models.functions import Lower
@@ -89,6 +89,34 @@ class DjangoUserRepository:
         row = TenantRow.objects.using("default").filter(id=tenant_id).first()
         return self._tenant_from_row(row) if row else None
 
+    def find_tenant_by_slug(self, slug: str) -> Tenant | None:
+        row = TenantRow.objects.using("default").filter(slug=slug).first()
+        return self._tenant_from_row(row) if row else None
+
+    def create_tenant_admin(self, tenant: Tenant, admin: User) -> None:
+        try:
+            with transaction.atomic(using="default"):
+                TenantRow.objects.using("default").create(
+                    id=tenant.id,
+                    name=tenant.name,
+                    slug=tenant.slug,
+                    status=tenant.status,
+                )
+                UserRow.objects.using("default").create(
+                    id=admin.id,
+                    tenant_id=admin.tenant_id,
+                    username=admin.username,
+                    email=admin.email,
+                    password_hash=admin.password_hash,
+                    display_name=admin.display_name,
+                    role=admin.role,
+                    is_active=admin.is_active,
+                )
+        except IntegrityError as error:
+            raise InvalidIdentityInput(
+                "tenant slug or username already exists"
+            ) from error
+
     def record_login_failure(self, user_id: UUID, now: datetime) -> User:
         with transaction.atomic(using="default"):
             row = UserRow.objects.using("default").select_for_update().get(id=user_id)
@@ -123,6 +151,9 @@ class DjangoUserRepository:
 
 
 class DjangoPasswordHasher:
+    def hash(self, raw_password: str) -> str:
+        return make_password(raw_password)
+
     def verify(self, raw_password: str, encoded: str) -> bool:
         return check_password(raw_password, encoded)
 
