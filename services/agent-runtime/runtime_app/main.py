@@ -310,7 +310,11 @@ class RuntimeApplication:
                 max_calls_per_window=self._settings.review_call_rate_limit,
                 window_seconds=self._settings.review_call_rate_window_seconds,
             )
-            events = RedisEventWriter(self._settings.redis_url)
+            events = RedisEventWriter(
+                self._settings.redis_url,
+                maxlen=self._settings.event_stream_maxlen,
+                ttl_seconds=self._settings.event_stream_ttl_seconds,
+            )
             graph = ReActGraph(
                 llm,
                 tools=tools,

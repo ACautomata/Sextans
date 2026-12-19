@@ -151,6 +151,8 @@ CELERY_BEAT_SCHEDULE = {
 }
 EVENT_CONSUMER_GROUP = os.environ.get("EVENT_CONSUMER_GROUP", "control-plane")
 EVENT_CLAIM_IDLE_MS = int(os.environ.get("EVENT_CLAIM_IDLE_MS", "60000"))
+EVENT_MAX_DELIVERIES = int(os.environ.get("EVENT_MAX_DELIVERIES", "5"))
+EVENT_DEAD_LETTER_STREAM = os.environ.get("EVENT_DEAD_LETTER_STREAM", "events:dead-letter")
 HANDOFF_STREAM = os.environ.get("HANDOFF_STREAM", "handoff:events")
 
 # MinIO object storage for exported artifact files (Word/PDF experiment plans).

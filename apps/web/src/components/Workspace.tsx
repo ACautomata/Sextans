@@ -65,6 +65,7 @@ export function Workspace({
   const [handoffError, setHandoffError] = useState<string | null>(null);
   const [retrying, setRetrying] = useState(false);
   const sourceRef = useRef<EventSource | null>(null);
+  const selectionSeqRef = useRef(0);
 
   const activeSession = sessions.find((session) => session.id === activeId) ?? null;
   const readOnly = isSessionReadOnly(activeSession);
@@ -94,6 +95,7 @@ export function Workspace({
 
   const selectSession = useCallback(
     async (sessionId: string) => {
+      const seq = ++selectionSeqRef.current;
       closeStream();
       setActiveId(sessionId);
       setError(null);
@@ -129,9 +131,10 @@ export function Workspace({
           loadContext,
         ]);
       } catch {
-        setError("无法加载历史消息");
+        if (seq === selectionSeqRef.current) setError("无法加载历史消息");
         return;
       }
+      if (seq !== selectionSeqRef.current) return;
       setSessions((current) =>
         current.map((item) => (item.id === session.id ? session : item)),
       );
