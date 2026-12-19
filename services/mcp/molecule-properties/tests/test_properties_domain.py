@@ -28,6 +28,56 @@ def test_formula_and_molecular_weight_for_known_molecules() -> None:
         assert parsed.molecular_weight() == pytest.approx(weight, abs=0.02), smiles
 
 
+def test_bracket_atoms_do_not_double_count_explicit_hydrogens() -> None:
+    pyrrole = molecule("[nH]1cccc1")
+    assert pyrrole.molecular_formula() == "C4H5N"
+    assert pyrrole.molecular_weight() == pytest.approx(67.09, abs=0.02)
+    assert pyrrole.tpsa() == pytest.approx(12.03)
+    assert pyrrole.hbd() == 1
+
+    secondary_amine = molecule("[NH]")
+    assert secondary_amine.molecular_formula() == "HN"
+    assert secondary_amine.molecular_weight() == pytest.approx(15.02, abs=0.02)
+    assert secondary_amine.tpsa() == pytest.approx(12.03)
+
+    primary_amine = molecule("[NH2]")
+    assert primary_amine.molecular_formula() == "H2N"
+    assert primary_amine.molecular_weight() == pytest.approx(16.02, abs=0.02)
+    assert primary_amine.tpsa() == pytest.approx(26.02)
+
+    methylamine = molecule("C[NH2]")
+    assert methylamine.molecular_formula() == "CH5N"
+    assert methylamine.molecular_weight() == pytest.approx(31.06, abs=0.02)
+    assert methylamine.tpsa() == pytest.approx(26.02)
+
+
+def test_common_electrolyte_ions_are_computable() -> None:
+    cases = {
+        "[Li+]": ("Li", 6.94),
+        "[Na+]": ("Na", 22.99),
+        "[K+]": ("K", 39.10),
+        "[Mg+2]": ("Mg", 24.31),
+        "[Mg++]": ("Mg", 24.31),
+        "[Al+3]": ("Al", 26.98),
+        "[Ca+2]": ("Ca", 40.08),
+        "[Zn+2]": ("Zn", 65.38),
+    }
+    for smiles, (formula, weight) in cases.items():
+        parsed = molecule(smiles)
+        assert parsed.molecular_formula() == formula, smiles
+        assert parsed.molecular_weight() == pytest.approx(weight, abs=0.02), smiles
+
+    salt = molecule("[Li+].F[P-](F)(F)(F)(F)F")
+    assert salt.molecular_formula() == "F6LiP"
+    assert salt.molecular_weight() == pytest.approx(151.90, abs=0.02)
+
+    output = ComputeProperties().execute(
+        ["[Li+]", "[Mg+2]"], ["molecular_weight", "tpsa"]
+    )
+    assert output.valid_count == 2
+    assert output.invalid_count == 0
+
+
 def test_structural_descriptors_are_deterministic() -> None:
     ethanol = molecule("CCO")
     assert ethanol.heavy_atom_count() == 3
