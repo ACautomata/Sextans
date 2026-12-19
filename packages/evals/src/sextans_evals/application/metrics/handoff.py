@@ -17,9 +17,14 @@ class HandoffQualityMetric:
         self._skills = skills or SkillRegistry.default()
 
     def score(self, trace: CaseTrace) -> HandoffScore:
+        artifact_checks = (
+            {"artifact_key_points": self._artifact_key_points(trace)}
+            if trace.case.expected_artifact is not None
+            else {}
+        )
         expected = trace.case.expected_handoff
         if expected is None:
-            return HandoffScore(applicable=False, quality=None, checks={})
+            return HandoffScore(applicable=False, quality=None, checks=artifact_checks)
         draft = trace.handoff
         checks = {
             "draft_produced": draft is not None,
@@ -28,7 +33,7 @@ class HandoffQualityMetric:
             "self_contained": self._self_contained(trace, draft),
             "artifact_refs_valid": self._artifact_refs_valid(trace, draft),
             "suggested_skills_valid": self._suggested_skills_valid(trace, draft),
-            "artifact_key_points": self._artifact_key_points(trace),
+            **artifact_checks,
         }
         passed = sum(1 for value in checks.values() if value)
         return HandoffScore(applicable=True, quality=passed / len(checks), checks=checks)

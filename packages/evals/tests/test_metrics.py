@@ -279,6 +279,41 @@ def test_handoff_quality_not_applicable_for_final_stage() -> None:
     assert score.quality is None
 
 
+def test_material_stage_artifact_key_points_checked_without_handoff() -> None:
+    case = make_case(
+        stage="material",
+        artifact=ExpectedArtifact(
+            artifact_type="experiment_plan",
+            required_keys=["sections", "steps", "bill_of_materials"],
+            min_items=0,
+        ),
+        handoff=None,
+    )
+    missing = HandoffQualityMetric().score(make_trace(case))
+    assert missing.applicable is False
+    assert missing.checks["artifact_key_points"] is False
+    assert missing.artifact_ok is False
+
+    present = HandoffQualityMetric().score(
+        make_trace(
+            case,
+            artifacts=[
+                {
+                    "artifact_type": "experiment_plan",
+                    "payload": {
+                        "sections": ["准备"],
+                        "steps": ["称量"],
+                        "bill_of_materials": [{"name": "溶剂"}],
+                    },
+                }
+            ],
+        )
+    )
+    assert present.applicable is False
+    assert present.checks["artifact_key_points"] is True
+    assert present.artifact_ok is True
+
+
 def review_sample(sid: str, expected: str) -> ReviewSample:
     return ReviewSample(
         sample_id=sid,
