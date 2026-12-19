@@ -11,8 +11,9 @@ from uuid import UUID
 import redis
 from application.artifact.model import ArtifactError
 from application.artifact.use_case import RecordArtifact
-from application.audit.model import AuditError
-from application.audit.recorder import AuditEntry, AuditRecorder, LoggingAuditRecorder
+from application.audit.model import AuditAction, AuditError, AuditOutcome
+from application.audit.repository import AuditSink
+from application.audit.use_case import AuditRecorder
 from application.handoff.model import HandoffError
 from application.identity.model import IdentityError
 from application.session.model import SessionError
@@ -43,7 +44,7 @@ from sextans_contracts import (
 )
 
 from adapter.db.artifact_repository import DjangoArtifactRepository
-from adapter.db.repositories import DjangoSessionRepository
+from adapter.db.repositories import DjangoAuditRepository, DjangoSessionRepository
 
 logger = logging.getLogger(__name__)
 
@@ -128,7 +129,7 @@ class EventConsumer:
         group: str | None = None,
         client: Any | None = None,
         record: RecordAssistantMessage | None = None,
-        audit: AuditRecorder | None = None,
+        audit: AuditSink | None = None,
         tool_calls: RecordToolCall | None = None,
         status: RecordSessionStatus | None = None,
         artifacts: RecordArtifact | None = None,
@@ -142,7 +143,7 @@ class EventConsumer:
         )
         self._group = group or settings.EVENT_CONSUMER_GROUP
         self._record = record or RecordAssistantMessage(DjangoSessionRepository())
-        self._audit = audit or LoggingAuditRecorder()
+        self._audit = audit or AuditRecorder(DjangoAuditRepository())
         self._tool_calls = tool_calls or RecordToolCall(DjangoSessionRepository())
         self._status = status or RecordSessionStatus(DjangoSessionRepository())
         self._artifacts = artifacts or RecordArtifact(DjangoArtifactRepository())
@@ -218,20 +219,19 @@ class EventConsumer:
         tenant_id = UUID(data.tenant_id)
         self._status.execute(tenant_id, UUID(event.session_id), "idle")
         self._audit.record(
-            AuditEntry(
-                tenant_id=tenant_id,
-                action="run.failed",
-                resource_type="session",
-                resource_id=event.session_id,
-                outcome="error",
-                detail={"run_id": data.run_id, "code": data.code.value},
-            )
+            tenant_id=tenant_id,
+            actor_id=None,
+            action=AuditAction.RUN_FAILED,
+            outcome=AuditOutcome.ERROR,
+            resource_type="session",
+            resource_id=UUID(event.session_id),
+            detail={"run_id": data.run_id, "code": data.code.value},
         )
 
     def _handle_review_decided(self, event: SSEEvent) -> None:
         data = ReviewDecisionData.model_validate(event.data)
         tenant_id = UUID(data.tenant_id)
-        self._tool_calls.review_decided(
+        tool_call = self._tool_calls.review_decided(
             tenant_id=tenant_id,
             session_id=UUID(event.session_id),
             tool_call_id=data.tool_call_id,
@@ -243,22 +243,25 @@ class EventConsumer:
             now=datetime.now(UTC),
         )
         self._audit.record(
-            AuditEntry(
-                tenant_id=tenant_id,
-                action="tool_call.reviewed",
-                resource_type="tool_call",
-                resource_id=f"{event.session_id}:{data.tool_call_id}",
-                outcome="denied" if data.decision == ReviewDecision.DENY else "success",
-                detail={
-                    "tool_call_id": data.tool_call_id,
-                    "tool_name": data.tool_name,
-                    "mcp_server": data.mcp_server,
-                    "decision": data.decision.value,
-                    "reason": data.reason,
-                    "rule": data.rule,
-                    "review_mode": data.review_mode.value,
-                },
-            )
+            tenant_id=tenant_id,
+            actor_id=None,
+            action=AuditAction.TOOL_CALL_REVIEWED,
+            outcome=(
+                AuditOutcome.DENIED
+                if data.decision == ReviewDecision.DENY
+                else AuditOutcome.SUCCESS
+            ),
+            resource_type="tool_call",
+            resource_id=getattr(tool_call, "id", None),
+            detail={
+                "tool_call_id": data.tool_call_id,
+                "tool_name": data.tool_name,
+                "mcp_server": data.mcp_server,
+                "decision": data.decision.value,
+                "reason": data.reason,
+                "rule": data.rule,
+                "review_mode": data.review_mode.value,
+            },
         )
 
     def _handle_tool_call_started(self, event: SSEEvent) -> None:
@@ -277,7 +280,7 @@ class EventConsumer:
     def _handle_tool_call_completed(self, event: SSEEvent) -> None:
         data = ToolCallCompletedData.model_validate(event.data)
         tenant_id = UUID(data.tenant_id)
-        self._tool_calls.completed(
+        tool_call = self._tool_calls.completed(
             tenant_id=tenant_id,
             session_id=UUID(event.session_id),
             tool_call_id=data.tool_call_id,
@@ -290,69 +293,74 @@ class EventConsumer:
             now=datetime.now(UTC),
         )
         self._audit.record(
-            AuditEntry(
-                tenant_id=tenant_id,
-                action="tool_call.completed",
-                resource_type="tool_call",
-                resource_id=f"{event.session_id}:{data.tool_call_id}",
-                outcome="success" if data.status == ToolCallStatus.SUCCESS else "error",
-                detail={
-                    "tool_call_id": data.tool_call_id,
-                    "tool_name": data.tool_name,
-                    "status": data.status.value,
-                    "duration_ms": data.duration_ms,
-                    "review_result": data.review_result.value,
-                },
-            )
+            tenant_id=tenant_id,
+            actor_id=None,
+            action=AuditAction.TOOL_CALL_COMPLETED,
+            outcome=(
+                AuditOutcome.SUCCESS
+                if data.status == ToolCallStatus.SUCCESS
+                else AuditOutcome.ERROR
+            ),
+            resource_type="tool_call",
+            resource_id=getattr(tool_call, "id", None),
+            detail={
+                "tool_call_id": data.tool_call_id,
+                "tool_name": data.tool_name,
+                "status": data.status.value,
+                "duration_ms": data.duration_ms,
+                "review_result": data.review_result.value,
+            },
         )
 
     def _handle_interrupt_requested(self, event: SSEEvent) -> None:
         data = InterruptRequestedData.model_validate(event.data)
         self._audit.record(
-            AuditEntry(
-                tenant_id=UUID(data.tenant_id),
-                action="review.interrupt_requested",
-                resource_type="session",
-                resource_id=event.session_id,
-                outcome="success",
-                detail={
-                    "interrupt_id": data.interrupt_id,
-                    "reviews": [
-                        {
-                            "tool_call_id": item.tool_call_id,
-                            "tool_name": item.tool_name,
-                            "reason": item.reason,
-                        }
-                        for item in data.reviews
-                    ],
-                },
-            )
+            tenant_id=UUID(data.tenant_id),
+            actor_id=None,
+            action=AuditAction.REVIEW_INTERRUPT_REQUESTED,
+            outcome=AuditOutcome.SUCCESS,
+            resource_type="session",
+            resource_id=UUID(event.session_id),
+            detail={
+                "interrupt_id": data.interrupt_id,
+                "reviews": [
+                    {
+                        "tool_call_id": item.tool_call_id,
+                        "tool_name": item.tool_name,
+                        "reason": item.reason,
+                    }
+                    for item in data.reviews
+                ],
+            },
         )
 
     def _handle_interrupt_resolved(self, event: SSEEvent) -> None:
         data = InterruptResolvedData.model_validate(event.data)
         self._audit.record(
-            AuditEntry(
-                tenant_id=UUID(data.tenant_id),
-                action="review.interrupt_resolved",
-                resource_type="session",
-                resource_id=event.session_id,
-                outcome="denied" if data.action == InterruptAction.REJECT else "success",
-                detail={
-                    "interrupt_id": data.interrupt_id,
-                    "action": data.action.value,
-                    "decisions": [
-                        {
-                            "tool_call_id": item.tool_call_id,
-                            "tool_name": item.tool_name,
-                            "decision": item.decision.value,
-                            "reason": item.reason,
-                            "rule": item.rule,
-                        }
-                        for item in data.decisions
-                    ],
-                },
-            )
+            tenant_id=UUID(data.tenant_id),
+            actor_id=None,
+            action=AuditAction.REVIEW_INTERRUPT_RESOLVED,
+            outcome=(
+                AuditOutcome.DENIED
+                if data.action == InterruptAction.REJECT
+                else AuditOutcome.SUCCESS
+            ),
+            resource_type="session",
+            resource_id=UUID(event.session_id),
+            detail={
+                "interrupt_id": data.interrupt_id,
+                "action": data.action.value,
+                "decisions": [
+                    {
+                        "tool_call_id": item.tool_call_id,
+                        "tool_name": item.tool_name,
+                        "decision": item.decision.value,
+                        "reason": item.reason,
+                        "rule": item.rule,
+                    }
+                    for item in data.decisions
+                ],
+            },
         )
 
     def _handle_artifact_created(self, event: SSEEvent) -> None:
@@ -368,19 +376,18 @@ class EventConsumer:
             payload=data.payload,
         )
         self._audit.record(
-            AuditEntry(
-                tenant_id=tenant_id,
-                action="artifact.created",
-                resource_type="artifact",
-                resource_id=artifact.id,
-                outcome="success",
-                detail={
-                    "session_id": event.session_id,
-                    "artifact_type": artifact.artifact_type,
-                    "title": artifact.title,
-                    "tool_call_id": data.tool_call_id,
-                },
-            )
+            tenant_id=tenant_id,
+            actor_id=None,
+            action=AuditAction.ARTIFACT_CREATED,
+            outcome=AuditOutcome.SUCCESS,
+            resource_type="artifact",
+            resource_id=artifact.id,
+            detail={
+                "session_id": event.session_id,
+                "artifact_type": artifact.artifact_type,
+                "title": artifact.title,
+                "tool_call_id": data.tool_call_id,
+            },
         )
 
     def _handle_skill_activation(self, event: SSEEvent) -> None:
@@ -394,19 +401,23 @@ class EventConsumer:
             data.name,
             data.action,
         )
+        action = (
+            AuditAction.SKILL_ACTIVATED
+            if data.action == "activated"
+            else AuditAction.SKILL_DEACTIVATED
+        )
         self._audit.record(
-            AuditEntry(
-                tenant_id=tenant_id,
-                action=f"skill.{data.action}",
-                resource_type="session",
-                resource_id=event.session_id,
-                outcome="success",
-                detail={
-                    "skill_id": data.skill_id,
-                    "name": data.name,
-                    "active_skills": data.active_skills,
-                },
-            )
+            tenant_id=tenant_id,
+            actor_id=None,
+            action=action,
+            outcome=AuditOutcome.SUCCESS,
+            resource_type="session",
+            resource_id=UUID(event.session_id),
+            detail={
+                "skill_id": data.skill_id,
+                "name": data.name,
+                "active_skills": data.active_skills,
+            },
         )
 
     def _process(self, response) -> int:

@@ -430,7 +430,11 @@ class InterruptResumeView(APIView):
             return ApiErrorResponse.build(
                 ErrorCode.INVALID_INPUT, "action is required", 400, request
             )
-        use_case = ResumeInterrupt(DjangoSessionRepository(), HttpAgentRuntimeGateway())
+        use_case = ResumeInterrupt(
+            DjangoSessionRepository(),
+            HttpAgentRuntimeGateway(),
+            audit=RequestAudit.recorder_of(request),
+        )
         run_id = use_case.execute(
             request.user,
             session_id,

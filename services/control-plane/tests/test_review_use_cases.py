@@ -260,6 +260,14 @@ class InMemorySessions:
         return tool_call
 
 
+class FakeAudit:
+    def __init__(self) -> None:
+        self.entries: list[dict] = []
+
+    def record(self, **kwargs) -> None:
+        self.entries.append(kwargs)
+
+
 class FakeRuntime:
     def __init__(self) -> None:
         self.requests: list[RuntimeRunRequest] = []
@@ -359,6 +367,63 @@ def test_resume_interrupt_validates_input_role_and_status() -> None:
     repo.sessions[session.id] = Session(**{**session.__dict__, "status": "archived"})
     with pytest.raises(SessionNotWritable):
         use_case.execute(owner, session.id, "gate-1", "confirm", None, "idem", "req")
+
+
+@pytest.mark.parametrize(
+    ("action", "args", "expected_outcome"),
+    [
+        ("confirm", None, "success"),
+        ("edit", {"top_k": 3}, "success"),
+        ("reject", None, "denied"),
+    ],
+)
+def test_resume_interrupt_audits_human_decision_with_actor(
+    action: str, args: dict | None, expected_outcome: str
+) -> None:
+    repo = InMemorySessions()
+    runtime = FakeRuntime()
+    user = make_user()
+    session = CreateSession(repo).execute(user)
+    audit = FakeAudit()
+
+    ResumeInterrupt(repo, runtime, audit=audit).execute(
+        user,
+        session.id,
+        "gate-1",
+        action=action,
+        args=args,
+        idempotency_key="idem-1",
+        request_id="req-2",
+    )
+
+    assert len(audit.entries) == 1
+    entry = audit.entries[0]
+    assert entry["tenant_id"] == user.tenant_id
+    assert entry["actor_id"] == user.id
+    assert entry["action"] == "review.decided"
+    assert entry["outcome"] == expected_outcome
+    assert entry["resource_type"] == "session"
+    assert entry["resource_id"] == session.id
+    assert entry["detail"] == {"interrupt_id": "gate-1", "action": action}
+
+
+def test_resume_interrupt_does_not_audit_when_runtime_resume_fails() -> None:
+    repo = InMemorySessions()
+    runtime = FakeRuntime()
+
+    def fail_resume(_request, _key):
+        raise RuntimeError("down")
+
+    runtime.resume = fail_resume
+    user = make_user()
+    session = CreateSession(repo).execute(user)
+    audit = FakeAudit()
+
+    with pytest.raises(RuntimeError):
+        ResumeInterrupt(repo, runtime, audit=audit).execute(
+            user, session.id, "gate-1", "confirm", None, "idem-1", "req-2"
+        )
+    assert audit.entries == []
 
 
 def test_record_tool_call_use_case_upserts_review_and_completion() -> None:
