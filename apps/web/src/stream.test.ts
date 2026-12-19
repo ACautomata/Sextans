@@ -51,6 +51,14 @@ describe("applyStreamEvent", () => {
     expect(state.error).toBe("回复生成失败");
   });
 
+  it("localizes rate limited error events", () => {
+    const state = applyStreamEvent(
+      emptyStreamState,
+      event("error", { code: "RATE_LIMITED", message: "too many requests" }),
+    );
+    expect(state.error).toBe("操作过于频繁，请稍后再试");
+  });
+
   it("records review decisions and tool call progress", () => {
     let state = applyStreamEvent(
       emptyStreamState,

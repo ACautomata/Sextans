@@ -15,6 +15,7 @@ import type {
   ToolCallCompletedData,
   ToolCallStartedData,
 } from "@sextans/api-client";
+import { RATE_LIMITED_MESSAGE } from "./domain";
 import { mcpServerForTool } from "./toolNames";
 
 export interface ReviewRecord {
@@ -265,7 +266,11 @@ export function applyStreamEvent(state: StreamState, event: SSEEvent): StreamSta
       return applySkillEvent(state, event.type, event.data);
     case "error": {
       const message =
-        typeof event.data.message === "string" ? event.data.message : "回复生成失败，请重试";
+        event.data.code === "RATE_LIMITED"
+          ? RATE_LIMITED_MESSAGE
+          : typeof event.data.message === "string"
+            ? event.data.message
+            : "回复生成失败，请重试";
       return { ...state, streamingText: null, error: message, runState: "idle" };
     }
     default:

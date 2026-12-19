@@ -223,12 +223,41 @@ MINIO_SECRET_KEY = os.environ.get("MINIO_SECRET_KEY", "minioadmin")
 MINIO_ARTIFACTS_BUCKET = os.environ.get("MINIO_ARTIFACTS_BUCKET", "artifacts")
 MINIO_SECURE = os.environ.get("MINIO_SECURE", "false").lower() == "true"
 
+
+class RateLimitConfig:
+    """Parses a "<limit>,<window_seconds>" env var into a rate-limit threshold pair."""
+
+    @staticmethod
+    def from_env(
+        environ: Mapping[str, str], name: str, default: tuple[int, int]
+    ) -> tuple[int, int]:
+        raw = environ.get(name, "").strip()
+        if not raw:
+            return default
+        parts = [part.strip() for part in raw.split(",")]
+        if len(parts) != 2:
+            raise RuntimeError(
+                f"{name} must be in the form 'limit,window_seconds' (e.g. 60,60)"
+            )
+        try:
+            limit = int(parts[0])
+            window_seconds = int(parts[1])
+        except ValueError as error:
+            raise RuntimeError(
+                f"{name} must be in the form 'limit,window_seconds' (e.g. 60,60)"
+            ) from error
+        if limit < 1 or window_seconds < 1:
+            raise RuntimeError(f"{name} limit and window_seconds must be positive integers")
+        return (limit, window_seconds)
+
+
 # Rate limits: (max requests, window seconds). Login is keyed per client IP
 # and per submitted username; writes and reads per authenticated user.
+# RATE_LIMIT_READ / RATE_LIMIT_WRITE accept "limit,window_seconds" env overrides.
 RATE_LIMIT_LOGIN = (5, 60)
 RATE_LIMIT_LOGIN_USERNAME = (10, 60)
-RATE_LIMIT_WRITE = (10, 60)
-RATE_LIMIT_READ = (120, 60)
+RATE_LIMIT_WRITE = RateLimitConfig.from_env(os.environ, "RATE_LIMIT_WRITE", (10, 60))
+RATE_LIMIT_READ = RateLimitConfig.from_env(os.environ, "RATE_LIMIT_READ", (120, 60))
 RATE_LIMIT_KEY_PREFIX = os.environ.get("RATE_LIMIT_KEY_PREFIX", "ratelimit")
 
 # Input limits for session titles and message content; over-limit input is rejected

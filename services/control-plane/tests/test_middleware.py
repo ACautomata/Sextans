@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import subprocess
+import sys
 from datetime import UTC, datetime
 from unittest.mock import patch
 from uuid import uuid4
@@ -21,7 +24,7 @@ from adapter.web.middleware import (
 )
 from application.identity.model import User
 from application.session.model import Session
-from config.settings import ProxySSLConfig, TrustedProxyConfig
+from config.settings import ProxySSLConfig, RateLimitConfig, TrustedProxyConfig
 from django.conf import settings
 from django.contrib.auth.hashers import make_password
 from django.http import HttpResponse, StreamingHttpResponse
@@ -502,3 +505,46 @@ def test_trusted_proxy_config_is_driven_by_environment() -> None:
     assert settings.TRUSTED_PROXY_CIDRS == ()
     with pytest.raises(RuntimeError):
         TrustedProxyConfig.from_env({"TRUSTED_PROXY_CIDRS": "not-a-cidr"})
+
+
+def test_rate_limit_config_is_driven_by_environment() -> None:
+    default = (10, 60)
+    assert RateLimitConfig.from_env({}, "RATE_LIMIT_WRITE", default) == default
+    assert RateLimitConfig.from_env(
+        {"RATE_LIMIT_WRITE": "  "}, "RATE_LIMIT_WRITE", default
+    ) == default
+    assert RateLimitConfig.from_env({"RATE_LIMIT_WRITE": "60,30"}, "RATE_LIMIT_WRITE", default) == (
+        60,
+        30,
+    )
+    assert RateLimitConfig.from_env(
+        {"RATE_LIMIT_WRITE": " 30 , 120 "}, "RATE_LIMIT_WRITE", default
+    ) == (30, 120)
+    assert settings.RATE_LIMIT_WRITE == (10, 60)
+    assert settings.RATE_LIMIT_READ == (120, 60)
+    for invalid in ("60", "60,", ",60", "60,60,60", "a,60", "60,b", "0,60", "60,0", "-1,60"):
+        with pytest.raises(RuntimeError):
+            RateLimitConfig.from_env({"RATE_LIMIT_WRITE": invalid}, "RATE_LIMIT_WRITE", default)
+
+
+def test_rate_limit_thresholds_settings_follow_environment_overrides() -> None:
+    env = {
+        **os.environ,
+        "DJANGO_DEBUG": "true",
+        "RATE_LIMIT_READ": "30,15",
+        "RATE_LIMIT_WRITE": "42,20",
+        "PYTHONPATH": os.pathsep.join(sys.path),
+    }
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from config.settings import RATE_LIMIT_READ, RATE_LIMIT_WRITE; "
+            "print(RATE_LIMIT_READ); print(RATE_LIMIT_WRITE)",
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert result.stdout.splitlines()[-2:] == ["(30, 15)", "(42, 20)"]

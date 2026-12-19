@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { ApiClient, ApiError, type User } from "@sextans/api-client";
+import { ApiClient, type User } from "@sextans/api-client";
+import { apiErrorMessage } from "../domain";
 
 export function Login({ api, onLogin }: { api: ApiClient; onLogin: (user: User) => void }) {
   const [username, setUsername] = useState("");
@@ -15,7 +16,7 @@ export function Login({ api, onLogin }: { api: ApiClient; onLogin: (user: User) 
       const user = await api.login(username, password);
       onLogin(user);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "登录失败，请稍后重试");
+      setError(apiErrorMessage(err, "登录失败，请稍后重试"));
     } finally {
       setSubmitting(false);
     }
