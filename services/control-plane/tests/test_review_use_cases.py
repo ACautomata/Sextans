@@ -148,6 +148,13 @@ class InMemorySessions:
     def list_messages(self, tenant_id: UUID, session_id: UUID) -> list[Message]:
         return [m for m in self.messages if m.session_id == session_id]
 
+    def delete_message(self, tenant_id: UUID, session_id: UUID, message_id: UUID) -> None:
+        self.messages = [
+            m
+            for m in self.messages
+            if not (m.id == message_id and m.session_id == session_id and m.tenant_id == tenant_id)
+        ]
+
     def set_review_mode(
         self, tenant_id: UUID, session_id: UUID, mode: str, now: datetime
     ) -> Session:

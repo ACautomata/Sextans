@@ -149,6 +149,13 @@ class InMemorySessions:
             key=lambda m: m.seq,
         )
 
+    def delete_message(self, tenant_id: UUID, session_id: UUID, message_id: UUID) -> None:
+        self.messages = [
+            m
+            for m in self.messages
+            if not (m.id == message_id and m.session_id == session_id and m.tenant_id == tenant_id)
+        ]
+
 
 class FakeRuntime:
     def __init__(self, fail_start: bool = False, cancel_result: bool = True) -> None:
@@ -192,7 +199,7 @@ def test_second_message_while_running_is_rejected_with_busy() -> None:
     assert [m.seq for m in repo.list_messages(user.tenant_id, session.id)] == [first.seq]
 
 
-def test_runtime_failure_releases_run_lock_so_user_can_resend() -> None:
+def test_runtime_failure_releases_run_lock_and_leaves_no_orphan_message() -> None:
     repo = InMemorySessions()
     user = make_user()
     session = CreateSession(repo).execute(user)
@@ -201,10 +208,14 @@ def test_runtime_failure_releases_run_lock_so_user_can_resend() -> None:
         failing.execute(user, session.id, "第一条", "req-1")
     assert repo.sessions[session.id].run_state == "idle"
     assert repo.sessions[session.id].active_run_id is None
+    assert repo.list_messages(user.tenant_id, session.id) == []
 
     message, run_id = SendMessage(repo, FakeRuntime()).execute(user, session.id, "重发", "req-2")
     assert run_id == "run-1"
-    assert message.seq == 2
+    assert message.seq == 1
+    assert [m.content for m in repo.list_messages(user.tenant_id, session.id)] == [
+        [{"type": "text", "text": "重发"}]
+    ]
 
 
 def test_session_title_and_message_content_respect_configured_limits() -> None:

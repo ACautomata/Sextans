@@ -194,6 +194,13 @@ class InMemorySessions:
             key=lambda m: m.seq,
         )
 
+    def delete_message(self, tenant_id: UUID, session_id: UUID, message_id: UUID) -> None:
+        self.messages = [
+            m
+            for m in self.messages
+            if not (m.id == message_id and m.session_id == session_id and m.tenant_id == tenant_id)
+        ]
+
 
 class FakeRuntime:
     def __init__(self) -> None:

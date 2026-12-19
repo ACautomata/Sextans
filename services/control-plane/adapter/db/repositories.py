@@ -410,6 +410,10 @@ class DjangoSessionRepository:
         )
         return [self._message_from_row(row) for row in rows]
 
+    def delete_message(self, tenant_id: UUID, session_id: UUID, message_id: UUID) -> None:
+        MessageRow.objects.using("session").filter(
+            tenant_id=tenant_id, session_id=session_id, id=message_id
+        ).delete()
 
     def set_review_mode(
         self, tenant_id: UUID, session_id: UUID, mode: str, now: datetime

@@ -15,7 +15,7 @@ from adapter.db.session.models import Message as MessageRow
 from adapter.db.session.models import Session as SessionRow
 from adapter.events.consumer import EventConsumer
 from adapter.runtime.client import HttpAgentRuntimeGateway, RuntimeUnavailable
-from application.session.model import Session
+from application.session.model import RuntimeRateLimited, Session, SessionBusy
 from django.contrib.auth.hashers import make_password
 from django.test import Client, override_settings
 from sextans_contracts import RuntimeCancelRequest, SSEEvent, SSEEventType
@@ -99,6 +99,42 @@ def test_second_message_while_running_returns_409_and_detail_shows_running() -> 
 
     messages = MessageRow.objects.using("session").filter(session_id=session_id)
     assert messages.count() == 1
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_runtime_start_failure_removes_orphan_message_and_returns_session_to_idle() -> None:
+    tenant = create_tenant()
+    member = create_user("member", tenant)
+    client = Client()
+    login_client(client, member)
+    created = post_json(client, "/api/sessions", {"stage": "molecule"})
+    session_id = created.json()["session"]["id"]
+
+    with patch("adapter.web.views.HttpAgentRuntimeGateway") as gateway:
+        gateway.return_value.start_run.side_effect = RuntimeUnavailable("down")
+        failed = post_json(client, f"/api/sessions/{session_id}/messages", {"content": "第一条"})
+    assert failed.status_code == 502
+    assert failed.json()["code"] == "UPSTREAM_UNAVAILABLE"
+    assert MessageRow.objects.using("session").filter(session_id=session_id).count() == 0
+    detail = client.get(f"/api/sessions/{session_id}")
+    assert detail.json()["session"]["run_state"] == "idle"
+    assert detail.json()["session"]["active_run_id"] is None
+
+    with patch("adapter.web.views.HttpAgentRuntimeGateway") as gateway:
+        gateway.return_value.start_run.side_effect = SessionBusy("running")
+        conflict = post_json(client, f"/api/sessions/{session_id}/messages", {"content": "重发"})
+    assert conflict.status_code == 409
+    assert conflict.json()["code"] == "CONFLICT"
+    assert MessageRow.objects.using("session").filter(session_id=session_id).count() == 0
+    assert SessionRow.objects.using("session").get(id=session_id).run_state == "idle"
+
+    with patch("adapter.web.views.HttpAgentRuntimeGateway") as gateway:
+        gateway.return_value.start_run.side_effect = RuntimeRateLimited("too many concurrent runs")
+        limited = post_json(client, f"/api/sessions/{session_id}/messages", {"content": "重发"})
+    assert limited.status_code == 429
+    assert limited.json()["code"] == "RATE_LIMITED"
+    assert MessageRow.objects.using("session").filter(session_id=session_id).count() == 0
+    assert SessionRow.objects.using("session").get(id=session_id).run_state == "idle"
 
 
 @pytest.mark.django_db(databases=["default", "session"])
@@ -352,11 +388,15 @@ def test_consumer_interrupt_requested_status_marks_session_interrupted() -> None
 def test_runtime_gateway_cancel_sends_scope_and_maps_errors() -> None:
     captured: dict = {}
 
-    def fake_post(url, json=None, headers=None, timeout=None):
-        captured.update({"url": url, "json": json, "headers": headers})
-        return httpx.Response(
-            200, json={"cancelled": True, "run_id": "run-1"}, request=httpx.Request("POST", url)
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.update(
+            {
+                "url": str(request.url),
+                "json": json.loads(request.content),
+                "headers": request.headers,
+            }
         )
+        return httpx.Response(200, json={"cancelled": True, "run_id": "run-1"})
 
     request = RuntimeCancelRequest(
         session_id=SESSION_ID,
@@ -365,10 +405,9 @@ def test_runtime_gateway_cancel_sends_scope_and_maps_errors() -> None:
         run_id="run-1",
         request_id="req-1",
     )
-    with patch("adapter.runtime.client.httpx.post", side_effect=fake_post):
-        cancelled = HttpAgentRuntimeGateway(base_url="http://runtime", secret="s" * 32).cancel(
-            request
-        )
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    gateway = HttpAgentRuntimeGateway(base_url="http://runtime", secret="s" * 32, client=client)
+    cancelled = gateway.cancel(request)
     assert cancelled is True
     assert captured["url"] == f"http://runtime/internal/sessions/{SESSION_ID}/cancel"
     assert captured["json"]["run_id"] == "run-1"
@@ -378,11 +417,14 @@ def test_runtime_gateway_cancel_sends_scope_and_maps_errors() -> None:
     claims = InternalToken.verify(token, secret="s" * 32, required_scope="runtime:cancel")
     assert claims["tenant_id"] == str(TENANT_ID)
 
-    with (
-        patch("adapter.runtime.client.httpx.post", side_effect=httpx.ConnectError("down")),
-        pytest.raises(RuntimeUnavailable),
-    ):
-        HttpAgentRuntimeGateway(base_url="http://runtime", secret="s" * 32).cancel(request)
+    def offline(_request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("down", request=_request)
+
+    offline_client = httpx.Client(transport=httpx.MockTransport(offline))
+    with pytest.raises(RuntimeUnavailable):
+        HttpAgentRuntimeGateway(
+            base_url="http://runtime", secret="s" * 32, client=offline_client
+        ).cancel(request)
 
 
 @pytest.mark.django_db(databases=["default", "session"])
