@@ -30,6 +30,7 @@ from sextans_llm_provider import LLMProvider, ModelPurpose
 
 from runtime_app.auth import InternalTokenVerifier
 from runtime_app.config import Settings
+from runtime_app.context import ContextBudget
 from runtime_app.demo import DemoScript
 from runtime_app.events import RedisEventWriter
 from runtime_app.gate.idempotency import InMemoryIdempotencyStore
@@ -327,6 +328,10 @@ class RuntimeApplication:
                 maxlen=self._settings.event_stream_maxlen,
                 ttl_seconds=self._settings.event_stream_ttl_seconds,
             )
+            context_budget = ContextBudget(
+                max_tokens=self._settings.context_max_tokens,
+                tool_output_max_chars=self._settings.tool_output_max_chars,
+            )
             graph = ReActGraph(
                 llm,
                 tools=tools,
@@ -335,6 +340,7 @@ class RuntimeApplication:
                 skills=skills,
                 catalog=catalog,
                 events=events,
+                context_budget=context_budget,
             ).compile()
         except Exception:
             await self.aclose_llm()
@@ -348,7 +354,11 @@ class RuntimeApplication:
             skills=skills,
             run_timeout_seconds=self._settings.run_timeout_seconds,
         )
-        self._handoff_runner = HandoffDraftRunner(graph, HandoffDraftGraph(llm).compile(), skills)
+        self._handoff_runner = HandoffDraftRunner(
+            graph,
+            HandoffDraftGraph(llm, context_budget=context_budget).compile(),
+            skills,
+        )
         self._handoff_consumer = HandoffConsumer(
             RuntimeHandoffInitializer(graph, self._orchestrator),
             events,
