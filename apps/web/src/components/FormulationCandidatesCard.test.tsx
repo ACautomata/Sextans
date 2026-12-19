@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { Artifact } from "@sextans/api-client";
 import { FormulationCandidatesCard } from "./FormulationCandidatesCard";
@@ -189,6 +189,55 @@ describe("FormulationCandidatesCard", () => {
     expect(components[1].ratio).toBe(0.45);
     expect((candidate.process_params as Record<string, unknown>).temperature_c).toBe(40);
     expect((candidate.process_params as Record<string, unknown>).water_content_ppm).toBe(12);
+  });
+
+  it("waits for the PATCH to resolve and keeps the draft when saving fails", async () => {
+    let settle: ((ok: boolean) => void) | null = null;
+    const onDecide = vi.fn().mockImplementation(
+      () =>
+        new Promise<boolean>((resolve) => {
+          settle = resolve;
+        }),
+    );
+    render(<FormulationCandidatesCard artifact={artifact()} onDecide={onDecide} />);
+    fireEvent.click(screen.getByRole("button", { name: "编辑" }));
+    fireEvent.change(screen.getByLabelText("候选配方名称"), {
+      target: { value: "修订配方" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    expect(screen.getByLabelText("候选配方名称")).toHaveValue("修订配方");
+
+    await act(async () => settle?.(false));
+    expect(screen.getByRole("alert")).toHaveTextContent("保存失败，修改已保留，请重试");
+    expect(screen.getByLabelText("候选配方名称")).toHaveValue("修订配方");
+
+    const retrying = onDecide.mockImplementation(() => Promise.resolve(true));
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    });
+    expect(retrying).toHaveBeenCalled();
+    expect(screen.queryByLabelText("候选配方名称")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "确认" })).toBeInTheDocument();
+  });
+
+  it("rejects component ratios outside the 0 to 1 range", async () => {
+    const onDecide = vi.fn().mockResolvedValue(true);
+    render(<FormulationCandidatesCard artifact={artifact()} onDecide={onDecide} />);
+    fireEvent.click(screen.getByRole("button", { name: "编辑" }));
+    const ratio = screen.getAllByLabelText("配比")[0];
+    fireEvent.change(ratio, { target: { value: "-0.2" } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    });
+    expect(screen.getByRole("alert")).toHaveTextContent("配比");
+    expect(onDecide).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getAllByLabelText("配比")[0], { target: { value: "1.5" } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    });
+    expect(screen.getByRole("alert")).toHaveTextContent("配比");
+    expect(onDecide).not.toHaveBeenCalled();
   });
 
   it("cancels editing without calling onDecide", () => {

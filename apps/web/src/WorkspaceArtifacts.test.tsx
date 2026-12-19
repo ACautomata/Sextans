@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import type { ApiClient, Artifact, Message, SSEEvent, Session, User } from "@sextans/api-client";
+import { ApiError, type ApiClient, type Artifact, type Message, type SSEEvent, type Session, type User } from "@sextans/api-client";
 import { Workspace } from "./components/Workspace";
 
 const user: User = {
@@ -166,6 +166,97 @@ describe("Workspace artifacts and active capabilities", () => {
     const context = screen.getByRole("complementary", { name: "上下文面板" });
     expect(within(context).getByText("分子筛查")).toBeInTheDocument();
     expect(within(context).getByText("配方筛查")).toBeInTheDocument();
+  });
+
+  it("disables artifact actions and the review-mode toggle in a read-only handed-off session", async () => {
+    const readOnlySession: Session = { ...session, read_only: true };
+    const api = fakeApi({
+      listSessions: vi.fn().mockResolvedValue([readOnlySession]),
+      getSession: vi.fn().mockResolvedValue(readOnlySession),
+      listArtifacts: vi.fn().mockResolvedValue([artifact]),
+    });
+    render(<Workspace api={api} user={user} onLogout={vi.fn()} />);
+    const center = screen.getByRole("main");
+    expect(await within(center).findByText("候选分子（1 个）")).toBeInTheDocument();
+    expect(within(center).getByText("来自上级会话 · 只读")).toBeInTheDocument();
+    expect(within(center).queryByRole("button", { name: "确认" })).not.toBeInTheDocument();
+    expect(within(center).queryByRole("button", { name: "编辑" })).not.toBeInTheDocument();
+    expect(within(center).queryByRole("button", { name: "拒绝" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "自动模式" })).toBeDisabled();
+  });
+
+  it("keeps the edited draft and shows an error when the PATCH fails", async () => {
+    const api = fakeApi({
+      listArtifacts: vi.fn().mockResolvedValue([artifact]),
+      decideArtifact: vi
+        .fn()
+        .mockRejectedValue(new ApiError(400, "INVALID_INPUT", "ratio must be <= 1")),
+    });
+    render(<Workspace api={api} user={user} onLogout={vi.fn()} />);
+    const center = screen.getByRole("main");
+    await within(center).findByText("候选分子（1 个）");
+    fireEvent.click(within(center).getByRole("button", { name: "编辑" }));
+    fireEvent.change(within(center).getByLabelText("名称"), {
+      target: { value: "碳酸乙烯酯（待保存）" },
+    });
+    fireEvent.click(within(center).getByRole("button", { name: "保存" }));
+    expect(
+      await within(center).findByText("保存失败，修改已保留，请重试"),
+    ).toBeInTheDocument();
+    expect(within(center).getByLabelText("名称")).toHaveValue("碳酸乙烯酯（待保存）");
+  });
+
+  it("applies the server-authoritative plan title after saving an edit", async () => {
+    const planArtifact: Artifact = {
+      id: "art-plan-1",
+      tenant_id: "t1",
+      session_id: "s1",
+      artifact_type: "experiment_plan",
+      title: "实验方案：旧标题",
+      summary: "实验方案摘要",
+      payload: {
+        template_id: "electrolyte_preparation",
+        template_name: "电解液配制实验方案",
+        template_version: 1,
+        title: "实验方案：旧标题",
+        objective: "",
+        sections: [],
+        steps: [],
+        bill_of_materials: [],
+        params: {},
+        evidence_refs: [],
+      },
+      status: "pending_review",
+      created_at: "2026-01-01T00:00:00Z",
+    };
+    const decideArtifact = vi
+      .fn()
+      .mockImplementation(
+        (_sessionId: string, _artifactId: string, _action: string, payload: Record<string, unknown>) =>
+          Promise.resolve({
+            ...planArtifact,
+            status: "approved",
+            title: payload.title,
+            payload,
+          }),
+      );
+    const api = fakeApi({
+      listArtifacts: vi.fn().mockResolvedValue([planArtifact]),
+      decideArtifact,
+    });
+    render(<Workspace api={api} user={user} onLogout={vi.fn()} />);
+    const center = screen.getByRole("main");
+    expect(await within(center).findByText("实验方案：旧标题")).toBeInTheDocument();
+    fireEvent.click(within(center).getByRole("button", { name: "编辑" }));
+    fireEvent.change(within(center).getByLabelText("实验方案标题"), {
+      target: { value: "实验方案：新标题" },
+    });
+    fireEvent.click(within(center).getByRole("button", { name: "保存" }));
+    expect(
+      await within(center).findByRole("heading", { name: "实验方案：新标题" }),
+    ).toBeInTheDocument();
+    expect(within(center).queryByLabelText("实验方案标题")).not.toBeInTheDocument();
+    expect(decideArtifact.mock.calls[0][3].title).toBe("实验方案：新标题");
   });
 
   it("sends edited candidate payloads through decideArtifact", async () => {

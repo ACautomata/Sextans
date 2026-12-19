@@ -17,6 +17,7 @@ from sextans_contracts import (
 from application.artifact.model import (
     Artifact,
     ArtifactNotFound,
+    ArtifactPayloadRules,
     ExportNotFound,
     InvalidArtifactInput,
     UnsupportedArtifactType,
@@ -84,7 +85,15 @@ class ExperimentPlanDocument:
     @classmethod
     def from_artifact(cls, artifact: Artifact) -> ExperimentPlanDocument:
         raw = artifact.payload if isinstance(artifact.payload, dict) else {}
-        payload = ExperimentPlanPayload.model_validate(cls._normalized_payload(artifact, raw))
+        ArtifactPayloadRules().validate(EXPERIMENT_PLAN_TYPE, raw)
+        try:
+            payload = ExperimentPlanPayload.model_validate(
+                cls._normalized_payload(artifact, raw)
+            )
+        except ValidationError as exc:
+            raise InvalidArtifactInput(
+                f"invalid experiment plan payload: {exc.errors()[0]['msg']}"
+            ) from exc
         version = cls._int(raw.get("template_version"))
         return cls(
             title=artifact.title,
@@ -159,21 +168,36 @@ class ExperimentPlanDocument:
     @classmethod
     def _steps(cls, value: Any) -> list[dict[str, Any]]:
         steps: list[dict[str, Any]] = []
-        for index, item in enumerate(cls._records(value), start=1):
-            order = cls._int(item.get("order"))
+        for index, item in enumerate(cls._step_records(value), start=1):
+            order = item.get("order")
             try:
                 step = ExperimentStep.model_validate(
                     {
-                        "order": order if order is not None and order >= 1 else index,
-                        "title": cls._text(item.get("title")),
-                        "description": cls._text(item.get("description")),
-                        "duration_min": cls._int(item.get("duration_min")),
+                        "order": index if order is None else order,
+                        "title": item.get("title"),
+                        "description": item.get("description"),
+                        "duration_min": item.get("duration_min"),
                     }
                 )
-            except ValidationError:
-                continue
+            except ValidationError as exc:
+                raise InvalidArtifactInput(
+                    f"invalid experiment step {index}: {exc.errors()[0]['msg']}"
+                ) from exc
             steps.append(step.model_dump())
         return steps
+
+    @classmethod
+    def _step_records(cls, value: Any) -> list[dict[str, Any]]:
+        if value is None:
+            return []
+        if not isinstance(value, list):
+            raise InvalidArtifactInput("steps must be a list")
+        records: list[dict[str, Any]] = []
+        for index, item in enumerate(value, start=1):
+            if not isinstance(item, dict):
+                raise InvalidArtifactInput(f"experiment step {index} must be an object")
+            records.append(item)
+        return records
 
     @classmethod
     def _materials(cls, value: Any) -> list[dict[str, Any]]:

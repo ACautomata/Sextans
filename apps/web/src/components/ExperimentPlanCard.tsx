@@ -70,6 +70,35 @@ function parseNumber(raw: string): number | null {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
+function validateDraft(draft: PlanDraft): string | null {
+  if (draft.title.trim() === "") return "实验方案标题不能为空";
+  for (const step of draft.steps) {
+    const raw = step.duration.trim();
+    if (raw === "") continue;
+    const duration = Number(raw);
+    if (!Number.isFinite(duration) || !Number.isInteger(duration) || duration < 0) {
+      return "步骤耗时必须是不小于 0 的整数分钟";
+    }
+  }
+  for (const material of draft.materials) {
+    const ratioRaw = material.ratio.trim();
+    if (ratioRaw !== "") {
+      const ratio = Number(ratioRaw);
+      if (!Number.isFinite(ratio) || ratio < 0 || ratio > 1) {
+        return "物料配比必须在 0 到 1 之间";
+      }
+    }
+    const amountRaw = material.amount.trim();
+    if (amountRaw !== "") {
+      const amount = Number(amountRaw);
+      if (!Number.isFinite(amount) || amount < 0) {
+        return "物料用量必须是不小于 0 的数字";
+      }
+    }
+  }
+  return null;
+}
+
 function formatRatio(ratio: unknown): string {
   if (typeof ratio !== "number" || !Number.isFinite(ratio)) return "—";
   const rounded = Math.round(ratio * 1000) / 10;
@@ -91,7 +120,10 @@ export function ExperimentPlanCard({
   readOnly = false,
 }: {
   artifact: Artifact;
-  onDecide?: (action: ArtifactAction, payload?: Record<string, unknown>) => void;
+  onDecide?: (
+    action: ArtifactAction,
+    payload?: Record<string, unknown>,
+  ) => void | Promise<boolean>;
   onExport?: (format: ExportFormat) => void;
   busy?: boolean;
   exporting?: ExportFormat | null;
@@ -109,6 +141,8 @@ export function ExperimentPlanCard({
   const templateVersion = payload.template_version;
   const objective = textOf(payload.objective);
   const [editing, setEditing] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
   const [draft, setDraft] = useState<PlanDraft>({
     title: "",
     sections: [],
@@ -119,6 +153,7 @@ export function ExperimentPlanCard({
   const exportingAny = exporting !== null;
 
   function startEditing() {
+    setEditError(null);
     setDraft({
       title: artifact.title,
       sections: sections.map((section) => ({
@@ -167,10 +202,15 @@ export function ExperimentPlanCard({
     }));
   }
 
-  function saveEdit() {
+  async function saveEdit() {
+    const problem = validateDraft(draft);
+    if (problem) {
+      setEditError(problem);
+      return;
+    }
     const updated = {
       ...payload,
-      title: draft.title,
+      title: draft.title.trim(),
       sections: draft.sections.map((section) => ({
         title: section.title,
         content: section.content,
@@ -190,8 +230,20 @@ export function ExperimentPlanCard({
         note: material.note,
       })),
     };
-    setEditing(false);
-    onDecide?.("edit", updated);
+    setEditError(null);
+    setSaving(true);
+    try {
+      const result = await onDecide?.("edit", updated);
+      if (result === false) {
+        setEditError("保存失败，修改已保留，请重试");
+        return;
+      }
+      setEditing(false);
+    } catch {
+      setEditError("保存失败，修改已保留，请重试");
+    } finally {
+      setSaving(false);
+    }
   }
 
   const versionLabel =
@@ -446,14 +498,27 @@ export function ExperimentPlanCard({
             <button
               type="button"
               className="btn btn-primary btn-sm"
-              disabled={busy}
+              disabled={busy || saving}
               onClick={saveEdit}
             >
               保存
             </button>
-            <button type="button" className="btn btn-sm" onClick={() => setEditing(false)}>
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={saving}
+              onClick={() => {
+                setEditError(null);
+                setEditing(false);
+              }}
+            >
               取消
             </button>
+          </div>
+        )}
+        {editError && (
+          <div className="artifact-note danger" role="alert">
+            {editError}
           </div>
         )}
         {!readOnly && onExport && (

@@ -15,7 +15,7 @@ from adapter.db.session.models import Artifact as ArtifactRow
 from adapter.db.session.models import AuditLog as AuditLogRow
 from adapter.db.session.models import OutboxEvent as OutboxEventRow
 from application.artifact.export import ExperimentPlanDocument, ExportFormat
-from application.artifact.model import Artifact
+from application.artifact.model import Artifact, InvalidArtifactInput
 from application.artifact.use_case import RecordArtifact
 from application.session.model import Session
 from django.contrib.auth.hashers import make_password
@@ -485,3 +485,93 @@ def test_end_to_end_formulation_handoff_to_material_plan_export() -> None:
         )
         assert "碳酸乙烯酯" in table_text
         assert "六氟磷酸锂" in table_text
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_edit_plan_title_updates_authoritative_title_and_export() -> None:
+    tenant = create_tenant()
+    member = create_user("member", tenant)
+    session = create_session_row(member)
+    artifact = seed_plan_artifact(session)
+    client = Client()
+    login_client(client, member)
+    base = f"/api/sessions/{session.id}/artifacts/{artifact.id}"
+    edited_payload = json.loads(json.dumps(PLAN_PAYLOAD))
+    edited_payload["title"] = "实验方案：修订版高镍三元电解液"
+    response = client.patch(
+        base,
+        data=json.dumps({"action": "edit", "payload": edited_payload}),
+        content_type="application/json",
+    )
+    assert response.status_code == 200, response.content
+    body = response.json()["artifact"]
+    assert body["title"] == "实验方案：修订版高镍三元电解液"
+    assert body["payload"]["title"] == "实验方案：修订版高镍三元电解液"
+    row = ArtifactRow.objects.using("session").get(id=artifact.id)
+    assert row.title == "实验方案：修订版高镍三元电解液"
+
+    empty_title = {**edited_payload, "title": "   "}
+    rejected = client.patch(
+        base,
+        data=json.dumps({"action": "edit", "payload": empty_title}),
+        content_type="application/json",
+    )
+    assert rejected.status_code == 400
+
+    store = FakeArtifactStore()
+    with patch_store(store):
+        exported = post_json(client, f"{base}/export", {"format": "docx"})
+        assert exported.status_code == 200, exported.content
+        parsed = Document(io.BytesIO(store.get(exported.json()["export"]["object_key"])))
+    text = "\n".join(paragraph.text for paragraph in parsed.paragraphs)
+    assert "实验方案：修订版高镍三元电解液" in text
+    assert "实验方案：高镍三元电解液候选配方 A" not in text
+
+
+def test_experiment_plan_document_rejects_invalid_steps() -> None:
+    artifact = Artifact.create(
+        tenant_id=uuid4(),
+        session_id=uuid4(),
+        artifact_type="experiment_plan",
+        title="实验方案：A",
+        summary="摘要",
+        payload={**PLAN_PAYLOAD, "steps": ["bad"]},
+        now=datetime.now(UTC),
+    )
+    with pytest.raises(InvalidArtifactInput):
+        ExperimentPlanDocument.from_artifact(artifact)
+
+    negative = Artifact.create(
+        tenant_id=uuid4(),
+        session_id=uuid4(),
+        artifact_type="experiment_plan",
+        title="实验方案：A",
+        summary="摘要",
+        payload={
+            **PLAN_PAYLOAD,
+            "steps": [{**PLAN_PAYLOAD["steps"][0], "duration_min": -5}],
+        },
+        now=datetime.now(UTC),
+    )
+    with pytest.raises(InvalidArtifactInput):
+        ExperimentPlanDocument.from_artifact(negative)
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_export_rejects_stored_artifact_with_invalid_steps() -> None:
+    tenant = create_tenant()
+    member = create_user("member", tenant)
+    session = create_session_row(member)
+    artifact = seed_plan_artifact(session)
+    ArtifactRow.objects.using("session").filter(id=artifact.id).update(
+        payload={**PLAN_PAYLOAD, "steps": [{"order": 1, "title": "称量"}]}
+    )
+    client = Client()
+    login_client(client, member)
+    base = f"/api/sessions/{session.id}/artifacts/{artifact.id}"
+    store = FakeArtifactStore()
+    with patch_store(store):
+        response = post_json(client, f"{base}/export", {"format": "docx"})
+    assert response.status_code == 400
+    assert response.json()["code"] == "INVALID_INPUT"
+    assert store.objects == {}

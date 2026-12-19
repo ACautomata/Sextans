@@ -48,7 +48,7 @@ interface ProcessParamDraft {
 
 interface CandidateDraft {
   name: string;
-  ratios: number[];
+  ratios: string[];
   params: ProcessParamDraft[];
 }
 
@@ -85,6 +85,22 @@ function parseParamValue(raw: string): unknown {
   return Number.isFinite(numeric) ? numeric : trimmed;
 }
 
+function ratioText(ratio: unknown): string {
+  return typeof ratio === "number" && Number.isFinite(ratio) ? String(ratio) : "";
+}
+
+function validateDrafts(drafts: CandidateDraft[]): string | null {
+  for (const draft of drafts) {
+    for (const raw of draft.ratios) {
+      const value = Number(raw.trim());
+      if (raw.trim() === "" || !Number.isFinite(value) || value < 0 || value > 1) {
+        return "配比必须在 0 到 1 之间";
+      }
+    }
+  }
+  return null;
+}
+
 function reportSummary(report: ValidationReportEntry | undefined): string {
   if (!report) return "暂无规则校验报告";
   const checked = typeof report.rules_checked === "number" ? report.rules_checked : 0;
@@ -109,20 +125,26 @@ export function FormulationCandidatesCard({
   readOnly = false,
 }: {
   artifact: Artifact;
-  onDecide?: (action: ArtifactAction, payload?: Record<string, unknown>) => void;
+  onDecide?: (
+    action: ArtifactAction,
+    payload?: Record<string, unknown>,
+  ) => void | Promise<boolean>;
   busy?: boolean;
   readOnly?: boolean;
 }) {
   const candidates = candidatesOf(artifact);
   const [editing, setEditing] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<CandidateDraft[]>([]);
   const pending = artifact.status === "pending_review" && !readOnly;
 
   function startEditing() {
+    setEditError(null);
     setDrafts(
       candidates.map((candidate) => ({
         name: candidate.name ?? "",
-        ratios: componentsOf(candidate).map((component) => component.ratio ?? 0),
+        ratios: componentsOf(candidate).map((component) => ratioText(component.ratio ?? 0)),
         params: paramsOf(candidate),
       })),
     );
@@ -136,14 +158,12 @@ export function FormulationCandidatesCard({
   }
 
   function updateRatio(candidateIndex: number, componentIndex: number, value: string) {
-    const parsed = Number(value);
-    const ratio = Number.isFinite(parsed) ? parsed : 0;
     setDrafts((current) =>
       current.map((draft, i) =>
         i === candidateIndex
           ? {
               ...draft,
-              ratios: draft.ratios.map((item, j) => (j === componentIndex ? ratio : item)),
+              ratios: draft.ratios.map((item, j) => (j === componentIndex ? value : item)),
             }
           : draft,
       ),
@@ -165,12 +185,17 @@ export function FormulationCandidatesCard({
     );
   }
 
-  function saveEdit() {
+  async function saveEdit() {
+    const problem = validateDrafts(drafts);
+    if (problem) {
+      setEditError(problem);
+      return;
+    }
     const updated = candidates.map((candidate, index) => {
       const draft = drafts[index];
       const components = componentsOf(candidate).map((component, componentIndex) => ({
         ...component,
-        ratio: draft?.ratios[componentIndex] ?? component.ratio ?? 0,
+        ratio: Number(draft?.ratios[componentIndex] ?? component.ratio ?? 0),
       }));
       const process_params: Record<string, unknown> = {};
       for (const param of draft?.params ?? []) {
@@ -183,8 +208,20 @@ export function FormulationCandidatesCard({
         process_params,
       };
     });
-    setEditing(false);
-    onDecide?.("edit", { ...artifact.payload, candidates: updated });
+    setEditError(null);
+    setSaving(true);
+    try {
+      const result = await onDecide?.("edit", { ...artifact.payload, candidates: updated });
+      if (result === false) {
+        setEditError("保存失败，修改已保留，请重试");
+        return;
+      }
+      setEditing(false);
+    } catch {
+      setEditError("保存失败，修改已保留，请重试");
+    } finally {
+      setSaving(false);
+    }
   }
 
   return (
@@ -243,7 +280,7 @@ export function FormulationCandidatesCard({
                                 min="0"
                                 max="1"
                                 className="inline-input ratio-input"
-                                value={drafts[index]?.ratios[componentIndex] ?? 0}
+                                value={drafts[index]?.ratios[componentIndex] ?? ""}
                                 onChange={(event) =>
                                   updateRatio(index, componentIndex, event.target.value)
                                 }
@@ -347,14 +384,27 @@ export function FormulationCandidatesCard({
             <button
               type="button"
               className="btn btn-primary btn-sm"
-              disabled={busy}
+              disabled={busy || saving}
               onClick={saveEdit}
             >
               保存
             </button>
-            <button type="button" className="btn btn-sm" onClick={() => setEditing(false)}>
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={saving}
+              onClick={() => {
+                setEditError(null);
+                setEditing(false);
+              }}
+            >
               取消
             </button>
+          </div>
+        )}
+        {editError && (
+          <div className="artifact-note danger" role="alert">
+            {editError}
           </div>
         )}
         {readOnly && <div className="artifact-note">来自上级会话 · 只读</div>}
