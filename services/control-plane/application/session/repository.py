@@ -40,6 +40,7 @@ class SessionRepository(Protocol):
         session_id: UUID,
         now: datetime,
         from_states: tuple[str, ...] = ("idle",),
+        stale_before: datetime | None = None,
     ) -> Session: ...
 
     def set_active_run(
