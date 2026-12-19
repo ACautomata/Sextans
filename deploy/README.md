@@ -125,6 +125,23 @@ sudo ./deploy/offline/install.sh --package sextans-offline-0.1.0.tar.gz
 
 非开发部署请在 `<install-dir>/.env` 中设置 `DJANGO_DEBUG=false`、`ALLOW_DEV_DEFAULTS=false`、真实的 `DJANGO_SECRET_KEY`、`INTERNAL_JWT_SECRET`，并关闭 `SEED_DEMO`；同时替换默认的 PostgreSQL 与 MinIO 凭据（见上文「凭据与 .env 配置」）。
 
+## 初始化租户与管理员账号
+
+关闭 `SEED_DEMO` 后不会自动创建演示租户与账号。首次部署或需要新建租户时，在安装目录下通过控制面容器执行 `create_tenant_admin` 管理命令，一次创建处于 `active` 状态的租户和该租户的初始 `admin` 账号：
+
+```bash
+docker compose exec control-plane python manage.py create_tenant_admin \
+  --tenant-name "示例电池材料有限公司" \
+  --tenant-slug acme \
+  --username admin \
+  --email admin@example.com \
+  --display-name "管理员"
+```
+
+- 租户 slug 全局唯一，用户名全局唯一且不区分大小写；重复时命令失败且不会留下半成品记录。
+- 密码可通过 `--password` 传入，或在交互终端中按提示输入并确认；也可通过环境变量 `SEXTANS_ADMIN_PASSWORD` 提供，适用于脚本化部署（例如 `docker compose exec -e SEXTANS_ADMIN_PASSWORD=... control-plane python manage.py create_tenant_admin ...`），避免把密码留在 shell 历史中。
+- 创建完成后即可使用该管理员账号在登录页登录。
+
 ## 备份与恢复
 
 - PostgreSQL：`postgres` 服务启用 `archive_mode=on`，`archive_command` 调用 `pgbackrest --stanza=sextans archive-push %p`（WAL 归档，支持 PITR）；`pgbackrest.conf` 默认保留 30 天全量备份（`repo1-retention-full=30`，可配置）。备份仓库位于 Docker volume `pgbackrest-repo`（`/var/lib/pgbackrest`）。

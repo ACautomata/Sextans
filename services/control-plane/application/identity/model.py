@@ -4,6 +4,8 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from uuid import UUID
 
+from sextans_common import Uuid7
+
 ROLES = ("admin", "member", "viewer")
 MAX_FAILED_LOGINS = 5
 LOCKOUT_MINUTES = 15
@@ -17,6 +19,10 @@ class InvalidCredentials(IdentityError):
     pass
 
 
+class InvalidIdentityInput(IdentityError):
+    pass
+
+
 class AccountLocked(IdentityError):
     pass
 
@@ -27,6 +33,16 @@ class Tenant:
     name: str
     slug: str
     status: str = "active"
+
+    @classmethod
+    def create(cls, *, name: str, slug: str) -> Tenant:
+        clean_name = name.strip()
+        clean_slug = slug.strip()
+        if not clean_name:
+            raise InvalidIdentityInput("tenant name is required")
+        if not clean_slug:
+            raise InvalidIdentityInput("tenant slug is required")
+        return cls(id=Uuid7.new(), name=clean_name, slug=clean_slug)
 
     @property
     def is_active(self) -> bool:
@@ -46,6 +62,32 @@ class User:
     failed_login_count: int = 0
     locked_until: datetime | None = None
     last_login_at: datetime | None = None
+
+    @classmethod
+    def create(
+        cls,
+        *,
+        tenant_id: UUID,
+        username: str,
+        role: str = "member",
+        email: str | None = None,
+        display_name: str | None = None,
+        password_hash: str | None = None,
+    ) -> User:
+        clean_username = username.strip()
+        if not clean_username:
+            raise InvalidIdentityInput("username is required")
+        clean_email = email.strip() if email is not None else None
+        clean_display_name = display_name.strip() if display_name is not None else None
+        return cls(
+            id=Uuid7.new(),
+            tenant_id=tenant_id,
+            username=clean_username,
+            role=role,
+            email=clean_email or None,
+            display_name=clean_display_name or None,
+            password_hash=password_hash,
+        )
 
     def __post_init__(self) -> None:
         if self.role not in ROLES:
