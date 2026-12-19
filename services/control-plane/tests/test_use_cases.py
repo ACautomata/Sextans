@@ -112,6 +112,7 @@ class InMemorySessions:
         now: datetime,
         from_states: tuple[str, ...] = ("idle",),
         stale_before: datetime | None = None,
+        run_id: str | None = None,
     ) -> Session:
         session = self.sessions[session_id]
         stale = (
@@ -125,7 +126,7 @@ class InMemorySessions:
             **{
                 **session.__dict__,
                 "run_state": "running",
-                "active_run_id": None,
+                "active_run_id": run_id,
                 "run_claimed_at": now,
                 "updated_at": now,
             }
@@ -165,12 +166,22 @@ class InMemorySessions:
         return updated
 
     def set_run_state(
-        self, tenant_id: UUID, session_id: UUID, run_state: str, now: datetime
+        self,
+        tenant_id: UUID,
+        session_id: UUID,
+        run_state: str,
+        now: datetime,
+        run_id: str | None = None,
     ) -> Session | None:
         session = self.sessions.get(session_id)
         if session is None:
             return None
-        active = None if run_state == "idle" else session.active_run_id
+        if run_state == "idle":
+            active = None
+        elif run_id is not None:
+            active = run_id
+        else:
+            active = session.active_run_id
         updated = Session(
             **{
                 **session.__dict__,

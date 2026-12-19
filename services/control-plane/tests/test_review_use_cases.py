@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
@@ -8,6 +9,7 @@ from application.identity.model import User
 from application.session.model import (
     InvalidSessionInput,
     Message,
+    ResumeRecord,
     Session,
     SessionBusy,
     SessionForbidden,
@@ -45,6 +47,7 @@ class InMemorySessions:
         self.sessions: dict[UUID, Session] = {}
         self.messages: list[Message] = []
         self.tool_calls: dict[tuple[UUID, str], ToolCall] = {}
+        self.resumes: dict[tuple[UUID, str], tuple[str, str]] = {}
 
     def add(self, session: Session) -> None:
         self.sessions[session.id] = session
@@ -69,6 +72,7 @@ class InMemorySessions:
         now: datetime,
         from_states: tuple[str, ...] = ("idle",),
         stale_before: datetime | None = None,
+        run_id: str | None = None,
     ) -> Session:
         session = self.sessions[session_id]
         stale = (
@@ -82,7 +86,7 @@ class InMemorySessions:
             **{
                 **session.__dict__,
                 "run_state": "running",
-                "active_run_id": None,
+                "active_run_id": run_id,
                 "run_claimed_at": now,
                 "updated_at": now,
             }
@@ -109,12 +113,22 @@ class InMemorySessions:
         return updated
 
     def set_run_state(
-        self, tenant_id: UUID, session_id: UUID, run_state: str, now: datetime
+        self,
+        tenant_id: UUID,
+        session_id: UUID,
+        run_state: str,
+        now: datetime,
+        run_id: str | None = None,
     ) -> Session | None:
         session = self.sessions.get(session_id)
         if session is None:
             return None
-        active = None if run_state == "idle" else session.active_run_id
+        if run_state == "idle":
+            active = None
+        elif run_id is not None:
+            active = run_id
+        else:
+            active = session.active_run_id
         updated = Session(
             **{
                 **session.__dict__,
@@ -126,6 +140,45 @@ class InMemorySessions:
         )
         self.sessions[session_id] = updated
         return updated
+
+
+    def restore_interrupted(
+        self,
+        tenant_id: UUID,
+        session_id: UUID,
+        active_run_id: str | None,
+        now: datetime,
+    ) -> Session:
+        session = self.sessions[session_id]
+        updated = replace(
+            session,
+            run_state="interrupted",
+            active_run_id=active_run_id,
+            run_claimed_at=None,
+            updated_at=now,
+        )
+        self.sessions[session_id] = updated
+        return updated
+
+    def find_resume(
+        self, tenant_id: UUID, session_id: UUID, idempotency_key: str
+    ) -> ResumeRecord | None:
+        existing = self.resumes.get((session_id, idempotency_key))
+        if existing is None:
+            return None
+        return ResumeRecord(interrupt_id=existing[0], run_id=existing[1])
+
+    def record_resume(
+        self,
+        *,
+        tenant_id: UUID,
+        session_id: UUID,
+        interrupt_id: str,
+        idempotency_key: str,
+        run_id: str,
+        now: datetime,
+    ) -> None:
+        self.resumes.setdefault((session_id, idempotency_key), (interrupt_id, run_id))
 
     def append_message(
         self,

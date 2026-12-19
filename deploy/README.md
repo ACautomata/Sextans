@@ -48,9 +48,10 @@ CSRF_TRUSTED_ORIGINS=https://sextans.example.com
 ```
 
 - `SECURE_PROXY_SSL_HEADER` 格式为 `Header-Name:value`（默认关闭/留空）。仅当控制面只能经由受信反代访问时启用；`X-Forwarded-Proto: https` 会被识别为安全请求（`request.is_secure() == True`）。
-- 客户端 IP 只信任 `TRUSTED_PROXY_CIDRS`（逗号分隔 CIDR，默认留空=只看 `REMOTE_ADDR`）中的代理设置的 `X-Forwarded-For` / `X-Real-IP`；内置 nginx 会以 `$remote_addr` 覆盖 `X-Forwarded-For`，客户端自带的伪造值不会透传。compose 默认将网络固定为 `172.28.0.0/24` 并据此配置控制面的 `TRUSTED_PROXY_CIDRS`。
+- 客户端 IP 只信任 `TRUSTED_PROXY_CIDRS`（逗号分隔 CIDR，默认留空=只看 `REMOTE_ADDR`）中的代理设置的 `X-Forwarded-For` / `X-Real-IP`；内置 nginx 会以 `$remote_addr` 覆盖 `X-Forwarded-For`，客户端自带的伪造值不会透传。compose 网络子网由 `COMPOSE_SUBNET` 配置（默认 `172.28.0.0/24`），控制面的 `TRUSTED_PROXY_CIDRS` 默认跟随该子网；若宿主机已有同网段网络，可设置 `COMPOSE_SUBNET=10.50.0.0/24`（必要时同时设置 `TRUSTED_PROXY_CIDRS`）避免冲突。
 - 对外提供 HTTPS 时同时开启 `SESSION_COOKIE_SECURE` 并把实际访问来源写入 `CSRF_TRUSTED_ORIGINS`。
 - 输入长度上限通过 `MAX_SESSION_TITLE_LENGTH`（默认 200）与 `MAX_MESSAGE_CONTENT_LENGTH`（默认 10000）配置，超限请求返回 `400 INVALID_INPUT` 错误信封。
+- 运行中会话的租约通过 `SESSION_RUN_LEASE_SECONDS`（默认 600 秒）配置，应显著大于 `agent-runtime` 的整轮超时 `RUN_TIMEOUT_SECONDS`（默认 300 秒），以避免正常长任务尚未结束就被新消息回收；运行期间的状态事件会刷新租约。
 
 ## 凭据与 .env 配置
 

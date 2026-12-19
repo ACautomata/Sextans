@@ -26,7 +26,7 @@ from application.session.model import (
     Session,
     SessionBusy,
 )
-from application.session.use_case import ResumeInterrupt
+from application.session.use_case import RecordSessionStatus, ResumeInterrupt
 from django.contrib.auth.hashers import make_password
 from django.db import connections
 from django.test import Client, override_settings
@@ -370,7 +370,7 @@ def test_consumer_interrupt_requested_status_marks_session_interrupted() -> None
     member = create_user("member", tenant)
     session = create_session_row(member)
     repo = DjangoSessionRepository()
-    repo.claim_run(member.tenant_id, session.id, datetime.now(UTC))
+    repo.claim_run(member.tenant_id, session.id, datetime.now(UTC), run_id="run-1")
 
     stream = f"session:{session.id}:events"
     redis = FakeRedis()
@@ -854,3 +854,150 @@ def test_duplicate_resume_with_new_key_returns_409_without_second_runtime_call()
     row = SessionRow.objects.using("session").get(id=session.id)
     assert row.run_state == "running"
     assert row.active_run_id == "run-2"
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_duplicate_resume_with_same_key_returns_same_run_id_idempotently() -> None:
+    tenant = create_tenant()
+    member = create_user("member", tenant)
+    session = create_session_row(member)
+    repo = DjangoSessionRepository()
+    now = datetime.now(UTC)
+    repo.claim_run(member.tenant_id, session.id, now)
+    repo.set_active_run(member.tenant_id, session.id, "run-1", now)
+    repo.set_run_state(member.tenant_id, session.id, "interrupted", now)
+    client = Client()
+    login_client(client, member)
+    url = f"/api/sessions/{session.id}/interrupts/gate-1/resume"
+
+    with patch("adapter.web.views.HttpAgentRuntimeGateway") as gateway:
+        gateway.return_value.resume.return_value = "run-2"
+        first = client.post(
+            url,
+            data=json.dumps({"action": "confirm"}),
+            content_type="application/json",
+            HTTP_IDEMPOTENCY_KEY="idem-1",
+        )
+        second = client.post(
+            url,
+            data=json.dumps({"action": "confirm"}),
+            content_type="application/json",
+            HTTP_IDEMPOTENCY_KEY="idem-1",
+        )
+
+    assert first.status_code == 202
+    assert second.status_code == 202
+    assert first.json()["run_id"] == second.json()["run_id"] == "run-2"
+    assert gateway.return_value.resume.call_count == 1
+    row = SessionRow.objects.using("session").get(id=session.id)
+    assert row.run_state == "running"
+    assert row.active_run_id == "run-2"
+    assert AuditLogRow.objects.using("session").filter(action="review.decided").count() == 1
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_redelivered_old_run_events_are_ignored_during_claim_window() -> None:
+    tenant = create_tenant()
+    member = create_user("member", tenant)
+    session = create_session_row(member)
+    repo = DjangoSessionRepository()
+    now = datetime.now(UTC)
+    repo.claim_run(member.tenant_id, session.id, now)
+    assert SessionRow.objects.using("session").get(id=session.id).active_run_id is None
+    use_case = RecordSessionStatus(repo)
+
+    use_case.execute(member.tenant_id, session.id, "idle", run_id="run-old")
+    use_case.execute(member.tenant_id, session.id, "running", run_id="run-old")
+    row = SessionRow.objects.using("session").get(id=session.id)
+    assert row.run_state == "running"
+    assert row.active_run_id is None
+
+    repo.set_active_run(member.tenant_id, session.id, "run-new", now)
+    use_case.execute(member.tenant_id, session.id, "idle", run_id="run-old")
+    use_case.execute(member.tenant_id, session.id, "running", run_id="run-old")
+    row = SessionRow.objects.using("session").get(id=session.id)
+    assert row.run_state == "running"
+    assert row.active_run_id == "run-new"
+
+    use_case.execute(member.tenant_id, session.id, "running", run_id="run-new")
+    use_case.execute(member.tenant_id, session.id, "idle", run_id="run-new")
+    row = SessionRow.objects.using("session").get(id=session.id)
+    assert row.run_state == "idle"
+    assert row.active_run_id is None
+
+    use_case.execute(member.tenant_id, session.id, "running", run_id="run-old")
+    use_case.execute(member.tenant_id, session.id, "idle", run_id="run-old")
+    row = SessionRow.objects.using("session").get(id=session.id)
+    assert row.run_state == "idle"
+    assert row.active_run_id is None
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_consumer_ignores_old_run_events_in_claim_window_and_on_idle_session() -> None:
+    tenant = create_tenant()
+    member = create_user("member", tenant)
+    session = create_session_row(member)
+    repo = DjangoSessionRepository()
+    now = datetime.now(UTC)
+    repo.claim_run(member.tenant_id, session.id, now)
+    stream = f"session:{session.id}:events"
+    redis = FakeRedis()
+
+    def add_status(entry_id: str, run_id: str, status: str) -> None:
+        redis.add(
+            stream,
+            entry_id,
+            {
+                "event": make_event(
+                    SSEEventType.SESSION_STATUS,
+                    {
+                        "tenant_id": str(member.tenant_id),
+                        "run_id": run_id,
+                        "status": status,
+                    },
+                    f"evt-{entry_id}",
+                    session_id=session.id,
+                ).model_dump_json()
+            },
+        )
+
+    add_status("1700000000000-0", "run-old", "idle")
+    add_status("1700000000001-0", "run-old", "running")
+    redis.add(
+        stream,
+        "1700000000002-0",
+        {
+            "event": make_event(
+                SSEEventType.ERROR,
+                {
+                    "run_id": "run-old",
+                    "tenant_id": str(member.tenant_id),
+                    "code": "TIMEOUT",
+                    "message": "回复生成超时，请重试",
+                },
+                "evt-old-error",
+                session_id=session.id,
+            ).model_dump_json()
+        },
+    )
+    consumer = EventConsumer(
+        group="test-group", client=redis, audit=FakeAudit(), claim_idle_ms=0
+    )
+    assert consumer.poll_once(block_ms=0) == 3
+    row = SessionRow.objects.using("session").get(id=session.id)
+    assert row.run_state == "running"
+    assert row.active_run_id is None
+
+    repo.set_active_run(member.tenant_id, session.id, "run-new", now)
+    add_status("1700000000003-0", "run-new", "running")
+    add_status("1700000000004-0", "run-new", "idle")
+    assert consumer.poll_once(block_ms=0) == 2
+    row = SessionRow.objects.using("session").get(id=session.id)
+    assert row.run_state == "idle"
+    assert row.active_run_id is None
+
+    add_status("1700000000005-0", "run-old", "running")
+    assert consumer.poll_once(block_ms=0) == 1
+    row = SessionRow.objects.using("session").get(id=session.id)
+    assert row.run_state == "idle"
+    assert row.active_run_id is None

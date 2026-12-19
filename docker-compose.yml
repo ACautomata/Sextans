@@ -515,9 +515,11 @@ services:
       OIDC_HTTP_TIMEOUT: ${OIDC_HTTP_TIMEOUT:-5}
       SESSION_COOKIE_SECURE: ${SESSION_COOKIE_SECURE:-false}
       SECURE_PROXY_SSL_HEADER: ${SECURE_PROXY_SSL_HEADER:-}
-      TRUSTED_PROXY_CIDRS: ${TRUSTED_PROXY_CIDRS:-172.28.0.0/24}
+      TRUSTED_PROXY_CIDRS: ${TRUSTED_PROXY_CIDRS:-${COMPOSE_SUBNET:-172.28.0.0/24}}
       MAX_SESSION_TITLE_LENGTH: ${MAX_SESSION_TITLE_LENGTH:-200}
       MAX_MESSAGE_CONTENT_LENGTH: ${MAX_MESSAGE_CONTENT_LENGTH:-10000}
+      # Must exceed the runtime's RUN_TIMEOUT_SECONDS (300s) so a live run is never reclaimed.
+      SESSION_RUN_LEASE_SECONDS: ${SESSION_RUN_LEASE_SECONDS:-600}
       # Rate limits per authenticated user as "limit,window_seconds" (defaults: read 120/60s, write 10/60s).
       RATE_LIMIT_READ: ${RATE_LIMIT_READ:-120,60}
       RATE_LIMIT_WRITE: ${RATE_LIMIT_WRITE:-10,60}
@@ -750,7 +752,7 @@ networks:
   default:
     ipam:
       config:
-        - subnet: 172.28.0.0/24
+        - subnet: ${COMPOSE_SUBNET:-172.28.0.0/24}
 
 volumes:
   pgdata:

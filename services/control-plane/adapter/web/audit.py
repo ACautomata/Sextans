@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import ipaddress
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -8,6 +7,7 @@ from uuid import UUID
 
 from application.audit.model import AuditAction, AuditContext, AuditEntry, AuditOutcome
 from application.audit.use_case import AuditRecorder
+from config.settings import TrustedProxyConfig
 from django.conf import settings
 
 
@@ -20,45 +20,18 @@ class RequestMetadata:
     user_agent: str | None
 
     @staticmethod
-    def normalize_ip(raw: str | None) -> str | None:
-        if not raw:
-            return None
-        try:
-            return str(ipaddress.ip_address(raw.strip()))
-        except ValueError:
-            return None
-
-    @staticmethod
-    def is_trusted_proxy(ip: str) -> bool:
-        address = ipaddress.ip_address(ip)
-        for cidr in getattr(settings, "TRUSTED_PROXY_CIDRS", ()):
-            network = ipaddress.ip_network(cidr, strict=False)
-            if network.version == address.version and address in network:
-                return True
-        return False
-
-    @staticmethod
-    def resolve_client_ip(request: Any) -> str | None:
-        remote = RequestMetadata.normalize_ip(request.META.get("REMOTE_ADDR"))
-        if remote is None or not RequestMetadata.is_trusted_proxy(remote):
-            return remote
-        forwarded = request.META.get("HTTP_X_FORWARDED_FOR", "")
-        hops = [hop.strip() for hop in forwarded.split(",") if hop.strip()]
-        if hops:
-            nearest = RequestMetadata.normalize_ip(hops[-1])
-            if nearest is not None:
-                return nearest
-        real_ip = RequestMetadata.normalize_ip(request.META.get("HTTP_X_REAL_IP"))
-        if real_ip is not None:
-            return real_ip
-        return remote
-
-    @staticmethod
-    def from_request(request: Any) -> RequestMetadata:
+    def from_request(
+        request: Any, proxy_config: TrustedProxyConfig | None = None
+    ) -> RequestMetadata:
+        config = proxy_config or settings.TRUSTED_PROXY_CONFIG
         user_agent = request.META.get("HTTP_USER_AGENT")
         return RequestMetadata(
             request_id=getattr(request, "request_id", None),
-            ip=RequestMetadata.resolve_client_ip(request),
+            ip=config.resolve_client_ip(
+                request.META.get("REMOTE_ADDR"),
+                request.META.get("HTTP_X_FORWARDED_FOR"),
+                request.META.get("HTTP_X_REAL_IP"),
+            ),
             user_agent=user_agent[:512] if user_agent else None,
         )
 

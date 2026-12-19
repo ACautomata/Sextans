@@ -143,16 +143,10 @@ class ExperimentPlanDocument:
             return None
         return float(value)
 
-    @staticmethod
-    def _records(value: Any) -> list[dict[str, Any]]:
-        if not isinstance(value, list):
-            return []
-        return [item for item in value if isinstance(item, dict)]
-
     @classmethod
     def _sections(cls, value: Any) -> list[dict[str, Any]]:
         sections: list[dict[str, Any]] = []
-        for item in cls._records(value):
+        for item in ArtifactPayloadRules.object_items(value):
             try:
                 section = ExperimentPlanSection.model_validate(
                     {
@@ -168,7 +162,8 @@ class ExperimentPlanDocument:
     @classmethod
     def _steps(cls, value: Any) -> list[dict[str, Any]]:
         steps: list[dict[str, Any]] = []
-        for index, item in enumerate(cls._step_records(value), start=1):
+        records = ArtifactPayloadRules.records_of(value, "steps")
+        for index, item in enumerate(records, start=1):
             order = item.get("order")
             try:
                 step = ExperimentStep.model_validate(
@@ -187,22 +182,9 @@ class ExperimentPlanDocument:
         return steps
 
     @classmethod
-    def _step_records(cls, value: Any) -> list[dict[str, Any]]:
-        if value is None:
-            return []
-        if not isinstance(value, list):
-            raise InvalidArtifactInput("steps must be a list")
-        records: list[dict[str, Any]] = []
-        for index, item in enumerate(value, start=1):
-            if not isinstance(item, dict):
-                raise InvalidArtifactInput(f"experiment step {index} must be an object")
-            records.append(item)
-        return records
-
-    @classmethod
     def _materials(cls, value: Any) -> list[dict[str, Any]]:
         materials: list[dict[str, Any]] = []
-        for item in cls._records(value):
+        for item in ArtifactPayloadRules.records_of(value, "bill_of_materials"):
             try:
                 material = BillOfMaterialsItem.model_validate(
                     {

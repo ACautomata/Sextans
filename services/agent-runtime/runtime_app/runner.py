@@ -158,12 +158,14 @@ class RunOrchestrator:
                     PendingReviewItem(**item) for item in value.get("reviews", [])
                 ],
             )
+            # Mark the session interrupted before advertising the pending gate so a
+            # confirmation arriving right after the card is shown can claim the session.
+            await self._emit_status(session_id, tenant_id, run_id, RunState.INTERRUPTED)
             await self._events.emit(
                 session_id,
                 SSEEventType.INTERRUPT_REQUESTED,
                 requested.model_dump(mode="json"),
             )
-            await self._emit_status(session_id, tenant_id, run_id, RunState.INTERRUPTED)
             return True
         final_text = streamed
         for message in reversed(snapshot.values.get("messages", [])):

@@ -23,7 +23,7 @@ from adapter.web.middleware import (
     TenantMiddleware,
 )
 from application.identity.model import User
-from application.session.model import Session
+from application.session.model import DEFAULT_RUN_LEASE_SECONDS, Session
 from config.settings import ProxySSLConfig, RateLimitConfig, TrustedProxyConfig
 from django.conf import settings
 from django.contrib.auth.hashers import make_password
@@ -456,7 +456,7 @@ def test_untrusted_forwarded_for_is_ignored_for_audit_ip() -> None:
 
 @pytest.mark.django_db(databases=["default", "session"])
 def test_trusted_proxy_forwarded_for_sets_audit_ip() -> None:
-    with override_settings(TRUSTED_PROXY_CIDRS=("10.9.0.0/16",)):
+    with override_settings(TRUSTED_PROXY_CONFIG=TrustedProxyConfig(("10.9.0.0/16",))):
         response = post_failed_login(
             Client(),
             remote_addr="10.9.0.5",
@@ -470,7 +470,7 @@ def test_trusted_proxy_forwarded_for_sets_audit_ip() -> None:
 
 @pytest.mark.django_db(databases=["default", "session"])
 def test_trusted_proxy_ignores_forged_left_forwarded_hops() -> None:
-    with override_settings(TRUSTED_PROXY_CIDRS=("10.9.0.0/16",)):
+    with override_settings(TRUSTED_PROXY_CONFIG=TrustedProxyConfig(("10.9.0.0/16",))):
         response = post_failed_login(
             Client(),
             remote_addr="10.9.0.5",
@@ -484,7 +484,7 @@ def test_trusted_proxy_ignores_forged_left_forwarded_hops() -> None:
 
 @pytest.mark.django_db(databases=["default", "session"])
 def test_trusted_proxy_uses_real_ip_header_when_forwarded_for_is_absent() -> None:
-    with override_settings(TRUSTED_PROXY_CIDRS=("10.9.0.0/16",)):
+    with override_settings(TRUSTED_PROXY_CONFIG=TrustedProxyConfig(("10.9.0.0/16",))):
         response = post_failed_login(
             Client(),
             remote_addr="10.9.0.5",
@@ -496,15 +496,46 @@ def test_trusted_proxy_uses_real_ip_header_when_forwarded_for_is_absent() -> Non
 
 
 def test_trusted_proxy_config_is_driven_by_environment() -> None:
-    assert TrustedProxyConfig.from_env({}) == ()
-    assert TrustedProxyConfig.from_env({"TRUSTED_PROXY_CIDRS": "  "}) == ()
-    assert TrustedProxyConfig.from_env({"TRUSTED_PROXY_CIDRS": "10.0.0.0/8, ::1/128"}) == (
-        "10.0.0.0/8",
-        "::1/128",
-    )
+    assert TrustedProxyConfig.from_env({}).cidrs == ()
+    assert TrustedProxyConfig.from_env({"TRUSTED_PROXY_CIDRS": "  "}).cidrs == ()
+    assert TrustedProxyConfig.from_env(
+        {"TRUSTED_PROXY_CIDRS": "10.0.0.0/8, ::1/128"}
+    ).cidrs == ("10.0.0.0/8", "::1/128")
     assert settings.TRUSTED_PROXY_CIDRS == ()
+    assert settings.TRUSTED_PROXY_CONFIG.cidrs == ()
     with pytest.raises(RuntimeError):
         TrustedProxyConfig.from_env({"TRUSTED_PROXY_CIDRS": "not-a-cidr"})
+
+
+def test_trusted_proxy_config_parses_once_and_resolves_headers(monkeypatch) -> None:
+    config = TrustedProxyConfig.from_env({"TRUSTED_PROXY_CIDRS": "10.9.0.0/16, ::1/128"})
+    assert config.is_trusted_proxy("10.9.1.2") is True
+    assert config.is_trusted_proxy("11.0.0.1") is False
+    assert config.is_trusted_proxy("::1") is True
+    assert config.is_trusted_proxy("not-an-ip") is False
+    assert config.resolve_client_ip("203.0.113.5", "198.51.100.1", "203.0.113.9") == "203.0.113.5"
+    assert (
+        config.resolve_client_ip("10.9.0.5", "198.51.100.1, 203.0.113.9", "203.0.113.9")
+        == "203.0.113.9"
+    )
+    assert config.resolve_client_ip("10.9.0.5", "", "203.0.113.11") == "203.0.113.11"
+    assert config.resolve_client_ip("10.9.0.5", "", "") == "10.9.0.5"
+    assert config.resolve_client_ip("::1", "203.0.113.12", None) == "203.0.113.12"
+
+    def fail_if_reparsed(_cidr, **_kwargs):
+        raise AssertionError("CIDR networks must be parsed once, not per request")
+
+    monkeypatch.setattr("config.settings.ipaddress.ip_network", fail_if_reparsed)
+    assert (
+        config.resolve_client_ip("10.9.0.5", "198.51.100.1, 203.0.113.9", "203.0.113.9")
+        == "203.0.113.9"
+    )
+
+
+def test_default_run_lease_exceeds_default_runtime_timeout() -> None:
+    assert DEFAULT_RUN_LEASE_SECONDS == 600
+    assert settings.SESSION_RUN_LEASE_SECONDS == DEFAULT_RUN_LEASE_SECONDS
+    assert DEFAULT_RUN_LEASE_SECONDS > 300
 
 
 def test_rate_limit_config_is_driven_by_environment() -> None:

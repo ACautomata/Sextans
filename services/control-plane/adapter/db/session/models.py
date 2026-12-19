@@ -271,6 +271,28 @@ class HandoffDocument(models.Model):
         ]
 
 
+class InterruptResume(models.Model):
+    """Completed interrupt resume receipt keyed by session + Idempotency-Key."""
+
+    id = models.UUIDField(primary_key=True, default=Uuid7.new, editable=False)
+    tenant_id = models.UUIDField()
+    session = models.ForeignKey(Session, on_delete=models.CASCADE, db_column="session_id")
+    interrupt_id = models.TextField()
+    idempotency_key = models.TextField()
+    run_id = models.TextField()
+    created_at = models.DateTimeField()
+
+    class Meta:
+        app_label = "session_db"
+        db_table = "interrupt_resume"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["session", "idempotency_key"],
+                name="interrupt_resume_session_key_unique",
+            )
+        ]
+
+
 class OutboxEvent(models.Model):
     id = models.UUIDField(primary_key=True, default=Uuid7.new, editable=False)
     tenant_id = models.UUIDField()

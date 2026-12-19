@@ -1,6 +1,7 @@
 import { useState } from "react";
-import type { Artifact, ArtifactAction, ExportFormat } from "@sextans/api-client";
+import type { Artifact, ExportFormat } from "@sextans/api-client";
 import { artifactKindLabel, artifactStatusLabel } from "../domain";
+import { useArtifactEdit, type ArtifactDecideHandler } from "./useArtifactEdit";
 
 export interface ExperimentPlanSectionEntry {
   title?: string;
@@ -120,10 +121,7 @@ export function ExperimentPlanCard({
   readOnly = false,
 }: {
   artifact: Artifact;
-  onDecide?: (
-    action: ArtifactAction,
-    payload?: Record<string, unknown>,
-  ) => void | Promise<boolean>;
+  onDecide?: ArtifactDecideHandler;
   onExport?: (format: ExportFormat) => void;
   busy?: boolean;
   exporting?: ExportFormat | null;
@@ -140,9 +138,8 @@ export function ExperimentPlanCard({
   const templateName = textOf(payload.template_name);
   const templateVersion = payload.template_version;
   const objective = textOf(payload.objective);
-  const [editing, setEditing] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [editError, setEditError] = useState<string | null>(null);
+  const { editing, saving, editError, beginEditing, cancelEditing, submitEdit } =
+    useArtifactEdit(onDecide);
   const [draft, setDraft] = useState<PlanDraft>({
     title: "",
     sections: [],
@@ -153,28 +150,28 @@ export function ExperimentPlanCard({
   const exportingAny = exporting !== null;
 
   function startEditing() {
-    setEditError(null);
-    setDraft({
-      title: artifact.title,
-      sections: sections.map((section) => ({
-        title: textOf(section.title),
-        content: textOf(section.content),
-      })),
-      steps: steps.map((step) => ({
-        title: textOf(step.title),
-        description: textOf(step.description),
-        duration: numberText(step.duration_min),
-      })),
-      materials: materials.map((material) => ({
-        name: textOf(material.name),
-        role: textOf(material.role),
-        ratio: numberText(material.ratio),
-        amount: numberText(material.amount),
-        unit: textOf(material.unit) || "g",
-        note: textOf(material.note),
-      })),
+    beginEditing(() => {
+      setDraft({
+        title: artifact.title,
+        sections: sections.map((section) => ({
+          title: textOf(section.title),
+          content: textOf(section.content),
+        })),
+        steps: steps.map((step) => ({
+          title: textOf(step.title),
+          description: textOf(step.description),
+          duration: numberText(step.duration_min),
+        })),
+        materials: materials.map((material) => ({
+          name: textOf(material.name),
+          role: textOf(material.role),
+          ratio: numberText(material.ratio),
+          amount: numberText(material.amount),
+          unit: textOf(material.unit) || "g",
+          note: textOf(material.note),
+        })),
+      });
     });
-    setEditing(true);
   }
 
   function updateSection(index: number, field: keyof SectionDraft, value: string) {
@@ -202,48 +199,32 @@ export function ExperimentPlanCard({
     }));
   }
 
-  async function saveEdit() {
-    const problem = validateDraft(draft);
-    if (problem) {
-      setEditError(problem);
-      return;
-    }
-    const updated = {
-      ...payload,
-      title: draft.title.trim(),
-      sections: draft.sections.map((section) => ({
-        title: section.title,
-        content: section.content,
-      })),
-      steps: draft.steps.map((step, index) => ({
-        order: index + 1,
-        title: step.title,
-        description: step.description,
-        duration_min: parseNumber(step.duration),
-      })),
-      bill_of_materials: draft.materials.map((material) => ({
-        name: material.name,
-        role: material.role,
-        ratio: parseNumber(material.ratio),
-        amount: parseNumber(material.amount),
-        unit: material.unit,
-        note: material.note,
-      })),
-    };
-    setEditError(null);
-    setSaving(true);
-    try {
-      const result = await onDecide?.("edit", updated);
-      if (result === false) {
-        setEditError("保存失败，修改已保留，请重试");
-        return;
-      }
-      setEditing(false);
-    } catch {
-      setEditError("保存失败，修改已保留，请重试");
-    } finally {
-      setSaving(false);
-    }
+  function saveEdit() {
+    return submitEdit(
+      () => validateDraft(draft),
+      () => ({
+        ...payload,
+        title: draft.title.trim(),
+        sections: draft.sections.map((section) => ({
+          title: section.title,
+          content: section.content,
+        })),
+        steps: draft.steps.map((step, index) => ({
+          order: index + 1,
+          title: step.title,
+          description: step.description,
+          duration_min: parseNumber(step.duration),
+        })),
+        bill_of_materials: draft.materials.map((material) => ({
+          name: material.name,
+          role: material.role,
+          ratio: parseNumber(material.ratio),
+          amount: parseNumber(material.amount),
+          unit: material.unit,
+          note: material.note,
+        })),
+      }),
+    );
   }
 
   const versionLabel =
@@ -507,10 +488,7 @@ export function ExperimentPlanCard({
               type="button"
               className="btn btn-sm"
               disabled={saving}
-              onClick={() => {
-                setEditError(null);
-                setEditing(false);
-              }}
+              onClick={cancelEditing}
             >
               取消
             </button>

@@ -21,7 +21,10 @@ EVENT_CURSOR_TAIL = "$"
 EVENT_CURSOR_ENTRY_ID = re.compile(r"^\d{1,20}-\d{1,20}$")
 DEFAULT_MAX_SESSION_TITLE_LENGTH = 200
 DEFAULT_MAX_MESSAGE_CONTENT_LENGTH = 10000
-DEFAULT_RUN_LEASE_SECONDS = 300
+# A running session's lease must outlive the runtime's whole-run timeout (300s by
+# default) so a healthy long run is never reclaimed by a concurrent message; events
+# refresh the lease while the run is alive.
+DEFAULT_RUN_LEASE_SECONDS = 600
 
 
 class SessionError(Exception):
@@ -58,6 +61,14 @@ class SessionBusy(SessionError):
 
 class RuntimeRateLimited(SessionError):
     """Raised when the agent runtime rejects a request due to capacity limits."""
+
+
+@dataclass(frozen=True)
+class ResumeRecord:
+    """A completed interrupt resume remembered for idempotent retries."""
+
+    interrupt_id: str
+    run_id: str
 
 
 @dataclass(frozen=True)

@@ -13,6 +13,7 @@ from sextans_llm_provider import (
     ToolCall,
     ToolSpec,
 )
+from sextans_llm_provider.openai_compatible import ToolCallAccumulator, ToolCallFragment
 
 SEARCH_TOOLS = [
     ToolSpec(
@@ -408,3 +409,25 @@ async def test_openai_chat_provider_stream_merges_parallel_tool_calls(
             ToolCall(id="call-2", name="get_compound", arguments='{"compound_id": "c1"}'),
         )
     ]
+
+
+def test_tool_call_accumulator_merges_streamed_fragments() -> None:
+    accumulator = ToolCallAccumulator()
+    accumulator.merge(
+        ToolCallFragment(index=0, id="call-1", name="search_compounds", arguments='{"que')
+    )
+    accumulator.merge(ToolCallFragment(index=0, arguments='ry": "成膜添加剂"}'))
+    accumulator.merge(ToolCallFragment(index=0, name="ignored_duplicate", id="ignored"))
+
+    call = accumulator.to_tool_call(0)
+    assert call == ToolCall(
+        id="call-1",
+        name="search_compounds",
+        arguments='{"query": "成膜添加剂"}',
+    )
+    assert ToolCallAccumulator().to_tool_call(0) is None
+    anonymous = ToolCallAccumulator(arguments="{}")
+    anonymous.merge(ToolCallFragment(index=1, name="list_templates", arguments=""))
+    assert anonymous.to_tool_call(1) == ToolCall(
+        id="call-2", name="list_templates", arguments="{}"
+    )

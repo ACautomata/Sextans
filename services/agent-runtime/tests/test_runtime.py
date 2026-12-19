@@ -213,3 +213,8 @@ def test_settings_require_secret_outside_dev(monkeypatch) -> None:
     monkeypatch.delenv("ALLOW_DEV_DEFAULTS", raising=False)
     with pytest.raises(RuntimeError):
         Settings.from_env()
+
+
+def test_react_graph_instance_attributes_stay_within_standard_limit() -> None:
+    graph = ReActGraph(ScriptedChatModel(delay_seconds=0), checkpointer=InMemorySaver())
+    assert len(vars(graph)) <= 10

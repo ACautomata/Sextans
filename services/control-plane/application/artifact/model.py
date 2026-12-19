@@ -52,12 +52,14 @@ class ArtifactPayloadRules:
             self._validate_formulation_candidates(payload)
 
     def _validate_experiment_plan(self, payload: dict[str, Any]) -> None:
-        for step in self._records(payload.get("steps"), "steps"):
+        for step in self.records_of(payload.get("steps"), "steps"):
             self._step_fields(step)
             duration = step.get("duration_min")
             if duration is not None:
                 self._number(duration, "duration_min", minimum=0, whole=True)
-        for material in self._records(payload.get("bill_of_materials"), "bill_of_materials"):
+        for material in self.records_of(
+            payload.get("bill_of_materials"), "bill_of_materials"
+        ):
             ratio = material.get("ratio")
             if ratio is not None:
                 self._number(ratio, "ratio", minimum=0, maximum=1)
@@ -76,13 +78,15 @@ class ArtifactPayloadRules:
             raise InvalidArtifactInput("steps.description must be a string")
 
     def _validate_formulation_candidates(self, payload: dict[str, Any]) -> None:
-        for candidate in self._records(payload.get("candidates"), "candidates"):
-            for component in self._records(candidate.get("components"), "components"):
+        for candidate in self.records_of(payload.get("candidates"), "candidates"):
+            for component in self.records_of(candidate.get("components"), "components"):
                 ratio = component.get("ratio")
                 if ratio is not None:
                     self._number(ratio, "ratio", minimum=0, maximum=1)
 
-    def _records(self, value: Any, field: str) -> list[dict[str, Any]]:
+    @staticmethod
+    def records_of(value: Any, field: str) -> list[dict[str, Any]]:
+        """Validate that an editable list field is a list of objects and return it."""
         if value is None:
             return []
         if not isinstance(value, list):
@@ -93,6 +97,13 @@ class ArtifactPayloadRules:
                 raise InvalidArtifactInput(f"{field} entries must be objects")
             records.append(item)
         return records
+
+    @staticmethod
+    def object_items(value: Any) -> list[dict[str, Any]]:
+        """Keep only object entries from a display-only list, tolerating malformed input."""
+        if not isinstance(value, list):
+            return []
+        return [item for item in value if isinstance(item, dict)]
 
     def _number(
         self,

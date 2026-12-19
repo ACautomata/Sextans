@@ -9,6 +9,7 @@ from adapter.db.identity.models import User as UserRow
 from adapter.ratelimit.redis_window import RedisSlidingWindowLimiter
 from application.identity.model import User
 from application.ratelimit.model import RateLimitRule
+from config.settings import TrustedProxyConfig
 from django.test import Client, override_settings
 
 
@@ -213,7 +214,7 @@ def test_forged_forwarded_for_does_not_bypass_login_rate_limit(redis_client) -> 
 def test_trusted_proxy_rate_limits_by_real_client_ip(redis_client) -> None:
     client = Client()
     payload = json.dumps({"username": "nobody", "password": "wrong"})
-    with override_settings(TRUSTED_PROXY_CIDRS=("10.9.0.0/16",)):
+    with override_settings(TRUSTED_PROXY_CONFIG=TrustedProxyConfig(("10.9.0.0/16",))):
         for _ in range(5):
             response = client.post(
                 "/api/auth/login",

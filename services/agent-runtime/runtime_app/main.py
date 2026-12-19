@@ -497,7 +497,7 @@ class RuntimeApplication:
         orchestrator = self._orchestrator
         if orchestrator is None:
             raise HTTPException(status_code=503, detail="runtime not ready")
-        run_id = str(Uuid7.new())
+        run_id = payload.run_id or str(Uuid7.new())
         tenant_id = str(payload.tenant_id)
         with LogContext.bound(tenant_id=tenant_id, session_id=session_id):
             await self._launch_run(
@@ -532,7 +532,7 @@ class RuntimeApplication:
         orchestrator = self._orchestrator
         if orchestrator is None:
             raise HTTPException(status_code=503, detail="runtime not ready")
-        run_id = str(Uuid7.new())
+        run_id = payload.run_id or str(Uuid7.new())
         tenant_id = str(payload.tenant_id)
         with LogContext.bound(tenant_id=tenant_id, session_id=session_id):
             try:
