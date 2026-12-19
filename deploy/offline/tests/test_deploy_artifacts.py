@@ -219,6 +219,7 @@ def test_compose_services_carry_service_name_and_version() -> None:
     services = compose["services"]
     for name in (
         "control-plane",
+        "control-plane-celery-worker",
         "control-plane-consumer",
         "control-plane-outbox-relay",
         "agent-runtime",

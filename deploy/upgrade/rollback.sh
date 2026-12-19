@@ -12,6 +12,8 @@ HEALTH_TIMEOUT="${HEALTH_TIMEOUT:-300}"
 
 ROLLBACK_ORDER=(
   web
+  knowledge-ingest
+  control-plane-celery-worker
   control-plane-outbox-relay
   control-plane-consumer
   control-plane
@@ -19,7 +21,6 @@ ROLLBACK_ORDER=(
   experiment-templates
   formulation-rules
   knowledge
-  knowledge-ingest
   molecule-properties
   compound-library
 )

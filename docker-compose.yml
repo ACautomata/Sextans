@@ -23,8 +23,21 @@ services:
       - archive_timeout=60
     environment:
       POSTGRES_DB: sextans
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      PGBACKREST_PG1_USER: ${POSTGRES_USER:-postgres}
+      CONTROL_PLANE_DB_USER: ${CONTROL_PLANE_DB_USER:-control_plane}
+      CONTROL_PLANE_DB_PASSWORD: ${CONTROL_PLANE_DB_PASSWORD:-control_plane}
+      AGENT_RUNTIME_DB_USER: ${AGENT_RUNTIME_DB_USER:-agent_runtime}
+      AGENT_RUNTIME_DB_PASSWORD: ${AGENT_RUNTIME_DB_PASSWORD:-agent_runtime}
+      MCP_COMPOUND_DB_USER: ${MCP_COMPOUND_DB_USER:-mcp_compound}
+      MCP_COMPOUND_DB_PASSWORD: ${MCP_COMPOUND_DB_PASSWORD:-mcp_compound}
+      MCP_KNOWLEDGE_DB_USER: ${MCP_KNOWLEDGE_DB_USER:-mcp_knowledge}
+      MCP_KNOWLEDGE_DB_PASSWORD: ${MCP_KNOWLEDGE_DB_PASSWORD:-mcp_knowledge}
+      MCP_FORMULATION_DB_USER: ${MCP_FORMULATION_DB_USER:-mcp_formulation}
+      MCP_FORMULATION_DB_PASSWORD: ${MCP_FORMULATION_DB_PASSWORD:-mcp_formulation}
+      MCP_TEMPLATES_DB_USER: ${MCP_TEMPLATES_DB_USER:-mcp_templates}
+      MCP_TEMPLATES_DB_PASSWORD: ${MCP_TEMPLATES_DB_PASSWORD:-mcp_templates}
     volumes:
       - pgdata:/var/lib/postgresql/data
       - pgbackrest-repo:/var/lib/pgbackrest
@@ -34,7 +47,7 @@ services:
       - "127.0.0.1:5432:5432"
     logging: *default-logging
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d sextans"]
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
       interval: 5s
       timeout: 3s
       retries: 20
@@ -70,8 +83,8 @@ services:
       minio-permissions:
         condition: service_completed_successfully
     environment:
-      MINIO_ROOT_USER: minioadmin
-      MINIO_ROOT_PASSWORD: minioadmin
+      MINIO_ROOT_USER: ${MINIO_ACCESS_KEY:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY:-minioadmin}
     ports:
       - "127.0.0.1:9000:9000"
       - "127.0.0.1:9001:9001"
@@ -89,14 +102,18 @@ services:
     depends_on:
       minio:
         condition: service_healthy
-    entrypoint: >
-      /bin/sh -c "
-      mc alias set local http://minio:9000 minioadmin minioadmin &&
-      mc mb --ignore-existing local/artifacts &&
-      mc mb --ignore-existing local/corpus &&
-      mc version enable local/artifacts &&
-      mc version enable local/corpus
-      "
+    environment:
+      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-minioadmin}
+      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-minioadmin}
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        mc alias set local http://minio:9000 "$$MINIO_ACCESS_KEY" "$$MINIO_SECRET_KEY" &&
+        mc mb --ignore-existing local/artifacts &&
+        mc mb --ignore-existing local/corpus &&
+        mc version enable local/artifacts &&
+        mc version enable local/corpus
     logging: *default-logging
 
   # 备份 profile：把 MinIO 的 artifacts / corpus 镜像到 BACKUP_DIR（默认 ./backups）。
@@ -106,13 +123,17 @@ services:
     depends_on:
       minio:
         condition: service_healthy
-    entrypoint: >
-      /bin/sh -c "
-      mc alias set local http://minio:9000 minioadmin minioadmin &&
-      mkdir -p /backup/minio/artifacts /backup/minio/corpus &&
-      mc mirror --overwrite local/artifacts /backup/minio/artifacts &&
-      mc mirror --overwrite local/corpus /backup/minio/corpus
-      "
+    environment:
+      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-minioadmin}
+      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-minioadmin}
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        mc alias set local http://minio:9000 "$$MINIO_ACCESS_KEY" "$$MINIO_SECRET_KEY" &&
+        mkdir -p /backup/minio/artifacts /backup/minio/corpus &&
+        mc mirror --overwrite local/artifacts /backup/minio/artifacts &&
+        mc mirror --overwrite local/corpus /backup/minio/corpus
     volumes:
       - ${BACKUP_DIR:-./backups}/minio:/backup/minio
     logging: *default-logging
@@ -123,14 +144,18 @@ services:
     depends_on:
       minio:
         condition: service_healthy
-    entrypoint: >
-      /bin/sh -c "
-      mc alias set local http://minio:9000 minioadmin minioadmin &&
-      mc mb --ignore-existing local/artifacts &&
-      mc mb --ignore-existing local/corpus &&
-      mc mirror --overwrite /backup/minio/artifacts local/artifacts &&
-      mc mirror --overwrite /backup/minio/corpus local/corpus
-      "
+    environment:
+      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-minioadmin}
+      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-minioadmin}
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        mc alias set local http://minio:9000 "$$MINIO_ACCESS_KEY" "$$MINIO_SECRET_KEY" &&
+        mc mb --ignore-existing local/artifacts &&
+        mc mb --ignore-existing local/corpus &&
+        mc mirror --overwrite /backup/minio/artifacts local/artifacts &&
+        mc mirror --overwrite /backup/minio/corpus local/corpus
     volumes:
       - ${BACKUP_DIR:-./backups}/minio:/backup/minio
     logging: *default-logging
@@ -202,7 +227,7 @@ services:
     environment:
       SERVICE_NAME: agent-runtime
       SEXTANS_VERSION: ${SEXTANS_VERSION:-0.1.0}
-      DATABASE_URL: postgresql://agent_runtime:agent_runtime@postgres:5432/sextans
+      DATABASE_URL: postgresql://${AGENT_RUNTIME_DB_USER:-agent_runtime}:${AGENT_RUNTIME_DB_PASSWORD:-agent_runtime}@postgres:5432/sextans
       REDIS_URL: redis://redis:6379/0
       EVENT_STREAM_MAXLEN: ${EVENT_STREAM_MAXLEN:-1000}
       EVENT_STREAM_TTL_SECONDS: ${EVENT_STREAM_TTL_SECONDS:-3600}
@@ -279,7 +304,7 @@ services:
     environment:
       SERVICE_NAME: compound-library
       SEXTANS_VERSION: ${SEXTANS_VERSION:-0.1.0}
-      DATABASE_URL: postgresql://mcp_compound:mcp_compound@postgres:5432/sextans
+      DATABASE_URL: postgresql://${MCP_COMPOUND_DB_USER:-mcp_compound}:${MCP_COMPOUND_DB_PASSWORD:-mcp_compound}@postgres:5432/sextans
       INTERNAL_JWT_SECRET: ${INTERNAL_JWT_SECRET:-dev-internal-jwt-secret}
       ALLOW_DEV_DEFAULTS: ${ALLOW_DEV_DEFAULTS:-true}
       SEED_COMPOUNDS: ${SEED_COMPOUNDS:-true}
@@ -324,7 +349,7 @@ services:
     environment:
       SERVICE_NAME: formulation-rules
       SEXTANS_VERSION: ${SEXTANS_VERSION:-0.1.0}
-      DATABASE_URL: postgresql://mcp_formulation:mcp_formulation@postgres:5432/sextans
+      DATABASE_URL: postgresql://${MCP_FORMULATION_DB_USER:-mcp_formulation}:${MCP_FORMULATION_DB_PASSWORD:-mcp_formulation}@postgres:5432/sextans
       INTERNAL_JWT_SECRET: ${INTERNAL_JWT_SECRET:-dev-internal-jwt-secret}
       ALLOW_DEV_DEFAULTS: ${ALLOW_DEV_DEFAULTS:-true}
       SEED_FORMULATION: ${SEED_FORMULATION:-true}
@@ -350,7 +375,7 @@ services:
     environment:
       SERVICE_NAME: experiment-templates
       SEXTANS_VERSION: ${SEXTANS_VERSION:-0.1.0}
-      DATABASE_URL: postgresql://mcp_templates:mcp_templates@postgres:5432/sextans
+      DATABASE_URL: postgresql://${MCP_TEMPLATES_DB_USER:-mcp_templates}:${MCP_TEMPLATES_DB_PASSWORD:-mcp_templates}@postgres:5432/sextans
       INTERNAL_JWT_SECRET: ${INTERNAL_JWT_SECRET:-dev-internal-jwt-secret}
       ALLOW_DEV_DEFAULTS: ${ALLOW_DEV_DEFAULTS:-true}
       SEED_TEMPLATES: ${SEED_TEMPLATES:-true}
@@ -376,7 +401,7 @@ services:
     environment:
       SERVICE_NAME: knowledge
       SEXTANS_VERSION: ${SEXTANS_VERSION:-0.1.0}
-      DATABASE_URL: postgresql://mcp_knowledge:mcp_knowledge@postgres:5432/sextans
+      DATABASE_URL: postgresql://${MCP_KNOWLEDGE_DB_USER:-mcp_knowledge}:${MCP_KNOWLEDGE_DB_PASSWORD:-mcp_knowledge}@postgres:5432/sextans
       INTERNAL_JWT_SECRET: ${INTERNAL_JWT_SECRET:-dev-internal-jwt-secret}
       ALLOW_DEV_DEFAULTS: ${ALLOW_DEV_DEFAULTS:-true}
       LLM_PROVIDER: ${LLM_PROVIDER:-scripted}
@@ -386,10 +411,11 @@ services:
       API_KEY: ${API_KEY:-}
       KNOWLEDGE_SEARCH_MODEL: ${KNOWLEDGE_SEARCH_MODEL:-}
       LLM_CONFIG_FILE: ${LLM_CONFIG_FILE:-}
-      MINIO_ENDPOINT: minio:9000
-      MINIO_ACCESS_KEY: minioadmin
-      MINIO_SECRET_KEY: minioadmin
-      MINIO_CORPUS_BUCKET: corpus
+      MINIO_ENDPOINT: ${MINIO_ENDPOINT:-minio:9000}
+      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-minioadmin}
+      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-minioadmin}
+      MINIO_CORPUS_BUCKET: ${MINIO_CORPUS_BUCKET:-corpus}
+      MINIO_SECURE: ${MINIO_SECURE:-false}
       KNOWLEDGE_LOW_CONFIDENCE_THRESHOLD: ${KNOWLEDGE_LOW_CONFIDENCE_THRESHOLD:-0.35}
       KNOWLEDGE_FALLBACK_ENABLED: ${KNOWLEDGE_FALLBACK_ENABLED:-true}
       KNOWLEDGE_FALLBACK_MAX_ROUNDS: ${KNOWLEDGE_FALLBACK_MAX_ROUNDS:-3}
@@ -426,7 +452,7 @@ services:
       SERVICE_NAME: knowledge-ingest
       SEXTANS_VERSION: ${SEXTANS_VERSION:-0.1.0}
       WORKER_PORT: "8010"
-      DATABASE_URL: postgresql://mcp_knowledge:mcp_knowledge@postgres:5432/sextans
+      DATABASE_URL: postgresql://${MCP_KNOWLEDGE_DB_USER:-mcp_knowledge}:${MCP_KNOWLEDGE_DB_PASSWORD:-mcp_knowledge}@postgres:5432/sextans
       INTERNAL_JWT_SECRET: ${INTERNAL_JWT_SECRET:-dev-internal-jwt-secret}
       ALLOW_DEV_DEFAULTS: ${ALLOW_DEV_DEFAULTS:-true}
       LLM_PROVIDER: ${LLM_PROVIDER:-scripted}
@@ -436,10 +462,11 @@ services:
       API_KEY: ${API_KEY:-}
       KNOWLEDGE_SEARCH_MODEL: ${KNOWLEDGE_SEARCH_MODEL:-}
       LLM_CONFIG_FILE: ${LLM_CONFIG_FILE:-}
-      MINIO_ENDPOINT: minio:9000
-      MINIO_ACCESS_KEY: minioadmin
-      MINIO_SECRET_KEY: minioadmin
-      MINIO_CORPUS_BUCKET: corpus
+      MINIO_ENDPOINT: ${MINIO_ENDPOINT:-minio:9000}
+      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-minioadmin}
+      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-minioadmin}
+      MINIO_CORPUS_BUCKET: ${MINIO_CORPUS_BUCKET:-corpus}
+      MINIO_SECURE: ${MINIO_SECURE:-false}
       RETRIEVAL_LOG_RETENTION_DAYS: ${RETRIEVAL_LOG_RETENTION_DAYS:-90}
       KNOWLEDGE_FALLBACK_ENABLED: ${KNOWLEDGE_FALLBACK_ENABLED:-true}
       KNOWLEDGE_VECTOR_MIN_SIMILARITY: ${KNOWLEDGE_VECTOR_MIN_SIMILARITY:-0.2}
@@ -476,15 +503,26 @@ services:
       DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:-dev-insecure-secret-key}
       DJANGO_ALLOWED_HOSTS: ${DJANGO_ALLOWED_HOSTS:-*}
       CSRF_TRUSTED_ORIGINS: ${CSRF_TRUSTED_ORIGINS:-}
+      OIDC_ISSUER: ${OIDC_ISSUER:-}
+      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
+      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
+      OIDC_REDIRECT_URI: ${OIDC_REDIRECT_URI:-}
+      OIDC_SCOPES: ${OIDC_SCOPES:-openid profile email}
+      OIDC_PROVIDER_NAME: ${OIDC_PROVIDER_NAME:-oidc}
+      OIDC_POST_LOGIN_REDIRECT: ${OIDC_POST_LOGIN_REDIRECT:-/}
+      OIDC_HTTP_TIMEOUT: ${OIDC_HTTP_TIMEOUT:-5}
       SESSION_COOKIE_SECURE: ${SESSION_COOKIE_SECURE:-false}
       SECURE_PROXY_SSL_HEADER: ${SECURE_PROXY_SSL_HEADER:-}
       TRUSTED_PROXY_CIDRS: ${TRUSTED_PROXY_CIDRS:-172.28.0.0/24}
       MAX_SESSION_TITLE_LENGTH: ${MAX_SESSION_TITLE_LENGTH:-200}
       MAX_MESSAGE_CONTENT_LENGTH: ${MAX_MESSAGE_CONTENT_LENGTH:-10000}
+      # Rate limits per authenticated user as "limit,window_seconds" (defaults: read 120/60s, write 10/60s).
+      RATE_LIMIT_READ: ${RATE_LIMIT_READ:-120,60}
+      RATE_LIMIT_WRITE: ${RATE_LIMIT_WRITE:-10,60}
       SEED_DEMO: ${SEED_DEMO:-true}
       POSTGRES_DB: sextans
-      POSTGRES_USER: control_plane
-      POSTGRES_PASSWORD: control_plane
+      POSTGRES_USER: ${CONTROL_PLANE_DB_USER:-control_plane}
+      POSTGRES_PASSWORD: ${CONTROL_PLANE_DB_PASSWORD:-control_plane}
       POSTGRES_HOST: postgres
       POSTGRES_PORT: "5432"
       REDIS_URL: redis://redis:6379/0
@@ -529,8 +567,8 @@ services:
       DJANGO_DEBUG: ${DJANGO_DEBUG:-true}
       DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:-dev-insecure-secret-key}
       POSTGRES_DB: sextans
-      POSTGRES_USER: control_plane
-      POSTGRES_PASSWORD: control_plane
+      POSTGRES_USER: ${CONTROL_PLANE_DB_USER:-control_plane}
+      POSTGRES_PASSWORD: ${CONTROL_PLANE_DB_PASSWORD:-control_plane}
       POSTGRES_HOST: postgres
       POSTGRES_PORT: "5432"
       REDIS_URL: redis://redis:6379/0
@@ -567,8 +605,8 @@ services:
       DJANGO_DEBUG: ${DJANGO_DEBUG:-true}
       DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:-dev-insecure-secret-key}
       POSTGRES_DB: sextans
-      POSTGRES_USER: control_plane
-      POSTGRES_PASSWORD: control_plane
+      POSTGRES_USER: ${CONTROL_PLANE_DB_USER:-control_plane}
+      POSTGRES_PASSWORD: ${CONTROL_PLANE_DB_PASSWORD:-control_plane}
       POSTGRES_HOST: postgres
       POSTGRES_PORT: "5432"
       REDIS_URL: redis://redis:6379/0
@@ -602,8 +640,8 @@ services:
       DJANGO_DEBUG: ${DJANGO_DEBUG:-true}
       DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:-dev-insecure-secret-key}
       POSTGRES_DB: sextans
-      POSTGRES_USER: control_plane
-      POSTGRES_PASSWORD: control_plane
+      POSTGRES_USER: ${CONTROL_PLANE_DB_USER:-control_plane}
+      POSTGRES_PASSWORD: ${CONTROL_PLANE_DB_PASSWORD:-control_plane}
       POSTGRES_HOST: postgres
       POSTGRES_PORT: "5432"
       REDIS_URL: redis://redis:6379/0
