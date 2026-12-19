@@ -139,7 +139,9 @@ class ConfirmHandoff:
         if session.status != "active":
             raise SessionNotWritable(f"session status is {session.status}")
 
-        existing = self._handoffs.find_by_idempotency_key(session.tenant_id, idempotency_key)
+        existing = self._handoffs.find_by_idempotency_key(
+            session.tenant_id, session.id, idempotency_key
+        )
         if existing is not None and existing.is_confirmed and existing.to_session_id is not None:
             downstream = self._sessions.get(session.tenant_id, existing.to_session_id)
             if downstream is not None:

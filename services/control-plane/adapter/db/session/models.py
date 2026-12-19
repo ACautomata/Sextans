@@ -252,9 +252,9 @@ class HandoffDocument(models.Model):
         ]
         constraints = [
             models.UniqueConstraint(
-                fields=["tenant_id", "idempotency_key"],
+                fields=["tenant_id", "from_session_id", "idempotency_key"],
                 condition=models.Q(idempotency_key__isnull=False),
-                name="handoff_tenant_idempotency_unique",
+                name="handoff_tenant_session_idempotency_unique",
             ),
             models.CheckConstraint(
                 condition=models.Q(status__in=["draft", "confirmed", "failed"]),
