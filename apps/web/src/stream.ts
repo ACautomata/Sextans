@@ -70,7 +70,12 @@ export const emptyStreamState: StreamState = {
 
 function applySessionStatus(state: StreamState, data: Record<string, unknown>): StreamState {
   const status = data.status;
-  if (status === "idle" || status === "running" || status === "interrupted") {
+  if (
+    status === "idle" ||
+    status === "running" ||
+    status === "interrupted" ||
+    status === "archive_failed"
+  ) {
     return { ...state, runState: status };
   }
   return state;

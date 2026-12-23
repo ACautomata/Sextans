@@ -25,6 +25,7 @@ from sextans_llm_provider import (
     ToolCall,
     ToolSpec,
 )
+from sextans_llm_provider.provider import ProviderObservationError
 
 from runtime_app.metrics import RuntimeMetrics
 from runtime_app.review.model import REVIEW_CLASSIFIER_MARKER
@@ -48,14 +49,11 @@ class ScriptedChatModel(BaseChatModel):
         if self.responder is not None:
             return self.responder(messages)
         if any(
-            isinstance(message, SystemMessage)
-            and REVIEW_CLASSIFIER_MARKER in str(message.content)
+            isinstance(message, SystemMessage) and REVIEW_CLASSIFIER_MARKER in str(message.content)
             for message in messages
         ):
             return '{"decision": "allow", "reason": "常规查询，符合当前任务范围"}'
-        last_human = next(
-            (m for m in reversed(messages) if isinstance(m, HumanMessage)), None
-        )
+        last_human = next((m for m in reversed(messages) if isinstance(m, HumanMessage)), None)
         user_text = last_human.text if last_human is not None else ""
         return DEFAULT_SCRIPTED_REPLY_TEMPLATE.format(user_text=user_text)
 
@@ -100,6 +98,16 @@ class LangChainChatModel(BaseChatModel):
     """LangChain chat model adapter over the shared provider ChatModel."""
 
     _chat_model: ChatModel = PrivateAttr()
+    _observed_interactions: list[Any] = PrivateAttr(default_factory=list)
+
+    @property
+    def observed_interactions(self) -> tuple[Any, ...]:
+        return tuple(self._observed_interactions)
+
+    def drain_observed_interactions(self) -> tuple[Any, ...]:
+        observations = self.observed_interactions
+        self._observed_interactions.clear()
+        return observations
 
     def __init__(self, chat_model: ChatModel, **kwargs: Any) -> None:
         super().__init__(**kwargs)
@@ -120,8 +128,7 @@ class LangChainChatModel(BaseChatModel):
             return content
         if isinstance(content, list):
             return "".join(
-                part.get("text", "") if isinstance(part, dict) else str(part)
-                for part in content
+                part.get("text", "") if isinstance(part, dict) else str(part) for part in content
             )
         return str(content)
 
@@ -251,6 +258,9 @@ class LangChainChatModel(BaseChatModel):
     ) -> ChatResult:
         raise RuntimeError("LangChainChatModel only supports async invocation")
 
+    def _record_observation(self, observation: Any) -> None:
+        self._observed_interactions.append(observation)
+
     async def _agenerate(
         self,
         messages: list[BaseMessage],
@@ -258,10 +268,15 @@ class LangChainChatModel(BaseChatModel):
         run_manager: Any = None,
         **kwargs: Any,
     ) -> ChatResult:
-        response = await self._chat_model.complete(
-            self._to_provider_messages(messages),
-            tools=self._tool_specs(kwargs.get("tools")),
-        )
+        try:
+            response, observations = await self._chat_model.complete_observed(
+                self._to_provider_messages(messages),
+                tools=self._tool_specs(kwargs.get("tools")),
+            )
+            self._observed_interactions.extend(observations)
+        except ProviderObservationError as exc:
+            self._observed_interactions.extend(exc.interactions)
+            raise exc.cause from exc
         usage = response.usage
         RuntimeMetrics.record_llm_tokens(
             model=self.model_name,
@@ -269,12 +284,17 @@ class LangChainChatModel(BaseChatModel):
             prompt_tokens=usage.prompt_tokens if usage else None,
             completion_tokens=usage.completion_tokens if usage else None,
         )
+        additional_kwargs: dict[str, Any] = {}
+        if observations:
+            additional_kwargs["raw_observations"] = [item.to_payload() for item in observations]
         return ChatResult(
             generations=[
                 ChatGeneration(
                     message=AIMessage(
                         content=response.content,
                         tool_calls=self._ai_tool_calls(response.tool_calls),
+                        response_metadata={"model_name": response.model},
+                        additional_kwargs=additional_kwargs,
                     )
                 )
             ]
@@ -288,10 +308,14 @@ class LangChainChatModel(BaseChatModel):
         **kwargs: Any,
     ) -> AsyncIterator[ChatGenerationChunk]:
         usage = None
-        async for chunk in self._chat_model.stream(
+        async for event in self._chat_model.stream_observed(
             self._to_provider_messages(messages),
             tools=self._tool_specs(kwargs.get("tools")),
         ):
+            if not isinstance(event, ChatChunk):
+                self._record_observation(event)
+                continue
+            chunk = event
             if chunk.usage is not None:
                 usage = chunk.usage
             message_chunk = self._message_chunk(chunk)
@@ -371,7 +395,6 @@ class ScriptedToolModel(BaseChatModel):
             return content
         if isinstance(content, list):
             return "".join(
-                part.get("text", "") if isinstance(part, dict) else str(part)
-                for part in content
+                part.get("text", "") if isinstance(part, dict) else str(part) for part in content
             )
         return str(content)

@@ -29,6 +29,10 @@ from sextans_contracts import (
     ToolCallStatus,
 )
 
+from runtime_app.archive.capture import ArchiveCapture
+from runtime_app.archive.evidence import DeterministicEvidence
+from runtime_app.archive.model import ArchiveUnavailable
+from runtime_app.archive.repository import ArchiveRecorder
 from runtime_app.artifacts import ArtifactPublisher
 from runtime_app.context import ContextBudget, ContextWindow
 from runtime_app.events import EventWriter, NullEventWriter
@@ -61,6 +65,7 @@ class AgentState(TypedDict, total=False):
     pending_gate: dict[str, Any] | None
     tool_call_times: list[str]
     request_id: str
+    run_id: str
     role: str
     handoff_context: dict[str, Any] | None
 
@@ -78,6 +83,7 @@ class ToolExecution:
     duration_ms: int
     artifact_id: str | None = None
     artifact_event: ArtifactCreatedData | None = None
+    attempts: tuple[dict[str, Any], ...] = ()
 
 
 class SessionEventEmitter:
@@ -86,9 +92,7 @@ class SessionEventEmitter:
     def __init__(self, events: EventWriter) -> None:
         self._events = events
 
-    async def emit(
-        self, state: AgentState, event_type: SSEEventType, data: dict[str, Any]
-    ) -> None:
+    async def emit(self, state: AgentState, event_type: SSEEventType, data: dict[str, Any]) -> None:
         session_id = state.get("session_id")
         if not session_id:
             return
@@ -113,9 +117,7 @@ class PromptComposer:
     def tool_schemas(self) -> list[dict[str, Any]]:
         return [*self._catalog.tool_schemas(), *self._skill_tools.tool_schemas()]
 
-    def window_for(
-        self, state: AgentState, schemas: list[dict[str, Any]]
-    ) -> ContextWindow:
+    def window_for(self, state: AgentState, schemas: list[dict[str, Any]]) -> ContextWindow:
         extra_tokens = self._context.estimate_text(
             json.dumps(schemas, ensure_ascii=False, default=str)
         )
@@ -155,9 +157,7 @@ class ReviewCoordinator:
         self._emitter = emitter
 
     def _review_context(self, state: AgentState, now: datetime) -> ReviewContext:
-        recent = tuple(
-            datetime.fromisoformat(stamp) for stamp in state.get("tool_call_times", [])
-        )
+        recent = tuple(datetime.fromisoformat(stamp) for stamp in state.get("tool_call_times", []))
         return ReviewContext(
             tenant_id=str(state.get("tenant_id", "")),
             user_id=str(state.get("user_id", "")),
@@ -261,9 +261,7 @@ class ReviewCoordinator:
             updates["pending_gate"] = None
         return updates
 
-    async def resolve_gate(
-        self, state: AgentState, response: Any
-    ) -> dict[str, Any]:
+    async def resolve_gate(self, state: AgentState, response: Any) -> dict[str, Any]:
         gate = state["pending_gate"] or {}
         action = response.get("action") if isinstance(response, dict) else None
         args_override = response.get("args") if isinstance(response, dict) else None
@@ -274,9 +272,7 @@ class ReviewCoordinator:
         for decision in decisions:
             if decision["decision"] != ReviewDecision.ESCALATE.value:
                 continue
-            self._apply_gate_response(
-                decision, action, args_override, edits or {}, context
-            )
+            self._apply_gate_response(decision, action, args_override, edits or {}, context)
         resolved = [
             ReviewDecisionData(
                 tenant_id=str(state.get("tenant_id", "")),
@@ -329,9 +325,7 @@ class ReviewCoordinator:
             decision["code"] = "USER_REJECTED"
             return
         if action == InterruptAction.EDIT.value:
-            new_args = (
-                edits.get(decision["tool_call_id"]) or args_override or decision["args"]
-            )
+            new_args = edits.get(decision["tool_call_id"]) or args_override or decision["args"]
             decision["args"] = dict(new_args)
             evaluation = self._policy.evaluate_rules(
                 ReviewRequest(
@@ -371,6 +365,7 @@ class ToolExecutor:
         artifacts: ArtifactPublisher,
         tool_timeout_seconds: float,
         emitter: SessionEventEmitter,
+        archive: ArchiveCapture,
     ) -> None:
         self._registry = registry
         self._skill_tools = skill_tools
@@ -378,6 +373,7 @@ class ToolExecutor:
         self._artifacts = artifacts
         self._tool_timeout_seconds = tool_timeout_seconds
         self._emitter = emitter
+        self._archive = archive
 
     async def execute(self, state: AgentState) -> dict[str, Any]:
         decisions = (state.get("pending_review") or {}).get("decisions", [])
@@ -387,8 +383,38 @@ class ToolExecutor:
         pending: list[tuple[int, dict[str, Any]]] = []
         for index, decision in enumerate(decisions):
             if decision["decision"] != ReviewDecision.ALLOW.value:
-                results[index] = self._denied_tool_message(decision)
+                denied = self._denied_tool_message(decision)
+                archived = await self._archive.append(
+                    state,
+                    "tool.result",
+                    {
+                        "tool_call_id": decision["tool_call_id"],
+                        "tool_name": decision["tool_name"],
+                        "input": decision["args"],
+                        "status": "denied",
+                        "decision": decision,
+                        "message": denied.model_dump(mode="json"),
+                    },
+                    correlation_id=decision["tool_call_id"],
+                )
+                if archived is None:
+                    raise ArchiveUnavailable("denied tool archive barrier is not configured")
+                self._archive.bind_message(state, denied, archived.record_id)
+                results[index] = denied
                 continue
+            archived_intent = await self._archive.append(
+                state,
+                "tool.call",
+                {
+                    "tool_call_id": decision["tool_call_id"],
+                    "tool_name": decision["tool_name"],
+                    "input": decision["args"],
+                    "review": decision,
+                },
+                correlation_id=decision["tool_call_id"],
+            )
+            if archived_intent is None:
+                raise ArchiveUnavailable("tool call archive barrier is not configured")
             if self._skill_tools.handles(decision["tool_name"]):
                 outcome = self._skill_tools.execute(
                     decision["tool_name"], decision["args"], active_skills
@@ -398,13 +424,25 @@ class ToolExecutor:
                     event_data = outcome.event.model_dump(mode="json")
                     event_data["tenant_id"] = str(state.get("tenant_id", ""))
                     await self._emitter.emit(state, outcome.event_type, event_data)
-                results[index] = ToolMessage(
-                    content=self._prompts.truncate_tool_output(
-                        outcome.payload, tool=decision["tool_name"]
-                    ),
-                    tool_call_id=decision["tool_call_id"],
-                    name=decision["tool_name"],
+                raw_message = self._raw_tool_message(decision, outcome.payload)
+                archived = await self._archive.append(
+                    state,
+                    "tool.result",
+                    {
+                        "tool_call_id": decision["tool_call_id"],
+                        "tool_name": decision["tool_name"],
+                        "input": decision["args"],
+                        "output": outcome.payload,
+                        "status": "success",
+                        "message": raw_message.model_dump(mode="json"),
+                    },
+                    correlation_id=decision["tool_call_id"],
+                    references=[archived_intent.record_id],
                 )
+                if archived is None:
+                    raise ArchiveUnavailable("tool result archive barrier is not configured")
+                self._archive.bind_message(state, raw_message, archived.record_id)
+                results[index] = self._tool_message(decision, outcome.payload)
                 continue
             await self._emit_tool_started(state, decision)
             pending.append((index, decision))
@@ -413,6 +451,35 @@ class ToolExecutor:
                 *(self._run_tool(state, decision) for _index, decision in pending)
             )
             for (index, decision), execution in zip(pending, executions, strict=True):
+                archived_tool = await self._archive.append(
+                    state,
+                    "tool.result",
+                    {
+                        "tool_call_id": decision["tool_call_id"],
+                        "tool_name": decision["tool_name"],
+                        "input": decision["args"],
+                        "output": execution.payload,
+                        "status": execution.status.value,
+                        "error": execution.error,
+                        "duration_ms": execution.duration_ms,
+                        "attempts": execution.attempts,
+                        "artifact_identity": execution.artifact_id,
+                        "deterministic_evidence": DeterministicEvidence.capture(
+                            decision, execution.payload
+                        ),
+                        "message": self._raw_tool_message(decision, execution.payload).model_dump(
+                            mode="json"
+                        ),
+                    },
+                    correlation_id=decision["tool_call_id"],
+                )
+                if archived_tool is None:
+                    raise ArchiveUnavailable("tool result archive barrier is not configured")
+                self._archive.bind_message(
+                    state,
+                    self._raw_tool_message(decision, execution.payload),
+                    archived_tool.record_id,
+                )
                 await self._emit_tool_completed(state, decision, execution)
                 results[index] = self._tool_message(decision, execution.payload)
                 if execution.artifact_id is not None:
@@ -443,18 +510,21 @@ class ToolExecutor:
         }
         return self._tool_message(decision, payload)
 
-    def _tool_message(self, decision: dict[str, Any], payload: Any) -> ToolMessage:
+    def _raw_tool_message(self, decision: dict[str, Any], payload: Any) -> ToolMessage:
         return ToolMessage(
-            content=self._prompts.truncate_tool_output(
-                payload, tool=decision["tool_name"]
-            ),
+            content=json.dumps(payload, ensure_ascii=False, default=str),
             tool_call_id=decision["tool_call_id"],
             name=decision["tool_name"],
         )
 
-    async def _emit_tool_started(
-        self, state: AgentState, decision: dict[str, Any]
-    ) -> None:
+    def _tool_message(self, decision: dict[str, Any], payload: Any) -> ToolMessage:
+        return ToolMessage(
+            content=self._prompts.truncate_tool_output(payload, tool=decision["tool_name"]),
+            tool_call_id=decision["tool_call_id"],
+            name=decision["tool_name"],
+        )
+
+    async def _emit_tool_started(self, state: AgentState, decision: dict[str, Any]) -> None:
         await self._emitter.emit(
             state,
             SSEEventType.TOOL_CALL_STARTED,
@@ -473,10 +543,9 @@ class ToolExecutor:
             return fn.timeout_seconds
         return self._tool_timeout_seconds
 
-    async def _run_tool(
-        self, state: AgentState, decision: dict[str, Any]
-    ) -> ToolExecution:
+    async def _run_tool(self, state: AgentState, decision: dict[str, Any]) -> ToolExecution:
         started = time.monotonic()
+        attempts: tuple[dict[str, Any], ...] = ()
         status = ToolCallStatus.SUCCESS
         error: dict[str, Any] | None = None
         try:
@@ -493,10 +562,19 @@ class ToolExecutor:
                     tool_call_id=decision["tool_call_id"],
                     role=state.get("role") or None,
                 )
-                payload = await asyncio.wait_for(
-                    fn.invoke(decision["args"], context),
-                    timeout=timeout_seconds,
-                )
+                observed_invoke = getattr(fn, "invoke_observed", None)
+                if observed_invoke is None:
+                    payload = await asyncio.wait_for(
+                        fn.invoke(decision["args"], context),
+                        timeout=timeout_seconds,
+                    )
+                else:
+                    observed = await asyncio.wait_for(
+                        observed_invoke(decision["args"], context),
+                        timeout=timeout_seconds,
+                    )
+                    payload = observed.payload
+                    attempts = observed.attempts
             else:
                 payload = fn(decision["args"])
                 if inspect.isawaitable(payload):
@@ -565,6 +643,7 @@ class ToolExecutor:
             duration_ms=int(elapsed * 1000),
             artifact_id=published_artifact_id,
             artifact_event=artifact_event,
+            attempts=attempts,
         )
 
     async def _emit_tool_completed(
@@ -611,6 +690,7 @@ class ReActGraph:
         events: EventWriter | None = None,
         tool_timeout_seconds: float = 10.0,
         context_budget: ContextBudget | None = None,
+        archive: ArchiveRecorder | None = None,
     ) -> None:
         self._llm = llm
         self._checkpointer = checkpointer
@@ -618,6 +698,7 @@ class ReActGraph:
         resolved_catalog = catalog or ToolCatalog.default()
         skill_tools = SkillActivationTools(resolved_skills)
         emitter = SessionEventEmitter(events or NullEventWriter())
+        capture = ArchiveCapture(archive)
         self._prompts = PromptComposer(
             resolved_skills,
             resolved_catalog,
@@ -631,21 +712,114 @@ class ReActGraph:
             ArtifactPublisher(),
             tool_timeout_seconds,
             emitter,
+            capture,
         )
         resolved_policy = policy or ReviewPolicy(
             DeterministicReviewRules.default(resolved_skills, resolved_catalog)
         )
-        self._review = ReviewCoordinator(
-            resolved_policy, resolved_catalog, skill_tools, emitter
-        )
+        self._archive = capture
+        self._review = ReviewCoordinator(resolved_policy, resolved_catalog, skill_tools, emitter)
 
     async def _agent_node(self, state: AgentState) -> dict[str, Any]:
         schemas = self._prompts.tool_schemas()
         llm = self._llm.bind_tools(schemas)
         window = self._prompts.window_for(state, schemas)
         prompt = SystemMessage(content=window.system_prompt)
-        response = await llm.ainvoke([prompt, *window.messages])
+        await self._archive.ensure_messages(state)
+        trim_references: list[UUID] = []
+        trim_details: list[dict[str, Any]] = []
+        for message in state["messages"]:
+            sent = next(
+                (candidate for candidate in window.messages if candidate.id == message.id), None
+            )
+            if sent is not None and sent.content == message.content:
+                continue
+            reference = self._archive.reference_for_message(state, message)
+            if reference is None:
+                raise ArchiveUnavailable("trimmed message has no permanent raw record")
+            trim_references.append(reference)
+            trim_details.append(
+                {
+                    "record_id": str(reference),
+                    "message_id": message.id,
+                    "omitted": sent is None,
+                    "truncated": sent is not None,
+                    "original_chars": len(str(message.content)),
+                }
+            )
+        if window.dropped_messages or window.truncated_messages:
+            await self._archive.append(
+                state,
+                "context.trimmed",
+                {
+                    "dropped_messages": window.dropped_messages,
+                    "truncated_messages": window.truncated_messages,
+                    "prompt_trimmed": True,
+                    "raw_records_retained": True,
+                    "omitted_records": trim_details,
+                    "omitted_record_ids": [str(ref) for ref in trim_references],
+                },
+                references=trim_references,
+            )
+        await self._archive.append(
+            state,
+            "model.request",
+            {
+                "messages": [
+                    message.model_dump(mode="json") for message in [prompt, *window.messages]
+                ],
+                "tools": schemas,
+                "prompt_trimmed": bool(window.dropped_messages or window.truncated_messages),
+                "context_trim_record_ids": [str(ref) for ref in trim_references],
+            },
+            references=trim_references,
+        )
+        drain = getattr(llm, "drain_observed_interactions", None)
+        if drain is not None:
+            drain()
+        try:
+            response = await llm.ainvoke([prompt, *window.messages])
+        except Exception as exc:
+            observations = drain() if drain is not None else ()
+            for interaction in observations:
+                await self._archive.append(
+                    state, "model.interaction", self._interaction_payload(interaction)
+                )
+            await self._archive.append(
+                state, "model.error", {"type": type(exc).__name__, "message": str(exc)}
+            )
+            raise
+        observations = drain() if drain is not None else getattr(llm, "observed_interactions", ())
+        for interaction in observations:
+            await self._archive.append(
+                state, "model.interaction", self._interaction_payload(interaction)
+            )
+        response_payload = response.model_dump(mode="json")
+        response_payload["message_id"] = response.id
+        archived_response = await self._archive.append(state, "model.response", response_payload)
+        if archived_response is None:
+            raise ArchiveUnavailable("model response archive barrier is not configured")
+        self._archive.bind_message(state, response, archived_response.record_id)
         return {"messages": [response]}
+
+    @staticmethod
+    def _interaction_payload(interaction: Any) -> dict[str, Any]:
+        if hasattr(interaction, "to_payload"):
+            return {"raw": interaction.to_payload()}
+        if isinstance(interaction, dict):
+            if "phase" in interaction and "raw" in interaction:
+                return {"raw": interaction}
+            return interaction
+        if hasattr(interaction, "phase") and hasattr(interaction, "raw"):
+            return {
+                "raw": {
+                    "phase": interaction.phase,
+                    "raw": interaction.raw,
+                    "attempt": getattr(interaction, "attempt", 1),
+                    "model": getattr(interaction, "model", None),
+                }
+            }
+        return {"raw": interaction}
 
     async def _auto_review_node(self, state: AgentState) -> dict[str, Any]:
         return await self._review.auto_review(state)
@@ -688,8 +862,6 @@ class ReActGraph:
             self._route_after_review,
             {"human_gate": "human_gate", "tools": "tools"},
         )
-        graph.add_conditional_edges(
-            "human_gate", self._route_after_gate, {"tools": "tools"}
-        )
+        graph.add_conditional_edges("human_gate", self._route_after_gate, {"tools": "tools"})
         graph.add_edge("tools", "agent")
         return graph.compile(checkpointer=self._checkpointer)
