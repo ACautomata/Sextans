@@ -35,7 +35,11 @@
         "DATA_MISSING",
         "TIMEOUT",
         "UPSTREAM_UNAVAILABLE",
-        "RATE_LIMITED"
+        "RATE_LIMITED",
+        "UNAUTHENTICATED",
+        "FORBIDDEN",
+        "DOMAIN_VALIDATION_FAILED",
+        "DOMAIN_INDETERMINATE"
       ],
       "title": "MCPErrorCode",
       "type": "string"

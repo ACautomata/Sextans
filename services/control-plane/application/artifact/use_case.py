@@ -11,6 +11,7 @@ from application.artifact.model import (
     InvalidArtifactInput,
 )
 from application.artifact.repository import ArtifactRepository
+from application.artifact.validation import AuthoritativeArtifactValidation
 from application.audit.model import AuditAction
 from application.audit.repository import AuditSink
 from application.identity.model import User
@@ -22,10 +23,14 @@ class RecordArtifact:
     """Consumer-side use case: persist an artifact.created event as an Artifact row."""
 
     def __init__(
-        self, artifacts: ArtifactRepository, sessions: SessionRepository | None = None
+        self,
+        artifacts: ArtifactRepository,
+        sessions: SessionRepository | None = None,
+        validation: AuthoritativeArtifactValidation | None = None,
     ) -> None:
         self._artifacts = artifacts
         self._sessions = sessions
+        self._validation = validation
 
     def execute(
         self,
@@ -41,6 +46,9 @@ class RecordArtifact:
         refs: list[str] | None = None,
         supersedes_artifact_id: UUID | None = None,
         revision: int = 1,
+        card: dict[str, Any] | None = None,
+        validation_state: str = "unverified",
+        validation_report: dict[str, Any] | None = None,
     ) -> Artifact:
         if self._sessions is not None:
             session = self._sessions.get(tenant_id, session_id)
@@ -48,7 +56,27 @@ class RecordArtifact:
                 session.require_writable()
         existing = self._artifacts.get(tenant_id, session_id, artifact_id)
         if existing is not None:
+            if card is not None and existing.validation_report != card.get("validation"):
+                raise InvalidArtifactInput("重复产物身份不能绑定另一份核验报告")
             return existing
+        if card is not None:
+            from sextans_contracts import ArtifactCard, ArtifactType
+
+            parsed = ArtifactCard.model_validate(card)
+            if (
+                parsed.artifact_type
+                in {ArtifactType.FORMULATION_CANDIDATES, ArtifactType.MOLECULE_CANDIDATES}
+                and parsed.validation is None
+            ):
+                raise InvalidArtifactInput("候选产物缺少权威核验报告，不能发布")
+            if str(parsed.artifact_id) != str(artifact_id):
+                raise InvalidArtifactInput("产物卡片身份与事件不一致")
+            if self._validation is None:
+                raise InvalidArtifactInput("领域产物尚未接入权威核验服务")
+            verified = self._validation.verify(tenant_id, artifact_type, parsed)
+            payload = verified.payload
+            validation_state = verified.report.artifact_state.value
+            validation_report = verified.report.model_dump(mode="json")
         previous = None
         if supersedes_artifact_id is not None:
             previous = self._artifacts.get(tenant_id, session_id, supersedes_artifact_id)
@@ -68,6 +96,8 @@ class RecordArtifact:
             refs=refs,
             revision=(previous.revision + 1) if previous is not None else revision,
             supersedes_artifact_id=supersedes_artifact_id,
+            validation_state=validation_state,
+            validation_report=validation_report,
             now=datetime.now(UTC),
         )
         return self._artifacts.add(artifact)
@@ -121,9 +151,7 @@ class DecideArtifact:
         if action not in ARTIFACT_ACTIONS:
             raise InvalidArtifactInput(f"unknown artifact action: {action}")
         session = self._access.load(user, session_id)
-        self._access.require_write(
-            user, session, resource_type="artifact", resource_id=artifact_id
-        )
+        self._access.require_write(user, session, resource_type="artifact", resource_id=artifact_id)
         session.require_writable()
         artifact = self._artifacts.get(session.tenant_id, session.id, artifact_id)
         if artifact is None:

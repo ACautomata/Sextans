@@ -121,6 +121,8 @@ export interface components {
       tenant_id: string;
       title: string;
       updated_at: string | null;
+      validation_report: Record<string, unknown> | null;
+      validation_state: components["schemas"]["ValidationStateEnum"];
     };
     "ArtifactEnvelope": {
       artifact: components["schemas"]["Artifact"];
@@ -387,6 +389,7 @@ export interface components {
       username: string;
     };
     "UserRoleEnum": "admin" | "member" | "viewer";
+    "ValidationStateEnum": "verified" | "failed" | "indeterminate" | "unverified";
   };
 }
 

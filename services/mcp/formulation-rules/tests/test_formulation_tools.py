@@ -8,8 +8,8 @@ from formulation.application.formulation.seed import SeedFormulation
 from mcp.shared.exceptions import MCPError
 from sextans_contracts import (
     FindSimilarFormulationsOutput,
-    FormulationCandidatesPayload,
     MCPErrorEnvelope,
+    ValidateAndPublishFormulationOutput,
     ValidateFormulationOutput,
 )
 
@@ -77,23 +77,19 @@ async def test_validate_formulation_passes_and_returns_candidate_artifact_card(
     assert parsed.report.rules_checked == 10
     assert parsed.report.errors == 0
     assert parsed.report.warnings == 0
-    assert parsed.artifact_card is not None
-    assert parsed.artifact_card.artifact_type.value == "formulation_candidates"
-    assert parsed.artifact_card.title == "候选配方：高镍三元电解液候选配方 A"
-    card_payload = FormulationCandidatesPayload.model_validate(parsed.artifact_card.payload)
-    candidate = card_payload.candidates[0]
-    assert candidate.name == "高镍三元电解液候选配方 A"
-    assert len(candidate.components) == 4
-    assert candidate.components[0].ratio == 0.3
-    assert candidate.process_params == {"temperature_c": 45, "water_content_ppm": 12}
-    assert candidate.validation_report.passed is True
-    assert {finding.category for finding in candidate.validation_report.findings} >= {
+    assert parsed.artifact_card is None
+    assert parsed.validation is not None
+    assert parsed.validation.status == "passed"
+    assert parsed.validation.artifact_id is None
+    assert parsed.validation.input["name"] == "高镍三元电解液候选配方 A"
+    assert parsed.validation.input_hash.startswith("sha256:")
+    assert {finding["category"] for finding in parsed.validation.findings} >= {
         "compatibility",
         "safety",
         "cost",
         "regulatory",
     }
-    assert "通过" in parsed.summary
+    assert "不是发布凭证" in parsed.summary
 
 
 async def test_validate_formulation_failure_returns_report_without_artifact_card(
@@ -116,15 +112,15 @@ async def test_validate_formulation_failure_returns_report_without_artifact_card
     assert parsed.ok is True
     assert parsed.passed is False
     assert parsed.artifact_card is None
-    failed = {
-        finding.rule_key
-        for finding in parsed.report.findings
-        if not finding.passed
-    }
+    failed = {finding.rule_key for finding in parsed.report.findings if not finding.passed}
     assert "ratio.sum" in failed
     assert "compatibility.pc_limit" in failed
     assert "regulatory.forbidden_substance" in failed
     assert "safety.water_content_max" in failed
+    assert parsed.validation.status == "failed"
+    assert parsed.validation.violations
+    assert parsed.validation.violations[0].input_ref
+    assert parsed.validation.scope.covered
     assert "未通过" in parsed.summary
 
 
@@ -252,3 +248,154 @@ async def test_health_and_ready_endpoints(mcp_server) -> None:
     assert health.json()["status"] == "ok"
     assert ready.status_code == 200
     assert ready.json()["checks"]["postgres"] == "ok"
+
+
+async def test_validate_and_publish_atomically_persists_one_idempotent_verified_artifact(
+    mcp_server, repository, issue_token, open_client
+) -> None:
+    await seed(repository)
+    args = {
+        "components": VALID_COMPONENTS,
+        "process_params": {"water_content_ppm": 12},
+        "name": "高镍三元电解液候选配方 A",
+        "operation_id": "task-127-formulation-1",
+    }
+    async with open_client(mcp_server.base_url, issue_token()) as client:
+        result = await client.call_tool_mcp("validate_and_publish_formulation", args)
+        repeated = await client.call_tool_mcp("validate_and_publish_formulation", args)
+    assert result.is_error is False
+    first = ValidateAndPublishFormulationOutput.model_validate(payload(result))
+    second = ValidateAndPublishFormulationOutput.model_validate(payload(repeated))
+    assert first.validation.status == "passed"
+    assert first.artifact_card is not None
+    assert str(first.artifact_card.artifact_id) == first.validation.artifact_id
+    assert second.artifact_card.artifact_id == first.artifact_card.artifact_id
+    assert second.operation_id == first.operation_id
+    assert await repository.count_publications(TENANT_A) == 1
+
+
+async def test_validate_and_publish_rejects_invalid_and_uncovered_proposals(
+    mcp_server, repository, issue_token, open_client
+) -> None:
+    await seed(repository)
+    async with open_client(mcp_server.base_url, issue_token()) as client:
+        invalid = await client.call_tool_mcp(
+            "validate_and_publish_formulation",
+            {
+                "components": [
+                    {"name": "碳酸丙烯酯", "role": "solvent", "ratio": 0.50},
+                    {"name": "全氟辛酸", "role": "additive", "ratio": 0.10},
+                ],
+                "process_params": {"water_content_ppm": 50},
+                "operation_id": "task-127-invalid",
+            },
+        )
+    async with open_client(mcp_server.base_url, issue_token(TENANT_B)) as client:
+        uncovered = await client.call_tool_mcp(
+            "validate_and_publish_formulation",
+            {"components": VALID_COMPONENTS, "operation_id": "tenant-b-empty"},
+        )
+    failed = ValidateAndPublishFormulationOutput.model_validate(payload(invalid))
+    assert failed.validation.status == "failed"
+    assert failed.artifact_card is not None
+    assert failed.artifact_card.artifact_id is None
+    assert failed.artifact_card.validation_state == "failed"
+    assert failed.validation.violations
+    finding = failed.validation.violations[0]
+    assert finding.input_ref.startswith("components")
+    assert failed.validation.scope.covered
+    assert failed.validation.rule_set_version
+    assert failed.validation.input_hash
+    empty = ValidateAndPublishFormulationOutput.model_validate(payload(uncovered))
+    assert empty.validation.status == "indeterminate"
+    assert empty.artifact_card is not None
+    assert empty.artifact_card.artifact_id is None
+    assert empty.artifact_card.validation_state == "indeterminate"
+    assert await repository.count_publications(TENANT_A) == 0
+
+
+async def test_publication_rejects_reused_key_viewer_and_cross_tenant_report(
+    mcp_server, repository, issue_token, open_client
+) -> None:
+    await seed(repository)
+    args = {
+        "components": VALID_COMPONENTS,
+        "process_params": {"water_content_ppm": 12},
+        "operation_id": "task-127-idempotency",
+    }
+    async with open_client(mcp_server.base_url, issue_token()) as client:
+        published = await client.call_tool_mcp("validate_and_publish_formulation", args)
+        reused = await client.call_tool_mcp(
+            "validate_and_publish_formulation",
+            {**args, "process_params": {"water_content_ppm": 18}},
+        )
+    report = ValidateAndPublishFormulationOutput.model_validate(payload(published)).validation
+    envelope = MCPErrorEnvelope.model_validate(payload(reused))
+    assert envelope.error.code == "INVALID_INPUT"
+    assert envelope.error.details["category"] == "idempotency_conflict"
+    assert await repository.count_publications(TENANT_A) == 1
+    from sextans_common import InternalToken
+
+    viewer_token = InternalToken.issue(
+        secret="test-internal-jwt-secret-for-formulation-rules",
+        tenant_id=str(TENANT_A),
+        user_id="0190f000-0000-7000-8000-0000000000b1",
+        request_id="req-viewer",
+        scope="mcp:formulation",
+        role="viewer",
+    )
+    async with open_client(mcp_server.base_url, viewer_token) as client:
+        denied = await client.call_tool_mcp("validate_and_publish_formulation", args)
+    assert MCPErrorEnvelope.model_validate(payload(denied)).error.code == "FORBIDDEN"
+    async with open_client(mcp_server.base_url, issue_token(TENANT_B)) as client:
+        hidden = await client.call_tool_mcp(
+            "get_validation_report", {"validation_id": report.validation_id}
+        )
+    assert MCPErrorEnvelope.model_validate(payload(hidden)).error.code == "NOT_FOUND"
+    async with open_client(mcp_server.base_url, issue_token()) as client:
+        fetched = await client.call_tool_mcp(
+            "get_validation_report", {"validation_id": report.validation_id}
+        )
+    assert payload(fetched)["artifact_card"]["validation"]["input_hash"] == report.input_hash
+    assert await repository.count_publications(TENANT_A) == 1
+
+
+def test_public_validation_contract_rejects_spoofed_pass_flag() -> None:
+    from pydantic import ValidationError
+    from sextans_contracts import ValidationReport
+
+    report = {
+        "validation_id": "0190f000-0000-7000-8000-0000000000e1",
+        "domain": "formulation_candidates",
+        "status": "failed",
+        "passed": True,
+        "scope": {"domain": "配方"},
+        "input": {},
+        "input_hash": "sha256:" + "0" * 64,
+        "rule_set_version": "rules-v1",
+        "implementation_version": "impl-v1",
+    }
+    with pytest.raises(ValidationError):
+        ValidationReport.model_validate(report)
+
+
+async def test_postgres_concurrent_formulation_replay_returns_one_result(
+    mcp_server, repository, issue_token, open_client
+) -> None:
+    import asyncio
+
+    await seed(repository)
+    args = {
+        "components": VALID_COMPONENTS,
+        "process_params": {"water_content_ppm": 12},
+        "operation_id": "formulation-concurrent-127",
+    }
+    async with open_client(mcp_server.base_url, issue_token()) as client:
+        first, second = await asyncio.gather(
+            client.call_tool_mcp("validate_and_publish_formulation", args),
+            client.call_tool_mcp("validate_and_publish_formulation", args),
+        )
+    left = ValidateAndPublishFormulationOutput.model_validate(payload(first))
+    right = ValidateAndPublishFormulationOutput.model_validate(payload(second))
+    assert left.artifact_card.artifact_id == right.artifact_card.artifact_id
+    assert await repository.count_publications(TENANT_A) == 1

@@ -122,6 +122,8 @@ class ApiSerializer:
             "payload": artifact.payload,
             "object_key": artifact.object_key,
             "status": artifact.status,
+            "validation_state": artifact.validation_state,
+            "validation_report": artifact.validation_report,
             "created_at": artifact.created_at.isoformat(),
             "updated_at": artifact.updated_at.isoformat() if artifact.updated_at else None,
             "refs": artifact.refs or [],

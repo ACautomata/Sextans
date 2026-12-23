@@ -11,6 +11,7 @@ from uuid import UUID
 import redis
 from application.artifact.model import ArtifactError
 from application.artifact.use_case import RecordArtifact
+from application.artifact.validation import AuthoritativeArtifactValidation
 from application.audit.model import AuditAction, AuditError, AuditOutcome
 from application.audit.repository import AuditSink
 from application.audit.use_case import AuditRecorder
@@ -45,6 +46,7 @@ from sextans_contracts import (
 
 from adapter.db.artifact_repository import DjangoArtifactRepository
 from adapter.db.repositories import DjangoAuditRepository, DjangoSessionRepository
+from adapter.domain.mcp_validation import McpValidationAuthorizer
 
 logger = logging.getLogger(__name__)
 
@@ -133,6 +135,7 @@ class EventConsumer:
         tool_calls: RecordToolCall | None = None,
         status: RecordSessionStatus | None = None,
         artifacts: RecordArtifact | None = None,
+        artifact_validation: AuthoritativeArtifactValidation | None = None,
         skill_activations: RecordSkillActivation | None = None,
         claim_idle_ms: int | None = None,
         max_deliveries: int | None = None,
@@ -148,6 +151,9 @@ class EventConsumer:
         self._status = status or RecordSessionStatus(DjangoSessionRepository())
         self._artifacts = artifacts or RecordArtifact(
             DjangoArtifactRepository(), DjangoSessionRepository()
+        )
+        self._artifact_validation = artifact_validation or AuthoritativeArtifactValidation(
+            McpValidationAuthorizer()
         )
         self._skill_activations = skill_activations or RecordSkillActivation(
             DjangoSessionRepository()
@@ -377,6 +383,26 @@ class EventConsumer:
             refs=data.refs,
             supersedes_artifact_id=data.supersedes_artifact_id,
             revision=data.revision,
+            card=(
+                {
+                    "artifact_type": data.artifact_type.value,
+                    "artifact_id": data.artifact_id,
+                    "title": data.title,
+                    "summary": data.summary,
+                    "payload": data.payload,
+                    "refs": data.refs,
+                    "supersedes_artifact_id": data.supersedes_artifact_id,
+                    "revision": data.revision,
+                    "validation": data.validation,
+                    "validation_state": data.validation_state,
+                }
+                if data.validation is not None
+                else None
+            ),
+            validation_state=data.validation_state.value,
+            validation_report=(
+                data.validation.model_dump(mode="json") if data.validation else None
+            ),
         )
         self._audit.record(
             tenant_id=tenant_id,

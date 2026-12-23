@@ -18,6 +18,7 @@ from sextans_contracts.formulation import (
     FormulationValidationReport,
     RuleSeverity,
     SimilarFormulationRecord,
+    ValidateAndPublishFormulationOutput,
     ValidateFormulationInput,
     ValidateFormulationOutput,
     ValidationFinding,
@@ -73,6 +74,7 @@ from sextans_contracts.properties import (
     ComputePropertiesOutput,
     ExcludedCandidate,
     MoleculeProperties,
+    PropertySource,
     RankCandidate,
     RankCandidatesInput,
     RankCandidatesOutput,
@@ -90,6 +92,13 @@ from sextans_contracts.templates import (
     RenderExperimentPlanOutput,
     TemplateParameter,
     TemplateSummary,
+)
+from sextans_contracts.validation import (
+    ArtifactValidationState,
+    ValidationIssue,
+    ValidationReport,
+    ValidationScope,
+    ValidationStatus,
 )
 from sextans_contracts.version import SCHEMA_VERSION
 
@@ -398,15 +407,19 @@ class SchemaExporter:
             "render_experiment_plan_output.schema.json": (
                 RenderExperimentPlanOutput.model_json_schema()
             ),
-            "experiment_plan_payload.schema.json": (
-                ExperimentPlanPayload.model_json_schema()
-            ),
+            "experiment_plan_payload.schema.json": (ExperimentPlanPayload.model_json_schema()),
         }
 
 
 __all__ = [
     "SCHEMA_VERSION",
     "SUPPORTED_PROPERTIES",
+    "ValidateAndPublishFormulationOutput",
+    "ArtifactValidationState",
+    "ValidationIssue",
+    "ValidationReport",
+    "ValidationScope",
+    "ValidationStatus",
     "ArtifactCard",
     "ArtifactCreatedData",
     "ArtifactType",
@@ -419,6 +432,7 @@ __all__ = [
     "RankCandidatesOutput",
     "RankCriteria",
     "RankedCandidate",
+    "PropertySource",
     "SkillActivationData",
     "MAX_HANDOFF_DEPTH",
     "STAGE_ORDER",

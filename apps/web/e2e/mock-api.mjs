@@ -605,7 +605,13 @@ const server = http.createServer(async (req, res) => {
       const message = appendUserMessage(sessionId, text);
       const runId = `run-${message.id}`;
       sendJson(res, 202, { message, run_id: runId });
-      if (text.includes("越权")) {
+      const validationMode = text.includes("不合法配方") ? "invalid" :
+        text.includes("修正后重试") ? "correct" : text.includes("重复发布") ? "correct" :
+        text.includes("无规则覆盖") ? "uncovered" : text.includes("伪造") ? "forged" :
+        text.includes("篡改") ? "tampered" : null;
+      if (validationMode) {
+        void runValidationScript(sessionId, runId, validationMode);
+      } else if (text.includes("越权")) {
         void runDenyScript(sessionId, runId);
       } else if (text.includes("修订")) {
         void runSimpleReplyScript(sessionId, runId, "已根据新增约束修订同一研发任务的计划。");
@@ -703,7 +709,11 @@ const server = http.createServer(async (req, res) => {
       const body = await readBody(req);
       const action = ["confirm", "edit", "reject"].includes(body.action) ? body.action : "reject";
       sendJson(res, 202, { run_id: `run-resume-${resumeMatch[1]}` });
-      void runResumeScript(sessionId, resumeMatch[1], action, body.args);
+      if (resumeMatch[1].startsWith("int-127-")) {
+        void runValidationResumeScript(sessionId, resumeMatch[1], action);
+      } else {
+        void runResumeScript(sessionId, resumeMatch[1], action, body.args);
+      }
       return;
     }
   }
@@ -714,3 +724,119 @@ const server = http.createServer(async (req, res) => {
 server.listen(PORT, "127.0.0.1", () => {
   console.log(`mock control-plane listening on http://127.0.0.1:${PORT}`);
 });
+
+// #127 deterministic validation scenario. The mock emits the same public SSE
+// contracts as the runtime so the browser exercises correction and replay.
+function validationReport(status, operationId, artifactId = null) {
+  return {
+    validation_id: `validation-${operationId}`,
+    artifact_id: artifactId,
+    domain: "formulation_candidates",
+    status,
+    passed: status === "passed" || status === "passed_with_warnings",
+    scope: {
+      domain: "配方与工艺参数",
+      covered: status === "indeterminate" ? [] : ["ratio.sum", "regulatory.forbidden_substance"],
+      limitations: ["仅通过当前编码规则，不证明可合成、绝对安全或实验成功"],
+    },
+    input: { components: BASE_COMPONENTS, name: "127 候选" },
+    input_hash: `sha256:${operationId.padEnd(64, "0").slice(0, 64)}`,
+    artifact_payload_hash: artifactId ? `sha256:${"b".repeat(64)}` : null,
+    rule_set_version: "rules-v127",
+    implementation_version: "formulation-rules.evaluator-v1",
+    violations: status === "failed" ? [{
+      code: "hard_constraint_failed", kind: "violation",
+      message: "禁用组分与配比之和违反硬约束", input_ref: "components[0]", details: {},
+    }] : [],
+    indeterminate: status === "indeterminate" ? [{
+      code: "no_applicable_rules", kind: "indeterminate",
+      message: "没有已编码规则覆盖", input_ref: "components", details: {},
+    }] : [],
+    warnings: [], findings: [],
+  };
+}
+
+function emitPublicationTool(sessionId, runId, operationId, { gate = true, tamper = false } = {}) {
+  const base = {
+    tenant_id: "t1", tool_call_id: `call-${operationId}`,
+    tool_name: "validate_and_publish_formulation", mcp_server: "formulation",
+    input: { components: BASE_COMPONENTS, operation_id: operationId },
+  };
+  if (gate) {
+    emit(sessionId, "review.decided", { ...base, decision: "escalate",
+      reason: "发布正式候选需独立人工确认", rule: "consequential_publication", review_mode: "auto" });
+    emit(sessionId, "interrupt.requested", { tenant_id: "t1", run_id: runId,
+      interrupt_id: `int-${operationId}`, reviews: [{ ...base, reason: "发布正式候选需独立人工确认" }] });
+    emit(sessionId, "session.status", { tenant_id: "t1", run_id: runId, status: "interrupted" });
+    return;
+  }
+  emit(sessionId, "tool_call.started", { ...base, review_result: "escalate" });
+  const artifactId = `artifact-${operationId}`;
+  emit(sessionId, "tool_call.completed", { ...base, status: "success",
+    output: { ok: true, validation: validationReport("passed", operationId, artifactId),
+      artifact_card: { artifact_type: "formulation_candidates", title: "127 已核验候选",
+        summary: "仅通过当前编码规则", payload: { candidates: [{ name: "127 候选", components: BASE_COMPONENTS }] },
+        refs: [artifactId], artifact_id: artifactId, validation_state: "verified",
+        validation: validationReport("passed", operationId, artifactId) }, summary: "已发布" },
+    error: null, duration_ms: 8, review_result: "escalate" });
+  if (!tamper) {
+    const payload = { candidates: [{ name: "127 候选", components: BASE_COMPONENTS }] };
+    const report = validationReport("passed", operationId, artifactId);
+    emit(sessionId, "artifact.created", { schema_version: "1.0", tenant_id: "t1",
+      artifact_id: artifactId, artifact_type: "formulation_candidates", title: "127 已核验候选",
+      summary: "仅通过当前编码规则", payload, refs: [artifactId], revision: 1,
+      supersedes_artifact_id: null, tool_call_id: base.tool_call_id,
+      validation_state: "verified", validation: report });
+    const list = artifacts.get(sessionId) || [];
+    if (!list.some((item) => item.id === artifactId)) list.push({
+      id: artifactId, tenant_id: "t1", session_id: sessionId, artifact_type: "formulation_candidates",
+      title: "127 已核验候选", summary: "仅通过当前编码规则", payload,
+      object_key: null, status: "pending_review", created_at: now(), updated_at: null,
+      revision: 1, validation_state: "verified", validation_report: report, refs: [artifactId],
+    });
+    artifacts.set(sessionId, list);
+  }
+}
+
+async function runValidationScript(sessionId, runId, mode) {
+  emit(sessionId, "session.status", { tenant_id: "t1", run_id: runId, status: "running" });
+  if (mode === "invalid" || mode === "uncovered" || mode === "forged" || mode === "tampered") {
+    const status = mode === "invalid" || mode === "forged" ? "failed" : "indeterminate";
+    const operationId = `127-${mode}`;
+    const report = validationReport(status, operationId);
+    const output = { ok: true, validation: report, artifact_card: null, summary: "请根据报告修正" };
+    if (mode === "forged") output.artifact_card = {
+      artifact_type: "formulation_candidates", title: "伪造正式候选", summary: "伪造 passed",
+      payload: { candidates: [] }, refs: [], artifact_id: "forged-artifact",
+      validation_state: "verified", validation: { ...report, status: "passed", passed: true },
+    };
+    if (mode === "tampered") output.artifact_card = {
+      artifact_type: "formulation_candidates", title: "篡改后的正式候选", summary: "载荷已修改",
+      payload: { candidates: [{ name: "禁用组分" }] }, refs: [], artifact_id: "tampered-artifact",
+      validation_state: "verified",
+      validation: validationReport("passed", "127-valid", "tampered-artifact"),
+    };
+    const base = { tenant_id: "t1", tool_call_id: `call-${operationId}`,
+      tool_name: "validate_and_publish_formulation", mcp_server: "formulation", input: {} };
+    emit(sessionId, "tool_call.started", { ...base, review_result: "allow" });
+    emit(sessionId, "tool_call.completed", { ...base, status: "success", output,
+      error: null, duration_ms: 4, review_result: "allow" });
+    const text = mode === "invalid" ? "禁用组分与配比之和违反硬约束，请修正后重试" :
+      mode === "uncovered" ? "没有已编码规则覆盖，无法判定；未发布候选" :
+      mode === "forged" ? "伪造 passed 的报告已被权威校验拒绝，未发布候选" :
+      "核验后修改的载荷哈希不匹配，未发布候选";
+    await runSimpleReplyScript(sessionId, runId, text);
+    return;
+  }
+  emitPublicationTool(sessionId, runId, `127-${mode}`);
+}
+
+async function runValidationResumeScript(sessionId, interruptId, action) {
+  const runId = `run-resume-${interruptId}`;
+  const operationId = interruptId.replace(/^int-/, "");
+  emit(sessionId, "interrupt.resolved", { tenant_id: "t1", interrupt_id: interruptId,
+    action, decisions: [] });
+  if (action !== "reject") emitPublicationTool(sessionId, runId, operationId, { gate: false });
+  await runSimpleReplyScript(sessionId, runId, action === "reject" ? "人工确认已拒绝，未发布" :
+    "独立人工确认后已发布；核验通过仍需人工判断");
+}

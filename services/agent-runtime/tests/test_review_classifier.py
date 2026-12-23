@@ -119,9 +119,7 @@ async def test_llm_classifier_escalates_when_output_is_unparseable() -> None:
 async def test_policy_rules_deny_wins_and_classifier_is_not_called() -> None:
     classifier = RecordingClassifier()
     policy = make_policy(classifier)
-    outcome = await policy.review(
-        make_request("search_compounds", {"query": ""}), make_context()
-    )
+    outcome = await policy.review(make_request("search_compounds", {"query": ""}), make_context())
     assert outcome.decision == ReviewDecision.DENY
     assert outcome.source == "rules"
     assert outcome.code == "INVALID_ARGUMENTS"
@@ -175,3 +173,30 @@ def test_settings_review_classifier_toggle_and_rate_limit(monkeypatch) -> None:
     assert settings.review_classifier_enabled is False
     assert settings.review_call_rate_limit == 5
     assert settings.review_call_rate_window_seconds == 30
+
+
+async def test_verified_publication_still_requires_independent_human_confirmation() -> None:
+    from runtime_app.review.model import ReviewContext, ReviewRequest
+    from runtime_app.review.policy import ReviewPolicy
+    from runtime_app.review.rules import DeterministicReviewRules
+    from runtime_app.skills.catalog import ToolCatalog
+    from runtime_app.skills.registry import SkillRegistry
+
+    policy = ReviewPolicy(
+        DeterministicReviewRules.default(SkillRegistry.default(), ToolCatalog.default())
+    )
+    outcome = await policy.review(
+        ReviewRequest(
+            tool_call_id="call-127",
+            tool_name="validate_and_publish_formulation",
+            args={"components": [{"name": "碳酸乙烯酯", "ratio": 1.0}]},
+        ),
+        ReviewContext(
+            tenant_id="tenant-1",
+            user_id="user-1",
+            session_id="session-1",
+            active_skills=("formulation_rules",),
+        ),
+    )
+    assert outcome.decision == "escalate"
+    assert outcome.rule == "consequential_publication"

@@ -80,6 +80,10 @@ class ArtifactSerializer(serializers.Serializer):
     payload = serializers.DictField()
     object_key = serializers.CharField(allow_null=True)
     status = serializers.ChoiceField(choices=["pending_review", "approved", "rejected"])
+    validation_state = serializers.ChoiceField(
+        choices=["verified", "failed", "indeterminate", "unverified"]
+    )
+    validation_report = serializers.DictField(allow_null=True)
     created_at = serializers.DateTimeField()
     updated_at = serializers.DateTimeField(allow_null=True)
     refs = serializers.ListField(child=serializers.CharField())

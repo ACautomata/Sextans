@@ -7,6 +7,7 @@ from typing import Any
 from uuid import UUID
 
 from sextans_common import Uuid7
+from sextans_contracts import ArtifactValidationState, ValidationReport
 
 ARTIFACT_TYPES = (
     "molecule_candidates",
@@ -57,9 +58,7 @@ class ArtifactPayloadRules:
             duration = step.get("duration_min")
             if duration is not None:
                 self._number(duration, "duration_min", minimum=0, whole=True)
-        for material in self.records_of(
-            payload.get("bill_of_materials"), "bill_of_materials"
-        ):
+        for material in self.records_of(payload.get("bill_of_materials"), "bill_of_materials"):
             ratio = material.get("ratio")
             if ratio is not None:
                 self._number(ratio, "ratio", minimum=0, maximum=1)
@@ -149,6 +148,8 @@ class Artifact:
     refs: list[str] | None = None
     revision: int = 1
     supersedes_artifact_id: UUID | None = None
+    validation_state: str = "unverified"
+    validation_report: dict[str, Any] | None = None
 
     def __post_init__(self) -> None:
         if self.artifact_type not in ARTIFACT_TYPES:
@@ -157,6 +158,14 @@ class Artifact:
             raise InvalidArtifactInput(f"unknown artifact status: {self.status}")
         if not self.title.strip():
             raise InvalidArtifactInput("artifact title is required")
+        if self.validation_state not in {state.value for state in ArtifactValidationState}:
+            raise InvalidArtifactInput("unknown artifact validation state")
+        if self.validation_state == "verified":
+            if self.validation_report is None:
+                raise InvalidArtifactInput("verified artifact requires a validation report")
+            report = ValidationReport.model_validate(self.validation_report)
+            if not report.passed or report.artifact_id != str(self.id):
+                raise InvalidArtifactInput("verified artifact report is not bound to this artifact")
         if self.revision < 1:
             raise InvalidArtifactInput("artifact revision must be positive")
         if self.supersedes_artifact_id == self.id:
@@ -177,6 +186,8 @@ class Artifact:
         refs: list[str] | None = None,
         revision: int = 1,
         supersedes_artifact_id: UUID | None = None,
+        validation_state: str = "unverified",
+        validation_report: dict[str, Any] | None = None,
         now: datetime,
     ) -> Artifact:
         if artifact_type not in ARTIFACT_TYPES:
@@ -197,6 +208,8 @@ class Artifact:
             refs=refs or [],
             revision=revision,
             supersedes_artifact_id=supersedes_artifact_id,
+            validation_state=validation_state,
+            validation_report=validation_report,
         )
 
     def with_export(self, object_key: str, now: datetime) -> Artifact:
@@ -204,15 +217,15 @@ class Artifact:
             raise InvalidArtifactInput("object_key is required")
         return replace(self, object_key=object_key, updated_at=now)
 
-    def decide(
-        self, action: str, payload: dict[str, Any] | None, now: datetime
-    ) -> Artifact:
+    def decide(self, action: str, payload: dict[str, Any] | None, now: datetime) -> Artifact:
         if action not in ARTIFACT_ACTIONS:
             raise InvalidArtifactInput(f"unknown artifact action: {action}")
         rules = ArtifactPayloadRules()
         if action == "reject":
             return replace(self, status="rejected", updated_at=now)
         if action == "confirm":
+            if self.validation_state in {"failed", "indeterminate"}:
+                raise InvalidArtifactInput("失败或无法判定的探索记录不能确认为正式候选")
             rules.validate(self.artifact_type, self.payload)
             return replace(self, status="approved", updated_at=now)
         if not isinstance(payload, dict):

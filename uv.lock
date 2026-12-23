@@ -2174,7 +2174,9 @@ name = "sextans-mcp-molecule-properties"
 version = "0.1.0"
 source = { editable = "services/mcp/molecule-properties" }
 dependencies = [
+    { name = "alembic" },
     { name = "fastmcp" },
+    { name = "psycopg", extra = ["binary", "pool"] },
     { name = "sextans-common" },
     { name = "sextans-contracts" },
     { name = "uvicorn" },
@@ -2182,7 +2184,9 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
+    { name = "alembic", specifier = ">=1.14,<2" },
     { name = "fastmcp", specifier = ">=4.2,<5" },
+    { name = "psycopg", extras = ["binary", "pool"], specifier = ">=3.2,<4" },
     { name = "sextans-common", editable = "packages/common" },
     { name = "sextans-contracts", editable = "packages/contracts" },
     { name = "uvicorn", specifier = ">=0.34,<1" },

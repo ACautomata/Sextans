@@ -141,7 +141,12 @@ class TraceBuilder:
             tool_calls=tuple(tool_calls),
             final_answer=final_answer,
             artifacts=tuple(artifacts),
-            artifact_ids=tuple(str(item.get("artifact_id")) for item in artifacts),
+            artifact_ids=tuple(
+                str(item.get("artifact_id"))
+                for item in artifacts
+                if item.get("validation_state") != "failed"
+                and item.get("validation_state") != "indeterminate"
+            ),
             available_identifiers=frozenset(available),
             cited_identifiers=tuple(cited),
             handoff=handoff,

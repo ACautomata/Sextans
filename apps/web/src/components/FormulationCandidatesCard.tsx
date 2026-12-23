@@ -10,6 +10,7 @@ import {
   ruleSeverityLabel,
 } from "../domain";
 import { ArtifactRevision } from "./ArtifactRevision";
+import { ArtifactValidationReport } from "./ArtifactValidationReport";
 import { useArtifactEdit, type ArtifactDecideHandler } from "./useArtifactEdit";
 
 export interface FormulationComponentEntry {
@@ -135,7 +136,8 @@ export function FormulationCandidatesCard({
   const { editing, saving, editError, beginEditing, cancelEditing, submitEdit } =
     useArtifactEdit(onDecide);
   const [drafts, setDrafts] = useState<CandidateDraft[]>([]);
-  const pending = artifact.status === "pending_review" && !readOnly;
+  const confirmable = artifact.validation_state !== "failed" && artifact.validation_state !== "indeterminate";
+  const pending = artifact.status === "pending_review" && !readOnly && confirmable;
 
   function startEditing() {
     beginEditing(() => {
@@ -220,6 +222,7 @@ export function FormulationCandidatesCard({
           </div>
           <span className="artifact-status">{artifactStatusLabel(artifact.status)}</span>
         </header>
+        <ArtifactValidationReport artifact={artifact} />
         <div className="artifact-body">
           {artifact.summary && <p className="artifact-summary">{artifact.summary}</p>}
           {candidates.length === 0 ? <p className="ctx-empty">暂无候选配方</p> : null}
