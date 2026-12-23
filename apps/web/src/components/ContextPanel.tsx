@@ -1,4 +1,12 @@
-import type { Artifact, HandoffList, Message, RawArchiveStatus, Session } from "@sextans/api-client";
+import type {
+  Artifact,
+  HandoffList,
+  HotNote,
+  Message,
+  RawArchiveStatus,
+  Session,
+  Teammate,
+} from "@sextans/api-client";
 import {
   archiveStatusLabel,
   artifactStatusLabel,
@@ -7,6 +15,7 @@ import {
   collectCapabilities,
   handoffStatusLabel,
 } from "../domain";
+import { TeamPanel } from "./TeamPanel";
 
 export function ContextPanel({
   session,
@@ -17,6 +26,11 @@ export function ContextPanel({
   handoffs = null,
   rawArchiveStatus = null,
   rawArchiveError = null,
+  hotNote = null,
+  hotNoteError = null,
+  teammates = [],
+  onCancelTeammate,
+  readOnly = false,
 }: {
   session: Session | null;
   sessions: Session[];
@@ -26,6 +40,11 @@ export function ContextPanel({
   handoffs?: HandoffList | null;
   rawArchiveStatus?: RawArchiveStatus | null;
   rawArchiveError?: string | null;
+  hotNote?: HotNote | null;
+  hotNoteError?: string | null;
+  teammates?: Teammate[];
+  onCancelTeammate?: (teammate: Teammate) => Promise<void>;
+  readOnly?: boolean;
 }) {
   const capabilities = activeSkills ?? collectCapabilities(messages);
   const artifacts = collectArtifactRefs(messages);
@@ -68,6 +87,10 @@ export function ContextPanel({
     <aside className="context-pane" aria-label="上下文面板">
       <h2 className="pane-title">上下文面板</h2>
 
+      {onCancelTeammate && (
+        <TeamPanel teammates={teammates} onCancel={onCancelTeammate} readOnly={readOnly} />
+      )}
+
       <section className="ctx-block" aria-label="原始档案状态">
         <h3 className="ctx-label">原始档案</h3>
         {rawArchiveError ? (
@@ -81,6 +104,25 @@ export function ContextPanel({
           </>
         ) : (
           <p className="ctx-empty">正在读取原始档案状态…</p>
+        )}
+      </section>
+
+      <section className="ctx-block" aria-label="热点笔记">
+        <h3 className="ctx-label">热点笔记</h3>
+        <p className="ctx-meta">主助手摘要，不是原始事实</p>
+        {hotNoteError ? (
+          <p className="ctx-empty" role="status">热点笔记暂不可用</p>
+        ) : hotNote?.note ? (
+          <div className="ctx-hot-note">
+            <p className="ctx-meta">版本 {hotNote.version}</p>
+            {hotNote.note.content.goal && <p><strong>当前目标：</strong>{hotNote.note.content.goal}</p>}
+            {hotNote.note.content.hotspots.length > 0 && <p><strong>热点：</strong>{hotNote.note.content.hotspots.join("；")}</p>}
+            {hotNote.note.content.hypotheses.length > 0 && <p><strong>假设：</strong>{hotNote.note.content.hypotheses.join("；")}</p>}
+            {hotNote.note.content.unresolved_questions.length > 0 && <p><strong>未决问题：</strong>{hotNote.note.content.unresolved_questions.join("；")}</p>}
+            {hotNote.note.content.retrieval_manual && <details><summary>主助手检索手册（仅笔记）</summary><pre>{hotNote.note.content.retrieval_manual}</pre></details>}
+          </div>
+        ) : (
+          <p className="ctx-empty">暂无主助手热点摘要</p>
         )}
       </section>
 

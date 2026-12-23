@@ -38,6 +38,8 @@ services:
       MCP_FORMULATION_DB_PASSWORD: ${MCP_FORMULATION_DB_PASSWORD:-mcp_formulation}
       MCP_TEMPLATES_DB_USER: ${MCP_TEMPLATES_DB_USER:-mcp_templates}
       MCP_TEMPLATES_DB_PASSWORD: ${MCP_TEMPLATES_DB_PASSWORD:-mcp_templates}
+      MCP_MEMORY_DB_USER: ${MCP_MEMORY_DB_USER:-mcp_memory}
+      MCP_MEMORY_DB_PASSWORD: ${MCP_MEMORY_DB_PASSWORD:-mcp_memory}
     volumes:
       - pgdata:/var/lib/postgresql/data
       - pgbackrest-repo:/var/lib/pgbackrest
@@ -267,10 +269,14 @@ services:
       MCP_FORMULATION_SCOPE: ${MCP_FORMULATION_SCOPE:-mcp:formulation}
       MCP_TEMPLATES_URL: ${MCP_TEMPLATES_URL:-http://experiment-templates:8006/mcp}
       MCP_TEMPLATES_SCOPE: ${MCP_TEMPLATES_SCOPE:-mcp:templates}
+      MCP_COLLABORATION_URL: ${MCP_COLLABORATION_URL:-http://collaboration:8008/mcp}
+      MCP_COLLABORATION_SCOPE: ${MCP_COLLABORATION_SCOPE:-mcp:collaboration}
       MCP_PROPERTIES_URL: ${MCP_PROPERTIES_URL:-http://molecule-properties:8003/mcp}
       MCP_PROPERTIES_SCOPE: ${MCP_PROPERTIES_SCOPE:-mcp:properties}
       MCP_PROPERTIES_TIMEOUT_SECONDS: ${MCP_PROPERTIES_TIMEOUT_SECONDS:-30}
       SKILLS_DIR: ${SKILLS_DIR:-}
+      MCP_MEMORY_URL: ${MCP_MEMORY_URL:-http://memory:8007/mcp}
+      MCP_MEMORY_SCOPE: ${MCP_MEMORY_SCOPE:-mcp:memory}
       MCP_TIMEOUT_SECONDS: ${MCP_TIMEOUT_SECONDS:-10}
       MCP_MAX_RETRIES: ${MCP_MAX_RETRIES:-2}
       HANDOFF_CONSUMER_ENABLED: ${HANDOFF_CONSUMER_ENABLED:-true}
@@ -294,6 +300,8 @@ services:
       formulation-rules:
         condition: service_healthy
       experiment-templates:
+        condition: service_healthy
+      memory:
         condition: service_healthy
       vllm:
         condition: service_healthy
@@ -405,6 +413,54 @@ services:
     logging: *default-logging
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8006/healthz')"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  memory:
+    build:
+      context: .
+      dockerfile: services/mcp/memory/Dockerfile
+    image: sextans-memory:${SEXTANS_VERSION:-0.1.0}
+    restart: unless-stopped
+    environment:
+      SERVICE_NAME: memory
+      SEXTANS_VERSION: ${SEXTANS_VERSION:-0.1.0}
+      DATABASE_URL: postgresql://${MCP_MEMORY_DB_USER:-mcp_memory}:${MCP_MEMORY_DB_PASSWORD:-mcp_memory}@postgres:5432/sextans
+      INTERNAL_JWT_SECRET: ${INTERNAL_JWT_SECRET:-dev-internal-jwt-secret}
+      ALLOW_DEV_DEFAULTS: ${ALLOW_DEV_DEFAULTS:-true}
+      MCP_MEMORY_SCOPE: ${MCP_MEMORY_SCOPE:-mcp:memory}
+      PORT: "8007"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    logging: *default-logging
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8007/healthz')"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  collaboration:
+    build:
+      context: .
+      dockerfile: services/mcp/collaboration/Dockerfile
+    image: sextans-collaboration:${SEXTANS_VERSION:-0.1.0}
+    restart: unless-stopped
+    environment:
+      SERVICE_NAME: collaboration
+      SEXTANS_VERSION: ${SEXTANS_VERSION:-0.1.0}
+      INTERNAL_JWT_SECRET: ${INTERNAL_JWT_SECRET:-dev-internal-jwt-secret}
+      ALLOW_DEV_DEFAULTS: ${ALLOW_DEV_DEFAULTS:-true}
+      CONTROL_PLANE_URL: http://control-plane:8000
+      MCP_COLLABORATION_SCOPE: ${MCP_COLLABORATION_SCOPE:-mcp:collaboration}
+      PORT: "8008"
+    depends_on:
+      control-plane:
+        condition: service_healthy
+    logging: *default-logging
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8008/healthz')"]
       interval: 5s
       timeout: 3s
       retries: 20

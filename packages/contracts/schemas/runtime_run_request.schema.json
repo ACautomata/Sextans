@@ -244,6 +244,59 @@
       "title": "Active Skills",
       "type": "array"
     },
+    "actor_id": {
+      "default": "main",
+      "title": "Actor Id",
+      "type": "string"
+    },
+    "actor_kind": {
+      "default": "main_assistant",
+      "enum": [
+        "main_assistant",
+        "teammate"
+      ],
+      "title": "Actor Kind",
+      "type": "string"
+    },
+    "allowed_tools": {
+      "anyOf": [
+        {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Allowed Tools"
+    },
+    "context_refs": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Context Refs",
+      "type": "array"
+    },
+    "execution_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Execution Id"
+    },
+    "max_tool_calls": {
+      "default": 30,
+      "title": "Max Tool Calls",
+      "type": "integer"
+    },
     "message": {
       "anyOf": [
         {

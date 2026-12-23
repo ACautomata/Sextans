@@ -47,3 +47,15 @@ CREATE SCHEMA mcp_templates AUTHORIZATION :"mcp_templates_user";
 GRANT CONNECT ON DATABASE sextans TO :"control_plane_user", :"agent_runtime_user", :"mcp_compound_user", :"mcp_knowledge_user", :"mcp_formulation_user", :"mcp_templates_user";
 GRANT CREATE ON DATABASE sextans TO :"agent_runtime_user", :"mcp_compound_user", :"mcp_knowledge_user", :"mcp_formulation_user", :"mcp_templates_user";
 GRANT USAGE ON SCHEMA public TO :"control_plane_user", :"agent_runtime_user", :"mcp_compound_user", :"mcp_knowledge_user", :"mcp_formulation_user", :"mcp_templates_user";
+
+\set mcp_memory_user mcp_memory
+\getenv mcp_memory_user MCP_MEMORY_DB_USER
+\set mcp_memory_password mcp_memory
+\getenv mcp_memory_password MCP_MEMORY_DB_PASSWORD
+CREATE ROLE :"mcp_memory_user" LOGIN PASSWORD :'mcp_memory_password';
+CREATE SCHEMA mcp_memory AUTHORIZATION :"mcp_memory_user";
+GRANT CONNECT ON DATABASE sextans TO :"mcp_memory_user";
+GRANT CREATE ON DATABASE sextans TO :"mcp_memory_user";
+-- Only authoritative identity/task reads cross the memory schema boundary.
+GRANT USAGE ON SCHEMA identity, session TO :"mcp_memory_user";
+GRANT SELECT ON identity.user, session.session TO :"mcp_memory_user";

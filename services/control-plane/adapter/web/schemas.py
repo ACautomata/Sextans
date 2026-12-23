@@ -305,6 +305,7 @@ class RawArchiveRecordSerializer(serializers.Serializer):
     run_id = serializers.CharField()
     sequence = serializers.IntegerField()
     actor_kind = serializers.CharField()
+    actor_id = serializers.CharField()
     role = serializers.CharField()
     kind = serializers.CharField()
     payload = serializers.JSONField(allow_null=True)
@@ -349,3 +350,68 @@ class RawArchiveRecordEnvelopeSerializer(serializers.Serializer):
 class RawArchiveRecordsEnvelopeSerializer(serializers.Serializer):
     records = RawArchiveRecordSerializer(many=True)
     status = RawArchiveStatusSerializer()
+
+
+class HotNoteContentSerializer(serializers.Serializer):
+    goal = serializers.CharField()
+    hotspots = serializers.ListField(child=serializers.CharField())
+    hypotheses = serializers.ListField(child=serializers.CharField())
+    unresolved_questions = serializers.ListField(child=serializers.CharField())
+    retrieval_manual = serializers.CharField()
+    source_refs = serializers.ListField(child=serializers.CharField())
+
+
+class HotNoteRevisionSerializer(serializers.Serializer):
+    schema_version = serializers.CharField()
+    revision_id = serializers.CharField()
+    tenant_id = serializers.CharField()
+    session_id = serializers.CharField()
+    version = serializers.IntegerField()
+    content = HotNoteContentSerializer()
+    content_sha256 = serializers.CharField()
+    previous_sha256 = serializers.CharField(allow_null=True)
+    author_id = serializers.CharField()
+    created_at = serializers.DateTimeField()
+    provenance = serializers.ChoiceField(choices=["agent_summary"])
+
+
+class HotNoteEnvelopeSerializer(serializers.Serializer):
+    schema_version = serializers.CharField()
+    ok = serializers.BooleanField()
+    session_id = serializers.CharField()
+    version = serializers.IntegerField()
+    note = HotNoteRevisionSerializer(allow_null=True)
+
+
+class HotNoteHistoryEnvelopeSerializer(serializers.Serializer):
+    schema_version = serializers.CharField()
+    ok = serializers.BooleanField()
+    session_id = serializers.CharField()
+    versions = HotNoteRevisionSerializer(many=True)
+
+
+class TeammateSerializer(serializers.Serializer):
+    id = serializers.UUIDField()
+    research_task_id = serializers.UUIDField()
+    actor_id = serializers.CharField()
+    name = serializers.CharField()
+    task = serializers.CharField()
+    status = serializers.ChoiceField(
+        choices=["created", "executing", "waiting", "completed", "failed", "cancelled"]
+    )
+    tools = serializers.ListField(child=serializers.CharField())
+    context_refs = serializers.ListField(child=serializers.CharField())
+    result = serializers.CharField(allow_null=True)
+    error = serializers.JSONField(allow_null=True)
+    run_id = serializers.CharField(allow_null=True)
+    raw_record_refs = serializers.ListField(child=serializers.CharField())
+    created_at = serializers.DateTimeField()
+    updated_at = serializers.DateTimeField()
+
+
+class TeammatesEnvelopeSerializer(serializers.Serializer):
+    teammates = TeammateSerializer(many=True)
+
+
+class TeammateEnvelopeSerializer(serializers.Serializer):
+    teammate = TeammateSerializer()

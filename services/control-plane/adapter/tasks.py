@@ -47,11 +47,14 @@ def relay_task_events_once() -> int:
 
 @app.task(name="adapter.tasks.dispatch_research_task_events_once")
 def dispatch_research_task_events_once() -> int:
+    from application.collaboration.dispatch import DispatchTeammateRuns
     from application.events.use_case import DispatchTaskEvents, RelayTaskRuns
 
+    from adapter.db.collaboration_dispatch import DjangoTeammateDispatcher
     from adapter.runtime.client import HttpAgentRuntimeGateway
 
     runtime = HttpAgentRuntimeGateway()
+    DispatchTeammateRuns(DjangoTeammateDispatcher(), runtime).execute()
     RelayTaskRuns(DjangoEventRepository()).execute(runtime)
     count = 0
     for task_id in DjangoEventRepository().tasks_with_received_events():

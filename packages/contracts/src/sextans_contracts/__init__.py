@@ -8,6 +8,16 @@ from uuid import UUID
 from pydantic import BaseModel, Field
 
 from sextans_contracts.artifacts import ArtifactCard, ArtifactCreatedData, ArtifactType
+from sextans_contracts.collaboration import (
+    CreateTeammateInput,
+    CreateTeammateOutput,
+    TeammateBudget,
+    TeammateCancelRequest,
+    TeammateRunRequest,
+    TeammateStatus,
+    TeammateSuggestion,
+    TeammateView,
+)
 from sextans_contracts.events import (
     EventActor,
     EventEnvelope,
@@ -78,6 +88,17 @@ from sextans_contracts.mcp import (
     SearchCompoundsInput,
     SearchCompoundsOutput,
 )
+from sextans_contracts.memory import (
+    DeclarativeMemoryEvent,
+    HotNoteContent,
+    HotNoteHistoryInput,
+    HotNoteHistoryOutput,
+    HotNoteReadInput,
+    HotNoteReadOutput,
+    HotNoteRevision,
+    HotNoteUpdateInput,
+    HotNoteUpdateOutput,
+)
 from sextans_contracts.properties import (
     SUPPORTED_PROPERTIES,
     ComputePropertiesInput,
@@ -140,6 +161,7 @@ class SSEEventType(StrEnum):
     SESSION_STATUS = "session.status"
     ERROR = "error"
     RUN_COMPLETED = "run.completed"
+    MEMORY_HOT_NOTE_UPDATED = "memory.hot_note.updated"
     OPERATION_STARTED = "operation.started"
     OPERATION_WAITING = "operation.waiting"
     OPERATION_COMPLETED = "operation.completed"
@@ -224,6 +246,12 @@ class RuntimeRunRequest(BaseModel):
     active_skills: list[str] = Field(default_factory=list)
     role: str | None = None
     run_id: str | None = None
+    execution_id: str | None = None
+    actor_kind: Literal["main_assistant", "teammate"] = "main_assistant"
+    actor_id: str = "main"
+    allowed_tools: list[str] | None = None
+    context_refs: list[str] = Field(default_factory=list)
+    max_tool_calls: int = 30
 
 
 class InterruptResponse(BaseModel):
@@ -317,6 +345,9 @@ class ToolCallCompletedData(BaseModel):
 class MessageCompletedData(BaseModel):
     run_id: str
     tenant_id: str
+    actor_kind: Literal["main_assistant", "teammate"] = "main_assistant"
+    actor_id: str = "main"
+    raw_record_refs: list[str] = Field(default_factory=list)
     role: Literal["assistant"] = "assistant"
     content: list[ContentBlock]
     status: MessageStatus = MessageStatus.COMPLETED
@@ -331,6 +362,12 @@ class SessionStatusData(BaseModel):
 class RunCompletedData(BaseModel):
     run_id: str
     status: RunStatus = RunStatus.COMPLETED
+    actor_kind: Literal["main_assistant", "teammate"] = "main_assistant"
+    actor_id: str = "main"
+    teammate_id: UUID | None = None
+    summary: str | None = None
+    error: dict[str, Any] | None = None
+    raw_record_refs: list[str] = Field(default_factory=list)
 
 
 class ErrorEventData(BaseModel):
@@ -374,6 +411,13 @@ class SchemaExporter:
             "error_response.schema.json": ErrorResponse.model_json_schema(),
             "artifact_card.schema.json": ArtifactCard.model_json_schema(),
             "mcp_error_envelope.schema.json": MCPErrorEnvelope.model_json_schema(),
+            "hot_note_read_input.schema.json": HotNoteReadInput.model_json_schema(),
+            "hot_note_update_input.schema.json": HotNoteUpdateInput.model_json_schema(),
+            "hot_note_revision.schema.json": HotNoteRevision.model_json_schema(),
+            "hot_note_read_output.schema.json": HotNoteReadOutput.model_json_schema(),
+            "hot_note_update_output.schema.json": HotNoteUpdateOutput.model_json_schema(),
+            "hot_note_history_output.schema.json": HotNoteHistoryOutput.model_json_schema(),
+            "declarative_memory_event.schema.json": DeclarativeMemoryEvent.model_json_schema(),
             "compound_filters.schema.json": CompoundFilters.model_json_schema(),
             "compound_record.schema.json": CompoundRecord.model_json_schema(),
             "search_compounds_input.schema.json": SearchCompoundsInput.model_json_schema(),
@@ -434,6 +478,15 @@ class SchemaExporter:
 
 
 __all__ = [
+    "DeclarativeMemoryEvent",
+    "HotNoteContent",
+    "HotNoteHistoryInput",
+    "HotNoteHistoryOutput",
+    "HotNoteReadInput",
+    "HotNoteReadOutput",
+    "HotNoteRevision",
+    "HotNoteUpdateInput",
+    "HotNoteUpdateOutput",
     "SCHEMA_VERSION",
     "SUPPORTED_PROPERTIES",
     "ValidateAndPublishFormulationOutput",
@@ -442,6 +495,14 @@ __all__ = [
     "ValidationReport",
     "ValidationScope",
     "ValidationStatus",
+    "CreateTeammateInput",
+    "CreateTeammateOutput",
+    "TeammateBudget",
+    "TeammateCancelRequest",
+    "TeammateRunRequest",
+    "TeammateStatus",
+    "TeammateSuggestion",
+    "TeammateView",
     "ArtifactCard",
     "ArtifactCreatedData",
     "ArtifactType",

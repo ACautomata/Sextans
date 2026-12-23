@@ -16,8 +16,10 @@ ROLLBACK_ORDER=(
   control-plane-celery-worker
   control-plane-outbox-relay
   control-plane-consumer
-  control-plane
   agent-runtime
+  collaboration
+  control-plane
+  memory
   experiment-templates
   formulation-rules
   knowledge

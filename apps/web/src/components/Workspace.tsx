@@ -9,10 +9,12 @@ import {
   type HandoffDocument,
   type HandoffEdits,
   type HandoffList,
+  type HotNote,
   type InterruptAction,
   type Message,
   type RawArchiveStatus,
   type Session,
+  type Teammate,
   type User,
 } from "@sextans/api-client";
 import {
@@ -67,6 +69,8 @@ export function Workspace({
   const [handoffs, setHandoffs] = useState<HandoffList | null>(null);
   const [rawArchiveStatus, setRawArchiveStatus] = useState<RawArchiveStatus | null>(null);
   const [rawArchiveError, setRawArchiveError] = useState<string | null>(null);
+  const [hotNoteError, setHotNoteError] = useState<string | null>(null);
+  const [teammates, setTeammates] = useState<Teammate[]>([]);
   const [handoffContext, setHandoffContext] = useState<HandoffContext | null>(null);
   const [handoffStage, setHandoffStage] = useState<"instruction" | "preview" | null>(null);
   const [handoffDraft, setHandoffDraft] = useState<HandoffDocument | null>(null);
@@ -117,6 +121,8 @@ export function Workspace({
       setHandoffError(null);
       setRawArchiveStatus(null);
       setRawArchiveError(null);
+      setHotNoteError(null);
+      setTeammates([]);
       setExporting(null);
       setExportError(null);
       let session: Session;
@@ -125,7 +131,9 @@ export function Workspace({
       let handoffList: HandoffList | null;
       let context: HandoffContext | null;
       let archiveStatus: RawArchiveStatus | null = null;
+      let teammateList: Teammate[] = [];
       let archiveError: string | null = null;
+      let hotNote: HotNote | null = null;
       try {
         const loadArtifacts =
           typeof api.listArtifacts === "function"
@@ -139,21 +147,34 @@ export function Workspace({
           typeof api.getHandoffContext === "function"
             ? api.getHandoffContext(sessionId)
             : Promise.resolve(null);
+        const loadTeammates =
+          typeof api.listTeammates === "function"
+            ? api.listTeammates(sessionId)
+            : Promise.resolve([] as Teammate[]);
         const loadRawArchiveStatus =
           typeof api.getRawArchiveStatus === "function"
             ? api.getRawArchiveStatus(sessionId)
             : Promise.resolve(null);
-        [session, messages, artifacts, handoffList, context, archiveStatus] = await Promise.all([
+        const loadHotNote =
+          typeof api.getHotNote === "function" ? api.getHotNote(sessionId) : Promise.resolve(null);
+        const loaded = await Promise.all([
           api.getSession(sessionId),
           api.listMessages(sessionId),
           loadArtifacts,
           loadHandoffs,
           loadContext,
+          loadTeammates.catch(() => [] as Teammate[]),
           loadRawArchiveStatus.catch(() => {
             archiveError = "原始档案状态暂不可用";
             return null;
           }),
+          loadHotNote.catch(() => {
+            setHotNoteError("热点笔记暂不可用");
+            return null;
+          }),
         ]);
+        teammateList = loaded[5];
+        [session, messages, artifacts, handoffList, context, , archiveStatus, hotNote] = loaded;
       } catch (err) {
         if (seq === selectionSeqRef.current) setError(fallbackErrorMessage(err, "无法加载历史消息"));
         return;
@@ -163,6 +184,7 @@ export function Workspace({
         current.map((item) => (item.id === session.id ? session : item)),
       );
       setHandoffs(handoffList);
+      setTeammates(teammateList ?? []);
       setRawArchiveStatus(archiveStatus);
       setRawArchiveError(archiveError);
       setHandoffContext(context);
@@ -176,6 +198,7 @@ export function Workspace({
         artifacts,
         activeSkills: collectCapabilities(messages),
         runState,
+        hotNote,
         waitingOperationIds,
       });
       const after =
@@ -185,6 +208,12 @@ export function Workspace({
         sessionId,
         (event) => {
           setStream((current) => applyStreamEvent(current, event));
+          if (
+            event.data.actor_kind === "teammate" ||
+            (event.type === "tool_call.completed" && event.data.tool_name === "create_teammate")
+          ) {
+            void api.listTeammates(sessionId).then(setTeammates).catch(() => undefined);
+          }
           if (event.type === "session.status") {
             const status = String(event.data.status ?? "");
             if (status === "initializing_failed") {
@@ -377,6 +406,17 @@ export function Workspace({
       });
     } finally {
       setExporting(null);
+    }
+  }
+
+  async function cancelTeammate(teammate: Teammate) {
+    if (!activeId) return;
+    setError(null);
+    try {
+      const cancelled = await api.cancelTeammate(activeId, teammate.id);
+      setTeammates((current) => current.map((item) => item.id === cancelled.id ? cancelled : item));
+    } catch (err) {
+      setError(fallbackErrorMessage(err, "取消协作者失败，请重试"));
     }
   }
 
@@ -613,6 +653,11 @@ export function Workspace({
           handoffs={handoffs}
           rawArchiveStatus={rawArchiveStatus}
           rawArchiveError={rawArchiveError}
+          hotNote={stream.hotNote}
+          hotNoteError={hotNoteError}
+          teammates={teammates}
+          onCancelTeammate={cancelTeammate}
+          readOnly={readOnly}
         />
       </div>
       {handoffStage === "instruction" && activeSession && (

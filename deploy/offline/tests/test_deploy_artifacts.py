@@ -183,6 +183,7 @@ def test_compose_infrastructure_starts_before_application_services() -> None:
         "knowledge",
         "formulation-rules",
         "experiment-templates",
+        "memory",
     ):
         assert runtime_deps[dependency]["condition"] == "service_healthy"
     assert services["knowledge-ingest"]["depends_on"]["knowledge"]["condition"] == "service_healthy"
@@ -514,6 +515,8 @@ def test_prometheus_scrapes_every_service_with_metrics() -> None:
         "knowledge:8004",
         "formulation-rules:8005",
         "experiment-templates:8006",
+        "memory:8007",
+        "collaboration:8008",
         "knowledge-ingest:8010",
         "control-plane-outbox-relay:8011",
         "control-plane-consumer:8012",

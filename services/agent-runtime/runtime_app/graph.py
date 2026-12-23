@@ -39,6 +39,7 @@ from runtime_app.artifacts import ArtifactPublisher
 from runtime_app.context import ContextBudget, ContextWindow
 from runtime_app.events import EventWriter, NullEventWriter
 from runtime_app.gate.model import GateReviewItem, PendingGate
+from runtime_app.memory import MemoryEventTranslator
 from runtime_app.metrics import RuntimeMetrics
 from runtime_app.operations import (
     NullOperationStore,
@@ -77,6 +78,12 @@ class AgentState(TypedDict, total=False):
     role: str
     handoff_context: dict[str, Any] | None
     pending_waits: list[dict[str, Any]]
+    actor_kind: str
+    actor_id: str
+    allowed_tools: list[str] | None
+    context_refs: list[str]
+    max_tool_calls: int
+    available_tools: list[str] | None
 
 
 ToolFn = Callable[[dict[str, Any]], Any]
@@ -105,6 +112,9 @@ class SessionEventEmitter:
         session_id = state.get("session_id")
         if not session_id:
             return
+        data = dict(data)
+        data.setdefault("actor_kind", state.get("actor_kind", "main_assistant"))
+        data.setdefault("actor_id", state.get("actor_id", "main"))
         await self._events.emit(UUID(str(session_id)), event_type, data)
 
 
@@ -125,6 +135,14 @@ class PromptComposer:
 
     def tool_schemas(self) -> list[dict[str, Any]]:
         return [*self._catalog.tool_schemas(), *self._skill_tools.tool_schemas()]
+
+    def schemas_for(self, state: AgentState) -> list[dict[str, Any]]:
+        allowed = state.get("allowed_tools")
+        schemas = self.tool_schemas()
+        if allowed is None:
+            return schemas
+        permitted = {*allowed, "suggest_teammate"}
+        return [schema for schema in schemas if schema["name"] in permitted]
 
     def window_for(self, state: AgentState, schemas: list[dict[str, Any]]) -> ContextWindow:
         extra_tokens = self._context.estimate_text(
@@ -172,11 +190,18 @@ class ReviewCoordinator:
             user_id=str(state.get("user_id", "")),
             session_id=str(state.get("session_id", "")),
             active_skills=tuple(state.get("active_skills", [])),
+            allowed_tools=(
+                tuple(state["allowed_tools"]) if state.get("allowed_tools") is not None else None
+            ),
+            actor_kind=str(state.get("actor_kind", "main_assistant")),
             review_mode=state.get("review_mode", ReviewMode.AUTO.value),
             recent_call_times=recent,
             now=now,
             max_calls_per_window=self._policy.max_calls_per_window,
             window_seconds=self._policy.window_seconds,
+            max_tool_calls=(
+                state.get("max_tool_calls") if state.get("actor_kind") == "teammate" else None
+            ),
         )
 
     async def auto_review(self, state: AgentState) -> dict[str, Any]:
@@ -687,6 +712,19 @@ class ToolExecutor:
                     request_id=str(state.get("request_id", "")),
                     tool_call_id=decision["tool_call_id"],
                     role=state.get("role") or None,
+                    actor_kind=str(state.get("actor_kind", "main_assistant")),
+                    actor_id=str(state.get("actor_id", "main")),
+                    allowed_tools=(
+                        tuple(state.get("allowed_tools") or state.get("available_tools") or [])
+                        if state.get("allowed_tools") is not None
+                        or state.get("available_tools") is not None
+                        else None
+                    ),
+                    teammate_id=(
+                        str(state.get("actor_id", "")).removeprefix("teammate:")
+                        if state.get("actor_kind") == "teammate"
+                        else None
+                    ),
                 )
                 observed_invoke = getattr(fn, "invoke_observed", None)
                 if observed_invoke is None:
@@ -789,6 +827,24 @@ class ToolExecutor:
                 review_result=ReviewDecision(decision["review_result"]),
             ).model_dump(mode="json"),
         )
+        if decision["tool_name"] == "memory_hot_note_update":
+            declared = MemoryEventTranslator.update(execution.payload)
+            if declared is not None:
+                note = declared.note
+                for event in declared.events:
+                    await self._emitter.emit(
+                        state,
+                        SSEEventType.MEMORY_HOT_NOTE_UPDATED,
+                        {
+                            "event_id": str(event.event_id),
+                            "tenant_id": str(state.get("tenant_id", "")),
+                            "version": note.version,
+                            "revision_id": str(note.revision_id),
+                            "content_sha256": note.content_sha256,
+                            "note": note.model_dump(mode="json"),
+                            "provenance": "agent_summary",
+                        },
+                    )
         if execution.artifact_event is not None:
             await self._emitter.emit(
                 state,
@@ -850,7 +906,7 @@ class ReActGraph:
         self._review = ReviewCoordinator(resolved_policy, resolved_catalog, skill_tools, emitter)
 
     async def _agent_node(self, state: AgentState) -> dict[str, Any]:
-        schemas = self._prompts.tool_schemas()
+        schemas = self._prompts.schemas_for(state)
         llm = self._llm.bind_tools(schemas)
         window = self._prompts.window_for(state, schemas)
         prompt = SystemMessage(content=window.system_prompt)

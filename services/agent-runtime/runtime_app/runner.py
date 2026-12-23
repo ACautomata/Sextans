@@ -90,8 +90,8 @@ class RunOrchestrator:
         return str(content)
 
     @staticmethod
-    def _config(session_id: UUID) -> dict[str, Any]:
-        return {"configurable": {"thread_id": str(session_id)}}
+    def _config(session_id: UUID, execution_id: str | None = None) -> dict[str, Any]:
+        return {"configurable": {"thread_id": execution_id or str(session_id)}}
 
     async def _stream(
         self,
@@ -117,21 +117,52 @@ class RunOrchestrator:
             )
 
     async def _emit_status(
-        self, session_id: UUID, tenant_id: UUID, run_id: str, state: RunState
+        self,
+        session_id: UUID,
+        tenant_id: UUID,
+        run_id: str,
+        state: RunState,
+        actor: dict[str, Any] | None = None,
     ) -> None:
         await self._events.emit(
             session_id,
             SSEEventType.SESSION_STATUS,
-            SessionStatusData(tenant_id=str(tenant_id), run_id=run_id, status=state).model_dump(
-                mode="json"
-            ),
+            {
+                **SessionStatusData(
+                    tenant_id=str(tenant_id), run_id=run_id, status=state
+                ).model_dump(mode="json"),
+                **((actor or {}) if actor else {}),
+            },
         )
 
-    async def _emit_run_completed(self, session_id: UUID, run_id: str, status: RunStatus) -> None:
+    async def _emit_run_completed(
+        self,
+        session_id: UUID,
+        run_id: str,
+        status: RunStatus,
+        actor: dict[str, Any] | None = None,
+        summary: str | None = None,
+        error: dict[str, Any] | None = None,
+        raw_record_refs: list[str] | None = None,
+    ) -> None:
+        identity = actor or {}
         await self._events.emit(
             session_id,
             SSEEventType.RUN_COMPLETED,
-            RunCompletedData(run_id=run_id, status=status).model_dump(mode="json"),
+            RunCompletedData(
+                run_id=run_id,
+                status=status,
+                actor_kind=identity.get("actor_kind", "main_assistant"),
+                actor_id=identity.get("actor_id", "main"),
+                teammate_id=(
+                    str(identity.get("actor_id", "")).removeprefix("teammate:")
+                    if identity.get("actor_kind") == "teammate"
+                    else None
+                ),
+                summary=summary,
+                error=error,
+                raw_record_refs=raw_record_refs or [],
+            ).model_dump(mode="json"),
         )
 
     async def _emit_message_completed(
@@ -141,6 +172,8 @@ class RunOrchestrator:
         run_id: str,
         text: str,
         status: MessageStatus,
+        actor: dict[str, Any] | None = None,
+        raw_record_refs: list[str] | None = None,
     ) -> None:
         await self._events.emit(
             session_id,
@@ -150,6 +183,9 @@ class RunOrchestrator:
                 tenant_id=str(tenant_id),
                 content=[{"type": "text", "text": text}],
                 status=status,
+                actor_kind=(actor or {}).get("actor_kind", "main_assistant"),
+                actor_id=(actor or {}).get("actor_id", "main"),
+                raw_record_refs=raw_record_refs or [],
             ).model_dump(mode="json"),
         )
 
@@ -174,8 +210,12 @@ class RunOrchestrator:
                     operation_ids=[item["operation_id"] for item in waits],
                 ).model_dump(mode="json"),
             )
-            await self._emit_status(session_id, tenant_id, run_id, RunState.WAITING)
-            await self._emit_run_completed(session_id, run_id, RunStatus.WAITING)
+            actor = {
+                "actor_kind": snapshot.values.get("actor_kind", "main_assistant"),
+                "actor_id": snapshot.values.get("actor_id", "main"),
+            }
+            await self._emit_status(session_id, tenant_id, run_id, RunState.WAITING, actor)
+            await self._emit_run_completed(session_id, run_id, RunStatus.WAITING, actor)
             return False
         if snapshot.interrupts:
             value = snapshot.interrupts[0].value or {}
@@ -209,7 +249,7 @@ class RunOrchestrator:
             }
         )
         await self._archive.ensure_messages(archive_state)
-        await self._archive.append(
+        archived = await self._archive.append(
             archive_state,
             "run.completed",
             {
@@ -217,11 +257,31 @@ class RunOrchestrator:
                 "final_text": final_text,
             },
         )
+        actor = {
+            "actor_kind": snapshot.values.get("actor_kind", "main_assistant"),
+            "actor_id": snapshot.values.get("actor_id", "main"),
+        }
+        if actor["actor_kind"] == "main_assistant":
+            actor = None
+        refs = [str(archived.record_id)] if archived is not None else []
         await self._emit_message_completed(
-            session_id, tenant_id, run_id, final_text, MessageStatus.COMPLETED
+            session_id,
+            tenant_id,
+            run_id,
+            final_text,
+            MessageStatus.COMPLETED,
+            actor,
+            refs,
         )
-        await self._emit_status(session_id, tenant_id, run_id, RunState.IDLE)
-        await self._emit_run_completed(session_id, run_id, RunStatus.COMPLETED)
+        await self._emit_status(session_id, tenant_id, run_id, RunState.IDLE, actor)
+        await self._emit_run_completed(
+            session_id,
+            run_id,
+            RunStatus.COMPLETED,
+            actor,
+            summary=final_text,
+            raw_record_refs=refs,
+        )
         return False
 
     async def _emit_error(
@@ -233,6 +293,7 @@ class RunOrchestrator:
         message: str,
         *,
         archive_failed: bool = False,
+        actor: dict[str, Any] | None = None,
     ) -> None:
         await self._events.emit(
             session_id,
@@ -250,7 +311,13 @@ class RunOrchestrator:
             run_id,
             RunState.ARCHIVE_FAILED if archive_failed else RunState.IDLE,
         )
-        await self._emit_run_completed(session_id, run_id, RunStatus.ERROR)
+        await self._emit_run_completed(
+            session_id,
+            run_id,
+            RunStatus.ERROR,
+            actor,
+            error={"code": code.value, "message": message},
+        )
 
     async def report_failure(
         self,
@@ -263,14 +330,21 @@ class RunOrchestrator:
         await self._emit_error(session_id, tenant_id, run_id, code, message)
 
     async def _emit_cancelled(
-        self, session_id: UUID, tenant_id: UUID, run_id: str, reply: StreamedReply
+        self,
+        session_id: UUID,
+        tenant_id: UUID,
+        run_id: str,
+        reply: StreamedReply,
+        actor: dict[str, Any] | None = None,
     ) -> None:
         if reply.text.strip():
             await self._emit_message_completed(
-                session_id, tenant_id, run_id, reply.text, MessageStatus.CANCELLED
+                session_id, tenant_id, run_id, reply.text, MessageStatus.CANCELLED, actor
             )
-        await self._emit_status(session_id, tenant_id, run_id, RunState.IDLE)
-        await self._emit_run_completed(session_id, run_id, RunStatus.CANCELLED)
+        await self._emit_status(session_id, tenant_id, run_id, RunState.IDLE, actor)
+        await self._emit_run_completed(
+            session_id, run_id, RunStatus.CANCELLED, actor, summary=reply.text
+        )
 
     async def _execute_turn(
         self,
@@ -281,7 +355,15 @@ class RunOrchestrator:
         run_id: str,
     ) -> bool:
         reply = StreamedReply()
-        await self._emit_status(session_id, tenant_id, run_id, RunState.RUNNING)
+        actor = (
+            {
+                "actor_kind": graph_input.get("actor_kind", "main_assistant"),
+                "actor_id": graph_input.get("actor_id", "main"),
+            }
+            if isinstance(graph_input, dict) and graph_input.get("actor_kind") == "teammate"
+            else None
+        )
+        await self._emit_status(session_id, tenant_id, run_id, RunState.RUNNING, actor)
         try:
             await asyncio.wait_for(
                 self._stream(graph_input, config, session_id, run_id, reply),
@@ -290,7 +372,7 @@ class RunOrchestrator:
             await self._finish(session_id, tenant_id, run_id, reply.text, config, graph_input)
             return True
         except asyncio.CancelledError:
-            await self._emit_cancelled(session_id, tenant_id, run_id, reply)
+            await self._emit_cancelled(session_id, tenant_id, run_id, reply, actor)
             raise
         except TimeoutError:
             logger.warning("run %s timed out for session %s", run_id, session_id)
@@ -307,6 +389,7 @@ class RunOrchestrator:
                 ErrorCode.UPSTREAM_UNAVAILABLE,
                 "原始运行档案不可用，已停止后续工具操作，请稍后重试",
                 archive_failed=True,
+                actor=actor,
             )
             return False
         except Exception:
@@ -517,9 +600,19 @@ class RunOrchestrator:
 
     async def run(self, request: RuntimeRunRequest, run_id: str) -> None:
         session_id = request.session_id
-        config = self._config(session_id)
+        config = self._config(session_id, request.execution_id)
         active_skills = await self._run_active_skills(request, config)
         previous = await self._checkpoint_values(config)
+        if request.actor_kind == "teammate" and previous:
+            snapshot = await self._graph.aget_state(config)
+            if not snapshot.next and not snapshot.interrupts:
+                await self._emit_run_completed(
+                    session_id,
+                    run_id,
+                    RunStatus.COMPLETED,
+                    {"actor_kind": request.actor_kind, "actor_id": request.actor_id},
+                )
+                return
         user_text = (
             "".join(block.text for block in request.message.content) if request.message else ""
         )
@@ -538,6 +631,23 @@ class RunOrchestrator:
             "request_id": request.request_id,
             "run_id": run_id,
             "role": request.role or "",
+            "actor_kind": request.actor_kind,
+            "actor_id": request.actor_id,
+            "allowed_tools": request.allowed_tools,
+            "context_refs": list(request.context_refs),
+            "max_tool_calls": request.max_tool_calls,
+            "available_tools": (
+                sorted(
+                    {
+                        *self._skills.tools_for(active_skills),
+                        "create_teammate",
+                        "get_teammate",
+                        "suggest_teammate",
+                    }
+                )
+                if request.actor_kind == "main_assistant"
+                else request.allowed_tools
+            ),
         }
         state["run_id"] = run_id
         await self._archive.append(state, "user.input", request.message.model_dump(mode="json"))

@@ -77,3 +77,26 @@ describe("Workspace research task and historical sessions", () => {
     expect(screen.getByRole("button", { name: "发送" })).toBeDisabled();
   });
 });
+
+describe("Workspace teammate team view", () => {
+  it("shows durable teammate status and cancels through the public API", async () => {
+    const teammate = {
+      id: "mate-1", research_task_id: task.id, actor_id: "teammate:mate-1",
+      name: "独立调查员", task: "形成独立结论", status: "executing" as const,
+      tools: [], context_refs: [], result: null, error: null, run_id: "run-mate",
+      raw_record_refs: [], created_at: task.created_at, updated_at: task.updated_at,
+    };
+    const cancelTeammate = vi.fn().mockResolvedValue({ ...teammate, status: "cancelled" });
+    const api = fakeApi({
+      listTeammates: vi.fn().mockResolvedValue([teammate]),
+      cancelTeammate,
+    });
+    render(<Workspace api={api} user={user} onLogout={vi.fn()} />);
+    const pane = await screen.findByRole("region", { name: "协作者团队" });
+    expect(within(pane).getByText("独立调查员")).toBeInTheDocument();
+    expect(within(pane).getByText("执行中")).toBeInTheDocument();
+    fireEvent.click(within(pane).getByRole("button", { name: "取消协作者" }));
+    await waitFor(() => expect(cancelTeammate).toHaveBeenCalledWith(task.id, teammate.id));
+    expect(within(pane).getByText("已取消")).toBeInTheDocument();
+  });
+});

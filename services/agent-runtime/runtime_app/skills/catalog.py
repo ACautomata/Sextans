@@ -23,6 +23,106 @@ class ToolCatalog:
         return cls(
             [
                 ToolDefinition(
+                    name="memory_hot_note_read",
+                    description="显式读取当前研发任务的 Agent 热点摘要；系统不会自动召回或注入",
+                    mcp_server="memory",
+                    args_schema={
+                        "type": "object",
+                        "properties": {"session_id": {"type": "string", "format": "uuid"}},
+                        "required": ["session_id"],
+                        "additionalProperties": False,
+                    },
+                ),
+                ToolDefinition(
+                    name="create_teammate",
+                    description="创建一个独立后台协作者并立即返回；结果通过事件唤醒",
+                    mcp_server="collaboration",
+                    args_schema={
+                        "type": "object",
+                        "properties": {
+                            "name": {"type": "string", "minLength": 1, "maxLength": 80},
+                            "task": {"type": "string", "minLength": 1, "maxLength": 4000},
+                            "tools": {"type": "array", "items": {"type": "string"}},
+                            "context_refs": {"type": "array", "items": {"type": "string"}},
+                            "budget": {"type": "object"},
+                        },
+                        "required": ["name", "task"],
+                        "additionalProperties": False,
+                    },
+                ),
+                ToolDefinition(
+                    name="memory_hot_note_update",
+                    description="按预期版本修订 Agent 热点摘要；检索 SQL 仅作为笔记保存",
+                    mcp_server="memory",
+                    args_schema={
+                        "type": "object",
+                        "properties": {
+                            "session_id": {"type": "string", "format": "uuid"},
+                            "expected_version": {"type": "integer", "minimum": 0},
+                            "content": {
+                                "type": "object",
+                                "properties": {
+                                    "goal": {"type": "string"},
+                                    "hotspots": {"type": "array", "items": {"type": "string"}},
+                                    "hypotheses": {"type": "array", "items": {"type": "string"}},
+                                    "unresolved_questions": {
+                                        "type": "array",
+                                        "items": {"type": "string"},
+                                    },
+                                    "retrieval_manual": {"type": "string"},
+                                    "source_refs": {
+                                        "type": "array",
+                                        "items": {"type": "string", "format": "uuid"},
+                                    },
+                                },
+                                "additionalProperties": False,
+                            },
+                        },
+                        "required": ["session_id", "expected_version", "content"],
+                        "additionalProperties": False,
+                    },
+                ),
+                ToolDefinition(
+                    name="get_teammate",
+                    description="读取协作者状态、任务和结果摘要",
+                    mcp_server="collaboration",
+                    args_schema={
+                        "type": "object",
+                        "properties": {"teammate_id": {"type": "string", "format": "uuid"}},
+                        "required": ["teammate_id"],
+                        "additionalProperties": False,
+                    },
+                ),
+                ToolDefinition(
+                    name="memory_hot_note_history",
+                    description="按权限审计 Agent 热点摘要的历史版本",
+                    mcp_server="memory",
+                    args_schema={
+                        "type": "object",
+                        "properties": {
+                            "session_id": {"type": "string", "format": "uuid"},
+                            "limit": {"type": "integer", "minimum": 1, "maximum": 100},
+                        },
+                        "required": ["session_id"],
+                        "additionalProperties": False,
+                    },
+                ),
+                ToolDefinition(
+                    name="suggest_teammate",
+                    description="建议主助手新增角色，不创建协作者",
+                    mcp_server="collaboration",
+                    args_schema={
+                        "type": "object",
+                        "properties": {
+                            "name": {"type": "string"},
+                            "task": {"type": "string"},
+                            "reason": {"type": "string"},
+                        },
+                        "required": ["name", "task", "reason"],
+                        "additionalProperties": False,
+                    },
+                ),
+                ToolDefinition(
                     name="search_compounds",
                     description="按关键词检索化合物库，返回匹配的化合物列表与摘要",
                     mcp_server="compound",

@@ -265,3 +265,15 @@ describe("run lifecycle events", () => {
     expect(state.runState).toBe("running");
   });
 });
+
+describe("hot-note replay", () => {
+  it("applies a versioned note once and keeps the newest replayed version", () => {
+    const note = { revision_id: "r2", version: 2, content: { goal: "目标" }, content_sha256: "b".repeat(64) };
+    const first = applyStreamEvent(emptyStreamState, event("memory.hot_note.updated", { version: 1, note: { ...note, revision_id: "r1", version: 1 }, provenance: "agent_summary" }));
+    const second = applyStreamEvent(first, event("memory.hot_note.updated", { version: 2, note, provenance: "agent_summary" }, "1-1"));
+    const replayed = applyStreamEvent(second, event("memory.hot_note.updated", { version: 2, note, provenance: "agent_summary" }, "1-1"));
+    expect(replayed.hotNote?.version).toBe(2);
+    expect(replayed.hotNote?.note?.content.goal).toBe("目标");
+    expect(replayed.hotNote?.note?.provenance).toBe("agent_summary");
+  });
+});

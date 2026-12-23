@@ -8,6 +8,7 @@ from application.events.model import EventInput
 from django.conf import settings
 from sextans_contracts import SSEEvent, SSEEventType
 
+from adapter.db.collaboration_repository import TeammateEventProjection
 from adapter.db.event_repository import DjangoEventRepository
 
 logger = logging.getLogger(__name__)
@@ -18,8 +19,24 @@ class TaskEventProjection:
 
     def __init__(self, events: DjangoEventRepository | None = None) -> None:
         self._events = events or DjangoEventRepository()
+        self._teammates = TeammateEventProjection(self._events)
 
     def handle(self, event: SSEEvent) -> None:
+        if (
+            event.type
+            in {
+                SSEEventType.RUN_COMPLETED,
+                SSEEventType.MESSAGE_COMPLETED,
+                SSEEventType.SESSION_STATUS,
+                SSEEventType.TOOL_CALL_STARTED,
+                SSEEventType.TOOL_CALL_COMPLETED,
+                SSEEventType.REVIEW_DECIDED,
+                SSEEventType.ERROR,
+            }
+            and event.data.get("actor_kind") == "teammate"
+        ):
+            self._teammates.handle(event)
+            return
         mapping = {
             SSEEventType.OPERATION_STARTED: "mcp.operation.started",
             SSEEventType.OPERATION_WAITING: "main.wait_requested",

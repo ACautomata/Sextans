@@ -49,6 +49,8 @@ BUILT_IMAGES=(
   "sextans-knowledge:${VERSION}"
   "sextans-formulation-rules:${VERSION}"
   "sextans-experiment-templates:${VERSION}"
+  "sextans-memory:${VERSION}"
+  "sextans-collaboration:${VERSION}"
   "sextans-web:${VERSION}"
 )
 THIRD_PARTY_IMAGES=(

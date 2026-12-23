@@ -14,6 +14,8 @@ MCP_SERVICES = {
     "knowledge": "MCP_KNOWLEDGE_URL",
     "formulation-rules": "MCP_FORMULATION_URL",
     "experiment-templates": "MCP_TEMPLATES_URL",
+    "memory": "MCP_MEMORY_URL",
+    "collaboration": "MCP_COLLABORATION_URL",
 }
 
 

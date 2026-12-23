@@ -25,6 +25,7 @@ class DjangoArchiveRecorder:
                 run_id=actor.run_id,
                 actor_kind=actor.kind,
                 role=actor.role,
+                actor_id=actor.id,
                 kind=draft.kind,
                 payload=draft.payload,
                 now=datetime.now(UTC),

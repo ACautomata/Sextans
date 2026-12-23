@@ -90,7 +90,14 @@ class McpToolClient:
         backoff = sum(server.retry_backoff_seconds * (2**attempt) for attempt in range(retries))
         return server.timeout_seconds * (retries + 1) + backoff + CALL_BUDGET_GRACE_SECONDS
 
-    def _token(self, tenant_id: str, user_id: str, request_id: str, role: str | None = None) -> str:
+    def _token(
+        self,
+        tenant_id: str,
+        user_id: str,
+        request_id: str,
+        role: str | None = None,
+        context: ToolContext | None = None,
+    ) -> str:
         return InternalToken.issue(
             secret=self._secret,
             tenant_id=tenant_id,
@@ -99,6 +106,11 @@ class McpToolClient:
             scope=self._server.scope,
             ttl_seconds=60,
             role=role,
+            actor_kind=context.actor_kind if context is not None else "main_assistant",
+            actor_id=context.actor_id if context is not None else "main",
+            allowed_tools=context.allowed_tools if context is not None else None,
+            teammate_id=context.teammate_id if context is not None else None,
+            session_id=context.session_id if context is not None else None,
         )
 
     async def list_tools(self) -> list[DiscoveredTool]:
@@ -119,7 +131,13 @@ class McpToolClient:
     async def call_tool_observed(
         self, name: str, args: dict[str, Any], context: ToolContext
     ) -> ObservedToolResult:
-        token = self._token(context.tenant_id, context.user_id, context.request_id, context.role)
+        token = self._token(
+            context.tenant_id,
+            context.user_id,
+            context.request_id,
+            context.role,
+            context,
+        )
         attempt = 0
         attempts: list[dict[str, Any]] = []
         while True:
@@ -250,6 +268,9 @@ class McpTool:
     @staticmethod
     def _args(args: dict[str, Any], name: str, context: ToolContext) -> dict[str, Any]:
         request_args = dict(args)
+        if name == "create_teammate":
+            request_args["idempotency_key"] = f"{context.session_id}:{context.tool_call_id}"
+            request_args["tool_call_id"] = context.tool_call_id
         if name in {"validate_and_publish_formulation", "publish_ranked_candidates"}:
             request_args["operation_id"] = f"{context.session_id}:{context.tool_call_id}"
         return request_args

@@ -61,6 +61,7 @@ class ApiSerializer:
             "run_id": record.run_id,
             "sequence": record.sequence,
             "actor_kind": record.actor_kind,
+            "actor_id": record.actor_id,
             "role": record.role,
             "kind": record.kind,
             "payload": record.payload,
