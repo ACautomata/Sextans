@@ -91,7 +91,6 @@ export function Workspace({
   const running = stream.runState === "running";
   const interrupted = stream.runState === "interrupted";
   const waiting = stream.runState === "waiting";
-  const busy = running || interrupted || waiting;
 
   const closeStream = useCallback(() => {
     sourceRef.current?.close();
@@ -168,12 +167,16 @@ export function Workspace({
       setRawArchiveError(archiveError);
       setHandoffContext(context);
       const runState = session.run_state ?? "idle";
+      const waitingOperationIds = (session.waiting_for ?? []).flatMap((item) =>
+        typeof item.operation_id === "string" ? [item.operation_id] : [],
+      );
       setStream({
         ...emptyStreamState,
         messages,
         artifacts,
         activeSkills: collectCapabilities(messages),
         runState,
+        waitingOperationIds,
       });
       const after =
         session.last_event_id ??
@@ -216,7 +219,10 @@ export function Workspace({
             );
             const runState = latest.run_state;
             if (runState) {
-              setStream((current) => ({ ...current, runState }));
+              const waitingOperationIds = (latest.waiting_for ?? []).flatMap((item) =>
+                typeof item.operation_id === "string" ? [item.operation_id] : [],
+              );
+              setStream((current) => ({ ...current, runState, waitingOperationIds }));
             }
           })
           .catch((err: unknown) => {
@@ -407,10 +413,7 @@ export function Workspace({
     setStream((current) => ({ ...current, messages: [...current.messages, optimistic] }));
     setInput("");
     try {
-      const send = api.sendMessage as unknown as (
-          id: string, content: string, key?: string,
-        ) => Promise<{ message: Message; run_id: string }>;
-      const { message } = await send(activeId, text, idempotencyKey);
+      const { message } = await api.sendMessage(activeId, text, idempotencyKey);
       setStream((current) => ({
         ...current,
         messages: current.messages.map((m) => (m.id === tempId ? message : m)),

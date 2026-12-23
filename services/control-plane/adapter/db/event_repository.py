@@ -11,6 +11,7 @@ from application.events.model import (
     MainRunPolicy,
     ReceivedEvent,
 )
+from application.session.model import InterruptNotPending, ResumeRecord
 from django.db import transaction
 from django.db.models import Max
 from sextans_common import Uuid7
@@ -20,10 +21,16 @@ from sextans_contracts import (
     OperationWakeup,
     ReviewMode,
     RuntimeMessage,
+    RuntimeResumeRequest,
     RuntimeRunRequest,
 )
 
-from adapter.db.session.models import InboxReceipt, Session, TaskEvent, TaskEventOutbox
+from adapter.db.session.models import (
+    InboxReceipt,
+    Session,
+    TaskEvent,
+    TaskEventOutbox,
+)
 
 
 class DjangoEventRepository:
@@ -93,6 +100,75 @@ class DjangoEventRepository:
             )
         return ReceivedEvent(envelope)
 
+    def wait_for_operations(self, task_id: UUID, run_id: str, event: EventInput) -> ReceivedEvent:
+        """Release the run lease and record its durable wait in one local transaction."""
+        with transaction.atomic(using="session"):
+            received = self.receive(event)
+            task = Session.objects.using("session").select_for_update().get(id=task_id)
+            if task.active_run_id == run_id and task.run_state == "running":
+                task.run_state = "waiting"
+                task.active_run_id = None
+                task.run_claimed_at = None
+                task.waiting_for = [
+                    {"operation_id": item} for item in event.payload.get("operation_ids", [])
+                ]
+                task.updated_at = datetime.now(UTC)
+                task.save(
+                    using="session",
+                    update_fields=[
+                        "run_state",
+                        "active_run_id",
+                        "run_claimed_at",
+                        "waiting_for",
+                        "updated_at",
+                    ],
+                )
+            TaskEventOutbox.objects.using("session").get_or_create(
+                idempotency_key=f"main-wait:{event.event_id}",
+                defaults={
+                    "id": Uuid7.new(),
+                    "tenant_id": task.tenant_id,
+                    "task": task,
+                    "event_type": "main.wait_requested",
+                    "payload": {"event_id": event.event_id, "run_id": run_id},
+                    "created_at": datetime.now(UTC),
+                },
+            )
+        return received
+
+    def accept_interrupt(
+        self,
+        sessions: Any,
+        *,
+        event: EventInput,
+        tenant_id: UUID,
+        user_id: UUID,
+        interrupt_id: str,
+        idempotency_key: str,
+        now: datetime,
+    ) -> ResumeRecord:
+        """Commit a human decision and its idempotency receipt before runtime delivery."""
+        with transaction.atomic(using="session"):
+            task = (
+                Session.objects.using("session").select_for_update().get(id=event.research_task_id)
+            )
+            if task.run_state != "interrupted":
+                existing = sessions.find_resume(tenant_id, task.id, idempotency_key)
+                if existing is not None:
+                    return existing
+                raise InterruptNotPending(interrupt_id)
+            run_id = str(Uuid7.new())
+            self.receive(event)
+            sessions.record_resume(
+                tenant_id=tenant_id,
+                session_id=task.id,
+                interrupt_id=interrupt_id,
+                idempotency_key=idempotency_key,
+                run_id=run_id,
+                now=now,
+            )
+            return ResumeRecord(interrupt_id=interrupt_id, run_id=run_id)
+
     def list_pending_task_events(self, limit: int = 50) -> list[ReceivedEvent]:
         rows = (
             TaskEvent.objects.using("session")
@@ -127,13 +203,16 @@ class DjangoEventRepository:
                 InboxReceipt.objects.using("session").filter(
                     task_id=task_id, status="received", event__event_type="run.cancel_requested"
                 ).update(status="processed", processed_at=datetime.now(UTC))
-                return DispatchDecision(run_id=run_id)
+                if not any(
+                    receipt.event.event_type == "user.message.received" for receipt in receipts
+                ):
+                    return DispatchDecision(run_id=run_id)
             selected = self._selected(receipts, task.run_state, pending)
             if not selected:
                 return DispatchDecision(run_id=run_id)
             by_id = {receipt.event_id: receipt for receipt in receipts}
             consumed = set(selected)
-            if task.run_state != "waiting":
+            if task.run_state not in {"waiting", "interrupted"}:
                 consumed.update(
                     receipt.event_id
                     for receipt in receipts
@@ -205,6 +284,12 @@ class DjangoEventRepository:
                 receipt.event.sequence,
             ),
         )
+        if run_state == "interrupted":
+            return [
+                receipt.event_id
+                for receipt in ordered
+                if receipt.event.event_type in {"interrupt.rejected", "interrupt.confirmed"}
+            ]
         if run_state != "waiting":
             return [
                 receipt.event_id
@@ -236,6 +321,24 @@ class DjangoEventRepository:
             for receipt in receipts
             if receipt.event.event_type in {"mcp.operation.completed", "mcp.operation.failed"}
         ]
+        decisions = [
+            receipt
+            for receipt in receipts
+            if receipt.event.event_type in {"interrupt.confirmed", "interrupt.rejected"}
+        ]
+        decision = decisions[-1] if decisions else None
+        resume = None
+        if decision is not None:
+            resume = RuntimeResumeRequest(
+                session_id=task.id,
+                tenant_id=task.tenant_id,
+                user_id=task.user_id,
+                interrupt_id=decision.event.payload["interrupt_id"],
+                idempotency_key=decision.event.payload["idempotency_key"],
+                response=decision.event.payload["response"],
+                request_id=run_id,
+                run_id=run_id,
+            )
         last_user = users[-1] if users else None
         message = None
         if last_user is not None:
@@ -255,6 +358,7 @@ class DjangoEventRepository:
             request_id=run_id,
             review_mode=ReviewMode(task.review_mode),
             run_id=run_id,
+            resume=resume,
             wakeups=[
                 OperationWakeup(
                     event_id=receipt.event_id,
@@ -278,6 +382,10 @@ class DjangoEventRepository:
             .filter(idempotency_key=f"main-run:{run_id}")
             .first()
         )
+
+    @staticmethod
+    def request_for_outbox(row: TaskEventOutbox) -> RuntimeRunRequest:
+        return RuntimeRunRequest.model_validate(row.payload["request"])
 
     def tasks_with_received_events(self) -> list[UUID]:
         return list(

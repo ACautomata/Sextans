@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Protocol
 from uuid import UUID
 
@@ -53,6 +53,7 @@ class OperationResult:
 class InMemoryOperationStore:
     def __init__(self) -> None:
         self._operations: dict[str, Operation] = {}
+        self._delivered: set[str] = set()
         self.invocation_count = 0
 
     def get_by_tool_call(self, tool_call_id: str) -> Operation | None:
@@ -73,12 +74,38 @@ class InMemoryOperationStore:
     async def start(self, operation: Operation) -> Operation:
         existing = self.get_by_tool_call(operation.tool_call_id)
         if existing is not None:
+            if not existing.terminal and operation.terminal:
+                await self.complete(
+                    replace(
+                        existing,
+                        status=operation.status,
+                        output=operation.output,
+                        error=operation.error,
+                    )
+                )
+                return self.get_by_tool_call(operation.tool_call_id) or existing
             return existing
         self._operations[operation.operation_id] = operation
         return operation
 
     async def complete(self, operation: Operation, event_id: str = "") -> bool:
         return self.save(operation)
+
+    async def terminal_operations(self) -> list[Operation]:
+        return [item for item in self._operations.values() if item.terminal]
+
+    async def claim_delivery(self, operation_id: str, receipt_id: str) -> bool:
+        if operation_id in self._delivered:
+            return False
+        self._delivered.add(operation_id)
+        return True
+
+    async def mark_delivery(self, receipt_id: str, event_id: str) -> None:
+        return None
+
+    async def release_delivery(self, receipt_id: str) -> None:
+        for operation_id in list(self._delivered):
+            self._delivered.remove(operation_id)
 
 
 class NullOperationStore(InMemoryOperationStore):
@@ -111,3 +138,15 @@ class OperationStoreGateway:
 
     async def complete(self, operation: Operation, event_id: str = "") -> bool:
         return await self._store.complete(operation, event_id)
+
+    async def terminal_operations(self) -> list[Operation]:
+        return await self._store.terminal_operations()
+
+    async def claim_delivery(self, operation_id: str, receipt_id: str) -> bool:
+        return await self._store.claim_delivery(operation_id, receipt_id)
+
+    async def mark_delivery(self, receipt_id: str, event_id: str) -> None:
+        await self._store.mark_delivery(receipt_id, event_id)
+
+    async def release_delivery(self, receipt_id: str) -> None:
+        await self._store.release_delivery(receipt_id)

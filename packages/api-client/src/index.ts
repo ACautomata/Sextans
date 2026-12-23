@@ -20,6 +20,7 @@ export interface Session {
   review_mode?: "auto" | "manual";
   run_state?: RunState;
   active_run_id?: string | null;
+  waiting_for?: Array<{ operation_id?: string }>;
   last_event_id?: string | null;
   depth: number;
   parent_session_id: string | null;

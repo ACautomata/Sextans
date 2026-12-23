@@ -40,6 +40,14 @@ class PostgresOperationStore:
                     received_at TIMESTAMPTZ NOT NULL DEFAULT now()
                 )
             """)
+            await conn.execute("""
+                CREATE TABLE IF NOT EXISTS operation_delivery_receipt (
+                    receipt_id TEXT PRIMARY KEY,
+                    operation_id TEXT NOT NULL UNIQUE REFERENCES mcp_operation(operation_id),
+                    claimed_at TIMESTAMPTZ,
+                    delivered_at TIMESTAMPTZ
+                )
+            """)
 
     @staticmethod
     def _operation(row: dict[str, Any]) -> Operation:
@@ -108,6 +116,8 @@ class PostgresOperationStore:
                 ),
             )
             row = await cur.fetchone()
+            if row is None and operation.terminal:
+                await self.complete(operation, f"terminal:{operation.operation_id}")
             if row is None:
                 await cur.execute(
                     "SELECT * FROM mcp_operation WHERE tool_call_id = %s",
@@ -163,3 +173,41 @@ class PostgresOperationStore:
             )
             rows = await cur.fetchall()
         return [self._operation(row) for row in rows]
+
+    async def claim_delivery(self, operation_id: str, receipt_id: str) -> bool:
+        """Claim an undelivered completion; expired claims can be recovered."""
+        async with self._pool.connection() as conn, conn.cursor() as cur:
+            await cur.execute(
+                """
+                INSERT INTO operation_delivery_receipt (receipt_id, operation_id, claimed_at)
+                VALUES (%s, %s, now())
+                ON CONFLICT (operation_id) DO UPDATE SET
+                    receipt_id = EXCLUDED.receipt_id, claimed_at = now()
+                WHERE operation_delivery_receipt.delivered_at IS NULL
+                  AND (
+                    operation_delivery_receipt.claimed_at IS NULL
+                    OR operation_delivery_receipt.claimed_at < now() - interval '1 minute'
+                  )
+                RETURNING receipt_id
+                """,
+                (receipt_id, operation_id),
+            )
+            return await cur.fetchone() is not None
+
+    async def mark_delivery(self, receipt_id: str, event_id: str) -> None:
+        async with self._pool.connection() as conn, conn.cursor() as cur:
+            await cur.execute(
+                """
+                UPDATE operation_delivery_receipt
+                SET delivered_at = now()
+                WHERE receipt_id = %s AND delivered_at IS NULL
+                """,
+                (receipt_id,),
+            )
+
+    async def release_delivery(self, receipt_id: str) -> None:
+        async with self._pool.connection() as conn, conn.cursor() as cur:
+            await cur.execute(
+                "UPDATE operation_delivery_receipt SET claimed_at = NULL WHERE receipt_id = %s",
+                (receipt_id,),
+            )

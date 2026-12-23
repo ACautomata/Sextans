@@ -64,7 +64,9 @@ class Session(models.Model):
             ),
             models.CheckConstraint(
                 condition=models.Q(
-                    run_state__in=["idle", "running", "interrupted", "waiting", "cancelled"]
+                    run_state__in=[
+                        "idle", "running", "interrupted", "waiting", "cancelled", "archive_failed"
+                    ]
                 ),
                 name="session_run_state_valid",
             ),

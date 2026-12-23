@@ -24,9 +24,18 @@ class DispatchTaskEvents:
         self._events = events
         self._runtime = runtime
 
-    def execute(self, task_id: UUID) -> DispatchResult:
-        run_id = str(Uuid7.new())
-        decision = self._events.dispatch(task_id, run_id)
+    def execute(self, task_id: UUID, run_id: str | None = None) -> DispatchResult:
+        if run_id is not None:
+            decision = self._events.dispatch(task_id, run_id)
+            if decision.request is None:
+                existing = self._events.outbox_for_run(run_id)
+                if existing is not None and existing.published_at is None:
+                    self._runtime.start_run(self._events.request_for_outbox(existing))
+                    self._events.mark_run_published(run_id)
+                    return DispatchResult(run_id=run_id, started=True, queued=0)
+        else:
+            run_id = str(Uuid7.new())
+            decision = self._events.dispatch(task_id, run_id)
         if decision.request is None:
             return DispatchResult(run_id=None, started=False, queued=0)
         self._runtime.start_run(decision.request)

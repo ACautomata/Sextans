@@ -173,10 +173,9 @@ async def test_postgres_operation_store_dedupes_start_and_completion() -> None:
     from uuid import uuid4
 
     import psycopg
-    from psycopg.rows import dict_row
     from psycopg.conninfo import make_conninfo
+    from psycopg.rows import dict_row
     from psycopg_pool import AsyncConnectionPool
-
     from runtime_app.postgres_operations import PostgresOperationStore
 
     database = os.environ.get("POSTGRES_DB", "sextans")
@@ -224,6 +223,25 @@ async def test_postgres_operation_store_dedupes_start_and_completion() -> None:
         assert recovered.status == "completed"
         assert recovered.output["value"] == 42
         assert (await store.pending_for_session(pending.session_id))[0].terminal
+        assert await store.claim_delivery("pg-operation", "delivery-first") is True
+        assert await store.claim_delivery("pg-operation", "delivery-second") is False
+        await store.release_delivery("delivery-first")
+        assert await store.claim_delivery("pg-operation", "delivery-second") is True
+        await store.mark_delivery("delivery-second", "pg-event")
+        assert await store.claim_delivery("pg-operation", "delivery-third") is False
+        fast = replace(
+            pending,
+            operation_id="pg-fast-operation",
+            tool_call_id="pg-fast-call",
+            idempotency_key="pg-fast-call",
+            correlation_id="pg-fast-call",
+            status="completed",
+            output={"ok": True, "answer": 42},
+        )
+        assert (await store.start(fast)).status == "completed"
+        accepted = await store.start(replace(fast, status="pending", output=None))
+        assert accepted.status == "completed"
+        assert accepted.output == {"ok": True, "answer": 42}
     finally:
         await pool.close()
         async with await psycopg.AsyncConnection.connect(conninfo, autocommit=True) as connection:
@@ -234,9 +252,8 @@ async def test_http_operation_event_publisher_sends_authenticated_unified_envelo
     from uuid import uuid4
 
     import httpx
-    from sextans_common import InternalToken
-
     from runtime_app.operation_events import HttpOperationEventPublisher
+    from sextans_common import InternalToken
 
     received = []
 
@@ -321,6 +338,139 @@ async def test_unrelated_completion_cannot_clear_another_operations_wait() -> No
     wakeup_request = request.model_copy(update={"message": None, "wakeups": [unrelated]})
     await orchestrator.wake(wakeup_request, "wake-unrelated")
     assert not [1 for kind, _ in events.events if kind == SSEEventType.MESSAGE_COMPLETED]
+    assert [data["status"] for kind, data in events.events if kind == SSEEventType.SESSION_STATUS][
+        -2:
+    ] == ["waiting", "idle"]
+    assert [data["status"] for kind, data in events.events if kind == SSEEventType.RUN_COMPLETED][
+        -1
+    ] == "completed"
     assert operations.get_by_tool_call("call-1").status == "pending"
     snapshot = await graph.aget_state({"configurable": {"thread_id": str(request.session_id)}})
     assert [item["operation_id"] for item in snapshot.values["pending_waits"]] == ["operation-1"]
+
+
+async def test_terminal_operation_recovery_replays_until_control_plane_receives_it() -> None:
+    from runtime_app.main import RuntimeApplication
+
+    app = RuntimeApplication.__new__(RuntimeApplication)
+    session_id = uuid4()
+    operation = Operation(
+        operation_id="recovery-operation",
+        session_id=session_id,
+        tool_call_id="recovery-call",
+        tool_name="compute_properties",
+        correlation_id="recovery-call",
+        idempotency_key="recovery-call",
+        status="completed",
+        output={"ok": True, "answer": 42},
+        run_id="original-run",
+    )
+
+    class Operations:
+        def __init__(self):
+            self.delivered = False
+            self.released = 0
+            self.claimed = False
+
+        async def get_async(self, operation_id):
+            return operation
+
+        async def terminal_operations(self):
+            return [operation]
+
+        async def claim_delivery(self, operation_id, receipt_id):
+            if operation_id != operation.operation_id:
+                raise AssertionError("wrong operation")
+            if self.delivered or self.claimed:
+                return False
+            self.claimed = True
+            return True
+
+        async def mark_delivery(self, receipt_id, event_id):
+            self.delivered = True
+
+        async def release_delivery(self, receipt_id):
+            self.released += 1
+            self.claimed = False
+
+    class Orchestrator:
+        async def checkpoint_for(self, requested_session):
+            assert requested_session == session_id
+            return type(
+                "Snapshot",
+                (),
+                {
+                    "values": {
+                        "pending_waits": [{"operation_id": operation.operation_id}],
+                        "tenant_id": str(uuid4()),
+                        "user_id": str(uuid4()),
+                    }
+                },
+            )()
+
+    class Publisher:
+        def __init__(self):
+            self.events = []
+
+        async def publish(self, _operation, **kwargs):
+            self.events.append(kwargs)
+
+    from runtime_app.operation_events import DurableOperationDelivery
+
+    app._operations = Operations()
+    app._orchestrator = Orchestrator()
+    app._operation_publisher = Publisher()
+    app._operation_delivery = DurableOperationDelivery(app._operations, app._operation_publisher)
+
+    app._operations.claimed = False
+
+    async def fail_once(_operation, **kwargs):
+        raise RuntimeError("control plane unavailable")
+
+    app._operation_publisher.publish = fail_once
+    assert await app.recover_waiting_operations() == 0
+    assert app._operations.released == 1
+    successful_publisher = Publisher()
+    app._operation_publisher.publish = successful_publisher.publish
+    assert await app.recover_waiting_operations() == 1
+    assert await app.recover_waiting_operations() == 0
+    assert successful_publisher.events[-1]["event_id"] == "completion:recovery-operation"
+
+
+async def test_fast_terminal_delivery_survives_later_pending_registration() -> None:
+    from runtime_app.operation_events import DurableOperationDelivery
+
+    operations = InMemoryOperationStore()
+    operation = Operation(
+        operation_id="fast-operation",
+        session_id=uuid4(),
+        tool_call_id="fast-call",
+        tool_name="compute_properties",
+        correlation_id="fast-call",
+        idempotency_key="fast-call",
+        status="pending",
+        run_id="fast-run",
+    )
+
+    class Publisher:
+        def __init__(self):
+            self.operations = []
+
+        async def publish(self, saved, **kwargs):
+            self.operations.append(saved)
+
+    publisher = Publisher()
+    delivery = DurableOperationDelivery(operations, publisher)
+    assert await delivery.publish(
+        operation,
+        tenant_id="tenant",
+        user_id="user",
+        event_id="completion:fast-operation",
+        status="completed",
+        output={"ok": True, "answer": 42},
+    )
+    assert operations.get_by_tool_call("fast-call").terminal
+    accepted = await operations.start(operation)
+    assert accepted.status == "completed"
+    assert accepted.output == {"ok": True, "answer": 42}
+    assert publisher.operations[0].output == {"ok": True, "answer": 42}

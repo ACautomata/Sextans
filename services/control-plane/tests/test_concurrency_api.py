@@ -15,6 +15,7 @@ from adapter.db.identity.models import Tenant as TenantRow
 from adapter.db.identity.models import User as UserRow
 from adapter.db.repositories import DjangoSessionRepository
 from adapter.db.session.models import AuditLog as AuditLogRow
+from adapter.db.session.models import InboxReceipt as InboxReceiptRow
 from adapter.db.session.models import Message as MessageRow
 from adapter.db.session.models import Session as SessionRow
 from adapter.events.consumer import EventConsumer
@@ -22,7 +23,6 @@ from adapter.runtime.client import HttpAgentRuntimeGateway, RuntimeUnavailable
 from application.identity.model import User
 from application.session.model import (
     InterruptNotPending,
-    RuntimeRateLimited,
     Session,
     SessionBusy,
 )
@@ -83,7 +83,7 @@ def post_json(client: Client, url: str, payload: dict, **extra):
 
 
 @pytest.mark.django_db(databases=["default", "session"])
-def test_second_message_while_running_returns_409_and_detail_shows_running() -> None:
+def test_second_message_while_running_enters_mailbox_without_second_run() -> None:
     tenant = create_tenant()
     member = create_user("member", tenant)
     client = Client()
@@ -95,24 +95,30 @@ def test_second_message_while_running_returns_409_and_detail_shows_running() -> 
         session_id = first.json()["session"]["id"]
         sent = post_json(client, f"/api/sessions/{session_id}/messages", {"content": "第一条"})
         assert sent.status_code == 202
-        assert sent.json()["run_id"] == "run-1"
+        assert sent.json()["run_id"] == gateway.return_value.start_run.call_args.args[0].run_id
 
         detail = client.get(f"/api/sessions/{session_id}")
         assert detail.status_code == 200
         assert detail.json()["session"]["run_state"] == "running"
-        assert detail.json()["session"]["active_run_id"] == "run-1"
+        assert detail.json()["session"]["active_run_id"] == sent.json()["run_id"]
 
-        blocked = post_json(client, f"/api/sessions/{session_id}/messages", {"content": "第二条"})
-        assert blocked.status_code == 409
-        assert blocked.json()["code"] == "CONFLICT"
+        queued = post_json(client, f"/api/sessions/{session_id}/messages", {"content": "第二条"})
+        assert queued.status_code == 202
+        assert queued.json()["run_id"].startswith("queued-")
         assert gateway.return_value.start_run.call_count == 1
 
     messages = MessageRow.objects.using("session").filter(session_id=session_id)
-    assert messages.count() == 1
+    assert messages.count() == 2
+    assert (
+        InboxReceiptRow.objects.using("session")
+        .filter(task_id=session_id, status="received", event__event_type="user.message.received")
+        .count()
+        == 1
+    )
 
 
 @pytest.mark.django_db(databases=["default", "session"])
-def test_runtime_start_failure_removes_orphan_message_and_returns_session_to_idle() -> None:
+def test_runtime_start_failure_preserves_message_for_outbox_recovery() -> None:
     tenant = create_tenant()
     member = create_user("member", tenant)
     client = Client()
@@ -125,26 +131,25 @@ def test_runtime_start_failure_removes_orphan_message_and_returns_session_to_idl
         failed = post_json(client, f"/api/sessions/{session_id}/messages", {"content": "第一条"})
     assert failed.status_code == 502
     assert failed.json()["code"] == "UPSTREAM_UNAVAILABLE"
-    assert MessageRow.objects.using("session").filter(session_id=session_id).count() == 0
+    assert MessageRow.objects.using("session").filter(session_id=session_id).count() == 1
     detail = client.get(f"/api/sessions/{session_id}")
-    assert detail.json()["session"]["run_state"] == "idle"
-    assert detail.json()["session"]["active_run_id"] is None
+    assert detail.json()["session"]["run_state"] == "running"
+    run_id = detail.json()["session"]["active_run_id"]
 
-    with patch("adapter.web.views.HttpAgentRuntimeGateway") as gateway:
-        gateway.return_value.start_run.side_effect = SessionBusy("running")
-        conflict = post_json(client, f"/api/sessions/{session_id}/messages", {"content": "重发"})
-    assert conflict.status_code == 409
-    assert conflict.json()["code"] == "CONFLICT"
-    assert MessageRow.objects.using("session").filter(session_id=session_id).count() == 0
-    assert SessionRow.objects.using("session").get(id=session_id).run_state == "idle"
+    from adapter.db.event_repository import DjangoEventRepository
+    from adapter.db.session.models import TaskEventOutbox
 
-    with patch("adapter.web.views.HttpAgentRuntimeGateway") as gateway:
-        gateway.return_value.start_run.side_effect = RuntimeRateLimited("too many concurrent runs")
-        limited = post_json(client, f"/api/sessions/{session_id}/messages", {"content": "重发"})
-    assert limited.status_code == 429
-    assert limited.json()["code"] == "RATE_LIMITED"
-    assert MessageRow.objects.using("session").filter(session_id=session_id).count() == 0
-    assert SessionRow.objects.using("session").get(id=session_id).run_state == "idle"
+    outbox = TaskEventOutbox.objects.using("session").get(idempotency_key=f"main-run:{run_id}")
+    assert outbox.published_at is None
+    assert outbox.attempts == 0
+
+    class RecoveredRuntime:
+        def start_run(self, _request):
+            return run_id
+
+    assert DjangoEventRepository().publish_pending(RecoveredRuntime()) == 1
+    outbox.refresh_from_db()
+    assert outbox.published_at is not None
 
 
 @pytest.mark.django_db(databases=["default", "session"])
@@ -599,7 +604,7 @@ def test_claim_run_reclaims_expired_lease_and_status_event_refreshes_it() -> Non
 
 
 @pytest.mark.django_db(databases=["default", "session"])
-def test_stale_running_session_is_reclaimed_by_next_message() -> None:
+def test_stale_running_session_queues_input_until_lease_recovery() -> None:
     tenant = create_tenant()
     member = create_user("member", tenant)
     session = create_session_row(member)
@@ -616,17 +621,17 @@ def test_stale_running_session_is_reclaimed_by_next_message() -> None:
         gateway.return_value.start_run.return_value = "run-new"
         sent = post_json(client, f"/api/sessions/{session.id}/messages", {"content": "重试"})
     assert sent.status_code == 202
-    assert sent.json()["run_id"] == "run-new"
+    assert sent.json()["run_id"].startswith("queued-")
+    gateway.return_value.start_run.assert_not_called()
     row = SessionRow.objects.using("session").get(id=session.id)
     assert row.run_state == "running"
-    assert row.active_run_id == "run-new"
-    assert row.run_claimed_at is not None
-    assert row.run_claimed_at > stale
+    assert row.active_run_id == "run-dead"
+    assert row.run_claimed_at == stale
     assert MessageRow.objects.using("session").filter(session_id=session.id).count() == 1
 
 
 @pytest.mark.django_db(databases=["default", "session"])
-def test_fresh_running_session_is_not_reclaimed_by_next_message() -> None:
+def test_fresh_running_session_accepts_mailbox_input_without_reclaim() -> None:
     tenant = create_tenant()
     member = create_user("member", tenant)
     session = create_session_row(member)
@@ -637,8 +642,9 @@ def test_fresh_running_session_is_not_reclaimed_by_next_message() -> None:
     login_client(client, member)
 
     with patch("adapter.web.views.HttpAgentRuntimeGateway") as gateway:
-        blocked = post_json(client, f"/api/sessions/{session.id}/messages", {"content": "第二条"})
-    assert blocked.status_code == 409
+        queued = post_json(client, f"/api/sessions/{session.id}/messages", {"content": "第二条"})
+    assert queued.status_code == 202
+    assert queued.json()["run_id"].startswith("queued-")
     gateway.return_value.start_run.assert_not_called()
     row = SessionRow.objects.using("session").get(id=session.id)
     assert row.active_run_id == "run-live"
@@ -664,11 +670,11 @@ def test_stop_endpoint_releases_run_when_runtime_lost_inflight_run() -> None:
         gateway.return_value.start_run.return_value = "run-2"
         sent = post_json(client, f"/api/sessions/{session.id}/messages", {"content": "重发"})
         assert sent.status_code == 202
-        assert sent.json()["run_id"] == "run-2"
+        assert not sent.json()["run_id"].startswith("queued-")
 
     row = SessionRow.objects.using("session").get(id=session.id)
     assert row.run_state == "running"
-    assert row.active_run_id == "run-2"
+    assert row.active_run_id == gateway.return_value.start_run.call_args.args[0].run_id
     assert AuditLogRow.objects.using("session").filter(action="run.stopped").count() == 0
 
 
@@ -692,7 +698,7 @@ def test_stop_endpoint_cancels_interrupted_session() -> None:
     cancel_request = gateway.return_value.cancel.call_args.args[0]
     assert cancel_request.run_id == "run-1"
     row = SessionRow.objects.using("session").get(id=session.id)
-    assert row.run_state == "idle"
+    assert row.run_state == "cancelled"
     assert row.active_run_id is None
     assert row.run_claimed_at is None
 
@@ -714,12 +720,12 @@ def test_resume_does_not_overwrite_fast_failed_session_back_to_running() -> None
     client = Client()
     login_client(client, member)
 
-    def fast_fail(_request, _key: str) -> str:
+    def fast_fail(request) -> str:
         repo.set_run_state(member.tenant_id, session.id, "idle", datetime.now(UTC))
-        return "run-2"
+        return request.run_id
 
     with patch("adapter.web.views.HttpAgentRuntimeGateway") as gateway:
-        gateway.return_value.resume.side_effect = fast_fail
+        gateway.return_value.start_run.side_effect = fast_fail
         response = client.post(
             f"/api/sessions/{session.id}/interrupts/gate-1/resume",
             data=json.dumps({"action": "confirm"}),
@@ -727,7 +733,7 @@ def test_resume_does_not_overwrite_fast_failed_session_back_to_running() -> None
             HTTP_IDEMPOTENCY_KEY="idem-1",
         )
     assert response.status_code == 202
-    assert response.json()["run_id"] == "run-2"
+    assert response.json()["run_id"]
     row = SessionRow.objects.using("session").get(id=session.id)
     assert row.run_state == "idle"
     assert row.active_run_id is None
@@ -817,7 +823,7 @@ def test_duplicate_resume_with_new_key_returns_409_without_second_runtime_call()
     url = f"/api/sessions/{session.id}/interrupts/gate-1/resume"
 
     with patch("adapter.web.views.HttpAgentRuntimeGateway") as gateway:
-        gateway.return_value.resume.return_value = "run-2"
+        gateway.return_value.start_run.side_effect = lambda request: request.run_id
         first = client.post(
             url,
             data=json.dumps({"action": "confirm"}),
@@ -832,13 +838,13 @@ def test_duplicate_resume_with_new_key_returns_409_without_second_runtime_call()
         )
 
     assert first.status_code == 202
-    assert first.json()["run_id"] == "run-2"
+    assert first.json()["run_id"]
     assert second.status_code == 409
     assert second.json()["code"] == "CONFLICT"
-    assert gateway.return_value.resume.call_count == 1
+    assert gateway.return_value.start_run.call_count == 1
     row = SessionRow.objects.using("session").get(id=session.id)
     assert row.run_state == "running"
-    assert row.active_run_id == "run-2"
+    assert row.active_run_id == first.json()["run_id"]
 
 
 @pytest.mark.django_db(databases=["default", "session"])
@@ -856,7 +862,7 @@ def test_duplicate_resume_with_same_key_returns_same_run_id_idempotently() -> No
     url = f"/api/sessions/{session.id}/interrupts/gate-1/resume"
 
     with patch("adapter.web.views.HttpAgentRuntimeGateway") as gateway:
-        gateway.return_value.resume.return_value = "run-2"
+        gateway.return_value.start_run.side_effect = lambda request: request.run_id
         first = client.post(
             url,
             data=json.dumps({"action": "confirm"}),
@@ -872,11 +878,11 @@ def test_duplicate_resume_with_same_key_returns_same_run_id_idempotently() -> No
 
     assert first.status_code == 202
     assert second.status_code == 202
-    assert first.json()["run_id"] == second.json()["run_id"] == "run-2"
-    assert gateway.return_value.resume.call_count == 1
+    assert first.json()["run_id"] == second.json()["run_id"]
+    assert gateway.return_value.start_run.call_count == 1
     row = SessionRow.objects.using("session").get(id=session.id)
     assert row.run_state == "running"
-    assert row.active_run_id == "run-2"
+    assert row.active_run_id == first.json()["run_id"]
     assert AuditLogRow.objects.using("session").filter(action="review.decided").count() == 1
 
 

@@ -209,6 +209,7 @@ class RuntimeRunRequest(BaseModel):
     session_kind: Literal["research_task", "legacy_stage"] = "legacy_stage"
     message: RuntimeMessage | None = None
     wakeups: list[OperationWakeup] = Field(default_factory=list)
+    resume: RuntimeResumeRequest | None = None
     request_id: str
     review_mode: ReviewMode = ReviewMode.AUTO
     active_skills: list[str] = Field(default_factory=list)

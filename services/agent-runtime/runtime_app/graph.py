@@ -390,6 +390,7 @@ class ToolExecutor:
         state = dict(state)
         recovered = await self._recover_terminal_results(decisions)
         results: list[ToolMessage | None] = [None] * len(decisions)
+        intents: dict[str, UUID] = {}
         active_skills = list(state.get("active_skills", []))
         artifacts = list(state.get("artifacts", []))
         pending: list[tuple[int, dict[str, Any]]] = []
@@ -428,9 +429,9 @@ class ToolExecutor:
             )
             if archived_intent is None:
                 raise ArchiveUnavailable("tool call archive barrier is not configured")
+            intents[decision["tool_call_id"]] = archived_intent.record_id
             if decision["tool_call_id"] in recovered:
                 execution = recovered[decision["tool_call_id"]]
-                await self._archive_result(state, decision, execution, archived_intent.record_id)
                 await self._archive_result(state, decision, execution, archived_intent.record_id)
                 await self._emit_tool_completed(state, decision, execution)
                 results[index] = self._tool_message(decision, execution.payload)
@@ -444,13 +445,25 @@ class ToolExecutor:
                     event_data = outcome.event.model_dump(mode="json")
                     event_data["tenant_id"] = str(state.get("tenant_id", ""))
                     await self._emitter.emit(state, outcome.event_type, event_data)
-                results[index] = ToolMessage(
-                    content=self._prompts.truncate_tool_output(
-                        outcome.payload, tool=decision["tool_name"]
-                    ),
-                    tool_call_id=decision["tool_call_id"],
-                    name=decision["tool_name"],
+                raw_message = self._raw_tool_message(decision, outcome.payload)
+                archived = await self._archive.append(
+                    state,
+                    "tool.result",
+                    {
+                        "tool_call_id": decision["tool_call_id"],
+                        "tool_name": decision["tool_name"],
+                        "input": decision["args"],
+                        "output": outcome.payload,
+                        "status": "success",
+                        "message": raw_message.model_dump(mode="json"),
+                    },
+                    correlation_id=decision["tool_call_id"],
+                    references=[archived_intent.record_id],
                 )
+                if archived is None:
+                    raise ArchiveUnavailable("tool result archive barrier is not configured")
+                self._archive.bind_message(state, raw_message, archived.record_id)
+                results[index] = self._tool_message(decision, outcome.payload)
                 continue
             await self._emit_tool_started(state, decision)
             pending.append((index, decision))
@@ -471,7 +484,7 @@ class ToolExecutor:
                             }
                         )
                         await self._archive_result(
-                            state, decision, execution, archived_intent.record_id
+                            state, decision, execution, intents[decision["tool_call_id"]]
                         )
                         continue
                     execution = ToolExecution(
@@ -484,7 +497,9 @@ class ToolExecutor:
                         error=operation.error,
                         duration_ms=execution.duration_ms,
                     )
-                await self._archive_result(state, decision, execution, archived_intent.record_id)
+                await self._archive_result(
+                    state, decision, execution, intents[decision["tool_call_id"]]
+                )
                 await self._emit_tool_completed(state, decision, execution)
                 results[index] = self._tool_message(decision, execution.payload)
                 if execution.artifact_id is not None:

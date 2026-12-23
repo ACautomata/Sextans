@@ -2,15 +2,16 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import httpx
 from sextans_common import InternalToken
 from sextans_contracts import EventActor, EventEnvelope
 
-from runtime_app.operations import Operation
+from runtime_app.operations import Operation, OperationStoreGateway
 
 logger = logging.getLogger(__name__)
 
@@ -85,10 +86,71 @@ class HttpOperationEventPublisher:
             self._owned_client = None
 
 
+class DurableOperationDelivery:
+    """Delivers terminal results exactly once to durable intake, with retryable claims."""
+
+    def __init__(self, operations: Any, publisher: HttpOperationEventPublisher) -> None:
+        self._operations = OperationStoreGateway(operations)
+        self._publisher = publisher
+
+    async def publish(self, operation: Operation, **details: Any) -> bool:
+        terminal = details.get("status") or operation.status
+        event_id = details.get("event_id", f"completion:{operation.operation_id}")
+        if terminal in {"completed", "failed"}:
+            saved = await self._operations.get_async(operation.operation_id)
+            terminal_result = replace(
+                saved or operation,
+                status=terminal,
+                output=details.get("output", operation.output),
+                error=details.get("error", operation.error),
+            )
+            if saved is None:
+                saved = await self._operations.start(terminal_result)
+            if not saved.terminal:
+                await self._operations.complete(terminal_result, event_id)
+                saved = await self._operations.get_async(operation.operation_id)
+            if saved is not None:
+                operation = saved
+                for key in ("status", "output", "error"):
+                    details.pop(key, None)
+        receipt_id = f"delivery:{operation.operation_id}:{uuid4().hex}"
+        if not await self._operations.claim_delivery(operation.operation_id, receipt_id):
+            return False
+        try:
+            await self._publisher.publish(operation, **details)
+        except BaseException:
+            await self._operations.release_delivery(receipt_id)
+            raise
+        await self._operations.mark_delivery(
+            receipt_id, details.get("event_id", f"completion:{operation.operation_id}")
+        )
+        return True
+
+    async def recover(self, checkpoints: Any) -> int:
+        delivered = 0
+        for operation in await self._operations.terminal_operations():
+            snapshot = await checkpoints.checkpoint_for(operation.session_id)
+            waits = snapshot.values.get("pending_waits", [])
+            if not any(item["operation_id"] == operation.operation_id for item in waits):
+                continue
+            try:
+                published = await self.publish(
+                    operation,
+                    tenant_id=str(snapshot.values["tenant_id"]),
+                    user_id=str(snapshot.values["user_id"]),
+                    event_id=f"completion:{operation.operation_id}",
+                )
+            except Exception:
+                logger.exception("failed to recover operation %s", operation.operation_id)
+                continue
+            delivered += int(published)
+        return delivered
+
+
 class DeterministicOperation:
     """Explicit demo tool; delayed delivery belongs to the outer adapter."""
 
-    def __init__(self, publisher: HttpOperationEventPublisher, delay_seconds: float = 0.05) -> None:
+    def __init__(self, publisher: Any, delay_seconds: float = 0.05) -> None:
         self._publisher = publisher
         self._delay_seconds = delay_seconds
         self._tasks: set[asyncio.Task[None]] = set()

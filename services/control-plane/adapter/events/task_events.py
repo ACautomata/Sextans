@@ -9,7 +9,6 @@ from django.conf import settings
 from sextans_contracts import SSEEvent, SSEEventType
 
 from adapter.db.event_repository import DjangoEventRepository
-from adapter.db.session.models import Session
 
 logger = logging.getLogger(__name__)
 
@@ -26,24 +25,22 @@ class TaskEventProjection:
             SSEEventType.OPERATION_WAITING: "main.wait_requested",
             SSEEventType.OPERATION_COMPLETED: "mcp.operation.completed",
         }
-        if event.type == SSEEventType.OPERATION_WAITING:
-            Session.objects.using("session").filter(id=event.session_id).update(
-                waiting_for=[{"operation_id": item} for item in event.data.get("operation_ids", [])]
-            )
         if event.type not in mapping:
             return
-        self._events.receive(
-            EventInput(
-                research_task_id=event.session_id,
-                actor_kind="mcp" if "operation" in event.type else "main_assistant",
-                actor_id=event.data.get("tool_name", "main"),
-                type=mapping[event.type],
-                correlation_id=event.data.get("correlation_id", event.data.get("run_id", event.id)),
-                causal_id=event.data.get("run_id"),
-                event_id=event.id,
-                payload=event.data,
-            )
+        source = EventInput(
+            research_task_id=event.session_id,
+            actor_kind="main_assistant",
+            actor_id=event.data.get("tool_name", "main"),
+            type=mapping[event.type],
+            correlation_id=event.data.get("correlation_id", event.data.get("run_id", event.id)),
+            causal_id=event.data.get("run_id"),
+            event_id=event.id,
+            payload=event.data,
         )
+        if event.type == SSEEventType.OPERATION_WAITING:
+            self._events.wait_for_operations(event.session_id, event.data["run_id"], source)
+            return
+        self._events.receive(source)
 
 
 class TaskEventOutboxRelay:

@@ -94,6 +94,9 @@ export interface paths {
   "/healthz": {
     get: operations["healthz_retrieve"];
   };
+  "/internal/research-tasks/{task_id}/events": {
+    post: operations["internal_research_tasks_events_create"];
+  };
   "/metrics": {
     get: operations["metrics_retrieve"];
   };
@@ -341,11 +344,23 @@ export interface components {
       raw_missing: boolean;
       record_count: number;
     };
+    "ResearchTaskEventRequest": {
+      actor: Record<string, unknown>;
+      causal_id?: string | null;
+      correlation_id: string;
+      event_id: string;
+      occurred_at: string;
+      payload: Record<string, unknown>;
+      research_task_id: string;
+      schema_version: string;
+      sequence?: number;
+      type: string;
+    };
     "ReviewModeEnum": "auto" | "manual";
     "RunIdEnvelope": {
       run_id: string;
     };
-    "RunStateEnum": "idle" | "running" | "interrupted" | "archive_failed";
+    "RunStateEnum": "idle" | "running" | "interrupted" | "waiting" | "cancelled" | "archive_failed";
     "SendMessageRequest": {
       content: unknown;
     };
@@ -892,6 +907,23 @@ export interface operations {
           "application/json": components["schemas"]["Health"];
         };
       };
+    };
+  };
+  "internal_research_tasks_events_create": {
+    parameters: {
+      path: {
+        task_id: string;
+      };
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["ResearchTaskEventRequest"];
+        "application/x-www-form-urlencoded": components["schemas"]["ResearchTaskEventRequest"];
+        "multipart/form-data": components["schemas"]["ResearchTaskEventRequest"];
+      };
+    };
+    responses: {
+      202: {};
     };
   };
   "metrics_retrieve": {

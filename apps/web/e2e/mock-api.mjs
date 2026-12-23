@@ -47,6 +47,7 @@ function createSessionRecord(overrides = {}) {
     review_mode: "auto",
     run_state: "idle",
     active_run_id: null,
+    waiting_for: [],
     last_event_id: null,
     depth: 0,
     parent_session_id: null,
@@ -308,6 +309,44 @@ async function runEscalateScript(sessionId, runId) {
   emit(sessionId, "session.status", { tenant_id: "t1", run_id: runId, status: "interrupted" });
 }
 
+async function runAsyncScript(sessionId, runId, failed = false) {
+  const operationId = `operation-${runId}`;
+  emit(sessionId, "session.status", { tenant_id: "t1", run_id: runId, status: "running" });
+  emit(sessionId, "operation.started", {
+    run_id: runId, tenant_id: "t1", operation_id: operationId,
+    tool_call_id: `call-${runId}`, tool_name: "compute_properties", correlation_id: runId,
+  });
+  await delay(80);
+  emit(sessionId, "operation.waiting", {
+    run_id: runId, tenant_id: "t1", operation_ids: [operationId],
+  });
+  const waitingSession = sessions.get(sessionId);
+  waitingSession.waiting_for = [{ operation_id: operationId }];
+  emit(sessionId, "session.status", { tenant_id: "t1", run_id: runId, status: "waiting" });
+  emit(sessionId, "run.completed", { run_id: runId, status: "waiting" });
+  await delay(900);
+  const terminal = emit(sessionId, "operation.completed", {
+    run_id: runId, tenant_id: "t1", operation_id: operationId,
+    tool_call_id: `call-${runId}`, tool_name: "compute_properties", correlation_id: runId,
+    status: failed ? "failed" : "completed",
+    output: failed ? null : { ok: true, answer: 42 },
+    error: failed ? { code: "DETERMINISTIC_FAILURE", message: "确定性异步核验失败" } : null,
+  });
+  // At-least-once delivery must not duplicate the visible terminal operation.
+  for (const client of sseClients.get(sessionId) || []) {
+    client.write(`id: ${terminal.id}\ndata: ${JSON.stringify(terminal)}\n\n`);
+  }
+  const text = failed ? "异步操作失败：确定性异步核验失败。" : "确定性异步核验已完成，计算结果为 42。";
+  sessions.get(sessionId).waiting_for = [];
+  emit(sessionId, "session.status", { tenant_id: "t1", run_id: runId, status: "idle" });
+  const completed = emit(sessionId, "message.completed", {
+    run_id: runId, tenant_id: "t1", role: "assistant",
+    content: [{ type: "text", text }], status: "completed",
+  });
+  appendAssistantMessage(sessionId, text, completed.id);
+  emit(sessionId, "run.completed", { run_id: runId, status: "completed" });
+}
+
 async function runDenyScript(sessionId, runId) {
   emit(sessionId, "session.status", { tenant_id: "t1", run_id: runId, status: "running" });
   await delay(40);
@@ -328,6 +367,7 @@ async function runDenyScript(sessionId, runId) {
   const text = "该查询超出当前已启用能力的范围，已拒绝执行。";
   emit(sessionId, "message.delta", { run_id: runId, delta: text });
   await delay(40);
+  sessions.get(sessionId).waiting_for = [];
   emit(sessionId, "session.status", { tenant_id: "t1", run_id: runId, status: "idle" });
   const completed = emit(sessionId, "message.completed", {
     run_id: runId,
@@ -345,6 +385,7 @@ async function runSimpleReplyScript(sessionId, runId, text) {
   await delay(40);
   emit(sessionId, "message.delta", { run_id: runId, delta: text });
   await delay(40);
+  sessions.get(sessionId).waiting_for = [];
   emit(sessionId, "session.status", { tenant_id: "t1", run_id: runId, status: "idle" });
   const completed = emit(sessionId, "message.completed", {
     run_id: runId,
@@ -490,6 +531,7 @@ async function runResumeScript(sessionId, interruptId, action, args) {
   await delay(60);
   emit(sessionId, "message.delta", { run_id: runId, delta: text.slice(12) });
   await delay(40);
+  sessions.get(sessionId).waiting_for = [];
   emit(sessionId, "session.status", { tenant_id: "t1", run_id: runId, status: "idle" });
   const completed = emit(sessionId, "message.completed", {
     run_id: runId,
@@ -605,7 +647,11 @@ const server = http.createServer(async (req, res) => {
       const message = appendUserMessage(sessionId, text);
       const runId = `run-${message.id}`;
       sendJson(res, 202, { message, run_id: runId });
-      if (text.includes("越权")) {
+      if (text.includes("异步失败")) {
+        void runAsyncScript(sessionId, runId, true);
+      } else if (text.includes("异步")) {
+        void runAsyncScript(sessionId, runId);
+      } else if (text.includes("越权")) {
         void runDenyScript(sessionId, runId);
       } else if (text.includes("修订")) {
         void runSimpleReplyScript(sessionId, runId, "已根据新增约束修订同一研发任务的计划。");
@@ -696,6 +742,13 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { session });
     }
     if (method === "POST" && rest === "stop") {
+      const stoppedRunId = session.active_run_id || `stop-${Date.now()}`;
+      session.run_state = "cancelled";
+      session.active_run_id = null;
+      emit(sessionId, "session.status", {
+        tenant_id: "t1", run_id: stoppedRunId, status: "cancelled",
+      });
+      emit(sessionId, "run.completed", { run_id: stoppedRunId, status: "cancelled" });
       return sendJson(res, 202, { cancelled: true });
     }
     const resumeMatch = rest.match(/^interrupts\/([^/]+)\/resume$/);

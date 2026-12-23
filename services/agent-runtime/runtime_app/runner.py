@@ -165,7 +165,6 @@ class RunOrchestrator:
         snapshot = await self._graph.aget_state(config)
         waits = list(snapshot.values.get("pending_waits", []))
         if waits:
-            await self._emit_status(session_id, tenant_id, run_id, RunState.WAITING)
             await self._events.emit(
                 session_id,
                 SSEEventType.OPERATION_WAITING,
@@ -175,6 +174,7 @@ class RunOrchestrator:
                     operation_ids=[item["operation_id"] for item in waits],
                 ).model_dump(mode="json"),
             )
+            await self._emit_status(session_id, tenant_id, run_id, RunState.WAITING)
             await self._emit_run_completed(session_id, run_id, RunStatus.WAITING)
             return False
         if snapshot.interrupts:
@@ -425,18 +425,26 @@ class RunOrchestrator:
         )
         return True
 
+    async def finish_ignored(self, session_id: UUID, tenant_id: UUID, run_id: str) -> None:
+        """Release a superseded wake lease without changing the saved checkpoint."""
+        await self._emit_status(session_id, tenant_id, run_id, RunState.IDLE)
+        await self._emit_run_completed(session_id, run_id, RunStatus.COMPLETED)
+
     async def wake(self, request: RuntimeRunRequest, run_id: str) -> None:
         """Apply only completions for waits in the saved checkpoint, then resume once."""
         config = self._config(request.session_id)
         snapshot = await self._graph.aget_state(config)
         if snapshot.interrupts:
+            await self.finish_ignored(request.session_id, request.tenant_id, run_id)
             return
         waits = list(snapshot.values.get("pending_waits", []))
         if request.wakeups and not waits:
+            await self.finish_ignored(request.session_id, request.tenant_id, run_id)
             return
         waiting_ids = {item["operation_id"] for item in waits}
         accepted = [item for item in request.wakeups if item.operation_id in waiting_ids]
         if request.wakeups and not accepted:
+            await self.finish_ignored(request.session_id, request.tenant_id, run_id)
             return
         seen: set[str] = set()
         for wakeup in accepted:
@@ -484,6 +492,7 @@ class RunOrchestrator:
             )
         resolved = [await self._operations.get_async(item["operation_id"]) for item in waits]
         if accepted and any(item is None or not item.terminal for item in resolved):
+            await self.finish_ignored(request.session_id, request.tenant_id, run_id)
             return
         messages = [
             ToolMessage(
@@ -617,6 +626,7 @@ class RunOrchestrator:
         )
         if not completed:
             await self._idempotency.discard(str(session_id), request.idempotency_key)
+            await self.finish_ignored(session_id, request.tenant_id, run_id)
 
     async def resume(self, request: RuntimeResumeRequest, run_id: str) -> str:
         accepted = await self.begin_resume(request, run_id)

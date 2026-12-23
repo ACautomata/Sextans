@@ -416,10 +416,12 @@ class ResumeInterrupt:
         sessions: SessionRepository,
         runtime: AgentRuntimeGateway,
         audit: AuditSink | None = None,
+        events: Any | None = None,
     ) -> None:
         self._sessions = sessions
         self._runtime = runtime
         self._audit = audit
+        self._events = events
         self._access = SessionAccessGuard(sessions, audit)
 
     def execute(
@@ -445,6 +447,57 @@ class ResumeInterrupt:
             raise InvalidSessionInput("edit requires args")
         if args is not None and not isinstance(args, dict):
             raise InvalidSessionInput("args must be an object")
+        existing = self._sessions.find_resume(session.tenant_id, session.id, idempotency_key)
+        if session.kind == "research_task" and self._events is not None:
+            from application.events.model import EventInput
+            from application.events.use_case import DispatchTaskEvents
+
+            event_type = (
+                "interrupt.rejected"
+                if interrupt_action == InterruptAction.REJECT
+                else "interrupt.confirmed"
+            )
+            response = InterruptResponse(action=interrupt_action, args=args)
+            receipt = self._events.accept_interrupt(
+                self._sessions,
+                event=EventInput(
+                    research_task_id=session.id,
+                    actor_kind="user",
+                    actor_id=str(user.id),
+                    type=event_type,
+                    correlation_id=interrupt_id,
+                    event_id=f"interrupt:{idempotency_key}",
+                    causal_id=session.active_run_id,
+                    payload={
+                        "interrupt_id": interrupt_id,
+                        "idempotency_key": idempotency_key,
+                        "response": response.model_dump(mode="json"),
+                    },
+                ),
+                tenant_id=session.tenant_id,
+                user_id=user.id,
+                interrupt_id=interrupt_id,
+                idempotency_key=idempotency_key,
+                now=datetime.now(UTC),
+            )
+            if self._audit is not None and existing is None:
+                self._audit.record(
+                    tenant_id=user.tenant_id,
+                    actor_id=user.id,
+                    action=AuditAction.REVIEW_DECIDED,
+                    outcome=(
+                        AuditOutcome.DENIED
+                        if interrupt_action == InterruptAction.REJECT
+                        else AuditOutcome.SUCCESS
+                    ),
+                    resource_type="session",
+                    resource_id=session.id,
+                    detail={"interrupt_id": interrupt_id, "action": interrupt_action.value},
+                )
+            result = DispatchTaskEvents(self._events, self._runtime).execute(
+                session.id, receipt.run_id
+            )
+            return result.run_id or receipt.run_id
         existing = self._sessions.find_resume(session.tenant_id, session.id, idempotency_key)
         if existing is not None:
             return existing.run_id

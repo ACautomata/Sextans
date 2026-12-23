@@ -172,6 +172,7 @@ class DjangoSessionRepository:
             review_mode=row.review_mode,
             run_state=row.run_state,
             active_run_id=row.active_run_id,
+            waiting_for=list(row.waiting_for or []),
             last_event_id=row.last_event_id,
             run_claimed_at=row.run_claimed_at,
             read_only=read_only or row.kind == "legacy_stage",
@@ -388,9 +389,9 @@ class DjangoSessionRepository:
             "run_claimed_at": now if run_state == "running" else None,
             "updated_at": now,
         }
-        if run_state in {"idle", "cancelled"}:
+        if run_state in {"idle", "cancelled", "archive_failed"}:
             updates["active_run_id"] = None
-        if run_state in {"idle", "cancelled"}:
+        if run_state in {"idle", "interrupted", "cancelled", "archive_failed"}:
             updates["waiting_for"] = []
         elif run_id is not None:
             updates["active_run_id"] = run_id

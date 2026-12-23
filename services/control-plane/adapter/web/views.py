@@ -572,6 +572,7 @@ class InterruptResumeView(APIView):
             DjangoSessionRepository(),
             HttpAgentRuntimeGateway(),
             audit=RequestAudit.recorder_of(request),
+            events=DjangoEventRepository(),
         )
         run_id = use_case.execute(
             request.user,

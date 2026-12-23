@@ -71,7 +71,7 @@ class MainRunPolicy:
 
     @classmethod
     def can_start(cls, run_state: str) -> bool:
-        return run_state in {"idle", "waiting", "cancelled"}
+        return run_state in {"idle", "waiting", "interrupted", "cancelled"}
 
     @classmethod
     def priority(cls, event_type: str) -> int:
