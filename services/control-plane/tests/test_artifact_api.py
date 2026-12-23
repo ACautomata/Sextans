@@ -16,6 +16,7 @@ from application.artifact.use_case import RecordArtifact
 from application.session.model import Session
 from django.contrib.auth.hashers import make_password
 from django.test import Client
+from tests.historical_stage_fixture import HistoricalStageFixture
 
 
 def create_tenant() -> TenantRow:
@@ -41,13 +42,13 @@ def login_client(client: Client, user: UserRow) -> None:
     session.save()
 
 
-def create_session_row(user: UserRow, status: str = "active") -> Session:
-    session = Session.create(
-        tenant_id=user.tenant_id,
-        user_id=user.id,
-        stage="molecule",
-        title="会话",
-        now=datetime.now(UTC),
+def create_session_row(user: UserRow, status: str = "active", *, legacy: bool = True) -> Session:
+    session = Session(
+        id=uuid4(), tenant_id=user.tenant_id, user_id=user.id,
+        stage="molecule" if legacy else None,
+        kind="legacy_stage" if legacy else "research_task",
+        title="会话", status=status, depth=0,
+        created_at=datetime.now(UTC), updated_at=datetime.now(UTC),
     )
     if status != "active":
         session = Session(**{**session.__dict__, "status": status})
@@ -88,7 +89,10 @@ def test_list_artifacts_returns_session_artifacts_for_owner_and_viewer() -> None
     member = create_user("member", tenant)
     viewer = create_user("viewer", tenant)
     session = create_session_row(member)
-    artifact = seed_artifact(session)
+    artifact = HistoricalStageFixture(session).artifact(
+        session, title="候选分子（2 个）", summary="已按 2 个候选分子排序",
+        payload={"candidates": [{"molecule_id": "M-002", "name": "碳酸乙烯酯"}]},
+    )
 
     client = Client()
     login_client(client, member)
@@ -115,7 +119,7 @@ def test_list_artifacts_returns_session_artifacts_for_owner_and_viewer() -> None
 def test_confirm_edit_and_reject_artifact_persist_decision_and_audit() -> None:
     tenant = create_tenant()
     member = create_user("member", tenant)
-    session = create_session_row(member)
+    session = create_session_row(member, legacy=False)
     artifact = seed_artifact(session)
     client = Client()
     login_client(client, member)
@@ -141,12 +145,17 @@ def test_confirm_edit_and_reject_artifact_persist_decision_and_audit() -> None:
     }
     edited = patch_json(client, url, {"action": "edit", "payload": edited_payload})
     assert edited.status_code == 200
-    assert edited.json()["artifact"]["status"] == "approved"
+    assert edited.json()["artifact"]["status"] == "pending_review"
     assert edited.json()["artifact"]["payload"] == edited_payload
     row.refresh_from_db(using="session")
+    assert row.payload["candidates"][0]["molecule_id"] == "M-002"
+    revision_id = edited.json()["artifact"]["id"]
+    row = ArtifactRow.objects.using("session").get(id=revision_id)
     assert row.payload["candidates"][0]["molecule_id"] == "M-001"
 
-    rejected = patch_json(client, url, {"action": "reject"})
+    rejected = patch_json(
+        client, f"/api/sessions/{session.id}/artifacts/{revision_id}", {"action": "reject"}
+    )
     assert rejected.status_code == 200
     assert rejected.json()["artifact"]["status"] == "rejected"
     row.refresh_from_db(using="session")
@@ -154,7 +163,7 @@ def test_confirm_edit_and_reject_artifact_persist_decision_and_audit() -> None:
 
     actions = list(
         AuditLogRow.objects.using("session")
-        .filter(resource_id=artifact.id)
+        .filter(resource_id__in=[artifact.id, revision_id])
         .order_by("created_at")
         .values_list("action", flat=True)
     )
@@ -167,7 +176,7 @@ def test_artifact_decision_validates_action_payload_and_ownership() -> None:
     member = create_user("member", tenant)
     other = create_user("member", tenant)
     viewer = create_user("viewer", tenant)
-    session = create_session_row(member)
+    session = create_session_row(member, legacy=False)
     artifact = seed_artifact(session)
     url = f"/api/sessions/{session.id}/artifacts/{artifact.id}"
 
@@ -226,7 +235,7 @@ def seed_plan_artifact(session: Session, payload: dict | None = None) -> Artifac
 def test_edit_and_confirm_reject_negative_or_out_of_range_numbers() -> None:
     tenant = create_tenant()
     member = create_user("member", tenant)
-    session = create_session_row(member)
+    session = create_session_row(member, legacy=False)
     artifact = seed_plan_artifact(session)
     client = Client()
     login_client(client, member)
@@ -278,14 +287,14 @@ def test_edit_and_confirm_reject_negative_or_out_of_range_numbers() -> None:
         },
     )
     assert accepted.status_code == 200
-    assert accepted.json()["artifact"]["status"] == "approved"
+    assert accepted.json()["artifact"]["status"] == "pending_review"
 
 
 @pytest.mark.django_db(databases=["default", "session"])
 def test_artifact_decision_rejected_on_archived_session() -> None:
     tenant = create_tenant()
     member = create_user("member", tenant)
-    session = create_session_row(member, status="archived")
+    session = create_session_row(member, status="archived", legacy=False)
     artifact = seed_artifact(session)
     client = Client()
     login_client(client, member)

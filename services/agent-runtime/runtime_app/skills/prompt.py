@@ -19,12 +19,11 @@ class AgentPromptBuilder:
         self._skills = skills
 
     def build(self, state: dict[str, Any]) -> str:
-        stage = str(state.get("stage", "molecule"))
-        stage_name = STAGE_NAMES.get(stage, "分子筛查")
+        stage = state.get("stage")
+        stage_name = STAGE_NAMES.get(str(stage), "") if stage else ""
         active = list(state.get("active_skills", []))
         lines = [
             "你是电池化工智能工作台的助手，负责理解研发目标、启用能力、发起查询并产出结果。",
-            f"当前阶段：{stage_name}。",
             "",
             "## 可用能力（按需启用）",
         ]
@@ -39,6 +38,14 @@ class AgentPromptBuilder:
                 "当用户要求切换能力或当前能力不足以完成任务时，调用内置工具启用或停用能力，并在回复中说明。",
             ]
         )
+        if stage_name:
+            lines.insert(1, f"当前历史阶段：{stage_name}。此会话仅供只读查看。")
+        else:
+            lines.insert(
+                1,
+                "这是一个持续的研发任务主会话。分子、配方、文献与实验材料是可自由组合的活动，"
+                "可按新约束修订先前计划，不存在固定阶段或活动顺序。",
+            )
         active_sections: list[str] = []
         for skill_id in active:
             skill = self._skills.get(skill_id)

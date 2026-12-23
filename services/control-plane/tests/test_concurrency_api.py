@@ -69,7 +69,6 @@ def create_session_row(user: UserRow, status: str = "active") -> Session:
     session = Session.create(
         tenant_id=user.tenant_id,
         user_id=user.id,
-        stage="molecule",
         title="会话",
         now=datetime.now(UTC),
     )
@@ -93,7 +92,7 @@ def test_second_message_while_running_returns_409_and_detail_shows_running() -> 
     with patch("adapter.web.views.HttpAgentRuntimeGateway") as gateway:
         gateway.return_value.start_run.return_value = "run-1"
         first = post_json(
-            client, "/api/sessions", {"stage": "molecule"}
+            client, "/api/sessions", {}
         )
         session_id = first.json()["session"]["id"]
         sent = post_json(client, f"/api/sessions/{session_id}/messages", {"content": "第一条"})
@@ -120,7 +119,7 @@ def test_runtime_start_failure_removes_orphan_message_and_returns_session_to_idl
     member = create_user("member", tenant)
     client = Client()
     login_client(client, member)
-    created = post_json(client, "/api/sessions", {"stage": "molecule"})
+    created = post_json(client, "/api/sessions", {})
     session_id = created.json()["session"]["id"]
 
     with patch("adapter.web.views.HttpAgentRuntimeGateway") as gateway:
@@ -514,7 +513,7 @@ def test_session_title_over_limit_returns_400_envelope() -> None:
     response = post_json(
         client,
         "/api/sessions",
-        {"stage": "molecule", "title": "x" * 201},
+        {"title": "x" * 201},
         HTTP_X_REQUEST_ID="req-title",
     )
     assert response.status_code == 400
@@ -553,13 +552,13 @@ def test_length_limits_follow_settings() -> None:
     login_client(client, member)
 
     too_long_title = post_json(
-        client, "/api/sessions", {"stage": "molecule", "title": "123456"}
+        client, "/api/sessions", {"title": "123456"}
     )
     assert too_long_title.status_code == 400
     assert too_long_title.json()["code"] == "INVALID_INPUT"
 
     created = post_json(
-        client, "/api/sessions", {"stage": "molecule", "title": "12345"}
+        client, "/api/sessions", {"title": "12345"}
     )
     assert created.status_code == 201
     session_id = created.json()["session"]["id"]

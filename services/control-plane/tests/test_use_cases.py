@@ -341,7 +341,7 @@ def test_create_session_requires_writable_role() -> None:
     with pytest.raises(SessionForbidden):
         CreateSession(repo).execute(viewer)
     member = make_user(role="member")
-    session = CreateSession(repo).execute(member, stage="molecule", title=" ")
+    session = CreateSession(repo).execute(member, title=" ")
     assert session.title == "新会话"
     assert session.status == "active"
     with pytest.raises(InvalidSessionInput):
@@ -359,13 +359,10 @@ def test_user_title_is_rejected_over_limit_while_derived_handoff_title_is_trunca
             now=NOW,
             max_title_length=10,
         )
-    parent = Session.create(
-        tenant_id=user.tenant_id,
-        user_id=user.id,
-        stage="molecule",
-        title="x" * 8,
-        now=NOW,
-        max_title_length=10,
+    parent = Session(
+        id=uuid4(), tenant_id=user.tenant_id, user_id=user.id,
+        stage="molecule", title="x" * 8, status="active", depth=0,
+        created_at=NOW, updated_at=NOW,
     )
     derived_title = "x" * 8 + " · 配方设计"
     downstream = Session.create_downstream(
@@ -379,12 +376,10 @@ def test_user_title_is_rejected_over_limit_while_derived_handoff_title_is_trunca
     assert downstream.title == derived_title[:10]
     assert len(downstream.title) == 10
 
-    full_parent = Session.create(
-        tenant_id=user.tenant_id,
-        user_id=user.id,
-        stage="molecule",
-        title="x" * 200,
-        now=NOW,
+    full_parent = Session(
+        id=uuid4(), tenant_id=user.tenant_id, user_id=user.id,
+        stage="molecule", title="x" * 200, status="active", depth=0,
+        created_at=NOW, updated_at=NOW,
     )
     full_downstream = Session.create_downstream(
         parent=full_parent,
@@ -497,7 +492,6 @@ def test_session_access_guard_loads_owned_sessions_and_audits_foreign_access() -
     session = Session.create(
         tenant_id=owner.tenant_id,
         user_id=owner.id,
-        stage="molecule",
         title="mine",
         now=NOW,
     )
@@ -531,7 +525,6 @@ def test_session_access_guard_requires_write_role_and_records_resource_override(
     session = Session.create(
         tenant_id=owner.tenant_id,
         user_id=owner.id,
-        stage="molecule",
         title="mine",
         now=NOW,
     )
@@ -560,7 +553,6 @@ def test_session_access_guard_without_audit_sink_still_enforces_permissions() ->
     session = Session.create(
         tenant_id=owner.tenant_id,
         user_id=owner.id,
-        stage="molecule",
         title="mine",
         now=NOW,
     )

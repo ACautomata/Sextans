@@ -732,15 +732,17 @@ def test_claim_run_can_record_the_preallocated_run_id_atomically() -> None:
     assert repo.sessions[session.id].run_state == "idle"
 
 
-def test_initializing_session_adopts_first_run_id_from_status_event() -> None:
+def test_initializing_legacy_session_does_not_adopt_a_late_run_status() -> None:
+    from application.session.model import HistoricalSessionReadOnly
+
     repo = InMemorySessions()
     user = make_user()
-    session = CreateSession(repo).execute(user)
+    session = replace(CreateSession(repo).execute(user), kind="legacy_stage", stage="molecule")
     repo.sessions[session.id] = replace(session, status="initializing")
-    RecordSessionStatus(repo).execute(user.tenant_id, session.id, "running", run_id="run-h")
-    assert repo.sessions[session.id].status == "active"
-    assert repo.sessions[session.id].run_state == "running"
-    assert repo.sessions[session.id].active_run_id == "run-h"
-    RecordSessionStatus(repo).execute(user.tenant_id, session.id, "idle", run_id="run-h")
+    with pytest.raises(HistoricalSessionReadOnly):
+        RecordSessionStatus(repo).execute(
+            user.tenant_id, session.id, "running", run_id="run-h"
+        )
+    assert repo.sessions[session.id].status == "initializing"
     assert repo.sessions[session.id].run_state == "idle"
     assert repo.sessions[session.id].active_run_id is None

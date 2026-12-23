@@ -99,9 +99,12 @@ export interface components {
       id: string;
       object_key: string | null;
       payload: Record<string, unknown>;
+      refs: string[];
+      revision: number;
       session_id: string;
       status: components["schemas"]["ArtifactStatusEnum"];
       summary: string;
+      supersedes_artifact_id: string | null;
       tenant_id: string;
       title: string;
       updated_at: string | null;
@@ -216,20 +219,24 @@ export interface components {
       checks: Record<string, string>;
       status: string;
     };
+    "HistoryCompletenessEnum": "complete" | "not_declared";
     "InterruptResumeRequest": {
       action: components["schemas"]["ActionEnum"];
       args?: Record<string, unknown> | null;
     };
+    "KindEnum": "research_task" | "legacy_stage";
     "LineageEnvelope": {
       roots: components["schemas"]["LineageNode"][];
     };
     "LineageNode": {
       children: Record<string, unknown>[];
       depth: number;
+      history_completeness: components["schemas"]["HistoryCompletenessEnum"];
       id: string;
+      kind: components["schemas"]["KindEnum"];
       parent_session_id: string | null;
       read_only: boolean;
-      stage: components["schemas"]["ToStageEnum"];
+      stage: components["schemas"]["ToStageEnum"] | components["schemas"]["NullEnum"] | null;
       status: components["schemas"]["StatusBd8Enum"];
       tenant_id: string;
       title: string | null;
@@ -264,6 +271,7 @@ export interface components {
       messages: components["schemas"]["Message"][];
     };
     "ModeEnum": "auto" | "manual";
+    "NullEnum": null;
     "OutcomeEnum": "success" | "denied" | "error";
     "PatchedArtifactDecisionRequest": {
       action?: components["schemas"]["ActionEnum"];
@@ -285,14 +293,16 @@ export interface components {
       created_at: string;
       depth: number;
       handoff_id: string | null;
+      history_completeness: components["schemas"]["HistoryCompletenessEnum"];
       id: string;
+      kind: components["schemas"]["KindEnum"];
       last_event_id: string | null;
       last_message_at: string | null;
       parent_session_id: string | null;
       read_only: boolean;
       review_mode: components["schemas"]["ReviewModeEnum"];
       run_state: components["schemas"]["RunStateEnum"];
-      stage: components["schemas"]["ToStageEnum"];
+      stage: components["schemas"]["ToStageEnum"] | components["schemas"]["NullEnum"] | null;
       status: components["schemas"]["StatusBd8Enum"];
       tenant_id: string;
       title: string | null;

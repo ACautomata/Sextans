@@ -7,7 +7,7 @@ test.describe("关键路径 @smoke", () => {
     await request.post(`http://127.0.0.1:${MOCK_API_PORT}/__reset`);
   });
 
-  test("登录 → 流式回复 → 工具调用 → 自动审核升级 → 人工确认 → 交接确认 → 下游会话只读上级", async ({
+  test("登录 → 流式回复 → 工具调用 → 自动审核升级 → 人工确认 → 同一主会话修订 → 历史交接只读", async ({
     page,
   }) => {
     await page.goto("/");
@@ -41,37 +41,31 @@ test.describe("关键路径 @smoke", () => {
     await expect(page.getByText("自动审核 · 已放行").first()).toBeVisible();
     await expect(page.getByText("候选分子（2 个）").first()).toBeVisible();
 
-    // 交接说明 → 预览 → 确认
-    await page.getByRole("button", { name: "交接 → 配方筛查" }).click();
-    const instructionDialog = page.getByRole("dialog", { name: "交接说明" });
-    await instructionDialog.getByLabel("交接说明（可选）").fill("优先考虑成膜性能");
-    await instructionDialog.getByRole("button", { name: "生成交接文档" }).click();
+    // 新任务没有阶段切换或新交接入口，可在同一主会话继续输入。
+    await expect(page.getByRole("button", { name: /交接/ })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /切换阶段|进入.*阶段/ })).toHaveCount(0);
+    await composer.fill("增加闪点约束，修订之前的计划");
+    await page.getByRole("button", { name: "发送" }).click();
+    await expect(page.getByText("增加闪点约束，修订之前的计划")).toBeVisible();
 
-    const preview = page.getByRole("dialog", { name: "交接文档预览" });
-    await expect(preview).toBeVisible();
-    await expect(preview.getByLabel("任务说明")).toHaveValue(
-      "基于上游候选分子筛选满足高镍三元电解液要求的配方。",
-    );
-    await preview.getByRole("button", { name: "确认交接" }).click();
-
-    // 跳转到下游会话
-    await expect(
-      page.getByRole("heading", { name: "高镍三元电解液添加剂筛查 · 配方筛查" }),
-    ).toBeVisible();
-    await expect(
-      page.getByText("交接文档 · 来自「高镍三元电解液添加剂筛查」"),
-    ).toBeVisible();
-    await expect(page.getByText("已根据交接文档开始配方筛查。")).toBeVisible();
-
-    // 下游只读访问上级产物
-    await expect(page.getByText("来自上级会话 · 只读").first()).toBeVisible();
-
-    // 上级会话交接后只读
+    // 已存在的历史交接、脉络与上游产物仍可只读浏览。
     const lineage = page.getByRole("complementary", { name: "会话脉络" });
     await lineage
-      .getByRole("button", { name: /高镍三元电解液添加剂筛查/ })
+      .getByRole("button", { name: /历史高镍三元电解液添加剂筛查 · 配方筛查/ })
+      .click();
+    await expect(
+      page.getByText("交接文档 · 来自「历史高镍三元电解液添加剂筛查」"),
+    ).toBeVisible();
+    await expect(page.getByText("已根据交接文档开始配方筛查。")).toBeVisible();
+    await expect(page.getByText("来自上级会话 · 只读").first()).toBeVisible();
+    await expect(page.getByRole("button", { name: /交接/ })).toHaveCount(0);
+
+    await lineage
+      .getByRole("button", { name: /^历史高镍三元电解液添加剂筛查/ })
       .first()
       .click();
-    await expect(page.getByPlaceholder("上级会话只读")).toBeDisabled();
+    await expect(
+      page.getByPlaceholder("历史阶段会话只读，可浏览消息、脉络、交接与产物"),
+    ).toBeDisabled();
   });
 });

@@ -136,7 +136,7 @@ describe("message stream elements", () => {
     const { rerender } = render(
       <ArtifactCard kind="formulation_candidates" title="候选配方（3 组）" status="approved" />,
     );
-    expect(screen.getByText("已确认 · 可作为交接的引用产物")).toBeInTheDocument();
+    expect(screen.getByText("已确认 · 可作为计划与后续产物的依据")).toBeInTheDocument();
     rerender(
       <ArtifactCard kind="formulation_candidates" title="候选配方（3 组）" status="rejected" />,
     );

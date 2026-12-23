@@ -318,9 +318,13 @@ class SessionListCreateView(APIView):
         },
     )
     def post(self, request):
-        stage = request.data.get("stage", "molecule")
+        stage = request.data.get("stage")
         title = request.data.get("title")
-        if not isinstance(stage, str) or (title is not None and not isinstance(title, str)):
+        if (
+            stage is not None
+            and not isinstance(stage, str)
+            or (title is not None and not isinstance(title, str))
+        ):
             return ApiErrorResponse.build(
                 ErrorCode.INVALID_INPUT, "invalid stage or title", 400, request
             )
@@ -387,9 +391,7 @@ class MessageListCreateView(APIView):
             max_message_length=settings.MAX_MESSAGE_CONTENT_LENGTH,
             run_lease_seconds=settings.SESSION_RUN_LEASE_SECONDS,
         )
-        message, run_id = use_case.execute(
-            request.user, session_id, content, request.request_id
-        )
+        message, run_id = use_case.execute(request.user, session_id, content, request.request_id)
         return Response(
             {"message": ApiSerializer.message(message), "run_id": run_id},
             status=status.HTTP_202_ACCEPTED,
@@ -403,12 +405,8 @@ class SessionReviewModeView(APIView):
     def patch(self, request, session_id: UUID):
         mode = request.data.get("mode")
         if not isinstance(mode, str):
-            return ApiErrorResponse.build(
-                ErrorCode.INVALID_INPUT, "mode is required", 400, request
-            )
-        session = SetReviewMode(DjangoSessionRepository()).execute(
-            request.user, session_id, mode
-        )
+            return ApiErrorResponse.build(ErrorCode.INVALID_INPUT, "mode is required", 400, request)
+        session = SetReviewMode(DjangoSessionRepository()).execute(request.user, session_id, mode)
         return Response({"session": ApiSerializer.session(session)})
 
 
@@ -597,9 +595,7 @@ class SessionHandoffDraftView(APIView):
             HttpAgentRuntimeGateway(),
             audit=RequestAudit.recorder_of(request),
         )
-        document = use_case.execute(
-            request.user, session_id, instruction, request.request_id
-        )
+        document = use_case.execute(request.user, session_id, instruction, request.request_id)
         return Response(
             {"handoff": ApiSerializer.handoff(document)}, status=status.HTTP_201_CREATED
         )
@@ -745,9 +741,7 @@ class AdminAuditLogListView(APIView):
                 )
         outcome = params.get("outcome")
         if outcome is not None and outcome not in AUDIT_OUTCOMES:
-            return ApiErrorResponse.build(
-                ErrorCode.INVALID_INPUT, "invalid outcome", 400, request
-            )
+            return ApiErrorResponse.build(ErrorCode.INVALID_INPUT, "invalid outcome", 400, request)
         try:
             limit = int(params.get("limit", "50"))
             offset = int(params.get("offset", "0"))

@@ -13,7 +13,6 @@ from adapter.db.identity.models import User as UserRow
 from adapter.db.repositories import DjangoSessionRepository
 from adapter.db.session.models import Artifact as ArtifactRow
 from adapter.db.session.models import AuditLog as AuditLogRow
-from adapter.db.session.models import OutboxEvent as OutboxEventRow
 from application.artifact.export import ExperimentPlanDocument, ExportFormat
 from application.artifact.model import Artifact, InvalidArtifactInput
 from application.artifact.use_case import RecordArtifact
@@ -22,7 +21,7 @@ from django.contrib.auth.hashers import make_password
 from django.test import Client
 from docx import Document
 from minio.error import S3Error
-from sextans_contracts import HandoffDraft
+from tests.historical_stage_fixture import HistoricalStageFixture
 
 COMPONENTS = [
     {"name": "碳酸乙烯酯", "role": "solvent", "ratio": 0.30},
@@ -159,6 +158,7 @@ def login_client(client: Client, user: UserRow) -> None:
 def create_session_row(
     user: UserRow,
     *,
+    legacy: bool = True,
     stage: str = "material",
     depth: int = 0,
     parent_session_id: UUID | None = None,
@@ -167,7 +167,8 @@ def create_session_row(
         id=uuid4(),
         tenant_id=user.tenant_id,
         user_id=user.id,
-        stage=stage,
+        stage=stage if legacy else None,
+        kind="legacy_stage" if legacy else "research_task",
         title="高镍三元电解液实验材料编写",
         status="active",
         depth=depth,
@@ -180,10 +181,8 @@ def create_session_row(
 
 
 def seed_plan_artifact(session: Session, artifact_type: str = "experiment_plan"):
-    return RecordArtifact(DjangoArtifactRepository()).execute(
-        tenant_id=session.tenant_id,
-        session_id=session.id,
-        artifact_id=uuid4(),
+    return HistoricalStageFixture(session).artifact(
+        session,
         artifact_type=artifact_type,
         title=PLAN_PAYLOAD["title"],
         summary="电解液配制实验方案（v2），含 3 个章节、2 个步骤、2 项物料",
@@ -253,8 +252,12 @@ def test_experiment_plan_document_parses_payload_defensively() -> None:
 def test_export_experiment_plan_to_docx_and_pdf_and_download() -> None:
     tenant = create_tenant()
     member = create_user("member", tenant)
-    session = create_session_row(member)
-    artifact = seed_plan_artifact(session)
+    session = create_session_row(member, legacy=False)
+    artifact = RecordArtifact(DjangoArtifactRepository()).execute(
+        tenant_id=session.tenant_id, session_id=session.id, artifact_id=uuid4(),
+        artifact_type="experiment_plan", title=PLAN_PAYLOAD["title"],
+        summary="实验方案", payload=PLAN_PAYLOAD,
+    )
     client = Client()
     login_client(client, member)
     store = FakeArtifactStore()
@@ -341,8 +344,12 @@ def test_export_experiment_plan_to_docx_and_pdf_and_download() -> None:
 def test_download_before_export_returns_404_and_invalid_format_returns_400() -> None:
     tenant = create_tenant()
     member = create_user("member", tenant)
-    session = create_session_row(member)
-    artifact = seed_plan_artifact(session)
+    session = create_session_row(member, legacy=False)
+    artifact = RecordArtifact(DjangoArtifactRepository()).execute(
+        tenant_id=session.tenant_id, session_id=session.id, artifact_id=uuid4(),
+        artifact_type="experiment_plan", title=PLAN_PAYLOAD["title"],
+        summary="实验方案", payload=PLAN_PAYLOAD,
+    )
     client = Client()
     login_client(client, member)
     store = FakeArtifactStore()
@@ -366,8 +373,12 @@ def test_download_before_export_returns_404_and_invalid_format_returns_400() -> 
 def test_storage_outage_returns_503_instead_of_404() -> None:
     tenant = create_tenant()
     member = create_user("member", tenant)
-    session = create_session_row(member)
-    artifact = seed_plan_artifact(session)
+    session = create_session_row(member, legacy=False)
+    artifact = RecordArtifact(DjangoArtifactRepository()).execute(
+        tenant_id=session.tenant_id, session_id=session.id, artifact_id=uuid4(),
+        artifact_type="experiment_plan", title=PLAN_PAYLOAD["title"],
+        summary="实验方案", payload=PLAN_PAYLOAD,
+    )
     client = Client()
     login_client(client, member)
     base = f"/api/sessions/{session.id}/artifacts/{artifact.id}"
@@ -386,8 +397,12 @@ def test_storage_outage_returns_503_instead_of_404() -> None:
 def test_download_returns_404_when_export_object_is_missing() -> None:
     tenant = create_tenant()
     member = create_user("member", tenant)
-    session = create_session_row(member)
-    artifact = seed_plan_artifact(session)
+    session = create_session_row(member, legacy=False)
+    artifact = RecordArtifact(DjangoArtifactRepository()).execute(
+        tenant_id=session.tenant_id, session_id=session.id, artifact_id=uuid4(),
+        artifact_type="experiment_plan", title=PLAN_PAYLOAD["title"],
+        summary="实验方案", payload=PLAN_PAYLOAD,
+    )
     client = Client()
     login_client(client, member)
     base = f"/api/sessions/{session.id}/artifacts/{artifact.id}"
@@ -406,8 +421,12 @@ def test_export_rbac_tenant_isolation_and_artifact_type_checks() -> None:
     other_member = create_user("member", tenant)
     viewer = create_user("viewer", tenant)
     outsider = create_user("member")
-    session = create_session_row(member)
-    artifact = seed_plan_artifact(session)
+    session = create_session_row(member, legacy=False)
+    artifact = RecordArtifact(DjangoArtifactRepository()).execute(
+        tenant_id=session.tenant_id, session_id=session.id, artifact_id=uuid4(),
+        artifact_type="experiment_plan", title=PLAN_PAYLOAD["title"],
+        summary="实验方案", payload=PLAN_PAYLOAD,
+    )
     base = f"/api/sessions/{session.id}/artifacts/{artifact.id}"
     store = FakeArtifactStore()
 
@@ -431,7 +450,7 @@ def test_export_rbac_tenant_isolation_and_artifact_type_checks() -> None:
         assert post_json(member_client, f"{base}/export", {"format": "docx"}).status_code == 200
 
         # A viewer who owns a session may download an already-exported file (read-only).
-        viewer_session = create_session_row(viewer)
+        viewer_session = create_session_row(viewer, legacy=False)
         viewer_artifact = seed_plan_artifact(viewer_session)
         viewer_key = ExportFormat.object_key(
             viewer_session.tenant_id, viewer_session.id, viewer_artifact.id, ExportFormat.DOCX
@@ -468,82 +487,35 @@ def test_export_rbac_tenant_isolation_and_artifact_type_checks() -> None:
 
 
 @pytest.mark.django_db(databases=["default", "session"])
-def test_end_to_end_formulation_handoff_to_material_plan_export() -> None:
+def test_end_to_end_formulation_to_material_plan_export_in_one_research_task() -> None:
     tenant = create_tenant()
     member = create_user("member", tenant)
-    upstream_root = create_session_row(member, stage="molecule", depth=0)
-    formulation_session = create_session_row(
-        member, stage="formulation", depth=1, parent_session_id=upstream_root.id
-    )
+    task = create_session_row(member, legacy=False)
     client = Client()
     login_client(client, member)
-    draft = HandoffDraft(
-        from_stage="formulation",
-        to_stage="material",
-        instruction="优先验证成膜性能",
-        prompt="基于上游候选配方编写实验方案与物料清单。",
-        payload={
-            "formulation": {
-                "components": COMPONENTS,
-                "process_params": {"temperature_c": 45, "water_content_ppm": 12},
-            },
-            "validation_report": {"passed": True, "rules_checked": 10},
-            "evidence_refs": ["P-1"],
-        },
-        artifact_refs=[],
-        suggested_skills=["material_writing"],
-    )
-    with patch("adapter.web.views.HttpAgentRuntimeGateway") as gateway:
-        gateway.return_value.draft_handoff.return_value = draft
-        draft_response = post_json(
-            client, f"/api/sessions/{formulation_session.id}/handoff/drafts", {}
-        )
-    assert draft_response.status_code == 201, draft_response.content
-    handoff = draft_response.json()["handoff"]
-    assert handoff["to_stage"] == "material"
-    assert handoff["payload"]["formulation"]["components"][0]["name"] == "碳酸乙烯酯"
-    assert handoff["payload"]["validation_report"]["passed"] is True
 
-    confirmed = post_json(
-        client,
-        f"/api/sessions/{formulation_session.id}/handoffs/{handoff['handoff_id']}/confirm",
-        {},
-        HTTP_IDEMPOTENCY_KEY="formulation-material-e2e-1",
+    formulation = HistoricalStageFixture(task).artifact(
+        task, artifact_type="formulation_candidates",
+        title="高镍三元电解液候选配方 A",
+        payload={"candidates": [{"components": COMPONENTS, "validation_report": {"passed": True}}]},
     )
-    assert confirmed.status_code == 200, confirmed.content
-    material_session = confirmed.json()["session"]
-    assert material_session["stage"] == "material"
-    assert material_session["status"] == "initializing"
-    event = OutboxEventRow.objects.using("session").get(
-        aggregate_id=UUID(handoff["handoff_id"])
-    )
-    assert event.payload["stage"] == "material"
-    assert event.payload["suggested_skills"] == ["material_writing"]
-    assert event.payload["payload"]["formulation"]["process_params"]["temperature_c"] == 45
-
-    # The runtime initializes the material session and emits artifact.created; the consumer
-    # persists the experiment_plan artifact.
-    material_id = UUID(material_session["id"])
-    DjangoSessionRepository().set_status(tenant.id, material_id, "active", datetime.now(UTC))
     plan_artifact = RecordArtifact(DjangoArtifactRepository()).execute(
-        tenant_id=tenant.id,
-        session_id=material_id,
-        artifact_id=uuid4(),
-        artifact_type="experiment_plan",
-        title=PLAN_PAYLOAD["title"],
+        tenant_id=tenant.id, session_id=task.id, artifact_id=uuid4(),
+        artifact_type="experiment_plan", title=PLAN_PAYLOAD["title"],
         summary="电解液配制实验方案（v2），含 3 个章节、2 个步骤、2 项物料",
-        payload=PLAN_PAYLOAD,
+        payload=PLAN_PAYLOAD, refs=[str(formulation.id)],
     )
+    assert plan_artifact.revision == 1
+    assert plan_artifact.refs == [str(formulation.id)]
     store = FakeArtifactStore()
     with patch_store(store):
         exported = post_json(
-            client,
-            f"/api/sessions/{material_id}/artifacts/{plan_artifact.id}/export",
+            client, f"/api/sessions/{task.id}/artifacts/{plan_artifact.id}/export",
             {"format": "docx"},
         )
         assert exported.status_code == 200, exported.content
         download = client.get(
-            f"/api/sessions/{material_id}/artifacts/{plan_artifact.id}/export/docx"
+            f"/api/sessions/{task.id}/artifacts/{plan_artifact.id}/export/docx"
         )
         assert download.status_code == 200
         parsed = Document(io.BytesIO(download.content))
@@ -560,8 +532,12 @@ def test_end_to_end_formulation_handoff_to_material_plan_export() -> None:
 def test_edit_plan_title_updates_authoritative_title_and_export() -> None:
     tenant = create_tenant()
     member = create_user("member", tenant)
-    session = create_session_row(member)
-    artifact = seed_plan_artifact(session)
+    session = create_session_row(member, legacy=False)
+    artifact = RecordArtifact(DjangoArtifactRepository()).execute(
+        tenant_id=session.tenant_id, session_id=session.id, artifact_id=uuid4(),
+        artifact_type="experiment_plan", title=PLAN_PAYLOAD["title"],
+        summary="实验方案", payload=PLAN_PAYLOAD,
+    )
     client = Client()
     login_client(client, member)
     base = f"/api/sessions/{session.id}/artifacts/{artifact.id}"
@@ -576,12 +552,16 @@ def test_edit_plan_title_updates_authoritative_title_and_export() -> None:
     body = response.json()["artifact"]
     assert body["title"] == "实验方案：修订版高镍三元电解液"
     assert body["payload"]["title"] == "实验方案：修订版高镍三元电解液"
+    revision_id = UUID(body["id"])
+    revision_base = f"/api/sessions/{session.id}/artifacts/{revision_id}"
     row = ArtifactRow.objects.using("session").get(id=artifact.id)
-    assert row.title == "实验方案：修订版高镍三元电解液"
+    assert row.title == PLAN_PAYLOAD["title"]
+    revision_row = ArtifactRow.objects.using("session").get(id=revision_id)
+    assert revision_row.title == "实验方案：修订版高镍三元电解液"
 
     empty_title = {**edited_payload, "title": "   "}
     rejected = client.patch(
-        base,
+        revision_base,
         data=json.dumps({"action": "edit", "payload": empty_title}),
         content_type="application/json",
     )
@@ -589,7 +569,7 @@ def test_edit_plan_title_updates_authoritative_title_and_export() -> None:
 
     store = FakeArtifactStore()
     with patch_store(store):
-        exported = post_json(client, f"{base}/export", {"format": "docx"})
+        exported = post_json(client, f"{revision_base}/export", {"format": "docx"})
         assert exported.status_code == 200, exported.content
         parsed = Document(io.BytesIO(store.get(exported.json()["export"]["object_key"])))
     text = "\n".join(paragraph.text for paragraph in parsed.paragraphs)
@@ -630,8 +610,12 @@ def test_experiment_plan_document_rejects_invalid_steps() -> None:
 def test_export_rejects_stored_artifact_with_invalid_steps() -> None:
     tenant = create_tenant()
     member = create_user("member", tenant)
-    session = create_session_row(member)
-    artifact = seed_plan_artifact(session)
+    session = create_session_row(member, legacy=False)
+    artifact = RecordArtifact(DjangoArtifactRepository()).execute(
+        tenant_id=session.tenant_id, session_id=session.id, artifact_id=uuid4(),
+        artifact_type="experiment_plan", title=PLAN_PAYLOAD["title"],
+        summary="实验方案", payload=PLAN_PAYLOAD,
+    )
     ArtifactRow.objects.using("session").filter(id=artifact.id).update(
         payload={**PLAN_PAYLOAD, "steps": [{"order": 1, "title": "称量"}]}
     )

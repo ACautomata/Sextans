@@ -253,7 +253,7 @@ describe("FormulationCandidatesCard", () => {
     const { rerender } = render(
       <FormulationCandidatesCard artifact={artifact({ status: "approved" })} onDecide={vi.fn()} />,
     );
-    expect(screen.getByText("已确认 · 可作为交接的引用产物")).toBeInTheDocument();
+    expect(screen.getByText("已确认 · 可作为计划与后续产物的依据")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "确认" })).not.toBeInTheDocument();
     rerender(
       <FormulationCandidatesCard artifact={artifact({ status: "rejected" })} onDecide={vi.fn()} />,

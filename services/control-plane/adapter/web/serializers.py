@@ -28,6 +28,8 @@ class ApiSerializer:
             "tenant_id": str(session.tenant_id),
             "user_id": str(session.user_id),
             "stage": session.stage,
+            "kind": session.kind,
+            "history_completeness": session.history_completeness,
             "title": session.title,
             "status": session.status,
             "review_mode": session.review_mode,
@@ -76,6 +78,11 @@ class ApiSerializer:
             "status": artifact.status,
             "created_at": artifact.created_at.isoformat(),
             "updated_at": artifact.updated_at.isoformat() if artifact.updated_at else None,
+            "refs": artifact.refs or [],
+            "revision": artifact.revision,
+            "supersedes_artifact_id": (
+                str(artifact.supersedes_artifact_id) if artifact.supersedes_artifact_id else None
+            ),
         }
 
     @staticmethod

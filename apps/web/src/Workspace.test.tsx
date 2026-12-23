@@ -15,7 +15,8 @@ const rootSession: Session = {
   id: "s1",
   tenant_id: "t1",
   user_id: "u1",
-  stage: "molecule",
+  kind: "research_task",
+  stage: null,
   title: "高镍三元电解液添加剂筛查",
   status: "active",
   depth: 0,
@@ -103,7 +104,7 @@ describe("Workspace workbench", () => {
     // Top bar
     expect(screen.getByText("LISHEN")).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "高镍三元电解液添加剂筛查" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "交接 → 配方筛查" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /交接/ })).not.toBeInTheDocument();
     expect(screen.getByText("林工")).toBeInTheDocument();
 
     // Lineage tree

@@ -29,7 +29,6 @@ from application.identity.model import User
 from application.session.access import SessionAccessGuard
 from application.session.model import (
     Session,
-    SessionNotWritable,
 )
 from application.session.repository import SessionRepository
 
@@ -59,9 +58,10 @@ class CreateHandoffDraft:
     ) -> HandoffDocument:
         session = self._access.load(user, session_id)
         self._access.require_write(user, session)
-        if session.status != "active":
-            raise SessionNotWritable(f"session status is {session.status}")
-        if not StageChain.can_handoff(session.stage, session.depth):
+        if session.kind == "research_task":
+            raise HandoffNotAllowed("handoffs are not available for a research task")
+        session.require_writable()
+        if session.stage is None or not StageChain.can_handoff(session.stage, session.depth):
             raise HandoffNotAllowed("session cannot hand off at this stage or depth")
         request = HandoffDraftRequest(
             session_id=str(session.id),
@@ -136,8 +136,9 @@ class ConfirmHandoff:
             raise InvalidHandoffInput("Idempotency-Key is required")
         session = self._access.load(user, session_id)
         self._access.require_write(user, session)
-        if session.status != "active":
-            raise SessionNotWritable(f"session status is {session.status}")
+        if session.kind == "research_task":
+            raise HandoffNotAllowed("handoffs are not available for a research task")
+        session.require_writable()
 
         existing = self._handoffs.find_by_idempotency_key(
             session.tenant_id, session.id, idempotency_key
@@ -157,7 +158,7 @@ class ConfirmHandoff:
             if downstream is not None:
                 return document, downstream
             raise HandoffNotFound(str(document.to_session_id))
-        if not StageChain.can_handoff(session.stage, session.depth):
+        if session.stage is not None and not StageChain.can_handoff(session.stage, session.depth):
             raise HandoffNotAllowed("session cannot hand off at this stage or depth")
         try:
             StageChain.validate_transition(session.stage, document.to_stage, session.depth)
@@ -246,6 +247,9 @@ class RetryHandoffInitialization:
     def execute(self, user: User, session_id: UUID, request_id: str) -> Session:
         session = self._access.load(user, session_id)
         self._access.require_write(user, session)
+        if session.kind == "research_task":
+            raise HandoffNotAllowed("handoffs are not available for a research task")
+        session.require_writable()
         if session.status == "active":
             return session
         if session.status not in ("initializing_failed", "initializing"):

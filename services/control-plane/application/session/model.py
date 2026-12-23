@@ -9,6 +9,7 @@ from uuid import UUID
 from sextans_common import Uuid7
 
 STAGES = ("molecule", "formulation", "material")
+SESSION_KINDS = ("research_task", "legacy_stage")
 STATUSES = ("initializing", "initializing_failed", "active", "archived")
 MESSAGE_ROLES = ("user", "assistant", "tool", "system")
 MESSAGE_STATUSES = ("completed", "cancelled")
@@ -45,6 +46,11 @@ class SessionForbidden(SessionError):
 
 class SessionNotWritable(SessionError):
     pass
+
+
+class HistoricalSessionReadOnly(SessionNotWritable):
+    def __init__(self) -> None:
+        super().__init__("historical stage session is read-only")
 
 
 class InterruptNotPending(SessionError):
@@ -91,7 +97,7 @@ class Session:
     id: UUID
     tenant_id: UUID
     user_id: UUID
-    stage: str
+    stage: str | None
     title: str | None
     status: str
     depth: int
@@ -106,10 +112,17 @@ class Session:
     last_event_id: str | None = None
     read_only: bool = False
     run_claimed_at: datetime | None = None
+    kind: str = "legacy_stage"
 
     def __post_init__(self) -> None:
         if self.run_state not in RUN_STATES:
             raise InvalidSessionInput(f"unknown run state: {self.run_state}")
+        if self.kind not in SESSION_KINDS:
+            raise InvalidSessionInput(f"unknown session kind: {self.kind}")
+        if self.kind == "research_task" and self.stage is not None:
+            raise InvalidSessionInput("a research task has no fixed stage")
+        if self.kind == "legacy_stage" and self.stage not in STAGES:
+            raise InvalidSessionInput(f"unknown stage: {self.stage}")
 
     @classmethod
     def create(
@@ -117,13 +130,14 @@ class Session:
         *,
         tenant_id: UUID,
         user_id: UUID,
-        stage: str,
-        title: str | None,
+        stage: str | None = None,
+        title: str | None = None,
         now: datetime,
         max_title_length: int = DEFAULT_MAX_SESSION_TITLE_LENGTH,
     ) -> Session:
-        if stage not in STAGES:
-            raise InvalidSessionInput(f"unknown stage: {stage}")
+        if stage is not None:
+            raise InvalidSessionInput("legacy stage sessions can no longer be created")
+        kind = "research_task"
         clean_title = cls._validated_title(title, max_title_length)
         return cls(
             id=Uuid7.new(),
@@ -136,6 +150,7 @@ class Session:
             created_at=now,
             updated_at=now,
             review_mode="auto",
+            kind=kind,
         )
 
     @classmethod
@@ -187,17 +202,33 @@ class Session:
         """Derived handoff titles append a stage label, so they are truncated to fit."""
         return cls._clean_title(title)[:max_title_length]
 
+    def require_writable(self) -> None:
+        if self.kind == "legacy_stage":
+            raise HistoricalSessionReadOnly()
+        if self.status != "active" or self.read_only:
+            raise SessionNotWritable(f"session status is {self.status}")
+
     @property
     def accepts_messages(self) -> bool:
-        return self.status == "active" and not self.read_only
+        return self.status == "active" and self.kind == "research_task" and not self.read_only
 
     @property
     def can_handoff(self) -> bool:
-        return self.status == "active" and self.depth < 2 and self.stage != "material"
+        return (
+            self.kind == "legacy_stage"
+            and self.status == "active"
+            and self.depth < 2
+            and self.stage != "material"
+        )
 
     @property
     def is_busy(self) -> bool:
         return self.run_state != "idle"
+
+    @property
+    def history_completeness(self) -> str:
+        # Conversation rows are not the complete raw execution archive planned in #116.
+        return "not_declared"
 
     def archive(self, now: datetime) -> Session:
         if self.status == "archived":
@@ -226,7 +257,6 @@ class Message:
             raise InvalidSessionInput(f"unknown message status: {self.status}")
         if self.seq < 1:
             raise InvalidSessionInput("seq must be positive")
-
 
     @staticmethod
     def normalize_content(

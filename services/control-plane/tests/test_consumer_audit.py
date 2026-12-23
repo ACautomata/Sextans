@@ -69,7 +69,6 @@ def create_session(user: UserRow) -> Session:
     session = Session.create(
         tenant_id=user.tenant_id,
         user_id=user.id,
-        stage="molecule",
         title="审计测试会话",
         now=datetime.now(UTC),
     )

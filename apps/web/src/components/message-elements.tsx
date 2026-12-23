@@ -298,7 +298,7 @@ export function ArtifactCard({
         )}
         {readOnly && <div className="artifact-note">来自上级会话 · 只读</div>}
         {!readOnly && status === "approved" && (
-          <div className="artifact-note">已确认 · 可作为交接的引用产物</div>
+          <div className="artifact-note">已确认 · 可作为计划与后续产物的依据</div>
         )}
         {!readOnly && status === "rejected" && (
           <div className="artifact-note danger">已拒绝 · 不会进入下游</div>

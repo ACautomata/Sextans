@@ -69,7 +69,7 @@ test.describe("完整 E2E 流程", () => {
     const artifact = page.locator(".artifact-card").last();
     await artifact.getByRole("button", { name: "确认" }).click();
     await expect(artifact.locator(".artifact-status")).toHaveText("已确认");
-    await expect(artifact.getByText("已确认 · 可作为交接的引用产物")).toBeVisible();
+    await expect(artifact.getByText("已确认 · 可作为计划与后续产物的依据")).toBeVisible();
   });
 
   test("切换自动/手动审核模式", async ({ page }) => {
@@ -80,19 +80,18 @@ test.describe("完整 E2E 流程", () => {
     await expect(page.getByRole("button", { name: "手动模式" })).toBeVisible();
   });
 
-  test("下游会话初始化失败后可重试初始化", async ({ page }) => {
+  test("历史初始化失败保留交接文档且没有重试写入入口", async ({ page }) => {
     await login(page);
-    await page.getByRole("button", { name: "交接 → 配方筛查" }).click();
-    const instructionDialog = page.getByRole("dialog", { name: "交接说明" });
-    await instructionDialog.getByLabel("交接说明（可选）").fill("初始化失败");
-    await instructionDialog.getByRole("button", { name: "生成交接文档" }).click();
-    const preview = page.getByRole("dialog", { name: "交接文档预览" });
-    await preview.getByRole("button", { name: "确认交接" }).click();
-
+    await page
+      .getByRole("complementary", { name: "会话脉络" })
+      .getByRole("button", { name: /历史初始化失败的配方筛查/ })
+      .click();
     await expect(page.getByText("下游会话初始化失败，交接文档已保留。")).toBeVisible();
-    await page.getByRole("button", { name: "重试初始化" }).click();
-    await expect(page.getByText("已根据交接文档开始配方筛查。")).toBeVisible();
-    await expect(page.getByText("下游会话初始化失败，交接文档已保留。")).toHaveCount(0);
+    await expect(page.getByText("基于历史候选分子筛选配方。").first()).toBeVisible();
+    await expect(page.getByRole("button", { name: "重试初始化" })).toHaveCount(0);
+    await expect(
+      page.getByPlaceholder("历史阶段会话只读，可浏览消息、脉络、交接与产物"),
+    ).toBeDisabled();
   });
 
   test("退出登录返回登录页", async ({ page }) => {

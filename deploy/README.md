@@ -170,7 +170,7 @@ docker compose exec control-plane python manage.py create_tenant_admin \
 
 ## 升级与回滚
 
-版本号遵循语义化版本（`VERSION` 文件），每次发布在 `CHANGELOG.md` 记录条目。迁移只做向后兼容变更（先加列/双写、再切换、后删列），因此回滚只需切回上一版镜像，无需 down migration。以下命令在安装目录（默认 `/opt/sextans/<version>`，见「离线交付包」）下执行；安装目录中的 bind mount 目标与 `.env` 会持续保留。
+版本号遵循语义化版本（`VERSION` 文件），每次发布在 `CHANGELOG.md` 记录条目。迁移通常只做向后兼容变更（先加列/双写、再切换、后删列），因此这类发布的回滚只需切回上一版镜像，无需 down migration；#115 的会话模型切换属于例外，必须遵循下方「统一研发任务升级与回滚」。以下命令在安装目录（默认 `/opt/sextans/<version>`，见「离线交付包」）下执行；安装目录中的 bind mount 目标与 `.env` 会持续保留。
 
 ```bash
 # 升级到新离线包
@@ -191,3 +191,23 @@ docker compose exec control-plane python manage.py create_tenant_admin \
 7. 冒烟验证（`deploy/upgrade/smoke.sh`：web `/healthz` `/readyz` `/`、控制面 `/metrics`）。
 
 升级后请把 `SEXTANS_VERSION=<新版本>` 写入安装目录下的 `<install-dir>/.env`，保证后续 `docker compose` 命令使用新镜像标签。`rollback.sh` 加载上一版镜像并按逆序重启应用服务、做健康检查与冒烟验证；若数据需要回退，使用 `deploy/backup/restore.sh --target-time ...` 做 PITR。首版不做蓝绿/灰度。
+
+## 统一研发任务升级与回滚
+
+#115 只修改控制面 `session` 数据库。`session_db.0016_research_task_kind` 增加会话 `kind`、允许新任务 `stage=NULL`，并把已有行全部标识为 `legacy_stage`；`0017_artifact_revision` 为产物增加依据、正数版本号和前版指针，历史产物初始版本为 `1`。迁移不改写旧 ID、消息、父子关系、阶段、已确认交接文档或产物 payload。
+
+### 升级
+
+1. 先完成可恢复的数据库备份，并记录当前版本与迁移状态。备份与 PITR 操作沿用本文前述 `backup/` 流程。
+2. 停止 `control-plane`、`control-plane-consumer`、`control-plane-outbox-relay` 与 `agent-runtime` 的写入流量。不要只停 Web 后继续消费迟到事件。
+3. 使用新版本镜像执行 `python manage.py migrate`，确认 `default` 与 `session` 两个数据库均完成；不需要 MCP 数据库迁移。
+4. 部署新版 runtime、控制面、consumer 与 Web，再恢复流量。
+5. 验证空 body 的研发任务创建、同一 `session_id` 连续消息、产物新版本及历史阶段会话只读。历史 `kind=legacy_stage` 与 `history_completeness=not_declared` 应原样可见。
+
+仓库中的 `test_research_task_migration.py` 在独立 PostgreSQL 数据库执行空库升级/回滚/再升级，以及从 `0015_interrupt_resume` 写入含分子、配方、材料、分叉交接、消息和产物的非空库后执行同样的往返。它验证的是 `0015 ↔ 0016 ↔ 0017` 的数据库行为，不是生产部署或备份恢复演练。
+
+### 回滚
+
+- **尚未创建任何 `research_task`，且尚无修订产物**：停写后，先部署仍能识别旧响应的客户端，再执行 `python manage.py migrate session_db 0015_interrupt_resume --database=session`，最后恢复旧版控制面、runtime 与 worker。执行前必须由运维核对没有新任务或 `revision > 1` 的数据。
+- **已经创建 `research_task` 或修订产物**：不要直接降级数据库或让旧版代码接管。`0016` 会删除新任务所依赖的 `kind` 列，`0017` 会删除版本链，旧代码也不能理解 `stage=NULL`。保持停写，使用升级前备份做 PITR/恢复；恢复后只启动与该备份匹配的旧版服务，并核对备份时间点之后写入的处置。
+- 回滚不会恢复升级前不存在的原始运行轨迹，也不应把消息表或 Redis 副本当作完整档案。Redis/进程内 checkpoint 的兼容性与备份恢复不在本迁移测试的验证范围，回滚前应按部署环境另行处理。

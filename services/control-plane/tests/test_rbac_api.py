@@ -47,7 +47,6 @@ def create_session_row(user: UserRow, status: str = "active") -> Session:
     session = Session.create(
         tenant_id=user.tenant_id,
         user_id=user.id,
-        stage="molecule",
         title="会话",
         now=datetime.now(UTC),
     )
@@ -69,7 +68,7 @@ def test_member_sees_only_own_sessions_and_cannot_read_others() -> None:
 
     client_a = Client()
     login_client(client_a, member_a)
-    created = post_json(client_a, "/api/sessions", {"stage": "molecule", "title": "A 的会话"})
+    created = post_json(client_a, "/api/sessions", {"title": "A 的研发任务"})
     assert created.status_code == 201
     session_id = created.json()["session"]["id"]
 
@@ -139,7 +138,7 @@ def test_viewer_reads_all_tenant_sessions_but_cannot_write() -> None:
     assert [root["id"] for root in lineage.json()["roots"]] == [str(session.id)]
     assert client.get(f"/api/sessions/{other_tenant_session.id}").status_code == 404
 
-    create_denied = post_json(client, "/api/sessions", {"stage": "molecule"})
+    create_denied = post_json(client, "/api/sessions", {})
     assert create_denied.status_code == 403
     message_denied = post_json(
         client, f"/api/sessions/{session.id}/messages", {"content": "只读用户不能发消息"}
@@ -189,7 +188,7 @@ def test_admin_cannot_write_to_other_members_session_but_can_write_own() -> None
     assert entries.count() == 3
     assert all(entry.detail["reason"] == "not_session_owner" for entry in entries)
 
-    own_created = post_json(client, "/api/sessions", {"stage": "molecule"})
+    own_created = post_json(client, "/api/sessions", {})
     assert own_created.status_code == 201
     own_id = own_created.json()["session"]["id"]
     with patch("adapter.web.views.HttpAgentRuntimeGateway") as gateway:
@@ -214,7 +213,7 @@ def test_admin_can_inspect_tenant_audit_logs_and_member_is_denied() -> None:
         member_client, "/api/auth/login", {"username": "demo", "password": "demo1234"}
     )
     assert login.status_code == 200
-    session_id = post_json(member_client, "/api/sessions", {"stage": "molecule"}).json()[
+    session_id = post_json(member_client, "/api/sessions", {}).json()[
         "session"
     ]["id"]
     with patch("adapter.web.views.HttpAgentRuntimeGateway") as gateway:
@@ -292,7 +291,7 @@ def test_audit_redacts_credentials_and_business_payloads() -> None:
         REMOTE_ADDR="10.5.5.2",
     )
     assert login.status_code == 200
-    session_id = post_json(member_client, "/api/sessions", {"stage": "molecule"}).json()[
+    session_id = post_json(member_client, "/api/sessions", {}).json()[
         "session"
     ]["id"]
     recipe = "机密配方 LiPF6 1.2M 高镍三元"

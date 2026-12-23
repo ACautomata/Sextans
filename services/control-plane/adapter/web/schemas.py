@@ -21,7 +21,11 @@ class SessionSerializer(serializers.Serializer):
     id = serializers.CharField()
     tenant_id = serializers.CharField()
     user_id = serializers.CharField()
-    stage = serializers.ChoiceField(choices=["molecule", "formulation", "material"])
+    stage = serializers.ChoiceField(
+        choices=["molecule", "formulation", "material"], allow_null=True
+    )
+    kind = serializers.ChoiceField(choices=["research_task", "legacy_stage"])
+    history_completeness = serializers.ChoiceField(choices=["complete", "not_declared"])
     title = serializers.CharField(allow_null=True)
     status = serializers.ChoiceField(
         choices=["initializing", "initializing_failed", "active", "archived"]
@@ -76,6 +80,9 @@ class ArtifactSerializer(serializers.Serializer):
     status = serializers.ChoiceField(choices=["pending_review", "approved", "rejected"])
     created_at = serializers.DateTimeField()
     updated_at = serializers.DateTimeField(allow_null=True)
+    refs = serializers.ListField(child=serializers.CharField())
+    revision = serializers.IntegerField()
+    supersedes_artifact_id = serializers.CharField(allow_null=True)
 
 
 class ArtifactExportSerializer(serializers.Serializer):
@@ -128,7 +135,11 @@ class LineageNodeSerializer(serializers.Serializer):
     id = serializers.CharField()
     tenant_id = serializers.CharField()
     user_id = serializers.CharField()
-    stage = serializers.ChoiceField(choices=["molecule", "formulation", "material"])
+    stage = serializers.ChoiceField(
+        choices=["molecule", "formulation", "material"], allow_null=True
+    )
+    kind = serializers.ChoiceField(choices=["research_task", "legacy_stage"])
+    history_completeness = serializers.ChoiceField(choices=["complete", "not_declared"])
     title = serializers.CharField(allow_null=True)
     status = serializers.ChoiceField(
         choices=["initializing", "initializing_failed", "active", "archived"]

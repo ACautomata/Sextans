@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from enum import StrEnum
 from typing import Any
+from uuid import UUID
 
 from pydantic import BaseModel, Field
 
@@ -26,6 +27,8 @@ class ArtifactCreatedData(BaseModel):
     summary: str
     payload: dict[str, Any] = Field(default_factory=dict)
     refs: list[str] = Field(default_factory=list)
+    supersedes_artifact_id: UUID | None = None
+    revision: int = Field(default=1, ge=1)
     tool_call_id: str | None = None
 
 
@@ -38,6 +41,8 @@ class ArtifactCard(BaseModel):
     summary: str
     payload: dict[str, Any] = Field(default_factory=dict)
     refs: list[str] = Field(default_factory=list)
+    supersedes_artifact_id: UUID | None = None
+    revision: int = Field(default=1, ge=1)
 
 
 __all__ = ["ArtifactCard", "ArtifactCreatedData", "ArtifactType"]

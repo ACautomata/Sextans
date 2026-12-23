@@ -146,7 +146,9 @@ class EventConsumer:
         self._audit = audit or AuditRecorder(DjangoAuditRepository())
         self._tool_calls = tool_calls or RecordToolCall(DjangoSessionRepository())
         self._status = status or RecordSessionStatus(DjangoSessionRepository())
-        self._artifacts = artifacts or RecordArtifact(DjangoArtifactRepository())
+        self._artifacts = artifacts or RecordArtifact(
+            DjangoArtifactRepository(), DjangoSessionRepository()
+        )
         self._skill_activations = skill_activations or RecordSkillActivation(
             DjangoSessionRepository()
         )
@@ -155,9 +157,7 @@ class EventConsumer:
                 claim_idle_ms if claim_idle_ms is not None else settings.EVENT_CLAIM_IDLE_MS
             ),
             max_deliveries=(
-                max_deliveries
-                if max_deliveries is not None
-                else settings.EVENT_MAX_DELIVERIES
+                max_deliveries if max_deliveries is not None else settings.EVENT_MAX_DELIVERIES
             ),
             dead_letter_stream=(
                 dead_letter_stream
@@ -374,6 +374,9 @@ class EventConsumer:
             title=data.title,
             summary=data.summary,
             payload=data.payload,
+            refs=data.refs,
+            supersedes_artifact_id=data.supersedes_artifact_id,
+            revision=data.revision,
         )
         self._audit.record(
             tenant_id=tenant_id,

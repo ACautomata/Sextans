@@ -1,6 +1,6 @@
 # Sextans — 电池化工智能工作台
 
-Walking skeleton：登录 → 新建会话 → 发送消息 → SSE 流式回复 → 刷新后历史仍在。
+研发任务主会话：登录 → 新建无固定阶段的研发任务 → 连续对话与按需组合活动 → SSE 流式回复 → 刷新后消息、产物版本和历史阶段会话仍可查看。
 
 ## 快速开始
 
@@ -112,7 +112,7 @@ docker compose --profile vllm up --build
 
 - 能力以 `SKILL.md`（YAML frontmatter：`name`、`description`、`bound_tools`、`input_conventions`、`output_conventions`，正文为完整 instructions）随 `agent-runtime` 发布，位于 `services/agent-runtime/runtime_app/skills/skills/<skill_id>/SKILL.md`。`skill_id` 即目录名，不带版本号；启动时校验 `bound_tools` 均存在于 MCP 工具清单。客户部署时可通过 `SKILLS_DIR` 挂载自定义目录增删或替换能力。
 - graph 内置非 MCP 工具 `activate_skill(skill_id)` / `deactivate_skill(skill_id)`，激活/停用产生 `skill.activated` / `skill.deactivated` 事件；前端上下文面板「已启用能力」与消息流同步显示，用户可用自然语言要求助手切换能力。
-- 工具返回的 `artifact_card` 由 runtime 分配 `artifact_id` 并发出 `artifact.created` 事件，控制面消费者落 `artifact` 表（`status` 默认 `pending_review`），`refs` 指向 `Artifact.id`。前端候选分子卡片展示分子编号、名称、性质表与排序理由，支持确认、编辑、拒绝：`GET /api/sessions/{id}/artifacts`、`PATCH /api/sessions/{id}/artifacts/{artifact_id}`（`action: confirm | edit | reject`，编辑时带 `payload`），决策写入审计。
+- 工具返回的 `artifact_card` 由 runtime 分配 `artifact_id` 并发出 `artifact.created` 事件，控制面消费者落 `artifact` 表（`status` 默认 `pending_review`），`refs` 首项指向当前 `Artifact.id`，其余项保留工具返回的依据；`revision` 与 `supersedes_artifact_id` 形成版本链。前端候选分子卡片展示分子编号、名称、性质表与排序理由，支持确认、编辑、拒绝：`GET /api/sessions/{id}/artifacts`、`PATCH /api/sessions/{id}/artifacts/{artifact_id}`（`action: confirm | edit | reject`，编辑时带 `payload`），编辑创建新的待确认版本，不覆盖旧版本，决策写入审计。
 - 开发默认 `FAKE_LLM_SCRIPT=molecule_demo`：脚本化假模型调用 `rank_candidates`，消息流中出现候选分子产物卡片，可在卡片上确认、编辑或拒绝；`FAKE_LLM_SCRIPT=formulation_demo` 演示配方筛查并产出候选配方卡片。
 
 ## 知识库（MCP 服务）
@@ -132,16 +132,13 @@ docker compose --profile vllm up --build
 - 契约与 JSON Schema 快照在 `packages/contracts`（`uv run python scripts/export_schemas.py` 更新快照）。检索黄金集测试位于 `services/mcp/knowledge/tests/test_golden_set.py`（`fixtures/golden/`）。
 - 演示：设置 `FAKE_LLM_SCRIPT=knowledge_demo`（脚本化假模型调用 `search_knowledge`），导入文档后消息流查询记录显示「文献依据」。
 
-## 交接与会话脉络
+## 研发任务与历史阶段会话
 
-阶段之间通过显式交接连接：分子筛查 → 配方筛查 → 实验材料编写（实验材料编写无交接，最大层级 3）。
+新研发任务只有一个持续主会话，`POST /api/sessions` 不传 `stage`；响应以 `kind=research_task`、`stage=null` 明确标识。文献、分子、配方和实验材料是可自由组合的活动与产物类型，不是会话边界。用户可按新约束继续修订计划，工具仍受能力白名单、人工确认和取消规则约束。
 
-- **草稿**：`POST /api/sessions/{id}/handoff/drafts`（body：`instruction` 可选）→ 控制面调用 `agent-runtime` 内部接口 `POST /internal/sessions/{id}/handoff-draft`（scope `runtime:handoff_draft`）→ runtime 在同一 thread 上运行专用 `handoff_draft` 节点，读取当前会话状态，由 LLM 结构化输出交接文档草稿（任务说明、类型化 payload、引用产物、建议启用能力、脱敏说明），不写入对话消息 → 控制面保存为 `draft`。
-- **类型化 payload**：分子筛查→配方筛查 `{ candidates: [{ molecule_id, smiles, name, properties, rank, rationale }], criteria, evidence_refs[] }`；配方筛查→实验材料编写 `{ formulation: { components: [{ name, role, ratio }], process_params }, validation_report, evidence_refs[] }`（契约见 `packages/contracts/src/sextans_contracts/handoff.py`）。
-- **预览与确认**：前端弹窗展示目标阶段、引用产物、建议启用能力与下游会话摘要；任务说明可编辑、payload 条目可勾选/取消，用户编辑为准。`POST /api/sessions/{id}/handoffs/{handoff_id}/confirm` 需带 `Idempotency-Key`，在单个数据库事务内写入 `HandoffDocument(confirmed)`、下游 `Session(parent_session_id, handoff_id, depth=parent.depth+1, stage=下一阶段, status=initializing)` 与 `OutboxEvent`；重复提交返回同一会话；失败回滚且草稿保留。
-- **投递与初始化**：`control-plane-outbox-relay`（`python manage.py relay_outbox`）轮询 `outbox_event` 并发布到 Redis Streams `handoff:events`；`agent-runtime` 消费事件（按 event_id 幂等），以交接文档为初始 state 新建 thread（预置 `suggested_skills`）并自动运行第一轮。初始化失败时 runtime 发出 `session.status=initializing_failed`，下游会话标记 `initializing_failed`，前端可调用 `POST /api/sessions/{id}/handoff/retry` 重试且不丢交接文档。
-- **上下文边界**：下游会话只看到交接文档（任务说明 + payload + 建议启用能力），可通过 `GET /api/sessions/{id}/handoff-context` 与 `GET /api/sessions/{id}/referenced-artifacts/{artifact_id}` 按 `artifact_refs` 只读访问上游产物，看不到上游聊天记录；未列入 `artifact_refs` 的上游内容不可见。上游会话交接后只读（写请求返回 409），仍可再次交接产生分叉；确认后的交接文档不可修改。
-- **会话脉络**：`GET /api/sessions/lineage` 使用递归 CTE 返回嵌套树（含分叉、归档与只读标记）；前端左侧会话脉络树展示上级/下游会话、分叉与归档，右侧上下文面板展示交接记录。
+显式传入 `stage` 的创建请求会返回 `400 INVALID_INPUT`；研发任务的交接草稿/确认请求返回 `409 CONFLICT`，不创建下游会话。历史阶段会话以 `kind=legacy_stage` 标识，保留原 ID、阶段、消息、产物、父子关系、分叉及已确认交接文档；可读取会话脉络、`GET /api/sessions/{id}/handoffs`、`GET /api/sessions/{id}/handoff-context` 和按引用访问的产物，但消息、产物、归档、停止、审核、交接与初始化重试等写入均返回 `409 CONFLICT`。迟到运行事件也不能改写历史记录。
+
+历史消息表与 SSE 副本不宣称是完整原始执行档案。`history_completeness=not_declared` 表示本次未声明全量轨迹完整性；完整原始归档由 ADR-0009 的后续切片负责。升级与回滚步骤见 [`deploy/README.md`](deploy/README.md#统一研发任务升级与回滚)。
 
 ## 评测与 CI 分层
 
@@ -196,7 +193,7 @@ uv run sextans-evals publish --report-dir evals/reports --tag evals-20261219
 
 ### Playwright E2E
 
-E2E 位于 `apps/web/e2e/`，使用 `apps/web/e2e/mock-api.mjs` 模拟控制面 API 与 SSE 流（无需数据库/Redis/runtime/MCP），覆盖关键路径：登录 → 发送消息流式回复 → 工具调用展示 → 自动审核升级 → 人工确认恢复 → 交接说明/预览/确认 → 跳转下游会话 → 下游只读访问上级产物、上级会话只读；完整套件另含拒绝路径、编辑参数、产物确认、审核模式切换、下游初始化失败重试、退出登录。
+E2E 位于 `apps/web/e2e/`，使用 `apps/web/e2e/mock-api.mjs` 模拟控制面 API 与 SSE 流（无需数据库/Redis/runtime/MCP），覆盖关键路径：登录 → 发送消息流式回复 → 工具调用展示 → 自动审核升级 → 人工确认恢复 → 同一研发任务继续输入 → 历史交接与引用产物只读浏览；完整套件另含拒绝路径、编辑参数、产物确认、审核模式切换、历史初始化失败无重试写入入口、退出登录。
 
 ```bash
 pnpm --filter @sextans/web e2e:install   # 首次安装 Chromium

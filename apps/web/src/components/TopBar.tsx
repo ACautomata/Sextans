@@ -1,5 +1,5 @@
 import type { Session, User } from "@sextans/api-client";
-import { canHandoff, handoffTargetLabel, isSessionReadOnly, stageLabel } from "../domain";
+import { canHandoff, handoffTargetLabel, isSessionReadOnly, sessionKindLabel, stageLabel } from "../domain";
 
 function handoffBlockReason(session: Session | null): string {
   if (!session) return "请先选择会话";
@@ -18,6 +18,8 @@ export function HandoffButton({
 }) {
   const allowed = canHandoff(session);
   const target = handoffTargetLabel(session);
+  if (session?.kind === "research_task") return null;
+  if (session?.kind === "legacy_stage") return null;
   if (!allowed || !target) {
     return (
       <button type="button" className="btn handoff-btn" disabled title={handoffBlockReason(session)}>
@@ -59,7 +61,11 @@ export function TopBar({
       </span>
       <div className="topbar-center">
         <span className="stage-badge" data-stage={session?.stage ?? "none"}>
-          {session ? stageLabel(session.stage) : "未选择会话"}
+          {session
+            ? session.kind === "research_task"
+              ? sessionKindLabel(session)
+              : `${sessionKindLabel(session)} · ${stageLabel(session.stage)}`
+            : "未选择会话"}
         </span>
         <h1 className="topbar-title">{session?.title ?? "新会话"}</h1>
       </div>

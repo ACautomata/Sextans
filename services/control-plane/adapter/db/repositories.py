@@ -168,6 +168,7 @@ class DjangoSessionRepository:
             tenant_id=row.tenant_id,
             user_id=row.user_id,
             stage=row.stage,
+            kind=row.kind,
             title=row.title,
             status=row.status,
             depth=row.depth,
@@ -181,7 +182,7 @@ class DjangoSessionRepository:
             active_run_id=row.active_run_id,
             last_event_id=row.last_event_id,
             run_claimed_at=row.run_claimed_at,
-            read_only=read_only,
+            read_only=read_only or row.kind == "legacy_stage",
         )
 
     @staticmethod
@@ -241,6 +242,7 @@ class DjangoSessionRepository:
             tenant_id=session.tenant_id,
             user_id=session.user_id,
             stage=session.stage,
+            kind=session.kind,
             title=session.title,
             parent_session_id=session.parent_session_id,
             handoff_id=session.handoff_id,

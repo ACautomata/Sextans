@@ -12,7 +12,9 @@ export interface Session {
   id: string;
   tenant_id: string;
   user_id: string;
-  stage: "molecule" | "formulation" | "material";
+  kind: "research_task" | "legacy_stage";
+  stage: "molecule" | "formulation" | "material" | null;
+  history_completeness?: "complete" | "not_declared";
   title: string | null;
   status: "initializing" | "initializing_failed" | "active" | "archived";
   review_mode?: "auto" | "manual";
@@ -87,6 +89,9 @@ export interface Artifact {
   status: ArtifactStatus;
   created_at: string;
   updated_at?: string | null;
+  refs?: string[];
+  revision?: number;
+  supersedes_artifact_id?: string | null;
 }
 
 export interface HandoffDocument {
