@@ -9,6 +9,7 @@ ToolFn = Callable[[dict[str, Any]], Any]
 
 DEMO_SCRIPTS = (
     "review_demo",
+    "async_demo",
     "compound_demo",
     "molecule_demo",
     "knowledge_demo",
@@ -22,6 +23,7 @@ class DemoScript:
 
     TURN_BUILDERS = {
         "review_demo": "review_turns",
+        "async_demo": "async_turns",
         "compound_demo": "compound_turns",
         "molecule_demo": "molecule_turns",
         "knowledge_demo": "knowledge_turns",
@@ -42,6 +44,22 @@ class DemoScript:
         if script == "review_demo":
             return {"compute_properties": cls.compute_properties}
         return {}
+
+    @staticmethod
+    def async_turns() -> list[AIMessage]:
+        return [
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "compute_properties",
+                        "args": {"smiles": ["CCO"]},
+                        "id": "call-async-demo",
+                    }
+                ],
+            ),
+            AIMessage(content="确定性异步核验已完成，计算结果为 42。"),
+        ]
 
     @staticmethod
     def compute_properties(args: dict[str, Any]) -> dict[str, Any]:

@@ -107,9 +107,7 @@ class ProxySSLConfig:
         header, separator, expected = raw.partition(":")
         name = header.strip().upper().replace("-", "_")
         if not separator or not name or not expected.strip():
-            raise RuntimeError(
-                "SECURE_PROXY_SSL_HEADER must be in the form 'Header-Name:value'"
-            )
+            raise RuntimeError("SECURE_PROXY_SSL_HEADER must be in the form 'Header-Name:value'")
         if not name.startswith("HTTP_"):
             name = f"HTTP_{name}"
         return (name, expected.strip())
@@ -153,9 +151,7 @@ class TrustedProxyConfig:
             try:
                 networks.append(ipaddress.ip_network(cidr, strict=False))
             except ValueError as error:
-                raise RuntimeError(
-                    f"{self.ENV_VAR} contains an invalid network: {cidr}"
-                ) from error
+                raise RuntimeError(f"{self.ENV_VAR} contains an invalid network: {cidr}") from error
         self._networks = tuple(networks)
 
     @classmethod
@@ -183,8 +179,7 @@ class TrustedProxyConfig:
         except ValueError:
             return False
         return any(
-            network.version == address.version and address in network
-            for network in self._networks
+            network.version == address.version and address in network for network in self._networks
         )
 
     def resolve_client_ip(
@@ -221,9 +216,7 @@ class TrustedProxyConfig:
 TRUSTED_PROXY_CONFIG = TrustedProxyConfig.from_env(os.environ)
 TRUSTED_PROXY_CIDRS = TRUSTED_PROXY_CONFIG.cidrs
 CSRF_COOKIE_SAMESITE = "Lax"
-CSRF_TRUSTED_ORIGINS = [
-    o for o in os.environ.get("CSRF_TRUSTED_ORIGINS", "").split(",") if o
-]
+CSRF_TRUSTED_ORIGINS = [o for o in os.environ.get("CSRF_TRUSTED_ORIGINS", "").split(",") if o]
 
 REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": ["adapter.web.auth.DomainSessionAuthentication"],
@@ -259,6 +252,14 @@ CELERY_BEAT_SCHEDULE = {
         "task": "adapter.tasks.purge_audit_logs",
         "schedule": 86400.0,
     },
+    "relay-task-events-periodic": {
+        "task": "adapter.tasks.relay_task_events_once",
+        "schedule": 1.0,
+    },
+    "dispatch-research-task-events-periodic": {
+        "task": "adapter.tasks.dispatch_research_task_events_once",
+        "schedule": 1.0,
+    },
     "relay-outbox-periodic": {
         "task": "adapter.tasks.relay_outbox_once",
         "schedule": 60.0,
@@ -290,9 +291,7 @@ class RateLimitConfig:
             return default
         parts = [part.strip() for part in raw.split(",")]
         if len(parts) != 2:
-            raise RuntimeError(
-                f"{name} must be in the form 'limit,window_seconds' (e.g. 60,60)"
-            )
+            raise RuntimeError(f"{name} must be in the form 'limit,window_seconds' (e.g. 60,60)")
         try:
             limit = int(parts[0])
             window_seconds = int(parts[1])

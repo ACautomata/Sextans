@@ -42,3 +42,47 @@ class EventReceiptFactory:
             type=source.type,
             payload=source.payload,
         )
+
+
+@dataclass(frozen=True)
+class DispatchDecision:
+    run_id: str
+    request: Any | None = None
+
+
+@dataclass(frozen=True)
+class DispatchResult:
+    run_id: str | None
+    started: bool
+    queued: int
+
+
+class MainRunPolicy:
+    """One task owns one active main run; waiting does not hold a run lease."""
+
+    PRIORITY = (
+        "run.cancel_requested",
+        "interrupt.rejected",
+        "interrupt.confirmed",
+        "mcp.operation.completed",
+        "mcp.operation.failed",
+        "user.message.received",
+    )
+
+    @classmethod
+    def can_start(cls, run_state: str) -> bool:
+        return run_state in {"idle", "waiting", "cancelled"}
+
+    @classmethod
+    def priority(cls, event_type: str) -> int:
+        try:
+            return cls.PRIORITY.index(event_type)
+        except ValueError:
+            return len(cls.PRIORITY)
+
+    @classmethod
+    def matching_wait(cls, pending: list[dict[str, Any]], event: EventEnvelope) -> bool:
+        if event.type not in {"mcp.operation.completed", "mcp.operation.failed"}:
+            return False
+        operation_id = event.payload.get("operation_id")
+        return any(item.get("operation_id") == operation_id for item in pending)

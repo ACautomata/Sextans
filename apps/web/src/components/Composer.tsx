@@ -8,6 +8,8 @@ export function Composer({
   sending = false,
   running = false,
   interrupted = false,
+  waiting = false,
+  busy = false,
   stopping = false,
 }: {
   value: string;
@@ -19,18 +21,31 @@ export function Composer({
   sending?: boolean;
   running?: boolean;
   interrupted?: boolean;
+  waiting?: boolean;
+  busy?: boolean;
   stopping?: boolean;
 }) {
-  const locked = disabled || running || interrupted;
+  const mailboxInput = busy || waiting;
+  const locked = disabled || ((running || interrupted) && !mailboxInput);
   const placeholder = disabled
     ? readOnlyReason
     : interrupted
       ? "等待您确认后继续…"
+      : mailboxInput
+        ? "助手正在处理…"
+      : waiting
+        ? "等待异步结果 · 可继续补充要求"
+        : busy
+          ? "助手处理中 · 可继续补充要求"
       : running
         ? "助手正在处理…"
         : "描述你的研发目标…";
   const hint = interrupted
     ? "等待您确认 · 请先处理上方确认事项"
+    : waiting
+      ? "等待异步操作 · 新输入将在恢复后处理"
+      : busy
+        ? "助手忙碌 · 新输入将进入任务信箱"
     : running
       ? "助手处理中 · 可随时停止"
       : "自动运行中 · 仅在需要时请您确认";

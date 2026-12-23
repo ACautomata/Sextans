@@ -17,6 +17,19 @@ class UserSerializer(serializers.Serializer):
     role = serializers.ChoiceField(choices=["admin", "member", "viewer"])
 
 
+class ResearchTaskEventRequestSerializer(serializers.Serializer):
+    schema_version = serializers.CharField()
+    event_id = serializers.CharField()
+    research_task_id = serializers.UUIDField()
+    actor = serializers.DictField()
+    sequence = serializers.IntegerField(required=False, min_value=1)
+    causal_id = serializers.CharField(required=False, allow_null=True)
+    correlation_id = serializers.CharField()
+    occurred_at = serializers.DateTimeField()
+    type = serializers.CharField()
+    payload = serializers.DictField()
+
+
 class SessionSerializer(serializers.Serializer):
     id = serializers.CharField()
     tenant_id = serializers.CharField()
@@ -31,7 +44,9 @@ class SessionSerializer(serializers.Serializer):
         choices=["initializing", "initializing_failed", "active", "archived"]
     )
     review_mode = serializers.ChoiceField(choices=["auto", "manual"])
-    run_state = serializers.ChoiceField(choices=["idle", "running", "interrupted"])
+    run_state = serializers.ChoiceField(
+        choices=["idle", "running", "interrupted", "waiting", "cancelled"]
+    )
     active_run_id = serializers.CharField(allow_null=True)
     last_event_id = serializers.CharField(allow_null=True)
     depth = serializers.IntegerField()
@@ -234,9 +249,7 @@ class HealthSerializer(serializers.Serializer):
 
 
 class CreateSessionRequestSerializer(serializers.Serializer):
-    stage = serializers.ChoiceField(
-        choices=["molecule", "formulation", "material"], required=False
-    )
+    stage = serializers.ChoiceField(choices=["molecule", "formulation", "material"], required=False)
     title = serializers.CharField(required=False, allow_null=True)
 
 
@@ -269,9 +282,5 @@ class HandoffDraftRequestSerializer(serializers.Serializer):
 class HandoffConfirmRequestSerializer(serializers.Serializer):
     prompt = serializers.CharField(required=False)
     payload = serializers.DictField(required=False)
-    artifact_refs = serializers.ListField(
-        child=serializers.CharField(), required=False
-    )
-    suggested_skills = serializers.ListField(
-        child=serializers.CharField(), required=False
-    )
+    artifact_refs = serializers.ListField(child=serializers.CharField(), required=False)
+    suggested_skills = serializers.ListField(child=serializers.CharField(), required=False)

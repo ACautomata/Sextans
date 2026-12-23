@@ -20,6 +20,7 @@ from sextans_contracts import (
     ArtifactCreatedData,
     InterruptAction,
     InterruptResolvedData,
+    OperationAcceptedData,
     ReviewDecision,
     ReviewDecisionData,
     ReviewMode,
@@ -34,6 +35,12 @@ from runtime_app.context import ContextBudget, ContextWindow
 from runtime_app.events import EventWriter, NullEventWriter
 from runtime_app.gate.model import GateReviewItem, PendingGate
 from runtime_app.metrics import RuntimeMetrics
+from runtime_app.operations import (
+    NullOperationStore,
+    Operation,
+    OperationStore,
+    OperationStoreGateway,
+)
 from runtime_app.review.model import ReviewContext, ReviewRequest
 from runtime_app.review.policy import ReviewPolicy
 from runtime_app.review.rules import DeterministicReviewRules
@@ -61,8 +68,10 @@ class AgentState(TypedDict, total=False):
     pending_gate: dict[str, Any] | None
     tool_call_times: list[str]
     request_id: str
+    run_id: str
     role: str
     handoff_context: dict[str, Any] | None
+    pending_waits: list[dict[str, Any]]
 
 
 ToolFn = Callable[[dict[str, Any]], Any]
@@ -86,9 +95,7 @@ class SessionEventEmitter:
     def __init__(self, events: EventWriter) -> None:
         self._events = events
 
-    async def emit(
-        self, state: AgentState, event_type: SSEEventType, data: dict[str, Any]
-    ) -> None:
+    async def emit(self, state: AgentState, event_type: SSEEventType, data: dict[str, Any]) -> None:
         session_id = state.get("session_id")
         if not session_id:
             return
@@ -113,9 +120,7 @@ class PromptComposer:
     def tool_schemas(self) -> list[dict[str, Any]]:
         return [*self._catalog.tool_schemas(), *self._skill_tools.tool_schemas()]
 
-    def window_for(
-        self, state: AgentState, schemas: list[dict[str, Any]]
-    ) -> ContextWindow:
+    def window_for(self, state: AgentState, schemas: list[dict[str, Any]]) -> ContextWindow:
         extra_tokens = self._context.estimate_text(
             json.dumps(schemas, ensure_ascii=False, default=str)
         )
@@ -155,9 +160,7 @@ class ReviewCoordinator:
         self._emitter = emitter
 
     def _review_context(self, state: AgentState, now: datetime) -> ReviewContext:
-        recent = tuple(
-            datetime.fromisoformat(stamp) for stamp in state.get("tool_call_times", [])
-        )
+        recent = tuple(datetime.fromisoformat(stamp) for stamp in state.get("tool_call_times", []))
         return ReviewContext(
             tenant_id=str(state.get("tenant_id", "")),
             user_id=str(state.get("user_id", "")),
@@ -261,9 +264,7 @@ class ReviewCoordinator:
             updates["pending_gate"] = None
         return updates
 
-    async def resolve_gate(
-        self, state: AgentState, response: Any
-    ) -> dict[str, Any]:
+    async def resolve_gate(self, state: AgentState, response: Any) -> dict[str, Any]:
         gate = state["pending_gate"] or {}
         action = response.get("action") if isinstance(response, dict) else None
         args_override = response.get("args") if isinstance(response, dict) else None
@@ -274,9 +275,7 @@ class ReviewCoordinator:
         for decision in decisions:
             if decision["decision"] != ReviewDecision.ESCALATE.value:
                 continue
-            self._apply_gate_response(
-                decision, action, args_override, edits or {}, context
-            )
+            self._apply_gate_response(decision, action, args_override, edits or {}, context)
         resolved = [
             ReviewDecisionData(
                 tenant_id=str(state.get("tenant_id", "")),
@@ -329,9 +328,7 @@ class ReviewCoordinator:
             decision["code"] = "USER_REJECTED"
             return
         if action == InterruptAction.EDIT.value:
-            new_args = (
-                edits.get(decision["tool_call_id"]) or args_override or decision["args"]
-            )
+            new_args = edits.get(decision["tool_call_id"]) or args_override or decision["args"]
             decision["args"] = dict(new_args)
             evaluation = self._policy.evaluate_rules(
                 ReviewRequest(
@@ -371,6 +368,7 @@ class ToolExecutor:
         artifacts: ArtifactPublisher,
         tool_timeout_seconds: float,
         emitter: SessionEventEmitter,
+        operations: OperationStore,
     ) -> None:
         self._registry = registry
         self._skill_tools = skill_tools
@@ -378,16 +376,25 @@ class ToolExecutor:
         self._artifacts = artifacts
         self._tool_timeout_seconds = tool_timeout_seconds
         self._emitter = emitter
+        self._operations = operations
 
     async def execute(self, state: AgentState) -> dict[str, Any]:
         decisions = (state.get("pending_review") or {}).get("decisions", [])
+        state = dict(state)
+        recovered = await self._recover_terminal_results(decisions)
         results: list[ToolMessage | None] = [None] * len(decisions)
         active_skills = list(state.get("active_skills", []))
         artifacts = list(state.get("artifacts", []))
         pending: list[tuple[int, dict[str, Any]]] = []
+        waits: list[dict[str, Any]] = []
         for index, decision in enumerate(decisions):
             if decision["decision"] != ReviewDecision.ALLOW.value:
                 results[index] = self._denied_tool_message(decision)
+                continue
+            if decision["tool_call_id"] in recovered:
+                execution = recovered[decision["tool_call_id"]]
+                await self._emit_tool_completed(state, decision, execution)
+                results[index] = self._tool_message(decision, execution.payload)
                 continue
             if self._skill_tools.handles(decision["tool_name"]):
                 outcome = self._skill_tools.execute(
@@ -413,6 +420,28 @@ class ToolExecutor:
                 *(self._run_tool(state, decision) for _index, decision in pending)
             )
             for (index, decision), execution in zip(pending, executions, strict=True):
+                if self._is_operation_accepted(execution):
+                    operation = await self._accept_operation(state, decision, execution.payload)
+                    if not operation.terminal:
+                        waits.append(
+                            {
+                                "operation_id": operation.operation_id,
+                                "tool_call_id": operation.tool_call_id,
+                                "tool_name": operation.tool_name,
+                                "correlation_id": operation.correlation_id,
+                            }
+                        )
+                        continue
+                    execution = ToolExecution(
+                        status=(
+                            ToolCallStatus.SUCCESS
+                            if operation.status == "completed"
+                            else ToolCallStatus.ERROR
+                        ),
+                        payload=operation.output or {"ok": False, "error": operation.error},
+                        error=operation.error,
+                        duration_ms=execution.duration_ms,
+                    )
                 await self._emit_tool_completed(state, decision, execution)
                 results[index] = self._tool_message(decision, execution.payload)
                 if execution.artifact_id is not None:
@@ -422,7 +451,69 @@ class ToolExecutor:
             "pending_review": None,
             "active_skills": active_skills,
             "artifacts": artifacts,
+            "pending_waits": waits,
         }
+
+    async def _recover_terminal_results(
+        self, decisions: list[dict[str, Any]]
+    ) -> dict[str, ToolExecution]:
+        method = getattr(self._operations, "get_by_tool_call_async", None)
+        if method is None:
+            return {}
+        recovered: dict[str, ToolExecution] = {}
+        for decision in decisions:
+            operation = await method(decision["tool_call_id"])
+            if operation is None or not operation.terminal:
+                continue
+            recovered[decision["tool_call_id"]] = ToolExecution(
+                status=(
+                    ToolCallStatus.SUCCESS
+                    if operation.status == "completed"
+                    else ToolCallStatus.ERROR
+                ),
+                payload=operation.output or {"ok": False, "error": operation.error},
+                error=operation.error,
+                duration_ms=0,
+            )
+        return recovered
+
+    @staticmethod
+    def _is_operation_accepted(execution: ToolExecution) -> bool:
+        return (
+            execution.status == ToolCallStatus.SUCCESS
+            and isinstance(execution.payload, dict)
+            and execution.payload.get("pending") is True
+            and isinstance(execution.payload.get("operation_id"), str)
+        )
+
+    async def _accept_operation(
+        self, state: AgentState, decision: dict[str, Any], payload: dict[str, Any]
+    ) -> Operation:
+        operation = await self._operations.start(
+            Operation(
+                operation_id=payload["operation_id"],
+                session_id=UUID(str(state["session_id"])),
+                tool_call_id=decision["tool_call_id"],
+                tool_name=decision["tool_name"],
+                correlation_id=str(payload.get("correlation_id") or decision["tool_call_id"]),
+                idempotency_key=str(payload.get("idempotency_key") or decision["tool_call_id"]),
+                status="pending",
+                run_id=str(state.get("run_id", "")),
+            )
+        )
+        await self._emitter.emit(
+            state,
+            SSEEventType.OPERATION_STARTED,
+            OperationAcceptedData(
+                run_id=str(state.get("run_id", "")),
+                tenant_id=str(state.get("tenant_id", "")),
+                operation_id=operation.operation_id,
+                tool_call_id=operation.tool_call_id,
+                tool_name=operation.tool_name,
+                correlation_id=operation.correlation_id,
+            ).model_dump(mode="json"),
+        )
+        return operation
 
     def _denied_tool_message(self, decision: dict[str, Any]) -> ToolMessage:
         payload = {
@@ -445,16 +536,12 @@ class ToolExecutor:
 
     def _tool_message(self, decision: dict[str, Any], payload: Any) -> ToolMessage:
         return ToolMessage(
-            content=self._prompts.truncate_tool_output(
-                payload, tool=decision["tool_name"]
-            ),
+            content=self._prompts.truncate_tool_output(payload, tool=decision["tool_name"]),
             tool_call_id=decision["tool_call_id"],
             name=decision["tool_name"],
         )
 
-    async def _emit_tool_started(
-        self, state: AgentState, decision: dict[str, Any]
-    ) -> None:
+    async def _emit_tool_started(self, state: AgentState, decision: dict[str, Any]) -> None:
         await self._emitter.emit(
             state,
             SSEEventType.TOOL_CALL_STARTED,
@@ -473,9 +560,7 @@ class ToolExecutor:
             return fn.timeout_seconds
         return self._tool_timeout_seconds
 
-    async def _run_tool(
-        self, state: AgentState, decision: dict[str, Any]
-    ) -> ToolExecution:
+    async def _run_tool(self, state: AgentState, decision: dict[str, Any]) -> ToolExecution:
         started = time.monotonic()
         status = ToolCallStatus.SUCCESS
         error: dict[str, Any] | None = None
@@ -611,6 +696,7 @@ class ReActGraph:
         events: EventWriter | None = None,
         tool_timeout_seconds: float = 10.0,
         context_budget: ContextBudget | None = None,
+        operations: OperationStore | None = None,
     ) -> None:
         self._llm = llm
         self._checkpointer = checkpointer
@@ -618,6 +704,7 @@ class ReActGraph:
         resolved_catalog = catalog or ToolCatalog.default()
         skill_tools = SkillActivationTools(resolved_skills)
         emitter = SessionEventEmitter(events or NullEventWriter())
+        self._operation_store = operations or NullOperationStore()
         self._prompts = PromptComposer(
             resolved_skills,
             resolved_catalog,
@@ -631,13 +718,12 @@ class ReActGraph:
             ArtifactPublisher(),
             tool_timeout_seconds,
             emitter,
+            OperationStoreGateway(self._operation_store),
         )
         resolved_policy = policy or ReviewPolicy(
             DeterministicReviewRules.default(resolved_skills, resolved_catalog)
         )
-        self._review = ReviewCoordinator(
-            resolved_policy, resolved_catalog, skill_tools, emitter
-        )
+        self._review = ReviewCoordinator(resolved_policy, resolved_catalog, skill_tools, emitter)
 
     async def _agent_node(self, state: AgentState) -> dict[str, Any]:
         schemas = self._prompts.tool_schemas()
@@ -659,6 +745,10 @@ class ReActGraph:
 
     async def _tools_node(self, state: AgentState) -> dict[str, Any]:
         return await self._tools.execute(state)
+
+    @staticmethod
+    def _route_after_tools(state: AgentState) -> str:
+        return END if state.get("pending_waits") else "agent"
 
     @staticmethod
     def _route_after_agent(state: AgentState) -> str:
@@ -688,8 +778,6 @@ class ReActGraph:
             self._route_after_review,
             {"human_gate": "human_gate", "tools": "tools"},
         )
-        graph.add_conditional_edges(
-            "human_gate", self._route_after_gate, {"tools": "tools"}
-        )
-        graph.add_edge("tools", "agent")
+        graph.add_conditional_edges("human_gate", self._route_after_gate, {"tools": "tools"})
+        graph.add_conditional_edges("tools", self._route_after_tools, {"agent": "agent", END: END})
         return graph.compile(checkpointer=self._checkpointer)

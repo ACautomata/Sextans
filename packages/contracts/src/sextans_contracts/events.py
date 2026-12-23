@@ -29,4 +29,71 @@ class EventEnvelope(BaseModel):
     payload: dict[str, Any] = Field(default_factory=dict)
 
 
-__all__ = ["EventActor", "EventEnvelope"]
+class OperationCompletionRequest(BaseModel):
+    operation_id: str
+    tool_call_id: str
+    tool_name: str
+    correlation_id: str
+    event_id: str
+    status: Literal["completed", "failed"]
+    output: dict[str, Any] | None = None
+    error: dict[str, Any] | None = None
+
+
+class OperationAcceptedData(BaseModel):
+    run_id: str
+    tenant_id: str
+    operation_id: str
+    tool_call_id: str
+    tool_name: str
+    correlation_id: str
+
+
+class OperationCompletedData(BaseModel):
+    run_id: str
+    tenant_id: str
+    operation_id: str
+    tool_call_id: str
+    tool_name: str
+    correlation_id: str
+    status: Literal["completed", "failed", "cancelled"]
+    output: dict[str, Any] | None = None
+    error: dict[str, Any] | None = None
+
+
+class OperationWaitingData(BaseModel):
+    run_id: str
+    tenant_id: str
+    operation_ids: list[str]
+
+
+class OperationWakeup(BaseModel):
+    run_id: str = ""
+    event_id: str
+    operation_id: str
+    tool_call_id: str
+    tool_name: str
+    correlation_id: str
+    status: Literal["completed", "failed", "cancelled"]
+    output: dict[str, Any] | None = None
+    error: dict[str, Any] | None = None
+
+
+__all__ = [
+    "EventActor",
+    "EventEnvelope",
+    "EventReceipt",
+    "OperationAcceptedData",
+    "OperationCompletedData",
+    "OperationWaitingData",
+    "OperationWakeup",
+    "OperationCompletionRequest",
+]
+
+
+class EventReceipt(BaseModel):
+    """Durable identity returned when an external event enters the Inbox."""
+
+    event_id: str
+    research_task_id: UUID
+    sequence: int = Field(ge=1)

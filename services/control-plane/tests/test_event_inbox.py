@@ -4,12 +4,10 @@ from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
+from adapter.db.event_repository import DjangoEventRepository
+from adapter.db.session.models import Session as SessionRow
 from application.events.model import EventInput
 from application.events.use_case import ReceiveEvent
-
-from adapter.db.event_repository import DjangoEventRepository
-from adapter.db.repositories import DjangoSessionRepository
-from adapter.db.session.models import Session as SessionRow
 
 
 @pytest.mark.django_db(databases=["default", "session"])

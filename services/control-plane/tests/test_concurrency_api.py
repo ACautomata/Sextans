@@ -91,9 +91,7 @@ def test_second_message_while_running_returns_409_and_detail_shows_running() -> 
 
     with patch("adapter.web.views.HttpAgentRuntimeGateway") as gateway:
         gateway.return_value.start_run.return_value = "run-1"
-        first = post_json(
-            client, "/api/sessions", {}
-        )
+        first = post_json(client, "/api/sessions", {})
         session_id = first.json()["session"]["id"]
         sent = post_json(client, f"/api/sessions/{session_id}/messages", {"content": "第一条"})
         assert sent.status_code == 202
@@ -389,13 +387,10 @@ def test_consumer_interrupt_requested_status_marks_session_interrupted() -> None
             ).model_dump_json()
         },
     )
-    consumer = EventConsumer(
-        group="test-group", client=redis, audit=FakeAudit(), claim_idle_ms=0
-    )
+    consumer = EventConsumer(group="test-group", client=redis, audit=FakeAudit(), claim_idle_ms=0)
     assert consumer.poll_once(block_ms=0) == 1
     session_row = SessionRow.objects.using("session").get(id=session.id)
     assert session_row.run_state == "interrupted"
-
 
 
 @pytest.mark.django_db(databases=["default", "session"])
@@ -438,9 +433,7 @@ def test_consumer_ignores_redelivered_status_and_error_from_old_run() -> None:
             ).model_dump_json()
         },
     )
-    consumer = EventConsumer(
-        group="test-group", client=redis, audit=FakeAudit(), claim_idle_ms=0
-    )
+    consumer = EventConsumer(group="test-group", client=redis, audit=FakeAudit(), claim_idle_ms=0)
     assert consumer.poll_once(block_ms=0) == 2
 
     session_row = SessionRow.objects.using("session").get(id=session.id)
@@ -463,6 +456,7 @@ def test_consumer_ignores_redelivered_status_and_error_from_old_run() -> None:
     session_row.refresh_from_db(using="session")
     assert session_row.run_state == "idle"
     assert session_row.active_run_id is None
+
 
 def test_runtime_gateway_cancel_sends_scope_and_maps_errors() -> None:
     captured: dict = {}
@@ -551,23 +545,17 @@ def test_length_limits_follow_settings() -> None:
     client = Client()
     login_client(client, member)
 
-    too_long_title = post_json(
-        client, "/api/sessions", {"title": "123456"}
-    )
+    too_long_title = post_json(client, "/api/sessions", {"title": "123456"})
     assert too_long_title.status_code == 400
     assert too_long_title.json()["code"] == "INVALID_INPUT"
 
-    created = post_json(
-        client, "/api/sessions", {"title": "12345"}
-    )
+    created = post_json(client, "/api/sessions", {"title": "12345"})
     assert created.status_code == 201
     session_id = created.json()["session"]["id"]
 
     with patch("adapter.web.views.HttpAgentRuntimeGateway") as gateway:
         gateway.return_value.start_run.return_value = "run-1"
-        too_long = post_json(
-            client, f"/api/sessions/{session_id}/messages", {"content": "123456"}
-        )
+        too_long = post_json(client, f"/api/sessions/{session_id}/messages", {"content": "123456"})
         assert too_long.status_code == 400
         assert too_long.json()["code"] == "INVALID_INPUT"
 
@@ -578,9 +566,7 @@ def test_length_limits_follow_settings() -> None:
         )
         assert blocks_too_long.status_code == 400
 
-        accepted = post_json(
-            client, f"/api/sessions/{session_id}/messages", {"content": "12345"}
-        )
+        accepted = post_json(client, f"/api/sessions/{session_id}/messages", {"content": "12345"})
         assert accepted.status_code == 202
         assert gateway.return_value.start_run.call_count == 1
 
@@ -979,9 +965,7 @@ def test_consumer_ignores_old_run_events_in_claim_window_and_on_idle_session() -
             ).model_dump_json()
         },
     )
-    consumer = EventConsumer(
-        group="test-group", client=redis, audit=FakeAudit(), claim_idle_ms=0
-    )
+    consumer = EventConsumer(group="test-group", client=redis, audit=FakeAudit(), claim_idle_ms=0)
     assert consumer.poll_once(block_ms=0) == 3
     row = SessionRow.objects.using("session").get(id=session.id)
     assert row.run_state == "running"

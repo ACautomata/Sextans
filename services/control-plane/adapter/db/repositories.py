@@ -46,7 +46,6 @@ class DjangoUserRepository:
             last_login_at=row.last_login_at,
         )
 
-
     @staticmethod
     def _tenant_from_row(row: TenantRow) -> Tenant:
         return Tenant(id=row.id, name=row.name, slug=row.slug, status=row.status)
@@ -115,9 +114,7 @@ class DjangoUserRepository:
                     is_active=admin.is_active,
                 )
         except IntegrityError as error:
-            raise InvalidIdentityInput(
-                "tenant slug or username already exists"
-            ) from error
+            raise InvalidIdentityInput("tenant slug or username already exists") from error
 
     def record_login_failure(self, user_id: UUID, now: datetime) -> User:
         with transaction.atomic(using="default"):
@@ -132,12 +129,7 @@ class DjangoUserRepository:
     def save_login_success(self, user: User, now: datetime) -> User | None:
         """Reset failures and record login under a row lock, unless locked meanwhile."""
         with transaction.atomic(using="default"):
-            row = (
-                UserRow.objects.using("default")
-                .select_for_update()
-                .filter(id=user.id)
-                .first()
-            )
+            row = UserRow.objects.using("default").select_for_update().filter(id=user.id).first()
             if row is None:
                 return None
             current = self._user_from_row(row)
@@ -219,7 +211,6 @@ class DjangoSessionRepository:
             review_reason=row.review_reason,
         )
 
-
     @staticmethod
     def _message_from_row(row: MessageRow) -> Message:
         return Message(
@@ -259,31 +250,21 @@ class DjangoSessionRepository:
         )
 
     def get(self, tenant_id: UUID, session_id: UUID) -> Session | None:
-        row = (
-            SessionRow.objects.using("session")
-            .filter(tenant_id=tenant_id, id=session_id)
-            .first()
-        )
+        row = SessionRow.objects.using("session").filter(tenant_id=tenant_id, id=session_id).first()
         if row is None:
             return None
         read_only = bool(self._confirmed_from_ids(tenant_id, [row.id]))
         return self._session_from_row(row, read_only=read_only)
 
-    def list_for_user(
-        self, tenant_id: UUID, user_id: UUID, include_all: bool
-    ) -> list[Session]:
+    def list_for_user(self, tenant_id: UUID, user_id: UUID, include_all: bool) -> list[Session]:
         qs = SessionRow.objects.using("session").filter(tenant_id=tenant_id)
         if not include_all:
             qs = qs.filter(user_id=user_id)
         rows = list(qs.order_by("-updated_at"))
         read_only_ids = self._confirmed_from_ids(tenant_id, [row.id for row in rows])
-        return [
-            self._session_from_row(row, read_only=row.id in read_only_ids) for row in rows
-        ]
+        return [self._session_from_row(row, read_only=row.id in read_only_ids) for row in rows]
 
-    def lineage_for_user(
-        self, tenant_id: UUID, user_id: UUID, include_all: bool
-    ) -> list[Session]:
+    def lineage_for_user(self, tenant_id: UUID, user_id: UUID, include_all: bool) -> list[Session]:
         """Return the session lineage tree via a recursive CTE, ordered parents first."""
         owner_filter = "" if include_all else "AND user_id = %s"
         params: list[object] = [tenant_id]
@@ -326,9 +307,9 @@ class DjangoSessionRepository:
     def set_status(
         self, tenant_id: UUID, session_id: UUID, status: str, now: datetime
     ) -> Session | None:
-        SessionRow.objects.using("session").filter(
-            tenant_id=tenant_id, id=session_id
-        ).update(status=status, updated_at=now)
+        SessionRow.objects.using("session").filter(tenant_id=tenant_id, id=session_id).update(
+            status=status, updated_at=now
+        )
         return self.get(tenant_id, session_id)
 
     def archive(self, tenant_id: UUID, session_id: UUID, now: datetime) -> Session:
@@ -388,9 +369,9 @@ class DjangoSessionRepository:
         return self._session_from_row(row)
 
     def release_run(self, tenant_id: UUID, session_id: UUID, now: datetime) -> Session:
-        SessionRow.objects.using("session").filter(
-            tenant_id=tenant_id, id=session_id
-        ).update(run_state="idle", active_run_id=None, run_claimed_at=None, updated_at=now)
+        SessionRow.objects.using("session").filter(tenant_id=tenant_id, id=session_id).update(
+            run_state="idle", active_run_id=None, run_claimed_at=None, updated_at=now
+        )
         row = SessionRow.objects.using("session").get(tenant_id=tenant_id, id=session_id)
         return self._session_from_row(row)
 
@@ -407,18 +388,16 @@ class DjangoSessionRepository:
             "run_claimed_at": now if run_state == "running" else None,
             "updated_at": now,
         }
-        if run_state == "idle":
+        if run_state in {"idle", "cancelled"}:
             updates["active_run_id"] = None
+        if run_state in {"idle", "cancelled"}:
+            updates["waiting_for"] = []
         elif run_id is not None:
             updates["active_run_id"] = run_id
-        SessionRow.objects.using("session").filter(
-            tenant_id=tenant_id, id=session_id
-        ).update(**updates)
-        row = (
-            SessionRow.objects.using("session")
-            .filter(tenant_id=tenant_id, id=session_id)
-            .first()
+        SessionRow.objects.using("session").filter(tenant_id=tenant_id, id=session_id).update(
+            **updates
         )
+        row = SessionRow.objects.using("session").filter(tenant_id=tenant_id, id=session_id).first()
         return self._session_from_row(row) if row else None
 
     def restore_interrupted(
@@ -428,9 +407,7 @@ class DjangoSessionRepository:
         active_run_id: str | None,
         now: datetime,
     ) -> Session:
-        SessionRow.objects.using("session").filter(
-            tenant_id=tenant_id, id=session_id
-        ).update(
+        SessionRow.objects.using("session").filter(tenant_id=tenant_id, id=session_id).update(
             run_state="interrupted",
             active_run_id=active_run_id,
             run_claimed_at=None,

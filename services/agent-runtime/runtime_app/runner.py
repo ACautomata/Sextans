@@ -1,19 +1,23 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 from uuid import UUID
 
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.types import Command
+from sextans_common import Uuid7
 from sextans_contracts import (
     ErrorCode,
     HandoffConfirmedEvent,
     InterruptRequestedData,
     MessageCompletedData,
     MessageStatus,
+    OperationCompletedData,
+    OperationWaitingData,
     PendingReviewItem,
     RunCompletedData,
     RunState,
@@ -33,6 +37,12 @@ from runtime_app.gate.idempotency import (
 from runtime_app.gate.model import InterruptNotPending
 from runtime_app.graph import AgentState
 from runtime_app.handoff.consumer import HandoffInitializationError
+from runtime_app.operations import (
+    NullOperationStore,
+    Operation,
+    OperationStore,
+    OperationStoreGateway,
+)
 from runtime_app.skills.registry import SkillRegistry
 
 logger = logging.getLogger(__name__)
@@ -55,12 +65,14 @@ class RunOrchestrator:
         idempotency: IdempotencyStore | None = None,
         skills: SkillRegistry | None = None,
         run_timeout_seconds: float = 300.0,
+        operations: OperationStore | None = None,
     ) -> None:
         self._graph = graph
         self._events = events
         self._idempotency = idempotency or InMemoryIdempotencyStore()
         self._skills = skills or SkillRegistry.default()
         self._run_timeout_seconds = run_timeout_seconds
+        self._operations = OperationStoreGateway(operations or NullOperationStore())
 
     @staticmethod
     def _text_of(content: Any) -> str:
@@ -68,8 +80,7 @@ class RunOrchestrator:
             return content
         if isinstance(content, list):
             return "".join(
-                part.get("text", "") if isinstance(part, dict) else str(part)
-                for part in content
+                part.get("text", "") if isinstance(part, dict) else str(part) for part in content
             )
         return str(content)
 
@@ -106,14 +117,12 @@ class RunOrchestrator:
         await self._events.emit(
             session_id,
             SSEEventType.SESSION_STATUS,
-            SessionStatusData(
-                tenant_id=str(tenant_id), run_id=run_id, status=state
-            ).model_dump(mode="json"),
+            SessionStatusData(tenant_id=str(tenant_id), run_id=run_id, status=state).model_dump(
+                mode="json"
+            ),
         )
 
-    async def _emit_run_completed(
-        self, session_id: UUID, run_id: str, status: RunStatus
-    ) -> None:
+    async def _emit_run_completed(self, session_id: UUID, run_id: str, status: RunStatus) -> None:
         await self._events.emit(
             session_id,
             SSEEventType.RUN_COMPLETED,
@@ -148,15 +157,27 @@ class RunOrchestrator:
         config: dict[str, Any],
     ) -> bool:
         snapshot = await self._graph.aget_state(config)
+        waits = list(snapshot.values.get("pending_waits", []))
+        if waits:
+            await self._emit_status(session_id, tenant_id, run_id, RunState.WAITING)
+            await self._events.emit(
+                session_id,
+                SSEEventType.OPERATION_WAITING,
+                OperationWaitingData(
+                    run_id=run_id,
+                    tenant_id=str(tenant_id),
+                    operation_ids=[item["operation_id"] for item in waits],
+                ).model_dump(mode="json"),
+            )
+            await self._emit_run_completed(session_id, run_id, RunStatus.WAITING)
+            return False
         if snapshot.interrupts:
             value = snapshot.interrupts[0].value or {}
             requested = InterruptRequestedData(
                 tenant_id=str(tenant_id),
                 run_id=run_id,
                 interrupt_id=str(value.get("interrupt_id", "")),
-                reviews=[
-                    PendingReviewItem(**item) for item in value.get("reviews", [])
-                ],
+                reviews=[PendingReviewItem(**item) for item in value.get("reviews", [])],
             )
             # Mark the session interrupted before advertising the pending gate so a
             # confirmation arriving right after the card is shown can claim the session.
@@ -253,13 +274,25 @@ class RunOrchestrator:
             )
             return False
 
+    async def checkpoint_for(self, session_id: UUID) -> Any:
+        return await self._graph.aget_state(self._config(session_id))
+
+    async def prepare_recovery(self, session_id: UUID) -> None:
+        """Resolve an accepted tool result before replay can re-invoke its side effect."""
+        snapshot = await self._graph.aget_state(self._config(session_id))
+        pending = (snapshot.values.get("pending_review") or {}).get("decisions", [])
+        for decision in pending:
+            operation = await self._operations.get_by_tool_call_async(decision["tool_call_id"])
+            if operation is not None and operation.terminal:
+                # The graph's operation store checks the same durable identity before
+                # invoking the tool; recovery itself must not emit a duplicate event.
+                continue
+
     async def _checkpoint_values(self, config: dict[str, Any]) -> dict[str, Any]:
         snapshot = await self._graph.aget_state(config)
         return snapshot.values or {}
 
-    async def _existing_active_skills(
-        self, config: dict[str, Any]
-    ) -> list[str] | None:
+    async def _existing_active_skills(self, config: dict[str, Any]) -> list[str] | None:
         values = await self._checkpoint_values(config)
         if "active_skills" not in values:
             return None
@@ -286,14 +319,161 @@ class RunOrchestrator:
         suggested = [skill for skill in event.suggested_skills if self._skills.get(skill)]
         return suggested or list(self._skills.default_for_stage(event.stage))
 
+    async def complete_operation(
+        self, session_id: UUID, operation: Operation, event_id: str = ""
+    ) -> bool:
+        """Record an external completion and resume its checkpoint without polling."""
+        existing = await self._operations.get_async(operation.operation_id)
+        if existing is None or existing.session_id != session_id or existing.terminal:
+            return False
+        resumed = replace(
+            existing, status=operation.status, output=operation.output, error=operation.error
+        )
+        if not await self._operations.complete(resumed, event_id):
+            return False
+        config = self._config(session_id)
+        snapshot = await self._graph.aget_state(config)
+        waits = list(snapshot.values.get("pending_waits", []))
+        wait = next(
+            (item for item in waits if item["operation_id"] == operation.operation_id), None
+        )
+        if snapshot.interrupts:
+            return True
+        if wait is None:
+            return True
+        resolved = [await self._operations.get_async(item["operation_id"]) for item in waits]
+        if any(item is None or not item.terminal for item in resolved):
+            return True
+        run_id = existing.run_id
+        await self._events.emit(
+            session_id,
+            SSEEventType.OPERATION_COMPLETED,
+            OperationCompletedData(
+                run_id=run_id,
+                tenant_id=str(snapshot.values.get("tenant_id", "")),
+                operation_id=resumed.operation_id,
+                tool_call_id=resumed.tool_call_id,
+                tool_name=resumed.tool_name,
+                correlation_id=resumed.correlation_id,
+                status=resumed.status,
+                output=resumed.output,
+                error=resumed.error,
+            ).model_dump(mode="json"),
+        )
+        messages = [
+            ToolMessage(
+                content=json.dumps(
+                    item.output or {"ok": False, "error": item.error}, ensure_ascii=False
+                ),
+                tool_call_id=item.tool_call_id,
+                name=item.tool_name,
+                status="error" if item.status != "completed" else "success",
+            )
+            for item in resolved
+            if item is not None
+        ]
+        wakeup_run_id = f"wakeup-{Uuid7.new()}"
+        await self._graph.aupdate_state(
+            config,
+            {"messages": messages, "pending_waits": [], "run_id": wakeup_run_id},
+            as_node="tools",
+        )
+        await self._execute_turn(
+            None, config, session_id, UUID(str(snapshot.values["tenant_id"])), wakeup_run_id
+        )
+        return True
+
+    async def wake(self, request: RuntimeRunRequest, run_id: str) -> None:
+        """Apply only completions for waits in the saved checkpoint, then resume once."""
+        config = self._config(request.session_id)
+        snapshot = await self._graph.aget_state(config)
+        if snapshot.interrupts:
+            return
+        waits = list(snapshot.values.get("pending_waits", []))
+        if request.wakeups and not waits:
+            return
+        waiting_ids = {item["operation_id"] for item in waits}
+        accepted = [item for item in request.wakeups if item.operation_id in waiting_ids]
+        if request.wakeups and not accepted:
+            return
+        seen: set[str] = set()
+        for wakeup in accepted:
+            if wakeup.operation_id in seen:
+                continue
+            seen.add(wakeup.operation_id)
+            existing = await self._operations.get_async(wakeup.operation_id)
+            if existing is not None and existing.terminal:
+                continue
+            if existing is None:
+                existing = Operation(
+                    operation_id=wakeup.operation_id,
+                    session_id=request.session_id,
+                    tool_call_id=wakeup.tool_call_id,
+                    tool_name=wakeup.tool_name,
+                    correlation_id=wakeup.correlation_id,
+                    idempotency_key=wakeup.tool_call_id,
+                    status="pending",
+                    run_id=wakeup.run_id,
+                )
+                existing = await self._operations.start(existing)
+            await self._operations.complete(
+                replace(
+                    existing,
+                    status=wakeup.status,
+                    output=wakeup.output,
+                    error=wakeup.error,
+                ),
+                wakeup.event_id,
+            )
+            await self._events.emit(
+                request.session_id,
+                SSEEventType.OPERATION_COMPLETED,
+                OperationCompletedData(
+                    run_id=existing.run_id,
+                    tenant_id=str(request.tenant_id),
+                    operation_id=wakeup.operation_id,
+                    tool_call_id=wakeup.tool_call_id,
+                    tool_name=wakeup.tool_name,
+                    correlation_id=wakeup.correlation_id,
+                    status=wakeup.status,
+                    output=wakeup.output,
+                    error=wakeup.error,
+                ).model_dump(mode="json"),
+            )
+        resolved = [await self._operations.get_async(item["operation_id"]) for item in waits]
+        if accepted and any(item is None or not item.terminal for item in resolved):
+            return
+        messages = [
+            ToolMessage(
+                content=json.dumps(
+                    wakeup.output or {"ok": False, "error": wakeup.error}, ensure_ascii=False
+                ),
+                tool_call_id=wakeup.tool_call_id,
+                name=wakeup.tool_name,
+                status="error" if wakeup.status != "completed" else "success",
+            )
+            for wakeup in accepted
+        ]
+        if messages:
+            await self._graph.aupdate_state(
+                config,
+                {"messages": messages, "pending_waits": [], "run_id": run_id},
+                as_node="tools",
+            )
+            await self._execute_turn(None, config, request.session_id, request.tenant_id, run_id)
+            return
+        await self.run(request, run_id)
+
     async def run(self, request: RuntimeRunRequest, run_id: str) -> None:
         session_id = request.session_id
         config = self._config(session_id)
         active_skills = await self._run_active_skills(request, config)
         previous = await self._checkpoint_values(config)
-        user_text = "".join(block.text for block in request.message.content)
+        user_text = (
+            "".join(block.text for block in request.message.content) if request.message else ""
+        )
         state: AgentState = {
-            "messages": [HumanMessage(content=user_text)],
+            "messages": ([HumanMessage(content=user_text)] if request.message else []),
             "session_id": str(session_id),
             "stage": request.stage,
             "session_kind": request.session_kind,
@@ -305,6 +485,7 @@ class RunOrchestrator:
             "review_mode": request.review_mode.value,
             "tool_call_times": [],
             "request_id": request.request_id,
+            "run_id": run_id,
             "role": request.role or "",
         }
         await self._execute_turn(state, config, session_id, request.tenant_id, run_id)
@@ -357,9 +538,7 @@ class RunOrchestrator:
         existing = await self._idempotency.get(session_key, request.idempotency_key)
         if existing is not None:
             return existing.run_id
-        existing = await self._idempotency.get_by_interrupt(
-            session_key, request.interrupt_id
-        )
+        existing = await self._idempotency.get_by_interrupt(session_key, request.interrupt_id)
         if existing is not None:
             return existing.run_id
         config = self._config(session_id)

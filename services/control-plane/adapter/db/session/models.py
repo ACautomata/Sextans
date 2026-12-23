@@ -20,6 +20,7 @@ class Session(models.Model):
     run_state = models.TextField(default="idle")
     active_run_id = models.TextField(null=True, blank=True)
     run_claimed_at = models.DateTimeField(null=True, blank=True)
+    waiting_for = models.JSONField(default=list)
     last_event_id = models.TextField(null=True, blank=True)
     depth = models.SmallIntegerField(default=0)
     created_at = models.DateTimeField()
@@ -62,7 +63,9 @@ class Session(models.Model):
                 name="session_review_mode_valid",
             ),
             models.CheckConstraint(
-                condition=models.Q(run_state__in=["idle", "running", "interrupted"]),
+                condition=models.Q(
+                    run_state__in=["idle", "running", "interrupted", "waiting", "cancelled"]
+                ),
                 name="session_run_state_valid",
             ),
             models.CheckConstraint(
@@ -258,9 +261,7 @@ class HandoffDocument(models.Model):
         app_label = "session_db"
         db_table = "handoff_document"
         indexes = [
-            models.Index(
-                fields=["tenant_id", "from_session_id"], name="handoff_tenant_from_idx"
-            ),
+            models.Index(fields=["tenant_id", "from_session_id"], name="handoff_tenant_from_idx"),
             models.Index(fields=["tenant_id", "to_session_id"], name="handoff_tenant_to_idx"),
         ]
         constraints = [
@@ -353,23 +354,31 @@ class TaskEvent(models.Model):
     event_type = models.TextField()
     payload = models.JSONField(default=dict)
     received_at = models.DateTimeField()
+    published_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         app_label = "session_db"
         db_table = "task_event"
         constraints = [
             models.UniqueConstraint(fields=["task", "sequence"], name="task_event_sequence_unique"),
-            models.CheckConstraint(condition=models.Q(sequence__gte=1), name="task_event_sequence_positive"),
+            models.CheckConstraint(
+                condition=models.Q(sequence__gte=1), name="task_event_sequence_positive"
+            ),
         ]
 
 
 class InboxReceipt(models.Model):
-    event = models.OneToOneField(TaskEvent, on_delete=models.CASCADE, primary_key=True, db_column="event_id")
+    event = models.OneToOneField(
+        TaskEvent, on_delete=models.CASCADE, primary_key=True, db_column="event_id"
+    )
     tenant_id = models.UUIDField()
     task = models.ForeignKey(Session, on_delete=models.CASCADE, db_column="task_id")
     status = models.TextField(default="received")
     received_at = models.DateTimeField()
     processed_at = models.DateTimeField(null=True, blank=True)
+    claimed_at = models.DateTimeField(null=True, blank=True)
+    claim_token = models.TextField(null=True, blank=True)
+    attempts = models.IntegerField(default=0)
 
     class Meta:
         app_label = "session_db"
@@ -379,4 +388,23 @@ class InboxReceipt(models.Model):
                 condition=models.Q(status__in=["received", "processing", "processed"]),
                 name="inbox_status_valid",
             )
+        ]
+
+
+class TaskEventOutbox(models.Model):
+    id = models.UUIDField(primary_key=True)
+    tenant_id = models.UUIDField()
+    task = models.ForeignKey(Session, on_delete=models.CASCADE, db_column="task_id")
+    event_type = models.TextField()
+    payload = models.JSONField(default=dict)
+    idempotency_key = models.TextField(unique=True)
+    created_at = models.DateTimeField()
+    published_at = models.DateTimeField(null=True, blank=True)
+    attempts = models.IntegerField(default=0)
+
+    class Meta:
+        app_label = "session_db"
+        db_table = "task_event_outbox"
+        indexes = [
+            models.Index(fields=["published_at", "created_at"], name="task_outbox_pending_idx")
         ]

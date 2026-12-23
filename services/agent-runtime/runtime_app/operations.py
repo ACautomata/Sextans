@@ -1,0 +1,113 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, Protocol
+from uuid import UUID
+
+from sextans_common import Uuid7
+
+
+@dataclass(frozen=True)
+class Operation:
+    operation_id: str
+    session_id: UUID
+    tool_call_id: str
+    tool_name: str
+    correlation_id: str
+    idempotency_key: str
+    status: str
+    output: dict[str, Any] | None = None
+    error: dict[str, Any] | None = None
+    run_id: str = ""
+
+    @property
+    def terminal(self) -> bool:
+        return self.status in {"completed", "failed", "cancelled"}
+
+
+class OperationStore(Protocol):
+    def get_by_tool_call(self, tool_call_id: str) -> Operation | None: ...
+
+    def get(self, operation_id: str) -> Operation | None: ...
+
+    def save(self, operation: Operation) -> bool: ...
+
+    async def start(self, operation: Operation) -> Operation: ...
+
+    async def complete(self, operation: Operation, event_id: str = "") -> bool: ...
+
+
+class OperationResult:
+    @staticmethod
+    def accepted(context: Any, tool_name: str, operation_id: str | None = None) -> dict[str, Any]:
+        return {
+            "ok": True,
+            "pending": True,
+            "operation_id": operation_id or str(Uuid7.new()),
+            "correlation_id": context.tool_call_id,
+            "idempotency_key": context.tool_call_id,
+            "tool_name": tool_name,
+        }
+
+
+class InMemoryOperationStore:
+    def __init__(self) -> None:
+        self._operations: dict[str, Operation] = {}
+        self.invocation_count = 0
+
+    def get_by_tool_call(self, tool_call_id: str) -> Operation | None:
+        return next(
+            (item for item in self._operations.values() if item.tool_call_id == tool_call_id), None
+        )
+
+    def get(self, operation_id: str) -> Operation | None:
+        return self._operations.get(operation_id)
+
+    def save(self, operation: Operation) -> bool:
+        current = self._operations.get(operation.operation_id)
+        if current is not None and current.terminal:
+            return False
+        self._operations[operation.operation_id] = operation
+        return True
+
+    async def start(self, operation: Operation) -> Operation:
+        existing = self.get_by_tool_call(operation.tool_call_id)
+        if existing is not None:
+            return existing
+        self._operations[operation.operation_id] = operation
+        return operation
+
+    async def complete(self, operation: Operation, event_id: str = "") -> bool:
+        return self.save(operation)
+
+
+class NullOperationStore(InMemoryOperationStore):
+    pass
+
+
+class OperationStoreGateway:
+    """Async durability facade; the graph never performs database I/O itself."""
+
+    def __init__(self, store) -> None:
+        self._store = store
+
+    async def get_by_tool_call_async(self, tool_call_id: str) -> Operation | None:
+        method = getattr(self._store, "get_by_tool_call_async", None)
+        if method is not None:
+            return await method(tool_call_id)
+        return self._store.get_by_tool_call(tool_call_id)
+
+    async def get_async(self, operation_id: str) -> Operation | None:
+        method = getattr(self._store, "get_async", None)
+        if method is not None:
+            return await method(operation_id)
+        return self._store.get(operation_id)
+
+    def get(self, operation_id: str) -> Operation | None:
+        return self._store.get(operation_id)
+
+    async def start(self, operation: Operation) -> Operation:
+        return await self._store.start(operation)
+
+    async def complete(self, operation: Operation, event_id: str = "") -> bool:
+        return await self._store.complete(operation, event_id)

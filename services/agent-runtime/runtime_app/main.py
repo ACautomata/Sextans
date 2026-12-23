@@ -46,11 +46,13 @@ from runtime_app.handoff.draft import (
 from runtime_app.llm import LangChainChatModel, ScriptedToolModel
 from runtime_app.mcp import McpServerConfig, McpToolClient, McpToolRegistry
 from runtime_app.metrics import RuntimeMetrics
+from runtime_app.operation_events import DeterministicOperation, HttpOperationEventPublisher
+from runtime_app.postgres_operations import PostgresOperationStore
 from runtime_app.review.classifier import LlmReviewClassifier, ScriptedReviewClassifier
 from runtime_app.review.policy import ReviewPolicy
 from runtime_app.review.rules import DeterministicReviewRules
 from runtime_app.runner import RunOrchestrator
-from runtime_app.runs import RedisInflightRunStore, RunCapacityExceeded, RunRegistry
+from runtime_app.runs import RedisInflightRunStore, RunBusy, RunCapacityExceeded, RunRegistry
 from runtime_app.skills.catalog import ToolCatalog
 from runtime_app.skills.registry import SkillRegistry
 
@@ -82,6 +84,9 @@ class RuntimeApplication:
         self._llm_provider: LLMProvider | None = None
         self._handoff_runner: HandoffDraftRunner | None = None
         self._handoff_consumer: HandoffConsumer | None = None
+        self._operations: PostgresOperationStore | None = None
+        self._operation_publisher: HttpOperationEventPublisher | None = None
+        self._demo_operation: DeterministicOperation | None = None
         self._runs = RunRegistry(max_concurrent_runs=self._settings.max_concurrent_runs)
         self.app = FastAPI(title="Sextans Agent Runtime", lifespan=self.lifespan)
         self.app.middleware("http")(self.request_id_middleware)
@@ -122,9 +127,7 @@ class RuntimeApplication:
         provider = self._ensure_llm_provider()
         llm = LangChainChatModel(provider.chat_model(ModelPurpose.AGENT_MAIN))
         classifier = (
-            LlmReviewClassifier(
-                LangChainChatModel(provider.chat_model(ModelPurpose.AUTO_REVIEW))
-            )
+            LlmReviewClassifier(LangChainChatModel(provider.chat_model(ModelPurpose.AUTO_REVIEW)))
             if self._settings.review_classifier_enabled
             else None
         )
@@ -244,9 +247,7 @@ class RuntimeApplication:
             logger.warning("failed to reconcile inflight runs", exc_info=True)
             return
         for orphan in orphans:
-            with LogContext.bound(
-                tenant_id=orphan.tenant_id, session_id=orphan.session_id
-            ):
+            with LogContext.bound(tenant_id=orphan.tenant_id, session_id=orphan.session_id):
                 logger.warning(
                     "reconciling orphaned run %s after runtime restart or instance failure",
                     orphan.run_id,
@@ -285,6 +286,32 @@ class RuntimeApplication:
         except Exception:
             logger.exception("failed to emit error event for run %s", run_id)
 
+    async def recover_waiting_operations(self) -> int:
+        """Replay terminal facts into durable intake after a transport/runtime restart."""
+        if (
+            self._orchestrator is None
+            or self._operations is None
+            or self._operation_publisher is None
+        ):
+            return 0
+        replayed = 0
+        for operation in await self._operations.terminal_operations():
+            snapshot = await self._orchestrator.checkpoint_for(operation.session_id)
+            waits = snapshot.values.get("pending_waits", [])
+            wait = next(
+                (item for item in waits if item["operation_id"] == operation.operation_id), None
+            )
+            if wait is None:
+                continue
+            await self._operation_publisher.publish(
+                operation,
+                tenant_id=str(snapshot.values["tenant_id"]),
+                user_id=str(snapshot.values["user_id"]),
+                event_id=f"completion:{operation.operation_id}",
+            )
+            replayed += 1
+        return replayed
+
     @asynccontextmanager
     async def lifespan(self, app: FastAPI):
         LoggingSetup.configure_from_env("agent-runtime")
@@ -302,6 +329,8 @@ class RuntimeApplication:
             await pool.open()
             checkpointer = AsyncPostgresSaver(pool)
             await checkpointer.setup()
+            operations = PostgresOperationStore(pool)
+            await operations.setup()
             skills = (
                 SkillRegistry.from_directory(Path(self._settings.skills_dir))
                 if self._settings.skills_dir
@@ -311,9 +340,20 @@ class RuntimeApplication:
             skills.validate_bound_tools(catalog)
             mcp_registry = self.build_mcp_registry(catalog)
             await mcp_registry.discover()
+            operation_publisher = HttpOperationEventPublisher(
+                self._settings.control_plane_url, self._settings.internal_jwt_secret
+            )
+            demo_operation = DeterministicOperation(
+                operation_publisher, self._settings.async_demo_delay_seconds
+            )
             tools = {
                 **DemoScript.tools_for(self._settings.fake_llm_script),
                 **mcp_registry.invokers(),
+                **(
+                    {"compute_properties": demo_operation}
+                    if self._settings.fake_llm_script == "async_demo"
+                    else {}
+                ),
             }
             rules = DeterministicReviewRules.default(skills, catalog)
             llm, classifier = self._build_llm_and_classifier()
@@ -341,18 +381,23 @@ class RuntimeApplication:
                 catalog=catalog,
                 events=events,
                 context_budget=context_budget,
+                operations=operations,
             ).compile()
         except Exception:
             await self.aclose_llm()
             raise
         self._pool = pool
         self._events = events
+        self._operations = operations
+        self._operation_publisher = operation_publisher
+        self._demo_operation = demo_operation
         self._orchestrator = RunOrchestrator(
             graph,
             events,
             idempotency=InMemoryIdempotencyStore(),
             skills=skills,
             run_timeout_seconds=self._settings.run_timeout_seconds,
+            operations=operations,
         )
         self._handoff_runner = HandoffDraftRunner(
             graph,
@@ -371,6 +416,7 @@ class RuntimeApplication:
             inflight=RedisInflightRunStore(self._settings.redis_url),
         )
         await self.reconcile_inflight_runs()
+        await self.recover_waiting_operations()
         handoff_task = (
             asyncio.create_task(self._handoff_consumer.run_forever())
             if self._settings.handoff_consumer_enabled
@@ -389,6 +435,12 @@ class RuntimeApplication:
                 await self._handoff_consumer.aclose()
                 self._handoff_consumer = None
             self._handoff_runner = None
+            if self._demo_operation is not None:
+                await self._demo_operation.aclose()
+                self._demo_operation = None
+            if self._operation_publisher is not None:
+                await self._operation_publisher.aclose()
+                self._operation_publisher = None
             await self._runs.aclose()
             await events.close()
             await pool.close()
@@ -482,6 +534,8 @@ class RuntimeApplication:
             await self._runs.start(session_id, run_id, coro_factory, tenant_id=tenant_id)
         except RunCapacityExceeded as exc:
             raise HTTPException(status_code=429, detail="too many concurrent runs") from exc
+        except RunBusy as exc:
+            raise HTTPException(status_code=409, detail="main run already active") from exc
 
     async def start_run(
         self,
@@ -508,7 +562,11 @@ class RuntimeApplication:
                     session_id,
                     tenant_id,
                     run_id,
-                    orchestrator.run(payload, run_id),
+                    (
+                        orchestrator.wake(payload, run_id)
+                        if payload.wakeups
+                        else orchestrator.run(payload, run_id)
+                    ),
                 ),
             )
         return RunAccepted(run_id=run_id)
