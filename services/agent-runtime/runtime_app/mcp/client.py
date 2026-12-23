@@ -52,6 +52,12 @@ class FastMcpClientFactory:
         return Client(transport)
 
 
+@dataclass(frozen=True)
+class ObservedToolResult:
+    payload: dict[str, Any]
+    attempts: tuple[dict[str, Any], ...]
+
+
 class McpToolClient:
     """Discovers and calls tools on one MCP server with timeout, retry and error envelopes."""
 
@@ -81,18 +87,10 @@ class McpToolClient:
         """Worst-case duration of call_tool including retries, backoff and transport overhead."""
         server = self._server
         retries = max(0, server.max_retries)
-        backoff = sum(
-            server.retry_backoff_seconds * (2**attempt) for attempt in range(retries)
-        )
-        return (
-            server.timeout_seconds * (retries + 1)
-            + backoff
-            + CALL_BUDGET_GRACE_SECONDS
-        )
+        backoff = sum(server.retry_backoff_seconds * (2**attempt) for attempt in range(retries))
+        return server.timeout_seconds * (retries + 1) + backoff + CALL_BUDGET_GRACE_SECONDS
 
-    def _token(
-        self, tenant_id: str, user_id: str, request_id: str, role: str | None = None
-    ) -> str:
+    def _token(self, tenant_id: str, user_id: str, request_id: str, role: str | None = None) -> str:
         return InternalToken.issue(
             secret=self._secret,
             tenant_id=tenant_id,
@@ -118,19 +116,24 @@ class McpToolClient:
             for tool in tools
         ]
 
+    async def call_tool_observed(
+        self, name: str, args: dict[str, Any], context: ToolContext
+    ) -> ObservedToolResult:
+        token = self._token(context.tenant_id, context.user_id, context.request_id, context.role)
+        attempt = 0
+        attempts: list[dict[str, Any]] = []
+        while True:
+            payload = await self._attempt(name, args, token)
+            attempts.append({"attempt": attempt + 1, "payload": payload})
+            if not self._should_retry(payload) or attempt >= self._server.max_retries:
+                return ObservedToolResult(payload, tuple(attempts))
+            attempt += 1
+            await self._sleep(self._server.retry_backoff_seconds * (2 ** (attempt - 1)))
+
     async def call_tool(
         self, name: str, args: dict[str, Any], context: ToolContext
     ) -> dict[str, Any]:
-        token = self._token(
-            context.tenant_id, context.user_id, context.request_id, context.role
-        )
-        attempt = 0
-        while True:
-            payload = await self._attempt(name, args, token)
-            if not self._should_retry(payload) or attempt >= self._server.max_retries:
-                return payload
-            attempt += 1
-            await self._sleep(self._server.retry_backoff_seconds * (2 ** (attempt - 1)))
+        return (await self.call_tool_observed(name, args, context)).payload
 
     async def _attempt(self, name: str, args: dict[str, Any], token: str) -> dict[str, Any]:
         try:
@@ -214,11 +217,15 @@ class McpToolClient:
         details: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         envelope = MCPErrorEnvelope(
-            error=MCPError(
-                code=code, message=message, retryable=retryable, details=details or {}
-            )
+            error=MCPError(code=code, message=message, retryable=retryable, details=details or {})
         )
         return envelope.model_dump(mode="json")
+
+
+class McpToolResult:
+    def __init__(self, payload: dict[str, Any], attempts: tuple[dict[str, Any], ...]) -> None:
+        self.payload = payload
+        self.attempts = attempts
 
 
 class McpTool:
@@ -240,8 +247,12 @@ class McpTool:
     def timeout_seconds(self) -> float:
         return self._client.call_budget_seconds
 
+    async def invoke_observed(self, args: dict[str, Any], context: ToolContext) -> McpToolResult:
+        result = await self._client.call_tool_observed(self.name, args, context)
+        return McpToolResult(result.payload, result.attempts)
+
     async def invoke(self, args: dict[str, Any], context: ToolContext) -> dict[str, Any]:
-        return await self._client.call_tool(self.name, args, context)
+        return (await self.invoke_observed(args, context)).payload
 
 
 class McpToolRegistry:
@@ -257,9 +268,7 @@ class McpToolRegistry:
             try:
                 discovered = await client.list_tools()
             except Exception as exc:
-                logger.warning(
-                    "mcp tool discovery failed for %s: %s", server_name, exc
-                )
+                logger.warning("mcp tool discovery failed for %s: %s", server_name, exc)
                 self._register_catalog_fallback(server_name, client)
                 continue
             for tool in discovered:

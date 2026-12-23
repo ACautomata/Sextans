@@ -28,6 +28,8 @@ from sextans_contracts import (
 )
 from sextans_llm_provider import LLMProvider, ModelPurpose
 
+from runtime_app.archive.postgres import PostgresArchiveRecorder
+from runtime_app.archive.storage import MinioArchiveObjectStore
 from runtime_app.auth import InternalTokenVerifier
 from runtime_app.config import Settings
 from runtime_app.context import ContextBudget
@@ -122,9 +124,7 @@ class RuntimeApplication:
         provider = self._ensure_llm_provider()
         llm = LangChainChatModel(provider.chat_model(ModelPurpose.AGENT_MAIN))
         classifier = (
-            LlmReviewClassifier(
-                LangChainChatModel(provider.chat_model(ModelPurpose.AUTO_REVIEW))
-            )
+            LlmReviewClassifier(LangChainChatModel(provider.chat_model(ModelPurpose.AUTO_REVIEW)))
             if self._settings.review_classifier_enabled
             else None
         )
@@ -244,9 +244,7 @@ class RuntimeApplication:
             logger.warning("failed to reconcile inflight runs", exc_info=True)
             return
         for orphan in orphans:
-            with LogContext.bound(
-                tenant_id=orphan.tenant_id, session_id=orphan.session_id
-            ):
+            with LogContext.bound(tenant_id=orphan.tenant_id, session_id=orphan.session_id):
                 logger.warning(
                     "reconciling orphaned run %s after runtime restart or instance failure",
                     orphan.run_id,
@@ -302,6 +300,24 @@ class RuntimeApplication:
             await pool.open()
             checkpointer = AsyncPostgresSaver(pool)
             await checkpointer.setup()
+            from minio import Minio
+
+            async with await psycopg.AsyncConnection.connect(
+                self._settings.conninfo("session"), autocommit=True
+            ) as archive_connection:
+                await archive_connection.execute("SELECT 1 FROM raw_archive_record LIMIT 0")
+            archive = PostgresArchiveRecorder(
+                pool,
+                MinioArchiveObjectStore(
+                    Minio(
+                        self._settings.minio_endpoint,
+                        access_key=self._settings.minio_access_key,
+                        secret_key=self._settings.minio_secret_key,
+                        secure=self._settings.minio_secure,
+                    ),
+                    self._settings.raw_archive_bucket,
+                ),
+            )
             skills = (
                 SkillRegistry.from_directory(Path(self._settings.skills_dir))
                 if self._settings.skills_dir
@@ -341,6 +357,7 @@ class RuntimeApplication:
                 catalog=catalog,
                 events=events,
                 context_budget=context_budget,
+                archive=archive,
             ).compile()
         except Exception:
             await self.aclose_llm()
@@ -353,6 +370,7 @@ class RuntimeApplication:
             idempotency=InMemoryIdempotencyStore(),
             skills=skills,
             run_timeout_seconds=self._settings.run_timeout_seconds,
+            archive=archive,
         )
         self._handoff_runner = HandoffDraftRunner(
             graph,

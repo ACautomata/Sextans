@@ -30,13 +30,19 @@ from sextans_llm_provider.messages import (
     ToolCall,
     ToolSpec,
 )
+from sextans_llm_provider.observed import ObservedInteraction
 from sextans_llm_provider.openai_compatible import (
     OpenAICompatibleChatProvider,
     OpenAICompatibleEmbeddingProvider,
     OpenAICompatibleHttpClient,
 )
 from sextans_llm_provider.protocols import ChatProvider, EmbeddingProvider
-from sextans_llm_provider.provider import ChatModel, EmbeddingModel, LLMProvider
+from sextans_llm_provider.provider import (
+    ChatModel,
+    EmbeddingModel,
+    LLMProvider,
+    ProviderObservationError,
+)
 from sextans_llm_provider.scripted import (
     DEFAULT_SCRIPTED_REPLY_TEMPLATE,
     ScriptedChatProvider,
@@ -64,11 +70,13 @@ __all__ = [
     "LLMProvider",
     "ModelEndpoint",
     "ModelPurpose",
+    "ObservedInteraction",
     "OpenAICompatibleChatProvider",
     "OpenAICompatibleEmbeddingProvider",
     "OpenAICompatibleHttpClient",
     "ProviderConfigError",
     "ProviderError",
+    "ProviderObservationError",
     "ProviderKind",
     "ProviderResponseError",
     "ProviderSettings",

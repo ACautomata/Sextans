@@ -1,0 +1,137 @@
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from typing import Any
+from uuid import UUID
+
+from psycopg import AsyncConnection
+from psycopg_pool import AsyncConnectionPool
+from sextans_common import RawArchiveSerializer
+
+from runtime_app.archive.model import ArchiveAppendResult, ArchiveDraft, ArchiveUnavailable
+from runtime_app.archive.storage import MinioArchiveObjectStore
+
+
+class PostgresArchiveRecorder:
+    """Append-only Postgres metadata with staged, hash-verified permanent objects."""
+
+    _INSERT = """
+        INSERT INTO raw_archive_record (
+            id, tenant_id, user_id, session_id, run_id, sequence, actor_kind, role, kind,
+            payload_json, payload_text, object_key, staging_key, sha256, byte_length,
+            source, complete, integrity, staged_at, completed_at, created_at,
+            correlation_id, causation_id, record_refs
+        ) VALUES (
+            %(id)s, %(tenant_id)s, %(user_id)s, %(session_id)s, %(run_id)s,
+            (SELECT COALESCE(MAX(sequence), 0) + 1 FROM raw_archive_record
+             WHERE session_id = %(session_id)s),
+            %(actor_kind)s, %(role)s, %(kind)s, NULL, NULL,
+            %(object_key)s, %(staging_key)s, %(sha256)s, %(byte_length)s,
+            'raw_runtime', FALSE, 'pending', %(now)s, NULL, %(now)s,
+            %(correlation_id)s, %(causation_id)s, %(references)s
+        )
+        ON CONFLICT (id) DO NOTHING
+        RETURNING id, sequence, sha256, complete
+    """
+    _BY_ID = """
+        SELECT id, sequence, sha256, complete, completed_at, object_key, staging_key,
+               byte_length, source
+        FROM raw_archive_record WHERE id = %(id)s
+    """
+
+    def __init__(self, pool: AsyncConnectionPool, objects: MinioArchiveObjectStore) -> None:
+        self._pool = pool
+        self._objects = objects
+
+    @staticmethod
+    def _keys(draft: ArchiveDraft) -> tuple[str, str]:
+        scope = f"{draft.actor.tenant_id}/{draft.actor.session_id}/{draft.id}"
+        return (
+            f"raw-staging/{scope}/{draft.sha256}.json",
+            f"raw/{scope}/{draft.sha256}.json",
+        )
+
+    @staticmethod
+    def _parameters(draft: ArchiveDraft, staging: str, final: str, now: datetime) -> dict[str, Any]:
+        actor = draft.actor
+        return {
+            "id": draft.id,
+            "tenant_id": UUID(actor.tenant_id),
+            "user_id": UUID(actor.user_id),
+            "session_id": UUID(actor.session_id),
+            "run_id": actor.run_id,
+            "actor_kind": actor.kind,
+            "role": actor.role,
+            "kind": draft.kind,
+            "object_key": final,
+            "staging_key": staging,
+            "sha256": draft.sha256,
+            "byte_length": len(draft.payload_bytes),
+            "now": now,
+            "correlation_id": draft.correlation_id,
+            "causation_id": draft.causation_id,
+            "references": list(draft.references),
+        }
+
+    async def _insert(
+        self, connection: AsyncConnection, draft: ArchiveDraft, staging: str, final: str
+    ):
+        now = datetime.now(UTC)
+        async with connection.transaction():
+            await connection.execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended(%s, 116))",
+                (draft.actor.session_id,),
+            )
+            cursor = await connection.execute(
+                self._INSERT,
+                self._parameters(draft, staging, final, now),
+            )
+            row = await cursor.fetchone()
+        if row is None:
+            cursor = await connection.execute(self._BY_ID, {"id": draft.id})
+            row = await cursor.fetchone()
+        if row is None:
+            raise ArchiveUnavailable("archive metadata was not persisted")
+        if row[2] != draft.sha256:
+            raise ArchiveUnavailable("archive identity has a different content hash")
+        return row
+
+    async def append(self, draft: ArchiveDraft) -> ArchiveAppendResult:
+        staging, final = self._keys(draft)
+        try:
+            async with self._pool.connection() as connection:
+                cursor = await connection.execute(self._BY_ID, {"id": draft.id})
+                existing = await cursor.fetchone()
+                if existing is not None and existing[3] and existing[4] is not None:
+                    await self._verify(existing[5], draft)
+                    return ArchiveAppendResult(existing[0], existing[1], existing[2])
+                row = existing or await self._insert(connection, draft, staging, final)
+            if row[3] and row[4] is not None:
+                await self._verify(row[5], draft)
+                return ArchiveAppendResult(row[0], row[1], row[2])
+            if not row[3]:
+                await self._objects.put(staging, draft.payload_bytes, "application/json")
+                await self._verify(staging, draft)
+                await self._objects.promote(staging, final)
+            await self._verify(final, draft)
+            async with self._pool.connection() as connection:
+                cursor = await connection.execute(
+                    "SELECT * FROM complete_raw_archive_record(%s)", (draft.id,)
+                )
+                completed = await cursor.fetchone()
+            if completed is None:
+                raise ArchiveUnavailable("archive completion metadata is missing")
+            return ArchiveAppendResult(draft.id, row[1], draft.sha256)
+        except ArchiveUnavailable:
+            raise
+        except Exception as exc:
+            raise ArchiveUnavailable("raw archive persistence unavailable") from exc
+
+    async def _verify(self, key: str, draft: ArchiveDraft) -> None:
+        raw = await self._objects.get(key)
+        try:
+            RawArchiveSerializer.verify(draft.sha256, raw)
+        except ValueError as exc:
+            raise ArchiveUnavailable("archive object hash mismatch") from exc
+        if len(raw) != len(draft.payload_bytes):
+            raise ArchiveUnavailable("archive object length mismatch")

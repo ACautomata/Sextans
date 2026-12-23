@@ -107,9 +107,7 @@ class ProxySSLConfig:
         header, separator, expected = raw.partition(":")
         name = header.strip().upper().replace("-", "_")
         if not separator or not name or not expected.strip():
-            raise RuntimeError(
-                "SECURE_PROXY_SSL_HEADER must be in the form 'Header-Name:value'"
-            )
+            raise RuntimeError("SECURE_PROXY_SSL_HEADER must be in the form 'Header-Name:value'")
         if not name.startswith("HTTP_"):
             name = f"HTTP_{name}"
         return (name, expected.strip())
@@ -153,9 +151,7 @@ class TrustedProxyConfig:
             try:
                 networks.append(ipaddress.ip_network(cidr, strict=False))
             except ValueError as error:
-                raise RuntimeError(
-                    f"{self.ENV_VAR} contains an invalid network: {cidr}"
-                ) from error
+                raise RuntimeError(f"{self.ENV_VAR} contains an invalid network: {cidr}") from error
         self._networks = tuple(networks)
 
     @classmethod
@@ -183,8 +179,7 @@ class TrustedProxyConfig:
         except ValueError:
             return False
         return any(
-            network.version == address.version and address in network
-            for network in self._networks
+            network.version == address.version and address in network for network in self._networks
         )
 
     def resolve_client_ip(
@@ -221,9 +216,7 @@ class TrustedProxyConfig:
 TRUSTED_PROXY_CONFIG = TrustedProxyConfig.from_env(os.environ)
 TRUSTED_PROXY_CIDRS = TRUSTED_PROXY_CONFIG.cidrs
 CSRF_COOKIE_SAMESITE = "Lax"
-CSRF_TRUSTED_ORIGINS = [
-    o for o in os.environ.get("CSRF_TRUSTED_ORIGINS", "").split(",") if o
-]
+CSRF_TRUSTED_ORIGINS = [o for o in os.environ.get("CSRF_TRUSTED_ORIGINS", "").split(",") if o]
 
 REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": ["adapter.web.auth.DomainSessionAuthentication"],
@@ -275,6 +268,7 @@ MINIO_ENDPOINT = os.environ.get("MINIO_ENDPOINT", "localhost:9000")
 MINIO_ACCESS_KEY = os.environ.get("MINIO_ACCESS_KEY", "minioadmin")
 MINIO_SECRET_KEY = os.environ.get("MINIO_SECRET_KEY", "minioadmin")
 MINIO_ARTIFACTS_BUCKET = os.environ.get("MINIO_ARTIFACTS_BUCKET", "artifacts")
+MINIO_RAW_ARCHIVE_BUCKET = os.environ.get("MINIO_RAW_ARCHIVE_BUCKET", "runtime-archive")
 MINIO_SECURE = os.environ.get("MINIO_SECURE", "false").lower() == "true"
 
 
@@ -290,9 +284,7 @@ class RateLimitConfig:
             return default
         parts = [part.strip() for part in raw.split(",")]
         if len(parts) != 2:
-            raise RuntimeError(
-                f"{name} must be in the form 'limit,window_seconds' (e.g. 60,60)"
-            )
+            raise RuntimeError(f"{name} must be in the form 'limit,window_seconds' (e.g. 60,60)")
         try:
             limit = int(parts[0])
             window_seconds = int(parts[1])

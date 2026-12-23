@@ -70,6 +70,18 @@ export interface paths {
     get: operations["api_sessions_messages_retrieve"];
     post: operations["api_sessions_messages_create"];
   };
+  "/api/sessions/{session_id}/raw-records": {
+    get: operations["api_sessions_raw_records_retrieve"];
+  };
+  "/api/sessions/{session_id}/raw-records/reconciliation": {
+    get: operations["api_sessions_raw_records_reconciliation_retrieve"];
+  };
+  "/api/sessions/{session_id}/raw-records/{record_id}": {
+    get: operations["api_sessions_raw_records_retrieve_2"];
+  };
+  "/api/sessions/{session_id}/raw-records/{record_id}/raw": {
+    get: operations["api_sessions_raw_records_raw_retrieve"];
+  };
   "/api/sessions/{session_id}/referenced-artifacts/{artifact_id}": {
     get: operations["api_sessions_referenced_artifacts_retrieve"];
   };
@@ -93,6 +105,7 @@ export interface paths {
 export interface components {
   schemas: {
     "ActionEnum": "confirm" | "edit" | "reject";
+    "ArchiveEnum": "complete" | "incomplete" | "not_declared";
     "Artifact": {
       artifact_type: components["schemas"]["ArtifactTypeEnum"];
       created_at: string;
@@ -219,7 +232,9 @@ export interface components {
       checks: Record<string, string>;
       status: string;
     };
-    "HistoryCompletenessEnum": "complete" | "not_declared";
+    "HistoryCompleteness5ceEnum": "complete" | "not_declared";
+    "HistoryCompleteness9fcEnum": "complete" | "limited";
+    "IntegrityEnum": "complete" | "limited";
     "InterruptResumeRequest": {
       action: components["schemas"]["ActionEnum"];
       args?: Record<string, unknown> | null;
@@ -231,7 +246,7 @@ export interface components {
     "LineageNode": {
       children: Record<string, unknown>[];
       depth: number;
-      history_completeness: components["schemas"]["HistoryCompletenessEnum"];
+      history_completeness: components["schemas"]["HistoryCompleteness5ceEnum"];
       id: string;
       kind: components["schemas"]["KindEnum"];
       parent_session_id: string | null;
@@ -280,11 +295,57 @@ export interface components {
     "PatchedReviewModeRequest": {
       mode?: components["schemas"]["ModeEnum"];
     };
+    "RawArchiveAnomaliesEnvelope": {
+      anomalies: components["schemas"]["RawArchiveAnomaly"][];
+    };
+    "RawArchiveAnomaly": {
+      detail: string;
+      kind: string;
+      object_key: string | null;
+      record_id: string | null;
+    };
+    "RawArchiveRecord": {
+      actor_kind: string;
+      causation_id: string | null;
+      correlation_id: string | null;
+      created_at: string;
+      history_completeness: components["schemas"]["HistoryCompleteness9fcEnum"];
+      id: string;
+      integrity: components["schemas"]["IntegrityEnum"];
+      integrity_verified: boolean;
+      kind: string;
+      payload: unknown | null;
+      payload_text: string;
+      references: string[];
+      role: string;
+      run_id: string;
+      sequence: number;
+      session_id: string;
+      sha256: string;
+      source: components["schemas"]["SourceEnum"];
+      tenant_id: string;
+      user_id: string;
+    };
+    "RawArchiveRecordEnvelope": {
+      record: components["schemas"]["RawArchiveRecord"];
+    };
+    "RawArchiveRecordsEnvelope": {
+      records: components["schemas"]["RawArchiveRecord"][];
+      status: components["schemas"]["RawArchiveStatus"];
+    };
+    "RawArchiveStatus": {
+      anomaly_count: number;
+      archive: components["schemas"]["ArchiveEnum"];
+      last_sequence: number | null;
+      prompt_trimmed: boolean;
+      raw_missing: boolean;
+      record_count: number;
+    };
     "ReviewModeEnum": "auto" | "manual";
     "RunIdEnvelope": {
       run_id: string;
     };
-    "RunStateEnum": "idle" | "running" | "interrupted";
+    "RunStateEnum": "idle" | "running" | "interrupted" | "archive_failed";
     "SendMessageRequest": {
       content: unknown;
     };
@@ -293,7 +354,7 @@ export interface components {
       created_at: string;
       depth: number;
       handoff_id: string | null;
-      history_completeness: components["schemas"]["HistoryCompletenessEnum"];
+      history_completeness: components["schemas"]["HistoryCompleteness5ceEnum"];
       id: string;
       kind: components["schemas"]["KindEnum"];
       last_event_id: string | null;
@@ -315,6 +376,7 @@ export interface components {
     "SessionsEnvelope": {
       sessions: components["schemas"]["Session"][];
     };
+    "SourceEnum": "raw_runtime" | "historical_checkpoint" | "historical_message";
     "StatusBd8Enum": "initializing" | "initializing_failed" | "active" | "archived";
     "ToStageEnum": "molecule" | "formulation" | "material";
     "User": {
@@ -673,6 +735,64 @@ export interface operations {
       200: {
         content: {
           "application/json": components["schemas"]["MessagesEnvelope"];
+        };
+      };
+    };
+  };
+  "api_sessions_raw_records_raw_retrieve": {
+    parameters: {
+      path: {
+        record_id: string;
+        session_id: string;
+      };
+    };
+    responses: {
+      200: {
+        content: {
+          "application/json": string;
+        };
+      };
+    };
+  };
+  "api_sessions_raw_records_reconciliation_retrieve": {
+    parameters: {
+      path: {
+        session_id: string;
+      };
+    };
+    responses: {
+      200: {
+        content: {
+          "application/json": components["schemas"]["RawArchiveAnomaliesEnvelope"];
+        };
+      };
+    };
+  };
+  "api_sessions_raw_records_retrieve": {
+    parameters: {
+      path: {
+        session_id: string;
+      };
+    };
+    responses: {
+      200: {
+        content: {
+          "application/json": components["schemas"]["RawArchiveRecordsEnvelope"];
+        };
+      };
+    };
+  };
+  "api_sessions_raw_records_retrieve_2": {
+    parameters: {
+      path: {
+        record_id: string;
+        session_id: string;
+      };
+    };
+    responses: {
+      200: {
+        content: {
+          "application/json": components["schemas"]["RawArchiveRecordEnvelope"];
         };
       };
     };

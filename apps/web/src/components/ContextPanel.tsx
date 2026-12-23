@@ -1,5 +1,6 @@
-import type { Artifact, HandoffList, Message, Session } from "@sextans/api-client";
+import type { Artifact, HandoffList, Message, RawArchiveStatus, Session } from "@sextans/api-client";
 import {
+  archiveStatusLabel,
   artifactStatusLabel,
   capabilityLabel,
   collectArtifactRefs,
@@ -14,6 +15,8 @@ export function ContextPanel({
   artifacts: artifactRecords = [],
   activeSkills,
   handoffs = null,
+  rawArchiveStatus = null,
+  rawArchiveError = null,
 }: {
   session: Session | null;
   sessions: Session[];
@@ -21,6 +24,8 @@ export function ContextPanel({
   artifacts?: Artifact[];
   activeSkills?: string[];
   handoffs?: HandoffList | null;
+  rawArchiveStatus?: RawArchiveStatus | null;
+  rawArchiveError?: string | null;
 }) {
   const capabilities = activeSkills ?? collectCapabilities(messages);
   const artifacts = collectArtifactRefs(messages);
@@ -62,6 +67,22 @@ export function ContextPanel({
   return (
     <aside className="context-pane" aria-label="上下文面板">
       <h2 className="pane-title">上下文面板</h2>
+
+      <section className="ctx-block" aria-label="原始档案状态">
+        <h3 className="ctx-label">原始档案</h3>
+        {rawArchiveError ? (
+          <p className="ctx-empty" role="status">原始档案状态暂不可用</p>
+        ) : rawArchiveStatus ? (
+          <>
+            <p className="ctx-meta">{archiveStatusLabel(rawArchiveStatus).prompt}</p>
+            <p className={rawArchiveStatus.raw_missing ? "error" : "ctx-meta"} role="status">
+              {archiveStatusLabel(rawArchiveStatus).archive}
+            </p>
+          </>
+        ) : (
+          <p className="ctx-empty">正在读取原始档案状态…</p>
+        )}
+      </section>
 
       <section className="ctx-block">
         <h3 className="ctx-label">已启用能力</h3>

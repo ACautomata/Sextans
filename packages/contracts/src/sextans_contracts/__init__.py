@@ -152,6 +152,7 @@ class RunState(StrEnum):
     RUNNING = "running"
     INTERRUPTED = "interrupted"
     INITIALIZING_FAILED = "initializing_failed"
+    ARCHIVE_FAILED = "archive_failed"
 
 
 class MessageStatus(StrEnum):
