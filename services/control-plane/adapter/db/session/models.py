@@ -337,3 +337,46 @@ class OutboxEvent(models.Model):
                 condition=models.Q(attempts__gte=0), name="outbox_attempts_valid"
             ),
         ]
+
+
+class TaskEvent(models.Model):
+    event_id = models.TextField(primary_key=True)
+    tenant_id = models.UUIDField()
+    task = models.ForeignKey(Session, on_delete=models.CASCADE, db_column="task_id")
+    actor_kind = models.TextField()
+    actor_id = models.TextField()
+    sequence = models.BigIntegerField()
+    causal_id = models.TextField(null=True, blank=True)
+    correlation_id = models.TextField()
+    occurred_at = models.DateTimeField()
+    schema_version = models.TextField(default=SCHEMA_VERSION)
+    event_type = models.TextField()
+    payload = models.JSONField(default=dict)
+    received_at = models.DateTimeField()
+
+    class Meta:
+        app_label = "session_db"
+        db_table = "task_event"
+        constraints = [
+            models.UniqueConstraint(fields=["task", "sequence"], name="task_event_sequence_unique"),
+            models.CheckConstraint(condition=models.Q(sequence__gte=1), name="task_event_sequence_positive"),
+        ]
+
+
+class InboxReceipt(models.Model):
+    event = models.OneToOneField(TaskEvent, on_delete=models.CASCADE, primary_key=True, db_column="event_id")
+    tenant_id = models.UUIDField()
+    task = models.ForeignKey(Session, on_delete=models.CASCADE, db_column="task_id")
+    status = models.TextField(default="received")
+    received_at = models.DateTimeField()
+    processed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        app_label = "session_db"
+        db_table = "event_inbox"
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(status__in=["received", "processing", "processed"]),
+                name="inbox_status_valid",
+            )
+        ]
