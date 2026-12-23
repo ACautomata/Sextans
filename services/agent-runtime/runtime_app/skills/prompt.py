@@ -36,6 +36,11 @@ class AgentPromptBuilder:
                 "- activate_skill(skill_id)：启用一项能力",
                 "- deactivate_skill(skill_id)：停用一项能力",
                 "当用户要求切换能力或当前能力不足以完成任务时，调用内置工具启用或停用能力，并在回复中说明。",
+                "- memory_hot_note_read(session_id)：仅在你主动需要时读取自己维护的热点笔记",
+                "- memory_hot_note_update(session_id, expected_version, content):"
+                "读取后按版本修订自己的热点笔记",
+                "热点笔记是 Agent 摘要而非原始事实。系统不会自动读取、总结或注入热点；"
+                "详细检索经验由你自行记录并按需读取。",
             ]
         )
         if stage_name:
@@ -75,9 +80,7 @@ class AgentPromptBuilder:
             if handoff.get("instruction"):
                 lines.append(f"交接说明：{handoff['instruction']}")
             payload = handoff.get("payload") or {}
-            lines.append(
-                "结构化数据：" + json.dumps(payload, ensure_ascii=False, default=str)
-            )
+            lines.append("结构化数据：" + json.dumps(payload, ensure_ascii=False, default=str))
             refs = handoff.get("artifact_refs") or []
             if refs:
                 lines.append("引用产物（可按引用只读查看）：" + ", ".join(str(r) for r in refs))

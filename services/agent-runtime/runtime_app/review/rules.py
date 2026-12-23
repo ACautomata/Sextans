@@ -28,7 +28,13 @@ class CapabilityWhitelistRule:
     def __init__(self, skills: SkillRegistry) -> None:
         self._skills = skills
 
+    MEMORY_TOOLS = frozenset(
+        {"memory_hot_note_read", "memory_hot_note_update", "memory_hot_note_history"}
+    )
+
     def check(self, request: ReviewRequest, context: ReviewContext) -> RuleViolation | None:
+        if request.tool_name in self.MEMORY_TOOLS:
+            return None
         if not context.active_skills:
             return RuleViolation(
                 rule="capability_whitelist",
@@ -85,6 +91,14 @@ class DataScopeRule:
     SCOPE_KEYS = ("data_scope", "scope")
 
     def check(self, request: ReviewRequest, context: ReviewContext) -> RuleViolation | None:
+        if request.tool_name in CapabilityWhitelistRule.MEMORY_TOOLS:
+            supplied_session = request.args.get("session_id")
+            if not supplied_session or str(supplied_session) != context.session_id:
+                return RuleViolation(
+                    rule="data_scope",
+                    code="TASK_SCOPE_VIOLATION",
+                    message="记忆工具只能访问当前研发任务",
+                )
         tenant_violation = self._scan_tenant(request.args, context.tenant_id)
         if tenant_violation is not None:
             return tenant_violation

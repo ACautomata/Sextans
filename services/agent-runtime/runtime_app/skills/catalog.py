@@ -23,6 +23,63 @@ class ToolCatalog:
         return cls(
             [
                 ToolDefinition(
+                    name="memory_hot_note_read",
+                    description="显式读取当前研发任务的 Agent 热点摘要；系统不会自动召回或注入",
+                    mcp_server="memory",
+                    args_schema={
+                        "type": "object",
+                        "properties": {"session_id": {"type": "string", "format": "uuid"}},
+                        "required": ["session_id"],
+                        "additionalProperties": False,
+                    },
+                ),
+                ToolDefinition(
+                    name="memory_hot_note_update",
+                    description="按预期版本修订 Agent 热点摘要；检索 SQL 仅作为笔记保存",
+                    mcp_server="memory",
+                    args_schema={
+                        "type": "object",
+                        "properties": {
+                            "session_id": {"type": "string", "format": "uuid"},
+                            "expected_version": {"type": "integer", "minimum": 0},
+                            "content": {
+                                "type": "object",
+                                "properties": {
+                                    "goal": {"type": "string"},
+                                    "hotspots": {"type": "array", "items": {"type": "string"}},
+                                    "hypotheses": {"type": "array", "items": {"type": "string"}},
+                                    "unresolved_questions": {
+                                        "type": "array",
+                                        "items": {"type": "string"},
+                                    },
+                                    "retrieval_manual": {"type": "string"},
+                                    "source_refs": {
+                                        "type": "array",
+                                        "items": {"type": "string", "format": "uuid"},
+                                    },
+                                },
+                                "additionalProperties": False,
+                            },
+                        },
+                        "required": ["session_id", "expected_version", "content"],
+                        "additionalProperties": False,
+                    },
+                ),
+                ToolDefinition(
+                    name="memory_hot_note_history",
+                    description="按权限审计 Agent 热点摘要的历史版本",
+                    mcp_server="memory",
+                    args_schema={
+                        "type": "object",
+                        "properties": {
+                            "session_id": {"type": "string", "format": "uuid"},
+                            "limit": {"type": "integer", "minimum": 1, "maximum": 100},
+                        },
+                        "required": ["session_id"],
+                        "additionalProperties": False,
+                    },
+                ),
+                ToolDefinition(
                     name="search_compounds",
                     description="按关键词检索化合物库，返回匹配的化合物列表与摘要",
                     mcp_server="compound",

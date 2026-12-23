@@ -26,6 +26,7 @@ ROLE_DEFAULTS = {
     "MCP_KNOWLEDGE": "mcp_knowledge",
     "MCP_FORMULATION": "mcp_formulation",
     "MCP_TEMPLATES": "mcp_templates",
+    "MCP_MEMORY": "mcp_memory",
 }
 
 DATABASE_URL_SERVICES = {
@@ -33,6 +34,7 @@ DATABASE_URL_SERVICES = {
     "compound-library": "MCP_COMPOUND",
     "formulation-rules": "MCP_FORMULATION",
     "experiment-templates": "MCP_TEMPLATES",
+    "memory": "MCP_MEMORY",
     "knowledge": "MCP_KNOWLEDGE",
     "knowledge-ingest": "MCP_KNOWLEDGE",
 }

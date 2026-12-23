@@ -134,7 +134,7 @@ async def test_long_conversation_trims_old_turns_instead_of_overflowing() -> Non
     graph = ReActGraph(
         model,
         checkpointer=InMemorySaver(),
-        context_budget=ContextBudget(max_tokens=2200, tool_output_max_chars=400),
+        context_budget=ContextBudget(max_tokens=2600, tool_output_max_chars=400),
     ).compile()
     writer = FakeEventWriter()
     session_id = uuid4()

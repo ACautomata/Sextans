@@ -36,6 +36,8 @@
         "TIMEOUT",
         "UPSTREAM_UNAVAILABLE",
         "RATE_LIMITED",
+        "VERSION_CONFLICT",
+        "PERMISSION_DENIED",
         "UNAUTHENTICATED",
         "FORBIDDEN",
         "DOMAIN_VALIDATION_FAILED",

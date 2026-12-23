@@ -34,6 +34,10 @@ scrape_configs:
     metrics_path: /metrics
     static_configs:
       - targets: ["experiment-templates:8006"]
+  - job_name: memory
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["memory:8007"]
   - job_name: knowledge-ingest
     metrics_path: /metrics
     static_configs:

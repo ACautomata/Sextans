@@ -11,13 +11,14 @@ DRY_RUN=0
 SKIP_BACKUP=0
 HEALTH_TIMEOUT="${HEALTH_TIMEOUT:-300}"
 
-MCP_MIGRATION_SERVICES=(compound-library knowledge formulation-rules experiment-templates)
+MCP_MIGRATION_SERVICES=(compound-library knowledge formulation-rules experiment-templates memory)
 ROLLING_ORDER=(
   compound-library
   molecule-properties
   knowledge
   formulation-rules
   experiment-templates
+  memory
   agent-runtime
   control-plane
   control-plane-consumer

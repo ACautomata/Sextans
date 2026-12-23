@@ -36,6 +36,8 @@ class Settings:
     mcp_formulation_scope: str = "mcp:formulation"
     mcp_templates_url: str = "http://localhost:8006/mcp"
     mcp_templates_scope: str = "mcp:templates"
+    mcp_memory_url: str = "http://localhost:8007/mcp"
+    mcp_memory_scope: str = "mcp:memory"
     mcp_timeout_seconds: float = 10.0
     mcp_max_retries: int = 2
     mcp_retry_backoff_seconds: float = 0.2
@@ -99,6 +101,8 @@ class Settings:
             mcp_formulation_scope=env.get("MCP_FORMULATION_SCOPE", "mcp:formulation"),
             mcp_templates_url=env.get("MCP_TEMPLATES_URL", "http://localhost:8006/mcp"),
             mcp_templates_scope=env.get("MCP_TEMPLATES_SCOPE", "mcp:templates"),
+            mcp_memory_url=env.get("MCP_MEMORY_URL", "http://localhost:8007/mcp"),
+            mcp_memory_scope=env.get("MCP_MEMORY_SCOPE", "mcp:memory"),
             mcp_timeout_seconds=float(env.get("MCP_TIMEOUT_SECONDS", "10")),
             mcp_max_retries=int(env.get("MCP_MAX_RETRIES", "2")),
             mcp_retry_backoff_seconds=float(env.get("MCP_RETRY_BACKOFF_SECONDS", "0.2")),

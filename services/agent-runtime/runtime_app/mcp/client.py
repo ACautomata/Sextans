@@ -90,7 +90,14 @@ class McpToolClient:
         backoff = sum(server.retry_backoff_seconds * (2**attempt) for attempt in range(retries))
         return server.timeout_seconds * (retries + 1) + backoff + CALL_BUDGET_GRACE_SECONDS
 
-    def _token(self, tenant_id: str, user_id: str, request_id: str, role: str | None = None) -> str:
+    def _token(
+        self,
+        tenant_id: str,
+        user_id: str,
+        request_id: str,
+        role: str | None = None,
+        context_session_id: str | None = None,
+    ) -> str:
         return InternalToken.issue(
             secret=self._secret,
             tenant_id=tenant_id,
@@ -99,6 +106,7 @@ class McpToolClient:
             scope=self._server.scope,
             ttl_seconds=60,
             role=role,
+            session_id=context_session_id,
         )
 
     async def list_tools(self) -> list[DiscoveredTool]:
@@ -119,7 +127,13 @@ class McpToolClient:
     async def call_tool_observed(
         self, name: str, args: dict[str, Any], context: ToolContext
     ) -> ObservedToolResult:
-        token = self._token(context.tenant_id, context.user_id, context.request_id, context.role)
+        token = self._token(
+            context.tenant_id,
+            context.user_id,
+            context.request_id,
+            context.role,
+            context.session_id,
+        )
         attempt = 0
         attempts: list[dict[str, Any]] = []
         while True:

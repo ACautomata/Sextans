@@ -26,6 +26,7 @@
 | `knowledge` | 8004 | 内部 | 知识库 MCP |
 | `formulation-rules` | 8005 | 内部 | 配方规则库 MCP |
 | `experiment-templates` | 8006 | 内部 | 实验模板库 MCP |
+| `memory` | 8007 | 内部 | 独立记忆 MCP（显式、版本化热点笔记，无自动召回或 SQL 执行） |
 | `knowledge-ingest` | 8010 | 内部 | 知识库入库 worker（单副本） |
 | `control-plane-outbox-relay` | 8011 | 内部 | Outbox 中继 worker |
 | `control-plane-consumer` | 8012 | 内部 | 事件落库 worker |
@@ -61,7 +62,7 @@ CSRF_TRUSTED_ORIGINS=https://sextans.example.com
 - **MinIO**：`MINIO_ACCESS_KEY` / `MINIO_SECRET_KEY` 同时用于 `minio` 根用户、`minio-init` bucket 初始化、`minio-mirror` / `minio-restore` 备份镜像，以及 `control-plane`、`knowledge`、`knowledge-ingest` 的读写。非开发部署请替换默认的 `minioadmin`（用户名至少 3 字符、密码至少 8 字符）。
 - **PostgreSQL**：
   - `POSTGRES_USER` / `POSTGRES_PASSWORD`：数据库超级用户（也通过 `PGBACKREST_PG1_USER` 传给 pgBackRest，`restore.sh` 使用容器内环境探测就绪）。
-  - 各业务角色：`CONTROL_PLANE_DB_USER` / `CONTROL_PLANE_DB_PASSWORD`、`AGENT_RUNTIME_DB_USER` / `AGENT_RUNTIME_DB_PASSWORD`、`MCP_COMPOUND_DB_USER` / `MCP_COMPOUND_DB_PASSWORD`、`MCP_KNOWLEDGE_DB_USER` / `MCP_KNOWLEDGE_DB_PASSWORD`、`MCP_FORMULATION_DB_USER` / `MCP_FORMULATION_DB_PASSWORD`、`MCP_TEMPLATES_DB_USER` / `MCP_TEMPLATES_DB_PASSWORD`，分别注入 `initdb/01-schemas.sql` 的角色创建与各服务的 `DATABASE_URL` / `POSTGRES_*` 环境变量。
+  - 各业务角色：`CONTROL_PLANE_DB_USER` / `CONTROL_PLANE_DB_PASSWORD`、`AGENT_RUNTIME_DB_USER` / `AGENT_RUNTIME_DB_PASSWORD`、`MCP_COMPOUND_DB_USER` / `MCP_COMPOUND_DB_PASSWORD`、`MCP_KNOWLEDGE_DB_USER` / `MCP_KNOWLEDGE_DB_PASSWORD`、`MCP_FORMULATION_DB_USER` / `MCP_FORMULATION_DB_PASSWORD`、`MCP_TEMPLATES_DB_USER` / `MCP_TEMPLATES_DB_PASSWORD`、`MCP_MEMORY_DB_USER` / `MCP_MEMORY_DB_PASSWORD`，分别注入 `initdb/01-schemas.sql` 的角色创建与各服务的 `DATABASE_URL` / `POSTGRES_*` 环境变量。
   - 这些凭据只在 `pgdata` 卷**首次初始化**时由 `initdb` 写入数据库；对已有数据卷修改 `.env` 不会自动更新角色口令，需要重建卷或手动执行 `ALTER ROLE ... PASSWORD`。
   - 若业务角色口令包含 `@`、`:`、`/` 等 URL 保留字符，请在 `DATABASE_URL` 中做 URL 编码（如 `@` 写作 `%40`）；`control-plane` 通过独立的 `POSTGRES_PASSWORD` 连接，不受影响。
 
@@ -185,7 +186,7 @@ docker compose exec control-plane python manage.py create_tenant_admin \
 1. 校验目标版本大于当前 `VERSION` 且 `CHANGELOG.md` 有对应条目，校验离线包 manifest。
 2. 全量备份（`deploy/backup/backup.sh --type full`）。
 3. `docker load -i images.tar` 加载新镜像。
-4. 按依赖顺序执行数据库迁移：控制面 `python manage.py migrate`（default + session），随后各 MCP 服务 `alembic upgrade head`（compound-library、knowledge、formulation-rules、experiment-templates）。
+4. 按依赖顺序执行数据库迁移：控制面 `python manage.py migrate`（default + session），随后各 MCP 服务 `alembic upgrade head`（compound-library、knowledge、formulation-rules、experiment-templates、memory）。
 5. 按依赖顺序滚动重启应用服务（MCP → agent-runtime → control-plane → worker → web；基础设施保持运行）。
 6. 等待全部服务健康（`deploy/offline/healthcheck.py`）。
 7. 冒烟验证（`deploy/upgrade/smoke.sh`：web `/healthz` `/readyz` `/`、控制面 `/metrics`）。
@@ -211,3 +212,10 @@ docker compose exec control-plane python manage.py create_tenant_admin \
 - **尚未创建任何 `research_task`，且尚无修订产物**：停写后，先部署仍能识别旧响应的客户端，再执行 `python manage.py migrate session_db 0015_interrupt_resume --database=session`，最后恢复旧版控制面、runtime 与 worker。执行前必须由运维核对没有新任务或 `revision > 1` 的数据。
 - **已经创建 `research_task` 或修订产物**：不要直接降级数据库或让旧版代码接管。`0016` 会删除新任务所依赖的 `kind` 列，`0017` 会删除版本链，旧代码也不能理解 `stage=NULL`。保持停写，使用升级前备份做 PITR/恢复；恢复后只启动与该备份匹配的旧版服务，并核对备份时间点之后写入的处置。
 - 回滚不会恢复升级前不存在的原始运行轨迹，也不应把消息表或 Redis 副本当作完整档案。Redis/进程内 checkpoint 的兼容性与备份恢复不在本迁移测试的验证范围，回滚前应按部署环境另行处理。
+
+## 热点笔记与记忆 MCP
+
+- `memory` 使用独立 `mcp_memory` schema 与数据库角色；角色仅能修改自己的热点投影，读取 `identity.user` 与 `session.session` 以执行真实用户、租户、研发任务权限判断，无身份、主会话、产物或原始档案写权限。
+- 主助手只能显式调用 `memory_hot_note_read`、`memory_hot_note_update` 与 `memory_hot_note_history`。热点内容不进入系统提示，不自动召回、总结或注入；`retrieval_manual` 中的 SQL 只是不可执行笔记文本。
+- 更新必须携带 `expected_version`，冲突返回 `VERSION_CONFLICT` 与当前版本。版本与 `memory.hot_note.updated` 事件同一 PostgreSQL 事务追加，历史不可修改；Redis 仅负责 SSE 传输和重放，记忆服务故障不影响原始档案。
+- 控制面 `GET /api/sessions/<id>/hot-note` 与 `/history` 只读展示 Agent 摘要，权限复用研发任务访问策略。

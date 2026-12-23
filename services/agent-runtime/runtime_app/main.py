@@ -212,6 +212,20 @@ class RuntimeApplication:
                     self._settings.internal_jwt_secret,
                 )
             )
+        if self._settings.mcp_memory_url:
+            clients.append(
+                McpToolClient(
+                    McpServerConfig(
+                        name="memory",
+                        url=self._settings.mcp_memory_url,
+                        scope=self._settings.mcp_memory_scope,
+                        timeout_seconds=self._settings.mcp_timeout_seconds,
+                        max_retries=self._settings.mcp_max_retries,
+                        retry_backoff_seconds=self._settings.mcp_retry_backoff_seconds,
+                    ),
+                    self._settings.internal_jwt_secret,
+                )
+            )
         return McpToolRegistry(clients, catalog)
 
     def _ensure_llm_provider(self) -> LLMProvider:

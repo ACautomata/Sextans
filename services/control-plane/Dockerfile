@@ -18,6 +18,7 @@ COPY services/mcp/molecule-properties/pyproject.toml ./services/mcp/molecule-pro
 COPY services/mcp/knowledge/pyproject.toml ./services/mcp/knowledge/pyproject.toml
 COPY services/mcp/formulation-rules/pyproject.toml ./services/mcp/formulation-rules/pyproject.toml
 COPY services/mcp/experiment-templates/pyproject.toml ./services/mcp/experiment-templates/pyproject.toml
+COPY services/mcp/memory/pyproject.toml ./services/mcp/memory/pyproject.toml
 
 RUN uv sync --frozen --no-dev --package sextans-control-plane
 

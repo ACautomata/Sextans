@@ -15,6 +15,7 @@
         "session.status",
         "error",
         "run.completed",
+        "memory.hot_note.updated",
         "operation.started",
         "operation.waiting",
         "operation.completed"
