@@ -11,7 +11,7 @@ from runtime_app.runner import RunOrchestrator
 from runtime_app.skills.catalog import ToolCatalog
 from runtime_app.skills.registry import SkillRegistry
 from sextans_contracts import RuntimeMessage, RuntimeRunRequest, SSEEventType
-from tests.test_skill_artifact_graph import FakeEventWriter, tool_call
+from testsupport.skill_artifact_fixtures import FakeEventWriter, tool_calls
 
 
 class RecordingTool:
@@ -46,11 +46,13 @@ async def test_research_task_composes_activities_in_any_order_and_revises_same_t
     writer = FakeEventWriter()
     model = ScriptedToolModel(
         turns=[
-            tool_call("validate_formulation", {"components": [{"name": "EC"}]}, "f1"),
-            tool_call("search_compounds", {"query": "低阻抗添加剂"}, "m1"),
-            tool_call("render_experiment_plan", {"template_id": "electrolyte", "params": {}}, "t1"),
+            tool_calls.create("validate_formulation", {"components": [{"name": "EC"}]}, "f1"),
+            tool_calls.create("search_compounds", {"query": "低阻抗添加剂"}, "m1"),
+            tool_calls.create(
+                "render_experiment_plan", {"template_id": "electrolyte", "params": {}}, "t1"
+            ),
             AIMessage(content="已完成初版方案"),
-            tool_call("validate_formulation", {"components": [{"name": "FEC"}]}, "f2"),
+            tool_calls.create("validate_formulation", {"components": [{"name": "FEC"}]}, "f2"),
             AIMessage(content="已按新增约束修订方案"),
         ]
     )
@@ -142,9 +144,13 @@ async def test_research_task_publishes_a_revision_with_provenance_on_the_same_th
     tool = RevisingTool()
     model = ScriptedToolModel(
         turns=[
-            tool_call("validate_formulation", {"components": [{"name": "EC"}]}, "original-1"),
+            tool_calls.create(
+                "validate_formulation", {"components": [{"name": "EC"}]}, "original-1"
+            ),
             AIMessage(content="已完成初版配方"),
-            tool_call("validate_formulation", {"components": [{"name": "FEC"}]}, "revise-1"),
+            tool_calls.create(
+                "validate_formulation", {"components": [{"name": "FEC"}]}, "revise-1"
+            ),
             AIMessage(content="已修订配方"),
         ]
     )

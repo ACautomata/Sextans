@@ -10,14 +10,14 @@ from adapter.db.repositories import DjangoSessionRepository
 from adapter.db.session.models import Session as SessionRow
 from application.session.model import Session
 from django.test import Client
-from tests.test_rbac_api import create_tenant, create_user, login_client
+from testsupport.rbac_fixtures import tenants, users
 
 
 @pytest.mark.django_db(databases=["default", "session"])
 def test_user_creates_a_stage_free_research_task_and_continues_its_main_conversation() -> None:
-    member = create_user(tenant=create_tenant())
+    member = users.create(tenant=tenants.create())
     client = Client()
-    login_client(client, member)
+    users.login(client, member)
 
     created = client.post(
         "/api/sessions",
@@ -64,9 +64,9 @@ def test_user_creates_a_stage_free_research_task_and_continues_its_main_conversa
 
 @pytest.mark.django_db(databases=["default", "session"])
 def test_legacy_stage_sessions_are_browsable_but_all_writes_and_new_handoffs_are_rejected() -> None:
-    member = create_user(tenant=create_tenant())
+    member = users.create(tenant=tenants.create())
     client = Client()
-    login_client(client, member)
+    users.login(client, member)
     session = Session(
         id=uuid4(),
         tenant_id=member.tenant_id,
@@ -112,7 +112,7 @@ def test_research_task_revision_preserves_the_superseded_artifact_and_its_proven
     from adapter.db.artifact_repository import DjangoArtifactRepository
     from application.artifact.use_case import RecordArtifact
 
-    member = create_user(tenant=create_tenant())
+    member = users.create(tenant=tenants.create())
     task = Session.create(
         tenant_id=member.tenant_id, user_id=member.id, now=datetime.now(UTC), title="研发任务"
     )
@@ -151,9 +151,9 @@ def test_research_task_revision_preserves_the_superseded_artifact_and_its_proven
 
 @pytest.mark.django_db(databases=["default", "session"])
 def test_legacy_stage_creation_and_research_task_handoff_confirmation_are_rejected() -> None:
-    member = create_user(tenant=create_tenant())
+    member = users.create(tenant=tenants.create())
     client = Client()
-    login_client(client, member)
+    users.login(client, member)
 
     legacy = client.post(
         "/api/sessions",
@@ -196,7 +196,7 @@ def test_late_artifact_event_cannot_write_to_a_legacy_stage_session() -> None:
     from application.session.model import HistoricalSessionReadOnly
     from sextans_contracts import SSEEvent, SSEEventType
 
-    member = create_user(tenant=create_tenant())
+    member = users.create(tenant=tenants.create())
     session = Session(
         id=uuid4(),
         tenant_id=member.tenant_id,
@@ -239,7 +239,7 @@ def test_late_runtime_events_cannot_mutate_a_legacy_stage_session() -> None:
     from application.session.model import HistoricalSessionReadOnly
     from sextans_contracts import SSEEvent, SSEEventType
 
-    member = create_user(tenant=create_tenant())
+    member = users.create(tenant=tenants.create())
     session = Session(
         id=uuid4(),
         tenant_id=member.tenant_id,

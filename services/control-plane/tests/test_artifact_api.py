@@ -16,7 +16,7 @@ from application.artifact.use_case import RecordArtifact
 from application.session.model import Session
 from django.contrib.auth.hashers import make_password
 from django.test import Client
-from tests.historical_stage_fixture import HistoricalStageFixture
+from testsupport.historical_stage_fixture import HistoricalStageFixture
 
 
 def create_tenant() -> TenantRow:

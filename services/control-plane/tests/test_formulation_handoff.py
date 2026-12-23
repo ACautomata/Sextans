@@ -15,7 +15,7 @@ from application.session.model import Session
 from django.contrib.auth.hashers import make_password
 from django.test import Client
 from sextans_contracts import HandoffDraft
-from tests.historical_stage_fixture import HistoricalStageFixture
+from testsupport.historical_stage_fixture import HistoricalStageFixture
 
 FORMULATION_SKILLS = ["formulation_screening", "formulation_rules", "literature_search"]
 

@@ -21,7 +21,7 @@ from django.contrib.auth.hashers import make_password
 from django.test import Client
 from docx import Document
 from minio.error import S3Error
-from tests.historical_stage_fixture import HistoricalStageFixture
+from testsupport.historical_stage_fixture import HistoricalStageFixture
 
 COMPONENTS = [
     {"name": "碳酸乙烯酯", "role": "solvent", "ratio": 0.30},
