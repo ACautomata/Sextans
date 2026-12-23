@@ -85,7 +85,6 @@ def make_session() -> Session:
     session = Session.create(
         tenant_id=tenant.id,
         user_id=user.id,
-        stage="molecule",
         title="分子筛查",
         now=datetime.now(UTC),
     )

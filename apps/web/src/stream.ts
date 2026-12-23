@@ -184,6 +184,10 @@ function applyArtifactCreated(state: StreamState, event: SSEEvent): StreamState 
       data.payload && typeof data.payload === "object"
         ? (data.payload as Record<string, unknown>)
         : {},
+    refs: Array.isArray(data.refs) ? data.refs.filter((ref): ref is string => typeof ref === "string") : [],
+    revision: typeof data.revision === "number" ? data.revision : 1,
+    supersedes_artifact_id:
+      typeof data.supersedes_artifact_id === "string" ? data.supersedes_artifact_id : null,
     status: "pending_review",
     created_at: event.created_at,
   };

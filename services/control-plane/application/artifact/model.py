@@ -146,6 +146,9 @@ class Artifact:
     object_key: str | None = None
     status: str = "pending_review"
     updated_at: datetime | None = None
+    refs: list[str] | None = None
+    revision: int = 1
+    supersedes_artifact_id: UUID | None = None
 
     def __post_init__(self) -> None:
         if self.artifact_type not in ARTIFACT_TYPES:
@@ -154,6 +157,10 @@ class Artifact:
             raise InvalidArtifactInput(f"unknown artifact status: {self.status}")
         if not self.title.strip():
             raise InvalidArtifactInput("artifact title is required")
+        if self.revision < 1:
+            raise InvalidArtifactInput("artifact revision must be positive")
+        if self.supersedes_artifact_id == self.id:
+            raise InvalidArtifactInput("an artifact cannot supersede itself")
 
     @classmethod
     def create(
@@ -167,6 +174,9 @@ class Artifact:
         payload: dict[str, Any],
         artifact_id: UUID | None = None,
         object_key: str | None = None,
+        refs: list[str] | None = None,
+        revision: int = 1,
+        supersedes_artifact_id: UUID | None = None,
         now: datetime,
     ) -> Artifact:
         if artifact_type not in ARTIFACT_TYPES:
@@ -184,6 +194,9 @@ class Artifact:
             object_key=object_key,
             status="pending_review",
             created_at=now,
+            refs=refs or [],
+            revision=revision,
+            supersedes_artifact_id=supersedes_artifact_id,
         )
 
     def with_export(self, object_key: str, now: datetime) -> Artifact:
@@ -208,9 +221,12 @@ class Artifact:
         title, normalized = self._edited_title(payload)
         return replace(
             self,
-            status="approved",
             title=title,
             payload=normalized,
+            id=Uuid7.new(),
+            supersedes_artifact_id=self.id,
+            revision=self.revision + 1,
+            status="pending_review",
             updated_at=now,
         )
 

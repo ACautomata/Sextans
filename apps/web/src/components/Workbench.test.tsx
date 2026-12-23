@@ -19,7 +19,8 @@ function session(overrides: Partial<Session>): Session {
     id: "s1",
     tenant_id: "t1",
     user_id: "u1",
-    stage: "molecule",
+    kind: "research_task",
+    stage: null,
     title: "高镍三元电解液添加剂筛查",
     status: "active",
     depth: 0,
@@ -50,22 +51,21 @@ describe("TopBar", () => {
     render(<TopBar session={session({})} user={user} />);
     expect(screen.getByText("LISHEN")).toBeInTheDocument();
     expect(screen.getByText("电池化工智能工作台")).toBeInTheDocument();
-    expect(screen.getByText("分子筛查")).toBeInTheDocument();
+    expect(screen.getByText("研发任务")).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "高镍三元电解液添加剂筛查" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "交接 → 配方筛查" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /交接/ })).not.toBeInTheDocument();
     expect(screen.getByText("林工")).toBeInTheDocument();
   });
 
-  it("disables handoff on the final stage and for archived sessions", () => {
+  it("never offers a handoff for historical or archived sessions", () => {
     const { rerender } = render(
-      <TopBar session={session({ stage: "material", depth: 2 })} user={user} />,
+      <TopBar session={session({ kind: "legacy_stage", stage: "material", depth: 2 })} user={user} />,
     );
-    expect(screen.getByRole("button", { name: "交接" })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: /交接/ })).not.toBeInTheDocument();
 
     rerender(<TopBar session={session({ status: "archived" })} user={user} />);
-    expect(screen.getByRole("button", { name: "交接" })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: /交接/ })).not.toBeInTheDocument();
   });
-
 
   it("disables the review mode toggle for read-only sessions", () => {
     const onToggleReviewMode = vi.fn();
@@ -164,8 +164,8 @@ describe("LineagePane", () => {
         onLogout={onLogout}
       />,
     );
-    expect(screen.getByText("暂无会话")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "新建会话" }));
+    expect(screen.getByText("暂无研发任务")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "新建研发任务" }));
     fireEvent.click(screen.getByRole("button", { name: "退出登录" }));
     expect(onCreate).toHaveBeenCalledOnce();
     expect(onLogout).toHaveBeenCalledOnce();

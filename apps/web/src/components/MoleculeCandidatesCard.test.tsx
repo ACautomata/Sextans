@@ -150,7 +150,7 @@ describe("MoleculeCandidatesCard", () => {
     const { rerender } = render(
       <MoleculeCandidatesCard artifact={artifact({ status: "approved" })} onDecide={vi.fn()} />,
     );
-    expect(screen.getByText("已确认 · 可作为交接的引用产物")).toBeInTheDocument();
+    expect(screen.getByText("已确认 · 可作为计划与后续产物的依据")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "确认" })).not.toBeInTheDocument();
     rerender(
       <MoleculeCandidatesCard artifact={artifact({ status: "rejected" })} onDecide={vi.fn()} />,

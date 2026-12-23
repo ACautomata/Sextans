@@ -1,12 +1,10 @@
 // Scripted mock of the control-plane API + SSE stream for Playwright E2E.
 // No database, Redis, runtime or MCP services are required: it reproduces the key
 // path (login -> streaming reply -> tool call -> auto_review escalate -> confirm ->
-// handoff draft/confirm -> downstream session read-only upstream).
+// same-session revision plus read-only historical lineage).
 import http from "node:http";
 
 const PORT = Number(process.env.MOCK_API_PORT || 8000);
-const STAGE_LABELS = { molecule: "分子筛查", formulation: "配方筛查", material: "实验材料编写" };
-const NEXT_STAGE = { molecule: "formulation", formulation: "material" };
 const BASE_COMPONENTS = [
   { name: "碳酸乙烯酯", role: "solvent", ratio: 0.3 },
   { name: "碳酸甲乙酯", role: "solvent", ratio: 0.45 },
@@ -27,7 +25,6 @@ let loggedIn = false;
 let eventSeq = 0;
 let messageSeq = 0;
 let sessionSeq = 1;
-let handoffSeq = 0;
 
 const sessions = new Map();
 const messages = new Map();
@@ -42,7 +39,9 @@ function createSessionRecord(overrides = {}) {
     id,
     tenant_id: "t1",
     user_id: "u1",
-    stage: "molecule",
+    kind: "research_task",
+    stage: null,
+    history_completeness: "not_declared",
     title: "高镍三元电解液添加剂筛查",
     status: "active",
     review_mode: "auto",
@@ -85,7 +84,6 @@ function resetState() {
   eventSeq = 0;
   messageSeq = 0;
   sessionSeq = 1;
-  handoffSeq = 0;
   createSessionRecord({ id: "s1" });
   artifacts.get("s1").push({
     id: "art-1",
@@ -117,7 +115,52 @@ function resetState() {
     status: "pending_review",
     created_at: now(),
     updated_at: null,
+    refs: ["art-1", "literature-1"],
+    revision: 1,
+    supersedes_artifact_id: null,
   });
+  const legacyRoot = createSessionRecord({
+    id: "legacy-root",
+    kind: "legacy_stage",
+    stage: "molecule",
+    title: "历史高镍三元电解液添加剂筛查",
+    read_only: true,
+  });
+  const legacyChild = createSessionRecord({
+    id: "legacy-child",
+    kind: "legacy_stage",
+    stage: "formulation",
+    title: "历史高镍三元电解液添加剂筛查 · 配方筛查",
+    read_only: true,
+    parent_session_id: legacyRoot.id,
+    depth: 1,
+    handoff_id: "history-handoff",
+  });
+  const legacyFailed = createSessionRecord({
+    ...legacyChild,
+    id: "legacy-failed",
+    title: "历史初始化失败的配方筛查",
+    status: "initializing_failed",
+    handoff_id: "history-failed-handoff",
+  });
+  artifacts.set(legacyRoot.id, artifacts.get("s1").map((item) => ({
+    ...item, id: "history-artifact", session_id: legacyRoot.id,
+  })));
+  for (const [id, child, instruction] of [
+    ["history-handoff", legacyChild, "历史交接"],
+    ["history-failed-handoff", legacyFailed, "历史初始化失败"],
+  ]) {
+    handoffs.push({
+      id, handoff_id: id, tenant_id: "t1", from_session_id: legacyRoot.id,
+      to_session_id: child.id, from_stage: "molecule", to_stage: "formulation",
+      instruction, prompt: "基于历史候选分子筛选配方。",
+      payload: { candidates: [], criteria: {}, evidence_refs: [] },
+      artifact_refs: ["history-artifact"], suggested_skills: ["formulation_screening"],
+      redaction_notes: [], status: "confirmed", created_by: "u1", created_at: now(),
+      confirmed_at: now(), idempotency_key: `idem-${id}`, schema_version: "1",
+    });
+  }
+  appendAssistantMessage(legacyChild.id, "已根据交接文档开始配方筛查。");
 }
 
 resetState();
@@ -397,7 +440,9 @@ async function runResumeScript(sessionId, interruptId, action, args) {
         ],
         criteria: { weights: { homo_ev: -1.0 } },
       },
-      refs: ["art-2"],
+      refs: ["art-2", "literature-1"],
+      revision: 1,
+      supersedes_artifact_id: null,
       tool_call_id: "call-1",
     });
     const list = artifacts.get(sessionId) || [];
@@ -494,66 +539,6 @@ function handoffContext(sessionId) {
   return { handoff, artifacts: referenced };
 }
 
-function buildDraft(session, instruction) {
-  const toStage = NEXT_STAGE[session.stage];
-  const isMolecule = session.stage === "molecule";
-  const payload = isMolecule
-    ? {
-        candidates: [
-          {
-            molecule_id: "M-001",
-            smiles: "O=S1(=O)CCCO1",
-            name: "1,3-丙烷磺酸内酯",
-            properties: { homo_ev: -6.8 },
-            rank: 1,
-            rationale: "成膜性能好",
-          },
-          {
-            molecule_id: "M-002",
-            smiles: "C1=COC(=O)O1",
-            name: "碳酸亚乙烯酯",
-            properties: { homo_ev: -7.3 },
-            rank: 2,
-            rationale: "常用成膜添加剂",
-          },
-        ],
-        criteria: { weights: { homo_ev: -1.0 } },
-        evidence_refs: ["10.1000/sextans.2023.001"],
-      }
-    : {
-        formulation: {
-          components: BASE_COMPONENTS,
-          process_params: { temperature_c: 45, water_content_ppm: 12 },
-        },
-        validation_report: { passed: true, rules_checked: 10, errors: 0, warnings: 0, findings: [] },
-        evidence_refs: ["10.1000/sextans.2023.001"],
-      };
-  const prompt = isMolecule
-    ? "基于上游候选分子筛选满足高镍三元电解液要求的配方。"
-    : "基于上游候选配方与规则校验报告编写实验材料。";
-  const draftArtifacts = (artifacts.get(session.id) || []).map((item) => item.id);
-  return {
-    id: `h-${++handoffSeq}`,
-    handoff_id: `h-${handoffSeq}`,
-    tenant_id: "t1",
-    from_session_id: session.id,
-    to_session_id: null,
-    from_stage: session.stage,
-    to_stage: toStage,
-    instruction: instruction || "",
-    prompt,
-    payload,
-    artifact_refs: draftArtifacts,
-    suggested_skills: isMolecule ? ["formulation_screening"] : ["material_writing"],
-    redaction_notes: [],
-    status: "draft",
-    created_by: "u1",
-    created_at: now(),
-    confirmed_at: null,
-    idempotency_key: null,
-  };
-}
-
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://127.0.0.1:${PORT}`);
   const path = url.pathname;
@@ -590,7 +575,8 @@ const server = http.createServer(async (req, res) => {
   if (method === "POST" && path === "/api/sessions") {
     const body = await readBody(req);
     const created = createSessionRecord({
-      stage: body.stage || "molecule",
+      kind: "research_task",
+      stage: null,
       title: body.title || "新会话",
     });
     return sendJson(res, 201, { session: created });
@@ -611,6 +597,9 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { messages: messages.get(sessionId) || [] });
     }
     if (method === "POST" && rest === "messages") {
+      if (session.kind === "legacy_stage") {
+        return sendJson(res, 409, { code: "CONFLICT", message: "historical stage session is read-only" });
+      }
       const body = await readBody(req);
       const text = String(body.content || "");
       const message = appendUserMessage(sessionId, text);
@@ -618,7 +607,9 @@ const server = http.createServer(async (req, res) => {
       sendJson(res, 202, { message, run_id: runId });
       if (text.includes("越权")) {
         void runDenyScript(sessionId, runId);
-      } else if (session.stage === "molecule" && !session.parent_session_id) {
+      } else if (text.includes("修订")) {
+        void runSimpleReplyScript(sessionId, runId, "已根据新增约束修订同一研发任务的计划。");
+      } else if (session.kind === "research_task") {
         void runEscalateScript(sessionId, runId);
       } else {
         void runSimpleReplyScript(sessionId, runId, "已根据交接文档开始配方筛查。");
@@ -660,12 +651,25 @@ const server = http.createServer(async (req, res) => {
       if (!artifact) {
         return sendJson(res, 404, { code: "NOT_FOUND", message: "artifact not found" });
       }
+      if (session.kind === "legacy_stage") {
+        return sendJson(res, 409, { code: "CONFLICT", message: "historical stage session is read-only" });
+      }
+      if (body.action === "edit") {
+        const revision = {
+          ...artifact,
+          id: `${artifact.id}-revision-2`,
+          revision: (artifact.revision || 1) + 1,
+          supersedes_artifact_id: artifact.id,
+          payload: body.payload || artifact.payload,
+          status: "pending_review",
+          created_at: now(),
+          updated_at: now(),
+        };
+        list.push(revision);
+        return sendJson(res, 200, { artifact: revision });
+      }
       if (body.action === "confirm") artifact.status = "approved";
       if (body.action === "reject") artifact.status = "rejected";
-      if (body.action === "edit") {
-        artifact.status = "approved";
-        if (body.payload) artifact.payload = body.payload;
-      }
       artifact.updated_at = now();
       return sendJson(res, 200, { artifact });
     }
@@ -677,55 +681,13 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, handoffContext(sessionId));
     }
     if (method === "POST" && rest === "handoff/drafts") {
-      const body = await readBody(req);
-      const draft = buildDraft(session, String(body.instruction || ""));
-      handoffs.push(draft);
-      return sendJson(res, 201, { handoff: draft });
+      return sendJson(res, 409, { code: "CONFLICT", message: "handoffs are not available" });
     }
-    const confirmMatch = rest.match(/^handoffs\/([^/]+)\/confirm$/);
-    if (method === "POST" && confirmMatch) {
-      const body = await readBody(req);
-      const handoff = handoffs.find((item) => item.handoff_id === confirmMatch[1]);
-      if (!handoff) {
-        return sendJson(res, 404, { code: "NOT_FOUND", message: "handoff not found" });
-      }
-      if (handoff.status === "confirmed") {
-        return sendJson(res, 200, {
-          handoff,
-          session: findSession(handoff.to_session_id),
-        });
-      }
-      if (typeof body.prompt === "string") handoff.prompt = body.prompt;
-      if (body.payload && typeof body.payload === "object") handoff.payload = body.payload;
-      if (Array.isArray(body.artifact_refs)) handoff.artifact_refs = body.artifact_refs;
-      if (Array.isArray(body.suggested_skills)) handoff.suggested_skills = body.suggested_skills;
-      handoff.status = "confirmed";
-      handoff.confirmed_at = now();
-      handoff.idempotency_key = req.headers["idempotency-key"] || "idem-mock";
-      const failedInit = handoff.instruction.includes("初始化失败");
-      const child = createSessionRecord({
-        stage: handoff.to_stage,
-        title: `${session.title} · ${STAGE_LABELS[handoff.to_stage]}`,
-        status: failedInit ? "initializing_failed" : "active",
-        depth: session.depth + 1,
-        parent_session_id: session.id,
-        handoff_id: handoff.handoff_id,
-      });
-      handoff.to_session_id = child.id;
-      session.read_only = true;
-      session.updated_at = now();
-      if (!failedInit) {
-        appendAssistantMessage(child.id, "已根据交接文档开始配方筛查。");
-      }
-      return sendJson(res, 200, { handoff, session: child });
+    if (method === "POST" && rest.match(/^handoffs\/([^/]+)\/confirm$/)) {
+      return sendJson(res, 409, { code: "CONFLICT", message: "handoffs are not available" });
     }
     if (method === "POST" && rest === "handoff/retry") {
-      session.status = "active";
-      session.updated_at = now();
-      if ((messages.get(sessionId) || []).length === 0) {
-        appendAssistantMessage(sessionId, "已根据交接文档开始配方筛查。");
-      }
-      return sendJson(res, 202, { session });
+      return sendJson(res, 409, { code: "CONFLICT", message: "historical stage session is read-only" });
     }
     if (method === "PATCH" && rest === "review-mode") {
       const body = await readBody(req);

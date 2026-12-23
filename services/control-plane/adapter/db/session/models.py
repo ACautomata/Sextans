@@ -10,7 +10,8 @@ class Session(models.Model):
     id = models.UUIDField(primary_key=True, default=Uuid7.new, editable=False)
     tenant_id = models.UUIDField()
     user_id = models.UUIDField()
-    stage = models.TextField()
+    stage = models.TextField(null=True, blank=True)
+    kind = models.TextField(default="legacy_stage")
     title = models.TextField(null=True, blank=True)
     parent_session_id = models.UUIDField(null=True, blank=True)
     handoff_id = models.UUIDField(null=True, blank=True)
@@ -38,8 +39,14 @@ class Session(models.Model):
         ]
         constraints = [
             models.CheckConstraint(
-                condition=models.Q(stage__in=["molecule", "formulation", "material"]),
-                name="session_stage_valid",
+                condition=(
+                    models.Q(kind="research_task", stage__isnull=True)
+                    | models.Q(
+                        kind="legacy_stage",
+                        stage__in=["molecule", "formulation", "material"],
+                    )
+                ),
+                name="session_kind_stage_valid",
             ),
             models.CheckConstraint(
                 condition=models.Q(
@@ -192,6 +199,9 @@ class Artifact(models.Model):
     status = models.TextField(default="pending_review")
     created_at = models.DateTimeField()
     updated_at = models.DateTimeField(null=True, blank=True)
+    refs = models.JSONField(default=list)
+    revision = models.PositiveIntegerField(default=1)
+    supersedes_artifact_id = models.UUIDField(null=True, blank=True)
 
     class Meta:
         app_label = "session_db"
@@ -217,6 +227,9 @@ class Artifact(models.Model):
             models.CheckConstraint(
                 condition=models.Q(status__in=["pending_review", "approved", "rejected"]),
                 name="artifact_status_valid",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(revision__gte=1), name="artifact_revision_positive"
             ),
         ]
 

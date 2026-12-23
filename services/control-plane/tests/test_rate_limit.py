@@ -84,14 +84,14 @@ def test_write_rate_limit_is_ten_per_minute_per_user(redis_client) -> None:
     for index in range(10):
         response = client.post(
             "/api/sessions",
-            data=json.dumps({"stage": "molecule", "title": f"会话 {index}"}),
+            data=json.dumps({"title": f"研发任务 {index}"}),
             content_type="application/json",
         )
         assert response.status_code == 201
 
     blocked = client.post(
         "/api/sessions",
-        data=json.dumps({"stage": "molecule"}),
+        data=json.dumps({}),
         content_type="application/json",
     )
     assert blocked.status_code == 429
@@ -121,13 +121,13 @@ def test_read_and_write_thresholds_are_configurable(redis_client) -> None:
         for index in range(2):
             response = client.post(
                 "/api/sessions",
-                data=json.dumps({"stage": "molecule", "title": f"会话 {index}"}),
+                data=json.dumps({"title": f"研发任务 {index}"}),
                 content_type="application/json",
             )
             assert response.status_code == 201
         blocked_write = client.post(
             "/api/sessions",
-            data=json.dumps({"stage": "molecule"}),
+            data=json.dumps({}),
             content_type="application/json",
         )
         assert blocked_write.status_code == 429

@@ -78,7 +78,9 @@ export function Workspace({
   const readOnly = isSessionReadOnly(activeSession);
   const sessionActive = activeSession?.status === "active";
   const composerDisabled = readOnly || !sessionActive;
-  const readOnlyReason = readOnly
+  const readOnlyReason = activeSession?.kind === "legacy_stage"
+    ? "历史阶段会话只读，可浏览消息、脉络、交接与产物"
+    : readOnly
     ? activeSession?.status === "archived"
       ? "归档会话只读"
       : "上级会话只读"
@@ -236,7 +238,7 @@ export function Workspace({
   async function createSession() {
     setError(null);
     try {
-      const session = await api.createSession({ stage: "molecule" });
+      const session = await api.createSession({});
       setSessions((current) => [session, ...current]);
       await selectSession(session.id);
     } catch (err) {
@@ -305,9 +307,9 @@ export function Workspace({
       const updated = await api.decideArtifact(activeId, artifact.id, action, payload);
       setStream((current) => ({
         ...current,
-        artifacts: current.artifacts.map((item) =>
-          item.id === updated.id ? updated : item,
-        ),
+        artifacts: current.artifacts.some((item) => item.id === updated.id)
+          ? current.artifacts.map((item) => (item.id === updated.id ? updated : item))
+          : [...current.artifacts, updated],
       }));
       return true;
     } catch (err) {
@@ -408,14 +410,14 @@ export function Workspace({
   }
 
   function openHandoff() {
-    if (!activeSession) return;
+    if (!activeSession || readOnly) return;
     setHandoffError(null);
     setHandoffDraft(null);
     setHandoffStage("instruction");
   }
 
   async function generateHandoffDraft(instruction: string) {
-    if (!activeId || handoffBusy) return;
+    if (!activeId || handoffBusy || readOnly) return;
     setHandoffBusy(true);
     setHandoffError(null);
     try {
@@ -430,7 +432,7 @@ export function Workspace({
   }
 
   async function confirmHandoff(edits: HandoffEdits) {
-    if (!activeId || !handoffDraft || handoffBusy) return;
+    if (!activeId || !handoffDraft || handoffBusy || readOnly) return;
     setHandoffBusy(true);
     setHandoffError(null);
     try {
@@ -457,7 +459,7 @@ export function Workspace({
   }
 
   async function retryInitialization() {
-    if (!activeId || retrying) return;
+    if (!activeId || retrying || readOnly) return;
     setRetrying(true);
     setError(null);
     try {
@@ -518,14 +520,16 @@ export function Workspace({
               {activeSession?.status === "initializing_failed" && (
                 <div className="init-failed" role="alert">
                   <p>下游会话初始化失败，交接文档已保留。</p>
-                  <button
-                    type="button"
-                    className="btn btn-primary btn-sm"
-                    onClick={retryInitialization}
-                    disabled={retrying}
-                  >
-                    {retrying ? "正在重试…" : "重试初始化"}
-                  </button>
+                  {!readOnly && (
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={retryInitialization}
+                      disabled={retrying}
+                    >
+                      {retrying ? "正在重试…" : "重试初始化"}
+                    </button>
+                  )}
                 </div>
               )}
               {activeSession?.status === "initializing" && (

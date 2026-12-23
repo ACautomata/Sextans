@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { Artifact } from "@sextans/api-client";
 import { artifactKindLabel, artifactStatusLabel, propertyLabel } from "../domain";
+import { ArtifactRevision } from "./ArtifactRevision";
 import { useArtifactEdit, type ArtifactDecideHandler } from "./useArtifactEdit";
 
 export interface CandidateEntry {
@@ -88,6 +89,7 @@ export function MoleculeCandidatesCard({
   return (
     <article className="msg msg-artifact">
       <div className={`artifact-card status-${artifact.status}`}>
+        <ArtifactRevision artifact={artifact} />
         <header className="artifact-head">
           <div>
             <div className="artifact-kicker">产物 · {artifactKindLabel(artifact.artifact_type)}</div>
@@ -199,7 +201,7 @@ export function MoleculeCandidatesCard({
           <div className="artifact-note">来自上级会话 · 只读</div>
         )}
         {!readOnly && artifact.status === "approved" && (
-          <div className="artifact-note">已确认 · 可作为交接的引用产物</div>
+          <div className="artifact-note">已确认 · 可作为计划与后续产物的依据</div>
         )}
         {artifact.status === "rejected" && (
           <div className="artifact-note danger">已拒绝 · 不会进入下游</div>

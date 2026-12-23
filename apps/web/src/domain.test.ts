@@ -28,6 +28,7 @@ function session(overrides: Partial<Session>): Session {
     id: "s1",
     tenant_id: "t1",
     user_id: "u1",
+    kind: "legacy_stage",
     stage: "molecule",
     title: "会话",
     status: "active",
@@ -139,19 +140,19 @@ describe("domain labels", () => {
 });
 
 describe("handoff rules", () => {
-  it("allows handoff only from an active, non-final stage below max depth", () => {
-    expect(canHandoff(session({ stage: "molecule", depth: 0 }))).toBe(true);
-    expect(canHandoff(session({ stage: "formulation", depth: 1 }))).toBe(true);
-    expect(canHandoff(session({ stage: "material", depth: 2 }))).toBe(false);
-    expect(canHandoff(session({ stage: "molecule", status: "archived" }))).toBe(false);
-    expect(canHandoff(session({ stage: "molecule", depth: 2 }))).toBe(false);
-    expect(canHandoff(null)).toBe(false);
+  it("does not allow new handoffs from research tasks or historical stage sessions", () => {
+    expect(canHandoff(session({ kind: "research_task", stage: null }))).toBe(false);
+    expect(canHandoff(session({ kind: "legacy_stage", stage: "molecule", depth: 0 }))).toBe(false);
+    expect(canHandoff(session({ kind: "legacy_stage", stage: "formulation", depth: 1 }))).toBe(false);
+    expect(canHandoff(session({ kind: "legacy_stage", stage: "material", depth: 2 }))).toBe(false);
+    expect(canHandoff(session({ kind: "research_task", stage: null, status: "archived" }))).toBe(false);
   });
 
-  it("names the next stage for the handoff button", () => {
-    expect(handoffTargetLabel(session({ stage: "molecule" }))).toBe("配方筛查");
-    expect(handoffTargetLabel(session({ stage: "formulation" }))).toBe("实验材料编写");
-    expect(handoffTargetLabel(session({ stage: "material" }))).toBeNull();
+  it("names the original next stage for historical handoff presentation only", () => {
+    expect(handoffTargetLabel(session({ kind: "research_task", stage: null }))).toBeNull();
+    expect(handoffTargetLabel(session({ kind: "legacy_stage", stage: "molecule" }))).toBe("配方筛查");
+    expect(handoffTargetLabel(session({ kind: "legacy_stage", stage: "formulation" }))).toBe("实验材料编写");
+    expect(handoffTargetLabel(session({ kind: "legacy_stage", stage: "material" }))).toBeNull();
   });
 });
 

@@ -103,14 +103,31 @@
       "title": "Session Id",
       "type": "string"
     },
-    "stage": {
+    "session_kind": {
+      "default": "legacy_stage",
       "enum": [
-        "molecule",
-        "formulation",
-        "material"
+        "research_task",
+        "legacy_stage"
       ],
-      "title": "Stage",
+      "title": "Session Kind",
       "type": "string"
+    },
+    "stage": {
+      "anyOf": [
+        {
+          "enum": [
+            "molecule",
+            "formulation",
+            "material"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Stage"
     },
     "tenant_id": {
       "format": "uuid",
@@ -127,7 +144,6 @@
     "session_id",
     "tenant_id",
     "user_id",
-    "stage",
     "message",
     "request_id"
   ],

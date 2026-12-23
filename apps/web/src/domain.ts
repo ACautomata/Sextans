@@ -155,8 +155,12 @@ export const REVIEW_DECISION_LABELS: Record<string, string> = {
   deny: "拒绝",
 };
 
-export function stageLabel(stage: string): string {
-  return STAGE_LABELS[stage] ?? "阶段";
+export function stageLabel(stage: string | null): string {
+  return stage ? (STAGE_LABELS[stage] ?? "阶段") : "研发任务";
+}
+
+export function sessionKindLabel(session: Session): string {
+  return session.kind === "legacy_stage" ? "历史阶段会话" : "研发任务";
 }
 
 export function capabilityLabel(id: string): string {
@@ -212,20 +216,21 @@ export function formatRatio(ratio: number): string {
   return `${Number.isInteger(rounded) ? rounded.toFixed(0) : rounded.toFixed(1)}%`;
 }
 
-export function nextStage(stage: string): string | null {
+export function nextStage(stage: string | null): string | null {
   const index = STAGE_ORDER.indexOf(stage as (typeof STAGE_ORDER)[number]);
   if (index < 0 || index >= STAGE_ORDER.length - 1) return null;
   return STAGE_ORDER[index + 1];
 }
 
 export function handoffTargetLabel(session: Session | null): string | null {
-  if (!session) return null;
+  if (!session || session.kind !== "legacy_stage") return null;
   const next = nextStage(session.stage);
   return next ? stageLabel(next) : null;
 }
 
 export function canHandoff(session: Session | null): boolean {
-  if (!session) return false;
+  // Historical stage sessions are readable but cannot create further handoffs.
+  if (!session || session.kind !== "legacy_stage" || isSessionReadOnly(session)) return false;
   if (session.status !== "active") return false;
   if (session.depth >= 2) return false;
   return nextStage(session.stage) !== null;
@@ -233,7 +238,7 @@ export function canHandoff(session: Session | null): boolean {
 
 export function isSessionReadOnly(session: Session | null): boolean {
   if (!session) return false;
-  return session.status === "archived" || session.read_only === true;
+  return session.kind === "legacy_stage" || session.status === "archived" || session.read_only === true;
 }
 
 export const HANDOFF_STATUS_LABELS: Record<string, string> = {

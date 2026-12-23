@@ -21,7 +21,12 @@ class ArtifactPublisher:
     """Turns a tool-returned ArtifactCard into a persisted-artifact event with stable refs."""
 
     def publish(
-        self, payload: dict[str, Any], *, tenant_id: str, tool_call_id: str
+        self,
+        payload: dict[str, Any],
+        *,
+        tenant_id: str,
+        tool_call_id: str,
+        previous_artifacts: list[str] | None = None,
     ) -> PublishedArtifact:
         raw_card = payload.get("artifact_card")
         if not isinstance(raw_card, dict):
@@ -32,7 +37,20 @@ class ArtifactPublisher:
             logger.warning("ignoring invalid artifact_card from tool call %s", tool_call_id)
             return PublishedArtifact(payload=payload)
         artifact_id = str(Uuid7.new())
-        card = card.model_copy(update={"refs": [artifact_id]})
+        supersedes = card.supersedes_artifact_id
+        known_previous = set(previous_artifacts or [])
+        if supersedes is not None and str(supersedes) not in known_previous:
+            logger.warning("ignoring unknown superseded artifact %s", supersedes)
+            supersedes = None
+        evidence_refs = list(card.refs)
+        revision = card.revision + 1 if supersedes is not None else card.revision
+        card = card.model_copy(
+            update={
+                "refs": [artifact_id, *evidence_refs],
+                "supersedes_artifact_id": supersedes,
+                "revision": revision,
+            }
+        )
         event = ArtifactCreatedData(
             tenant_id=tenant_id,
             artifact_id=artifact_id,
@@ -40,7 +58,9 @@ class ArtifactPublisher:
             title=card.title,
             summary=card.summary,
             payload=card.payload,
-            refs=[artifact_id],
+            refs=[artifact_id, *evidence_refs],
+            supersedes_artifact_id=supersedes,
+            revision=revision,
             tool_call_id=tool_call_id,
         )
         dumped_card = card.model_dump(mode="json")

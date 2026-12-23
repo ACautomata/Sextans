@@ -7,6 +7,7 @@ const session: Session = {
   id: "s1",
   tenant_id: "t1",
   user_id: "u1",
+  kind: "legacy_stage",
   stage: "molecule",
   title: "高镍三元电解液添加剂筛查",
   status: "active",

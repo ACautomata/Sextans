@@ -34,7 +34,6 @@ from application.session.model import (
     SessionBusy,
     SessionForbidden,
     SessionNotFound,
-    SessionNotWritable,
     ToolCall,
 )
 from application.session.repository import (
@@ -57,7 +56,7 @@ class CreateSession:
         self._access = SessionAccessGuard(sessions, audit)
         self._max_title_length = max_title_length
 
-    def execute(self, user: User, *, stage: str = "molecule", title: str | None = None) -> Session:
+    def execute(self, user: User, *, stage: str | None = None, title: str | None = None) -> Session:
         if not user.can_create_session():
             self._access.record_denied(
                 user,
@@ -82,7 +81,7 @@ class CreateSession:
                 action=AuditAction.SESSION_CREATED,
                 resource_type="session",
                 resource_id=session.id,
-                detail={"stage": session.stage, "depth": session.depth},
+                detail={"kind": session.kind, "stage": session.stage, "depth": session.depth},
             )
         return session
 
@@ -155,8 +154,7 @@ class SendMessage:
     ) -> tuple[Message, str]:
         session = self._access.load(user, session_id)
         self._access.require_write(user, session)
-        if not session.accepts_messages:
-            raise SessionNotWritable(f"session status is {session.status}")
+        session.require_writable()
         blocks = Message.normalize_content(content, max_text_length=self._max_message_length)
         now = datetime.now(UTC)
         allocated_run_id = str(Uuid7.new())
@@ -182,6 +180,7 @@ class SendMessage:
                 tenant_id=session.tenant_id,
                 user_id=user.id,
                 stage=session.stage,
+                session_kind=session.kind,
                 message=RuntimeMessage(id=message.id, seq=message.seq, content=blocks),
                 request_id=request_id,
                 review_mode=ReviewMode(session.review_mode),
@@ -221,6 +220,7 @@ class ArchiveSession:
     def execute(self, user: User, session_id: UUID) -> Session:
         session = self._access.load(user, session_id)
         self._access.require_write(user, session)
+        session.require_writable()
         if session.status == "archived":
             return session
         archived = self._sessions.archive(session.tenant_id, session.id, datetime.now(UTC))
@@ -254,8 +254,7 @@ class RecordAssistantMessage:
         session = self._sessions.get(tenant_id, session_id)
         if session is None:
             raise SessionNotFound(str(session_id))
-        if not session.accepts_messages:
-            raise SessionNotWritable(f"session status is {session.status}")
+        session.require_writable()
         blocks = Message.normalize_content(content)
         return self._sessions.append_message(
             tenant_id=tenant_id,
@@ -293,6 +292,8 @@ class RecordSessionStatus:
         if run_state != "initializing_failed" and run_state not in RUN_STATES:
             raise InvalidSessionInput(f"unknown run state: {run_state}")
         session = self._sessions.get(tenant_id, session_id)
+        if session is not None and session.kind == "legacy_stage":
+            session.require_writable()
         if session is not None and not self._matches_active_run(session, run_id):
             return session
         now = datetime.now(UTC)
@@ -337,8 +338,7 @@ class RecordSkillActivation:
         session = self._sessions.get(tenant_id, session_id)
         if session is None:
             raise SessionNotFound(str(session_id))
-        if not session.accepts_messages:
-            raise SessionNotWritable(f"session status is {session.status}")
+        session.require_writable()
         verb = "已启用能力" if action == "activated" else "已停用能力"
         return self._sessions.append_message(
             tenant_id=tenant_id,
@@ -361,8 +361,7 @@ class SetReviewMode:
             raise InvalidSessionInput(f"unknown review mode: {mode}")
         session = self._access.load(user, session_id)
         self._access.require_write(user, session)
-        if not session.accepts_messages:
-            raise SessionNotWritable(f"session status is {session.status}")
+        session.require_writable()
         return self._sessions.set_review_mode(
             session.tenant_id, session.id, mode, datetime.now(UTC)
         )
@@ -394,8 +393,7 @@ class ResumeInterrupt:
     ) -> str:
         session = self._access.load(user, session_id)
         self._access.require_write(user, session)
-        if not session.accepts_messages:
-            raise SessionNotWritable(f"session status is {session.status}")
+        session.require_writable()
         if not idempotency_key or not idempotency_key.strip():
             raise InvalidSessionInput("Idempotency-Key is required")
         try:
@@ -490,6 +488,7 @@ class StopRun:
     def execute(self, user: User, session_id: UUID, request_id: str) -> tuple[Session, bool]:
         session = self._access.load(user, session_id)
         self._access.require_write(user, session)
+        session.require_writable()
         if session.run_state not in ("running", "interrupted"):
             return session, False
         request = RuntimeCancelRequest(
@@ -524,6 +523,12 @@ class RecordToolCall:
     def __init__(self, sessions: SessionRepository) -> None:
         self._sessions = sessions
 
+    def _require_writable(self, tenant_id: UUID, session_id: UUID) -> None:
+        session = self._sessions.get(tenant_id, session_id)
+        if session is None:
+            raise SessionNotFound(str(session_id))
+        session.require_writable()
+
     def review_decided(
         self,
         *,
@@ -537,6 +542,7 @@ class RecordToolCall:
         reason: str,
         now: datetime,
     ) -> ToolCall:
+        self._require_writable(tenant_id, session_id)
         return self._sessions.record_tool_call_review(
             tenant_id=tenant_id,
             session_id=session_id,
@@ -561,6 +567,7 @@ class RecordToolCall:
         review_result: str,
         now: datetime,
     ) -> ToolCall:
+        self._require_writable(tenant_id, session_id)
         return self._sessions.record_tool_call_started(
             tenant_id=tenant_id,
             session_id=session_id,
@@ -586,6 +593,7 @@ class RecordToolCall:
         review_result: str,
         now: datetime,
     ) -> ToolCall:
+        self._require_writable(tenant_id, session_id)
         return self._sessions.record_tool_call_completed(
             tenant_id=tenant_id,
             session_id=session_id,

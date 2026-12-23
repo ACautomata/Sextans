@@ -23,6 +23,9 @@ class DjangoArtifactRepository:
             status=row.status,
             created_at=row.created_at,
             updated_at=row.updated_at,
+            refs=row.refs or [],
+            revision=row.revision,
+            supersedes_artifact_id=row.supersedes_artifact_id,
         )
 
     def add(self, artifact: Artifact) -> Artifact:
@@ -40,6 +43,9 @@ class DjangoArtifactRepository:
                     "status": artifact.status,
                     "created_at": artifact.created_at,
                     "updated_at": artifact.updated_at,
+                    "refs": artifact.refs or [],
+                    "revision": artifact.revision,
+                    "supersedes_artifact_id": artifact.supersedes_artifact_id,
                 },
             )
         except IntegrityError:
@@ -74,3 +80,6 @@ class DjangoArtifactRepository:
         )
         row = ArtifactRow.objects.using("session").get(id=artifact.id)
         return self._from_row(row)
+
+    def add_revision(self, artifact: Artifact) -> Artifact:
+        return self.add(artifact)

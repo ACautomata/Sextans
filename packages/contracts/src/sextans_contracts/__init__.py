@@ -189,7 +189,8 @@ class RuntimeRunRequest(BaseModel):
     session_id: UUID
     tenant_id: UUID
     user_id: UUID
-    stage: Literal["molecule", "formulation", "material"]
+    stage: Literal["molecule", "formulation", "material"] | None = None
+    session_kind: Literal["research_task", "legacy_stage"] = "legacy_stage"
     message: RuntimeMessage
     request_id: str
     review_mode: ReviewMode = ReviewMode.AUTO

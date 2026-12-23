@@ -6,23 +6,19 @@ from unittest.mock import patch
 from uuid import UUID, uuid4
 
 import pytest
-from adapter.db.artifact_repository import DjangoArtifactRepository
 from adapter.db.identity.models import Tenant as TenantRow
 from adapter.db.identity.models import User as UserRow
 from adapter.db.repositories import DjangoSessionRepository
-from adapter.db.session.models import AuditLog as AuditLogRow
 from adapter.db.session.models import HandoffDocument as HandoffDocumentRow
 from adapter.db.session.models import Message as MessageRow
 from adapter.db.session.models import OutboxEvent as OutboxEventRow
 from adapter.db.session.models import Session as SessionRow
 from adapter.events.consumer import EventConsumer
-from adapter.runtime.client import RuntimeUnavailable
-from application.artifact.use_case import RecordArtifact
-from application.handoff.model import HandoffDraftUnavailable
 from application.session.model import Session
 from django.contrib.auth.hashers import make_password
 from django.test import Client
 from sextans_contracts import HandoffDraft, SSEEvent, SSEEventType
+from tests.historical_stage_fixture import HistoricalStageFixture
 
 
 def create_tenant() -> TenantRow:
@@ -71,15 +67,14 @@ def create_session_row(
         parent_session_id=parent_session_id,
         handoff_id=handoff_id,
     )
+    # A domain Session with a stage represents a migrated historical row, not a new task.
     DjangoSessionRepository().add(session)
     return session
 
 
 def seed_artifact(session: Session) -> UUID:
-    artifact = RecordArtifact(DjangoArtifactRepository()).execute(
-        tenant_id=session.tenant_id,
-        session_id=session.id,
-        artifact_id=uuid4(),
+    artifact = HistoricalStageFixture(session).artifact(
+        session,
         artifact_type="molecule_candidates",
         title="候选分子（1 个）",
         summary="已排序",
@@ -123,65 +118,60 @@ def draft_for(session: Session, artifacts: list[UUID], instruction: str = "") ->
     )
 
 
-def create_draft_via_api(
-    client: Client, session: Session, artifacts: list[UUID], instruction: str = "优先成膜"
-) -> dict:
-    with patch("adapter.web.views.HttpAgentRuntimeGateway") as gateway:
-        gateway.return_value.draft_handoff.return_value = draft_for(
-            session, artifacts, instruction
-        )
-        response = post_json(
-            client, f"/api/sessions/{session.id}/handoff/drafts", {"instruction": instruction}
-        )
-    assert response.status_code == 201, response.content
-    return response.json()["handoff"]
+def historical_handoff(
+    session: Session,
+    artifacts: list[UUID],
+    instruction: str = "优先成膜",
+    downstream_status: str = "active",
+) -> tuple[dict, Session]:
+    document, downstream = HistoricalStageFixture(session).handoff(
+        session,
+        draft_for(session, artifacts, instruction),
+        downstream_status=downstream_status,
+    )
+    return {
+        "handoff_id": str(document.id),
+        "status": document.status,
+        "from_stage": document.from_stage,
+        "to_stage": document.to_stage,
+        "instruction": document.instruction,
+        "artifact_refs": document.artifact_refs,
+        "suggested_skills": document.suggested_skills,
+        "payload": document.payload,
+        "to_session_id": str(downstream.id),
+        "prompt": document.prompt,
+        "schema_version": document.schema_version,
+    }, downstream
 
 
 @pytest.mark.django_db(databases=["default", "session"])
-def test_handoff_draft_generates_draft_without_writing_messages() -> None:
-    tenant = create_tenant()
-    member = create_user("member", tenant)
+def test_historical_handoff_is_browsable_without_creating_messages_or_runtime_calls() -> None:
+    member = create_user("member", create_tenant())
     session = create_session_row(member)
     artifact_id = seed_artifact(session)
+    handoff, downstream = historical_handoff(session, [artifact_id])
     client = Client()
     login_client(client, member)
 
-    with patch("adapter.web.views.HttpAgentRuntimeGateway") as gateway:
-        gateway.return_value.draft_handoff.return_value = draft_for(
-            session, [artifact_id], "优先成膜"
-        )
-        response = post_json(
-            client,
-            f"/api/sessions/{session.id}/handoff/drafts",
-            {"instruction": "优先成膜"},
-        )
-        assert response.status_code == 201
-        request = gateway.return_value.draft_handoff.call_args.args[0]
-        assert request.session_id == str(session.id)
-        assert request.tenant_id == str(tenant.id)
-        assert request.instruction == "优先成膜"
-
-    handoff = response.json()["handoff"]
-    assert handoff["status"] == "draft"
-    assert handoff["from_stage"] == "molecule"
-    assert handoff["to_stage"] == "formulation"
-    assert handoff["instruction"] == "优先成膜"
-    assert handoff["artifact_refs"] == [str(artifact_id)]
-    assert handoff["suggested_skills"] == ["formulation_screening"]
-    assert handoff["payload"]["candidates"][0]["molecule_id"] == "M-001"
-    assert handoff["to_session_id"] is None
-
+    listed = client.get(f"/api/sessions/{session.id}/handoffs")
+    assert listed.status_code == 200
+    stored = listed.json()["handoffs"][0]
+    assert stored["status"] == "confirmed"
+    assert stored["from_stage"] == "molecule"
+    assert stored["to_stage"] == "formulation"
+    assert stored["instruction"] == "优先成膜"
+    assert stored["artifact_refs"] == [str(artifact_id)]
+    assert stored["suggested_skills"] == ["formulation_screening"]
+    assert stored["payload"]["candidates"][0]["molecule_id"] == "M-001"
+    assert stored["to_session_id"] == str(downstream.id)
     assert MessageRow.objects.using("session").filter(session_id=session.id).count() == 0
-    row = HandoffDocumentRow.objects.using("session").get(id=UUID(handoff["handoff_id"]))
-    assert row.status == "draft"
-    actions = list(
-        AuditLogRow.objects.using("session")
-        .filter(resource_id=row.id)
-        .values_list("action", flat=True)
-    )
-    assert actions == ["handoff.draft_created"]
-    detail = AuditLogRow.objects.using("session").get(resource_id=row.id).detail
-    assert "candidates" not in json.dumps(detail)
+
+    with patch("adapter.web.views.HttpAgentRuntimeGateway") as gateway:
+        response = post_json(client, f"/api/sessions/{session.id}/handoff/drafts", {})
+        assert response.status_code == 409
+        assert "historical" in response.json()["message"]
+        gateway.return_value.draft_handoff.assert_not_called()
+    assert HandoffDocumentRow.objects.using("session").count() == 1
 
 
 @pytest.mark.django_db(databases=["default", "session"])
@@ -190,22 +180,14 @@ def test_handoff_draft_rejects_final_stage_max_depth_and_viewer() -> None:
     member = create_user("member", tenant)
     viewer = create_user("viewer", tenant)
     root = create_session_row(member, stage="molecule", depth=0)
-    child = create_session_row(
-        member, stage="formulation", depth=1, parent_session_id=root.id
-    )
-    material = create_session_row(
-        member, stage="material", depth=2, parent_session_id=child.id
-    )
-    deep = create_session_row(
-        member, stage="formulation", depth=3, parent_session_id=material.id
-    )
+    child = create_session_row(member, stage="formulation", depth=1, parent_session_id=root.id)
+    material = create_session_row(member, stage="material", depth=2, parent_session_id=child.id)
+    deep = create_session_row(member, stage="formulation", depth=3, parent_session_id=material.id)
     client = Client()
     login_client(client, member)
 
     with patch("adapter.web.views.HttpAgentRuntimeGateway") as gateway:
-        material_response = post_json(
-            client, f"/api/sessions/{material.id}/handoff/drafts", {}
-        )
+        material_response = post_json(client, f"/api/sessions/{material.id}/handoff/drafts", {})
         deep_response = post_json(client, f"/api/sessions/{deep.id}/handoff/drafts", {})
         assert material_response.status_code == 409
         assert deep_response.status_code == 409
@@ -214,229 +196,138 @@ def test_handoff_draft_rejects_final_stage_max_depth_and_viewer() -> None:
     viewer_client = Client()
     login_client(viewer_client, viewer)
     session = create_session_row(viewer)
-    viewer_response = post_json(
-        viewer_client, f"/api/sessions/{session.id}/handoff/drafts", {}
-    )
+    viewer_response = post_json(viewer_client, f"/api/sessions/{session.id}/handoff/drafts", {})
     assert viewer_response.status_code == 403
 
 
 @pytest.mark.django_db(databases=["default", "session"])
-def test_handoff_draft_maps_runtime_unavailable_and_conflict() -> None:
-
-    tenant = create_tenant()
-    member = create_user("member", tenant)
+def test_historical_handoff_draft_returns_domain_conflict_before_runtime() -> None:
+    member = create_user("member", create_tenant())
     session = create_session_row(member)
     client = Client()
     login_client(client, member)
     with patch("adapter.web.views.HttpAgentRuntimeGateway") as gateway:
-        gateway.return_value.draft_handoff.side_effect = RuntimeUnavailable("down")
-        down = post_json(client, f"/api/sessions/{session.id}/handoff/drafts", {})
-        assert down.status_code == 502
-        gateway.return_value.draft_handoff.side_effect = HandoffDraftUnavailable("empty")
         response = post_json(client, f"/api/sessions/{session.id}/handoff/drafts", {})
         assert response.status_code == 409
         assert response.json()["code"] == "CONFLICT"
+        assert "historical" in response.json()["message"]
+        gateway.return_value.draft_handoff.assert_not_called()
 
 
 @pytest.mark.django_db(databases=["default", "session"])
-def test_confirm_writes_handoff_session_and_outbox_in_one_transaction_and_is_idempotent() -> None:
-    tenant = create_tenant()
-    member = create_user("member", tenant)
+def test_historical_confirmed_handoff_and_outbox_remain_immutable_on_write_retries() -> None:
+    member = create_user("member", create_tenant())
     session = create_session_row(member)
     artifact_id = seed_artifact(session)
+    handoff, downstream = historical_handoff(session, [artifact_id])
     client = Client()
     login_client(client, member)
-    draft = create_draft_via_api(client, session, [artifact_id])
+    original = HandoffDocumentRow.objects.using("session").get(id=UUID(handoff["handoff_id"]))
+    original_payload = json.loads(json.dumps(original.payload))
+    original_prompt = original.prompt
+    confirm_url = f"/api/sessions/{session.id}/handoffs/{handoff['handoff_id']}/confirm"
 
-    edited_payload = {
-        "candidates": [
-            {
-                "molecule_id": "M-002",
-                "smiles": "C1COC(=O)O1",
-                "name": "碳酸乙烯酯",
-                "properties": {"homo_ev": -8.0},
-                "rank": 1,
-                "rationale": "用户勾选保留",
-            }
-        ],
-        "criteria": {"weights": {"homo_ev": -1.0}},
-        "evidence_refs": ["P-1"],
-    }
-    confirm_url = f"/api/sessions/{session.id}/handoffs/{draft['handoff_id']}/confirm"
-    response = post_json(
-        client,
-        confirm_url,
-        {"prompt": "用户编辑后的任务说明", "payload": edited_payload},
-        HTTP_IDEMPOTENCY_KEY="idem-1",
-    )
-    assert response.status_code == 200, response.content
-    body = response.json()
-    assert body["handoff"]["status"] == "confirmed"
-    assert body["handoff"]["prompt"] == "用户编辑后的任务说明"
-    assert body["handoff"]["payload"]["candidates"][0]["molecule_id"] == "M-002"
-    downstream = body["session"]
-    assert downstream["parent_session_id"] == str(session.id)
-    assert downstream["handoff_id"] == draft["handoff_id"]
-    assert downstream["depth"] == 1
-    assert downstream["stage"] == "formulation"
-    assert downstream["status"] == "initializing"
+    for key in ("idem-1", "idem-2"):
+        response = post_json(
+            client,
+            confirm_url,
+            {"prompt": "篡改", "payload": {"candidates": []}},
+            HTTP_IDEMPOTENCY_KEY=key,
+        )
+        assert response.status_code == 409
+        assert "historical" in response.json()["message"]
 
-    outbox = OutboxEventRow.objects.using("session").filter(aggregate_id=UUID(draft["handoff_id"]))
-    assert outbox.count() == 1
-    event = outbox.get()
-    assert event.status == "pending"
-    assert event.event_type == "handoff.confirmed"
-    assert event.payload["to_session_id"] == downstream["id"]
-    assert event.payload["prompt"] == "用户编辑后的任务说明"
-    assert event.payload["payload"]["candidates"][0]["molecule_id"] == "M-002"
-    assert event.payload["suggested_skills"] == ["formulation_screening"]
-
-    # Retrying with the same Idempotency-Key returns the same session and does not fork.
-    retry = post_json(
-        client,
-        confirm_url,
-        {"prompt": "不同的编辑"},
-        HTTP_IDEMPOTENCY_KEY="idem-1",
-    )
-    assert retry.status_code == 200
-    assert retry.json()["session"]["id"] == downstream["id"]
-    assert retry.json()["handoff"]["prompt"] == "用户编辑后的任务说明"
+    detail = client.get(f"/api/sessions/{downstream.id}")
+    assert detail.status_code == 200
+    body = detail.json()["session"]
+    assert body["parent_session_id"] == str(session.id)
+    assert body["handoff_id"] == handoff["handoff_id"]
+    assert body["depth"] == 1
+    assert body["stage"] == "formulation"
+    assert body["read_only"] is True
+    outbox = OutboxEventRow.objects.using("session").get(aggregate_id=UUID(handoff["handoff_id"]))
+    assert outbox.event_type == "handoff.confirmed"
+    assert outbox.payload["to_session_id"] == str(downstream.id)
+    assert outbox.payload["suggested_skills"] == ["formulation_screening"]
     assert SessionRow.objects.using("session").filter(parent_session_id=session.id).count() == 1
     assert OutboxEventRow.objects.using("session").count() == 1
-
-    # Confirmed documents are immutable even when re-confirmed with another key.
-    immutable = post_json(
-        client,
-        confirm_url,
-        {"prompt": "篡改"},
-        HTTP_IDEMPOTENCY_KEY="idem-2",
-    )
-    assert immutable.status_code == 200
-    assert immutable.json()["session"]["id"] == downstream["id"]
-    row = HandoffDocumentRow.objects.using("session").get(id=UUID(draft["handoff_id"]))
-    assert row.prompt == "用户编辑后的任务说明"
-    assert row.idempotency_key == "idem-1"
-
-    actions = list(
-        AuditLogRow.objects.using("session")
-        .filter(resource_id=row.id, action="handoff.confirmed")
-        .values_list("action", flat=True)
-    )
-    assert len(actions) == 1
+    original.refresh_from_db(using="session")
+    assert original.prompt == original_prompt
+    assert original.payload == original_payload
+    assert original.status == "confirmed"
 
 
 @pytest.mark.django_db(databases=["default", "session"])
-def test_confirm_requires_idempotency_key_and_valid_draft() -> None:
-    tenant = create_tenant()
-    member = create_user("member", tenant)
+def test_historical_handoff_write_validation_cannot_mutate_confirmed_document() -> None:
+    member = create_user("member", create_tenant())
     session = create_session_row(member)
+    handoff, _ = historical_handoff(session, [])
     client = Client()
     login_client(client, member)
-    draft = create_draft_via_api(client, session, [])
-    url = f"/api/sessions/{session.id}/handoffs/{draft['handoff_id']}/confirm"
+    url = f"/api/sessions/{session.id}/handoffs/{handoff['handoff_id']}/confirm"
 
-    missing = post_json(client, url, {})
-    assert missing.status_code == 400
-    assert missing.json()["code"] == "INVALID_INPUT"
-
-    bad_payload = post_json(
-        client,
-        url,
-        {"payload": {"candidates": "bad"}},
-        HTTP_IDEMPOTENCY_KEY="idem-bad",
-    )
-    assert bad_payload.status_code == 400
-    assert HandoffDocumentRow.objects.using("session").get(
-        id=UUID(draft["handoff_id"])
-    ).status == "draft"
-
+    for headers in ({}, {"HTTP_IDEMPOTENCY_KEY": "idem-bad"}):
+        response = post_json(client, url, {"payload": {"candidates": "bad"}}, **headers)
+        assert response.status_code in (400, 409)
     unknown = post_json(
         client,
         f"/api/sessions/{session.id}/handoffs/{uuid4()}/confirm",
         {},
         HTTP_IDEMPOTENCY_KEY="idem-unknown",
     )
-    assert unknown.status_code == 404
+    assert unknown.status_code == 409
+    row = HandoffDocumentRow.objects.using("session").get(id=UUID(handoff["handoff_id"]))
+    assert row.status == "confirmed"
 
 
 @pytest.mark.django_db(databases=["default", "session"])
-def test_confirm_failure_rolls_back_and_keeps_draft() -> None:
-    tenant = create_tenant()
-    member = create_user("member", tenant)
+def test_historical_handoff_failed_write_keeps_document_and_outbox_unchanged() -> None:
+    member = create_user("member", create_tenant())
     session = create_session_row(member)
+    handoff, _ = historical_handoff(session, [])
     client = Client()
     login_client(client, member)
-    draft = create_draft_via_api(client, session, [])
-    url = f"/api/sessions/{session.id}/handoffs/{draft['handoff_id']}/confirm"
-
-    with patch(
-        "adapter.db.handoff_repository.OutboxEventRow.objects.using"
-    ) as using:
-        using.return_value.create.side_effect = RuntimeError("outbox write failed")
-        failed = post_json(client, url, {"prompt": "编辑"}, HTTP_IDEMPOTENCY_KEY="idem-fail")
-        assert failed.status_code == 500
-
-    row = HandoffDocumentRow.objects.using("session").get(id=UUID(draft["handoff_id"]))
-    assert row.status == "draft"
-    assert row.to_session_id is None
-    assert row.idempotency_key is None
-    assert SessionRow.objects.using("session").filter(parent_session_id=session.id).count() == 0
-    assert OutboxEventRow.objects.using("session").count() == 0
-
-    # The draft can still be confirmed after the failure.
-    ok = post_json(client, url, {"prompt": "编辑"}, HTTP_IDEMPOTENCY_KEY="idem-ok")
-    assert ok.status_code == 200
-    assert ok.json()["handoff"]["status"] == "confirmed"
+    with patch("adapter.db.handoff_repository.OutboxEventRow.objects.using") as using:
+        failed = post_json(
+            client,
+            f"/api/sessions/{session.id}/handoffs/{handoff['handoff_id']}/confirm",
+            {"prompt": "编辑"},
+            HTTP_IDEMPOTENCY_KEY="idem-fail",
+        )
+        assert failed.status_code == 409
+        using.assert_not_called()
+    row = HandoffDocumentRow.objects.using("session").get(id=UUID(handoff["handoff_id"]))
+    assert row.status == "confirmed"
+    assert OutboxEventRow.objects.using("session").count() == 1
 
 
 @pytest.mark.django_db(databases=["default", "session"])
-def test_upstream_becomes_read_only_after_handoff_but_can_fork_again() -> None:
-    tenant = create_tenant()
-    member = create_user("member", tenant)
+def test_historical_upstream_and_forks_are_read_only_without_new_handoffs() -> None:
+    member = create_user("member", create_tenant())
     session = create_session_row(member)
     artifact_id = seed_artifact(session)
+    _, first_child = historical_handoff(session, [artifact_id])
+    historical_handoff(session, [artifact_id], "另一条路线")
     client = Client()
     login_client(client, member)
-    draft = create_draft_via_api(client, session, [artifact_id])
-    first = post_json(
-        client,
-        f"/api/sessions/{session.id}/handoffs/{draft['handoff_id']}/confirm",
-        {},
-        HTTP_IDEMPOTENCY_KEY="fork-1",
-    )
-    assert first.status_code == 200
-    first_child = first.json()["session"]
-
     detail = client.get(f"/api/sessions/{session.id}")
     assert detail.json()["session"]["read_only"] is True
-    assert detail.json()["session"]["status"] == "active"
-
+    assert detail.json()["session"]["kind"] == "legacy_stage"
     blocked = post_json(client, f"/api/sessions/{session.id}/messages", {"content": "继续"})
     assert blocked.status_code == 409
-    assert blocked.json()["code"] == "CONFLICT"
     artifact_blocked = client.patch(
         f"/api/sessions/{session.id}/artifacts/{artifact_id}",
         data=json.dumps({"action": "confirm"}),
         content_type="application/json",
     )
     assert artifact_blocked.status_code == 409
+    assert post_json(client, f"/api/sessions/{session.id}/handoff/drafts", {}).status_code == 409
     assert MessageRow.objects.using("session").filter(session_id=session.id).count() == 0
-
-    # A second handoff from the same session creates a fork.
-    second_draft = create_draft_via_api(client, session, [artifact_id], "另一条路线")
-    second = post_json(
-        client,
-        f"/api/sessions/{session.id}/handoffs/{second_draft['handoff_id']}/confirm",
-        {"prompt": "另一条路线的任务说明"},
-        HTTP_IDEMPOTENCY_KEY="fork-2",
-    )
-    assert second.status_code == 200
-    assert second.json()["session"]["id"] != first_child["id"]
     assert SessionRow.objects.using("session").filter(parent_session_id=session.id).count() == 2
-
     handoffs = client.get(f"/api/sessions/{session.id}/handoffs").json()
     assert len(handoffs["handoffs"]) == 2
     assert handoffs["incoming"] is None
+    assert client.get(f"/api/sessions/{first_child.id}").status_code == 200
 
 
 @pytest.mark.django_db(databases=["default", "session"])
@@ -456,14 +347,8 @@ def test_downstream_context_only_exposes_handoff_and_referenced_artifacts() -> N
     )
     client = Client()
     login_client(client, member)
-    draft = create_draft_via_api(client, session, [referenced])
-    confirmed = post_json(
-        client,
-        f"/api/sessions/{session.id}/handoffs/{draft['handoff_id']}/confirm",
-        {},
-        HTTP_IDEMPOTENCY_KEY="ctx-1",
-    )
-    downstream_id = confirmed.json()["session"]["id"]
+    draft, downstream = historical_handoff(session, [referenced])
+    downstream_id = downstream.id
 
     context = client.get(f"/api/sessions/{downstream_id}/handoff-context")
     assert context.status_code == 200
@@ -488,47 +373,29 @@ def test_downstream_context_only_exposes_handoff_and_referenced_artifacts() -> N
         data=json.dumps({"action": "confirm"}),
         content_type="application/json",
     )
-    assert patch_response.status_code == 404
+    assert patch_response.status_code == 409
 
 
 @pytest.mark.django_db(databases=["default", "session"])
-def test_retry_initialization_reenqueues_outbox_without_losing_handoff() -> None:
-    tenant = create_tenant()
-    member = create_user("member", tenant)
+def test_historical_initialization_retry_is_read_only_and_preserves_handoff() -> None:
+    member = create_user("member", create_tenant())
     session = create_session_row(member)
+    handoff, downstream = historical_handoff(
+        session,
+        [],
+        downstream_status="initializing_failed",
+    )
     client = Client()
     login_client(client, member)
-    draft = create_draft_via_api(client, session, [])
-    confirmed = post_json(
-        client,
-        f"/api/sessions/{session.id}/handoffs/{draft['handoff_id']}/confirm",
-        {},
-        HTTP_IDEMPOTENCY_KEY="retry-1",
-    )
-    downstream_id = confirmed.json()["session"]["id"]
-    SessionRow.objects.using("session").filter(id=downstream_id).update(
-        status="initializing_failed"
-    )
-
-    retry = client.post(f"/api/sessions/{downstream_id}/handoff/retry")
-    assert retry.status_code == 202
-    assert retry.json()["session"]["status"] == "initializing"
-    assert OutboxEventRow.objects.using("session").count() == 2
-    assert HandoffDocumentRow.objects.using("session").get(
-        id=UUID(draft["handoff_id"])
-    ).status == "confirmed"
-
-    # Retrying an already active session is a no-op.
-    SessionRow.objects.using("session").filter(id=downstream_id).update(status="active")
-    noop = client.post(f"/api/sessions/{downstream_id}/handoff/retry")
-    assert noop.status_code == 202
-    assert noop.json()["session"]["status"] == "active"
-    assert OutboxEventRow.objects.using("session").count() == 2
-
-    # A session without an incoming handoff cannot be retried.
-    orphan = create_session_row(member, status="initializing_failed")
-    root_retry = client.post(f"/api/sessions/{orphan.id}/handoff/retry")
-    assert root_retry.status_code == 404
+    detail = client.get(f"/api/sessions/{downstream.id}")
+    assert detail.status_code == 200
+    assert detail.json()["session"]["status"] == "initializing_failed"
+    retry = client.post(f"/api/sessions/{downstream.id}/handoff/retry")
+    assert retry.status_code == 409
+    assert "historical" in retry.json()["message"]
+    assert OutboxEventRow.objects.using("session").count() == 1
+    row = HandoffDocumentRow.objects.using("session").get(id=UUID(handoff["handoff_id"]))
+    assert row.status == "confirmed"
 
 
 @pytest.mark.django_db(databases=["default", "session"])
@@ -539,24 +406,13 @@ def test_lineage_api_returns_recursive_tree_with_forks_and_read_only() -> None:
     root = create_session_row(member, title="根会话")
     client = Client()
     login_client(client, member)
-    draft = create_draft_via_api(client, root, [])
-    first = post_json(
-        client,
-        f"/api/sessions/{root.id}/handoffs/{draft['handoff_id']}/confirm",
-        {},
-        HTTP_IDEMPOTENCY_KEY="lineage-1",
-    ).json()["session"]
-    second_draft = create_draft_via_api(client, root, [])
-    second = post_json(
-        client,
-        f"/api/sessions/{root.id}/handoffs/{second_draft['handoff_id']}/confirm",
-        {},
-        HTTP_IDEMPOTENCY_KEY="lineage-2",
-    ).json()["session"]
-    SessionRow.objects.using("session").filter(id=second["id"]).update(status="archived")
+    _, first_child = historical_handoff(root, [])
+    _, second_child = historical_handoff(root, [])
+    first, second = str(first_child.id), str(second_child.id)
+    SessionRow.objects.using("session").filter(id=second).update(status="archived")
 
     # Grandchild under first fork.
-    first_session = DjangoSessionRepository().get(tenant.id, UUID(first["id"]))
+    first_session = DjangoSessionRepository().get(tenant.id, UUID(first))
     grandchild = create_session_row(
         member,
         stage="material",
@@ -576,117 +432,65 @@ def test_lineage_api_returns_recursive_tree_with_forks_and_read_only() -> None:
     assert root_node["read_only"] is True
     assert len(root_node["children"]) == 2
     children = {child["id"]: child for child in root_node["children"]}
-    assert children[first["id"]]["children"][0]["id"] == str(grandchild.id)
-    assert children[second["id"]]["status"] == "archived"
-    assert children[first["id"]]["read_only"] is False
+    assert children[first]["children"][0]["id"] == str(grandchild.id)
+    assert children[second]["status"] == "archived"
+    assert children[first]["read_only"] is True
 
 
 @pytest.mark.django_db(databases=["default", "session"])
-def test_consumer_marks_initializing_failed_and_activates_on_first_status() -> None:
+def test_historical_runtime_status_cannot_change_initialization_state() -> None:
+    from application.session.model import HistoricalSessionReadOnly
 
     tenant = create_tenant()
     member = create_user("member", tenant)
     session = create_session_row(member, status="initializing")
     consumer = EventConsumer(group="test-group")
-
-    def status_event(status: str) -> SSEEvent:
-        return SSEEvent(
-            id=str(uuid4()),
-            type=SSEEventType.SESSION_STATUS,
-            session_id=str(session.id),
-            data={"tenant_id": str(tenant.id), "run_id": "run-1", "status": status},
-            created_at=datetime.now(UTC),
-        )
-
-    consumer.handle_event(status_event("initializing_failed"))
-    row = SessionRow.objects.using("session").get(id=session.id)
-    assert row.status == "initializing_failed"
-
-    SessionRow.objects.using("session").filter(id=session.id).update(status="initializing")
-    consumer.handle_event(status_event("running"))
-    row.refresh_from_db(using="session")
-    assert row.status == "active"
-    assert row.run_state == "running"
-
-    consumer.handle_event(status_event("idle"))
-    row.refresh_from_db(using="session")
-    assert row.run_state == "idle"
-    assert row.status == "active"
+    for status in ("initializing_failed", "running", "idle"):
+        with pytest.raises(HistoricalSessionReadOnly):
+            consumer.handle_event(
+                SSEEvent(
+                    id=str(uuid4()),
+                    type=SSEEventType.SESSION_STATUS,
+                    session_id=str(session.id),
+                    data={"tenant_id": str(tenant.id), "run_id": "run-1", "status": status},
+                    created_at=datetime.now(UTC),
+                )
+            )
+        row = SessionRow.objects.using("session").get(id=session.id)
+        assert row.status == "initializing"
+        assert row.run_state == "idle"
+        assert row.active_run_id is None
 
 
 @pytest.mark.django_db(databases=["default", "session"])
-def test_handoff_document_persists_schema_version() -> None:
-
-    tenant = create_tenant()
-    member = create_user("member", tenant)
+def test_historical_handoff_document_retains_schema_version() -> None:
+    member = create_user("member", create_tenant())
     session = create_session_row(member)
+    handoff, downstream = historical_handoff(session, [], "交接说明")
     client = Client()
     login_client(client, member)
-
-    handoff = create_draft_via_api(client, session, [], "交接说明")
-    assert handoff["schema_version"] == "1"
-    row = HandoffDocumentRow.objects.using("session").get(id=handoff["handoff_id"])
-    assert row.schema_version == "1"
-
-    confirmed = post_json(
-        client,
-        f"/api/sessions/{session.id}/handoffs/{handoff['handoff_id']}/confirm",
-        {},
-        HTTP_IDEMPOTENCY_KEY="schema-version-1",
-    )
-    assert confirmed.status_code == 200, confirmed.content
-    assert confirmed.json()["handoff"]["schema_version"] == "1"
-    row.refresh_from_db(using="session")
+    listed = client.get(f"/api/sessions/{downstream.id}/handoffs")
+    assert listed.status_code == 200
+    assert listed.json()["incoming"]["schema_version"] == "1"
+    row = HandoffDocumentRow.objects.using("session").get(id=UUID(handoff["handoff_id"]))
     assert row.schema_version == "1"
 
 
 @pytest.mark.django_db(databases=["default", "session"])
-def test_confirm_idempotency_key_is_scoped_to_from_session_not_whole_tenant() -> None:
+def test_historical_idempotency_keys_remain_scoped_to_their_original_upstream() -> None:
     tenant = create_tenant()
     alice = create_user("member", tenant)
     bob = create_user("member", tenant)
     alice_session = create_session_row(alice)
     bob_session = create_session_row(bob)
-    alice_client = Client()
-    login_client(alice_client, alice)
-    bob_client = Client()
-    login_client(bob_client, bob)
-    alice_draft = create_draft_via_api(alice_client, alice_session, [])
-    bob_draft = create_draft_via_api(bob_client, bob_session, [])
-
-    alice_confirm = post_json(
-        alice_client,
-        f"/api/sessions/{alice_session.id}/handoffs/{alice_draft['handoff_id']}/confirm",
-        {"prompt": "alice 的任务说明"},
-        HTTP_IDEMPOTENCY_KEY="shared-key",
+    alice_handoff, alice_downstream = historical_handoff(alice_session, [])
+    bob_handoff, bob_downstream = historical_handoff(bob_session, [])
+    assert alice_downstream.id != bob_downstream.id
+    alice_row = HandoffDocumentRow.objects.using("session").get(
+        id=UUID(alice_handoff["handoff_id"])
     )
-    assert alice_confirm.status_code == 200, alice_confirm.content
-    alice_downstream_id = alice_confirm.json()["session"]["id"]
-
-    bob_confirm = post_json(
-        bob_client,
-        f"/api/sessions/{bob_session.id}/handoffs/{bob_draft['handoff_id']}/confirm",
-        {"prompt": "bob 的任务说明"},
-        HTTP_IDEMPOTENCY_KEY="shared-key",
-    )
-    assert bob_confirm.status_code == 200, bob_confirm.content
-    body = bob_confirm.json()
-    assert body["handoff"]["handoff_id"] == bob_draft["handoff_id"]
-    assert body["handoff"]["prompt"] == "bob 的任务说明"
-    assert body["session"]["id"] != alice_downstream_id
-    assert body["session"]["parent_session_id"] == str(bob_session.id)
-    assert body["session"]["handoff_id"] == bob_draft["handoff_id"]
-
-    # Same user retrying with the same key still gets their own idempotent result.
-    bob_retry = post_json(
-        bob_client,
-        f"/api/sessions/{bob_session.id}/handoffs/{bob_draft['handoff_id']}/confirm",
-        {"prompt": "bob 的篡改"},
-        HTTP_IDEMPOTENCY_KEY="shared-key",
-    )
-    assert bob_retry.status_code == 200
-    assert bob_retry.json()["session"]["id"] == body["session"]["id"]
-    assert bob_retry.json()["handoff"]["prompt"] == "bob 的任务说明"
-    assert (
-        SessionRow.objects.using("session").filter(parent_session_id=bob_session.id).count() == 1
-    )
+    bob_row = HandoffDocumentRow.objects.using("session").get(id=UUID(bob_handoff["handoff_id"]))
+    assert alice_row.from_session_id == alice_session.id
+    assert bob_row.from_session_id == bob_session.id
+    assert alice_row.to_session_id == alice_downstream.id
+    assert bob_row.to_session_id == bob_downstream.id

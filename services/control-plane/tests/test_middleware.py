@@ -204,7 +204,7 @@ def test_viewer_write_is_denied_by_authorization_layer_and_audited() -> None:
     login_client(client, viewer)
     response = client.post(
         "/api/sessions",
-        data=json.dumps({"stage": "molecule"}),
+        data=json.dumps({}),
         content_type="application/json",
         HTTP_USER_AGENT="pytest-agent",
         REMOTE_ADDR="10.1.2.3",
@@ -306,7 +306,6 @@ def test_sse_endpoint_skips_buffering_and_sets_no_accel_buffering() -> None:
     session = Session.create(
         tenant_id=user.tenant_id,
         user_id=user.id,
-        stage="molecule",
         title="sse",
         now=datetime.now(UTC),
     )
@@ -360,7 +359,7 @@ def test_authorization_runs_before_rate_limit_for_forbidden_writes() -> None:
     with patch.object(RateLimitMiddleware, "_get_limiter", return_value=RecordingLimiter()):
         response = client.post(
             "/api/sessions",
-            data=json.dumps({"stage": "molecule"}),
+            data=json.dumps({}),
             content_type="application/json",
         )
     assert response.status_code == 403
@@ -403,7 +402,7 @@ def test_authorized_request_still_reaches_rate_limit_and_view() -> None:
     with patch.object(RateLimitMiddleware, "_get_limiter", return_value=RecordingLimiter()):
         response = client.post(
             "/api/sessions",
-            data=json.dumps({"stage": "molecule"}),
+            data=json.dumps({}),
             content_type="application/json",
         )
     assert response.status_code == 201

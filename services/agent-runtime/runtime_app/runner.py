@@ -253,11 +253,14 @@ class RunOrchestrator:
             )
             return False
 
+    async def _checkpoint_values(self, config: dict[str, Any]) -> dict[str, Any]:
+        snapshot = await self._graph.aget_state(config)
+        return snapshot.values or {}
+
     async def _existing_active_skills(
         self, config: dict[str, Any]
     ) -> list[str] | None:
-        snapshot = await self._graph.aget_state(config)
-        values = snapshot.values or {}
+        values = await self._checkpoint_values(config)
         if "active_skills" not in values:
             return None
         return list(values["active_skills"])
@@ -270,6 +273,8 @@ class RunOrchestrator:
         existing = await self._existing_active_skills(config)
         if existing is not None:
             return existing
+        if request.session_kind == "research_task":
+            return []
         return list(self._skills.default_for_stage(request.stage))
 
     async def _handoff_active_skills(
@@ -285,16 +290,18 @@ class RunOrchestrator:
         session_id = request.session_id
         config = self._config(session_id)
         active_skills = await self._run_active_skills(request, config)
+        previous = await self._checkpoint_values(config)
         user_text = "".join(block.text for block in request.message.content)
         state: AgentState = {
             "messages": [HumanMessage(content=user_text)],
             "session_id": str(session_id),
             "stage": request.stage,
+            "session_kind": request.session_kind,
             "tenant_id": str(request.tenant_id),
             "user_id": str(request.user_id),
             "available_skills": [skill.id for skill in self._skills.all()],
             "active_skills": active_skills,
-            "artifacts": [],
+            "artifacts": list(previous.get("artifacts", [])),
             "review_mode": request.review_mode.value,
             "tool_call_times": [],
             "request_id": request.request_id,
@@ -324,6 +331,7 @@ class RunOrchestrator:
         state: AgentState = {
             "session_id": str(session_id),
             "stage": event.stage,
+            "session_kind": "legacy_stage",
             "tenant_id": event.tenant_id,
             "user_id": event.user_id,
             "available_skills": [skill.id for skill in self._skills.all()],

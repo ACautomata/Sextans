@@ -1,7 +1,6 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import {
-  ApiError,
   type ApiClient,
   type Artifact,
   type HandoffDocument,
@@ -24,12 +23,13 @@ const rootSession: Session = {
   id: "s1",
   tenant_id: "t1",
   user_id: "u1",
+  kind: "legacy_stage",
   stage: "molecule",
   title: "高镍三元电解液添加剂筛查",
   status: "active",
   depth: 0,
   parent_session_id: null,
-  read_only: false,
+  read_only: true,
   created_at: "2026-01-01T00:00:00Z",
   updated_at: "2026-01-01T00:00:00Z",
   last_message_at: null,
@@ -153,54 +153,24 @@ function fakeApi(overrides: Partial<ApiClient> = {}): ApiClient {
   } as unknown as ApiClient;
 }
 
-describe("Workspace handoff flow", () => {
-  it("drafts, previews with edits, confirms and jumps to the downstream session", async () => {
+describe("Workspace historical handoff browsing", () => {
+  it("keeps the confirmed handoff, downstream context and referenced artifacts readable", async () => {
     const api = fakeApi();
     render(<Workspace api={api} user={user} onLogout={vi.fn()} />);
 
-    const handoffButton = await screen.findByRole("button", { name: "交接 → 配方筛查" });
-    fireEvent.click(handoffButton);
-
-    const instructionDialog = screen.getByRole("dialog", { name: "交接说明" });
-    fireEvent.change(within(instructionDialog).getByLabelText("交接说明（可选）"), {
-      target: { value: "优先成膜性能" },
-    });
-    fireEvent.click(within(instructionDialog).getByRole("button", { name: "生成交接文档" }));
-    await waitFor(() =>
-      expect(api.createHandoffDraft).toHaveBeenCalledWith("s1", "优先成膜性能"),
+    expect(await screen.findByRole("heading", { name: rootSession.title ?? "" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /交接/ })).not.toBeInTheDocument();
+    const lineage = screen.getByRole("complementary", { name: "会话脉络" });
+    fireEvent.click(
+      within(lineage).getByRole("button", {
+        name: /高镍三元电解液添加剂筛查 · 配方筛查/,
+      }),
     );
-
-    const preview = await screen.findByRole("dialog", { name: "交接文档预览" });
-    fireEvent.change(within(preview).getByLabelText("任务说明"), {
-      target: { value: "用户编辑后的任务说明" },
-    });
-    fireEvent.click(within(preview).getByRole("checkbox", { name: /碳酸乙烯酯/ }));
-    fireEvent.click(within(preview).getByRole("button", { name: "确认交接" }));
-
-    await waitFor(() => expect(api.confirmHandoff).toHaveBeenCalledTimes(1));
-    const [sessionId, handoffId, edits, idempotencyKey] = (api.confirmHandoff as ReturnType<
-      typeof vi.fn
-    >).mock.calls[0];
-    expect(sessionId).toBe("s1");
-    expect(handoffId).toBe("h1");
-    expect(edits.prompt).toBe("用户编辑后的任务说明");
-    expect(edits.payload.candidates).toHaveLength(1);
-    expect(edits.payload.candidates[0].molecule_id).toBe("M-001");
-    expect(typeof idempotencyKey).toBe("string");
-    expect(idempotencyKey.length).toBeGreaterThan(0);
 
     expect(
       await screen.findByRole("heading", { name: "高镍三元电解液添加剂筛查 · 配方筛查" }),
     ).toBeInTheDocument();
     expect(await screen.findByText("已根据交接文档开始配方筛查。")).toBeInTheDocument();
-
-    // Lineage tree shows the new downstream node.
-    const lineage = screen.getByRole("complementary", { name: "会话脉络" });
-    expect(
-      within(lineage).getByRole("button", { name: /高镍三元电解液添加剂筛查 · 配方筛查/ }),
-    ).toBeInTheDocument();
-
-    // Downstream stream shows the handoff document card and read-only referenced artifacts.
     const main = screen.getByRole("main");
     expect(
       within(main).getByText("交接文档 · 来自「高镍三元电解液添加剂筛查」"),
@@ -209,55 +179,23 @@ describe("Workspace handoff flow", () => {
     expect(screen.getByText("来自上级会话 · 只读")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "拒绝" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "编辑" })).not.toBeInTheDocument();
-
-    // Context panel shows handoff records for the downstream session.
+    expect(screen.getByPlaceholderText("历史阶段会话只读，可浏览消息、脉络、交接与产物")).toBeDisabled();
     const context = screen.getByRole("complementary", { name: "上下文面板" });
     expect(
       within(context).getByText("来自上级会话「高镍三元电解液添加剂筛查」"),
     ).toBeInTheDocument();
     expect(within(context).getByText("已确认")).toBeInTheDocument();
+    expect(api.createHandoffDraft).not.toHaveBeenCalled();
+    expect(api.confirmHandoff).not.toHaveBeenCalled();
   });
 
-  it("keeps the draft and stays in the current session when confirmation fails", async () => {
-    const api = fakeApi({
-      confirmHandoff: vi
-        .fn()
-        .mockRejectedValue(new ApiError(500, "INTERNAL", "交接确认失败，请稍后重试")),
-    });
-    render(<Workspace api={api} user={user} onLogout={vi.fn()} />);
-    fireEvent.click(await screen.findByRole("button", { name: "交接 → 配方筛查" }));
-    fireEvent.click(
-      within(screen.getByRole("dialog", { name: "交接说明" })).getByRole("button", {
-        name: "生成交接文档",
-      }),
-    );
-    const preview = await screen.findByRole("dialog", { name: "交接文档预览" });
-    fireEvent.change(within(preview).getByLabelText("任务说明"), {
-      target: { value: "保留的编辑" },
-    });
-    fireEvent.click(within(preview).getByRole("button", { name: "确认交接" }));
-
-    expect(await within(preview).findByText("交接确认失败，请稍后重试")).toBeInTheDocument();
-    expect(within(preview).getByLabelText("任务说明")).toHaveValue("保留的编辑");
-    expect(
-      screen.getByRole("heading", { name: "高镍三元电解液添加剂筛查" }),
-    ).toBeInTheDocument();
-  });
-
-  it("offers retry when downstream initialization failed without losing the handoff", async () => {
+  it("preserves an initialization failure without offering a historical write action", async () => {
     const failedChild: Session = { ...childSession, status: "initializing_failed" };
-    let currentChild: Session = failedChild;
     const api = fakeApi({
-      lineage: vi.fn().mockImplementation(() =>
-        Promise.resolve([{ ...currentChild, children: [] }]),
-      ),
-      listSessions: vi.fn().mockImplementation(() => Promise.resolve([currentChild])),
-      getSession: vi.fn().mockImplementation(() => Promise.resolve(currentChild)),
+      lineage: vi.fn().mockResolvedValue([{ ...failedChild, children: [] }]),
+      listSessions: vi.fn().mockResolvedValue([failedChild]),
+      getSession: vi.fn().mockResolvedValue(failedChild),
       listMessages: vi.fn().mockResolvedValue([]),
-      retryHandoffInitialization: vi.fn().mockImplementation(() => {
-        currentChild = { ...failedChild, status: "initializing" };
-        return Promise.resolve(currentChild);
-      }),
     });
     render(<Workspace api={api} user={user} onLogout={vi.fn()} />);
 
@@ -267,25 +205,21 @@ describe("Workspace handoff flow", () => {
     expect(
       within(screen.getByRole("main")).getByText("交接文档 · 来自「上级会话」"),
     ).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "重试初始化" }));
-    await waitFor(() =>
-      expect(api.retryHandoffInitialization).toHaveBeenCalledWith("s2"),
-    );
-    expect(await screen.findByText("正在初始化下游会话…")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "重试初始化" })).not.toBeInTheDocument();
+    expect(api.retryHandoffInitialization).not.toHaveBeenCalled();
   });
 
-  it("makes an upstream session read-only after handoff while keeping handoff available for forks", async () => {
-    const readOnlyRoot: Session = { ...rootSession, read_only: true };
+  it("does not offer a new handoff from a historical upstream session", async () => {
     const api = fakeApi({
-      lineage: vi.fn().mockResolvedValue([{ ...readOnlyRoot, children: [] }]),
-      listSessions: vi.fn().mockResolvedValue([readOnlyRoot]),
-      getSession: vi.fn().mockResolvedValue(readOnlyRoot),
+      lineage: vi.fn().mockResolvedValue([{ ...rootSession, children: [] }]),
+      listSessions: vi.fn().mockResolvedValue([rootSession]),
+      getSession: vi.fn().mockResolvedValue(rootSession),
       listMessages: vi.fn().mockResolvedValue([]),
     });
     render(<Workspace api={api} user={user} onLogout={vi.fn()} />);
-    const input = await screen.findByPlaceholderText("上级会话只读");
+    const input = await screen.findByPlaceholderText("历史阶段会话只读，可浏览消息、脉络、交接与产物");
     expect(input).toBeDisabled();
-    expect(screen.getByRole("button", { name: "交接 → 配方筛查" })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: /交接/ })).not.toBeInTheDocument();
   });
 });
 

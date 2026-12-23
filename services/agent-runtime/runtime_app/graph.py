@@ -49,7 +49,8 @@ logger = logging.getLogger(__name__)
 class AgentState(TypedDict, total=False):
     messages: Annotated[list[AnyMessage], add_messages]
     session_id: str
-    stage: str
+    stage: str | None
+    session_kind: str
     tenant_id: str
     user_id: str
     available_skills: list[str]
@@ -547,6 +548,7 @@ class ToolExecutor:
                 payload,
                 tenant_id=str(state.get("tenant_id", "")),
                 tool_call_id=decision["tool_call_id"],
+                previous_artifacts=state.get("artifacts", []),
             )
             payload = published.payload
             if published.event is not None:
