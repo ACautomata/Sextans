@@ -188,4 +188,3 @@ class FormulationPublication:
         if rule_key.startswith("safety.water") or "process" in rule_key:
             return "process_params"
         return "components"
-

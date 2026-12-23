@@ -324,3 +324,96 @@ async def test_tool_record_references_do_not_cross_task_boundaries() -> None:
 
     assert capture.reference_for_message(first, message) == record_id
     assert capture.reference_for_message(second, message) is None
+
+
+async def test_tool_archive_retains_complete_validation_and_exploration_identity() -> None:
+    from domain_validation_support import DomainValidationTestReport
+    from langchain_core.messages import HumanMessage
+    from langgraph.types import Command
+    from runtime_app.archive import InMemoryArchiveRecorder
+
+    archive = InMemoryArchiveRecorder()
+    artifact_id = uuid4()
+    report = DomainValidationTestReport.make(artifact_id)
+    report.update(
+        {
+            "status": "indeterminate",
+            "passed": False,
+            "artifact_id": None,
+            "artifact_payload_hash": None,
+        }
+    )
+    payload = {
+        "ok": True,
+        "validation": report,
+        "artifact_card": {
+            "artifact_type": "formulation_candidates",
+            "title": "探索记录",
+            "payload": {},
+            "validation": report,
+            "validation_state": "indeterminate",
+        },
+    }
+    model = ScriptedToolModel(
+        turns=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "rank_candidates",
+                        "args": {
+                            "candidates": [{"molecule_id": "M-1"}],
+                            "criteria": {"weights": {"logp": -1}},
+                        },
+                        "id": "call-indeterminate",
+                    }
+                ],
+            ),
+            AIMessage(content="无法判定"),
+        ]
+    )
+    request = make_request().model_copy(update={"active_skills": ["molecule_screening"]})
+    graph = ReActGraph(
+        model,
+        tools={"rank_candidates": lambda args: payload},
+        checkpointer=InMemorySaver(),
+        events=FakeEventWriter(),
+        archive=archive,
+    ).compile()
+
+    interrupt = await graph.ainvoke(
+        {
+            "messages": [HumanMessage(content="核验并发布配方")],
+            "session_id": str(request.session_id),
+            "tenant_id": str(request.tenant_id),
+            "user_id": str(request.user_id),
+            "session_kind": request.session_kind,
+            "request_id": request.request_id,
+            "run_id": "run-archive-validation",
+            "active_skills": request.active_skills,
+            "available_skills": [],
+            "artifacts": [],
+            "review_mode": "manual",
+            "tool_call_times": [],
+        },
+        {"configurable": {"thread_id": str(request.session_id)}},
+    )
+    assert interrupt
+    await graph.ainvoke(
+        Command(resume={"action": "confirm"}),
+        {"configurable": {"thread_id": str(request.session_id)}},
+    )
+
+    records = await archive.list_records(request.session_id)
+    result = next(
+        record
+        for record in records
+        if record.kind == "tool.result" and "deterministic_evidence" in record.payload
+    )
+    assert result.payload["output"]["validation"] == report
+    evidence = result.payload["deterministic_evidence"]
+    assert evidence["complete_report"] == report
+    assert evidence["rule_set_version"] == report["rule_set_version"]
+    assert evidence["reproducibility"] == "verifiable"
+    assert evidence["artifact_identity"] is None
+    assert evidence["exploration_record_identity"] is None

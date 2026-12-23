@@ -56,7 +56,8 @@ class ArtifactPublisher:
             return self._publish_domain_candidate(
                 payload, card, tenant_id=tenant_id, tool_call_id=tool_call_id
             )
-        artifact_id = str(card.artifact_id or Uuid7.new())
+        artifact_identity = card.artifact_id or Uuid7.new()
+        artifact_id = str(artifact_identity)
         supersedes = card.supersedes_artifact_id
         known_previous = set(previous_artifacts or [])
         if supersedes is not None and str(supersedes) not in known_previous:
@@ -66,6 +67,7 @@ class ArtifactPublisher:
         revision = card.revision + 1 if supersedes is not None else card.revision
         card = card.model_copy(
             update={
+                "artifact_id": artifact_identity,
                 "refs": [artifact_id, *evidence_refs],
                 "supersedes_artifact_id": supersedes,
                 "revision": revision,

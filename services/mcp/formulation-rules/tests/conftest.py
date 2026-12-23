@@ -50,10 +50,8 @@ class DatabaseHarness:
     def truncate(self) -> None:
         with psycopg.connect(self._dsn(), autocommit=True) as conn:
             conn.execute(
-                
-                    "TRUNCATE TABLE mcp_formulation.publication, "
-                    "mcp_formulation.rule, mcp_formulation.formulation"
-                
+                "TRUNCATE TABLE mcp_formulation.publication, "
+                "mcp_formulation.rule, mcp_formulation.formulation"
             )
 
     def _dsn(self) -> str:
