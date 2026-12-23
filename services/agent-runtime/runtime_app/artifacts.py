@@ -6,7 +6,12 @@ from typing import Any
 
 from pydantic import ValidationError
 from sextans_common import Uuid7
-from sextans_contracts import ArtifactCard, ArtifactCreatedData, ArtifactType
+from sextans_contracts import (
+    ArtifactCard,
+    ArtifactCreatedData,
+    ArtifactType,
+    ArtifactValidationState,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -37,11 +42,20 @@ class ArtifactPublisher:
             logger.warning("ignoring invalid artifact_card from tool call %s", tool_call_id)
             return PublishedArtifact(payload=payload)
         if (
-            card.artifact_type in {ArtifactType.FORMULATION_CANDIDATES, ArtifactType.MOLECULE_CANDIDATES}
+            card.artifact_type
+            in {ArtifactType.FORMULATION_CANDIDATES, ArtifactType.MOLECULE_CANDIDATES}
             and card.validation is None
         ):
             logger.warning("rejecting unverified candidate card from %s", tool_call_id)
             return PublishedArtifact(payload=payload)
+        domain_candidate = card.artifact_type in {
+            ArtifactType.FORMULATION_CANDIDATES,
+            ArtifactType.MOLECULE_CANDIDATES,
+        }
+        if domain_candidate:
+            return self._publish_domain_candidate(
+                payload, card, tenant_id=tenant_id, tool_call_id=tool_call_id
+            )
         artifact_id = str(card.artifact_id or Uuid7.new())
         supersedes = card.supersedes_artifact_id
         known_previous = set(previous_artifacts or [])
@@ -57,6 +71,37 @@ class ArtifactPublisher:
                 "revision": revision,
             }
         )
+        return self._result(payload, card, tenant_id, tool_call_id)
+
+    @staticmethod
+    def _publish_domain_candidate(
+        payload: dict[str, Any],
+        card: ArtifactCard,
+        *,
+        tenant_id: str,
+        tool_call_id: str,
+    ) -> PublishedArtifact:
+        """Preserve authoritative candidate cards; only exploration gets a record id."""
+        report = card.validation
+        assert report is not None
+        verified = card.validation_state is ArtifactValidationState.VERIFIED
+        if verified and card.artifact_id is None:
+            logger.warning("rejecting verified card without domain identity from %s", tool_call_id)
+            return PublishedArtifact(payload=payload)
+        if not verified:
+            if card.artifact_id is not None or report.artifact_id is not None:
+                logger.warning("rejecting exploration with verified identity from %s", tool_call_id)
+                return PublishedArtifact(payload=payload)
+            # This is a control-plane record id, not the verified artifact identity
+            # stored in ValidationReport. The latter deliberately remains empty.
+            card = card.model_copy(update={"artifact_id": Uuid7.new()})
+        return ArtifactPublisher._result(payload, card, tenant_id, tool_call_id)
+
+    @staticmethod
+    def _result(
+        payload: dict[str, Any], card: ArtifactCard, tenant_id: str, tool_call_id: str
+    ) -> PublishedArtifact:
+        artifact_id = str(card.artifact_id)
         event = ArtifactCreatedData(
             tenant_id=tenant_id,
             artifact_id=artifact_id,
@@ -66,14 +111,12 @@ class ArtifactPublisher:
             payload=card.payload,
             validation=card.validation,
             validation_state=card.validation_state,
-            refs=[artifact_id, *evidence_refs],
-            supersedes_artifact_id=supersedes,
-            revision=revision,
+            refs=list(card.refs),
+            supersedes_artifact_id=card.supersedes_artifact_id,
+            revision=card.revision,
             tool_call_id=tool_call_id,
         )
-        dumped_card = card.model_dump(mode="json")
-        dumped_card["artifact_id"] = artifact_id
         return PublishedArtifact(
-            payload={**payload, "artifact_card": dumped_card},
+            payload={**payload, "artifact_card": card.model_dump(mode="json")},
             event=event,
         )

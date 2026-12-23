@@ -51,6 +51,14 @@ class ReviewPolicy:
                 code=primary.code,
                 source="rules",
             )
+        if request.tool_name in {"validate_and_publish_formulation", "publish_ranked_candidates"}:
+            return ReviewOutcome(
+                decision=ReviewDecision.ESCALATE,
+                reason="发布正式候选具有后果；确定性核验不能替代独立人工确认",
+                rule="consequential_publication",
+                code="PUBLICATION_CONFIRMATION_REQUIRED",
+                source="rules",
+            )
         if context.review_mode == ReviewMode.MANUAL.value:
             return ReviewOutcome(
                 decision=ReviewDecision.ESCALATE,
@@ -86,11 +94,14 @@ class ReviewPolicy:
             ReviewDecision.DENY,
         ):
             decision = ReviewDecision.ESCALATE
-        reason = verdict.reason or {
-            ReviewDecision.ALLOW: "符合当前任务范围",
-            ReviewDecision.ESCALATE: "需您确认后继续",
-            ReviewDecision.DENY: "超出允许范围",
-        }[decision]
+        reason = (
+            verdict.reason
+            or {
+                ReviewDecision.ALLOW: "符合当前任务范围",
+                ReviewDecision.ESCALATE: "需您确认后继续",
+                ReviewDecision.DENY: "超出允许范围",
+            }[decision]
+        )
         return ReviewOutcome(
             decision=decision, reason=reason, rule="classifier", source="classifier"
         )

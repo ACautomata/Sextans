@@ -12,9 +12,10 @@ def upgrade() -> None:
     op.execute("CREATE SCHEMA IF NOT EXISTS mcp_properties")
     op.execute(
         """CREATE TABLE IF NOT EXISTS mcp_properties.publication (
-            id uuid PRIMARY KEY, tenant_id uuid NOT NULL, operation_id text NOT NULL,
+            id uuid NOT NULL, tenant_id uuid NOT NULL, operation_id text NOT NULL,
             input jsonb NOT NULL, input_hash text NOT NULL, status text NOT NULL,
-            report jsonb NOT NULL, artifact_card jsonb, created_at timestamptz NOT NULL,
+            report jsonb, artifact_card jsonb, created_at timestamptz NOT NULL,
+            PRIMARY KEY (tenant_id, id),
             CONSTRAINT properties_publication_operation UNIQUE (tenant_id, operation_id)
         )"""
     )

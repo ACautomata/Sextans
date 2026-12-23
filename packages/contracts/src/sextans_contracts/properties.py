@@ -75,12 +75,22 @@ class RankCandidatesInput(BaseModel):
     criteria: RankCriteria
 
 
+class PropertySource(BaseModel):
+    """Whether a ranking value was recomputed or remains externally supplied."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    source: Literal["computed", "external"]
+    implementation_version: str | None = None
+
+
 class RankedCandidate(BaseModel):
     rank: int
     molecule_id: str
     name: str | None = None
     smiles: str | None = None
     properties: dict[str, float] = Field(default_factory=dict)
+    property_sources: dict[str, PropertySource] = Field(default_factory=dict)
     score: float
     rationale: str
 
@@ -88,6 +98,12 @@ class RankedCandidate(BaseModel):
 class ExcludedCandidate(BaseModel):
     molecule_id: str
     reason: str
+    code: Literal[
+        "invalid_molecular_structure",
+        "hard_constraint_failed",
+        "property_indeterminate",
+    ]
+    input_ref: str
 
 
 class RankCandidatesOutput(BaseModel):
@@ -112,4 +128,5 @@ __all__ = [
     "RankCandidatesOutput",
     "RankCriteria",
     "RankedCandidate",
+    "PropertySource",
 ]

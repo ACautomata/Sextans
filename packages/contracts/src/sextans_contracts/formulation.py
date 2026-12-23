@@ -79,6 +79,7 @@ class ValidateFormulationOutput(BaseModel):
     ok: Literal[True] = True
     passed: bool
     report: FormulationValidationReport
+    validation: ValidationReport | None = None
     artifact_card: ArtifactCard | None = None
     summary: str
 

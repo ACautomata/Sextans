@@ -36,23 +36,23 @@ class MoleculeValidation:
         }
         violations = [
             ValidationIssue(
-                code="invalid_molecular_structure" if "结构" in item.reason else "molecule_excluded",
+                code=item.code,
                 kind="violation",
                 message=item.reason,
-                input_ref=f"candidates[molecule_id={item.molecule_id}]",
+                input_ref=item.input_ref,
             )
             for item in excluded
-            if "缺少性质" not in item.reason
+            if item.code != "property_indeterminate"
         ]
         indeterminate = [
             ValidationIssue(
-                code="property_indeterminate",
+                code=item.code,
                 kind="indeterminate",
                 message=item.reason,
-                input_ref=f"candidates[molecule_id={item.molecule_id}].properties",
+                input_ref=item.input_ref,
             )
             for item in excluded
-            if "缺少性质" in item.reason
+            if item.code == "property_indeterminate"
         ]
         return ValidationReport(
             validation_id=str(Uuid7.new()),

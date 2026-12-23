@@ -10,6 +10,7 @@ from runtime_app.llm import ScriptedToolModel
 from runtime_app.runner import RunOrchestrator
 from runtime_app.skills.catalog import ToolCatalog
 from runtime_app.skills.registry import SkillRegistry
+from domain_validation_support import DomainValidationTestReport
 from sextans_contracts import RuntimeMessage, RuntimeRunRequest, SSEEventType
 from testsupport.skill_artifact_fixtures import FakeEventWriter, tool_calls
 
@@ -124,39 +125,46 @@ async def test_research_task_publishes_a_revision_with_provenance_on_the_same_th
     class RevisingTool:
         def __init__(self) -> None:
             self.supersedes = None
+            self.artifact_id = None
 
         async def invoke(self, args: dict[str, Any], context) -> dict[str, Any]:
             revision = 2 if self.supersedes is not None else 1
-            return {
-                "ok": True,
-                "artifact_card": {
-                    "artifact_type": "formulation_candidates",
-                    "title": "配方修订",
-                    "summary": f"版本 {revision}",
-                    "payload": {"candidates": [{"formula_id": f"F{revision}"}]},
-                    "refs": [evidence_id],
-                    "supersedes_artifact_id": self.supersedes,
-                    "revision": revision,
-                },
+            card = {
+                "artifact_type": "formulation_candidates",
+                "title": "配方修订",
+                "summary": f"版本 {revision}",
+                "payload": {"candidates": [{"formula_id": f"F{revision}"}]},
+                "refs": [evidence_id],
+                "supersedes_artifact_id": self.supersedes,
+                "revision": revision,
             }
+            card = DomainValidationTestReport.bind(
+                card, self.artifact_id or uuid4(), "formulation_candidates"
+            )
+            self.artifact_id = card["artifact_id"]
+            return {"ok": True, "artifact_card": card}
 
     writer = FakeEventWriter()
     tool = RevisingTool()
     model = ScriptedToolModel(
         turns=[
             tool_calls.create(
-                "validate_formulation", {"components": [{"name": "EC"}]}, "original-1"
+                "validate_and_publish_formulation",
+                {"components": [{"name": "EC"}]},
+                "original-1",
             ),
             AIMessage(content="已完成初版配方"),
             tool_calls.create(
-                "validate_formulation", {"components": [{"name": "FEC"}]}, "revise-1"
+                "validate_and_publish_formulation",
+                {"components": [{"name": "FEC"}]},
+                "revise-1",
             ),
             AIMessage(content="已修订配方"),
         ]
     )
     graph = ReActGraph(
         model,
-        tools={"validate_formulation": tool},
+        tools={"validate_and_publish_formulation": tool},
         checkpointer=InMemorySaver(),
         skills=SkillRegistry.default(),
         catalog=ToolCatalog.default(),
@@ -176,8 +184,8 @@ async def test_research_task_publishes_a_revision_with_provenance_on_the_same_th
     assert len(created) == 2
     revised = created[1]
     assert revised["supersedes_artifact_id"] == original["artifact_id"]
-    assert revised["refs"] == [revised["artifact_id"], evidence_id]
-    assert revised["revision"] == 3
+    assert revised["refs"] == [evidence_id]
+    assert revised["revision"] == 2
     assert original["revision"] == 1
     snapshot = await graph.aget_state({"configurable": {"thread_id": str(first.session_id)}})
     assert snapshot.values["artifacts"] == [original["artifact_id"], revised["artifact_id"]]

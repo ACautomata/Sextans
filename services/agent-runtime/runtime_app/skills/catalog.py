@@ -125,7 +125,11 @@ class ToolCatalog:
                     args_schema={
                         "type": "object",
                         "properties": {
-                            "components": {"type": "array", "items": {"type": "object"}, "minItems": 1},
+                            "components": {
+                                "type": "array",
+                                "items": {"type": "object"},
+                                "minItems": 1,
+                            },
                             "process_params": {"type": "object"},
                             "name": {"type": "string", "minLength": 1, "maxLength": 100},
                         },

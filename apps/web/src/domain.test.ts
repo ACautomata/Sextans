@@ -200,6 +200,8 @@ describe("deterministic domain validation states", () => {
     expect(queryOutcomeLabel({ ok: true, validation: { status: "failed" } })).toBe("领域服务返回成功 · 领域核验未通过");
     expect(queryOutcomeLabel({ ok: true, validation: { status: "indeterminate" } })).toBe("领域服务返回成功 · 无法判定");
     expect(queryOutcomeLabel({ ok: false, error: { code: "FORBIDDEN" } })).toBe("权限拒绝");
-    expect(queryOutcomeLabel({ ok: true })).toBe("领域服务返回成功 · 未核验");
+    expect(queryOutcomeLabel({ ok: true, validation: { status: "unverified" } })).toBe("领域服务返回成功 · 未核验");
+    expect(queryOutcomeLabel({ ok: false, error: { code: "DOMAIN_VALIDATION_FAILED" } })).toBe("领域服务返回成功 · 领域核验未通过");
+    expect(queryOutcomeLabel({ ok: false, error: { code: "DOMAIN_INDETERMINATE" } })).toBe("领域服务返回成功 · 无法判定");
   });
 });

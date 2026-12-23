@@ -429,6 +429,8 @@ export function queryOutcomeLabel(output: unknown): string | undefined {
     error?: { code?: string; message?: string };
   };
   if (envelope.ok === false) {
+    if (envelope.error?.code === "DOMAIN_VALIDATION_FAILED") return "领域服务返回成功 · 领域核验未通过";
+    if (envelope.error?.code === "DOMAIN_INDETERMINATE") return "领域服务返回成功 · 无法判定";
     if (envelope.error?.code === "FORBIDDEN" || envelope.error?.code === "UNAUTHENTICATED") {
       return "权限拒绝";
     }

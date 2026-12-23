@@ -7,6 +7,7 @@ from sextans_contracts import (
     SimilarFormulationRecord,
     ValidateAndPublishFormulationOutput,
     ValidateFormulationOutput,
+    ValidationFinding,
 )
 
 from formulation.application.formulation.model import (
@@ -39,10 +40,14 @@ class ValidateFormulation:
     ) -> ValidateFormulationOutput:
         request = ValidateFormulationRequest.from_request(components, process_params, name)
         rules = await self._repository.list_active_rules(tenant_id)
-        findings = tuple(
-            rule.evaluate(request.components, request.process_params) for rule in rules
+        report = (
+            FormulationPublication()
+            .evaluate(tenant_id, "standalone-validation", request, rules, publish=False)
+            .report
         )
-        validation = FormulationValidation(findings)
+        validation = FormulationValidation(
+            tuple(ValidationFinding.model_validate(finding) for finding in report.findings)
+        )
         candidate = FormulationCandidate(
             name=request.name or DEFAULT_CANDIDATE_NAME,
             components=request.components,
@@ -54,6 +59,7 @@ class ValidateFormulation:
         return ValidateFormulationOutput(
             passed=validation.passed,
             report=validation.to_report(),
+            validation=report,
             artifact_card=None,
             summary=candidate.summary() + "；独立核验不是发布凭证",
         )

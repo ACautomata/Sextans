@@ -22,6 +22,9 @@ from runtime_app.skills.catalog import ToolCatalog
 from runtime_app.skills.registry import SkillRegistry
 from sextans_contracts import (
     HandoffConfirmedEvent,
+    InterruptAction,
+    InterruptResponse,
+    RuntimeResumeRequest,
     RuntimeMessage,
     RuntimeRunRequest,
     SSEEventType,
@@ -77,6 +80,39 @@ class FakeFormulationRepository:
 
     async def upsert_formulations(self, tenant_id, formulations) -> int:
         return len(formulations)
+
+    async def publish(self, tenant_id, publication):
+        if not hasattr(self, "publications"):
+            self.publications = {}
+        existing = self.publications.get((tenant_id, publication.operation_id))
+        if existing is not None:
+            if existing.report.input_hash != publication.report.input_hash:
+                from formulation.application.formulation.publication import PublicationConflict
+
+                raise PublicationConflict("operation_id 已用于另一份配方输入")
+            return existing
+        self.publications[(tenant_id, publication.operation_id)] = publication
+        return publication
+
+    async def get_publication(self, tenant_id, operation_id):
+        return getattr(self, "publications", {}).get((tenant_id, operation_id))
+
+    async def get_validation(self, tenant_id, validation_id):
+        return next(
+            (
+                item
+                for (tenant, _), item in getattr(self, "publications", {}).items()
+                if tenant == tenant_id and item.report.validation_id == str(validation_id)
+            ),
+            None,
+        )
+
+    async def count_publications(self, tenant_id):
+        return sum(
+            1
+            for (tenant, _), item in getattr(self, "publications", {}).items()
+            if tenant == tenant_id and item.report.passed
+        )
 
     async def ping(self) -> bool:
         return True
@@ -141,7 +177,11 @@ def test_settings_and_registry_include_formulation_mcp_and_stage_capabilities(
     rules_skill = skills.get("formulation_rules")
     assert rules_skill is not None
     assert rules_skill.name == "配方规则校验"
-    assert set(rules_skill.bound_tools) == {"validate_formulation", "validate_and_publish_formulation", "find_similar_formulations"}
+    assert set(rules_skill.bound_tools) == {
+        "validate_formulation",
+        "validate_and_publish_formulation",
+        "find_similar_formulations",
+    }
     tools = skills.tools_for(FORMULATION_SKILLS)
     assert {
         "validate_formulation",
@@ -155,7 +195,12 @@ def test_settings_and_registry_include_formulation_mcp_and_stage_capabilities(
 def test_formulation_demo_script_calls_validate_similar_and_knowledge() -> None:
     turns = DemoScript.formulation_turns()
     names = [call["name"] for turn in turns if turn.tool_calls for call in turn.tool_calls]
-    assert names == ["validate_formulation", "validate_and_publish_formulation", "find_similar_formulations", "search_knowledge"]
+    assert names == [
+        "validate_formulation",
+        "validate_and_publish_formulation",
+        "find_similar_formulations",
+        "search_knowledge",
+    ]
     validate_args = turns[0].tool_calls[0]["args"]
     assert len(validate_args["components"]) >= 3
     assert validate_args["process_params"]["water_content_ppm"] <= 20
@@ -182,17 +227,20 @@ async def test_formulation_stage_graph_validates_and_publishes_candidates_artifa
     }
 
     from domain_validation_support import DomainValidationTestReport
-    card = DomainValidationTestReport.bind(card, "0190f000-0000-7000-8000-0000000000d2", "formulation_candidates")
 
-    class ValidateInvoker:
+    card = DomainValidationTestReport.bind(
+        card, "0190f000-0000-7000-8000-0000000000d2", "formulation_candidates"
+    )
+
+    class PublishInvoker:
         async def invoke(self, args: dict[str, Any], context) -> dict[str, Any]:
             return {
                 "ok": True,
                 "schema_version": "1",
-                "passed": True,
-                "report": {"passed": True, "rules_checked": 10, "errors": 0, "warnings": 0},
+                "operation_id": "test-publication",
+                "validation": card["validation"],
                 "artifact_card": card,
-                "summary": "高镍三元电解液候选配方 A 通过 10 条规则校验",
+                "summary": "已核验并发布；仅通过当前编码规则",
             }
 
     class SimilarInvoker:
@@ -219,7 +267,7 @@ async def test_formulation_stage_graph_validates_and_publishes_candidates_artifa
     model = ScriptedToolModel(
         turns=[
             tool_call(
-                "validate_formulation",
+                "validate_and_publish_formulation",
                 {
                     "components": VALID_COMPONENTS,
                     "process_params": {"temperature_c": 45, "water_content_ppm": 12},
@@ -240,7 +288,7 @@ async def test_formulation_stage_graph_validates_and_publishes_candidates_artifa
     graph = ReActGraph(
         model,
         tools={
-            "validate_formulation": ValidateInvoker(),
+            "validate_and_publish_formulation": PublishInvoker(),
             "find_similar_formulations": SimilarInvoker(),
             "search_knowledge": FakeKnowledgeInvoker(),
         },
@@ -261,10 +309,27 @@ async def test_formulation_stage_graph_validates_and_publishes_candidates_artifa
         active_skills=FORMULATION_SKILLS,
     )
 
-    await RunOrchestrator(graph, writer).run(request, "run-formulation")
+    orchestrator = RunOrchestrator(graph, writer)
+    await orchestrator.run(request, "run-formulation")
+    assert not [e for e in writer.events if e[1] == SSEEventType.ARTIFACT_CREATED]
+    interrupt = next(
+        e[2] for e in writer.events if e[1] == SSEEventType.INTERRUPT_REQUESTED
+    )
+    await orchestrator.resume(
+        RuntimeResumeRequest(
+            session_id=request.session_id,
+            tenant_id=request.tenant_id,
+            user_id=request.user_id,
+            interrupt_id=interrupt["interrupt_id"],
+            idempotency_key="confirm-formulation-publication",
+            response=InterruptResponse(action=InterruptAction.CONFIRM),
+            request_id="req-confirm-formulation-publication",
+        ),
+        "run-formulation-confirmed",
+    )
 
     decisions = [e for e in writer.events if e[1] == SSEEventType.REVIEW_DECIDED]
-    assert [d[2]["decision"] for d in decisions] == ["allow", "allow", "allow"]
+    assert [d[2]["decision"] for d in decisions] == ["escalate", "allow", "allow"]
     assert {d[2]["mcp_server"] for d in decisions} == {"formulation", "knowledge"}
     completed = [e for e in writer.events if e[1] == SSEEventType.TOOL_CALL_COMPLETED]
     assert [c[2]["status"] for c in completed] == ["success", "success", "success"]
@@ -276,7 +341,7 @@ async def test_formulation_stage_graph_validates_and_publishes_candidates_artifa
     data = created[0][2]
     assert data["artifact_type"] == "formulation_candidates"
     assert data["title"] == "候选配方：高镍三元电解液候选配方 A"
-    assert data["refs"] == [data["artifact_id"]]
+    assert data["refs"] == []
     candidate = data["payload"]["candidates"][0]
     assert candidate["components"][0]["ratio"] == 0.3
     assert candidate["process_params"]["water_content_ppm"] == 12
@@ -329,7 +394,10 @@ async def test_formulation_handoff_initializes_session_and_produces_candidates()
         graph = ReActGraph(
             model,
             tools={
-                "validate_and_publish_formulation": McpTool(client, "validate_and_publish_formulation"),
+                "validate_formulation": McpTool(client, "validate_formulation"),
+                "validate_and_publish_formulation": McpTool(
+                    client, "validate_and_publish_formulation"
+                ),
                 "find_similar_formulations": McpTool(client, "find_similar_formulations"),
                 "search_knowledge": FakeKnowledgeInvoker(),
             },
@@ -371,6 +439,22 @@ async def test_formulation_handoff_initializes_session_and_produces_candidates()
         )
 
         assert await consumer.handle_event("evt-formulation", event.model_dump_json()) is True
+        assert not [e for e in writer.events if e[1] == SSEEventType.ARTIFACT_CREATED]
+        interrupt = next(
+            e[2] for e in writer.events if e[1] == SSEEventType.INTERRUPT_REQUESTED
+        )
+        await orchestrator.resume(
+            RuntimeResumeRequest(
+                session_id=session_id,
+                tenant_id=event.tenant_id,
+                user_id=event.user_id,
+                interrupt_id=interrupt["interrupt_id"],
+                idempotency_key="handoff-confirm-formulation-publication",
+                response=InterruptResponse(action=InterruptAction.CONFIRM),
+                request_id="req-handoff-confirm-formulation-publication",
+            ),
+            "run-handoff-formulation-confirmed",
+        )
     finally:
         server.should_exit = True
         await task
@@ -395,12 +479,13 @@ async def test_formulation_handoff_initializes_session_and_produces_candidates()
     completed = [e for e in writer.events if e[1] == SSEEventType.TOOL_CALL_COMPLETED]
     assert [c[2]["tool_name"] for c in completed] == [
         "validate_formulation",
+        "validate_and_publish_formulation",
         "find_similar_formulations",
         "search_knowledge",
     ]
     assert all(c[2]["status"] == "success" for c in completed)
-    assert completed[1][2]["output"]["items"][0]["name"] == "高镍三元电解液基准配方"
-    assert completed[2][2]["output"]["passages"][0]["title"]
+    assert completed[2][2]["output"]["items"][0]["name"] == "高镍三元电解液基准配方"
+    assert completed[3][2]["output"]["passages"][0]["title"]
     assert SSEEventType.MESSAGE_COMPLETED in [e[1] for e in writer.events]
 
 
@@ -455,9 +540,7 @@ async def test_handoff_draft_falls_back_to_formulation_stage_capabilities() -> N
         active_skills=["molecule_screening"],
     )
     await orchestrator.run(request, "run-draft")
-    runner = HandoffDraftRunner(
-        graph, HandoffDraftGraph(model).compile(), SkillRegistry.default()
-    )
+    runner = HandoffDraftRunner(graph, HandoffDraftGraph(model).compile(), SkillRegistry.default())
     draft = await runner.draft(request.session_id, "")
     assert draft.to_stage == "formulation"
     assert draft.suggested_skills == FORMULATION_SKILLS

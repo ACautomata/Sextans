@@ -49,7 +49,9 @@ class PropertiesApplication:
     @asynccontextmanager
     async def lifespan(self, app: Starlette):
         if self._owns_repository:
-            self._repository = await PostgresPublicationRepository.connect(self._settings.conninfo())
+            self._repository = await PostgresPublicationRepository.connect(
+                self._settings.conninfo()
+            )
             self._server.set_repository(self._repository)
         try:
             async with self._mcp_app.lifespan(self._mcp_app):

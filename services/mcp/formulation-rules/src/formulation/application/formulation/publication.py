@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import hashlib
-import json
 from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
@@ -48,6 +46,7 @@ class FormulationPublication:
         request: ValidateFormulationRequest,
         rules: list,
         artifact_id: UUID | None = None,
+        publish: bool = True,
     ) -> Publication:
         proposal = {
             "components": [item.model_dump(mode="json") for item in request.components],
@@ -82,14 +81,18 @@ class FormulationPublication:
             for finding in findings
             if not finding.passed and finding.severity.value == "warning"
         ]
-        indeterminate = [] if rules else [
-            ValidationIssue(
-                code="no_applicable_rules",
-                kind="indeterminate",
-                message="当前租户没有启用的配方规则，无法判定",
-                input_ref="components",
-            )
-        ]
+        indeterminate = (
+            []
+            if rules
+            else [
+                ValidationIssue(
+                    code="no_applicable_rules",
+                    kind="indeterminate",
+                    message="当前租户没有启用的配方规则，无法判定",
+                    input_ref="components",
+                )
+            ]
+        )
         status = self._status(violations, indeterminate, warnings)
         report = ValidationReport(
             validation_id=str(Uuid7.new()),
@@ -105,8 +108,8 @@ class FormulationPublication:
                 required_inputs=["components.name", "components.ratio"],
             ),
             input=proposal,
-            input_hash=self.hash(proposal),
-            rule_set_version=self.hash(
+            input_hash=ValidationReport.canonical_hash(proposal),
+            rule_set_version=ValidationReport.canonical_hash(
                 [
                     {
                         "key": rule.rule_key,
@@ -122,8 +125,27 @@ class FormulationPublication:
             warnings=warnings,
             indeterminate=indeterminate,
         )
-        card = self._card(request, validation, report, artifact_id) if report.passed else None
+        if not publish:
+            return Publication(operation_id=operation_id, report=report, card=None)
+        if report.passed:
+            artifact_id = artifact_id or Uuid7.new()
+            card = self._card(request, validation, report, artifact_id)
+            report = report.bind_artifact(artifact_id, card.payload)
+            card = card.model_copy(update={"validation": report})
+        else:
+            card = self._exploration_card(report)
         return Publication(operation_id=operation_id, report=report, card=card)
+
+    @staticmethod
+    def _exploration_card(report: ValidationReport) -> ArtifactCard:
+        return ArtifactCard(
+            artifact_type=ArtifactType.FORMULATION_CANDIDATES,
+            title=f"探索记录：{report.status.value}",
+            summary="仅供修正，不是已核验候选；不能确认为正式候选",
+            payload=report.input,
+            validation=report,
+            validation_state=report.artifact_state,
+        )
 
     @staticmethod
     def _card(request, validation, report, artifact_id: UUID | None) -> ArtifactCard:
@@ -167,9 +189,3 @@ class FormulationPublication:
             return "process_params"
         return "components"
 
-    @staticmethod
-    def hash(value: Any) -> str:
-        canonical = json.dumps(
-            value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
-        ).encode()
-        return f"sha256:{hashlib.sha256(canonical).hexdigest()}"

@@ -58,9 +58,7 @@ class ArtifactPayloadRules:
             duration = step.get("duration_min")
             if duration is not None:
                 self._number(duration, "duration_min", minimum=0, whole=True)
-        for material in self.records_of(
-            payload.get("bill_of_materials"), "bill_of_materials"
-        ):
+        for material in self.records_of(payload.get("bill_of_materials"), "bill_of_materials"):
             ratio = material.get("ratio")
             if ratio is not None:
                 self._number(ratio, "ratio", minimum=0, maximum=1)
@@ -219,15 +217,15 @@ class Artifact:
             raise InvalidArtifactInput("object_key is required")
         return replace(self, object_key=object_key, updated_at=now)
 
-    def decide(
-        self, action: str, payload: dict[str, Any] | None, now: datetime
-    ) -> Artifact:
+    def decide(self, action: str, payload: dict[str, Any] | None, now: datetime) -> Artifact:
         if action not in ARTIFACT_ACTIONS:
             raise InvalidArtifactInput(f"unknown artifact action: {action}")
         rules = ArtifactPayloadRules()
         if action == "reject":
             return replace(self, status="rejected", updated_at=now)
         if action == "confirm":
+            if self.validation_state in {"failed", "indeterminate"}:
+                raise InvalidArtifactInput("失败或无法判定的探索记录不能确认为正式候选")
             rules.validate(self.artifact_type, self.payload)
             return replace(self, status="approved", updated_at=now)
         if not isinstance(payload, dict):

@@ -1,7 +1,8 @@
 from __future__ import annotations
 
-import pytest
 from uuid import UUID
+
+import pytest
 from mcp.shared.exceptions import MCPError
 from sextans_contracts import (
     ComputePropertiesOutput,
@@ -101,7 +102,7 @@ async def test_compute_properties_is_deterministic_across_calls(
     assert first == second
 
 
-async def test_rank_candidates_returns_ranked_list_and_artifact_card(
+async def test_rank_candidates_returns_evidence_without_artifact_card(
     mcp_server, issue_token, open_client
 ) -> None:
     async with open_client(mcp_server.base_url, issue_token()) as client:
@@ -117,10 +118,10 @@ async def test_rank_candidates_returns_ranked_list_and_artifact_card(
     assert parsed.ok is True
     assert [item.molecule_id for item in parsed.ranked] == ["M-002", "M-001"]
     assert parsed.ranked[0].rationale
-    assert parsed.artifact_card is not None
-    assert parsed.artifact_card.artifact_type == "molecule_candidates"
-    assert parsed.artifact_card.refs == []
-    assert parsed.artifact_card.payload["candidates"][0]["molecule_id"] == "M-002"
+    assert parsed.artifact_card is None
+    assert parsed.validation.status == "passed_with_warnings"
+    assert parsed.validation.artifact_id is None
+    assert parsed.ranked[0].molecule_id == "M-002"
     assert "M-002" in parsed.summary
 
 
@@ -204,16 +205,121 @@ async def test_atomic_molecule_publication_is_idempotent_and_report_is_tenant_sc
     output = RankCandidatesOutput.model_validate(payload(first))
     assert output.validation.status == "passed_with_warnings"
     assert output.artifact_card.validation.artifact_id == str(output.artifact_card.artifact_id)
-    assert RankCandidatesOutput.model_validate(payload(repeated)).validation.validation_id == output.validation.validation_id
+    assert (
+        RankCandidatesOutput.model_validate(payload(repeated)).validation.validation_id
+        == output.validation.validation_id
+    )
     async with open_client(mcp_server.base_url, issue_token()) as client:
         fetched = await client.call_tool_mcp(
             "get_validation_report", {"validation_id": output.validation.validation_id}
         )
-    assert "validation" in payload(fetched), payload(fetched)
-    assert payload(fetched)["validation"]["input_hash"] == output.validation.input_hash
+    authoritative = payload(fetched)["artifact_card"]
+    assert authoritative["validation"]["input_hash"] == output.validation.input_hash
+    assert authoritative == output.artifact_card.model_dump(mode="json")
     other_tenant = UUID("0190f000-0000-7000-8000-0000000000a2")
     async with open_client(mcp_server.base_url, issue_token(other_tenant)) as client:
         hidden = await client.call_tool_mcp(
             "get_validation_report", {"validation_id": output.validation.validation_id}
         )
     assert MCPErrorEnvelope.model_validate(payload(hidden)).error.code == "NOT_FOUND"
+
+
+async def test_publication_persists_failed_and_indeterminate_exploration_cards(
+    mcp_server, issue_token, open_client
+) -> None:
+    invalid_args = {
+        "candidates": [{"molecule_id": "bad", "smiles": "not-a-smiles", "properties": {}}],
+        "criteria": {"weights": {"molecular_weight": 1.0}},
+        "operation_id": "molecule-invalid-structure",
+    }
+    missing_args = {
+        "candidates": [{"molecule_id": "external-only", "properties": {}}],
+        "criteria": {"weights": {"molecular_weight": 1.0}},
+        "operation_id": "molecule-missing-property",
+    }
+    async with open_client(mcp_server.base_url, issue_token()) as client:
+        invalid = RankCandidatesOutput.model_validate(
+            payload(await client.call_tool_mcp("publish_ranked_candidates", invalid_args))
+        )
+        missing = RankCandidatesOutput.model_validate(
+            payload(await client.call_tool_mcp("publish_ranked_candidates", missing_args))
+        )
+        invalid_read = await client.call_tool_mcp(
+            "get_validation_report", {"validation_id": invalid.validation.validation_id}
+        )
+    assert invalid.validation.status == "failed"
+    assert invalid.validation.violations[0].code == "invalid_molecular_structure"
+    assert invalid.artifact_card is not None
+    assert invalid.artifact_card.artifact_id is None
+    assert invalid.artifact_card.validation_state == "failed"
+    assert missing.validation.status == "indeterminate"
+    assert missing.validation.indeterminate[0].code == "property_indeterminate"
+    assert missing.artifact_card is not None
+    assert missing.artifact_card.validation_state == "indeterminate"
+    raw = payload(invalid_read)["artifact_card"]
+    assert raw["validation"] == invalid.validation.model_dump(mode="json")
+    assert raw["validation_state"] == "failed"
+    assert raw["artifact_id"] is None
+
+
+async def test_ranking_marks_computed_and_external_property_provenance(
+    mcp_server, issue_token, open_client
+) -> None:
+    args = {
+        "candidates": [
+            {"molecule_id": "computed", "smiles": "CCO", "properties": {"molecular_weight": 1.0}},
+            {"molecule_id": "external", "properties": {"molecular_weight": 60.0}},
+        ],
+        "criteria": {"weights": {"molecular_weight": 1.0}},
+        "operation_id": "molecule-property-provenance",
+    }
+    async with open_client(mcp_server.base_url, issue_token()) as client:
+        output = RankCandidatesOutput.model_validate(
+            payload(await client.call_tool_mcp("publish_ranked_candidates", args))
+        )
+    by_id = {item.molecule_id: item for item in output.ranked}
+    computed = by_id["computed"].property_sources["molecular_weight"]
+    external = by_id["external"].property_sources["molecular_weight"]
+    assert computed.source == "computed"
+    assert computed.implementation_version == output.validation.implementation_version
+    assert external.source == "external"
+    assert external.implementation_version is None
+    assert output.validation.warnings[0].code == "self_reported_property_conflict"
+
+
+async def test_postgres_rejects_operation_reuse_viewer_and_concurrent_duplicate(
+    mcp_server, repository, issue_token, open_client
+) -> None:
+    import asyncio
+
+    from sextans_common import InternalToken
+
+    args = {
+        "candidates": [{"molecule_id": "M-1", "smiles": "CCO", "properties": {}}],
+        "criteria": {"weights": {"molecular_weight": 1.0}},
+        "operation_id": "molecule-reused-operation",
+    }
+    async with open_client(mcp_server.base_url, issue_token()) as client:
+        first, repeated = await asyncio.gather(
+            client.call_tool_mcp("publish_ranked_candidates", args),
+            client.call_tool_mcp("publish_ranked_candidates", args),
+        )
+        reused = await client.call_tool_mcp(
+            "publish_ranked_candidates",
+            {**args, "candidates": [{"molecule_id": "M-2", "smiles": "CCCO", "properties": {}}]},
+        )
+    first_id = RankCandidatesOutput.model_validate(payload(first)).artifact_card.artifact_id
+    second_id = RankCandidatesOutput.model_validate(payload(repeated)).artifact_card.artifact_id
+    assert first_id == second_id
+    assert MCPErrorEnvelope.model_validate(payload(reused)).error.code == "INVALID_INPUT"
+    viewer_token = InternalToken.issue(
+        secret="test-internal-jwt-secret-for-molecule-properties",
+        tenant_id="0190f000-0000-7000-8000-0000000000a1",
+        user_id="0190f000-0000-7000-8000-0000000000b1",
+        request_id="viewer-127",
+        scope="mcp:properties",
+        role="viewer",
+    )
+    async with open_client(mcp_server.base_url, viewer_token) as client:
+        denied = await client.call_tool_mcp("publish_ranked_candidates", args)
+    assert MCPErrorEnvelope.model_validate(payload(denied)).error.code == "FORBIDDEN"

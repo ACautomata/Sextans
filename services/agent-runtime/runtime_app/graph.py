@@ -18,6 +18,7 @@ from langgraph.graph.message import add_messages
 from langgraph.types import interrupt
 from sextans_contracts import (
     ArtifactCreatedData,
+    ArtifactValidationState,
     InterruptAction,
     InterruptResolvedData,
     ReviewDecision,
@@ -415,7 +416,14 @@ class ToolExecutor:
             for (index, decision), execution in zip(pending, executions, strict=True):
                 await self._emit_tool_completed(state, decision, execution)
                 results[index] = self._tool_message(decision, execution.payload)
-                if execution.artifact_id is not None:
+                if (
+                    execution.artifact_id is not None
+                    and execution.artifact_event is not None
+                    and execution.artifact_event.validation_state
+                    in {ArtifactValidationState.VERIFIED, ArtifactValidationState.UNVERIFIED}
+                ):
+                    # Failed and indeterminate explorations remain visible, but are
+                    # not candidates available to downstream verified work.
                     artifacts.append(execution.artifact_id)
         return {
             "messages": [message for message in results if message is not None],

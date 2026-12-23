@@ -46,9 +46,9 @@ class RecordArtifact:
         refs: list[str] | None = None,
         supersedes_artifact_id: UUID | None = None,
         revision: int = 1,
-    card: dict[str, Any] | None = None,
-    validation_state: str = "unverified",
-    validation_report: dict[str, Any] | None = None,
+        card: dict[str, Any] | None = None,
+        validation_state: str = "unverified",
+        validation_report: dict[str, Any] | None = None,
     ) -> Artifact:
         if self._sessions is not None:
             session = self._sessions.get(tenant_id, session_id)
@@ -63,9 +63,11 @@ class RecordArtifact:
             from sextans_contracts import ArtifactCard, ArtifactType
 
             parsed = ArtifactCard.model_validate(card)
-            if parsed.artifact_type in {
-                ArtifactType.FORMULATION_CANDIDATES, ArtifactType.MOLECULE_CANDIDATES
-            } and parsed.validation is None:
+            if (
+                parsed.artifact_type
+                in {ArtifactType.FORMULATION_CANDIDATES, ArtifactType.MOLECULE_CANDIDATES}
+                and parsed.validation is None
+            ):
                 raise InvalidArtifactInput("候选产物缺少权威核验报告，不能发布")
             if str(parsed.artifact_id) != str(artifact_id):
                 raise InvalidArtifactInput("产物卡片身份与事件不一致")
@@ -73,7 +75,7 @@ class RecordArtifact:
                 raise InvalidArtifactInput("领域产物尚未接入权威核验服务")
             verified = self._validation.verify(tenant_id, artifact_type, parsed)
             payload = verified.payload
-            validation_state = "verified"
+            validation_state = verified.report.artifact_state.value
             validation_report = verified.report.model_dump(mode="json")
         previous = None
         if supersedes_artifact_id is not None:
@@ -149,9 +151,7 @@ class DecideArtifact:
         if action not in ARTIFACT_ACTIONS:
             raise InvalidArtifactInput(f"unknown artifact action: {action}")
         session = self._access.load(user, session_id)
-        self._access.require_write(
-            user, session, resource_type="artifact", resource_id=artifact_id
-        )
+        self._access.require_write(user, session, resource_type="artifact", resource_id=artifact_id)
         session.require_writable()
         artifact = self._artifacts.get(session.tenant_id, session.id, artifact_id)
         if artifact is None:

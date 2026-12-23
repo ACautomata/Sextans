@@ -142,7 +142,28 @@ class FormulationToolbox:
             return self._error(MCPErrorCode.UPSTREAM_UNAVAILABLE, "报告暂不可用", retryable=True)
         if publication is None:
             return self._error(MCPErrorCode.NOT_FOUND, "核验报告不存在或不属于当前租户")
-        return {"ok": True, "validation": publication.report.model_dump(mode="json")}
+        return {
+            "ok": True,
+            "artifact_card": self._publication_card(publication),
+        }
+
+    @staticmethod
+    def _publication_card(publication) -> dict[str, Any]:
+        if publication.card is not None:
+            return publication.card.model_dump(mode="json")
+        return {
+            "schema_version": "1",
+            "artifact_type": publication.report.domain,
+            "title": f"探索记录：{publication.report.status.value}",
+            "summary": "仅供修正，不是已核验候选",
+            "payload": publication.report.input,
+            "refs": [],
+            "supersedes_artifact_id": None,
+            "revision": 1,
+            "artifact_id": None,
+            "validation": publication.report.model_dump(mode="json"),
+            "validation_state": publication.report.artifact_state.value,
+        }
 
     async def find_similar_formulations(self, spec: dict[str, Any]) -> dict[str, Any]:
         """按配方组成与工艺参数检索历史相似配方，返回相似度与匹配理由。"""

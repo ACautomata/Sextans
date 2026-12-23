@@ -16,6 +16,8 @@ from sextans_contracts import (
     RankCandidatesOutput,
     RankCriteria,
     SchemaExporter,
+    ValidationReport,
+    ValidationScope,
 )
 
 SCHEMA_DIR = Path(__file__).resolve().parents[1] / "schemas"
@@ -76,10 +78,21 @@ def test_rank_candidates_input_and_output_contracts() -> None:
     with pytest.raises(ValidationError):
         RankCriteria(weights={"homo_ev": 1.0}, top_k=0)
 
+    validation = ValidationReport(
+        validation_id="0190f000-0000-7000-8000-0000000000e1",
+        domain="molecule_candidates",
+        status="indeterminate",
+        scope=ValidationScope(domain="分子筛选"),
+        input=request.model_dump(mode="json"),
+        input_hash="sha256:" + "a" * 64,
+        rule_set_version="molecule-ranking.v1",
+        implementation_version="properties-v1",
+    )
     output = RankCandidatesOutput(
         ranked=[],
         excluded=[],
         criteria=request.criteria,
+        validation=validation,
         summary="没有满足条件的候选分子",
     )
     dumped = json.loads(output.model_dump_json())
@@ -102,6 +115,7 @@ def test_rank_candidates_output_carries_molecule_candidates_artifact_card() -> N
         excluded=[],
         criteria=RankCriteria(weights={"homo_ev": -1.0}),
         artifact_card=card,
+        validation=validation,
         summary="已排序 1 个候选分子",
     )
     assert output.artifact_card is not None

@@ -50,9 +50,7 @@ class PropertiesToolbox:
         )
         return envelope.model_dump(mode="json")
 
-    async def compute_properties(
-        self, smiles: list[str], properties: list[str]
-    ) -> dict[str, Any]:
+    async def compute_properties(self, smiles: list[str], properties: list[str]) -> dict[str, Any]:
         """按 SMILES 批量计算分子量、HOMO/LUMO、logP 等确定性物性。"""
         try:
             request = ComputePropertiesInput(smiles=smiles, properties=properties)
@@ -101,10 +99,15 @@ class PropertiesToolbox:
             claims = dict(get_access_token().claims or {})
             if claims.get("role") == "viewer":
                 return self._error(MCPErrorCode.FORBIDDEN, "viewer 不能发布产物")
+            if not operation_id.strip() or len(operation_id) > 200:
+                raise InvalidPropertyRequest("operation_id 必须是 1-200 字符")
             request = RankCandidatesInput(candidates=candidates, criteria=criteria)
             output = await RankCandidates().publish(
-                self._repository, UUID(self._tenant_id()), operation_id,
-                request.candidates, request.criteria,
+                self._repository,
+                UUID(self._tenant_id()),
+                operation_id,
+                request.candidates,
+                request.criteria,
             )
         except PublicationConflict as exc:
             return self._error(MCPErrorCode.INVALID_INPUT, str(exc))
@@ -112,7 +115,9 @@ class PropertiesToolbox:
             return self._error(MCPErrorCode.INVALID_INPUT, self._message_of(exc))
         except Exception:
             logger.exception("publish_ranked_candidates failed")
-            return self._error(MCPErrorCode.UPSTREAM_UNAVAILABLE, "物性服务暂不可用", retryable=True)
+            return self._error(
+                MCPErrorCode.UPSTREAM_UNAVAILABLE, "物性服务暂不可用", retryable=True
+            )
         return output.model_dump(mode="json")
 
     async def get_validation_report(self, validation_id: str) -> dict[str, Any]:
@@ -129,7 +134,28 @@ class PropertiesToolbox:
             return self._error(MCPErrorCode.UPSTREAM_UNAVAILABLE, "报告暂不可用", retryable=True)
         if publication is None:
             return self._error(MCPErrorCode.NOT_FOUND, "报告不存在或不属于当前租户")
-        return {"ok": True, "validation": publication.report.model_dump(mode="json")}
+        return {
+            "ok": True,
+            "artifact_card": self._publication_card(publication),
+        }
+
+    @staticmethod
+    def _publication_card(publication) -> dict[str, Any]:
+        if publication.card is not None:
+            return publication.card.model_dump(mode="json")
+        return {
+            "schema_version": "1",
+            "artifact_type": publication.report.domain,
+            "title": f"探索记录：{publication.report.status.value}",
+            "summary": "仅供修正，不是已核验候选",
+            "payload": publication.report.input,
+            "refs": [],
+            "supersedes_artifact_id": None,
+            "revision": 1,
+            "artifact_id": None,
+            "validation": publication.report.model_dump(mode="json"),
+            "validation_state": publication.report.artifact_state.value,
+        }
 
     @staticmethod
     def _message_of(exc: Exception) -> str:

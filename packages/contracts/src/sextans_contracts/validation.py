@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import json
 from enum import StrEnum
 from typing import Any, Literal
 
@@ -53,6 +55,7 @@ class ValidationReport(BaseModel):
     scope: ValidationScope
     input: dict[str, Any]
     input_hash: str
+    artifact_payload_hash: str | None = None
     rule_set_version: str
     implementation_version: str
     findings: list[dict[str, Any]] = Field(default_factory=list)
@@ -61,6 +64,33 @@ class ValidationReport(BaseModel):
     indeterminate: list[ValidationIssue] = Field(default_factory=list)
 
     passed: bool | None = None
+
+    def bind_artifact(self, artifact_id: Any, payload: dict[str, Any]) -> ValidationReport:
+        """Attach a verified identity only after its complete payload is known."""
+        return self.model_copy(
+            update={
+                "artifact_id": str(artifact_id),
+                "artifact_payload_hash": self.canonical_hash(payload),
+            }
+        )
+
+    @model_validator(mode="after")
+    def _bind_verified_artifact_payload(self) -> ValidationReport:
+        if self.passed is not None and not self.passed and self.artifact_id is not None:
+            raise ValueError("失败或无法判定的探索记录不能绑定已核验产物身份")
+        if self.artifact_id is not None and self.artifact_payload_hash is None:
+            raise ValueError("已绑定产物的核验报告必须包含完整产物载荷哈希")
+        return self
+
+    def binds_payload(self, payload: dict[str, Any]) -> bool:
+        return self.artifact_payload_hash == self.canonical_hash(payload)
+
+    @staticmethod
+    def canonical_hash(value: Any) -> str:
+        canonical = json.dumps(
+            value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
+        ).encode()
+        return f"sha256:{hashlib.sha256(canonical).hexdigest()}"
 
     @model_validator(mode="after")
     def _consistent_pass_flag(self) -> ValidationReport:

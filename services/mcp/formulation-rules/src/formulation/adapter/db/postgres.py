@@ -7,16 +7,12 @@ from uuid import UUID
 
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
-
-from sextans_common import Uuid7
 from sextans_contracts import ArtifactCard, ValidationReport
 
 from formulation.application.formulation.model import Formulation, FormulationRule
 from formulation.application.formulation.publication import Publication, PublicationConflict
 
-RULE_COLUMNS = (
-    "id, tenant_id, rule_key, description, expression, severity, active, created_at"
-)
+RULE_COLUMNS = "id, tenant_id, rule_key, description, expression, severity, active, created_at"
 FORMULATION_COLUMNS = "id, tenant_id, name, components, spec, source, created_at"
 
 LIST_ACTIVE_RULES_SQL = f"""
@@ -92,9 +88,7 @@ class PostgresFormulationRepository:
             rows = await cursor.fetchall()
         return [Formulation.from_row(row) for row in rows]
 
-    async def upsert_rules(
-        self, tenant_id: UUID, rules: Sequence[FormulationRule]
-    ) -> int:
+    async def upsert_rules(self, tenant_id: UUID, rules: Sequence[FormulationRule]) -> int:
         async with self._pool.connection() as conn, conn.transaction():
             for rule in rules:
                 await conn.execute(
@@ -137,46 +131,66 @@ class PostgresFormulationRepository:
         return len(formulations)
 
     async def publish(self, tenant_id: UUID, publication: Publication) -> Publication:
-        artifact_id = publication.report.artifact_id or str(Uuid7.new())
         card = publication.card
-        report = publication.report.model_copy(
-            update={"artifact_id": artifact_id if card is not None else None}
-        )
-        if card is not None:
-            card = card.model_copy(
-                update={"artifact_id": UUID(artifact_id), "validation": report}
-            )
+        report = publication.report
         async with self._pool.connection() as conn, conn.transaction():
             cursor = await conn.execute(
                 "SELECT input_hash FROM mcp_formulation.publication "
                 "WHERE tenant_id = %s AND operation_id = %s FOR UPDATE",
                 (tenant_id, publication.operation_id),
             )
-            existing = await cursor.fetchone()
-            if existing is not None:
-                if existing["input_hash"] != publication.report.input_hash:
-                    raise PublicationConflict("operation_id 已用于另一份配方输入")
-                return await self._publication(conn, tenant_id, publication.operation_id)
-            await conn.execute(
-                """INSERT INTO mcp_formulation.publication (
-                    id, tenant_id, operation_id, input, input_hash, status,
-                    rule_set_version, implementation_version, report, artifact_card, created_at
-                ) VALUES (%s, %s, %s, %s::jsonb, %s, %s, %s, %s, %s::jsonb,
-                          %s::jsonb, NOW())""",
-                (
-                    report.validation_id,
-                    tenant_id,
-                    publication.operation_id,
-                    self._json(report.input),
-                    report.input_hash,
-                    report.status.value,
-                    report.rule_set_version,
-                    report.implementation_version,
-                    self._json(report.model_dump(mode="json")),
-                    self._json(card.model_dump(mode="json")) if card else None,
-                ),
+            claimed = await cursor.fetchone()
+            if claimed is None:
+                await self._claim_operation(conn, tenant_id, publication, report)
+            cursor = await conn.execute(
+                "SELECT input_hash, report, artifact_card "
+                "FROM mcp_formulation.publication "
+                "WHERE tenant_id = %s AND operation_id = %s FOR UPDATE",
+                (tenant_id, publication.operation_id),
             )
-        return Publication(publication.operation_id, report, card)
+            existing = await cursor.fetchone()
+            if existing["input_hash"] != publication.report.input_hash:
+                raise PublicationConflict("operation_id 已用于另一份配方输入")
+            if existing["report"] is None:
+                await conn.execute(
+                    """UPDATE mcp_formulation.publication SET
+                        id = %s, status = %s, report = %s::jsonb,
+                        artifact_card = %s::jsonb, created_at = NOW()
+                    WHERE tenant_id = %s AND operation_id = %s""",
+                    (
+                        report.validation_id,
+                        report.status.value,
+                        self._json(report.model_dump(mode="json")),
+                        self._json(card.model_dump(mode="json")) if card else None,
+                        tenant_id,
+                        publication.operation_id,
+                    ),
+                )
+                return Publication(publication.operation_id, report, card)
+            return self._publication_row({**existing, "operation_id": publication.operation_id})
+
+    async def _claim_operation(
+        self, conn, tenant_id: UUID, publication: Publication, report: ValidationReport
+    ) -> None:
+        # The claim serializes concurrent requests before the complete outcome
+        # is stored. A replay reads the winner rather than inserting a second card.
+        await conn.execute(
+            """INSERT INTO mcp_formulation.publication (
+                id, tenant_id, operation_id, input, input_hash, status,
+                rule_set_version, implementation_version, report, artifact_card, created_at
+            ) VALUES (%s, %s, %s, %s::jsonb, %s, %s, %s, %s, NULL, NULL, NOW())
+            ON CONFLICT (tenant_id, operation_id) DO NOTHING""",
+            (
+                "00000000-0000-7000-8000-000000000000",
+                tenant_id,
+                publication.operation_id,
+                self._json(report.input),
+                report.input_hash,
+                "pending",
+                report.rule_set_version,
+                report.implementation_version,
+            ),
+        )
 
     async def get_publication(self, tenant_id: UUID, operation_id: str) -> Publication | None:
         async with self._pool.connection() as conn:
@@ -209,14 +223,16 @@ class PostgresFormulationRepository:
         return Publication(
             operation_id=row["operation_id"],
             report=ValidationReport.model_validate(row["report"]),
-            card=(ArtifactCard.model_validate(row["artifact_card"]) if row["artifact_card"] else None),
+            card=(
+                ArtifactCard.model_validate(row["artifact_card"]) if row["artifact_card"] else None
+            ),
         )
 
     async def count_publications(self, tenant_id: UUID) -> int:
         async with self._pool.connection() as conn:
             cursor = await conn.execute(
                 "SELECT COUNT(*) AS count FROM mcp_formulation.publication "
-                "WHERE tenant_id = %s AND artifact_card IS NOT NULL",
+                "WHERE tenant_id = %s AND status IN ('passed', 'passed_with_warnings')",
                 (tenant_id,),
             )
             row = await cursor.fetchone()

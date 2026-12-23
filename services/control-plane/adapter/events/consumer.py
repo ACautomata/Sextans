@@ -45,9 +45,8 @@ from sextans_contracts import (
 )
 
 from adapter.db.artifact_repository import DjangoArtifactRepository
-from adapter.domain.mcp_validation import McpValidationAuthorizer
-from adapter.domain.mcp_validation import McpValidationAuthorizer
 from adapter.db.repositories import DjangoAuditRepository, DjangoSessionRepository
+from adapter.domain.mcp_validation import McpValidationAuthorizer
 
 logger = logging.getLogger(__name__)
 

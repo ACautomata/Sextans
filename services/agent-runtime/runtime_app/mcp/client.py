@@ -81,18 +81,10 @@ class McpToolClient:
         """Worst-case duration of call_tool including retries, backoff and transport overhead."""
         server = self._server
         retries = max(0, server.max_retries)
-        backoff = sum(
-            server.retry_backoff_seconds * (2**attempt) for attempt in range(retries)
-        )
-        return (
-            server.timeout_seconds * (retries + 1)
-            + backoff
-            + CALL_BUDGET_GRACE_SECONDS
-        )
+        backoff = sum(server.retry_backoff_seconds * (2**attempt) for attempt in range(retries))
+        return server.timeout_seconds * (retries + 1) + backoff + CALL_BUDGET_GRACE_SECONDS
 
-    def _token(
-        self, tenant_id: str, user_id: str, request_id: str, role: str | None = None
-    ) -> str:
+    def _token(self, tenant_id: str, user_id: str, request_id: str, role: str | None = None) -> str:
         return InternalToken.issue(
             secret=self._secret,
             tenant_id=tenant_id,
@@ -121,9 +113,7 @@ class McpToolClient:
     async def call_tool(
         self, name: str, args: dict[str, Any], context: ToolContext
     ) -> dict[str, Any]:
-        token = self._token(
-            context.tenant_id, context.user_id, context.request_id, context.role
-        )
+        token = self._token(context.tenant_id, context.user_id, context.request_id, context.role)
         attempt = 0
         while True:
             payload = await self._attempt(name, args, token)
@@ -214,9 +204,7 @@ class McpToolClient:
         details: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         envelope = MCPErrorEnvelope(
-            error=MCPError(
-                code=code, message=message, retryable=retryable, details=details or {}
-            )
+            error=MCPError(code=code, message=message, retryable=retryable, details=details or {})
         )
         return envelope.model_dump(mode="json")
 
@@ -243,9 +231,7 @@ class McpTool:
     async def invoke(self, args: dict[str, Any], context: ToolContext) -> dict[str, Any]:
         request_args = dict(args)
         if self.name in {"validate_and_publish_formulation", "publish_ranked_candidates"}:
-            request_args["operation_id"] = (
-                f"{context.session_id}:{context.tool_call_id}"
-            )
+            request_args["operation_id"] = f"{context.session_id}:{context.tool_call_id}"
         return await self._client.call_tool(self.name, request_args, context)
 
 
@@ -262,9 +248,7 @@ class McpToolRegistry:
             try:
                 discovered = await client.list_tools()
             except Exception as exc:
-                logger.warning(
-                    "mcp tool discovery failed for %s: %s", server_name, exc
-                )
+                logger.warning("mcp tool discovery failed for %s: %s", server_name, exc)
                 self._register_catalog_fallback(server_name, client)
                 continue
             for tool in discovered:

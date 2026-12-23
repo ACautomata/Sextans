@@ -148,7 +148,7 @@ export function QueryRecord({
   const [open, setOpen] = useState(defaultOpen);
   const hasBody = params !== undefined || output !== undefined || (evidence && evidence.length > 0) || table;
   const validation = isRecord(output) ? output.validation : undefined;
-  const outcome = validation ? queryOutcomeLabel(output) : undefined;
+  const outcome = queryOutcomeLabel(output);
   return (
     <article className="msg msg-query">
       <div className="query-card">

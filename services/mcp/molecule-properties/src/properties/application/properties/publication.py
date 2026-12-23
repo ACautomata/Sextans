@@ -20,7 +20,9 @@ class PublicationConflict(ValueError):
 
 class PublicationRepository(Protocol):
     async def publish(self, tenant_id: UUID, value: MoleculePublication) -> MoleculePublication: ...
-    async def get_validation(self, tenant_id: UUID, validation_id: UUID) -> MoleculePublication | None: ...
+    async def get_validation(
+        self, tenant_id: UUID, validation_id: UUID
+    ) -> MoleculePublication | None: ...
 
 
 class InMemoryPublicationRepository:
@@ -39,7 +41,9 @@ class InMemoryPublicationRepository:
         self._items[key] = value
         return value
 
-    async def get_validation(self, tenant_id: UUID, validation_id: UUID) -> MoleculePublication | None:
+    async def get_validation(
+        self, tenant_id: UUID, validation_id: UUID
+    ) -> MoleculePublication | None:
         return next(
             (
                 value

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from sextans_contracts import ArtifactValidationState
+from sextans_contracts import ArtifactValidationState, ValidationReport
 
 
 class DomainValidationTestReport:
@@ -29,6 +29,9 @@ class DomainValidationTestReport:
     @classmethod
     def bind(cls, card: dict, artifact_id: str | UUID, domain: str) -> dict:
         report = cls.make(artifact_id, domain)
+        report["artifact_payload_hash"] = ValidationReport.canonical_hash(
+            card.get("payload", {})
+        )
         return {
             **card,
             "artifact_id": str(artifact_id),

@@ -71,9 +71,7 @@ def test_common_electrolyte_ions_are_computable() -> None:
     assert salt.molecular_formula() == "F6LiP"
     assert salt.molecular_weight() == pytest.approx(151.90, abs=0.02)
 
-    output = ComputeProperties().execute(
-        ["[Li+]", "[Mg+2]"], ["molecular_weight", "tpsa"]
-    )
+    output = ComputeProperties().execute(["[Li+]", "[Mg+2]"], ["molecular_weight", "tpsa"])
     assert output.valid_count == 2
     assert output.invalid_count == 0
 
@@ -183,15 +181,9 @@ def test_rank_candidates_orders_by_weighted_criteria_with_rationale() -> None:
     assert output.ranked[0].score >= output.ranked[1].score
     assert "HOMO" in output.ranked[0].rationale
     assert "logP" in output.ranked[0].rationale
-    assert output.artifact_card is not None
-    assert output.artifact_card.artifact_type == "molecule_candidates"
-    payload = output.artifact_card.payload
-    assert payload["candidates"][0]["molecule_id"] == "M-002"
-    assert payload["candidates"][0]["rank"] == 1
-    assert payload["candidates"][0]["rationale"]
-    assert payload["criteria"]["weights"] == {"homo_ev": -1.0, "logp": -0.5}
+    assert output.artifact_card is None
+    assert output.validation.artifact_id is None
     assert "M-002" in output.summary
-    assert output.artifact_card.validation.artifact_id == str(output.artifact_card.artifact_id)
 
 
 def test_rank_candidates_filters_by_ranges_and_excludes_missing_properties() -> None:
@@ -260,4 +252,4 @@ def test_rank_candidates_replaces_conflicting_self_reported_computed_values() ->
     assert conflict.details == {"reported": 1.0, "computed": 46.07}
     assert output.validation.implementation_version
     assert output.validation.input_hash
-    assert output.artifact_card is not None
+    assert output.artifact_card is None
