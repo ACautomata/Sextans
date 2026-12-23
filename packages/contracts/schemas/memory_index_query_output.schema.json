@@ -1,0 +1,59 @@
+{
+  "properties": {
+    "bytes_returned": {
+      "minimum": 0,
+      "title": "Bytes Returned",
+      "type": "integer"
+    },
+    "columns": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Columns",
+      "type": "array"
+    },
+    "ok": {
+      "const": true,
+      "default": true,
+      "title": "Ok",
+      "type": "boolean"
+    },
+    "provenance": {
+      "const": "sql_index",
+      "default": "sql_index",
+      "title": "Provenance",
+      "type": "string"
+    },
+    "row_count": {
+      "minimum": 0,
+      "title": "Row Count",
+      "type": "integer"
+    },
+    "rows": {
+      "items": {
+        "additionalProperties": true,
+        "type": "object"
+      },
+      "title": "Rows",
+      "type": "array"
+    },
+    "schema_version": {
+      "default": "1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "truncated": {
+      "title": "Truncated",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "columns",
+    "rows",
+    "row_count",
+    "bytes_returned",
+    "truncated"
+  ],
+  "title": "MemoryIndexQueryOutput",
+  "type": "object"
+}

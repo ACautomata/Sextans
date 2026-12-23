@@ -360,6 +360,9 @@ async def test_consumer_persists_event_from_durable_stream_after_replay_trimmed(
         durable_entry_id, durable_fields = redis_client.xrange(durable_key)[0]
         persisted = SSEEvent.model_validate_json(durable_fields["event"])
         assert persisted.type == SSEEventType.MESSAGE_COMPLETED
+        for key in list(redis_client.zrangebyscore(durable_registry, "-inf", "+inf")):
+            if key != durable_key:
+                redis_client.zrem(durable_registry, key)
         record = FakeRecord()
         consumer = EventConsumer(
             group=f"test-group-{uuid4().hex[:8]}",
@@ -367,7 +370,6 @@ async def test_consumer_persists_event_from_durable_stream_after_replay_trimmed(
             record=record,
             claim_idle_ms=0,
         )
-
         assert consumer.poll_once(block_ms=0) >= 1
 
         assert record.calls == [

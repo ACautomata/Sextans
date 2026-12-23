@@ -98,6 +98,14 @@ from sextans_contracts.memory import (
     HotNoteRevision,
     HotNoteUpdateInput,
     HotNoteUpdateOutput,
+    MemoryIndexCreateInput,
+    MemoryIndexListOutput,
+    MemoryIndexOutput,
+    MemoryIndexQueryInput,
+    MemoryIndexQueryOutput,
+    MemoryIndexReference,
+    MemoryIndexReviseInput,
+    MemoryIndexRevision,
 )
 from sextans_contracts.properties import (
     SUPPORTED_PROPERTIES,
@@ -162,6 +170,8 @@ class SSEEventType(StrEnum):
     ERROR = "error"
     RUN_COMPLETED = "run.completed"
     MEMORY_HOT_NOTE_UPDATED = "memory.hot_note.updated"
+    MEMORY_INDEX_CREATED = "memory.index.created"
+    MEMORY_INDEX_REVISED = "memory.index.revised"
     OPERATION_STARTED = "operation.started"
     OPERATION_WAITING = "operation.waiting"
     OPERATION_COMPLETED = "operation.completed"
@@ -417,6 +427,12 @@ class SchemaExporter:
             "hot_note_read_output.schema.json": HotNoteReadOutput.model_json_schema(),
             "hot_note_update_output.schema.json": HotNoteUpdateOutput.model_json_schema(),
             "hot_note_history_output.schema.json": HotNoteHistoryOutput.model_json_schema(),
+            "memory_index_create_input.schema.json": MemoryIndexCreateInput.model_json_schema(),
+            "memory_index_revise_input.schema.json": MemoryIndexReviseInput.model_json_schema(),
+            "memory_index_revision.schema.json": MemoryIndexRevision.model_json_schema(),
+            "memory_index_output.schema.json": MemoryIndexOutput.model_json_schema(),
+            "memory_index_query_input.schema.json": MemoryIndexQueryInput.model_json_schema(),
+            "memory_index_query_output.schema.json": MemoryIndexQueryOutput.model_json_schema(),
             "declarative_memory_event.schema.json": DeclarativeMemoryEvent.model_json_schema(),
             "compound_filters.schema.json": CompoundFilters.model_json_schema(),
             "compound_record.schema.json": CompoundRecord.model_json_schema(),
@@ -479,6 +495,14 @@ class SchemaExporter:
 
 __all__ = [
     "DeclarativeMemoryEvent",
+    "MemoryIndexCreateInput",
+    "MemoryIndexListOutput",
+    "MemoryIndexOutput",
+    "MemoryIndexQueryInput",
+    "MemoryIndexQueryOutput",
+    "MemoryIndexReference",
+    "MemoryIndexReviseInput",
+    "MemoryIndexRevision",
     "HotNoteContent",
     "HotNoteHistoryInput",
     "HotNoteHistoryOutput",

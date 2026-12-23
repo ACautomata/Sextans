@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from uuid import UUID
+from uuid import UUID, uuid4
 
 
 class InMemoryTaskAccess:
@@ -57,3 +57,74 @@ class InMemoryHotNoteRepository:
 
     async def ping(self) -> bool:
         return True
+
+
+class InMemoryRawReferences:
+    def __init__(self, tenant_id: UUID, session_id: UUID, owner_id: UUID) -> None:
+        self._scope = (tenant_id, session_id, owner_id)
+        self.rows = {}
+
+    def add(self, *, kind: str, payload: dict, complete: bool = True):
+        import hashlib
+        import json
+
+        from memory.application.index.model import RawRecordReference
+
+        tenant_id, session_id, owner_id = self._scope
+        record_id = uuid4()
+        record = RawRecordReference(
+            id=record_id,
+            tenant_id=tenant_id,
+            session_id=session_id,
+            user_id=owner_id,
+            actor_id="main",
+            kind=kind,
+            sequence=len(self.rows) + 1,
+            sha256=hashlib.sha256(json.dumps(payload).encode()).hexdigest(),
+            role="member",
+            complete=complete,
+            actor_kind="main_assistant",
+        )
+        self.rows[record_id] = record
+        return record
+
+    def mark_incomplete(self, record_id: UUID) -> None:
+        from dataclasses import replace
+
+        self.rows[record_id] = replace(self.rows[record_id], complete=False)
+
+    async def load(self, record_id: UUID):
+        return self.rows.get(record_id)
+
+
+class InMemoryIndexRepository:
+    def __init__(self) -> None:
+        self.rows = {}
+        self.events = []
+
+    async def get(self, tenant_id: UUID, session_id: UUID, index_id: UUID):
+        versions = [
+            row
+            for row in self.rows.values()
+            if row.index_id == index_id
+            and row.tenant_id == tenant_id
+            and row.session_id == session_id
+        ]
+        return max(versions, key=lambda row: row.version, default=None)
+
+    async def by_idempotency_key(self, tenant_id: UUID, session_id: UUID, key: str):
+        return next(
+            (
+                row
+                for row in self.rows.values()
+                if row.tenant_id == tenant_id
+                and row.session_id == session_id
+                and row.idempotency_key == key
+            ),
+            None,
+        )
+
+    async def append(self, revision, event, *, owner_id, actor_role):
+        self.rows[(revision.index_id, revision.version)] = revision
+        self.events.append(event)
+        return revision

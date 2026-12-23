@@ -845,6 +845,24 @@ class ToolExecutor:
                             "provenance": "agent_summary",
                         },
                     )
+        if decision["tool_name"] in {"memory_index_create", "memory_index_revise"}:
+            declared = MemoryEventTranslator.index_update(execution.payload)
+            if declared is not None:
+                index = declared.index
+                for event in declared.events:
+                    await self._emitter.emit(
+                        state,
+                        SSEEventType(event.type),
+                        {
+                            "event_id": str(event.event_id),
+                            "tenant_id": str(state.get("tenant_id", "")),
+                            "version": index.version,
+                            "index_id": str(index.index_id),
+                            "content_sha256": index.content_sha256,
+                            "index": index.model_dump(mode="json"),
+                            "provenance": "agent_summary",
+                        },
+                    )
         if execution.artifact_event is not None:
             await self._emitter.emit(
                 state,

@@ -277,3 +277,24 @@ describe("hot-note replay", () => {
     expect(replayed.hotNote?.note?.provenance).toBe("agent_summary");
   });
 });
+
+describe("memory-index replay", () => {
+  it("upserts only newer revisions and never duplicates an index", () => {
+    const index = {
+      schema_version: "1", index_id: "i1", tenant_id: "t1", session_id: "s1", version: 1,
+      idempotency_key: "key", reason: "关键核验", summary: "第一版", tags: [],
+      record_refs: [], content_sha256: "a".repeat(64), user_id: "u1", actor_id: "main", actor_kind: "main_assistant",
+      created_at: "2026-01-01T00:00:00Z", provenance: "agent_summary",
+    };
+    const created = event("memory.index.created", { version: 1, index });
+    const revised = event("memory.index.revised", {
+      version: 2, index: { ...index, version: 2, summary: "第二版" },
+    }, "1-1");
+    let state = applyStreamEvent(emptyStreamState, created);
+    state = applyStreamEvent(state, created);
+    state = applyStreamEvent(state, revised);
+    state = applyStreamEvent(state, created);
+    expect(state.memoryIndexes).toHaveLength(1);
+    expect(state.memoryIndexes[0]).toMatchObject({ index_id: "i1", version: 2, summary: "第二版" });
+  });
+});

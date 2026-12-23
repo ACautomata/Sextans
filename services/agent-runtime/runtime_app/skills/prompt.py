@@ -41,6 +41,10 @@ class AgentPromptBuilder:
                 "读取后按版本修订自己的热点笔记",
                 "热点笔记是 Agent 摘要而非原始事实。系统不会自动读取、总结或注入热点；"
                 "详细检索经验由你自行记录并按需读取。",
+                "- memory_index_create / memory_index_revise：主动为重要原始记录建立或修订索引",
+                "- memory_index_query / memory_raw_record_read："
+                "显式按 UUID 查询索引并读回完整原始事实",
+                "索引与 SQL 摘要不是核验凭证；不自动建索引、召回或执行笔记 SQL。",
             ]
         )
         if stage_name:

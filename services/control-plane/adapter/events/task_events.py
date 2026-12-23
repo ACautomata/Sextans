@@ -41,6 +41,8 @@ class TaskEventProjection:
             SSEEventType.OPERATION_STARTED: "mcp.operation.started",
             SSEEventType.OPERATION_WAITING: "main.wait_requested",
             SSEEventType.OPERATION_COMPLETED: "mcp.operation.completed",
+            SSEEventType.MEMORY_INDEX_CREATED: "memory.index.created",
+            SSEEventType.MEMORY_INDEX_REVISED: "memory.index.revised",
         }
         if event.type not in mapping:
             return

@@ -72,6 +72,9 @@ export interface paths {
   "/api/sessions/{session_id}/interrupts/{interrupt_id}/resume": {
     post: operations["api_sessions_interrupts_resume_create"];
   };
+  "/api/sessions/{session_id}/memory-indexes": {
+    get: operations["api_sessions_memory_indexes_retrieve"];
+  };
   "/api/sessions/{session_id}/messages": {
     get: operations["api_sessions_messages_retrieve"];
     post: operations["api_sessions_messages_create"];
@@ -105,6 +108,9 @@ export interface paths {
   };
   "/healthz": {
     get: operations["healthz_retrieve"];
+  };
+  "/internal/research-tasks/{session_id}/raw-records/{record_id}": {
+    get: operations["internal_research_tasks_raw_records_retrieve"];
   };
   "/internal/research-tasks/{task_id}/events": {
     post: operations["internal_research_tasks_events_create"];
@@ -321,6 +327,37 @@ export interface components {
     "LoginRequest": {
       password: string;
       username: string;
+    };
+    "MemoryIndexListEnvelope": {
+      indexes: components["schemas"]["MemoryIndexRevision"][];
+      ok: boolean;
+      schema_version: string;
+    };
+    "MemoryIndexReference": {
+      kind: string;
+      record_id: string;
+      role: string;
+      sequence: number;
+      sha256: string;
+    };
+    "MemoryIndexRevision": {
+      actor_id: string;
+      actor_kind: string;
+      actor_role: string;
+      content_sha256: string;
+      created_at: string;
+      idempotency_key: string;
+      index_id: string;
+      provenance: string;
+      reason: string;
+      record_refs: components["schemas"]["MemoryIndexReference"][];
+      schema_version: string;
+      session_id: string;
+      summary: string;
+      tags: string[];
+      tenant_id: string;
+      user_id: string;
+      version: number;
     };
     "Message": {
       artifact_refs: string[];
@@ -828,6 +865,20 @@ export interface operations {
       };
     };
   };
+  "api_sessions_memory_indexes_retrieve": {
+    parameters: {
+      path: {
+        session_id: string;
+      };
+    };
+    responses: {
+      200: {
+        content: {
+          "application/json": components["schemas"]["MemoryIndexListEnvelope"];
+        };
+      };
+    };
+  };
   "api_sessions_messages_create": {
     parameters: {
       path: {
@@ -1062,6 +1113,17 @@ export interface operations {
     };
     responses: {
       202: {};
+    };
+  };
+  "internal_research_tasks_raw_records_retrieve": {
+    parameters: {
+      path: {
+        record_id: string;
+        session_id: string;
+      };
+    };
+    responses: {
+      200: {};
     };
   };
   "internal_research_tasks_teammates_create": {

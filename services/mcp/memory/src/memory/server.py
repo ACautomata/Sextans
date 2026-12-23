@@ -9,8 +9,12 @@ from sextans_common.mcp_auth import InternalJwtVerifier
 from sextans_contracts import MCPErrorCode, MCPErrorEnvelope
 from sextans_contracts.memory import (
     HotNoteContent,
+    MemoryIndexCreateInput,
+    MemoryIndexQueryInput,
+    MemoryIndexReviseInput,
 )
 
+from memory.adapter.sql.postgres_policy import SqlRejected
 from memory.application.hot_note.model import (
     ActorIdentity,
     HotNoteConflict,
@@ -19,12 +23,27 @@ from memory.application.hot_note.model import (
 )
 from memory.application.hot_note.repository import HotNoteRepository, TaskAccessRepository
 from memory.application.hot_note.use_case import HotNoteUseCase
+from memory.application.index.model import (
+    MemoryIndexConflict,
+    MemoryIndexForbidden,
+    MemoryIndexNotFound,
+)
 from memory.config import Settings
 
 
 class MemoryToolbox:
-    def __init__(self, repository: HotNoteRepository, access: TaskAccessRepository) -> None:
+    def __init__(
+        self,
+        repository: HotNoteRepository,
+        access: TaskAccessRepository,
+        indexes=None,
+        query=None,
+        raw=None,
+    ) -> None:
         self._use_case = HotNoteUseCase(repository, access)
+        self._indexes = indexes
+        self._query = query
+        self._raw = raw
 
     @staticmethod
     def _identity(session_id: UUID) -> ActorIdentity:
@@ -35,6 +54,16 @@ class MemoryToolbox:
             user_id=UUID(str(claims["user_id"])),
             session_id=session_id,
             role=str(claims.get("role", "")),
+            actor_kind=str(claims.get("actor_kind", "")),
+            actor_id=str(claims.get("actor_id", "")),
+            allowed_tools=(
+                frozenset(str(tool) for tool in claims["allowed_tools"])
+                if isinstance(claims.get("allowed_tools"), list)
+                else None
+            ),
+            teammate_id=(
+                UUID(str(claims["teammate_id"])) if claims.get("teammate_id") else None
+            ),
         )
 
     @staticmethod
@@ -57,10 +86,16 @@ class MemoryToolbox:
                     "actual_version": exc.actual_version,
                 },
             )
-        if isinstance(exc, HotNoteNotFound):
+        if isinstance(exc, MemoryIndexConflict):
+            return MCPErrorEnvelope.failure(
+                MCPErrorCode.VERSION_CONFLICT, "记忆索引版本或幂等请求冲突"
+            )
+        if isinstance(exc, (HotNoteNotFound, MemoryIndexNotFound)):
             return MCPErrorEnvelope.failure(MCPErrorCode.NOT_FOUND, "研发任务不存在")
-        if isinstance(exc, (HotNoteForbidden, PermissionError)):
+        if isinstance(exc, (HotNoteForbidden, MemoryIndexForbidden, PermissionError)):
             return MCPErrorEnvelope.failure(MCPErrorCode.PERMISSION_DENIED, "无权访问该热点笔记")
+        if isinstance(exc, SqlRejected):
+            return MCPErrorEnvelope.failure(MCPErrorCode.INVALID_INPUT, "SQL 不符合只读索引策略")
         if isinstance(exc, (KeyError, ValueError, TypeError)):
             return MCPErrorEnvelope.failure(MCPErrorCode.INVALID_INPUT, "身份或工具参数无效")
         if isinstance(exc, TimeoutError):
@@ -91,6 +126,94 @@ class MemoryToolbox:
         except Exception as exc:
             return self._failure(exc)
 
+    async def index_create(
+        self,
+        session_id: UUID,
+        idempotency_key: str,
+        reason: str,
+        summary: str,
+        record_refs: list[UUID],
+        tags: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """为主动选择的重要持久原始记录建立语义书签，不自动索引事件。"""
+        try:
+            identity = self._bound_session(session_id)
+            request = MemoryIndexCreateInput(
+                session_id=session_id,
+                idempotency_key=idempotency_key,
+                reason=reason,
+                summary=summary,
+                record_refs=record_refs,
+                tags=tags or [],
+            )
+            result = await self._indexes.create(identity, request)
+            return result.model_dump(mode="json")
+        except Exception as exc:
+            return self._failure(exc)
+
+    async def index_revise(
+        self,
+        session_id: UUID,
+        index_id: UUID,
+        expected_version: int,
+        idempotency_key: str,
+        reason: str,
+        summary: str,
+        record_refs: list[UUID],
+        tags: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """版本化修订摘要与引用；不会修改原始对象或其哈希。"""
+        try:
+            identity = self._bound_session(session_id)
+            request = MemoryIndexReviseInput(
+                session_id=session_id,
+                index_id=index_id,
+                expected_version=expected_version,
+                idempotency_key=idempotency_key,
+                reason=reason,
+                summary=summary,
+                record_refs=record_refs,
+                tags=tags or [],
+            )
+            result = await self._indexes.revise(identity, request)
+            return result.model_dump(mode="json")
+        except Exception as exc:
+            return self._failure(exc)
+
+    async def index_query(
+        self,
+        session_id: UUID,
+        sql: str,
+        row_limit: int = 100,
+        byte_limit: int = 262144,
+        timeout_ms: int = 1000,
+    ) -> dict[str, Any]:
+        """执行 AST 白名单允许的单条只读 SELECT；不接受热点笔记自动执行。"""
+        try:
+            identity = self._bound_session(session_id)
+            request = MemoryIndexQueryInput(
+                session_id=session_id,
+                sql=sql,
+                row_limit=row_limit,
+                byte_limit=byte_limit,
+                timeout_ms=timeout_ms,
+            )
+            result = await self._query.execute(identity, request)
+            return result.model_dump(mode="json")
+        except Exception as exc:
+            return self._failure(exc)
+
+    async def raw_record_read(
+        self, session_id: UUID, index_id: UUID, record_id: UUID
+    ) -> dict[str, Any]:
+        """通过授权索引引用逐字读回完整原始对象，并复核哈希和任务顺序。"""
+        try:
+            identity = self._bound_session(session_id)
+            result = await self._raw.read(identity, session_id, index_id, record_id)
+            return {"ok": True, "record": result.__dict__}
+        except Exception as exc:
+            return self._failure(exc)
+
     async def history(self, session_id: UUID, limit: int = 50) -> dict[str, Any]:
         """按权限读取 Agent 热点摘要的历史版本，不包含原始运行记录。"""
         try:
@@ -108,14 +231,25 @@ class MemoryMcpServer:
         self._repository = repository
         self._access = access
         self._settings = settings
+        self._index_services = (None, None, None)
+
+    def bind_indexes(self, indexes, query, raw) -> None:
+        self._index_services = (indexes, query, raw)
+        if hasattr(self, "_toolbox"):
+            self._toolbox._indexes, self._toolbox._query, self._toolbox._raw = self._index_services
 
     def build(self) -> FastMCP:
         auth = InternalJwtVerifier(
             self._settings.internal_jwt_secret, required_scope=self._settings.required_scope
         )
         mcp = FastMCP("Sextans Agent Memory", auth=auth)
-        toolbox = MemoryToolbox(self._repository, self._access)
+        toolbox = MemoryToolbox(self._repository, self._access, *self._index_services)
+        self._toolbox = toolbox
         mcp.tool(name="memory_hot_note_read")(toolbox.read)
         mcp.tool(name="memory_hot_note_update")(toolbox.update)
         mcp.tool(name="memory_hot_note_history")(toolbox.history)
+        mcp.tool(name="memory_index_create")(toolbox.index_create)
+        mcp.tool(name="memory_index_revise")(toolbox.index_revise)
+        mcp.tool(name="memory_index_query")(toolbox.index_query)
+        mcp.tool(name="memory_raw_record_read")(toolbox.raw_record_read)
         return mcp

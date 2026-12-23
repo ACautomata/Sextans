@@ -24,7 +24,7 @@ django.setup()
 
 from services.control_plane_test_database import ControlPlaneTestDatabase  # noqa: E402
 
-ControlPlaneTestDatabase.prepare()
+ControlPlaneTestDatabase.prepare(include_memory=True)
 
 import pytest  # noqa: E402
 

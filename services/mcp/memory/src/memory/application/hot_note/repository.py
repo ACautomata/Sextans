@@ -32,6 +32,12 @@ class RepositoryHandle:
         self._repository = repository
 
     @property
+    def pool(self):
+        if self._repository is None:
+            return self
+        return self.current_repository.pool
+
+    @property
     def initialized(self) -> bool:
         return self._repository is not None
 

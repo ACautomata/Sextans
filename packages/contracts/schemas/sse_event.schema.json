@@ -16,6 +16,8 @@
         "error",
         "run.completed",
         "memory.hot_note.updated",
+        "memory.index.created",
+        "memory.index.revised",
         "operation.started",
         "operation.waiting",
         "operation.completed"

@@ -44,6 +44,14 @@ class ActorIdentity:
     user_id: UUID
     session_id: UUID
     role: str
+    actor_kind: str = "main_assistant"
+    actor_id: str = "main"
+    allowed_tools: frozenset[str] | None = None
+    teammate_id: UUID | None = None
+
+    @property
+    def is_main_actor(self) -> bool:
+        return self.actor_kind == "main_assistant" and self.actor_id == "main"
 
 
 @dataclass(frozen=True)
