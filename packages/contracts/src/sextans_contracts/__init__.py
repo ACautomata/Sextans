@@ -8,6 +8,16 @@ from uuid import UUID
 from pydantic import BaseModel, Field
 
 from sextans_contracts.artifacts import ArtifactCard, ArtifactCreatedData, ArtifactType
+from sextans_contracts.collaboration import (
+    CreateTeammateInput,
+    CreateTeammateOutput,
+    TeammateBudget,
+    TeammateCancelRequest,
+    TeammateRunRequest,
+    TeammateStatus,
+    TeammateSuggestion,
+    TeammateView,
+)
 from sextans_contracts.events import (
     EventActor,
     EventEnvelope,
@@ -236,6 +246,12 @@ class RuntimeRunRequest(BaseModel):
     active_skills: list[str] = Field(default_factory=list)
     role: str | None = None
     run_id: str | None = None
+    execution_id: str | None = None
+    actor_kind: Literal["main_assistant", "teammate"] = "main_assistant"
+    actor_id: str = "main"
+    allowed_tools: list[str] | None = None
+    context_refs: list[str] = Field(default_factory=list)
+    max_tool_calls: int = 30
 
 
 class InterruptResponse(BaseModel):
@@ -329,6 +345,9 @@ class ToolCallCompletedData(BaseModel):
 class MessageCompletedData(BaseModel):
     run_id: str
     tenant_id: str
+    actor_kind: Literal["main_assistant", "teammate"] = "main_assistant"
+    actor_id: str = "main"
+    raw_record_refs: list[str] = Field(default_factory=list)
     role: Literal["assistant"] = "assistant"
     content: list[ContentBlock]
     status: MessageStatus = MessageStatus.COMPLETED
@@ -343,6 +362,12 @@ class SessionStatusData(BaseModel):
 class RunCompletedData(BaseModel):
     run_id: str
     status: RunStatus = RunStatus.COMPLETED
+    actor_kind: Literal["main_assistant", "teammate"] = "main_assistant"
+    actor_id: str = "main"
+    teammate_id: UUID | None = None
+    summary: str | None = None
+    error: dict[str, Any] | None = None
+    raw_record_refs: list[str] = Field(default_factory=list)
 
 
 class ErrorEventData(BaseModel):
@@ -470,6 +495,14 @@ __all__ = [
     "ValidationReport",
     "ValidationScope",
     "ValidationStatus",
+    "CreateTeammateInput",
+    "CreateTeammateOutput",
+    "TeammateBudget",
+    "TeammateCancelRequest",
+    "TeammateRunRequest",
+    "TeammateStatus",
+    "TeammateSuggestion",
+    "TeammateView",
     "ArtifactCard",
     "ArtifactCreatedData",
     "ArtifactType",

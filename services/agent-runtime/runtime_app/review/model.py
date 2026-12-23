@@ -22,6 +22,8 @@ class ReviewContext:
     user_id: str
     session_id: str
     active_skills: tuple[str, ...]
+    allowed_tools: tuple[str, ...] | None = None
+    actor_kind: str = "main_assistant"
     review_mode: str = ReviewMode.AUTO.value
     allowed_data_scopes: frozenset[str] = frozenset({"tenant"})
     allowed_corpus_ids: frozenset[str] | None = None
@@ -29,6 +31,7 @@ class ReviewContext:
     now: datetime = field(default_factory=lambda: datetime.now(UTC))
     max_calls_per_window: int = 30
     window_seconds: int = 60
+    max_tool_calls: int | None = None
 
 
 @dataclass(frozen=True)

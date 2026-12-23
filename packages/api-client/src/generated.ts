@@ -97,11 +97,24 @@ export interface paths {
   "/api/sessions/{session_id}/stop": {
     post: operations["api_sessions_stop_create"];
   };
+  "/api/sessions/{session_id}/teammates": {
+    get: operations["api_sessions_teammates_retrieve"];
+  };
+  "/api/sessions/{session_id}/teammates/{teammate_id}/cancel": {
+    post: operations["api_sessions_teammates_cancel_create"];
+  };
   "/healthz": {
     get: operations["healthz_retrieve"];
   };
   "/internal/research-tasks/{task_id}/events": {
     post: operations["internal_research_tasks_events_create"];
+  };
+  "/internal/research-tasks/{task_id}/teammates": {
+    get: operations["internal_research_tasks_teammates_retrieve"];
+    post: operations["internal_research_tasks_teammates_create"];
+  };
+  "/internal/research-tasks/{task_id}/teammates/{teammate_id}": {
+    get: operations["internal_research_tasks_teammates_retrieve_2"];
   };
   "/metrics": {
     get: operations["metrics_retrieve"];
@@ -351,6 +364,7 @@ export interface components {
       record_id: string | null;
     };
     "RawArchiveRecord": {
+      actor_id: string;
       actor_kind: string;
       causation_id: string | null;
       correlation_id: string | null;
@@ -436,6 +450,29 @@ export interface components {
     };
     "SourceEnum": "raw_runtime" | "historical_checkpoint" | "historical_message";
     "StatusBd8Enum": "initializing" | "initializing_failed" | "active" | "archived";
+    "Teammate": {
+      actor_id: string;
+      context_refs: string[];
+      created_at: string;
+      error: unknown | null;
+      id: string;
+      name: string;
+      raw_record_refs: string[];
+      research_task_id: string;
+      result: string | null;
+      run_id: string | null;
+      status: components["schemas"]["TeammateStatusEnum"];
+      task: string;
+      tools: string[];
+      updated_at: string;
+    };
+    "TeammateEnvelope": {
+      teammate: components["schemas"]["Teammate"];
+    };
+    "TeammateStatusEnum": "created" | "executing" | "waiting" | "completed" | "failed" | "cancelled";
+    "TeammatesEnvelope": {
+      teammates: components["schemas"]["Teammate"][];
+    };
     "ToStageEnum": "molecule" | "formulation" | "material";
     "User": {
       display_name: string | null;
@@ -972,6 +1009,35 @@ export interface operations {
       };
     };
   };
+  "api_sessions_teammates_cancel_create": {
+    parameters: {
+      path: {
+        session_id: string;
+        teammate_id: string;
+      };
+    };
+    responses: {
+      202: {
+        content: {
+          "application/json": components["schemas"]["TeammateEnvelope"];
+        };
+      };
+    };
+  };
+  "api_sessions_teammates_retrieve": {
+    parameters: {
+      path: {
+        session_id: string;
+      };
+    };
+    responses: {
+      200: {
+        content: {
+          "application/json": components["schemas"]["TeammatesEnvelope"];
+        };
+      };
+    };
+  };
   "healthz_retrieve": {
     responses: {
       200: {
@@ -996,6 +1062,37 @@ export interface operations {
     };
     responses: {
       202: {};
+    };
+  };
+  "internal_research_tasks_teammates_create": {
+    parameters: {
+      path: {
+        task_id: string;
+      };
+    };
+    responses: {
+      200: {};
+    };
+  };
+  "internal_research_tasks_teammates_retrieve": {
+    parameters: {
+      path: {
+        task_id: string;
+      };
+    };
+    responses: {
+      200: {};
+    };
+  };
+  "internal_research_tasks_teammates_retrieve_2": {
+    parameters: {
+      path: {
+        task_id: string;
+        teammate_id: string;
+      };
+    };
+    responses: {
+      200: {};
     };
   };
   "metrics_retrieve": {

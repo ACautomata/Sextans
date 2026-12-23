@@ -10,7 +10,7 @@ from sextans_contracts.version import SCHEMA_VERSION
 
 
 class EventActor(BaseModel):
-    kind: Literal["user", "main_assistant", "mcp", "system"]
+    kind: Literal["user", "main_assistant", "teammate", "mcp", "system"]
     id: str
 
 

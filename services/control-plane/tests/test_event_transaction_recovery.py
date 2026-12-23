@@ -126,3 +126,43 @@ def test_main_run_policy_prioritizes_cancel_and_rejection() -> None:
         "mcp.operation.completed",
         "user.message.received",
     ]
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_durable_main_run_preserves_owner_role_for_collaboration_authorization() -> None:
+    from testsupport.rbac_fixtures import tenants, users
+
+    member = users.create(tenant=tenants.create(), role="member")
+    task_id = uuid4()
+    Session.objects.using("session").create(
+        id=task_id,
+        tenant_id=member.tenant_id,
+        user_id=member.id,
+        kind="research_task",
+        status="active",
+        created_at="2026-01-01T00:00:00Z",
+        updated_at="2026-01-01T00:00:00Z",
+    )
+    repository = DjangoEventRepository()
+    ReceiveEvent(repository).execute(
+        EventInput(
+            research_task_id=task_id,
+            actor_kind="user",
+            actor_id=str(member.id),
+            type="user.message.received",
+            correlation_id="collaboration-role",
+            payload={
+                "message_id": str(uuid4()),
+                "message_seq": 1,
+                "content": [{"type": "text", "text": "创建协作者"}],
+            },
+        )
+    )
+    repository.dispatch(task_id, "run-with-owner-role")
+
+    row = TaskEventOutbox.objects.using("session").get(
+        idempotency_key="main-run:run-with-owner-role"
+    )
+    request = repository.request_for_outbox(row)
+
+    assert request.role == "member"

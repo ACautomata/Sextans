@@ -25,6 +25,7 @@ from sextans_contracts import (
     RuntimeRunRequest,
 )
 
+from adapter.db.identity.models import User
 from adapter.db.session.models import (
     InboxReceipt,
     Session,
@@ -57,13 +58,19 @@ class DjangoEventRepository:
             task = (
                 Session.objects.using("session").select_for_update().get(id=event.research_task_id)
             )
-            if event.type in {"mcp.operation.completed", "mcp.operation.failed"}:
+            if event.type in {
+                "mcp.operation.completed", "mcp.operation.failed",
+                "teammate.completed", "teammate.failed", "teammate.cancelled",
+            }:
                 operation_id = event.payload.get("operation_id")
                 terminal = (
                     TaskEvent.objects.using("session")
                     .filter(
                         task_id=task.id,
-                        event_type__in=["mcp.operation.completed", "mcp.operation.failed"],
+                        event_type__in=[
+                    "mcp.operation.completed", "mcp.operation.failed",
+                    "teammate.completed", "teammate.failed", "teammate.cancelled",
+                ],
                         payload__operation_id=operation_id,
                     )
                     .first()
@@ -295,7 +302,10 @@ class DjangoEventRepository:
                 receipt.event_id
                 for receipt in ordered
                 if receipt.event.event_type
-                not in {"mcp.operation.completed", "mcp.operation.failed"}
+                not in {
+                    "mcp.operation.completed", "mcp.operation.failed",
+                    "teammate.completed", "teammate.failed", "teammate.cancelled",
+                }
                 or (pending and MainRunPolicy.matching_wait(pending, cls._envelope(receipt.event)))
             ]
         return [
@@ -319,7 +329,10 @@ class DjangoEventRepository:
         wakeups = [
             receipt
             for receipt in receipts
-            if receipt.event.event_type in {"mcp.operation.completed", "mcp.operation.failed"}
+            if receipt.event.event_type in {
+                "mcp.operation.completed", "mcp.operation.failed",
+                "teammate.completed", "teammate.failed", "teammate.cancelled",
+            }
         ]
         decisions = [
             receipt
@@ -357,6 +370,13 @@ class DjangoEventRepository:
             message=message,
             request_id=run_id,
             review_mode=ReviewMode(task.review_mode),
+            role=(
+                User.objects.using("default")
+                .filter(id=task.user_id, tenant_id=task.tenant_id, is_active=True)
+                .values_list("role", flat=True)
+                .first()
+                or "viewer"
+            ),
             run_id=run_id,
             resume=resume,
             wakeups=[
@@ -366,9 +386,13 @@ class DjangoEventRepository:
                     tool_call_id=receipt.event.payload["tool_call_id"],
                     tool_name=receipt.event.payload.get("tool_name", ""),
                     correlation_id=receipt.event.correlation_id,
-                    status="completed"
-                    if receipt.event.event_type.endswith("completed")
-                    else "failed",
+                    status=(
+                        "cancelled"
+                        if receipt.event.event_type.endswith("cancelled")
+                        else "completed"
+                        if receipt.event.event_type.endswith("completed")
+                        else "failed"
+                    ),
                     output=receipt.event.payload.get("output"),
                     error=receipt.event.payload.get("error"),
                 )

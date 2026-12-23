@@ -27,6 +27,7 @@ class RawArchiveDraft:
     correlation_id: str | None = None
     causation_id: str | None = None
     references: tuple[UUID, ...] = ()
+    actor_id: str = "main"
 
     @classmethod
     def create(
@@ -45,6 +46,7 @@ class RawArchiveDraft:
         causation_id: str | None = None,
         references: tuple[UUID, ...] = (),
         source: str = "raw_runtime",
+        actor_id: str = "main",
     ) -> RawArchiveDraft:
         clean = RedactingFilter.redact_value(payload)
         serialized = RawArchiveSerializer.serialize(clean)
@@ -69,6 +71,7 @@ class RawArchiveDraft:
             correlation_id=correlation_id,
             causation_id=causation_id,
             references=references,
+            actor_id=actor_id,
         )
 
     @classmethod
@@ -117,6 +120,7 @@ class RawArchiveRecord:
     correlation_id: str | None = None
     causation_id: str | None = None
     references: tuple[UUID, ...] = ()
+    actor_id: str = "main"
 
     @property
     def integrity_verified(self) -> bool:

@@ -10,6 +10,7 @@ members = [
     "sextans-control-plane",
     "sextans-evals",
     "sextans-llm-provider",
+    "sextans-mcp-collaboration",
     "sextans-mcp-compound-library",
     "sextans-mcp-experiment-templates",
     "sextans-mcp-formulation-rules",
@@ -2064,6 +2065,31 @@ dependencies = [
 requires-dist = [
     { name = "httpx", specifier = ">=0.28,<1" },
     { name = "sextans-common", editable = "packages/common" },
+]
+
+[[package]]
+name = "sextans-mcp-collaboration"
+version = "0.1.0"
+source = { editable = "services/mcp/collaboration" }
+dependencies = [
+    { name = "fastmcp" },
+    { name = "httpx" },
+    { name = "pyjwt" },
+    { name = "sextans-common" },
+    { name = "sextans-contracts" },
+    { name = "starlette" },
+    { name = "uvicorn" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "fastmcp", specifier = ">=4.2,<5" },
+    { name = "httpx", specifier = ">=0.28,<1" },
+    { name = "pyjwt", specifier = ">=2.9,<3" },
+    { name = "sextans-common", editable = "packages/common" },
+    { name = "sextans-contracts", editable = "packages/contracts" },
+    { name = "starlette", specifier = ">=1.0.1,<2" },
+    { name = "uvicorn", specifier = ">=0.34,<1" },
 ]
 
 [[package]]

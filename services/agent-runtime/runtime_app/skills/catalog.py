@@ -34,6 +34,23 @@ class ToolCatalog:
                     },
                 ),
                 ToolDefinition(
+                    name="create_teammate",
+                    description="创建一个独立后台协作者并立即返回；结果通过事件唤醒",
+                    mcp_server="collaboration",
+                    args_schema={
+                        "type": "object",
+                        "properties": {
+                            "name": {"type": "string", "minLength": 1, "maxLength": 80},
+                            "task": {"type": "string", "minLength": 1, "maxLength": 4000},
+                            "tools": {"type": "array", "items": {"type": "string"}},
+                            "context_refs": {"type": "array", "items": {"type": "string"}},
+                            "budget": {"type": "object"},
+                        },
+                        "required": ["name", "task"],
+                        "additionalProperties": False,
+                    },
+                ),
+                ToolDefinition(
                     name="memory_hot_note_update",
                     description="按预期版本修订 Agent 热点摘要；检索 SQL 仅作为笔记保存",
                     mcp_server="memory",
@@ -66,6 +83,17 @@ class ToolCatalog:
                     },
                 ),
                 ToolDefinition(
+                    name="get_teammate",
+                    description="读取协作者状态、任务和结果摘要",
+                    mcp_server="collaboration",
+                    args_schema={
+                        "type": "object",
+                        "properties": {"teammate_id": {"type": "string", "format": "uuid"}},
+                        "required": ["teammate_id"],
+                        "additionalProperties": False,
+                    },
+                ),
+                ToolDefinition(
                     name="memory_hot_note_history",
                     description="按权限审计 Agent 热点摘要的历史版本",
                     mcp_server="memory",
@@ -76,6 +104,21 @@ class ToolCatalog:
                             "limit": {"type": "integer", "minimum": 1, "maximum": 100},
                         },
                         "required": ["session_id"],
+                        "additionalProperties": False,
+                    },
+                ),
+                ToolDefinition(
+                    name="suggest_teammate",
+                    description="建议主助手新增角色，不创建协作者",
+                    mcp_server="collaboration",
+                    args_schema={
+                        "type": "object",
+                        "properties": {
+                            "name": {"type": "string"},
+                            "task": {"type": "string"},
+                            "reason": {"type": "string"},
+                        },
+                        "required": ["name", "task", "reason"],
                         "additionalProperties": False,
                     },
                 ),

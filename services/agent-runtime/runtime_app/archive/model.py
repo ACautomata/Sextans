@@ -20,6 +20,7 @@ class ArchiveActor:
     run_id: str
     role: str = "member"
     kind: str = "main_assistant"
+    id: str = "main"
 
 
 @dataclass(frozen=True)

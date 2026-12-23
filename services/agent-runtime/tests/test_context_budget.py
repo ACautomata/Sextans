@@ -20,6 +20,7 @@ from runtime_app.graph import ReActGraph
 from runtime_app.handoff.draft import HandoffDraftGraph
 from runtime_app.llm import ScriptedChatModel
 from runtime_app.runner import RunOrchestrator
+from runtime_app.skills.catalog import ToolCatalog
 from sextans_contracts import RuntimeMessage, RuntimeRunRequest, SSEEventType
 
 
@@ -133,8 +134,9 @@ async def test_long_conversation_trims_old_turns_instead_of_overflowing() -> Non
     model = ScriptedChatModel(responder=recorder)
     graph = ReActGraph(
         model,
+        catalog=ToolCatalog([]),
         checkpointer=InMemorySaver(),
-        context_budget=ContextBudget(max_tokens=2600, tool_output_max_chars=400),
+        context_budget=ContextBudget(max_tokens=2200, tool_output_max_chars=400),
     ).compile()
     writer = FakeEventWriter()
     session_id = uuid4()
@@ -164,6 +166,7 @@ async def test_context_trimming_keeps_tool_call_blocks_consistent() -> None:
     model = ScriptedChatModel(responder=recorder)
     graph = ReActGraph(
         model,
+        catalog=ToolCatalog([]),
         checkpointer=InMemorySaver(),
         context_budget=ContextBudget(max_tokens=2400, tool_output_max_chars=400),
     ).compile()
@@ -224,6 +227,7 @@ async def test_tight_budget_drops_tool_block_without_orphan_tool_message() -> No
     model = ScriptedChatModel(responder=recorder)
     graph = ReActGraph(
         model,
+        catalog=ToolCatalog([]),
         checkpointer=InMemorySaver(),
         context_budget=ContextBudget(max_tokens=2400, tool_output_max_chars=5000),
     ).compile()
@@ -271,6 +275,7 @@ async def test_oversized_latest_tool_output_is_truncated_within_budget() -> None
     model = ScriptedChatModel(responder=recorder)
     graph = ReActGraph(
         model,
+        catalog=ToolCatalog([]),
         checkpointer=InMemorySaver(),
         context_budget=ContextBudget(max_tokens=2000, tool_output_max_chars=5000),
     ).compile()
@@ -410,6 +415,7 @@ async def test_trimmed_context_window_is_logged_with_counts(caplog) -> None:
     recorder = RecordingResponder(reply="新回答")
     graph = ReActGraph(
         ScriptedChatModel(responder=recorder),
+        catalog=ToolCatalog([]),
         checkpointer=InMemorySaver(),
         context_budget=ContextBudget(max_tokens=800, tool_output_max_chars=400),
     ).compile()

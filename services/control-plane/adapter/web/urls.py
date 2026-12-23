@@ -1,6 +1,12 @@
 from django.urls import path
 
 from adapter.web import views
+from adapter.web.collaboration import (
+    InternalTeammateCollectionView,
+    InternalTeammateDetailView,
+    UserTeammateCancelView,
+    UserTeammateCollectionView,
+)
 
 urlpatterns = [
     path("healthz", views.HealthzView.as_view()),
@@ -15,6 +21,13 @@ urlpatterns = [
     path(
         "internal/research-tasks/<uuid:task_id>/events",
         views.ResearchTaskEventView.as_view(),
+    ),
+    path(
+        "internal/research-tasks/<uuid:task_id>/teammates", InternalTeammateCollectionView.as_view()
+    ),
+    path(
+        "internal/research-tasks/<uuid:task_id>/teammates/<uuid:teammate_id>",
+        InternalTeammateDetailView.as_view(),
     ),
     path("api/sessions", views.SessionListCreateView.as_view()),
     path("api/sessions/lineage", views.SessionLineageView.as_view()),
@@ -39,6 +52,11 @@ urlpatterns = [
         views.SessionRawArchiveBytesView.as_view(),
     ),
     path("api/sessions/<uuid:session_id>/messages", views.MessageListCreateView.as_view()),
+    path("api/sessions/<uuid:session_id>/teammates", UserTeammateCollectionView.as_view()),
+    path(
+        "api/sessions/<uuid:session_id>/teammates/<uuid:teammate_id>/cancel",
+        UserTeammateCancelView.as_view(),
+    ),
     path(
         "api/sessions/<uuid:session_id>/review-mode",
         views.SessionReviewModeView.as_view(),

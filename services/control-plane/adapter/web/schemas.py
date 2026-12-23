@@ -305,6 +305,7 @@ class RawArchiveRecordSerializer(serializers.Serializer):
     run_id = serializers.CharField()
     sequence = serializers.IntegerField()
     actor_kind = serializers.CharField()
+    actor_id = serializers.CharField()
     role = serializers.CharField()
     kind = serializers.CharField()
     payload = serializers.JSONField(allow_null=True)
@@ -387,3 +388,30 @@ class HotNoteHistoryEnvelopeSerializer(serializers.Serializer):
     ok = serializers.BooleanField()
     session_id = serializers.CharField()
     versions = HotNoteRevisionSerializer(many=True)
+
+
+class TeammateSerializer(serializers.Serializer):
+    id = serializers.UUIDField()
+    research_task_id = serializers.UUIDField()
+    actor_id = serializers.CharField()
+    name = serializers.CharField()
+    task = serializers.CharField()
+    status = serializers.ChoiceField(
+        choices=["created", "executing", "waiting", "completed", "failed", "cancelled"]
+    )
+    tools = serializers.ListField(child=serializers.CharField())
+    context_refs = serializers.ListField(child=serializers.CharField())
+    result = serializers.CharField(allow_null=True)
+    error = serializers.JSONField(allow_null=True)
+    run_id = serializers.CharField(allow_null=True)
+    raw_record_refs = serializers.ListField(child=serializers.CharField())
+    created_at = serializers.DateTimeField()
+    updated_at = serializers.DateTimeField()
+
+
+class TeammatesEnvelopeSerializer(serializers.Serializer):
+    teammates = TeammateSerializer(many=True)
+
+
+class TeammateEnvelopeSerializer(serializers.Serializer):
+    teammate = TeammateSerializer()

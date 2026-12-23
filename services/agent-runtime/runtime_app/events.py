@@ -47,6 +47,7 @@ class RedisEventWriter:
             SSEEventType.OPERATION_STARTED,
             SSEEventType.OPERATION_WAITING,
             SSEEventType.OPERATION_COMPLETED,
+            SSEEventType.RUN_COMPLETED,
         }
     )
 

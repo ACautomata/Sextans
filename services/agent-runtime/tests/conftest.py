@@ -65,3 +65,9 @@ def default_memory_archive(monkeypatch):
 
     monkeypatch.setattr(ReActGraph, "__init__", graph_with_archive)
     monkeypatch.setattr(RunOrchestrator, "__init__", runner_with_archive)
+
+
+@pytest.fixture(scope="session")
+def django_db_setup(django_test_environment, django_db_blocker):
+    # The physical test database was prepared by ControlPlaneTestDatabase above.
+    yield

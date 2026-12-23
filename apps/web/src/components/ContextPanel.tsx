@@ -1,4 +1,12 @@
-import type { Artifact, HandoffList, HotNote, Message, RawArchiveStatus, Session } from "@sextans/api-client";
+import type {
+  Artifact,
+  HandoffList,
+  HotNote,
+  Message,
+  RawArchiveStatus,
+  Session,
+  Teammate,
+} from "@sextans/api-client";
 import {
   archiveStatusLabel,
   artifactStatusLabel,
@@ -7,6 +15,7 @@ import {
   collectCapabilities,
   handoffStatusLabel,
 } from "../domain";
+import { TeamPanel } from "./TeamPanel";
 
 export function ContextPanel({
   session,
@@ -19,6 +28,9 @@ export function ContextPanel({
   rawArchiveError = null,
   hotNote = null,
   hotNoteError = null,
+  teammates = [],
+  onCancelTeammate,
+  readOnly = false,
 }: {
   session: Session | null;
   sessions: Session[];
@@ -30,6 +42,9 @@ export function ContextPanel({
   rawArchiveError?: string | null;
   hotNote?: HotNote | null;
   hotNoteError?: string | null;
+  teammates?: Teammate[];
+  onCancelTeammate?: (teammate: Teammate) => Promise<void>;
+  readOnly?: boolean;
 }) {
   const capabilities = activeSkills ?? collectCapabilities(messages);
   const artifacts = collectArtifactRefs(messages);
@@ -71,6 +86,10 @@ export function ContextPanel({
   return (
     <aside className="context-pane" aria-label="上下文面板">
       <h2 className="pane-title">上下文面板</h2>
+
+      {onCancelTeammate && (
+        <TeamPanel teammates={teammates} onCancel={onCancelTeammate} readOnly={readOnly} />
+      )}
 
       <section className="ctx-block" aria-label="原始档案状态">
         <h3 className="ctx-label">原始档案</h3>

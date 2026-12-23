@@ -7,6 +7,7 @@ export type ApiErrorResponse = ApiSchemas["ErrorResponse"];
 export type HotNote = ApiSchemas["HotNoteEnvelope"];
 export type HotNoteRevision = ApiSchemas["HotNoteRevision"];
 export type User = ApiSchemas["User"];
+export type Teammate = ApiSchemas["Teammate"];
 
 export type RunState = "idle" | "running" | "interrupted" | "waiting" | "cancelled" | "archive_failed";
 
@@ -378,6 +379,21 @@ export class ApiClient {
 
   async getHotNoteHistory(sessionId: string): Promise<ApiSchemas["HotNoteHistoryEnvelope"]> {
     return this.request(`/api/sessions/${sessionId}/hot-note/history`);
+  }
+
+  async listTeammates(sessionId: string): Promise<Teammate[]> {
+    const data = await this.request<ApiSchemas["TeammatesEnvelope"]>(
+      `/api/sessions/${sessionId}/teammates`,
+    );
+    return data.teammates;
+  }
+
+  async cancelTeammate(sessionId: string, teammateId: string): Promise<Teammate> {
+    const data = await this.request<ApiSchemas["TeammateEnvelope"]>(
+      `/api/sessions/${sessionId}/teammates/${teammateId}/cancel`,
+      { method: "POST" },
+    );
+    return data.teammate;
   }
 
   async listMessages(sessionId: string): Promise<Message[]> {
