@@ -38,3 +38,4 @@ Three agent-operated memory layers sit above the archive. Versioned hot notes ho
 - MCP tools use a common result envelope for returned data and declarative events. Runtime translates those declarations into system events without understanding their domain semantics.
 - Main and teammate trajectories share the archive and differ by actor identity. Users can inspect summaries while authorized tools retrieve complete original records.
 - Functional acceptance includes recovering an oversized tool result through an agent-created SQL index after its prompt copy has been trimmed, verifying archive order and hashes, recovering without duplicate side effects, and confirming that note/index changes never mutate raw events.
+- Deterministic domain proposals and authoritative artifact publication follow ADR-0011; the agent loop and event transport never treat an MCP transport success or agent-supplied pass flag as domain validation.
