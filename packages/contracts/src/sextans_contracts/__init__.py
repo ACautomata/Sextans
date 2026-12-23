@@ -8,6 +8,7 @@ from uuid import UUID
 from pydantic import BaseModel, Field
 
 from sextans_contracts.artifacts import ArtifactCard, ArtifactCreatedData, ArtifactType
+from sextans_contracts.events import EventActor, EventEnvelope
 from sextans_contracts.formulation import (
     FindSimilarFormulationsInput,
     FindSimilarFormulationsOutput,
@@ -326,6 +327,7 @@ class SchemaExporter:
     def export() -> dict[str, dict[str, Any]]:
         return {
             "sse_event.schema.json": SSEEvent.model_json_schema(),
+            "event_envelope.schema.json": EventEnvelope.model_json_schema(),
             "runtime_run_request.schema.json": RuntimeRunRequest.model_json_schema(),
             "runtime_resume_request.schema.json": RuntimeResumeRequest.model_json_schema(),
             "review_decision_data.schema.json": ReviewDecisionData.model_json_schema(),
@@ -452,6 +454,8 @@ __all__ = [
     "CorpusRecord",
     "CorpusVisibility",
     "ErrorCode",
+    "EventActor",
+    "EventEnvelope",
     "ErrorEventData",
     "ErrorResponse",
     "EvidenceCard",
