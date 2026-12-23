@@ -36,6 +36,7 @@ def test_error_code_enum_is_the_fixed_mcp_set() -> None:
         "TIMEOUT",
         "UPSTREAM_UNAVAILABLE",
         "RATE_LIMITED",
+        "UNAUTHENTICATED",
         "FORBIDDEN",
         "DOMAIN_VALIDATION_FAILED",
         "DOMAIN_INDETERMINATE",

@@ -6,7 +6,7 @@ export type ApiSchemas = components["schemas"];
 export type ApiErrorResponse = ApiSchemas["ErrorResponse"];
 export type User = ApiSchemas["User"];
 
-export type RunState = "idle" | "running" | "interrupted";
+export type RunState = "idle" | "running" | "interrupted" | "archive_failed";
 
 export interface Session {
   id: string;
@@ -351,6 +351,20 @@ export class ApiClient {
     return data.session;
   }
 
+  async getRawArchiveStatus(sessionId: string): Promise<RawArchiveStatus> {
+    const data = await this.request<{ status: RawArchiveStatus }>(
+      `/api/sessions/${sessionId}/raw-records`,
+    );
+    return data.status;
+  }
+
+  async listRawArchiveAnomalies(sessionId: string): Promise<RawArchiveAnomaly[]> {
+    const data = await this.request<{ anomalies: RawArchiveAnomaly[] }>(
+      `/api/sessions/${sessionId}/raw-records/reconciliation`,
+    );
+    return data.anomalies;
+  }
+
   async listMessages(sessionId: string): Promise<Message[]> {
     const data = await this.request<{ messages: Message[] }>(
       `/api/sessions/${sessionId}/messages`,
@@ -468,4 +482,21 @@ export class ApiClient {
     };
     return source;
   }
+}
+
+
+export interface RawArchiveStatus {
+  record_count: number;
+  archive: "complete" | "incomplete" | "not_declared";
+  prompt_trimmed: boolean;
+  raw_missing: boolean;
+  last_sequence: number | null;
+  anomaly_count: number;
+}
+
+export interface RawArchiveAnomaly {
+  kind: string;
+  object_key: string | null;
+  record_id: string | null;
+  detail: string;
 }

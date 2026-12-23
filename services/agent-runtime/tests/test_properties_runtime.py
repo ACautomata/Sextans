@@ -246,10 +246,7 @@ async def test_unavailable_properties_service_reports_unavailable_instead_of_fab
     from runtime_app.llm import ScriptedToolModel
     from runtime_app.runner import RunOrchestrator
     from sextans_contracts import (
-        InterruptAction,
-        InterruptResponse,
         RuntimeMessage,
-        RuntimeResumeRequest,
         RuntimeRunRequest,
         SSEEventType,
     )

@@ -52,6 +52,12 @@ class FastMcpClientFactory:
         return Client(transport)
 
 
+@dataclass(frozen=True)
+class ObservedToolResult:
+    payload: dict[str, Any]
+    attempts: tuple[dict[str, Any], ...]
+
+
 class McpToolClient:
     """Discovers and calls tools on one MCP server with timeout, retry and error envelopes."""
 
@@ -110,17 +116,24 @@ class McpToolClient:
             for tool in tools
         ]
 
+    async def call_tool_observed(
+        self, name: str, args: dict[str, Any], context: ToolContext
+    ) -> ObservedToolResult:
+        token = self._token(context.tenant_id, context.user_id, context.request_id, context.role)
+        attempt = 0
+        attempts: list[dict[str, Any]] = []
+        while True:
+            payload = await self._attempt(name, args, token)
+            attempts.append({"attempt": attempt + 1, "payload": payload})
+            if not self._should_retry(payload) or attempt >= self._server.max_retries:
+                return ObservedToolResult(payload, tuple(attempts))
+            attempt += 1
+            await self._sleep(self._server.retry_backoff_seconds * (2 ** (attempt - 1)))
+
     async def call_tool(
         self, name: str, args: dict[str, Any], context: ToolContext
     ) -> dict[str, Any]:
-        token = self._token(context.tenant_id, context.user_id, context.request_id, context.role)
-        attempt = 0
-        while True:
-            payload = await self._attempt(name, args, token)
-            if not self._should_retry(payload) or attempt >= self._server.max_retries:
-                return payload
-            attempt += 1
-            await self._sleep(self._server.retry_backoff_seconds * (2 ** (attempt - 1)))
+        return (await self.call_tool_observed(name, args, context)).payload
 
     async def _attempt(self, name: str, args: dict[str, Any], token: str) -> dict[str, Any]:
         try:
@@ -209,6 +222,12 @@ class McpToolClient:
         return envelope.model_dump(mode="json")
 
 
+class McpToolResult:
+    def __init__(self, payload: dict[str, Any], attempts: tuple[dict[str, Any], ...]) -> None:
+        self.payload = payload
+        self.attempts = attempts
+
+
 class McpTool:
     """A discovered MCP tool exposed to the ReAct graph as a ToolInvoker."""
 
@@ -228,11 +247,21 @@ class McpTool:
     def timeout_seconds(self) -> float:
         return self._client.call_budget_seconds
 
-    async def invoke(self, args: dict[str, Any], context: ToolContext) -> dict[str, Any]:
+    @staticmethod
+    def _args(args: dict[str, Any], name: str, context: ToolContext) -> dict[str, Any]:
         request_args = dict(args)
-        if self.name in {"validate_and_publish_formulation", "publish_ranked_candidates"}:
+        if name in {"validate_and_publish_formulation", "publish_ranked_candidates"}:
             request_args["operation_id"] = f"{context.session_id}:{context.tool_call_id}"
-        return await self._client.call_tool(self.name, request_args, context)
+        return request_args
+
+    async def invoke_observed(self, args: dict[str, Any], context: ToolContext) -> McpToolResult:
+        result = await self._client.call_tool_observed(
+            self.name, self._args(args, self.name, context), context
+        )
+        return McpToolResult(result.payload, result.attempts)
+
+    async def invoke(self, args: dict[str, Any], context: ToolContext) -> dict[str, Any]:
+        return (await self.invoke_observed(args, context)).payload
 
 
 class McpToolRegistry:

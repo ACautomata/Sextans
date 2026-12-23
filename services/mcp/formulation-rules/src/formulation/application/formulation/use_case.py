@@ -129,7 +129,7 @@ class ValidateAndPublishFormulation:
             artifact_card=publication.card,
             summary=(
                 "已核验并发布；仅通过当前编码规则，仍需人工确认有后果的动作"
-                if publication.card
+                if publication.report.passed
                 else "未发布已核验候选；请根据核验报告修正或补充依据"
             ),
         )

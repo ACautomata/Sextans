@@ -115,7 +115,14 @@ def test_rank_candidates_output_carries_molecule_candidates_artifact_card() -> N
         excluded=[],
         criteria=RankCriteria(weights={"homo_ev": -1.0}),
         artifact_card=card,
-        validation=validation,
+        validation=ValidationReport(
+            validation_id="0190f000-0000-7000-8000-0000000000e2",
+            domain="molecule_candidates", status="passed",
+            scope=ValidationScope(domain="分子筛选", covered=["homo_ev"]),
+            input={"candidates": [{"molecule_id": "M-001"}]},
+            input_hash="sha256:" + "b" * 64,
+            rule_set_version="molecule-ranking.v1", implementation_version="properties-v1",
+        ),
         summary="已排序 1 个候选分子",
     )
     assert output.artifact_card is not None

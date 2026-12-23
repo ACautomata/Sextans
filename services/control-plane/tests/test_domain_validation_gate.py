@@ -162,3 +162,34 @@ def test_failed_and_indeterminate_explorations_are_not_verified_or_confirmable()
         )
         with pytest.raises(InvalidArtifactInput, match="探索"):
             artifact.decide("confirm", None, datetime.now(UTC))
+
+
+def test_public_artifact_response_exposes_complete_validation_report() -> None:
+    from datetime import UTC, datetime
+
+    from adapter.web.serializers import ApiSerializer
+    from application.artifact.model import Artifact
+
+    record_id = uuid4()
+    original = report(
+        None,
+        uuid4(),
+        status="indeterminate",
+        passed=False,
+        artifact_payload_hash=None,
+    )
+    artifact = Artifact.create(
+        tenant_id=uuid4(),
+        session_id=uuid4(),
+        artifact_type="formulation_candidates",
+        artifact_id=record_id,
+        title="探索记录：indeterminate",
+        summary="仅供修正，不是已核验候选",
+        payload=original.input,
+        validation_state="indeterminate",
+        validation_report=original.model_dump(mode="json"),
+        now=datetime.now(UTC),
+    )
+    response = ApiSerializer.artifact(artifact)
+    assert response["validation_state"] == "indeterminate"
+    assert response["validation_report"] == original.model_dump(mode="json")

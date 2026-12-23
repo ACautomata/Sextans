@@ -1,4 +1,4 @@
-import { ApiError, type HandoffDocument, type LineageTreeNode, type Message, type Session } from "@sextans/api-client";
+import { ApiError, type HandoffDocument, type LineageTreeNode, type Message, type RawArchiveStatus, type Session } from "@sextans/api-client";
 
 export const RATE_LIMITED_MESSAGE = "操作过于频繁，请稍后再试";
 
@@ -468,4 +468,22 @@ export function validationScopeText(validation: unknown): string | undefined {
     versions ? `规则/实现版本：${versions}` : undefined,
     typeof report.input_hash === "string" ? `输入哈希：${report.input_hash}` : undefined,
   ].filter((item): item is string => Boolean(item)).join("\n");
+}
+
+export function archiveStatusLabel(status: RawArchiveStatus): {
+  prompt: string;
+  archive: string;
+  tone: "complete" | "warning" | "neutral";
+} {
+  return {
+    prompt: status.prompt_trimmed
+      ? status.raw_missing
+        ? "Prompt 已裁剪，但部分原始档案缺失"
+        : "Prompt 已裁剪，完整原始记录仍保留"
+      : "Prompt 未裁剪",
+    archive: status.raw_missing
+      ? "原始档案缺失或尚未完成"
+      : `原始档案完整 · ${status.record_count} 条`,
+    tone: status.raw_missing ? "warning" : "complete",
+  };
 }

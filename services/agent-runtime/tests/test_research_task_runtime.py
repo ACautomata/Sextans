@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 from uuid import uuid4
 
+from domain_validation_support import DomainValidationTestReport
 from langchain_core.messages import AIMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from runtime_app.graph import ReActGraph
@@ -10,8 +11,14 @@ from runtime_app.llm import ScriptedToolModel
 from runtime_app.runner import RunOrchestrator
 from runtime_app.skills.catalog import ToolCatalog
 from runtime_app.skills.registry import SkillRegistry
-from domain_validation_support import DomainValidationTestReport
-from sextans_contracts import RuntimeMessage, RuntimeRunRequest, SSEEventType
+from sextans_contracts import (
+    InterruptAction,
+    InterruptResponse,
+    RuntimeMessage,
+    RuntimeResumeRequest,
+    RuntimeRunRequest,
+    SSEEventType,
+)
 from testsupport.skill_artifact_fixtures import FakeEventWriter, tool_calls
 
 
@@ -171,14 +178,47 @@ async def test_research_task_publishes_a_revision_with_provenance_on_the_same_th
         events=writer,
     ).compile()
     first = request().model_copy(update={"active_skills": ["formulation_rules"]})
-    await RunOrchestrator(graph, writer).run(first, "run-original")
+    orchestrator = RunOrchestrator(graph, writer)
+    await orchestrator.run(first, "run-original")
+    interrupt = next(
+        event[2] for event in writer.events if event[1] == SSEEventType.INTERRUPT_REQUESTED
+    )
+    await orchestrator.resume(
+        RuntimeResumeRequest(
+            session_id=first.session_id,
+            tenant_id=first.tenant_id,
+            user_id=first.user_id,
+            interrupt_id=interrupt["interrupt_id"],
+            idempotency_key="confirm-original",
+            response=InterruptResponse(action=InterruptAction.CONFIRM),
+            request_id="confirm-original",
+        ),
+        "run-original-confirmed",
+    )
     original = [event[2] for event in writer.events if event[1] == SSEEventType.ARTIFACT_CREATED][0]
     tool.supersedes = original["artifact_id"]
     followup = request(2, "增加闪点约束，修订配方").model_copy(
         update={"session_id": first.session_id, "active_skills": ["formulation_rules"]}
     )
 
-    await RunOrchestrator(graph, writer).run(followup, "run-revision")
+    await orchestrator.run(followup, "run-revision")
+    interrupt = next(
+        event[2]
+        for event in reversed(writer.events)
+        if event[1] == SSEEventType.INTERRUPT_REQUESTED
+    )
+    await orchestrator.resume(
+        RuntimeResumeRequest(
+            session_id=followup.session_id,
+            tenant_id=followup.tenant_id,
+            user_id=followup.user_id,
+            interrupt_id=interrupt["interrupt_id"],
+            idempotency_key="confirm-revision",
+            response=InterruptResponse(action=InterruptAction.CONFIRM),
+            request_id="confirm-revision",
+        ),
+        "run-revision-confirmed",
+    )
 
     created = [event[2] for event in writer.events if event[1] == SSEEventType.ARTIFACT_CREATED]
     assert len(created) == 2

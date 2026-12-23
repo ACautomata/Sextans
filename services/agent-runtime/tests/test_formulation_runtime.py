@@ -24,8 +24,8 @@ from sextans_contracts import (
     HandoffConfirmedEvent,
     InterruptAction,
     InterruptResponse,
-    RuntimeResumeRequest,
     RuntimeMessage,
+    RuntimeResumeRequest,
     RuntimeRunRequest,
     SSEEventType,
 )

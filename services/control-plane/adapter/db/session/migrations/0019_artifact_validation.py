@@ -2,7 +2,7 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-    dependencies = [("session_db", "0017_artifact_revision")]
+    dependencies = [("session_db", "0018_raw_archive")]
 
     @staticmethod
     def _unverify_existing_candidates(apps, schema_editor) -> None:

@@ -1,13 +1,13 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 
-async function login(page) {
+async function login(page: Page) {
   await page.goto("/");
   await page.getByLabel("账号").fill("lin");
   await page.getByLabel("密码").fill("secret");
   await page.getByRole("button", { name: "登录" }).click();
 }
 
-async function send(page, text: string) {
+async function send(page: Page, text: string) {
   await page.getByPlaceholder("描述你的研发目标…").fill(text);
   await page.getByRole("button", { name: "发送" }).click();
 }
