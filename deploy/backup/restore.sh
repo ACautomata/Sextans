@@ -28,6 +28,7 @@ APP_SERVICES=(
   molecule-properties
   formulation-rules
   experiment-templates
+  memory
 )
 
 usage() {

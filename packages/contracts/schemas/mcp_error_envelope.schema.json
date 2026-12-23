@@ -35,7 +35,9 @@
         "DATA_MISSING",
         "TIMEOUT",
         "UPSTREAM_UNAVAILABLE",
-        "RATE_LIMITED"
+        "RATE_LIMITED",
+        "VERSION_CONFLICT",
+        "PERMISSION_DENIED"
       ],
       "title": "MCPErrorCode",
       "type": "string"

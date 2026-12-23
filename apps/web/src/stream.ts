@@ -1,6 +1,7 @@
 import type {
   Artifact,
   ArtifactType,
+  HotNote,
   ContentBlock,
   InterruptAction,
   InterruptRequestedData,
@@ -54,6 +55,7 @@ export interface StreamState {
   pendingInterrupt: PendingInterrupt | null;
   lastResolvedInterrupt: ResolvedInterrupt | null;
   runState: RunState;
+  hotNote: HotNote | null;
 }
 
 export const emptyStreamState: StreamState = {
@@ -66,6 +68,7 @@ export const emptyStreamState: StreamState = {
   pendingInterrupt: null,
   lastResolvedInterrupt: null,
   runState: "idle",
+  hotNote: null,
 };
 
 function applySessionStatus(state: StreamState, data: Record<string, unknown>): StreamState {
@@ -220,6 +223,25 @@ function applySkillEvent(
   return { ...state, activeSkills: state.activeSkills.filter((item) => item !== skillId) };
 }
 
+function applyHotNoteUpdated(state: StreamState, event: SSEEvent): StreamState {
+  const raw = event.data.note;
+  if (!raw || typeof raw !== "object") return state;
+  const note = raw as HotNote["note"];
+  const version = typeof event.data.version === "number" ? event.data.version : note?.version;
+  if (!note || typeof version !== "number") return state;
+  if (state.hotNote && version < state.hotNote.version) return state;
+  return {
+    ...state,
+    hotNote: {
+      schema_version: "1",
+      ok: true,
+      session_id: event.session_id,
+      version,
+      note: { ...note, provenance: "agent_summary" },
+    },
+  };
+}
+
 export function applyStreamEvent(state: StreamState, event: SSEEvent): StreamState {
   switch (event.type) {
     case "message.delta": {
@@ -268,6 +290,8 @@ export function applyStreamEvent(state: StreamState, event: SSEEvent): StreamSta
       return applyInterruptRequested(state, event.data as unknown as InterruptRequestedData);
     case "interrupt.resolved":
       return applyInterruptResolved(state, event.data as unknown as InterruptResolvedData);
+    case "memory.hot_note.updated":
+      return applyHotNoteUpdated(state, event);
     case "artifact.created":
       return applyArtifactCreated(state, event);
     case "skill.activated":

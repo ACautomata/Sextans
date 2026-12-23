@@ -32,6 +32,15 @@ const artifacts = new Map();
 const handoffs = [];
 const events = new Map();
 const sseClients = new Map();
+const hotNotes = new Map();
+
+function emptyHotNote(sessionId) {
+  return { schema_version: "1", ok: true, session_id: sessionId, version: 0, note: null };
+}
+
+function hotNote(sessionId) {
+  return hotNotes.get(sessionId) || emptyHotNote(sessionId);
+}
 
 function createSessionRecord(overrides = {}) {
   const id = overrides.id || `s${++sessionSeq}`;
@@ -84,7 +93,18 @@ function resetState() {
   eventSeq = 0;
   messageSeq = 0;
   sessionSeq = 1;
+  hotNotes.clear();
   createSessionRecord({ id: "s1" });
+  hotNotes.set("s1", {
+    schema_version: "1", ok: true, session_id: "s1", version: 1,
+    note: {
+      schema_version: "1", revision_id: "0190f000-0000-7000-8000-0000000000e1",
+      tenant_id: "t1", session_id: "s1", version: 1,
+      content: { goal: "验证低温配方", hotspots: ["离子电导率"], hypotheses: [], unresolved_questions: [], retrieval_manual: "SELECT 仅作为笔记", source_refs: [] },
+      content_sha256: "a".repeat(64), previous_sha256: null, author_id: "u1",
+      created_at: now(), provenance: "agent_summary",
+    },
+  });
   artifacts.get("s1").push({
     id: "art-1",
     tenant_id: "t1",
@@ -615,6 +635,13 @@ const server = http.createServer(async (req, res) => {
         void runSimpleReplyScript(sessionId, runId, "已根据交接文档开始配方筛查。");
       }
       return;
+    }
+    if (method === "GET" && rest === "hot-note") {
+      return sendJson(res, 200, hotNote(sessionId));
+    }
+    if (method === "GET" && rest === "hot-note/history") {
+      const current = hotNote(sessionId);
+      return sendJson(res, 200, { ...current, versions: current.note ? [current.note] : [], note: undefined });
     }
     if (method === "GET" && rest === "events") {
       res.writeHead(200, {

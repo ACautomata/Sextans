@@ -63,6 +63,12 @@ export interface paths {
   "/api/sessions/{session_id}/handoffs/{handoff_id}/confirm": {
     post: operations["api_sessions_handoffs_confirm_create"];
   };
+  "/api/sessions/{session_id}/hot-note": {
+    get: operations["api_sessions_hot_note_retrieve"];
+  };
+  "/api/sessions/{session_id}/hot-note/history": {
+    get: operations["api_sessions_hot_note_history_retrieve"];
+  };
   "/api/sessions/{session_id}/interrupts/{interrupt_id}/resume": {
     post: operations["api_sessions_interrupts_resume_create"];
   };
@@ -234,6 +240,40 @@ export interface components {
     };
     "HistoryCompleteness5ceEnum": "complete" | "not_declared";
     "HistoryCompleteness9fcEnum": "complete" | "limited";
+    "HotNoteContent": {
+      goal: string;
+      hotspots: string[];
+      hypotheses: string[];
+      retrieval_manual: string;
+      source_refs: string[];
+      unresolved_questions: string[];
+    };
+    "HotNoteEnvelope": {
+      note: components["schemas"]["HotNoteRevision"] | null;
+      ok: boolean;
+      schema_version: string;
+      session_id: string;
+      version: number;
+    };
+    "HotNoteHistoryEnvelope": {
+      ok: boolean;
+      schema_version: string;
+      session_id: string;
+      versions: components["schemas"]["HotNoteRevision"][];
+    };
+    "HotNoteRevision": {
+      author_id: string;
+      content: components["schemas"]["HotNoteContent"];
+      content_sha256: string;
+      created_at: string;
+      previous_sha256: string | null;
+      provenance: components["schemas"]["ProvenanceEnum"];
+      revision_id: string;
+      schema_version: string;
+      session_id: string;
+      tenant_id: string;
+      version: number;
+    };
     "IntegrityEnum": "complete" | "limited";
     "InterruptResumeRequest": {
       action: components["schemas"]["ActionEnum"];
@@ -295,6 +335,7 @@ export interface components {
     "PatchedReviewModeRequest": {
       mode?: components["schemas"]["ModeEnum"];
     };
+    "ProvenanceEnum": "agent_summary";
     "RawArchiveAnomaliesEnvelope": {
       anomalies: components["schemas"]["RawArchiveAnomaly"][];
     };
@@ -669,6 +710,34 @@ export interface operations {
       200: {
         content: {
           "application/json": components["schemas"]["HandoffsEnvelope"];
+        };
+      };
+    };
+  };
+  "api_sessions_hot_note_history_retrieve": {
+    parameters: {
+      path: {
+        session_id: string;
+      };
+    };
+    responses: {
+      200: {
+        content: {
+          "application/json": components["schemas"]["HotNoteHistoryEnvelope"];
+        };
+      };
+    };
+  };
+  "api_sessions_hot_note_retrieve": {
+    parameters: {
+      path: {
+        session_id: string;
+      };
+    };
+    responses: {
+      200: {
+        content: {
+          "application/json": components["schemas"]["HotNoteEnvelope"];
         };
       };
     };

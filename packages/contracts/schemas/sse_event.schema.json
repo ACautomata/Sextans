@@ -14,7 +14,8 @@
         "interrupt.resolved",
         "session.status",
         "error",
-        "run.completed"
+        "run.completed",
+        "memory.hot_note.updated"
       ],
       "title": "SSEEventType",
       "type": "string"

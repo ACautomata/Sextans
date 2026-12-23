@@ -18,6 +18,7 @@ ROLLBACK_ORDER=(
   control-plane-consumer
   control-plane
   agent-runtime
+  memory
   experiment-templates
   formulation-rules
   knowledge

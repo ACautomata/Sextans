@@ -67,6 +67,17 @@ from sextans_contracts.mcp import (
     SearchCompoundsInput,
     SearchCompoundsOutput,
 )
+from sextans_contracts.memory import (
+    DeclarativeMemoryEvent,
+    HotNoteContent,
+    HotNoteHistoryInput,
+    HotNoteHistoryOutput,
+    HotNoteReadInput,
+    HotNoteReadOutput,
+    HotNoteRevision,
+    HotNoteUpdateInput,
+    HotNoteUpdateOutput,
+)
 from sextans_contracts.properties import (
     SUPPORTED_PROPERTIES,
     ComputePropertiesInput,
@@ -121,6 +132,7 @@ class SSEEventType(StrEnum):
     SESSION_STATUS = "session.status"
     ERROR = "error"
     RUN_COMPLETED = "run.completed"
+    MEMORY_HOT_NOTE_UPDATED = "memory.hot_note.updated"
 
 
 class ReviewDecision(StrEnum):
@@ -343,6 +355,13 @@ class SchemaExporter:
             "error_response.schema.json": ErrorResponse.model_json_schema(),
             "artifact_card.schema.json": ArtifactCard.model_json_schema(),
             "mcp_error_envelope.schema.json": MCPErrorEnvelope.model_json_schema(),
+            "hot_note_read_input.schema.json": HotNoteReadInput.model_json_schema(),
+            "hot_note_update_input.schema.json": HotNoteUpdateInput.model_json_schema(),
+            "hot_note_revision.schema.json": HotNoteRevision.model_json_schema(),
+            "hot_note_read_output.schema.json": HotNoteReadOutput.model_json_schema(),
+            "hot_note_update_output.schema.json": HotNoteUpdateOutput.model_json_schema(),
+            "hot_note_history_output.schema.json": HotNoteHistoryOutput.model_json_schema(),
+            "declarative_memory_event.schema.json": DeclarativeMemoryEvent.model_json_schema(),
             "compound_filters.schema.json": CompoundFilters.model_json_schema(),
             "compound_record.schema.json": CompoundRecord.model_json_schema(),
             "search_compounds_input.schema.json": SearchCompoundsInput.model_json_schema(),
@@ -398,13 +417,20 @@ class SchemaExporter:
             "render_experiment_plan_output.schema.json": (
                 RenderExperimentPlanOutput.model_json_schema()
             ),
-            "experiment_plan_payload.schema.json": (
-                ExperimentPlanPayload.model_json_schema()
-            ),
+            "experiment_plan_payload.schema.json": (ExperimentPlanPayload.model_json_schema()),
         }
 
 
 __all__ = [
+    "DeclarativeMemoryEvent",
+    "HotNoteContent",
+    "HotNoteHistoryInput",
+    "HotNoteHistoryOutput",
+    "HotNoteReadInput",
+    "HotNoteReadOutput",
+    "HotNoteRevision",
+    "HotNoteUpdateInput",
+    "HotNoteUpdateOutput",
     "SCHEMA_VERSION",
     "SUPPORTED_PROPERTIES",
     "ArtifactCard",

@@ -4,6 +4,8 @@ export * from "./generated";
 
 export type ApiSchemas = components["schemas"];
 export type ApiErrorResponse = ApiSchemas["ErrorResponse"];
+export type HotNote = ApiSchemas["HotNoteEnvelope"];
+export type HotNoteRevision = ApiSchemas["HotNoteRevision"];
 export type User = ApiSchemas["User"];
 
 export type RunState = "idle" | "running" | "interrupted" | "archive_failed";
@@ -150,7 +152,8 @@ export type SSEEventType =
   | "interrupt.resolved"
   | "session.status"
   | "error"
-  | "run.completed";
+  | "run.completed"
+  | "memory.hot_note.updated";
 
 export interface SSEEvent {
   schema_version: string;
@@ -360,6 +363,14 @@ export class ApiClient {
       `/api/sessions/${sessionId}/raw-records/reconciliation`,
     );
     return data.anomalies;
+  }
+
+  async getHotNote(sessionId: string): Promise<HotNote> {
+    return this.request(`/api/sessions/${sessionId}/hot-note`);
+  }
+
+  async getHotNoteHistory(sessionId: string): Promise<ApiSchemas["HotNoteHistoryEnvelope"]> {
+    return this.request(`/api/sessions/${sessionId}/hot-note/history`);
   }
 
   async listMessages(sessionId: string): Promise<Message[]> {

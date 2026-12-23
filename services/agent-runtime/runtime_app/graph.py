@@ -37,6 +37,7 @@ from runtime_app.artifacts import ArtifactPublisher
 from runtime_app.context import ContextBudget, ContextWindow
 from runtime_app.events import EventWriter, NullEventWriter
 from runtime_app.gate.model import GateReviewItem, PendingGate
+from runtime_app.memory import MemoryEventTranslator
 from runtime_app.metrics import RuntimeMetrics
 from runtime_app.review.model import ReviewContext, ReviewRequest
 from runtime_app.review.policy import ReviewPolicy
@@ -663,6 +664,24 @@ class ToolExecutor:
                 review_result=ReviewDecision(decision["review_result"]),
             ).model_dump(mode="json"),
         )
+        if decision["tool_name"] == "memory_hot_note_update":
+            declared = MemoryEventTranslator.update(execution.payload)
+            if declared is not None:
+                note = declared.note
+                for event in declared.events:
+                    await self._emitter.emit(
+                        state,
+                        SSEEventType.MEMORY_HOT_NOTE_UPDATED,
+                        {
+                            "event_id": str(event.event_id),
+                            "tenant_id": str(state.get("tenant_id", "")),
+                            "version": note.version,
+                            "revision_id": str(note.revision_id),
+                            "content_sha256": note.content_sha256,
+                            "note": note.model_dump(mode="json"),
+                            "provenance": "agent_summary",
+                        },
+                    )
         if execution.artifact_event is not None:
             await self._emitter.emit(
                 state,

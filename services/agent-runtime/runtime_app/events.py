@@ -43,6 +43,7 @@ class RedisEventWriter:
             SSEEventType.ARTIFACT_CREATED,
             SSEEventType.SKILL_ACTIVATED,
             SSEEventType.SKILL_DEACTIVATED,
+            SSEEventType.MEMORY_HOT_NOTE_UPDATED,
         }
     )
 

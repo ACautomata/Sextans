@@ -20,6 +20,7 @@ from application.handoff.use_case import (
     ListHandoffs,
     RetryHandoffInitialization,
 )
+from application.hot_note.use_case import ReadHotNote
 from application.identity.oidc import (
     CompleteOidcLogin,
     OidcAccountNotLinked,
@@ -61,6 +62,7 @@ from adapter.db.handoff_repository import (
     DjangoHandoffRepository,
     DjangoOutboxRepository,
 )
+from adapter.db.hot_note.repository import DjangoHotNoteReadRepository
 from adapter.db.repositories import (
     DjangoAuditRepository,
     DjangoPasswordHasher,
@@ -96,6 +98,8 @@ from adapter.web.schemas import (
     HandoffEnvelopeSerializer,
     HandoffsEnvelopeSerializer,
     HealthSerializer,
+    HotNoteEnvelopeSerializer,
+    HotNoteHistoryEnvelopeSerializer,
     InterruptResumeRequestSerializer,
     LineageEnvelopeSerializer,
     LoginEnvelopeSerializer,
@@ -371,6 +375,30 @@ class SessionArchiveView(APIView):
             DjangoSessionRepository(), audit=RequestAudit.recorder_of(request)
         ).execute(request.user, session_id)
         return Response({"session": ApiSerializer.session(session)})
+
+
+class SessionHotNoteView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(responses=HotNoteEnvelopeSerializer)
+    def get(self, request, session_id: UUID):
+        result = ReadHotNote(
+            SessionAccessGuard(DjangoSessionRepository(), audit=RequestAudit.recorder_of(request)),
+            DjangoHotNoteReadRepository(),
+        ).current(request.user, session_id)
+        return Response(result.model_dump(mode="json"))
+
+
+class SessionHotNoteHistoryView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(responses=HotNoteHistoryEnvelopeSerializer)
+    def get(self, request, session_id: UUID):
+        result = ReadHotNote(
+            SessionAccessGuard(DjangoSessionRepository(), audit=RequestAudit.recorder_of(request)),
+            DjangoHotNoteReadRepository(),
+        ).history(request.user, session_id)
+        return Response(result.model_dump(mode="json"))
 
 
 class SessionRawArchiveListView(APIView):

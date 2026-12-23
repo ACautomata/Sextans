@@ -325,3 +325,41 @@ class RawArchiveRecordEnvelopeSerializer(serializers.Serializer):
 class RawArchiveRecordsEnvelopeSerializer(serializers.Serializer):
     records = RawArchiveRecordSerializer(many=True)
     status = RawArchiveStatusSerializer()
+
+
+class HotNoteContentSerializer(serializers.Serializer):
+    goal = serializers.CharField()
+    hotspots = serializers.ListField(child=serializers.CharField())
+    hypotheses = serializers.ListField(child=serializers.CharField())
+    unresolved_questions = serializers.ListField(child=serializers.CharField())
+    retrieval_manual = serializers.CharField()
+    source_refs = serializers.ListField(child=serializers.CharField())
+
+
+class HotNoteRevisionSerializer(serializers.Serializer):
+    schema_version = serializers.CharField()
+    revision_id = serializers.CharField()
+    tenant_id = serializers.CharField()
+    session_id = serializers.CharField()
+    version = serializers.IntegerField()
+    content = HotNoteContentSerializer()
+    content_sha256 = serializers.CharField()
+    previous_sha256 = serializers.CharField(allow_null=True)
+    author_id = serializers.CharField()
+    created_at = serializers.DateTimeField()
+    provenance = serializers.ChoiceField(choices=["agent_summary"])
+
+
+class HotNoteEnvelopeSerializer(serializers.Serializer):
+    schema_version = serializers.CharField()
+    ok = serializers.BooleanField()
+    session_id = serializers.CharField()
+    version = serializers.IntegerField()
+    note = HotNoteRevisionSerializer(allow_null=True)
+
+
+class HotNoteHistoryEnvelopeSerializer(serializers.Serializer):
+    schema_version = serializers.CharField()
+    ok = serializers.BooleanField()
+    session_id = serializers.CharField()
+    versions = HotNoteRevisionSerializer(many=True)

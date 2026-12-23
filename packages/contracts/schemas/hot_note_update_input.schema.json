@@ -1,0 +1,80 @@
+{
+  "$defs": {
+    "HotNoteContent": {
+      "additionalProperties": false,
+      "description": "Agent-authored summary data. Query text is never executable input.",
+      "properties": {
+        "goal": {
+          "default": "",
+          "maxLength": 10000,
+          "title": "Goal",
+          "type": "string"
+        },
+        "hotspots": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 100,
+          "title": "Hotspots",
+          "type": "array"
+        },
+        "hypotheses": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 100,
+          "title": "Hypotheses",
+          "type": "array"
+        },
+        "retrieval_manual": {
+          "default": "",
+          "maxLength": 30000,
+          "title": "Retrieval Manual",
+          "type": "string"
+        },
+        "source_refs": {
+          "items": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "maxItems": 100,
+          "title": "Source Refs",
+          "type": "array"
+        },
+        "unresolved_questions": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 100,
+          "title": "Unresolved Questions",
+          "type": "array"
+        }
+      },
+      "title": "HotNoteContent",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "content": {
+      "$ref": "#/$defs/HotNoteContent"
+    },
+    "expected_version": {
+      "minimum": 0,
+      "title": "Expected Version",
+      "type": "integer"
+    },
+    "session_id": {
+      "format": "uuid",
+      "title": "Session Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "session_id",
+    "expected_version",
+    "content"
+  ],
+  "title": "HotNoteUpdateInput",
+  "type": "object"
+}

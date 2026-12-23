@@ -9,6 +9,7 @@ import {
   type HandoffDocument,
   type HandoffEdits,
   type HandoffList,
+  type HotNote,
   type InterruptAction,
   type Message,
   type RawArchiveStatus,
@@ -67,6 +68,7 @@ export function Workspace({
   const [handoffs, setHandoffs] = useState<HandoffList | null>(null);
   const [rawArchiveStatus, setRawArchiveStatus] = useState<RawArchiveStatus | null>(null);
   const [rawArchiveError, setRawArchiveError] = useState<string | null>(null);
+  const [hotNoteError, setHotNoteError] = useState<string | null>(null);
   const [handoffContext, setHandoffContext] = useState<HandoffContext | null>(null);
   const [handoffStage, setHandoffStage] = useState<"instruction" | "preview" | null>(null);
   const [handoffDraft, setHandoffDraft] = useState<HandoffDocument | null>(null);
@@ -117,6 +119,7 @@ export function Workspace({
       setHandoffError(null);
       setRawArchiveStatus(null);
       setRawArchiveError(null);
+      setHotNoteError(null);
       setExporting(null);
       setExportError(null);
       let session: Session;
@@ -126,6 +129,7 @@ export function Workspace({
       let context: HandoffContext | null;
       let archiveStatus: RawArchiveStatus | null = null;
       let archiveError: string | null = null;
+      let hotNote: HotNote | null = null;
       try {
         const loadArtifacts =
           typeof api.listArtifacts === "function"
@@ -143,7 +147,9 @@ export function Workspace({
           typeof api.getRawArchiveStatus === "function"
             ? api.getRawArchiveStatus(sessionId)
             : Promise.resolve(null);
-        [session, messages, artifacts, handoffList, context, archiveStatus] = await Promise.all([
+        const loadHotNote =
+          typeof api.getHotNote === "function" ? api.getHotNote(sessionId) : Promise.resolve(null);
+        [session, messages, artifacts, handoffList, context, archiveStatus, hotNote] = await Promise.all([
           api.getSession(sessionId),
           api.listMessages(sessionId),
           loadArtifacts,
@@ -151,6 +157,10 @@ export function Workspace({
           loadContext,
           loadRawArchiveStatus.catch(() => {
             archiveError = "原始档案状态暂不可用";
+            return null;
+          }),
+          loadHotNote.catch(() => {
+            setHotNoteError("热点笔记暂不可用");
             return null;
           }),
         ]);
@@ -173,6 +183,7 @@ export function Workspace({
         artifacts,
         activeSkills: collectCapabilities(messages),
         runState,
+        hotNote,
       });
       const after =
         session.last_event_id ??
@@ -595,6 +606,8 @@ export function Workspace({
           handoffs={handoffs}
           rawArchiveStatus={rawArchiveStatus}
           rawArchiveError={rawArchiveError}
+          hotNote={stream.hotNote}
+          hotNoteError={hotNoteError}
         />
       </div>
       {handoffStage === "instruction" && activeSession && (

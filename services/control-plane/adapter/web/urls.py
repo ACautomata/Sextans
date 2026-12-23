@@ -16,6 +16,11 @@ urlpatterns = [
     path("api/sessions/lineage", views.SessionLineageView.as_view()),
     path("api/sessions/<uuid:session_id>", views.SessionDetailView.as_view()),
     path("api/sessions/<uuid:session_id>/archive", views.SessionArchiveView.as_view()),
+    path("api/sessions/<uuid:session_id>/hot-note", views.SessionHotNoteView.as_view()),
+    path(
+        "api/sessions/<uuid:session_id>/hot-note/history",
+        views.SessionHotNoteHistoryView.as_view(),
+    ),
     path("api/sessions/<uuid:session_id>/raw-records", views.SessionRawArchiveListView.as_view()),
     path(
         "api/sessions/<uuid:session_id>/raw-records/reconciliation",

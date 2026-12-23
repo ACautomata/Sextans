@@ -1,0 +1,200 @@
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+from uuid import uuid4
+
+import psycopg
+import pytest
+from memory.adapter.db.postgres import PostgresHotNoteRepository, PostgresTaskAccessRepository
+from memory.application.hot_note.model import ActorIdentity
+from memory.application.hot_note.use_case import HotNoteUseCase
+from sextans_contracts.memory import HotNoteContent
+
+
+class MemoryDatabase:
+    def __init__(self) -> None:
+        self.name = f"test_sextans_memory_{os.getpid()}_{uuid4().hex[:8]}"
+        self.host = os.environ.get("POSTGRES_HOST", "127.0.0.1")
+        self.port = os.environ.get("POSTGRES_PORT", "5432")
+        self.user = os.environ.get("POSTGRES_USER", "postgres")
+        self.password = os.environ.get("POSTGRES_PASSWORD", "postgres")
+        self.role = "mcp_memory_test"
+        self.tenant_id = uuid4()
+        self.owner_id = uuid4()
+        self.session_id = uuid4()
+
+    def dsn(self, database: str | None = None, role: str | None = None) -> str:
+        return (
+            f"host={self.host} port={self.port} dbname={database or self.name} "
+            f"user={role or self.user} password={self.password if role is None else self.role}"
+        )
+
+    def prepare(self) -> None:
+        with psycopg.connect(self.dsn("postgres"), autocommit=True) as conn:
+            conn.execute(f'CREATE DATABASE "{self.name}"')
+        with psycopg.connect(self.dsn(), autocommit=True) as conn:
+            conn.execute("CREATE SCHEMA identity")
+            conn.execute("CREATE SCHEMA session")
+            conn.execute("CREATE SCHEMA mcp_memory")
+            conn.execute("CREATE TABLE identity.tenant (id uuid PRIMARY KEY, name text)")
+            conn.execute(
+                "CREATE TABLE identity.user (id uuid PRIMARY KEY, tenant_id "
+                "uuid, role text, is_active boolean)"
+            )
+            conn.execute(
+                "CREATE TABLE session.session (id uuid PRIMARY KEY, "
+                "tenant_id uuid, user_id uuid, kind text, status text)"
+            )
+            conn.execute(
+                "CREATE TABLE session.raw_archive_record (id uuid PRIMARY KEY, sha256 text)"
+            )
+            conn.execute("INSERT INTO identity.tenant VALUES (%s, 'tenant')", (self.tenant_id,))
+            conn.execute(
+                "INSERT INTO identity.user VALUES (%s,%s,'member',true)",
+                (self.owner_id, self.tenant_id),
+            )
+            conn.execute(
+                "INSERT INTO session.session VALUES (%s,%s,%s,'research_task','active')",
+                (self.session_id, self.tenant_id, self.owner_id),
+            )
+            conn.execute(
+                "INSERT INTO session.raw_archive_record VALUES (%s,%s)", (uuid4(), "a" * 64)
+            )
+            conn.execute(
+                "DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE "
+                f"rolname = '{self.role}') THEN CREATE ROLE {self.role} "
+                f"LOGIN PASSWORD '{self.role}'; END IF; END $$"
+            )
+            conn.execute(f'GRANT CONNECT ON DATABASE "{self.name}" TO {self.role}')
+            conn.execute(f"GRANT USAGE ON SCHEMA identity, session, mcp_memory TO {self.role}")
+            conn.execute(f"GRANT SELECT ON identity.user, session.session TO {self.role}")
+        env = dict(os.environ)
+        env["MEMORY_DATABASE_URL"] = (
+            f"postgresql://{self.user}:{self.password}@{self.host}:{self.port}/{self.name}"
+        )
+        root = Path(__file__).parents[1]
+        subprocess.run(
+            [sys.executable, "-m", "alembic", "upgrade", "head"], cwd=root, env=env, check=True
+        )
+        with psycopg.connect(self.dsn(), autocommit=True) as conn:
+            conn.execute(
+                "GRANT SELECT, INSERT, UPDATE ON "
+                "mcp_memory.hot_note_current, mcp_memory.hot_note_revision, "
+                f"mcp_memory.memory_event TO {self.role}"
+            )
+
+    def drop(self) -> None:
+        with psycopg.connect(self.dsn("postgres"), autocommit=True) as conn:
+            conn.execute(f'DROP DATABASE IF EXISTS "{self.name}" WITH (FORCE)')
+
+
+@pytest.fixture
+def memory_database():
+    database = MemoryDatabase()
+    database.prepare()
+    yield database
+    database.drop()
+
+
+async def test_real_role_atomic_history_and_no_archive_or_identity_write(
+    memory_database: MemoryDatabase,
+) -> None:
+    repository = await PostgresHotNoteRepository.connect(
+        memory_database.dsn(role=memory_database.role) + " options='-c search_path=mcp_memory'"
+    )
+    access = PostgresTaskAccessRepository(repository)
+    identity = ActorIdentity(
+        memory_database.tenant_id, memory_database.owner_id, memory_database.session_id, "member"
+    )
+    use_case = HotNoteUseCase(repository, access)
+    try:
+        first = await use_case.update(
+            identity,
+            memory_database.session_id,
+            0,
+            HotNoteContent(goal="目标", retrieval_manual="SELECT * FROM somewhere"),
+        )
+        second = await use_case.update(
+            identity, memory_database.session_id, 1, HotNoteContent(goal="新目标")
+        )
+        assert second.note.previous_sha256 == first.note.content_sha256
+        assert [
+            row.version
+            for row in (await use_case.history(identity, memory_database.session_id)).versions
+        ] == [2, 1]
+        pool = repository._pool
+        for statement in (
+            "UPDATE session.raw_archive_record SET sha256='bypass'",
+            "UPDATE session.session SET kind='bypass'",
+            "UPDATE identity.user SET role='admin'",
+            "DELETE FROM mcp_memory.hot_note_revision",
+            "DELETE FROM mcp_memory.memory_event",
+        ):
+            with pytest.raises(psycopg.errors.InsufficientPrivilege):
+                async with pool.connection() as conn:
+                    await conn.execute(statement)
+    finally:
+        await repository.close()
+    with psycopg.connect(memory_database.dsn()) as conn:
+        assert (
+            conn.execute("SELECT sha256 FROM session.raw_archive_record").fetchone()[0] == "a" * 64
+        )
+        assert conn.execute("SELECT count(*) FROM mcp_memory.hot_note_revision").fetchone()[0] == 2
+        assert conn.execute("SELECT count(*) FROM mcp_memory.memory_event").fetchone()[0] == 2
+        assert (
+            conn.execute(
+                "SELECT content->>'retrieval_manual' FROM "
+                "mcp_memory.hot_note_revision WHERE version=1"
+            ).fetchone()[0]
+            == "SELECT * FROM somewhere"
+        )
+
+
+async def test_real_postgres_allows_only_one_concurrent_first_writer(
+    memory_database: MemoryDatabase,
+) -> None:
+    import asyncio
+
+    repositories = [
+        await PostgresHotNoteRepository.connect(
+            memory_database.dsn(role=memory_database.role) + " options='-c search_path=mcp_memory'"
+        )
+        for _ in range(2)
+    ]
+    identity = ActorIdentity(
+        memory_database.tenant_id, memory_database.owner_id, memory_database.session_id, "member"
+    )
+
+    async def write(repository: PostgresHotNoteRepository, goal: str):
+        return await HotNoteUseCase(repository, PostgresTaskAccessRepository(repository)).update(
+            identity, memory_database.session_id, 0, HotNoteContent(goal=goal)
+        )
+
+    try:
+        results = await asyncio.gather(
+            write(repositories[0], "并行写入 A"),
+            write(repositories[1], "并行写入 B"),
+            return_exceptions=True,
+        )
+        assert len([item for item in results if not isinstance(item, Exception)]) == 1
+        conflict = next(item for item in results if isinstance(item, Exception))
+        from memory.application.hot_note.model import HotNoteConflict
+
+        assert isinstance(conflict, HotNoteConflict)
+        assert (conflict.expected_version, conflict.actual_version) == (0, 1)
+        current = await repositories[0].current(
+            memory_database.tenant_id, memory_database.session_id
+        )
+        assert current is not None and current.version == 1
+        assert (
+            len(
+                await repositories[0].history(memory_database.tenant_id, memory_database.session_id)
+            )
+            == 1
+        )
+    finally:
+        for repository in repositories:
+            await repository.close()

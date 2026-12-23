@@ -13,6 +13,11 @@ os.environ.setdefault("POSTGRES_USER", "postgres")
 os.environ.setdefault("POSTGRES_PASSWORD", "postgres")
 os.environ.setdefault("POSTGRES_TEST_DB", f"test_sextans_runtime_{os.getpid()}")
 
+import sys  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+sys.path.insert(0, str(Path(__file__).parents[2] / "mcp/memory/tests"))
+
 import django  # noqa: E402
 
 django.setup()

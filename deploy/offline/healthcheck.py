@@ -15,6 +15,7 @@ DEFAULT_SERVICES = [
     "knowledge",
     "formulation-rules",
     "experiment-templates",
+    "memory",
     "agent-runtime",
     "control-plane",
     "control-plane-celery-worker",

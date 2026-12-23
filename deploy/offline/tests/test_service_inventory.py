@@ -61,6 +61,7 @@ def test_default_running_services_include_celery_worker() -> None:
         "knowledge",
         "formulation-rules",
         "experiment-templates",
+        "memory",
         "knowledge-ingest",
         "control-plane",
         "control-plane-celery-worker",

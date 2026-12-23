@@ -1,0 +1,174 @@
+from __future__ import annotations
+
+import asyncio
+import socket
+from uuid import uuid4
+
+import uvicorn
+from langchain_core.messages import AIMessage
+from langgraph.checkpoint.memory import InMemorySaver
+from memory.config import Settings
+from memory.main import MemoryApplication
+from runtime_app.graph import ReActGraph
+from runtime_app.llm import ScriptedToolModel
+from runtime_app.mcp.client import McpServerConfig, McpToolClient, McpToolRegistry
+from runtime_app.runner import RunOrchestrator
+from runtime_app.skills.catalog import ToolCatalog
+from runtime_app.skills.prompt import AgentPromptBuilder
+from runtime_app.skills.registry import SkillRegistry
+from sextans_contracts import RuntimeMessage, RuntimeRunRequest, SSEEventType
+
+
+class FakeEventWriter:
+    def __init__(self) -> None:
+        self.events = []
+
+    async def emit(self, session_id, event_type, data) -> str:
+        self.events.append((str(session_id), event_type, data))
+        return str(len(self.events))
+
+
+async def test_second_native_tool_turn_reads_explicit_note_without_implicit_injection() -> None:
+    session_id = uuid4()
+    tenant_id = uuid4()
+    user_id = uuid4()
+    from memory_fakes import InMemoryHotNoteRepository, InMemoryTaskAccess
+
+    secret = "runtime-live-memory-test-secret-0123456789"
+    application = MemoryApplication(
+        Settings(
+            database_url="postgresql://unused:unused@localhost/unused",
+            internal_jwt_secret=secret,
+        ),
+        repository=InMemoryHotNoteRepository(),
+        access=InMemoryTaskAccess(tenant_id, session_id, user_id),
+    )
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    server = uvicorn.Server(uvicorn.Config(application.app, log_level="error"))
+    serving = asyncio.create_task(server.serve(sockets=[sock]))
+    while not server.started:
+        await asyncio.sleep(0.01)
+    port = server.servers[0].sockets[0].getsockname()[1]
+    client = McpToolClient(
+        McpServerConfig(
+            name="memory",
+            url=f"http://127.0.0.1:{port}/mcp",
+            scope="mcp:memory",
+            timeout_seconds=2,
+            max_retries=0,
+        ),
+        secret,
+    )
+    try:
+        discovered = await client.list_tools()
+        tools = await McpToolRegistry([client], ToolCatalog.default()).discover()
+        model = ScriptedToolModel(
+            turns=[
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "memory_hot_note_read",
+                            "args": {"session_id": str(session_id)},
+                            "id": "first-read",
+                        }
+                    ],
+                ),
+                AIMessage(content="第一轮结束"),
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "memory_hot_note_read",
+                            "args": {"session_id": str(session_id)},
+                            "id": "second-read",
+                        }
+                    ],
+                ),
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "memory_hot_note_update",
+                            "args": {
+                                "session_id": str(session_id),
+                                "expected_version": 0,
+                                "content": {
+                                    "goal": "验证低温配方",
+                                    "retrieval_manual": "SELECT template",
+                                },
+                            },
+                            "id": "update",
+                        }
+                    ],
+                ),
+                AIMessage(content="下一轮：使用目标 验证低温配方 与模板 SELECT template"),
+            ]
+        )
+        writer = FakeEventWriter()
+        graph = ReActGraph(
+            model,
+            tools=tools,
+            checkpointer=InMemorySaver(),
+            events=writer,
+        ).compile()
+        base = RuntimeRunRequest(
+            session_id=session_id,
+            tenant_id=tenant_id,
+            user_id=user_id,
+            message=RuntimeMessage(
+                id=uuid4(), seq=1, content=[{"type": "text", "text": "开始"}], request_id="one"
+            ),
+            request_id="one",
+            role="member",
+        )
+        await RunOrchestrator(graph, writer).run(base, "run-one")
+        snapshot = await graph.aget_state({"configurable": {"thread_id": str(session_id)}})
+        assert all(
+            "验证低温配方" not in str(message.content) for message in snapshot.values["messages"]
+        )
+        second = RuntimeRunRequest(
+            session_id=session_id,
+            tenant_id=tenant_id,
+            user_id=user_id,
+            message=RuntimeMessage(
+                id=uuid4(),
+                seq=2,
+                content=[{"type": "text", "text": "继续读取笔记"}],
+                request_id="two",
+            ),
+            request_id="two",
+            role="member",
+        )
+        await RunOrchestrator(graph, writer).run(second, "run-two")
+        updated = next(
+            data
+            for _, event_type, data in writer.events
+            if event_type == SSEEventType.MEMORY_HOT_NOTE_UPDATED
+        )
+        assert updated["version"] == 1
+        assert updated["note"]["content"]["goal"] == "验证低温配方"
+        assert updated["provenance"] == "agent_summary"
+        snapshot = await graph.aget_state({"configurable": {"thread_id": str(session_id)}})
+        assert (
+            snapshot.values["messages"][-1].content
+            == "下一轮：使用目标 验证低温配方 与模板 SELECT template"
+        )
+        assert {tool.name for tool in discovered} >= {
+            "memory_hot_note_read",
+            "memory_hot_note_update",
+        }
+    finally:
+        server.should_exit = True
+        await serving
+
+
+def test_basic_prompt_has_usage_but_no_agent_note_contents() -> None:
+    prompt = AgentPromptBuilder(SkillRegistry.default()).build(
+        {"session_id": str(uuid4()), "active_skills": []}
+    )
+    assert "memory_hot_note_read" in prompt
+    assert "系统不会自动读取、总结或注入热点" in prompt
+    assert "验证低温配方" not in prompt
+    assert "当前目标：" not in prompt
