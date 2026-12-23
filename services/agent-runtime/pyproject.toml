@@ -16,6 +16,8 @@ dependencies = [
     "sextans-llm-provider",
     "jsonschema>=4.26.0",
     "fastmcp>=4.2,<5",
+    "httpx>=0.28,<1",
+    "httpx>=0.28,<1",
     "pyyaml>=6,<7",
     "minio>=7.2,<8",
 ]

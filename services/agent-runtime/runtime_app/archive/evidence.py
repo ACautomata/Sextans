@@ -27,7 +27,11 @@ class DeterministicEvidence:
         ).hexdigest()
         versions_present = bool(
             report.get("implementation_version")
-            and (report.get("ruleset_version") or report.get("rules_version"))
+            and (
+                report.get("rule_set_version")
+                or report.get("ruleset_version")
+                or report.get("rules_version")
+            )
         )
         return {
             "complete_input": decision.get("args"),
@@ -35,8 +39,17 @@ class DeterministicEvidence:
             "canonical_input_sha256": expected_hash,
             "complete_report": report,
             "applicability": report.get("applicability") or report.get("scope"),
-            "ruleset_version": report.get("ruleset_version") or report.get("rules_version"),
+            "ruleset_version": (
+                report.get("rule_set_version")
+                or report.get("ruleset_version")
+                or report.get("rules_version")
+            ),
+            "rule_set_version": report.get("rule_set_version"),
             "implementation_version": report.get("implementation_version"),
-            "artifact_identity": artifact_identity,
+            "artifact_identity": report.get("artifact_id") or artifact_identity,
+            "artifact_payload_hash": report.get("artifact_payload_hash"),
+            "exploration_record_identity": (
+                artifact_identity if not report.get("artifact_id") else None
+            ),
             "reproducibility": "verifiable" if versions_present and input_hash else "not_declared",
         }

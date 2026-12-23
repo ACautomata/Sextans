@@ -15,7 +15,10 @@
         "session.status",
         "error",
         "run.completed",
-        "memory.hot_note.updated"
+        "memory.hot_note.updated",
+        "operation.started",
+        "operation.waiting",
+        "operation.completed"
       ],
       "title": "SSEEventType",
       "type": "string"

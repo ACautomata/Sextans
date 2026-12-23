@@ -626,3 +626,51 @@ async def test_start_run_records_inflight_run_before_returning_accepted() -> Non
     orchestrator.release.set()
     await asyncio.gather(*list(runtime._runs.tasks))
     assert store.removed == [(str(request.session_id), accepted.run_id)]
+
+
+async def test_unified_human_decision_resumes_gate_but_completion_does_not(monkeypatch) -> None:
+    application, orchestrator, events, _calls = build_application()
+    run_request = make_run_request()
+    run_request.session_kind = "research_task"
+    monkeypatch.setattr(
+        application,
+        "verify_token",
+        lambda *_args: {"tenant_id": str(run_request.tenant_id)},
+    )
+    await application.start_run(str(run_request.session_id), run_request)
+    await asyncio.gather(*list(application._runs.tasks))
+    snapshot = await orchestrator._graph.aget_state(orchestrator._config(run_request.session_id))
+    assert snapshot.interrupts
+    gated_request = run_request.model_copy(deep=True)
+    gated_request.message = None
+    gated_request.wakeups = [
+        {
+            "event_id": "completion-gated",
+            "operation_id": "op-gated",
+            "tool_call_id": "call-gated",
+            "tool_name": "compute_properties",
+            "correlation_id": "op-gated",
+            "status": "completed",
+            "output": {"ok": True},
+        }
+    ]
+    await application.start_run(str(run_request.session_id), gated_request)
+    await asyncio.gather(*list(application._runs.tasks))
+    snapshot = await orchestrator._graph.aget_state(orchestrator._config(run_request.session_id))
+    assert snapshot.interrupts
+
+    gated_request.wakeups = []
+    gated_request.resume = make_resume(
+        run_request, snapshot.interrupts[0].value["interrupt_id"]
+    )
+    gated_request.run_id = "human-resume-run"
+    accepted = await application.start_run(str(run_request.session_id), gated_request)
+    await asyncio.gather(*list(application._runs.tasks))
+    snapshot = await orchestrator._graph.aget_state(orchestrator._config(run_request.session_id))
+    assert not snapshot.interrupts
+    assert accepted.run_id == gated_request.run_id
+    assert any(
+        kind == SSEEventType.MESSAGE_COMPLETED
+        and data["content"][0]["text"] == "已完成"
+        for _session, kind, data in events.events
+    )

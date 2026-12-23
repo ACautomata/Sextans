@@ -8,7 +8,7 @@ export type HotNote = ApiSchemas["HotNoteEnvelope"];
 export type HotNoteRevision = ApiSchemas["HotNoteRevision"];
 export type User = ApiSchemas["User"];
 
-export type RunState = "idle" | "running" | "interrupted" | "archive_failed";
+export type RunState = "idle" | "running" | "interrupted" | "waiting" | "cancelled" | "archive_failed";
 
 export interface Session {
   id: string;
@@ -22,6 +22,7 @@ export interface Session {
   review_mode?: "auto" | "manual";
   run_state?: RunState;
   active_run_id?: string | null;
+  waiting_for?: Array<{ operation_id?: string }>;
   last_event_id?: string | null;
   depth: number;
   parent_session_id: string | null;
@@ -57,6 +58,7 @@ export type ArtifactType =
   | "experiment_plan";
 
 export type ArtifactStatus = "pending_review" | "approved" | "rejected";
+export type ArtifactValidationState = "verified" | "failed" | "indeterminate" | "unverified";
 export type ArtifactAction = "confirm" | "edit" | "reject";
 export type ExportFormat = "docx" | "pdf";
 
@@ -94,6 +96,8 @@ export interface Artifact {
   refs?: string[];
   revision?: number;
   supersedes_artifact_id?: string | null;
+  validation_state?: ArtifactValidationState;
+  validation_report?: Record<string, unknown> | null;
 }
 
 export interface HandoffDocument {
@@ -153,7 +157,10 @@ export type SSEEventType =
   | "session.status"
   | "error"
   | "run.completed"
-  | "memory.hot_note.updated";
+  | "memory.hot_note.updated"
+  | "operation.started"
+  | "operation.waiting"
+  | "operation.completed";
 
 export interface SSEEvent {
   schema_version: string;
@@ -437,9 +444,9 @@ export class ApiClient {
     return { blob: await response.blob(), filename };
   }
 
-  async sendMessage(sessionId: string, content: string): Promise<{ message: Message; run_id: string }> {
+  async sendMessage(sessionId: string, content: string, idempotencyKey = `message-${crypto.randomUUID()}`): Promise<{ message: Message; run_id: string }> {
     return this.request(`/api/sessions/${sessionId}/messages`, {
-      method: "POST",
+      method: "POST", headers: { "Idempotency-Key": idempotencyKey },
       body: JSON.stringify({ content }),
     });
   }

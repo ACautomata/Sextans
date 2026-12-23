@@ -8,6 +8,16 @@ from uuid import UUID
 from pydantic import BaseModel, Field
 
 from sextans_contracts.artifacts import ArtifactCard, ArtifactCreatedData, ArtifactType
+from sextans_contracts.events import (
+    EventActor,
+    EventEnvelope,
+    EventReceipt,
+    OperationAcceptedData,
+    OperationCompletedData,
+    OperationCompletionRequest,
+    OperationWaitingData,
+    OperationWakeup,
+)
 from sextans_contracts.formulation import (
     FindSimilarFormulationsInput,
     FindSimilarFormulationsOutput,
@@ -18,6 +28,7 @@ from sextans_contracts.formulation import (
     FormulationValidationReport,
     RuleSeverity,
     SimilarFormulationRecord,
+    ValidateAndPublishFormulationOutput,
     ValidateFormulationInput,
     ValidateFormulationOutput,
     ValidationFinding,
@@ -84,6 +95,7 @@ from sextans_contracts.properties import (
     ComputePropertiesOutput,
     ExcludedCandidate,
     MoleculeProperties,
+    PropertySource,
     RankCandidate,
     RankCandidatesInput,
     RankCandidatesOutput,
@@ -101,6 +113,13 @@ from sextans_contracts.templates import (
     RenderExperimentPlanOutput,
     TemplateParameter,
     TemplateSummary,
+)
+from sextans_contracts.validation import (
+    ArtifactValidationState,
+    ValidationIssue,
+    ValidationReport,
+    ValidationScope,
+    ValidationStatus,
 )
 from sextans_contracts.version import SCHEMA_VERSION
 
@@ -133,6 +152,9 @@ class SSEEventType(StrEnum):
     ERROR = "error"
     RUN_COMPLETED = "run.completed"
     MEMORY_HOT_NOTE_UPDATED = "memory.hot_note.updated"
+    OPERATION_STARTED = "operation.started"
+    OPERATION_WAITING = "operation.waiting"
+    OPERATION_COMPLETED = "operation.completed"
 
 
 class ReviewDecision(StrEnum):
@@ -163,6 +185,7 @@ class RunState(StrEnum):
     IDLE = "idle"
     RUNNING = "running"
     INTERRUPTED = "interrupted"
+    WAITING = "waiting"
     INITIALIZING_FAILED = "initializing_failed"
     ARCHIVE_FAILED = "archive_failed"
 
@@ -176,6 +199,7 @@ class RunStatus(StrEnum):
     COMPLETED = "completed"
     CANCELLED = "cancelled"
     ERROR = "error"
+    WAITING = "waiting"
 
 
 class ContentBlock(BaseModel):
@@ -204,7 +228,9 @@ class RuntimeRunRequest(BaseModel):
     user_id: UUID
     stage: Literal["molecule", "formulation", "material"] | None = None
     session_kind: Literal["research_task", "legacy_stage"] = "legacy_stage"
-    message: RuntimeMessage
+    message: RuntimeMessage | None = None
+    wakeups: list[OperationWakeup] = Field(default_factory=list)
+    resume: RuntimeResumeRequest | None = None
     request_id: str
     review_mode: ReviewMode = ReviewMode.AUTO
     active_skills: list[str] = Field(default_factory=list)
@@ -339,6 +365,11 @@ class SchemaExporter:
     def export() -> dict[str, dict[str, Any]]:
         return {
             "sse_event.schema.json": SSEEvent.model_json_schema(),
+            "event_envelope.schema.json": EventEnvelope.model_json_schema(),
+            "event_receipt.schema.json": EventReceipt.model_json_schema(),
+            "operation_accepted_data.schema.json": OperationAcceptedData.model_json_schema(),
+            "operation_completed_data.schema.json": OperationCompletedData.model_json_schema(),
+            "operation_waiting_data.schema.json": OperationWaitingData.model_json_schema(),
             "runtime_run_request.schema.json": RuntimeRunRequest.model_json_schema(),
             "runtime_resume_request.schema.json": RuntimeResumeRequest.model_json_schema(),
             "review_decision_data.schema.json": ReviewDecisionData.model_json_schema(),
@@ -433,6 +464,12 @@ __all__ = [
     "HotNoteUpdateOutput",
     "SCHEMA_VERSION",
     "SUPPORTED_PROPERTIES",
+    "ValidateAndPublishFormulationOutput",
+    "ArtifactValidationState",
+    "ValidationIssue",
+    "ValidationReport",
+    "ValidationScope",
+    "ValidationStatus",
     "ArtifactCard",
     "ArtifactCreatedData",
     "ArtifactType",
@@ -445,6 +482,7 @@ __all__ = [
     "RankCandidatesOutput",
     "RankCriteria",
     "RankedCandidate",
+    "PropertySource",
     "SkillActivationData",
     "MAX_HANDOFF_DEPTH",
     "STAGE_ORDER",
@@ -479,6 +517,14 @@ __all__ = [
     "CorpusRecord",
     "CorpusVisibility",
     "ErrorCode",
+    "EventActor",
+    "EventEnvelope",
+    "EventReceipt",
+    "OperationAcceptedData",
+    "OperationCompletedData",
+    "OperationCompletionRequest",
+    "OperationWaitingData",
+    "OperationWakeup",
     "ErrorEventData",
     "ErrorResponse",
     "EvidenceCard",

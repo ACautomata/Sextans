@@ -13,7 +13,7 @@ SESSION_KINDS = ("research_task", "legacy_stage")
 STATUSES = ("initializing", "initializing_failed", "active", "archived")
 MESSAGE_ROLES = ("user", "assistant", "tool", "system")
 MESSAGE_STATUSES = ("completed", "cancelled")
-RUN_STATES = ("idle", "running", "interrupted")
+RUN_STATES = ("idle", "running", "interrupted", "waiting", "cancelled", "archive_failed")
 REVIEW_MODES = ("auto", "manual")
 TOOL_CALL_STATUSES = ("pending", "success", "error", "timeout")
 TERMINAL_TOOL_CALL_STATUSES = ("success", "error", "timeout")
@@ -109,6 +109,7 @@ class Session:
     review_mode: str = "auto"
     run_state: str = "idle"
     active_run_id: str | None = None
+    waiting_for: list[dict] | None = None
     last_event_id: str | None = None
     read_only: bool = False
     run_claimed_at: datetime | None = None

@@ -6,6 +6,8 @@ import {
   queryLabel,
   reviewDecisionLabel,
   serviceLabel,
+  queryOutcomeLabel,
+  validationScopeText,
 } from "../domain";
 
 export interface EvidenceItem {
@@ -121,9 +123,14 @@ export interface QueryRecordProps {
   duration?: string;
   summary?: string;
   params?: unknown;
+  output?: unknown;
   evidence?: EvidenceItem[];
   table?: ResultTable;
   defaultOpen?: boolean;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 export function QueryRecord({
@@ -133,12 +140,15 @@ export function QueryRecord({
   duration,
   summary,
   params,
+  output,
   evidence,
   table,
   defaultOpen = false,
 }: QueryRecordProps) {
   const [open, setOpen] = useState(defaultOpen);
-  const hasBody = params !== undefined || (evidence && evidence.length > 0) || table;
+  const hasBody = params !== undefined || output !== undefined || (evidence && evidence.length > 0) || table;
+  const validation = isRecord(output) ? output.validation : undefined;
+  const outcome = queryOutcomeLabel(output);
   return (
     <article className="msg msg-query">
       <div className="query-card">
@@ -157,6 +167,13 @@ export function QueryRecord({
           <span className={`query-status ${status}`}>{QUERY_STATUS_LABELS[status]}</span>
           {duration && <span className="query-duration">{duration}</span>}
         </button>
+        {outcome && <div className="query-validation-outcome">{outcome}</div>}
+        {validationScopeText(validation) && (
+          <details className="query-validation-scope">
+            <summary>核验范围与依据</summary>
+            <pre>{validationScopeText(validation)}</pre>
+          </details>
+        )}
         {summary && <p className="query-summary">{summary}</p>}
         {open && hasBody && (
           <div className="query-body">

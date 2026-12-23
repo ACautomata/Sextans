@@ -17,6 +17,19 @@ class UserSerializer(serializers.Serializer):
     role = serializers.ChoiceField(choices=["admin", "member", "viewer"])
 
 
+class ResearchTaskEventRequestSerializer(serializers.Serializer):
+    schema_version = serializers.CharField()
+    event_id = serializers.CharField()
+    research_task_id = serializers.UUIDField()
+    actor = serializers.DictField()
+    sequence = serializers.IntegerField(required=False, min_value=1)
+    causal_id = serializers.CharField(required=False, allow_null=True)
+    correlation_id = serializers.CharField()
+    occurred_at = serializers.DateTimeField()
+    type = serializers.CharField()
+    payload = serializers.DictField()
+
+
 class SessionSerializer(serializers.Serializer):
     id = serializers.CharField()
     tenant_id = serializers.CharField()
@@ -32,7 +45,14 @@ class SessionSerializer(serializers.Serializer):
     )
     review_mode = serializers.ChoiceField(choices=["auto", "manual"])
     run_state = serializers.ChoiceField(
-        choices=["idle", "running", "interrupted", "archive_failed"]
+        choices=[
+            "idle",
+            "running",
+            "interrupted",
+            "waiting",
+            "cancelled",
+            "archive_failed",
+        ]
     )
     active_run_id = serializers.CharField(allow_null=True)
     last_event_id = serializers.CharField(allow_null=True)
@@ -80,6 +100,10 @@ class ArtifactSerializer(serializers.Serializer):
     payload = serializers.DictField()
     object_key = serializers.CharField(allow_null=True)
     status = serializers.ChoiceField(choices=["pending_review", "approved", "rejected"])
+    validation_state = serializers.ChoiceField(
+        choices=["verified", "failed", "indeterminate", "unverified"]
+    )
+    validation_report = serializers.DictField(allow_null=True)
     created_at = serializers.DateTimeField()
     updated_at = serializers.DateTimeField(allow_null=True)
     refs = serializers.ListField(child=serializers.CharField())

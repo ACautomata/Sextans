@@ -12,6 +12,10 @@ urlpatterns = [
     path("api/auth/logout", views.LogoutView.as_view()),
     path("api/auth/oidc/login", views.OidcLoginView.as_view()),
     path("api/auth/oidc/callback", views.OidcCallbackView.as_view()),
+    path(
+        "internal/research-tasks/<uuid:task_id>/events",
+        views.ResearchTaskEventView.as_view(),
+    ),
     path("api/sessions", views.SessionListCreateView.as_view()),
     path("api/sessions/lineage", views.SessionLineageView.as_view()),
     path("api/sessions/<uuid:session_id>", views.SessionDetailView.as_view()),

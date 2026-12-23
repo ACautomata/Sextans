@@ -87,8 +87,10 @@ export const QUERY_LABELS: Record<string, string> = {
   get_compound: "化合物详情",
   compute_properties: "分子物性计算",
   rank_candidates: "候选排序",
+  publish_ranked_candidates: "核验并发布分子",
   evaluate_molecule: "分子物性评估",
   validate_formulation: "配方规则校验",
+  validate_and_publish_formulation: "核验并发布配方",
   find_similar_formulations: "相似配方检索",
   check_formulation_constraints: "配方约束校验",
   list_templates: "模板列表",
@@ -417,6 +419,55 @@ export function handoffPayloadSummary(draft: HandoffDocument): string {
   const items = handoffPayloadItems(draft);
   if (items.length === 0) return "无结构化条目";
   return items.map((item) => item.label).join("、");
+}
+
+export function queryOutcomeLabel(output: unknown): string | undefined {
+  if (typeof output !== "object" || output === null) return undefined;
+  const envelope = output as {
+    ok?: boolean;
+    validation?: { status?: string };
+    error?: { code?: string; message?: string };
+  };
+  if (envelope.ok === false) {
+    if (envelope.error?.code === "DOMAIN_VALIDATION_FAILED") return "领域服务返回成功 · 领域核验未通过";
+    if (envelope.error?.code === "DOMAIN_INDETERMINATE") return "领域服务返回成功 · 无法判定";
+    if (envelope.error?.code === "FORBIDDEN" || envelope.error?.code === "UNAUTHENTICATED") {
+      return "权限拒绝";
+    }
+    if (envelope.error?.code === "INVALID_INPUT") return "输入格式错误";
+    return "传输或服务失败";
+  }
+  const status = envelope.validation?.status;
+  if (status === "passed") return "领域服务返回成功 · 领域核验通过";
+  if (status === "passed_with_warnings") return "领域服务返回成功 · 带警告通过";
+  if (status === "failed") return "领域服务返回成功 · 领域核验未通过";
+  if (status === "indeterminate") return "领域服务返回成功 · 无法判定";
+  return "领域服务返回成功 · 未核验";
+}
+
+export function validationScopeText(validation: unknown): string | undefined {
+  if (typeof validation !== "object" || validation === null) return undefined;
+  const report = validation as {
+    scope?: { covered?: unknown; limitations?: unknown };
+    rule_set_version?: unknown;
+    implementation_version?: unknown;
+    input_hash?: unknown;
+  };
+  const covered = Array.isArray(report.scope?.covered)
+    ? report.scope.covered.filter((item): item is string => typeof item === "string")
+    : [];
+  const limitations = Array.isArray(report.scope?.limitations)
+    ? report.scope.limitations.filter((item): item is string => typeof item === "string")
+    : [];
+  const versions = [report.rule_set_version, report.implementation_version]
+    .filter((item): item is string => typeof item === "string")
+    .join(" · ");
+  return [
+    covered.length ? `适用范围：${covered.join("、")}` : "适用范围：无已编码覆盖，不能视为通过",
+    ...limitations,
+    versions ? `规则/实现版本：${versions}` : undefined,
+    typeof report.input_hash === "string" ? `输入哈希：${report.input_hash}` : undefined,
+  ].filter((item): item is string => Boolean(item)).join("\n");
 }
 
 export function archiveStatusLabel(status: RawArchiveStatus): {

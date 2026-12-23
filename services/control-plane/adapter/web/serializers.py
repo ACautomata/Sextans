@@ -36,6 +36,7 @@ class ApiSerializer:
             "review_mode": session.review_mode,
             "run_state": session.run_state,
             "active_run_id": session.active_run_id,
+            "waiting_for": session.waiting_for or [],
             "last_event_id": session.last_event_id,
             "depth": session.depth,
             "parent_session_id": (
@@ -122,6 +123,8 @@ class ApiSerializer:
             "payload": artifact.payload,
             "object_key": artifact.object_key,
             "status": artifact.status,
+            "validation_state": artifact.validation_state,
+            "validation_report": artifact.validation_report,
             "created_at": artifact.created_at.isoformat(),
             "updated_at": artifact.updated_at.isoformat() if artifact.updated_at else None,
             "refs": artifact.refs or [],

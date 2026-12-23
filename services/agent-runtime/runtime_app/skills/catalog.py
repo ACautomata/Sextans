@@ -143,8 +143,41 @@ class ToolCatalog:
                     },
                 ),
                 ToolDefinition(
+                    name="publish_ranked_candidates",
+                    description="对同一分子候选输入核验并幂等发布正式产物",
+                    mcp_server="properties",
+                    args_schema={
+                        "type": "object",
+                        "properties": {
+                            "candidates": {"type": "array", "items": {"type": "object"}},
+                            "criteria": {"type": "object"},
+                        },
+                        "required": ["candidates", "criteria"],
+                        "additionalProperties": False,
+                    },
+                ),
+                ToolDefinition(
                     name="validate_formulation",
                     description="校验电解液配方的组分比例、工艺参数与约束规则",
+                    mcp_server="formulation",
+                    args_schema={
+                        "type": "object",
+                        "properties": {
+                            "components": {
+                                "type": "array",
+                                "items": {"type": "object"},
+                                "minItems": 1,
+                            },
+                            "process_params": {"type": "object"},
+                            "name": {"type": "string", "minLength": 1, "maxLength": 100},
+                        },
+                        "required": ["components"],
+                        "additionalProperties": False,
+                    },
+                ),
+                ToolDefinition(
+                    name="validate_and_publish_formulation",
+                    description="对同一配方输入核验并幂等发布正式候选",
                     mcp_server="formulation",
                     args_schema={
                         "type": "object",

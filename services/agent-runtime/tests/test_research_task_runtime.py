@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 from uuid import uuid4
 
+from domain_validation_support import DomainValidationTestReport
 from langchain_core.messages import AIMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from runtime_app.graph import ReActGraph
@@ -10,7 +11,14 @@ from runtime_app.llm import ScriptedToolModel
 from runtime_app.runner import RunOrchestrator
 from runtime_app.skills.catalog import ToolCatalog
 from runtime_app.skills.registry import SkillRegistry
-from sextans_contracts import RuntimeMessage, RuntimeRunRequest, SSEEventType
+from sextans_contracts import (
+    InterruptAction,
+    InterruptResponse,
+    RuntimeMessage,
+    RuntimeResumeRequest,
+    RuntimeRunRequest,
+    SSEEventType,
+)
 from testsupport.skill_artifact_fixtures import FakeEventWriter, tool_calls
 
 
@@ -124,60 +132,100 @@ async def test_research_task_publishes_a_revision_with_provenance_on_the_same_th
     class RevisingTool:
         def __init__(self) -> None:
             self.supersedes = None
+            self.artifact_id = None
 
         async def invoke(self, args: dict[str, Any], context) -> dict[str, Any]:
             revision = 2 if self.supersedes is not None else 1
-            return {
-                "ok": True,
-                "artifact_card": {
-                    "artifact_type": "formulation_candidates",
-                    "title": "配方修订",
-                    "summary": f"版本 {revision}",
-                    "payload": {"candidates": [{"formula_id": f"F{revision}"}]},
-                    "refs": [evidence_id],
-                    "supersedes_artifact_id": self.supersedes,
-                    "revision": revision,
-                },
+            card = {
+                "artifact_type": "formulation_candidates",
+                "title": "配方修订",
+                "summary": f"版本 {revision}",
+                "payload": {"candidates": [{"formula_id": f"F{revision}"}]},
+                "refs": [evidence_id],
+                "supersedes_artifact_id": self.supersedes,
+                "revision": revision,
             }
+            card = DomainValidationTestReport.bind(
+                card, self.artifact_id or uuid4(), "formulation_candidates"
+            )
+            self.artifact_id = card["artifact_id"]
+            return {"ok": True, "artifact_card": card}
 
     writer = FakeEventWriter()
     tool = RevisingTool()
     model = ScriptedToolModel(
         turns=[
             tool_calls.create(
-                "validate_formulation", {"components": [{"name": "EC"}]}, "original-1"
+                "validate_and_publish_formulation",
+                {"components": [{"name": "EC"}]},
+                "original-1",
             ),
             AIMessage(content="已完成初版配方"),
             tool_calls.create(
-                "validate_formulation", {"components": [{"name": "FEC"}]}, "revise-1"
+                "validate_and_publish_formulation",
+                {"components": [{"name": "FEC"}]},
+                "revise-1",
             ),
             AIMessage(content="已修订配方"),
         ]
     )
     graph = ReActGraph(
         model,
-        tools={"validate_formulation": tool},
+        tools={"validate_and_publish_formulation": tool},
         checkpointer=InMemorySaver(),
         skills=SkillRegistry.default(),
         catalog=ToolCatalog.default(),
         events=writer,
     ).compile()
     first = request().model_copy(update={"active_skills": ["formulation_rules"]})
-    await RunOrchestrator(graph, writer).run(first, "run-original")
+    orchestrator = RunOrchestrator(graph, writer)
+    await orchestrator.run(first, "run-original")
+    interrupt = next(
+        event[2] for event in writer.events if event[1] == SSEEventType.INTERRUPT_REQUESTED
+    )
+    await orchestrator.resume(
+        RuntimeResumeRequest(
+            session_id=first.session_id,
+            tenant_id=first.tenant_id,
+            user_id=first.user_id,
+            interrupt_id=interrupt["interrupt_id"],
+            idempotency_key="confirm-original",
+            response=InterruptResponse(action=InterruptAction.CONFIRM),
+            request_id="confirm-original",
+        ),
+        "run-original-confirmed",
+    )
     original = [event[2] for event in writer.events if event[1] == SSEEventType.ARTIFACT_CREATED][0]
     tool.supersedes = original["artifact_id"]
     followup = request(2, "增加闪点约束，修订配方").model_copy(
         update={"session_id": first.session_id, "active_skills": ["formulation_rules"]}
     )
 
-    await RunOrchestrator(graph, writer).run(followup, "run-revision")
+    await orchestrator.run(followup, "run-revision")
+    interrupt = next(
+        event[2]
+        for event in reversed(writer.events)
+        if event[1] == SSEEventType.INTERRUPT_REQUESTED
+    )
+    await orchestrator.resume(
+        RuntimeResumeRequest(
+            session_id=followup.session_id,
+            tenant_id=followup.tenant_id,
+            user_id=followup.user_id,
+            interrupt_id=interrupt["interrupt_id"],
+            idempotency_key="confirm-revision",
+            response=InterruptResponse(action=InterruptAction.CONFIRM),
+            request_id="confirm-revision",
+        ),
+        "run-revision-confirmed",
+    )
 
     created = [event[2] for event in writer.events if event[1] == SSEEventType.ARTIFACT_CREATED]
     assert len(created) == 2
     revised = created[1]
     assert revised["supersedes_artifact_id"] == original["artifact_id"]
-    assert revised["refs"] == [revised["artifact_id"], evidence_id]
-    assert revised["revision"] == 3
+    assert revised["refs"] == [evidence_id]
+    assert revised["revision"] == 2
     assert original["revision"] == 1
     snapshot = await graph.aget_state({"configurable": {"thread_id": str(first.session_id)}})
     assert snapshot.values["artifacts"] == [original["artifact_id"], revised["artifact_id"]]

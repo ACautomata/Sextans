@@ -20,7 +20,9 @@ from properties.application.properties.model import (
     InvalidSmiles,
     Molecule,
 )
+from properties.application.properties.publication import PublicationRepository
 from properties.application.properties.ranking import CandidateRanker
+from properties.application.properties.validation import MoleculeValidation
 
 
 class ComputeProperties:
@@ -45,9 +47,7 @@ class ComputeProperties:
                 molecule = Molecule.parse(item)
             except InvalidSmiles as exc:
                 invalid_count += 1
-                results.append(
-                    MoleculeProperties(smiles=item, valid=False, error=str(exc))
-                )
+                results.append(MoleculeProperties(smiles=item, valid=False, error=str(exc)))
                 continue
             valid_count += 1
             results.append(
@@ -74,6 +74,33 @@ class RankCandidates:
     def execute(
         self, candidates: list[RankCandidate], criteria: RankCriteria
     ) -> RankCandidatesOutput:
+        output = self._evaluate(candidates, criteria)
+        return output.model_copy(update={"artifact_card": None})
+
+    async def publish(
+        self,
+        repository: PublicationRepository,
+        tenant_id,
+        operation_id: str,
+        candidates: list[RankCandidate],
+        criteria: RankCriteria,
+    ) -> RankCandidatesOutput:
+        from sextans_common import Uuid7
+
+        artifact_id = Uuid7.new()
+        output = self._evaluate(candidates, criteria, artifact_id)
+        from properties.application.properties.publication import MoleculePublication
+
+        publication = await repository.publish(
+            tenant_id, MoleculePublication(operation_id, output.validation, output.artifact_card)
+        )
+        return output.model_copy(
+            update={"validation": publication.report, "artifact_card": publication.card}
+        )
+
+    def _evaluate(
+        self, candidates: list[RankCandidate], criteria: RankCriteria, artifact_id=None
+    ) -> RankCandidatesOutput:
         if not candidates:
             raise InvalidPropertyRequest("candidates 不能为空")
         if len(candidates) > 200:
@@ -89,13 +116,28 @@ class RankCandidates:
             if name not in SUPPORTED_PROPERTIES:
                 raise InvalidPropertyRequest(f"不支持的性质：{name}")
         outcome = CandidateRanker().rank(candidates, criteria)
+        validation = MoleculeValidation().build(
+            candidates, criteria, outcome.warnings, outcome.excluded
+        )
         summary = self._summary(outcome.ranked, outcome.excluded)
-        card = self._artifact_card(outcome.ranked, outcome.excluded, criteria, summary)
+        card = (
+            self._artifact_card(
+                outcome.ranked,
+                outcome.excluded,
+                criteria,
+                summary,
+                validation,
+                artifact_id,
+            )
+            if artifact_id is not None
+            else None
+        )
         return RankCandidatesOutput(
             ranked=outcome.ranked,
             excluded=outcome.excluded,
             criteria=criteria,
             artifact_card=card,
+            validation=validation,
             summary=summary,
         )
 
@@ -117,9 +159,9 @@ class RankCandidates:
         excluded: list[ExcludedCandidate],
         criteria: RankCriteria,
         summary: str,
-    ) -> ArtifactCard | None:
-        if not ranked:
-            return None
+        validation,
+        artifact_id,
+    ) -> ArtifactCard:
         payload = {
             "candidates": [
                 {
@@ -127,6 +169,10 @@ class RankCandidates:
                     "name": item.name,
                     "smiles": item.smiles,
                     "properties": item.properties,
+                    "property_sources": {
+                        key: value.model_dump(mode="json")
+                        for key, value in item.property_sources.items()
+                    },
                     "rank": item.rank,
                     "score": item.score,
                     "rationale": item.rationale,
@@ -136,9 +182,23 @@ class RankCandidates:
             "excluded": [item.model_dump(mode="json") for item in excluded],
             "criteria": criteria.model_dump(mode="json"),
         }
+
+        if ranked and validation.passed:
+            validation = validation.bind_artifact(artifact_id, payload)
+            return ArtifactCard(
+                artifact_type=ArtifactType.MOLECULE_CANDIDATES,
+                artifact_id=artifact_id,
+                validation=validation,
+                validation_state="verified",
+                title=f"候选分子（{len(ranked)} 个）",
+                summary=summary,
+                payload=payload,
+            )
         return ArtifactCard(
             artifact_type=ArtifactType.MOLECULE_CANDIDATES,
-            title=f"候选分子（{len(ranked)} 个）",
-            summary=summary,
-            payload=payload,
+            title=f"探索记录：{validation.status.value}",
+            summary="仅供修正，不是已核验候选；不能确认为正式候选",
+            payload=validation.input,
+            validation=validation,
+            validation_state=validation.artifact_state,
         )

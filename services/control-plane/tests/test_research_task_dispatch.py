@@ -1,0 +1,502 @@
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from unittest.mock import patch
+from uuid import uuid4
+
+import pytest
+from adapter.db.event_repository import DjangoEventRepository
+from adapter.db.repositories import DjangoSessionRepository
+from adapter.db.session.models import InboxReceipt, Message, Session, TaskEvent
+from application.events.model import EventInput
+from application.events.use_case import DispatchTaskEvents, ReceiveEvent
+from application.identity.model import User
+from application.session.use_case import SendMessage, StopRun
+from sextans_contracts import RuntimeRunRequest
+
+
+class RecordingRuntime:
+    def __init__(self) -> None:
+        self.requests: list[RuntimeRunRequest] = []
+
+    def start_run(self, request: RuntimeRunRequest) -> str:
+        self.requests.append(request)
+        return request.run_id or "run-missing"
+
+
+def make_task():
+    task_id = uuid4()
+    tenant_id = uuid4()
+    user_id = uuid4()
+    Session.objects.using("session").create(
+        id=task_id,
+        tenant_id=tenant_id,
+        user_id=user_id,
+        kind="research_task",
+        status="active",
+        created_at=datetime.now(UTC),
+        updated_at=datetime.now(UTC),
+    )
+    user = User(
+        id=user_id, tenant_id=tenant_id, username="member", display_name="Member", role="member"
+    )
+    return task_id, user
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_busy_research_task_accepts_input_without_starting_a_second_main_run() -> None:
+    task_id, user = make_task()
+    runtime = RecordingRuntime()
+    sessions = DjangoSessionRepository()
+    events = DjangoEventRepository()
+    send = SendMessage(sessions, runtime, events=events)
+
+    first, first_run = send.execute(user, task_id, "第一步", "request-1")
+    second, queued = send.execute(user, task_id, "同时补充约束", "request-2")
+
+    assert first_run == runtime.requests[0].run_id
+    assert len(runtime.requests) == 1
+    assert queued.startswith("queued-")
+    assert second.content[0]["text"] == "同时补充约束"
+    assert Session.objects.using("session").get(id=task_id).active_run_id == first_run
+    assert InboxReceipt.objects.using("session").get(event_id="user:request-2").status == "received"
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_completion_wakes_waiting_run_once_and_duplicate_input_has_one_message() -> None:
+    task_id, user = make_task()
+    runtime = RecordingRuntime()
+    repository = DjangoEventRepository()
+    dispatch = DispatchTaskEvents(repository, runtime)
+    receive = ReceiveEvent(repository)
+    SendMessage(DjangoSessionRepository(), runtime, events=repository).execute(
+        user, task_id, "开始", "user-1"
+    )
+    Session.objects.using("session").filter(id=task_id).update(
+        run_state="waiting", active_run_id=None, waiting_for=[{"operation_id": "op-1"}]
+    )
+    completed = EventInput(
+        research_task_id=task_id,
+        actor_kind="mcp",
+        actor_id="deterministic",
+        type="mcp.operation.completed",
+        correlation_id="op-1",
+        event_id="completion-1",
+        payload={
+            "operation_id": "op-1",
+            "tool_call_id": "call-1",
+            "tool_name": "compute_properties",
+            "output": {"ok": True, "value": 42},
+        },
+    )
+
+    receive.execute(completed)
+    dispatch.execute(task_id)
+    receive.execute(completed)
+    dispatch.execute(task_id)
+    SendMessage(DjangoSessionRepository(), runtime, events=repository).execute(
+        user, task_id, "开始", "user-1"
+    )
+
+    assert len(runtime.requests) == 2
+    wakeup = runtime.requests[-1]
+    assert wakeup.message is None
+    assert wakeup.wakeups[0].operation_id == "op-1"
+    assert Message.objects.using("session").filter(session_id=task_id, role="user").count() == 1
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_waiting_run_can_be_cancelled_and_late_completion_cannot_resume_it() -> None:
+    task_id, user = make_task()
+    runtime = RecordingRuntime()
+    runtime.cancels = []
+    runtime.cancel = lambda request: runtime.cancels.append(request) or False
+    events = DjangoEventRepository()
+    SendMessage(DjangoSessionRepository(), runtime, events=events).execute(
+        user, task_id, "开始", "cancel-user"
+    )
+    Session.objects.using("session").filter(id=task_id).update(
+        run_state="waiting",
+        active_run_id=None,
+        waiting_for=[{"operation_id": "cancelled-operation"}],
+    )
+
+    _session, cancelled = StopRun(DjangoSessionRepository(), runtime).execute(
+        user, task_id, "cancel-request"
+    )
+
+    assert cancelled is False
+    assert len(runtime.cancels) == 1
+    row = Session.objects.using("session").get(id=task_id)
+    assert row.run_state == "cancelled"
+    assert row.waiting_for == []
+    ReceiveEvent(events).execute(
+        EventInput(
+            research_task_id=task_id,
+            actor_kind="mcp",
+            actor_id="properties",
+            type="mcp.operation.completed",
+            correlation_id="cancelled-operation",
+            event_id="late-completion",
+            payload={
+                "operation_id": "cancelled-operation",
+                "tool_call_id": "cancelled-call",
+                "tool_name": "compute_properties",
+                "output": {"ok": True},
+            },
+        )
+    )
+    DispatchTaskEvents(events, runtime).execute(task_id)
+    assert len(runtime.requests) == 1
+    assert (
+        InboxReceipt.objects.using("session").get(event_id="late-completion").status == "received"
+    )
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_waiting_for_unrelated_result_stays_queued_when_user_input_wakes_run() -> None:
+    task_id, user = make_task()
+    runtime = RecordingRuntime()
+    events = DjangoEventRepository()
+    Session.objects.using("session").filter(id=task_id).update(
+        run_state="waiting",
+        waiting_for=[{"operation_id": "operation-1"}],
+    )
+    ReceiveEvent(events).execute(
+        EventInput(
+            research_task_id=task_id,
+            actor_kind="mcp",
+            actor_id="properties",
+            type="mcp.operation.completed",
+            correlation_id="operation-1",
+            event_id="op-1",
+            payload={
+                "operation_id": "operation-1",
+                "tool_call_id": "call-1",
+                "tool_name": "compute_properties",
+                "output": {"ok": True},
+            },
+        )
+    )
+    SendMessage(DjangoSessionRepository(), runtime, events=events).execute(
+        user, task_id, "补充约束", "queued-user"
+    )
+    ReceiveEvent(events).execute(
+        EventInput(
+            research_task_id=task_id,
+            actor_kind="mcp",
+            actor_id="properties",
+            type="mcp.operation.completed",
+            correlation_id="operation-2",
+            event_id="op-2",
+            payload={
+                "operation_id": "operation-2",
+                "tool_call_id": "call-2",
+                "tool_name": "compute_properties",
+                "output": {"ok": True},
+            },
+        )
+    )
+    DispatchTaskEvents(events, runtime).execute(task_id)
+    request = runtime.requests[-1]
+    assert [item.operation_id for item in request.wakeups] == ["operation-1"]
+    assert request.message.content[0].text == "补充约束"
+    assert InboxReceipt.objects.using("session").get(event_id="op-2").status == "received"
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_authenticated_mcp_event_is_durably_received_and_deduplicated(client) -> None:
+    task_id, _user = make_task()
+    Session.objects.using("session").filter(id=task_id).update(
+        run_state="waiting", waiting_for=[{"operation_id": "op-http"}]
+    )
+    from django.conf import settings
+    from sextans_common import InternalToken
+
+    token = InternalToken.issue(
+        secret=settings.INTERNAL_JWT_SECRET,
+        tenant_id="tenant",
+        user_id="mcp",
+        request_id="receipt",
+        scope="research_task:event",
+    )
+    event = {
+        "schema_version": "1.0",
+        "event_id": "http-completion",
+        "research_task_id": str(task_id),
+        "actor": {"kind": "mcp", "id": "properties"},
+        "correlation_id": "op-http",
+        "causal_id": "run-http",
+        "occurred_at": "2026-01-01T00:00:00Z",
+        "type": "mcp.operation.completed",
+        "payload": {
+            "operation_id": "op-http",
+            "tool_call_id": "call-http",
+            "tool_name": "compute_properties",
+            "output": {"ok": True},
+        },
+    }
+    import json
+
+    response = client.post(
+        f"/internal/research-tasks/{task_id}/events",
+        data=json.dumps(event),
+        content_type="application/json",
+        HTTP_AUTHORIZATION=f"Bearer {token}",
+    )
+    repeated = client.post(
+        f"/internal/research-tasks/{task_id}/events",
+        data=json.dumps(event),
+        content_type="application/json",
+        HTTP_AUTHORIZATION=f"Bearer {token}",
+    )
+    assert response.status_code == 202
+    assert response.json()["receipt"]["sequence"] == 1
+    assert repeated.json()["receipt"]["duplicate"] is True
+    assert repeated.json()["receipt"]["sequence"] == 1
+    unauthenticated = client.post(
+        f"/internal/research-tasks/{task_id}/events",
+        data=json.dumps(event),
+        content_type="application/json",
+    )
+    assert unauthenticated.status_code == 401
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_archive_failed_runtime_status_is_persisted_as_a_terminal_run() -> None:
+    from application.session.use_case import RecordSessionStatus
+    from sextans_contracts import RunState
+
+    task_id, user = make_task()
+    repository = DjangoSessionRepository()
+    RecordSessionStatus(repository).execute(
+        user.tenant_id, task_id, RunState.ARCHIVE_FAILED.value, run_id=None
+    )
+
+    session = Session.objects.using("session").get(id=task_id)
+    assert session.run_state == "archive_failed"
+    assert session.active_run_id is None
+    assert session.waiting_for == []
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_new_message_after_cancellation_starts_without_reviving_late_completion() -> None:
+    task_id, user = make_task()
+    runtime = RecordingRuntime()
+    events = DjangoEventRepository()
+    sessions = DjangoSessionRepository()
+    Session.objects.using("session").filter(id=task_id).update(
+        run_state="cancelled", active_run_id=None, waiting_for=[]
+    )
+    ReceiveEvent(events).execute(
+        EventInput(
+            research_task_id=task_id,
+            actor_kind="user",
+            actor_id=str(user.id),
+            type="run.cancel_requested",
+            correlation_id="cancel-1",
+            event_id="cancel-1",
+            payload={"run_id": "old-run"},
+        )
+    )
+
+    SendMessage(sessions, runtime, events=events).execute(
+        user, task_id, "取消后新的研究目标", "new-user"
+    )
+
+    assert len(runtime.requests) == 1
+    assert runtime.requests[0].message.content[0].text == "取消后新的研究目标"
+    assert InboxReceipt.objects.using("session").get(event_id="cancel-1").status == "processed"
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_wait_projection_atomically_releases_run_and_deduplicates() -> None:
+    from adapter.events.task_events import TaskEventProjection
+    from sextans_contracts import SSEEvent, SSEEventType
+
+    task_id, _user = make_task()
+    Session.objects.using("session").filter(id=task_id).update(
+        run_state="running", active_run_id="run-wait"
+    )
+    event = SSEEvent(
+        id="wait-event",
+        type=SSEEventType.OPERATION_WAITING,
+        session_id=str(task_id),
+        created_at=datetime.now(UTC),
+        data={
+            "run_id": "run-wait",
+            "tenant_id": str(_user.tenant_id),
+            "operation_ids": ["operation-wait"],
+        },
+    )
+    projection = TaskEventProjection()
+
+    projection.handle(event)
+    projection.handle(event)
+
+    task = Session.objects.using("session").get(id=task_id)
+    assert task.run_state == "waiting"
+    assert task.active_run_id is None
+    assert task.waiting_for == [{"operation_id": "operation-wait"}]
+    assert InboxReceipt.objects.using("session").filter(task_id=task_id).count() == 1
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_human_decision_uses_mailbox_and_operation_completion_cannot_open_gate() -> None:
+    from application.session.model import InterruptNotPending
+    from application.session.use_case import ResumeInterrupt
+    from sextans_contracts import InterruptAction
+
+    task_id, user = make_task()
+    runtime = RecordingRuntime()
+    sessions = DjangoSessionRepository()
+    events = DjangoEventRepository()
+    Session.objects.using("session").filter(id=task_id).update(
+        run_state="interrupted", active_run_id="gated-run"
+    )
+    ReceiveEvent(events).execute(
+        EventInput(
+            research_task_id=task_id,
+            actor_kind="mcp",
+            actor_id="properties",
+            type="mcp.operation.completed",
+            correlation_id="late-op",
+            event_id="gated-completion",
+            payload={"operation_id": "late-op", "tool_call_id": "call", "output": {"ok": True}},
+        )
+    )
+    DispatchTaskEvents(events, runtime).execute(task_id)
+    assert runtime.requests == []
+
+    run_id = ResumeInterrupt(sessions, runtime, events=events).execute(
+        user,
+        task_id,
+        "gate-1",
+        InterruptAction.CONFIRM.value,
+        None,
+        "human-1",
+        "request-human",
+    )
+
+    assert run_id == runtime.requests[0].run_id
+    assert runtime.requests[0].resume.interrupt_id == "gate-1"
+    assert runtime.requests[0].wakeups == []
+    late = InboxReceipt.objects.using("session").get(event_id="gated-completion")
+    assert late.status == "received"
+    with pytest.raises(InterruptNotPending):
+        ResumeInterrupt(sessions, runtime, events=events).execute(
+            user,
+            task_id,
+            "gate-1",
+            InterruptAction.CONFIRM.value,
+            None,
+            "human-2",
+            "request-human-2",
+        )
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_human_decision_outbox_recovers_same_run_after_transport_failure() -> None:
+    from application.session.use_case import ResumeInterrupt
+    from sextans_contracts import InterruptAction
+
+    task_id, user = make_task()
+    runtime = RecordingRuntime()
+    sessions = DjangoSessionRepository()
+    events = DjangoEventRepository()
+    Session.objects.using("session").filter(id=task_id).update(
+        run_state="interrupted", active_run_id="gated-run"
+    )
+    original_start = runtime.start_run
+    runtime.start_run = lambda request: (_ for _ in ()).throw(RuntimeError("transport down"))
+    with pytest.raises(RuntimeError, match="transport down"):
+        ResumeInterrupt(sessions, runtime, events=events).execute(
+            user, task_id, "gate-1", "confirm", None, "human-retry", "request-human"
+        )
+    task = Session.objects.using("session").get(id=task_id)
+    failed_run = task.active_run_id
+    assert failed_run is not None
+    assert events.outbox_for_run(failed_run).published_at is None
+    assert (
+        InboxReceipt.objects.using("session").get(event_id="interrupt:human-retry").status
+        == "processed"
+    )
+
+    runtime.start_run = original_start
+    replay = ResumeInterrupt(sessions, runtime, events=events).execute(
+        user,
+        task_id,
+        "gate-1",
+        InterruptAction.CONFIRM.value,
+        None,
+        "human-retry",
+        "request-retry",
+    )
+    assert replay == failed_run
+    assert len(runtime.requests) == 1
+    assert runtime.requests[0].resume.idempotency_key == "human-retry"
+    assert events.outbox_for_run(failed_run).published_at is not None
+
+
+@pytest.mark.django_db(transaction=True, databases=["default", "session"])
+def test_failed_wait_marker_rolls_back_event_state_and_outbox() -> None:
+    from adapter.events.task_events import TaskEventProjection
+    from sextans_contracts import SSEEvent, SSEEventType
+
+    task_id, user = make_task()
+    Session.objects.using("session").filter(id=task_id).update(
+        run_state="running", active_run_id="run-rollback"
+    )
+    event = SSEEvent(
+        id="wait-rollback",
+        type=SSEEventType.OPERATION_WAITING,
+        session_id=str(task_id),
+        created_at=datetime.now(UTC),
+        data={
+            "run_id": "run-rollback",
+            "tenant_id": str(user.tenant_id),
+            "operation_ids": ["operation-rollback"],
+        },
+    )
+    with (
+        patch(
+            "django.db.models.query.QuerySet.get_or_create",
+            side_effect=RuntimeError("outbox unavailable"),
+        ),
+        pytest.raises(RuntimeError, match="outbox unavailable"),
+    ):
+        TaskEventProjection().handle(event)
+    task = Session.objects.using("session").get(id=task_id)
+    assert task.run_state == "running"
+    assert task.active_run_id == "run-rollback"
+    assert task.waiting_for == []
+    assert not TaskEvent.objects.using("session").filter(event_id="wait-rollback").exists()
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_session_response_restores_authoritative_wait_without_redis_replay(client) -> None:
+    from adapter.db.identity.models import Tenant as TenantRow
+    from adapter.db.identity.models import User as UserRow
+    from django.contrib.auth.hashers import make_password
+
+    task_id, user = make_task()
+    Session.objects.using("session").filter(id=task_id).update(
+        run_state="waiting", waiting_for=[{"operation_id": "durable-operation"}]
+    )
+    TenantRow.objects.using("default").create(
+        id=user.tenant_id, name="Tenant", slug=f"tenant-{user.tenant_id}"
+    )
+    UserRow.objects.using("default").create(
+        id=user.id,
+        tenant_id=user.tenant_id,
+        username=user.username,
+        role=user.role,
+        password_hash=make_password("secret"),
+    )
+    session = client.session
+    session["user_id"] = str(user.id)
+    session.save()
+    response = client.get(f"/api/sessions/{task_id}")
+    assert response.status_code == 200
+    assert response.json()["session"]["run_state"] == "waiting"
+    assert response.json()["session"]["waiting_for"] == [{"operation_id": "durable-operation"}]

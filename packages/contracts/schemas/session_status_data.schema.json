@@ -5,6 +5,7 @@
         "idle",
         "running",
         "interrupted",
+        "waiting",
         "initializing_failed",
         "archive_failed"
       ],

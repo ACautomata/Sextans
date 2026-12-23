@@ -140,6 +140,7 @@ export function QueryRecordCard({ review }: { review: ReviewRecord }) {
       duration={formatDuration(review.durationMs)}
       summary={querySummaryFor(review.output)}
       params={review.input}
+      output={review.output}
       evidence={evidenceFor(review.output)}
       table={resultTableFor(review.output)}
     />

@@ -261,8 +261,17 @@ class McpTool:
     def timeout_seconds(self) -> float:
         return self._client.call_budget_seconds
 
+    @staticmethod
+    def _args(args: dict[str, Any], name: str, context: ToolContext) -> dict[str, Any]:
+        request_args = dict(args)
+        if name in {"validate_and_publish_formulation", "publish_ranked_candidates"}:
+            request_args["operation_id"] = f"{context.session_id}:{context.tool_call_id}"
+        return request_args
+
     async def invoke_observed(self, args: dict[str, Any], context: ToolContext) -> McpToolResult:
-        result = await self._client.call_tool_observed(self.name, args, context)
+        result = await self._client.call_tool_observed(
+            self.name, self._args(args, self.name, context), context
+        )
         return McpToolResult(result.payload, result.attempts)
 
     async def invoke(self, args: dict[str, Any], context: ToolContext) -> dict[str, Any]:

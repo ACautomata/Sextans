@@ -240,6 +240,10 @@ if not DEBUG and _INTERNAL_JWT_SECRET == "dev-internal-jwt-secret":
         "INTERNAL_JWT_SECRET must not use the dev default when DJANGO_DEBUG is false"
     )
 INTERNAL_JWT_SECRET = _INTERNAL_JWT_SECRET
+MCP_PROPERTIES_URL = os.environ.get("MCP_PROPERTIES_URL", "http://localhost:8003/mcp")
+MCP_PROPERTIES_SCOPE = os.environ.get("MCP_PROPERTIES_SCOPE", "mcp:properties")
+MCP_FORMULATION_URL = os.environ.get("MCP_FORMULATION_URL", "http://localhost:8005/mcp")
+MCP_FORMULATION_SCOPE = os.environ.get("MCP_FORMULATION_SCOPE", "mcp:formulation")
 REDIS_URL = os.environ.get("REDIS_URL", "redis://localhost:6379/0")
 # Celery (Redis broker) runs handoff/background tasks: audit retention purge and
 # periodic outbox flushing. Workers are started with `celery -A config worker`.
@@ -251,6 +255,14 @@ CELERY_BEAT_SCHEDULE = {
     "purge-audit-logs-daily": {
         "task": "adapter.tasks.purge_audit_logs",
         "schedule": 86400.0,
+    },
+    "relay-task-events-periodic": {
+        "task": "adapter.tasks.relay_task_events_once",
+        "schedule": 1.0,
+    },
+    "dispatch-research-task-events-periodic": {
+        "task": "adapter.tasks.dispatch_research_task_events_once",
+        "schedule": 1.0,
     },
     "relay-outbox-periodic": {
         "task": "adapter.tasks.relay_outbox_once",

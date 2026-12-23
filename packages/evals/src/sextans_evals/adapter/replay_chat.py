@@ -148,9 +148,18 @@ class ReplayChatProvider:
                 "candidates": copy.deepcopy(BASE_CANDIDATES),
                 "criteria": {"weights": {"homo_ev": -1.0}},
             },
+            "publish_ranked_candidates": {
+                "candidates": copy.deepcopy(BASE_CANDIDATES),
+                "criteria": {"weights": {"homo_ev": -1.0}},
+            },
             "search_knowledge": {"query": "成膜添加剂", "top_k": 5},
             "fetch_passage": {"passage_id": self._previous_passage_id(messages)},
             "validate_formulation": {
+                "components": copy.deepcopy(BASE_COMPONENTS),
+                "process_params": {"temperature_c": 45, "water_content_ppm": 12},
+                "name": "候选配方A",
+            },
+            "validate_and_publish_formulation": {
                 "components": copy.deepcopy(BASE_COMPONENTS),
                 "process_params": {"temperature_c": 45, "water_content_ppm": 12},
                 "name": "候选配方A",

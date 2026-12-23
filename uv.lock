@@ -1927,6 +1927,7 @@ source = { editable = "services/agent-runtime" }
 dependencies = [
     { name = "fastapi" },
     { name = "fastmcp" },
+    { name = "httpx" },
     { name = "jsonschema" },
     { name = "langchain-core" },
     { name = "langgraph" },
@@ -1946,6 +1947,7 @@ dependencies = [
 requires-dist = [
     { name = "fastapi", specifier = ">=0.115,<1" },
     { name = "fastmcp", specifier = ">=4.2,<5" },
+    { name = "httpx", specifier = ">=0.28,<1" },
     { name = "jsonschema", specifier = ">=4.26.0" },
     { name = "langchain-core", specifier = ">=0.3,<2" },
     { name = "langgraph", specifier = ">=0.4,<2" },
@@ -2198,7 +2200,9 @@ name = "sextans-mcp-molecule-properties"
 version = "0.1.0"
 source = { editable = "services/mcp/molecule-properties" }
 dependencies = [
+    { name = "alembic" },
     { name = "fastmcp" },
+    { name = "psycopg", extra = ["binary", "pool"] },
     { name = "sextans-common" },
     { name = "sextans-contracts" },
     { name = "uvicorn" },
@@ -2206,7 +2210,9 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
+    { name = "alembic", specifier = ">=1.14,<2" },
     { name = "fastmcp", specifier = ">=4.2,<5" },
+    { name = "psycopg", extras = ["binary", "pool"], specifier = ">=3.2,<4" },
     { name = "sextans-common", editable = "packages/common" },
     { name = "sextans-contracts", editable = "packages/contracts" },
     { name = "uvicorn", specifier = ">=0.34,<1" },

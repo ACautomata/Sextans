@@ -47,10 +47,12 @@ def test_settings_read_properties_and_skills_configuration() -> None:
     assert settings.skills_dir == "/etc/sextans/skills"
 
 
-def test_molecule_demo_script_calls_rank_candidates() -> None:
+def test_molecule_demo_script_validates_before_confirmed_publication() -> None:
     turns = DemoScript.molecule_turns()
     call = turns[0].tool_calls[0]
     assert call["name"] == "rank_candidates"
+    assert turns[1].tool_calls[0]["name"] == "publish_ranked_candidates"
+    assert turns[1].tool_calls[0]["args"] == call["args"]
     assert len(call["args"]["candidates"]) >= 2
     assert "homo_ev" in call["args"]["criteria"]["weights"]
     assert turns[-1].content
@@ -70,7 +72,14 @@ async def test_graph_rank_candidates_through_real_properties_mcp_emits_artifact(
     from runtime_app.llm import ScriptedToolModel
     from runtime_app.mcp.client import McpServerConfig, McpTool, McpToolClient
     from runtime_app.runner import RunOrchestrator
-    from sextans_contracts import RuntimeMessage, RuntimeRunRequest, SSEEventType
+    from sextans_contracts import (
+        InterruptAction,
+        InterruptResponse,
+        RuntimeMessage,
+        RuntimeResumeRequest,
+        RuntimeRunRequest,
+        SSEEventType,
+    )
 
     class EventWriter:
         def __init__(self) -> None:
@@ -115,7 +124,7 @@ async def test_graph_rank_candidates_through_real_properties_mcp_emits_artifact(
                     content="",
                     tool_calls=[
                         {
-                            "name": "rank_candidates",
+                            "name": "publish_ranked_candidates",
                             "args": {
                                 "candidates": [
                                     {
@@ -144,7 +153,9 @@ async def test_graph_rank_candidates_through_real_properties_mcp_emits_artifact(
         writer = EventWriter()
         graph = ReActGraph(
             model,
-            tools={"rank_candidates": McpTool(client, "rank_candidates")},
+            tools={
+                "publish_ranked_candidates": McpTool(client, "publish_ranked_candidates")
+            },
             checkpointer=InMemorySaver(),
             events=writer,
         ).compile()
@@ -159,7 +170,26 @@ async def test_graph_rank_candidates_through_real_properties_mcp_emits_artifact(
             request_id="req-e2e",
             active_skills=["molecule_screening"],
         )
-        await RunOrchestrator(graph, writer).run(request, "run-e2e")
+        orchestrator = RunOrchestrator(graph, writer)
+        await orchestrator.run(request, "run-e2e")
+        assert not [event for event in writer.events if event[1] == SSEEventType.ARTIFACT_CREATED]
+        interrupt = next(
+            event[2]
+            for event in writer.events
+            if event[1] == SSEEventType.INTERRUPT_REQUESTED
+        )
+        await orchestrator.resume(
+            RuntimeResumeRequest(
+                session_id=request.session_id,
+                tenant_id=request.tenant_id,
+                user_id=request.user_id,
+                interrupt_id=interrupt["interrupt_id"],
+                idempotency_key="confirm-molecule-publication",
+                response=InterruptResponse(action=InterruptAction.CONFIRM),
+                request_id="req-confirm-molecule-publication",
+            ),
+            "run-e2e-confirmed",
+        )
     finally:
         server.should_exit = True
         await task
@@ -168,8 +198,9 @@ async def test_graph_rank_candidates_through_real_properties_mcp_emits_artifact(
     assert len(created) == 1
     data = created[0][2]
     assert data["artifact_type"] == "molecule_candidates"
-    assert data["refs"] == [data["artifact_id"]]
+    assert data["refs"] == []
     assert len(data["payload"]["candidates"]) == 2
+    assert data["validation"]["artifact_id"] == data["artifact_id"]
     assert data["payload"]["candidates"][0]["rationale"]
     completed = next(
         event for event in writer.events if event[1] == SSEEventType.TOOL_CALL_COMPLETED
@@ -215,7 +246,11 @@ async def test_unavailable_properties_service_reports_unavailable_instead_of_fab
     from runtime_app.graph import ReActGraph
     from runtime_app.llm import ScriptedToolModel
     from runtime_app.runner import RunOrchestrator
-    from sextans_contracts import RuntimeMessage, RuntimeRunRequest, SSEEventType
+    from sextans_contracts import (
+        RuntimeMessage,
+        RuntimeRunRequest,
+        SSEEventType,
+    )
 
     class Writer:
         def __init__(self) -> None:

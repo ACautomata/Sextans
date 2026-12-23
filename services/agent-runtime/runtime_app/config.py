@@ -20,6 +20,8 @@ class Settings:
     review_call_rate_limit: int = 30
     review_call_rate_window_seconds: int = 60
     fake_llm_script: str = ""
+    control_plane_url: str = "http://localhost:8000"
+    async_demo_delay_seconds: float = 0.05
     run_timeout_seconds: float = 300.0
     mcp_compound_url: str = "http://localhost:8002/mcp"
     mcp_compound_scope: str = "mcp:compound"
@@ -83,6 +85,8 @@ class Settings:
             review_call_rate_limit=int(env.get("REVIEW_CALL_RATE_LIMIT", "30")),
             review_call_rate_window_seconds=int(env.get("REVIEW_CALL_RATE_WINDOW_SECONDS", "60")),
             fake_llm_script=env.get("FAKE_LLM_SCRIPT", ""),
+            control_plane_url=env.get("CONTROL_PLANE_URL", "http://localhost:8000"),
+            async_demo_delay_seconds=float(env.get("ASYNC_DEMO_DELAY_SECONDS", "0.05")),
             run_timeout_seconds=float(env.get("RUN_TIMEOUT_SECONDS", "300")),
             mcp_compound_url=env.get("MCP_COMPOUND_URL", "http://localhost:8002/mcp"),
             mcp_compound_scope=env.get("MCP_COMPOUND_SCOPE", "mcp:compound"),

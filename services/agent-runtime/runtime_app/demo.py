@@ -9,6 +9,7 @@ ToolFn = Callable[[dict[str, Any]], Any]
 
 DEMO_SCRIPTS = (
     "review_demo",
+    "async_demo",
     "compound_demo",
     "molecule_demo",
     "knowledge_demo",
@@ -22,6 +23,7 @@ class DemoScript:
 
     TURN_BUILDERS = {
         "review_demo": "review_turns",
+        "async_demo": "async_turns",
         "compound_demo": "compound_turns",
         "molecule_demo": "molecule_turns",
         "knowledge_demo": "knowledge_turns",
@@ -42,6 +44,22 @@ class DemoScript:
         if script == "review_demo":
             return {"compute_properties": cls.compute_properties}
         return {}
+
+    @staticmethod
+    def async_turns() -> list[AIMessage]:
+        return [
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "compute_properties",
+                        "args": {"smiles": ["CCO"]},
+                        "id": "call-async-demo",
+                    }
+                ],
+            ),
+            AIMessage(content="确定性异步核验已完成，计算结果为 42。"),
+        ]
 
     @staticmethod
     def compute_properties(args: dict[str, Any]) -> dict[str, Any]:
@@ -85,6 +103,38 @@ class DemoScript:
                             },
                         },
                         "id": "call-molecule-demo",
+                    }
+                ],
+            ),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "publish_ranked_candidates",
+                        "args": {
+                            "candidates": [
+                                {
+                                    "molecule_id": "M-001",
+                                    "name": "1,3-丙烷磺酸内酯",
+                                    "smiles": "O=S1(=O)CCCO1",
+                                },
+                                {
+                                    "molecule_id": "M-002",
+                                    "name": "碳酸乙烯酯",
+                                    "smiles": "C1COC(=O)O1",
+                                },
+                                {
+                                    "molecule_id": "M-003",
+                                    "name": "氟代碳酸乙烯酯",
+                                    "smiles": "O=C1OCC(F)O1",
+                                },
+                            ],
+                            "criteria": {
+                                "weights": {"homo_ev": -1.0, "lumo_ev": 1.0, "logp": -0.5},
+                                "top_k": 3,
+                            },
+                        },
+                        "id": "call-molecule-publish",
                     }
                 ],
             ),
@@ -134,6 +184,28 @@ class DemoScript:
                             "name": "高镍三元电解液候选配方 A",
                         },
                         "id": "call-formulation-validate",
+                    }
+                ],
+            ),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "validate_and_publish_formulation",
+                        "args": {
+                            "components": [
+                                {"name": "碳酸乙烯酯", "role": "solvent", "ratio": 0.30},
+                                {"name": "碳酸甲乙酯", "role": "solvent", "ratio": 0.45},
+                                {"name": "氟代碳酸乙烯酯", "role": "additive", "ratio": 0.05},
+                                {"name": "六氟磷酸锂", "role": "lithium_salt", "ratio": 0.20},
+                            ],
+                            "process_params": {
+                                "temperature_c": 45,
+                                "water_content_ppm": 12,
+                            },
+                            "name": "高镍三元电解液候选配方 A",
+                        },
+                        "id": "call-formulation-publish",
                     }
                 ],
             ),

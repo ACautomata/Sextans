@@ -5,12 +5,15 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from sextans_common import Uuid7
 from sextans_contracts import (
     SCHEMA_VERSION,
     ArtifactCard,
     ArtifactType,
     MCPErrorCode,
     MCPErrorEnvelope,
+    ValidationReport,
+    ValidationScope,
 )
 
 ToolFn = Callable[[dict[str, Any]], Any]
@@ -231,6 +234,12 @@ class ReplayCompoundLibrary:
         }
 
     def rank_candidates(self, args: dict[str, Any]) -> dict[str, Any]:
+        return self._rank(args, publish=False)
+
+    def publish_ranked_candidates(self, args: dict[str, Any]) -> dict[str, Any]:
+        return self._rank(args, publish=True)
+
+    def _rank(self, args: dict[str, Any], *, publish: bool) -> dict[str, Any]:
         candidates = args.get("candidates")
         criteria = args.get("criteria")
         if not isinstance(candidates, list) or not candidates:
@@ -284,36 +293,78 @@ class ReplayCompoundLibrary:
             if ranked
             else "没有满足条件的候选分子"
         )
+        proposal = {"candidates": candidates, "criteria": criteria}
+        report = ValidationReport(
+            validation_id=str(Uuid7.new()),
+            domain="molecule_candidates",
+            status="passed" if ranked else "failed",
+            scope=ValidationScope(
+                domain="离线分子候选排序重放",
+                covered=["重放物性值", "已编码范围与加权排序"],
+                limitations=["仅重放固定夹具，不证明可合成、绝对安全或实验成功"],
+                required_inputs=["candidates", "criteria.weights"],
+            ),
+            input=proposal,
+            input_hash=ValidationReport.canonical_hash(proposal),
+            rule_set_version="replay-molecule-rules-v1",
+            implementation_version="replay-property-fixtures-v1",
+            violations=[
+                {
+                    "code": "hard_constraint_failed",
+                    "kind": "violation",
+                    "message": item["reason"],
+                    "input_ref": f"candidates[{index}]",
+                }
+                for index, item in enumerate(excluded)
+            ],
+        )
         artifact_card = None
-        if ranked:
-            payload = {
-                "candidates": [
-                    {
-                        "molecule_id": item["molecule_id"],
-                        "name": item["name"],
-                        "smiles": item["smiles"],
-                        "properties": item["properties"],
-                        "rank": item["rank"],
-                        "score": item["score"],
-                        "rationale": item["rationale"],
-                    }
-                    for item in ranked
-                ],
-                "excluded": excluded,
-                "criteria": criteria,
-            }
-            artifact_card = ArtifactCard(
-                artifact_type=ArtifactType.MOLECULE_CANDIDATES,
-                title=f"候选分子（{len(ranked)} 个）",
-                summary=summary,
-                payload=payload,
-            ).model_dump(mode="json")
+        if publish:
+            if ranked:
+                payload = {
+                    "candidates": [
+                        {
+                            "molecule_id": item["molecule_id"],
+                            "name": item["name"],
+                            "smiles": item["smiles"],
+                            "properties": item["properties"],
+                            "rank": item["rank"],
+                            "score": item["score"],
+                            "rationale": item["rationale"],
+                        }
+                        for item in ranked
+                    ],
+                    "excluded": excluded,
+                    "criteria": criteria,
+                }
+                artifact_id = Uuid7.new()
+                report = report.bind_artifact(artifact_id, payload)
+                artifact_card = ArtifactCard(
+                    artifact_type=ArtifactType.MOLECULE_CANDIDATES,
+                    artifact_id=artifact_id,
+                    title=f"候选分子（{len(ranked)} 个）",
+                    summary=summary,
+                    payload=payload,
+                    validation=report,
+                    validation_state="verified",
+                ).model_dump(mode="json")
+            else:
+                artifact_card = ArtifactCard(
+                    artifact_type=ArtifactType.MOLECULE_CANDIDATES,
+                    title="探索记录：未通过",
+                    summary="仅供修正，不是已核验候选",
+                    payload=proposal,
+                    validation=report,
+                    validation_state="failed",
+                ).model_dump(mode="json")
         return {
             "schema_version": SCHEMA_VERSION,
             "ok": True,
+            "operation_id": args.get("operation_id"),
             "ranked": ranked,
             "excluded": excluded,
             "criteria": criteria,
+            "validation": report.model_dump(mode="json"),
             "artifact_card": artifact_card,
             "summary": summary,
         }
@@ -376,6 +427,12 @@ class ReplayFormulationRules:
         return cls(ReplayFixtureLoader.load(path))
 
     def validate_formulation(self, args: dict[str, Any]) -> dict[str, Any]:
+        return self._validate(args, publish=False)
+
+    def validate_and_publish_formulation(self, args: dict[str, Any]) -> dict[str, Any]:
+        return self._validate(args, publish=True)
+
+    def _validate(self, args: dict[str, Any], *, publish: bool) -> dict[str, Any]:
         components = args.get("components")
         if not isinstance(components, list) or not components:
             return MCPErrorEnvelope.failure(MCPErrorCode.INVALID_INPUT, "components 不能为空")
@@ -393,25 +450,81 @@ class ReplayFormulationRules:
             "warnings": warnings,
             "findings": findings,
         }
-        artifact_card = None
-        if report["passed"]:
-            payload = {
-                "candidates": [
-                    {
-                        "name": name,
-                        "components": components,
-                        "process_params": process_params,
-                        "validation_report": report,
-                        "rationale": "通过全部硬约束校验",
-                    }
-                ]
+        proposal = {"components": components, "process_params": process_params, "name": name}
+        violations = [
+            {
+                "code": "hard_constraint_failed",
+                "kind": "violation",
+                "message": item["message"],
+                "input_ref": "components" if item["category"] != "safety" else "process_params",
+                "rule_key": item["rule_key"],
             }
-            artifact_card = ArtifactCard(
-                artifact_type=ArtifactType.FORMULATION_CANDIDATES,
-                title=f"候选配方：{name}",
-                summary=f"规则校验通过（{len(findings)} 条规则，{warnings} 条提示）",
-                payload=payload,
-            ).model_dump(mode="json")
+            for item in findings
+            if not item["passed"] and item["severity"] == "error"
+        ]
+        status = "failed" if violations else ("passed_with_warnings" if warnings else "passed")
+        validation = ValidationReport(
+            validation_id=str(Uuid7.new()),
+            domain="formulation_candidates",
+            status=status,
+            scope=ValidationScope(
+                domain="离线配方规则重放",
+                covered=[item["rule_key"] for item in findings],
+                limitations=["仅通过当前编码规则，不证明可合成、绝对安全或实验成功"],
+                required_inputs=["components.name", "components.ratio"],
+            ),
+            input=proposal,
+            input_hash=ValidationReport.canonical_hash(proposal),
+            rule_set_version="replay-formulation-rules-v1",
+            implementation_version="replay-formulation-evaluator-v1",
+            findings=findings,
+            violations=violations,
+            warnings=[
+                {
+                    "code": "advisory_rule_failed",
+                    "kind": "warning",
+                    "message": item["message"],
+                    "input_ref": "components",
+                    "rule_key": item["rule_key"],
+                }
+                for item in findings
+                if not item["passed"] and item["severity"] == "warning"
+            ],
+        )
+        artifact_card = None
+        if publish:
+            if report["passed"]:
+                payload = {
+                    "candidates": [
+                        {
+                            "name": name,
+                            "components": components,
+                            "process_params": process_params,
+                            "validation_report": report,
+                            "rationale": "通过全部硬约束校验",
+                        }
+                    ]
+                }
+                artifact_id = Uuid7.new()
+                validation = validation.bind_artifact(artifact_id, payload)
+                artifact_card = ArtifactCard(
+                    artifact_type=ArtifactType.FORMULATION_CANDIDATES,
+                    artifact_id=artifact_id,
+                    title=f"候选配方：{name}",
+                    summary=f"规则校验通过（{len(findings)} 条规则，{warnings} 条提示）",
+                    payload=payload,
+                    validation=validation,
+                    validation_state="verified",
+                ).model_dump(mode="json")
+            else:
+                artifact_card = ArtifactCard(
+                    artifact_type=ArtifactType.FORMULATION_CANDIDATES,
+                    title="探索记录：未通过",
+                    summary="仅供修正，不是已核验候选",
+                    payload=proposal,
+                    validation=validation,
+                    validation_state="failed",
+                ).model_dump(mode="json")
         summary = (
             f"配方规则校验通过，共检查 {len(findings)} 条规则"
             if report["passed"]
@@ -420,8 +533,10 @@ class ReplayFormulationRules:
         return {
             "schema_version": SCHEMA_VERSION,
             "ok": True,
+            "operation_id": args.get("operation_id"),
             "passed": report["passed"],
             "report": report,
+            "validation": validation.model_dump(mode="json"),
             "artifact_card": artifact_card,
             "summary": summary,
         }
@@ -827,7 +942,9 @@ class ReplayToolSet:
             "get_compound": self._compounds.get_compound,
             "compute_properties": self._compounds.compute_properties,
             "rank_candidates": self._compounds.rank_candidates,
+            "publish_ranked_candidates": self._compounds.publish_ranked_candidates,
             "validate_formulation": self._formulations.validate_formulation,
+            "validate_and_publish_formulation": self._formulations.validate_and_publish_formulation,
             "find_similar_formulations": self._formulations.find_similar_formulations,
             "list_templates": self._templates.list_templates,
             "render_experiment_plan": self._templates.render_experiment_plan,

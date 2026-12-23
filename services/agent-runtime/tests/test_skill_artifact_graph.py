@@ -150,6 +150,11 @@ async def test_graph_publishes_artifact_card_and_emits_artifact_created_event() 
         },
         "refs": [],
     }
+    from domain_validation_support import DomainValidationTestReport
+
+    card = DomainValidationTestReport.bind(
+        card, "0190f000-0000-7000-8000-0000000000d1", "molecule_candidates"
+    )
     payload = {
         "ok": True,
         "schema_version": "1",
@@ -199,7 +204,7 @@ async def test_graph_publishes_artifact_card_and_emits_artifact_created_event() 
     assert data["tool_call_id"] == "call-rank"
     artifact_id = data["artifact_id"]
     assert artifact_id
-    assert data["refs"] == [artifact_id]
+    assert data["refs"] == []
     assert data["payload"]["candidates"][0]["molecule_id"] == "M-002"
     assert data["schema_version"] == "1"
 
@@ -207,7 +212,7 @@ async def test_graph_publishes_artifact_card_and_emits_artifact_created_event() 
     assert snapshot.values["artifacts"] == [artifact_id]
     tool_message = snapshot.values["messages"][2]
     tool_payload = json.loads(tool_message.content)
-    assert tool_payload["artifact_card"]["refs"] == [artifact_id]
+    assert tool_payload["artifact_card"]["refs"] == []
     assert tool_payload["artifact_card"]["artifact_id"] == artifact_id
 
     types = [e[1] for e in writer.events]
@@ -259,13 +264,9 @@ async def test_activated_skills_persist_across_followup_messages() -> None:
     await orchestrator.run(followup, "run-2")
 
     assert calls == [args]
-    reviews = [
-        data for _sid, kind, data in writer.events if kind == SSEEventType.REVIEW_DECIDED
-    ]
+    reviews = [data for _sid, kind, data in writer.events if kind == SSEEventType.REVIEW_DECIDED]
     assert [review["decision"] for review in reviews] == ["allow"]
-    snapshot = await graph.aget_state(
-        {"configurable": {"thread_id": str(request.session_id)}}
-    )
+    snapshot = await graph.aget_state({"configurable": {"thread_id": str(request.session_id)}})
     assert snapshot.values["active_skills"] == [
         "molecule_screening",
         "formulation_rules",
@@ -293,9 +294,7 @@ async def test_deactivating_all_skills_persists_empty_selection() -> None:
     request = make_request([])
 
     await orchestrator.run(request, "run-1")
-    snapshot = await graph.aget_state(
-        {"configurable": {"thread_id": str(request.session_id)}}
-    )
+    snapshot = await graph.aget_state({"configurable": {"thread_id": str(request.session_id)}})
     assert snapshot.values["active_skills"] == []
 
     followup = request.model_copy(
@@ -308,9 +307,7 @@ async def test_deactivating_all_skills_persists_empty_selection() -> None:
     )
     await orchestrator.run(followup, "run-2")
 
-    snapshot = await graph.aget_state(
-        {"configurable": {"thread_id": str(request.session_id)}}
-    )
+    snapshot = await graph.aget_state({"configurable": {"thread_id": str(request.session_id)}})
     assert snapshot.values["active_skills"] == []
 
 
@@ -342,3 +339,49 @@ async def test_agent_prompt_discloses_available_skills_and_active_instructions()
     assert "规则校验结果必须来自配方规则库" not in prompt
     assert "activate_skill" in prompt
     assert "deactivate_skill" in prompt
+
+
+def test_exploratory_failure_keeps_original_report_as_unconfirmable_record() -> None:
+    from runtime_app.artifacts import ArtifactPublisher
+
+    report = {
+        "validation_id": "0190f000-0000-7000-8000-0000000000e1",
+        "domain": "formulation_candidates",
+        "status": "failed",
+        "passed": False,
+        "scope": {"domain": "配方", "covered": ["ratio.sum"], "limitations": ["仅当前规则"]},
+        "input": {"components": [{"name": "禁用组分", "ratio": 1.0}]},
+        "input_hash": "sha256:" + "a" * 64,
+        "rule_set_version": "rules-v1",
+        "implementation_version": "impl-v1",
+        "violations": [
+            {
+                "code": "hard_constraint_failed",
+                "kind": "violation",
+                "message": "禁用组分",
+                "input_ref": "components[0]",
+                "details": {},
+            }
+        ],
+    }
+    card = {
+        "artifact_type": "formulation_candidates",
+        "title": "探索记录：未通过",
+        "summary": "仅供修正，不是已核验候选",
+        "payload": report["input"],
+        "refs": ["evidence-1"],
+        "artifact_id": None,
+        "validation": report,
+        "validation_state": "failed",
+    }
+    published = ArtifactPublisher().publish(
+        {"ok": True, "validation": report, "artifact_card": card},
+        tenant_id="tenant-1",
+        tool_call_id="call-failed",
+    )
+    assert published.event is not None
+    assert published.event.validation_state == "failed"
+    assert published.event.artifact_id == published.payload["artifact_card"]["artifact_id"]
+    assert published.event.payload == report["input"]
+    assert published.event.refs == ["evidence-1"]
+    assert published.payload["validation"] == report

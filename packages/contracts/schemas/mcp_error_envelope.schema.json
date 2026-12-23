@@ -37,7 +37,11 @@
         "UPSTREAM_UNAVAILABLE",
         "RATE_LIMITED",
         "VERSION_CONFLICT",
-        "PERMISSION_DENIED"
+        "PERMISSION_DENIED",
+        "UNAUTHENTICATED",
+        "FORBIDDEN",
+        "DOMAIN_VALIDATION_FAILED",
+        "DOMAIN_INDETERMINATE"
       ],
       "title": "MCPErrorCode",
       "type": "string"

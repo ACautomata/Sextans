@@ -38,6 +38,10 @@ def test_error_code_enum_is_the_fixed_mcp_set() -> None:
         "RATE_LIMITED",
         "VERSION_CONFLICT",
         "PERMISSION_DENIED",
+        "UNAUTHENTICATED",
+        "FORBIDDEN",
+        "DOMAIN_VALIDATION_FAILED",
+        "DOMAIN_INDETERMINATE",
     ]
 
 
@@ -92,6 +96,9 @@ def test_artifact_card_envelope_and_types() -> None:
         "refs",
         "supersedes_artifact_id",
         "revision",
+        "artifact_id",
+        "validation",
+        "validation_state",
     }
     assert dumped["artifact_type"] == "molecule_candidates"
     assert ArtifactCreatedData(
