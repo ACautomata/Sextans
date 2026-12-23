@@ -256,6 +256,14 @@ CELERY_BEAT_SCHEDULE = {
         "task": "adapter.tasks.purge_audit_logs",
         "schedule": 86400.0,
     },
+    "relay-task-events-periodic": {
+        "task": "adapter.tasks.relay_task_events_once",
+        "schedule": 1.0,
+    },
+    "dispatch-research-task-events-periodic": {
+        "task": "adapter.tasks.dispatch_research_task_events_once",
+        "schedule": 1.0,
+    },
     "relay-outbox-periodic": {
         "task": "adapter.tasks.relay_outbox_once",
         "schedule": 60.0,

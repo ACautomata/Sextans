@@ -31,6 +31,22 @@ function fakeApi(overrides: Partial<ApiClient> = {}): ApiClient {
 }
 
 describe("Workspace research task and historical sessions", () => {
+  it("restores durable waits even when no SSE events are available for replay", async () => {
+    const waiting: Session = {
+      ...task,
+      run_state: "waiting",
+      waiting_for: [{ operation_id: "operation-after-expiry" }],
+    };
+    const api = fakeApi({
+      listSessions: vi.fn().mockResolvedValue([waiting]),
+      getSession: vi.fn().mockResolvedValue(waiting),
+    });
+    render(<Workspace api={api} user={user} onLogout={vi.fn()} />);
+    await screen.findByRole("heading", { name: "低阻抗电解液研发" });
+    expect(screen.getByText("等待异步操作完成；您可以继续输入，结果到达后会自动恢复。")).toBeVisible();
+    expect(api.openEventStream).toHaveBeenCalled();
+  });
+
   it("creates a stage-free task without a stage switch or handoff entry", async () => {
     const api = fakeApi();
     render(<Workspace api={api} user={user} onLogout={vi.fn()} />);

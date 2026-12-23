@@ -54,6 +54,8 @@ export interface StreamState {
   pendingInterrupt: PendingInterrupt | null;
   lastResolvedInterrupt: ResolvedInterrupt | null;
   runState: RunState;
+  waitingOperationIds: string[];
+  processedOperationIds?: string[];
 }
 
 export const emptyStreamState: StreamState = {
@@ -66,15 +68,14 @@ export const emptyStreamState: StreamState = {
   pendingInterrupt: null,
   lastResolvedInterrupt: null,
   runState: "idle",
+  waitingOperationIds: [],
 };
 
 function applySessionStatus(state: StreamState, data: Record<string, unknown>): StreamState {
   const status = data.status;
   if (
-    status === "idle" ||
-    status === "running" ||
-    status === "interrupted" ||
-    status === "archive_failed"
+    status === "idle" || status === "running" || status === "interrupted" ||
+    status === "waiting" || status === "cancelled" || status === "archive_failed"
   ) {
     return { ...state, runState: status };
   }
@@ -254,10 +255,43 @@ export function applyStreamEvent(state: StreamState, event: SSEEvent): StreamSta
         error: null,
       };
     }
+    case "operation.started": {
+      const data = event.data;
+      const review = {
+        toolCallId: String(data.tool_call_id), toolName: String(data.tool_name),
+        mcpServer: "mcp", input: {}, decision: "allow" as const,
+        reason: "操作已提交，等待完成", rule: "async_operation", reviewMode: "auto" as const,
+        status: "running" as const, output: { operation_id: data.operation_id },
+      };
+      return { ...state, reviews: upsertReview(state.reviews, review) };
+    }
+    case "operation.waiting": {
+      const ids = Array.isArray(event.data.operation_ids) ? event.data.operation_ids.filter((item): item is string => typeof item === "string") : [];
+      return { ...state, runState: "waiting", waitingOperationIds: ids };
+    }
+    case "operation.completed": {
+      const data = event.data;
+      const operationId = String(data.operation_id ?? "");
+      if (state.processedOperationIds?.includes(operationId)) return state;
+      const failed = data.status !== "completed";
+      const next = {
+        toolCallId: String(data.tool_call_id), toolName: String(data.tool_name),
+        mcpServer: "mcp", input: {}, decision: "allow" as const,
+        reason: failed ? "操作失败" : "操作已完成，正在恢复助手", rule: "async_operation",
+        reviewMode: "auto" as const, status: failed ? "error" as const : "success" as const,
+        output: data.output, error: data.error ?? undefined,
+      };
+      const waitingOperationIds = state.waitingOperationIds.filter((id) => id !== operationId);
+      return {
+        ...state, reviews: upsertReview(state.reviews, next), waitingOperationIds,
+        processedOperationIds: [...(state.processedOperationIds ?? []), operationId],
+        runState: state.pendingInterrupt ? "interrupted" : "running",
+      };
+    }
     case "session.status":
       return applySessionStatus(state, event.data);
     case "run.completed":
-      return { ...state, runState: "idle" };
+      return { ...state, runState: event.data.status === "waiting" ? "waiting" : "idle" };
     case "review.decided":
       return applyReviewDecided(state, event.data as unknown as ReviewDecisionData);
     case "tool_call.started":

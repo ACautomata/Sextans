@@ -36,6 +36,7 @@ class ApiSerializer:
             "review_mode": session.review_mode,
             "run_state": session.run_state,
             "active_run_id": session.active_run_id,
+            "waiting_for": session.waiting_for or [],
             "last_event_id": session.last_event_id,
             "depth": session.depth,
             "parent_session_id": (

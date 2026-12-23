@@ -47,6 +47,7 @@ from sextans_contracts import (
 from adapter.db.artifact_repository import DjangoArtifactRepository
 from adapter.db.repositories import DjangoAuditRepository, DjangoSessionRepository
 from adapter.domain.mcp_validation import McpValidationAuthorizer
+from adapter.events.task_events import TaskEventProjection
 
 logger = logging.getLogger(__name__)
 
@@ -172,12 +173,20 @@ class EventConsumer:
             ),
         )
         self._streams = EventStreamRegistry(self._redis, self._group)
+        self._task_events = TaskEventProjection()
 
     @property
     def redis_client(self) -> Any:
         return self._redis
 
     def handle_event(self, event: SSEEvent, entry_id: str | None = None) -> None:
+        if event.type in {
+            SSEEventType.OPERATION_STARTED,
+            SSEEventType.OPERATION_WAITING,
+            SSEEventType.OPERATION_COMPLETED,
+        }:
+            self._task_events.handle(event)
+            return
         if event.type == SSEEventType.MESSAGE_COMPLETED:
             self._handle_message_completed(event, entry_id)
             return

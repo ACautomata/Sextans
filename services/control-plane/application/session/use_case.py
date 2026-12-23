@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime, timedelta
+from typing import Any
 from uuid import UUID
 
 from sextans_common import Uuid7
@@ -137,10 +138,12 @@ class SendMessage:
         *,
         max_message_length: int = DEFAULT_MAX_MESSAGE_CONTENT_LENGTH,
         run_lease_seconds: int = DEFAULT_RUN_LEASE_SECONDS,
+        events: Any | None = None,
     ) -> None:
         self._sessions = sessions
         self._runtime = runtime
         self._audit = audit
+        self._events = events
         self._access = SessionAccessGuard(sessions, audit)
         self._max_message_length = max_message_length
         self._run_lease_seconds = run_lease_seconds
@@ -157,11 +160,53 @@ class SendMessage:
         session.require_writable()
         blocks = Message.normalize_content(content, max_text_length=self._max_message_length)
         now = datetime.now(UTC)
+        if session.kind == "research_task" and self._events is not None:
+            message = self._sessions.append_message(
+                tenant_id=session.tenant_id,
+                session_id=session.id,
+                role="user",
+                content=blocks,
+                now=now,
+                event_id=f"user:{request_id}",
+            )
+            from application.events.model import EventInput
+            from application.events.use_case import DispatchTaskEvents, ReceiveEvent
+
+            received = ReceiveEvent(self._events).execute(
+                EventInput(
+                    research_task_id=session.id,
+                    actor_kind="user",
+                    actor_id=str(user.id),
+                    type="user.message.received",
+                    correlation_id=request_id,
+                    event_id=f"user:{request_id}",
+                    causal_id=request_id,
+                    payload={
+                        "message_id": str(message.id),
+                        "message_seq": message.seq,
+                        "content": blocks,
+                    },
+                )
+            )
+            if received.duplicate:
+                return message, f"queued-{request_id}"
+            if self._audit is not None:
+                self._audit.record(
+                    tenant_id=user.tenant_id,
+                    actor_id=user.id,
+                    action=AuditAction.MESSAGE_SENT,
+                    resource_type="session",
+                    resource_id=session.id,
+                    detail={"message_id": str(message.id), "seq": message.seq},
+                )
+            result = DispatchTaskEvents(self._events, self._runtime).execute(session.id)
+            return message, result.run_id or f"queued-{request_id}"
         allocated_run_id = str(Uuid7.new())
         self._sessions.claim_run(
             session.tenant_id,
             session.id,
             now,
+            from_states=("idle", "cancelled"),
             stale_before=now - timedelta(seconds=self._run_lease_seconds),
             run_id=allocated_run_id,
         )
@@ -298,14 +343,10 @@ class RecordSessionStatus:
             return session
         now = datetime.now(UTC)
         if run_state == "initializing_failed":
-            return self._sessions.set_status(
-                tenant_id, session_id, "initializing_failed", now
-            )
+            return self._sessions.set_status(tenant_id, session_id, "initializing_failed", now)
         if session is not None and session.status == "initializing":
             self._sessions.set_status(tenant_id, session_id, "active", now)
-        return self._sessions.set_run_state(
-            tenant_id, session_id, run_state, now, run_id
-        )
+        return self._sessions.set_run_state(tenant_id, session_id, run_state, now, run_id)
 
     @staticmethod
     def _matches_active_run(session: Session, run_id: str | None) -> bool:
@@ -375,10 +416,12 @@ class ResumeInterrupt:
         sessions: SessionRepository,
         runtime: AgentRuntimeGateway,
         audit: AuditSink | None = None,
+        events: Any | None = None,
     ) -> None:
         self._sessions = sessions
         self._runtime = runtime
         self._audit = audit
+        self._events = events
         self._access = SessionAccessGuard(sessions, audit)
 
     def execute(
@@ -404,9 +447,58 @@ class ResumeInterrupt:
             raise InvalidSessionInput("edit requires args")
         if args is not None and not isinstance(args, dict):
             raise InvalidSessionInput("args must be an object")
-        existing = self._sessions.find_resume(
-            session.tenant_id, session.id, idempotency_key
-        )
+        existing = self._sessions.find_resume(session.tenant_id, session.id, idempotency_key)
+        if session.kind == "research_task" and self._events is not None:
+            from application.events.model import EventInput
+            from application.events.use_case import DispatchTaskEvents
+
+            event_type = (
+                "interrupt.rejected"
+                if interrupt_action == InterruptAction.REJECT
+                else "interrupt.confirmed"
+            )
+            response = InterruptResponse(action=interrupt_action, args=args)
+            receipt = self._events.accept_interrupt(
+                self._sessions,
+                event=EventInput(
+                    research_task_id=session.id,
+                    actor_kind="user",
+                    actor_id=str(user.id),
+                    type=event_type,
+                    correlation_id=interrupt_id,
+                    event_id=f"interrupt:{idempotency_key}",
+                    causal_id=session.active_run_id,
+                    payload={
+                        "interrupt_id": interrupt_id,
+                        "idempotency_key": idempotency_key,
+                        "response": response.model_dump(mode="json"),
+                    },
+                ),
+                tenant_id=session.tenant_id,
+                user_id=user.id,
+                interrupt_id=interrupt_id,
+                idempotency_key=idempotency_key,
+                now=datetime.now(UTC),
+            )
+            if self._audit is not None and existing is None:
+                self._audit.record(
+                    tenant_id=user.tenant_id,
+                    actor_id=user.id,
+                    action=AuditAction.REVIEW_DECIDED,
+                    outcome=(
+                        AuditOutcome.DENIED
+                        if interrupt_action == InterruptAction.REJECT
+                        else AuditOutcome.SUCCESS
+                    ),
+                    resource_type="session",
+                    resource_id=session.id,
+                    detail={"interrupt_id": interrupt_id, "action": interrupt_action.value},
+                )
+            result = DispatchTaskEvents(self._events, self._runtime).execute(
+                session.id, receipt.run_id
+            )
+            return result.run_id or receipt.run_id
+        existing = self._sessions.find_resume(session.tenant_id, session.id, idempotency_key)
         if existing is not None:
             return existing.run_id
         previous_run_id = session.active_run_id
@@ -430,9 +522,7 @@ class ResumeInterrupt:
                 run_id=allocated_run_id,
             )
         except SessionBusy as exc:
-            existing = self._sessions.find_resume(
-                session.tenant_id, session.id, idempotency_key
-            )
+            existing = self._sessions.find_resume(session.tenant_id, session.id, idempotency_key)
             if existing is not None:
                 return existing.run_id
             raise InterruptNotPending(interrupt_id) from exc
@@ -451,9 +541,7 @@ class ResumeInterrupt:
             run_id=run_id,
             now=datetime.now(UTC),
         )
-        self._sessions.set_active_run(
-            session.tenant_id, session.id, run_id, datetime.now(UTC)
-        )
+        self._sessions.set_active_run(session.tenant_id, session.id, run_id, datetime.now(UTC))
         if self._audit is not None:
             self._audit.record(
                 tenant_id=user.tenant_id,
@@ -479,18 +567,37 @@ class StopRun:
         sessions: SessionRepository,
         runtime: AgentRuntimeGateway,
         audit: AuditSink | None = None,
+        events: Any | None = None,
     ) -> None:
         self._sessions = sessions
         self._runtime = runtime
         self._audit = audit
+        self._events = events
         self._access = SessionAccessGuard(sessions, audit)
 
     def execute(self, user: User, session_id: UUID, request_id: str) -> tuple[Session, bool]:
         session = self._access.load(user, session_id)
         self._access.require_write(user, session)
         session.require_writable()
-        if session.run_state not in ("running", "interrupted"):
+        if session.run_state not in ("running", "interrupted", "waiting", "cancelled"):
             return session, False
+        now = datetime.now(UTC)
+        if session.kind == "research_task" and self._events is not None:
+            from application.events.model import EventInput
+            from application.events.use_case import ReceiveEvent
+
+            ReceiveEvent(self._events).execute(
+                EventInput(
+                    research_task_id=session.id,
+                    actor_kind="user",
+                    actor_id=str(user.id),
+                    type="run.cancel_requested",
+                    correlation_id=request_id,
+                    event_id=f"cancel:{request_id}",
+                    causal_id=session.active_run_id,
+                    payload={"run_id": session.active_run_id},
+                )
+            )
         request = RuntimeCancelRequest(
             session_id=session.id,
             tenant_id=session.tenant_id,
@@ -499,11 +606,10 @@ class StopRun:
             request_id=request_id,
         )
         cancelled = self._runtime.cancel(request)
-        now = datetime.now(UTC)
         if not cancelled:
-            # The runtime may have restarted and lost its in-process run; release
-            # the durable state so the session is not stuck busy forever.
-            released = self._sessions.release_run(session.tenant_id, session.id, now)
+            # A waiting run has no in-flight task. Both it and a lost runtime lease
+            # become cancelled, never idle with an obsolete pending wakeup.
+            released = self._sessions.set_run_state(session.tenant_id, session.id, "cancelled", now)
             return released, False
         if self._audit is not None:
             self._audit.record(

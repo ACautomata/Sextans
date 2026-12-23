@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from uuid import UUID
 
+import jwt
 from application.archive.use_case import ReadRawArchive
 from application.artifact.export import (
     DownloadArtifactExport,
@@ -13,6 +14,8 @@ from application.artifact.export import (
 from application.artifact.use_case import DecideArtifact, ListArtifacts
 from application.audit.model import AUDIT_OUTCOMES, AuditAction, AuditQuery
 from application.audit.use_case import ListAuditLogs
+from application.events.model import EventInput
+from application.events.use_case import ReceiveEvent
 from application.handoff.use_case import (
     ConfirmHandoff,
     CreateHandoffDraft,
@@ -53,10 +56,12 @@ from rest_framework import status
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
-from sextans_contracts import ErrorCode
+from sextans_common import InternalToken
+from sextans_contracts import ErrorCode, EventEnvelope
 
 from adapter.db.archive.repository import DjangoRawArchiveRepository
 from adapter.db.artifact_repository import DjangoArtifactRepository
+from adapter.db.event_repository import DjangoEventRepository
 from adapter.db.handoff_repository import (
     DjangoHandoffRepository,
     DjangoOutboxRepository,
@@ -105,6 +110,7 @@ from adapter.web.schemas import (
     RawArchiveAnomaliesEnvelopeSerializer,
     RawArchiveRecordEnvelopeSerializer,
     RawArchiveRecordsEnvelopeSerializer,
+    ResearchTaskEventRequestSerializer,
     ReviewModeRequestSerializer,
     RunIdEnvelopeSerializer,
     SendMessageRequestSerializer,
@@ -298,6 +304,69 @@ class OidcCallbackView(APIView):
         return HttpResponseRedirect(config.post_login_redirect)
 
 
+class ResearchTaskEventView(APIView):
+    """Authenticated MCP facts enter durable storage before any wake is scheduled."""
+
+    anonymous_allowed = True
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    @extend_schema(request=ResearchTaskEventRequestSerializer, responses={202: None})
+    def post(self, request, task_id: UUID):
+        authorization = request.headers.get("Authorization", "")
+        if not authorization.startswith("Bearer "):
+            return ApiErrorResponse.build(ErrorCode.UNAUTHENTICATED, "missing token", 401, request)
+        try:
+            InternalToken.verify(
+                authorization.removeprefix("Bearer ").strip(),
+                secret=settings.INTERNAL_JWT_SECRET,
+                required_scope="research_task:event",
+            )
+        except jwt.InvalidTokenError:
+            return ApiErrorResponse.build(ErrorCode.UNAUTHENTICATED, "invalid token", 401, request)
+        serializer = ResearchTaskEventRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = dict(serializer.validated_data)
+        data.pop("sequence", None)
+        try:
+            event = EventEnvelope.model_validate({**data, "sequence": 1})
+        except ValueError:
+            return ApiErrorResponse.build(
+                ErrorCode.INVALID_INPUT, "invalid event envelope", 400, request
+            )
+        if event.research_task_id != task_id or event.type not in {
+            "mcp.operation.completed",
+            "mcp.operation.failed",
+        }:
+            return ApiErrorResponse.build(
+                ErrorCode.INVALID_INPUT, "event does not match this research task", 400, request
+            )
+        received = ReceiveEvent(DjangoEventRepository()).execute(
+            EventInput(
+                research_task_id=event.research_task_id,
+                actor_kind=event.actor.kind,
+                actor_id=event.actor.id,
+                type=event.type,
+                correlation_id=event.correlation_id,
+                causal_id=event.causal_id,
+                occurred_at=event.occurred_at,
+                event_id=event.event_id,
+                payload=event.payload,
+            )
+        )
+        return Response(
+            {
+                "receipt": {
+                    "event_id": received.event.event_id,
+                    "research_task_id": str(received.event.research_task_id),
+                    "sequence": received.event.sequence,
+                    "duplicate": received.duplicate,
+                },
+            },
+            status=status.HTTP_202_ACCEPTED,
+        )
+
+
 class SessionListCreateView(APIView):
     permission_classes = [IsAuthenticated]
 
@@ -454,8 +523,14 @@ class MessageListCreateView(APIView):
             audit=RequestAudit.recorder_of(request),
             max_message_length=settings.MAX_MESSAGE_CONTENT_LENGTH,
             run_lease_seconds=settings.SESSION_RUN_LEASE_SECONDS,
+            events=DjangoEventRepository(),
         )
-        message, run_id = use_case.execute(request.user, session_id, content, request.request_id)
+        message, run_id = use_case.execute(
+            request.user,
+            session_id,
+            content,
+            request.headers.get("Idempotency-Key") or request.request_id,
+        )
         return Response(
             {"message": ApiSerializer.message(message), "run_id": run_id},
             status=status.HTTP_202_ACCEPTED,
@@ -497,6 +572,7 @@ class InterruptResumeView(APIView):
             DjangoSessionRepository(),
             HttpAgentRuntimeGateway(),
             audit=RequestAudit.recorder_of(request),
+            events=DjangoEventRepository(),
         )
         run_id = use_case.execute(
             request.user,
@@ -519,6 +595,7 @@ class SessionStopView(APIView):
             DjangoSessionRepository(),
             HttpAgentRuntimeGateway(),
             audit=RequestAudit.recorder_of(request),
+            events=DjangoEventRepository(),
         ).execute(request.user, session_id, request.request_id)
         return Response({"cancelled": cancelled}, status=status.HTTP_202_ACCEPTED)
 

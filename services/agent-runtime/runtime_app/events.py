@@ -43,6 +43,9 @@ class RedisEventWriter:
             SSEEventType.ARTIFACT_CREATED,
             SSEEventType.SKILL_ACTIVATED,
             SSEEventType.SKILL_DEACTIVATED,
+            SSEEventType.OPERATION_STARTED,
+            SSEEventType.OPERATION_WAITING,
+            SSEEventType.OPERATION_COMPLETED,
         }
     )
 

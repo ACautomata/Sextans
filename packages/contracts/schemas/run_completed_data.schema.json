@@ -4,7 +4,8 @@
       "enum": [
         "completed",
         "cancelled",
-        "error"
+        "error",
+        "waiting"
       ],
       "title": "RunStatus",
       "type": "string"

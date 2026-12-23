@@ -137,7 +137,7 @@ describe("Workspace workbench", () => {
     fireEvent.change(input, { target: { value: "筛选含硫添加剂" } });
     fireEvent.click(screen.getByRole("button", { name: "发送" }));
     await waitFor(() =>
-      expect(api.sendMessage).toHaveBeenCalledWith("s1", "筛选含硫添加剂"),
+      expect(api.sendMessage).toHaveBeenCalledWith("s1", "筛选含硫添加剂", expect.any(String)),
     );
   });
 
@@ -232,7 +232,7 @@ describe("Workspace reconnect, stop and concurrency", () => {
     render(<Workspace api={api} user={user} onLogout={vi.fn()} />);
 
     const input = await screen.findByPlaceholderText("助手正在处理…");
-    expect(input).toBeDisabled();
+    expect(input).toBeEnabled();
     expect(api.openEventStream).toHaveBeenCalledWith("s1", expect.any(Function), "10-0");
     expect(screen.getByRole("button", { name: "停止" })).toBeInTheDocument();
 

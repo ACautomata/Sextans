@@ -6,7 +6,7 @@ export type ApiSchemas = components["schemas"];
 export type ApiErrorResponse = ApiSchemas["ErrorResponse"];
 export type User = ApiSchemas["User"];
 
-export type RunState = "idle" | "running" | "interrupted" | "archive_failed";
+export type RunState = "idle" | "running" | "interrupted" | "waiting" | "cancelled" | "archive_failed";
 
 export interface Session {
   id: string;
@@ -20,6 +20,7 @@ export interface Session {
   review_mode?: "auto" | "manual";
   run_state?: RunState;
   active_run_id?: string | null;
+  waiting_for?: Array<{ operation_id?: string }>;
   last_event_id?: string | null;
   depth: number;
   parent_session_id: string | null;
@@ -153,7 +154,10 @@ export type SSEEventType =
   | "interrupt.resolved"
   | "session.status"
   | "error"
-  | "run.completed";
+  | "run.completed"
+  | "operation.started"
+  | "operation.waiting"
+  | "operation.completed";
 
 export interface SSEEvent {
   schema_version: string;
@@ -429,9 +433,9 @@ export class ApiClient {
     return { blob: await response.blob(), filename };
   }
 
-  async sendMessage(sessionId: string, content: string): Promise<{ message: Message; run_id: string }> {
+  async sendMessage(sessionId: string, content: string, idempotencyKey = `message-${crypto.randomUUID()}`): Promise<{ message: Message; run_id: string }> {
     return this.request(`/api/sessions/${sessionId}/messages`, {
-      method: "POST",
+      method: "POST", headers: { "Idempotency-Key": idempotencyKey },
       body: JSON.stringify({ content }),
     });
   }

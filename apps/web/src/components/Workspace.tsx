@@ -90,7 +90,7 @@ export function Workspace({
     : "会话初始化中";
   const running = stream.runState === "running";
   const interrupted = stream.runState === "interrupted";
-  const busy = running || interrupted;
+  const waiting = stream.runState === "waiting";
 
   const closeStream = useCallback(() => {
     sourceRef.current?.close();
@@ -167,16 +167,20 @@ export function Workspace({
       setRawArchiveError(archiveError);
       setHandoffContext(context);
       const runState = session.run_state ?? "idle";
+      const waitingOperationIds = (session.waiting_for ?? []).flatMap((item) =>
+        typeof item.operation_id === "string" ? [item.operation_id] : [],
+      );
       setStream({
         ...emptyStreamState,
         messages,
         artifacts,
         activeSkills: collectCapabilities(messages),
         runState,
+        waitingOperationIds,
       });
       const after =
         session.last_event_id ??
-        (runState === "running" || runState === "interrupted" ? "0-0" : null);
+        (runState !== "idle" ? "0-0" : null);
       const source = api.openEventStream(
         sessionId,
         (event) => {
@@ -189,7 +193,7 @@ export function Workspace({
                   item.id === sessionId ? { ...item, status: "initializing_failed" } : item,
                 ),
               );
-            } else if (status === "running" || status === "idle" || status === "interrupted") {
+            } else if (["running", "idle", "interrupted", "waiting", "cancelled"].includes(status)) {
               setSessions((current) =>
                 current.map((item) =>
                   item.id === sessionId && item.status === "initializing"
@@ -215,7 +219,10 @@ export function Workspace({
             );
             const runState = latest.run_state;
             if (runState) {
-              setStream((current) => ({ ...current, runState }));
+              const waitingOperationIds = (latest.waiting_for ?? []).flatMap((item) =>
+                typeof item.operation_id === "string" ? [item.operation_id] : [],
+              );
+              setStream((current) => ({ ...current, runState, waitingOperationIds }));
             }
           })
           .catch((err: unknown) => {
@@ -388,10 +395,11 @@ export function Workspace({
 
   async function sendMessage() {
     const text = input.trim();
-    if (!activeId || !text || sending || readOnly || !sessionActive || busy) return;
+    if (!activeId || !text || sending || readOnly || !sessionActive || interrupted) return;
     setSending(true);
     setError(null);
     const tempId = `temp-${Date.now()}`;
+    const idempotencyKey = newIdempotencyKey();
     const optimistic: Message = {
       id: tempId,
       session_id: activeId,
@@ -405,7 +413,7 @@ export function Workspace({
     setStream((current) => ({ ...current, messages: [...current.messages, optimistic] }));
     setInput("");
     try {
-      const { message } = await api.sendMessage(activeId, text);
+      const { message } = await api.sendMessage(activeId, text, idempotencyKey);
       setStream((current) => ({
         ...current,
         messages: current.messages.map((m) => (m.id === tempId ? message : m)),
@@ -552,6 +560,14 @@ export function Workspace({
               {activeSession?.status === "initializing" && (
                 <p className="init-note">正在初始化下游会话…</p>
               )}
+              {waiting && (
+                <p className="operation-state" role="status">
+                  等待异步操作完成；您可以继续输入，结果到达后会自动恢复。
+                </p>
+              )}
+              {stream.pendingInterrupt && (
+                <p className="operation-state" role="status">等待您确认后继续。</p>
+              )}
               <MessageStream
                 messages={stream.messages}
                 streamingText={stream.streamingText}
@@ -581,6 +597,8 @@ export function Workspace({
                 sending={sending}
                 running={running && !composerDisabled}
                 interrupted={interrupted && !composerDisabled}
+                waiting={waiting}
+                busy={activeSession?.kind === "research_task" && (running || waiting)}
                 stopping={stopping}
               />
             </>

@@ -48,11 +48,17 @@ from runtime_app.handoff.draft import (
 from runtime_app.llm import LangChainChatModel, ScriptedToolModel
 from runtime_app.mcp import McpServerConfig, McpToolClient, McpToolRegistry
 from runtime_app.metrics import RuntimeMetrics
+from runtime_app.operation_events import (
+    DeterministicOperation,
+    DurableOperationDelivery,
+    HttpOperationEventPublisher,
+)
+from runtime_app.postgres_operations import PostgresOperationStore
 from runtime_app.review.classifier import LlmReviewClassifier, ScriptedReviewClassifier
 from runtime_app.review.policy import ReviewPolicy
 from runtime_app.review.rules import DeterministicReviewRules
 from runtime_app.runner import RunOrchestrator
-from runtime_app.runs import RedisInflightRunStore, RunCapacityExceeded, RunRegistry
+from runtime_app.runs import RedisInflightRunStore, RunBusy, RunCapacityExceeded, RunRegistry
 from runtime_app.skills.catalog import ToolCatalog
 from runtime_app.skills.registry import SkillRegistry
 
@@ -84,6 +90,10 @@ class RuntimeApplication:
         self._llm_provider: LLMProvider | None = None
         self._handoff_runner: HandoffDraftRunner | None = None
         self._handoff_consumer: HandoffConsumer | None = None
+        self._operations: PostgresOperationStore | None = None
+        self._operation_publisher: HttpOperationEventPublisher | None = None
+        self._demo_operation: DeterministicOperation | None = None
+        self._operation_delivery: DurableOperationDelivery | None = None
         self._runs = RunRegistry(max_concurrent_runs=self._settings.max_concurrent_runs)
         self.app = FastAPI(title="Sextans Agent Runtime", lifespan=self.lifespan)
         self.app.middleware("http")(self.request_id_middleware)
@@ -283,6 +293,21 @@ class RuntimeApplication:
         except Exception:
             logger.exception("failed to emit error event for run %s", run_id)
 
+    async def recover_waiting_operations(self) -> int:
+        """Replay terminal facts into durable intake after a transport/runtime restart."""
+        if self._orchestrator is None or self._operation_delivery is None:
+            return 0
+        try:
+            return await self._operation_delivery.recover(self._orchestrator)
+        except Exception:
+            logger.exception("operation recovery failed")
+            return 0
+
+    async def _recover_waiting_operations_loop(self) -> None:
+        while True:
+            await asyncio.sleep(1.0)
+            await self.recover_waiting_operations()
+
     @asynccontextmanager
     async def lifespan(self, app: FastAPI):
         LoggingSetup.configure_from_env("agent-runtime")
@@ -300,6 +325,8 @@ class RuntimeApplication:
             await pool.open()
             checkpointer = AsyncPostgresSaver(pool)
             await checkpointer.setup()
+            operations = PostgresOperationStore(pool)
+            await operations.setup()
             from minio import Minio
 
             async with await psycopg.AsyncConnection.connect(
@@ -327,9 +354,21 @@ class RuntimeApplication:
             skills.validate_bound_tools(catalog)
             mcp_registry = self.build_mcp_registry(catalog)
             await mcp_registry.discover()
+            operation_publisher = HttpOperationEventPublisher(
+                self._settings.control_plane_url, self._settings.internal_jwt_secret
+            )
+            operation_delivery = DurableOperationDelivery(operations, operation_publisher)
+            demo_operation = DeterministicOperation(
+                operation_delivery, self._settings.async_demo_delay_seconds
+            )
             tools = {
                 **DemoScript.tools_for(self._settings.fake_llm_script),
                 **mcp_registry.invokers(),
+                **(
+                    {"compute_properties": demo_operation}
+                    if self._settings.fake_llm_script == "async_demo"
+                    else {}
+                ),
             }
             rules = DeterministicReviewRules.default(skills, catalog)
             llm, classifier = self._build_llm_and_classifier()
@@ -357,6 +396,7 @@ class RuntimeApplication:
                 catalog=catalog,
                 events=events,
                 context_budget=context_budget,
+                operations=operations,
                 archive=archive,
             ).compile()
         except Exception:
@@ -364,12 +404,17 @@ class RuntimeApplication:
             raise
         self._pool = pool
         self._events = events
+        self._operations = operations
+        self._operation_publisher = operation_publisher
+        self._operation_delivery = operation_delivery
+        self._demo_operation = demo_operation
         self._orchestrator = RunOrchestrator(
             graph,
             events,
             idempotency=InMemoryIdempotencyStore(),
             skills=skills,
             run_timeout_seconds=self._settings.run_timeout_seconds,
+            operations=operations,
             archive=archive,
         )
         self._handoff_runner = HandoffDraftRunner(
@@ -389,6 +434,8 @@ class RuntimeApplication:
             inflight=RedisInflightRunStore(self._settings.redis_url),
         )
         await self.reconcile_inflight_runs()
+        await self.recover_waiting_operations()
+        operation_recovery_task = asyncio.create_task(self._recover_waiting_operations_loop())
         handoff_task = (
             asyncio.create_task(self._handoff_consumer.run_forever())
             if self._settings.handoff_consumer_enabled
@@ -398,6 +445,8 @@ class RuntimeApplication:
         try:
             yield
         finally:
+            operation_recovery_task.cancel()
+            await asyncio.gather(operation_recovery_task, return_exceptions=True)
             reconcile_task.cancel()
             await asyncio.gather(reconcile_task, return_exceptions=True)
             if handoff_task is not None:
@@ -407,6 +456,12 @@ class RuntimeApplication:
                 await self._handoff_consumer.aclose()
                 self._handoff_consumer = None
             self._handoff_runner = None
+            if self._demo_operation is not None:
+                await self._demo_operation.aclose()
+                self._demo_operation = None
+            if self._operation_publisher is not None:
+                await self._operation_publisher.aclose()
+                self._operation_publisher = None
             await self._runs.aclose()
             await events.close()
             await pool.close()
@@ -500,6 +555,8 @@ class RuntimeApplication:
             await self._runs.start(session_id, run_id, coro_factory, tenant_id=tenant_id)
         except RunCapacityExceeded as exc:
             raise HTTPException(status_code=429, detail="too many concurrent runs") from exc
+        except RunBusy as exc:
+            raise HTTPException(status_code=409, detail="main run already active") from exc
 
     async def start_run(
         self,
@@ -518,17 +575,37 @@ class RuntimeApplication:
         run_id = payload.run_id or str(Uuid7.new())
         tenant_id = str(payload.tenant_id)
         with LogContext.bound(tenant_id=tenant_id, session_id=session_id):
-            await self._launch_run(
-                session_id,
-                tenant_id,
-                run_id,
-                lambda: self._guarded_run(
+            resume = payload.resume
+            if resume is not None:
+                try:
+                    accepted = await orchestrator.begin_resume(resume, run_id)
+                except InterruptNotPending as exc:
+                    raise HTTPException(status_code=409, detail="interrupt not pending") from exc
+                if accepted != run_id:
+                    await orchestrator.finish_ignored(payload.session_id, payload.tenant_id, run_id)
+                    return RunAccepted(run_id=accepted)
+            try:
+                await self._launch_run(
                     session_id,
                     tenant_id,
                     run_id,
-                    orchestrator.run(payload, run_id),
-                ),
-            )
+                    lambda: self._guarded_run(
+                        session_id,
+                        tenant_id,
+                        run_id,
+                        (
+                            orchestrator.execute_resume(resume, run_id)
+                            if resume is not None
+                            else orchestrator.wake(payload, run_id)
+                            if payload.wakeups
+                            else orchestrator.run(payload, run_id)
+                        ),
+                    ),
+                )
+            except HTTPException:
+                if resume is not None:
+                    await orchestrator.discard_resume(resume)
+                raise
         return RunAccepted(run_id=run_id)
 
     async def resume_run(

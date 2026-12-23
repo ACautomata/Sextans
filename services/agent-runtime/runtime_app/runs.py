@@ -13,6 +13,10 @@ from sextans_common import Uuid7
 logger = logging.getLogger(__name__)
 
 
+class RunBusy(Exception):
+    """A research task already has one active main run."""
+
+
 class RunCapacityExceeded(Exception):
     """Raised when a new run would exceed the configured concurrency limit."""
 
@@ -72,18 +76,14 @@ class RedisInflightRunStore:
     async def start(self) -> None:
         if self._heartbeat_task is not None and not self._heartbeat_task.done():
             return
-        await self._redis().set(
-            self._heartbeat_key(), "1", ex=self._heartbeat_ttl_seconds
-        )
+        await self._redis().set(self._heartbeat_key(), "1", ex=self._heartbeat_ttl_seconds)
         self._heartbeat_task = asyncio.create_task(self._heartbeat_loop())
 
     async def _heartbeat_loop(self) -> None:
         while True:
             await asyncio.sleep(self._heartbeat_interval_seconds)
             try:
-                await self._redis().set(
-                    self._heartbeat_key(), "1", ex=self._heartbeat_ttl_seconds
-                )
+                await self._redis().set(self._heartbeat_key(), "1", ex=self._heartbeat_ttl_seconds)
             except Exception:
                 logger.warning("runtime heartbeat failed", exc_info=True)
 
@@ -161,15 +161,11 @@ class RunRegistry:
         self._reserved: int = 0
 
     def active_count(self) -> int:
-        return self._reserved + sum(
-            1 for _run_id, task in self._active.values() if not task.done()
-        )
+        return self._reserved + sum(1 for _run_id, task in self._active.values() if not task.done())
 
     def ensure_capacity(self) -> None:
         if self.active_count() >= self._max_concurrent_runs:
-            raise RunCapacityExceeded(
-                f"concurrency limit {self._max_concurrent_runs} reached"
-            )
+            raise RunCapacityExceeded(f"concurrency limit {self._max_concurrent_runs} reached")
 
     async def start(
         self,
@@ -181,6 +177,8 @@ class RunRegistry:
         self.ensure_capacity()
         self._reserved += 1
         try:
+            if self.active_run_id(session_id) is not None:
+                raise RunBusy(f"session {session_id} already has an active run")
             await self._record_inflight(session_id, run_id, tenant_id)
             task = asyncio.create_task(self._tracked(session_id, run_id, coro_factory()))
             self.tasks.add(task)
