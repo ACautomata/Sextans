@@ -6,7 +6,9 @@ export type ApiSchemas = components["schemas"];
 export type ApiErrorResponse = ApiSchemas["ErrorResponse"];
 export type HotNote = ApiSchemas["HotNoteEnvelope"];
 export type HotNoteRevision = ApiSchemas["HotNoteRevision"];
+export type MemoryIndexRevision = ApiSchemas["MemoryIndexRevision"];
 export type User = ApiSchemas["User"];
+export type Teammate = ApiSchemas["Teammate"];
 
 export type RunState = "idle" | "running" | "interrupted" | "waiting" | "cancelled" | "archive_failed";
 
@@ -158,6 +160,8 @@ export type SSEEventType =
   | "error"
   | "run.completed"
   | "memory.hot_note.updated"
+  | "memory.index.created"
+  | "memory.index.revised"
   | "operation.started"
   | "operation.waiting"
   | "operation.completed";
@@ -372,12 +376,32 @@ export class ApiClient {
     return data.anomalies;
   }
 
+  async listMemoryIndexes(sessionId: string): Promise<MemoryIndexRevision[]> {
+    const data = await this.request<{ indexes: MemoryIndexRevision[] }>(`/api/sessions/${sessionId}/memory-indexes`);
+    return data.indexes;
+  }
+
   async getHotNote(sessionId: string): Promise<HotNote> {
     return this.request(`/api/sessions/${sessionId}/hot-note`);
   }
 
   async getHotNoteHistory(sessionId: string): Promise<ApiSchemas["HotNoteHistoryEnvelope"]> {
     return this.request(`/api/sessions/${sessionId}/hot-note/history`);
+  }
+
+  async listTeammates(sessionId: string): Promise<Teammate[]> {
+    const data = await this.request<ApiSchemas["TeammatesEnvelope"]>(
+      `/api/sessions/${sessionId}/teammates`,
+    );
+    return data.teammates;
+  }
+
+  async cancelTeammate(sessionId: string, teammateId: string): Promise<Teammate> {
+    const data = await this.request<ApiSchemas["TeammateEnvelope"]>(
+      `/api/sessions/${sessionId}/teammates/${teammateId}/cancel`,
+      { method: "POST" },
+    );
+    return data.teammate;
   }
 
   async listMessages(sessionId: string): Promise<Message[]> {

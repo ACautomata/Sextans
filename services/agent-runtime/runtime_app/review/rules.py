@@ -29,11 +29,30 @@ class CapabilityWhitelistRule:
         self._skills = skills
 
     MEMORY_TOOLS = frozenset(
-        {"memory_hot_note_read", "memory_hot_note_update", "memory_hot_note_history"}
+        {
+            "memory_hot_note_read",
+            "memory_hot_note_update",
+            "memory_hot_note_history",
+            "memory_index_create",
+            "memory_index_revise",
+            "memory_index_query",
+            "memory_raw_record_read",
+        }
     )
 
     def check(self, request: ReviewRequest, context: ReviewContext) -> RuleViolation | None:
-        if request.tool_name in self.MEMORY_TOOLS:
+        if context.allowed_tools is not None:
+            if request.tool_name in {*context.allowed_tools, "suggest_teammate"}:
+                return None
+            return RuleViolation(
+                rule="teammate_tool_scope",
+                code="TOOL_NOT_IN_ASSIGNED_SCOPE",
+                message="该工具不在协作者被授权的子集内",
+            )
+        if (
+            request.tool_name in self.MEMORY_TOOLS
+            or request.tool_name in {"create_teammate", "get_teammate", "suggest_teammate"}
+        ) and context.actor_kind == "main_assistant":
             return None
         if not context.active_skills:
             return RuleViolation(
@@ -206,6 +225,21 @@ class CallRateRule:
         return None
 
 
+class TeammateToolBudgetRule:
+    """Caps real side-effecting calls for one independently executing teammate."""
+
+    def check(self, request: ReviewRequest, context: ReviewContext) -> RuleViolation | None:
+        if context.actor_kind != "teammate" or context.max_tool_calls is None:
+            return None
+        if len(context.recent_call_times) < context.max_tool_calls:
+            return None
+        return RuleViolation(
+            rule="teammate_tool_budget",
+            code="TOOL_CALL_BUDGET_EXCEEDED",
+            message="协作者已达到本次任务的工具调用预算",
+        )
+
+
 class DeterministicReviewRules:
     """Runs every deterministic rule and collects all violations."""
 
@@ -223,6 +257,7 @@ class DeterministicReviewRules:
     ) -> DeterministicReviewRules:
         return cls(
             [
+                TeammateToolBudgetRule(),
                 CapabilityWhitelistRule(skills),
                 ArgumentSchemaRule(catalog),
                 DataScopeRule(),

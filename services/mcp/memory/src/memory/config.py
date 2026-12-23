@@ -13,6 +13,7 @@ class Settings:
     database_url: str
     internal_jwt_secret: str
     required_scope: str = "mcp:memory"
+    control_plane_url: str = "http://control-plane:8000"
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None) -> Settings:
@@ -31,6 +32,7 @@ class Settings:
             ),
             internal_jwt_secret=secret,
             required_scope=env.get("MCP_MEMORY_SCOPE", "mcp:memory"),
+            control_plane_url=env.get("CONTROL_PLANE_URL", "http://control-plane:8000"),
         )
 
     def conninfo(self) -> str:

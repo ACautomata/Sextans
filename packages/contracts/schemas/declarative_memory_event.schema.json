@@ -5,6 +5,15 @@
       "title": "Actor Id",
       "type": "string"
     },
+    "actor_kind": {
+      "default": "main_assistant",
+      "enum": [
+        "main_assistant",
+        "teammate"
+      ],
+      "title": "Actor Kind",
+      "type": "string"
+    },
     "content_sha256": {
       "title": "Content Sha256",
       "type": "string"
@@ -24,6 +33,11 @@
       "title": "Event Id",
       "type": "string"
     },
+    "memory_actor_id": {
+      "default": "main",
+      "title": "Memory Actor Id",
+      "type": "string"
+    },
     "revision_id": {
       "format": "uuid",
       "title": "Revision Id",
@@ -35,7 +49,11 @@
       "type": "string"
     },
     "type": {
-      "const": "memory.hot_note.updated",
+      "enum": [
+        "memory.hot_note.updated",
+        "memory.index.created",
+        "memory.index.revised"
+      ],
       "title": "Type",
       "type": "string"
     },

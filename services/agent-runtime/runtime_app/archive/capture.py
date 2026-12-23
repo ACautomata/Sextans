@@ -38,6 +38,8 @@ class ArchiveCapture:
             session_id=str(state.get("session_id", "")),
             run_id=str(state.get("run_id") or state.get("request_id", "")),
             role=str(state.get("role") or "member"),
+            kind=str(state.get("actor_kind") or "main_assistant"),
+            id=str(state.get("actor_id") or "main"),
         )
 
     async def append(

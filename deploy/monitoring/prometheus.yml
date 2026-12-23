@@ -38,6 +38,10 @@ scrape_configs:
     metrics_path: /metrics
     static_configs:
       - targets: ["memory:8007"]
+  - job_name: collaboration
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["collaboration:8008"]
   - job_name: knowledge-ingest
     metrics_path: /metrics
     static_configs:

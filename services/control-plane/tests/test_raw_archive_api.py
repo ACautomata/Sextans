@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 from datetime import UTC, datetime
 from unittest.mock import patch
+from uuid import uuid4
 
 import pytest
 from django.test import Client
@@ -139,10 +140,13 @@ def test_staged_object_is_not_retrievable_until_metadata_commits_completion(arch
     )
     from application.archive.exceptions import RawArchiveUnavailable
 
-    with patch(
-        "django.db.models.query.QuerySet.create",
-        side_effect=ConnectionError("metadata database interrupted"),
-    ), pytest.raises(RawArchiveUnavailable):
+    with (
+        patch(
+            "django.db.models.query.QuerySet.create",
+            side_effect=ConnectionError("metadata database interrupted"),
+        ),
+        pytest.raises(RawArchiveUnavailable),
+    ):
         repository.append(draft)
 
     anomalies = repository.reconcile(tenant.id, session.id)
@@ -371,3 +375,137 @@ def test_database_append_only_guards_reject_mutation_and_recompletion() -> None:
         assert cursor.fetchone() == (None,)
 
     assert DjangoRawArchiveRepository().get(tenant.id, session.id, record.id) == record
+
+
+@pytest.mark.django_db(databases=["default", "session"], transaction=True)
+def test_internal_memory_raw_read_preserves_verbatim_content_and_real_user_scope(
+    settings,
+) -> None:
+    from adapter.db.archive.repository import DjangoRawArchiveRepository
+    from application.archive.model import RawArchiveDraft
+    from sextans_common import InternalToken
+
+    tenant = create_tenant()
+    owner = create_user("member", tenant)
+    outsider = create_user("member")
+    session = create_session_row(owner)
+    payload = {"result": "核验报告" + "X" * 12050, "passed": True}
+    record = DjangoRawArchiveRepository().append(
+        RawArchiveDraft.create(
+            tenant_id=tenant.id,
+            user_id=owner.id,
+            session_id=session.id,
+            run_id="run-memory",
+            actor_kind="main_assistant",
+            role="member",
+            kind="domain.validation.completed",
+            payload=payload,
+            now=datetime.now(UTC),
+        )
+    )
+    settings.INTERNAL_JWT_SECRET = "memory-control-plane-test-secret-0123456789"
+
+    def token(*, user=owner, task=session.id, scope="raw_archive:read"):
+        return InternalToken.issue(
+            secret=settings.INTERNAL_JWT_SECRET,
+            tenant_id=str(user.tenant_id),
+            user_id=str(user.id),
+            session_id=str(task),
+            request_id="raw-memory-test",
+            scope=scope,
+            role=user.role,
+            actor_kind="main_assistant",
+            actor_id="main",
+        )
+
+    path = f"/internal/research-tasks/{session.id}/raw-records/{record.id}"
+    client = Client()
+    assert client.get(path).status_code == 401
+    assert client.get(path, HTTP_AUTHORIZATION=f"Bearer {token(user=outsider)}").status_code == 404
+    assert client.get(path, HTTP_AUTHORIZATION=f"Bearer {token(task=uuid4())}").status_code == 403
+    assert (
+        client.get(path, HTTP_AUTHORIZATION=f"Bearer {token(scope='mcp:memory')}").status_code
+        == 401
+    )
+    response = client.get(path, HTTP_AUTHORIZATION=f"Bearer {token()}")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["content"] == record.payload_text
+    assert body["sha256"] == hashlib.sha256(body["content"].encode()).hexdigest()
+    assert body["sequence"] == record.sequence
+    assert body["integrity"] == "complete"
+    assert body["provenance"] == "raw_fact"
+
+
+@pytest.mark.django_db(databases=["default", "session"], transaction=True)
+def test_internal_memory_raw_read_binds_teammate_actor_not_only_owner_user(settings) -> None:
+    from adapter.db.archive.repository import DjangoRawArchiveRepository
+    from application.archive.model import RawArchiveDraft
+    from sextans_common import InternalToken
+
+    tenant = create_tenant()
+    owner = create_user("member", tenant)
+    session = create_session_row(owner)
+    teammate_id = uuid4()
+    actor_id = f"teammate:{teammate_id}"
+    payload = {"discussion": "协作者完整讨论" * 1500}
+    repository = DjangoRawArchiveRepository()
+    own_record = repository.append(
+        RawArchiveDraft.create(
+            tenant_id=tenant.id,
+            user_id=owner.id,
+            session_id=session.id,
+            run_id="run-teammate-memory",
+            actor_kind="teammate",
+            actor_id=actor_id,
+            role="member",
+            kind="collaboration.message",
+            payload=payload,
+            now=datetime.now(UTC),
+        )
+    )
+    main_record = repository.append(
+        RawArchiveDraft.create(
+            tenant_id=tenant.id,
+            user_id=owner.id,
+            session_id=session.id,
+            run_id="run-main-memory",
+            actor_kind="main_assistant",
+            actor_id="main",
+            role="member",
+            kind="tool.result",
+            payload={"result": "主助手私有原始结果"},
+            now=datetime.now(UTC),
+        )
+    )
+    settings.INTERNAL_JWT_SECRET = "memory-control-plane-test-secret-0123456789"
+
+    def token(*, kind="teammate", actor=actor_id):
+        return InternalToken.issue(
+            secret=settings.INTERNAL_JWT_SECRET,
+            tenant_id=str(tenant.id),
+            user_id=str(owner.id),
+            session_id=str(session.id),
+            request_id="raw-teammate-test",
+            scope="raw_archive:read",
+            role=owner.role,
+            actor_kind=kind,
+            actor_id=actor,
+            teammate_id=str(teammate_id),
+        )
+
+    client = Client()
+    own_path = f"/internal/research-tasks/{session.id}/raw-records/{own_record.id}"
+    response = client.get(own_path, HTTP_AUTHORIZATION=f"Bearer {token()}")
+    assert response.status_code == 200
+    assert response.json()["content"] == own_record.payload_text
+    assert response.json()["sequence"] == own_record.sequence
+    assert response.json()["sha256"] == own_record.sha256
+
+    for path, claims in (
+        (f"/internal/research-tasks/{session.id}/raw-records/{main_record.id}", {}),
+        (own_path, {"actor": f"teammate:{uuid4()}"}),
+        (own_path, {"kind": "main_assistant"}),
+    ):
+        denied = client.get(path, HTTP_AUTHORIZATION=f"Bearer {token(**claims)}")
+        assert denied.status_code == 403

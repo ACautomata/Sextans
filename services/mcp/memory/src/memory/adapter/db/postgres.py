@@ -23,6 +23,10 @@ class PostgresHotNoteRepository:
         await pool.open()
         return cls(pool)
 
+    @property
+    def pool(self):
+        return self._pool
+
     async def close(self) -> None:
         await self._pool.close()
 

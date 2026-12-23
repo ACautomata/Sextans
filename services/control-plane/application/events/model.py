@@ -82,7 +82,13 @@ class MainRunPolicy:
 
     @classmethod
     def matching_wait(cls, pending: list[dict[str, Any]], event: EventEnvelope) -> bool:
-        if event.type not in {"mcp.operation.completed", "mcp.operation.failed"}:
+        if event.type not in {
+            "mcp.operation.completed",
+            "mcp.operation.failed",
+            "teammate.completed",
+            "teammate.failed",
+            "teammate.cancelled",
+        }:
             return False
         operation_id = event.payload.get("operation_id")
         return any(item.get("operation_id") == operation_id for item in pending)

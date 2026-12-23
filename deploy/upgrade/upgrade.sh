@@ -19,8 +19,9 @@ ROLLING_ORDER=(
   formulation-rules
   experiment-templates
   memory
-  agent-runtime
   control-plane
+  collaboration
+  agent-runtime
   control-plane-consumer
   control-plane-outbox-relay
   control-plane-celery-worker

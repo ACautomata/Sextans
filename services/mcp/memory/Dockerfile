@@ -13,6 +13,7 @@ COPY services/mcp/molecule-properties/pyproject.toml ./services/mcp/molecule-pro
 COPY services/mcp/knowledge/pyproject.toml ./services/mcp/knowledge/pyproject.toml
 COPY services/mcp/formulation-rules/pyproject.toml ./services/mcp/formulation-rules/pyproject.toml
 COPY services/mcp/experiment-templates/pyproject.toml ./services/mcp/experiment-templates/pyproject.toml
+COPY services/mcp/collaboration/pyproject.toml ./services/mcp/collaboration/pyproject.toml
 COPY deploy/compose/entrypoint-memory.sh /usr/local/bin/entrypoint-memory.sh
 RUN uv sync --frozen --no-dev --package sextans-mcp-memory \
     && chmod +x /usr/local/bin/entrypoint-memory.sh \

@@ -8,6 +8,16 @@ from uuid import UUID
 from pydantic import BaseModel, Field
 
 from sextans_contracts.artifacts import ArtifactCard, ArtifactCreatedData, ArtifactType
+from sextans_contracts.collaboration import (
+    CreateTeammateInput,
+    CreateTeammateOutput,
+    TeammateBudget,
+    TeammateCancelRequest,
+    TeammateRunRequest,
+    TeammateStatus,
+    TeammateSuggestion,
+    TeammateView,
+)
 from sextans_contracts.events import (
     EventActor,
     EventEnvelope,
@@ -88,6 +98,14 @@ from sextans_contracts.memory import (
     HotNoteRevision,
     HotNoteUpdateInput,
     HotNoteUpdateOutput,
+    MemoryIndexCreateInput,
+    MemoryIndexListOutput,
+    MemoryIndexOutput,
+    MemoryIndexQueryInput,
+    MemoryIndexQueryOutput,
+    MemoryIndexReference,
+    MemoryIndexReviseInput,
+    MemoryIndexRevision,
 )
 from sextans_contracts.properties import (
     SUPPORTED_PROPERTIES,
@@ -152,6 +170,8 @@ class SSEEventType(StrEnum):
     ERROR = "error"
     RUN_COMPLETED = "run.completed"
     MEMORY_HOT_NOTE_UPDATED = "memory.hot_note.updated"
+    MEMORY_INDEX_CREATED = "memory.index.created"
+    MEMORY_INDEX_REVISED = "memory.index.revised"
     OPERATION_STARTED = "operation.started"
     OPERATION_WAITING = "operation.waiting"
     OPERATION_COMPLETED = "operation.completed"
@@ -236,6 +256,12 @@ class RuntimeRunRequest(BaseModel):
     active_skills: list[str] = Field(default_factory=list)
     role: str | None = None
     run_id: str | None = None
+    execution_id: str | None = None
+    actor_kind: Literal["main_assistant", "teammate"] = "main_assistant"
+    actor_id: str = "main"
+    allowed_tools: list[str] | None = None
+    context_refs: list[str] = Field(default_factory=list)
+    max_tool_calls: int = 30
 
 
 class InterruptResponse(BaseModel):
@@ -329,6 +355,9 @@ class ToolCallCompletedData(BaseModel):
 class MessageCompletedData(BaseModel):
     run_id: str
     tenant_id: str
+    actor_kind: Literal["main_assistant", "teammate"] = "main_assistant"
+    actor_id: str = "main"
+    raw_record_refs: list[str] = Field(default_factory=list)
     role: Literal["assistant"] = "assistant"
     content: list[ContentBlock]
     status: MessageStatus = MessageStatus.COMPLETED
@@ -343,6 +372,12 @@ class SessionStatusData(BaseModel):
 class RunCompletedData(BaseModel):
     run_id: str
     status: RunStatus = RunStatus.COMPLETED
+    actor_kind: Literal["main_assistant", "teammate"] = "main_assistant"
+    actor_id: str = "main"
+    teammate_id: UUID | None = None
+    summary: str | None = None
+    error: dict[str, Any] | None = None
+    raw_record_refs: list[str] = Field(default_factory=list)
 
 
 class ErrorEventData(BaseModel):
@@ -392,6 +427,12 @@ class SchemaExporter:
             "hot_note_read_output.schema.json": HotNoteReadOutput.model_json_schema(),
             "hot_note_update_output.schema.json": HotNoteUpdateOutput.model_json_schema(),
             "hot_note_history_output.schema.json": HotNoteHistoryOutput.model_json_schema(),
+            "memory_index_create_input.schema.json": MemoryIndexCreateInput.model_json_schema(),
+            "memory_index_revise_input.schema.json": MemoryIndexReviseInput.model_json_schema(),
+            "memory_index_revision.schema.json": MemoryIndexRevision.model_json_schema(),
+            "memory_index_output.schema.json": MemoryIndexOutput.model_json_schema(),
+            "memory_index_query_input.schema.json": MemoryIndexQueryInput.model_json_schema(),
+            "memory_index_query_output.schema.json": MemoryIndexQueryOutput.model_json_schema(),
             "declarative_memory_event.schema.json": DeclarativeMemoryEvent.model_json_schema(),
             "compound_filters.schema.json": CompoundFilters.model_json_schema(),
             "compound_record.schema.json": CompoundRecord.model_json_schema(),
@@ -454,6 +495,14 @@ class SchemaExporter:
 
 __all__ = [
     "DeclarativeMemoryEvent",
+    "MemoryIndexCreateInput",
+    "MemoryIndexListOutput",
+    "MemoryIndexOutput",
+    "MemoryIndexQueryInput",
+    "MemoryIndexQueryOutput",
+    "MemoryIndexReference",
+    "MemoryIndexReviseInput",
+    "MemoryIndexRevision",
     "HotNoteContent",
     "HotNoteHistoryInput",
     "HotNoteHistoryOutput",
@@ -470,6 +519,14 @@ __all__ = [
     "ValidationReport",
     "ValidationScope",
     "ValidationStatus",
+    "CreateTeammateInput",
+    "CreateTeammateOutput",
+    "TeammateBudget",
+    "TeammateCancelRequest",
+    "TeammateRunRequest",
+    "TeammateStatus",
+    "TeammateSuggestion",
+    "TeammateView",
     "ArtifactCard",
     "ArtifactCreatedData",
     "ArtifactType",

@@ -6,6 +6,7 @@ import type {
   InterruptAction,
   InterruptRequestedData,
   InterruptResolvedData,
+  MemoryIndexRevision,
   Message,
   PendingReviewItem,
   ReviewDecision,
@@ -56,6 +57,7 @@ export interface StreamState {
   lastResolvedInterrupt: ResolvedInterrupt | null;
   runState: RunState;
   hotNote: HotNote | null;
+  memoryIndexes: MemoryIndexRevision[];
   waitingOperationIds: string[];
   processedOperationIds?: string[];
 }
@@ -71,6 +73,7 @@ export const emptyStreamState: StreamState = {
   lastResolvedInterrupt: null,
   runState: "idle",
   hotNote: null,
+  memoryIndexes: [],
   waitingOperationIds: [],
 };
 
@@ -243,6 +246,23 @@ function applyHotNoteUpdated(state: StreamState, event: SSEEvent): StreamState {
   };
 }
 
+
+function applyMemoryIndexUpdated(state: StreamState, event: SSEEvent): StreamState {
+  const raw = event.data.index;
+  if (!raw || typeof raw !== "object") return state;
+  const index = raw as MemoryIndexRevision;
+  if (typeof index.index_id !== "string" || typeof index.version !== "number") return state;
+  if (index.session_id !== event.session_id || index.version < 1) return state;
+  const existing = state.memoryIndexes.find((item) => item.index_id === index.index_id);
+  if (existing && existing.version >= index.version) return state;
+  return {
+    ...state,
+    memoryIndexes: existing
+      ? state.memoryIndexes.map((item) => item.index_id === index.index_id ? index : item)
+      : [...state.memoryIndexes, index],
+  };
+}
+
 export function applyStreamEvent(state: StreamState, event: SSEEvent): StreamState {
   switch (event.type) {
     case "message.delta": {
@@ -326,6 +346,9 @@ export function applyStreamEvent(state: StreamState, event: SSEEvent): StreamSta
       return applyInterruptResolved(state, event.data as unknown as InterruptResolvedData);
     case "memory.hot_note.updated":
       return applyHotNoteUpdated(state, event);
+    case "memory.index.created":
+    case "memory.index.revised":
+      return applyMemoryIndexUpdated(state, event);
     case "artifact.created":
       return applyArtifactCreated(state, event);
     case "skill.activated":

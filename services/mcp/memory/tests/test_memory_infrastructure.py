@@ -49,7 +49,15 @@ class MemoryDatabase:
                 "tenant_id uuid, user_id uuid, kind text, status text)"
             )
             conn.execute(
-                "CREATE TABLE session.raw_archive_record (id uuid PRIMARY KEY, sha256 text)"
+                """CREATE TABLE session.raw_archive_record (
+                id uuid PRIMARY KEY, tenant_id uuid NOT NULL, session_id uuid NOT NULL,
+                user_id uuid NOT NULL, run_id text NOT NULL, sequence bigint NOT NULL,
+                actor_kind text NOT NULL, actor_id text NOT NULL DEFAULT 'main',
+                role text NOT NULL, kind text NOT NULL,
+                sha256 text NOT NULL, source text NOT NULL DEFAULT 'raw_runtime',
+                complete boolean NOT NULL DEFAULT true, completed_at timestamptz,
+                integrity text NOT NULL DEFAULT 'complete'
+            )"""
             )
             conn.execute("INSERT INTO identity.tenant VALUES (%s, 'tenant')", (self.tenant_id,))
             conn.execute(
@@ -61,7 +69,11 @@ class MemoryDatabase:
                 (self.session_id, self.tenant_id, self.owner_id),
             )
             conn.execute(
-                "INSERT INTO session.raw_archive_record VALUES (%s,%s)", (uuid4(), "a" * 64)
+                """INSERT INTO session.raw_archive_record (
+                id,tenant_id,session_id,user_id,run_id,sequence,actor_kind,role,kind,
+                sha256,completed_at) VALUES (%s,%s,%s,%s,'run-1',1,
+                'main_assistant','member','tool_call.completed',%s,now())""",
+                (uuid4(), self.tenant_id, self.session_id, self.owner_id, "a" * 64),
             )
             conn.execute(
                 "DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE "
@@ -85,6 +97,14 @@ class MemoryDatabase:
                 "mcp_memory.hot_note_current, mcp_memory.hot_note_revision, "
                 f"mcp_memory.memory_event TO {self.role}"
             )
+            conn.execute(f"GRANT SELECT, INSERT ON mcp_memory.memory_index_revision TO {self.role}")
+            conn.execute(f"GRANT SELECT ON mcp_memory.memory_index_scoped TO {self.role}")
+            conn.execute(f"GRANT SELECT ON session.raw_archive_record TO {self.role}")
+            conn.execute("DROP ROLE IF EXISTS mcp_memory_read_test")
+            conn.execute("CREATE ROLE mcp_memory_read_test NOLOGIN")
+            conn.execute(f"GRANT mcp_memory_read_test TO {self.role} WITH INHERIT FALSE")
+            conn.execute("GRANT USAGE ON SCHEMA mcp_memory TO mcp_memory_read_test")
+            conn.execute("GRANT SELECT ON mcp_memory.memory_index_scoped TO mcp_memory_read_test")
 
     def drop(self) -> None:
         with psycopg.connect(self.dsn("postgres"), autocommit=True) as conn:

@@ -14,6 +14,10 @@ class ToolContext:
     request_id: str
     tool_call_id: str
     role: str | None = None
+    actor_kind: str = "main_assistant"
+    actor_id: str = "main"
+    allowed_tools: tuple[str, ...] | None = None
+    teammate_id: str | None = None
 
 
 @runtime_checkable

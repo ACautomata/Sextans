@@ -25,12 +25,15 @@ from sextans_contracts import (
     RuntimeCancelRequest,
     RuntimeResumeRequest,
     RuntimeRunRequest,
+    TeammateCancelRequest,
+    TeammateRunRequest,
 )
 from sextans_llm_provider import LLMProvider, ModelPurpose
 
 from runtime_app.archive.postgres import PostgresArchiveRecorder
 from runtime_app.archive.storage import MinioArchiveObjectStore
 from runtime_app.auth import InternalTokenVerifier
+from runtime_app.collaboration import TeammateRunCoordinator
 from runtime_app.config import Settings
 from runtime_app.context import ContextBudget
 from runtime_app.demo import DemoScript
@@ -72,6 +75,7 @@ class RuntimeApplication:
     SCOPE_RESUME = "runtime:resume"
     SCOPE_CANCEL = "runtime:cancel"
     SCOPE_HANDOFF_DRAFT = "runtime:handoff_draft"
+    SCOPE_TEAMMATE = "runtime:teammate"
 
     def __init__(self, settings: Settings | None = None) -> None:
         self._settings = settings or Settings.from_env()
@@ -82,6 +86,7 @@ class RuntimeApplication:
                 self.SCOPE_RESUME,
                 self.SCOPE_CANCEL,
                 self.SCOPE_HANDOFF_DRAFT,
+                self.SCOPE_TEAMMATE,
             )
         }
         self._pool: AsyncConnectionPool | None = None
@@ -95,6 +100,7 @@ class RuntimeApplication:
         self._demo_operation: DeterministicOperation | None = None
         self._operation_delivery: DurableOperationDelivery | None = None
         self._runs = RunRegistry(max_concurrent_runs=self._settings.max_concurrent_runs)
+        self._teammate_runs = RunRegistry(max_concurrent_runs=self._settings.max_concurrent_runs)
         self.app = FastAPI(title="Sextans Agent Runtime", lifespan=self.lifespan)
         self.app.middleware("http")(self.request_id_middleware)
         self.app.add_api_route("/healthz", self.healthz, methods=["GET"])
@@ -125,6 +131,20 @@ class RuntimeApplication:
             self.draft_handoff,
             methods=["POST"],
             response_model=HandoffDraft,
+        )
+
+        self.app.add_api_route(
+            "/internal/research-tasks/{task_id}/teammates/{teammate_id}/runs",
+            self.start_teammate,
+            methods=["POST"],
+            status_code=status.HTTP_202_ACCEPTED,
+            response_model=RunAccepted,
+        )
+        self.app.add_api_route(
+            "/internal/research-tasks/{task_id}/teammates/{teammate_id}/cancel",
+            self.cancel_teammate,
+            methods=["POST"],
+            response_model=RunCancelled,
         )
 
     def _build_llm_and_classifier(self) -> tuple[Any, Any]:
@@ -191,6 +211,20 @@ class RuntimeApplication:
                         name="formulation",
                         url=self._settings.mcp_formulation_url,
                         scope=self._settings.mcp_formulation_scope,
+                        timeout_seconds=self._settings.mcp_timeout_seconds,
+                        max_retries=self._settings.mcp_max_retries,
+                        retry_backoff_seconds=self._settings.mcp_retry_backoff_seconds,
+                    ),
+                    self._settings.internal_jwt_secret,
+                )
+            )
+        if self._settings.mcp_collaboration_url:
+            clients.append(
+                McpToolClient(
+                    McpServerConfig(
+                        url=self._settings.mcp_collaboration_url,
+                        name="collaboration",
+                        scope=self._settings.mcp_collaboration_scope,
                         timeout_seconds=self._settings.mcp_timeout_seconds,
                         max_retries=self._settings.mcp_max_retries,
                         retry_backoff_seconds=self._settings.mcp_retry_backoff_seconds,
@@ -431,6 +465,7 @@ class RuntimeApplication:
             operations=operations,
             archive=archive,
         )
+        self._teammates = TeammateRunCoordinator(self._orchestrator)
         self._handoff_runner = HandoffDraftRunner(
             graph,
             HandoffDraftGraph(llm, context_budget=context_budget).compile(),
@@ -476,6 +511,7 @@ class RuntimeApplication:
             if self._operation_publisher is not None:
                 await self._operation_publisher.aclose()
                 self._operation_publisher = None
+            await self._teammate_runs.aclose()
             await self._runs.aclose()
             await events.close()
             await pool.close()
@@ -621,6 +657,56 @@ class RuntimeApplication:
                     await orchestrator.discard_resume(resume)
                 raise
         return RunAccepted(run_id=run_id)
+
+    async def start_teammate(
+        self,
+        task_id: str,
+        teammate_id: str,
+        payload: TeammateRunRequest,
+        authorization: Annotated[str | None, Header()] = None,
+    ) -> RunAccepted:
+        claims = self.verify_token(self.SCOPE_TEAMMATE, authorization)
+        if (
+            str(payload.research_task_id) != task_id
+            or str(payload.teammate_id) != teammate_id
+            or claims.get("teammate_id") != teammate_id
+            or claims.get("tenant_id") != str(payload.tenant_id)
+            or claims.get("actor_id") != payload.actor_id
+        ):
+            raise HTTPException(status_code=403, detail="teammate scope mismatch")
+        if self._teammates is None:
+            raise HTTPException(status_code=503, detail="runtime not ready")
+        try:
+            await self._teammate_runs.start(
+                f"teammate:{teammate_id}",
+                payload.run_id,
+                lambda: self._teammates.execute(payload),
+                tenant_id=str(payload.tenant_id),
+            )
+        except RunBusy:
+            return RunAccepted(run_id=payload.run_id)
+        except RunCapacityExceeded as exc:
+            raise HTTPException(status_code=429, detail="teammate capacity reached") from exc
+        return RunAccepted(run_id=payload.run_id)
+
+    async def cancel_teammate(
+        self,
+        task_id: str,
+        teammate_id: str,
+        payload: TeammateCancelRequest,
+        authorization: Annotated[str | None, Header()] = None,
+    ) -> RunCancelled:
+        claims = self.verify_token(self.SCOPE_TEAMMATE, authorization)
+        if (
+            str(payload.research_task_id) != task_id
+            or str(payload.teammate_id) != teammate_id
+            or claims.get("teammate_id") != teammate_id
+            or claims.get("tenant_id") != str(payload.tenant_id)
+            or claims.get("actor_id") != payload.actor_id
+        ):
+            raise HTTPException(status_code=403, detail="teammate scope mismatch")
+        cancelled = await self._teammate_runs.cancel(f"teammate:{teammate_id}", payload.run_id)
+        return RunCancelled(cancelled=cancelled, run_id=payload.run_id)
 
     async def resume_run(
         self,

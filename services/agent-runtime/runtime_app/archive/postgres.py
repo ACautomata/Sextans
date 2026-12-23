@@ -17,7 +17,7 @@ class PostgresArchiveRecorder:
 
     _INSERT = """
         INSERT INTO raw_archive_record (
-            id, tenant_id, user_id, session_id, run_id, sequence, actor_kind, role, kind,
+            id, tenant_id, user_id, session_id, run_id, sequence, actor_kind, actor_id, role, kind,
             payload_json, payload_text, object_key, staging_key, sha256, byte_length,
             source, complete, integrity, staged_at, completed_at, created_at,
             correlation_id, causation_id, record_refs
@@ -25,7 +25,7 @@ class PostgresArchiveRecorder:
             %(id)s, %(tenant_id)s, %(user_id)s, %(session_id)s, %(run_id)s,
             (SELECT COALESCE(MAX(sequence), 0) + 1 FROM raw_archive_record
              WHERE session_id = %(session_id)s),
-            %(actor_kind)s, %(role)s, %(kind)s, NULL, NULL,
+            %(actor_kind)s, %(actor_id)s, %(role)s, %(kind)s, NULL, NULL,
             %(object_key)s, %(staging_key)s, %(sha256)s, %(byte_length)s,
             'raw_runtime', FALSE, 'pending', %(now)s, NULL, %(now)s,
             %(correlation_id)s, %(causation_id)s, %(references)s
@@ -61,6 +61,7 @@ class PostgresArchiveRecorder:
             "session_id": UUID(actor.session_id),
             "run_id": actor.run_id,
             "actor_kind": actor.kind,
+            "actor_id": actor.id,
             "role": actor.role,
             "kind": draft.kind,
             "object_key": final,

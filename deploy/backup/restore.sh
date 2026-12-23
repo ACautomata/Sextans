@@ -21,6 +21,7 @@ APP_SERVICES=(
   control-plane-consumer
   control-plane-outbox-relay
   control-plane-celery-worker
+  collaboration
   agent-runtime
   knowledge
   knowledge-ingest

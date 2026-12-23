@@ -187,6 +187,15 @@ class EventConsumer:
         }:
             self._task_events.handle(event)
             return
+        if event.data.get("actor_kind") == "teammate":
+            self._task_events.handle(event)
+            if event.type in {
+                SSEEventType.MESSAGE_COMPLETED,
+                SSEEventType.SESSION_STATUS,
+                SSEEventType.RUN_COMPLETED,
+                SSEEventType.ERROR,
+            }:
+                return
         if event.type == SSEEventType.MESSAGE_COMPLETED:
             self._handle_message_completed(event, entry_id)
             return

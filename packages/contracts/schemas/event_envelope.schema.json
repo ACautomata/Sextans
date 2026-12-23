@@ -10,6 +10,7 @@
           "enum": [
             "user",
             "main_assistant",
+            "teammate",
             "mcp",
             "system"
           ],

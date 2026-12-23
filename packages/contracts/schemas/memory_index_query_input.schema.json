@@ -1,0 +1,43 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "byte_limit": {
+      "default": 262144,
+      "maximum": 1048576,
+      "minimum": 1,
+      "title": "Byte Limit",
+      "type": "integer"
+    },
+    "row_limit": {
+      "default": 100,
+      "maximum": 500,
+      "minimum": 1,
+      "title": "Row Limit",
+      "type": "integer"
+    },
+    "session_id": {
+      "format": "uuid",
+      "title": "Session Id",
+      "type": "string"
+    },
+    "sql": {
+      "maxLength": 20000,
+      "minLength": 1,
+      "title": "Sql",
+      "type": "string"
+    },
+    "timeout_ms": {
+      "default": 1000,
+      "maximum": 5000,
+      "minimum": 1,
+      "title": "Timeout Ms",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "session_id",
+    "sql"
+  ],
+  "title": "MemoryIndexQueryInput",
+  "type": "object"
+}

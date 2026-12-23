@@ -516,6 +516,7 @@ def test_prometheus_scrapes_every_service_with_metrics() -> None:
         "formulation-rules:8005",
         "experiment-templates:8006",
         "memory:8007",
+        "collaboration:8008",
         "knowledge-ingest:8010",
         "control-plane-outbox-relay:8011",
         "control-plane-consumer:8012",
