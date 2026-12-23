@@ -131,9 +131,10 @@ services:
       - -c
       - |
         mc alias set local http://minio:9000 "$$MINIO_ACCESS_KEY" "$$MINIO_SECRET_KEY" &&
-        mkdir -p /backup/minio/artifacts /backup/minio/corpus &&
+        mkdir -p /backup/minio/artifacts /backup/minio/corpus /backup/minio/runtime-archive &&
         mc mirror --overwrite local/artifacts /backup/minio/artifacts &&
-        mc mirror --overwrite local/corpus /backup/minio/corpus
+        mc mirror --overwrite local/corpus /backup/minio/corpus &&
+        mc mirror --overwrite local/runtime-archive /backup/minio/runtime-archive
     volumes:
       - ${BACKUP_DIR:-./backups}/minio:/backup/minio
     logging: *default-logging
@@ -154,8 +155,10 @@ services:
         mc alias set local http://minio:9000 "$$MINIO_ACCESS_KEY" "$$MINIO_SECRET_KEY" &&
         mc mb --ignore-existing local/artifacts &&
         mc mb --ignore-existing local/corpus &&
+        mc mb --ignore-existing local/runtime-archive &&
         mc mirror --overwrite /backup/minio/artifacts local/artifacts &&
-        mc mirror --overwrite /backup/minio/corpus local/corpus
+        mc mirror --overwrite /backup/minio/corpus local/corpus &&
+        mc mirror --overwrite /backup/minio/runtime-archive local/runtime-archive
     volumes:
       - ${BACKUP_DIR:-./backups}/minio:/backup/minio
     logging: *default-logging
@@ -234,6 +237,11 @@ services:
       EVENT_STREAM_TTL_SECONDS: ${EVENT_STREAM_TTL_SECONDS:-3600}
       CONTEXT_MAX_TOKENS: ${CONTEXT_MAX_TOKENS:-32000}
       TOOL_OUTPUT_MAX_CHARS: ${TOOL_OUTPUT_MAX_CHARS:-12000}
+      MINIO_ENDPOINT: ${MINIO_ENDPOINT:-minio:9000}
+      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-minioadmin}
+      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-minioadmin}
+      MINIO_RAW_ARCHIVE_BUCKET: ${MINIO_RAW_ARCHIVE_BUCKET:-runtime-archive}
+      MINIO_SECURE: ${MINIO_SECURE:-false}
       INTERNAL_JWT_SECRET: ${INTERNAL_JWT_SECRET:-dev-internal-jwt-secret}
       ALLOW_DEV_DEFAULTS: ${ALLOW_DEV_DEFAULTS:-true}
       FAKE_LLM_DELAY_SECONDS: ${FAKE_LLM_DELAY_SECONDS:-0.02}
@@ -275,6 +283,8 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
       compound-library:
         condition: service_healthy
       molecule-properties:
@@ -538,6 +548,7 @@ services:
       MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-minioadmin}
       MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-minioadmin}
       MINIO_ARTIFACTS_BUCKET: ${MINIO_ARTIFACTS_BUCKET:-artifacts}
+      MINIO_RAW_ARCHIVE_BUCKET: ${MINIO_RAW_ARCHIVE_BUCKET:-runtime-archive}
       MINIO_SECURE: ${MINIO_SECURE:-false}
       AUDIT_RETENTION_DAYS: ${AUDIT_RETENTION_DAYS:-180}
       CELERY_BROKER_URL: ${CELERY_BROKER_URL:-redis://redis:6379/0}

@@ -11,6 +11,7 @@ import {
   type HandoffList,
   type InterruptAction,
   type Message,
+  type RawArchiveStatus,
   type Session,
   type User,
 } from "@sextans/api-client";
@@ -64,6 +65,8 @@ export function Workspace({
   } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [handoffs, setHandoffs] = useState<HandoffList | null>(null);
+  const [rawArchiveStatus, setRawArchiveStatus] = useState<RawArchiveStatus | null>(null);
+  const [rawArchiveError, setRawArchiveError] = useState<string | null>(null);
   const [handoffContext, setHandoffContext] = useState<HandoffContext | null>(null);
   const [handoffStage, setHandoffStage] = useState<"instruction" | "preview" | null>(null);
   const [handoffDraft, setHandoffDraft] = useState<HandoffDocument | null>(null);
@@ -113,6 +116,8 @@ export function Workspace({
       setHandoffStage(null);
       setHandoffDraft(null);
       setHandoffError(null);
+      setRawArchiveStatus(null);
+      setRawArchiveError(null);
       setExporting(null);
       setExportError(null);
       let session: Session;
@@ -120,6 +125,8 @@ export function Workspace({
       let artifacts: Artifact[];
       let handoffList: HandoffList | null;
       let context: HandoffContext | null;
+      let archiveStatus: RawArchiveStatus | null = null;
+      let archiveError: string | null = null;
       try {
         const loadArtifacts =
           typeof api.listArtifacts === "function"
@@ -133,12 +140,20 @@ export function Workspace({
           typeof api.getHandoffContext === "function"
             ? api.getHandoffContext(sessionId)
             : Promise.resolve(null);
-        [session, messages, artifacts, handoffList, context] = await Promise.all([
+        const loadRawArchiveStatus =
+          typeof api.getRawArchiveStatus === "function"
+            ? api.getRawArchiveStatus(sessionId)
+            : Promise.resolve(null);
+        [session, messages, artifacts, handoffList, context, archiveStatus] = await Promise.all([
           api.getSession(sessionId),
           api.listMessages(sessionId),
           loadArtifacts,
           loadHandoffs,
           loadContext,
+          loadRawArchiveStatus.catch(() => {
+            archiveError = "原始档案状态暂不可用";
+            return null;
+          }),
         ]);
       } catch (err) {
         if (seq === selectionSeqRef.current) setError(fallbackErrorMessage(err, "无法加载历史消息"));
@@ -149,6 +164,8 @@ export function Workspace({
         current.map((item) => (item.id === session.id ? session : item)),
       );
       setHandoffs(handoffList);
+      setRawArchiveStatus(archiveStatus);
+      setRawArchiveError(archiveError);
       setHandoffContext(context);
       const runState = session.run_state ?? "idle";
       setStream({
@@ -591,6 +608,8 @@ export function Workspace({
           artifacts={stream.artifacts}
           activeSkills={stream.activeSkills}
           handoffs={handoffs}
+          rawArchiveStatus={rawArchiveStatus}
+          rawArchiveError={rawArchiveError}
         />
       </div>
       {handoffStage === "instruction" && activeSession && (

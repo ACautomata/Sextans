@@ -2,7 +2,8 @@
 name = "sextans-llm-provider"
 version = "0.1.0"
 requires-python = ">=3.12,<3.14"
-dependencies = ["httpx>=0.28,<1"]
+dependencies = [
+    "sextans-common","httpx>=0.28,<1"]
 
 [build-system]
 requires = ["hatchling"]
@@ -10,3 +11,6 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/sextans_llm_provider"]
+
+[tool.uv.sources]
+sextans-common = { workspace = true }

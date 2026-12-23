@@ -45,7 +45,14 @@ class SessionSerializer(serializers.Serializer):
     )
     review_mode = serializers.ChoiceField(choices=["auto", "manual"])
     run_state = serializers.ChoiceField(
-        choices=["idle", "running", "interrupted", "waiting", "cancelled"]
+        choices=[
+            "idle",
+            "running",
+            "interrupted",
+            "waiting",
+            "cancelled",
+            "archive_failed",
+        ]
     )
     active_run_id = serializers.CharField(allow_null=True)
     last_event_id = serializers.CharField(allow_null=True)
@@ -284,3 +291,57 @@ class HandoffConfirmRequestSerializer(serializers.Serializer):
     payload = serializers.DictField(required=False)
     artifact_refs = serializers.ListField(child=serializers.CharField(), required=False)
     suggested_skills = serializers.ListField(child=serializers.CharField(), required=False)
+
+
+class RawArchiveRecordSerializer(serializers.Serializer):
+    id = serializers.CharField()
+    tenant_id = serializers.CharField()
+    session_id = serializers.CharField()
+    user_id = serializers.CharField()
+    run_id = serializers.CharField()
+    sequence = serializers.IntegerField()
+    actor_kind = serializers.CharField()
+    role = serializers.CharField()
+    kind = serializers.CharField()
+    payload = serializers.JSONField(allow_null=True)
+    payload_text = serializers.CharField()
+    sha256 = serializers.CharField()
+    source = serializers.ChoiceField(
+        choices=["raw_runtime", "historical_checkpoint", "historical_message"]
+    )
+    integrity = serializers.ChoiceField(choices=["complete", "limited"])
+    integrity_verified = serializers.BooleanField()
+    history_completeness = serializers.ChoiceField(choices=["complete", "limited"])
+    correlation_id = serializers.CharField(allow_null=True)
+    causation_id = serializers.CharField(allow_null=True)
+    references = serializers.ListField(child=serializers.CharField())
+    created_at = serializers.DateTimeField()
+
+
+class RawArchiveStatusSerializer(serializers.Serializer):
+    record_count = serializers.IntegerField()
+    archive = serializers.ChoiceField(choices=["complete", "incomplete", "not_declared"])
+    prompt_trimmed = serializers.BooleanField()
+    raw_missing = serializers.BooleanField()
+    last_sequence = serializers.IntegerField(allow_null=True)
+    anomaly_count = serializers.IntegerField()
+
+
+class RawArchiveAnomalySerializer(serializers.Serializer):
+    kind = serializers.CharField()
+    object_key = serializers.CharField(allow_null=True)
+    record_id = serializers.CharField(allow_null=True)
+    detail = serializers.CharField()
+
+
+class RawArchiveAnomaliesEnvelopeSerializer(serializers.Serializer):
+    anomalies = RawArchiveAnomalySerializer(many=True)
+
+
+class RawArchiveRecordEnvelopeSerializer(serializers.Serializer):
+    record = RawArchiveRecordSerializer()
+
+
+class RawArchiveRecordsEnvelopeSerializer(serializers.Serializer):
+    records = RawArchiveRecordSerializer(many=True)
+    status = RawArchiveStatusSerializer()

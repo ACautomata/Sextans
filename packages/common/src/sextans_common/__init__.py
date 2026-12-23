@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from sextans_common.archive import RawArchiveSerializer, SerializedArchivePayload
 from sextans_common.database import DatabaseUrl
 from sextans_common.health import (
     HealthEndpoint,
@@ -76,6 +77,8 @@ class HandoffEventStream:
 
 
 __all__ = [
+    "RawArchiveSerializer",
+    "SerializedArchivePayload",
     "DEMO_TENANT_ID",
     "DatabaseUrl",
     "RequestIdMiddleware",

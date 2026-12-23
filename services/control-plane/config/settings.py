@@ -276,6 +276,7 @@ MINIO_ENDPOINT = os.environ.get("MINIO_ENDPOINT", "localhost:9000")
 MINIO_ACCESS_KEY = os.environ.get("MINIO_ACCESS_KEY", "minioadmin")
 MINIO_SECRET_KEY = os.environ.get("MINIO_SECRET_KEY", "minioadmin")
 MINIO_ARTIFACTS_BUCKET = os.environ.get("MINIO_ARTIFACTS_BUCKET", "artifacts")
+MINIO_RAW_ARCHIVE_BUCKET = os.environ.get("MINIO_RAW_ARCHIVE_BUCKET", "runtime-archive")
 MINIO_SECURE = os.environ.get("MINIO_SECURE", "false").lower() == "true"
 
 

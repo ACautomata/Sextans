@@ -1931,6 +1931,7 @@ dependencies = [
     { name = "langchain-core" },
     { name = "langgraph" },
     { name = "langgraph-checkpoint-postgres" },
+    { name = "minio" },
     { name = "psycopg", extra = ["binary", "pool"] },
     { name = "pyjwt" },
     { name = "pyyaml" },
@@ -1950,6 +1951,7 @@ requires-dist = [
     { name = "langchain-core", specifier = ">=0.3,<2" },
     { name = "langgraph", specifier = ">=0.4,<2" },
     { name = "langgraph-checkpoint-postgres", specifier = ">=2.0,<4" },
+    { name = "minio", specifier = ">=7.2,<8" },
     { name = "psycopg", extras = ["binary", "pool"], specifier = ">=3.2,<4" },
     { name = "pyjwt", specifier = ">=2.9,<3" },
     { name = "pyyaml", specifier = ">=6,<7" },
@@ -2054,10 +2056,14 @@ version = "0.1.0"
 source = { editable = "packages/llm-provider" }
 dependencies = [
     { name = "httpx" },
+    { name = "sextans-common" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "httpx", specifier = ">=0.28,<1" }]
+requires-dist = [
+    { name = "httpx", specifier = ">=0.28,<1" },
+    { name = "sextans-common", editable = "packages/common" },
+]
 
 [[package]]
 name = "sextans-mcp-compound-library"

@@ -48,6 +48,11 @@ class Settings:
     inflight_reconcile_interval_seconds: float = 30.0
     context_max_tokens: int = 32000
     tool_output_max_chars: int = 12000
+    minio_endpoint: str = "localhost:9000"
+    minio_access_key: str = "minioadmin"
+    minio_secret_key: str = "minioadmin"
+    minio_secure: bool = False
+    raw_archive_bucket: str = "runtime-archive"
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None) -> Settings:
@@ -108,6 +113,11 @@ class Settings:
             ),
             context_max_tokens=int(env.get("CONTEXT_MAX_TOKENS", "32000")),
             tool_output_max_chars=int(env.get("TOOL_OUTPUT_MAX_CHARS", "12000")),
+            minio_endpoint=env.get("MINIO_ENDPOINT", "localhost:9000"),
+            minio_access_key=env.get("MINIO_ACCESS_KEY", "minioadmin"),
+            minio_secret_key=env.get("MINIO_SECRET_KEY", "minioadmin"),
+            minio_secure=env.get("MINIO_SECURE", "false").lower() == "true",
+            raw_archive_bucket=env.get("MINIO_RAW_ARCHIVE_BUCKET", "runtime-archive"),
         )
 
     def conninfo(self, schema: str) -> str:

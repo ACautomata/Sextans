@@ -20,6 +20,19 @@ urlpatterns = [
     path("api/sessions/lineage", views.SessionLineageView.as_view()),
     path("api/sessions/<uuid:session_id>", views.SessionDetailView.as_view()),
     path("api/sessions/<uuid:session_id>/archive", views.SessionArchiveView.as_view()),
+    path("api/sessions/<uuid:session_id>/raw-records", views.SessionRawArchiveListView.as_view()),
+    path(
+        "api/sessions/<uuid:session_id>/raw-records/reconciliation",
+        views.SessionRawArchiveReconciliationView.as_view(),
+    ),
+    path(
+        "api/sessions/<uuid:session_id>/raw-records/<uuid:record_id>",
+        views.SessionRawArchiveDetailView.as_view(),
+    ),
+    path(
+        "api/sessions/<uuid:session_id>/raw-records/<uuid:record_id>/raw",
+        views.SessionRawArchiveBytesView.as_view(),
+    ),
     path("api/sessions/<uuid:session_id>/messages", views.MessageListCreateView.as_view()),
     path(
         "api/sessions/<uuid:session_id>/review-mode",

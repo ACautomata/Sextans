@@ -28,6 +28,9 @@ from sextans_contracts import (
     SSEEventType,
 )
 
+from runtime_app.archive.capture import ArchiveCapture
+from runtime_app.archive.model import ArchiveUnavailable
+from runtime_app.archive.repository import ArchiveRecorder
 from runtime_app.events import EventWriter
 from runtime_app.gate.idempotency import (
     IdempotencyStore,
@@ -66,6 +69,7 @@ class RunOrchestrator:
         skills: SkillRegistry | None = None,
         run_timeout_seconds: float = 300.0,
         operations: OperationStore | None = None,
+        archive: ArchiveRecorder | None = None,
     ) -> None:
         self._graph = graph
         self._events = events
@@ -73,6 +77,7 @@ class RunOrchestrator:
         self._skills = skills or SkillRegistry.default()
         self._run_timeout_seconds = run_timeout_seconds
         self._operations = OperationStoreGateway(operations or NullOperationStore())
+        self._archive = ArchiveCapture(archive)
 
     @staticmethod
     def _text_of(content: Any) -> str:
@@ -155,6 +160,7 @@ class RunOrchestrator:
         run_id: str,
         streamed: str,
         config: dict[str, Any],
+        graph_input: Any,
     ) -> bool:
         snapshot = await self._graph.aget_state(config)
         waits = list(snapshot.values.get("pending_waits", []))
@@ -193,6 +199,24 @@ class RunOrchestrator:
             if isinstance(message, AIMessage) and not message.tool_calls:
                 final_text = self._text_of(message.content)
                 break
+        archive_state = dict(graph_input) if isinstance(graph_input, dict) else {}
+        archive_state.update(
+            {
+                "session_id": str(session_id),
+                "tenant_id": str(tenant_id),
+                "run_id": run_id,
+                "messages": snapshot.values.get("messages", []),
+            }
+        )
+        await self._archive.ensure_messages(archive_state)
+        await self._archive.append(
+            archive_state,
+            "run.completed",
+            {
+                "status": "completed",
+                "final_text": final_text,
+            },
+        )
         await self._emit_message_completed(
             session_id, tenant_id, run_id, final_text, MessageStatus.COMPLETED
         )
@@ -207,6 +231,8 @@ class RunOrchestrator:
         run_id: str,
         code: ErrorCode,
         message: str,
+        *,
+        archive_failed: bool = False,
     ) -> None:
         await self._events.emit(
             session_id,
@@ -218,7 +244,12 @@ class RunOrchestrator:
                 "message": message,
             },
         )
-        await self._emit_status(session_id, tenant_id, run_id, RunState.IDLE)
+        await self._emit_status(
+            session_id,
+            tenant_id,
+            run_id,
+            RunState.ARCHIVE_FAILED if archive_failed else RunState.IDLE,
+        )
         await self._emit_run_completed(session_id, run_id, RunStatus.ERROR)
 
     async def report_failure(
@@ -256,7 +287,7 @@ class RunOrchestrator:
                 self._stream(graph_input, config, session_id, run_id, reply),
                 timeout=self._run_timeout_seconds,
             )
-            await self._finish(session_id, tenant_id, run_id, reply.text, config)
+            await self._finish(session_id, tenant_id, run_id, reply.text, config, graph_input)
             return True
         except asyncio.CancelledError:
             await self._emit_cancelled(session_id, tenant_id, run_id, reply)
@@ -265,6 +296,17 @@ class RunOrchestrator:
             logger.warning("run %s timed out for session %s", run_id, session_id)
             await self._emit_error(
                 session_id, tenant_id, run_id, ErrorCode.TIMEOUT, "回复生成超时，请重试"
+            )
+            return False
+        except ArchiveUnavailable:
+            logger.exception("run %s archive failed for session %s", run_id, session_id)
+            await self._emit_error(
+                session_id,
+                tenant_id,
+                run_id,
+                ErrorCode.UPSTREAM_UNAVAILABLE,
+                "原始运行档案不可用，已停止后续工具操作，请稍后重试",
+                archive_failed=True,
             )
             return False
         except Exception:
@@ -488,6 +530,8 @@ class RunOrchestrator:
             "run_id": run_id,
             "role": request.role or "",
         }
+        state["run_id"] = run_id
+        await self._archive.append(state, "user.input", request.message.model_dump(mode="json"))
         await self._execute_turn(state, config, session_id, request.tenant_id, run_id)
 
     async def run_handoff_init(

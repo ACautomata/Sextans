@@ -1,12 +1,10 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-
-import jwt
 from uuid import UUID
 
-from application.events.model import EventInput
-from application.events.use_case import ReceiveEvent
+import jwt
+from application.archive.use_case import ReadRawArchive
 from application.artifact.export import (
     DownloadArtifactExport,
     ExportArtifact,
@@ -16,6 +14,8 @@ from application.artifact.export import (
 from application.artifact.use_case import DecideArtifact, ListArtifacts
 from application.audit.model import AUDIT_OUTCOMES, AuditAction, AuditQuery
 from application.audit.use_case import ListAuditLogs
+from application.events.model import EventInput
+from application.events.use_case import ReceiveEvent
 from application.handoff.use_case import (
     ConfirmHandoff,
     CreateHandoffDraft,
@@ -32,6 +32,7 @@ from application.identity.oidc import (
     StartOidcLogin,
 )
 from application.identity.use_case import AuthenticateUser
+from application.session.access import SessionAccessGuard
 from application.session.use_case import (
     ArchiveSession,
     CreateSession,
@@ -58,6 +59,7 @@ from rest_framework.views import APIView
 from sextans_common import InternalToken
 from sextans_contracts import ErrorCode, EventEnvelope
 
+from adapter.db.archive.repository import DjangoRawArchiveRepository
 from adapter.db.artifact_repository import DjangoArtifactRepository
 from adapter.db.event_repository import DjangoEventRepository
 from adapter.db.handoff_repository import (
@@ -105,6 +107,9 @@ from adapter.web.schemas import (
     LoginRequestSerializer,
     MessageEnvelopeSerializer,
     MessagesEnvelopeSerializer,
+    RawArchiveAnomaliesEnvelopeSerializer,
+    RawArchiveRecordEnvelopeSerializer,
+    RawArchiveRecordsEnvelopeSerializer,
     ResearchTaskEventRequestSerializer,
     ReviewModeRequestSerializer,
     RunIdEnvelopeSerializer,
@@ -435,6 +440,64 @@ class SessionArchiveView(APIView):
             DjangoSessionRepository(), audit=RequestAudit.recorder_of(request)
         ).execute(request.user, session_id)
         return Response({"session": ApiSerializer.session(session)})
+
+
+class SessionRawArchiveListView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(responses=RawArchiveRecordsEnvelopeSerializer)
+    def get(self, request, session_id: UUID):
+        use_case = ReadRawArchive(
+            SessionAccessGuard(DjangoSessionRepository(), audit=RequestAudit.recorder_of(request)),
+            DjangoRawArchiveRepository(),
+        )
+        return Response(
+            {
+                "records": [
+                    ApiSerializer.raw_archive_record(record)
+                    for record in use_case.list(request.user, session_id)
+                ],
+                "status": ApiSerializer.raw_archive_status(
+                    use_case.status(request.user, session_id)
+                ),
+            }
+        )
+
+
+class SessionRawArchiveReconciliationView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(responses=RawArchiveAnomaliesEnvelopeSerializer)
+    def get(self, request, session_id: UUID):
+        anomalies = ReadRawArchive(
+            SessionAccessGuard(DjangoSessionRepository(), audit=RequestAudit.recorder_of(request)),
+            DjangoRawArchiveRepository(),
+        ).reconcile(request.user, session_id)
+        return Response(
+            {"anomalies": [ApiSerializer.raw_archive_anomaly(item) for item in anomalies]}
+        )
+
+
+class SessionRawArchiveDetailView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(responses=RawArchiveRecordEnvelopeSerializer)
+    def get(self, request, session_id: UUID, record_id: UUID):
+        record = ReadRawArchive(
+            SessionAccessGuard(DjangoSessionRepository(), audit=RequestAudit.recorder_of(request)),
+            DjangoRawArchiveRepository(),
+        ).get(request.user, session_id, record_id)
+        return Response({"record": ApiSerializer.raw_archive_record(record)})
+
+
+class SessionRawArchiveBytesView(SessionRawArchiveDetailView):
+    @extend_schema(responses={(200, "application/json"): OpenApiTypes.BINARY})
+    def get(self, request, session_id: UUID, record_id: UUID):
+        record = ReadRawArchive(
+            SessionAccessGuard(DjangoSessionRepository(), audit=RequestAudit.recorder_of(request)),
+            DjangoRawArchiveRepository(),
+        ).get(request.user, session_id, record_id)
+        return HttpResponse(record.payload_text.encode("utf-8"), content_type="application/json")
 
 
 class MessageListCreateView(APIView):

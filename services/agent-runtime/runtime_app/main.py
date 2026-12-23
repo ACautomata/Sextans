@@ -28,6 +28,8 @@ from sextans_contracts import (
 )
 from sextans_llm_provider import LLMProvider, ModelPurpose
 
+from runtime_app.archive.postgres import PostgresArchiveRecorder
+from runtime_app.archive.storage import MinioArchiveObjectStore
 from runtime_app.auth import InternalTokenVerifier
 from runtime_app.config import Settings
 from runtime_app.context import ContextBudget
@@ -331,6 +333,24 @@ class RuntimeApplication:
             await checkpointer.setup()
             operations = PostgresOperationStore(pool)
             await operations.setup()
+            from minio import Minio
+
+            async with await psycopg.AsyncConnection.connect(
+                self._settings.conninfo("session"), autocommit=True
+            ) as archive_connection:
+                await archive_connection.execute("SELECT 1 FROM raw_archive_record LIMIT 0")
+            archive = PostgresArchiveRecorder(
+                pool,
+                MinioArchiveObjectStore(
+                    Minio(
+                        self._settings.minio_endpoint,
+                        access_key=self._settings.minio_access_key,
+                        secret_key=self._settings.minio_secret_key,
+                        secure=self._settings.minio_secure,
+                    ),
+                    self._settings.raw_archive_bucket,
+                ),
+            )
             skills = (
                 SkillRegistry.from_directory(Path(self._settings.skills_dir))
                 if self._settings.skills_dir
@@ -382,6 +402,7 @@ class RuntimeApplication:
                 events=events,
                 context_budget=context_budget,
                 operations=operations,
+                archive=archive,
             ).compile()
         except Exception:
             await self.aclose_llm()
@@ -398,6 +419,7 @@ class RuntimeApplication:
             skills=skills,
             run_timeout_seconds=self._settings.run_timeout_seconds,
             operations=operations,
+            archive=archive,
         )
         self._handoff_runner = HandoffDraftRunner(
             graph,

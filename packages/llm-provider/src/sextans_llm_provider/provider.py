@@ -18,12 +18,22 @@ from sextans_llm_provider.messages import (
     EmbeddingResponse,
     ToolSpec,
 )
+from sextans_llm_provider.observed import ObservedInteraction
 from sextans_llm_provider.openai_compatible import (
     OpenAICompatibleChatProvider,
     OpenAICompatibleEmbeddingProvider,
 )
 from sextans_llm_provider.protocols import ChatProvider, EmbeddingProvider
 from sextans_llm_provider.scripted import ScriptedChatProvider, ScriptedEmbeddingProvider
+
+
+class ProviderObservationError(RuntimeError):
+    """Carries already observed request/error facts when completion cannot return a response."""
+
+    def __init__(self, interactions: tuple[ObservedInteraction, ...], cause: Exception) -> None:
+        super().__init__(str(cause))
+        self.interactions = interactions
+        self.cause = cause
 
 
 class ChatModel:
@@ -54,6 +64,29 @@ class ChatModel:
             return
         async for chunk in self._provider.stream(messages, self._endpoint, tools=tools):
             yield chunk
+
+    async def stream_observed(
+        self, messages: Sequence[ChatMessage], tools: Sequence[ToolSpec] = ()
+    ) -> AsyncIterator[ChatChunk | ObservedInteraction]:
+        observed = getattr(self._provider, "observed_stream", None)
+        if observed is None:
+            async for chunk in self.stream(messages, tools):
+                yield chunk
+            return
+        async for event in observed(messages, self._endpoint, tools=tools):
+            yield event
+
+    async def complete_observed(
+        self, messages: Sequence[ChatMessage], tools: Sequence[ToolSpec] = ()
+    ) -> tuple[ChatResponse, tuple[ObservedInteraction, ...]]:
+        observed = getattr(self._provider, "observed_complete", None)
+        if observed is None:
+            return await self.complete(messages, tools), ()
+        result = await observed(messages, self._endpoint, tools=tools)
+        if result.error is not None:
+            raise ProviderObservationError(result.interactions, result.error)
+        assert result.response is not None
+        return result.response, result.interactions
 
     async def complete(
         self, messages: Sequence[ChatMessage], tools: Sequence[ToolSpec] = ()
@@ -128,9 +161,7 @@ class LLMProvider:
             raise ProviderConfigError("purpose 'embedding' is not a chat purpose")
         return ChatModel(self._chat_provider, self._settings.endpoint(purpose))
 
-    def embedding_model(
-        self, purpose: ModelPurpose = ModelPurpose.EMBEDDING
-    ) -> EmbeddingModel:
+    def embedding_model(self, purpose: ModelPurpose = ModelPurpose.EMBEDDING) -> EmbeddingModel:
         if purpose is not ModelPurpose.EMBEDDING:
             raise ProviderConfigError(f"purpose {purpose.value!r} is not an embedding purpose")
         return EmbeddingModel(self._embedding_provider, self._settings.endpoint(purpose))

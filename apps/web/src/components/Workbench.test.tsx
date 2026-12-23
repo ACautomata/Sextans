@@ -250,3 +250,57 @@ describe("Composer run controls", () => {
     expect(onSubmit).toHaveBeenCalledOnce();
   });
 });
+
+describe("raw archive status", () => {
+  it("distinguishes a trimmed prompt from complete permanent raw records", async () => {
+    const { archiveStatusLabel } = await import("../domain");
+    expect(
+      archiveStatusLabel({
+        record_count: 8,
+        archive: "complete",
+        prompt_trimmed: true,
+        raw_missing: false,
+        last_sequence: 8,
+        anomaly_count: 0,
+      }),
+    ).toEqual({
+      prompt: "Prompt 已裁剪，完整原始记录仍保留",
+      archive: "原始档案完整 · 8 条",
+      tone: "complete",
+    });
+    expect(
+      archiveStatusLabel({
+        record_count: 3,
+        archive: "incomplete",
+        prompt_trimmed: true,
+        raw_missing: true,
+        last_sequence: 3,
+        anomaly_count: 1,
+      }).archive,
+    ).toBe("原始档案缺失或尚未完成");
+  });
+});
+
+describe("archive status rendering", () => {
+  it("keeps trimming visible when raw records are missing", () => {
+    const root = session({});
+    render(
+      <ContextPanel
+        session={root}
+        sessions={[root]}
+        messages={[]}
+        rawArchiveStatus={{
+          record_count: 3,
+          archive: "incomplete",
+          prompt_trimmed: true,
+          raw_missing: true,
+          last_sequence: 3,
+          anomaly_count: 1,
+        }}
+      />,
+    );
+    expect(screen.getByText("Prompt 已裁剪，但部分原始档案缺失")).toBeInTheDocument();
+    expect(screen.getByText("原始档案缺失或尚未完成")).toBeInTheDocument();
+    expect(screen.queryByText("完整原始记录仍保留")).not.toBeInTheDocument();
+  });
+});
