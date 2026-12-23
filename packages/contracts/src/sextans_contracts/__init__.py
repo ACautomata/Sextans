@@ -19,6 +19,7 @@ from sextans_contracts.formulation import (
     RuleSeverity,
     SimilarFormulationRecord,
     ValidateFormulationInput,
+    ValidateAndPublishFormulationOutput,
     ValidateFormulationOutput,
     ValidationFinding,
 )
@@ -90,6 +91,13 @@ from sextans_contracts.templates import (
     RenderExperimentPlanOutput,
     TemplateParameter,
     TemplateSummary,
+)
+from sextans_contracts.validation import (
+    ArtifactValidationState,
+    ValidationIssue,
+    ValidationReport,
+    ValidationScope,
+    ValidationStatus,
 )
 from sextans_contracts.version import SCHEMA_VERSION
 

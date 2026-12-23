@@ -11,6 +11,7 @@ from sextans_contracts import (
     FormulationCandidatesPayload,
     MCPErrorEnvelope,
     ValidateFormulationOutput,
+    ValidateAndPublishFormulationOutput,
 )
 
 TENANT_A = UUID("0190f000-0000-7000-8000-0000000000a1")
@@ -252,3 +253,127 @@ async def test_health_and_ready_endpoints(mcp_server) -> None:
     assert health.json()["status"] == "ok"
     assert ready.status_code == 200
     assert ready.json()["checks"]["postgres"] == "ok"
+
+
+async def test_validate_and_publish_atomically_persists_one_idempotent_verified_artifact(
+    mcp_server, repository, issue_token, open_client
+) -> None:
+    await seed(repository)
+    args = {
+        "components": VALID_COMPONENTS,
+        "process_params": {"water_content_ppm": 12},
+        "name": "高镍三元电解液候选配方 A",
+        "operation_id": "task-127-formulation-1",
+    }
+    async with open_client(mcp_server.base_url, issue_token()) as client:
+        result = await client.call_tool_mcp("validate_and_publish_formulation", args)
+        repeated = await client.call_tool_mcp("validate_and_publish_formulation", args)
+    assert result.is_error is False
+    first = ValidateAndPublishFormulationOutput.model_validate(payload(result))
+    second = ValidateAndPublishFormulationOutput.model_validate(payload(repeated))
+    assert first.validation.status == "passed"
+    assert first.artifact_card is not None
+    assert str(first.artifact_card.artifact_id) == first.validation.artifact_id
+    assert second.artifact_card.artifact_id == first.artifact_card.artifact_id
+    assert second.operation_id == first.operation_id
+    assert await repository.count_publications(TENANT_A) == 1
+
+
+async def test_validate_and_publish_rejects_invalid_and_uncovered_proposals(
+    mcp_server, repository, issue_token, open_client
+) -> None:
+    await seed(repository)
+    async with open_client(mcp_server.base_url, issue_token()) as client:
+        invalid = await client.call_tool_mcp(
+            "validate_and_publish_formulation",
+            {
+                "components": [
+                    {"name": "碳酸丙烯酯", "role": "solvent", "ratio": 0.50},
+                    {"name": "全氟辛酸", "role": "additive", "ratio": 0.10},
+                ],
+                "process_params": {"water_content_ppm": 50},
+                "operation_id": "task-127-invalid",
+            },
+        )
+    async with open_client(mcp_server.base_url, issue_token(TENANT_B)) as client:
+        uncovered = await client.call_tool_mcp(
+            "validate_and_publish_formulation",
+            {"components": VALID_COMPONENTS, "operation_id": "tenant-b-empty"},
+        )
+    failed = ValidateAndPublishFormulationOutput.model_validate(payload(invalid))
+    assert failed.validation.status == "failed"
+    assert failed.artifact_card is None
+    assert failed.validation.violations
+    finding = failed.validation.violations[0]
+    assert finding.input_ref.startswith("components")
+    assert failed.validation.scope.covered
+    assert failed.validation.rule_set_version
+    assert failed.validation.input_hash
+    empty = ValidateAndPublishFormulationOutput.model_validate(payload(uncovered))
+    assert empty.validation.status == "indeterminate"
+    assert empty.artifact_card is None
+    assert await repository.count_publications(TENANT_A) == 0
+
+
+async def test_publication_rejects_reused_key_viewer_and_cross_tenant_report(
+    mcp_server, repository, issue_token, open_client
+) -> None:
+    await seed(repository)
+    args = {
+        "components": VALID_COMPONENTS,
+        "process_params": {"water_content_ppm": 12},
+        "operation_id": "task-127-idempotency",
+    }
+    async with open_client(mcp_server.base_url, issue_token()) as client:
+        published = await client.call_tool_mcp("validate_and_publish_formulation", args)
+        reused = await client.call_tool_mcp(
+            "validate_and_publish_formulation",
+            {**args, "process_params": {"water_content_ppm": 18}},
+        )
+    report = ValidateAndPublishFormulationOutput.model_validate(payload(published)).validation
+    envelope = MCPErrorEnvelope.model_validate(payload(reused))
+    assert envelope.error.code == "INVALID_INPUT"
+    assert envelope.error.details["category"] == "idempotency_conflict"
+    assert await repository.count_publications(TENANT_A) == 1
+    from sextans_common import InternalToken
+    viewer_token = InternalToken.issue(
+        secret="test-internal-jwt-secret-for-formulation-rules",
+        tenant_id=str(TENANT_A),
+        user_id="0190f000-0000-7000-8000-0000000000b1",
+        request_id="req-viewer",
+        scope="mcp:formulation",
+        role="viewer",
+    )
+    async with open_client(mcp_server.base_url, viewer_token) as client:
+        denied = await client.call_tool_mcp("validate_and_publish_formulation", args)
+    assert MCPErrorEnvelope.model_validate(payload(denied)).error.code == "FORBIDDEN"
+    async with open_client(mcp_server.base_url, issue_token(TENANT_B)) as client:
+        hidden = await client.call_tool_mcp(
+            "get_validation_report", {"validation_id": report.validation_id}
+        )
+    assert MCPErrorEnvelope.model_validate(payload(hidden)).error.code == "NOT_FOUND"
+    async with open_client(mcp_server.base_url, issue_token()) as client:
+        fetched = await client.call_tool_mcp(
+            "get_validation_report", {"validation_id": report.validation_id}
+        )
+    assert payload(fetched)["validation"]["input_hash"] == report.input_hash
+    assert await repository.count_publications(TENANT_A) == 1
+
+
+def test_public_validation_contract_rejects_spoofed_pass_flag() -> None:
+    from pydantic import ValidationError
+    from sextans_contracts import ValidationReport
+
+    report = {
+        "validation_id": "0190f000-0000-7000-8000-0000000000e1",
+        "domain": "formulation_candidates",
+        "status": "failed",
+        "passed": True,
+        "scope": {"domain": "配方"},
+        "input": {},
+        "input_hash": "sha256:" + "0" * 64,
+        "rule_set_version": "rules-v1",
+        "implementation_version": "impl-v1",
+    }
+    with pytest.raises(ValidationError):
+        ValidationReport.model_validate(report)

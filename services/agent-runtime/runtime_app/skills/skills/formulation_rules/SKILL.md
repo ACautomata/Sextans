@@ -3,6 +3,7 @@ name: 配方规则校验
 description: 调用配方规则库校验候选配方的相容性、安全、成本与法规约束并检索历史相似配方
 bound_tools:
   - validate_formulation
+  - validate_and_publish_formulation
   - find_similar_formulations
 input_conventions: 输入为候选配方的组成（名称、角色、配比）与工艺参数（温度、水分等）。
 output_conventions: 输出规则校验报告（每条规则的通过情况与说明）与历史相似配方列表。

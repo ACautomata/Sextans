@@ -4,6 +4,7 @@ import logging
 from typing import Any
 
 from fastmcp import FastMCP
+from fastmcp.server.dependencies import get_access_token
 from pydantic import ValidationError
 from sextans_common.mcp_auth import InternalJwtVerifier
 from sextans_contracts import (
@@ -15,6 +16,10 @@ from sextans_contracts import (
 )
 
 from properties.application.properties.model import InvalidPropertyRequest
+from properties.application.properties.publication import (
+    InMemoryPublicationRepository,
+    PublicationConflict,
+)
 from properties.application.properties.use_case import ComputeProperties, RankCandidates
 from properties.config import Settings
 
@@ -22,7 +27,10 @@ logger = logging.getLogger(__name__)
 
 
 class PropertiesToolbox:
-    """Stateless tool handlers: validate input, run deterministic use cases, return envelopes."""
+    """Validate input and delegate all authoritative publication to the domain service."""
+
+    def __init__(self, repository=None) -> None:
+        self._repository = repository or InMemoryPublicationRepository()
 
     @staticmethod
     def _error(
@@ -75,6 +83,55 @@ class PropertiesToolbox:
         return output.model_dump(mode="json")
 
     @staticmethod
+    def _tenant_id() -> str:
+        access = get_access_token()
+        claims = dict(access.claims or {}) if access is not None else {}
+        tenant = claims.get("tenant_id")
+        if not tenant:
+            raise ValueError("missing tenant identity")
+        return str(tenant)
+
+    async def publish_ranked_candidates(
+        self, candidates: list[dict[str, Any]], criteria: dict[str, Any], operation_id: str
+    ) -> dict[str, Any]:
+        """核验同一份分子提案并幂等发布，拒绝未通过和无法判定候选。"""
+        try:
+            from uuid import UUID
+
+            claims = dict(get_access_token().claims or {})
+            if claims.get("role") == "viewer":
+                return self._error(MCPErrorCode.FORBIDDEN, "viewer 不能发布产物")
+            request = RankCandidatesInput(candidates=candidates, criteria=criteria)
+            output = await RankCandidates().publish(
+                self._repository, UUID(self._tenant_id()), operation_id,
+                request.candidates, request.criteria,
+            )
+        except PublicationConflict as exc:
+            return self._error(MCPErrorCode.INVALID_INPUT, str(exc))
+        except (ValidationError, InvalidPropertyRequest, ValueError) as exc:
+            return self._error(MCPErrorCode.INVALID_INPUT, self._message_of(exc))
+        except Exception:
+            logger.exception("publish_ranked_candidates failed")
+            return self._error(MCPErrorCode.UPSTREAM_UNAVAILABLE, "物性服务暂不可用", retryable=True)
+        return output.model_dump(mode="json")
+
+    async def get_validation_report(self, validation_id: str) -> dict[str, Any]:
+        try:
+            from uuid import UUID
+
+            publication = await self._repository.get_validation(
+                UUID(self._tenant_id()), UUID(validation_id)
+            )
+        except ValueError as exc:
+            return self._error(MCPErrorCode.INVALID_INPUT, str(exc))
+        except Exception:
+            logger.exception("get_validation_report failed")
+            return self._error(MCPErrorCode.UPSTREAM_UNAVAILABLE, "报告暂不可用", retryable=True)
+        if publication is None:
+            return self._error(MCPErrorCode.NOT_FOUND, "报告不存在或不属于当前租户")
+        return {"ok": True, "validation": publication.report.model_dump(mode="json")}
+
+    @staticmethod
     def _message_of(exc: Exception) -> str:
         if isinstance(exc, ValidationError):
             first = exc.errors()[0]
@@ -86,8 +143,8 @@ class PropertiesToolbox:
 class PropertiesMcpServer:
     """Builds the FastMCP server exposing the stateless molecule-properties tools."""
 
-    def __init__(self, settings: Settings) -> None:
-        self._toolbox = PropertiesToolbox()
+    def __init__(self, settings: Settings, repository=None) -> None:
+        self._toolbox = PropertiesToolbox(repository)
         self._settings = settings
 
     def build(self) -> FastMCP:
@@ -103,7 +160,19 @@ class PropertiesMcpServer:
             description="按 SMILES 批量计算分子量、HOMO/LUMO、logP、TPSA 等确定性物性。",
         )(self._toolbox.compute_properties)
         mcp.tool(
+            name="publish_ranked_candidates",
+            description="对同一份分子候选输入核验并幂等发布，operation_id 由运行时注入。",
+        )(self._toolbox.publish_ranked_candidates)
+        mcp.tool(
+            name="get_validation_report",
+            description="读取当前租户的权威分子核验报告。",
+        )(self._toolbox.get_validation_report)
+        mcp.tool(
             name="rank_candidates",
             description="按加权指标对候选分子排序，返回排序结果、排序理由与候选分子产物卡片。",
         )(self._toolbox.rank_candidates)
+        mcp._sextans_toolbox = self._toolbox
         return mcp
+
+    def set_repository(self, repository) -> None:
+        self._toolbox._repository = repository

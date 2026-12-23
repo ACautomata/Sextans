@@ -202,6 +202,8 @@ class Artifact(models.Model):
     refs = models.JSONField(default=list)
     revision = models.PositiveIntegerField(default=1)
     supersedes_artifact_id = models.UUIDField(null=True, blank=True)
+    validation_state = models.TextField(default="unverified")
+    validation_report = models.JSONField(null=True, blank=True)
 
     class Meta:
         app_label = "session_db"
@@ -227,6 +229,12 @@ class Artifact(models.Model):
             models.CheckConstraint(
                 condition=models.Q(status__in=["pending_review", "approved", "rejected"]),
                 name="artifact_status_valid",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(
+                    validation_state__in=["verified", "failed", "indeterminate", "unverified"]
+                ),
+                name="artifact_validation_state_valid",
             ),
             models.CheckConstraint(
                 condition=models.Q(revision__gte=1), name="artifact_revision_positive"

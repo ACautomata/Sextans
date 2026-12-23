@@ -332,9 +332,13 @@ services:
       SERVICE_NAME: molecule-properties
       SEXTANS_VERSION: ${SEXTANS_VERSION:-0.1.0}
       INTERNAL_JWT_SECRET: ${INTERNAL_JWT_SECRET:-dev-internal-jwt-secret}
+      DATABASE_URL: postgresql://${MCP_PROPERTIES_DB_USER:-mcp_properties}:${MCP_PROPERTIES_DB_PASSWORD:-mcp_properties}@postgres:5432/sextans
       ALLOW_DEV_DEFAULTS: ${ALLOW_DEV_DEFAULTS:-true}
       MCP_PROPERTIES_SCOPE: ${MCP_PROPERTIES_SCOPE:-mcp:properties}
       PORT: "8003"
+    depends_on:
+      postgres:
+        condition: service_healthy
     logging: *default-logging
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8003/healthz')"]

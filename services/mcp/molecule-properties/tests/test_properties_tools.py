@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import pytest
+from uuid import UUID
 from mcp.shared.exceptions import MCPError
 from sextans_contracts import (
     ComputePropertiesOutput,
@@ -185,3 +186,34 @@ async def test_health_and_ready_endpoints(mcp_server) -> None:
     assert health.json()["status"] == "ok"
     assert ready.status_code == 200
     assert ready.json()["status"] == "ok"
+
+
+async def test_atomic_molecule_publication_is_idempotent_and_report_is_tenant_scoped(
+    mcp_server, issue_token, open_client
+) -> None:
+    args = {
+        "candidates": [
+            {"molecule_id": "M-1", "smiles": "CCO", "properties": {"molecular_weight": 1.0}}
+        ],
+        "criteria": {"weights": {"molecular_weight": 1.0}},
+        "operation_id": "molecule-operation-127",
+    }
+    async with open_client(mcp_server.base_url, issue_token()) as client:
+        first = await client.call_tool_mcp("publish_ranked_candidates", args)
+        repeated = await client.call_tool_mcp("publish_ranked_candidates", args)
+    output = RankCandidatesOutput.model_validate(payload(first))
+    assert output.validation.status == "passed_with_warnings"
+    assert output.artifact_card.validation.artifact_id == str(output.artifact_card.artifact_id)
+    assert RankCandidatesOutput.model_validate(payload(repeated)).validation.validation_id == output.validation.validation_id
+    async with open_client(mcp_server.base_url, issue_token()) as client:
+        fetched = await client.call_tool_mcp(
+            "get_validation_report", {"validation_id": output.validation.validation_id}
+        )
+    assert "validation" in payload(fetched), payload(fetched)
+    assert payload(fetched)["validation"]["input_hash"] == output.validation.input_hash
+    other_tenant = UUID("0190f000-0000-7000-8000-0000000000a2")
+    async with open_client(mcp_server.base_url, issue_token(other_tenant)) as client:
+        hidden = await client.call_tool_mcp(
+            "get_validation_report", {"validation_id": output.validation.validation_id}
+        )
+    assert MCPErrorEnvelope.model_validate(payload(hidden)).error.code == "NOT_FOUND"

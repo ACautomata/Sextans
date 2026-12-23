@@ -6,6 +6,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from sextans_contracts.artifacts import ArtifactCard
+from sextans_contracts.validation import ValidationReport
 from sextans_contracts.version import SCHEMA_VERSION
 
 
@@ -82,6 +83,17 @@ class ValidateFormulationOutput(BaseModel):
     summary: str
 
 
+class ValidateAndPublishFormulationOutput(BaseModel):
+    """One idempotent domain transaction; publication never trusts a submitted pass flag."""
+
+    schema_version: str = SCHEMA_VERSION
+    ok: Literal[True] = True
+    operation_id: str
+    validation: ValidationReport
+    artifact_card: ArtifactCard | None = None
+    summary: str
+
+
 class FormulationSpecQuery(BaseModel):
     """Spec of a formulation used to find similar historical formulations."""
 
@@ -136,5 +148,6 @@ __all__ = [
     "SimilarFormulationRecord",
     "ValidateFormulationInput",
     "ValidateFormulationOutput",
+    "ValidateAndPublishFormulationOutput",
     "ValidationFinding",
 ]

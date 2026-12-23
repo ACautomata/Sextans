@@ -141,7 +141,7 @@ def test_settings_and_registry_include_formulation_mcp_and_stage_capabilities(
     rules_skill = skills.get("formulation_rules")
     assert rules_skill is not None
     assert rules_skill.name == "配方规则校验"
-    assert set(rules_skill.bound_tools) == {"validate_formulation", "find_similar_formulations"}
+    assert set(rules_skill.bound_tools) == {"validate_formulation", "validate_and_publish_formulation", "find_similar_formulations"}
     tools = skills.tools_for(FORMULATION_SKILLS)
     assert {
         "validate_formulation",
@@ -155,7 +155,7 @@ def test_settings_and_registry_include_formulation_mcp_and_stage_capabilities(
 def test_formulation_demo_script_calls_validate_similar_and_knowledge() -> None:
     turns = DemoScript.formulation_turns()
     names = [call["name"] for turn in turns if turn.tool_calls for call in turn.tool_calls]
-    assert names == ["validate_formulation", "find_similar_formulations", "search_knowledge"]
+    assert names == ["validate_formulation", "validate_and_publish_formulation", "find_similar_formulations", "search_knowledge"]
     validate_args = turns[0].tool_calls[0]["args"]
     assert len(validate_args["components"]) >= 3
     assert validate_args["process_params"]["water_content_ppm"] <= 20
@@ -180,6 +180,9 @@ async def test_formulation_stage_graph_validates_and_publishes_candidates_artifa
         },
         "refs": [],
     }
+
+    from domain_validation_support import DomainValidationTestReport
+    card = DomainValidationTestReport.bind(card, "0190f000-0000-7000-8000-0000000000d2", "formulation_candidates")
 
     class ValidateInvoker:
         async def invoke(self, args: dict[str, Any], context) -> dict[str, Any]:
@@ -326,7 +329,7 @@ async def test_formulation_handoff_initializes_session_and_produces_candidates()
         graph = ReActGraph(
             model,
             tools={
-                "validate_formulation": McpTool(client, "validate_formulation"),
+                "validate_and_publish_formulation": McpTool(client, "validate_and_publish_formulation"),
                 "find_similar_formulations": McpTool(client, "find_similar_formulations"),
                 "search_knowledge": FakeKnowledgeInvoker(),
             },

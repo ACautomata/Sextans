@@ -21,6 +21,7 @@ import {
   serviceLabel,
   sessionStatusLabel,
   stageLabel,
+  queryOutcomeLabel,
 } from "./domain";
 
 function session(overrides: Partial<Session>): Session {
@@ -189,5 +190,16 @@ describe("lineage and context data", () => {
     ];
     expect(collectCapabilities(messages)).toEqual(["molecule-screening", "literature-evidence"]);
     expect(collectArtifactRefs(messages)).toEqual(["art-1", "art-2"]);
+  });
+});
+
+describe("deterministic domain validation states", () => {
+  it("keeps transport success, validation outcome and human confirmation distinct", () => {
+    expect(queryOutcomeLabel({ ok: true, validation: { status: "passed" } })).toBe("领域服务返回成功 · 领域核验通过");
+    expect(queryOutcomeLabel({ ok: true, validation: { status: "passed_with_warnings" } })).toBe("领域服务返回成功 · 带警告通过");
+    expect(queryOutcomeLabel({ ok: true, validation: { status: "failed" } })).toBe("领域服务返回成功 · 领域核验未通过");
+    expect(queryOutcomeLabel({ ok: true, validation: { status: "indeterminate" } })).toBe("领域服务返回成功 · 无法判定");
+    expect(queryOutcomeLabel({ ok: false, error: { code: "FORBIDDEN" } })).toBe("权限拒绝");
+    expect(queryOutcomeLabel({ ok: true })).toBe("领域服务返回成功 · 未核验");
   });
 });

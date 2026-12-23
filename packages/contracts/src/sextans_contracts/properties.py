@@ -6,6 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from sextans_contracts.artifacts import ArtifactCard
 from sextans_contracts.mcp import NumericRange
+from sextans_contracts.validation import ValidationReport
 from sextans_contracts.version import SCHEMA_VERSION
 
 SUPPORTED_PROPERTIES = (
@@ -96,6 +97,7 @@ class RankCandidatesOutput(BaseModel):
     excluded: list[ExcludedCandidate] = Field(default_factory=list)
     criteria: RankCriteria
     artifact_card: ArtifactCard | None = None
+    validation: ValidationReport
     summary: str
 
 

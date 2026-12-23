@@ -241,7 +241,12 @@ class McpTool:
         return self._client.call_budget_seconds
 
     async def invoke(self, args: dict[str, Any], context: ToolContext) -> dict[str, Any]:
-        return await self._client.call_tool(self.name, args, context)
+        request_args = dict(args)
+        if self.name in {"validate_and_publish_formulation", "publish_ranked_candidates"}:
+            request_args["operation_id"] = (
+                f"{context.session_id}:{context.tool_call_id}"
+            )
+        return await self._client.call_tool(self.name, request_args, context)
 
 
 class McpToolRegistry:

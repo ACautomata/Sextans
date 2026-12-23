@@ -150,6 +150,8 @@ async def test_graph_publishes_artifact_card_and_emits_artifact_created_event() 
         },
         "refs": [],
     }
+    from domain_validation_support import DomainValidationTestReport
+    card = DomainValidationTestReport.bind(card, "0190f000-0000-7000-8000-0000000000d1", "molecule_candidates")
     payload = {
         "ok": True,
         "schema_version": "1",

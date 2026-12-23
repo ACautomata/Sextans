@@ -6,6 +6,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field
 
+from sextans_contracts.validation import ArtifactValidationState, ValidationReport
 from sextans_contracts.version import SCHEMA_VERSION
 
 
@@ -30,6 +31,8 @@ class ArtifactCreatedData(BaseModel):
     supersedes_artifact_id: UUID | None = None
     revision: int = Field(default=1, ge=1)
     tool_call_id: str | None = None
+    validation_state: ArtifactValidationState = ArtifactValidationState.UNVERIFIED
+    validation: ValidationReport | None = None
 
 
 class ArtifactCard(BaseModel):
@@ -43,6 +46,9 @@ class ArtifactCard(BaseModel):
     refs: list[str] = Field(default_factory=list)
     supersedes_artifact_id: UUID | None = None
     revision: int = Field(default=1, ge=1)
+    artifact_id: UUID | None = None
+    validation: ValidationReport | None = None
+    validation_state: ArtifactValidationState = ArtifactValidationState.UNVERIFIED
 
 
-__all__ = ["ArtifactCard", "ArtifactCreatedData", "ArtifactType"]
+__all__ = ["ArtifactCard", "ArtifactCreatedData", "ArtifactType", "ArtifactValidationState"]

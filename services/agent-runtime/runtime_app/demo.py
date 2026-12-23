@@ -60,7 +60,7 @@ class DemoScript:
                 content="",
                 tool_calls=[
                     {
-                        "name": "rank_candidates",
+                        "name": "publish_ranked_candidates",
                         "args": {
                             "candidates": [
                                 {
@@ -119,7 +119,7 @@ class DemoScript:
                 content="",
                 tool_calls=[
                     {
-                        "name": "validate_formulation",
+                        "name": "validate_and_publish_formulation",
                         "args": {
                             "components": [
                                 {"name": "碳酸乙烯酯", "role": "solvent", "ratio": 0.30},

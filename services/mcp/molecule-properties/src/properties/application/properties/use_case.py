@@ -21,6 +21,8 @@ from properties.application.properties.model import (
     Molecule,
 )
 from properties.application.properties.ranking import CandidateRanker
+from properties.application.properties.publication import PublicationRepository
+from properties.application.properties.validation import MoleculeValidation
 
 
 class ComputeProperties:
@@ -74,6 +76,39 @@ class RankCandidates:
     def execute(
         self, candidates: list[RankCandidate], criteria: RankCriteria
     ) -> RankCandidatesOutput:
+        output = self._evaluate(candidates, criteria)
+        return output.model_copy(update={"artifact_card": None})
+
+    async def publish(
+        self,
+        repository: PublicationRepository,
+        tenant_id,
+        operation_id: str,
+        candidates: list[RankCandidate],
+        criteria: RankCriteria,
+    ) -> RankCandidatesOutput:
+        from sextans_contracts import ValidationStatus
+
+        from sextans_common import Uuid7
+
+        artifact_id = Uuid7.new()
+        output = self._evaluate(candidates, criteria, artifact_id)
+        if output.validation.status is not ValidationStatus.PASSED and (
+            output.validation.status is not ValidationStatus.PASSED_WITH_WARNINGS
+        ):
+            raise InvalidPropertyRequest("未通过或无法判定的分子候选不能发布为已核验产物")
+        from properties.application.properties.publication import MoleculePublication
+
+        publication = await repository.publish(
+            tenant_id, MoleculePublication(operation_id, output.validation, output.artifact_card)
+        )
+        return output.model_copy(
+            update={"validation": publication.report, "artifact_card": publication.card}
+        )
+
+    def _evaluate(
+        self, candidates: list[RankCandidate], criteria: RankCriteria, artifact_id=None
+    ) -> RankCandidatesOutput:
         if not candidates:
             raise InvalidPropertyRequest("candidates 不能为空")
         if len(candidates) > 200:
@@ -89,13 +124,21 @@ class RankCandidates:
             if name not in SUPPORTED_PROPERTIES:
                 raise InvalidPropertyRequest(f"不支持的性质：{name}")
         outcome = CandidateRanker().rank(candidates, criteria)
+        validation = MoleculeValidation().build(
+            candidates, criteria, outcome.warnings, outcome.excluded, artifact_id
+        )
         summary = self._summary(outcome.ranked, outcome.excluded)
-        card = self._artifact_card(outcome.ranked, outcome.excluded, criteria, summary)
+        card = self._artifact_card(
+            outcome.ranked, outcome.excluded, criteria, summary, validation.passed, validation
+        )
         return RankCandidatesOutput(
             ranked=outcome.ranked,
             excluded=outcome.excluded,
             criteria=criteria,
             artifact_card=card,
+            validation=(
+                card.validation if card is not None else validation
+            ),
             summary=summary,
         )
 
@@ -117,8 +160,10 @@ class RankCandidates:
         excluded: list[ExcludedCandidate],
         criteria: RankCriteria,
         summary: str,
+        passed: bool,
+        validation,
     ) -> ArtifactCard | None:
-        if not ranked:
+        if not ranked or not passed:
             return None
         payload = {
             "candidates": [
@@ -136,8 +181,14 @@ class RankCandidates:
             "excluded": [item.model_dump(mode="json") for item in excluded],
             "criteria": criteria.model_dump(mode="json"),
         }
+        from sextans_common import Uuid7
+
+        bound_report = validation
         return ArtifactCard(
             artifact_type=ArtifactType.MOLECULE_CANDIDATES,
+            artifact_id=bound_report.artifact_id,
+            validation=bound_report,
+            validation_state="verified",
             title=f"候选分子（{len(ranked)} 个）",
             summary=summary,
             payload=payload,

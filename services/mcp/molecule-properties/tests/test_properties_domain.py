@@ -177,7 +177,8 @@ def test_rank_candidates_orders_by_weighted_criteria_with_rationale() -> None:
     criteria = RankCriteria(weights={"homo_ev": -1.0, "logp": -0.5}, top_k=2)
     output = RankCandidates().execute(candidates, criteria)
     assert output.ok is True
-    assert [item.molecule_id for item in output.ranked] == ["M-002", "M-001"]
+    assert [item.molecule_id for item in output.ranked] == ["M-002", "M-003"]
+    assert output.validation.status == "passed_with_warnings"
     assert [item.rank for item in output.ranked] == [1, 2]
     assert output.ranked[0].score >= output.ranked[1].score
     assert "HOMO" in output.ranked[0].rationale
@@ -190,6 +191,7 @@ def test_rank_candidates_orders_by_weighted_criteria_with_rationale() -> None:
     assert payload["candidates"][0]["rationale"]
     assert payload["criteria"]["weights"] == {"homo_ev": -1.0, "logp": -0.5}
     assert "M-002" in output.summary
+    assert output.artifact_card.validation.artifact_id == str(output.artifact_card.artifact_id)
 
 
 def test_rank_candidates_filters_by_ranges_and_excludes_missing_properties() -> None:
@@ -235,3 +237,27 @@ def test_ranker_ties_break_deterministically_by_molecule_id() -> None:
     ]
     output = CandidateRanker().rank(candidates, RankCriteria(weights={"homo_ev": -1.0}))
     assert [item.molecule_id for item in output.ranked] == ["M-001", "M-002"]
+
+
+def test_rank_candidates_replaces_conflicting_self_reported_computed_values() -> None:
+    output = RankCandidates().execute(
+        [
+            RankCandidate(
+                molecule_id="agent-claim",
+                smiles="CCO",
+                properties={"molecular_weight": 1.0},
+            ),
+            RankCandidate(molecule_id="other", smiles="CCCO"),
+        ],
+        RankCriteria(weights={"molecular_weight": 1.0}),
+    )
+    assert output.ranked[0].molecule_id == "other"
+    assert output.ranked[1].properties["molecular_weight"] == pytest.approx(46.07)
+    assert output.validation.status == "passed_with_warnings"
+    conflict = output.validation.warnings[0]
+    assert conflict.code == "self_reported_property_conflict"
+    assert conflict.input_ref == "candidates[0].properties.molecular_weight"
+    assert conflict.details == {"reported": 1.0, "computed": 46.07}
+    assert output.validation.implementation_version
+    assert output.validation.input_hash
+    assert output.artifact_card is not None

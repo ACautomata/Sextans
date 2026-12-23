@@ -6,7 +6,7 @@ from typing import Any
 
 from pydantic import ValidationError
 from sextans_common import Uuid7
-from sextans_contracts import ArtifactCard, ArtifactCreatedData
+from sextans_contracts import ArtifactCard, ArtifactCreatedData, ArtifactType
 
 logger = logging.getLogger(__name__)
 
@@ -36,7 +36,13 @@ class ArtifactPublisher:
         except ValidationError:
             logger.warning("ignoring invalid artifact_card from tool call %s", tool_call_id)
             return PublishedArtifact(payload=payload)
-        artifact_id = str(Uuid7.new())
+        if (
+            card.artifact_type in {ArtifactType.FORMULATION_CANDIDATES, ArtifactType.MOLECULE_CANDIDATES}
+            and card.validation is None
+        ):
+            logger.warning("rejecting unverified candidate card from %s", tool_call_id)
+            return PublishedArtifact(payload=payload)
+        artifact_id = str(card.artifact_id or Uuid7.new())
         supersedes = card.supersedes_artifact_id
         known_previous = set(previous_artifacts or [])
         if supersedes is not None and str(supersedes) not in known_previous:
@@ -58,6 +64,8 @@ class ArtifactPublisher:
             title=card.title,
             summary=card.summary,
             payload=card.payload,
+            validation=card.validation,
+            validation_state=card.validation_state,
             refs=[artifact_id, *evidence_refs],
             supersedes_artifact_id=supersedes,
             revision=revision,

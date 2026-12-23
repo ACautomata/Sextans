@@ -4,10 +4,13 @@ import os
 from collections.abc import Mapping
 from dataclasses import dataclass
 
+from sextans_common import DatabaseUrl
+
 
 @dataclass(frozen=True)
 class Settings:
     internal_jwt_secret: str
+    database_url: str | None = None
     required_scope: str = "mcp:properties"
     host: str = "0.0.0.0"
     port: int = 8003
@@ -29,7 +32,11 @@ class Settings:
             )
         return cls(
             internal_jwt_secret=secret,
+            database_url=env.get("DATABASE_URL"),
             required_scope=env.get("MCP_PROPERTIES_SCOPE", "mcp:properties"),
             host=env.get("HOST", "0.0.0.0"),
             port=int(env.get("PORT", "8003")),
         )
+
+    def conninfo(self) -> str:
+        return DatabaseUrl.conninfo(self.database_url or "", "mcp_properties")

@@ -8,7 +8,11 @@ from uuid import UUID
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 
+from sextans_common import Uuid7
+from sextans_contracts import ArtifactCard, ValidationReport
+
 from formulation.application.formulation.model import Formulation, FormulationRule
+from formulation.application.formulation.publication import Publication, PublicationConflict
 
 RULE_COLUMNS = (
     "id, tenant_id, rule_key, description, expression, severity, active, created_at"
@@ -131,6 +135,92 @@ class PostgresFormulationRepository:
                     ),
                 )
         return len(formulations)
+
+    async def publish(self, tenant_id: UUID, publication: Publication) -> Publication:
+        artifact_id = publication.report.artifact_id or str(Uuid7.new())
+        card = publication.card
+        report = publication.report.model_copy(
+            update={"artifact_id": artifact_id if card is not None else None}
+        )
+        if card is not None:
+            card = card.model_copy(
+                update={"artifact_id": UUID(artifact_id), "validation": report}
+            )
+        async with self._pool.connection() as conn, conn.transaction():
+            cursor = await conn.execute(
+                "SELECT input_hash FROM mcp_formulation.publication "
+                "WHERE tenant_id = %s AND operation_id = %s FOR UPDATE",
+                (tenant_id, publication.operation_id),
+            )
+            existing = await cursor.fetchone()
+            if existing is not None:
+                if existing["input_hash"] != publication.report.input_hash:
+                    raise PublicationConflict("operation_id 已用于另一份配方输入")
+                return await self._publication(conn, tenant_id, publication.operation_id)
+            await conn.execute(
+                """INSERT INTO mcp_formulation.publication (
+                    id, tenant_id, operation_id, input, input_hash, status,
+                    rule_set_version, implementation_version, report, artifact_card, created_at
+                ) VALUES (%s, %s, %s, %s::jsonb, %s, %s, %s, %s, %s::jsonb,
+                          %s::jsonb, NOW())""",
+                (
+                    report.validation_id,
+                    tenant_id,
+                    publication.operation_id,
+                    self._json(report.input),
+                    report.input_hash,
+                    report.status.value,
+                    report.rule_set_version,
+                    report.implementation_version,
+                    self._json(report.model_dump(mode="json")),
+                    self._json(card.model_dump(mode="json")) if card else None,
+                ),
+            )
+        return Publication(publication.operation_id, report, card)
+
+    async def get_publication(self, tenant_id: UUID, operation_id: str) -> Publication | None:
+        async with self._pool.connection() as conn:
+            return await self._publication(conn, tenant_id, operation_id)
+
+    async def get_validation(self, tenant_id: UUID, validation_id: UUID) -> Publication | None:
+        async with self._pool.connection() as conn:
+            cursor = await conn.execute(
+                "SELECT operation_id, report, artifact_card "
+                "FROM mcp_formulation.publication WHERE tenant_id = %s AND id = %s",
+                (tenant_id, validation_id),
+            )
+            row = await cursor.fetchone()
+        return self._publication_row(row) if row else None
+
+    @staticmethod
+    async def _publication(conn, tenant_id: UUID, operation_id: str) -> Publication:
+        cursor = await conn.execute(
+            "SELECT operation_id, report, artifact_card "
+            "FROM mcp_formulation.publication WHERE tenant_id = %s AND operation_id = %s",
+            (tenant_id, operation_id),
+        )
+        row = await cursor.fetchone()
+        if row is None:
+            raise RuntimeError("publication disappeared in its local transaction")
+        return PostgresFormulationRepository._publication_row(row)
+
+    @staticmethod
+    def _publication_row(row) -> Publication:
+        return Publication(
+            operation_id=row["operation_id"],
+            report=ValidationReport.model_validate(row["report"]),
+            card=(ArtifactCard.model_validate(row["artifact_card"]) if row["artifact_card"] else None),
+        )
+
+    async def count_publications(self, tenant_id: UUID) -> int:
+        async with self._pool.connection() as conn:
+            cursor = await conn.execute(
+                "SELECT COUNT(*) AS count FROM mcp_formulation.publication "
+                "WHERE tenant_id = %s AND artifact_card IS NOT NULL",
+                (tenant_id,),
+            )
+            row = await cursor.fetchone()
+        return int(row["count"])
 
     @staticmethod
     def _json(value: Any) -> str:

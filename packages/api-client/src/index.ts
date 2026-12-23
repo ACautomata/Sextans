@@ -55,6 +55,7 @@ export type ArtifactType =
   | "experiment_plan";
 
 export type ArtifactStatus = "pending_review" | "approved" | "rejected";
+export type ArtifactValidationState = "verified" | "failed" | "indeterminate" | "unverified";
 export type ArtifactAction = "confirm" | "edit" | "reject";
 export type ExportFormat = "docx" | "pdf";
 
@@ -92,6 +93,8 @@ export interface Artifact {
   refs?: string[];
   revision?: number;
   supersedes_artifact_id?: string | null;
+  validation_state?: ArtifactValidationState;
+  validation_report?: Record<string, unknown> | null;
 }
 
 export interface HandoffDocument {

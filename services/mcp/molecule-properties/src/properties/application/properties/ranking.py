@@ -3,7 +3,14 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from math import isfinite
 
-from sextans_contracts import ExcludedCandidate, RankCandidate, RankCriteria, RankedCandidate
+from sextans_contracts import (
+    SUPPORTED_PROPERTIES,
+    ExcludedCandidate,
+    RankCandidate,
+    RankCriteria,
+    RankedCandidate,
+    ValidationIssue,
+)
 
 from properties.application.properties.model import InvalidSmiles, Molecule
 
@@ -20,10 +27,14 @@ PROPERTY_LABELS: dict[str, str] = {
 }
 
 
+PROPERTY_IMPLEMENTATION_VERSION = "molecule-properties.smiles-v1"
+
+
 @dataclass(frozen=True)
 class RankingOutcome:
     ranked: list[RankedCandidate] = field(default_factory=list)
     excluded: list[ExcludedCandidate] = field(default_factory=list)
+    warnings: list[ValidationIssue] = field(default_factory=list)
 
 
 class CandidateRanker:
@@ -34,9 +45,9 @@ class CandidateRanker:
     """
 
     def rank(self, candidates: list[RankCandidate], criteria: RankCriteria) -> RankingOutcome:
-        eligible, excluded = self._filter(candidates, criteria)
+        eligible, excluded, warnings = self._filter(candidates, criteria)
         if not eligible:
-            return RankingOutcome(ranked=[], excluded=excluded)
+            return RankingOutcome(ranked=[], excluded=excluded, warnings=warnings)
         bounds = self._bounds(eligible, criteria)
         scored = [
             (self._score(candidate, criteria, bounds), candidate) for candidate in eligible
@@ -54,16 +65,18 @@ class CandidateRanker:
             )
             for position, (score, candidate) in enumerate(scored[: criteria.top_k], start=1)
         ]
-        return RankingOutcome(ranked=ranked, excluded=excluded)
+        return RankingOutcome(ranked=ranked, excluded=excluded, warnings=warnings)
 
     def _filter(
         self, candidates: list[RankCandidate], criteria: RankCriteria
-    ) -> tuple[list[RankCandidate], list[ExcludedCandidate]]:
+    ) -> tuple[list[RankCandidate], list[ExcludedCandidate], list[ValidationIssue]]:
         eligible: list[RankCandidate] = []
         excluded: list[ExcludedCandidate] = []
+        warnings: list[ValidationIssue] = []
         needed = list(dict.fromkeys([*criteria.weights, *criteria.ranges]))
-        for candidate in candidates:
-            prepared, reason = self._prepare(candidate, needed)
+        for index, candidate in enumerate(candidates):
+            prepared, reason, candidate_warnings = self._prepare(candidate, needed, index)
+            warnings.extend(candidate_warnings)
             if reason is not None:
                 excluded.append(ExcludedCandidate(molecule_id=candidate.molecule_id, reason=reason))
                 continue
@@ -75,26 +88,50 @@ class CandidateRanker:
                 )
                 continue
             eligible.append(prepared)
-        return eligible, excluded
+        return eligible, excluded, warnings
 
     def _prepare(
-        self, candidate: RankCandidate, needed: list[str]
-    ) -> tuple[RankCandidate | None, str | None]:
+        self, candidate: RankCandidate, needed: list[str], index: int
+    ) -> tuple[RankCandidate | None, str | None, list[ValidationIssue]]:
         properties = dict(candidate.properties)
         missing = [name for name in needed if name not in properties]
+        warnings: list[ValidationIssue] = []
+        computable = [
+            name
+            for name in needed
+            if name in properties and candidate.smiles and name in SUPPORTED_PROPERTIES
+        ]
+        if computable:
+            try:
+                computed_values = Molecule.parse(candidate.smiles).properties(computable)
+            except InvalidSmiles:
+                return None, "无法解析的分子结构", []
+            for name, value in computed_values.items():
+                reported = properties[name]
+                if isfinite(float(reported)) and abs(float(reported) - value) > 1e-6:
+                    warnings.append(
+                        ValidationIssue(
+                            code="self_reported_property_conflict",
+                            kind="warning",
+                            message=f"自报{PROPERTY_LABELS.get(name, name)}与计算值冲突，已采用计算值",
+                            input_ref=f"candidates[{index}].properties.{name}",
+                            details={"reported": reported, "computed": value},
+                        )
+                    )
+                properties[name] = value
         if missing and candidate.smiles:
             try:
                 computed = Molecule.parse(candidate.smiles).properties(missing)
             except InvalidSmiles:
-                return None, "无法解析的分子结构"
+                return None, "无法解析的分子结构", []
             properties.update(computed)
             missing = [name for name in needed if name not in properties]
         if missing:
-            return None, f"缺少性质数据：{'、'.join(PROPERTY_LABELS.get(m, m) for m in missing)}"
+            return None, f"缺少性质数据：{'、'.join(PROPERTY_LABELS.get(m, m) for m in missing)}", []
         for name, value in properties.items():
             if not isfinite(float(value)):
-                return None, f"性质数据无效：{PROPERTY_LABELS.get(name, name)}"
-        return candidate.model_copy(update={"properties": properties}), None
+                return None, f"性质数据无效：{PROPERTY_LABELS.get(name, name)}", []
+        return candidate.model_copy(update={"properties": properties}), None, warnings
 
     def _range_violation(
         self, candidate: RankCandidate, criteria: RankCriteria
