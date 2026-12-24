@@ -367,9 +367,11 @@ class UserTeamAdjustmentView(APIView):
 
             from adapter.db.event_repository import DjangoEventRepository
 
-            RequestTeamAdjustment(DjangoEventRepository()).execute(
+            RequestTeamAdjustment(
+                DjangoEventRepository(), DjangoTeamBoardRepository()
+            ).execute(
                 scope, TeamAdjustmentInput.model_validate(request.data)
             )
         except (CollaborationForbidden, ValidationError) as exc:
-            return self.error(request, exc)
+            return InternalCollaborationView.error(request, exc)
         return Response({"accepted": True}, status=202)

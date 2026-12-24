@@ -52,6 +52,8 @@ async def test_two_teammates_message_dependency_release_and_main_summary() -> No
         created_at="2026-01-01T00:00:00Z",
         updated_at="2026-01-01T00:00:00Z",
     )
+    original_jwt_secret = settings.INTERNAL_JWT_SECRET
+    original_runtime_url = settings.AGENT_RUNTIME_URL
     settings.INTERNAL_JWT_SECRET = SECRET
     settings.AGENT_RUNTIME_URL = "http://runtime-not-yet-started"
     cp = LiveHttpService(control_plane, lifespan="off")
@@ -84,8 +86,30 @@ async def test_two_teammates_message_dependency_release_and_main_summary() -> No
     events = RedisEventWriter(redis_url, ttl_seconds=300)
     main_operations = InMemoryOperationStore()
     teammate_operations = InMemoryOperationStore()
+    active_prerequisites = 0
+    max_active_prerequisites = 0
 
     class TeamScenarioModel(ScriptedToolModel):
+        async def _astream(self, messages, *args, **kwargs):
+            nonlocal active_prerequisites, max_active_prerequisites
+            text = next(
+                (m.content for m in reversed(messages) if isinstance(m, HumanMessage)), ""
+            )
+            prerequisite = "甲调查" in text or "乙调查" in text
+            if prerequisite:
+                active_prerequisites += 1
+                max_active_prerequisites = max(
+                    max_active_prerequisites, active_prerequisites
+                )
+            try:
+                if prerequisite:
+                    await asyncio.sleep(0.5)
+                async for chunk in super()._astream(messages, *args, **kwargs):
+                    yield chunk
+            finally:
+                if prerequisite:
+                    active_prerequisites -= 1
+
         def _turn_for(self, messages):
             import json
 
@@ -93,40 +117,79 @@ async def test_two_teammates_message_dependency_release_and_main_summary() -> No
                 (i for i, m in enumerate(messages) if isinstance(m, HumanMessage)), default=0
             )
             current = messages[last_human:]
-            tools = [json.loads(m.content) for m in current if isinstance(m, ToolMessage)]
-            teammates = [
-                item["teammate"] for item in tools if isinstance(item, dict) and "teammate" in item
-            ]
+            payloads = [json.loads(m.content) for m in current if isinstance(m, ToolMessage)]
+            tools = []
+            for payload in payloads:
+                if not isinstance(payload, dict):
+                    continue
+                for key in ("task", "teammate", "message"):
+                    if key in payload:
+                        tools.append(payload[key])
+                tools.extend(payload.get("tasks", []))
+            teammates = [item for item in payloads if isinstance(item, dict) and "teammate" in item]
+            teammates = [item["teammate"] for item in teammates]
+            latest_tasks = {}
+            for item in tools:
+                if not isinstance(item, dict) or "title" not in item:
+                    continue
+                current = latest_tasks.get(item["id"])
+                if current is None or item["version"] > current["version"]:
+                    latest_tasks[item["id"]] = item
+            tasks = list(latest_tasks.values())
             text = next((m.content for m in reversed(messages) if isinstance(m, HumanMessage)), "")
-            if "甲调查" in text or "乙调查" in text or "汇总调查" in text:
-                if "汇总调查" in text:
-                    return AIMessage(content="依赖解除后的最终调查")
-                if "乙调查" in text and not any(
-                    isinstance(item, dict) and "message" in item for item in tools
+            if "初始化待命" in text:
+                return AIMessage(content="协作者已就绪")
+            if "待处理定向消息" in text:
+                return AIMessage(content="甲收到乙的直接消息")
+            if "团队任务状态更新" in text:
+                board_tasks = [item for item in tasks if item["title"] in {"甲调查", "乙调查"}]
+                if len(board_tasks) < 2 or any(
+                    item["status"] != "completed" for item in board_tasks
+                ):
+                    return AIMessage(content="", tool_calls=[{
+                        "name": "list_team_tasks", "args": {}, "id": "read-ready-tasks"
+                    }])
+                if any(item["title"] == "汇总调查" for item in tasks):
+                    return AIMessage(content="主助手最终汇总")
+            if any(name in text for name in ("甲调查", "乙调查", "汇总调查")):
+                title = next(name for name in ("汇总调查", "乙调查", "甲调查") if name in text)
+                own = next((item for item in tasks if item["title"] == title), None)
+                if own is None:
+                    return AIMessage(content="", tool_calls=[{
+                        "name": "list_team_tasks", "args": {}, "id": "read-own-task"
+                    }])
+                if title == "乙调查" and not any(
+                    isinstance(item, dict) and "message" in item for item in payloads
                 ):
                     recipient = next(
-                        item["assignee_actor_id"] for item in tools if item.get("title") == "甲调查"
+                        item["assignee_actor_id"] for item in tasks if item["title"] == "甲调查"
                     )
-                    own = next(item["id"] for item in tools if item.get("title") == "乙调查")
-                    return AIMessage(
-                        content="",
-                        tool_calls=[
-                            {
-                                "name": "send_team_message",
-                                "args": {
-                                    "task_id": own,
-                                    "recipient_actor_id": recipient,
-                                    "content": "乙发给甲的直接消息",
-                                },
-                                "id": "direct-message",
-                            }
-                        ],
-                    )
-                return AIMessage(content="乙调查结论" if "乙调查" in text else "甲调查结论")
-            created_tasks = [
-                item for item in tools if isinstance(item, dict) and item.get("title") == "乙调查"
-            ]
-            if len(teammates) < 2 and not created_tasks:
+                    return AIMessage(content="", tool_calls=[{
+                        "name": "send_team_message",
+                        "args": {
+                            "task_id": own["id"],
+                            "recipient_actor_id": recipient,
+                            "content": "乙发给甲的直接消息",
+                        },
+                        "id": "direct-message",
+                    }])
+                if own["status"] != "completed":
+                    result = "依赖解除后的最终调查" if title == "汇总调查" else f"{title}结论"
+                    return AIMessage(content="", tool_calls=[{
+                        "name": "update_team_task",
+                        "args": {
+                            "task_id": own["id"],
+                            "expected_version": own["version"],
+                            "status": "completed",
+                            "result": result,
+                        },
+                        "id": f"complete-{title}",
+                    }])
+                return AIMessage(content=own.get("result") or f"{title}结论")
+            created_tasks = [item for item in tasks if item["title"] == "汇总调查"]
+            if len(created_tasks) == 1:
+                return AIMessage(content="主助手最终汇总")
+            if not tasks and len(teammates) < 2:
                 index = len(teammates)
                 return AIMessage(
                     content="",
@@ -135,7 +198,7 @@ async def test_two_teammates_message_dependency_release_and_main_summary() -> No
                             "name": "create_teammate",
                             "args": {
                                 "name": f"调查员{'甲乙'[index]}",
-                                "task": "等待看板任务",
+                                "task": "初始化待命，等待后续看板任务",
                                 "tools": ["send_team_message"],
                                 "context_refs": [],
                                 "budget": {"max_tool_calls": 5, "timeout_seconds": 30},
@@ -144,7 +207,7 @@ async def test_two_teammates_message_dependency_release_and_main_summary() -> No
                         }
                     ],
                 )
-            if len(teammates) >= 2 and not created_tasks:
+            if len(tasks) < 2 and len(teammates) >= 2:
                 return AIMessage(
                     content="",
                     tool_calls=[
@@ -168,7 +231,20 @@ async def test_two_teammates_message_dependency_release_and_main_summary() -> No
                         },
                     ],
                 )
-            return AIMessage(content="主助手最终汇总：两项调查与直接消息完成")
+            board_tasks = [item for item in tasks if item["title"] in {"甲调查", "乙调查"}]
+            if len(board_tasks) < 2:
+                return AIMessage(content="", tool_calls=[{
+                    "name": "list_team_tasks", "args": {}, "id": "read-prerequisites"
+                }])
+            return AIMessage(content="", tool_calls=[{
+                "name": "create_team_task",
+                "args": {
+                    "title": "汇总调查",
+                    "assignee_actor_id": board_tasks[0]["assignee_actor_id"],
+                    "dependency_ids": [item["id"] for item in board_tasks],
+                },
+                "id": "task-dependent",
+            }])
 
     main_model = TeamScenarioModel()
     teammate_model = TeamScenarioModel()
@@ -183,7 +259,7 @@ async def test_two_teammates_message_dependency_release_and_main_summary() -> No
     ).compile()
     teammate_graph = ReActGraph(
         teammate_model,
-        tools={},
+        tools=registry.invokers(),
         checkpointer=InMemorySaver(),
         operations=teammate_operations,
         archive=InMemoryArchiveRecorder(),
@@ -233,45 +309,37 @@ async def test_two_teammates_message_dependency_release_and_main_summary() -> No
         )
         assert response.status_code == 202, response.text
 
-        for _ in range(20):
-            await asyncio.sleep(0.05)
-            await sync_to_async(consumer.poll_once, thread_sensitive=True)(block_ms=1)
-            waiting = await sync_to_async(Session.objects.using("session").get)(id=task_id)
-            if waiting.run_state == "waiting":
-                break
-        assert waiting.run_state == "waiting", waiting.run_state
-        assert await main_graph.aget_state({"configurable": {"thread_id": str(task_id)}})
-
-        for _ in range(40):
+        for _ in range(100):
             await sync_to_async(
                 DispatchTeammateRuns(DjangoTeammateDispatcher(), HttpAgentRuntimeGateway()).execute
             )()
-            await asyncio.sleep(0.05)
             await sync_to_async(consumer.poll_once, thread_sensitive=True)(block_ms=1)
-            events_repo = __import__(
-                "adapter.db.event_repository", fromlist=["DjangoEventRepository"]
-            ).DjangoEventRepository()
-            dispatch_use_case = __import__(
-                "application.events.use_case", fromlist=["DispatchTaskEvents"]
-            ).DispatchTaskEvents
-            await sync_to_async(dispatch_use_case(events_repo, HttpAgentRuntimeGateway()).execute)(
-                task_id
-            )
-            from adapter.db.session.models import TeamTask
-
-            board = await sync_to_async(
-                lambda: list(TeamTask.objects.using("session").filter(research_task_id=task_id))
-            )()
-            if len(board) == 2 and all(task.status == "completed" for task in board):
+            from adapter.db.event_repository import DjangoEventRepository
+            from application.events.use_case import DispatchTaskEvents
+            await sync_to_async(
+                DispatchTaskEvents(DjangoEventRepository(), HttpAgentRuntimeGateway()).execute
+            )(task_id)
+            board_response = await csrf.get(f"/api/sessions/{task_id}/team-board")
+            assert board_response.status_code == 200, board_response.text
+            board = board_response.json()["tasks"]
+            if len(board) == 3 and all(task["status"] == "completed" for task in board):
                 break
-        if len(board) != 2:
-            snapshot = await main_graph.aget_state({"configurable": {"thread_id": str(task_id)}})
-            print("MAIN_STATE", [(type(m).__name__, m.content) for m in snapshot.values["messages"][:12]])
-            print("TEAMMATE_TASKS", [(t.title, t.assignee_actor_id, t.status, t.error) for t in board])
-        assert len(board) == 2
-        assert all(task.status == "completed" for task in board), [
-            (task.title, task.status, task.error) for task in board
-        ]
+            await asyncio.sleep(0.05)
+        summary = {
+            task["title"]: (task["status"], task["result"], task["version"])
+            for task in board
+        }
+        assert len(board) == 3, summary
+        from adapter.db.session.models import Teammate
+        members = await sync_to_async(
+            lambda: list(
+                Teammate.objects.using("session")
+                .filter(task_id=task_id)
+                .values("actor_id", "status", "run_id", "error")
+            )
+        )()
+        assert all(task["status"] == "completed" for task in board), (summary, members)
+        assert max_active_prerequisites >= 2, "prerequisite runs never overlapped"
 
         board_response = await csrf.get(f"/api/sessions/{task_id}/team-board")
         assert board_response.status_code == 200
@@ -302,6 +370,10 @@ async def test_two_teammates_message_dependency_release_and_main_summary() -> No
             SessionEventStream.durable_registry_key(), durable_key
         )
         await csrf.aclose()
+        await runtime_app._teammate_runs.aclose()
+        await runtime_app._runs.aclose()
+        settings.INTERNAL_JWT_SECRET = original_jwt_secret
+        settings.AGENT_RUNTIME_URL = original_runtime_url
         await events.close()
         redis.flushdb()
         redis.close()

@@ -59,7 +59,7 @@ class DjangoTeamMessageRepository:
         if existing is not None:
             return self._view(existing)
         self._validate(scope, actor, research_task, request)
-        message = CollaborationMessage.create(actor.id, request)
+        message = CollaborationMessage.create(scope, actor.id, request)
         refs = self._record_refs(scope, request.record_refs)
         payload = {
             "message_id": message.id,
@@ -173,12 +173,14 @@ class DjangoTeamMessageRepository:
 
     @staticmethod
     def _deliver(row: TeamMessage) -> None:
+        view = DjangoTeamMessageRepository._view(row)
         payload = {
-            "message": DjangoTeamMessageRepository._view(row).model_dump(mode="json"),
+            "message_id": str(row.id),
+            "message": view.model_dump(mode="json"),
             "operation_id": str(row.id),
             "tool_call_id": str(row.id),
             "tool_name": "receive_team_message",
-            "output": {"message": DjangoTeamMessageRepository._view(row).model_dump(mode="json")},
+            "output": {"message": view.model_dump(mode="json")},
         }
         received = ReceiveEvent(DjangoEventRepository()).execute(
             EventInput(

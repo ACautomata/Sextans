@@ -43,9 +43,7 @@ class DjangoTeammateDispatcher:
             )
             if row is None:
                 return None
-            if row.status in {"failed", "cancelled"} or (
-                row.status == "completed" and not outbox.payload.get("team_task_id")
-            ):
+            if row.status in {"failed", "cancelled"}:
                 outbox.published_at = datetime.now(UTC)
                 outbox.save(using="session", update_fields=["published_at"])
                 return None

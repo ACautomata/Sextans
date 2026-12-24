@@ -59,7 +59,10 @@ def test_busy_research_task_accepts_input_without_starting_a_second_main_run() -
     assert queued.startswith("queued-")
     assert second.content[0]["text"] == "同时补充约束"
     assert Session.objects.using("session").get(id=task_id).active_run_id == first_run
-    assert InboxReceipt.objects.using("session").get(event_id="user:request-2").status == "received"
+    receipt = InboxReceipt.objects.using("session").get(
+        event_id=f"user:{task_id}:request-2"
+    )
+    assert receipt.status == "received"
 
 
 @pytest.mark.django_db(databases=["default", "session"])
@@ -500,3 +503,113 @@ def test_session_response_restores_authoritative_wait_without_redis_replay(clien
     assert response.status_code == 200
     assert response.json()["session"]["run_state"] == "waiting"
     assert response.json()["session"]["waiting_for"] == [{"operation_id": "durable-operation"}]
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_persistent_team_facts_do_not_start_an_unrelated_main_run() -> None:
+    task_id, user = make_task()
+    events = DjangoEventRepository()
+    runtime = RecordingRuntime()
+    ReceiveEvent(events).execute(
+        EventInput(
+            research_task_id=task_id,
+            actor_kind="main_assistant",
+            actor_id="main",
+            type="team.task.created",
+            correlation_id="board-task",
+            event_id="board-created",
+            payload={"task": {"id": "board-task", "status": "ready"}},
+        )
+    )
+    DispatchTaskEvents(events, runtime).execute(task_id)
+    assert runtime.requests == []
+    assert InboxReceipt.objects.using("session").get(event_id="board-created").status == "received"
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_terminal_board_task_wakes_main_with_actionable_task_content() -> None:
+    task_id, user = make_task()
+    events = DjangoEventRepository()
+    runtime = RecordingRuntime()
+    board_task_id = str(uuid4())
+    ReceiveEvent(events).execute(
+        EventInput(
+            research_task_id=task_id,
+            actor_kind="teammate",
+            actor_id="teammate:worker",
+            type="team.task.completed",
+            correlation_id="board-task",
+            event_id="board-completed",
+            payload={
+                "task": {"id": board_task_id, "title": "调查", "status": "completed"},
+                "task_id": board_task_id,
+                "operation_id": board_task_id,
+                "tool_call_id": "complete-board",
+            },
+        )
+    )
+    result = DispatchTaskEvents(events, runtime).execute(task_id)
+    assert result.started is True
+    request = runtime.requests[0]
+    assert request.message is not None
+    assert str(request.message.id) == board_task_id
+    assert "调查" in request.message.content[0].text
+    assert "completed" in request.message.content[0].text
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_real_user_input_wins_over_a_board_wakeup_in_the_same_mailbox_batch() -> None:
+    task_id, user = make_task()
+    events = DjangoEventRepository()
+    runtime = RecordingRuntime()
+    board_task_id = str(uuid4())
+    ReceiveEvent(events).execute(
+        EventInput(
+            research_task_id=task_id,
+            actor_kind="teammate",
+            actor_id="teammate:worker",
+            type="team.task.completed",
+            correlation_id="board-task",
+            event_id="board-before-user",
+            payload={
+                "task": {"id": board_task_id, "title": "调查", "status": "completed"},
+                "task_id": board_task_id,
+                "operation_id": board_task_id,
+                "tool_call_id": "complete-board",
+            },
+        )
+    )
+    SendMessage(DjangoSessionRepository(), runtime, events=events).execute(
+        user, task_id, "保留用户的新要求", "user-after-board"
+    )
+    DispatchTaskEvents(events, runtime).execute(task_id)
+    request = runtime.requests[-1]
+    assert request.message is not None
+    assert request.message.content[0].text == "保留用户的新要求"
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_same_user_idempotency_key_is_scoped_to_each_research_task() -> None:
+    first_task, user = make_task()
+    second_task = uuid4()
+    Session.objects.using("session").create(
+        id=second_task,
+        tenant_id=user.tenant_id,
+        user_id=user.id,
+        kind="research_task",
+        status="active",
+        created_at=datetime.now(UTC),
+        updated_at=datetime.now(UTC),
+    )
+    runtime = RecordingRuntime()
+    events = DjangoEventRepository()
+    send = SendMessage(DjangoSessionRepository(), runtime, events=events)
+    first, first_run = send.execute(user, first_task, "第一项任务", "shared-client-key")
+    second, second_run = send.execute(user, second_task, "第二项任务", "shared-client-key")
+    assert first.session_id == first_task
+    assert second.session_id == second_task
+    assert first_run != second_run
+    assert len(runtime.requests) == 2
+    assert InboxReceipt.objects.using("session").filter(
+        task_id__in=[first_task, second_task], status="processed"
+    ).count() == 2

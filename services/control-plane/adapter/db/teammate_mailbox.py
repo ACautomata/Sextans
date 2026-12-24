@@ -13,7 +13,17 @@ class TeammateMailbox:
         if row.status == "executing":
             return None
         task = None
-        task_id = outbox.payload.get("team_task_id")
+        dispatch_task_id = outbox.payload.get("team_task_id")
+        messages = []
+        if outbox.payload.get("message_id") is not None:
+            messages = list(
+                TeamMessage.objects.using("session").filter(
+                    id=outbox.payload["message_id"],
+                    research_task_id=row.task_id,
+                    recipient_actor_id=row.actor_id,
+                )
+            )
+        task_id = dispatch_task_id or (messages[0].task_id if messages else None)
         if task_id is None and row.status == "created":
             task = (
                 TeamTask.objects.using("session")
@@ -26,6 +36,9 @@ class TeammateMailbox:
                 .order_by("created_at")
                 .first()
             )
+            if task is not None:
+                dispatch_task_id = str(task.id)
+                task_id = dispatch_task_id
         if task_id is not None:
             task = (
                 TeamTask.objects.using("session")
@@ -33,30 +46,27 @@ class TeammateMailbox:
                 .filter(
                     id=task_id,
                     research_task_id=row.task_id,
-                    assignee_actor_id=row.actor_id,
+                    tenant_id=row.tenant_id,
+                    **(
+                        {"assignee_actor_id": row.actor_id}
+                        if dispatch_task_id is not None
+                        else {}
+                    ),
                 )
                 .exclude(status__in=["failed", "cancelled"])
                 .first()
             )
             if task is None:
                 return None
-        messages = []
-        if outbox.payload.get("message_id") is not None:
-            messages = list(
-                TeamMessage.objects.using("session").filter(
-                    id=outbox.payload["message_id"],
-                    research_task_id=row.task_id,
-                    recipient_actor_id=row.actor_id,
-                )
-            )
-        if task is not None and row.status != "executing":
+        if task is not None and not messages and row.status != "executing":
             from adapter.db.board_repository import DjangoTeamBoardRepository
+
             DjangoTeamBoardRepository().dispatching(task, request.request_id)
         assignment = request.task if task is None else f"{task.title}\n\n{task.detail}"
         return request.model_copy(
             update={
                 "task": assignment,
-                "team_task_id": task.id if task is not None else None,
+                "team_task_id": task.id if dispatch_task_id is not None and task else None,
                 "mailbox_messages": [
                     TeamMessageView(
                         id=message.id,

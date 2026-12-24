@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime
+from uuid import uuid4
+
 import jwt
 import pytest
 from adapter.db.session.models import Session
@@ -223,6 +226,19 @@ def test_direct_message_is_idempotent_archived_and_queued_for_a_busy_main() -> N
         == 1
     )
     from adapter.db.event_repository import DjangoEventRepository
+    Session.objects.using("session").filter(id=task_id).update(
+        run_state="idle", active_run_id=None
+    )
+    idle_request = DjangoEventRepository().dispatch(task_id, "idle-main-run").request
+    assert idle_request is not None
+    assert str(idle_request.message.id) == response.json()["message"]["id"]
+    assert "请复核这条直接依据" in idle_request.message.content[0].text
+    InboxReceipt.objects.using("session").filter(task_id=task_id).update(
+        status="received", processed_at=None, claim_token=None
+    )
+    Session.objects.using("session").filter(id=task_id).update(
+        run_state="running", active_run_id="busy-main"
+    )
 
     assert DjangoEventRepository().dispatch(task_id, "second-main-run").request is None
     assert Session.objects.using("session").get(id=task_id).active_run_id == "busy-main"
@@ -537,3 +553,256 @@ def test_teammate_cannot_create_a_subtask_under_another_teammates_task() -> None
         format="json",
     )
     assert denied.status_code == 403
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_retry_after_message_commit_failure_reuses_the_same_raw_archive(monkeypatch) -> None:
+    from adapter.db.archive.models import RawArchiveRecord
+    from adapter.db.session.models import TeamMessage
+
+    task_id, tenant_id, user_id, _ = make_task()
+    teammate_info = call_create(task_id, tenant_id, user_id, key="archive-retry").json()["teammate"]
+    actor = teammate_info["actor_id"]
+    main = internal(task_id, tenant_id, user_id)
+    board_task = main.post(
+        f"/internal/research-tasks/{task_id}/team-tasks",
+        {
+            "title": "可恢复消息",
+            "assignee_actor_id": actor,
+            "dependency_ids": [],
+            "idempotency_key": "archive-retry-task",
+        },
+        format="json",
+    ).json()["task"]
+    teammate = internal(task_id, tenant_id, user_id, actor_id=actor, actor_kind="teammate")
+    payload = {
+        "task_id": board_task["id"],
+        "recipient_actor_id": "main",
+        "content": "归档后数据库提交失败，重试不得重复业务效果",
+        "idempotency_key": "archive-retry-message",
+        "causal_id": board_task["id"],
+        "correlation_id": board_task["id"],
+        "record_refs": [],
+    }
+    from adapter.db.message_repository import DjangoTeamMessageRepository
+
+    def fail_once(row):
+        raise RuntimeError("simulated commit failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(DjangoTeamMessageRepository, "_deliver", staticmethod(fail_once))
+        failed = teammate.post(
+            f"/internal/research-tasks/{task_id}/team-messages", payload, format="json"
+        )
+    assert failed.status_code == 500
+    response = teammate.post(
+        f"/internal/research-tasks/{task_id}/team-messages", payload, format="json"
+    )
+    assert response.status_code == 202, response.content
+    assert RawArchiveRecord.objects.using("session").filter(
+        session_id=task_id, kind="collaboration.message"
+    ).count() == 1
+    assert TeamMessage.objects.using("session").filter(research_task_id=task_id).count() == 1
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_completed_teammate_receives_a_direct_message_without_restarting_its_task() -> None:
+    from adapter.db.collaboration_dispatch import DjangoTeammateDispatcher
+    from adapter.db.session.models import TaskEventOutbox, Teammate, TeamTask
+    from application.collaboration.dispatch import DispatchTeammateRuns
+
+    task_id, tenant_id, user_id, _ = make_task()
+    first = call_create(task_id, tenant_id, user_id, key="message-recipient")
+    second = call_create(task_id, tenant_id, user_id, key="message-sender")
+    recipient = first.json()["teammate"]["actor_id"]
+    sender = second.json()["teammate"]["actor_id"]
+    main = internal(task_id, tenant_id, user_id)
+    sender_client = internal(
+        task_id, tenant_id, user_id, actor_id=sender, actor_kind="teammate"
+    )
+    task = main.post(
+        f"/internal/research-tasks/{task_id}/team-tasks",
+        {
+            "title": "消息关联的调查任务",
+            "detail": "接收者应看到这项任务的上下文",
+            "assignee_actor_id": sender,
+            "dependency_ids": [],
+            "idempotency_key": "message-context-task",
+        },
+        format="json",
+    ).json()["task"]
+
+    class Runtime:
+        def __init__(self):
+            self.requests = []
+
+        def start_teammate(self, request):
+            self.requests.append(request)
+            return request.run_id
+
+        def cancel_teammate(self, request):
+            return True
+
+    runtime = Runtime()
+    dispatcher = DjangoTeammateDispatcher()
+    assert DispatchTeammateRuns(dispatcher, runtime).execute() == 2
+    Teammate.objects.using("session").filter(actor_id=recipient).update(status="completed")
+    TeamTask.objects.using("session").filter(id=task["id"]).update(status="completed")
+    TaskEventOutbox.objects.using("session").filter(payload__team_task_id=task["id"]).update(
+        published_at=datetime.now(UTC)
+    )
+    sent = sender_client.post(
+        f"/internal/research-tasks/{task_id}/team-messages",
+        {
+            "task_id": task["id"],
+            "recipient_actor_id": recipient,
+            "content": "完成后到达的直接消息",
+            "idempotency_key": "completed-recipient-message",
+            "causal_id": task["id"],
+            "correlation_id": task["id"],
+            "record_refs": [],
+        },
+        format="json",
+    )
+    assert sent.status_code == 202, sent.content
+
+    assert DispatchTeammateRuns(dispatcher, runtime).execute() == 1
+    delivered = runtime.requests[-1]
+    assert delivered.actor_id == recipient
+    assert delivered.team_task_id is None
+    assert [message.content for message in delivered.mailbox_messages] == [
+        "完成后到达的直接消息"
+    ]
+    assert "消息关联的调查任务" in delivered.task
+    current = main.get(
+        f"/internal/research-tasks/{task_id}/team-tasks/{task['id']}"
+    ).json()["task"]
+    assert current["status"] == "completed"
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_user_adjustment_uses_the_main_mailbox_and_rejects_an_out_of_scope_task() -> None:
+    from adapter.db.session.models import InboxReceipt
+    from testsupport.rbac_fixtures import tenants, users
+
+    member = users.create(tenant=tenants.create(), role="member")
+    task_id = uuid4()
+    Session.objects.using("session").create(
+        id=task_id,
+        tenant_id=member.tenant_id,
+        user_id=member.id,
+        kind="research_task",
+        status="active",
+        created_at=datetime.now(UTC),
+        updated_at=datetime.now(UTC),
+    )
+    client = APIClient()
+    users.login(client, member)
+    accepted = client.post(
+        f"/api/sessions/{task_id}/team-adjustments",
+        {
+            "content": "请重新安排调查顺序",
+            "task_id": None,
+            "idempotency_key": "user-adjustment-1",
+        },
+        format="json",
+    )
+    assert accepted.status_code == 202, accepted.content
+    receipt = InboxReceipt.objects.using("session").get(
+        task_id=task_id, event__event_type="user.message.received"
+    )
+    assert receipt.status == "received"
+    assert receipt.event.payload["team_adjustment"] is True
+    assert receipt.event.payload["content"][0]["text"].endswith("请重新安排调查顺序")
+
+    forbidden = client.post(
+        f"/api/sessions/{task_id}/team-adjustments",
+        {
+            "content": "不能引用其他任务",
+            "task_id": str(uuid4()),
+            "idempotency_key": "user-adjustment-2",
+        },
+        format="json",
+    )
+    assert forbidden.status_code == 403, forbidden.content
+    assert InboxReceipt.objects.using("session").filter(
+        task_id=task_id, event__event_type="user.message.received"
+    ).count() == 1
+
+
+@pytest.mark.django_db(databases=["default", "session"], transaction=True)
+def test_teammate_terminal_event_completes_its_board_task() -> None:
+    from adapter.db.collaboration_repository import TeammateEventProjection
+    from adapter.db.session.models import TaskEventOutbox, Teammate, TeamTask
+    from sextans_common import Uuid7
+    from sextans_contracts import SSEEvent, SSEEventType
+
+    task_id, tenant_id, user_id, _ = make_task()
+    created = call_create(task_id, tenant_id, user_id, key="terminal-board-task")
+    teammate_id = created.json()["teammate"]["id"]
+    actor_id = created.json()["teammate"]["actor_id"]
+    main = internal(task_id, tenant_id, user_id)
+    task = main.post(
+        f"/internal/research-tasks/{task_id}/team-tasks",
+        {
+            "title": "协作者完成看板任务",
+            "assignee_actor_id": actor_id,
+            "dependency_ids": [],
+            "idempotency_key": "terminal-board-task",
+        },
+        format="json",
+    ).json()["task"]
+    Teammate.objects.using("session").filter(id=teammate_id).update(
+        status="executing", run_id="teammate-terminal-run"
+    )
+    TeamTask.objects.using("session").filter(id=task["id"]).update(status="executing")
+    running = SSEEvent(
+        id=str(Uuid7.new()),
+        type=SSEEventType.SESSION_STATUS,
+        session_id=str(task_id),
+        data={
+            "tenant_id": str(tenant_id),
+            "run_id": "teammate-terminal-run",
+            "status": "running",
+            "actor_kind": "teammate",
+            "actor_id": actor_id,
+            "teammate_id": teammate_id,
+            "team_task_id": task["id"],
+        },
+        created_at=datetime.now(UTC),
+    )
+    projection = TeammateEventProjection()
+    version_before = TeamTask.objects.using("session").get(id=task["id"]).version
+    projection.handle(running)
+    projection.handle(running.model_copy(update={"id": str(Uuid7.new())}))
+    assert TeamTask.objects.using("session").get(id=task["id"]).version == version_before
+    pending_before = set(
+        TaskEventOutbox.objects.using("session")
+        .filter(payload__team_task_id=task["id"], published_at__isnull=True)
+        .values_list("id", flat=True)
+    )
+    event = SSEEvent(
+        id=str(Uuid7.new()),
+        type=SSEEventType.RUN_COMPLETED,
+        session_id=str(task_id),
+        data={
+            "run_id": "teammate-terminal-run",
+            "status": "completed",
+            "actor_kind": "teammate",
+            "actor_id": actor_id,
+            "teammate_id": teammate_id,
+            "team_task_id": task["id"],
+            "summary": "协作者已完成看板结论",
+        },
+        created_at=datetime.now(UTC),
+    )
+    TeammateEventProjection().handle(event)
+    current = TeamTask.objects.using("session").get(id=task["id"])
+    assert current.status == "completed"
+    assert current.result == "协作者已完成看板结论"
+    pending_after = set(
+        TaskEventOutbox.objects.using("session")
+        .filter(payload__team_task_id=task["id"], published_at__isnull=True)
+        .values_list("id", flat=True)
+    )
+    assert pending_after == pending_before

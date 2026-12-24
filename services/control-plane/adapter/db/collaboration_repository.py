@@ -335,6 +335,10 @@ class TeammateEventProjection:
         self._team_task(event, row)
 
     def _team_task(self, event, row) -> None:
+        with transaction.atomic(using="session"):
+            self._update_team_task(event, row)
+
+    def _update_team_task(self, event, row) -> None:
         from sextans_contracts import UpdateTeamTaskInput
 
         from adapter.db.session.models import TeamTask
@@ -365,7 +369,11 @@ class TeammateEventProjection:
             result = event.data.get("summary")
         else:
             return
-        if status is None or task.status in {"completed", "failed", "cancelled"}:
+        if (
+            status is None
+            or task.status == status
+            or task.status in {"completed", "failed", "cancelled"}
+        ):
             return
         from application.collaboration.board_use_case import UpdateBoardTask
         from application.collaboration.model import CollaborationActor, CollaborationScope

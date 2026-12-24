@@ -8,25 +8,15 @@ from application.events.use_case import ReceiveEvent
 
 
 class RequestTeamAdjustment:
-    def __init__(self, events) -> None:
+    def __init__(self, events, board) -> None:
         self._events = events
+        self._board = board
 
     def execute(self, scope: CollaborationScope, request) -> None:
         if scope.role not in {"admin", "member"}:
             raise CollaborationForbidden("a viewer cannot request team adjustments")
-        if request.task_id is not None:
-            from adapter.db.session.models import TeamTask
-
-            if (
-                not TeamTask.objects.using("session")
-                .filter(
-                    id=request.task_id,
-                    research_task_id=scope.research_task_id,
-                    tenant_id=scope.tenant_id,
-                )
-                .exists()
-            ):
-                raise CollaborationForbidden("adjustment task is outside the authorized scope")
+        if request.task_id is not None and self._board.get(scope, request.task_id) is None:
+            raise CollaborationForbidden("adjustment task is outside the authorized scope")
         ReceiveEvent(self._events).execute(
             EventInput(
                 research_task_id=scope.research_task_id,

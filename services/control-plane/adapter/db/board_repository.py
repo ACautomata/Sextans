@@ -270,8 +270,6 @@ class DjangoTeamBoardRepository:
 
     def _completion(self, row, tool_call_id: str) -> None:
         self._event(row, f"team.task.{row.status}", tool_call_id, wake=True)
-        if row.assignee_actor_id != "main":
-            self._notify_teammate(row, tool_call_id)
 
     def _wake(self, row, tool_call_id: str) -> None:
         if row.assignee_actor_id == "main":

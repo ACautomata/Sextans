@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
@@ -311,12 +312,15 @@ class DjangoEventRepository:
                 receipt.event_id
                 for receipt in ordered
                 if receipt.event.event_type
-                not in {
-                    "mcp.operation.completed",
-                    "mcp.operation.failed",
-                    "teammate.completed",
-                    "teammate.failed",
-                    "teammate.cancelled",
+                in {
+                    "user.message.received",
+                    "collaboration.message.received",
+                    "run.cancel_requested",
+                    "interrupt.rejected",
+                    "interrupt.confirmed",
+                    "team.task.completed",
+                    "team.task.failed",
+                    "team.task.cancelled",
                 }
                 or (pending and MainRunPolicy.matching_wait(pending, cls._envelope(receipt.event)))
             ]
@@ -340,7 +344,13 @@ class DjangoEventRepository:
             receipt
             for receipt in receipts
             if receipt.event.event_type
-            in {"user.message.received", "collaboration.message.received"}
+            in {
+                "user.message.received",
+                "collaboration.message.received",
+                "team.task.completed",
+                "team.task.failed",
+                "team.task.cancelled",
+            }
         ]
         wakeups = [
             receipt
@@ -372,7 +382,15 @@ class DjangoEventRepository:
                 request_id=run_id,
                 run_id=run_id,
             )
-        last_user = users[-1] if users else None
+        last_user = next(
+            (
+                receipt
+                for receipt in reversed(users)
+                if receipt.event.event_type
+                in {"user.message.received", "collaboration.message.received"}
+            ),
+            users[-1] if users else None,
+        )
         message = None
         if last_user is not None:
             content = last_user.event.payload.get("content") or [{"type": "text", "text": ""}]
@@ -388,8 +406,20 @@ class DjangoEventRepository:
                         ),
                     }
                 ]
+            elif last_user.event.event_type.startswith("team.task."):
+                content = [
+                    {
+                        "type": "text",
+                        "text": "团队任务状态更新："
+                        + json.dumps(last_user.event.payload["task"], ensure_ascii=False),
+                    }
+                ]
             message = RuntimeMessage(
-                id=last_user.event.payload["message_id"],
+                id=UUID(
+                    last_user.event.payload.get("message_id")
+                    or last_user.event.payload.get("task_id")
+                    or last_user.event_id
+                ),
                 seq=last_user.event.payload.get("message_seq") or last_user.event.sequence,
                 content=content,
             )

@@ -620,12 +620,6 @@ class RunOrchestrator:
             if duplicate_input or (
                 not snapshot.next and not snapshot.interrupts and request.message is None
             ):
-                await self._emit_run_completed(
-                    session_id,
-                    run_id,
-                    RunStatus.COMPLETED,
-                    {"actor_kind": request.actor_kind, "actor_id": request.actor_id},
-                )
                 return
         user_text = (
             "".join(block.text for block in request.message.content) if request.message else ""

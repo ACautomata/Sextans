@@ -161,13 +161,14 @@ class SendMessage:
         blocks = Message.normalize_content(content, max_text_length=self._max_message_length)
         now = datetime.now(UTC)
         if session.kind == "research_task" and self._events is not None:
+            event_id = f"user:{session.id}:{request_id}"
             message = self._sessions.append_message(
                 tenant_id=session.tenant_id,
                 session_id=session.id,
                 role="user",
                 content=blocks,
                 now=now,
-                event_id=f"user:{request_id}",
+                event_id=event_id,
             )
             from application.events.model import EventInput
             from application.events.use_case import DispatchTaskEvents, ReceiveEvent
@@ -179,7 +180,7 @@ class SendMessage:
                     actor_id=str(user.id),
                     type="user.message.received",
                     correlation_id=request_id,
-                    event_id=f"user:{request_id}",
+                    event_id=event_id,
                     causal_id=request_id,
                     payload={
                         "message_id": str(message.id),

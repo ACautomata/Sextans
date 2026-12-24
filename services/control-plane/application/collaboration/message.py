@@ -2,8 +2,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from uuid import NAMESPACE_URL, uuid5
 
-from sextans_common import Uuid7
 from sextans_contracts import SendTeamMessageInput
 
 
@@ -17,9 +17,12 @@ class CollaborationMessage:
     correlation_id: str
 
     @classmethod
-    def create(cls, actor_id: str, request: SendTeamMessageInput) -> CollaborationMessage:
+    def create(cls, scope, actor_id: str, request: SendTeamMessageInput) -> CollaborationMessage:
         return cls(
-            id=str(Uuid7.new()),
+            id=str(uuid5(
+                NAMESPACE_URL,
+                f"sextans:team-message:{scope.research_task_id}:{actor_id}:{request.idempotency_key}",
+            )),
             sender_actor_id=actor_id,
             recipient_actor_id=request.recipient_actor_id,
             content=request.content,
