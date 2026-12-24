@@ -159,7 +159,7 @@ def test_compose_services_use_json_file_logging_with_rotation() -> None:
 
 def test_compose_long_running_services_have_healthchecks() -> None:
     compose = load_compose()
-    one_shot = {"minio-permissions", "minio-init", "minio-mirror", "minio-restore"}
+    one_shot = {"minio-permissions", "minio-init", "minio-mirror", "minio-restore", "operations"}
     for name, service in compose["services"].items():
         if name in one_shot:
             continue
@@ -349,6 +349,11 @@ def test_install_from_tarball_persists_mount_targets_and_env(tmp_path) -> None:
     assert "DJANGO_SECRET_KEY=change-me" in env_text
     docker_calls = docker_log.read_text(encoding="utf-8")
     assert f"{install_dir}|compose up -d --no-build" in docker_calls
+    for mount in (
+        "/docker-entrypoint-initdb.d/01-schemas.sql",
+        "/etc/pgbackrest/pgbackrest.conf",
+    ):
+        assert f"{install_dir}|compose exec -T postgres test -f {mount}" in docker_calls
     assert str(install_dir / "images.tar") in docker_calls
 
 
@@ -414,6 +419,7 @@ def test_build_package_stamps_version_in_env_example(tmp_path) -> None:
     env_example = (dist / "sextans-offline-0.2.0" / ".env.example").read_text(encoding="utf-8")
     assert "SEXTANS_VERSION=0.2.0" in env_example
     assert "SEXTANS_VERSION=0.1.0" not in env_example
+    assert (dist / "sextans-offline-0.2.0" / "VERSION").read_text() == "0.2.0\n"
 
 
 def test_backup_dry_run_prints_pgbackrest_and_minio_mirror() -> None:
@@ -520,25 +526,33 @@ def test_prometheus_scrapes_every_service_with_metrics() -> None:
         "knowledge-ingest:8010",
         "control-plane-outbox-relay:8011",
         "control-plane-consumer:8012",
+        "operations-exporter:8013",
     }
     assert "/etc/prometheus/alerts.yml" in config["rule_files"]
 
 
-def test_alert_rules_file_is_an_interface_without_builtin_rules() -> None:
+def test_alert_rules_are_metadata_only_and_cover_durable_delivery() -> None:
     rules = yaml.safe_load(
         (ROOT / "deploy/monitoring/alerts.yml").read_text(encoding="utf-8")
     )
     assert isinstance(rules["groups"], list)
-    assert rules["groups"][0]["rules"] == []
+    assert {rule["alert"] for rule in rules["groups"][0]["rules"]} >= {
+        "SextansArchiveWriteFailures",
+        "SextansObjectCapacity",
+        "SextansProjectionLag",
+    }
     text = (ROOT / "deploy/monitoring/alerts.yml").read_text(encoding="utf-8")
     for metric in (
-        "sextans_http_errors_total",
-        "sextans_http_request_duration_seconds_bucket",
-        "sextans_sse_connections",
-        "sextans_tool_call_duration_seconds_bucket",
-        "sextans_llm_tokens_total",
-        "sextans_queue_depth",
+        "sextans_archive_preflight_ok",
+        "sextans_archive_pending_records",
+        "sextans_archive_oldest_pending_seconds",
+        "sextans_archive_reconciliation_anomalies",
+        "sextans_archive_capacity_status",
+        "sextans_inbox_backlog",
         "sextans_outbox_backlog",
+        "sextans_projection_lag",
+        'up{job="memory"}',
+        'up{job="collaboration"}',
     ):
         assert metric in text
 

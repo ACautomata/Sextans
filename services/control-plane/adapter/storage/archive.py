@@ -93,7 +93,7 @@ class MinioRawArchiveStore:
     def list_keys(self, prefix: str) -> list[str]:
         try:
             return [
-                item.object_name for item in self._client.list_objects(self._bucket, prefix=prefix)
+                item.object_name for item in self._client.list_objects(self._bucket, prefix=prefix, recursive=True)
             ]
         except Exception as exc:
             self._fail(exc)

@@ -105,7 +105,21 @@ def make_sandbox(tmp_path: Path) -> tuple[Path, Path, Path, dict[str, str]]:
         "STUB_INFO_JSON": str(info_json),
         "STUB_PS_JSON": str(ps_json),
         "STUB_STATE": str(state),
+        "BACKUP_DIR": str(tmp_path / "sealed-backup"),
     }
+    backup_dir = tmp_path / "sealed-backup"
+    (backup_dir / "minio").mkdir(parents=True)
+    (backup_dir / "backup-manifest.json").write_text(
+        json.dumps(
+            {
+                "schema_version": "1",
+                "backup_id": "test-backup",
+                "postgres_backup_stop": "2026-12-19T08:00:00+00:00",
+                "objects": [],
+            }
+        ),
+        encoding="utf-8",
+    )
     return root, log, state, env
 
 

@@ -27,6 +27,7 @@ ROLLING_ORDER=(
   control-plane-celery-worker
   knowledge-ingest
   web
+  operations-exporter
 )
 
 usage() {
@@ -102,7 +103,6 @@ fi
 
 run docker load -i "${PKG}/images.tar"
 export SEXTANS_VERSION="${TARGET_VERSION}"
-
 # DB migrations run before application code switches over.
 run docker compose -f "${COMPOSE_FILE}" run --rm --no-deps --entrypoint sh control-plane \
   -c "python manage.py migrate --database=default --noinput && python manage.py migrate --database=session --noinput"
@@ -111,12 +111,23 @@ for service in "${MCP_MIGRATION_SERVICES[@]}"; do
     alembic upgrade head
 done
 
+# Owner grants depend on both raw archive and memory tables; legacy databases
+# do not have these objects until every migration above has completed.
+if [ "$DRY_RUN" -eq 1 ]; then
+  printf '[dry-run] apply 02-runtime-least-privilege.sql after all migrations\n'
+else
+  docker compose -f "${COMPOSE_FILE}" exec -T postgres sh -c \
+    'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1' \
+    < "${PKG}/deploy/compose/initdb/02-runtime-least-privilege.sql"
+fi
+
 # Rolling restart in dependency order (infrastructure stays up).
 for service in "${ROLLING_ORDER[@]}"; do
   run docker compose -f "${COMPOSE_FILE}" up -d --no-build --no-deps "${service}"
 done
 
 run python3 "${ROOT_DIR}/deploy/offline/healthcheck.py" --timeout "${HEALTH_TIMEOUT}"
+run docker compose -f "${COMPOSE_FILE}" --profile operations run --rm --no-deps operations
 run "${ROOT_DIR}/deploy/upgrade/smoke.sh"
 
 echo "upgraded ${CURRENT_VERSION} -> ${TARGET_VERSION}"

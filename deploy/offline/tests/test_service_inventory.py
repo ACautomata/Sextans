@@ -69,6 +69,7 @@ def test_default_running_services_include_celery_worker() -> None:
         "control-plane-consumer",
         "control-plane-outbox-relay",
         "web",
+        "operations-exporter",
     }
 
 

@@ -52,6 +52,7 @@ BUILT_IMAGES=(
   "sextans-memory:${VERSION}"
   "sextans-collaboration:${VERSION}"
   "sextans-web:${VERSION}"
+  "sextans-operations:${VERSION}"
 )
 THIRD_PARTY_IMAGES=(
   "redis:7-alpine"
@@ -78,7 +79,7 @@ run docker save -o "${STAGE_DIR}/images.tar" "${IMAGES[@]}"
 run cp "${ROOT_DIR}/docker-compose.yml" "${STAGE_DIR}/docker-compose.yml"
 run bash -c "sed 's/^SEXTANS_VERSION=.*/SEXTANS_VERSION=${VERSION}/' '${ROOT_DIR}/.env.example' > '${STAGE_DIR}/.env.example'"
 run cp "${ROOT_DIR}/CHANGELOG.md" "${STAGE_DIR}/CHANGELOG.md"
-run cp "${ROOT_DIR}/VERSION" "${STAGE_DIR}/VERSION"
+run printf '%s\n' "${VERSION}" > "${STAGE_DIR}/VERSION"
 run cp "${ROOT_DIR}/README.md" "${STAGE_DIR}/README.md"
 run cp -R "${ROOT_DIR}/deploy" "${STAGE_DIR}/deploy"
 run python3 "${ROOT_DIR}/deploy/offline/manifest.py" generate \

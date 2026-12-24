@@ -31,6 +31,13 @@ class ControlPlaneCollaborationGateway:
             headers={"Authorization": f"Bearer {token}"},
         )
 
+    async def ready(self) -> bool:
+        try:
+            response = await self._http().get(f"{self._base_url}/readyz")
+        except httpx.HTTPError:
+            return False
+        return response.status_code == 200
+
     async def aclose(self) -> None:
         if self._owned is not None:
             await self._owned.aclose()

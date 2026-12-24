@@ -11,6 +11,7 @@ DRY_RUN=0
 HEALTH_TIMEOUT="${HEALTH_TIMEOUT:-300}"
 
 ROLLBACK_ORDER=(
+  operations-exporter
   web
   knowledge-ingest
   control-plane-celery-worker

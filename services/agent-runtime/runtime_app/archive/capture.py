@@ -103,6 +103,7 @@ class ArchiveCapture:
         key = self._reference_key(state, message)
         if key is not None:
             self._latest[key] = record_id
+            message.additional_kwargs["raw_record_id"] = str(record_id)
 
     def reference_for_message(self, state: Any, message: Any) -> UUID | None:
         key = self._reference_key(state, message)

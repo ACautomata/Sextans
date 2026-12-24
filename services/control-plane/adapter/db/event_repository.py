@@ -107,6 +107,18 @@ class DjangoEventRepository:
             )
         return ReceivedEvent(envelope)
 
+    def receive_notification(self, event: EventInput) -> ReceivedEvent:
+        """Acknowledge a durable notification without dispatching another model run."""
+        with transaction.atomic(using="session"):
+            received = self.receive(event)
+            InboxReceipt.objects.using("session").filter(event_id=event.event_id).update(
+                status="processed",
+                processed_at=datetime.now(UTC),
+                claimed_at=None,
+                claim_token=None,
+            )
+            return received
+
     def wait_for_operations(self, task_id: UUID, run_id: str, event: EventInput) -> ReceivedEvent:
         """Release the run lease and record its durable wait in one local transaction."""
         with transaction.atomic(using="session"):

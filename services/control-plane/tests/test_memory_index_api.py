@@ -107,7 +107,9 @@ def test_index_sse_projection_reuses_inbox_idempotency() -> None:
     )
     TaskEventProjection().handle(event)
     TaskEventProjection().handle(event)
-    assert InboxReceipt.objects.using("session").filter(event_id=event.id).count() == 1
+    receipt = InboxReceipt.objects.using("session").get(event_id=event.id)
+    assert receipt.status == "processed"
+    assert receipt.processed_at is not None
     stored = TaskEvent.objects.using("session").get(event_id=event.id)
     assert stored.event_type == "memory.index.created"
     assert stored.payload["provenance"] == "agent_summary"

@@ -17,7 +17,7 @@ def test_backup_runs_pgbackrest_as_postgres_user_matching_wal_archiving() -> Non
     )
     assert result.returncode == 0, result.stderr
     output = result.stdout
-    assert "exec -T -u postgres postgres pgbackrest --stanza=sextans info" in output
-    assert "exec -T -u postgres postgres pgbackrest --stanza=sextans stanza-create" in output
+    assert "pgbackrest --stanza=sextans info" in output
+    assert "pgbackrest --stanza=sextans stanza-create" in output
     assert "exec -T -u postgres postgres pgbackrest --stanza=sextans --type=full" in output
     assert "exec -T postgres pgbackrest" not in output

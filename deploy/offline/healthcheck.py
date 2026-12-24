@@ -7,6 +7,7 @@ import time
 from collections.abc import Callable
 
 DEFAULT_SERVICES = [
+    "operations-exporter",
     "postgres",
     "redis",
     "minio",

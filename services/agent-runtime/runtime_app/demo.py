@@ -15,6 +15,7 @@ DEMO_SCRIPTS = (
     "knowledge_demo",
     "formulation_demo",
     "material_demo",
+    "delivery_demo",
 )
 
 
@@ -29,6 +30,7 @@ class DemoScript:
         "knowledge_demo": "knowledge_turns",
         "formulation_demo": "formulation_turns",
         "material_demo": "material_turns",
+        "delivery_demo": "delivery_turns",
     }
 
     @classmethod
@@ -330,4 +332,93 @@ class DemoScript:
                 ],
             ),
             AIMessage(content="批量物性计算已按您的确认完成，常规范围内的结果已整理。"),
+        ]
+
+    @staticmethod
+    def delivery_turn(messages: list[Any], index: int, session_id: str) -> AIMessage:
+        """Build only the opt-in drill from the current run's real archive identities."""
+        if index == 0:
+            name, args, call_id = "activate_skill", {"skill_id": "molecule_screening"}, "activate"
+        elif index == 1:
+            name, args, call_id = (
+                "search_compounds",
+                {"query": "碳酸乙烯酯", "top_k": 5},
+                "large-result",
+            )
+        elif index == 2:
+            name, args, call_id = (
+                "memory_hot_note_update",
+                {
+                    "session_id": session_id,
+                    "expected_version": 0,
+                    "content": {
+                        "goal": "验证离线部署、协作记忆与完整原始档案恢复",
+                        "hotspots": ["raw SHA256", "协作任务", "语义索引"],
+                        "retrieval_manual": "仅通过公开 MCP 读取授权原始记录",
+                    },
+                },
+                "hot-note",
+            )
+        elif index == 3:
+            name, args, call_id = (
+                "create_teammate",
+                {
+                    "name": "delivery-recovery-teammate",
+                    "task": "验证协作者任务与原始档案可恢复",
+                    "tools": ["search_compounds"],
+                },
+                "teammate",
+            )
+        elif index == 4:
+            reference = next(
+                (
+                    str(message.additional_kwargs["raw_record_id"])
+                    for message in messages
+                    if message.type == "human" and message.additional_kwargs.get("raw_record_id")
+                ),
+                None,
+            )
+            if not session_id or reference is None:
+                raise ValueError("delivery demo requires a persisted current-session raw record")
+            name, args, call_id = (
+                "memory_index_create",
+                {
+                    "session_id": session_id,
+                    "idempotency_key": f"issue-124:{session_id}:input",
+                    "reason": "恢复后必须能从语义索引逐字读回完整用户原始事实",
+                    "summary": "离线部署、备份恢复和继续消费的公开验收请求",
+                    "tags": ["issue-124", "offline-recovery"],
+                    "record_refs": [reference],
+                },
+                "memory-index",
+            )
+        else:
+            return AIMessage(
+                content="issue-124 离线部署、协作记忆与原始档案验收数据已写入。"
+            )
+        return AIMessage(
+            content="",
+            tool_calls=[{"name": name, "args": args, "id": f"call-delivery-{call_id}"}],
+        )
+
+    @staticmethod
+    def delivery_turns() -> list[AIMessage]:
+        """Static fallback for callers which inspect demo scripts outside a run."""
+        return [
+            AIMessage(
+                content="",
+                tool_calls=[{
+                    "name": "activate_skill",
+                    "args": {"skill_id": "molecule_screening"},
+                    "id": "call-delivery-activate",
+                }],
+            ),
+            AIMessage(
+                content="",
+                tool_calls=[{
+                    "name": "search_compounds",
+                    "args": {"query": "碳酸乙烯酯", "top_k": 5},
+                    "id": "call-delivery-large-result",
+                }],
+            ),
         ]

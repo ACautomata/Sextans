@@ -541,6 +541,11 @@ class ToolExecutor:
             "messages": [message for message in results if message is not None],
             "pending_review": None,
             "active_skills": active_skills,
+            "available_tools": self._skill_tools.available_for_delegation(
+                active_skills,
+                list(state.get("available_tools") or []),
+                state.get("allowed_tools"),
+            ),
             "artifacts": artifacts,
             "pending_waits": waits,
         }

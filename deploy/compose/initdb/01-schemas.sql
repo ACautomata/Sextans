@@ -56,7 +56,9 @@ CREATE ROLE :"mcp_memory_user" LOGIN PASSWORD :'mcp_memory_password';
 \set mcp_memory_read mcp_memory_read
 \getenv mcp_memory_read MCP_MEMORY_READ_ROLE
 CREATE ROLE :"mcp_memory_read" NOLOGIN;
+-- The login may SET ROLE for scoped SQL; it inherits no write grants from the read role.
 GRANT :"mcp_memory_read" TO :"mcp_memory_user";
+ALTER ROLE :"mcp_memory_user" NOINHERIT;
 CREATE SCHEMA mcp_memory AUTHORIZATION :"mcp_memory_user";
 GRANT CONNECT ON DATABASE sextans TO :"mcp_memory_user";
 GRANT CREATE ON DATABASE sextans TO :"mcp_memory_user";

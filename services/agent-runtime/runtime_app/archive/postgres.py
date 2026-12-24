@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
@@ -8,6 +9,7 @@ from psycopg import AsyncConnection
 from psycopg_pool import AsyncConnectionPool
 from sextans_common import RawArchiveSerializer
 
+from runtime_app.archive.capacity import ArchiveCapacityPolicy, ObjectCapacityExceeded
 from runtime_app.archive.model import ArchiveAppendResult, ArchiveDraft, ArchiveUnavailable
 from runtime_app.archive.storage import MinioArchiveObjectStore
 
@@ -39,9 +41,15 @@ class PostgresArchiveRecorder:
         FROM raw_archive_record WHERE id = %(id)s
     """
 
-    def __init__(self, pool: AsyncConnectionPool, objects: MinioArchiveObjectStore) -> None:
+    def __init__(
+        self,
+        pool: AsyncConnectionPool,
+        objects: MinioArchiveObjectStore,
+        capacity: ArchiveCapacityPolicy | None = None,
+    ) -> None:
         self._pool = pool
         self._objects = objects
+        self._capacity = capacity
 
     @staticmethod
     def _keys(draft: ArchiveDraft) -> tuple[str, str]:
@@ -100,6 +108,10 @@ class PostgresArchiveRecorder:
     async def append(self, draft: ArchiveDraft) -> ArchiveAppendResult:
         staging, final = self._keys(draft)
         try:
+            if self._capacity is not None:
+                await asyncio.to_thread(
+                    self._capacity.before_write, await asyncio.to_thread(self._objects.used_bytes)
+                )
             async with self._pool.connection() as connection:
                 cursor = await connection.execute(self._BY_ID, {"id": draft.id})
                 existing = await cursor.fetchone()
@@ -122,8 +134,13 @@ class PostgresArchiveRecorder:
                 completed = await cursor.fetchone()
             if completed is None:
                 raise ArchiveUnavailable("archive completion metadata is missing")
+            discard = getattr(self._objects, "discard_staging", None)
+            if discard is not None:
+                await discard(staging)
             return ArchiveAppendResult(draft.id, row[1], draft.sha256)
-        except ArchiveUnavailable:
+        except (ArchiveUnavailable, ObjectCapacityExceeded) as exc:
+            if isinstance(exc, ObjectCapacityExceeded):
+                raise ArchiveUnavailable("archive capacity fail closed") from exc
             raise
         except Exception as exc:
             raise ArchiveUnavailable("raw archive persistence unavailable") from exc

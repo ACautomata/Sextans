@@ -56,6 +56,9 @@ class TaskEventProjection:
             event_id=event.id,
             payload=event.data,
         )
+        if event.type in {SSEEventType.MEMORY_INDEX_CREATED, SSEEventType.MEMORY_INDEX_REVISED}:
+            self._events.receive_notification(source)
+            return
         if event.type == SSEEventType.OPERATION_WAITING:
             self._events.wait_for_operations(event.session_id, event.data["run_id"], source)
             return

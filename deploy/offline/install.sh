@@ -125,9 +125,28 @@ fi
 
 run docker load -i "${DEPLOY_DIR}/images.tar"
 export SEXTANS_VERSION="${VERSION}"
+MCP_MIGRATION_SERVICES=(compound-library knowledge formulation-rules experiment-templates memory)
+# Raw archive tables must exist before memory indexes. Owner grants are applied
+# only after every schema exists, on both empty and already-provisioned hosts.
+run env SEXTANS_VERSION="${SEXTANS_VERSION}" bash -c \
+  "cd '${DEPLOY_DIR}' && docker compose up -d --no-build postgres redis minio minio-init"
+# A running PostgreSQL is not proof that its role/schema initialization ran.
+# Empty bind mounts must stop installation before migrations conceal that failure.
+for mounted_file in   /docker-entrypoint-initdb.d/01-schemas.sql   /docker-entrypoint-initdb.d/02-runtime-least-privilege.sql   /etc/pgbackrest/pgbackrest.conf; do
+  run env SEXTANS_VERSION="${SEXTANS_VERSION}" bash -c \
+    "cd '${DEPLOY_DIR}' && docker compose exec -T postgres test -f '${mounted_file}'"
+done
+run env SEXTANS_VERSION="${SEXTANS_VERSION}" bash -c \
+  "cd '${DEPLOY_DIR}' && docker compose run --rm --no-deps --entrypoint sh control-plane -c 'python manage.py migrate --database=default --noinput && python manage.py migrate --database=session --noinput'"
+for service in "${MCP_MIGRATION_SERVICES[@]}"; do
+  run env SEXTANS_VERSION="${SEXTANS_VERSION}" bash -c \
+    "cd '${DEPLOY_DIR}' && docker compose run --rm --no-deps --entrypoint '' '${service}' alembic upgrade head"
+done
+run env SEXTANS_VERSION="${SEXTANS_VERSION}" bash -c "cd '${DEPLOY_DIR}' && docker compose exec -T postgres sh -c 'psql -U \"\$POSTGRES_USER\" -d \"\$POSTGRES_DB\" -v ON_ERROR_STOP=1' < deploy/compose/initdb/02-runtime-least-privilege.sql"
 run env SEXTANS_VERSION="${SEXTANS_VERSION}" bash -c "cd '${DEPLOY_DIR}' && docker compose up -d --no-build"
+run env SEXTANS_VERSION="${SEXTANS_VERSION}" bash -c "cd '${DEPLOY_DIR}' && docker compose --profile operations run --rm --no-deps operations"
 if [ "$SKIP_HEALTH" -eq 0 ]; then
-  run python3 "${DEPLOY_DIR}/deploy/offline/healthcheck.py" --timeout "${HEALTH_TIMEOUT}"
+  run env SEXTANS_VERSION="${SEXTANS_VERSION}" bash -c "cd '${DEPLOY_DIR}' && python3 deploy/offline/healthcheck.py --timeout '${HEALTH_TIMEOUT}'"
 fi
 
 echo "Sextans installed into ${INSTALL_DIR}."

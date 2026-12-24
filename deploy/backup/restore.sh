@@ -5,8 +5,13 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 COMPOSE_FILE="${ROOT_DIR}/docker-compose.yml"
 BACKUP_DIR="${BACKUP_DIR:-${ROOT_DIR}/backups}"
+SNAPSHOT_PARENT="${SNAPSHOT_PARENT:-${ROOT_DIR}/restore-snapshots}"
 TARGET_TIME=""
 DRY_RUN=0
+VERIFY_REPORT=""
+VERIFY_TASK_ID="${SMOKE_TASK_ID:-}"
+VERIFY_EVIDENCE=""
+VERIFY_CONTINUED="false"
 HEALTH_TIMEOUT="${HEALTH_TIMEOUT:-300}"
 PG_READY_TIMEOUT="${PG_READY_TIMEOUT:-300}"
 PG_READY_INTERVAL="${PG_READY_INTERVAL:-2}"
@@ -14,6 +19,7 @@ REDIS_READY_TIMEOUT="${REDIS_READY_TIMEOUT:-60}"
 REDIS_READY_INTERVAL="${REDIS_READY_INTERVAL:-2}"
 SEXTANS_VERSION="${SEXTANS_VERSION:-$(tr -d '[:space:]' < "${ROOT_DIR}/VERSION")}"
 export SEXTANS_VERSION
+export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-sextans}"
 
 APP_SERVICES=(
   web
@@ -30,6 +36,7 @@ APP_SERVICES=(
   formulation-rules
   experiment-templates
   memory
+  operations-exporter
 )
 
 usage() {
@@ -51,6 +58,10 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --target-time) TARGET_TIME="$2"; shift 2 ;;
     --backup-dir) BACKUP_DIR="$2"; shift 2 ;;
+    --verify-task-id) VERIFY_TASK_ID="$2"; shift 2 ;;
+    --verify-evidence) VERIFY_EVIDENCE="$2"; shift 2 ;;
+    --verify-report) VERIFY_REPORT="$2"; shift 2 ;;
+    --verify-continued-work) VERIFY_CONTINUED="true"; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "unknown option: $1" >&2; usage >&2; exit 2 ;;
@@ -66,7 +77,7 @@ run() {
 }
 
 SNAPSHOT_ID="$(date -u +%Y%m%dT%H%M%SZ)"
-SNAPSHOT_DIR="${SNAPSHOT_DIR:-${BACKUP_DIR}/snapshots/${SNAPSHOT_ID}}"
+SNAPSHOT_DIR="${SNAPSHOT_DIR:-${SNAPSHOT_PARENT}/${SNAPSHOT_ID}}"
 
 validate_restore() {
   if [ "$DRY_RUN" -eq 1 ]; then
@@ -75,6 +86,7 @@ validate_restore() {
     return 0
   fi
   local info_json
+  python3 "${ROOT_DIR}/deploy/backup/manifest.py" verify --backup-dir "${BACKUP_DIR}"
   info_json="$(docker compose -f "${COMPOSE_FILE}" run --rm --no-deps --user postgres \
     --entrypoint pgbackrest postgres --stanza=sextans --log-level-console=warn \
     --output=json info)"
@@ -136,7 +148,17 @@ wait_for_redis() {
   done
 }
 
+preserve_diagnostics() {
+  local directory="${DIAGNOSTIC_DIR:-${BACKUP_DIR}/restore-diagnostics/${SNAPSHOT_ID}}"
+  mkdir -p "${directory}"
+  docker compose -f "${COMPOSE_FILE}" ps --all > "${directory}/compose-ps.txt" 2>&1 || true
+  docker compose -f "${COMPOSE_FILE}" logs --no-color --tail=1000 > "${directory}/compose-logs.txt" 2>&1 || true
+  printf 'snapshot=%s\nbackup=%s\ntarget=%s\n' "${SNAPSHOT_DIR}" "${BACKUP_DIR}" "${TARGET_TIME}" > "${directory}/context.txt"
+  echo "diagnostics preserved in ${directory}" >&2
+}
+
 rollback_restore() {
+  preserve_diagnostics
   echo "$1; rolling back to pre-restore snapshot ${SNAPSHOT_DIR}" >&2
   run docker compose -f "${COMPOSE_FILE}" stop "${APP_SERVICES[@]}" || true
   run docker compose -f "${COMPOSE_FILE}" stop postgres || true
@@ -205,4 +227,16 @@ if ! run python3 "${ROOT_DIR}/deploy/offline/healthcheck.py" --timeout "${HEALTH
   rollback_restore "health check failed after restore"
 fi
 
-echo "restore complete"
+if [ -n "${VERIFY_TASK_ID}" ]; then
+  if [ -z "${VERIFY_REPORT}" ]; then
+    rollback_restore "--verify-report is required with --verify-task-id"
+  fi
+  if ! run env VERIFY_CONTINUED_WORK="${VERIFY_CONTINUED}" VERIFY_CONTINUED_EVIDENCE="${VERIFY_CONTINUED_EVIDENCE:-${VERIFY_REPORT%.json}-continued.json}" python3 "${ROOT_DIR}/deploy/backup/verify_recovery.py" \
+    --task-id "${VERIFY_TASK_ID}" --compose-file "${COMPOSE_FILE}" \
+    --project "${COMPOSE_PROJECT_NAME}" --verify-report "${VERIFY_REPORT}" \
+    ${VERIFY_EVIDENCE:+--evidence "${VERIFY_EVIDENCE}"}; then
+    rollback_restore "public recovery or consumer verification failed"
+  fi
+fi
+
+echo "restore complete; container health is not a substitute for public recovery verification"
