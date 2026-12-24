@@ -50,9 +50,8 @@ class TeammateMailbox:
                 )
             )
         if task is not None and row.status != "executing":
-            task.status = "executing"
-            task.version += 1
-            task.save(using="session", update_fields=["status", "version", "updated_at"])
+            from adapter.db.board_repository import DjangoTeamBoardRepository
+            DjangoTeamBoardRepository().dispatching(task, request.request_id)
         assignment = request.task if task is None else f"{task.title}\n\n{task.detail}"
         return request.model_copy(
             update={

@@ -9,6 +9,7 @@ dependencies = [
     "uvicorn>=0.34,<1",
     "sextans-contracts",
     "sextans-common",
+    "sqlglot>=28,<29",
 ]
 [build-system]
 requires = ["hatchling"]

@@ -316,3 +316,49 @@ async def test_busy_teammate_http_run_is_retryable_instead_of_falsely_accepted()
         assert response.status_code == 409
     release.set()
     await application._teammate_runs.aclose()
+
+
+@pytest.mark.asyncio
+async def test_completed_teammate_accepts_a_new_board_task_without_repeating_old_input() -> None:
+    from runtime_app.collaboration import TeammateRunCoordinator
+    from runtime_app.events import NullEventWriter
+    from runtime_app.graph import ReActGraph
+    from runtime_app.runner import RunOrchestrator
+
+    model = ScriptedToolModel(
+        turns=[AIMessage(content="初始化完成"), AIMessage(content="看板任务完成")]
+    )
+    graph = ReActGraph(model, checkpointer=InMemorySaver()).compile()
+    coordinator = TeammateRunCoordinator(RunOrchestrator(graph, NullEventWriter()))
+    teammate_id = uuid4()
+    request = TeammateRunRequest(
+        research_task_id=uuid4(),
+        teammate_id=teammate_id,
+        actor_id=f"teammate:{teammate_id}",
+        tenant_id=uuid4(),
+        user_id=uuid4(),
+        role="member",
+        name="调查员",
+        task="等待看板任务",
+        tools=[],
+        context_refs=[],
+        budget=TeammateBudget(max_tool_calls=1, timeout_seconds=30),
+        run_id="initial-run",
+        request_id="initial-request",
+    )
+    await coordinator.execute(request)
+    board_request = request.model_copy(
+        update={
+            "task": "真实看板任务\n\n完成调查",
+            "team_task_id": uuid4(),
+            "run_id": "board-run",
+            "request_id": "board-request",
+        }
+    )
+    await coordinator.execute(board_request)
+    await coordinator.execute(board_request)
+    snapshot = await graph.aget_state({"configurable": {"thread_id": f"teammate:{teammate_id}"}})
+    assert [message.content for message in snapshot.values["messages"] if message.type == "ai"] == [
+        "初始化完成",
+        "看板任务完成",
+    ]

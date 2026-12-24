@@ -277,6 +277,17 @@ def test_dependency_release_dispatches_existing_teammate_and_busy_delivery_stays
     assert DispatchTeammateRuns(dispatcher, runtime).execute() == 1
     assert str(runtime.requests[-1].team_task_id) == task["id"]
     assert "调度真实任务" in runtime.requests[-1].task
+    executing = main.get(
+        f"/internal/research-tasks/{task_id}/team-tasks/{task['id']}"
+    ).json()["task"]
+    assert executing["status"] == "executing"
+    from adapter.db.session.models import TaskEvent
+    assert TaskEvent.objects.using("session").filter(
+        task_id=task_id,
+        event_type="team.task.executing",
+        payload__task__id=task["id"],
+        payload__task__version=executing["version"],
+    ).exists()
     teammate = Teammate.objects.using("session").get(actor_id=actor)
     assert teammate.status == "executing"
     queued = TaskEventOutbox.objects.using("session").get(
@@ -285,6 +296,62 @@ def test_dependency_release_dispatches_existing_teammate_and_busy_delivery_stays
     )
     assert queued.published_at is None
     assert DispatchTeammateRuns(dispatcher, runtime).execute() == 0
+
+
+    second_task = main.post(
+        f"/internal/research-tasks/{task_id}/team-tasks",
+        {
+            "title": "忙碌时到达的第二项任务",
+            "detail": "不得因忙碌被确认后丢弃",
+            "assignee_actor_id": actor,
+            "dependency_ids": [],
+            "idempotency_key": "busy-next-task",
+        },
+        format="json",
+    ).json()["task"]
+    assert second_task["status"] == "ready"
+    assert DispatchTeammateRuns(dispatcher, runtime).execute() == 0
+    assert TaskEventOutbox.objects.using("session").get(
+        event_type="teammate.run.requested",
+        payload__team_task_id=second_task["id"],
+    ).published_at is None
+
+    sender = call_create(task_id, tenant_id, user_id, key="busy-message-sender")
+    sender_actor = sender.json()["teammate"]["actor_id"]
+    sender_client = internal(
+        task_id, tenant_id, user_id, actor_id=sender_actor, actor_kind="teammate"
+    )
+    sender_task = main.post(
+        f"/internal/research-tasks/{task_id}/team-tasks",
+        {
+            "title": "消息发送方任务",
+            "detail": "乙围绕自己的任务联系甲",
+            "assignee_actor_id": sender_actor,
+            "dependency_ids": [],
+            "idempotency_key": "busy-sender-task",
+        },
+        format="json",
+    ).json()["task"]
+    assert DispatchTeammateRuns(dispatcher, runtime).execute() == 1
+    sent = sender_client.post(
+        f"/internal/research-tasks/{task_id}/team-messages",
+        {
+            "task_id": sender_task["id"],
+            "recipient_actor_id": actor,
+            "content": "忙碌期间也必须保留的定向消息",
+            "idempotency_key": "busy-message",
+            "causal_id": sender_task["id"],
+            "correlation_id": sender_task["id"],
+            "record_refs": [],
+        },
+        format="json",
+    )
+    assert sent.status_code == 202, sent.content
+    assert DispatchTeammateRuns(dispatcher, runtime).execute() == 0
+    assert TaskEventOutbox.objects.using("session").get(
+        event_type="teammate.run.requested",
+        payload__message_id=sent.json()["message"]["id"],
+    ).published_at is None
 
 
 @pytest.mark.django_db(databases=["default", "session"])

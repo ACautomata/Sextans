@@ -187,7 +187,7 @@ async def test_multi_service_teammate_completion_wakes_serial_main_run() -> None
             )
             from adapter.db.session.models import Teammate
 
-            teammate = await sync_to_async(Teammate.objects.using("session").get)()
+            teammate = await sync_to_async(Teammate.objects.using("session").get)(task_id=task_id)
             if teammate.status == "completed":
                 break
         assert teammate.status == "completed", (teammate.status, teammate.error)

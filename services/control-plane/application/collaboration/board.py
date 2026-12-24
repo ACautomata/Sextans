@@ -44,6 +44,11 @@ class TeamTask:
             return self._replace(status="ready")
         return self
 
+    def start(self) -> TeamTask:
+        if self.view.status != "ready":
+            raise CollaborationConflict("only ready work can start executing")
+        return self._replace(status="executing")
+
     def update(self, actor: CollaborationActor, request: UpdateTeamTaskInput) -> TeamTask:
         if not actor.main and actor.id != self.view.assignee_actor_id:
             raise CollaborationForbidden("only the assignee can advance a task")

@@ -16,9 +16,11 @@ class TeammateRunRequestFactory:
             user_id=request.user_id,
             session_kind="research_task",
             message=RuntimeMessage(
-                id=request.mailbox_messages[-1].id
-                if request.mailbox_messages
-                else request.teammate_id,
+                id=(
+                    request.mailbox_messages[-1].id
+                    if request.mailbox_messages
+                    else request.team_task_id or request.teammate_id
+                ),
                 seq=1,
                 content=[{"type": "text", "text": TeammateRunRequestFactory.prompt(request)}],
             ),

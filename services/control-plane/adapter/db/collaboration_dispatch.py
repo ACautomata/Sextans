@@ -6,7 +6,7 @@ from django.db import transaction
 from sextans_common import Uuid7
 from sextans_contracts import TeammateBudget, TeammateCancelRequest, TeammateRunRequest
 
-from adapter.db.session.models import TaskEventOutbox, Teammate, TeamMessage
+from adapter.db.session.models import Session, TaskEventOutbox, Teammate, TeamMessage
 from adapter.db.teammate_mailbox import TeammateMailbox
 
 
@@ -34,6 +34,7 @@ class TeammateRunRequestFactory:
 class DjangoTeammateDispatcher:
     def request_for(self, outbox: TaskEventOutbox) -> TeammateRunRequest | None:
         with transaction.atomic(using="session"):
+            Session.objects.using("session").select_for_update().get(id=outbox.task_id)
             row = (
                 Teammate.objects.using("session")
                 .select_for_update()
@@ -52,9 +53,6 @@ class DjangoTeammateDispatcher:
                 row, outbox, TeammateRunRequestFactory.from_row(row, outbox)
             )
             if request is None:
-                if outbox.payload.get("message_id"):
-                    outbox.published_at = datetime.now(UTC)
-                    outbox.save(using="session", update_fields=["published_at"])
                 return None
             if row.status in {"created", "waiting", "completed"}:
                 row.status = "executing"

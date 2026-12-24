@@ -11,6 +11,7 @@ import {
   type HandoffList,
   type HotNote,
   type InterruptAction,
+  type MemoryIndexRevision,
   type Message,
   type RawArchiveStatus,
   type Session,
@@ -70,6 +71,7 @@ export function Workspace({
   const [rawArchiveStatus, setRawArchiveStatus] = useState<RawArchiveStatus | null>(null);
   const [rawArchiveError, setRawArchiveError] = useState<string | null>(null);
   const [hotNoteError, setHotNoteError] = useState<string | null>(null);
+  const [memoryIndexError, setMemoryIndexError] = useState<string | null>(null);
   const [teammates, setTeammates] = useState<Teammate[]>([]);
   const [teamBoard, setTeamBoard] = useState<import("@sextans/api-client").TeamBoard>({ tasks: [], messages: [] });
   const [handoffContext, setHandoffContext] = useState<HandoffContext | null>(null);
@@ -123,6 +125,7 @@ export function Workspace({
       setRawArchiveStatus(null);
       setRawArchiveError(null);
       setHotNoteError(null);
+      setMemoryIndexError(null);
       setTeammates([]);
       setExporting(null);
       setExportError(null);
@@ -135,6 +138,7 @@ export function Workspace({
       let teammateList: Teammate[] = [];
       let archiveError: string | null = null;
       let hotNote: HotNote | null = null;
+      let indexes: MemoryIndexRevision[] = [];
       try {
         const loadArtifacts =
           typeof api.listArtifacts === "function"
@@ -161,6 +165,7 @@ export function Workspace({
             : Promise.resolve(null);
         const loadHotNote =
           typeof api.getHotNote === "function" ? api.getHotNote(sessionId) : Promise.resolve(null);
+        const loadIndexes = typeof api.listMemoryIndexes === "function" ? api.listMemoryIndexes(sessionId) : Promise.resolve([]);
         const loaded = await Promise.all([
           api.getSession(sessionId),
           api.listMessages(sessionId),
@@ -177,10 +182,14 @@ export function Workspace({
             return null;
           }),
           loadTeamBoard.catch(() => ({ tasks: [], messages: [] })),
+          loadIndexes.catch(() => {
+            setMemoryIndexError("语义索引暂不可用");
+            return [];
+          }),
         ]);
         setTeamBoard(loaded[8] ?? { tasks: [], messages: [] });
         teammateList = loaded[5];
-        [session, messages, artifacts, handoffList, context, , archiveStatus, hotNote] = loaded;
+        [session, messages, artifacts, handoffList, context, , archiveStatus, hotNote, , indexes] = loaded;
       } catch (err) {
         if (seq === selectionSeqRef.current) setError(fallbackErrorMessage(err, "无法加载历史消息"));
         return;
@@ -205,6 +214,7 @@ export function Workspace({
         activeSkills: collectCapabilities(messages),
         runState,
         hotNote,
+        memoryIndexes: indexes,
         waitingOperationIds,
       });
       const after =
@@ -669,6 +679,8 @@ export function Workspace({
           rawArchiveError={rawArchiveError}
           hotNote={stream.hotNote}
           hotNoteError={hotNoteError}
+          memoryIndexes={stream.memoryIndexes}
+          memoryIndexError={memoryIndexError}
           teammates={teammates}
           teamBoard={teamBoard}
           onRequestTeamAdjustment={async (content, taskId) => {

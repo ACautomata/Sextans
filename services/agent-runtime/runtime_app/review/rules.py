@@ -29,7 +29,15 @@ class CapabilityWhitelistRule:
         self._skills = skills
 
     MEMORY_TOOLS = frozenset(
-        {"memory_hot_note_read", "memory_hot_note_update", "memory_hot_note_history"}
+        {
+            "memory_hot_note_read",
+            "memory_hot_note_update",
+            "memory_hot_note_history",
+            "memory_index_create",
+            "memory_index_revise",
+            "memory_index_query",
+            "memory_raw_record_read",
+        }
     )
 
     def check(self, request: ReviewRequest, context: ReviewContext) -> RuleViolation | None:

@@ -41,6 +41,14 @@
           "title": "Source Refs",
           "type": "array"
         },
+        "sql_templates": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 20,
+          "title": "Sql Templates",
+          "type": "array"
+        },
         "unresolved_questions": {
           "items": {
             "type": "string"

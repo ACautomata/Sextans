@@ -2,6 +2,7 @@ import type {
   Artifact,
   HandoffList,
   HotNote,
+  MemoryIndexRevision,
   Message,
   RawArchiveStatus,
   Session,
@@ -29,6 +30,8 @@ export function ContextPanel({
   rawArchiveError = null,
   hotNote = null,
   hotNoteError = null,
+  memoryIndexes = [],
+  memoryIndexError = null,
   teammates = [],
   teamBoard = { tasks: [], messages: [] },
   onRequestTeamAdjustment,
@@ -45,6 +48,8 @@ export function ContextPanel({
   rawArchiveError?: string | null;
   hotNote?: HotNote | null;
   hotNoteError?: string | null;
+  memoryIndexes?: MemoryIndexRevision[];
+  memoryIndexError?: string | null;
   teammates?: Teammate[];
   teamBoard?: TeamBoard;
   onRequestTeamAdjustment?: (content: string, taskId?: string) => Promise<void>;
@@ -128,6 +133,31 @@ export function ContextPanel({
           </div>
         ) : (
           <p className="ctx-empty">暂无主助手热点摘要</p>
+        )}
+      </section>
+
+      <section className="ctx-block" aria-label="语义记忆索引">
+        <h3 className="ctx-label">语义记忆索引</h3>
+        <p className="ctx-meta">SQL 索引只保存主助手摘要与引用，不代替原始事实或发布凭证</p>
+        {memoryIndexError ? <p className="ctx-empty" role="status">语义索引暂不可用</p> : memoryIndexes.length === 0 ? (
+          <p className="ctx-empty">暂无主助手主动建立的索引</p>
+        ) : (
+          <ul className="ctx-list">
+            {memoryIndexes.map((index) => (
+              <li className="ctx-item" key={index.index_id}>
+                <strong>{index.reason}</strong>
+                <span className="ctx-meta">SQL 索引 · 版本 {index.version}</span>
+                <p>{index.summary}</p>
+                <span className="ctx-meta">主助手摘要 · {index.tags.join(" / ")}</span>
+                {index.record_refs.map((ref) => (
+                  <a key={ref.record_id} href={`/api/sessions/${session?.id}/raw-records/${ref.record_id}`}>
+                    原始事实 #{ref.sequence}
+                  </a>
+                ))}
+                {index.record_refs.map((ref) => <span className="ctx-meta" key={`${ref.record_id}-kind`}>{ref.kind}</span>)}
+              </li>
+            ))}
+          </ul>
         )}
       </section>
 

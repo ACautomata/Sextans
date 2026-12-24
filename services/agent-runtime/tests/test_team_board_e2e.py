@@ -78,7 +78,10 @@ async def test_two_teammates_message_dependency_release_and_main_summary() -> No
         catalog,
     )
     await registry.discover()
-    events = RedisEventWriter(settings.REDIS_URL, ttl_seconds=300)
+    redis_url = f"{settings.REDIS_URL.rsplit('/', 1)[0]}/15"
+    redis = __import__('redis').Redis.from_url(redis_url)
+    redis.flushdb()
+    events = RedisEventWriter(redis_url, ttl_seconds=300)
     main_operations = InMemoryOperationStore()
     teammate_operations = InMemoryOperationStore()
 
@@ -124,31 +127,21 @@ async def test_two_teammates_message_dependency_release_and_main_summary() -> No
                 item for item in tools if isinstance(item, dict) and item.get("title") == "乙调查"
             ]
             if len(teammates) < 2 and not created_tasks:
+                index = len(teammates)
                 return AIMessage(
                     content="",
                     tool_calls=[
                         {
                             "name": "create_teammate",
                             "args": {
-                                "name": "调查员甲",
+                                "name": f"调查员{'甲乙'[index]}",
                                 "task": "等待看板任务",
                                 "tools": ["send_team_message"],
                                 "context_refs": [],
                                 "budget": {"max_tool_calls": 5, "timeout_seconds": 30},
                             },
-                            "id": "create-one",
-                        },
-                        {
-                            "name": "create_teammate",
-                            "args": {
-                                "name": "调查员乙",
-                                "task": "等待看板任务",
-                                "tools": ["send_team_message"],
-                                "context_refs": [],
-                                "budget": {"max_tool_calls": 5, "timeout_seconds": 30},
-                            },
-                            "id": "create-two",
-                        },
+                            "id": f"create-{index}",
+                        }
                     ],
                 )
             if len(teammates) >= 2 and not created_tasks:
@@ -218,7 +211,7 @@ async def test_two_teammates_message_dependency_release_and_main_summary() -> No
     await runtime.start()
     settings.AGENT_RUNTIME_URL = runtime.base_url
     consumer = EventConsumer(
-        redis_url=settings.REDIS_URL, group=f"team-board-e2e-{task_id}", claim_idle_ms=0
+        redis_url=redis_url, group=f"team-board-e2e-{task_id}", claim_idle_ms=0
     )
 
     durable_key = SessionEventStream.durable_key(task_id)
@@ -271,6 +264,10 @@ async def test_two_teammates_message_dependency_release_and_main_summary() -> No
             )()
             if len(board) == 2 and all(task.status == "completed" for task in board):
                 break
+        if len(board) != 2:
+            snapshot = await main_graph.aget_state({"configurable": {"thread_id": str(task_id)}})
+            print("MAIN_STATE", [(type(m).__name__, m.content) for m in snapshot.values["messages"][:12]])
+            print("TEAMMATE_TASKS", [(t.title, t.assignee_actor_id, t.status, t.error) for t in board])
         assert len(board) == 2
         assert all(task.status == "completed" for task in board), [
             (task.title, task.status, task.error) for task in board
@@ -306,6 +303,8 @@ async def test_two_teammates_message_dependency_release_and_main_summary() -> No
         )
         await csrf.aclose()
         await events.close()
+        redis.flushdb()
+        redis.close()
         await runtime.stop()
         await mcp.stop()
         await cp.stop()

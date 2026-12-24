@@ -4,6 +4,7 @@ import asyncio
 import socket
 from uuid import uuid4
 
+import pytest
 import uvicorn
 from langchain_core.messages import AIMessage
 from langgraph.checkpoint.memory import InMemorySaver
@@ -172,3 +173,204 @@ def test_basic_prompt_has_usage_but_no_agent_note_contents() -> None:
     assert "系统不会自动读取、总结或注入热点" in prompt
     assert "验证低温配方" not in prompt
     assert "当前目标：" not in prompt
+
+
+def test_declarative_index_event_is_versioned_and_hash_bound() -> None:
+    from datetime import UTC, datetime
+
+    from memory.application.hot_note.model import ActorIdentity
+    from memory.application.index.model import MemoryIndexAggregate, MemoryIndexDraft
+    from runtime_app.memory import MemoryEventTranslator
+    from sextans_contracts.memory import MemoryIndexReference
+
+    identity = ActorIdentity(uuid4(), uuid4(), uuid4(), "member")
+    reference = MemoryIndexReference(
+        record_id=uuid4(), kind="tool_call.completed", sequence=3,
+        sha256="a" * 64, role="member",
+    )
+    draft = MemoryIndexDraft.create("保留完整工具事实", "主助手摘要", ["核验"], (reference,))
+    revision, event = MemoryIndexAggregate().append(
+        identity=identity, session_id=identity.session_id, index_id=None,
+        idempotency_key="index-event", draft=draft, now=datetime.now(UTC),
+    )
+    payload = {
+        "ok": True,
+        "index": revision.model_dump(mode="json"),
+        "events": [event.model_dump(mode="json")],
+    }
+    translated = MemoryEventTranslator.index_update(payload)
+    assert translated.index.index_id == revision.index_id
+    assert translated.index.actor_id == "main"
+    assert translated.events == (event,)
+    assert MemoryEventTranslator.index_update({**payload, "events": []}) is None
+    with pytest.raises(ValueError):
+        MemoryEventTranslator.index_update(
+            {**payload, "index": {**payload["index"], "content_sha256": "b" * 64}}
+        )
+
+
+async def test_react_publishes_one_index_event_for_idempotent_tool_replay() -> None:
+    from memory.application.index.query import QueryMemoryIndex
+    from memory.application.index.raw import ReadIndexedRawRecord
+    from memory.application.index.use_case import MemoryIndexUseCase
+    from memory_fakes import (
+        InMemoryHotNoteRepository,
+        InMemoryIndexRepository,
+        InMemoryRawReferences,
+        InMemoryTaskAccess,
+    )
+    from test_memory_index_public import InMemoryRawArchive, InMemoryScopedQuery
+
+    session_id, tenant_id, user_id = uuid4(), uuid4(), uuid4()
+    access = InMemoryTaskAccess(tenant_id, session_id, user_id)
+    records = InMemoryRawReferences(tenant_id, session_id, user_id)
+    raw = InMemoryRawArchive(records)
+    record = raw.add("tool_call.completed", {"result": "已完成"})
+    indexes = InMemoryIndexRepository()
+    from memory.application.index.access import MemoryAuthorization
+    from memory.server import MemoryMcpServer
+
+    secret = "runtime-index-event-test-secret-0123456789"
+    server = MemoryMcpServer(InMemoryHotNoteRepository(), access, Settings(
+        "postgresql://unused", secret
+    ))
+    server.bind_indexes(
+        MemoryIndexUseCase(indexes, access, records),
+        QueryMemoryIndex(InMemoryScopedQuery(indexes), access, MemoryAuthorization()),
+        ReadIndexedRawRecord(indexes, raw, access, MemoryAuthorization()),
+    )
+    from test_memory_public_mcp import LiveMemoryServer
+
+    live = LiveMemoryServer(server.build().http_app(path="/mcp"))
+    await live.start()
+    try:
+        client = McpToolClient(McpServerConfig(
+            name="memory", url=f"{live.base_url}/mcp", scope="mcp:memory",
+            timeout_seconds=2, max_retries=0,
+        ), secret)
+        tools = await McpToolRegistry([client], ToolCatalog.default()).discover()
+        arguments = {
+            "session_id": str(session_id), "idempotency_key": "one-index",
+            "reason": "重要原始事实", "summary": "只保存语义摘要",
+            "record_refs": [str(record.record_id)],
+        }
+        model = ScriptedToolModel(turns=[
+            AIMessage(content="", tool_calls=[{
+                "name": "memory_index_create", "args": arguments, "id": "create-index",
+            }]),
+            AIMessage(content="索引已建立"),
+            AIMessage(content="", tool_calls=[{
+                "name": "memory_index_create", "args": arguments, "id": "replay-index",
+            }]),
+            AIMessage(content="幂等重试完成"),
+        ])
+        writer = FakeEventWriter()
+        graph = ReActGraph(
+            model, tools=tools, checkpointer=InMemorySaver(), events=writer
+        ).compile()
+        for seq, request_id in ((1, "index-one"), (2, "index-two")):
+            await RunOrchestrator(graph, writer).run(RuntimeRunRequest(
+                session_id=session_id, tenant_id=tenant_id, user_id=user_id,
+                message=RuntimeMessage(
+                    id=uuid4(), seq=seq,
+                    content=[{"type": "text", "text": "主动记住这条事实"}], request_id=request_id,
+                ), request_id=request_id, role="member",
+            ), f"run-{seq}")
+        published = [
+            data for _, kind, data in writer.events if kind == SSEEventType.MEMORY_INDEX_CREATED
+        ]
+        assert len(published) == 1
+        assert published[0]["version"] == 1
+        assert published[0]["provenance"] == "agent_summary"
+        assert published[0]["index"]["summary"] == "只保存语义摘要"
+        assert len(indexes.events) == 1
+    finally:
+        await live.stop()
+
+
+async def test_assigned_teammate_run_indexes_its_own_raw_fact_through_public_mcp() -> None:
+    from memory.application.index.access import MemoryAuthorization
+    from memory.application.index.query import QueryMemoryIndex
+    from memory.application.index.raw import ReadIndexedRawRecord
+    from memory.application.index.use_case import MemoryIndexUseCase
+    from memory.server import MemoryMcpServer
+    from memory_fakes import (
+        InMemoryHotNoteRepository,
+        InMemoryIndexRepository,
+        InMemoryRawReferences,
+        InMemoryTaskAccess,
+    )
+    from sextans_contracts import TeammateBudget, TeammateRunRequest
+    from test_memory_index_public import InMemoryRawArchive, InMemoryScopedQuery
+
+    session_id, tenant_id, user_id, teammate_id = uuid4(), uuid4(), uuid4(), uuid4()
+    actor_id = f"teammate:{teammate_id}"
+    access = InMemoryTaskAccess(tenant_id, session_id, user_id)
+    records = InMemoryRawReferences(tenant_id, session_id, user_id)
+    raw = InMemoryRawArchive(records)
+    record = raw.add("message.completed", {"text": "协作者完成的讨论"})
+    stored = records.rows[record.record_id]
+    records.rows[record.record_id] = stored.__class__(
+        **{**stored.__dict__, "actor_kind": "teammate", "actor_id": actor_id}
+    )
+    indexes = InMemoryIndexRepository()
+    secret = "teammate-memory-index-test-secret-0123456789"
+    server = MemoryMcpServer(
+        InMemoryHotNoteRepository(), access, Settings("postgresql://unused", secret)
+    )
+    server.bind_indexes(
+        MemoryIndexUseCase(indexes, access, records),
+        QueryMemoryIndex(InMemoryScopedQuery(indexes), access, MemoryAuthorization()),
+        ReadIndexedRawRecord(indexes, raw, access, MemoryAuthorization()),
+    )
+    from test_memory_public_mcp import LiveMemoryServer
+
+    live = LiveMemoryServer(server.build().http_app(path="/mcp"))
+    await live.start()
+    try:
+        client = McpToolClient(
+            McpServerConfig(
+                name="memory", url=f"{live.base_url}/mcp", scope="mcp:memory",
+                timeout_seconds=2, max_retries=0,
+            ),
+            secret,
+        )
+        tools = await McpToolRegistry([client], ToolCatalog.default()).discover()
+        arguments = {
+            "session_id": str(session_id), "idempotency_key": "teammate-index",
+            "reason": "协作者讨论是后续决策依据", "summary": "协作者自己的事实",
+            "record_refs": [str(record.record_id)],
+        }
+        writer = FakeEventWriter()
+        graph = ReActGraph(
+            ScriptedToolModel(turns=[
+                AIMessage(content="", tool_calls=[{
+                    "name": "memory_index_create", "args": arguments, "id": "teammate-create",
+                }]),
+                AIMessage(content="协作者索引完成"),
+            ]),
+            tools=tools,
+            checkpointer=InMemorySaver(),
+            events=writer,
+        ).compile()
+        request = TeammateRunRequest(
+            research_task_id=session_id, teammate_id=teammate_id, actor_id=actor_id,
+            tenant_id=tenant_id, user_id=user_id, role="member", name="调查员",
+            task="索引自己的讨论", tools=["memory_index_create"], context_refs=[],
+            budget=TeammateBudget(max_tool_calls=2), run_id="teammate-memory-run",
+            request_id="teammate-memory-request",
+        )
+        from runtime_app.collaboration import TeammateRunCoordinator
+
+        await TeammateRunCoordinator(RunOrchestrator(graph, writer)).execute(request)
+        index = next(iter(indexes.rows.values()))
+        assert index.actor_id == actor_id
+        assert index.actor_kind == "teammate"
+        assert index.user_id == user_id
+        published = next(
+            data for _, kind, data in writer.events if kind == SSEEventType.MEMORY_INDEX_CREATED
+        )
+        assert published["actor_id"] == actor_id
+        assert published["index"]["actor_kind"] == "teammate"
+    finally:
+        await live.stop()

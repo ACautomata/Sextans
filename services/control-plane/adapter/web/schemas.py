@@ -390,6 +390,40 @@ class HotNoteHistoryEnvelopeSerializer(serializers.Serializer):
     versions = HotNoteRevisionSerializer(many=True)
 
 
+class MemoryIndexReferenceSerializer(serializers.Serializer):
+    record_id = serializers.UUIDField()
+    kind = serializers.CharField()
+    sequence = serializers.IntegerField()
+    sha256 = serializers.CharField()
+    role = serializers.CharField()
+
+
+class MemoryIndexRevisionSerializer(serializers.Serializer):
+    schema_version = serializers.CharField()
+    index_id = serializers.UUIDField()
+    tenant_id = serializers.UUIDField()
+    session_id = serializers.UUIDField()
+    version = serializers.IntegerField()
+    idempotency_key = serializers.CharField()
+    reason = serializers.CharField()
+    summary = serializers.CharField()
+    tags = serializers.ListField(child=serializers.CharField())
+    record_refs = MemoryIndexReferenceSerializer(many=True)
+    content_sha256 = serializers.CharField()
+    user_id = serializers.UUIDField()
+    actor_id = serializers.CharField()
+    actor_kind = serializers.CharField()
+    actor_role = serializers.CharField()
+    created_at = serializers.DateTimeField()
+    provenance = serializers.CharField()
+
+
+class MemoryIndexListEnvelopeSerializer(serializers.Serializer):
+    schema_version = serializers.CharField()
+    ok = serializers.BooleanField()
+    indexes = MemoryIndexRevisionSerializer(many=True)
+
+
 class TeammateSerializer(serializers.Serializer):
     id = serializers.UUIDField()
     research_task_id = serializers.UUIDField()

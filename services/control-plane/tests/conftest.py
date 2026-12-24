@@ -21,52 +21,7 @@ django.setup()
 
 from services.control_plane_test_database import ControlPlaneTestDatabase  # noqa: E402
 
-ControlPlaneTestDatabase.prepare()
-
-
-class MemoryTestSchema:
-    @staticmethod
-    def prepare() -> None:
-        import os
-        import subprocess
-        import sys
-
-        import psycopg
-        from django.conf import settings
-
-        db = settings.DATABASES["default"]
-        dsn = (
-            f"host={db['HOST']} port={db['PORT']} dbname={db['NAME']} "
-            f"user={db['USER']} password={db['PASSWORD']}"
-        )
-        with psycopg.connect(dsn, autocommit=True) as conn:
-            conn.execute("CREATE SCHEMA IF NOT EXISTS mcp_memory")
-            conn.execute(
-                "DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE "
-                "rolname = 'mcp_memory_test') THEN CREATE ROLE mcp_memory_test "
-                "LOGIN PASSWORD 'mcp_memory_test'; END IF; END $$"
-            )
-            conn.execute("GRANT USAGE ON SCHEMA mcp_memory, session, identity TO mcp_memory_test")
-            conn.execute("GRANT SELECT ON session.session, identity.user TO mcp_memory_test")
-        root = __import__("pathlib").Path(__file__).parents[2] / "mcp/memory"
-        env = dict(os.environ)
-        env["MEMORY_DATABASE_URL"] = (
-            f"postgresql://{db['USER']}:{db['PASSWORD']}@{db['HOST']}:{db['PORT']}/{db['NAME']}"
-        )
-        subprocess.run(
-            [sys.executable, "-m", "alembic", "upgrade", "head"], cwd=root, env=env, check=True
-        )
-        with psycopg.connect(dsn, autocommit=True) as conn:
-            conn.execute(
-                "GRANT SELECT, INSERT, UPDATE ON "
-                "mcp_memory.hot_note_current, mcp_memory.hot_note_revision, "
-                "mcp_memory.memory_event TO mcp_memory_test"
-            )
-            conn.execute("GRANT DELETE ON mcp_memory.hot_note_current TO mcp_memory_test")
-
-
-MemoryTestSchema.prepare()
-
+ControlPlaneTestDatabase.prepare(include_memory=True)
 
 class TestDatabase:
     """Provisions one PostgreSQL test database shared by the identity and session schemas."""

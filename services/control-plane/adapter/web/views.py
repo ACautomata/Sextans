@@ -33,6 +33,7 @@ from application.identity.oidc import (
     StartOidcLogin,
 )
 from application.identity.use_case import AuthenticateUser
+from application.index.use_case import ListMemoryIndexes
 from application.session.access import SessionAccessGuard
 from application.session.use_case import (
     ArchiveSession,
@@ -48,7 +49,7 @@ from application.session.use_case import (
     StreamSessionEvents,
 )
 from django.conf import settings
-from django.http import HttpResponse, HttpResponseRedirect, StreamingHttpResponse
+from django.http import HttpResponse, HttpResponseRedirect, JsonResponse, StreamingHttpResponse
 from django.middleware.csrf import get_token, rotate_token
 from drf_spectacular.generators import SchemaGenerator
 from drf_spectacular.types import OpenApiTypes
@@ -68,6 +69,7 @@ from adapter.db.handoff_repository import (
     DjangoOutboxRepository,
 )
 from adapter.db.hot_note.repository import DjangoHotNoteReadRepository
+from adapter.db.index.repository import DjangoMemoryIndexReadRepository
 from adapter.db.repositories import (
     DjangoAuditRepository,
     DjangoPasswordHasher,
@@ -109,6 +111,7 @@ from adapter.web.schemas import (
     LineageEnvelopeSerializer,
     LoginEnvelopeSerializer,
     LoginRequestSerializer,
+    MemoryIndexListEnvelopeSerializer,
     MessageEnvelopeSerializer,
     MessagesEnvelopeSerializer,
     RawArchiveAnomaliesEnvelopeSerializer,
@@ -468,6 +471,67 @@ class SessionHotNoteHistoryView(APIView):
             DjangoHotNoteReadRepository(),
         ).history(request.user, session_id)
         return Response(result.model_dump(mode="json"))
+
+
+class SessionMemoryIndexListView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(responses=MemoryIndexListEnvelopeSerializer)
+    def get(self, request, session_id: UUID):
+        result = ListMemoryIndexes(
+            SessionAccessGuard(DjangoSessionRepository(), audit=RequestAudit.recorder_of(request)),
+            DjangoMemoryIndexReadRepository(),
+        ).execute(request.user, session_id)
+        return Response(result.model_dump(mode="json"))
+
+
+class InternalRawArchiveRecordView(APIView):
+    anonymous_allowed = True
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    def get(self, request, session_id: UUID, record_id: UUID):
+        try:
+            claims = InternalToken.verify(
+                request.headers.get("Authorization", "").removeprefix("Bearer ").strip(),
+                secret=settings.INTERNAL_JWT_SECRET,
+                required_scope="raw_archive:read",
+            )
+            if UUID(claims["session_id"]) != session_id:
+                return ApiErrorResponse.build(
+                    ErrorCode.FORBIDDEN, "task scope mismatch", 403, request
+                )
+            user = DjangoUserRepository().find_by_id(UUID(claims["user_id"]))
+            if user is None or user.tenant_id != UUID(claims["tenant_id"]) or not user.is_active:
+                return ApiErrorResponse.build(
+                    ErrorCode.FORBIDDEN, "user not authorized", 403, request
+                )
+            record = ReadRawArchive(
+                SessionAccessGuard(DjangoSessionRepository()), DjangoRawArchiveRepository()
+            ).get(user, session_id, record_id)
+            actor_kind = str(claims.get("actor_kind", ""))
+            actor_id = str(claims.get("actor_id", ""))
+            if (
+                actor_kind not in {"main_assistant", "teammate"}
+                or not actor_id
+                or record.actor_kind != actor_kind
+                or record.actor_id != actor_id
+            ):
+                return ApiErrorResponse.build(
+                    ErrorCode.FORBIDDEN, "raw record is outside the actor scope", 403, request
+                )
+        except (jwt.InvalidTokenError, KeyError, ValueError):
+            return ApiErrorResponse.build(ErrorCode.UNAUTHENTICATED, "invalid token", 401, request)
+        return JsonResponse(
+            {
+                "record_id": str(record.id),
+                "sequence": record.sequence,
+                "sha256": record.sha256,
+                "content": record.payload_text,
+                "integrity": record.integrity,
+                "provenance": "raw_fact",
+            }
+        )
 
 
 class SessionRawArchiveListView(APIView):

@@ -160,6 +160,12 @@ class DjangoTeamBoardRepository:
                 self._wake(row, request.tool_call_id)
             return TeamTask(self._view(row))
 
+    def dispatching(self, row: TeamTaskRow, request_id: str) -> None:
+        locked = TeamTaskRow.objects.using("session").select_for_update().get(id=row.id)
+        started = TeamTask(self._view(locked)).start()
+        self._save(locked, started)
+        self._event(locked, "team.task.executing", request_id)
+
     def update(self, scope, actor: CollaborationActor, task_id: UUID, request: UpdateTeamTaskInput):
         with transaction.atomic(using="session"):
             task = self._locked_task(scope)
