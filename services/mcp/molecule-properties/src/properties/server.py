@@ -7,8 +7,10 @@ from fastmcp import FastMCP
 from fastmcp.server.dependencies import get_access_token
 from pydantic import ValidationError
 from sextans_common.mcp_auth import InternalJwtVerifier
+from sextans_common.mcp_declarations import DeclarativeToolResultMiddleware
 from sextans_contracts import (
     ComputePropertiesInput,
+    DomainDeclarationFactory,
     MCPError,
     MCPErrorCode,
     MCPErrorEnvelope,
@@ -62,7 +64,9 @@ class PropertiesToolbox:
             return self._error(
                 MCPErrorCode.UPSTREAM_UNAVAILABLE, "物性数据库暂不可用，请稍后重试", retryable=True
             )
-        return output.model_dump(mode="json")
+        return DomainDeclarationFactory.properties(output.model_dump(mode="json")).model_dump(
+            mode="json"
+        )
 
     async def rank_candidates(
         self, candidates: list[dict[str, Any]], criteria: dict[str, Any]
@@ -118,7 +122,9 @@ class PropertiesToolbox:
             return self._error(
                 MCPErrorCode.UPSTREAM_UNAVAILABLE, "物性服务暂不可用", retryable=True
             )
-        return output.model_dump(mode="json")
+        return DomainDeclarationFactory.validation(output.model_dump(mode="json")).model_dump(
+            mode="json"
+        )
 
     async def get_validation_report(self, validation_id: str) -> dict[str, Any]:
         try:
@@ -181,6 +187,7 @@ class PropertiesMcpServer:
                 self._settings.internal_jwt_secret, self._settings.required_scope
             ),
         )
+        mcp.add_middleware(DeclarativeToolResultMiddleware())
         mcp.tool(
             name="compute_properties",
             description="按 SMILES 批量计算分子量、HOMO/LUMO、logP、TPSA 等确定性物性。",

@@ -637,6 +637,7 @@ export function Workspace({
                 streamingText={stream.streamingText}
                 error={stream.error ?? error}
                 reviews={stream.reviews}
+                declarations={stream.declarations}
                 pendingInterrupt={stream.pendingInterrupt}
                 onResolveInterrupt={resolveInterrupt}
                 resolving={resolving}

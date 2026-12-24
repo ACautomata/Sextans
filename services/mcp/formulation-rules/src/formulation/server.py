@@ -7,7 +7,8 @@ from uuid import UUID
 from fastmcp import FastMCP
 from fastmcp.server.dependencies import get_access_token
 from sextans_common.mcp_auth import InternalJwtVerifier
-from sextans_contracts import MCPError, MCPErrorCode, MCPErrorEnvelope
+from sextans_common.mcp_declarations import DeclarativeToolResultMiddleware
+from sextans_contracts import DomainDeclarationFactory, MCPError, MCPErrorCode, MCPErrorEnvelope
 
 from formulation.application.formulation.model import (
     InvalidFormulationQuery,
@@ -93,7 +94,9 @@ class FormulationToolbox:
             return self._error(
                 MCPErrorCode.UPSTREAM_UNAVAILABLE, "配方规则库暂不可用，请稍后重试", retryable=True
             )
-        return output.model_dump(mode="json")
+        return DomainDeclarationFactory.validation(output.model_dump(mode="json")).model_dump(
+            mode="json"
+        )
 
     async def validate_and_publish_formulation(
         self,
@@ -128,7 +131,9 @@ class FormulationToolbox:
             return self._error(
                 MCPErrorCode.UPSTREAM_UNAVAILABLE, "配方规则库暂不可用", retryable=True
             )
-        return output.model_dump(mode="json")
+        return DomainDeclarationFactory.validation(output.model_dump(mode="json")).model_dump(
+            mode="json"
+        )
 
     async def get_validation_report(self, validation_id: str) -> dict[str, Any]:
         """Return the authoritative public report; no client-supplied pass flag is accepted."""
@@ -195,6 +200,7 @@ class FormulationMcpServer:
                 self._settings.internal_jwt_secret, self._settings.required_scope
             ),
         )
+        mcp.add_middleware(DeclarativeToolResultMiddleware())
         mcp.tool(
             name="validate_formulation",
             description=(

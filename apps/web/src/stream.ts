@@ -46,6 +46,17 @@ export interface ResolvedInterrupt {
   action: InterruptAction;
 }
 
+export interface MemorySuggestion {
+  id: string;
+  suggestionId: string;
+  state: "pending" | "accepted" | "ignored";
+  reason: string;
+  summary: string;
+  tags: string[];
+  operation: { tool_name: string; tool_call_id: string };
+  rawRecordRefs: string[];
+}
+
 export interface StreamState {
   messages: Message[];
   artifacts: Artifact[];
@@ -58,6 +69,7 @@ export interface StreamState {
   runState: RunState;
   hotNote: HotNote | null;
   memoryIndexes: MemoryIndexRevision[];
+  declarations: MemorySuggestion[];
   waitingOperationIds: string[];
   processedOperationIds?: string[];
 }
@@ -74,6 +86,7 @@ export const emptyStreamState: StreamState = {
   runState: "idle",
   hotNote: null,
   memoryIndexes: [],
+  declarations: [],
   waitingOperationIds: [],
 };
 
@@ -263,6 +276,32 @@ function applyMemoryIndexUpdated(state: StreamState, event: SSEEvent): StreamSta
   };
 }
 
+function applyMemorySuggestion(state: StreamState, event: SSEEvent): StreamState {
+  const data = event.data;
+  if (typeof data.suggestion_id !== "string" || typeof data.event_id !== "string") return state;
+  if (state.declarations.some((item) => item.suggestionId === data.suggestion_id)) return state;
+  const operation = data.operation && typeof data.operation === "object"
+    ? data.operation as Record<string, unknown> : {};
+  return { ...state, declarations: [...state.declarations, {
+    id: data.event_id, suggestionId: data.suggestion_id, state: "pending",
+    reason: typeof data.reason === "string" ? data.reason : "",
+    summary: typeof data.summary === "string" ? data.summary : "",
+    tags: Array.isArray(data.tags) ? data.tags.filter((item): item is string => typeof item === "string") : [],
+    operation: { tool_name: String(operation.tool_name ?? ""), tool_call_id: String(operation.tool_call_id ?? "") },
+    rawRecordRefs: Array.isArray(data.raw_record_refs) ? data.raw_record_refs.filter((item): item is string => typeof item === "string") : [],
+  }] };
+}
+
+function applyMemoryDecision(state: StreamState, event: SSEEvent): StreamState {
+  const data = event.data;
+  if (typeof data.suggestion_id !== "string") return state;
+  const decision = data.state === "accepted" ? "accepted" : data.state === "ignored" ? "ignored" : null;
+  if (!decision) return state;
+  return { ...state, declarations: state.declarations.map((item) =>
+    item.suggestionId === data.suggestion_id ? { ...item, state: decision } : item,
+  ) };
+}
+
 export function applyStreamEvent(state: StreamState, event: SSEEvent): StreamState {
   switch (event.type) {
     case "message.delta": {
@@ -346,6 +385,10 @@ export function applyStreamEvent(state: StreamState, event: SSEEvent): StreamSta
       return applyInterruptResolved(state, event.data as unknown as InterruptResolvedData);
     case "memory.hot_note.updated":
       return applyHotNoteUpdated(state, event);
+    case "memory.index.suggested":
+      return applyMemorySuggestion(state, event);
+    case "memory.index.decided":
+      return applyMemoryDecision(state, event);
     case "memory.index.created":
     case "memory.index.revised":
       return applyMemoryIndexUpdated(state, event);

@@ -29,10 +29,20 @@ class PostgresOperationStore:
                     output JSONB,
                     error JSONB,
                     run_id TEXT NOT NULL,
+                    actor_kind TEXT NOT NULL DEFAULT 'main_assistant',
+                    actor_id TEXT NOT NULL DEFAULT 'main',
                     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
                     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
                 )
             """)
+            await conn.execute(
+                "ALTER TABLE mcp_operation ADD COLUMN IF NOT EXISTS actor_kind "
+                "TEXT NOT NULL DEFAULT 'main_assistant'"
+            )
+            await conn.execute(
+                "ALTER TABLE mcp_operation ADD COLUMN IF NOT EXISTS actor_id "
+                "TEXT NOT NULL DEFAULT 'main'"
+            )
             await conn.execute("""
                 CREATE TABLE IF NOT EXISTS operation_event_receipt (
                     event_id TEXT PRIMARY KEY,
@@ -62,6 +72,8 @@ class PostgresOperationStore:
             output=row["output"],
             error=row["error"],
             run_id=row["run_id"],
+            actor_kind=row.get("actor_kind", "main_assistant"),
+            actor_id=row.get("actor_id", "main"),
         )
 
     def get_by_tool_call(self, tool_call_id: str) -> Operation | None:
@@ -94,9 +106,9 @@ class PostgresOperationStore:
                 """
                     INSERT INTO mcp_operation (
                         operation_id, session_id, tool_call_id, tool_name, correlation_id,
-                        idempotency_key, status, output, error, run_id
-                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-                    ON CONFLICT (tool_call_id) DO NOTHING RETURNING *
+                        idempotency_key, status, output, error, run_id, actor_kind, actor_id
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    ON CONFLICT DO NOTHING RETURNING *
                 """,
                 (
                     operation.operation_id,
@@ -113,6 +125,8 @@ class PostgresOperationStore:
                     if operation.error is not None
                     else None,
                     operation.run_id,
+                    operation.actor_kind,
+                    operation.actor_id,
                 ),
             )
             row = await cur.fetchone()
@@ -120,8 +134,9 @@ class PostgresOperationStore:
                 await self.complete(operation, f"terminal:{operation.operation_id}")
             if row is None:
                 await cur.execute(
-                    "SELECT * FROM mcp_operation WHERE tool_call_id = %s",
-                    (operation.tool_call_id,),
+                    "SELECT * FROM mcp_operation WHERE operation_id = %s OR tool_call_id = %s "
+                    "ORDER BY created_at LIMIT 1",
+                    (operation.operation_id, operation.tool_call_id),
                 )
                 row = await cur.fetchone()
         return self._operation(row)

@@ -175,3 +175,43 @@ def test_settings_default_event_stream_limits() -> None:
     settings = Settings.from_env({"ALLOW_DEV_DEFAULTS": "true"})
     assert settings.event_stream_maxlen == 1000
     assert settings.event_stream_ttl_seconds == 3600
+
+
+async def test_declarations_use_existing_durable_consumer_stream() -> None:
+    client = aioredis.from_url(REDIS_URL, decode_responses=True)
+    writer = RedisEventWriter(REDIS_URL, ttl_seconds=60)
+    session_id = uuid4()
+    key = SessionEventStream.key(session_id)
+    durable_key = SessionEventStream.durable_key(session_id)
+    registry = SessionEventStream.durable_registry_key()
+    try:
+        await client.delete(key, durable_key)
+        await client.zrem(registry, durable_key)
+
+        for event_type in (
+            SSEEventType.MEMORY_INDEX_CREATED,
+            SSEEventType.MEMORY_INDEX_REVISED,
+            SSEEventType.MEMORY_INDEX_SUGGESTED,
+            SSEEventType.MEMORY_INDEX_DECIDED,
+            SSEEventType.MCP_DECLARATION,
+        ):
+            await writer.emit(session_id, event_type, {"state": "pending"})
+
+        entries = await client.xrange(durable_key)
+        assert len(entries) == 5
+        assert [
+            SSEEvent.model_validate_json(fields["event"]).type
+            for _entry_id, fields in entries
+        ] == [
+            SSEEventType.MEMORY_INDEX_CREATED,
+            SSEEventType.MEMORY_INDEX_REVISED,
+            SSEEventType.MEMORY_INDEX_SUGGESTED,
+            SSEEventType.MEMORY_INDEX_DECIDED,
+            SSEEventType.MCP_DECLARATION,
+        ]
+        assert all(fields["replay_id"] for _entry_id, fields in entries)
+    finally:
+        await client.delete(key, durable_key)
+        await client.zrem(registry, durable_key)
+        await writer.close()
+        await client.aclose()

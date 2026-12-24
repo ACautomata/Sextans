@@ -1,0 +1,64 @@
+{
+  "additionalProperties": false,
+  "description": "An ignorable hint. Identity and raw record references are bound by runtime.",
+  "properties": {
+    "operation": {
+      "additionalProperties": true,
+      "title": "Operation",
+      "type": "object"
+    },
+    "raw_record_refs": {
+      "items": {
+        "format": "uuid",
+        "type": "string"
+      },
+      "maxItems": 100,
+      "title": "Raw Record Refs",
+      "type": "array"
+    },
+    "reason": {
+      "maxLength": 2000,
+      "minLength": 1,
+      "title": "Reason",
+      "type": "string"
+    },
+    "suggestion_id": {
+      "anyOf": [
+        {
+          "format": "uuid",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Suggestion Id"
+    },
+    "summary": {
+      "default": "",
+      "maxLength": 12000,
+      "title": "Summary",
+      "type": "string"
+    },
+    "tags": {
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 50,
+      "title": "Tags",
+      "type": "array"
+    },
+    "type": {
+      "const": "memory.index.suggested",
+      "default": "memory.index.suggested",
+      "title": "Type",
+      "type": "string"
+    }
+  },
+  "required": [
+    "reason"
+  ],
+  "title": "MemoryIndexSuggestion",
+  "type": "object"
+}

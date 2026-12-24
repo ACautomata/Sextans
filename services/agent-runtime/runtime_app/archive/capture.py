@@ -104,6 +104,14 @@ class ArchiveCapture:
         if key is not None:
             self._latest[key] = record_id
 
+    async def list_records(self, session_id: UUID):
+        if self._recorder is None:
+            return []
+        method = getattr(self._recorder, "list_records", None)
+        if method is None:
+            return []
+        return await method(session_id)
+
     def reference_for_message(self, state: Any, message: Any) -> UUID | None:
         key = self._reference_key(state, message)
         result = self._latest.get(key) if key else None
