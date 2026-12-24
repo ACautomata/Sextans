@@ -93,6 +93,10 @@ class RunOrchestrator:
     def _config(session_id: UUID, execution_id: str | None = None) -> dict[str, Any]:
         return {"configurable": {"thread_id": execution_id or str(session_id)}}
 
+    @staticmethod
+    def _resume_config(request: RuntimeResumeRequest) -> dict[str, Any]:
+        return RunOrchestrator._config(request.session_id, request.execution_id)
+
     async def _stream(
         self,
         graph_input: Any,
@@ -225,10 +229,30 @@ class RunOrchestrator:
                 run_id=run_id,
                 interrupt_id=str(value.get("interrupt_id", "")),
                 reviews=[PendingReviewItem(**item) for item in value.get("reviews", [])],
+                actor_kind=snapshot.values.get("actor_kind", "main_assistant"),
+                actor_id=snapshot.values.get("actor_id", "main"),
+                user_id=str(snapshot.values.get("user_id", "")) or None,
+                teammate_id=(
+                    str(snapshot.values.get("actor_id", "")).removeprefix("teammate:")
+                    if snapshot.values.get("actor_kind") == "teammate"
+                    else None
+                ),
             )
             # Mark the session interrupted before advertising the pending gate so a
             # confirmation arriving right after the card is shown can claim the session.
-            await self._emit_status(session_id, tenant_id, run_id, RunState.INTERRUPTED)
+            actor = {
+                "actor_kind": snapshot.values.get("actor_kind", "main_assistant"),
+                "actor_id": snapshot.values.get("actor_id", "main"),
+                "team_task_id": snapshot.values.get("team_task_id"),
+            }
+            if actor["actor_kind"] == "teammate":
+                await self._emit_run_completed(
+                    session_id, run_id, RunStatus.WAITING, actor, summary="等待人工确认"
+                )
+            else:
+                await self._emit_status(
+                    session_id, tenant_id, run_id, RunState.INTERRUPTED, actor
+                )
             await self._events.emit(
                 session_id,
                 SSEEventType.INTERRUPT_REQUESTED,
@@ -718,10 +742,12 @@ class RunOrchestrator:
         existing = await self._idempotency.get(session_key, request.idempotency_key)
         if existing is not None:
             return existing.run_id
-        existing = await self._idempotency.get_by_interrupt(session_key, request.interrupt_id)
+        existing = await self._idempotency.get_by_interrupt(
+            session_key, request.interrupt_id, request.actor_id
+        )
         if existing is not None:
             return existing.run_id
-        config = self._config(session_id)
+        config = self._resume_config(request)
         snapshot = await self._graph.aget_state(config)
         if not snapshot.interrupts:
             raise InterruptNotPending(session_key)
@@ -731,7 +757,9 @@ class RunOrchestrator:
         receipt = await self._idempotency.put_if_absent(
             session_key,
             request.idempotency_key,
-            ResumeReceipt(run_id=run_id, interrupt_id=request.interrupt_id),
+            ResumeReceipt(
+                run_id=run_id, interrupt_id=request.interrupt_id, actor_id=request.actor_id
+            ),
         )
         return receipt.run_id
 
@@ -740,7 +768,7 @@ class RunOrchestrator:
 
     async def execute_resume(self, request: RuntimeResumeRequest, run_id: str) -> None:
         session_id = request.session_id
-        config = self._config(session_id)
+        config = self._resume_config(request)
         completed = await self._execute_turn(
             Command(
                 resume=request.response.model_dump(mode="json"),

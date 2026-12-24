@@ -9,13 +9,14 @@ from typing import Protocol
 class ResumeReceipt:
     run_id: str
     interrupt_id: str
+    actor_id: str = "main"
 
 
 class IdempotencyStore(Protocol):
     async def get(self, session_id: str, key: str) -> ResumeReceipt | None: ...
 
     async def get_by_interrupt(
-        self, session_id: str, interrupt_id: str
+        self, session_id: str, interrupt_id: str, actor_id: str = "main"
     ) -> ResumeReceipt | None: ...
 
     async def put_if_absent(
@@ -37,16 +38,20 @@ class InMemoryIdempotencyStore:
             return self._receipts.get((session_id, key))
 
     async def get_by_interrupt(
-        self, session_id: str, interrupt_id: str
+        self, session_id: str, interrupt_id: str, actor_id: str = "main"
     ) -> ResumeReceipt | None:
         async with self._lock:
-            return self._find_interrupt_receipt(session_id, interrupt_id)
+            return self._find_interrupt_receipt(session_id, interrupt_id, actor_id)
 
     def _find_interrupt_receipt(
-        self, session_id: str, interrupt_id: str
+        self, session_id: str, interrupt_id: str, actor_id: str
     ) -> ResumeReceipt | None:
         for (receipt_session, _key), receipt in self._receipts.items():
-            if receipt_session == session_id and receipt.interrupt_id == interrupt_id:
+            if (
+                receipt_session == session_id
+                and receipt.interrupt_id == interrupt_id
+                and receipt.actor_id == actor_id
+            ):
                 return receipt
         return None
 
@@ -57,7 +62,9 @@ class InMemoryIdempotencyStore:
             existing = self._receipts.get((session_id, key))
             if existing is not None:
                 return existing
-            existing = self._find_interrupt_receipt(session_id, receipt.interrupt_id)
+            existing = self._find_interrupt_receipt(
+                session_id, receipt.interrupt_id, receipt.actor_id
+            )
             if existing is not None:
                 return existing
             self._receipts[(session_id, key)] = receipt

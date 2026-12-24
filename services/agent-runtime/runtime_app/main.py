@@ -38,7 +38,7 @@ from runtime_app.config import Settings
 from runtime_app.context import ContextBudget
 from runtime_app.demo import DemoScript
 from runtime_app.events import RedisEventWriter
-from runtime_app.gate.idempotency import InMemoryIdempotencyStore
+from runtime_app.gate.postgres_idempotency import OperationResumeReceiptStore
 from runtime_app.gate.model import InterruptNotPending
 from runtime_app.graph import ReActGraph
 from runtime_app.handoff.consumer import HandoffConsumer, RuntimeHandoffInitializer
@@ -459,7 +459,7 @@ class RuntimeApplication:
         self._orchestrator = RunOrchestrator(
             graph,
             events,
-            idempotency=InMemoryIdempotencyStore(),
+            idempotency=OperationResumeReceiptStore(operations),
             skills=skills,
             run_timeout_seconds=self._settings.run_timeout_seconds,
             operations=operations,

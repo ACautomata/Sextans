@@ -208,6 +208,10 @@ export interface InterruptRequestedData {
   run_id: string;
   interrupt_id: string;
   reviews: PendingReviewItem[];
+  actor_kind?: "main_assistant" | "teammate";
+  actor_id?: string;
+  user_id?: string | null;
+  teammate_id?: string | null;
 }
 
 export interface InterruptResolvedData {
@@ -508,7 +512,12 @@ export class ApiClient {
   async resumeInterrupt(
     sessionId: string,
     interruptId: string,
-    input: { action: InterruptAction; args?: Record<string, unknown> },
+    input: {
+      action: InterruptAction;
+      args?: Record<string, unknown>;
+      edits?: Record<string, Record<string, unknown>>;
+      expectedVersion?: number;
+    },
     idempotencyKey: string,
   ): Promise<{ run_id: string }> {
     return this.request(`/api/sessions/${sessionId}/interrupts/${interruptId}/resume`, {

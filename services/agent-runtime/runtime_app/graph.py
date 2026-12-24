@@ -6,7 +6,7 @@ import json
 import logging
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Annotated, Any, TypedDict
 from uuid import UUID
@@ -291,6 +291,11 @@ class ReviewCoordinator:
                     )
                     for decision in escalated
                 ],
+                actor_kind=str(state.get("actor_kind", "main_assistant")),
+                actor_id=str(state.get("actor_id", "main")),
+                run_id=str(state.get("run_id", "")),
+                user_id=str(state.get("user_id", "")),
+                tenant_id=str(state.get("tenant_id", "")),
             )
             updates["pending_gate"] = gate.to_payload()
         else:
@@ -361,7 +366,17 @@ class ReviewCoordinator:
             decision["code"] = "USER_REJECTED"
             return
         if action == InterruptAction.EDIT.value:
-            new_args = edits.get(decision["tool_call_id"]) or args_override or decision["args"]
+            if edits:
+                new_args = edits.get(decision["tool_call_id"])
+                if new_args is None:
+                    decision["decision"] = ReviewDecision.DENY.value
+                    decision["reason"] = "批量编辑必须逐项指定全部待确认调用"
+                    decision["rule"] = "human_edit"
+                    decision["code"] = "EDIT_TARGET_REQUIRED"
+                    return
+            else:
+                new_args = args_override
+            new_args = new_args or decision["args"]
             decision["args"] = dict(new_args)
             evaluation = self._policy.evaluate_rules(
                 ReviewRequest(
@@ -495,12 +510,17 @@ class ToolExecutor:
                 continue
             await self._emit_tool_started(state, decision)
             pending.append((index, decision))
+        started = await self._start_operations(state, [decision for _, decision in pending])
         if pending:
             executions = await asyncio.gather(
                 *(self._run_tool(state, decision) for _index, decision in pending)
             )
             for (index, decision), execution in zip(pending, executions, strict=True):
-                if self._is_operation_accepted(execution):
+                accepted = self._is_operation_accepted(execution)
+                execution = await self._record_outcome(
+                    started[decision["tool_call_id"]], execution
+                )
+                if accepted:
                     operation = await self._accept_operation(state, decision, execution.payload)
                     if not operation.terminal:
                         waits.append(
@@ -547,6 +567,70 @@ class ToolExecutor:
             "pending_waits": waits,
         }
 
+    async def _start_operations(
+        self, state: AgentState, decisions: list[dict[str, Any]]
+    ) -> dict[str, Operation]:
+        started: dict[str, Operation] = {}
+        for decision in decisions:
+            tool_call_id = decision["tool_call_id"]
+            operation = Operation(
+                operation_id=f"tool:{state['session_id']}:{tool_call_id}",
+                session_id=UUID(str(state["session_id"])),
+                tool_call_id=tool_call_id,
+                tool_name=decision["tool_name"],
+                correlation_id=tool_call_id,
+                idempotency_key=f"{state['session_id']}:{tool_call_id}",
+                status="pending",
+                run_id=str(state.get("run_id", "")),
+            )
+            existing = await self._operations.start(operation)
+            if existing.status == "pending":
+                await self._operations.complete(
+                    replace(
+                        existing,
+                        status="indeterminate",
+                        error={
+                            "code": "OUTCOME_UNKNOWN",
+                            "message": "工具是否已执行尚未确定，请先按幂等键恢复原结果",
+                            "retryable": False,
+                            "details": {
+                                "tool": decision["tool_name"],
+                                "idempotency_key": existing.idempotency_key,
+                            },
+                        },
+                    ),
+                    f"attempt:{operation.operation_id}",
+                )
+            started[tool_call_id] = existing
+        return started
+
+    async def _record_outcome(
+        self, operation: Operation, execution: ToolExecution
+    ) -> ToolExecution:
+        if self._is_operation_accepted(execution):
+            return execution
+        payload = execution.payload
+        status = "completed" if execution.status == ToolCallStatus.SUCCESS else "failed"
+        saved = replace(
+            operation,
+            status=status,
+            output=(
+                {
+                    **payload,
+                    "operation_id": payload.get("operation_id") or operation.operation_id,
+                    "idempotency_key": operation.idempotency_key,
+                }
+                if isinstance(payload, dict)
+                else {"ok": True, "content": payload}
+            ),
+            error=execution.error,
+        )
+        try:
+            await self._operations.complete(saved, f"result:{operation.operation_id}")
+        except Exception as exc:
+            raise ArchiveUnavailable("tool outcome persistence failed") from exc
+        return execution
+
     async def _recover_terminal_results(
         self, decisions: list[dict[str, Any]]
     ) -> dict[str, ToolExecution]:
@@ -582,6 +666,9 @@ class ToolExecutor:
     async def _accept_operation(
         self, state: AgentState, decision: dict[str, Any], payload: dict[str, Any]
     ) -> Operation:
+        previous = await self._operations.get_by_tool_call_async(decision["tool_call_id"])
+        if previous is not None and previous.operation_id != payload["operation_id"]:
+            await self._operations.retire(previous.operation_id)
         operation = await self._operations.start(
             Operation(
                 operation_id=payload["operation_id"],

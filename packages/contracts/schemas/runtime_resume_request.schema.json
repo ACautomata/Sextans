@@ -52,6 +52,32 @@
     }
   },
   "properties": {
+    "actor_id": {
+      "default": "main",
+      "title": "Actor Id",
+      "type": "string"
+    },
+    "actor_kind": {
+      "default": "main_assistant",
+      "enum": [
+        "main_assistant",
+        "teammate"
+      ],
+      "title": "Actor Kind",
+      "type": "string"
+    },
+    "execution_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Execution Id"
+    },
     "idempotency_key": {
       "title": "Idempotency Key",
       "type": "string"

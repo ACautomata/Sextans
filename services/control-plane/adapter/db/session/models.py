@@ -620,3 +620,39 @@ class TeamMessage(models.Model):
                 name="team_message_idempotency_unique",
             )
         ]
+
+
+class ReviewConfirmation(models.Model):
+    """Authoritative, versioned human gate bound to one actor/run/tool-call batch."""
+
+    id = models.UUIDField(primary_key=True, default=Uuid7.new, editable=False)
+    tenant_id = models.UUIDField()
+    session = models.ForeignKey(Session, on_delete=models.CASCADE, db_column="session_id")
+    interrupt_id = models.TextField(unique=True)
+    actor_kind = models.TextField(default="main_assistant")
+    actor_id = models.TextField(default="main")
+    run_id = models.TextField()
+    user_id = models.UUIDField()
+    reviews = models.JSONField(default=list)
+    version = models.PositiveIntegerField(default=1)
+    status = models.TextField(default="pending")
+    decided_by = models.UUIDField(null=True, blank=True)
+    decision = models.JSONField(null=True, blank=True)
+    decided_at = models.DateTimeField(null=True, blank=True)
+    resume_run_id = models.TextField(null=True, blank=True)
+    created_at = models.DateTimeField()
+    updated_at = models.DateTimeField()
+
+    class Meta:
+        app_label = "session_db"
+        db_table = "review_confirmation"
+        indexes = [
+            models.Index(fields=["session", "actor_id", "status"], name="review_gate_actor_status_idx")
+        ]
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(status__in=["pending", "decided", "resolved", "cancelled"]),
+                name="review_confirmation_status_valid",
+            ),
+            models.CheckConstraint(condition=models.Q(version__gte=1), name="review_confirmation_version_positive"),
+        ]

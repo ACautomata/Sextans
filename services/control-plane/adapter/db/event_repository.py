@@ -235,6 +235,8 @@ class DjangoEventRepository:
                     if receipt.event.event_type
                     in {"user.message.received", "collaboration.message.received"}
                 )
+            if task.run_state == "interrupted":
+                consumed.intersection_update(selected)
             request = self._request(
                 task,
                 [
@@ -302,11 +304,12 @@ class DjangoEventRepository:
             ),
         )
         if run_state == "interrupted":
-            return [
-                receipt.event_id
+            decisions = [
+                receipt
                 for receipt in ordered
                 if receipt.event.event_type in {"interrupt.rejected", "interrupt.confirmed"}
             ]
+            return [decisions[0].event_id] if decisions else []
         if run_state != "waiting":
             return [
                 receipt.event_id
@@ -375,12 +378,15 @@ class DjangoEventRepository:
             resume = RuntimeResumeRequest(
                 session_id=task.id,
                 tenant_id=task.tenant_id,
-                user_id=task.user_id,
+                user_id=UUID(decision.event.payload.get("decided_by") or str(task.user_id)),
                 interrupt_id=decision.event.payload["interrupt_id"],
                 idempotency_key=decision.event.payload["idempotency_key"],
                 response=decision.event.payload["response"],
                 request_id=run_id,
                 run_id=run_id,
+                execution_id=decision.event.payload.get("execution_id"),
+                actor_kind=decision.event.payload.get("actor_kind", "main_assistant"),
+                actor_id=decision.event.payload.get("actor_id", "main"),
             )
         last_user = next(
             (

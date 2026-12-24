@@ -25,7 +25,13 @@ import {
   flattenLineage,
   isSessionReadOnly,
 } from "../domain";
-import { applyStreamEvent, applyTeamBoardEvent, emptyStreamState, type StreamState } from "../stream";
+import {
+  applyStreamEvent,
+  applyTeamBoardEvent,
+  emptyStreamState,
+  type ConfirmationResolution,
+  type StreamState,
+} from "../stream";
 import { Composer } from "./Composer";
 import { ContextPanel } from "./ContextPanel";
 import { HandoffDialog } from "./HandoffDialog";
@@ -337,7 +343,7 @@ export function Workspace({
     }
   }
 
-  async function resolveInterrupt(action: InterruptAction, args?: Record<string, unknown>) {
+  async function resolveInterrupt(action: InterruptAction, resolution?: ConfirmationResolution) {
     const pending = stream.pendingInterrupt;
     if (!activeId || !pending || resolving) return;
     const cached = interruptKeyRef.current;
@@ -352,7 +358,7 @@ export function Workspace({
       await api.resumeInterrupt(
         activeId,
         pending.interruptId,
-        args === undefined ? { action } : { action, args },
+        { action, ...resolution },
         idempotencyKey,
       );
       setStream((current) => ({ ...current, pendingInterrupt: null }));

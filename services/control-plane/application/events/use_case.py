@@ -24,6 +24,16 @@ class DispatchTaskEvents:
         self._events = events
         self._runtime = runtime
 
+    def deliver(self, run_id: str, decision: DispatchResult) -> DispatchResult:
+        """Deliver a request whose state and Outbox row were claimed atomically."""
+        if not decision.started:
+            return decision
+        self._runtime.start_run(self._events.request_for_outbox(
+            self._events.outbox_for_run(run_id)
+        ))
+        self._events.mark_run_published(run_id)
+        return decision
+
     def execute(self, task_id: UUID, run_id: str | None = None) -> DispatchResult:
         if run_id is not None:
             decision = self._events.dispatch(task_id, run_id)

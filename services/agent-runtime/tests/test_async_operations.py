@@ -474,3 +474,150 @@ async def test_fast_terminal_delivery_survives_later_pending_registration() -> N
     assert accepted.status == "completed"
     assert accepted.output == {"ok": True, "answer": 42}
     assert publisher.operations[0].output == {"ok": True, "answer": 42}
+
+
+async def test_post_success_persistence_failure_recovers_original_mcp_result() -> None:
+    store = InMemoryOperationStore()
+    calls = 0
+
+    class PersistingTool:
+        async def invoke(self, args, context):
+            nonlocal calls
+            calls += 1
+            self.payloads = getattr(self, "payloads", [])
+            self.payloads.append(args)
+            return {"ok": True, "operation_id": "external-42", "value": args["query"]}
+
+    tool = PersistingTool()
+    model = ScriptedToolModel(
+        turns=[
+            AIMessage(content="", tool_calls=[
+                {"name": "search_compounds", "args": {"query": "target"}, "id": "call-persist"}
+            ]),
+            AIMessage(content="完成"),
+        ]
+    )
+    request = RuntimeRunRequest(
+        session_id=uuid4(), tenant_id=uuid4(), user_id=uuid4(),
+        session_kind="research_task",
+        message=RuntimeMessage(id=uuid4(), seq=1, content=[{"type": "text", "text": "执行"}]),
+        request_id="request-persist", active_skills=["molecule_screening"],
+    )
+
+    class FailingArchive:
+        def __init__(self):
+            self.tool_result_seen = False
+            self.tool_call_seen = False
+
+        async def append(self, draft, *args, **kwargs):
+            from runtime_app.archive.model import ArchiveAppendResult, ArchiveUnavailable
+            if draft.kind == "tool.call":
+                self.tool_call_seen = True
+            if draft.kind == "tool.result" and self.tool_call_seen:
+                self.tool_result_seen = True
+                raise ArchiveUnavailable("injected response persistence failure")
+            return ArchiveAppendResult(record_id=draft.id, sequence=1, sha256=draft.sha256)
+
+    writer = RecordingEvents()
+    graph = ReActGraph(
+        model, tools={"search_compounds": tool}, checkpointer=InMemorySaver(),
+        events=writer, operations=store, archive=FailingArchive(),
+    ).compile()
+    await RunOrchestrator(graph, writer, operations=store).run(request, "run-persist")
+
+    assert calls == 1
+    saved = store.get_by_tool_call("call-persist")
+    assert saved is not None and saved.status == "completed"
+    assert saved.output["operation_id"] == "external-42"
+
+    recovered_model = ScriptedToolModel(
+        turns=[
+            AIMessage(content="", tool_calls=[
+                {"name": "search_compounds", "args": {"query": "target"}, "id": "call-persist"}
+            ]),
+            AIMessage(content="完成"),
+        ]
+    )
+    recovered_graph = ReActGraph(
+        recovered_model, tools={"search_compounds": tool}, checkpointer=InMemorySaver(),
+        events=writer, operations=store,
+    ).compile()
+    await RunOrchestrator(recovered_graph, writer, operations=store).run(
+        request, "run-persist-retry"
+    )
+
+    assert calls == 1
+    completed = [data for kind, data in writer.events if kind == SSEEventType.TOOL_CALL_COMPLETED]
+    assert completed[-1]["output"]["value"] == "target"
+
+
+async def test_uncertain_tool_start_is_not_blindly_replayed() -> None:
+    store = InMemoryOperationStore()
+    await store.start(
+        Operation(
+            operation_id="tool:unknown-call",
+            session_id=uuid4(), tool_call_id="unknown-call", tool_name="search_compounds",
+            correlation_id="unknown-call", idempotency_key="unknown-call", status="indeterminate",
+            error={"code": "OUTCOME_UNKNOWN", "message": "是否开始未知", "retryable": False},
+        )
+    )
+    calls = 0
+
+    def dangerous(args):
+        nonlocal calls
+        calls += 1
+        return {"ok": True}
+
+    model = ScriptedToolModel(turns=[
+        AIMessage(content="", tool_calls=[
+            {"name": "search_compounds", "args": {"query": "target"}, "id": "unknown-call"}
+        ]),
+        AIMessage(content="请先查询原操作结果"),
+    ])
+    request = RuntimeRunRequest(
+        session_id=uuid4(), tenant_id=uuid4(), user_id=uuid4(), session_kind="research_task",
+        message=RuntimeMessage(id=uuid4(), seq=1, content=[{"type": "text", "text": "恢复"}]),
+        request_id="request-unknown", active_skills=["molecule_screening"],
+    )
+    writer = RecordingEvents()
+    graph = ReActGraph(
+        model, tools={"search_compounds": dangerous}, checkpointer=InMemorySaver(),
+        events=writer, operations=store,
+    ).compile()
+    await RunOrchestrator(graph, writer, operations=store).run(request, "run-unknown")
+    assert calls == 0
+    completed = next(data for kind, data in writer.events if kind == SSEEventType.TOOL_CALL_COMPLETED)
+    assert completed["status"] == "error"
+    assert completed["error"]["code"] == "OUTCOME_UNKNOWN"
+
+
+async def test_resume_receipt_survives_orchestrator_restart() -> None:
+    from runtime_app.gate.idempotency import InMemoryIdempotencyStore, ResumeReceipt
+    from runtime_app.gate.postgres_idempotency import OperationResumeReceiptStore
+
+    operations = InMemoryOperationStore()
+    store = OperationResumeReceiptStore(operations)
+    session_id = str(uuid4())
+    receipt = ResumeReceipt(run_id="resume-original", interrupt_id="gate-original")
+    assert await store.put_if_absent(session_id, "same-key", receipt) == receipt
+
+    restarted = OperationResumeReceiptStore(operations)
+    assert await restarted.get(session_id, "same-key") == receipt
+    assert await restarted.get_by_interrupt(session_id, "gate-original") == receipt
+    assert await restarted.put_if_absent(
+        session_id, "another-key", ResumeReceipt(run_id="other", interrupt_id="gate-original")
+    ) == receipt
+
+
+async def test_memory_resume_receipts_do_not_reject_different_actors() -> None:
+    from runtime_app.gate.idempotency import InMemoryIdempotencyStore, ResumeReceipt
+
+    store = InMemoryIdempotencyStore()
+    session_id = str(uuid4())
+    receipt = ResumeReceipt(
+        run_id="resume-worker-a", interrupt_id="gate-a", actor_id="teammate:a"
+    )
+    await store.put_if_absent(session_id, "key-a", receipt)
+    other = ResumeReceipt(run_id="resume-worker-b", interrupt_id="gate-a", actor_id="teammate:b")
+    assert await store.put_if_absent(session_id, "key-b", other) == other
+    assert await store.get_by_interrupt(session_id, "gate-a", actor_id="teammate:b") == other

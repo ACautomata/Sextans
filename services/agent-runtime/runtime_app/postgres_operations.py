@@ -126,13 +126,36 @@ class PostgresOperationStore:
                 row = await cur.fetchone()
         return self._operation(row)
 
+    async def retire(self, operation_id: str) -> None:
+        async with self._pool.connection() as conn:
+            await conn.execute(
+                """DELETE FROM mcp_operation
+                WHERE operation_id=%s
+                  AND (status='indeterminate' OR tool_name='human_confirmation')""",
+                (operation_id,),
+            )
+
+    async def find_resume(
+        self, session_id: str, interrupt_id: str, actor_id: str
+    ) -> Operation | None:
+        async with self._pool.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
+            await cur.execute(
+                """SELECT * FROM mcp_operation
+                WHERE session_id=%s AND tool_name='human_confirmation'
+                  AND correlation_id=%s AND output->>'actor_id'=%s
+                ORDER BY created_at LIMIT 1""",
+                (session_id, interrupt_id, actor_id),
+            )
+            row = await cur.fetchone()
+        return self._operation(row) if row else None
+
     async def complete(self, operation: Operation, event_id: str) -> bool:
         async with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
             await cur.execute(
                 """
                 UPDATE mcp_operation
                 SET status=%s, output=%s, error=%s, updated_at=now()
-                WHERE operation_id=%s AND status='pending'
+                WHERE operation_id=%s AND status IN ('pending', 'indeterminate')
                 RETURNING operation_id
                 """,
                 (

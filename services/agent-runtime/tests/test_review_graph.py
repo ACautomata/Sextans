@@ -461,3 +461,103 @@ async def test_concurrent_resume_with_different_keys_executes_once() -> None:
     assert calls == [{"query": "成膜添加剂", "top_k": 5}]
     assert len(events.of_type(SSEEventType.INTERRUPT_RESOLVED)) == 1
     assert len(events.of_type(SSEEventType.MESSAGE_COMPLETED)) == 1
+
+
+async def test_interrupt_identity_binds_actor_run_and_review_batch() -> None:
+    classifier = ScriptedReviewClassifier(
+        {"search_compounds": ClassifierVerdict(ReviewDecision.ESCALATE, "需您确认")}
+    )
+    graph, events, orchestrator = build(
+        tool_call_model(), {"search_compounds": lambda args: {"ok": True}}, classifier=classifier
+    )
+    worker_a = uuid4()
+    worker_b = uuid4()
+    request = make_request().model_copy(
+        update={
+            "session_kind": "research_task",
+            "actor_kind": "teammate",
+            "actor_id": f"teammate:{worker_a}",
+            "execution_id": f"teammate:{worker_a}",
+        }
+    )
+    await orchestrator.run(request, "run-worker-a")
+    first = events.of_type(SSEEventType.INTERRUPT_REQUESTED)[0]
+
+    resumed = make_resume(request, first["interrupt_id"]).model_copy(
+        update={
+            "run_id": "run-worker-a",
+            "execution_id": f"teammate:{worker_a}",
+            "actor_kind": "teammate",
+            "actor_id": f"teammate:{worker_a}",
+        }
+    )
+    await orchestrator.resume(resumed, "run-worker-a-resume")
+    request_with_same_call = make_request().model_copy(
+        update={
+            "session_id": request.session_id,
+            "session_kind": "research_task",
+            "actor_kind": "teammate",
+            "actor_id": f"teammate:{worker_b}",
+            "execution_id": f"teammate:{worker_b}",
+        }
+    )
+    await orchestrator.run(request_with_same_call, "run-worker-b")
+    second = events.of_type(SSEEventType.INTERRUPT_REQUESTED)[-1]
+
+    assert first["actor_kind"] == "teammate"
+    assert first["actor_id"] == f"teammate:{worker_a}"
+    assert second["actor_id"] == f"teammate:{worker_b}"
+    assert first["interrupt_id"] != second["interrupt_id"]
+    snapshot = await graph.aget_state(
+        {"configurable": {"thread_id": f"teammate:{worker_a}"}}
+    )
+    assert not snapshot.interrupts
+
+
+async def test_batch_edit_requires_an_explicit_mapping_for_every_escalated_call() -> None:
+    calls: list[dict] = []
+
+    def search(args: dict) -> dict:
+        calls.append(args)
+        return {"ok": True}
+
+    classifier = ScriptedReviewClassifier(
+        {"search_compounds": ClassifierVerdict(ReviewDecision.ESCALATE, "需您确认")}
+    )
+    model = ScriptedToolModel(
+        turns=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "search_compounds",
+                        "args": {"query": "甲", "top_k": 5},
+                        "id": "call-a",
+                    },
+                    {
+                        "name": "search_compounds",
+                        "args": {"query": "乙", "top_k": 5},
+                        "id": "call-b",
+                    },
+                ],
+            ),
+            AIMessage(content="逐项结果已保留"),
+        ]
+    )
+    graph, events, orchestrator = build(
+        model, {"search_compounds": search}, classifier=classifier
+    )
+    request = make_request()
+    await orchestrator.run(request, "run-batch")
+    interrupt_id = events.of_type(SSEEventType.INTERRUPT_REQUESTED)[0]["interrupt_id"]
+    resume = make_resume(request, interrupt_id, action=InterruptAction.EDIT)
+    resume.response.edits = {"call-a": {"query": "仅修改甲", "top_k": 2}}
+
+    await orchestrator.resume(resume, "run-batch-edited")
+
+    assert calls == [{"query": "仅修改甲", "top_k": 2}]
+    resolved = events.of_type(SSEEventType.INTERRUPT_RESOLVED)[0]["decisions"]
+    by_call = {item["tool_call_id"]: item for item in resolved}
+    assert by_call["call-a"]["decision"] == "allow"
+    assert by_call["call-b"]["decision"] == "deny"
+    assert by_call["call-b"]["input"] == {"query": "乙", "top_k": 5}

@@ -22,7 +22,7 @@ class Operation:
 
     @property
     def terminal(self) -> bool:
-        return self.status in {"completed", "failed", "cancelled"}
+        return self.status in {"completed", "failed", "cancelled", "indeterminate"}
 
 
 class OperationStore(Protocol):
@@ -35,6 +35,8 @@ class OperationStore(Protocol):
     async def start(self, operation: Operation) -> Operation: ...
 
     async def complete(self, operation: Operation, event_id: str = "") -> bool: ...
+
+    async def retire(self, operation_id: str) -> None: ...
 
 
 class OperationResult:
@@ -66,7 +68,7 @@ class InMemoryOperationStore:
 
     def save(self, operation: Operation) -> bool:
         current = self._operations.get(operation.operation_id)
-        if current is not None and current.terminal:
+        if current is not None and current.terminal and current.status != "indeterminate":
             return False
         self._operations[operation.operation_id] = operation
         return True
@@ -90,6 +92,9 @@ class InMemoryOperationStore:
 
     async def complete(self, operation: Operation, event_id: str = "") -> bool:
         return self.save(operation)
+
+    async def retire(self, operation_id: str) -> None:
+        self._operations.pop(operation_id, None)
 
     async def terminal_operations(self) -> list[Operation]:
         return [item for item in self._operations.values() if item.terminal]
@@ -138,6 +143,25 @@ class OperationStoreGateway:
 
     async def complete(self, operation: Operation, event_id: str = "") -> bool:
         return await self._store.complete(operation, event_id)
+
+    async def retire(self, operation_id: str) -> None:
+        await self._store.retire(operation_id)
+
+    async def find_resume(
+        self, session_id: str, interrupt_id: str, actor_id: str
+    ) -> Operation | None:
+        method = getattr(self._store, "find_resume", None)
+        if method is not None:
+            return await method(session_id, interrupt_id, actor_id)
+        for operation in await self.terminal_operations():
+            if (
+                operation.tool_name == "human_confirmation"
+                and str(operation.session_id) == session_id
+                and operation.correlation_id == interrupt_id
+                and (operation.output or {}).get("actor_id", "main") == actor_id
+            ):
+                return operation
+        return None
 
     async def terminal_operations(self) -> list[Operation]:
         return await self._store.terminal_operations()

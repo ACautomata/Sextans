@@ -6,7 +6,7 @@ import type {
   InterruptAction,
   Message,
 } from "@sextans/api-client";
-import { messageText, type PendingInterrupt, type ReviewRecord } from "../stream";
+import { messageText, type ConfirmationResolution, type PendingInterrupt, type ReviewRecord } from "../stream";
 import { ConfirmCard } from "./ConfirmCard";
 import {
   ArtifactCard,
@@ -46,7 +46,7 @@ export function MessageStream({
   error: string | null;
   reviews?: ReviewRecord[];
   pendingInterrupt?: PendingInterrupt | null;
-  onResolveInterrupt?: (action: InterruptAction, args?: Record<string, unknown>) => void;
+  onResolveInterrupt?: (action: InterruptAction, resolution?: ConfirmationResolution) => void;
   resolving?: boolean;
   artifacts?: Artifact[];
   onDecideArtifact?: ArtifactDecisionHandler;

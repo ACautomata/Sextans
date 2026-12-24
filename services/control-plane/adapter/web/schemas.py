@@ -275,6 +275,10 @@ class ReviewModeRequestSerializer(serializers.Serializer):
 class InterruptResumeRequestSerializer(serializers.Serializer):
     action = serializers.ChoiceField(choices=["confirm", "edit", "reject"])
     args = serializers.DictField(required=False, allow_null=True)
+    edits = serializers.DictField(
+        child=serializers.DictField(), required=False, allow_null=True
+    )
+    expected_version = serializers.IntegerField(required=False, min_value=1)
 
 
 class ArtifactDecisionRequestSerializer(serializers.Serializer):

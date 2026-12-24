@@ -288,6 +288,9 @@ class RuntimeResumeRequest(BaseModel):
     response: InterruptResponse
     request_id: str
     run_id: str | None = None
+    execution_id: str | None = None
+    actor_kind: Literal["main_assistant", "teammate"] = "main_assistant"
+    actor_id: str = "main"
 
 
 class RunAccepted(BaseModel):
@@ -332,6 +335,10 @@ class InterruptRequestedData(BaseModel):
     run_id: str
     interrupt_id: str
     reviews: list[PendingReviewItem]
+    actor_kind: Literal["main_assistant", "teammate"] = "main_assistant"
+    actor_id: str = "main"
+    user_id: str | None = None
+    teammate_id: UUID | None = None
 
 
 class InterruptResolvedData(BaseModel):
