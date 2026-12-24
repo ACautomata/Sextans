@@ -6,7 +6,14 @@ import type {
   InterruptAction,
   Message,
 } from "@sextans/api-client";
-import { messageText, type ConfirmationResolution, type PendingInterrupt, type ReviewRecord } from "../stream";
+import {
+  messageText,
+  type ConfirmationResolution,
+  type MemorySuggestion,
+  type PendingInterrupt,
+  type ReviewRecord,
+} from "../stream";
+import { MemorySuggestionCard } from "./MemorySuggestionCard";
 import { ConfirmCard } from "./ConfirmCard";
 import {
   ArtifactCard,
@@ -27,6 +34,7 @@ export function MessageStream({
   streamingText,
   error,
   reviews = [],
+  declarations = [],
   pendingInterrupt = null,
   onResolveInterrupt,
   resolving = false,
@@ -45,6 +53,7 @@ export function MessageStream({
   streamingText: string | null;
   error: string | null;
   reviews?: ReviewRecord[];
+  declarations?: MemorySuggestion[];
   pendingInterrupt?: PendingInterrupt | null;
   onResolveInterrupt?: (action: InterruptAction, resolution?: ConfirmationResolution) => void;
   resolving?: boolean;
@@ -64,6 +73,7 @@ export function MessageStream({
     streamingText === null &&
     !error &&
     reviews.length === 0 &&
+    declarations.length === 0 &&
     pendingInterrupt === null &&
     handoffDocument === null &&
     referencedArtifacts.length === 0;
@@ -160,6 +170,9 @@ export function MessageStream({
           </ArtifactCard>
         ),
       )}
+      {declarations.map((suggestion) => (
+        <MemorySuggestionCard key={suggestion.id} suggestion={suggestion} />
+      ))}
       {reviews.map((review) => (
         <Fragment key={review.toolCallId}>
           <ReviewBar review={review} />

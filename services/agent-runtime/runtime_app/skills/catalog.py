@@ -204,6 +204,17 @@ class ToolCatalog:
                     },
                 ),
                 ToolDefinition(
+                    name="memory_index_ignore",
+                    description="明确忽略一条记忆索引建议；只记录 Agent 决策，不创建索引",
+                    mcp_server="runtime",
+                    args_schema={
+                        "type": "object",
+                        "properties": {"suggestion_id": {"type": "string", "format": "uuid"}},
+                        "required": ["suggestion_id"],
+                        "additionalProperties": False,
+                    },
+                ),
+                ToolDefinition(
                     name="memory_index_revise",
                     description="按版本修订语义索引，不修改原始内容或哈希",
                     mcp_server="memory",

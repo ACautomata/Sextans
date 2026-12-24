@@ -306,6 +306,12 @@ async def test_postgres_archive_is_idempotent_and_survives_event_expiry() -> Non
         assert objects.inner.list_keys("raw/") == [
             f"raw/{actor.tenant_id}/{actor.session_id}/{draft.id}/{draft.sha256}.json"
         ]
+        records = await recorder.list_records(UUID(actor.session_id))
+        assert len(records) == 1
+        assert records[0].id == draft.id
+        assert records[0].kind == "tool.result"
+        assert records[0].payload == draft.payload
+        assert records[0].actor.user_id == actor.user_id
     finally:
         await pool.close()
 

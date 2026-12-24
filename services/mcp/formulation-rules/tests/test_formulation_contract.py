@@ -62,3 +62,25 @@ async def test_tool_outputs_validate_against_contracts(
         FindSimilarFormulationsOutput.model_validate(similar.structured_content)
         invalid = await client.call_tool_mcp("validate_formulation", {"components": []})
         MCPErrorEnvelope.model_validate(invalid.structured_content)
+
+
+async def test_validation_metadata_preserves_legacy_business_data(
+    mcp_server, repository, issue_token, open_client
+):
+    await SeedFormulation(repository).execute(
+        TENANT, SEED_DIR / "rules.json", SEED_DIR / "formulations.json"
+    )
+    async with open_client(mcp_server.base_url, issue_token()) as client:
+        result = await client.call_tool_mcp(
+            "validate_formulation",
+            {"components": VALID_COMPONENTS, "process_params": {"water_content_ppm": 12}},
+        )
+    assert result.structured_content["ok"] is True
+    assert result.meta["sextans"]["schema_version"] == "mcp.tool-result.v1"
+    declaration = result.meta["sextans"]["declarations"][0]
+    assert declaration["type"] == "domain.validation.completed"
+    assert (
+        declaration["facts"]["input_hash"] == result.structured_content["validation"]["input_hash"]
+    )
+    assert declaration["rule_set_version"]
+    assert declaration["scope"] == result.structured_content["validation"]["scope"]

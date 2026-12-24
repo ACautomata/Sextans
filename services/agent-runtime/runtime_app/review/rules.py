@@ -36,6 +36,7 @@ class CapabilityWhitelistRule:
             "memory_index_create",
             "memory_index_revise",
             "memory_index_query",
+            "memory_index_ignore",
             "memory_raw_record_read",
         }
     )
@@ -111,7 +112,10 @@ class DataScopeRule:
     SCOPE_KEYS = ("data_scope", "scope")
 
     def check(self, request: ReviewRequest, context: ReviewContext) -> RuleViolation | None:
-        if request.tool_name in CapabilityWhitelistRule.MEMORY_TOOLS:
+        if (
+            request.tool_name in CapabilityWhitelistRule.MEMORY_TOOLS
+            and request.tool_name != "memory_index_ignore"
+        ):
             supplied_session = request.args.get("session_id")
             if not supplied_session or str(supplied_session) != context.session_id:
                 return RuleViolation(

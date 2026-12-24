@@ -8,7 +8,13 @@ from psycopg import AsyncConnection
 from psycopg_pool import AsyncConnectionPool
 from sextans_common import RawArchiveSerializer
 
-from runtime_app.archive.model import ArchiveAppendResult, ArchiveDraft, ArchiveUnavailable
+from runtime_app.archive.model import (
+    ArchiveActor,
+    ArchiveAppendResult,
+    ArchiveDraft,
+    ArchiveRecord,
+    ArchiveUnavailable,
+)
 from runtime_app.archive.storage import MinioArchiveObjectStore
 
 
@@ -136,3 +142,51 @@ class PostgresArchiveRecorder:
             raise ArchiveUnavailable("archive object hash mismatch") from exc
         if len(raw) != len(draft.payload_bytes):
             raise ArchiveUnavailable("archive object length mismatch")
+
+
+    async def list_records(self, session_id: UUID) -> list[ArchiveRecord]:
+        """Read complete, verified records for adapters resuming durable tool results."""
+        query = """
+            SELECT id, tenant_id, user_id, session_id, run_id, sequence, actor_kind, actor_id,
+                   role, kind, object_key, sha256, source, integrity, created_at, record_refs
+            FROM raw_archive_record
+            WHERE session_id = %s AND complete = TRUE AND completed_at IS NOT NULL
+            ORDER BY sequence
+        """
+        try:
+            async with self._pool.connection() as connection:
+                cursor = await connection.execute(query, (session_id,))
+                rows = await cursor.fetchall()
+            records = []
+            for row in rows:
+                raw = await self._objects.get(row[10])
+                RawArchiveSerializer.verify(row[11], raw)
+                payload_text = raw.decode("utf-8")
+                records.append(
+                    ArchiveRecord(
+                        id=row[0],
+                        sequence=row[5],
+                        actor=ArchiveActor(
+                            tenant_id=str(row[1]),
+                            user_id=str(row[2]),
+                            session_id=str(row[3]),
+                            run_id=row[4],
+                            kind=row[6],
+                            id=row[7],
+                            role=row[8],
+                        ),
+                        kind=row[9],
+                        payload=RawArchiveSerializer.decode(raw),
+                        payload_text=payload_text,
+                        sha256=row[11],
+                        integrity=row[13],
+                        source=row[12],
+                        created_at=row[14],
+                        references=tuple(row[15] or ()),
+                    )
+                )
+            return records
+        except ArchiveUnavailable:
+            raise
+        except Exception as exc:
+            raise ArchiveUnavailable("raw archive records unavailable") from exc
