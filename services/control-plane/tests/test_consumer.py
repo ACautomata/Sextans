@@ -388,3 +388,21 @@ async def test_consumer_persists_event_from_durable_stream_after_replay_trimmed(
         redis_client.zrem(replay_registry, replay_key)
         redis_client.zrem(durable_registry, durable_key)
         await writer.close()
+
+
+def test_disappearing_stream_is_rediscovered_without_crashing_the_consumer() -> None:
+    import redis as redis_library
+
+    redis = FakeRedis()
+    redis.streams.add(STREAM)
+    redis.registry[STREAM] = float("inf")
+
+    def disappear(*args, **kwargs):
+        redis.streams.clear()
+        redis.registry.clear()
+        raise redis_library.ResponseError("NOGROUP No such key or consumer group")
+
+    redis.xautoclaim = disappear
+    consumer = make_consumer(redis, FakeRecord())
+    assert consumer.poll_once(block_ms=0) == 0
+    assert consumer.poll_once(block_ms=0) == 0

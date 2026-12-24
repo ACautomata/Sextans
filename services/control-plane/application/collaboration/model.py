@@ -26,6 +26,17 @@ class CollaborationCapacity(CollaborationError):
 
 
 @dataclass(frozen=True)
+class CollaborationActor:
+    kind: str
+    id: str
+    teammate_id: UUID | None = None
+
+    @property
+    def main(self) -> bool:
+        return self.kind == "main_assistant" and self.id == "main"
+
+
+@dataclass(frozen=True)
 class CollaborationScope:
     tenant_id: UUID
     user_id: UUID

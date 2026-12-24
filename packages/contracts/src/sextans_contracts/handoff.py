@@ -32,10 +32,7 @@ class StageChain:
 
     @staticmethod
     def can_handoff(stage: str, depth: int) -> bool:
-        return (
-            StageChain.next_stage(stage) is not None
-            and depth + 1 < MAX_HANDOFF_DEPTH
-        )
+        return StageChain.next_stage(stage) is not None and depth + 1 < MAX_HANDOFF_DEPTH
 
     @staticmethod
     def validate_transition(from_stage: str, to_stage: str, depth: int) -> None:

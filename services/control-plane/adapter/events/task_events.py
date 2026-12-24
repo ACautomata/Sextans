@@ -10,6 +10,7 @@ from sextans_contracts import SSEEvent, SSEEventType
 
 from adapter.db.collaboration_repository import TeammateEventProjection
 from adapter.db.event_repository import DjangoEventRepository
+from adapter.events.team_stream import TeamEventStream
 
 logger = logging.getLogger(__name__)
 
@@ -75,6 +76,7 @@ class TaskEventOutboxRelay:
         redis_url: str | None = None,
     ) -> None:
         self._events = events or DjangoEventRepository()
+        self._team_stream = TeamEventStream(client)
         self._redis = client or redis.Redis.from_url(
             redis_url or settings.REDIS_URL, decode_responses=True
         )
@@ -83,6 +85,10 @@ class TaskEventOutboxRelay:
         count = 0
         for row in self._events.list_pending_task_events(50):
             self._redis.xadd(self.STREAM, {"event": row.event.model_dump_json()})
+            if row.event.type.startswith("team.task.") or row.event.type.startswith(
+                "collaboration.message."
+            ):
+                self._team_stream.publish(row.event)
             self._events.mark_task_event_published(row.event.event_id)
             count += 1
         return count

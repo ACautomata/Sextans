@@ -74,6 +74,8 @@ class TeammateRunRequest(BaseModel):
     run_id: str
     request_id: str
     tool_call_id: str = ""
+    team_task_id: UUID | None = None
+    mailbox_messages: list[TeamMessageView] = Field(default_factory=list)
 
 
 class TeammateCancelRequest(BaseModel):
@@ -106,4 +108,101 @@ __all__ = [
     "TeammateStatus",
     "TeammateSuggestion",
     "TeammateView",
+]
+
+TeamTaskStatus = Literal[
+    "pending", "ready", "executing", "blocked", "completed", "failed", "cancelled"
+]
+
+
+class CreateTeamTaskInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    title: str = Field(min_length=1, max_length=200)
+    detail: str = Field(default="", max_length=8000)
+    assignee_actor_id: str = Field(min_length=1, max_length=100)
+    parent_task_id: UUID | None = None
+    dependency_ids: list[UUID] = Field(default_factory=list, max_length=50)
+    idempotency_key: str = Field(min_length=1, max_length=200)
+    tool_call_id: str = Field(default="", max_length=200)
+
+
+class UpdateTeamTaskInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expected_version: int = Field(ge=1)
+    status: TeamTaskStatus
+    result: str | None = Field(default=None, max_length=16000)
+    blocked_reason: str | None = Field(default=None, max_length=4000)
+    assignee_actor_id: str | None = Field(default=None, max_length=100)
+    record_refs: list[str] = Field(default_factory=list, max_length=50)
+    tool_call_id: str = Field(default="", max_length=200)
+
+
+class TeamTaskView(BaseModel):
+    id: UUID
+    research_task_id: UUID
+    parent_task_id: UUID | None = None
+    title: str
+    detail: str
+    creator_actor_id: str
+    assignee_actor_id: str
+    status: TeamTaskStatus
+    dependencies: list[UUID] = Field(default_factory=list)
+    result: str | None = None
+    blocked_reason: str | None = None
+    error: dict[str, Any] | None = None
+    record_refs: list[str] = Field(default_factory=list)
+    version: int = Field(ge=1)
+    created_at: str
+    updated_at: str
+
+
+class SendTeamMessageInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    task_id: UUID
+    recipient_actor_id: str = Field(min_length=1, max_length=100)
+    content: str = Field(min_length=1, max_length=16000)
+    idempotency_key: str = Field(min_length=1, max_length=200)
+    causal_id: str | None = Field(default=None, max_length=200)
+    correlation_id: str = Field(min_length=1, max_length=200)
+    record_refs: list[str] = Field(default_factory=list, max_length=50)
+
+
+class TeamMessageView(BaseModel):
+    id: UUID
+    research_task_id: UUID
+    task_id: UUID
+    sender_actor_id: str
+    recipient_actor_id: str
+    content: str
+    causal_id: str | None = None
+    correlation_id: str
+    record_refs: list[str] = Field(default_factory=list)
+    created_at: str
+
+
+class TeamBoardView(BaseModel):
+    tasks: list[TeamTaskView]
+    messages: list[TeamMessageView]
+
+
+class TeamAdjustmentInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    content: str = Field(min_length=1, max_length=4000)
+    task_id: UUID | None = None
+    idempotency_key: str = Field(min_length=1, max_length=200)
+
+
+__all__ += [
+    "CreateTeamTaskInput",
+    "SendTeamMessageInput",
+    "TeamAdjustmentInput",
+    "TeamBoardView",
+    "TeamMessageView",
+    "TeamTaskStatus",
+    "TeamTaskView",
+    "UpdateTeamTaskInput",
 ]

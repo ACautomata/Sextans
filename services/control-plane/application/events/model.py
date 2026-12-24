@@ -67,6 +67,11 @@ class MainRunPolicy:
         "mcp.operation.completed",
         "mcp.operation.failed",
         "user.message.received",
+        "collaboration.message.received",
+        "team.task.ready",
+        "team.task.completed",
+        "team.task.failed",
+        "team.task.cancelled",
     )
 
     @classmethod

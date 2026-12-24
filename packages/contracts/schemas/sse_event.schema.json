@@ -20,7 +20,8 @@
         "memory.index.revised",
         "operation.started",
         "operation.waiting",
-        "operation.completed"
+        "operation.completed",
+        "team.board.updated"
       ],
       "title": "SSEEventType",
       "type": "string"
