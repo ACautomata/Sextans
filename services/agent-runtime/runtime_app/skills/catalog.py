@@ -42,6 +42,7 @@ class ToolCatalog:
                         "properties": {
                             "name": {"type": "string", "minLength": 1, "maxLength": 80},
                             "task": {"type": "string", "minLength": 1, "maxLength": 4000},
+                            "idempotency_key": {"type": "string", "minLength": 1},
                             "tools": {"type": "array", "items": {"type": "string"}},
                             "context_refs": {"type": "array", "items": {"type": "string"}},
                             "budget": {"type": "object"},
@@ -62,6 +63,7 @@ class ToolCatalog:
                             "assignee_actor_id": {"type": "string"},
                             "parent_task_id": {"type": "string"},
                             "dependency_ids": {"type": "array", "items": {"type": "string"}},
+                            "idempotency_key": {"type": "string", "minLength": 1},
                         },
                         "required": ["title", "assignee_actor_id"],
                         "additionalProperties": False,
@@ -113,6 +115,7 @@ class ToolCatalog:
                             "content": {"type": "string"},
                             "causal_id": {"type": "string"},
                             "record_refs": {"type": "array", "items": {"type": "string"}},
+                            "idempotency_key": {"type": "string", "minLength": 1},
                         },
                         "required": ["task_id", "recipient_actor_id", "content"],
                         "additionalProperties": False,

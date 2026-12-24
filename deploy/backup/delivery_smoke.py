@@ -16,7 +16,6 @@ except ModuleNotFoundError:  # Direct execution from deploy/backup.
     from verify_recovery import ApiClient, PublicRecoveryEvidence, RecoveryVerificationError
 
 
-
 class DeliverySmoke:
     """Create acceptance data through the same authenticated public API as the UI."""
 
@@ -30,30 +29,55 @@ class DeliverySmoke:
         self._client.request("POST", f"/api/sessions/{task_id}/messages", {"content": content})
         deadline = time.monotonic() + timeout
         latest = None
+        terminal_signature = None
+        missing: list[str] = []
         while time.monotonic() < deadline:
             listed = self._client.request("GET", f"/api/sessions/{task_id}/raw-records")
             records = listed["records"]
             if records:
                 latest = records[-1]
-                if latest["kind"] == "run.completed" and listed["status"]["archive"] == "complete":
+                if (
+                    latest["kind"] == "run.completed"
+                    and latest.get("actor_kind") == "main_assistant"
+                    and latest.get("payload", {}).get("status") == "completed"
+                    and listed["status"]["archive"] == "complete"
+                ):
+                    signature = (latest["id"], listed["status"]["archive"])
+                    if signature == terminal_signature:
+                        time.sleep(2)
+                        continue
+                    terminal_signature = signature
                     evidence = PublicRecoveryEvidence(self._client).capture(task_id)
-                    if not evidence["hot_note"].get("note"):
-                        raise RecoveryVerificationError("delivery demo did not create a hot note")
-                    if not evidence["memory_indexes"].get("indexes"):
-                        raise RecoveryVerificationError(
-                            "delivery demo did not create a memory index"
+                    teammates = evidence["teammates"].get("teammates", [])
+                    board = evidence["team_board"]
+                    missing = [
+                        label
+                        for label, ready in (
+                            ("hot note", bool(evidence["hot_note"].get("note"))),
+                            ("memory index", bool(evidence["memory_indexes"].get("indexes"))),
+                            (
+                                "two completed teammates",
+                                len(teammates) >= 2
+                                and all(item.get("status") == "completed" for item in teammates),
+                            ),
+                            ("two board tasks", len(board.get("tasks", [])) >= 2),
+                            ("two board messages", len(board.get("messages", [])) >= 2),
+                            ("declarations", bool(evidence["declarations"])),
+                            ("declaration decisions", bool(evidence["declaration_decisions"])),
+                            ("indexed raw", bool(evidence["indexed_raw"])),
+                            (
+                                "clean reconciliation",
+                                not evidence["reconciliation"].get("anomalies"),
+                            ),
                         )
-                    if not evidence["teammates"].get("teammates"):
-                        raise RecoveryVerificationError("delivery demo did not create a teammate")
-                    if not evidence["indexed_raw"]:
-                        raise RecoveryVerificationError(
-                            "delivery demo did not verify indexed raw bytes"
-                        )
-                    if evidence["reconciliation"].get("anomalies"):
-                        raise RecoveryVerificationError("public raw reconciliation is not clean")
-                    return evidence
+                        if not ready
+                    ]
+                    if not missing:
+                        return evidence
             time.sleep(2)
-        raise RecoveryVerificationError(f"public run did not complete: {latest}")
+        raise RecoveryVerificationError(
+            f"public run did not complete; missing={missing}; latest={latest}"
+        )
 
 
 class DeliverySmokeCommand:

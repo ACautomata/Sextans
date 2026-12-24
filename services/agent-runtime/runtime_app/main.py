@@ -380,6 +380,8 @@ class RuntimeApplication:
             pool = AsyncConnectionPool(
                 conninfo=conninfo,
                 open=False,
+                check=AsyncConnectionPool.check_connection,
+                max_idle=30,
                 kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row},
             )
             await pool.open()
@@ -407,6 +409,8 @@ class RuntimeApplication:
             archive_pool = AsyncConnectionPool(
                 conninfo=self._settings.conninfo("session"),
                 open=False,
+                check=AsyncConnectionPool.check_connection,
+                max_idle=30,
                 kwargs={"autocommit": True, "prepare_threshold": 0},
             )
             await archive_pool.open()

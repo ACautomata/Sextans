@@ -67,26 +67,43 @@ fi
 IMAGES=("${BUILT_IMAGES[@]}" "${THIRD_PARTY_IMAGES[@]}")
 IMAGES_CSV="$(IFS=,; echo "${IMAGES[*]}")"
 
-STAGE_DIR="${OUTPUT_DIR}/sextans-offline-${VERSION}"
+STAGE_DIR=""
 TARBALL="${OUTPUT_DIR}/sextans-offline-${VERSION}.tar.gz"
 
 if [ "$SKIP_BUILD" -eq 0 ]; then
   run env SEXTANS_VERSION="${VERSION}" docker compose -f "${ROOT_DIR}/docker-compose.yml" build
 fi
 
+if [ "$DRY_RUN" -eq 0 ]; then
+  mkdir -p "${OUTPUT_DIR}"
+  STAGE_DIR="$(mktemp -d "${OUTPUT_DIR}/.sextans-offline-${VERSION}.XXXXXX")/sextans-offline-${VERSION}"
+else
+  STAGE_DIR="${OUTPUT_DIR}/sextans-offline-${VERSION}"
+fi
+cleanup() {
+  if [ "$DRY_RUN" -eq 0 ] && [ -n "${STAGE_DIR}" ]; then
+    rm -rf "$(dirname "${STAGE_DIR}")"
+  fi
+}
+trap cleanup EXIT
+
 run mkdir -p "${STAGE_DIR}"
 run docker save -o "${STAGE_DIR}/images.tar" "${IMAGES[@]}"
 run cp "${ROOT_DIR}/docker-compose.yml" "${STAGE_DIR}/docker-compose.yml"
 run bash -c "sed 's/^SEXTANS_VERSION=.*/SEXTANS_VERSION=${VERSION}/' '${ROOT_DIR}/.env.example' > '${STAGE_DIR}/.env.example'"
 run cp "${ROOT_DIR}/CHANGELOG.md" "${STAGE_DIR}/CHANGELOG.md"
-run printf '%s\n' "${VERSION}" > "${STAGE_DIR}/VERSION"
+run bash -c "printf '%s\\n' '${VERSION}' > '${STAGE_DIR}/VERSION'"
 run cp "${ROOT_DIR}/README.md" "${STAGE_DIR}/README.md"
-run cp -R "${ROOT_DIR}/deploy" "${STAGE_DIR}/deploy"
+if [ "$DRY_RUN" -eq 1 ]; then
+  printf '[dry-run] copy deploy sources (excluding caches) to %s/deploy\n' "${STAGE_DIR}"
+else
+  tar -C "${ROOT_DIR}" --exclude=__pycache__ --exclude='*.pyc' -cf - deploy | tar -C "${STAGE_DIR}" -xf -
+fi
 run python3 "${ROOT_DIR}/deploy/offline/manifest.py" generate \
   --version "${VERSION}" \
   --images "${IMAGES_CSV}" \
   --directory "${STAGE_DIR}"
-run tar -czf "${TARBALL}" -C "${OUTPUT_DIR}" "sextans-offline-${VERSION}"
+run tar -czf "${TARBALL}" -C "$(dirname "${STAGE_DIR}")" "$(basename "${STAGE_DIR}")"
 run bash -c "cd '${OUTPUT_DIR}' && sha256sum 'sextans-offline-${VERSION}.tar.gz' > 'sextans-offline-${VERSION}.tar.gz.sha256'"
 
 echo "offline package ready: ${TARBALL}"

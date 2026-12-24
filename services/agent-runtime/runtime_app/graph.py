@@ -426,7 +426,7 @@ class ToolExecutor:
     async def execute(self, state: AgentState) -> dict[str, Any]:
         decisions = (state.get("pending_review") or {}).get("decisions", [])
         state = dict(state)
-        recovered = await self._recover_terminal_results(decisions)
+        recovered = await self._recover_terminal_results(state, decisions)
         results: list[ToolMessage | None] = [None] * len(decisions)
         intents: dict[str, UUID] = {}
         active_skills = list(state.get("active_skills", []))
@@ -579,20 +579,18 @@ class ToolExecutor:
         }
 
     async def _recover_terminal_results(
-        self, decisions: list[dict[str, Any]]
+        self, state: AgentState, decisions: list[dict[str, Any]]
     ) -> dict[str, ToolExecution]:
         method = getattr(self._operations, "get_by_tool_call_async", None)
         if method is None:
             return {}
         recovered: dict[str, ToolExecution] = {}
         for decision in decisions:
-            operation = await method(decision["tool_call_id"])
+            operation = await method(decision["tool_call_id"], UUID(str(state["session_id"])))
             if operation is None or not operation.terminal:
                 continue
             status = (
-                ToolCallStatus.SUCCESS
-                if operation.status == "completed"
-                else ToolCallStatus.ERROR
+                ToolCallStatus.SUCCESS if operation.status == "completed" else ToolCallStatus.ERROR
             )
             transport = operation.output or {"ok": False, "error": operation.error}
             envelope = (

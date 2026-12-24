@@ -74,6 +74,7 @@ _DB_USER = os.environ.get("POSTGRES_USER", "control_plane")
 _DB_PASSWORD = os.environ.get("POSTGRES_PASSWORD", "control_plane")
 _DB_HOST = os.environ.get("POSTGRES_HOST", "localhost")
 _DB_PORT = os.environ.get("POSTGRES_PORT", "5432")
+_DB_CONN_MAX_AGE = int(os.environ.get("DB_CONN_MAX_AGE", "60"))
 _TEST_DB_NAME = os.environ.get("POSTGRES_TEST_DB", f"test_sextans_cp_{os.getpid()}")
 
 
@@ -89,7 +90,7 @@ class DatabaseConfig:
             "HOST": _DB_HOST,
             "PORT": _DB_PORT,
             "OPTIONS": {"options": f"-c search_path={schema},public"},
-            "CONN_MAX_AGE": 60,
+            "CONN_MAX_AGE": _DB_CONN_MAX_AGE,
             "TEST": test,
         }
 

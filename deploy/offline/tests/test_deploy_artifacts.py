@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import tarfile
@@ -71,9 +72,7 @@ def make_docker_stub(bin_dir: Path) -> Path:
     log = bin_dir / "docker.log"
     docker = bin_dir / "docker"
     docker.write_text(
-        "#!/usr/bin/env bash\n"
-        f"printf '%s|%s\\n' \"$PWD\" \"$*\" >> '{log}'\n"
-        "exit 0\n",
+        f"#!/usr/bin/env bash\nprintf '%s|%s\\n' \"$PWD\" \"$*\" >> '{log}'\nexit 0\n",
         encoding="utf-8",
     )
     docker.chmod(0o755)
@@ -109,10 +108,7 @@ def test_compose_control_plane_trusts_only_the_pinned_proxy_network() -> None:
         == "${COMPOSE_SUBNET:-172.28.0.0/24}"
     )
     env = compose["services"]["control-plane"]["environment"]
-    assert (
-        env["TRUSTED_PROXY_CIDRS"]
-        == "${TRUSTED_PROXY_CIDRS:-${COMPOSE_SUBNET:-172.28.0.0/24}}"
-    )
+    assert env["TRUSTED_PROXY_CIDRS"] == "${TRUSTED_PROXY_CIDRS:-${COMPOSE_SUBNET:-172.28.0.0/24}}"
 
 
 def test_compose_session_run_lease_exceeds_default_run_timeout() -> None:
@@ -199,13 +195,22 @@ def test_compose_workers_expose_health_ports() -> None:
     assert services["knowledge-ingest"]["environment"]["WORKER_PORT"] == "8010"
     assert "8010/healthz" in " ".join(services["knowledge-ingest"]["healthcheck"]["test"])
     assert services["control-plane-outbox-relay"]["environment"]["RELAY_PORT"] == "8011"
-    assert "8011/healthz" in " ".join(
-        services["control-plane-outbox-relay"]["healthcheck"]["test"]
-    )
+    assert services["control-plane-outbox-relay"]["environment"]["DB_CONN_MAX_AGE"] == "0"
+    assert "8011/healthz" in " ".join(services["control-plane-outbox-relay"]["healthcheck"]["test"])
     assert services["control-plane-consumer"]["environment"]["CONSUMER_PORT"] == "8012"
-    assert "8012/healthz" in " ".join(
-        services["control-plane-consumer"]["healthcheck"]["test"]
-    )
+    assert services["control-plane-consumer"]["environment"]["DB_CONN_MAX_AGE"] == "0"
+    assert "8012/healthz" in " ".join(services["control-plane-consumer"]["healthcheck"]["test"])
+
+
+def test_control_plane_worker_dispatches_to_runtime_and_releases_db_connections() -> None:
+    compose = load_compose()
+    worker = compose["services"]["control-plane-celery-worker"]
+    assert worker["environment"]["AGENT_RUNTIME_URL"] == "http://agent-runtime:8001"
+    assert worker["environment"]["DB_CONN_MAX_AGE"] == "0"
+    beat = compose["services"]["control-plane-celery-beat"]
+    assert beat["environment"]["DB_CONN_MAX_AGE"] == "0"
+    assert "--schedule=/tmp/celerybeat-schedule" in beat["entrypoint"]
+    assert "celerybeat-schedule" in " ".join(beat["healthcheck"]["test"])
 
 
 def test_compose_postgres_enables_pgbackrest_wal_archiving() -> None:
@@ -237,6 +242,7 @@ def test_compose_services_carry_service_name_and_version() -> None:
     for name in (
         "control-plane",
         "control-plane-celery-worker",
+        "control-plane-celery-beat",
         "control-plane-consumer",
         "control-plane-outbox-relay",
         "agent-runtime",
@@ -274,9 +280,7 @@ def test_build_package_dry_run_prints_packaging_steps(tmp_path) -> None:
 def test_install_dry_run_prints_load_compose_and_health_steps(tmp_path) -> None:
     package = tmp_path / "sextans-offline-0.1.0"
     package.mkdir()
-    result = run_script(
-        ROOT / "deploy/offline/install.sh", "--dry-run", "--package", str(package)
-    )
+    result = run_script(ROOT / "deploy/offline/install.sh", "--dry-run", "--package", str(package))
     assert result.returncode == 0, result.stderr
     output = result.stdout
     assert "sha256sum -c SHA256SUMS" in output
@@ -284,20 +288,17 @@ def test_install_dry_run_prints_load_compose_and_health_steps(tmp_path) -> None:
     assert "docker load -i" in output
     assert "docker compose up -d --no-build" in output
     assert "healthcheck.py" in output
+    assert output.index("healthcheck.py") < output.index("--profile operations")
 
 
 def test_install_dry_run_targets_persistent_install_dir(tmp_path) -> None:
     package = tmp_path / "sextans-offline-0.1.0"
     package.mkdir()
-    result = run_script(
-        ROOT / "deploy/offline/install.sh", "--dry-run", "--package", str(package)
-    )
+    result = run_script(ROOT / "deploy/offline/install.sh", "--dry-run", "--package", str(package))
     assert result.returncode == 0, result.stderr
     assert "/opt/sextans/0.1.0" in result.stdout
     (package / "VERSION").write_text("0.2.0\n", encoding="utf-8")
-    result = run_script(
-        ROOT / "deploy/offline/install.sh", "--dry-run", "--package", str(package)
-    )
+    result = run_script(ROOT / "deploy/offline/install.sh", "--dry-run", "--package", str(package))
     assert result.returncode == 0, result.stderr
     assert "/opt/sextans/0.2.0" in result.stdout
     custom = tmp_path / "opt" / "sextans"
@@ -355,6 +356,11 @@ def test_install_from_tarball_persists_mount_targets_and_env(tmp_path) -> None:
     ):
         assert f"{install_dir}|compose exec -T postgres test -f {mount}" in docker_calls
     assert str(install_dir / "images.tar") in docker_calls
+    installer = (ROOT / "deploy/offline/install.sh").read_text(encoding="utf-8")
+    assert (
+        "< '${DEPLOY_DIR}/deploy/compose/initdb/03-existing-database-provisioning.sql'" in installer
+    )
+    assert "< '${DEPLOY_DIR}/deploy/compose/initdb/02-runtime-least-privilege.sql'" in installer
 
 
 def test_reinstall_preserves_env_values_and_updates_version(tmp_path) -> None:
@@ -416,10 +422,12 @@ def test_build_package_stamps_version_in_env_example(tmp_path) -> None:
         env=env,
     )
     assert result.returncode == 0, result.stderr
-    env_example = (dist / "sextans-offline-0.2.0" / ".env.example").read_text(encoding="utf-8")
+    with tarfile.open(dist / "sextans-offline-0.2.0.tar.gz") as archive:
+        env_example = archive.extractfile("sextans-offline-0.2.0/.env.example").read().decode()
+        version = archive.extractfile("sextans-offline-0.2.0/VERSION").read().decode()
     assert "SEXTANS_VERSION=0.2.0" in env_example
     assert "SEXTANS_VERSION=0.1.0" not in env_example
-    assert (dist / "sextans-offline-0.2.0" / "VERSION").read_text() == "0.2.0\n"
+    assert version == "0.2.0\n"
 
 
 def test_backup_dry_run_prints_pgbackrest_and_minio_mirror() -> None:
@@ -452,9 +460,7 @@ def test_upgrade_dry_run_prints_ordered_migrations_and_restarts(tmp_path) -> Non
     package.mkdir()
     (package / "VERSION").write_text("0.2.0\n", encoding="utf-8")
     (package / "CHANGELOG.md").write_text("## [0.2.0] - 2026-12-19\n", encoding="utf-8")
-    result = run_script(
-        ROOT / "deploy/upgrade/upgrade.sh", "--dry-run", "--package", str(package)
-    )
+    result = run_script(ROOT / "deploy/upgrade/upgrade.sh", "--dry-run", "--package", str(package))
     assert result.returncode == 0, result.stderr
     output = result.stdout
     assert "versioning.py compare" in output
@@ -464,14 +470,16 @@ def test_upgrade_dry_run_prints_ordered_migrations_and_restarts(tmp_path) -> Non
     assert "docker load -i" in output
     assert "manage.py migrate --database=default" in output
     assert "alembic upgrade head" in output
-    assert "up -d --no-build --no-deps" in output
+    assert "up -d --no-build --pull never --no-deps" in output
     assert "healthcheck.py" in output
     assert "smoke.sh" in output
     # Migrations run before services are restarted.
-    assert output.index("manage.py migrate") < output.index("up -d --no-build --no-deps")
+    assert output.index("manage.py migrate") < output.index(
+        "up -d --no-build --pull never --no-deps"
+    )
     # MCP servers restart before control-plane.
-    assert output.index("up -d --no-build --no-deps compound-library") < output.index(
-        "up -d --no-build --no-deps control-plane"
+    assert output.index("up -d --no-build --pull never --no-deps compound-library") < output.index(
+        "up -d --no-build --pull never --no-deps control-plane"
     )
 
 
@@ -479,18 +487,16 @@ def test_rollback_dry_run_prints_image_load_and_reverse_restart(tmp_path) -> Non
     package = tmp_path / "sextans-offline-0.1.0"
     package.mkdir()
     (package / "VERSION").write_text("0.1.0\n", encoding="utf-8")
-    result = run_script(
-        ROOT / "deploy/upgrade/rollback.sh", "--dry-run", "--package", str(package)
-    )
+    result = run_script(ROOT / "deploy/upgrade/rollback.sh", "--dry-run", "--package", str(package))
     assert result.returncode == 0, result.stderr
     output = result.stdout
     assert "manifest.py verify" in output
     assert "docker load -i" in output
-    assert "up -d --no-build --no-deps" in output
+    assert "up -d --no-build --pull never --no-deps" in output
     assert "healthcheck.py" in output
     assert "smoke.sh" in output
-    assert output.index("up -d --no-build --no-deps web") < output.index(
-        "up -d --no-build --no-deps control-plane"
+    assert output.index("up -d --no-build --pull never --no-deps web") < output.index(
+        "up -d --no-build --pull never --no-deps control-plane"
     )
 
 
@@ -504,9 +510,7 @@ def test_smoke_dry_run_prints_health_and_metrics_checks() -> None:
 
 
 def test_prometheus_scrapes_every_service_with_metrics() -> None:
-    config = yaml.safe_load(
-        (ROOT / "deploy/monitoring/prometheus.yml").read_text(encoding="utf-8")
-    )
+    config = yaml.safe_load((ROOT / "deploy/monitoring/prometheus.yml").read_text(encoding="utf-8"))
     targets = {
         target
         for scrape in config["scrape_configs"]
@@ -532,9 +536,7 @@ def test_prometheus_scrapes_every_service_with_metrics() -> None:
 
 
 def test_alert_rules_are_metadata_only_and_cover_durable_delivery() -> None:
-    rules = yaml.safe_load(
-        (ROOT / "deploy/monitoring/alerts.yml").read_text(encoding="utf-8")
-    )
+    rules = yaml.safe_load((ROOT / "deploy/monitoring/alerts.yml").read_text(encoding="utf-8"))
     assert isinstance(rules["groups"], list)
     assert {rule["alert"] for rule in rules["groups"][0]["rules"]} >= {
         "SextansArchiveWriteFailures",
@@ -559,14 +561,10 @@ def test_alert_rules_are_metadata_only_and_cover_durable_delivery() -> None:
 
 def test_grafana_dashboard_covers_required_panels() -> None:
     dashboard = json.loads(
-        (ROOT / "deploy/monitoring/grafana/dashboards/sextans.json").read_text(
-            encoding="utf-8"
-        )
+        (ROOT / "deploy/monitoring/grafana/dashboards/sextans.json").read_text(encoding="utf-8")
     )
     expressions = " ".join(
-        target["expr"]
-        for panel in dashboard["panels"]
-        for target in panel.get("targets", [])
+        target["expr"] for panel in dashboard["panels"] for target in panel.get("targets", [])
     )
     for metric in (
         "sextans_http_requests_total",
@@ -581,17 +579,15 @@ def test_grafana_dashboard_covers_required_panels() -> None:
         assert metric in expressions
     assert len(dashboard["panels"]) >= 8
     datasource = yaml.safe_load(
-        (
-            ROOT
-            / "deploy/monitoring/grafana/provisioning/datasources/prometheus.yml"
-        ).read_text(encoding="utf-8")
+        (ROOT / "deploy/monitoring/grafana/provisioning/datasources/prometheus.yml").read_text(
+            encoding="utf-8"
+        )
     )
     assert datasource["datasources"][0]["url"] == "http://prometheus:9090"
     provider = yaml.safe_load(
-        (
-            ROOT
-            / "deploy/monitoring/grafana/provisioning/dashboards/dashboards.yml"
-        ).read_text(encoding="utf-8")
+        (ROOT / "deploy/monitoring/grafana/provisioning/dashboards/dashboards.yml").read_text(
+            encoding="utf-8"
+        )
     )
     assert provider["providers"][0]["options"]["path"] == "/var/lib/grafana/dashboards"
 
@@ -629,3 +625,78 @@ def test_restore_drill_and_deploy_docs_exist() -> None:
     assert "PITR" in drill
     assert "restore.sh" in drill
     assert "pgbackrest" in drill
+
+
+def test_install_and_upgrade_include_properties_migration_and_never_pull() -> None:
+    for relative in ("deploy/offline/install.sh", "deploy/upgrade/upgrade.sh"):
+        script = (ROOT / relative).read_text(encoding="utf-8")
+        services = re.search(r"MCP_MIGRATION_SERVICES=\(([^)]*)\)", script)
+        assert services and "molecule-properties" in services.group(1)
+        if relative.endswith("install.sh"):
+            assert "compose up -d --no-build --pull never" in script
+        else:
+            assert "up -d --no-build --pull never --no-deps" in script
+        assert " run --pull never --rm " in script
+
+
+def test_install_applies_isolated_environment_before_first_compose_start(tmp_path) -> None:
+    package = build_offline_package(tmp_path / "stage")
+    install_dir = tmp_path / "opt" / "fresh"
+    override = tmp_path / "isolated.env"
+    override.write_text(
+        "CONTROL_PLANE_HOST_PORT=48010\nSEXTANS_VERSION=not-allowed\n", encoding="utf-8"
+    )
+    docker_log = make_docker_stub(tmp_path / "bin")
+    env = {
+        **os.environ,
+        "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}",
+        "COMPOSE_PROJECT_NAME": "fresh-project",
+    }
+    result = run_script(
+        ROOT / "deploy/offline/install.sh",
+        "--package",
+        str(package),
+        "--install-dir",
+        str(install_dir),
+        "--env-file",
+        str(override),
+        "--skip-health",
+        env=env,
+    )
+    assert result.returncode == 0, result.stderr
+    installed = (install_dir / ".env").read_text(encoding="utf-8")
+    assert "CONTROL_PLANE_HOST_PORT=48010" in installed
+    assert "SEXTANS_VERSION=not-allowed" not in installed
+    assert "SEXTANS_VERSION=0.1.0" in installed
+    assert f"{install_dir}|compose up" in docker_log.read_text(encoding="utf-8")
+
+
+def test_build_package_uses_clean_staging_and_excludes_cache(tmp_path) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    docker = bin_dir / "docker"
+    docker.write_text(
+        "#!/usr/bin/env bash\n"
+        'if [[ "$1" == save ]]; then while [[ "$1" != -o ]]; do shift; done; '
+        'printf images > "$2"; fi\n',
+        encoding="utf-8",
+    )
+    docker.chmod(0o755)
+    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"}
+    result = run_script(
+        ROOT / "deploy/offline/build_package.sh",
+        "--version",
+        "9.9.9-test",
+        "--skip-build",
+        "--output",
+        str(tmp_path / "dist"),
+        env=env,
+    )
+    assert result.returncode == 0, result.stderr
+    with tarfile.open(tmp_path / "dist/sextans-offline-9.9.9-test.tar.gz") as archive:
+        names = archive.getnames()
+    prefix = "sextans-offline-9.9.9-test/"
+    assert prefix + "deploy/operations/verify_restore.py" in names
+    assert prefix + "deploy/compose/initdb/03-existing-database-provisioning.sql" in names
+    assert not any("/deploy/deploy/" in name or "__pycache__" in name for name in names)
+    assert not list((tmp_path / "dist").glob(".sextans-offline-*"))

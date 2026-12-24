@@ -59,9 +59,7 @@ def test_busy_research_task_accepts_input_without_starting_a_second_main_run() -
     assert queued.startswith("queued-")
     assert second.content[0]["text"] == "同时补充约束"
     assert Session.objects.using("session").get(id=task_id).active_run_id == first_run
-    receipt = InboxReceipt.objects.using("session").get(
-        event_id=f"user:{task_id}:request-2"
-    )
+    receipt = InboxReceipt.objects.using("session").get(event_id=f"user:{task_id}:request-2")
     assert receipt.status == "received"
 
 
@@ -614,6 +612,90 @@ def test_same_user_idempotency_key_is_scoped_to_each_research_task() -> None:
     assert second.session_id == second_task
     assert first_run != second_run
     assert len(runtime.requests) == 2
-    assert InboxReceipt.objects.using("session").filter(
-        task_id__in=[first_task, second_task], status="processed"
-    ).count() == 2
+    assert (
+        InboxReceipt.objects.using("session")
+        .filter(task_id__in=[first_task, second_task], status="processed")
+        .count()
+        == 2
+    )
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_wait_marker_is_not_retried_as_a_main_run_and_completion_closes_it() -> None:
+    from adapter.db.session.models import TaskEventOutbox
+
+    task_id, user = make_task()
+    runtime = RecordingRuntime()
+    events = DjangoEventRepository()
+    _message, run_id = SendMessage(DjangoSessionRepository(), runtime, events=events).execute(
+        user, task_id, "异步核验", "wait-marker-user"
+    )
+    waiting = EventInput(
+        research_task_id=task_id,
+        actor_kind="mcp",
+        actor_id="properties",
+        type="main.wait_requested",
+        correlation_id=run_id,
+        event_id="wait-marker-1",
+        payload={"run_id": run_id, "operation_ids": ["operation-1"]},
+    )
+    events.wait_for_operations(task_id, run_id, waiting)
+    marker = TaskEventOutbox.objects.using("session").get(
+        event_type="main.wait_requested", payload__event_id="wait-marker-1"
+    )
+
+    assert events.publish_pending(runtime) == 0
+    assert len(runtime.requests) == 1
+    marker.refresh_from_db()
+    assert marker.published_at is None
+    assert marker.attempts == 0
+
+    ReceiveEvent(events).execute(
+        EventInput(
+            research_task_id=task_id,
+            actor_kind="mcp",
+            actor_id="properties",
+            type="mcp.operation.completed",
+            correlation_id="operation-1",
+            event_id="wait-completed-1",
+            payload={
+                "operation_id": "operation-1",
+                "tool_call_id": "call-1",
+                "tool_name": "compute_properties",
+                "output": {"ok": True},
+            },
+        )
+    )
+    DispatchTaskEvents(events, runtime).execute(task_id)
+
+    marker.refresh_from_db()
+    assert marker.published_at is not None
+    assert len(runtime.requests) == 2
+    assert runtime.requests[-1].wakeups[0].operation_id == "operation-1"
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_collaboration_creation_fact_is_acknowledged_without_starting_a_main_run() -> None:
+    from adapter.db.collaboration_repository import DjangoTeammateRepository
+    from application.collaboration.model import CollaborationScope
+    from sextans_contracts import CreateTeammateInput
+
+    task_id, user = make_task()
+    task = Session.objects.using("session").get(id=task_id)
+    teammate = DjangoTeammateRepository().create(
+        CollaborationScope(task.tenant_id, task.user_id, task_id, "member"),
+        CreateTeammateInput(
+            name="recovery-observer",
+            task="observe recovery",
+            tools=["search_compounds"],
+            idempotency_key="creation-fact",
+        ),
+        allowed_tools=("search_compounds",),
+    )
+
+    receipt = InboxReceipt.objects.using("session").get(
+        event_id=f"teammate-created:{teammate.identity.id}"
+    )
+    assert receipt.status == "processed"
+    assert receipt.processed_at is not None
+    assert Session.objects.using("session").get(id=task_id).run_state == "idle"

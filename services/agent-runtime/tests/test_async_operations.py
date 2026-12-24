@@ -134,7 +134,7 @@ async def test_repeated_async_tool_call_recovers_result_without_reinvocation() -
         ]
     )
     request = RuntimeRunRequest(
-        session_id=uuid4(),
+        session_id=store.get_by_tool_call("call-9").session_id,
         tenant_id=uuid4(),
         user_id=uuid4(),
         session_kind="research_task",
@@ -222,6 +222,12 @@ async def test_postgres_operation_store_dedupes_start_and_completion() -> None:
                 await connection.execute("SELECT count(*) AS count FROM operation_event_receipt")
             ).fetchone()
         assert receipts["count"] == 1
+        import pytest
+        from runtime_app.operations import OperationIdentityConflict
+
+        with pytest.raises(OperationIdentityConflict, match="another session"):
+            await store.start(replace(pending, session_id=uuid4(), operation_id="foreign-session"))
+        assert (await store.get_async("pg-operation")).session_id == pending.session_id
         recovered = await store.get_by_tool_call_async("pg-call")
         assert recovered is not None
         assert recovered.status == "completed"
@@ -478,3 +484,39 @@ async def test_fast_terminal_delivery_survives_later_pending_registration() -> N
     assert accepted.status == "completed"
     assert accepted.output == {"ok": True, "answer": 42}
     assert publisher.operations[0].output == {"ok": True, "answer": 42}
+
+
+async def test_operation_result_cannot_be_rebound_to_another_session() -> None:
+    from dataclasses import replace
+
+    from runtime_app.operations import OperationStoreGateway
+
+    original_session = uuid4()
+    store = InMemoryOperationStore()
+    completed = Operation(
+        operation_id="operation-scoped",
+        session_id=original_session,
+        tool_call_id="call-scoped",
+        tool_name="create_teammate",
+        correlation_id="call-scoped",
+        idempotency_key=f"{original_session}:call-scoped",
+        status="completed",
+        output={"ok": True, "teammate": {"id": "original-only"}},
+    )
+    await store.start(completed)
+    gateway = OperationStoreGateway(store)
+
+    rebound = replace(
+        completed,
+        operation_id="other-operation",
+        session_id=uuid4(),
+        status="pending",
+        output=None,
+    )
+    accepted = await gateway.start(rebound)
+
+    assert accepted.operation_id == "other-operation"
+    assert accepted.session_id == rebound.session_id
+    assert accepted.status == "pending"
+    assert accepted.output is None
+    assert (await gateway.get_async("operation-scoped")).session_id == original_session

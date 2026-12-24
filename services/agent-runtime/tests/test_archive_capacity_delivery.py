@@ -76,47 +76,143 @@ def test_session_archive_connection_uses_qualified_schema() -> None:
 
 
 def test_delivery_demo_binds_current_session_and_persisted_raw_reference() -> None:
-    from langchain_core.messages import HumanMessage
+    import json
+
+    from langchain_core.messages import HumanMessage, ToolMessage
+    from langchain_core.runnables.config import var_child_runnable_config
     from runtime_app.demo import DemoScript
     from runtime_app.llm import ScriptedToolModel
 
     session = "01a2a6db-f4c9-7f68-b0e2-15d0e52c3003"
-    turns = ScriptedToolModel(
+    model = ScriptedToolModel(
         turns=DemoScript.delivery_turns(), turn_builder=DemoScript.delivery_turn
     )
-    model = turns
     messages = [HumanMessage(content="完整恢复验收", id="input-one")]
     messages[0].additional_kwargs["raw_record_id"] = "01a2a6db-f4c9-7f68-b0e2-15d0e52c3004"
-    from langchain_core.runnables.config import var_child_runnable_config
-
     token = var_child_runnable_config.set({"configurable": {"thread_id": session}})
     calls = []
-    for _ in range(6):
+    teammate_number = 0
+    board_number = 0
+    for _ in range(15):
         turn = model._turn_for(messages)
         messages.append(turn)
         calls.extend(turn.tool_calls)
-        if turn.tool_calls:
-            from langchain_core.messages import ToolMessage
-
-            call = turn.tool_calls[0]
-            messages.append(
-                ToolMessage(content='{"ok":true}', tool_call_id=call["id"], name=call["name"])
-            )
+        if not turn.tool_calls:
+            continue
+        call = turn.tool_calls[0]
+        payload = {"ok": True}
+        if call["name"] == "create_teammate":
+            teammate_number += 1
+            payload = {"teammate": {"id": f"teammate-id-{teammate_number}"}}
+        elif call["name"] == "get_teammate":
+            number = len([item for item in calls if item["name"] == "get_teammate"])
+            payload["teammate"] = {"actor_id": f"teammate:actor-{number}"}
+        elif call["name"] == "create_team_task":
+            board_number += 1
+            payload["task"] = {"id": f"board-id-{board_number}", "record_refs": []}
+        elif call["name"] == "compute_properties":
+            payload["mcp_declarations"] = [
+                {
+                    "type": "memory.index.suggested",
+                    "suggestion_id": "01a2a6db-f4c9-7f68-b0e2-15d0e52c3010",
+                    "state": "pending",
+                }
+            ]
+        messages.append(
+            ToolMessage(content=json.dumps(payload), tool_call_id=call["id"], name=call["name"])
+        )
     var_child_runnable_config.reset(token)
-    assert calls[0]["name"] == "activate_skill"
-    assert calls[1]["name"] == "search_compounds"
-    assert calls[2]["name"] == "memory_hot_note_update"
+    assert [call["name"] for call in calls] == [
+        "activate_skill",
+        "search_compounds",
+        "memory_hot_note_update",
+        "create_teammate",
+        "create_teammate",
+        "memory_index_create",
+        "get_teammate",
+        "get_teammate",
+        "create_team_task",
+        "create_team_task",
+        "send_team_message",
+        "send_team_message",
+        "compute_properties",
+        "memory_index_ignore",
+    ]
     assert calls[2]["args"]["session_id"] == session
     assert calls[2]["args"]["content"]["goal"]
-    assert calls[3]["name"] == "create_teammate"
-    assert "idempotency_key" not in calls[3]["args"]
-    assert calls[3]["args"]["tools"] == ["search_compounds"]
-    assert calls[4]["name"] == "memory_index_create"
-    assert calls[4]["args"]["session_id"] == session
-    refs = calls[4]["args"]["record_refs"]
-    assert len(refs) == 1
-    assert refs[0] == "01a2a6db-f4c9-7f68-b0e2-15d0e52c3004"
-    assert calls[4]["args"]["idempotency_key"] == f"issue-124:{session}:input"
+    assert calls[3]["args"]["tools"] == [
+        "search_compounds",
+        "list_team_tasks",
+        "update_team_task",
+        "send_team_message",
+    ]
+    assert calls[5]["args"]["record_refs"] == ["01a2a6db-f4c9-7f68-b0e2-15d0e52c3004"]
+    assert calls[5]["args"]["idempotency_key"] == f"issue-124:{session}:input"
+    from jsonschema import Draft202012Validator
+    from runtime_app.skills.catalog import ToolCatalog
+
+    catalog = ToolCatalog.default()
+    for index in (8, 10):
+        name = calls[index]["name"]
+        Draft202012Validator(catalog.schema_for(name)).validate(calls[index]["args"])
+    assert calls[8]["args"]["assignee_actor_id"] == "teammate:actor-1"
+    assert calls[9]["args"]["assignee_actor_id"] == "teammate:actor-2"
+    assert calls[10]["args"]["task_id"] == "board-id-1"
+    assert calls[10]["args"]["recipient_actor_id"] == "teammate:actor-1"
+    assert calls[11]["args"]["task_id"] == "board-id-2"
+    assert calls[11]["args"]["recipient_actor_id"] == "teammate:actor-2"
+    assert calls[12]["args"] == {
+        "smiles": ["CCO"],
+        "properties": ["molecular_weight", "logp"],
+    }
+    assert calls[13]["args"] == {"suggestion_id": "01a2a6db-f4c9-7f68-b0e2-15d0e52c3010"}
+    assert all(call["id"].startswith(f"call-delivery-{session}-") for call in calls)
+
+    board_number = 0
+    for actor in ("teammate:actor-1", "teammate:actor-2"):
+        token = var_child_runnable_config.set(
+            {"configurable": {"thread_id": f"teammate:{actor.removeprefix('teammate:')}"}}
+        )
+        teammate_messages = [HumanMessage(content="完成分配给我的 board 任务")]
+        first_turn = model._turn_for(teammate_messages)
+        assert first_turn.tool_calls == []
+        assert "等待" in first_turn.content
+        teammate_messages.append(first_turn)
+        teammate_messages.append(HumanMessage(content="board 任务已分配，继续"))
+        teammate_calls = []
+        for _ in range(3):
+            turn = model._turn_for(teammate_messages)
+            teammate_messages.append(turn)
+            teammate_calls.extend(turn.tool_calls)
+            if not turn.tool_calls:
+                continue
+            call = turn.tool_calls[0]
+            if call["name"] == "list_team_tasks":
+                board_number += 1
+                payload = {
+                    "ok": True,
+                    "tasks": [
+                        {
+                            "id": f"board-id-{board_number}",
+                            "assignee_actor_id": actor,
+                            "status": "executing",
+                            "version": 2,
+                        }
+                    ],
+                }
+            else:
+                payload = {"ok": True}
+            teammate_messages.append(
+                ToolMessage(content=json.dumps(payload), tool_call_id=call["id"], name=call["name"])
+            )
+        var_child_runnable_config.reset(token)
+        assert [call["name"] for call in teammate_calls] == [
+            "list_team_tasks",
+            "update_team_task",
+        ]
+        assert teammate_calls[1]["args"]["expected_version"] == 2
+        assert teammate_calls[1]["args"]["status"] == "completed"
+        assert all(call["id"].startswith(f"call-delivery-{actor}-") for call in teammate_calls)
 
 
 @pytest.mark.asyncio
@@ -171,7 +267,11 @@ async def test_reconciliation_lists_leaf_objects_not_minio_directory_markers() -
 def test_dynamic_skill_tools_can_be_delegated_without_overriding_explicit_whitelist() -> None:
     from runtime_app.skills.activation import SkillActivationTools
 
-    tools = SkillActivationTools(__import__("runtime_app.skills.registry", fromlist=["SkillRegistry"]).SkillRegistry.default())
+    tools = SkillActivationTools(
+        __import__(
+            "runtime_app.skills.registry", fromlist=["SkillRegistry"]
+        ).SkillRegistry.default()
+    )
     available = tools.available_for_delegation(
         ["molecule_screening"], ["create_teammate", "get_teammate"], None
     )

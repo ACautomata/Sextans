@@ -148,10 +148,35 @@ class DatabaseProbe:
                     + (SELECT count(*) FROM session.task_event_outbox WHERE published_at IS NULL)
             """)
             outbox = cursor.fetchone()[0]
+            # `received` also represents a durable asynchronous wait. Only an event
+            # which the dispatcher could select right now is projection lag.
             cursor.execute("""
-                SELECT count(*) FROM session.task_event event
-                LEFT JOIN session.event_inbox inbox ON inbox.event_id = event.event_id
-                WHERE inbox.event_id IS NULL OR inbox.status <> 'processed'
+                WITH pending AS (
+                    SELECT inbox.task_id, event.event_type, event.payload
+                    FROM session.event_inbox inbox
+                    JOIN session.task_event event ON event.event_id = inbox.event_id
+                    JOIN session.session task ON task.id = inbox.task_id
+                    WHERE inbox.status = 'received'
+                      AND task.run_state IN ('idle', 'waiting', 'interrupted', 'cancelled')
+                      AND event.event_type IN (
+                          'user.message.received', 'collaboration.message.received',
+                          'run.cancel_requested', 'interrupt.rejected', 'interrupt.confirmed',
+                          'mcp.operation.completed', 'mcp.operation.failed',
+                          'teammate.completed', 'teammate.failed', 'teammate.cancelled',
+                          'team.task.completed', 'team.task.failed', 'team.task.cancelled'
+                      )
+                )
+                SELECT count(*) FROM pending event
+                JOIN session.session task ON task.id = event.task_id
+                WHERE task.run_state <> 'waiting'
+                   OR event.event_type IN (
+                       'user.message.received', 'collaboration.message.received',
+                       'run.cancel_requested', 'interrupt.rejected', 'interrupt.confirmed'
+                   )
+                   OR EXISTS (
+                       SELECT 1 FROM jsonb_array_elements(task.waiting_for) waiting
+                       WHERE waiting->>'operation_id' = event.payload->>'operation_id'
+                   )
             """)
             lag = cursor.fetchone()[0]
         return ProjectionState(pending, float(oldest), int(missing), inbox, outbox, lag)

@@ -98,6 +98,7 @@ def test_install_and_upgrade_apply_owner_grants_after_every_schema_migration() -
     assert "GRANT SELECT ON mcp_memory.hot_note_current TO control_plane" in sql
     assert "GRANT SELECT ON mcp_memory.hot_note_revision TO control_plane" in sql
 
+
 def test_preflight_fails_closed_for_missing_or_unwritable_object_store() -> None:
     from operations.preflight import OperationsMetrics, OperationsPreflight
 
@@ -135,3 +136,48 @@ def test_preflight_fails_closed_for_missing_or_unwritable_object_store() -> None
     assert unwritable["status"] == "degraded"
     assert unwritable["checks"]["archive_bucket_writable"] is False
     assert "prompt" not in OperationsMetrics.render(unwritable)
+
+
+def test_database_preflight_counts_only_dispatchable_projection_lag() -> None:
+    from operations.preflight import DatabaseProbe
+
+    class Cursor:
+        def __init__(self):
+            self.calls = 0
+
+        def execute(self, sql):
+            self.calls += 1
+            if self.calls == 4:
+                assert "run_state IN ('idle', 'waiting', 'interrupted', 'cancelled')" in sql
+                assert "waiting_for" in sql
+                assert "MAIN_RUN_TRIGGERS" not in sql
+
+        def fetchone(self):
+            return [(0, 0, 0), (5,), (0,), (0,)][self.calls - 1]
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+    class Connection:
+        def cursor(self):
+            return Cursor()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+    import operations.preflight
+
+    original = operations.preflight.psycopg.connect
+    operations.preflight.psycopg.connect = lambda conninfo: Connection()
+    try:
+        state = DatabaseProbe("postgresql://example.invalid/sextans").snapshot()
+    finally:
+        operations.preflight.psycopg.connect = original
+    assert state.inbox_backlog == 5
+    assert state.projection_lag == 0

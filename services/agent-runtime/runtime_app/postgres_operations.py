@@ -6,7 +6,7 @@ from uuid import UUID
 import psycopg
 from psycopg.rows import dict_row
 
-from runtime_app.operations import Operation
+from runtime_app.operations import Operation, OperationIdentityConflict
 
 
 class PostgresOperationStore:
@@ -79,11 +79,14 @@ class PostgresOperationStore:
     def get_by_tool_call(self, tool_call_id: str) -> Operation | None:
         raise RuntimeError("use get_by_tool_call_async outside synchronous tool code")
 
-    async def get_by_tool_call_async(self, tool_call_id: str) -> Operation | None:
+    async def get_by_tool_call_async(
+        self, tool_call_id: str, session_id: UUID | None = None
+    ) -> Operation | None:
         async with self._pool.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
             await cur.execute(
-                "SELECT * FROM mcp_operation WHERE tool_call_id = %s",
-                (tool_call_id,),
+                "SELECT * FROM mcp_operation WHERE tool_call_id = %s "
+                "AND (%s::uuid IS NULL OR session_id = %s)",
+                (tool_call_id, session_id, session_id),
             )
             row = await cur.fetchone()
         return self._operation(row) if row else None
@@ -134,11 +137,16 @@ class PostgresOperationStore:
                 await self.complete(operation, f"terminal:{operation.operation_id}")
             if row is None:
                 await cur.execute(
-                    "SELECT * FROM mcp_operation WHERE operation_id = %s OR tool_call_id = %s "
+                    "SELECT * FROM mcp_operation WHERE "
+                    "(operation_id = %s OR tool_call_id = %s) AND session_id = %s "
                     "ORDER BY created_at LIMIT 1",
-                    (operation.operation_id, operation.tool_call_id),
+                    (operation.operation_id, operation.tool_call_id, operation.session_id),
                 )
                 row = await cur.fetchone()
+            if row is None:
+                raise OperationIdentityConflict(
+                    "operation identity is already owned by another session"
+                )
         return self._operation(row)
 
     async def complete(self, operation: Operation, event_id: str) -> bool:

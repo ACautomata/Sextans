@@ -7,6 +7,10 @@ from uuid import UUID
 from sextans_common import Uuid7
 
 
+class OperationIdentityConflict(RuntimeError):
+    """A globally unique operation identity is already owned by another session."""
+
+
 @dataclass(frozen=True)
 class Operation:
     operation_id: str
@@ -63,6 +67,10 @@ class InMemoryOperationStore:
             (item for item in self._operations.values() if item.tool_call_id == tool_call_id), None
         )
 
+    def get_session_tool_call(self, session_id: UUID, tool_call_id: str) -> Operation | None:
+        operation = self.get_by_tool_call(tool_call_id)
+        return operation if operation is not None and operation.session_id == session_id else None
+
     def get(self, operation_id: str) -> Operation | None:
         return self._operations.get(operation_id)
 
@@ -77,7 +85,7 @@ class InMemoryOperationStore:
         existing = self.get(operation.operation_id)
         if existing is not None:
             return existing
-        existing = self.get_by_tool_call(operation.tool_call_id)
+        existing = self.get_session_tool_call(operation.session_id, operation.tool_call_id)
         if existing is not None:
             if not existing.terminal and operation.terminal:
                 await self.complete(
@@ -123,11 +131,19 @@ class OperationStoreGateway:
     def __init__(self, store) -> None:
         self._store = store
 
-    async def get_by_tool_call_async(self, tool_call_id: str) -> Operation | None:
+    async def get_by_tool_call_async(
+        self, tool_call_id: str, session_id: UUID | None = None
+    ) -> Operation | None:
         method = getattr(self._store, "get_by_tool_call_async", None)
         if method is not None:
-            return await method(tool_call_id)
-        return self._store.get_by_tool_call(tool_call_id)
+            return await method(tool_call_id, session_id)
+        scoped = getattr(self._store, "get_session_tool_call", None)
+        if scoped is not None and session_id is not None:
+            return scoped(session_id, tool_call_id)
+        operation = self._store.get_by_tool_call(tool_call_id)
+        if operation is not None and session_id is not None and operation.session_id != session_id:
+            return None
+        return operation
 
     async def get_async(self, operation_id: str) -> Operation | None:
         method = getattr(self._store, "get_async", None)

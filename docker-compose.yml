@@ -32,6 +32,8 @@ services:
       AGENT_RUNTIME_DB_PASSWORD: ${AGENT_RUNTIME_DB_PASSWORD:-agent_runtime}
       MCP_COMPOUND_DB_USER: ${MCP_COMPOUND_DB_USER:-mcp_compound}
       MCP_COMPOUND_DB_PASSWORD: ${MCP_COMPOUND_DB_PASSWORD:-mcp_compound}
+      MCP_PROPERTIES_DB_USER: ${MCP_PROPERTIES_DB_USER:-mcp_properties}
+      MCP_PROPERTIES_DB_PASSWORD: ${MCP_PROPERTIES_DB_PASSWORD:-mcp_properties}
       MCP_KNOWLEDGE_DB_USER: ${MCP_KNOWLEDGE_DB_USER:-mcp_knowledge}
       MCP_KNOWLEDGE_DB_PASSWORD: ${MCP_KNOWLEDGE_DB_PASSWORD:-mcp_knowledge}
       MCP_FORMULATION_DB_USER: ${MCP_FORMULATION_DB_USER:-mcp_formulation}
@@ -250,7 +252,7 @@ services:
     volumes:
       - ${VLLM_MODEL_DIR:-./models}:/models:ro
     ports:
-      - "127.0.0.1:8100:8000"
+      - "127.0.0.1:${VLLM_HOST_PORT:-8100}:8000"
     logging: *default-logging
     networks: [edge]
     healthcheck:
@@ -280,7 +282,7 @@ services:
     volumes:
       - ${VLLM_MODEL_DIR:-./models}:/models:ro
     ports:
-      - "127.0.0.1:8101:8000"
+      - "127.0.0.1:${VLLM_EMBEDDING_HOST_PORT:-8101}:8000"
     logging: *default-logging
     networks: [edge]
     healthcheck:
@@ -727,6 +729,8 @@ services:
       REDIS_URL: redis://redis:6379/0
       CELERY_BROKER_URL: ${CELERY_BROKER_URL:-redis://redis:6379/0}
       CELERY_RESULT_BACKEND: ${CELERY_RESULT_BACKEND:-redis://redis:6379/0}
+      AGENT_RUNTIME_URL: http://agent-runtime:8001
+      DB_CONN_MAX_AGE: "0"
       INTERNAL_JWT_SECRET: ${INTERNAL_JWT_SECRET:-dev-internal-jwt-secret}
       HANDOFF_STREAM: ${HANDOFF_STREAM:-handoff:events}
       AUDIT_RETENTION_DAYS: ${AUDIT_RETENTION_DAYS:-180}
@@ -743,6 +747,44 @@ services:
       test: ["CMD-SHELL", "celery -A config inspect ping -t 5 || exit 1"]
       interval: 15s
       timeout: 10s
+      retries: 10
+
+  control-plane-celery-beat:
+    build:
+      context: .
+      dockerfile: services/control-plane/Dockerfile
+    image: sextans-control-plane:${SEXTANS_VERSION:-0.1.0}
+    restart: unless-stopped
+    entrypoint: ["celery", "-A", "config", "beat", "-l", "info", "--pidfile=", "--schedule=/tmp/celerybeat-schedule"]
+    environment:
+      SERVICE_NAME: control-plane-celery-beat
+      SEXTANS_VERSION: ${SEXTANS_VERSION:-0.1.0}
+      DJANGO_DEBUG: ${DJANGO_DEBUG:-true}
+      DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:-dev-insecure-secret-key}
+      POSTGRES_DB: sextans
+      POSTGRES_USER: ${CONTROL_PLANE_DB_USER:-control_plane}
+      POSTGRES_PASSWORD: ${CONTROL_PLANE_DB_PASSWORD:-control_plane}
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      REDIS_URL: redis://redis:6379/0
+      CELERY_BROKER_URL: ${CELERY_BROKER_URL:-redis://redis:6379/0}
+      CELERY_RESULT_BACKEND: ${CELERY_RESULT_BACKEND:-redis://redis:6379/0}
+      DB_CONN_MAX_AGE: "0"
+      INTERNAL_JWT_SECRET: ${INTERNAL_JWT_SECRET:-dev-internal-jwt-secret}
+      AUDIT_RETENTION_DAYS: ${AUDIT_RETENTION_DAYS:-180}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      control-plane:
+        condition: service_healthy
+    logging: *default-logging
+    networks: [edge, internal]
+    healthcheck:
+      test: ["CMD-SHELL", "test \"$$(find /tmp -maxdepth 1 -name 'celerybeat-schedule*' -mmin -1 -print -quit 2>/dev/null)\" || exit 1"]
+      interval: 15s
+      timeout: 5s
       retries: 10
 
   control-plane-consumer:
@@ -768,6 +810,7 @@ services:
       EVENT_CLAIM_IDLE_MS: ${EVENT_CLAIM_IDLE_MS:-60000}
       EVENT_MAX_DELIVERIES: ${EVENT_MAX_DELIVERIES:-5}
       EVENT_DEAD_LETTER_STREAM: ${EVENT_DEAD_LETTER_STREAM:-events:dead-letter}
+      DB_CONN_MAX_AGE: "0"
     depends_on:
       control-plane:
         condition: service_healthy
@@ -802,6 +845,7 @@ services:
       REDIS_URL: redis://redis:6379/0
       INTERNAL_JWT_SECRET: ${INTERNAL_JWT_SECRET:-dev-internal-jwt-secret}
       HANDOFF_STREAM: ${HANDOFF_STREAM:-handoff:events}
+      DB_CONN_MAX_AGE: "0"
     depends_on:
       control-plane:
         condition: service_healthy
@@ -867,6 +911,8 @@ services:
       knowledge-ingest:
         condition: service_healthy
       control-plane-consumer:
+        condition: service_healthy
+      control-plane-celery-beat:
         condition: service_healthy
       control-plane-outbox-relay:
         condition: service_healthy

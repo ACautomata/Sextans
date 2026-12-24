@@ -5,7 +5,6 @@ import os
 import uuid
 
 from django.core.management.base import BaseCommand, CommandError
-from sextans_common import SessionEventStream
 from sextans_contracts import SCHEMA_VERSION, SSEEvent, SSEEventType
 
 from adapter.db.session.models import TaskEvent
@@ -39,18 +38,25 @@ class Command(BaseCommand):
             data=payload,
         )
         stream = f"recovery-verification:{uuid.uuid4()}"
-        consumer = EventConsumer(group=f"recovery-verification:{uuid.uuid4()}")
+        registry = f"recovery-verification:registry:{uuid.uuid4()}"
+        consumer = EventConsumer(
+            group=f"recovery-verification:{uuid.uuid4()}", registry_key=registry
+        )
         consumer.redis_client.xadd(
             stream,
             {"event": envelope.model_dump_json(), "replay_id": "0-0"},
         )
-        consumer.redis_client.zadd(
-            SessionEventStream.durable_registry_key(), {stream: 4_102_444_800}
-        )
-        processed = consumer.poll_once(block_ms=0)
-        if processed != 1:
-            raise CommandError(f"expected one idempotent replay, processed={processed}")
-        pending = consumer.redis_client.xpending(stream, consumer._group)
-        if pending["pending"] != 0:
-            raise CommandError("recovery verification cursor did not acknowledge the event")
-        self.stdout.write(json.dumps({"processed": processed, "pending": pending["pending"]}))
+        consumer.redis_client.zadd(registry, {stream: 4_102_444_800})
+        # Normal consumers cannot discover this private registry. Processing still
+        # uses the real consumer transaction, durable Inbox, and acknowledgement path.
+        try:
+            processed = consumer.poll_once(block_ms=0)
+            if processed != 1:
+                raise CommandError(f"expected one idempotent replay, processed={processed}")
+            pending = consumer.redis_client.xpending(stream, consumer._group)
+            if pending["pending"] != 0:
+                raise CommandError("recovery verification cursor did not acknowledge the event")
+            self.stdout.write(json.dumps({"processed": processed, "pending": pending["pending"]}))
+        finally:
+            consumer.redis_client.delete(stream)
+            consumer.redis_client.zrem(registry, stream)

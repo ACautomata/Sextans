@@ -282,6 +282,18 @@ class DjangoEventRepository:
                         if receipt.event_id in consumed
                     }
                 ]
+            waiting_ids = {
+                receipt.event_id
+                for receipt in receipts
+                if receipt.event.event_type == "main.wait_requested"
+            }
+            if waiting_ids:
+                TaskEventOutbox.objects.using("session").filter(
+                    task_id=task.id,
+                    event_type="main.wait_requested",
+                    published_at__isnull=True,
+                    payload__event_id__in=waiting_ids,
+                ).update(published_at=datetime.now(UTC))
             task.run_state = "running"
             task.active_run_id = run_id
             task.run_claimed_at = datetime.now(UTC)
@@ -499,7 +511,7 @@ class DjangoEventRepository:
     def list_pending_outbox(self, limit: int = 50) -> list[TaskEventOutbox]:
         return list(
             TaskEventOutbox.objects.using("session")
-            .filter(published_at__isnull=True)
+            .filter(event_type="main.run.requested", published_at__isnull=True)
             .order_by("created_at")[:limit]
         )
 

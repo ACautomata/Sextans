@@ -35,6 +35,9 @@ class ApiClient:
         )
 
     def request(self, method: str, path: str, payload: Any = None) -> Any:
+        return self._request_with_retry(method, path, payload)
+
+    def _request_with_retry(self, method: str, path: str, payload: Any) -> Any:
         headers = {"Accept": "application/json"}
         data = None
         if payload is not None:
@@ -45,27 +48,45 @@ class ApiClient:
         request = urllib.request.Request(
             self.base_url.rstrip("/") + path, data=data, headers=headers, method=method
         )
-        try:
-            with self._opener.open(request, timeout=30) as response:
-                raw = response.read()
-                for cookie in self._cookies:
-                    if cookie.name == "csrftoken":
-                        self._csrf = cookie.value
-                return json.loads(raw) if raw else None
-        except urllib.error.HTTPError as error:
-            raise RecoveryVerificationError(
-                f"public API {method} {path} returned {error.code}"
-            ) from error
+        for attempt in range(6):
+            try:
+                with self._opener.open(request, timeout=30) as response:
+                    raw = response.read()
+                    for cookie in self._cookies:
+                        if cookie.name == "csrftoken":
+                            self._csrf = cookie.value
+                    return json.loads(raw) if raw else None
+            except urllib.error.HTTPError as error:
+                if error.code == 429 and attempt < 5:
+                    try:
+                        retry_after = float(error.headers.get("Retry-After", "1"))
+                    except ValueError:
+                        retry_after = 1.0
+                    time.sleep(max(1.0, min(retry_after, 60.0)))
+                    continue
+                raise RecoveryVerificationError(
+                    f"public API {method} {path} returned {error.code}"
+                ) from error
+        raise RecoveryVerificationError(f"public API {method} {path} retry budget exhausted")
 
     def raw(self, path: str) -> bytes:
         request = urllib.request.Request(self.base_url.rstrip("/") + path)
-        try:
-            with self._opener.open(request, timeout=30) as response:
-                return response.read()
-        except urllib.error.HTTPError as error:
-            raise RecoveryVerificationError(
-                f"public raw read {path} returned {error.code}"
-            ) from error
+        for attempt in range(6):
+            try:
+                with self._opener.open(request, timeout=30) as response:
+                    return response.read()
+            except urllib.error.HTTPError as error:
+                if error.code == 429 and attempt < 5:
+                    try:
+                        retry_after = float(error.headers.get("Retry-After", "1"))
+                    except ValueError:
+                        retry_after = 1.0
+                    time.sleep(max(1.0, min(retry_after, 60.0)))
+                    continue
+                raise RecoveryVerificationError(
+                    f"public raw read {path} returned {error.code}"
+                ) from error
+        raise RecoveryVerificationError(f"public raw read {path} retry budget exhausted")
 
 
 class PublicRecoveryEvidence:
@@ -82,9 +103,7 @@ class PublicRecoveryEvidence:
             detail = self._client.request(
                 "GET", f"/api/sessions/{task_id}/raw-records/{row['id']}"
             )["record"]
-            raw = self._client.raw(
-                f"/api/sessions/{task_id}/raw-records/{row['id']}/raw"
-            )
+            raw = self._client.raw(f"/api/sessions/{task_id}/raw-records/{row['id']}/raw")
             if (
                 hashlib.sha256(raw).hexdigest() != detail["sha256"]
                 or len(raw) != len(detail["payload_text"].encode())
@@ -111,6 +130,7 @@ class PublicRecoveryEvidence:
         history = self._client.request("GET", f"/api/sessions/{task_id}/hot-note/history")
         indexes = self._client.request("GET", f"/api/sessions/{task_id}/memory-indexes")
         teammates = self._client.request("GET", f"/api/sessions/{task_id}/teammates")
+        team_board = self._client.request("GET", f"/api/sessions/{task_id}/team-board")
         indexed_raw = {}
         for index in indexes.get("indexes", []):
             for reference in index.get("record_refs", []):
@@ -118,9 +138,26 @@ class PublicRecoveryEvidence:
                 if record is None or record["sha256"] != reference["sha256"]:
                     raise RecoveryVerificationError("index raw reference hash differs")
                 indexed_raw[reference["record_id"]] = record["payload"]
+        for item in [*team_board.get("tasks", []), *team_board.get("messages", [])]:
+            for reference in item.get("record_refs", []):
+                record_id = str(reference).removeprefix("raw:")
+                record = verified.get(record_id)
+                if record is None:
+                    raise RecoveryVerificationError("board raw reference is not publicly readable")
+                indexed_raw[record_id] = record["payload"]
         anomalies = self._client.request(
             "GET", f"/api/sessions/{task_id}/raw-records/reconciliation"
         )
+        declarations = {
+            record_id: record
+            for record_id, record in verified.items()
+            if record["kind"] == "mcp.declaration"
+        }
+        declaration_decisions = {
+            record_id: record
+            for record_id, record in verified.items()
+            if record["kind"] == "mcp.declaration.decision"
+        }
         return {
             "task_id": task_id,
             "record_id": selected["id"],
@@ -132,6 +169,9 @@ class PublicRecoveryEvidence:
             "hot_note_history": history,
             "memory_indexes": indexes,
             "teammates": teammates,
+            "team_board": team_board,
+            "declarations": declarations,
+            "declaration_decisions": declaration_decisions,
             "reconciliation": anomalies,
             "raw_records": verified,
             "indexed_raw": indexed_raw,
@@ -149,6 +189,9 @@ class PublicRecoveryEvidence:
             "hot_note_history",
             "memory_indexes",
             "teammates",
+            "team_board",
+            "declarations",
+            "declaration_decisions",
             "reconciliation",
             "raw_records",
             "indexed_raw",
@@ -300,7 +343,6 @@ class RecoveryVerificationCommand:
                 except ModuleNotFoundError:  # Direct execution from deploy/backup.
                     from delivery_smoke import DeliverySmoke
 
-
                 continued = DeliverySmoke(client).run(
                     "恢复后继续工作：完整原始档案、热点笔记、语义索引和协作者任务。",
                     float(os.environ.get("SMOKE_TIMEOUT", "300")),
@@ -310,9 +352,7 @@ class RecoveryVerificationCommand:
                     report["continued_consumer_recovery"] = ConsumerRecoveryProbe(
                         args.compose_file, args.project
                     ).replay_processed_event(continued["task_id"])
-                report["continued_evidence_file"] = os.environ.get(
-                    "VERIFY_CONTINUED_EVIDENCE", ""
-                )
+                report["continued_evidence_file"] = os.environ.get("VERIFY_CONTINUED_EVIDENCE", "")
                 if report["continued_evidence_file"]:
                     Path(report["continued_evidence_file"]).write_text(
                         json.dumps(continued, ensure_ascii=False, indent=2) + "\n",

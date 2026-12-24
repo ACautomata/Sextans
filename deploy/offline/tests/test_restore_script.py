@@ -55,6 +55,7 @@ def make_sandbox(tmp_path: Path) -> tuple[Path, Path, Path, dict[str, str]]:
     root.mkdir()
     shutil.copy2(ROOT / "VERSION", root / "VERSION")
     shutil.copy2(ROOT / "docker-compose.yml", root / "docker-compose.yml")
+    (root / ".env").write_text("", encoding="utf-8")
     shutil.copytree(
         ROOT / "deploy",
         root / "deploy",
@@ -90,6 +91,17 @@ def make_sandbox(tmp_path: Path) -> tuple[Path, Path, Path, dict[str, str]]:
         '  if [ -f "${STUB_STATE}/fail-restore" ]; then exit 1; fi\n'
         "  exit 0\n"
         "fi\n"
+        'if [[ "$cmd" == *"config --images"* ]]; then\n'
+        '  if [ -n "${STUB_IMAGE_VERSION:-}" ]; then\n'
+        "    echo sextans-control-plane:${STUB_IMAGE_VERSION}\n"
+        "  fi\n"
+        "  exit 0\n"
+        "fi\n"
+        'if [[ "$cmd" == *" up -d "* && -f "${STUB_STATE}/fail-up" ]]; then\n'
+        '  if [ ! -f "${STUB_STATE}/rolled-back" ]; then\n'
+        '    touch "${STUB_STATE}/rolled-back"; exit 1\n'
+        "  fi\n"
+        "fi\n"
         'if [[ "$cmd" == *"ps --format json"* ]]; then\n'
         '  cat "${STUB_PS_JSON}"\n'
         "  exit 0\n"
@@ -106,6 +118,8 @@ def make_sandbox(tmp_path: Path) -> tuple[Path, Path, Path, dict[str, str]]:
         "STUB_PS_JSON": str(ps_json),
         "STUB_STATE": str(state),
         "BACKUP_DIR": str(tmp_path / "sealed-backup"),
+        "COMPOSE_ENV_FILES": str(root / ".env"),
+        "COMPOSE_PROJECT_NAME": "restore-test",
     }
     backup_dir = tmp_path / "sealed-backup"
     (backup_dir / "minio").mkdir(parents=True)
@@ -115,6 +129,7 @@ def make_sandbox(tmp_path: Path) -> tuple[Path, Path, Path, dict[str, str]]:
                 "schema_version": "1",
                 "backup_id": "test-backup",
                 "postgres_backup_stop": "2026-12-19T08:00:00+00:00",
+                "postgres_backup_label": "20261219-080000F",
                 "objects": [],
             }
         ),
@@ -153,17 +168,13 @@ def find_index(calls: list[str], needle: str) -> int:
 
 
 def compose_application_services() -> list[str]:
-    services = yaml.safe_load(
-        (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
-    )["services"]
+    services = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))["services"]
     one_shot = {"minio-permissions", "minio-init", "minio-mirror", "minio-restore"}
     infrastructure = {"postgres", "redis", "minio"}
     return sorted(
         name
         for name, service in services.items()
-        if "profiles" not in service
-        and name not in one_shot
-        and name not in infrastructure
+        if "profiles" not in service and name not in one_shot and name not in infrastructure
     )
 
 
@@ -200,6 +211,7 @@ def test_restore_validates_before_stopping_and_snapshots_before_restoring(tmp_pa
     restore_call = calls[restore_index]
     assert "--user postgres" in restore_call
     assert "--type=time" in restore_call
+    assert "--set=20261219-080000F" in restore_call
     assert "--target=2026-12-19 08:30:00+00" in restore_call
     assert "--delta" in restore_call
 
@@ -211,7 +223,11 @@ def test_restore_validates_before_stopping_and_snapshots_before_restoring(tmp_pa
     flush_index = find_index(calls, "redis-cli FLUSHALL")
     up_index = find_index(calls, "up -d --no-build")
     assert restore_index < ready_index < flush_index < up_index
+    assert find_index(calls, "verify_restore.py") < up_index
     assert find_index(calls, "ps --format json") > up_index
+    provisioning_index = find_index(calls, "psql")
+    migration_index = find_index(calls, "manage.py migrate")
+    assert ready_index < provisioning_index < migration_index < up_index
     assert state.exists()
 
 
@@ -288,3 +304,40 @@ def test_restore_waits_for_redis_with_timeout_and_rolls_back(tmp_path) -> None:
     assert any("redis-cli ping" in call for call in calls)
     assert any("tar -xzf /snapshot/pgdata.tar.gz" in call for call in calls)
     assert not any("redis-cli FLUSHALL" in call for call in calls)
+
+
+def test_restore_uses_installed_offline_image_version(tmp_path) -> None:
+    root, log, _state, env = make_sandbox(tmp_path)
+    result = run_restore(
+        root, env, extra_env={"SEXTANS_VERSION": "", "STUB_IMAGE_VERSION": "1.2.3-offline"}
+    )
+    assert result.returncode == 0, result.stderr
+    calls = docker_calls(log)
+    assert any("config --images" in call for call in calls)
+    up = next(call for call in calls if " up -d " in call)
+    assert " --pull never" in up
+    assert " --pull never --pull never" not in up
+
+
+def test_restore_rolls_back_when_application_startup_fails(tmp_path) -> None:
+    root, log, state, env = make_sandbox(tmp_path)
+    (state / "fail-up").write_text("fail\n", encoding="utf-8")
+    result = run_restore(root, env)
+    assert result.returncode != 0
+    assert "application startup failed after restore" in result.stderr
+    calls = docker_calls(log)
+    startup = find_index(calls, " up -d ")
+    rollback_pgdata = find_index(calls, "tar -xzf /snapshot/pgdata.tar.gz")
+    assert startup < rollback_pgdata
+    assert any(" up -d " in call for call in calls[rollback_pgdata:])
+
+
+def test_default_restore_uses_sealed_label_and_immediate_promotion(tmp_path) -> None:
+    root, log, _state, env = make_sandbox(tmp_path)
+    result = run_restore(root, env)
+    assert result.returncode == 0, result.stderr
+    restore = next(call for call in docker_calls(log) if " restore" in call)
+    assert "--set=20261219-080000F" in restore
+    assert "--type=immediate" in restore
+    assert "--target-action=promote" in restore
+    assert "--type=default" not in restore

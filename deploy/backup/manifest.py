@@ -15,7 +15,14 @@ class BackupObjectManifest:
     """Checksums every copied object and records the non-transactional DB/object boundary."""
 
     @classmethod
-    def create(cls, backup_dir: Path, *, backup_id: str, postgres_stop: str) -> dict[str, object]:
+    def create(
+        cls,
+        backup_dir: Path,
+        *,
+        backup_id: str,
+        postgres_stop: str,
+        postgres_backup_label: str = "",
+    ) -> dict[str, object]:
         root = Path(backup_dir)
         objects = []
         for path in sorted((root / "minio").rglob("*")):
@@ -32,6 +39,7 @@ class BackupObjectManifest:
             "backup_id": backup_id,
             "created_at": datetime.now(UTC).isoformat(),
             "postgres_backup_stop": postgres_stop,
+            "postgres_backup_label": postgres_backup_label,
             "object_copy_completed_at": datetime.now(UTC).isoformat(),
             "consistency": {
                 "postgresql": (
@@ -102,6 +110,8 @@ class BackupObjectManifest:
             raise BackupIntegrityError("backup object inventory differs from its manifest")
         if not manifest.get("postgres_backup_stop"):
             raise BackupIntegrityError("manifest has no PostgreSQL consistency boundary")
+        if not manifest.get("postgres_backup_label"):
+            raise BackupIntegrityError("manifest has no exact PostgreSQL backup label")
         return manifest
 
 
@@ -110,22 +120,33 @@ class BackupManifestCommand:
         parser = argparse.ArgumentParser(
             description="Create or verify an immutable Sextans backup manifest"
         )
-        parser.add_argument("command", choices=("create", "verify"))
+        parser.add_argument("command", choices=("create", "verify", "show"))
         parser.add_argument("--backup-dir", required=True, type=Path)
         parser.add_argument("--backup-id", default="")
         parser.add_argument("--postgres-stop", default="")
+        parser.add_argument("--postgres-backup-label", default="")
         args = parser.parse_args(argv)
         try:
             if args.command == "create":
-                if not args.backup_id or not args.postgres_stop:
-                    raise BackupIntegrityError("create requires --backup-id and --postgres-stop")
+                if not all(
+                    (args.backup_id, args.postgres_stop, args.postgres_backup_label)
+                ):
+                    raise BackupIntegrityError(
+                        "create requires backup id, stop boundary and exact PostgreSQL label"
+                    )
                 manifest = BackupObjectManifest.write(
-                    args.backup_dir, backup_id=args.backup_id, postgres_stop=args.postgres_stop
+                    args.backup_dir,
+                    backup_id=args.backup_id,
+                    postgres_stop=args.postgres_stop,
+                    postgres_backup_label=args.postgres_backup_label,
                 )
                 print(f"backup manifest sealed with {len(manifest['objects'])} objects")
             else:
                 manifest = BackupObjectManifest.verify(args.backup_dir)
-                print(f"backup manifest verified: {manifest['backup_id']}")
+                if args.command == "show":
+                    print(json.dumps(manifest, ensure_ascii=False))
+                else:
+                    print(f"backup manifest verified: {manifest['backup_id']}")
             return 0
         except (BackupIntegrityError, KeyError, ValueError, json.JSONDecodeError) as exc:
             print(f"backup manifest validation failed: {exc}")

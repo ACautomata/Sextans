@@ -98,7 +98,9 @@ class MinioArchiveObjectStore:
             return await asyncio.to_thread(
                 lambda: [
                     item.object_name
-                    for item in self._client.list_objects(self._bucket, prefix=prefix, recursive=True)
+                    for item in self._client.list_objects(
+                        self._bucket, prefix=prefix, recursive=True
+                    )
                 ]
             )
         except Exception as exc:
