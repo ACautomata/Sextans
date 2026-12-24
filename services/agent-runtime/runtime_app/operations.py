@@ -21,6 +21,7 @@ class Operation:
     run_id: str = ""
     actor_kind: str = "main_assistant"
     actor_id: str = "main"
+    work_id: str = ""
 
     @property
     def terminal(self) -> bool:
@@ -28,7 +29,14 @@ class Operation:
 
 
 class OperationStore(Protocol):
-    def get_by_tool_call(self, tool_call_id: str) -> Operation | None: ...
+    def get_by_tool_call(
+        self,
+        tool_call_id: str,
+        *,
+        session_id: str | None = None,
+        actor_id: str | None = None,
+        work_id: str | None = None,
+    ) -> Operation | None: ...
 
     def get(self, operation_id: str) -> Operation | None: ...
 
@@ -60,9 +68,24 @@ class InMemoryOperationStore:
         self._delivered: set[str] = set()
         self.invocation_count = 0
 
-    def get_by_tool_call(self, tool_call_id: str) -> Operation | None:
+    def get_by_tool_call(
+        self,
+        tool_call_id: str,
+        *,
+        session_id: str | None = None,
+        actor_id: str | None = None,
+        work_id: str | None = None,
+    ) -> Operation | None:
         return next(
-            (item for item in self._operations.values() if item.tool_call_id == tool_call_id), None
+            (
+                item
+                for item in self._operations.values()
+                if item.tool_call_id == tool_call_id
+                and (session_id is None or str(item.session_id) == session_id)
+                and (actor_id is None or item.actor_id == actor_id)
+                and (work_id is None or item.work_id == work_id)
+            ),
+            None,
         )
 
     def get(self, operation_id: str) -> Operation | None:
@@ -79,7 +102,12 @@ class InMemoryOperationStore:
         existing = self.get(operation.operation_id)
         if existing is not None:
             return existing
-        existing = self.get_by_tool_call(operation.tool_call_id)
+        existing = self.get_by_tool_call(
+            operation.tool_call_id,
+            session_id=str(operation.session_id),
+            actor_id=operation.actor_id,
+            work_id=operation.work_id,
+        )
         if existing is not None:
             if not existing.terminal and operation.terminal:
                 await self.complete(
@@ -90,7 +118,15 @@ class InMemoryOperationStore:
                         error=operation.error,
                     )
                 )
-                return self.get_by_tool_call(operation.tool_call_id) or existing
+                return (
+                    self.get_by_tool_call(
+                        operation.tool_call_id,
+                        session_id=str(operation.session_id),
+                        actor_id=operation.actor_id,
+                        work_id=operation.work_id,
+                    )
+                    or existing
+                )
             return existing
         self._operations[operation.operation_id] = operation
         return operation
@@ -128,11 +164,22 @@ class OperationStoreGateway:
     def __init__(self, store) -> None:
         self._store = store
 
-    async def get_by_tool_call_async(self, tool_call_id: str) -> Operation | None:
+    async def get_by_tool_call_async(
+        self,
+        tool_call_id: str,
+        *,
+        session_id: str | None = None,
+        actor_id: str | None = None,
+        work_id: str | None = None,
+    ) -> Operation | None:
         method = getattr(self._store, "get_by_tool_call_async", None)
         if method is not None:
-            return await method(tool_call_id)
-        return self._store.get_by_tool_call(tool_call_id)
+            return await method(
+                tool_call_id, session_id=session_id, actor_id=actor_id, work_id=work_id
+            )
+        return self._store.get_by_tool_call(
+            tool_call_id, session_id=session_id, actor_id=actor_id, work_id=work_id
+        )
 
     async def get_async(self, operation_id: str) -> Operation | None:
         method = getattr(self._store, "get_async", None)

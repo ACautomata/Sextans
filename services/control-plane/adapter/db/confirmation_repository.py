@@ -55,7 +55,30 @@ class DjangoConfirmationRepository:
             confirmation = self._domain(row)
             if confirmation.authorize(request) is not None:
                 return confirmation, confirmation.resume_run_id or "", True
+            if row.actor_kind == "teammate":
+                teammate = (
+                    Teammate.objects.using("session")
+                    .select_for_update()
+                    .filter(
+                        task_id=row.session_id,
+                        tenant_id=row.tenant_id,
+                        actor_id=row.actor_id,
+                        run_id=row.run_id,
+                        status="waiting",
+                    )
+                    .first()
+                )
+                if teammate is None:
+                    raise ConfirmationConflict("confirmation is no longer pending")
             run_id = str(Uuid7.new())
+            if teammate is not None:
+                # The decision reserves the actor before its Outbox is delivered.
+                # Otherwise queued mailbox work can steal the actor and make the
+                # authorized resume lose the runtime's single-run lease.
+                teammate.status = "executing"
+                teammate.run_id = run_id
+                teammate.updated_at = now
+                teammate.save(using="session", update_fields=["status", "run_id", "updated_at"])
             decision = {
                 **request.decision.response,
                 "fingerprint": request.decision.fingerprint(),
@@ -121,8 +144,13 @@ class DjangoConfirmationRepository:
             )
             from adapter.db.event_repository import DjangoEventRepository
 
-            DjangoEventRepository().receive(event)
-            receipt = DjangoEventRepository().dispatch(row.session_id, run_id)
+            events = DjangoEventRepository()
+            events.receive(event)
+            receipt = (
+                events.dispatch_confirmation(row.session_id, run_id, event)
+                if row.actor_kind == "teammate"
+                else events.dispatch(row.session_id, run_id)
+            )
             if receipt.request is None:
                 raise ConfirmationConflict("interrupt is not dispatchable")
             return self._domain(row), run_id, DispatchResult(run_id=run_id, started=True, queued=0)

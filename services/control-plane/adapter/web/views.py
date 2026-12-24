@@ -680,14 +680,7 @@ class InterruptResumeView(APIView):
             HttpAgentRuntimeGateway(),
             audit=RequestAudit.recorder_of(request),
             events=DjangoEventRepository(),
-            confirmations=(
-                DjangoConfirmationRepository()
-                if DjangoSessionRepository().get(
-                    request.user.tenant_id, session_id
-                ).kind
-                == "research_task"
-                else None
-            ),
+            confirmations=DjangoConfirmationRepository(),
         )
         run_id = use_case.execute(
             request.user,

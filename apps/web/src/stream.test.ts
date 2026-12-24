@@ -332,6 +332,9 @@ describe("parallel collaborator gates", () => {
     }, "1-4"));
     expect(state.pendingInterrupt?.interruptId).toBe("gate-main");
     expect(state.pendingInterrupts).toHaveLength(1);
+  });
+});
+
 describe("MCP declaration suggestions", () => {
   it("deduplicates replay and applies accepted and ignored agent decisions", () => {
     const suggestionId = crypto.randomUUID();

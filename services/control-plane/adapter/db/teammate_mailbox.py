@@ -61,6 +61,10 @@ class TeammateMailbox:
             )
             if task is None:
                 return None
+        if task is not None and dispatch_task_id is not None and task.status == "ready":
+            from adapter.db.board_repository import DjangoTeamBoardRepository
+
+            DjangoTeamBoardRepository().dispatching(task, request.request_id)
         assignment = request.task if task is None else f"{task.title}\n\n{task.detail}"
         return request.model_copy(
             update={

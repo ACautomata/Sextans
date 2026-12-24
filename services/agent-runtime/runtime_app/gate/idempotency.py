@@ -13,7 +13,9 @@ class ResumeReceipt:
 
 
 class IdempotencyStore(Protocol):
-    async def get(self, session_id: str, key: str) -> ResumeReceipt | None: ...
+    async def get(
+        self, session_id: str, key: str, actor_id: str = "main"
+    ) -> ResumeReceipt | None: ...
 
     async def get_by_interrupt(
         self, session_id: str, interrupt_id: str, actor_id: str = "main"
@@ -23,19 +25,19 @@ class IdempotencyStore(Protocol):
         self, session_id: str, key: str, receipt: ResumeReceipt
     ) -> ResumeReceipt: ...
 
-    async def discard(self, session_id: str, key: str) -> None: ...
+    async def discard(self, session_id: str, key: str, actor_id: str = "main") -> None: ...
 
 
 class InMemoryIdempotencyStore:
     """Process-local idempotency receipts for interrupt resumes."""
 
     def __init__(self) -> None:
-        self._receipts: dict[tuple[str, str], ResumeReceipt] = {}
+        self._receipts: dict[tuple[str, str, str], ResumeReceipt] = {}
         self._lock = asyncio.Lock()
 
-    async def get(self, session_id: str, key: str) -> ResumeReceipt | None:
+    async def get(self, session_id: str, key: str, actor_id: str = "main") -> ResumeReceipt | None:
         async with self._lock:
-            return self._receipts.get((session_id, key))
+            return self._receipts.get((session_id, actor_id, key))
 
     async def get_by_interrupt(
         self, session_id: str, interrupt_id: str, actor_id: str = "main"
@@ -46,7 +48,7 @@ class InMemoryIdempotencyStore:
     def _find_interrupt_receipt(
         self, session_id: str, interrupt_id: str, actor_id: str
     ) -> ResumeReceipt | None:
-        for (receipt_session, _key), receipt in self._receipts.items():
+        for (receipt_session, _actor, _key), receipt in self._receipts.items():
             if (
                 receipt_session == session_id
                 and receipt.interrupt_id == interrupt_id
@@ -59,7 +61,7 @@ class InMemoryIdempotencyStore:
         self, session_id: str, key: str, receipt: ResumeReceipt
     ) -> ResumeReceipt:
         async with self._lock:
-            existing = self._receipts.get((session_id, key))
+            existing = self._receipts.get((session_id, receipt.actor_id, key))
             if existing is not None:
                 return existing
             existing = self._find_interrupt_receipt(
@@ -67,9 +69,9 @@ class InMemoryIdempotencyStore:
             )
             if existing is not None:
                 return existing
-            self._receipts[(session_id, key)] = receipt
+            self._receipts[(session_id, receipt.actor_id, key)] = receipt
             return receipt
 
-    async def discard(self, session_id: str, key: str) -> None:
+    async def discard(self, session_id: str, key: str, actor_id: str = "main") -> None:
         async with self._lock:
-            self._receipts.pop((session_id, key), None)
+            self._receipts.pop((session_id, actor_id, key), None)

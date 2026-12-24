@@ -16,8 +16,8 @@ class OperationResumeReceiptStore:
         self._lock = asyncio.Lock()
 
     @staticmethod
-    def _key(session_id: str, key: str) -> str:
-        return f"resume:{session_id}:{key}"
+    def _key(session_id: str, key: str, actor_id: str = "main") -> str:
+        return f"resume:{session_id}:{actor_id}:{key}"
 
     @staticmethod
     def _receipt(operation: Operation | None) -> ResumeReceipt | None:
@@ -30,10 +30,16 @@ class OperationResumeReceiptStore:
             actor_id=str(output.get("actor_id", "main")),
         )
 
-    async def get(self, session_id: str, key: str) -> ResumeReceipt | None:
-        return self._receipt(
-            await self._operations.get_by_tool_call_async(self._key(session_id, key))
+    async def get(self, session_id: str, key: str, actor_id: str = "main") -> ResumeReceipt | None:
+        operation = await self._operations.get_by_tool_call_async(
+            self._key(session_id, key, actor_id), session_id=session_id, actor_id=actor_id
         )
+        if operation is None and actor_id == "main":
+            # Main receipts written before actor scoping used a two-component key.
+            operation = await self._operations.get_by_tool_call_async(
+                f"resume:{session_id}:{key}", session_id=session_id, actor_id=actor_id
+            )
+        return self._receipt(operation)
 
     async def get_by_interrupt(
         self, session_id: str, interrupt_id: str, actor_id: str = "main"
@@ -56,7 +62,7 @@ class OperationResumeReceiptStore:
         self, session_id: str, key: str, receipt: ResumeReceipt
     ) -> ResumeReceipt:
         async with self._lock:
-            existing = await self.get(session_id, key)
+            existing = await self.get(session_id, key, receipt.actor_id)
             if existing is not None:
                 return existing
             existing = await self.get_by_interrupt(
@@ -65,12 +71,12 @@ class OperationResumeReceiptStore:
             if existing is not None:
                 return existing
             operation = Operation(
-                operation_id=self._key(session_id, key),
+                operation_id=self._key(session_id, key, receipt.actor_id),
                 session_id=UUID(session_id),
-                tool_call_id=self._key(session_id, key),
+                tool_call_id=self._key(session_id, key, receipt.actor_id),
                 tool_name="human_confirmation",
                 correlation_id=receipt.interrupt_id,
-                idempotency_key=self._key(session_id, key),
+                idempotency_key=self._key(session_id, key, receipt.actor_id),
                 status="completed",
                 output={
                     "run_id": receipt.run_id,
@@ -78,11 +84,19 @@ class OperationResumeReceiptStore:
                     "actor_id": receipt.actor_id,
                 },
                 run_id=receipt.run_id,
+                actor_kind="teammate" if receipt.actor_id != "main" else "main_assistant",
+                actor_id=receipt.actor_id,
             )
             saved = await self._operations.start(operation)
             return self._receipt(saved) or receipt
 
-    async def discard(self, session_id: str, key: str) -> None:
-        existing = await self._operations.get_by_tool_call_async(self._key(session_id, key))
-        if existing is not None:
-            await self._operations.retire(existing.operation_id)
+    async def discard(self, session_id: str, key: str, actor_id: str = "main") -> None:
+        operation = await self._operations.get_by_tool_call_async(
+            self._key(session_id, key, actor_id), session_id=session_id, actor_id=actor_id
+        )
+        if operation is None and actor_id == "main":
+            operation = await self._operations.get_by_tool_call_async(
+                f"resume:{session_id}:{key}", session_id=session_id, actor_id=actor_id
+            )
+        if operation is not None:
+            await self._operations.retire(operation.operation_id)

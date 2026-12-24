@@ -131,6 +131,8 @@ def auth_for(
     scope: str = "runtime:run",
     tenant_id: str | None = None,
     secret: str | None = None,
+    actor_kind: str = "main_assistant",
+    actor_id: str = "main",
 ) -> str:
     token = InternalToken.issue(
         secret=secret or os.environ["INTERNAL_JWT_SECRET"],
@@ -138,6 +140,8 @@ def auth_for(
         user_id=str(request.user_id),
         request_id=request.request_id,
         scope=scope,
+        actor_kind=actor_kind,
+        actor_id=actor_id,
     )
     return f"Bearer {token}"
 
@@ -173,7 +177,13 @@ class BlockingOrchestrator:
         self.started.set()
         await self.release.wait()
 
-    async def begin_resume(self, payload: RuntimeResumeRequest, run_id: str) -> str:
+    async def begin_resume(
+        self,
+        payload: RuntimeResumeRequest,
+        run_id: str,
+        *,
+        actor_is_cancelled: bool = False,
+    ) -> str:
         return run_id
 
     async def execute_resume(self, payload: RuntimeResumeRequest, run_id: str) -> None:
@@ -256,9 +266,7 @@ class ExplodingSkills:
 
 async def test_unexpected_run_failure_emits_error_event_and_logs(caplog) -> None:
     writer = FakeEventWriter()
-    graph = ReActGraph(
-        ScriptedChatModel(delay_seconds=0), checkpointer=InMemorySaver()
-    ).compile()
+    graph = ReActGraph(ScriptedChatModel(delay_seconds=0), checkpointer=InMemorySaver()).compile()
     orchestrator = RunOrchestrator(graph, writer, skills=ExplodingSkills())
     runtime = RuntimeApplication(settings=make_settings())
     runtime._orchestrator = orchestrator
@@ -279,9 +287,7 @@ async def test_unexpected_run_failure_emits_error_event_and_logs(caplog) -> None
     assert errors[0]["message"] == "回复生成失败，请重试"
     statuses = [data for _sid, kind, data in writer.events if kind == SSEEventType.SESSION_STATUS]
     assert statuses[-1]["status"] == "idle"
-    completed = [
-        data for _sid, kind, data in writer.events if kind == SSEEventType.RUN_COMPLETED
-    ]
+    completed = [data for _sid, kind, data in writer.events if kind == SSEEventType.RUN_COMPLETED]
     assert completed[-1]["status"] == "error"
     assert any(
         "skill registry corrupted" in str(record.exc_info)
@@ -387,9 +393,7 @@ def test_run_endpoint_rejects_tenant_mismatch_with_403() -> None:
         url,
         json=request.model_dump(mode="json"),
         headers={
-            "Authorization": auth_for(
-                request, secret="injected-secret", tenant_id=str(uuid4())
-            )
+            "Authorization": auth_for(request, secret="injected-secret", tenant_id=str(uuid4()))
         },
     )
     assert response.status_code == 403
@@ -484,9 +488,7 @@ async def test_resume_endpoint_rejects_tenant_and_session_mismatch(monkeypatch) 
             str(run_request.session_id),
             payload,
             "idem-1",
-            auth_for(
-                run_request, scope="runtime:resume", tenant_id=str(uuid4())
-            ),
+            auth_for(run_request, scope="runtime:resume", tenant_id=str(uuid4())),
         )
     assert tenant.value.status_code == 403
 
@@ -545,6 +547,142 @@ async def test_cancel_endpoint_cancels_active_run_and_emits_cancelled_message(mo
         auth_for(run_request, scope="runtime:cancel"),
     )
     assert again.cancelled is False
+
+
+async def test_main_session_accepts_a_new_message_after_cancelling_previous_run() -> None:
+    application = RuntimeApplication()
+    application._orchestrator = BlockingOrchestrator()
+    request = make_run_request()
+    first = await application.start_run(str(request.session_id), request, auth_for(request))
+    cancelled = RuntimeCancelRequest(
+        session_id=request.session_id,
+        tenant_id=request.tenant_id,
+        user_id=request.user_id,
+        run_id=first.run_id,
+        request_id="stop-main",
+    )
+    await application.cancel_run(
+        str(request.session_id), cancelled, auth_for(request, scope="runtime:cancel")
+    )
+
+    followup = request.model_copy(
+        update={
+            "message": RuntimeMessage(
+                id=uuid4(), seq=2, content=[{"type": "text", "text": "继续新的用户请求"}]
+            ),
+            "request_id": "new-user-message",
+        }
+    )
+    second = await application.start_run(str(request.session_id), followup, auth_for(followup))
+    assert second.run_id != first.run_id
+    assert application._runs.active_run_id(str(request.session_id)) == second.run_id
+    await application._runs.aclose()
+
+
+async def test_http_rejected_teammate_gate_has_no_side_effect() -> None:
+    import httpx
+
+    application, orchestrator, events, calls = build_application()
+    from runtime_app.collaboration import TeammateRunCoordinator
+
+    application._teammates = TeammateRunCoordinator(orchestrator)
+    execution_id = f"teammate:{uuid4()}"
+    request = make_run_request().model_copy(
+        update={
+            "session_kind": "research_task",
+            "execution_id": execution_id,
+            "actor_kind": "teammate",
+            "actor_id": execution_id,
+            "allowed_tools": ["search_compounds"],
+        }
+    )
+    headers = {
+        "Authorization": auth_for(request, actor_kind="teammate", actor_id=execution_id)
+    }
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=application.app), base_url="http://runtime"
+    ) as client:
+        response = await client.post(
+            f"/internal/sessions/{request.session_id}/runs",
+            json=request.model_dump(mode="json"),
+            headers=headers,
+        )
+        assert response.status_code == 202, response.text
+        await asyncio.gather(*list(application._teammate_runs.tasks))
+        for _ in range(100):
+            snapshot = await orchestrator._graph.aget_state(
+                {"configurable": {"thread_id": execution_id}}
+            )
+            if snapshot.interrupts:
+                break
+            await asyncio.sleep(0.01)
+        interrupt_id = snapshot.interrupts[0].value["interrupt_id"]
+        resume = make_resume(request, interrupt_id, action=InterruptAction.REJECT).model_copy(
+            update={
+                "execution_id": execution_id,
+                "actor_kind": "teammate",
+                "actor_id": execution_id,
+            }
+        )
+        response = await client.post(
+            f"/internal/sessions/{request.session_id}/resumes",
+            json=resume.model_dump(mode="json"),
+            headers={
+                "Authorization": auth_for(request, scope="runtime:resume"),
+                "Idempotency-Key": resume.idempotency_key,
+            },
+        )
+        forged = InternalToken.issue(
+            secret=os.environ["INTERNAL_JWT_SECRET"],
+            tenant_id=str(request.tenant_id),
+            user_id=str(request.user_id),
+            request_id=resume.request_id,
+            scope="runtime:resume",
+            actor_kind="main_assistant",
+            actor_id="main",
+        )
+        forbidden = await client.post(
+            f"/internal/sessions/{request.session_id}/resumes",
+            json=resume.model_dump(mode="json"),
+            headers={
+                "Authorization": f"Bearer {forged}",
+                "Idempotency-Key": resume.idempotency_key,
+            },
+        )
+        assert forbidden.status_code == 403
+        response = await client.post(
+            f"/internal/sessions/{request.session_id}/resumes",
+            json=resume.model_dump(mode="json"),
+            headers={
+                "Authorization": auth_for(
+                    request,
+                    scope="runtime:resume",
+                    actor_kind="teammate",
+                    actor_id=execution_id,
+                ),
+                "Idempotency-Key": resume.idempotency_key,
+            },
+        )
+        assert response.status_code == 202, response.text
+        resumed_run_id = response.json()["run_id"]
+        await asyncio.gather(*list(application._teammate_runs.tasks))
+        assert calls == []
+        assert any(
+            kind == SSEEventType.INTERRUPT_RESOLVED and data["decisions"][0]["decision"] == "deny"
+            for _session, kind, data in events.events
+        )
+    resumed_events = [
+        (kind, data)
+        for _session, kind, data in events.events
+        if data.get("run_id") == resumed_run_id
+        and kind in {SSEEventType.SESSION_STATUS, SSEEventType.RUN_COMPLETED}
+    ]
+    assert resumed_events
+    assert all(
+        data["actor_kind"] == "teammate" and data["actor_id"] == execution_id
+        for _kind, data in resumed_events
+    ), resumed_events
+    await application._teammate_runs.aclose()
 
 
 async def test_cancel_endpoint_rejects_tenant_mismatch_and_wrong_run(monkeypatch) -> None:
@@ -619,9 +757,7 @@ async def test_start_run_records_inflight_run_before_returning_accepted() -> Non
         auth_for(request, secret="injected-secret"),
     )
 
-    assert store.added == [
-        (str(request.session_id), accepted.run_id, str(request.tenant_id))
-    ]
+    assert store.added == [(str(request.session_id), accepted.run_id, str(request.tenant_id))]
     assert store.removed == []
     orchestrator.release.set()
     await asyncio.gather(*list(runtime._runs.tasks))
@@ -660,9 +796,7 @@ async def test_unified_human_decision_resumes_gate_but_completion_does_not(monke
     assert snapshot.interrupts
 
     gated_request.wakeups = []
-    gated_request.resume = make_resume(
-        run_request, snapshot.interrupts[0].value["interrupt_id"]
-    )
+    gated_request.resume = make_resume(run_request, snapshot.interrupts[0].value["interrupt_id"])
     gated_request.run_id = "human-resume-run"
     accepted = await application.start_run(str(run_request.session_id), gated_request)
     await asyncio.gather(*list(application._runs.tasks))
@@ -670,7 +804,6 @@ async def test_unified_human_decision_resumes_gate_but_completion_does_not(monke
     assert not snapshot.interrupts
     assert accepted.run_id == gated_request.run_id
     assert any(
-        kind == SSEEventType.MESSAGE_COMPLETED
-        and data["content"][0]["text"] == "已完成"
+        kind == SSEEventType.MESSAGE_COMPLETED and data["content"][0]["text"] == "已完成"
         for _session, kind, data in events.events
     )

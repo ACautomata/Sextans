@@ -238,6 +238,60 @@ def test_cancelled_work_never_dispatches_and_running_cancel_is_relayed() -> None
 
 
 @pytest.mark.django_db(databases=["default", "session"])
+def test_mailbox_message_waits_for_pending_confirmation_without_rebinding_its_run() -> None:
+    from adapter.db.collaboration_dispatch import DjangoTeammateDispatcher
+    from adapter.db.session.models import ReviewConfirmation, TaskEventOutbox, Teammate
+    from application.collaboration.dispatch import DispatchTeammateRuns
+    from sextans_common import Uuid7
+
+    task_id, tenant_id, user_id, _ = make_task()
+    created = call_create(task_id, tenant_id, user_id, key="gate-mailbox")
+    actor_id = created.json()["teammate"]["actor_id"]
+    teammate = Teammate.objects.using("session").get(actor_id=actor_id)
+    teammate.status = "waiting"
+    teammate.run_id = "gate-run"
+    teammate.save(using="session", update_fields=["status", "run_id"])
+    ReviewConfirmation.objects.using("session").create(
+        id=Uuid7.new(),
+        tenant_id=tenant_id,
+        session_id=task_id,
+        interrupt_id="pending-mailbox-gate",
+        actor_kind="teammate",
+        actor_id=actor_id,
+        run_id="gate-run",
+        user_id=user_id,
+        reviews=[{"tool_call_id": "dangerous-call"}],
+        created_at=datetime.now(UTC),
+        updated_at=datetime.now(UTC),
+    )
+    outbox = TaskEventOutbox.objects.using("session").create(
+        id=Uuid7.new(),
+        tenant_id=tenant_id,
+        task_id=task_id,
+        event_type="teammate.run.requested",
+        idempotency_key="mailbox-while-gated",
+        payload={
+            "teammate_id": str(teammate.id),
+            "run_id": "unrelated-mailbox-run",
+            "request_id": "mailbox-while-gated",
+            "message_id": str(uuid4()),
+        },
+        created_at=datetime.now(UTC),
+    )
+
+    class Runtime:
+        def start_teammate(self, request):
+            raise AssertionError("a mailbox turn must not replace a pending gate run")
+
+    assert DispatchTeammateRuns(DjangoTeammateDispatcher(), Runtime()).execute() == 0
+    teammate.refresh_from_db(using="session")
+    outbox.refresh_from_db(using="session")
+    assert teammate.run_id == "gate-run"
+    assert teammate.status == "waiting"
+    assert outbox.published_at is None
+
+
+@pytest.mark.django_db(databases=["default", "session"])
 def test_expired_teammate_is_failed_once_without_starting_another_run() -> None:
     from adapter.db.collaboration_dispatch import DjangoTeammateDispatcher
     from adapter.db.session.models import TaskEvent, Teammate

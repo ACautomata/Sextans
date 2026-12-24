@@ -647,12 +647,16 @@ class ReviewConfirmation(models.Model):
         app_label = "session_db"
         db_table = "review_confirmation"
         indexes = [
-            models.Index(fields=["session", "actor_id", "status"], name="review_gate_actor_status_idx")
+            models.Index(
+                fields=["session", "actor_id", "status"], name="review_gate_actor_status_idx"
+            )
         ]
         constraints = [
             models.CheckConstraint(
                 condition=models.Q(status__in=["pending", "decided", "resolved", "cancelled"]),
                 name="review_confirmation_status_valid",
             ),
-            models.CheckConstraint(condition=models.Q(version__gte=1), name="review_confirmation_version_positive"),
+            models.CheckConstraint(
+                condition=models.Q(version__gte=1), name="review_confirmation_version_positive"
+            ),
         ]
