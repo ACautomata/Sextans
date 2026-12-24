@@ -9,6 +9,9 @@ export type HotNoteRevision = ApiSchemas["HotNoteRevision"];
 export type MemoryIndexRevision = ApiSchemas["MemoryIndexRevision"];
 export type User = ApiSchemas["User"];
 export type Teammate = ApiSchemas["Teammate"];
+export type TeamBoard = ApiSchemas["TeamBoardEnvelope"];
+export type TeamTask = ApiSchemas["TeamTask"];
+export type TeamMessage = ApiSchemas["TeamMessage"];
 
 export type RunState = "idle" | "running" | "interrupted" | "waiting" | "cancelled" | "archive_failed";
 
@@ -167,7 +170,8 @@ export type SSEEventType =
   | "mcp.declaration"
   | "operation.started"
   | "operation.waiting"
-  | "operation.completed";
+  | "operation.completed"
+  | "team.board.updated";
 
 export interface SSEEvent {
   schema_version: string;
@@ -405,6 +409,17 @@ export class ApiClient {
       { method: "POST" },
     );
     return data.teammate;
+  }
+
+  async getTeamBoard(sessionId: string): Promise<TeamBoard> {
+    return this.request(`/api/sessions/${sessionId}/team-board`);
+  }
+
+  async requestTeamAdjustment(sessionId: string, content: string, taskId?: string): Promise<void> {
+    await this.request(`/api/sessions/${sessionId}/team-adjustments`, {
+      method: "POST",
+      body: JSON.stringify({ content, task_id: taskId ?? null, idempotency_key: crypto.randomUUID() }),
+    });
   }
 
   async listMessages(sessionId: string): Promise<Message[]> {

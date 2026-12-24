@@ -63,6 +63,7 @@ class MainRunPolicy:
     MAIN_RUN_TRIGGERS = frozenset(
         {
             "user.message.received",
+            "collaboration.message.received",
             "run.cancel_requested",
             "interrupt.rejected",
             "interrupt.confirmed",
@@ -71,6 +72,9 @@ class MainRunPolicy:
             "teammate.completed",
             "teammate.failed",
             "teammate.cancelled",
+            "team.task.completed",
+            "team.task.failed",
+            "team.task.cancelled",
         }
     )
 
@@ -81,6 +85,11 @@ class MainRunPolicy:
         "mcp.operation.completed",
         "mcp.operation.failed",
         "user.message.received",
+        "collaboration.message.received",
+        "team.task.ready",
+        "team.task.completed",
+        "team.task.failed",
+        "team.task.cancelled",
     )
 
     @classmethod

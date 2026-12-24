@@ -216,6 +216,7 @@ class RunOrchestrator:
             actor = {
                 "actor_kind": snapshot.values.get("actor_kind", "main_assistant"),
                 "actor_id": snapshot.values.get("actor_id", "main"),
+                "team_task_id": snapshot.values.get("team_task_id"),
             }
             await self._emit_status(session_id, tenant_id, run_id, RunState.WAITING, actor)
             await self._emit_run_completed(session_id, run_id, RunStatus.WAITING, actor)
@@ -263,6 +264,7 @@ class RunOrchestrator:
         actor = {
             "actor_kind": snapshot.values.get("actor_kind", "main_assistant"),
             "actor_id": snapshot.values.get("actor_id", "main"),
+            "team_task_id": snapshot.values.get("team_task_id"),
         }
         if actor["actor_kind"] == "main_assistant":
             actor = None
@@ -362,6 +364,7 @@ class RunOrchestrator:
             {
                 "actor_kind": graph_input.get("actor_kind", "main_assistant"),
                 "actor_id": graph_input.get("actor_id", "main"),
+                "team_task_id": graph_input.get("team_task_id"),
             }
             if isinstance(graph_input, dict) and graph_input.get("actor_kind") == "teammate"
             else None
@@ -398,7 +401,12 @@ class RunOrchestrator:
         except Exception:
             logger.exception("run %s failed for session %s", run_id, session_id)
             await self._emit_error(
-                session_id, tenant_id, run_id, ErrorCode.INTERNAL, "回复生成失败，请重试"
+                session_id,
+                tenant_id,
+                run_id,
+                ErrorCode.INTERNAL,
+                "回复生成失败，请重试",
+                actor=actor,
             )
             return False
 
@@ -652,18 +660,22 @@ class RunOrchestrator:
         previous = await self._checkpoint_values(config)
         if request.actor_kind == "teammate" and previous:
             snapshot = await self._graph.aget_state(config)
-            if not snapshot.next and not snapshot.interrupts:
-                await self._emit_run_completed(
-                    session_id,
-                    run_id,
-                    RunStatus.COMPLETED,
-                    {"actor_kind": request.actor_kind, "actor_id": request.actor_id},
-                )
+            delivered_inputs = previous.get("delivered_input_ids", [])
+            duplicate_input = (
+                request.message is not None and str(request.message.id) in delivered_inputs
+            )
+            if duplicate_input or (
+                not snapshot.next and not snapshot.interrupts and request.message is None
+            ):
                 return
         user_text = (
             "".join(block.text for block in request.message.content) if request.message else ""
         )
         state: AgentState = {
+            "delivered_input_ids": [
+                *previous.get("delivered_input_ids", []),
+                *([str(request.message.id)] if request.message is not None else []),
+            ],
             "messages": ([HumanMessage(content=user_text)] if request.message else []),
             "session_id": str(session_id),
             "stage": request.stage,
@@ -683,6 +695,7 @@ class RunOrchestrator:
             "allowed_tools": request.allowed_tools,
             "context_refs": list(request.context_refs),
             "max_tool_calls": request.max_tool_calls,
+            "team_task_id": str(request.team_task_id) if request.team_task_id else None,
             "available_tools": (
                 sorted(
                     {
@@ -690,6 +703,10 @@ class RunOrchestrator:
                         "create_teammate",
                         "get_teammate",
                         "suggest_teammate",
+                        "create_team_task",
+                        "update_team_task",
+                        "send_team_message",
+                        "list_team_tasks",
                     }
                 )
                 if request.actor_kind == "main_assistant"

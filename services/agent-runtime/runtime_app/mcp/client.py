@@ -274,6 +274,8 @@ class McpTool:
     @staticmethod
     def _args(args: dict[str, Any], name: str, context: ToolContext) -> dict[str, Any]:
         request_args = dict(args)
+        if name in {"create_team_task", "send_team_message"}:
+            request_args["idempotency_key"] = f"{context.session_id}:{context.tool_call_id}"
         if name == "create_teammate":
             request_args["idempotency_key"] = f"{context.session_id}:{context.tool_call_id}"
             request_args["tool_call_id"] = context.tool_call_id

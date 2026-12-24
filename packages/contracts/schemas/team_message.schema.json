@@ -1,0 +1,70 @@
+{
+  "properties": {
+    "causal_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Causal Id"
+    },
+    "content": {
+      "title": "Content",
+      "type": "string"
+    },
+    "correlation_id": {
+      "title": "Correlation Id",
+      "type": "string"
+    },
+    "created_at": {
+      "title": "Created At",
+      "type": "string"
+    },
+    "id": {
+      "format": "uuid",
+      "title": "Id",
+      "type": "string"
+    },
+    "recipient_actor_id": {
+      "title": "Recipient Actor Id",
+      "type": "string"
+    },
+    "record_refs": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Record Refs",
+      "type": "array"
+    },
+    "research_task_id": {
+      "format": "uuid",
+      "title": "Research Task Id",
+      "type": "string"
+    },
+    "sender_actor_id": {
+      "title": "Sender Actor Id",
+      "type": "string"
+    },
+    "task_id": {
+      "format": "uuid",
+      "title": "Task Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "research_task_id",
+    "task_id",
+    "sender_actor_id",
+    "recipient_actor_id",
+    "content",
+    "correlation_id",
+    "created_at"
+  ],
+  "title": "TeamMessageView",
+  "type": "object"
+}

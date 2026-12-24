@@ -449,3 +449,48 @@ class TeammatesEnvelopeSerializer(serializers.Serializer):
 
 class TeammateEnvelopeSerializer(serializers.Serializer):
     teammate = TeammateSerializer()
+
+
+class TeamTaskSerializer(serializers.Serializer):
+    id = serializers.UUIDField()
+    research_task_id = serializers.UUIDField()
+    parent_task_id = serializers.UUIDField(allow_null=True)
+    title = serializers.CharField()
+    detail = serializers.CharField()
+    creator_actor_id = serializers.CharField()
+    assignee_actor_id = serializers.CharField()
+    status = serializers.ChoiceField(
+        choices=["pending", "ready", "executing", "blocked", "completed", "failed", "cancelled"]
+    )
+    dependencies = serializers.ListField(child=serializers.UUIDField())
+    result = serializers.CharField(allow_null=True)
+    blocked_reason = serializers.CharField(allow_null=True)
+    error = serializers.JSONField(allow_null=True)
+    record_refs = serializers.ListField(child=serializers.CharField())
+    version = serializers.IntegerField()
+    created_at = serializers.DateTimeField()
+    updated_at = serializers.DateTimeField()
+
+
+class TeamMessageSerializer(serializers.Serializer):
+    id = serializers.UUIDField()
+    research_task_id = serializers.UUIDField()
+    task_id = serializers.UUIDField()
+    sender_actor_id = serializers.CharField()
+    recipient_actor_id = serializers.CharField()
+    content = serializers.CharField()
+    causal_id = serializers.CharField(allow_null=True)
+    correlation_id = serializers.CharField()
+    record_refs = serializers.ListField(child=serializers.CharField())
+    created_at = serializers.DateTimeField()
+
+
+class TeamBoardEnvelopeSerializer(serializers.Serializer):
+    tasks = TeamTaskSerializer(many=True)
+    messages = TeamMessageSerializer(many=True)
+
+
+class TeamAdjustmentRequestSerializer(serializers.Serializer):
+    content = serializers.CharField()
+    task_id = serializers.UUIDField(required=False, allow_null=True)
+    idempotency_key = serializers.CharField()

@@ -90,6 +90,8 @@ class AgentState(TypedDict, total=False):
     context_refs: list[str]
     max_tool_calls: int
     available_tools: list[str] | None
+    team_task_id: str | None
+    delivered_input_ids: list[str]
 
 
 ToolFn = Callable[[dict[str, Any]], Any]

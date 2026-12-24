@@ -11,12 +11,19 @@ from sextans_contracts.artifacts import ArtifactCard, ArtifactCreatedData, Artif
 from sextans_contracts.collaboration import (
     CreateTeammateInput,
     CreateTeammateOutput,
+    CreateTeamTaskInput,
+    SendTeamMessageInput,
+    TeamAdjustmentInput,
+    TeamBoardView,
     TeammateBudget,
     TeammateCancelRequest,
     TeammateRunRequest,
     TeammateStatus,
     TeammateSuggestion,
     TeammateView,
+    TeamMessageView,
+    TeamTaskView,
+    UpdateTeamTaskInput,
 )
 from sextans_contracts.events import (
     EventActor,
@@ -185,6 +192,7 @@ class SSEEventType(StrEnum):
     OPERATION_STARTED = "operation.started"
     OPERATION_WAITING = "operation.waiting"
     OPERATION_COMPLETED = "operation.completed"
+    TEAM_BOARD_UPDATED = "team.board.updated"
 
 
 class ReviewDecision(StrEnum):
@@ -272,6 +280,7 @@ class RuntimeRunRequest(BaseModel):
     allowed_tools: list[str] | None = None
     context_refs: list[str] = Field(default_factory=list)
     max_tool_calls: int = 30
+    team_task_id: UUID | None = None
 
 
 class InterruptResponse(BaseModel):
@@ -388,6 +397,7 @@ class RunCompletedData(BaseModel):
     summary: str | None = None
     error: dict[str, Any] | None = None
     raw_record_refs: list[str] = Field(default_factory=list)
+    team_task_id: str | None = None
 
 
 class ErrorEventData(BaseModel):
@@ -447,6 +457,12 @@ class SchemaExporter:
             "memory_index_query_input.schema.json": MemoryIndexQueryInput.model_json_schema(),
             "memory_index_query_output.schema.json": MemoryIndexQueryOutput.model_json_schema(),
             "declarative_memory_event.schema.json": DeclarativeMemoryEvent.model_json_schema(),
+            "team_task.schema.json": TeamTaskView.model_json_schema(),
+            "team_message.schema.json": TeamMessageView.model_json_schema(),
+            "team_board.schema.json": TeamBoardView.model_json_schema(),
+            "create_team_task_input.schema.json": CreateTeamTaskInput.model_json_schema(),
+            "update_team_task_input.schema.json": UpdateTeamTaskInput.model_json_schema(),
+            "send_team_message_input.schema.json": SendTeamMessageInput.model_json_schema(),
             "compound_filters.schema.json": CompoundFilters.model_json_schema(),
             "compound_record.schema.json": CompoundRecord.model_json_schema(),
             "search_compounds_input.schema.json": SearchCompoundsInput.model_json_schema(),
@@ -537,6 +553,13 @@ __all__ = [
     "ValidationReport",
     "ValidationScope",
     "ValidationStatus",
+    "CreateTeamTaskInput",
+    "SendTeamMessageInput",
+    "TeamAdjustmentInput",
+    "TeamBoardView",
+    "TeamMessageView",
+    "TeamTaskView",
+    "UpdateTeamTaskInput",
     "CreateTeammateInput",
     "CreateTeammateOutput",
     "TeammateBudget",

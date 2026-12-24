@@ -66,6 +66,18 @@
       "default": null,
       "title": "Summary"
     },
+    "team_task_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Team Task Id"
+    },
     "teammate_id": {
       "anyOf": [
         {

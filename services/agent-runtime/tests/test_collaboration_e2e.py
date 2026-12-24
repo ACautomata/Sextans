@@ -52,6 +52,8 @@ async def test_multi_service_teammate_completion_wakes_serial_main_run() -> None
         created_at="2026-01-01T00:00:00Z",
         updated_at="2026-01-01T00:00:00Z",
     )
+    original_jwt_secret = settings.INTERNAL_JWT_SECRET
+    original_runtime_url = settings.AGENT_RUNTIME_URL
     settings.INTERNAL_JWT_SECRET = SECRET
     settings.AGENT_RUNTIME_URL = "http://runtime-not-yet-started"
     cp = LiveHttpService(control_plane, lifespan="off")
@@ -228,6 +230,10 @@ async def test_multi_service_teammate_completion_wakes_serial_main_run() -> None
             SessionEventStream.durable_registry_key(), durable_key
         )
         await csrf.aclose()
+        await runtime_app._teammate_runs.aclose()
+        await runtime_app._runs.aclose()
+        settings.INTERNAL_JWT_SECRET = original_jwt_secret
+        settings.AGENT_RUNTIME_URL = original_runtime_url
         await events.close()
         await runtime.stop()
         await mcp.stop()

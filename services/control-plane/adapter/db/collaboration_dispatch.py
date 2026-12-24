@@ -6,7 +6,8 @@ from django.db import transaction
 from sextans_common import Uuid7
 from sextans_contracts import TeammateBudget, TeammateCancelRequest, TeammateRunRequest
 
-from adapter.db.session.models import TaskEventOutbox, Teammate
+from adapter.db.session.models import Session, TaskEventOutbox, Teammate, TeamMessage
+from adapter.db.teammate_mailbox import TeammateMailbox
 
 
 class TeammateRunRequestFactory:
@@ -33,6 +34,7 @@ class TeammateRunRequestFactory:
 class DjangoTeammateDispatcher:
     def request_for(self, outbox: TaskEventOutbox) -> TeammateRunRequest | None:
         with transaction.atomic(using="session"):
+            Session.objects.using("session").select_for_update().get(id=outbox.task_id)
             row = (
                 Teammate.objects.using("session")
                 .select_for_update()
@@ -41,12 +43,16 @@ class DjangoTeammateDispatcher:
             )
             if row is None:
                 return None
-            if row.status in {"completed", "failed", "cancelled"}:
+            if row.status in {"failed", "cancelled"}:
                 outbox.published_at = datetime.now(UTC)
                 outbox.save(using="session", update_fields=["published_at"])
                 return None
-            request = TeammateRunRequestFactory.from_row(row, outbox)
-            if row.status == "created":
+            request = TeammateMailbox.bind(
+                row, outbox, TeammateRunRequestFactory.from_row(row, outbox)
+            )
+            if request is None:
+                return None
+            if row.status in {"created", "waiting", "completed"}:
                 row.status = "executing"
                 row.run_id = request.run_id
                 row.deadline_at = datetime.now(UTC) + timedelta(
@@ -95,9 +101,37 @@ class DjangoTeammateDispatcher:
         return TeammateDeadlineEnforcer().expire(now)
 
     def published(self, outbox_id) -> None:
-        TaskEventOutbox.objects.using("session").filter(id=outbox_id).update(
-            published_at=datetime.now(UTC)
-        )
+        outbox = TaskEventOutbox.objects.using("session").filter(id=outbox_id).first()
+        if outbox is None:
+            return
+        message_id = outbox.payload.get("message_id")
+        if message_id is not None:
+            remaining = (
+                TaskEventOutbox.objects.using("session")
+                .filter(
+                    event_type="teammate.run.requested",
+                    payload__message_id=message_id,
+                )
+                .exclude(id=outbox_id)
+                .count()
+            )
+            if remaining:
+                with transaction.atomic(using="session"):
+                    message = TeamMessage.objects.using("session").filter(id=message_id).first()
+                    if message is not None:
+                        TaskEventOutbox.objects.using("session").get_or_create(
+                            idempotency_key=f"teammate-message-retry:{message_id}",
+                            defaults={
+                                **{
+                                    key: getattr(outbox, key)
+                                    for key in ["tenant_id", "task_id", "event_type", "payload"]
+                                },
+                                "id": __import__("uuid").uuid4(),
+                                "created_at": datetime.now(UTC),
+                            },
+                        )
+        outbox.published_at = datetime.now(UTC)
+        outbox.save(using="session", update_fields=["published_at"])
 
 
 class TeammateDeadlineEnforcer:

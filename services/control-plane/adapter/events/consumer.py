@@ -559,14 +559,20 @@ class EventConsumer:
     def _reclaim(self, keys: list[str]) -> int:
         processed = 0
         for key in keys:
-            result = self._redis.xautoclaim(
-                key,
-                self._group,
-                CONSUMER_NAME,
-                min_idle_time=self._retry.claim_idle_ms,
-                start_id="0-0",
-                count=50,
-            )
+            try:
+                result = self._redis.xautoclaim(
+                    key,
+                    self._group,
+                    CONSUMER_NAME,
+                    min_idle_time=self._retry.claim_idle_ms,
+                    start_id="0-0",
+                    count=50,
+                )
+            except redis.ResponseError as exc:
+                if "NOGROUP" not in str(exc):
+                    raise
+                self._streams.forget()
+                continue
             entries = result[1] if result else []
             processed += self._process([(key, entries)])
         return processed

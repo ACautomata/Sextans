@@ -1,0 +1,64 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "causal_id": {
+      "anyOf": [
+        {
+          "maxLength": 200,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Causal Id"
+    },
+    "content": {
+      "maxLength": 16000,
+      "minLength": 1,
+      "title": "Content",
+      "type": "string"
+    },
+    "correlation_id": {
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Correlation Id",
+      "type": "string"
+    },
+    "idempotency_key": {
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Idempotency Key",
+      "type": "string"
+    },
+    "recipient_actor_id": {
+      "maxLength": 100,
+      "minLength": 1,
+      "title": "Recipient Actor Id",
+      "type": "string"
+    },
+    "record_refs": {
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 50,
+      "title": "Record Refs",
+      "type": "array"
+    },
+    "task_id": {
+      "format": "uuid",
+      "title": "Task Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "task_id",
+    "recipient_actor_id",
+    "content",
+    "idempotency_key",
+    "correlation_id"
+  ],
+  "title": "SendTeamMessageInput",
+  "type": "object"
+}

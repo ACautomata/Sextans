@@ -31,6 +31,23 @@ class ControlPlaneCollaborationGateway:
             headers={"Authorization": f"Bearer {token}"},
         )
 
+    async def request(self, task_id: str, path: str, token: str, payload=None) -> httpx.Response:
+        url = f"{self._base_url}/internal/research-tasks/{task_id}/{path}"
+        if payload is None:
+            return await self._http().get(url, headers={"Authorization": f"Bearer {token}"})
+        return await self._http().post(
+            url, json=payload, headers={"Authorization": f"Bearer {token}"}
+        )
+
+    async def update(
+        self, task_id: str, board_task_id: str, token: str, payload: dict
+    ) -> httpx.Response:
+        return await self._http().patch(
+            f"{self._base_url}/internal/research-tasks/{task_id}/team-tasks/{board_task_id}",
+            json=payload,
+            headers={"Authorization": f"Bearer {token}"},
+        )
+
     async def aclose(self) -> None:
         if self._owned is not None:
             await self._owned.aclose()

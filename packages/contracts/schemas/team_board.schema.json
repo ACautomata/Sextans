@@ -1,0 +1,231 @@
+{
+  "$defs": {
+    "TeamMessageView": {
+      "properties": {
+        "causal_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Causal Id"
+        },
+        "content": {
+          "title": "Content",
+          "type": "string"
+        },
+        "correlation_id": {
+          "title": "Correlation Id",
+          "type": "string"
+        },
+        "created_at": {
+          "title": "Created At",
+          "type": "string"
+        },
+        "id": {
+          "format": "uuid",
+          "title": "Id",
+          "type": "string"
+        },
+        "recipient_actor_id": {
+          "title": "Recipient Actor Id",
+          "type": "string"
+        },
+        "record_refs": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Record Refs",
+          "type": "array"
+        },
+        "research_task_id": {
+          "format": "uuid",
+          "title": "Research Task Id",
+          "type": "string"
+        },
+        "sender_actor_id": {
+          "title": "Sender Actor Id",
+          "type": "string"
+        },
+        "task_id": {
+          "format": "uuid",
+          "title": "Task Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "research_task_id",
+        "task_id",
+        "sender_actor_id",
+        "recipient_actor_id",
+        "content",
+        "correlation_id",
+        "created_at"
+      ],
+      "title": "TeamMessageView",
+      "type": "object"
+    },
+    "TeamTaskView": {
+      "properties": {
+        "assignee_actor_id": {
+          "title": "Assignee Actor Id",
+          "type": "string"
+        },
+        "blocked_reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Blocked Reason"
+        },
+        "created_at": {
+          "title": "Created At",
+          "type": "string"
+        },
+        "creator_actor_id": {
+          "title": "Creator Actor Id",
+          "type": "string"
+        },
+        "dependencies": {
+          "items": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "title": "Dependencies",
+          "type": "array"
+        },
+        "detail": {
+          "title": "Detail",
+          "type": "string"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Error"
+        },
+        "id": {
+          "format": "uuid",
+          "title": "Id",
+          "type": "string"
+        },
+        "parent_task_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Parent Task Id"
+        },
+        "record_refs": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Record Refs",
+          "type": "array"
+        },
+        "research_task_id": {
+          "format": "uuid",
+          "title": "Research Task Id",
+          "type": "string"
+        },
+        "result": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Result"
+        },
+        "status": {
+          "enum": [
+            "pending",
+            "ready",
+            "executing",
+            "blocked",
+            "completed",
+            "failed",
+            "cancelled"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "updated_at": {
+          "title": "Updated At",
+          "type": "string"
+        },
+        "version": {
+          "minimum": 1,
+          "title": "Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "research_task_id",
+        "title",
+        "detail",
+        "creator_actor_id",
+        "assignee_actor_id",
+        "status",
+        "version",
+        "created_at",
+        "updated_at"
+      ],
+      "title": "TeamTaskView",
+      "type": "object"
+    }
+  },
+  "properties": {
+    "messages": {
+      "items": {
+        "$ref": "#/$defs/TeamMessageView"
+      },
+      "title": "Messages",
+      "type": "array"
+    },
+    "tasks": {
+      "items": {
+        "$ref": "#/$defs/TeamTaskView"
+      },
+      "title": "Tasks",
+      "type": "array"
+    }
+  },
+  "required": [
+    "tasks",
+    "messages"
+  ],
+  "title": "TeamBoardView",
+  "type": "object"
+}

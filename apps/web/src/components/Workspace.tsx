@@ -25,7 +25,7 @@ import {
   flattenLineage,
   isSessionReadOnly,
 } from "../domain";
-import { applyStreamEvent, emptyStreamState, type StreamState } from "../stream";
+import { applyStreamEvent, applyTeamBoardEvent, emptyStreamState, type StreamState } from "../stream";
 import { Composer } from "./Composer";
 import { ContextPanel } from "./ContextPanel";
 import { HandoffDialog } from "./HandoffDialog";
@@ -73,6 +73,7 @@ export function Workspace({
   const [hotNoteError, setHotNoteError] = useState<string | null>(null);
   const [memoryIndexError, setMemoryIndexError] = useState<string | null>(null);
   const [teammates, setTeammates] = useState<Teammate[]>([]);
+  const [teamBoard, setTeamBoard] = useState<import("@sextans/api-client").TeamBoard>({ tasks: [], messages: [] });
   const [handoffContext, setHandoffContext] = useState<HandoffContext | null>(null);
   const [handoffStage, setHandoffStage] = useState<"instruction" | "preview" | null>(null);
   const [handoffDraft, setHandoffDraft] = useState<HandoffDocument | null>(null);
@@ -155,6 +156,9 @@ export function Workspace({
           typeof api.listTeammates === "function"
             ? api.listTeammates(sessionId)
             : Promise.resolve([] as Teammate[]);
+        const loadTeamBoard = typeof api.getTeamBoard === "function"
+          ? api.getTeamBoard(sessionId)
+          : Promise.resolve({ tasks: [], messages: [] });
         const loadRawArchiveStatus =
           typeof api.getRawArchiveStatus === "function"
             ? api.getRawArchiveStatus(sessionId)
@@ -177,13 +181,15 @@ export function Workspace({
             setHotNoteError("热点笔记暂不可用");
             return null;
           }),
+          loadTeamBoard.catch(() => ({ tasks: [], messages: [] })),
           loadIndexes.catch(() => {
             setMemoryIndexError("语义索引暂不可用");
             return [];
           }),
         ]);
+        setTeamBoard(loaded[8] ?? { tasks: [], messages: [] });
         teammateList = loaded[5];
-        [session, messages, artifacts, handoffList, context, , archiveStatus, hotNote, indexes] = loaded;
+        [session, messages, artifacts, handoffList, context, , archiveStatus, hotNote, , indexes] = loaded;
       } catch (err) {
         if (seq === selectionSeqRef.current) setError(fallbackErrorMessage(err, "无法加载历史消息"));
         return;
@@ -218,6 +224,14 @@ export function Workspace({
         sessionId,
         (event) => {
           setStream((current) => applyStreamEvent(current, event));
+          if (event.type === "team.board.updated") {
+            setTeamBoard((current) => ({
+              tasks: applyTeamBoardEvent(current.tasks, event),
+              messages: event.data.message
+                ? [...current.messages.filter((item) => item.id !== (event.data.message as import("@sextans/api-client").TeamMessage).id), event.data.message as import("@sextans/api-client").TeamMessage]
+                : current.messages,
+            }));
+          }
           if (
             event.data.actor_kind === "teammate" ||
             (event.type === "tool_call.completed" && event.data.tool_name === "create_teammate")
@@ -669,6 +683,10 @@ export function Workspace({
           memoryIndexes={stream.memoryIndexes}
           memoryIndexError={memoryIndexError}
           teammates={teammates}
+          teamBoard={teamBoard}
+          onRequestTeamAdjustment={async (content, taskId) => {
+            if (activeId) await api.requestTeamAdjustment(activeId, content, taskId);
+          }}
           onCancelTeammate={cancelTeammate}
           readOnly={readOnly}
         />
