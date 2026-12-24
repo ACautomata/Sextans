@@ -43,16 +43,20 @@ class TaskEventProjection:
             SSEEventType.OPERATION_COMPLETED: "mcp.operation.completed",
             SSEEventType.MEMORY_INDEX_CREATED: "memory.index.created",
             SSEEventType.MEMORY_INDEX_REVISED: "memory.index.revised",
+            SSEEventType.MEMORY_INDEX_SUGGESTED: "memory.index.suggested",
+            SSEEventType.MEMORY_INDEX_DECIDED: "memory.index.decided",
+            SSEEventType.MCP_DECLARATION: "mcp.declaration",
         }
         if event.type not in mapping:
             return
+        actor = event.data.get("actor", {})
         source = EventInput(
             research_task_id=event.session_id,
-            actor_kind="main_assistant",
-            actor_id=event.data.get("tool_name", "main"),
+            actor_kind=actor.get("kind", "main_assistant"),
+            actor_id=actor.get("id", event.data.get("tool_name", "main")),
             type=mapping[event.type],
             correlation_id=event.data.get("correlation_id", event.data.get("run_id", event.id)),
-            causal_id=event.data.get("run_id"),
+            causal_id=event.data.get("causal_id", event.data.get("run_id")),
             event_id=event.id,
             payload=event.data,
         )

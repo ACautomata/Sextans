@@ -132,6 +132,13 @@ from sextans_contracts.templates import (
     TemplateParameter,
     TemplateSummary,
 )
+from sextans_contracts.tool_results import (
+    DeclarativeToolEvent,
+    DomainDeclarationFactory,
+    MemoryIndexSuggestion,
+    ToolResultEnvelope,
+    ValidationCompleted,
+)
 from sextans_contracts.validation import (
     ArtifactValidationState,
     ValidationIssue,
@@ -172,6 +179,9 @@ class SSEEventType(StrEnum):
     MEMORY_HOT_NOTE_UPDATED = "memory.hot_note.updated"
     MEMORY_INDEX_CREATED = "memory.index.created"
     MEMORY_INDEX_REVISED = "memory.index.revised"
+    MEMORY_INDEX_SUGGESTED = "memory.index.suggested"
+    MEMORY_INDEX_DECIDED = "memory.index.decided"
+    MCP_DECLARATION = "mcp.declaration"
     OPERATION_STARTED = "operation.started"
     OPERATION_WAITING = "operation.waiting"
     OPERATION_COMPLETED = "operation.completed"
@@ -421,6 +431,9 @@ class SchemaExporter:
             "error_response.schema.json": ErrorResponse.model_json_schema(),
             "artifact_card.schema.json": ArtifactCard.model_json_schema(),
             "mcp_error_envelope.schema.json": MCPErrorEnvelope.model_json_schema(),
+            "tool_result_envelope.schema.json": ToolResultEnvelope.model_json_schema(),
+            "memory_index_suggestion.schema.json": MemoryIndexSuggestion.model_json_schema(),
+            "validation_completed.schema.json": ValidationCompleted.model_json_schema(),
             "hot_note_read_input.schema.json": HotNoteReadInput.model_json_schema(),
             "hot_note_update_input.schema.json": HotNoteUpdateInput.model_json_schema(),
             "hot_note_revision.schema.json": HotNoteRevision.model_json_schema(),
@@ -494,6 +507,11 @@ class SchemaExporter:
 
 
 __all__ = [
+    "DeclarativeToolEvent",
+    "DomainDeclarationFactory",
+    "MemoryIndexSuggestion",
+    "ToolResultEnvelope",
+    "ValidationCompleted",
     "DeclarativeMemoryEvent",
     "MemoryIndexCreateInput",
     "MemoryIndexListOutput",

@@ -301,12 +301,18 @@ class DjangoEventRepository:
             return [
                 receipt.event_id
                 for receipt in ordered
-                if receipt.event.event_type
-                not in {
-                    "mcp.operation.completed", "mcp.operation.failed",
-                    "teammate.completed", "teammate.failed", "teammate.cancelled",
-                }
-                or (pending and MainRunPolicy.matching_wait(pending, cls._envelope(receipt.event)))
+                if receipt.event.event_type in MainRunPolicy.MAIN_RUN_TRIGGERS
+                and (
+                    receipt.event.event_type
+                    not in {
+                        "mcp.operation.completed", "mcp.operation.failed",
+                        "teammate.completed", "teammate.failed", "teammate.cancelled",
+                    }
+                    or (
+                        pending
+                        and MainRunPolicy.matching_wait(pending, cls._envelope(receipt.event))
+                    )
+                )
             ]
         return [
             receipt.event_id

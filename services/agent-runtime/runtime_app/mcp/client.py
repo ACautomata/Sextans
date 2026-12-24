@@ -10,7 +10,7 @@ from typing import Any, Protocol
 from fastmcp import Client
 from fastmcp.client.transports import StreamableHttpTransport
 from sextans_common import InternalToken
-from sextans_contracts import MCPError, MCPErrorCode, MCPErrorEnvelope
+from sextans_contracts import MCPError, MCPErrorCode, MCPErrorEnvelope, ToolResultEnvelope
 
 from runtime_app.skills.catalog import ToolCatalog
 from runtime_app.tools import ToolContext
@@ -187,6 +187,12 @@ class McpToolClient:
                 retryable=True,
             )
         structured = getattr(result, "structured_content", None)
+        meta = getattr(result, "meta", None)
+        declaration_envelope = meta.get("sextans") if isinstance(meta, dict) else None
+        if isinstance(structured, dict) and isinstance(declaration_envelope, dict):
+            envelope = ToolResultEnvelope.model_validate(declaration_envelope)
+            if envelope.data == structured:
+                return envelope.model_dump(mode="json")
         if isinstance(structured, dict):
             return structured
         text = self._text_of(result)

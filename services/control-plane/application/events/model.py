@@ -60,6 +60,20 @@ class DispatchResult:
 class MainRunPolicy:
     """One task owns one active main run; waiting does not hold a run lease."""
 
+    MAIN_RUN_TRIGGERS = frozenset(
+        {
+            "user.message.received",
+            "run.cancel_requested",
+            "interrupt.rejected",
+            "interrupt.confirmed",
+            "mcp.operation.completed",
+            "mcp.operation.failed",
+            "teammate.completed",
+            "teammate.failed",
+            "teammate.cancelled",
+        }
+    )
+
     PRIORITY = (
         "run.cancel_requested",
         "interrupt.rejected",

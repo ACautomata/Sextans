@@ -324,7 +324,7 @@ class ResearchTaskEventView(APIView):
         if not authorization.startswith("Bearer "):
             return ApiErrorResponse.build(ErrorCode.UNAUTHENTICATED, "missing token", 401, request)
         try:
-            InternalToken.verify(
+            claims = InternalToken.verify(
                 authorization.removeprefix("Bearer ").strip(),
                 secret=settings.INTERNAL_JWT_SECRET,
                 required_scope="research_task:event",
@@ -347,6 +347,20 @@ class ResearchTaskEventView(APIView):
         }:
             return ApiErrorResponse.build(
                 ErrorCode.INVALID_INPUT, "event does not match this research task", 400, request
+            )
+        from adapter.db.session.models import Session
+
+        task = Session.objects.using("session").filter(id=task_id).first()
+        bound_identity = task is not None and (
+            claims.get("actor_kind", event.actor.kind) == event.actor.kind
+            and claims.get("actor_id", event.actor.id) == event.actor.id
+            and str(claims.get("session_id") or task_id) == str(task_id)
+            and str(claims["tenant_id"]) == str(task.tenant_id)
+            and str(claims["user_id"]) == str(task.user_id)
+        )
+        if task is None or not bound_identity:
+            return ApiErrorResponse.build(
+                ErrorCode.FORBIDDEN, "event identity does not match token or task", 403, request
             )
         received = ReceiveEvent(DjangoEventRepository()).execute(
             EventInput(

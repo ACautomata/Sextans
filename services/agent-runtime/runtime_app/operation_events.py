@@ -48,7 +48,7 @@ class HttpOperationEventPublisher:
         event = EventEnvelope(
             event_id=event_id,
             research_task_id=operation.session_id,
-            actor=EventActor(kind="mcp", id="properties"),
+            actor=EventActor(kind=operation.actor_kind, id=operation.actor_id),
             sequence=1,
             causal_id=operation.run_id,
             correlation_id=operation.correlation_id,
@@ -67,8 +67,11 @@ class HttpOperationEventPublisher:
             secret=self._secret,
             tenant_id=tenant_id,
             user_id=user_id,
+            session_id=str(operation.session_id),
             request_id=event_id,
             scope="research_task:event",
+            actor_kind=operation.actor_kind,
+            actor_id=operation.actor_id,
         )
         client = self._client or self._owned_client
         if client is None:

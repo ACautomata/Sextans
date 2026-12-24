@@ -36,6 +36,7 @@ from runtime_app.auth import InternalTokenVerifier
 from runtime_app.collaboration import TeammateRunCoordinator
 from runtime_app.config import Settings
 from runtime_app.context import ContextBudget
+from runtime_app.declaration_store import PostgresDeclarationReceiptStore
 from runtime_app.demo import DemoScript
 from runtime_app.events import RedisEventWriter
 from runtime_app.gate.idempotency import InMemoryIdempotencyStore
@@ -360,6 +361,8 @@ class RuntimeApplication:
     async def lifespan(self, app: FastAPI):
         LoggingSetup.configure_from_env("agent-runtime")
         provider = self._ensure_llm_provider()
+        pool: AsyncConnectionPool | None = None
+        archive_pool: AsyncConnectionPool | None = None
         try:
             await provider.validate_startup()
             conninfo = self._settings.conninfo("runtime_checkpoint")
@@ -375,14 +378,22 @@ class RuntimeApplication:
             await checkpointer.setup()
             operations = PostgresOperationStore(pool)
             await operations.setup()
+            declarations = PostgresDeclarationReceiptStore(pool)
+            await declarations.setup()
             from minio import Minio
 
             async with await psycopg.AsyncConnection.connect(
                 self._settings.conninfo("session"), autocommit=True
             ) as archive_connection:
                 await archive_connection.execute("SELECT 1 FROM raw_archive_record LIMIT 0")
+            archive_pool = AsyncConnectionPool(
+                conninfo=self._settings.conninfo("session"),
+                open=False,
+                kwargs={"autocommit": True, "prepare_threshold": 0},
+            )
+            await archive_pool.open()
             archive = PostgresArchiveRecorder(
-                pool,
+                archive_pool,
                 MinioArchiveObjectStore(
                     Minio(
                         self._settings.minio_endpoint,
@@ -445,9 +456,14 @@ class RuntimeApplication:
                 events=events,
                 context_budget=context_budget,
                 operations=operations,
+                declarations=declarations,
                 archive=archive,
             ).compile()
         except Exception:
+            if archive_pool is not None:
+                await archive_pool.close()
+            if pool is not None:
+                await pool.close()
             await self.aclose_llm()
             raise
         self._pool = pool
@@ -463,6 +479,7 @@ class RuntimeApplication:
             skills=skills,
             run_timeout_seconds=self._settings.run_timeout_seconds,
             operations=operations,
+            declarations=declarations,
             archive=archive,
         )
         self._teammates = TeammateRunCoordinator(self._orchestrator)
@@ -515,6 +532,7 @@ class RuntimeApplication:
             await self._runs.aclose()
             await events.close()
             await pool.close()
+            await archive_pool.close()
             self._pool = None
             self._events = None
             self._orchestrator = None

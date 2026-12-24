@@ -213,12 +213,16 @@ def test_authenticated_mcp_event_is_durably_received_and_deduplicated(client) ->
     from django.conf import settings
     from sextans_common import InternalToken
 
+    task = Session.objects.using("session").get(id=task_id)
     token = InternalToken.issue(
         secret=settings.INTERNAL_JWT_SECRET,
-        tenant_id="tenant",
-        user_id="mcp",
+        tenant_id=str(task.tenant_id),
+        user_id=str(task.user_id),
+        session_id=str(task_id),
         request_id="receipt",
         scope="research_task:event",
+        actor_kind="mcp",
+        actor_id="properties",
     )
     event = {
         "schema_version": "1.0",

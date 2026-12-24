@@ -298,3 +298,32 @@ describe("memory-index replay", () => {
     expect(state.memoryIndexes[0]).toMatchObject({ index_id: "i1", version: 2, summary: "第二版" });
   });
 });
+
+describe("MCP declaration suggestions", () => {
+  it("deduplicates replay and applies accepted and ignored agent decisions", () => {
+    const suggestionId = crypto.randomUUID();
+    const suggested = event("memory.index.suggested", {
+      event_id: `declaration:${suggestionId}:call-1`,
+      suggestion_id: suggestionId, state: "pending", reason: "保留原始依据",
+      tags: ["properties"], raw_record_refs: ["raw-tool-result"],
+      operation: { tool_name: "compute_properties", tool_call_id: "call-1" },
+    });
+    let state = applyStreamEvent(emptyStreamState, suggested);
+    state = applyStreamEvent(state, suggested);
+    expect(state.declarations).toHaveLength(1);
+    expect(state.declarations[0].state).toBe("pending");
+    expect(state.memoryIndexes).toHaveLength(0);
+
+    state = applyStreamEvent(state, event("memory.index.decided", {
+      event_id: `decision:${suggestionId}`, suggestion_id: suggestionId,
+      state: "accepted", operation: { tool_name: "memory_index_create" },
+    }));
+    expect(state.declarations[0].state).toBe("accepted");
+    state = applyStreamEvent(emptyStreamState, suggested);
+    state = applyStreamEvent(state, event("memory.index.decided", {
+      event_id: `decision:${suggestionId}`, suggestion_id: suggestionId,
+      state: "ignored", operation: { tool_name: "memory_index_ignore" },
+    }));
+    expect(state.declarations[0].state).toBe("ignored");
+  });
+});

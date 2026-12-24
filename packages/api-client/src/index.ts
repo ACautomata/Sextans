@@ -162,6 +162,9 @@ export type SSEEventType =
   | "memory.hot_note.updated"
   | "memory.index.created"
   | "memory.index.revised"
+  | "memory.index.suggested"
+  | "memory.index.decided"
+  | "mcp.declaration"
   | "operation.started"
   | "operation.waiting"
   | "operation.completed";

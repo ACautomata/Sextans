@@ -184,6 +184,9 @@ class EventConsumer:
             SSEEventType.OPERATION_STARTED,
             SSEEventType.OPERATION_WAITING,
             SSEEventType.OPERATION_COMPLETED,
+            SSEEventType.MEMORY_INDEX_SUGGESTED,
+            SSEEventType.MEMORY_INDEX_DECIDED,
+            SSEEventType.MCP_DECLARATION,
         }:
             self._task_events.handle(event)
             return
