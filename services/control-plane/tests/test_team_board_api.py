@@ -133,6 +133,38 @@ def test_two_parallel_tasks_release_their_dependent_only_after_completion() -> N
     assert released.json()["task"]["status"] == "ready"
     assert released.json()["task"]["version"] == 2
 
+    from adapter.db.collaboration_dispatch import DjangoTeammateDispatcher
+    from application.collaboration.dispatch import DispatchTeammateRuns
+
+    class Runtime:
+        def __init__(self):
+            self.requests = []
+
+        def start_teammate(self, request):
+            self.requests.append(request)
+            return request.run_id
+
+    from adapter.db.session.models import TaskEventOutbox, Teammate, TeamTask
+
+    for queued in TaskEventOutbox.objects.using("session").all():
+        if queued.payload.get("team_task_id") != dependent.json()["task"]["id"]:
+            queued.published_at = datetime.now(UTC)
+            queued.save(using="session", update_fields=["published_at"])
+    Teammate.objects.using("session").filter(actor_id=actor_one).update(status="completed")
+    TeamTask.objects.using("session").filter(id=independent_id).update(status="completed")
+    runtime = Runtime()
+    assert DispatchTeammateRuns(DjangoTeammateDispatcher(), runtime).execute() >= 1
+    summary_request = next(
+        request
+        for request in runtime.requests
+        if str(request.team_task_id) == dependent.json()["task"]["id"]
+    )
+    executing = main.get(
+        f"/internal/research-tasks/{task_id}/team-tasks/{summary_request.team_task_id}"
+    ).json()["task"]
+    assert executing["status"] == "executing"
+    assert executing["version"] == 3
+
 
 @pytest.mark.django_db(databases=["default", "session"])
 def test_unmet_dependencies_cannot_be_ready_and_users_cannot_be_assignees() -> None:

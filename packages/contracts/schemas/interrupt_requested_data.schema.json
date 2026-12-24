@@ -35,6 +35,20 @@
     }
   },
   "properties": {
+    "actor_id": {
+      "default": "main",
+      "title": "Actor Id",
+      "type": "string"
+    },
+    "actor_kind": {
+      "default": "main_assistant",
+      "enum": [
+        "main_assistant",
+        "teammate"
+      ],
+      "title": "Actor Kind",
+      "type": "string"
+    },
     "interrupt_id": {
       "title": "Interrupt Id",
       "type": "string"
@@ -50,9 +64,34 @@
       "title": "Run Id",
       "type": "string"
     },
+    "teammate_id": {
+      "anyOf": [
+        {
+          "format": "uuid",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Teammate Id"
+    },
     "tenant_id": {
       "title": "Tenant Id",
       "type": "string"
+    },
+    "user_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "User Id"
     }
   },
   "required": [

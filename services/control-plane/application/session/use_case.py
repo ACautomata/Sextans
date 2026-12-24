@@ -418,11 +418,13 @@ class ResumeInterrupt:
         runtime: AgentRuntimeGateway,
         audit: AuditSink | None = None,
         events: Any | None = None,
+        confirmations: Any | None = None,
     ) -> None:
         self._sessions = sessions
         self._runtime = runtime
         self._audit = audit
         self._events = events
+        self._confirmations = confirmations
         self._access = SessionAccessGuard(sessions, audit)
 
     def execute(
@@ -434,6 +436,8 @@ class ResumeInterrupt:
         args: dict | None,
         idempotency_key: str,
         request_id: str,
+        expected_version: int | None = None,
+        edits: dict[str, dict] | None = None,
     ) -> str:
         session = self._access.load(user, session_id)
         self._access.require_write(user, session)
@@ -444,21 +448,74 @@ class ResumeInterrupt:
             interrupt_action = InterruptAction(action)
         except ValueError as exc:
             raise InvalidSessionInput(f"unknown interrupt action: {action}") from exc
-        if interrupt_action == InterruptAction.EDIT and not isinstance(args, dict):
-            raise InvalidSessionInput("edit requires args")
+        if (
+            interrupt_action == InterruptAction.EDIT
+            and not isinstance(args, dict)
+            and edits is None
+        ):
+            raise InvalidSessionInput("edit requires args or edits")
         if args is not None and not isinstance(args, dict):
             raise InvalidSessionInput("args must be an object")
+        if edits is not None and (
+            not isinstance(edits, dict)
+            or any(
+                not isinstance(key, str) or not isinstance(value, dict)
+                for key, value in edits.items()
+            )
+        ):
+            raise InvalidSessionInput("edits must map tool call ids to objects")
+        response = InterruptResponse(action=interrupt_action, args=args, edits=edits)
         existing = self._sessions.find_resume(session.tenant_id, session.id, idempotency_key)
         if session.kind == "research_task" and self._events is not None:
             from application.events.model import EventInput
             from application.events.use_case import DispatchTaskEvents
+
+            binding: dict[str, Any] = {}
+            if self._confirmations is not None:
+                from application.session.confirmation import (
+                    ConfirmationDecision,
+                    ConfirmationRequest,
+                )
+
+                decision_request = ConfirmationRequest(
+                    user_id=user.id,
+                    expected_version=expected_version if expected_version is not None else 1,
+                    decision=ConfirmationDecision(
+                        action=interrupt_action.value,
+                        response=response.model_dump(mode="json"),
+                        idempotency_key=idempotency_key,
+                    ),
+                )
+                from application.session.confirmation import ConfirmationNotFound
+
+                try:
+                    confirmation, allocated_run_id, claimed = self._confirmations.decide(
+                        interrupt_id, decision_request, datetime.now(UTC)
+                    )
+                except ConfirmationNotFound:
+                    self._confirmations = None
+                else:
+                    if (
+                        confirmation.session_id != session.id
+                        or confirmation.tenant_id != user.tenant_id
+                    ):
+                        raise InterruptNotPending(interrupt_id)
+                    if not isinstance(claimed, bool):
+                        result = DispatchTaskEvents(self._events, self._runtime).deliver(
+                            allocated_run_id, claimed
+                        )
+                        return result.run_id or allocated_run_id
+                    if claimed:
+                        result = DispatchTaskEvents(self._events, self._runtime).execute(
+                            session.id, allocated_run_id
+                        )
+                        return result.run_id or allocated_run_id
 
             event_type = (
                 "interrupt.rejected"
                 if interrupt_action == InterruptAction.REJECT
                 else "interrupt.confirmed"
             )
-            response = InterruptResponse(action=interrupt_action, args=args)
             receipt = self._events.accept_interrupt(
                 self._sessions,
                 event=EventInput(
@@ -473,6 +530,7 @@ class ResumeInterrupt:
                         "interrupt_id": interrupt_id,
                         "idempotency_key": idempotency_key,
                         "response": response.model_dump(mode="json"),
+                        **binding,
                     },
                 ),
                 tenant_id=session.tenant_id,
@@ -481,6 +539,10 @@ class ResumeInterrupt:
                 idempotency_key=idempotency_key,
                 now=datetime.now(UTC),
             )
+            if self._confirmations is not None:
+                return DispatchTaskEvents(self._events, self._runtime).execute(
+                    session.id, allocated_run_id
+                ).run_id or allocated_run_id
             if self._audit is not None and existing is None:
                 self._audit.record(
                     tenant_id=user.tenant_id,
@@ -496,9 +558,9 @@ class ResumeInterrupt:
                     detail={"interrupt_id": interrupt_id, "action": interrupt_action.value},
                 )
             result = DispatchTaskEvents(self._events, self._runtime).execute(
-                session.id, receipt.run_id
+                session.id, allocated_run_id if binding else receipt.run_id
             )
-            return result.run_id or receipt.run_id
+            return result.run_id or (allocated_run_id if binding else receipt.run_id)
         existing = self._sessions.find_resume(session.tenant_id, session.id, idempotency_key)
         if existing is not None:
             return existing.run_id

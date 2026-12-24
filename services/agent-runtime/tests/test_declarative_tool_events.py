@@ -728,6 +728,7 @@ async def test_recovered_terminal_result_uses_declaration_converter() -> None:
     from runtime_app.operations import InMemoryOperationStore, Operation
 
     task_id = uuid4()
+    input_id = uuid4()
     suggestion_id = uuid4()
     envelope = ToolResultEnvelope.wrap(
         {"ok": True, "answer": 42},
@@ -744,6 +745,7 @@ async def test_recovered_terminal_result_uses_declaration_converter() -> None:
             idempotency_key="recovered-call",
             status="completed",
             output=envelope,
+            work_id=str(input_id),
         )
     )
     tool = RecordingTool({"ok": True, "pending": True, "operation_id": "recovered-operation"})
@@ -754,9 +756,7 @@ async def test_recovered_terminal_result_uses_declaration_converter() -> None:
             turns=[
                 AIMessage(
                     content="",
-                    tool_calls=[
-                        {"name": "compute_properties", "args": {}, "id": "recovered-call"}
-                    ],
+                    tool_calls=[{"name": "compute_properties", "args": {}, "id": "recovered-call"}],
                 ),
                 AIMessage(content="恢复声明"),
             ]
@@ -775,7 +775,7 @@ async def test_recovered_terminal_result_uses_declaration_converter() -> None:
         tenant_id=uuid4(),
         user_id=uuid4(),
         session_kind="research_task",
-        message=RuntimeMessage(id=uuid4(), seq=1, content=[{"type": "text", "text": "恢复"}]),
+        message=RuntimeMessage(id=input_id, seq=1, content=[{"type": "text", "text": "恢复"}]),
         request_id="recovered-request",
         active_skills=["molecule_screening"],
     )

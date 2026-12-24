@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { InterruptAction } from "@sextans/api-client";
-import type { PendingInterrupt } from "../stream";
+import type { ConfirmationResolution, PendingInterrupt } from "../stream";
 import { toolLabel } from "../toolNames";
 
 export function ConfirmCard({
@@ -9,23 +9,33 @@ export function ConfirmCard({
   busy = false,
 }: {
   interrupt: PendingInterrupt;
-  onResolve: (action: InterruptAction, args?: Record<string, unknown>) => void;
+  onResolve: (action: InterruptAction, options?: ConfirmationResolution) => void;
   busy?: boolean;
 }) {
   const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState(() =>
-    JSON.stringify(interrupt.reviews[0]?.input ?? {}, null, 2),
+  const [drafts, setDrafts] = useState<Record<string, string>>(() =>
+    Object.fromEntries(
+      interrupt.reviews.map((item) => [item.tool_call_id, JSON.stringify(item.input ?? {}, null, 2)]),
+    ),
   );
   const [editError, setEditError] = useState<string | null>(null);
+  const multiple = interrupt.reviews.length > 1;
 
   function submitEdit() {
     try {
-      const parsed = JSON.parse(draft) as unknown;
-      if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-        throw new Error("args must be an object");
-      }
+      const parsed = Object.fromEntries(
+        interrupt.reviews.map((item) => {
+          const value = JSON.parse(drafts[item.tool_call_id] ?? "{}") as unknown;
+          if (value === null || typeof value !== "object" || Array.isArray(value)) {
+            throw new Error("args must be an object");
+          }
+          return [item.tool_call_id, value as Record<string, unknown>];
+        }),
+      );
       setEditError(null);
-      onResolve("edit", parsed as Record<string, unknown>);
+      onResolve("edit", multiple
+        ? { edits: parsed, expectedVersion: interrupt.version ?? 1 }
+        : { args: parsed[interrupt.reviews[0].tool_call_id], expectedVersion: interrupt.version ?? 1 });
     } catch {
       setEditError("参数格式有误，请检查后重试");
     }
@@ -34,25 +44,30 @@ export function ConfirmCard({
   return (
     <section className="confirm-card">
       <div className="confirm-title">自动审核 · 需您确认</div>
-      <div className="confirm-detail">以下查询需要您确认后才会执行</div>
+      <div className="confirm-detail">
+        {interrupt.actorKind === "teammate" ? `协作者 ${interrupt.actorId} · ` : ""}
+        以下查询需要您确认后才会执行
+      </div>
       {interrupt.reviews.map((item) => (
         <div key={item.tool_call_id} className="confirm-item">
           <div className="confirm-tool">{toolLabel(item.tool_name)}</div>
           <p>{item.reason}</p>
           {!editing && <pre>{JSON.stringify(item.input, null, 2)}</pre>}
+          {editing && (
+            <label className="confirm-editor">
+              {multiple ? `${item.tool_call_id} 查询参数` : "查询参数"}
+              <textarea
+                aria-label={multiple ? `${item.tool_call_id} 查询参数` : "查询参数"}
+                value={drafts[item.tool_call_id]}
+                rows={6}
+                onChange={(event) => setDrafts((current) => ({
+                  ...current, [item.tool_call_id]: event.target.value,
+                }))}
+              />
+            </label>
+          )}
         </div>
       ))}
-      {editing && (
-        <label className="confirm-editor">
-          查询参数
-          <textarea
-            aria-label="查询参数"
-            value={draft}
-            rows={6}
-            onChange={(event) => setDraft(event.target.value)}
-          />
-        </label>
-      )}
       {editError && <p className="error">{editError}</p>}
       <div className="confirm-actions">
         {editing ? (
@@ -60,34 +75,19 @@ export function ConfirmCard({
             <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={submitEdit}>
               提交修改
             </button>
-            <button
-              type="button"
-              className="btn btn-sm"
-              disabled={busy}
-              onClick={() => {
-                setEditing(false);
-                setEditError(null);
-              }}
-            >
-              取消编辑
-            </button>
+            <button type="button" className="btn btn-sm" disabled={busy} onClick={() => {
+              setEditing(false);
+              setEditError(null);
+            }}>取消编辑</button>
           </>
         ) : (
           <>
-            <button
-              type="button"
-              className="btn btn-primary btn-sm"
-              disabled={busy}
-              onClick={() => onResolve("confirm")}
-            >
-              确认
-            </button>
-            <button type="button" className="btn btn-sm" disabled={busy} onClick={() => setEditing(true)}>
-              编辑参数
-            </button>
-            <button type="button" className="btn btn-sm" disabled={busy} onClick={() => onResolve("reject")}>
-              拒绝
-            </button>
+            <button type="button" className="btn btn-primary btn-sm" disabled={busy}
+              onClick={() => onResolve("confirm", { expectedVersion: interrupt.version ?? 1 })}>确认</button>
+            <button type="button" className="btn btn-sm" disabled={busy}
+              onClick={() => setEditing(true)}>编辑参数</button>
+            <button type="button" className="btn btn-sm" disabled={busy}
+              onClick={() => onResolve("reject", { expectedVersion: interrupt.version ?? 1 })}>拒绝</button>
           </>
         )}
       </div>

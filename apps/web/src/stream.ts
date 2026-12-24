@@ -39,6 +39,15 @@ export interface PendingInterrupt {
   interruptId: string;
   runId: string;
   reviews: PendingReviewItem[];
+  actorKind: "main_assistant" | "teammate";
+  actorId: string;
+  version?: number;
+}
+
+export interface ConfirmationResolution {
+  args?: Record<string, unknown>;
+  edits?: Record<string, Record<string, unknown>>;
+  expectedVersion?: number;
 }
 
 export interface ResolvedInterrupt {
@@ -65,6 +74,7 @@ export interface StreamState {
   error: string | null;
   reviews: ReviewRecord[];
   pendingInterrupt: PendingInterrupt | null;
+  pendingInterrupts: PendingInterrupt[];
   lastResolvedInterrupt: ResolvedInterrupt | null;
   runState: RunState;
   hotNote: HotNote | null;
@@ -82,6 +92,7 @@ export const emptyStreamState: StreamState = {
   error: null,
   reviews: [],
   pendingInterrupt: null,
+  pendingInterrupts: [],
   lastResolvedInterrupt: null,
   runState: "idle",
   hotNote: null,
@@ -161,14 +172,23 @@ function applyToolCallCompleted(state: StreamState, data: ToolCallCompletedData)
 }
 
 function applyInterruptRequested(state: StreamState, data: InterruptRequestedData): StreamState {
+  const interrupt: PendingInterrupt = {
+    interruptId: data.interrupt_id,
+    runId: data.run_id,
+    reviews: data.reviews ?? [],
+    actorKind: data.actor_kind ?? "main_assistant",
+    actorId: data.actor_id ?? "main",
+    version: 1,
+  };
+  const pendingInterrupts = [
+    ...state.pendingInterrupts.filter((item) => item.interruptId !== interrupt.interruptId),
+    interrupt,
+  ];
   return {
     ...state,
     runState: "interrupted",
-    pendingInterrupt: {
-      interruptId: data.interrupt_id,
-      runId: data.run_id,
-      reviews: data.reviews ?? [],
-    },
+    pendingInterrupt: pendingInterrupts[0] ?? null,
+    pendingInterrupts,
   };
 }
 
@@ -180,13 +200,15 @@ function applyInterruptResolved(state: StreamState, data: InterruptResolvedData)
       status: decision.decision === "deny" ? "error" : "reviewed",
     });
   }
-  const pendingInterrupt =
-    state.pendingInterrupt?.interruptId === data.interrupt_id ? null : state.pendingInterrupt;
+  const pendingInterrupts = state.pendingInterrupts.filter(
+    (item) => item.interruptId !== data.interrupt_id,
+  );
   return {
     ...state,
     reviews,
-    pendingInterrupt,
-    runState: "running",
+    pendingInterrupt: pendingInterrupts[0] ?? null,
+    pendingInterrupts,
+    runState: pendingInterrupts.length > 0 ? "interrupted" : "running",
     lastResolvedInterrupt: { interruptId: data.interrupt_id, action: data.action },
   };
 }
@@ -366,12 +388,15 @@ export function applyStreamEvent(state: StreamState, event: SSEEvent): StreamSta
       return {
         ...state, reviews: upsertReview(state.reviews, next), waitingOperationIds,
         processedOperationIds: [...(state.processedOperationIds ?? []), operationId],
-        runState: state.pendingInterrupt ? "interrupted" : "running",
+        runState: state.pendingInterrupts.length > 0 ? "interrupted" : "running",
       };
     }
     case "session.status":
       return applySessionStatus(state, event.data);
     case "run.completed":
+      if (event.data.actor_kind === "teammate") {
+        return { ...state, runState: state.pendingInterrupts.length > 0 ? "interrupted" : state.runState };
+      }
       return { ...state, runState: event.data.status === "waiting" ? "waiting" : "idle" };
     case "review.decided":
       return applyReviewDecided(state, event.data as unknown as ReviewDecisionData);

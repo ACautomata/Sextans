@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from uuid import UUID
+
 from sextans_contracts import (
     RuntimeMessage,
     RuntimeRunRequest,
@@ -58,5 +60,24 @@ class TeammateRunCoordinator:
     def __init__(self, orchestrator) -> None:
         self._orchestrator = orchestrator
 
+    @property
+    def runner(self):
+        """The independent actor's checkpoint and resume boundary."""
+        return self._orchestrator
+
     async def execute(self, request: TeammateRunRequest) -> None:
         await self._orchestrator.run(TeammateRunRequestFactory.runtime(request), request.run_id)
+
+
+class ActorCheckpointGateway:
+    """Select the durable execution thread that owns an asynchronous operation."""
+
+    def __init__(self, application) -> None:
+        self._application = application
+
+    async def checkpoint_for(self, session_id: UUID, execution_id: str | None = None) -> object:
+        if execution_id is not None:
+            teammates = self._application._teammates
+            if teammates is not None:
+                return await teammates.runner.checkpoint_for(session_id, execution_id)
+        return await self._application._orchestrator.checkpoint_for(session_id)

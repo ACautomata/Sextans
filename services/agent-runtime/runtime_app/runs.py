@@ -153,12 +153,15 @@ class RunRegistry:
         self,
         max_concurrent_runs: int = 8,
         inflight: InflightRunStore | None = None,
+        retain_cancellations: bool = False,
     ) -> None:
         self.tasks: set[asyncio.Task[None]] = set()
         self._active: dict[str, tuple[str, asyncio.Task[None]]] = {}
         self._max_concurrent_runs = max_concurrent_runs
         self._inflight = inflight
         self._reserved: int = 0
+        self._cancelled: set[str] = set()
+        self._retain_cancellations = retain_cancellations
 
     def active_count(self) -> int:
         return self._reserved + sum(1 for _run_id, task in self._active.values() if not task.done())
@@ -173,14 +176,16 @@ class RunRegistry:
         run_id: str,
         coro_factory: Callable[[], Coroutine[Any, Any, None]],
         tenant_id: str = "",
-    ) -> asyncio.Task[None]:
+    ) -> asyncio.Task[None] | None:
+        if session_id in self._cancelled:
+            return None
         self.ensure_capacity()
         self._reserved += 1
         try:
             if self.active_run_id(session_id) is not None:
                 raise RunBusy(f"session {session_id} already has an active run")
             await self._record_inflight(session_id, run_id, tenant_id)
-            task = asyncio.create_task(self._tracked(session_id, run_id, coro_factory()))
+            task = asyncio.create_task(self._tracked(session_id, run_id, coro_factory))
             self.tasks.add(task)
             self._active[session_id] = (run_id, task)
             task.add_done_callback(lambda finished: self._forget(session_id, run_id, finished))
@@ -201,10 +206,10 @@ class RunRegistry:
         self,
         session_id: str,
         run_id: str,
-        coro: Coroutine[Any, Any, None],
+        coro_factory: Callable[[], Coroutine[Any, Any, None]],
     ) -> None:
         try:
-            await coro
+            await coro_factory()
         finally:
             inflight = self._inflight
             if inflight is not None:
@@ -219,6 +224,9 @@ class RunRegistry:
         if active is not None and active[0] == run_id:
             self._active.pop(session_id, None)
 
+    def is_cancelled(self, session_id: str) -> bool:
+        return session_id in self._cancelled
+
     def active_run_id(self, session_id: str) -> str | None:
         active = self._active.get(session_id)
         if active is None or active[1].done():
@@ -228,12 +236,14 @@ class RunRegistry:
     async def cancel(self, session_id: str, run_id: str | None = None) -> bool:
         active = self._active.get(session_id)
         if active is None:
-            return False
+            if self._retain_cancellations:
+                self._cancelled.add(session_id)
+            return self._retain_cancellations
         active_run_id, task = active
-        if task.done():
+        if task.done() or (run_id is not None and active_run_id != run_id):
             return False
-        if run_id is not None and active_run_id != run_id:
-            return False
+        if self._retain_cancellations:
+            self._cancelled.add(session_id)
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
         return True

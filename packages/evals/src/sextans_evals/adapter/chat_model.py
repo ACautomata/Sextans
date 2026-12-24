@@ -142,7 +142,7 @@ class EvalChatModel(BaseChatModel):
             converted.insert(0, ChatMessage(role="system", content=protocol.lstrip()))
         return converted
 
-    def _parse_reply(self, raw: str) -> AIMessage:
+    def _parse_reply(self, raw: str, *, first_call_index: int = 1) -> AIMessage:
         stripped = raw.strip()
         fenced = FENCED_JSON_PATTERN.search(stripped)
         candidate = fenced.group(1).strip() if fenced else stripped
@@ -167,7 +167,7 @@ class EvalChatModel(BaseChatModel):
                     {
                         "name": item["name"],
                         "args": args if isinstance(args, dict) else {},
-                        "id": f"call-{index + 1}",
+                        "id": f"call-{first_call_index + index}",
                     }
                 )
             content = data.get("content")
@@ -201,7 +201,15 @@ class EvalChatModel(BaseChatModel):
         message = (
             AIMessage(content=response.content)
             if passthrough
-            else self._parse_reply(response.content)
+            else self._parse_reply(
+                response.content,
+                first_call_index=1
+                + sum(
+                    len(message.tool_calls)
+                    for message in messages
+                    if isinstance(message, AIMessage)
+                ),
+            )
         )
         return ChatResult(generations=[ChatGeneration(message=message)])
 

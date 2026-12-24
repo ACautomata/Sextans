@@ -37,6 +37,9 @@ class TeammateMailbox:
                 .first()
             )
             if task is not None:
+                from adapter.db.board_repository import DjangoTeamBoardRepository
+
+                DjangoTeamBoardRepository().dispatching(task, request.request_id)
                 dispatch_task_id = str(task.id)
                 task_id = dispatch_task_id
         if task_id is not None:
@@ -58,7 +61,7 @@ class TeammateMailbox:
             )
             if task is None:
                 return None
-        if task is not None and not messages and row.status != "executing":
+        if task is not None and dispatch_task_id is not None and task.status == "ready":
             from adapter.db.board_repository import DjangoTeamBoardRepository
 
             DjangoTeamBoardRepository().dispatching(task, request.request_id)

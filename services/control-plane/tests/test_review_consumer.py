@@ -85,6 +85,17 @@ class FakeToolCalls:
         self.calls.append(("completed", kwargs))
 
 
+class FakeConfirmations:
+    def __init__(self) -> None:
+        self.events = []
+
+    def record_requested(self, event) -> None:
+        self.events.append(event)
+
+    def record_resolved(self, event) -> None:
+        self.events.append(event)
+
+
 class FakeAudit:
     def __init__(self) -> None:
         self.entries: list[Any] = []
@@ -115,6 +126,7 @@ def make_consumer() -> tuple[EventConsumer, FakeRedis, FakeRecord, FakeToolCalls
         audit=audit,
         tool_calls=tool_calls,
         claim_idle_ms=0,
+        confirmations=FakeConfirmations(),
     )
     return consumer, redis, record, tool_calls, audit
 

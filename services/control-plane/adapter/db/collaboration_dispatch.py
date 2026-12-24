@@ -6,7 +6,13 @@ from django.db import transaction
 from sextans_common import Uuid7
 from sextans_contracts import TeammateBudget, TeammateCancelRequest, TeammateRunRequest
 
-from adapter.db.session.models import Session, TaskEventOutbox, Teammate, TeamMessage
+from adapter.db.session.models import (
+    ReviewConfirmation,
+    Session,
+    TaskEventOutbox,
+    Teammate,
+    TeamMessage,
+)
 from adapter.db.teammate_mailbox import TeammateMailbox
 
 
@@ -46,6 +52,17 @@ class DjangoTeammateDispatcher:
             if row.status in {"failed", "cancelled"}:
                 outbox.published_at = datetime.now(UTC)
                 outbox.save(using="session", update_fields=["published_at"])
+                return None
+            if row.status == "waiting" and (
+                ReviewConfirmation.objects.using("session")
+                .filter(
+                    session_id=row.task_id,
+                    actor_id=row.actor_id,
+                    run_id=row.run_id,
+                    status="pending",
+                )
+                .exists()
+            ):
                 return None
             request = TeammateMailbox.bind(
                 row, outbox, TeammateRunRequestFactory.from_row(row, outbox)

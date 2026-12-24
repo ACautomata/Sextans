@@ -1,7 +1,9 @@
 from __future__ import annotations
 
-from uuid import uuid4
+from dataclasses import replace
+from uuid import UUID, uuid4
 
+import pytest
 from langchain_core.messages import AIMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from runtime_app.graph import ReActGraph
@@ -96,17 +98,20 @@ async def test_async_tool_persists_wait_ends_turn_and_completion_resumes() -> No
 
 
 async def test_repeated_async_tool_call_recovers_result_without_reinvocation() -> None:
+    session_id = uuid4()
+    input_id = uuid4()
     store = InMemoryOperationStore()
     await store.start(
         Operation(
             operation_id="operation-9",
-            session_id=uuid4(),
+            session_id=session_id,
             tool_call_id="call-9",
             tool_name="compute_properties",
             correlation_id="call-9",
             idempotency_key="call-9",
             status="completed",
             output={"ok": True, "answer": "saved"},
+            work_id=str(input_id),
         )
     )
 
@@ -134,11 +139,11 @@ async def test_repeated_async_tool_call_recovers_result_without_reinvocation() -
         ]
     )
     request = RuntimeRunRequest(
-        session_id=uuid4(),
+        session_id=session_id,
         tenant_id=uuid4(),
         user_id=uuid4(),
         session_kind="research_task",
-        message=RuntimeMessage(id=uuid4(), seq=1, content=[{"type": "text", "text": "继续"}]),
+        message=RuntimeMessage(id=input_id, seq=1, content=[{"type": "text", "text": "继续"}]),
         request_id="request-2",
         active_skills=["molecule_screening"],
     )
@@ -252,6 +257,93 @@ async def test_postgres_operation_store_dedupes_start_and_completion() -> None:
             await connection.execute(f'DROP SCHEMA "{schema}" CASCADE')
 
 
+async def test_postgres_operation_setup_upgrades_legacy_schema_concurrently() -> None:
+    import os
+    from uuid import uuid4
+
+    import psycopg
+    from psycopg.conninfo import make_conninfo
+    from psycopg.rows import dict_row
+    from psycopg_pool import AsyncConnectionPool
+    from runtime_app.postgres_operations import PostgresOperationStore
+
+    host = os.environ.get("POSTGRES_HOST", "localhost")
+    port = os.environ.get("POSTGRES_PORT", "5432")
+    database = os.environ.get("POSTGRES_DB", "sextans")
+    user = os.environ.get("POSTGRES_USER", "postgres")
+    password = os.environ.get("POSTGRES_PASSWORD", "postgres")
+    conninfo = f"host={host} port={port} dbname={database} user={user} password={password}"
+    schema = f"operation_upgrade_{uuid4().hex}"
+    async with await psycopg.AsyncConnection.connect(conninfo, autocommit=True) as connection:
+        await connection.execute(f'CREATE SCHEMA "{schema}"')
+        await connection.execute(f'''
+            CREATE TABLE "{schema}".mcp_operation (
+                operation_id TEXT PRIMARY KEY,
+                session_id UUID NOT NULL,
+                tool_call_id TEXT NOT NULL UNIQUE,
+                tool_name TEXT NOT NULL,
+                correlation_id TEXT NOT NULL,
+                idempotency_key TEXT NOT NULL UNIQUE,
+                status TEXT NOT NULL,
+                output JSONB,
+                error JSONB,
+                run_id TEXT NOT NULL,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+            )
+        ''')
+    pool = AsyncConnectionPool(
+        conninfo=make_conninfo(conninfo, options=f"-c search_path={schema}"),
+        open=False,
+        kwargs={"autocommit": True, "row_factory": dict_row},
+    )
+    await pool.open()
+    try:
+        await __import__("asyncio").gather(
+            PostgresOperationStore(pool).setup(), PostgresOperationStore(pool).setup()
+        )
+        actor_a = Operation(
+            operation_id="upgraded-a",
+            session_id=uuid4(),
+            tool_call_id="shared-after-upgrade",
+            tool_name="search_compounds",
+            correlation_id="shared-after-upgrade",
+            idempotency_key="shared-after-upgrade",
+            status="completed",
+            output={"actor": "a"},
+            run_id="run-a",
+            actor_kind="teammate",
+            actor_id="teammate:a",
+        )
+        actor_b = replace(
+            actor_a,
+            operation_id="upgraded-b",
+            actor_id="teammate:b",
+            output={"actor": "b"},
+            run_id="run-b",
+        )
+        store = PostgresOperationStore(pool)
+        assert (await store.start(actor_a)).actor_id == "teammate:a"
+        assert (await store.start(actor_b)).actor_id == "teammate:b"
+        async with pool.connection() as connection:
+            constraints = await (
+                await connection.execute("""
+                    SELECT pg_get_constraintdef(oid) AS definition
+                    FROM pg_constraint WHERE conrelid = 'mcp_operation'::regclass
+                      AND contype = 'u'
+                """)
+            ).fetchall()
+        assert not [
+            row["definition"]
+            for row in constraints
+            if row["definition"] in {"UNIQUE (tool_call_id)", "UNIQUE (idempotency_key)"}
+        ]
+    finally:
+        await pool.close()
+        async with await psycopg.AsyncConnection.connect(conninfo, autocommit=True) as connection:
+            await connection.execute(f'DROP SCHEMA "{schema}" CASCADE')
+
+
 async def test_http_operation_event_publisher_sends_authenticated_unified_envelope() -> None:
     from uuid import uuid4
 
@@ -353,6 +445,41 @@ async def test_unrelated_completion_cannot_clear_another_operations_wait() -> No
     assert [item["operation_id"] for item in snapshot.values["pending_waits"]] == ["operation-1"]
 
 
+async def test_new_user_message_is_not_swallowed_by_an_unmatched_wakeup() -> None:
+    request = RuntimeRunRequest(
+        session_id=uuid4(),
+        tenant_id=uuid4(),
+        user_id=uuid4(),
+        session_kind="research_task",
+        message=RuntimeMessage(id=uuid4(), seq=2, content=[{"type": "text", "text": "继续处理"}]),
+        request_id="request-followup",
+        wakeups=[
+            OperationWakeup(
+                event_id="stale-teammate-event",
+                operation_id="completed-teammate-operation",
+                tool_call_id="create-teammate",
+                tool_name="create_teammate",
+                correlation_id="create-teammate",
+                status="completed",
+                output={"teammate": {"status": "completed"}},
+            )
+        ],
+    )
+    events = RecordingEvents()
+    graph = ReActGraph(
+        ScriptedToolModel(turns=[AIMessage(content="主助手收到新消息")]),
+        tools={},
+        checkpointer=InMemorySaver(),
+        events=events,
+    ).compile()
+    orchestrator = RunOrchestrator(graph, events)
+
+    await orchestrator.wake(request, "run-followup")
+
+    completed = next(data for kind, data in events.events if kind == SSEEventType.MESSAGE_COMPLETED)
+    assert completed["content"][0]["text"] == "主助手收到新消息"
+
+
 async def test_terminal_operation_recovery_replays_until_control_plane_receives_it() -> None:
     from runtime_app.main import RuntimeApplication
 
@@ -441,6 +568,88 @@ async def test_terminal_operation_recovery_replays_until_control_plane_receives_
     assert successful_publisher.events[-1]["event_id"] == "completion:recovery-operation"
 
 
+async def test_terminal_operation_recovery_uses_the_waiting_teammate_checkpoint() -> None:
+    from runtime_app.main import RuntimeApplication
+    from runtime_app.operation_events import DurableOperationDelivery
+
+    app = RuntimeApplication.__new__(RuntimeApplication)
+    session_id = uuid4()
+    actor_id = f"teammate:{uuid4()}"
+    operation = Operation(
+        operation_id="teammate-recovery-operation",
+        session_id=session_id,
+        tool_call_id="teammate-recovery-call",
+        tool_name="compute_properties",
+        correlation_id="teammate-recovery-call",
+        idempotency_key="teammate-recovery-call",
+        status="completed",
+        output={"ok": True, "answer": 42},
+        run_id="teammate-run",
+        actor_kind="teammate",
+        actor_id=actor_id,
+        work_id="team-task",
+    )
+
+    class Operations:
+        delivered = False
+
+        async def terminal_operations(self):
+            return [operation]
+
+        async def get_async(self, operation_id):
+            return operation
+
+        async def claim_delivery(self, operation_id, receipt_id):
+            return not self.delivered
+
+        async def mark_delivery(self, receipt_id, event_id):
+            self.delivered = True
+
+        async def release_delivery(self, receipt_id):
+            raise AssertionError("successful delivery must not be released")
+
+    class Orchestrator:
+        def __init__(self, waiting):
+            self.waiting = waiting
+            self.requests = []
+
+        async def checkpoint_for(self, requested_session, execution_id=None):
+            self.requests.append(execution_id)
+            return type(
+                "Snapshot",
+                (),
+                {
+                    "values": {
+                        "pending_waits": (
+                            [{"operation_id": operation.operation_id}] if self.waiting else []
+                        ),
+                        "tenant_id": str(uuid4()),
+                        "user_id": str(uuid4()),
+                    }
+                },
+            )()
+
+    class Publisher:
+        def __init__(self):
+            self.events = []
+
+        async def publish(self, saved, **kwargs):
+            assert saved.actor_id == actor_id
+            self.events.append(kwargs)
+
+    main = Orchestrator(waiting=False)
+    teammate = Orchestrator(waiting=True)
+    app._operations = Operations()
+    app._orchestrator = main
+    app._teammates = type("Teammates", (), {"runner": teammate})()
+    app._operation_publisher = Publisher()
+    app._operation_delivery = DurableOperationDelivery(app._operations, app._operation_publisher)
+
+    assert await app.recover_waiting_operations() == 1
+    assert main.requests == []
+    assert teammate.requests == [actor_id]
+
+
 async def test_fast_terminal_delivery_survives_later_pending_registration() -> None:
     from runtime_app.operation_events import DurableOperationDelivery
 
@@ -478,3 +687,536 @@ async def test_fast_terminal_delivery_survives_later_pending_registration() -> N
     assert accepted.status == "completed"
     assert accepted.output == {"ok": True, "answer": 42}
     assert publisher.operations[0].output == {"ok": True, "answer": 42}
+
+
+async def test_post_success_persistence_failure_recovers_original_mcp_result() -> None:
+    store = InMemoryOperationStore()
+    calls = 0
+
+    class PersistingTool:
+        async def invoke(self, args, context):
+            nonlocal calls
+            calls += 1
+            self.payloads = getattr(self, "payloads", [])
+            self.payloads.append(args)
+            return {"ok": True, "operation_id": "external-42", "value": args["query"]}
+
+    tool = PersistingTool()
+    model = ScriptedToolModel(
+        turns=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"name": "search_compounds", "args": {"query": "target"}, "id": "call-persist"}
+                ],
+            ),
+            AIMessage(content="完成"),
+        ]
+    )
+    request = RuntimeRunRequest(
+        session_id=uuid4(),
+        tenant_id=uuid4(),
+        user_id=uuid4(),
+        session_kind="research_task",
+        message=RuntimeMessage(id=uuid4(), seq=1, content=[{"type": "text", "text": "执行"}]),
+        request_id="request-persist",
+        active_skills=["molecule_screening"],
+    )
+
+    class FailingArchive:
+        def __init__(self):
+            self.tool_result_seen = False
+            self.tool_call_seen = False
+
+        async def append(self, draft, *args, **kwargs):
+            from runtime_app.archive.model import ArchiveAppendResult, ArchiveUnavailable
+
+            if draft.kind == "tool.call":
+                self.tool_call_seen = True
+            if draft.kind == "tool.result" and self.tool_call_seen:
+                self.tool_result_seen = True
+                raise ArchiveUnavailable("injected response persistence failure")
+            return ArchiveAppendResult(record_id=draft.id, sequence=1, sha256=draft.sha256)
+
+    writer = RecordingEvents()
+    graph = ReActGraph(
+        model,
+        tools={"search_compounds": tool},
+        checkpointer=InMemorySaver(),
+        events=writer,
+        operations=store,
+        archive=FailingArchive(),
+    ).compile()
+    await RunOrchestrator(graph, writer, operations=store).run(request, "run-persist")
+
+    assert calls == 1
+    saved = store.get_by_tool_call("call-persist")
+    assert saved is not None and saved.status == "completed"
+    assert saved.output["operation_id"] == "external-42"
+
+    recovered_model = ScriptedToolModel(
+        turns=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"name": "search_compounds", "args": {"query": "target"}, "id": "call-persist"}
+                ],
+            ),
+            AIMessage(content="完成"),
+        ]
+    )
+    recovered_graph = ReActGraph(
+        recovered_model,
+        tools={"search_compounds": tool},
+        checkpointer=InMemorySaver(),
+        events=writer,
+        operations=store,
+    ).compile()
+    await RunOrchestrator(recovered_graph, writer, operations=store).run(
+        request, "run-persist-retry"
+    )
+
+    assert calls == 1
+    completed = [data for kind, data in writer.events if kind == SSEEventType.TOOL_CALL_COMPLETED]
+    assert completed[-1]["output"]["value"] == "target"
+
+
+async def test_uncertain_tool_start_is_not_blindly_replayed() -> None:
+    session_id = uuid4()
+    input_id = uuid4()
+    store = InMemoryOperationStore()
+    await store.start(
+        Operation(
+            operation_id="tool:unknown-call",
+            session_id=session_id,
+            tool_call_id="unknown-call",
+            tool_name="search_compounds",
+            correlation_id="unknown-call",
+            idempotency_key="unknown-call",
+            status="indeterminate",
+            error={"code": "OUTCOME_UNKNOWN", "message": "是否开始未知", "retryable": False},
+            work_id=str(input_id),
+        )
+    )
+    calls = 0
+
+    def dangerous(args):
+        nonlocal calls
+        calls += 1
+        return {"ok": True}
+
+    model = ScriptedToolModel(
+        turns=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"name": "search_compounds", "args": {"query": "target"}, "id": "unknown-call"}
+                ],
+            ),
+            AIMessage(content="请先查询原操作结果"),
+        ]
+    )
+    request = RuntimeRunRequest(
+        session_id=session_id,
+        tenant_id=uuid4(),
+        user_id=uuid4(),
+        session_kind="research_task",
+        message=RuntimeMessage(id=input_id, seq=1, content=[{"type": "text", "text": "恢复"}]),
+        request_id="request-unknown",
+        active_skills=["molecule_screening"],
+    )
+    writer = RecordingEvents()
+    graph = ReActGraph(
+        model,
+        tools={"search_compounds": dangerous},
+        checkpointer=InMemorySaver(),
+        events=writer,
+        operations=store,
+    ).compile()
+    await RunOrchestrator(graph, writer, operations=store).run(request, "run-unknown")
+    assert calls == 0
+    completed = next(
+        data for kind, data in writer.events if kind == SSEEventType.TOOL_CALL_COMPLETED
+    )
+    assert completed["status"] == "error"
+    assert completed["error"]["code"] == "OUTCOME_UNKNOWN"
+
+
+async def test_resume_receipt_survives_orchestrator_restart() -> None:
+    from runtime_app.gate.idempotency import ResumeReceipt
+    from runtime_app.gate.postgres_idempotency import OperationResumeReceiptStore
+
+    operations = InMemoryOperationStore()
+    store = OperationResumeReceiptStore(operations)
+    session_id = str(uuid4())
+    receipt = ResumeReceipt(run_id="resume-original", interrupt_id="gate-original")
+    assert await store.put_if_absent(session_id, "same-key", receipt) == receipt
+
+    restarted = OperationResumeReceiptStore(operations)
+    assert await restarted.get(session_id, "same-key") == receipt
+    assert await restarted.get_by_interrupt(session_id, "gate-original") == receipt
+    assert (
+        await restarted.put_if_absent(
+            session_id, "another-key", ResumeReceipt(run_id="other", interrupt_id="gate-original")
+        )
+        == receipt
+    )
+
+
+async def test_memory_resume_receipts_do_not_reject_different_actors() -> None:
+    from runtime_app.gate.idempotency import InMemoryIdempotencyStore, ResumeReceipt
+
+    store = InMemoryIdempotencyStore()
+    session_id = str(uuid4())
+    receipt = ResumeReceipt(run_id="resume-worker-a", interrupt_id="gate-a", actor_id="teammate:a")
+    await store.put_if_absent(session_id, "key-a", receipt)
+    other = ResumeReceipt(run_id="resume-worker-b", interrupt_id="gate-a", actor_id="teammate:b")
+    assert await store.put_if_absent(session_id, "key-b", other) == other
+    assert await store.get_by_interrupt(session_id, "gate-a", actor_id="teammate:b") == other
+
+
+@pytest.mark.django_db(databases=["default"], transaction=True)
+@pytest.mark.asyncio
+async def test_postgres_resume_receipt_survives_replacement_and_is_actor_scoped() -> None:
+    from django.db import connections
+    from psycopg.conninfo import make_conninfo
+    from psycopg.rows import dict_row
+    from psycopg_pool import AsyncConnectionPool
+    from runtime_app.gate.idempotency import ResumeReceipt
+    from runtime_app.gate.postgres_idempotency import OperationResumeReceiptStore
+    from runtime_app.postgres_operations import PostgresOperationStore
+
+    database = connections["default"].settings_dict
+    schema = f"runtime_operation_{uuid4().hex}"
+    conninfo = make_conninfo(
+        host=database["HOST"],
+        port=database["PORT"],
+        dbname=database["NAME"],
+        user=database["USER"],
+        password=database["PASSWORD"],
+    )
+    dsn = make_conninfo(conninfo, options=f"-c search_path={schema}")
+    import psycopg
+
+    async with await psycopg.AsyncConnection.connect(conninfo, autocommit=True) as connection:
+        await connection.execute(f'CREATE SCHEMA "{schema}"')
+    pool = AsyncConnectionPool(
+        conninfo=dsn,
+        open=False,
+        kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row},
+    )
+    await pool.open()
+    try:
+        operations = PostgresOperationStore(pool)
+        await operations.setup()
+        store = OperationResumeReceiptStore(operations)
+        session_id = str(uuid4())
+        interrupt_id = f"postgres-gate-{uuid4()}"
+        receipt = ResumeReceipt(
+            run_id="postgres-resume", interrupt_id=interrupt_id, actor_id="teammate:a"
+        )
+        initial_key = f"key-{uuid4()}"
+        assert await store.put_if_absent(session_id, initial_key, receipt) == receipt
+        restarted = OperationResumeReceiptStore(PostgresOperationStore(pool))
+        assert await restarted.get_by_interrupt(session_id, interrupt_id, "teammate:a") == receipt
+        assert await restarted.get_by_interrupt(session_id, interrupt_id, "teammate:b") is None
+        key = f"key-{uuid4()}"
+        concurrent_interrupt = f"postgres-gate-{uuid4()}"
+        concurrent_receipt = replace(receipt, interrupt_id=concurrent_interrupt)
+        concurrent = await __import__("asyncio").gather(
+            store.put_if_absent(session_id, key, concurrent_receipt),
+            restarted.put_if_absent(
+                session_id, key, replace(concurrent_receipt, run_id="different-runtime-run")
+            ),
+        )
+        assert concurrent[0] == concurrent[1]
+        winning_receipt = concurrent[0]
+        assert winning_receipt.run_id in {"postgres-resume", "different-runtime-run"}
+        assert winning_receipt.interrupt_id == concurrent_interrupt
+        actor_b_receipt = ResumeReceipt(
+            run_id="resume-b", interrupt_id="gate-b", actor_id="teammate:b"
+        )
+        assert await store.put_if_absent(session_id, key, actor_b_receipt) == actor_b_receipt
+        assert await store.get(session_id, key, "teammate:a") == winning_receipt
+        assert await store.get(session_id, key, "teammate:b") == actor_b_receipt
+        async with pool.connection() as connection:
+            cursor = await connection.execute(
+                "SELECT COUNT(*) FROM mcp_operation WHERE tool_name = 'human_confirmation'"
+            )
+            assert await cursor.fetchone() == {"count": 3}
+        actor_a = Operation(
+            operation_id="actor-a-operation",
+            session_id=UUID(session_id),
+            tool_call_id="shared-call",
+            tool_name="search_compounds",
+            correlation_id="shared-call",
+            idempotency_key="shared-idempotency",
+            status="completed",
+            output={"ok": True, "actor_id": "teammate:a"},
+            actor_kind="teammate",
+            actor_id="teammate:a",
+        )
+        actor_b = replace(
+            actor_a,
+            operation_id="actor-b-operation",
+            actor_id="teammate:b",
+            output={"ok": True, "actor_id": "teammate:b"},
+        )
+        assert (await operations.start(actor_a)).actor_id == "teammate:a"
+        assert (await operations.start(actor_b)).actor_id == "teammate:b"
+        recovered_a = await operations.get_by_tool_call_async(
+            "shared-call", session_id=session_id, actor_id="teammate:a"
+        )
+        recovered_b = await operations.get_by_tool_call_async(
+            "shared-call", session_id=session_id, actor_id="teammate:b"
+        )
+        assert recovered_a.operation_id == "actor-a-operation"
+        assert recovered_b.operation_id == "actor-b-operation"
+        next_task = replace(
+            actor_a,
+            operation_id="actor-a-next-task-operation",
+            work_id="next-team-task",
+            output={"ok": True, "actor_id": "teammate:a", "task": "next"},
+        )
+        assert (await operations.start(next_task)).operation_id == next_task.operation_id
+        assert (
+            await operations.get_by_tool_call_async(
+                "shared-call", session_id=session_id, actor_id="teammate:a"
+            )
+        ).operation_id == "actor-a-operation"
+        assert (
+            await operations.get_by_tool_call_async(
+                "shared-call",
+                session_id=session_id,
+                actor_id="teammate:a",
+                work_id="next-team-task",
+            )
+        ).operation_id == next_task.operation_id
+        restarted_operations = PostgresOperationStore(pool)
+        assert (await restarted_operations.start(next_task)).operation_id == next_task.operation_id
+    finally:
+        await pool.close()
+        async with await psycopg.AsyncConnection.connect(conninfo, autocommit=True) as connection:
+            await connection.execute(f'DROP SCHEMA "{schema}" CASCADE')
+
+
+async def test_identical_tool_call_ids_are_recovered_per_teammate() -> None:
+    store = InMemoryOperationStore()
+    calls = []
+    worker_a = f"teammate:{uuid4()}"
+    worker_b = f"teammate:{uuid4()}"
+
+    class RecordingTool:
+        async def invoke(self, args, context):
+            calls.append((context.actor_id, args["query"]))
+            return {"ok": True, "actor_id": context.actor_id, "query": args["query"]}
+
+    model = ScriptedToolModel(
+        turns=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"name": "search_compounds", "args": {"query": "original"}, "id": "shared-call"}
+                ],
+            ),
+            AIMessage(content="完成"),
+        ]
+    )
+    request = RuntimeRunRequest(
+        session_id=uuid4(),
+        tenant_id=uuid4(),
+        user_id=uuid4(),
+        session_kind="research_task",
+        message=RuntimeMessage(id=uuid4(), seq=1, content=[{"type": "text", "text": "查询"}]),
+        request_id="request-worker-a",
+        actor_kind="teammate",
+        actor_id=worker_a,
+        execution_id=worker_a,
+        allowed_tools=["search_compounds"],
+    )
+    writer = RecordingEvents()
+    graph = ReActGraph(
+        model,
+        tools={"search_compounds": RecordingTool()},
+        checkpointer=InMemorySaver(),
+        events=writer,
+        operations=store,
+    ).compile()
+    orchestrator = RunOrchestrator(graph, writer, operations=store)
+    await orchestrator.run(request, "run-worker-a")
+
+    other = request.model_copy(
+        update={
+            "actor_id": worker_b,
+            "execution_id": worker_b,
+            "request_id": "request-worker-b",
+            "message": RuntimeMessage(
+                id=uuid4(), seq=1, content=[{"type": "text", "text": "另一协作者查询"}]
+            ),
+        }
+    )
+    await orchestrator.run(other, "run-worker-b")
+    recovered_graph = ReActGraph(
+        model,
+        tools={"search_compounds": RecordingTool()},
+        checkpointer=InMemorySaver(),
+        events=writer,
+        operations=store,
+    ).compile()
+    await RunOrchestrator(recovered_graph, writer, operations=store).run(
+        request, "run-worker-a-retry"
+    )
+
+    assert calls == [(worker_a, "original"), (worker_b, "original")]
+    completed = [data for kind, data in writer.events if kind == SSEEventType.TOOL_CALL_COMPLETED]
+    assert [data["output"]["actor_id"] for data in completed] == [
+        worker_a,
+        worker_b,
+        worker_a,
+    ]
+    saved_a = store.get_by_tool_call(
+        "shared-call", session_id=str(request.session_id), actor_id=worker_a
+    )
+    saved_b = store.get_by_tool_call(
+        "shared-call", session_id=str(request.session_id), actor_id=worker_b
+    )
+    assert saved_a.operation_id != saved_b.operation_id
+    assert saved_a.idempotency_key != saved_b.idempotency_key
+
+
+async def test_shared_resume_key_isolated_by_actor_in_persistent_store() -> None:
+    import asyncio
+
+    from runtime_app.gate.idempotency import ResumeReceipt
+    from runtime_app.gate.postgres_idempotency import OperationResumeReceiptStore
+
+    operations = InMemoryOperationStore()
+    first_store = OperationResumeReceiptStore(operations)
+    second_store = OperationResumeReceiptStore(operations)
+    session_id = str(uuid4())
+    first = ResumeReceipt(run_id="resume-a", interrupt_id="gate-a", actor_id="teammate:a")
+    second = ResumeReceipt(run_id="resume-b", interrupt_id="gate-b", actor_id="teammate:b")
+
+    saved = await asyncio.gather(
+        first_store.put_if_absent(session_id, "shared-key", first),
+        second_store.put_if_absent(session_id, "shared-key", second),
+    )
+
+    assert set(saved) == {first, second}
+    assert await first_store.get(session_id, "shared-key", "teammate:a") == first
+    assert await second_store.get(session_id, "shared-key", "teammate:b") == second
+
+
+async def test_same_teammate_call_id_in_a_new_team_task_is_a_new_operation() -> None:
+    """Durable retries share a task boundary; a new board task must execute anew."""
+    session_id = uuid4()
+    operations = InMemoryOperationStore()
+
+    class RecordingTool:
+        def __init__(self):
+            self.calls = []
+
+        async def invoke(self, args, context):
+            self.calls.append(args["task"])
+            return {"ok": True, "task": args["task"]}
+
+    class NewTaskModel(ScriptedToolModel):
+        def _turn_for(self, messages):
+            if messages[-1].type == "tool":
+                return AIMessage(content="本任务已完成")
+            task = messages[-1].content
+            return AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "update_team_task",
+                        "args": {"task": task},
+                        "id": "shared-call",
+                    }
+                ],
+            )
+
+    tool = RecordingTool()
+    events = RecordingEvents()
+    graph = ReActGraph(
+        NewTaskModel(),
+        tools={"update_team_task": tool},
+        checkpointer=InMemorySaver(),
+        operations=operations,
+        events=events,
+        catalog=ToolCatalog(
+            [ToolDefinition("update_team_task", "collaboration", {"type": "object"})]
+        ),
+    ).compile()
+    orchestrator = RunOrchestrator(graph, events, operations=operations)
+    for task_name in ("one", "two"):
+        task_id = uuid4()
+        request = RuntimeRunRequest(
+            session_id=session_id,
+            tenant_id=uuid4(),
+            user_id=uuid4(),
+            session_kind="research_task",
+            message=RuntimeMessage(
+                id=task_id, seq=1, content=[{"type": "text", "text": task_name}]
+            ),
+            request_id=f"request-{task_name}",
+            actor_kind="teammate",
+            actor_id="teammate:11111111-1111-4111-8111-111111111111",
+            execution_id="teammate:11111111-1111-4111-8111-111111111111",
+            team_task_id=task_id,
+            allowed_tools=["update_team_task"],
+            active_skills=["molecule_screening"],
+        )
+        await orchestrator.run(request, f"run-{task_name}")
+
+    assert tool.calls == ["one", "two"]
+
+
+async def test_new_main_message_does_not_recover_an_earlier_turns_tool_result() -> None:
+    """A new user turn may reuse a provider call id without reusing its old result."""
+    operations = InMemoryOperationStore()
+    calls = []
+
+    class RecordingTool:
+        async def invoke(self, args, context):
+            calls.append(args["query"])
+            return {"ok": True, "query": args["query"]}
+
+    class TurnModel(ScriptedToolModel):
+        def _turn_for(self, messages):
+            if messages[-1].type == "tool":
+                return AIMessage(content="本轮完成")
+            return AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "search_compounds",
+                        "args": {"query": messages[-1].content},
+                        "id": "provider-call-1",
+                    }
+                ],
+            )
+
+    events = RecordingEvents()
+    graph = ReActGraph(
+        TurnModel(),
+        tools={"search_compounds": RecordingTool()},
+        checkpointer=InMemorySaver(),
+        operations=operations,
+        events=events,
+    ).compile()
+    orchestrator = RunOrchestrator(graph, events, operations=operations)
+    session_id = uuid4()
+    for query in ("first", "second"):
+        request = RuntimeRunRequest(
+            session_id=session_id,
+            tenant_id=uuid4(),
+            user_id=uuid4(),
+            session_kind="research_task",
+            message=RuntimeMessage(id=uuid4(), seq=1, content=[{"type": "text", "text": query}]),
+            request_id=f"request-{query}",
+            active_skills=["molecule_screening"],
+        )
+        await orchestrator.run(request, f"run-{query}")
+
+    assert calls == ["first", "second"]

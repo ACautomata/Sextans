@@ -212,6 +212,24 @@ class DjangoEventRepository:
             )
             if not receipts or not MainRunPolicy.can_start(task.run_state):
                 return DispatchDecision(run_id=run_id)
+            # Teammate decisions have their own actor-scoped Outbox and resume
+            # transport. They must never resume or occupy the main assistant.
+            InboxReceipt.objects.using("session").filter(
+                task_id=task_id,
+                status="received",
+                event__event_type__in={"interrupt.confirmed", "interrupt.rejected"},
+                event__payload__actor_kind="teammate",
+            ).update(status="processed", processed_at=datetime.now(UTC))
+            receipts = [
+                receipt
+                for receipt in receipts
+                if not (
+                    receipt.event.event_type in {"interrupt.confirmed", "interrupt.rejected"}
+                    and receipt.event.payload.get("actor_kind") == "teammate"
+                )
+            ]
+            if not receipts:
+                return DispatchDecision(run_id=run_id)
             pending = list(task.waiting_for or [])
             if task.run_state == "cancelled":
                 InboxReceipt.objects.using("session").filter(
@@ -235,6 +253,8 @@ class DjangoEventRepository:
                     if receipt.event.event_type
                     in {"user.message.received", "collaboration.message.received"}
                 )
+            if task.run_state == "interrupted":
+                consumed.intersection_update(selected)
             request = self._request(
                 task,
                 [
@@ -286,6 +306,46 @@ class DjangoEventRepository:
             )
             return DispatchDecision(run_id=run_id, request=request)
 
+    def dispatch_confirmation(
+        self, task_id: UUID, run_id: str, event: EventInput
+    ) -> DispatchDecision:
+        """Queue a teammate resume without claiming the independent main run lease."""
+        from sextans_contracts import RuntimeResumeRequest, RuntimeRunRequest
+
+        task = Session.objects.using("session").get(id=task_id)
+        resume = RuntimeResumeRequest(
+            session_id=task_id,
+            tenant_id=task.tenant_id,
+            user_id=UUID(event.payload["decided_by"]),
+            interrupt_id=event.payload["interrupt_id"],
+            idempotency_key=event.payload["idempotency_key"],
+            response=event.payload["response"],
+            request_id=run_id,
+            run_id=run_id,
+            execution_id=event.payload["execution_id"],
+            actor_kind=event.payload["actor_kind"],
+            actor_id=event.payload["actor_id"],
+        )
+        request = RuntimeRunRequest(
+            session_id=task_id,
+            tenant_id=task.tenant_id,
+            user_id=resume.user_id,
+            session_kind="research_task",
+            resume=resume,
+            request_id=run_id,
+            run_id=run_id,
+        )
+        TaskEventOutbox.objects.using("session").create(
+            id=Uuid7.new(),
+            tenant_id=task.tenant_id,
+            task=task,
+            event_type="main.run.requested",
+            idempotency_key=f"main-run:{run_id}",
+            payload={"run_id": run_id, "request": request.model_dump(mode="json")},
+            created_at=datetime.now(UTC),
+        )
+        return DispatchDecision(run_id=run_id, request=request)
+
     @classmethod
     def _selected(
         cls,
@@ -302,11 +362,12 @@ class DjangoEventRepository:
             ),
         )
         if run_state == "interrupted":
-            return [
-                receipt.event_id
+            decisions = [
+                receipt
                 for receipt in ordered
                 if receipt.event.event_type in {"interrupt.rejected", "interrupt.confirmed"}
             ]
+            return [decisions[0].event_id] if decisions else []
         if run_state != "waiting":
             return [
                 receipt.event_id
@@ -378,12 +439,15 @@ class DjangoEventRepository:
             resume = RuntimeResumeRequest(
                 session_id=task.id,
                 tenant_id=task.tenant_id,
-                user_id=task.user_id,
+                user_id=UUID(decision.event.payload.get("decided_by") or str(task.user_id)),
                 interrupt_id=decision.event.payload["interrupt_id"],
                 idempotency_key=decision.event.payload["idempotency_key"],
                 response=decision.event.payload["response"],
                 request_id=run_id,
                 run_id=run_id,
+                execution_id=decision.event.payload.get("execution_id"),
+                actor_kind=decision.event.payload.get("actor_kind", "main_assistant"),
+                actor_id=decision.event.payload.get("actor_id", "main"),
             )
         last_user = next(
             (
@@ -497,12 +561,15 @@ class DjangoEventRepository:
         ).update(published_at=datetime.now(UTC))
 
     def publish_pending(self, runtime, limit: int = 50) -> int:
+        from application.events.use_case import deliver_runtime_request
         from sextans_contracts import RuntimeRunRequest
 
         published = 0
         for row in self.list_pending_outbox(limit):
             try:
-                runtime.start_run(RuntimeRunRequest.model_validate(row.payload["request"]))
+                deliver_runtime_request(
+                    runtime, RuntimeRunRequest.model_validate(row.payload["request"])
+                )
             except Exception:
                 self.mark_failed(row.id)
                 continue

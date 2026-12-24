@@ -101,6 +101,9 @@ class HttpAgentRuntimeGateway:
             user_id=str(request.user_id),
             request_id=request.request_id,
             scope="runtime:run",
+            actor_kind=request.resume.actor_kind if request.resume else request.actor_kind,
+            actor_id=request.resume.actor_id if request.resume else request.actor_id,
+            session_id=str(request.session_id),
         )
         response = self._send(
             f"{self._base_url}/internal/sessions/{request.session_id}/runs",
@@ -145,6 +148,9 @@ class HttpAgentRuntimeGateway:
             user_id=str(request.user_id),
             request_id=request.request_id,
             scope="runtime:resume",
+            actor_kind=request.actor_kind,
+            actor_id=request.actor_id,
+            session_id=str(request.session_id),
         )
         response = self._send(
             f"{self._base_url}/internal/sessions/{request.session_id}/resumes",
