@@ -19,6 +19,8 @@ class Operation:
     output: dict[str, Any] | None = None
     error: dict[str, Any] | None = None
     run_id: str = ""
+    actor_kind: str = "main_assistant"
+    actor_id: str = "main"
 
     @property
     def terminal(self) -> bool:
@@ -72,6 +74,9 @@ class InMemoryOperationStore:
         return True
 
     async def start(self, operation: Operation) -> Operation:
+        existing = self.get(operation.operation_id)
+        if existing is not None:
+            return existing
         existing = self.get_by_tool_call(operation.tool_call_id)
         if existing is not None:
             if not existing.terminal and operation.terminal:

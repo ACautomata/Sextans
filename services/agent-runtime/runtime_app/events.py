@@ -48,6 +48,11 @@ class RedisEventWriter:
             SSEEventType.OPERATION_WAITING,
             SSEEventType.OPERATION_COMPLETED,
             SSEEventType.RUN_COMPLETED,
+            SSEEventType.MEMORY_INDEX_CREATED,
+            SSEEventType.MEMORY_INDEX_REVISED,
+            SSEEventType.MEMORY_INDEX_SUGGESTED,
+            SSEEventType.MEMORY_INDEX_DECIDED,
+            SSEEventType.MCP_DECLARATION,
         }
     )
 

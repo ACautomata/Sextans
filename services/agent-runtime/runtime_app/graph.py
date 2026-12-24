@@ -29,6 +29,7 @@ from sextans_contracts import (
     ToolCallCompletedData,
     ToolCallStartedData,
     ToolCallStatus,
+    ToolResultEnvelope,
 )
 
 from runtime_app.archive.capture import ArchiveCapture
@@ -37,6 +38,11 @@ from runtime_app.archive.model import ArchiveUnavailable
 from runtime_app.archive.repository import ArchiveRecorder
 from runtime_app.artifacts import ArtifactPublisher
 from runtime_app.context import ContextBudget, ContextWindow
+from runtime_app.declarations import (
+    McpDeclarationPublisher,
+    SuggestionDecisionTool,
+    ToolResultReader,
+)
 from runtime_app.events import EventWriter, NullEventWriter
 from runtime_app.gate.model import GateReviewItem, PendingGate
 from runtime_app.memory import MemoryEventTranslator
@@ -102,6 +108,8 @@ class ToolExecution:
     artifact_id: str | None = None
     artifact_event: ArtifactCreatedData | None = None
     attempts: tuple[dict[str, Any], ...] = ()
+    envelope: ToolResultEnvelope | None = None
+    transport_payload: dict[str, Any] | None = None
 
 
 class SessionEventEmitter:
@@ -403,6 +411,7 @@ class ToolExecutor:
         emitter: SessionEventEmitter,
         operations: OperationStoreGateway,
         archive: ArchiveCapture,
+        declarations: McpDeclarationPublisher,
     ) -> None:
         self._registry = registry
         self._skill_tools = skill_tools
@@ -412,6 +421,7 @@ class ToolExecutor:
         self._emitter = emitter
         self._operations = operations
         self._archive = archive
+        self._declarations = declarations
 
     async def execute(self, state: AgentState) -> dict[str, Any]:
         decisions = (state.get("pending_review") or {}).get("decisions", [])
@@ -460,9 +470,18 @@ class ToolExecutor:
             intents[decision["tool_call_id"]] = archived_intent.record_id
             if decision["tool_call_id"] in recovered:
                 execution = recovered[decision["tool_call_id"]]
-                await self._archive_result(state, decision, execution, archived_intent.record_id)
+                archived_result = await self._archive_result(
+                    state, decision, execution, archived_intent.record_id
+                )
+                declarations = await self._declarations.publish(
+                    state,
+                    decision,
+                    execution.envelope,
+                    archived_result.record_id,
+                    archived_intent.record_id,
+                )
                 await self._emit_tool_completed(state, decision, execution)
-                results[index] = self._tool_message(decision, execution.payload)
+                results[index] = self._tool_message(decision, execution.payload, declarations)
                 continue
             if self._skill_tools.handles(decision["tool_name"]):
                 outcome = self._skill_tools.execute(
@@ -525,11 +544,18 @@ class ToolExecutor:
                         error=operation.error,
                         duration_ms=execution.duration_ms,
                     )
-                await self._archive_result(
+                archived_result = await self._archive_result(
                     state, decision, execution, intents[decision["tool_call_id"]]
                 )
+                declarations = await self._declarations.publish(
+                    state,
+                    decision,
+                    execution.envelope,
+                    archived_result.record_id,
+                    intents[decision["tool_call_id"]],
+                )
                 await self._emit_tool_completed(state, decision, execution)
-                results[index] = self._tool_message(decision, execution.payload)
+                results[index] = self._tool_message(decision, execution.payload, declarations)
                 if (
                     execution.artifact_id is not None
                     and execution.artifact_event is not None
@@ -563,15 +589,22 @@ class ToolExecutor:
             operation = await method(decision["tool_call_id"])
             if operation is None or not operation.terminal:
                 continue
+            status = (
+                ToolCallStatus.SUCCESS
+                if operation.status == "completed"
+                else ToolCallStatus.ERROR
+            )
+            transport = operation.output or {"ok": False, "error": operation.error}
+            envelope = (
+                ToolResultReader.read(transport) if status == ToolCallStatus.SUCCESS else None
+            )
             recovered[decision["tool_call_id"]] = ToolExecution(
-                status=(
-                    ToolCallStatus.SUCCESS
-                    if operation.status == "completed"
-                    else ToolCallStatus.ERROR
-                ),
-                payload=operation.output or {"ok": False, "error": operation.error},
+                status=status,
+                payload=envelope.data if envelope is not None else transport,
                 error=operation.error,
                 duration_ms=0,
+                envelope=envelope,
+                transport_payload=transport if envelope is not None else None,
             )
         return recovered
 
@@ -597,6 +630,8 @@ class ToolExecutor:
                 idempotency_key=str(payload.get("idempotency_key") or decision["tool_call_id"]),
                 status="pending",
                 run_id=str(state.get("run_id", "")),
+                actor_kind=str(state.get("actor_kind", "main_assistant")),
+                actor_id=str(state.get("actor_id", "main")),
             )
         )
         await self._emitter.emit(
@@ -639,7 +674,14 @@ class ToolExecutor:
             name=decision["tool_name"],
         )
 
-    def _tool_message(self, decision: dict[str, Any], payload: Any) -> ToolMessage:
+    def _tool_message(
+        self,
+        decision: dict[str, Any],
+        payload: Any,
+        declarations: list[dict[str, Any]] | None = None,
+    ) -> ToolMessage:
+        if declarations:
+            payload = {**payload, "mcp_declarations": declarations}
         return ToolMessage(
             content=self._prompts.truncate_tool_output(payload, tool=decision["tool_name"]),
             tool_call_id=decision["tool_call_id"],
@@ -652,7 +694,7 @@ class ToolExecutor:
         decision: dict[str, Any],
         execution: ToolExecution,
         intent_id: UUID,
-    ) -> None:
+    ) -> Any:
         archived = await self._archive.append(
             state,
             "tool.result",
@@ -660,7 +702,7 @@ class ToolExecutor:
                 "tool_call_id": decision["tool_call_id"],
                 "tool_name": decision["tool_name"],
                 "input": decision["args"],
-                "output": execution.payload,
+                "output": execution.transport_payload or execution.payload,
                 "status": execution.status.value,
                 "error": execution.error,
                 "duration_ms": execution.duration_ms,
@@ -679,8 +721,11 @@ class ToolExecutor:
         if archived is None:
             raise ArchiveUnavailable("tool result archive barrier is not configured")
         self._archive.bind_message(
-            state, self._raw_tool_message(decision, execution.payload), archived.record_id
+            state,
+            self._raw_tool_message(decision, execution.transport_payload or execution.payload),
+            archived.record_id,
         )
+        return archived
 
     async def _emit_tool_started(self, state: AgentState, decision: dict[str, Any]) -> None:
         await self._emitter.emit(
@@ -790,6 +835,22 @@ class ToolExecutor:
                 "details": {"tool": decision["tool_name"]},
             }
             payload = {"ok": False, "error": error}
+        envelope = None
+        transport_payload = None
+        if status == ToolCallStatus.SUCCESS:
+            try:
+                envelope = ToolResultReader.read(payload)
+            except ValueError:
+                status = ToolCallStatus.ERROR
+                error = {
+                    "code": "INVALID_DECLARATION",
+                    "message": "工具声明格式无效",
+                    "retryable": False,
+                }
+                payload = {"ok": False, "error": error}
+            if envelope is not None:
+                transport_payload = payload
+                payload = envelope.data
         published_artifact_id: str | None = None
         artifact_event: ArtifactCreatedData | None = None
         if status == ToolCallStatus.SUCCESS and isinstance(payload, dict):
@@ -815,6 +876,8 @@ class ToolExecutor:
             artifact_id=published_artifact_id,
             artifact_event=artifact_event,
             attempts=attempts,
+            envelope=envelope,
+            transport_payload=transport_payload,
         )
 
     async def _emit_tool_completed(
@@ -834,6 +897,11 @@ class ToolExecutor:
                 review_result=ReviewDecision(decision["review_result"]),
             ).model_dump(mode="json"),
         )
+        if (
+            decision["tool_name"] == "memory_index_create"
+            and execution.status == ToolCallStatus.SUCCESS
+        ):
+            await self._declarations.accepted(state, decision)
         if decision["tool_name"] == "memory_hot_note_update":
             declared = MemoryEventTranslator.update(execution.payload)
             if declared is not None:
@@ -899,6 +967,7 @@ class ReActGraph:
         context_budget: ContextBudget | None = None,
         operations: OperationStore | None = None,
         archive: ArchiveRecorder | None = None,
+        declarations: Any | None = None,
     ) -> None:
         self._llm = llm
         self._checkpointer = checkpointer
@@ -908,14 +977,19 @@ class ReActGraph:
         emitter = SessionEventEmitter(events or NullEventWriter())
         self._operation_store = operations or NullOperationStore()
         capture = ArchiveCapture(archive)
+        declarations = McpDeclarationPublisher(
+            events or NullEventWriter(), capture, decisions=declarations
+        )
         self._prompts = PromptComposer(
             resolved_skills,
             resolved_catalog,
             skill_tools,
             context_budget or ContextBudget(),
         )
+        registry = dict(tools or {})
+        registry["memory_index_ignore"] = SuggestionDecisionTool(declarations)
         self._tools = ToolExecutor(
-            tools or {},
+            registry,
             skill_tools,
             self._prompts,
             ArtifactPublisher(),
@@ -923,6 +997,7 @@ class ReActGraph:
             emitter,
             OperationStoreGateway(self._operation_store),
             capture,
+            declarations,
         )
         self._archive = capture
         resolved_policy = policy or ReviewPolicy(

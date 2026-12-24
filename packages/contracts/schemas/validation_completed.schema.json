@@ -1,0 +1,119 @@
+{
+  "$defs": {
+    "ValidationScope": {
+      "additionalProperties": false,
+      "properties": {
+        "covered": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Covered",
+          "type": "array"
+        },
+        "domain": {
+          "title": "Domain",
+          "type": "string"
+        },
+        "limitations": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Limitations",
+          "type": "array"
+        },
+        "required_inputs": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Required Inputs",
+          "type": "array"
+        }
+      },
+      "required": [
+        "domain"
+      ],
+      "title": "ValidationScope",
+      "type": "object"
+    },
+    "ValidationStatus": {
+      "enum": [
+        "passed",
+        "passed_with_warnings",
+        "failed",
+        "indeterminate",
+        "unverified"
+      ],
+      "title": "ValidationStatus",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Validation evidence, not a capability to publish an artifact.",
+  "properties": {
+    "declaration_id": {
+      "anyOf": [
+        {
+          "format": "uuid",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Declaration Id"
+    },
+    "facts": {
+      "additionalProperties": true,
+      "title": "Facts",
+      "type": "object"
+    },
+    "implementation_version": {
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Implementation Version",
+      "type": "string"
+    },
+    "input_refs": {
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 100,
+      "minItems": 1,
+      "title": "Input Refs",
+      "type": "array"
+    },
+    "rule_set_version": {
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Rule Set Version",
+      "type": "string"
+    },
+    "scope": {
+      "$ref": "#/$defs/ValidationScope"
+    },
+    "status": {
+      "$ref": "#/$defs/ValidationStatus"
+    },
+    "type": {
+      "const": "domain.validation.completed",
+      "default": "domain.validation.completed",
+      "title": "Type",
+      "type": "string"
+    },
+    "validation_id": {
+      "title": "Validation Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "validation_id",
+    "status",
+    "scope",
+    "input_refs",
+    "rule_set_version",
+    "implementation_version"
+  ],
+  "title": "ValidationCompleted",
+  "type": "object"
+}

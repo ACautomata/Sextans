@@ -31,6 +31,7 @@ from sextans_contracts import (
 from runtime_app.archive.capture import ArchiveCapture
 from runtime_app.archive.model import ArchiveUnavailable
 from runtime_app.archive.repository import ArchiveRecorder
+from runtime_app.declarations import AsyncDeclarationConverter
 from runtime_app.events import EventWriter
 from runtime_app.gate.idempotency import (
     IdempotencyStore,
@@ -70,6 +71,7 @@ class RunOrchestrator:
         run_timeout_seconds: float = 300.0,
         operations: OperationStore | None = None,
         archive: ArchiveRecorder | None = None,
+        declarations: Any | None = None,
     ) -> None:
         self._graph = graph
         self._events = events
@@ -78,6 +80,7 @@ class RunOrchestrator:
         self._run_timeout_seconds = run_timeout_seconds
         self._operations = OperationStoreGateway(operations or NullOperationStore())
         self._archive = ArchiveCapture(archive)
+        self._declarations = AsyncDeclarationConverter(self._archive, declarations)
 
     @staticmethod
     def _text_of(content: Any) -> str:
@@ -240,7 +243,7 @@ class RunOrchestrator:
             if isinstance(message, AIMessage) and not message.tool_calls:
                 final_text = self._text_of(message.content)
                 break
-        archive_state = dict(graph_input) if isinstance(graph_input, dict) else {}
+        archive_state = dict(snapshot.values)
         archive_state.update(
             {
                 "session_id": str(session_id),
@@ -493,16 +496,37 @@ class RunOrchestrator:
                 error=resumed.error,
             ).model_dump(mode="json"),
         )
+        declarations = [
+            await self._declarations.convert(
+                snapshot.values, item.tool_call_id, item.tool_name, item.output
+            )
+            if item.status == "completed"
+            else {"payload": item.output, "hints": [], "events": []}
+            for item in resolved
+            if item is not None
+        ]
+        for converted in declarations:
+            for event_type, data in converted.get("events", []):
+                await self._events.emit(session_id, event_type, data)
         messages = [
             ToolMessage(
                 content=json.dumps(
-                    item.output or {"ok": False, "error": item.error}, ensure_ascii=False
+                    {
+                        **(item.output or {"ok": False, "error": item.error}),
+                        **({"mcp_declarations": converted["hints"]} if converted["hints"] else {}),
+                    }
+                    if converted["payload"] is None
+                    else {
+                        **converted["payload"],
+                        **({"mcp_declarations": converted["hints"]} if converted["hints"] else {}),
+                    },
+                    ensure_ascii=False,
                 ),
                 tool_call_id=item.tool_call_id,
                 name=item.tool_name,
                 status="error" if item.status != "completed" else "success",
             )
-            for item in resolved
+            for item, converted in zip(resolved, declarations, strict=True)
             if item is not None
         ]
         wakeup_run_id = f"wakeup-{Uuid7.new()}"
@@ -585,21 +609,44 @@ class RunOrchestrator:
         if accepted and any(item is None or not item.terminal for item in resolved):
             await self.finish_ignored(request.session_id, request.tenant_id, run_id)
             return
+        declarations = []
+        for wakeup in accepted:
+            if wakeup.status == "completed":
+                converted = await self._declarations.convert(
+                    snapshot.values, wakeup.tool_call_id, wakeup.tool_name, wakeup.output
+                )
+            else:
+                converted = {"payload": wakeup.output, "hints": [], "events": []}
+            declarations.append(converted)
+            for event_type, data in converted.get("events", []):
+                await self._events.emit(request.session_id, event_type, data)
         messages = [
             ToolMessage(
                 content=json.dumps(
-                    wakeup.output or {"ok": False, "error": wakeup.error}, ensure_ascii=False
+                    {
+                        **(converted["payload"] or {"ok": False, "error": wakeup.error}),
+                        **({"mcp_declarations": converted["hints"]} if converted["hints"] else {}),
+                    },
+                    ensure_ascii=False,
                 ),
                 tool_call_id=wakeup.tool_call_id,
                 name=wakeup.tool_name,
                 status="error" if wakeup.status != "completed" else "success",
             )
-            for wakeup in accepted
+            for wakeup, converted in zip(accepted, declarations, strict=True)
         ]
         if messages:
             await self._graph.aupdate_state(
                 config,
-                {"messages": messages, "pending_waits": [], "run_id": run_id},
+                {
+                    "messages": messages,
+                    "pending_waits": [],
+                    "run_id": run_id,
+                    "request_id": request.request_id,
+                    "tenant_id": str(request.tenant_id),
+                    "user_id": str(request.user_id),
+                    "role": request.role or snapshot.values.get("role", ""),
+                },
                 as_node="tools",
             )
             await self._execute_turn(None, config, request.session_id, request.tenant_id, run_id)

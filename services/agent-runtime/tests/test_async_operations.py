@@ -209,6 +209,10 @@ async def test_postgres_operation_store_dedupes_start_and_completion() -> None:
         assert await store.start(pending) == pending
         duplicate_start = replace(pending, operation_id="different-operation")
         assert (await store.start(duplicate_start)).operation_id == "pg-operation"
+        reused_operation = replace(
+            pending, tool_call_id="different-call", idempotency_key="different-call"
+        )
+        assert (await store.start(reused_operation)).tool_call_id == "pg-call"
         completed = replace(pending, status="completed", output={"ok": True, "value": 42})
         assert await store.complete(completed, "pg-event") is True
         assert await store.complete(completed, "pg-event") is False
