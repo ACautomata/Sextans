@@ -59,8 +59,11 @@ class DjangoEventRepository:
                 Session.objects.using("session").select_for_update().get(id=event.research_task_id)
             )
             if event.type in {
-                "mcp.operation.completed", "mcp.operation.failed",
-                "teammate.completed", "teammate.failed", "teammate.cancelled",
+                "mcp.operation.completed",
+                "mcp.operation.failed",
+                "teammate.completed",
+                "teammate.failed",
+                "teammate.cancelled",
             }:
                 operation_id = event.payload.get("operation_id")
                 terminal = (
@@ -68,9 +71,12 @@ class DjangoEventRepository:
                     .filter(
                         task_id=task.id,
                         event_type__in=[
-                    "mcp.operation.completed", "mcp.operation.failed",
-                    "teammate.completed", "teammate.failed", "teammate.cancelled",
-                ],
+                            "mcp.operation.completed",
+                            "mcp.operation.failed",
+                            "teammate.completed",
+                            "teammate.failed",
+                            "teammate.cancelled",
+                        ],
                         payload__operation_id=operation_id,
                     )
                     .first()
@@ -211,7 +217,9 @@ class DjangoEventRepository:
                     task_id=task_id, status="received", event__event_type="run.cancel_requested"
                 ).update(status="processed", processed_at=datetime.now(UTC))
                 if not any(
-                    receipt.event.event_type == "user.message.received" for receipt in receipts
+                    receipt.event.event_type
+                    in {"user.message.received", "collaboration.message.received"}
+                    for receipt in receipts
                 ):
                     return DispatchDecision(run_id=run_id)
             selected = self._selected(receipts, task.run_state, pending)
@@ -223,7 +231,8 @@ class DjangoEventRepository:
                 consumed.update(
                     receipt.event_id
                     for receipt in receipts
-                    if receipt.event.event_type == "user.message.received"
+                    if receipt.event.event_type
+                    in {"user.message.received", "collaboration.message.received"}
                 )
             request = self._request(
                 task,
@@ -303,8 +312,11 @@ class DjangoEventRepository:
                 for receipt in ordered
                 if receipt.event.event_type
                 not in {
-                    "mcp.operation.completed", "mcp.operation.failed",
-                    "teammate.completed", "teammate.failed", "teammate.cancelled",
+                    "mcp.operation.completed",
+                    "mcp.operation.failed",
+                    "teammate.completed",
+                    "teammate.failed",
+                    "teammate.cancelled",
                 }
                 or (pending and MainRunPolicy.matching_wait(pending, cls._envelope(receipt.event)))
             ]
@@ -314,6 +326,7 @@ class DjangoEventRepository:
             if receipt.event.event_type
             in {
                 "user.message.received",
+                "collaboration.message.received",
                 "run.cancel_requested",
                 "interrupt.rejected",
                 "interrupt.confirmed",
@@ -324,14 +337,21 @@ class DjangoEventRepository:
     @staticmethod
     def _request(task: Session, receipts: list[InboxReceipt], run_id: str) -> RuntimeRunRequest:
         users = [
-            receipt for receipt in receipts if receipt.event.event_type == "user.message.received"
+            receipt
+            for receipt in receipts
+            if receipt.event.event_type
+            in {"user.message.received", "collaboration.message.received"}
         ]
         wakeups = [
             receipt
             for receipt in receipts
-            if receipt.event.event_type in {
-                "mcp.operation.completed", "mcp.operation.failed",
-                "teammate.completed", "teammate.failed", "teammate.cancelled",
+            if receipt.event.event_type
+            in {
+                "mcp.operation.completed",
+                "mcp.operation.failed",
+                "teammate.completed",
+                "teammate.failed",
+                "teammate.cancelled",
             }
         ]
         decisions = [
@@ -356,9 +376,21 @@ class DjangoEventRepository:
         message = None
         if last_user is not None:
             content = last_user.event.payload.get("content") or [{"type": "text", "text": ""}]
+            if last_user.event.event_type == "collaboration.message.received":
+                data = last_user.event.payload.get("message") or last_user.event.payload
+                content = [
+                    {
+                        "type": "text",
+                        "text": (
+                            "团队消息 "
+                            f"{data.get('sender_actor_id')} → {data.get('recipient_actor_id')}"
+                            f"（任务 {data.get('task_id')}）：{data.get('content')}"
+                        ),
+                    }
+                ]
             message = RuntimeMessage(
                 id=last_user.event.payload["message_id"],
-                seq=last_user.event.payload["message_seq"],
+                seq=last_user.event.payload.get("message_seq") or last_user.event.sequence,
                 content=content,
             )
         return RuntimeRunRequest(

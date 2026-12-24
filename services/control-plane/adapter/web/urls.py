@@ -4,6 +4,11 @@ from adapter.web import views
 from adapter.web.collaboration import (
     InternalTeammateCollectionView,
     InternalTeammateDetailView,
+    InternalTeamMessageCollectionView,
+    InternalTeamTaskCollectionView,
+    InternalTeamTaskDetailView,
+    UserTeamAdjustmentView,
+    UserTeamBoardView,
     UserTeammateCancelView,
     UserTeammateCollectionView,
 )
@@ -29,6 +34,18 @@ urlpatterns = [
         "internal/research-tasks/<uuid:task_id>/teammates/<uuid:teammate_id>",
         InternalTeammateDetailView.as_view(),
     ),
+    path(
+        "internal/research-tasks/<uuid:task_id>/team-messages",
+        InternalTeamMessageCollectionView.as_view(),
+    ),
+    path(
+        "internal/research-tasks/<uuid:task_id>/team-tasks",
+        InternalTeamTaskCollectionView.as_view(),
+    ),
+    path(
+        "internal/research-tasks/<uuid:task_id>/team-tasks/<uuid:team_task_id>",
+        InternalTeamTaskDetailView.as_view(),
+    ),
     path("api/sessions", views.SessionListCreateView.as_view()),
     path("api/sessions/lineage", views.SessionLineageView.as_view()),
     path("api/sessions/<uuid:session_id>", views.SessionDetailView.as_view()),
@@ -52,6 +69,8 @@ urlpatterns = [
         views.SessionRawArchiveBytesView.as_view(),
     ),
     path("api/sessions/<uuid:session_id>/messages", views.MessageListCreateView.as_view()),
+    path("api/sessions/<uuid:session_id>/team-board", UserTeamBoardView.as_view()),
+    path("api/sessions/<uuid:session_id>/team-adjustments", UserTeamAdjustmentView.as_view()),
     path("api/sessions/<uuid:session_id>/teammates", UserTeammateCollectionView.as_view()),
     path(
         "api/sessions/<uuid:session_id>/teammates/<uuid:teammate_id>/cancel",

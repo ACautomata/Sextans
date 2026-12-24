@@ -683,8 +683,8 @@ class RuntimeApplication:
                 lambda: self._teammates.execute(payload),
                 tenant_id=str(payload.tenant_id),
             )
-        except RunBusy:
-            return RunAccepted(run_id=payload.run_id)
+        except RunBusy as exc:
+            raise HTTPException(status_code=409, detail="teammate run already active") from exc
         except RunCapacityExceeded as exc:
             raise HTTPException(status_code=429, detail="teammate capacity reached") from exc
         return RunAccepted(run_id=payload.run_id)

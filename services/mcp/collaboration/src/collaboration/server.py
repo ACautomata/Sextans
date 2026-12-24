@@ -17,6 +17,7 @@ from sextans_contracts import (
 
 from collaboration.adapter.control_plane import ControlPlaneCollaborationGateway
 from collaboration.config import Settings
+from collaboration.tools import CollaborationBoardTools
 
 logger = logging.getLogger(__name__)
 
@@ -119,6 +120,7 @@ class CollaborationMcpServer:
     def __init__(self, settings: Settings, gateway: ControlPlaneCollaborationGateway) -> None:
         self._settings = settings
         self._toolbox = CollaborationToolbox(gateway)
+        self._board_tools = CollaborationBoardTools(gateway, self._toolbox)
 
     def build(self) -> FastMCP:
         mcp = FastMCP(
@@ -131,4 +133,8 @@ class CollaborationMcpServer:
         mcp.tool(name="create_teammate")(self._toolbox.create_teammate)
         mcp.tool(name="get_teammate")(self._toolbox.get_teammate)
         mcp.tool(name="suggest_teammate")(self._toolbox.suggest_teammate)
+        mcp.tool(name="create_team_task")(self._board_tools.create)
+        mcp.tool(name="update_team_task")(self._board_tools.update)
+        mcp.tool(name="list_team_tasks")(self._board_tools.list)
+        mcp.tool(name="send_team_message")(self._board_tools.send)
         return mcp

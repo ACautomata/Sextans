@@ -18,7 +18,8 @@
         "memory.hot_note.updated",
         "operation.started",
         "operation.waiting",
-        "operation.completed"
+        "operation.completed",
+        "team.board.updated"
       ],
       "title": "SSEEventType",
       "type": "string"

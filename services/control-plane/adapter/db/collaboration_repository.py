@@ -114,8 +114,8 @@ class DjangoTeammateRepository:
                 .filter(task_id=task.id, status__in=["created", "executing", "waiting"])
                 .count()
             )
-            if active >= 1:
-                raise CollaborationConflict("the first version permits one active teammate")
+            if active >= 8:
+                raise CollaborationConflict("the team permits at most eight active teammates")
             teammate = Teammate.create(scope, request)
             row = TeammateRow.objects.using("session").create(
                 id=teammate.identity.id,
@@ -226,6 +226,11 @@ class TeammateEventProjection:
         self._events = events or DjangoEventRepository()
 
     def handle(self, event) -> None:
+        self._handle(event)
+        if event.data.get("actor_kind") == "teammate":
+            self._project_team_task(event)
+
+    def _handle(self, event) -> None:
         if event.data.get("actor_kind") != "teammate":
             self._record_fact(event)
             return
@@ -314,6 +319,73 @@ class TeammateEventProjection:
                     },
                 )
             )
+
+    def _project_team_task(self, event) -> None:
+        teammate_id = event.data.get("teammate_id") or str(
+            event.data.get("actor_id", "")
+        ).removeprefix("teammate:")
+        try:
+            row = TeammateRow.objects.using("session").get(
+                id=UUID(str(teammate_id)), task_id=event.session_id
+            )
+        except (TeammateRow.DoesNotExist, ValueError):
+            return
+        if row.actor_id != event.data.get("actor_id") or row.run_id != event.data.get("run_id"):
+            return
+        self._team_task(event, row)
+
+    def _team_task(self, event, row) -> None:
+        from sextans_contracts import UpdateTeamTaskInput
+
+        from adapter.db.session.models import TeamTask
+
+        task_id = event.data.get("team_task_id")
+        if not task_id:
+            return
+        task = (
+            TeamTask.objects.using("session")
+            .select_for_update()
+            .filter(
+                id=task_id,
+                research_task_id=row.task_id,
+                assignee_actor_id=row.actor_id,
+            )
+            .first()
+        )
+        if task is None:
+            return
+        if event.type == "session.status" and event.data.get("status") == "waiting":
+            status, result = "blocked", "waiting for an asynchronous operation or teammate message"
+        elif event.type == "session.status" and event.data.get("status") == "running":
+            status, result = "executing", None
+        elif event.type == "run.completed":
+            status = {"completed": "completed", "error": "failed", "cancelled": "cancelled"}.get(
+                event.data.get("status")
+            )
+            result = event.data.get("summary")
+        else:
+            return
+        if status is None or task.status in {"completed", "failed", "cancelled"}:
+            return
+        from application.collaboration.board_use_case import UpdateBoardTask
+        from application.collaboration.model import CollaborationActor, CollaborationScope
+
+        try:
+            UpdateBoardTask(
+                __import__(
+                    "adapter.db.board_repository", fromlist=["DjangoTeamBoardRepository"]
+                ).DjangoTeamBoardRepository()
+            ).execute(
+                CollaborationScope(row.tenant_id, row.user_id, row.task_id, row.role),
+                CollaborationActor("teammate", row.actor_id),
+                task.id,
+                UpdateTeamTaskInput(expected_version=task.version, status=status, result=result),
+            )
+        except Exception as exc:
+            from application.collaboration.model import CollaborationError
+
+            if not isinstance(exc, CollaborationError):
+                raise
 
     def _record_fact(self, event) -> None:
         ReceiveEvent(self._events).execute(

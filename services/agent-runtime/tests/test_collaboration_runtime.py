@@ -41,7 +41,8 @@ async def test_teammate_runs_on_independent_context_and_does_not_enter_main_regi
     snapshot = await graph.aget_state({"configurable": {"thread_id": f"teammate:{teammate_id}"}})
     assert snapshot.values["actor_id"] == f"teammate:{teammate_id}"
     assert snapshot.values["actor_kind"] == "teammate"
-    assert snapshot.values["allowed_tools"] == ["search_compounds", "suggest_teammate"]
+    assert set(snapshot.values["allowed_tools"]) == {"search_compounds", "suggest_teammate",
+        "create_team_task", "update_team_task", "send_team_message", "list_team_tasks"}
     assert snapshot.values["messages"][0].content == "独立完成调查"
     assert snapshot.values["session_id"] == str(task_id)
     assert not snapshot.values["run_id"].startswith("main-")
@@ -243,3 +244,75 @@ async def test_postgres_checkpoint_survives_runtime_replacement_without_duplicat
         assert ai_text == ["持久结论"]
     finally:
         await pool.close()
+
+
+@pytest.mark.asyncio
+async def test_busy_teammate_http_run_is_retryable_instead_of_falsely_accepted() -> None:
+    import asyncio
+    import os
+
+    import httpx
+    from runtime_app.config import Settings
+    from runtime_app.main import RuntimeApplication
+    from sextans_common import InternalToken
+
+    application = RuntimeApplication(
+        Settings.from_env(
+            {
+                "INTERNAL_JWT_SECRET": os.environ["INTERNAL_JWT_SECRET"],
+                "ALLOW_DEV_DEFAULTS": "true",
+                "LLM_PROVIDER": "scripted",
+            }
+        )
+    )
+    release = asyncio.Event()
+
+    class BusyCoordinator:
+        @staticmethod
+        async def execute(request):
+            await release.wait()
+
+    application._teammates = BusyCoordinator()
+    request = TeammateRunRequest(
+        research_task_id=uuid4(),
+        teammate_id=uuid4(),
+        actor_id="",
+        tenant_id=uuid4(),
+        user_id=uuid4(),
+        role="member",
+        name="调查员",
+        task="忙碌期间保留消息",
+        tools=[],
+        context_refs=[],
+        budget=TeammateBudget(max_tool_calls=1, timeout_seconds=30),
+        run_id="busy-run-1",
+        request_id="busy-request-1",
+    ).model_copy(update={"actor_id": ""})
+    request.actor_id = f"teammate:{request.teammate_id}"
+    token = InternalToken.issue(
+        secret=os.environ["INTERNAL_JWT_SECRET"],
+        tenant_id=str(request.tenant_id),
+        user_id=str(request.user_id),
+        request_id=request.request_id,
+        scope="runtime:teammate",
+        role=request.role,
+        actor_kind="teammate",
+        actor_id=request.actor_id,
+        allowed_tools=[],
+        teammate_id=str(request.teammate_id),
+        session_id=str(request.research_task_id),
+    )
+    url = (
+        f"/internal/research-tasks/{request.research_task_id}"
+        f"/teammates/{request.teammate_id}/runs"
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=application.app), base_url="http://runtime"
+    ) as client:
+        headers = {"Authorization": f"Bearer {token}"}
+        assert (await client.post(url, json=request.model_dump(mode="json"), headers=headers)).status_code == 202
+        busy = request.model_copy(update={"run_id": "busy-run-2", "request_id": "busy-request-2"})
+        response = await client.post(url, json=busy.model_dump(mode="json"), headers=headers)
+        assert response.status_code == 409
+    release.set()
+    await application._teammate_runs.aclose()

@@ -348,3 +348,16 @@ export function applyStreamEvent(state: StreamState, event: SSEEvent): StreamSta
 export function messageText(message: Message): string {
   return message.content.map((block) => block.text).join("");
 }
+
+export function applyTeamBoardEvent<T extends { id: string; version: number }>(
+  tasks: T[],
+  event: { data?: Record<string, unknown> },
+): T[] {
+  const task = event.data?.task as T | undefined;
+  if (!task?.id || typeof task.version !== "number") return tasks;
+  const existing = tasks.find((item) => item.id === task.id);
+  if (existing && existing.version > task.version) return tasks;
+  return existing
+    ? tasks.map((item) => (item.id === task.id ? task : item))
+    : [...tasks, task];
+}

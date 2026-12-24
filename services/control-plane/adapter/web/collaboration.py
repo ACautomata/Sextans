@@ -4,7 +4,14 @@ from typing import Any
 from uuid import UUID
 
 import jwt
+from application.collaboration.board_use_case import (
+    CreateBoardTask,
+    ReadTeamBoard,
+    SendBoardMessage,
+    UpdateBoardTask,
+)
 from application.collaboration.model import (
+    CollaborationActor,
     CollaborationConflict,
     CollaborationForbidden,
     CollaborationScope,
@@ -23,14 +30,27 @@ from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from sextans_common import InternalToken
-from sextans_contracts import CreateTeammateInput, ErrorCode
+from sextans_contracts import (
+    CreateTeammateInput,
+    CreateTeamTaskInput,
+    ErrorCode,
+    SendTeamMessageInput,
+    UpdateTeamTaskInput,
+)
 
+from adapter.db.board_repository import DjangoTeamBoardRepository
 from adapter.db.collaboration_repository import DjangoTeammateRepository
+from adapter.db.message_repository import DjangoTeamMessageRepository
 from adapter.db.repositories import DjangoSessionRepository
 from adapter.db.session.models import Session
 from adapter.web.audit import RequestAudit
 from adapter.web.errors import ApiErrorResponse
-from adapter.web.schemas import TeammateEnvelopeSerializer, TeammatesEnvelopeSerializer
+from adapter.web.schemas import (
+    TeamAdjustmentRequestSerializer,
+    TeamBoardEnvelopeSerializer,
+    TeammateEnvelopeSerializer,
+    TeammatesEnvelopeSerializer,
+)
 
 
 class TeammateSerializer:
@@ -88,6 +108,32 @@ class InternalCollaborationView(APIView):
             research_task_id=task_id,
             role=str(claims.get("role", "viewer")),
         )
+
+    @staticmethod
+    @staticmethod
+    def actor(claims: dict[str, Any], task_id: UUID) -> CollaborationActor:
+        actor_id = str(claims.get("actor_id", ""))
+        kind = str(claims.get("actor_kind", ""))
+        if kind == "main_assistant" and actor_id == "main":
+            return CollaborationActor(kind, actor_id)
+        teammate_id = claims.get("teammate_id")
+        if kind != "teammate" or actor_id != f"teammate:{teammate_id}":
+            raise CollaborationForbidden("agent identity does not match the service token")
+        from adapter.db.session.models import Teammate
+
+        if (
+            not Teammate.objects.using("session")
+            .filter(
+                id=teammate_id,
+                task_id=task_id,
+                tenant_id=claims.get("tenant_id"),
+                user_id=claims.get("user_id"),
+                actor_id=actor_id,
+            )
+            .exists()
+        ):
+            raise CollaborationForbidden("teammate is outside this research task")
+        return CollaborationActor(kind, actor_id, UUID(str(teammate_id)))
 
     @staticmethod
     def error(request, exc: Exception) -> Response:
@@ -200,3 +246,130 @@ class UserTeammateCancelView(APIView):
         if teammate is None:
             return ApiErrorResponse.build(ErrorCode.NOT_FOUND, "teammate not found", 404, request)
         return Response({"teammate": TeammateSerializer.view(teammate)}, status=202)
+
+
+class TeamTaskSerializer:
+    @staticmethod
+    def view(task) -> dict[str, Any]:
+        return task.view.model_dump(mode="json")
+
+
+class InternalTeamTaskCollectionView(InternalCollaborationView):
+    def post(self, request, task_id: UUID):
+        try:
+            claims = self.claims(request, task_id)
+            data = CreateTeamTaskInput.model_validate(request.data)
+            task = CreateBoardTask(DjangoTeamBoardRepository()).execute(
+                self.scope(claims, task_id),
+                self.actor(claims, task_id),
+                data,
+            )
+        except (CollaborationForbidden, CollaborationConflict, ValidationError, ValueError) as exc:
+            return self.error(request, exc)
+        return Response({"task": TeamTaskSerializer.view(task)}, status=202)
+
+    def get(self, request, task_id: UUID):
+        try:
+            claims = self.claims(request, task_id)
+            tasks = ReadTeamBoard(DjangoTeamBoardRepository()).execute(self.scope(claims, task_id))
+        except (CollaborationForbidden, ValueError) as exc:
+            return self.error(request, exc)
+        return Response({"tasks": [TeamTaskSerializer.view(task) for task in tasks]})
+
+
+class InternalTeamTaskDetailView(InternalCollaborationView):
+    def get(self, request, task_id: UUID, team_task_id: UUID):
+        try:
+            claims = self.claims(request, task_id)
+            task = ReadTeamBoard(DjangoTeamBoardRepository()).task(
+                self.scope(claims, task_id), team_task_id
+            )
+            if task is None:
+                raise CollaborationForbidden("task is outside the authorized research task")
+        except (CollaborationForbidden, ValueError) as exc:
+            return self.error(request, exc)
+        return Response({"task": TeamTaskSerializer.view(task)})
+
+    def patch(self, request, task_id: UUID, team_task_id: UUID):
+        try:
+            claims = self.claims(request, task_id)
+            data = UpdateTeamTaskInput.model_validate(request.data)
+            task = UpdateBoardTask(DjangoTeamBoardRepository()).execute(
+                self.scope(claims, task_id),
+                self.actor(claims, task_id),
+                team_task_id,
+                data,
+            )
+        except (CollaborationForbidden, CollaborationConflict, ValidationError, ValueError) as exc:
+            return self.error(request, exc)
+        return Response({"task": TeamTaskSerializer.view(task)})
+
+
+class InternalTeamMessageCollectionView(InternalCollaborationView):
+    def post(self, request, task_id: UUID):
+        try:
+            claims = self.claims(request, task_id)
+            data = SendTeamMessageInput.model_validate(request.data)
+            message = SendBoardMessage(DjangoTeamMessageRepository()).execute(
+                self.scope(claims, task_id),
+                self.actor(claims, task_id),
+                data,
+            )
+        except (CollaborationForbidden, CollaborationConflict, ValidationError, ValueError) as exc:
+            return self.error(request, exc)
+        view = message.model_dump(mode="json")
+        view["raw_record_refs"] = view["record_refs"]
+        return Response({"message": view}, status=202)
+
+    def get(self, request, task_id: UUID):
+        try:
+            claims = self.claims(request, task_id)
+            messages = DjangoTeamMessageRepository().list(self.scope(claims, task_id))
+        except (CollaborationForbidden, ValueError) as exc:
+            return self.error(request, exc)
+        return Response({"messages": [message.model_dump(mode="json") for message in messages]})
+
+
+class UserTeamBoardView(APIView):
+    @extend_schema(responses={200: TeamBoardEnvelopeSerializer})
+    def get(self, request, session_id: UUID):
+        session = SessionAccessGuard(
+            DjangoSessionRepository(), audit=RequestAudit.recorder_of(request)
+        ).load(request.user, session_id)
+        scope = CollaborationScope(
+            request.user.tenant_id, request.user.id, session.id, request.user.role
+        )
+        board = ReadTeamBoard(DjangoTeamBoardRepository()).execute(scope)
+        messages = DjangoTeamMessageRepository().list(scope)
+        return Response(
+            {
+                "tasks": [TeamTaskSerializer.view(task) for task in board],
+                "messages": [message.model_dump(mode="json") for message in messages],
+            }
+        )
+
+
+class UserTeamAdjustmentView(APIView):
+    @extend_schema(request=TeamAdjustmentRequestSerializer, responses={202: None})
+    def post(self, request, session_id: UUID):
+        access = SessionAccessGuard(
+            DjangoSessionRepository(), audit=RequestAudit.recorder_of(request)
+        )
+        session = access.load(request.user, session_id)
+        access.require_write(request.user, session)
+        session.require_writable()
+        scope = CollaborationScope(
+            request.user.tenant_id, request.user.id, session.id, request.user.role
+        )
+        try:
+            from application.collaboration.user import RequestTeamAdjustment
+            from sextans_contracts import TeamAdjustmentInput
+
+            from adapter.db.event_repository import DjangoEventRepository
+
+            RequestTeamAdjustment(DjangoEventRepository()).execute(
+                scope, TeamAdjustmentInput.model_validate(request.data)
+            )
+        except (CollaborationForbidden, ValidationError) as exc:
+            return self.error(request, exc)
+        return Response({"accepted": True}, status=202)

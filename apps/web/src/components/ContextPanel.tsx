@@ -6,6 +6,7 @@ import type {
   RawArchiveStatus,
   Session,
   Teammate,
+  TeamBoard,
 } from "@sextans/api-client";
 import {
   archiveStatusLabel,
@@ -29,6 +30,8 @@ export function ContextPanel({
   hotNote = null,
   hotNoteError = null,
   teammates = [],
+  teamBoard = { tasks: [], messages: [] },
+  onRequestTeamAdjustment,
   onCancelTeammate,
   readOnly = false,
 }: {
@@ -43,6 +46,8 @@ export function ContextPanel({
   hotNote?: HotNote | null;
   hotNoteError?: string | null;
   teammates?: Teammate[];
+  teamBoard?: TeamBoard;
+  onRequestTeamAdjustment?: (content: string, taskId?: string) => Promise<void>;
   onCancelTeammate?: (teammate: Teammate) => Promise<void>;
   readOnly?: boolean;
 }) {
@@ -88,7 +93,7 @@ export function ContextPanel({
       <h2 className="pane-title">上下文面板</h2>
 
       {onCancelTeammate && (
-        <TeamPanel teammates={teammates} onCancel={onCancelTeammate} readOnly={readOnly} />
+        <TeamPanel teammates={teammates} board={teamBoard} onCancel={onCancelTeammate} onRequestAdjustment={onRequestTeamAdjustment} readOnly={readOnly} />
       )}
 
       <section className="ctx-block" aria-label="原始档案状态">

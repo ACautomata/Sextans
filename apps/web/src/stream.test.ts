@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SSEEvent } from "@sextans/api-client";
-import { applyStreamEvent, emptyStreamState, messageText } from "./stream";
+import { applyStreamEvent, applyTeamBoardEvent, emptyStreamState, messageText } from "./stream";
 
 function event(type: SSEEvent["type"], data: Record<string, unknown>, id = "1-0"): SSEEvent {
   return {
@@ -275,5 +275,14 @@ describe("hot-note replay", () => {
     expect(replayed.hotNote?.version).toBe(2);
     expect(replayed.hotNote?.note?.content.goal).toBe("目标");
     expect(replayed.hotNote?.note?.provenance).toBe("agent_summary");
+  });
+});
+
+describe("team board replay", () => {
+  it("does not regress a completed task when an older event is replayed", () => {
+    const pending = { id: "task-1", version: 2, status: "ready", title: "调查" };
+    const completed = { ...pending, version: 3, status: "completed" };
+    const tasks = applyTeamBoardEvent([pending], { data: { task: completed } });
+    expect(applyTeamBoardEvent(tasks, { data: { task: pending } })).toEqual([completed]);
   });
 });

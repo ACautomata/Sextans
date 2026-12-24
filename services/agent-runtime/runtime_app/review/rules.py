@@ -43,7 +43,8 @@ class CapabilityWhitelistRule:
             )
         if (
             request.tool_name in self.MEMORY_TOOLS
-            or request.tool_name in {"create_teammate", "get_teammate", "suggest_teammate"}
+            or request.tool_name in {"create_teammate", "get_teammate", "suggest_teammate",
+                "create_team_task", "update_team_task", "send_team_message", "list_team_tasks"}
         ) and context.actor_kind == "main_assistant":
             return None
         if not context.active_skills:

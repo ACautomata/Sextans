@@ -1,0 +1,64 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "assignee_actor_id": {
+      "maxLength": 100,
+      "minLength": 1,
+      "title": "Assignee Actor Id",
+      "type": "string"
+    },
+    "dependency_ids": {
+      "items": {
+        "format": "uuid",
+        "type": "string"
+      },
+      "maxItems": 50,
+      "title": "Dependency Ids",
+      "type": "array"
+    },
+    "detail": {
+      "default": "",
+      "maxLength": 8000,
+      "title": "Detail",
+      "type": "string"
+    },
+    "idempotency_key": {
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Idempotency Key",
+      "type": "string"
+    },
+    "parent_task_id": {
+      "anyOf": [
+        {
+          "format": "uuid",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Parent Task Id"
+    },
+    "title": {
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Title",
+      "type": "string"
+    },
+    "tool_call_id": {
+      "default": "",
+      "maxLength": 200,
+      "title": "Tool Call Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "title",
+    "assignee_actor_id",
+    "idempotency_key"
+  ],
+  "title": "CreateTeamTaskInput",
+  "type": "object"
+}

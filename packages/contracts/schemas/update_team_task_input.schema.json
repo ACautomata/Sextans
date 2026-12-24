@@ -1,0 +1,82 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "assignee_actor_id": {
+      "anyOf": [
+        {
+          "maxLength": 100,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Assignee Actor Id"
+    },
+    "blocked_reason": {
+      "anyOf": [
+        {
+          "maxLength": 4000,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Blocked Reason"
+    },
+    "expected_version": {
+      "minimum": 1,
+      "title": "Expected Version",
+      "type": "integer"
+    },
+    "record_refs": {
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 50,
+      "title": "Record Refs",
+      "type": "array"
+    },
+    "result": {
+      "anyOf": [
+        {
+          "maxLength": 16000,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Result"
+    },
+    "status": {
+      "enum": [
+        "pending",
+        "ready",
+        "executing",
+        "blocked",
+        "completed",
+        "failed",
+        "cancelled"
+      ],
+      "title": "Status",
+      "type": "string"
+    },
+    "tool_call_id": {
+      "default": "",
+      "maxLength": 200,
+      "title": "Tool Call Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "expected_version",
+    "status"
+  ],
+  "title": "UpdateTeamTaskInput",
+  "type": "object"
+}
