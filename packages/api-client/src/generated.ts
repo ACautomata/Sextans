@@ -100,6 +100,12 @@ export interface paths {
   "/api/sessions/{session_id}/stop": {
     post: operations["api_sessions_stop_create"];
   };
+  "/api/sessions/{session_id}/team-adjustments": {
+    post: operations["api_sessions_team_adjustments_create"];
+  };
+  "/api/sessions/{session_id}/team-board": {
+    get: operations["api_sessions_team_board_retrieve"];
+  };
   "/api/sessions/{session_id}/teammates": {
     get: operations["api_sessions_teammates_retrieve"];
   };
@@ -114,6 +120,18 @@ export interface paths {
   };
   "/internal/research-tasks/{task_id}/events": {
     post: operations["internal_research_tasks_events_create"];
+  };
+  "/internal/research-tasks/{task_id}/team-messages": {
+    get: operations["internal_research_tasks_team_messages_retrieve"];
+    post: operations["internal_research_tasks_team_messages_create"];
+  };
+  "/internal/research-tasks/{task_id}/team-tasks": {
+    get: operations["internal_research_tasks_team_tasks_retrieve"];
+    post: operations["internal_research_tasks_team_tasks_create"];
+  };
+  "/internal/research-tasks/{task_id}/team-tasks/{team_task_id}": {
+    get: operations["internal_research_tasks_team_tasks_retrieve_2"];
+    patch: operations["internal_research_tasks_team_tasks_partial_update"];
   };
   "/internal/research-tasks/{task_id}/teammates": {
     get: operations["internal_research_tasks_teammates_retrieve"];
@@ -487,6 +505,46 @@ export interface components {
     };
     "SourceEnum": "raw_runtime" | "historical_checkpoint" | "historical_message";
     "StatusBd8Enum": "initializing" | "initializing_failed" | "active" | "archived";
+    "TeamAdjustmentRequest": {
+      content: string;
+      idempotency_key: string;
+      task_id?: string | null;
+    };
+    "TeamBoardEnvelope": {
+      messages: components["schemas"]["TeamMessage"][];
+      tasks: components["schemas"]["TeamTask"][];
+    };
+    "TeamMessage": {
+      causal_id: string | null;
+      content: string;
+      correlation_id: string;
+      created_at: string;
+      id: string;
+      recipient_actor_id: string;
+      record_refs: string[];
+      research_task_id: string;
+      sender_actor_id: string;
+      task_id: string;
+    };
+    "TeamTask": {
+      assignee_actor_id: string;
+      blocked_reason: string | null;
+      created_at: string;
+      creator_actor_id: string;
+      dependencies: string[];
+      detail: string;
+      error: unknown | null;
+      id: string;
+      parent_task_id: string | null;
+      record_refs: string[];
+      research_task_id: string;
+      result: string | null;
+      status: components["schemas"]["TeamTaskStatusEnum"];
+      title: string;
+      updated_at: string;
+      version: number;
+    };
+    "TeamTaskStatusEnum": "pending" | "ready" | "executing" | "blocked" | "completed" | "failed" | "cancelled";
     "Teammate": {
       actor_id: string;
       context_refs: string[];
@@ -1060,6 +1118,37 @@ export interface operations {
       };
     };
   };
+  "api_sessions_team_adjustments_create": {
+    parameters: {
+      path: {
+        session_id: string;
+      };
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["TeamAdjustmentRequest"];
+        "application/x-www-form-urlencoded": components["schemas"]["TeamAdjustmentRequest"];
+        "multipart/form-data": components["schemas"]["TeamAdjustmentRequest"];
+      };
+    };
+    responses: {
+      202: {};
+    };
+  };
+  "api_sessions_team_board_retrieve": {
+    parameters: {
+      path: {
+        session_id: string;
+      };
+    };
+    responses: {
+      200: {
+        content: {
+          "application/json": components["schemas"]["TeamBoardEnvelope"];
+        };
+      };
+    };
+  };
   "api_sessions_teammates_cancel_create": {
     parameters: {
       path: {
@@ -1120,6 +1209,68 @@ export interface operations {
       path: {
         record_id: string;
         session_id: string;
+      };
+    };
+    responses: {
+      200: {};
+    };
+  };
+  "internal_research_tasks_team_messages_create": {
+    parameters: {
+      path: {
+        task_id: string;
+      };
+    };
+    responses: {
+      200: {};
+    };
+  };
+  "internal_research_tasks_team_messages_retrieve": {
+    parameters: {
+      path: {
+        task_id: string;
+      };
+    };
+    responses: {
+      200: {};
+    };
+  };
+  "internal_research_tasks_team_tasks_create": {
+    parameters: {
+      path: {
+        task_id: string;
+      };
+    };
+    responses: {
+      200: {};
+    };
+  };
+  "internal_research_tasks_team_tasks_partial_update": {
+    parameters: {
+      path: {
+        task_id: string;
+        team_task_id: string;
+      };
+    };
+    responses: {
+      200: {};
+    };
+  };
+  "internal_research_tasks_team_tasks_retrieve": {
+    parameters: {
+      path: {
+        task_id: string;
+      };
+    };
+    responses: {
+      200: {};
+    };
+  };
+  "internal_research_tasks_team_tasks_retrieve_2": {
+    parameters: {
+      path: {
+        task_id: string;
+        team_task_id: string;
       };
     };
     responses: {

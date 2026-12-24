@@ -27,3 +27,7 @@ class CancelTeammateRepository(Protocol):
     def cancel(
         self, scope: CollaborationScope, teammate_id: UUID, now: datetime
     ) -> Teammate | None: ...
+
+
+class TeamBoardAccess(Protocol):
+    def get(self, scope: CollaborationScope, task_id: UUID): ...

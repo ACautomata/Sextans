@@ -538,3 +538,85 @@ class RawArchiveRecord(models.Model):
                 name="raw_archive_completion_marker",
             ),
         ]
+
+
+class TeamTask(models.Model):
+    id = models.UUIDField(primary_key=True, default=Uuid7.new, editable=False)
+    tenant_id = models.UUIDField()
+    user_id = models.UUIDField()
+    research_task = models.ForeignKey(
+        Session, on_delete=models.CASCADE, db_column="research_task_id"
+    )
+    parent_task_id = models.UUIDField(null=True, blank=True)
+    title = models.TextField()
+    detail = models.TextField(default="")
+    creator_actor_id = models.TextField()
+    assignee_actor_id = models.TextField()
+    status = models.TextField(default="pending")
+    dependencies = models.JSONField(default=list)
+    result = models.TextField(null=True, blank=True)
+    blocked_reason = models.TextField(null=True, blank=True)
+    error = models.JSONField(null=True, blank=True)
+    record_refs = models.JSONField(default=list)
+    version = models.PositiveIntegerField(default=1)
+    idempotency_key = models.TextField()
+    tool_call_id = models.TextField(default="")
+    created_at = models.DateTimeField()
+    updated_at = models.DateTimeField()
+
+    class Meta:
+        app_label = "session_db"
+        db_table = "team_task"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["research_task", "idempotency_key"], name="team_task_idempotency_unique"
+            ),
+            models.CheckConstraint(
+                condition=models.Q(
+                    status__in=[
+                        "pending",
+                        "ready",
+                        "executing",
+                        "blocked",
+                        "completed",
+                        "failed",
+                        "cancelled",
+                    ]
+                ),
+                name="team_task_status_valid",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(version__gte=1), name="team_task_version_positive"
+            ),
+            models.CheckConstraint(
+                condition=~models.Q(id=models.F("parent_task_id")), name="team_task_no_self_parent"
+            ),
+        ]
+
+
+class TeamMessage(models.Model):
+    id = models.UUIDField(primary_key=True, default=Uuid7.new, editable=False)
+    tenant_id = models.UUIDField()
+    user_id = models.UUIDField()
+    research_task = models.ForeignKey(
+        Session, on_delete=models.CASCADE, db_column="research_task_id"
+    )
+    task_id = models.UUIDField()
+    sender_actor_id = models.TextField()
+    recipient_actor_id = models.TextField()
+    content = models.TextField()
+    causal_id = models.TextField(null=True, blank=True)
+    correlation_id = models.TextField()
+    record_refs = models.JSONField(default=list)
+    idempotency_key = models.TextField()
+    created_at = models.DateTimeField()
+
+    class Meta:
+        app_label = "session_db"
+        db_table = "team_message"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["research_task", "sender_actor_id", "idempotency_key"],
+                name="team_message_idempotency_unique",
+            )
+        ]

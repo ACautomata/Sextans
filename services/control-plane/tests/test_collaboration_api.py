@@ -154,7 +154,10 @@ def test_viewer_admin_other_owner_tool_escalation_and_capacity_are_denied() -> N
     )
     assert escalation.status_code in {400, 409}
 
-    assert call_create(task_id, tenant_id, user_id, key="active-2").status_code in {400, 409}
+    assert call_create(task_id, tenant_id, user_id, key="active-2").status_code == 202
+    for index in range(3, 8):
+        assert call_create(task_id, tenant_id, user_id, key=f"active-{index}").status_code == 202
+    assert call_create(task_id, tenant_id, user_id, key="active-overflow").status_code in {400, 409}
 
 
 @pytest.mark.django_db(databases=["default", "session"])

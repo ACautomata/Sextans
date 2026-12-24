@@ -382,6 +382,19 @@
       "default": null,
       "title": "Stage"
     },
+    "team_task_id": {
+      "anyOf": [
+        {
+          "format": "uuid",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Team Task Id"
+    },
     "tenant_id": {
       "format": "uuid",
       "title": "Tenant Id",
