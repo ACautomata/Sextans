@@ -1,16 +1,31 @@
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
+from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
+from adapter.db.collaboration_dispatch import DjangoTeammateDispatcher
 from adapter.db.confirmation_repository import DjangoConfirmationRepository
 from adapter.db.event_repository import DjangoEventRepository
 from adapter.db.repositories import DjangoSessionRepository
-from adapter.db.session.models import ReviewConfirmation, Session, TaskEventOutbox, Teammate
+from adapter.db.session.models import (
+    InboxReceipt,
+    InterruptResume,
+    ReviewConfirmation,
+    Session,
+    TaskEvent,
+    TaskEventOutbox,
+    Teammate,
+)
+from application.collaboration.dispatch import DispatchTeammateRuns
+from application.events.model import EventInput
+from application.events.use_case import ReceiveEvent
 from application.identity.model import User as DomainUser
 from application.session.model import SessionForbidden
 from application.session.use_case import ResumeInterrupt
+from django.test import Client
 from sextans_contracts import InterruptAction
 from testsupport.rbac_fixtures import tenants, users
 
@@ -122,8 +137,6 @@ def test_public_confirmation_reuses_authoritative_actor_and_decision(pending_con
     teammate = Teammate.objects.using("session").get(actor_id=gate.actor_id)
     assert teammate.status == "executing"
     assert teammate.run_id == first
-    from adapter.db.collaboration_dispatch import DjangoTeammateDispatcher
-    from application.collaboration.dispatch import DispatchTeammateRuns
 
     class NoOrdinaryTurn:
         def start_teammate(self, request):
@@ -308,8 +321,6 @@ def test_cancelled_teammate_cannot_be_resumed(pending_confirmation) -> None:
 def test_teammate_rejection_does_not_claim_main_wait_or_swallow_next_message(
     pending_confirmation,
 ) -> None:
-    from application.events.model import EventInput
-    from application.events.use_case import ReceiveEvent
 
     owner, gate = pending_confirmation
     Session.objects.using("session").filter(id=gate.session_id).update(
@@ -359,7 +370,6 @@ def test_teammate_rejection_does_not_claim_main_wait_or_swallow_next_message(
         run_state="running", active_run_id="independent-main-run"
     )
     assert events.dispatch(gate.session_id, "must-not-dispatch").request is None
-    from adapter.db.session.models import InboxReceipt
 
     assert (
         InboxReceipt.objects.using("session")
@@ -383,7 +393,6 @@ def test_teammate_rejection_does_not_claim_main_wait_or_swallow_next_message(
 
 @pytest.mark.django_db(databases=["default", "session"])
 def test_main_assistant_confirmation_and_idempotent_replay(pending_confirmation) -> None:
-    from adapter.db.session.models import InterruptResume
 
     owner, gate = pending_confirmation
     Session.objects.using("session").filter(id=gate.session_id).update(
@@ -450,3 +459,75 @@ def test_main_assistant_confirmation_and_idempotent_replay(pending_confirmation)
     assert confirmation.original_run_id == gate.run_id
     assert confirmation.tool_call_ids == ["dangerous-call"]
     assert outbox.payload["request"]["resume"]["confirmation"]["confirmation_id"] == str(gate.id)
+
+
+@pytest.mark.django_db(databases=["default", "session"], transaction=True)
+def test_cross_task_confirmation_url_cannot_trigger_side_effects(settings) -> None:
+
+    tenant = tenants.create()
+    owner = users.create(tenant=tenant, role="member")
+    other_task = uuid4()
+    now = datetime.now(UTC)
+    Session.objects.using("session").create(
+        id=other_task,
+        tenant_id=tenant.id,
+        user_id=owner.id,
+        kind="research_task",
+        status="active",
+        run_state="idle",
+        created_at=now,
+        updated_at=now,
+    )
+    target_task = uuid4()
+    Session.objects.using("session").create(
+        id=target_task,
+        tenant_id=tenant.id,
+        user_id=owner.id,
+        kind="research_task",
+        status="active",
+        run_state="interrupted",
+        active_run_id="original-run",
+        created_at=now,
+        updated_at=now,
+    )
+    gate = ReviewConfirmation.objects.using("session").create(
+        id=uuid4(),
+        tenant_id=tenant.id,
+        session_id=target_task,
+        interrupt_id="gate-other-task",
+        actor_kind="main_assistant",
+        actor_id="main",
+        run_id="original-run",
+        user_id=owner.id,
+        reviews=[{"tool_call_id": "dangerous-call", "tool_name": "search_compounds"}],
+        created_at=now,
+        updated_at=now,
+    )
+    client = Client()
+    users.login(client, owner)
+    with patch("adapter.web.views.HttpAgentRuntimeGateway") as gateway:
+        response = client.post(
+            f"/api/sessions/{other_task}/interrupts/{gate.interrupt_id}/resume",
+            data=json.dumps({"action": "confirm", "expected_version": 1}),
+            content_type="application/json",
+            HTTP_IDEMPOTENCY_KEY="cross-task-key",
+        )
+    assert response.status_code == 404
+    assert response.json()["code"] == "NOT_FOUND"
+    gateway.return_value.start_run.assert_not_called()
+    gateway.return_value.resume.assert_not_called()
+    gate.refresh_from_db(using="session")
+    assert gate.status == "pending"
+    assert gate.version == 1
+    assert gate.decided_by is None
+    assert gate.resume_run_id is None
+    assert not InterruptResume.objects.using("session").filter(
+        session_id__in=[target_task, other_task]
+    ).exists()
+    assert not InterruptResume.objects.using("session").filter(
+        idempotency_key="cross-task-key"
+    ).exists()
+    assert TaskEvent.objects.using("session").filter(task_id=other_task).count() == 0
+    assert TaskEventOutbox.objects.using("session").filter(task_id=other_task).count() == 0
+    assert not InboxReceipt.objects.using("session").filter(task_id=other_task).exists()
+    assert not TaskEventOutbox.objects.using("session").filter(task_id=target_task).exists()

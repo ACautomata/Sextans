@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from typing import Any, Protocol
 from uuid import UUID
 
-from memory.application.hot_note.model import ActorIdentity, HotNoteNotFound
+from memory.application.hotnote.model import ActorIdentity, HotNoteNotFound
 from memory.application.index.access import MemoryAuthorization
 from memory.application.index.model import MemoryIndexForbidden, MemoryIndexNotFound
 
@@ -49,9 +49,10 @@ class ReadIndexedRawRecord:
         index = await self._indexes.get(identity.tenant_id, session_id, index_id)
         if index is None:
             raise MemoryIndexNotFound(str(index_id))
+        self._authorization.authorize_index_read(identity, task, index)
         reference = next((ref for ref in index.record_refs if ref.record_id == record_id), None)
-        if reference is None or index.actor_id != identity.actor_id and identity.role != "admin":
-            raise MemoryIndexForbidden("raw reference is not in this actor's index")
+        if reference is None:
+            raise MemoryIndexForbidden("raw reference is not in this index")
         record = await self._raw.read(identity, session_id, record_id)
         if record.sequence != reference.sequence or record.sha256 != reference.sha256:
             raise MemoryIndexForbidden("raw reference integrity or task order changed")

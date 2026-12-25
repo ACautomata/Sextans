@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from adapter.db.archive.models import RawArchiveRecord as RawArchiveRecordRow
 from adapter.storage.archive import MinioRawArchiveStore
@@ -17,7 +17,8 @@ from application.archive.model import (
 )
 from application.archive.serialization import RawArchiveSerializer
 from application.archive.storage import RawObjectStore
-from django.db import DatabaseError, transaction
+from django.conf import settings
+from django.db import DatabaseError, connections, transaction
 from django.db.models import Max, Q
 
 
@@ -30,8 +31,6 @@ class DjangoRawArchiveRepository:
     def _store(self) -> RawObjectStore:
         if self._objects is not None:
             return self._objects
-        from django.conf import settings
-
         configured = getattr(settings, "RAW_ARCHIVE_STORE", None)
         return configured if configured is not None else MinioRawArchiveStore.from_settings()
 
@@ -44,15 +43,13 @@ class DjangoRawArchiveRepository:
         )
 
     def append(self, draft: RawArchiveDraft) -> RawArchiveRecord:
-        record_id = __import__("uuid").uuid4()
+        record_id = uuid4()
         staging, final = self._keys(draft, record_id)
         store = self._store()
         try:
             store.put(staging, draft.payload_bytes, "application/json")
             RawArchiveSerializer.verify(draft.sha256, store.get(staging))
             with transaction.atomic(using="session"):
-                from django.db import connections
-
                 with connections["session"].cursor() as cursor:
                     cursor.execute(
                         "SELECT pg_advisory_xact_lock(hashtextextended(%s, 116))",
@@ -88,8 +85,6 @@ class DjangoRawArchiveRepository:
                 )
             store.promote(staging, final)
             RawArchiveSerializer.verify(draft.sha256, store.get(final))
-            from django.db import connections
-
             with connections["session"].cursor() as cursor:
                 cursor.execute("SELECT complete_raw_archive_record(%s)", [record_id])
                 if cursor.fetchone() is None:

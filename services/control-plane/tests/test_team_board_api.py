@@ -5,6 +5,7 @@ from uuid import uuid4
 
 import jwt
 import pytest
+from adapter.db.event_repository import DjangoEventRepository
 from adapter.db.session.models import Session
 from django.conf import settings
 from rest_framework.test import APIClient
@@ -257,7 +258,6 @@ def test_direct_message_is_idempotent_archived_and_queued_for_a_busy_main() -> N
         .count()
         == 1
     )
-    from adapter.db.event_repository import DjangoEventRepository
     Session.objects.using("session").filter(id=task_id).update(
         run_state="idle", active_run_id=None
     )
@@ -921,7 +921,6 @@ def test_user_adjustment_checks_task_version_and_preserves_conflict_semantics() 
 
 @pytest.mark.django_db(databases=["default", "session"])
 def test_main_to_teammate_message_is_recorded_without_waking_main() -> None:
-    from adapter.db.event_repository import DjangoEventRepository
     from adapter.db.session.models import InboxReceipt, TaskEvent
 
     task_id, tenant_id, user_id, _ = make_task()
@@ -975,3 +974,46 @@ def test_main_to_teammate_message_is_recorded_without_waking_main() -> None:
         == 0
     )
     assert DjangoEventRepository().dispatch(task_id, "outgoing-message-main").request is None
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_board_event_actor_is_the_acting_teammate_not_the_creator() -> None:
+
+    task_id, tenant_id, user_id, _ = make_task()
+    main = internal(task_id, tenant_id, user_id)
+    created_teammate = call_create(task_id, tenant_id, user_id, key="board-actor-teammate")
+    assert created_teammate.status_code == 202
+    teammate_actor = created_teammate.json()["teammate"]["actor_id"]
+    created = main.post(
+        f"/internal/research-tasks/{task_id}/team-tasks",
+        {
+            "title": "协作者完成板任务",
+            "detail": "事件来源必须是实际执行者",
+            "assignee_actor_id": teammate_actor,
+            "dependency_ids": [],
+            "idempotency_key": "board-actor-task",
+        },
+        format="json",
+    )
+    assert created.status_code == 202, created.content
+    task_id_board = created.json()["task"]["id"]
+    teammate = internal(task_id, tenant_id, user_id, actor_id=teammate_actor, actor_kind="teammate")
+    updated = teammate.patch(
+        f"/internal/research-tasks/{task_id}/team-tasks/{task_id_board}",
+        {"expected_version": 1, "status": "completed", "result": "实际由协作者提交"},
+        format="json",
+    )
+    assert updated.status_code == 200, updated.content
+    events = [
+        event
+        for event in DjangoEventRepository().events_for_task(task_id)
+        if event.type.startswith("team.task.")
+    ]
+    created_event = next(event for event in events if event.type == "team.task.created")
+    completed_event = events[-1]
+    assert completed_event.type == "team.task.completed"
+    assert created_event.actor.kind == "main_assistant"
+    assert created_event.actor.id == "main"
+    assert completed_event.actor.kind == "teammate"
+    assert completed_event.actor.id == teammate_actor
+    assert completed_event.payload["task"]["creator_actor_id"] == "main"

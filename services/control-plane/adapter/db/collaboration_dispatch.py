@@ -1,11 +1,15 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from uuid import uuid4
 
+from application.events.model import EventInput
+from application.events.use_case import ReceiveEvent
 from django.db import transaction
 from sextans_common import Uuid7
 from sextans_contracts import TeammateBudget, TeammateCancelRequest, TeammateRunRequest
 
+from adapter.db.event_repository import DjangoEventRepository
 from adapter.db.session.models import (
     ReviewConfirmation,
     Session,
@@ -143,7 +147,7 @@ class DjangoTeammateDispatcher:
                                     key: getattr(outbox, key)
                                     for key in ["tenant_id", "task_id", "event_type", "payload"]
                                 },
-                                "id": __import__("uuid").uuid4(),
+                                "id": uuid4(),
                                 "created_at": datetime.now(UTC),
                             },
                         )
@@ -193,11 +197,6 @@ class TeammateDeadlineEnforcer:
                             "created_at": current,
                         },
                     )
-                from application.events.model import EventInput
-                from application.events.use_case import ReceiveEvent
-
-                from adapter.db.event_repository import DjangoEventRepository
-
                 ReceiveEvent(DjangoEventRepository()).execute(
                     EventInput(
                         research_task_id=locked.task_id,

@@ -4,6 +4,8 @@ import asyncio
 from typing import Any
 from uuid import UUID
 
+from sextans_contracts import ActorKind
+
 from runtime_app.gate.idempotency import ResumeReceipt
 from runtime_app.operations import Operation, OperationStoreGateway
 
@@ -44,19 +46,9 @@ class OperationResumeReceiptStore:
     async def get_by_interrupt(
         self, session_id: str, interrupt_id: str, actor_id: str = "main"
     ) -> ResumeReceipt | None:
-        method = getattr(self._operations, "find_resume", None)
-        if method is not None:
-            return self._receipt(await method(session_id, interrupt_id, actor_id))
-        for operation in await self._operations.terminal_operations():
-            receipt = self._receipt(operation)
-            if (
-                receipt is not None
-                and operation.session_id == UUID(session_id)
-                and receipt.interrupt_id == interrupt_id
-                and receipt.actor_id == actor_id
-            ):
-                return receipt
-        return None
+        return self._receipt(
+            await self._operations.find_resume(session_id, interrupt_id, actor_id)
+        )
 
     async def put_if_absent(
         self, session_id: str, key: str, receipt: ResumeReceipt
@@ -84,7 +76,11 @@ class OperationResumeReceiptStore:
                     "actor_id": receipt.actor_id,
                 },
                 run_id=receipt.run_id,
-                actor_kind="teammate" if receipt.actor_id != "main" else "main_assistant",
+                actor_kind=(
+                    ActorKind.TEAMMATE
+                    if receipt.actor_id != "main"
+                    else ActorKind.MAIN_ASSISTANT
+                ),
                 actor_id=receipt.actor_id,
             )
             saved = await self._operations.start(operation)

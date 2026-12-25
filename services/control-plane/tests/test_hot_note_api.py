@@ -4,24 +4,25 @@ import asyncio
 from datetime import UTC, datetime
 
 import pytest
-from adapter.db.hot_note.repository import DjangoHotNoteReadRepository
+import redis.asyncio as aioredis
+from adapter.db.archive.models import RawArchiveRecord
+from adapter.db.hotnote.repository import DjangoHotNoteReadRepository
+from adapter.db.repositories import DjangoSessionRepository
+from adapter.events.redis_stream import RedisEventStreamReader
+from application.session.model import Session
+from django.conf import settings
+from django.db import connections
 from django.test import Client
 from memory.adapter.db.postgres import PostgresHotNoteRepository
-from memory.application.hot_note.model import HotNoteAggregate
+from memory.application.hotnote.model import HotNoteAggregate
+from runtime_app.events import RedisEventWriter
+from sextans_common import SessionEventStream
+from sextans_contracts import SSEEvent, SSEEventType
 from sextans_contracts.memory import HotNoteContent
 from testsupport.rbac_fixtures import tenants, users
 
 
-def login_client(client: Client, user) -> None:
-    users.login(client, user)
-
-
 def create_session_row(user):
-    from datetime import UTC, datetime
-
-    from adapter.db.repositories import DjangoSessionRepository
-    from application.session.model import Session
-
     session = Session.create(
         tenant_id=user.tenant_id, user_id=user.id, title="记忆测试", now=datetime.now(UTC)
     )
@@ -30,8 +31,6 @@ def create_session_row(user):
 
 
 async def append_revision(session, author_id, goal: str):
-    from django.conf import settings
-
     db = settings.DATABASES["session"]
     conninfo = (
         f"host={db['HOST']} port={db['PORT']} dbname={db['NAME']} "
@@ -56,8 +55,6 @@ async def append_revision(session, author_id, goal: str):
 
 @pytest.fixture(autouse=True)
 def clean_memory_rows(django_db_blocker):
-    from django.db import connections
-
     with django_db_blocker.unblock(), connections["session"].cursor() as cursor:
         cursor.execute(
             "TRUNCATE mcp_memory.hot_note_current, "
@@ -78,7 +75,7 @@ def test_control_plane_exposes_current_and_history_with_real_user_rbac() -> None
     asyncio.run(append_revision(session, owner.id, "第二版目标"))
 
     client = Client()
-    login_client(client, viewer)
+    users.login(client, viewer)
     current = client.get(f"/api/sessions/{session.id}/hot-note")
     assert current.status_code == 200
     assert current.json()["version"] == 2
@@ -88,18 +85,15 @@ def test_control_plane_exposes_current_and_history_with_real_user_rbac() -> None
     assert [item["version"] for item in history.json()["versions"]] == [2, 1]
     assert history.json()["versions"][1]["content"]["goal"] == "第一版目标"
 
-    login_client(client, other_member)
+    users.login(client, other_member)
     assert client.get(f"/api/sessions/{session.id}/hot-note").status_code == 403
     assert client.get(f"/api/sessions/{session.id}/hot-note/history").status_code == 403
-    login_client(client, outsider)
+    users.login(client, outsider)
     assert client.get(f"/api/sessions/{session.id}/hot-note").status_code == 404
 
 
 @pytest.mark.django_db(databases=["default", "session"], transaction=True)
 def test_hot_note_sse_replay_returns_same_version_after_disconnect(redis_client) -> None:
-    from django.conf import settings
-    from sextans_contracts import SSEEvent, SSEEventType
-
     tenant = tenants.create()
     owner = users.create("member", tenant)
     session = create_session_row(owner)
@@ -121,10 +115,6 @@ def test_hot_note_sse_replay_returns_same_version_after_disconnect(redis_client)
     )
 
     async def replay_twice() -> None:
-        from adapter.events.redis_stream import RedisEventStreamReader
-        from runtime_app.events import RedisEventWriter
-        from sextans_common import SessionEventStream
-
         writer = RedisEventWriter(settings.REDIS_URL)
         try:
             entry_id = await writer.emit(session.id, event.type, event.data)
@@ -147,15 +137,11 @@ def test_hot_note_sse_replay_returns_same_version_after_disconnect(redis_client)
         finally:
             await writer.close()
 
-    import redis.asyncio as aioredis
-
     asyncio.run(replay_twice())
 
 
 @pytest.mark.django_db(databases=["default", "session"], transaction=True)
 def test_hot_note_api_preserves_raw_archive_hash() -> None:
-    from adapter.db.archive.models import RawArchiveRecord
-
     tenant = tenants.create()
     owner = users.create("member", tenant)
     session = create_session_row(owner)

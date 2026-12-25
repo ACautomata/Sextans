@@ -9,17 +9,6 @@ from pathlib import Path
 EXCLUDED_FILES = ("manifest.json", "SHA256SUMS")
 
 
-def _is_package_file(path: Path, root: Path) -> bool:
-    relative = path.relative_to(root)
-    return (
-        path.is_file()
-        and path.name not in EXCLUDED_FILES
-        and not path.name.startswith("._")
-        and path.suffix != ".pyc"
-        and "__pycache__" not in relative.parts
-    )
-
-
 class FileChecksum:
     """SHA256 digest and byte size of one file in an offline package."""
 
@@ -73,6 +62,17 @@ class PackageManifest:
         self.images = images
         self.files = files
 
+    @staticmethod
+    def is_package_file(path: Path, root: Path) -> bool:
+        relative = path.relative_to(root)
+        return (
+            path.is_file()
+            and path.name not in EXCLUDED_FILES
+            and not path.name.startswith("._")
+            and path.suffix != ".pyc"
+            and "__pycache__" not in relative.parts
+        )
+
     @classmethod
     def generate(
         cls,
@@ -87,7 +87,7 @@ class PackageManifest:
         files = [
             FileChecksum.compute(path, root)
             for path in sorted(root.rglob("*"))
-            if _is_package_file(path, root)
+            if cls.is_package_file(path, root)
         ]
         return cls(
             version=version,

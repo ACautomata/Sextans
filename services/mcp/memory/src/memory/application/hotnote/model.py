@@ -6,6 +6,7 @@ from datetime import datetime
 from uuid import UUID
 
 from sextans_common import Uuid7
+from sextans_contracts import ActorKind
 from sextans_contracts.memory import (
     DeclarativeMemoryEvent,
     HotNoteContent,
@@ -51,7 +52,11 @@ class ActorIdentity:
 
     @property
     def is_main_actor(self) -> bool:
-        return self.actor_kind == "main_assistant" and self.actor_id == "main"
+        return ActorKind.is_main_assistant(self.actor_kind) and self.actor_id == "main"
+
+    @property
+    def is_teammate(self) -> bool:
+        return ActorKind.is_teammate(self.actor_kind)
 
 
 @dataclass(frozen=True)

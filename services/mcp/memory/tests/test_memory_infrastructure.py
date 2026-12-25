@@ -9,8 +9,8 @@ from uuid import uuid4
 import psycopg
 import pytest
 from memory.adapter.db.postgres import PostgresHotNoteRepository, PostgresTaskAccessRepository
-from memory.application.hot_note.model import ActorIdentity
-from memory.application.hot_note.use_case import HotNoteUseCase
+from memory.application.hotnote.model import ActorIdentity, HotNoteConflict
+from memory.application.hotnote.use_case import HotNoteUseCase
 from sextans_contracts.memory import HotNoteContent
 
 
@@ -201,8 +201,6 @@ async def test_real_postgres_allows_only_one_concurrent_first_writer(
         )
         assert len([item for item in results if not isinstance(item, Exception)]) == 1
         conflict = next(item for item in results if isinstance(item, Exception))
-        from memory.application.hot_note.model import HotNoteConflict
-
         assert isinstance(conflict, HotNoteConflict)
         assert (conflict.expected_version, conflict.actual_version) == (0, 1)
         current = await repositories[0].current(

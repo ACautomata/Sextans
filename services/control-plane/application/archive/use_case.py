@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from uuid import UUID
 
+from application.archive.access import RawArchiveAccessPolicy, RuntimeActor
 from application.archive.model import (
     RawArchiveAnomaly,
     RawArchiveDraft,
@@ -26,6 +27,18 @@ class ReadRawArchive:
     def get(self, user: User, session_id: UUID, record_id: UUID) -> RawArchiveRecord:
         self._sessions.load(user, session_id)
         return self._archive.get(user.tenant_id, session_id, record_id)
+
+    def get_for_runtime_actor(
+        self,
+        user: User,
+        session_id: UUID,
+        record_id: UUID,
+        actor: RuntimeActor,
+    ) -> RawArchiveRecord:
+        session = self._sessions.load(user, session_id)
+        record = self._archive.get(user.tenant_id, session_id, record_id)
+        RawArchiveAccessPolicy().authorize(actor, user, session, record)
+        return record
 
     def status(self, user: User, session_id: UUID) -> RawArchiveStatus:
         self._sessions.load(user, session_id)

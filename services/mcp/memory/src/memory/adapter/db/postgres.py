@@ -8,7 +8,7 @@ from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 from sextans_contracts.memory import DeclarativeMemoryEvent, HotNoteRevision
 
-from memory.application.hot_note.model import ActorIdentity, TaskAccess
+from memory.application.hotnote.model import ActorIdentity, TaskAccess
 
 
 class PostgresHotNoteRepository:

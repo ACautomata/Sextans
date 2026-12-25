@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from math import isfinite
 
+from sextans_common import Uuid7
 from sextans_contracts import (
     SUPPORTED_PROPERTIES,
     ArtifactCard,
@@ -20,7 +21,7 @@ from properties.application.properties.model import (
     InvalidSmiles,
     Molecule,
 )
-from properties.application.properties.publication import PublicationRepository
+from properties.application.properties.publication import MoleculePublication, PublicationRepository
 from properties.application.properties.ranking import CandidateRanker
 from properties.application.properties.validation import MoleculeValidation
 
@@ -85,12 +86,8 @@ class RankCandidates:
         candidates: list[RankCandidate],
         criteria: RankCriteria,
     ) -> RankCandidatesOutput:
-        from sextans_common import Uuid7
-
         artifact_id = Uuid7.new()
         output = self._evaluate(candidates, criteria, artifact_id)
-        from properties.application.properties.publication import MoleculePublication
-
         publication = await repository.publish(
             tenant_id, MoleculePublication(operation_id, output.validation, output.artifact_card)
         )

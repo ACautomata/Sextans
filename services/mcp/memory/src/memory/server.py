@@ -15,14 +15,14 @@ from sextans_contracts.memory import (
 )
 
 from memory.adapter.sql.postgres_policy import SqlRejected
-from memory.application.hot_note.model import (
+from memory.application.hotnote.model import (
     ActorIdentity,
     HotNoteConflict,
     HotNoteForbidden,
     HotNoteNotFound,
 )
-from memory.application.hot_note.repository import HotNoteRepository, TaskAccessRepository
-from memory.application.hot_note.use_case import HotNoteUseCase
+from memory.application.hotnote.repository import HotNoteRepository, TaskAccessRepository
+from memory.application.hotnote.use_case import HotNoteUseCase
 from memory.application.index.model import (
     MemoryIndexConflict,
     MemoryIndexForbidden,

@@ -283,7 +283,8 @@ if [ -n "${VERIFY_TASK_ID}" ]; then
   if [ -n "${VERIFY_EVIDENCE}" ]; then
     verify_args+=(--evidence "${VERIFY_EVIDENCE}")
   fi
-  if ! run env VERIFY_CONTINUED_WORK="${VERIFY_CONTINUED}" \
+  if ! run env PYTHONPATH="${ROOT_DIR}/deploy${PYTHONPATH:+:${PYTHONPATH}}" \
+    VERIFY_CONTINUED_WORK="${VERIFY_CONTINUED}" \
     VERIFY_CONTINUED_EVIDENCE="${VERIFY_CONTINUED_EVIDENCE:-${VERIFY_REPORT%.json}-continued.json}" \
     python3 "${ROOT_DIR}/deploy/backup/verify_recovery.py" "${verify_args[@]}"; then
     rollback_restore "public recovery or consumer verification failed"

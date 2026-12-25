@@ -7,6 +7,8 @@ from datetime import datetime
 from typing import Any, Protocol
 from uuid import UUID
 
+from sextans_contracts import ActorKind
+
 from application.events.model import DispatchResult
 from application.session.model import InterruptNotPending
 
@@ -17,6 +19,10 @@ class ConfirmationNotFound(InterruptNotPending):
 
 class ConfirmationConflict(InterruptNotPending):
     pass
+
+
+class ConfirmationOutsideTask(InterruptNotPending):
+    """The interrupt exists but belongs to another task/tenant than the request URL."""
 
 
 @dataclass(frozen=True)
@@ -32,6 +38,8 @@ class ConfirmationDecision:
 
 @dataclass(frozen=True)
 class ConfirmationRequest:
+    session_id: UUID
+    tenant_id: UUID
     user_id: UUID
     expected_version: int
     decision: ConfirmationDecision
@@ -55,6 +63,8 @@ class PendingConfirmation:
     resume_run_id: str | None = None
 
     def authorize(self, request: ConfirmationRequest) -> PendingConfirmation | None:
+        if self.session_id != request.session_id or self.tenant_id != request.tenant_id:
+            raise ConfirmationOutsideTask("confirmation belongs to another research task")
         if self.status in {"decided", "resolved"}:
             if self.decided_by != request.user_id:
                 raise ConfirmationConflict("confirmation belongs to another user")
@@ -78,7 +88,7 @@ class PendingConfirmation:
             "confirmation_version": self.version,
             "actor_kind": self.actor_kind,
             "actor_id": self.actor_id,
-            "execution_id": self.actor_id if self.actor_kind == "teammate" else None,
+            "execution_id": self.actor_id if ActorKind.is_teammate(self.actor_kind) else None,
             "run_id": self.run_id,
             "tool_call_ids": [str(item["tool_call_id"]) for item in self.reviews],
         }

@@ -46,6 +46,7 @@ class InvalidRuleExpression(ValueError):
 class RuleOutcome:
     passed: bool
     message: str
+    applicable: bool = True
 
 
 @dataclass(frozen=True)
@@ -250,8 +251,12 @@ class ProcessParamRangeRule(RuleExpression):
     ) -> RuleOutcome:
         if self._param not in process_params or process_params[self._param] is None:
             if self._required:
-                return RuleOutcome(False, f"缺少必需的工艺参数 {self._param}")
-            return RuleOutcome(True, f"未提供工艺参数 {self._param}，跳过校验")
+                return RuleOutcome(
+                    False, f"缺少必需的工艺参数 {self._param}，无法判定", applicable=False
+                )
+            return RuleOutcome(
+                True, f"未提供工艺参数 {self._param}，规则不适用且无法判定", applicable=False
+            )
         value = process_params[self._param]
         if isinstance(value, bool) or not isinstance(value, int | float):
             return RuleOutcome(False, f"工艺参数 {self._param} 不是数值")
@@ -415,12 +420,14 @@ class FormulationRule:
             created_at=row["created_at"],
         )
 
-    def evaluate(
+    def evaluate_outcome(
         self,
         components: Sequence[FormulationComponentInput],
         process_params: Mapping[str, Any],
-    ) -> ValidationFinding:
-        outcome = RuleExpressionFactory.parse(self.expression).evaluate(components, process_params)
+    ) -> RuleOutcome:
+        return RuleExpressionFactory.parse(self.expression).evaluate(components, process_params)
+
+    def finding(self, outcome: RuleOutcome) -> ValidationFinding:
         return ValidationFinding(
             rule_key=self.rule_key,
             description=self.description,
@@ -430,16 +437,24 @@ class FormulationRule:
             message=outcome.message,
         )
 
+    def evaluate(
+        self,
+        components: Sequence[FormulationComponentInput],
+        process_params: Mapping[str, Any],
+    ) -> ValidationFinding:
+        return self.finding(self.evaluate_outcome(components, process_params))
+
 
 @dataclass(frozen=True)
 class FormulationValidation:
     """Aggregated rule findings; only failed error-severity rules fail the formulation."""
 
     findings: tuple[ValidationFinding, ...]
+    indeterminate: bool = False
 
     @property
     def passed(self) -> bool:
-        return self.errors == 0
+        return not self.indeterminate and self.errors == 0
 
     @property
     def errors(self) -> int:
@@ -558,8 +573,10 @@ class FormulationCandidate:
 
     def summary(self) -> str:
         report = self.validation.to_report()
-        if report.rules_checked == 0:
+        if report.rules_checked == 0 and not self.validation.indeterminate:
             return f"{self.name} 未配置启用的规则，未执行校验"
+        if self.validation.indeterminate:
+            return f"{self.name} 存在无法判定或不适用规则，未通过核验"
         if report.passed:
             text = f"{self.name} 通过 {report.rules_checked} 条规则校验"
             if report.warnings:

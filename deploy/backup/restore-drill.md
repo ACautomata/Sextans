@@ -76,8 +76,9 @@
 ```bash
 export COMPOSE_PROJECT_NAME=sextans-restore-drill
 export COMPOSE_FILE="$PWD/docker-compose.yml"
+export PYTHONPATH="$PWD/deploy${PYTHONPATH:+:$PYTHONPATH}"
 FAKE_LLM_SCRIPT=delivery_demo docker compose -p "$COMPOSE_PROJECT_NAME" -f "$COMPOSE_FILE" up -d --no-build agent-runtime
-python3 deploy/backup/delivery_smoke.py \
+python3 deploy/backup/verify_recovery.py --create-smoke \
   --with-confirmation --compose-file "$COMPOSE_FILE" --project "$COMPOSE_PROJECT_NAME" \
   --evidence /tmp/delivery-evidence.json
 ./deploy/backup/backup.sh --type full --backup-parent ./backups
@@ -90,6 +91,29 @@ python3 deploy/backup/delivery_smoke.py \
 ```
 
 `delivery_demo` 是显式选择的确定性开发/验收脚本，不影响默认模型行为。它通过现有 MCP 和 API 调用写入工具原始结果、热点笔记及索引、协作者任务。验收比对 raw record 的公开列表、详情、原始字节、SHA256、字节数、完整性与序号，以及热点笔记历史、索引和协作者；`--with-confirmation` 还会通过公开 API 确认真实主助手 gate，并用同一幂等键重放，要求回执一致。恢复后除公开 raw/记忆/协作证据外，还比对 `ReviewConfirmation`、`InterruptResume`、actor/work operation 与已投递 lease，并通过真实 `PostgresOperationStore` 和 `OperationResumeReceiptStore` 重读回执、尝试重复 claim；已投递 lease 必须拒绝再次投递。随后通过真实消费者事务重放一个已处理事件，要求 Inbox/Outbox、消息、工具调用、确认回执和终态 operation 计数均不变；`--verify-continued-work` 继续创建并完成新工作，再次验证无重复外部效果。
+
+### 最终树隔离验收脚本（privileged environment）
+
+最终合并树若需要一次性复验“真实构建离线包 → 隔离安装 → 真实 MinIO/PostgreSQL/Redis 备份恢复 → 恢复后继续消费 / 真实 E2E”，在具备 Docker daemon、Docker Compose 插件与可构建镜像的特权验收机上执行：
+
+```bash
+./deploy/acceptance/run_final_tree_acceptance.sh
+# 仅查看隔离项目名、端口与步骤（不访问 Docker、不创建文件）：
+./deploy/acceptance/run_final_tree_acceptance.sh --dry-run
+# 不运行 Playwright 真实 E2E：
+./deploy/acceptance/run_final_tree_acceptance.sh --skip-e2e
+```
+
+脚本会：
+
+- 默认生成独立项目名 `sextans-final-<UTC时间>-<pid>`，为所有服务分配不同的本机端口和独立 Compose 子网，并把 `COMPOSE_PROJECT_NAME` 写入安装目录 `.env`；拒绝 `sextans`、`sextans124fresh11`、`sextans126-acceptance` 以及已存在的项目名。
+- 不继承当前 shell 的 `COMPOSE_FILE`、`COMPOSE_PROJECT_NAME`、备份/恢复目录或宿主机端口变量，避免指向共享 `sextans` 项目或共享卷。
+- 构建最终树离线包到 `dist/final-acceptance/<stamp>/package`（默认读取 `VERSION`，可用 `--version` 指定独立包/镜像 tag 以避免覆盖现有本地镜像），安装到同一工作目录下的 `install/`，使用显式开发验收夹具 `FAKE_LLM_SCRIPT=delivery_demo`（确定性脚本，**不是**真实 LLM 效果评估）启动隔离栈。
+- 通过公开 API 创建并封存带人工确认的交付证据，执行真实 `pgBackRest` + MinIO 全量备份，再执行恢复、公开/持久身份/消费者重放校验和 `--verify-continued-work` 继续消费验证，最后对恢复后的真实栈运行 `pnpm --filter @sextans/web e2e:real`（可用 `--skip-e2e` 省略）。
+- 仅对该隔离项目的 `.env` 追加其 Web/E2E 来源的 `CSRF_TRUSTED_ORIGINS`（Vite 代理会改写 Host，浏览器仍保留自身 Origin）并提高该隔离栈的 `RATE_LIMIT_READ`/`RATE_LIMIT_WRITE`，避免人工确认与逐条公开档案校验触发生产限流；不修改共享 `sextans` 项目或任何其他项目。
+- 所有证据保存在工作目录（`delivery-evidence.json`、`continued-evidence.json`、`recovery-report.json`、`backups/`、`restore-snapshots/`、`restore-diagnostics/`）。脚本不会自动删除容器、网络或卷；检查证据后，仅按脚本末尾打印的 `docker compose -p <独立项目> -f <安装目录>/docker-compose.yml down -v --remove-orphans` 清理该隔离项目。
+
+若 Docker CLI/daemon 或 Compose 插件不可用，脚本以非零状态明确失败，不会降级为静态检查或触碰共享项目。当前工作树的最终验收证据与是否已执行该脚本见 `docs/acceptance/113-unified-research-agent.md`。
 
 ### 一致性与不可逆边界
 

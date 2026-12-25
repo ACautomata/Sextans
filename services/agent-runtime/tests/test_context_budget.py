@@ -423,7 +423,7 @@ async def test_trimmed_context_window_is_logged_with_counts(caplog) -> None:
         HumanMessage(content="旧问题：" + ("甲" * 2400)),
         HumanMessage(content="新问题：" + ("乙" * 100)),
     ]
-    with caplog.at_level(logging.INFO, logger="runtime_app.graph"):
+    with caplog.at_level(logging.INFO, logger="runtime_app.execution.model_turn"):
         await graph.ainvoke(
             {
                 "messages": messages,
@@ -443,7 +443,8 @@ async def test_trimmed_context_window_is_logged_with_counts(caplog) -> None:
     records = [
         record
         for record in caplog.records
-        if record.name == "runtime_app.graph" and getattr(record, "dropped_messages", 0) > 0
+        if record.name == "runtime_app.execution.model_turn"
+        and getattr(record, "dropped_messages", 0) > 0
     ]
     assert records
     assert records[0].dropped_messages >= 1

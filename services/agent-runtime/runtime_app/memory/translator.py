@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
 from typing import Any
 
 from sextans_contracts import SSEEventType
@@ -10,17 +9,7 @@ from sextans_contracts.memory import (
     MemoryIndexRevision,
 )
 
-
-@dataclass(frozen=True)
-class DeclaredIndexEvents:
-    index: MemoryIndexRevision
-    events: tuple[DeclarativeMemoryEvent, ...]
-
-
-@dataclass(frozen=True)
-class DeclaredMemoryEvents:
-    note: HotNoteRevision
-    events: tuple[DeclarativeMemoryEvent, ...]
+from runtime_app.memory.model import DeclaredIndexEvents, DeclaredMemoryEvents
 
 
 class MemoryEventTranslator:

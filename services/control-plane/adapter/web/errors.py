@@ -24,6 +24,7 @@ from application.handoff.model import (
     InvalidHandoffInput,
 )
 from application.identity.model import AccountLocked, InvalidCredentials
+from application.session.confirmation import ConfirmationOutsideTask
 from application.session.model import (
     InterruptNotPending,
     InvalidSessionInput,
@@ -76,6 +77,10 @@ class ApiExceptionHandler:
         if isinstance(exc, (SessionNotWritable, SessionBusy)):
             return ApiErrorResponse.build(
                 ErrorCode.CONFLICT, str(exc), status.HTTP_409_CONFLICT, request
+            )
+        if isinstance(exc, ConfirmationOutsideTask):
+            return ApiErrorResponse.build(
+                ErrorCode.NOT_FOUND, "interrupt not found", status.HTTP_404_NOT_FOUND, request
             )
         if isinstance(exc, InterruptNotPending):
             return ApiErrorResponse.build(

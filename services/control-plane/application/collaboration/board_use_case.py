@@ -20,7 +20,7 @@ class CreateBoardTask:
     ):
         if not actor.main and request.parent_task_id is None:
             raise CollaborationForbidden("teammates may only create subtasks")
-        if actor.kind not in {"main_assistant", "teammate"}:
+        if not actor.is_agent:
             raise CollaborationForbidden("only agents can create team tasks")
         return self._board.create(scope, actor, request)
 
@@ -30,7 +30,7 @@ class UpdateBoardTask:
         self._board = board
 
     def execute(self, scope, actor, task_id: UUID, request: UpdateTeamTaskInput):
-        if actor.kind not in {"main_assistant", "teammate"}:
+        if not actor.is_agent:
             raise CollaborationForbidden("only agents can update team tasks")
         task = self._board.update(scope, actor, task_id, request)
         if task is None:

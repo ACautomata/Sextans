@@ -4,16 +4,19 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from application.events.model import DispatchResult
+from application.events.model import DispatchResult, EventInput
 from application.session.confirmation import (
     ConfirmationConflict,
     ConfirmationNotFound,
+    ConfirmationOutsideTask,
     ConfirmationRequest,
     PendingConfirmation,
 )
 from django.db import IntegrityError, transaction
 from sextans_common import Uuid7
+from sextans_contracts import ActorKind, InterruptAction, InterruptResponse
 
+from adapter.db.event_repository import DjangoEventRepository
 from adapter.db.session.models import InterruptResume, ReviewConfirmation, Session, Teammate
 
 
@@ -52,11 +55,13 @@ class DjangoConfirmationRepository:
             )
             if row is None:
                 raise ConfirmationNotFound("interrupt not pending")
+            if row.session_id != request.session_id or row.tenant_id != request.tenant_id:
+                raise ConfirmationOutsideTask("confirmation belongs to another research task")
             confirmation = self._domain(row)
             if confirmation.authorize(request) is not None:
                 return confirmation, confirmation.resume_run_id or "", True
             teammate = None
-            if row.actor_kind == "teammate":
+            if ActorKind.is_teammate(row.actor_kind):
                 teammate = (
                     Teammate.objects.using("session")
                     .select_for_update()
@@ -114,9 +119,6 @@ class DjangoConfirmationRepository:
                 )
             except IntegrityError as exc:
                 raise ConfirmationConflict("idempotency key was already used") from exc
-            from application.events.model import EventInput
-            from sextans_contracts import InterruptAction, InterruptResponse
-
             response = InterruptResponse.model_validate(
                 {
                     key: value
@@ -143,13 +145,11 @@ class DjangoConfirmationRepository:
                     **self._domain(row).payload(request),
                 },
             )
-            from adapter.db.event_repository import DjangoEventRepository
-
             events = DjangoEventRepository()
             events.receive(event)
             receipt = (
                 events.dispatch_confirmation(row.session_id, run_id, event)
-                if row.actor_kind == "teammate"
+                if ActorKind.is_teammate(row.actor_kind)
                 else events.dispatch(row.session_id, run_id)
             )
             if receipt.request is None:
@@ -180,7 +180,7 @@ class DjangoConfirmationRepository:
             if task.kind != "research_task":
                 return
             teammate = None
-            if data.get("actor_kind") == "teammate":
+            if ActorKind.is_teammate(data.get("actor_kind")):
                 teammate = (
                     Teammate.objects.using("session")
                     .select_for_update()

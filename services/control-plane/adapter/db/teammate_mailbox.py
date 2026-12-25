@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from sextans_contracts import TeammateRunRequest, TeamMessageView
 
+from adapter.db.board_repository import DjangoTeamBoardRepository
 from adapter.db.session.models import Teammate, TeamMessage, TeamTask
 
 
@@ -37,8 +38,6 @@ class TeammateMailbox:
                 .first()
             )
             if task is not None:
-                from adapter.db.board_repository import DjangoTeamBoardRepository
-
                 DjangoTeamBoardRepository().dispatching(task, request.request_id)
                 dispatch_task_id = str(task.id)
                 task_id = dispatch_task_id
@@ -62,8 +61,6 @@ class TeammateMailbox:
             if task is None:
                 return None
         if task is not None and dispatch_task_id is not None and task.status == "ready":
-            from adapter.db.board_repository import DjangoTeamBoardRepository
-
             DjangoTeamBoardRepository().dispatching(task, request.request_id)
         assignment = request.task if task is None else f"{task.title}\n\n{task.detail}"
         return request.model_copy(

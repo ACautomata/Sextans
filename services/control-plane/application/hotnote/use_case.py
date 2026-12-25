@@ -4,7 +4,7 @@ from uuid import UUID
 
 from sextans_contracts.memory import HotNoteHistoryOutput, HotNoteReadOutput
 
-from application.hot_note.repository import HotNoteReadRepository
+from application.hotnote.repository import HotNoteReadRepository
 from application.identity.model import User
 from application.session.access import SessionAccessGuard
 

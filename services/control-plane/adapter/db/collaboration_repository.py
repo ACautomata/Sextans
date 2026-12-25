@@ -4,8 +4,11 @@ import json
 from datetime import UTC, datetime
 from uuid import UUID
 
+from application.collaboration.board_use_case import UpdateBoardTask
 from application.collaboration.model import (
+    CollaborationActor,
     CollaborationConflict,
+    CollaborationError,
     CollaborationScope,
     Teammate,
     TeammateAssignment,
@@ -16,10 +19,17 @@ from application.events.model import EventInput
 from application.events.use_case import ReceiveEvent
 from django.db import transaction
 from sextans_common import Uuid7
-from sextans_contracts import CreateTeammateInput, TeammateBudget
+from sextans_contracts import (
+    ActorKind,
+    CreateTeammateInput,
+    TeammateBudget,
+    UpdateTeamTaskInput,
+)
 
+from adapter.db.archive.models import RawArchiveRecord
+from adapter.db.board_repository import DjangoTeamBoardRepository
 from adapter.db.event_repository import DjangoEventRepository
-from adapter.db.session.models import Session, TaskEventOutbox
+from adapter.db.session.models import Session, TaskEventOutbox, TeamTask
 from adapter.db.session.models import Teammate as TeammateRow
 
 
@@ -76,8 +86,6 @@ class DjangoTeammateRepository:
                 raise CollaborationConflict("requested tools exceed the main assistant scope")
             if any(tool in {"create_teammate", "get_teammate"} for tool in request.tools):
                 raise CollaborationConflict("teammates cannot create or inspect teammates")
-            from adapter.db.archive.models import RawArchiveRecord
-
             for reference in request.context_refs:
                 if reference.startswith("raw:"):
                     try:
@@ -227,18 +235,16 @@ class TeammateEventProjection:
 
     def handle(self, event) -> None:
         self._handle(event)
-        if event.data.get("actor_kind") == "teammate":
+        if ActorKind.is_teammate(event.data.get("actor_kind")):
             self._project_team_task(event)
 
     def _handle(self, event) -> None:
-        if event.data.get("actor_kind") != "teammate":
+        if not ActorKind.is_teammate(event.data.get("actor_kind")):
             self._record_fact(event)
             return
-        from uuid import UUID
-
-        teammate_id = event.data.get("teammate_id") or str(
-            event.data.get("actor_id", "")
-        ).removeprefix("teammate:")
+        teammate_id = event.data.get("teammate_id") or ActorKind.teammate_id_from_actor_id(
+            str(event.data.get("actor_id", ""))
+        )
         with transaction.atomic(using="session"):
             try:
                 row = (
@@ -321,9 +327,9 @@ class TeammateEventProjection:
             )
 
     def _project_team_task(self, event) -> None:
-        teammate_id = event.data.get("teammate_id") or str(
-            event.data.get("actor_id", "")
-        ).removeprefix("teammate:")
+        teammate_id = event.data.get("teammate_id") or ActorKind.teammate_id_from_actor_id(
+            str(event.data.get("actor_id", ""))
+        )
         try:
             row = TeammateRow.objects.using("session").get(
                 id=UUID(str(teammate_id)), task_id=event.session_id
@@ -339,10 +345,6 @@ class TeammateEventProjection:
             self._update_team_task(event, row)
 
     def _update_team_task(self, event, row) -> None:
-        from sextans_contracts import UpdateTeamTaskInput
-
-        from adapter.db.session.models import TeamTask
-
         task_id = event.data.get("team_task_id")
         if not task_id:
             return
@@ -375,23 +377,14 @@ class TeammateEventProjection:
             or task.status in {"completed", "failed", "cancelled"}
         ):
             return
-        from application.collaboration.board_use_case import UpdateBoardTask
-        from application.collaboration.model import CollaborationActor, CollaborationScope
-
         try:
-            UpdateBoardTask(
-                __import__(
-                    "adapter.db.board_repository", fromlist=["DjangoTeamBoardRepository"]
-                ).DjangoTeamBoardRepository()
-            ).execute(
+            UpdateBoardTask(DjangoTeamBoardRepository()).execute(
                 CollaborationScope(row.tenant_id, row.user_id, row.task_id, row.role),
-                CollaborationActor("teammate", row.actor_id),
+                CollaborationActor(ActorKind.TEAMMATE, row.actor_id),
                 task.id,
                 UpdateTeamTaskInput(expected_version=task.version, status=status, result=result),
             )
         except Exception as exc:
-            from application.collaboration.model import CollaborationError
-
             if not isinstance(exc, CollaborationError):
                 raise
 

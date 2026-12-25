@@ -169,6 +169,8 @@ docker compose -p "$COMPOSE_PROJECT_NAME" exec control-plane python manage.py cr
 
 恢复演练步骤与验收标准见 [`deploy/backup/restore-drill.md`](backup/restore-drill.md)。不内置异地备份，客户可将 `BACKUP_DIR` 与 `pgbackrest-repo` 同步到指定存储。
 
+最终合并树在独立项目上的离线构建、安装、真实备份恢复、继续消费与真实 E2E 联合验收可执行 `./deploy/acceptance/run_final_tree_acceptance.sh`（`--dry-run` 仅打印隔离计划；默认拒绝共享 `sextans` 项目与共享卷，不自动删除隔离栈）。步骤与清理方式见 [`deploy/backup/restore-drill.md`](backup/restore-drill.md) 的“最终树隔离验收脚本”。
+
 ## 升级与回滚
 
 版本号遵循语义化版本（`VERSION` 文件），每次发布在 `CHANGELOG.md` 记录条目。迁移通常只做向后兼容变更（先加列/双写、再切换、后删列），因此这类发布的回滚只需切回上一版镜像，无需 down migration；#115 的会话模型切换属于例外，必须遵循下方「统一研发任务升级与回滚」。以下命令在安装目录（默认 `/opt/sextans/<version>`，见「离线交付包」）下执行；安装目录中的 bind mount 目标与 `.env` 会持续保留。

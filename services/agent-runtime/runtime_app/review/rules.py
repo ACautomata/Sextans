@@ -7,6 +7,7 @@ from typing import Any, Protocol
 
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError
+from sextans_contracts import ActorKind
 
 from runtime_app.review.model import (
     ReviewContext,
@@ -54,7 +55,7 @@ class CapabilityWhitelistRule:
             request.tool_name in self.MEMORY_TOOLS
             or request.tool_name in {"create_teammate", "get_teammate", "suggest_teammate",
                 "create_team_task", "update_team_task", "send_team_message", "list_team_tasks"}
-        ) and context.actor_kind == "main_assistant":
+        ) and ActorKind.is_main_assistant(context.actor_kind):
             return None
         if not context.active_skills:
             return RuleViolation(
@@ -234,7 +235,7 @@ class TeammateToolBudgetRule:
     """Caps real side-effecting calls for one independently executing teammate."""
 
     def check(self, request: ReviewRequest, context: ReviewContext) -> RuleViolation | None:
-        if context.actor_kind != "teammate" or context.max_tool_calls is None:
+        if not ActorKind.is_teammate(context.actor_kind) or context.max_tool_calls is None:
             return None
         if len(context.recent_call_times) < context.max_tool_calls:
             return None

@@ -8,7 +8,7 @@ from memory.adapter.db.index import PostgresMemoryIndexRepository, PostgresRawRe
 from memory.adapter.db.postgres import PostgresHotNoteRepository, PostgresTaskAccessRepository
 from memory.adapter.sql.postgres import PostgresMemoryQuery
 from memory.adapter.sql.postgres_policy import PostgresSelectPolicy, SqlRejected
-from memory.application.hot_note.model import ActorIdentity, HotNoteForbidden
+from memory.application.hotnote.model import ActorIdentity, HotNoteForbidden
 from memory.application.index.access import MemoryAuthorization
 from memory.application.index.model import MemoryIndexForbidden
 from memory.application.index.query import QueryMemoryIndex
@@ -161,12 +161,36 @@ async def test_unbounded_lookup_and_byte_limit_are_enforced(real_index) -> None:
                 session_id=db.session_id,
                 sql=(
                     "SELECT summary FROM memory_index "
-                    "WHERE index_id = '00000000-0000-0000-0000-000000000001' "
-                    "OR index_id = '00000000-0000-0000-0000-000000000002'"
+                    f"WHERE index_id = '{created.index.index_id}' LIMIT ALL"
                 ),
                 timeout_ms=20,
             ),
         )
+    filtered = await query.execute(
+        identity,
+        MemoryIndexQueryInput(
+            session_id=db.session_id,
+            sql=(
+                "SELECT index_id, summary FROM memory_index "
+                "WHERE summary ILIKE '%发布凭证%' AND tags @> '[\"核验\"]' "
+                "AND created_at >= '2000-01-01T00:00:00Z' "
+                "ORDER BY created_at DESC LIMIT 10"
+            ),
+        ),
+    )
+    assert [row["summary"] for row in filtered.rows] == ["摘要不是发布凭证"]
+    either = await query.execute(
+        identity,
+        MemoryIndexQueryInput(
+            session_id=db.session_id,
+            sql=(
+                "SELECT index_id FROM memory_index "
+                f"WHERE index_id = '{created.index.index_id}' "
+                "OR record_id = '00000000-0000-0000-0000-000000000099' LIMIT 10"
+            ),
+        ),
+    )
+    assert [row["index_id"] for row in either.rows] == [created.index.index_id]
     result = await query.execute(
         identity,
         MemoryIndexQueryInput(

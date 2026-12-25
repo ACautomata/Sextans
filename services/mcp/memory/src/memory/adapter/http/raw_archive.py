@@ -5,7 +5,7 @@ from uuid import UUID
 
 import httpx
 
-from memory.application.hot_note.model import ActorIdentity
+from memory.application.hotnote.model import ActorIdentity
 from memory.application.index.model import MemoryIndexForbidden, MemoryIndexNotFound
 from memory.application.index.raw import RawRecordRead
 

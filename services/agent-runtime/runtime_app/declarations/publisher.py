@@ -15,42 +15,8 @@ from sextans_contracts import (
 
 from runtime_app.archive.capture import ArchiveCapture
 from runtime_app.archive.model import ArchiveUnavailable
-from runtime_app.declaration_store import InMemoryDeclarationReceiptStore
-from runtime_app.events import EventWriter
-
-
-class ToolResultReader:
-    """Reads the opt-in envelope without changing legacy tool results."""
-
-    @staticmethod
-    def read(payload: Any) -> ToolResultEnvelope | None:
-        if not isinstance(payload, dict) or payload.get("schema_version") != "mcp.tool-result.v1":
-            return None
-        clean = dict(payload)
-        declarations = []
-        for value in clean.get("declarations", []):
-            if isinstance(value, dict):
-                value = {
-                    key: item
-                    for key, item in value.items()
-                    if key
-                    not in {
-                        "tenant_id",
-                        "user_id",
-                        "research_task_id",
-                        "session_id",
-                        "actor",
-                        "actor_id",
-                        "actor_kind",
-                        "causal_id",
-                        "correlation_id",
-                        "event_id",
-                        "raw_record_refs",
-                    }
-                }
-            declarations.append(value)
-        clean["declarations"] = declarations
-        return ToolResultEnvelope.model_validate(clean)
+from runtime_app.declarations.receipt_store import InMemoryDeclarationReceiptStore
+from runtime_app.events import EventActorEnvelope, EventWriter
 
 
 class DeclarationHint:
@@ -190,15 +156,18 @@ class McpDeclarationPublisher:
         await self._events.emit(
             event.research_task_id,
             SSEEventType.MEMORY_INDEX_DECIDED,
-            {
-                **event.payload,
-                "event_id": event.event_id,
-                "research_task_id": str(event.research_task_id),
-                "actor": event.actor.model_dump(mode="json"),
-                "causal_id": event.causal_id,
-                "correlation_id": event.correlation_id,
-                "event": event.model_dump(mode="json"),
-            },
+            EventActorEnvelope.apply(
+                {
+                    **event.payload,
+                    "event_id": event.event_id,
+                    "research_task_id": str(event.research_task_id),
+                    "causal_id": event.causal_id,
+                    "correlation_id": event.correlation_id,
+                    "event": event.model_dump(mode="json"),
+                },
+                kind=event.actor.kind,
+                actor_id=event.actor.id,
+            ),
         )
 
     async def publish(
@@ -249,117 +218,19 @@ class McpDeclarationPublisher:
             await self._events.emit(
                 event.research_task_id,
                 event_type,
-                {
-                    **hint,
-                    "tenant_id": str(state["tenant_id"]),
-                    "user_id": str(state["user_id"]),
-                    "research_task_id": str(event.research_task_id),
-                    "actor": event.actor.model_dump(mode="json"),
-                    "causal_id": event.causal_id,
-                    "correlation_id": event.correlation_id,
-                    "event": event.model_dump(mode="json"),
-                },
+                EventActorEnvelope.apply(
+                    {
+                        **hint,
+                        "tenant_id": str(state["tenant_id"]),
+                        "user_id": str(state["user_id"]),
+                        "research_task_id": str(event.research_task_id),
+                        "causal_id": event.causal_id,
+                        "correlation_id": event.correlation_id,
+                        "event": event.model_dump(mode="json"),
+                    },
+                    kind=event.actor.kind,
+                    actor_id=event.actor.id,
+                ),
             )
             hints.append(hint)
         return hints
-
-
-class AsyncDeclarationConverter:
-    """Shared outer-adapter conversion for completions outside the graph."""
-
-    def __init__(self, archive: ArchiveCapture, receipts: Any | None = None) -> None:
-        self._archive = archive
-        self._receipts = receipts
-
-    async def convert(
-        self,
-        state: dict[str, Any],
-        tool_call_id: str,
-        tool_name: str,
-        payload: Any,
-    ) -> dict[str, Any]:
-        envelope = ToolResultReader.read(payload)
-        if envelope is None:
-            return {"payload": payload, "hints": []}
-        records = await self._archive.list_records(UUID(str(state["session_id"])))
-        intent = next(
-            (
-                item
-                for item in reversed(records)
-                if item.kind == "tool.call"
-                and isinstance(item.payload, dict)
-                and item.payload.get("tool_call_id") == tool_call_id
-            ),
-            None,
-        )
-        archived = await self._archive.append(
-            state,
-            "tool.result",
-            {
-                "tool_call_id": tool_call_id,
-                "tool_name": tool_name,
-                "output": payload,
-                "status": "success",
-                "async_completion": True,
-            },
-            correlation_id=tool_call_id,
-            references=[intent.id] if intent is not None else [],
-        )
-        if archived is None:
-            raise ArchiveUnavailable("async result archive barrier is not configured")
-        captured = CapturingEventWriter()
-        declarations = McpDeclarationPublisher(captured, self._archive, decisions=self._receipts)
-        hints = await declarations.publish(
-            state,
-            {
-                "tool_call_id": tool_call_id,
-                "tool_name": tool_name,
-                "mcp_server": "mcp",
-            },
-            envelope,
-            archived.record_id,
-            intent.id if intent is not None else archived.record_id,
-        )
-        return {"payload": envelope.data, "hints": hints, "events": captured.items}
-
-
-class CapturingEventWriter:
-    def __init__(self) -> None:
-        self.items = []
-
-    async def emit(self, session_id, event_type, data) -> str:
-        self.items.append((event_type, data))
-        return ""
-
-
-class SuggestionDecisionTool:
-    """Records an agent's explicit ignore decision; never creates a memory index."""
-
-    def __init__(self, publisher: McpDeclarationPublisher) -> None:
-        self._publisher = publisher
-
-    async def invoke(self, args: dict[str, Any], context: Any) -> dict[str, Any]:
-        suggestion_id = str(args.get("suggestion_id", ""))
-        if not suggestion_id:
-            return {"ok": False, "error": {"code": "INVALID_INPUT", "message": "缺少建议标识"}}
-        state = {
-            "session_id": context.session_id,
-            "tenant_id": context.tenant_id,
-            "user_id": context.user_id,
-            "request_id": context.request_id,
-            "run_id": context.request_id,
-            "actor_kind": context.actor_kind,
-            "actor_id": context.actor_id,
-        }
-        decision = {
-            "tool_name": "memory_index_ignore",
-            "tool_call_id": context.tool_call_id,
-            "args": {"idempotency_key": f"ignore-suggestion:{suggestion_id}"},
-        }
-        await self._publisher.decide(state, decision, "ignored")
-        return {
-            "ok": True,
-            "suggestion_id": suggestion_id,
-            "state": "ignored",
-            "index_created": False,
-        }

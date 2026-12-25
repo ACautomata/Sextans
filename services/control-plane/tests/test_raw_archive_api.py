@@ -533,6 +533,20 @@ def test_internal_memory_raw_read_binds_teammate_actor_not_only_owner_user(setti
     assert response.json()["content"] == own_record.payload_text
     assert response.json()["sequence"] == own_record.sequence
     assert response.json()["sha256"] == own_record.sha256
+    main_token = InternalToken.issue(
+        secret=settings.INTERNAL_JWT_SECRET,
+        tenant_id=str(tenant.id),
+        user_id=str(owner.id),
+        session_id=str(session.id),
+        request_id="raw-main-test",
+        scope="raw_archive:read",
+        role=owner.role,
+        actor_kind="main_assistant",
+        actor_id="main",
+    )
+    main_response = client.get(own_path, HTTP_AUTHORIZATION=f"Bearer {main_token}")
+    assert main_response.status_code == 200
+    assert main_response.json()["content"] == own_record.payload_text
 
     for path, claims in (
         (f"/internal/research-tasks/{session.id}/raw-records/{main_record.id}", {}),

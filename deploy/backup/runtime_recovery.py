@@ -6,6 +6,12 @@ import json
 import sys
 from typing import Any
 
+from psycopg.rows import dict_row
+from psycopg_pool import AsyncConnectionPool
+from runtime_app.config import Settings
+from runtime_app.gate.postgres_idempotency import OperationResumeReceiptStore
+from runtime_app.postgres_operations import PostgresOperationStore
+
 
 class RuntimeRecoveryError(RuntimeError):
     pass
@@ -128,28 +134,25 @@ class RuntimeRecoveryProbe:
         }
 
 
-async def _run(evidence_path: str) -> dict[str, Any]:
-    from psycopg.rows import dict_row
-    from psycopg_pool import AsyncConnectionPool
-    from runtime_app.config import Settings
-    from runtime_app.gate.postgres_idempotency import OperationResumeReceiptStore
-    from runtime_app.postgres_operations import PostgresOperationStore
+class RuntimeRecoveryCommand:
+    """Exercise restored runtime identity through the real durable store adapters."""
 
-    with open(evidence_path, encoding="utf-8") as source:
-        evidence = json.load(source)
-    pool = AsyncConnectionPool(
-        conninfo=Settings.from_env().conninfo("runtime_checkpoint"),
-        open=False,
-        kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row},
-    )
-    await pool.open()
-    try:
-        operations = PostgresOperationStore(pool)
-        return await RuntimeRecoveryProbe(
-            operations, OperationResumeReceiptStore(operations)
-        ).verify(evidence)
-    finally:
-        await pool.close()
+    async def run(self, evidence_path: str) -> dict[str, Any]:
+        with open(evidence_path, encoding="utf-8") as source:
+            evidence = json.load(source)
+        pool = AsyncConnectionPool(
+            conninfo=Settings.from_env().conninfo("runtime_checkpoint"),
+            open=False,
+            kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row},
+        )
+        await pool.open()
+        try:
+            operations = PostgresOperationStore(pool)
+            return await RuntimeRecoveryProbe(
+                operations, OperationResumeReceiptStore(operations)
+            ).verify(evidence)
+        finally:
+            await pool.close()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -159,7 +162,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("evidence")
     args = parser.parse_args(argv)
     try:
-        print(json.dumps(asyncio.run(_run(args.evidence)), ensure_ascii=False))
+        report = asyncio.run(RuntimeRecoveryCommand().run(args.evidence))
+        print(json.dumps(report, ensure_ascii=False))
         return 0
     except Exception as exc:
         print(

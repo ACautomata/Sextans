@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from pathlib import Path
 
 import pytest
@@ -66,6 +67,7 @@ def test_backup_and_restore_use_immutable_sealed_backup_and_verification(tmp_pat
         )
         assert env_files in content
     assert "VERIFY_CONTINUED_WORK" in restore
+    assert 'PYTHONPATH="${ROOT_DIR}/deploy${PYTHONPATH:+:${PYTHONPATH}}"' in restore
     verification = (ROOT / "deploy/backup/verify_recovery.py").read_text()
     assert "delivery_smoke" in verification
     # review_confirmation.reviews is jsonb; json_array_elements fails on real PostgreSQL.
@@ -76,8 +78,10 @@ def test_backup_and_restore_use_immutable_sealed_backup_and_verification(tmp_pat
     assert "${BACKUP_DIR}/restore-diagnostics" not in restore
 
 
-def test_delivery_smoke_waits_for_actual_terminal_archive_record() -> None:
+def test_delivery_smoke_waits_for_actual_terminal_archive_record(monkeypatch) -> None:
     from backup.delivery_smoke import DeliverySmoke
+
+    monkeypatch.setattr("backup.delivery_smoke.time.sleep", lambda _seconds: None)
 
     class Client:
         def __init__(self):
@@ -134,6 +138,62 @@ def test_delivery_smoke_waits_for_actual_terminal_archive_record() -> None:
         assert DeliverySmoke(Client()).run("delivery", 1)["task_id"] == "task-1"
     finally:
         backup.delivery_smoke.PublicRecoveryEvidence = original
+
+
+def test_delivery_smoke_waits_until_terminal_archive_records_stabilize(monkeypatch) -> None:
+    from backup.delivery_smoke import DeliverySmoke
+
+    class Client:
+        def __init__(self):
+            self.reads = 0
+
+        def request(self, method, path, payload=None):
+            if method == "POST" and path == "/api/sessions":
+                return {"session": {"id": "task-1"}}
+            if method == "POST" and path == "/api/sessions/task-1/messages":
+                return {"message": {"id": "input"}}
+            if path == "/api/sessions/task-1/raw-records" and method == "GET":
+                self.reads += 1
+                terminal_id = "terminal-early" if self.reads == 1 else "terminal-late"
+                return {
+                    "records": [
+                        {
+                            "id": terminal_id,
+                            "kind": "run.completed",
+                            "actor_kind": "main_assistant",
+                            "payload": {"status": "completed"},
+                        }
+                    ],
+                    "status": {"archive": "complete"},
+                }
+            raise AssertionError((method, path))
+
+    captures = []
+
+    class Evidence:
+        def __init__(self, client):
+            pass
+
+        def capture(self, task_id):
+            captures.append((task_id, client.reads))
+            return {
+                "task_id": task_id,
+                "hot_note": {"note": {"version": 1}},
+                "memory_indexes": {"indexes": [{}]},
+                "teammates": {"teammates": [{"status": "completed"}, {"status": "completed"}]},
+                "team_board": {"tasks": [{}, {}], "messages": [{}, {}]},
+                "declarations": {"declaration-1": {}},
+                "declaration_decisions": {"decision-1": {}},
+                "indexed_raw": {"raw-1": {}},
+                "reconciliation": {"anomalies": []},
+            }
+
+    client = Client()
+    monkeypatch.setattr("backup.delivery_smoke.PublicRecoveryEvidence", Evidence)
+    monkeypatch.setattr("backup.delivery_smoke.time.sleep", lambda _seconds: None)
+    assert DeliverySmoke(client).run("delivery", 1)["task_id"] == "task-1"
+    assert client.reads == 3
+    assert captures == [("task-1", 3)]
 
 
 def test_delivery_smoke_does_not_accept_teammate_or_failed_main_terminal() -> None:
@@ -477,7 +537,7 @@ def test_runtime_recovery_uses_actor_work_identity_and_rejects_lease_replay() ->
             {
                 "task_id": "task-1",
                 "confirmation_receipts": [public],
-                "durable_identity_json": __import__("json").dumps(durable),
+                "durable_identity_json": json.dumps(durable),
             }
         )
     )
@@ -543,7 +603,7 @@ def test_runtime_recovery_fails_if_delivered_lease_can_be_reclaimed() -> None:
                 {
                     "task_id": "task-1",
                     "confirmation_receipts": [public],
-                    "durable_identity_json": __import__("json").dumps(durable),
+                    "durable_identity_json": json.dumps(durable),
                 }
             )
         )

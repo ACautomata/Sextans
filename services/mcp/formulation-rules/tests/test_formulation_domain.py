@@ -49,7 +49,7 @@ def make_rule(
 
 
 def evaluate(rule: FormulationRule, components, process_params=None) -> RuleOutcome:
-    return rule.evaluate(components, process_params or {})
+    return rule.evaluate_outcome(components, process_params or {})
 
 
 def base_components() -> list[FormulationComponentInput]:
@@ -140,12 +140,16 @@ def test_process_param_range_rule_handles_required_and_optional_params() -> None
             "required": True,
         },
     )
-    assert evaluate(required, base_components(), {"water_content_ppm": 12}).passed is True
+    satisfied = evaluate(required, base_components(), {"water_content_ppm": 12})
+    assert satisfied.passed is True
+    assert satisfied.applicable is True
     too_wet = evaluate(required, base_components(), {"water_content_ppm": 35})
     assert too_wet.passed is False
+    assert too_wet.applicable is True
     assert "35" in too_wet.message
     missing = evaluate(required, base_components(), {})
     assert missing.passed is False
+    assert missing.applicable is False
     assert "water_content_ppm" in missing.message
 
     optional = make_rule(
@@ -154,10 +158,14 @@ def test_process_param_range_rule_handles_required_and_optional_params() -> None
     )
     skipped = evaluate(optional, base_components(), {})
     assert skipped.passed is True
+    assert skipped.applicable is False
     assert "未提供" in skipped.message
     low = evaluate(optional, base_components(), {"flash_point_c": 10})
     assert low.passed is False
-    assert evaluate(optional, base_components(), {"flash_point_c": 30}).passed is True
+    assert low.applicable is True
+    present = evaluate(optional, base_components(), {"flash_point_c": 30})
+    assert present.passed is True
+    assert present.applicable is True
 
 
 def test_incompatible_pair_rule_fails_when_both_selectors_present() -> None:

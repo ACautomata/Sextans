@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 from typing import Any
+from uuid import UUID
 
 from fastmcp import FastMCP
 from fastmcp.server.dependencies import get_access_token
@@ -98,8 +99,6 @@ class PropertiesToolbox:
     ) -> dict[str, Any]:
         """核验同一份分子提案并幂等发布，拒绝未通过和无法判定候选。"""
         try:
-            from uuid import UUID
-
             claims = dict(get_access_token().claims or {})
             if claims.get("role") == "viewer":
                 return self._error(MCPErrorCode.FORBIDDEN, "viewer 不能发布产物")
@@ -128,8 +127,6 @@ class PropertiesToolbox:
 
     async def get_validation_report(self, validation_id: str) -> dict[str, Any]:
         try:
-            from uuid import UUID
-
             publication = await self._repository.get_validation(
                 UUID(self._tenant_id()), UUID(validation_id)
             )

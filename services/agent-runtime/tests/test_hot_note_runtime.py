@@ -8,6 +8,7 @@ import pytest
 import uvicorn
 from langchain_core.messages import AIMessage
 from langgraph.checkpoint.memory import InMemorySaver
+from memory.application.hotnote.model import ActorIdentity
 from memory.config import Settings
 from memory.main import MemoryApplication
 from runtime_app.graph import ReActGraph
@@ -178,7 +179,6 @@ def test_basic_prompt_has_usage_but_no_agent_note_contents() -> None:
 def test_declarative_index_event_is_versioned_and_hash_bound() -> None:
     from datetime import UTC, datetime
 
-    from memory.application.hot_note.model import ActorIdentity
     from memory.application.index.model import MemoryIndexAggregate, MemoryIndexDraft
     from runtime_app.memory import MemoryEventTranslator
     from sextans_contracts.memory import MemoryIndexReference

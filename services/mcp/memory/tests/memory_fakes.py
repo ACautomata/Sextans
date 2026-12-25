@@ -2,14 +2,14 @@ from __future__ import annotations
 
 from uuid import UUID, uuid4
 
+from memory.application.hotnote.model import TaskAccess
+
 
 class InMemoryTaskAccess:
     def __init__(self, tenant_id: UUID, session_id: UUID, owner_id: UUID) -> None:
         self._values = (tenant_id, session_id, owner_id)
 
     async def authorize(self, identity, session_id: UUID, write: bool):
-        from memory.application.hot_note.model import TaskAccess
-
         tenant_id, expected_session, owner_id = self._values
         if identity.tenant_id != tenant_id or session_id != expected_session:
             return None

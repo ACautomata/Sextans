@@ -12,6 +12,7 @@ from memory_fakes import (
     InMemoryRawReferences,
     InMemoryTaskAccess,
 )
+from runtime_app.tools import ToolContext
 from test_memory_public_mcp import SECRET, LiveMemoryServer, PublicMemoryFixture
 
 
@@ -213,6 +214,64 @@ async def test_public_mcp_rejects_viewer_cross_task_and_unpersisted_tool(public_
     )
 
 
+async def test_public_mcp_main_assistant_indexes_and_reads_teammate_record(
+    public_index,
+) -> None:
+    fixture, client = public_index
+    owner_record = fixture.raw.add("tool_call.completed", {"result": "main fact"})
+    teammate_id = uuid4()
+    actor_id = f"teammate:{teammate_id}"
+    teammate_raw = fixture.raw.add("collaboration.message", {"discussion": "协作者讨论"})
+    teammate_record = fixture.records.rows[teammate_raw.record_id]
+    teammate_record = teammate_record.__class__(
+        **{**teammate_record.__dict__, "actor_kind": "teammate", "actor_id": actor_id}
+    )
+    fixture.records.rows[teammate_record.id] = teammate_record
+    main = fixture.base.context()
+    task = str(fixture.base.session_id)
+    composite = await client.call_tool(
+        "memory_index_create",
+        {
+            "session_id": task,
+            "idempotency_key": "composite-main-teammate",
+            "reason": "关键协作者讨论与主助手结果",
+            "summary": "跨主体复合索引保留真实创建者",
+            "tags": ["team"],
+            "record_refs": [str(owner_record.record_id), str(teammate_record.id)],
+        },
+        main,
+    )
+    assert composite["ok"] is True
+    index_id = composite["index"]["index_id"]
+    assert composite["index"]["actor_kind"] == "main_assistant"
+    assert composite["index"]["actor_id"] == "main"
+    read = await client.call_tool(
+        "memory_raw_record_read",
+        {
+            "session_id": task,
+            "index_id": index_id,
+            "record_id": str(teammate_record.id),
+        },
+        main,
+    )
+    assert read["ok"] is True
+    assert read["record"]["content_json"] == {"discussion": "协作者讨论"}
+    teammate_context = ToolContext(
+        tenant_id=str(fixture.base.tenant_id), user_id=str(fixture.base.owner_id),
+        session_id=task, request_id="collaborator", tool_call_id="collaborator-call",
+        role="member", actor_kind="teammate", actor_id=actor_id,
+        allowed_tools=("memory_index_query", "memory_raw_record_read"),
+        teammate_id=str(teammate_id),
+    )
+    denied = await client.call_tool(
+        "memory_raw_record_read",
+        {"session_id": task, "index_id": index_id, "record_id": str(teammate_record.id)},
+        teammate_context,
+    )
+    assert denied["ok"] is False
+    assert denied["error"]["code"] == "PERMISSION_DENIED"
+
+
 async def test_public_mcp_assigned_teammate_preserves_actor_scope(public_index) -> None:
     fixture, client = public_index
     owner_record = fixture.raw.add("tool_call.completed", {"secret": "main only"})
@@ -224,8 +283,6 @@ async def test_public_mcp_assigned_teammate_preserves_actor_scope(public_index) 
         **{**teammate_record.__dict__, "actor_kind": "teammate", "actor_id": actor_id}
     )
     fixture.records.rows[teammate_record.id] = teammate_record
-    from runtime_app.tools import ToolContext
-
     context = ToolContext(
         tenant_id=str(fixture.base.tenant_id), user_id=str(fixture.base.owner_id),
         session_id=str(fixture.base.session_id), request_id="collaborator",

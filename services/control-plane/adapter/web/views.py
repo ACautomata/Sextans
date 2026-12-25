@@ -4,6 +4,8 @@ from datetime import UTC, datetime
 from uuid import UUID
 
 import jwt
+from application.archive.access import RuntimeActor
+from application.archive.exceptions import RawArchiveActorForbidden
 from application.archive.use_case import ReadRawArchive
 from application.artifact.export import (
     DownloadArtifactExport,
@@ -23,7 +25,7 @@ from application.handoff.use_case import (
     ListHandoffs,
     RetryHandoffInitialization,
 )
-from application.hot_note.use_case import ReadHotNote
+from application.hotnote.use_case import ReadHotNote
 from application.identity.oidc import (
     CompleteOidcLogin,
     OidcAccountNotLinked,
@@ -41,6 +43,7 @@ from application.session.use_case import (
     GetLineage,
     GetSession,
     ListMessages,
+    ListPendingConfirmations,
     ListSessions,
     ResumeInterrupt,
     SendMessage,
@@ -70,7 +73,7 @@ from adapter.db.handoff_repository import (
     DjangoHandoffRepository,
     DjangoOutboxRepository,
 )
-from adapter.db.hot_note.repository import DjangoHotNoteReadRepository
+from adapter.db.hotnote.repository import DjangoHotNoteReadRepository
 from adapter.db.index.repository import DjangoMemoryIndexReadRepository
 from adapter.db.repositories import (
     DjangoAuditRepository,
@@ -78,6 +81,7 @@ from adapter.db.repositories import (
     DjangoSessionRepository,
     DjangoUserRepository,
 )
+from adapter.db.session.models import Session
 from adapter.events.redis_stream import RedisEventStreamReader
 from adapter.export.docx_renderer import DocxPlanRenderer
 from adapter.export.pdf_renderer import PdfPlanRenderer
@@ -352,8 +356,6 @@ class ResearchTaskEventView(APIView):
             return ApiErrorResponse.build(
                 ErrorCode.INVALID_INPUT, "event does not match this research task", 400, request
             )
-        from adapter.db.session.models import Session
-
         task = Session.objects.using("session").filter(id=task_id).first()
         bound_identity = task is not None and (
             claims.get("actor_kind", event.actor.kind) == event.actor.kind
@@ -461,8 +463,6 @@ class SessionPendingConfirmationsView(APIView):
 
     @extend_schema(responses={200: PendingConfirmationsEnvelopeSerializer})
     def get(self, request, session_id: UUID):
-        from application.session.use_case import ListPendingConfirmations
-
         confirmations = ListPendingConfirmations(
             SessionAccessGuard(
                 DjangoSessionRepository(), audit=RequestAudit.recorder_of(request)
@@ -555,20 +555,19 @@ class InternalRawArchiveRecordView(APIView):
                 return ApiErrorResponse.build(
                     ErrorCode.FORBIDDEN, "user not authorized", 403, request
                 )
+            teammate_id = UUID(str(claims["teammate_id"])) if claims.get("teammate_id") else None
+            actor = RuntimeActor(
+                kind=str(claims.get("actor_kind", "")),
+                id=str(claims.get("actor_id", "")),
+                teammate_id=teammate_id,
+            )
             record = ReadRawArchive(
                 SessionAccessGuard(DjangoSessionRepository()), DjangoRawArchiveRepository()
-            ).get(user, session_id, record_id)
-            actor_kind = str(claims.get("actor_kind", ""))
-            actor_id = str(claims.get("actor_id", ""))
-            if (
-                actor_kind not in {"main_assistant", "teammate"}
-                or not actor_id
-                or record.actor_kind != actor_kind
-                or record.actor_id != actor_id
-            ):
-                return ApiErrorResponse.build(
-                    ErrorCode.FORBIDDEN, "raw record is outside the actor scope", 403, request
-                )
+            ).get_for_runtime_actor(user, session_id, record_id, actor)
+        except RawArchiveActorForbidden:
+            return ApiErrorResponse.build(
+                ErrorCode.FORBIDDEN, "raw record is outside the actor scope", 403, request
+            )
         except (jwt.InvalidTokenError, KeyError, ValueError):
             return ApiErrorResponse.build(ErrorCode.UNAUTHENTICATED, "invalid token", 401, request)
         return JsonResponse(
@@ -619,25 +618,37 @@ class SessionRawArchiveReconciliationView(APIView):
         )
 
 
+class RawArchiveRecordLookup:
+    """Loads one authorized raw archive record for a session reader."""
+
+    def __init__(self, request) -> None:
+        self._request = request
+        self._use_case = ReadRawArchive(
+            SessionAccessGuard(
+                DjangoSessionRepository(), audit=RequestAudit.recorder_of(request)
+            ),
+            DjangoRawArchiveRepository(),
+        )
+
+    def read(self, session_id: UUID, record_id: UUID):
+        return self._use_case.get(self._request.user, session_id, record_id)
+
+
 class SessionRawArchiveDetailView(APIView):
     permission_classes = [IsAuthenticated]
 
     @extend_schema(responses=RawArchiveRecordEnvelopeSerializer)
     def get(self, request, session_id: UUID, record_id: UUID):
-        record = ReadRawArchive(
-            SessionAccessGuard(DjangoSessionRepository(), audit=RequestAudit.recorder_of(request)),
-            DjangoRawArchiveRepository(),
-        ).get(request.user, session_id, record_id)
+        record = RawArchiveRecordLookup(request).read(session_id, record_id)
         return Response({"record": ApiSerializer.raw_archive_record(record)})
 
 
-class SessionRawArchiveBytesView(SessionRawArchiveDetailView):
+class SessionRawArchiveBytesView(APIView):
+    permission_classes = [IsAuthenticated]
+
     @extend_schema(responses={(200, "application/json"): OpenApiTypes.BINARY})
     def get(self, request, session_id: UUID, record_id: UUID):
-        record = ReadRawArchive(
-            SessionAccessGuard(DjangoSessionRepository(), audit=RequestAudit.recorder_of(request)),
-            DjangoRawArchiveRepository(),
-        ).get(request.user, session_id, record_id)
+        record = RawArchiveRecordLookup(request).read(session_id, record_id)
         return HttpResponse(record.payload_text.encode("utf-8"), content_type="application/json")
 
 

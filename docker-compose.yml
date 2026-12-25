@@ -202,10 +202,11 @@ services:
       INBOX_BACKLOG_MAX: ${INBOX_BACKLOG_MAX:-100}
       OUTBOX_BACKLOG_MAX: ${OUTBOX_BACKLOG_MAX:-100}
       PROJECTION_LAG_MAX: ${PROJECTION_LAG_MAX:-10}
+      PYTHONPATH: /opt/sextans-offline
     volumes:
       - ./deploy/operations/preflight.py:/workspace/preflight.py:ro
       - ./deploy/operations:/workspace/operations:ro
-      - ./deploy/offline:/opt/sextans-offline:ro
+      - ./deploy/offline:/opt/sextans-offline/offline:ro
     entrypoint: ["python", "/workspace/preflight.py"]
     logging: *default-logging
     networks: [internal]
@@ -225,10 +226,11 @@ services:
       ARCHIVE_WARNING_BYTES: ${ARCHIVE_WARNING_BYTES:-1073741824}
       ARCHIVE_FAIL_CLOSED_BYTES: ${ARCHIVE_FAIL_CLOSED_BYTES:-2147483648}
       ARCHIVE_EXPECTED_TOTAL_BYTES: ${ARCHIVE_EXPECTED_TOTAL_BYTES:-0}
+      PYTHONPATH: /opt/sextans-offline
     volumes:
       - ./deploy/operations/preflight.py:/workspace/preflight.py:ro
       - ./deploy/operations:/workspace/operations:ro
-      - ./deploy/offline:/opt/sextans-offline:ro
+      - ./deploy/offline:/opt/sextans-offline/offline:ro
     entrypoint: ["python", "/workspace/preflight.py", "--serve"]
     logging: *default-logging
     networks: [edge, internal]

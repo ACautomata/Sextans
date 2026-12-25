@@ -4,7 +4,7 @@
 
 ## 工具
 
-- `validate_formulation(components, process_params?, name?)`：按当前租户启用的规则校验候选配方的相容性、安全、成本与法规约束。返回 `{ ok: true, passed, report, artifact_card, summary }`；`report` 包含每条规则的 `rule_key`、`category`、`severity`、`passed` 与 `message`。通过全部硬约束（`severity=error`）时返回 `formulation_candidates` 产物卡片（含配方组成、配比、工艺参数与规则校验报告）；未通过硬约束时 `passed=false` 且不产出产物卡片。未通过校验属于正常结果（`ok: true`），不是错误。
+- `validate_formulation(components, process_params?, name?)`：按当前租户启用的规则校验候选配方的相容性、安全、成本与法规约束。返回 `{ ok: true, passed, report, artifact_card, summary }`；`report` 包含每条规则的 `rule_key`、`category`、`severity`、`passed` 与 `message`。通过全部适用硬约束（`severity=error`）时返回 `formulation_candidates` 产物卡片（含配方组成、配比、工艺参数与规则校验报告）；未通过硬约束、缺少必要输入、规则不适用或规则范围不足时 `passed=false`，只能保留无法判定的探索记录，不发布已核验候选。未通过校验属于正常结果（`ok: true`），不是错误。
 - `find_similar_formulations(spec)`：按 `spec.components` 与 `spec.process_params` 对历史配方做确定性相似度打分（组分 Jaccard 相似度 0.7 + 工艺参数一致率 0.3），返回相似配方列表与匹配理由；无结果时 `ok: true` + 空列表。
 
 错误统一返回 `{ ok: false, error: { code, message, retryable, details } }`，错误码为固定枚举（`INVALID_INPUT` / `NOT_FOUND` / `DATA_MISSING` / `TIMEOUT` / `UPSTREAM_UNAVAILABLE` / `RATE_LIMITED`）。
@@ -25,7 +25,7 @@
 | `component_ratio` | 匹配 `selector` 的组分总配比在 `[min, max]` 内 |
 | `component_presence` | 匹配 `selector` 的组分数量在 `[min_count, max_count]` 内 |
 | `forbidden_component` | 不得出现匹配 `selector` 的组分 |
-| `process_param_range` | 工艺参数 `param` 在 `[min, max]` 内；`required=true` 时缺失即失败，否则跳过 |
+| `process_param_range` | 工艺参数 `param` 在 `[min, max]` 内；`required=true` 时缺失为无法判定，否则该规则不适用并记为无法判定；缺失时均不视为通过 |
 | `incompatible_pair` | `left` 与 `right` 两个 `selector` 不得同时命中 |
 
 `selector` 支持 `role`、`name_contains`、`name_contains_any`、`name_in`。

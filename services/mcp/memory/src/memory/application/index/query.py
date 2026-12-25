@@ -5,8 +5,8 @@ from uuid import UUID
 
 from sextans_contracts.memory import MemoryIndexQueryInput, MemoryIndexQueryOutput
 
-from memory.application.hot_note.model import ActorIdentity, HotNoteNotFound
-from memory.application.hot_note.repository import TaskAccessRepository
+from memory.application.hotnote.model import ActorIdentity, HotNoteNotFound
+from memory.application.hotnote.repository import TaskAccessRepository
 from memory.application.index.access import MemoryAuthorization
 
 

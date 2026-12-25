@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from dataclasses import replace
 from uuid import UUID, uuid4
 
@@ -8,6 +9,7 @@ from langchain_core.messages import AIMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from runtime_app.graph import ReActGraph
 from runtime_app.llm import ScriptedToolModel
+from runtime_app.operation_events import DurableOperationDelivery
 from runtime_app.operations import InMemoryOperationStore, Operation
 from runtime_app.runner import RunOrchestrator
 from runtime_app.skills.catalog import ToolCatalog, ToolDefinition
@@ -369,7 +371,7 @@ async def test_postgres_operation_setup_upgrades_legacy_schema_concurrently() ->
     )
     await pool.open()
     try:
-        await __import__("asyncio").gather(
+        await asyncio.gather(
             PostgresOperationStore(pool).setup(), PostgresOperationStore(pool).setup()
         )
         actor_a = Operation(
@@ -553,7 +555,7 @@ async def test_new_user_message_is_not_swallowed_by_an_unmatched_wakeup() -> Non
 async def test_terminal_operation_recovery_replays_until_control_plane_receives_it() -> None:
     from runtime_app.main import RuntimeApplication
 
-    app = RuntimeApplication.__new__(RuntimeApplication)
+    app = RuntimeApplication()
     session_id = uuid4()
     operation = Operation(
         operation_id="recovery-operation",
@@ -616,7 +618,6 @@ async def test_terminal_operation_recovery_replays_until_control_plane_receives_
         async def publish(self, _operation, **kwargs):
             self.events.append(kwargs)
 
-    from runtime_app.operation_events import DurableOperationDelivery
 
     app._operations = Operations()
     app._orchestrator = Orchestrator()
@@ -640,9 +641,8 @@ async def test_terminal_operation_recovery_replays_until_control_plane_receives_
 
 async def test_terminal_operation_recovery_uses_the_waiting_teammate_checkpoint() -> None:
     from runtime_app.main import RuntimeApplication
-    from runtime_app.operation_events import DurableOperationDelivery
 
-    app = RuntimeApplication.__new__(RuntimeApplication)
+    app = RuntimeApplication()
     session_id = uuid4()
     actor_id = f"teammate:{uuid4()}"
     operation = Operation(
@@ -721,7 +721,6 @@ async def test_terminal_operation_recovery_uses_the_waiting_teammate_checkpoint(
 
 
 async def test_fast_terminal_delivery_survives_later_pending_registration() -> None:
-    from runtime_app.operation_events import DurableOperationDelivery
 
     operations = InMemoryOperationStore()
     operation = Operation(
@@ -1029,7 +1028,7 @@ async def test_postgres_resume_receipt_survives_replacement_and_is_actor_scoped(
         key = f"key-{uuid4()}"
         concurrent_interrupt = f"postgres-gate-{uuid4()}"
         concurrent_receipt = replace(receipt, interrupt_id=concurrent_interrupt)
-        concurrent = await __import__("asyncio").gather(
+        concurrent = await asyncio.gather(
             store.put_if_absent(session_id, key, concurrent_receipt),
             restarted.put_if_absent(
                 session_id, key, replace(concurrent_receipt, run_id="different-runtime-run")
@@ -1475,3 +1474,197 @@ async def test_deterministic_delivery_operation_uses_configured_tool_name() -> N
         "compound_id": "issue-124-async-lease",
     }
     await operation.aclose()
+
+
+async def test_pending_internal_operation_becomes_indeterminate_without_replay() -> None:
+    session_id = uuid4()
+    input_id = uuid4()
+    store = InMemoryOperationStore()
+    internal_id = f"tool:{session_id}:main:{input_id}:call-pending"
+    await store.start(
+        Operation(
+            operation_id=internal_id,
+            session_id=session_id,
+            tool_call_id="call-pending",
+            tool_name="search_compounds",
+            correlation_id="call-pending",
+            idempotency_key=f"{session_id}:main:{input_id}:call-pending",
+            status="pending",
+            work_id=str(input_id),
+        )
+    )
+    calls = 0
+
+    def dangerous(args):
+        nonlocal calls
+        calls += 1
+        return {"ok": True}
+
+    model = ScriptedToolModel(
+        turns=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "search_compounds",
+                        "args": {"query": "target"},
+                        "id": "call-pending",
+                    }
+                ],
+            ),
+            AIMessage(content="先说明未确定结果"),
+        ]
+    )
+    request = RuntimeRunRequest(
+        session_id=session_id,
+        tenant_id=uuid4(),
+        user_id=uuid4(),
+        session_kind="research_task",
+        message=RuntimeMessage(id=input_id, seq=1, content=[{"type": "text", "text": "恢复"}]),
+        request_id="request-pending-internal",
+        active_skills=["molecule_screening"],
+    )
+    writer = RecordingEvents()
+    graph = ReActGraph(
+        model,
+        tools={"search_compounds": dangerous},
+        checkpointer=InMemorySaver(),
+        events=writer,
+        operations=store,
+    ).compile()
+    await RunOrchestrator(graph, writer, operations=store).run(
+        request, "run-pending-internal"
+    )
+
+    assert calls == 0
+    completed = next(
+        data for kind, data in writer.events if kind == SSEEventType.TOOL_CALL_COMPLETED
+    )
+    assert completed["status"] == "error"
+    assert completed["error"]["code"] == "OUTCOME_UNKNOWN"
+    saved = store.get_by_tool_call("call-pending")
+    assert saved is not None
+    assert saved.status == "indeterminate"
+    assert saved.error["code"] == "OUTCOME_UNKNOWN"
+
+
+async def test_pending_accepted_operation_remains_a_wait_without_replay() -> None:
+    session_id = uuid4()
+    input_id = uuid4()
+    store = InMemoryOperationStore()
+    await store.start(
+        Operation(
+            operation_id="accepted-operation",
+            session_id=session_id,
+            tool_call_id="call-accepted",
+            tool_name="compute_properties",
+            correlation_id="call-accepted",
+            idempotency_key="call-accepted",
+            status="pending",
+            work_id=str(input_id),
+        )
+    )
+    calls = 0
+
+    class UnexpectedTool:
+        async def invoke(self, args, context):
+            nonlocal calls
+            calls += 1
+            return {"ok": True}
+
+    model = ScriptedToolModel(
+        turns=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "compute_properties",
+                        "args": {},
+                        "id": "call-accepted",
+                    }
+                ],
+            ),
+            AIMessage(content="等待完成"),
+        ]
+    )
+    request = RuntimeRunRequest(
+        session_id=session_id,
+        tenant_id=uuid4(),
+        user_id=uuid4(),
+        session_kind="research_task",
+        message=RuntimeMessage(id=input_id, seq=1, content=[{"type": "text", "text": "等待"}]),
+        request_id="request-accepted-pending",
+        active_skills=["molecule_screening"],
+    )
+    writer = RecordingEvents()
+    graph = ReActGraph(
+        model,
+        tools={"compute_properties": UnexpectedTool()},
+        checkpointer=InMemorySaver(),
+        events=writer,
+        operations=store,
+        catalog=ToolCatalog(
+            [ToolDefinition("compute_properties", "properties", {"type": "object"})]
+        ),
+    ).compile()
+    await RunOrchestrator(graph, writer, operations=store).run(
+        request, "run-accepted-pending"
+    )
+
+    assert calls == 0
+    assert [data["status"] for kind, data in writer.events if kind == SSEEventType.SESSION_STATUS][
+        -1
+    ] == "waiting"
+    saved = store.get_by_tool_call("call-accepted")
+    assert saved is not None and saved.status == "pending"
+
+
+async def test_indeterminate_wait_recovery_publishes_explainable_failure() -> None:
+
+    session_id = uuid4()
+    operation = Operation(
+        operation_id="indeterminate-wait",
+        session_id=session_id,
+        tool_call_id="call-indeterminate-wait",
+        tool_name="search_compounds",
+        correlation_id="call-indeterminate-wait",
+        idempotency_key="call-indeterminate-wait",
+        status="indeterminate",
+        output=None,
+        error=None,
+        run_id="run-indeterminate",
+    )
+    store = InMemoryOperationStore()
+    await store.start(operation)
+
+    class Publisher:
+        def __init__(self) -> None:
+            self.calls = []
+
+        async def publish(self, saved, **details):
+            self.calls.append((saved, details))
+
+    class Orchestrator:
+        async def checkpoint_for(self, requested_session, execution_id=None):
+            assert requested_session == session_id
+            return type(
+                "Snapshot",
+                (),
+                {
+                    "values": {
+                        "pending_waits": [{"operation_id": operation.operation_id}],
+                        "tenant_id": str(uuid4()),
+                        "user_id": str(uuid4()),
+                    }
+                },
+            )()
+
+    publisher = Publisher()
+    delivery = DurableOperationDelivery(store, publisher)
+    assert await delivery.recover(Orchestrator()) == 1
+    assert len(publisher.calls) == 1
+    saved, details = publisher.calls[0]
+    assert saved.status == "failed"
+    assert saved.error["code"] == "OUTCOME_UNKNOWN"
+    assert (details.get("error") or saved.error)["code"] == "OUTCOME_UNKNOWN"
+    assert await delivery.recover(Orchestrator()) == 0

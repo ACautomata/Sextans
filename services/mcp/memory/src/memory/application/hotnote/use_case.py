@@ -10,13 +10,13 @@ from sextans_contracts.memory import (
     HotNoteUpdateOutput,
 )
 
-from memory.application.hot_note.model import (
+from memory.application.hotnote.model import (
     ActorIdentity,
     HotNoteAggregate,
     HotNoteConflict,
     HotNoteNotFound,
 )
-from memory.application.hot_note.repository import HotNoteRepository, TaskAccessRepository
+from memory.application.hotnote.repository import HotNoteRepository, TaskAccessRepository
 
 
 class HotNoteUseCase:

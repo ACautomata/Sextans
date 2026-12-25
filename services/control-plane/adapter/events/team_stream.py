@@ -3,7 +3,9 @@ from __future__ import annotations
 import time
 from datetime import UTC, datetime
 
+import redis
 from django.conf import settings
+from django.db import connections
 from sextans_common import SessionEventStream
 from sextans_contracts import SSEEvent, SSEEventType
 
@@ -12,8 +14,6 @@ class TeamEventStream:
     """After-commit projection; TaskEvent/Inbox remains the authoritative event record."""
 
     def __init__(self, client=None) -> None:
-        import redis
-
         self._redis = client or redis.Redis.from_url(settings.REDIS_URL, decode_responses=True)
 
     def publish(self, envelope) -> None:
@@ -40,5 +40,5 @@ class TeamEventStream:
 class TeamStreamPublisher:
     @staticmethod
     def on_commit(envelope) -> None:
-        connection = __import__("django.db", fromlist=["connections"]).connections["session"]
+        connection = connections["session"]
         connection.on_commit(lambda: TeamEventStream().publish(envelope))

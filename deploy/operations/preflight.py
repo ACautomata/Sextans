@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
 import os
 import subprocess
@@ -14,10 +15,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Protocol
 from urllib.parse import unquote, urlparse
+from uuid import uuid4
 
 import psycopg
 from minio import Minio
 from minio.error import S3Error
+from offline.healthcheck import DEFAULT_SERVICES, ComposeHealthCheck
 
 from operations.capacity import CapacityThresholds
 
@@ -44,9 +47,6 @@ class MinioProbe:
         return bool(self._client.bucket_exists(bucket))
 
     def writable(self, bucket: str) -> bool:
-        import io
-        from uuid import uuid4
-
         key = f"operations/preflight/{uuid4()}.probe"
         payload = b"sextans-operations-write-check"
         try:
@@ -381,11 +381,6 @@ class PreflightCommand:
             if output.returncode != 0:
                 print("compose services unavailable; preflight failed")
                 return 1
-            import sys
-
-            sys.path.insert(0, "/opt/sextans-offline")
-            from offline.healthcheck import DEFAULT_SERVICES, ComposeHealthCheck
-
             healthy, problems = ComposeHealthCheck(DEFAULT_SERVICES).evaluate(output.stdout)
             if not healthy:
                 print(json.dumps({"status": "degraded", "missing_services": problems}))

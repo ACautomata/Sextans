@@ -66,7 +66,11 @@ async def test_validate_formulation_passes_and_returns_candidate_artifact_card(
             "validate_formulation",
             {
                 "components": VALID_COMPONENTS,
-                "process_params": {"temperature_c": 45, "water_content_ppm": 12},
+                "process_params": {
+                    "temperature_c": 45,
+                    "water_content_ppm": 12,
+                    "flash_point_c": 30,
+                },
                 "name": "高镍三元电解液候选配方 A",
             },
         )
@@ -256,7 +260,7 @@ async def test_validate_and_publish_atomically_persists_one_idempotent_verified_
     await seed(repository)
     args = {
         "components": VALID_COMPONENTS,
-        "process_params": {"water_content_ppm": 12},
+        "process_params": {"water_content_ppm": 12, "flash_point_c": 30},
         "name": "高镍三元电解液候选配方 A",
         "operation_id": "task-127-formulation-1",
     }
@@ -308,6 +312,11 @@ async def test_validate_and_publish_rejects_invalid_and_uncovered_proposals(
     assert failed.validation.input_hash
     empty = ValidateAndPublishFormulationOutput.model_validate(payload(uncovered))
     assert empty.validation.status == "indeterminate"
+    assert empty.validation.passed is False
+    assert any(
+        issue.code == "no_applicable_rules" for issue in empty.validation.indeterminate
+    )
+    assert empty.validation.scope.covered == []
     assert empty.artifact_card is not None
     assert empty.artifact_card.artifact_id is None
     assert empty.artifact_card.validation_state == "indeterminate"
@@ -320,14 +329,14 @@ async def test_publication_rejects_reused_key_viewer_and_cross_tenant_report(
     await seed(repository)
     args = {
         "components": VALID_COMPONENTS,
-        "process_params": {"water_content_ppm": 12},
+        "process_params": {"water_content_ppm": 12, "flash_point_c": 30},
         "operation_id": "task-127-idempotency",
     }
     async with open_client(mcp_server.base_url, issue_token()) as client:
         published = await client.call_tool_mcp("validate_and_publish_formulation", args)
         reused = await client.call_tool_mcp(
             "validate_and_publish_formulation",
-            {**args, "process_params": {"water_content_ppm": 18}},
+            {**args, "process_params": {"water_content_ppm": 18, "flash_point_c": 30}},
         )
     report = ValidateAndPublishFormulationOutput.model_validate(payload(published)).validation
     envelope = MCPErrorEnvelope.model_validate(payload(reused))
@@ -387,7 +396,7 @@ async def test_postgres_concurrent_formulation_replay_returns_one_result(
     await seed(repository)
     args = {
         "components": VALID_COMPONENTS,
-        "process_params": {"water_content_ppm": 12},
+        "process_params": {"water_content_ppm": 12, "flash_point_c": 30},
         "operation_id": "formulation-concurrent-127",
     }
     async with open_client(mcp_server.base_url, issue_token()) as client:
@@ -399,3 +408,75 @@ async def test_postgres_concurrent_formulation_replay_returns_one_result(
     right = ValidateAndPublishFormulationOutput.model_validate(payload(second))
     assert left.artifact_card.artifact_id == right.artifact_card.artifact_id
     assert await repository.count_publications(TENANT_A) == 1
+
+
+async def test_validate_and_publish_missing_optional_rule_input_is_indeterminate(
+    mcp_server, repository, issue_token, open_client
+) -> None:
+    await seed(repository)
+    args = {
+        "components": VALID_COMPONENTS,
+        "process_params": {"water_content_ppm": 12},
+        "name": "缺少闪点的候选配方",
+        "operation_id": "task-127-missing-optional",
+    }
+    async with open_client(mcp_server.base_url, issue_token()) as client:
+        result = await client.call_tool_mcp("validate_and_publish_formulation", args)
+        validated = await client.call_tool_mcp(
+            "validate_formulation",
+            {
+                "components": VALID_COMPONENTS,
+                "process_params": {"water_content_ppm": 12},
+                "name": "缺少闪点的候选配方",
+            },
+        )
+    published = ValidateAndPublishFormulationOutput.model_validate(payload(result))
+    assert published.validation.status == "indeterminate"
+    assert published.validation.passed is False
+    assert published.artifact_card is not None
+    assert published.artifact_card.artifact_id is None
+    assert published.artifact_card.validation_state == "indeterminate"
+    assert "未发布已核验候选" in published.summary
+    issue = next(
+        item
+        for item in published.validation.indeterminate
+        if item.rule_key == "safety.flash_point_min"
+    )
+    assert issue.code == "rule_not_applicable"
+    assert "safety.flash_point_min" not in published.validation.scope.covered
+    assert await repository.count_publications(TENANT_A) == 0
+
+    standalone = ValidateFormulationOutput.model_validate(payload(validated))
+    assert standalone.passed is False
+    assert standalone.validation is not None
+    assert standalone.validation.status == "indeterminate"
+    assert standalone.report.passed is False
+    assert standalone.report.rules_checked == 9
+    assert "safety.flash_point_min" not in standalone.validation.scope.covered
+
+
+async def test_validate_and_publish_missing_required_rule_input_is_indeterminate(
+    mcp_server, repository, issue_token, open_client
+) -> None:
+    await seed(repository)
+    args = {
+        "components": VALID_COMPONENTS,
+        "process_params": {"flash_point_c": 30},
+        "name": "缺少水分的候选配方",
+        "operation_id": "task-127-missing-required",
+    }
+    async with open_client(mcp_server.base_url, issue_token()) as client:
+        result = await client.call_tool_mcp("validate_and_publish_formulation", args)
+    published = ValidateAndPublishFormulationOutput.model_validate(payload(result))
+    assert published.validation.status == "indeterminate"
+    assert published.artifact_card is not None
+    assert published.artifact_card.artifact_id is None
+    issue = next(
+        item
+        for item in published.validation.indeterminate
+        if item.rule_key == "safety.water_content_max"
+    )
+    assert issue.code == "required_input_missing"
+    assert "safety.water_content_max" not in published.validation.scope.covered
+    assert not published.validation.violations
+    assert await repository.count_publications(TENANT_A) == 0

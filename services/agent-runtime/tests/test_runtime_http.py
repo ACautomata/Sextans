@@ -812,3 +812,53 @@ async def test_unified_human_decision_resumes_gate_but_completion_does_not(monke
         kind == SSEEventType.MESSAGE_COMPLETED and data["content"][0]["text"] == "已完成"
         for _session, kind, data in events.events
     )
+
+
+async def test_cancel_arriving_during_claim_window_reports_not_cancelled_and_prevents_run_start(
+) -> None:
+    class BlockingInflightStore(RecordingInflightStore):
+        def __init__(self) -> None:
+            super().__init__()
+            self.entered = asyncio.Event()
+            self.release = asyncio.Event()
+
+        async def add(self, session_id: str, run_id: str, tenant_id: str) -> None:
+            self.added.append((session_id, run_id, tenant_id))
+            self.entered.set()
+            await self.release.wait()
+
+    store = BlockingInflightStore()
+    runtime = RuntimeApplication(settings=make_settings())
+    runtime._runs = RunRegistry(inflight=store)
+    orchestrator = BlockingOrchestrator()
+    runtime._orchestrator = orchestrator
+    request = make_run_request().model_copy(update={"run_id": "run-preallocated"})
+
+    starting = asyncio.create_task(
+        runtime.start_run(
+            str(request.session_id),
+            request,
+            auth_for(request, secret="injected-secret"),
+        )
+    )
+    await asyncio.wait_for(store.entered.wait(), timeout=1)
+    cancel = RuntimeCancelRequest(
+        session_id=request.session_id,
+        tenant_id=request.tenant_id,
+        user_id=request.user_id,
+        run_id="run-preallocated",
+        request_id="req-cancel",
+    )
+    result = await runtime.cancel_run(
+        str(request.session_id),
+        cancel,
+        auth_for(request, scope="runtime:cancel", secret="injected-secret"),
+    )
+    assert result.cancelled is False
+    store.release.set()
+    with pytest.raises(HTTPException) as conflict:
+        await asyncio.wait_for(starting, timeout=1)
+    assert conflict.value.status_code == 409
+    assert orchestrator.started.is_set() is False
+    assert store.removed == [(str(request.session_id), "run-preallocated")]
+    await runtime._runs.aclose()
