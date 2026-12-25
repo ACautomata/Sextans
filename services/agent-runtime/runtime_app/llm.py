@@ -15,6 +15,7 @@ from langchain_core.messages import (
     ToolMessage,
 )
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
+from langchain_core.runnables.config import var_child_runnable_config
 from langchain_core.utils.function_calling import convert_to_openai_tool
 from pydantic import Field, PrivateAttr
 from sextans_llm_provider import (
@@ -336,6 +337,7 @@ class ScriptedToolModel(BaseChatModel):
     turns: list[AIMessage] = Field(default_factory=list)
     delay_seconds: float = 0.0
     chunk_size: int = 4
+    turn_builder: Callable[[list[BaseMessage], int, str], AIMessage] | None = None
 
     @property
     def _llm_type(self) -> str:
@@ -346,6 +348,10 @@ class ScriptedToolModel(BaseChatModel):
 
     def _turn_for(self, messages: list[BaseMessage]) -> AIMessage:
         index = sum(1 for message in messages if isinstance(message, AIMessage))
+        if self.turn_builder is not None:
+            config = var_child_runnable_config.get() or {}
+            session_id = str((config.get("configurable") or {}).get("thread_id", ""))
+            return self.turn_builder(messages, index, session_id)
         if index < len(self.turns):
             return self.turns[index]
         return AIMessage(content="（脚本结束）")

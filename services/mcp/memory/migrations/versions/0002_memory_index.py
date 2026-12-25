@@ -121,13 +121,13 @@ class MemoryIndexMigration:
                         ON mcp_memory.memory_index_revision TO mcp_memory;
                     ALTER TABLE mcp_memory.memory_index_revision OWNER TO mcp_memory;
                     GRANT SELECT ON mcp_memory.memory_index_scoped TO mcp_memory;
-                    GRANT SELECT ON session.raw_archive_record TO mcp_memory;
+                    -- Raw archive owner grants this read in initdb/upgrade SQL.
                 END IF;
                 IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'mcp_memory_read') THEN
                     GRANT USAGE ON SCHEMA mcp_memory TO mcp_memory_read;
                     GRANT SELECT ON mcp_memory.memory_index_scoped TO mcp_memory_read;
                     REVOKE ALL ON mcp_memory.memory_index_revision FROM mcp_memory_read;
-                    REVOKE ALL ON session.raw_archive_record FROM mcp_memory_read;
+                    -- Raw archive owner revokes in initdb/upgrade SQL.
                 END IF;
                 IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'control_plane') THEN
                     GRANT USAGE ON SCHEMA mcp_memory TO control_plane;

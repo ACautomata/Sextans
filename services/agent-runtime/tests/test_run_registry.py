@@ -5,9 +5,10 @@ import logging
 from typing import Any
 from uuid import UUID, uuid4
 
+import pytest
 from runtime_app.config import Settings
 from runtime_app.main import RuntimeApplication
-from runtime_app.runs import InflightRun, RedisInflightRunStore, RunRegistry
+from runtime_app.runs import InflightRun, RedisInflightRunStore, RunBusy, RunRegistry
 from sextans_contracts import ErrorCode
 
 
@@ -221,3 +222,22 @@ async def test_redis_inflight_store_start_is_idempotent_and_keeps_one_heartbeat(
     assert store._heartbeat_task is first_task
     await store.close()
     assert redis.closed is True
+
+
+async def test_run_registry_accepts_same_run_id_retry_and_rejects_another_run() -> None:
+    registry = RunRegistry()
+    release = asyncio.Event()
+    starts: list[str] = []
+
+    async def run() -> None:
+        starts.append("run-1")
+        await release.wait()
+
+    first = await registry.start("session-1", "run-1", run)
+    duplicate = await registry.start("session-1", "run-1", run)
+    assert duplicate is first
+    with pytest.raises(RunBusy):
+        await registry.start("session-1", "run-2", run)
+    release.set()
+    await first
+    assert starts == ["run-1"]

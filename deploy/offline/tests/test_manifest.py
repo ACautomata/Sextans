@@ -102,3 +102,30 @@ def test_manifest_generate_ignores_existing_manifest_and_checksums(tmp_path) -> 
         "docker-compose.yml",
         "VERSION",
     }
+
+
+def test_manifest_rejects_unlisted_and_platform_metadata_files(tmp_path) -> None:
+    package = make_package(tmp_path)
+    manifest = PackageManifest.generate(
+        version="0.1.0", images=["sextans-web:0.1.0"], directory=package
+    )
+    manifest.write(package / "manifest.json")
+    (package / "unexpected.txt").write_text("not sealed")
+    (package / "._images.tar").write_text("AppleDouble")
+    problems = manifest.verify(package)
+    assert "unlisted file: unexpected.txt" in problems
+    assert "unlisted file: ._images.tar" in problems
+
+
+def test_manifest_generate_excludes_platform_metadata_and_python_caches(tmp_path) -> None:
+    package = make_package(tmp_path)
+    (package / "._images.tar").write_text("AppleDouble")
+    cache = package / "deploy/__pycache__"
+    cache.mkdir(parents=True)
+    (cache / "module.pyc").write_bytes(b"cache")
+    manifest = PackageManifest.generate(
+        version="0.1.0", images=[], directory=package
+    )
+    assert {entry.path for entry in manifest.files} == {
+        "images.tar", "docker-compose.yml", "VERSION",
+    }

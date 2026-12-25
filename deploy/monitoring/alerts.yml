@@ -1,48 +1,55 @@
-# Alert rule interface for Sextans.
-#
-# This file intentionally ships with no built-in alert rules: customers define
-# their own thresholds and notification routing. Add rule groups below (or mount
-# extra rule files in prometheus.yml) using the metric families exposed by every
-# service at /metrics.
-#
-# Metric families:
-#   sextans_http_requests_total{service,method,route,status}
-#   sextans_http_errors_total{service,method,route,status}
-#   sextans_http_request_duration_seconds_bucket{service,method,route,le}
-#   sextans_sse_connections{service}
-#   sextans_tool_call_duration_seconds_bucket{service,status,tool,le}
-#   sextans_llm_tokens_total{service,model,purpose,kind}
-#   sextans_queue_depth{service,queue}
-#   sextans_outbox_backlog{service}
-#   sextans_build_info{service,version}
-#
-# Example expressions (copy into a rule group and set your thresholds):
-#   - alert: SextansHighErrorRate
-#     expr: |
-#       sum(rate(sextans_http_errors_total[5m])) by (service)
-#       / sum(rate(sextans_http_requests_total[5m])) by (service) > 0.05
-#     for: 10m
-#   - alert: SextansHighLatency
-#     expr: |
-#       histogram_quantile(0.95,
-#         sum(rate(sextans_http_request_duration_seconds_bucket[5m])) by (le, service)
-#       ) > 2
-#     for: 10m
-#   - alert: SextansOutboxBacklog
-#     expr: max(sextans_outbox_backlog) by (service) > 100
-#     for: 15m
-#   - alert: SextansQueueDepth
-#     expr: max(sextans_queue_depth) by (queue, service) > 100
-#     for: 15m
-#   - alert: SextansSseConnections
-#     expr: sum(sextans_sse_connections) by (service) > 500
-#     for: 10m
-#   - alert: SextansSlowToolCalls
-#     expr: |
-#       histogram_quantile(0.95,
-#         sum(rate(sextans_tool_call_duration_seconds_bucket[5m])) by (le, tool)
-#       ) > 5
-#     for: 10m
+# Operational alerts contain only metric labels, counts, durations and thresholds.
+# No raw payload, prompt, memory summary, SQL text or team task content is exported.
 groups:
-  - name: sextans-interface
-    rules: []
+  - name: sextans-durable-delivery
+    rules:
+      - alert: SextansArchiveWriteFailures
+        expr: sextans_archive_preflight_ok == 0 or sextans_archive_pending_records > 0
+        for: 5m
+        labels: {severity: critical}
+        annotations: {threshold: "pending=0 and preflight=1", action: "Inspect archive completion and object-write diagnostics; do not delete staging or confirmed raw objects."}
+      - alert: SextansArchiveWriteLatency
+        expr: sextans_archive_oldest_pending_seconds > 300
+        for: 2m
+        labels: {severity: warning}
+        annotations: {threshold: "oldest pending > 300s", action: "Inspect metadata-only archive latency; stop unsafe side effects if persistence is unavailable."}
+      - alert: SextansObjectCapacity
+        expr: sextans_archive_capacity_status >= 1
+        for: 1m
+        labels: {severity: warning}
+        annotations: {threshold: "configured ARCHIVE_WARNING_BYTES or conservative capacity fraction", action: "Increase object capacity using the capacity runbook; never trim or expire raw objects."}
+      - alert: SextansArchiveCapacityFailClosed
+        expr: sextans_archive_capacity_status >= 2
+        for: 1m
+        labels: {severity: critical}
+        annotations: {threshold: "configured ARCHIVE_FAIL_CLOSED_BYTES or 90% declared capacity", action: "New archive-dependent side effects are blocked until operators expand capacity."}
+      - alert: SextansArchiveReconciliationAnomaly
+        expr: sextans_archive_reconciliation_anomalies > 0
+        for: 2m
+        labels: {severity: critical}
+        annotations: {threshold: "anomalies=0", action: "Reconcile missing/incomplete/orphaned objects through the public reconciliation report; no automatic deletion."}
+      - alert: SextansInboxBacklog
+        expr: sextans_inbox_backlog > 100
+        for: 5m
+        labels: {severity: warning}
+        annotations: {threshold: "inbox backlog > 100 (INBOX_BACKLOG_MAX)", action: "Inspect consumer readiness and durable cursor; do not skip unprocessed input."}
+      - alert: SextansOutboxBacklog
+        expr: max(sextans_outbox_backlog) by (service) > 100 or sextans_outbox_backlog_total > 100
+        for: 5m
+        labels: {severity: warning}
+        annotations: {threshold: "outbox backlog > 100 (OUTBOX_BACKLOG_MAX)", action: "Inspect relay delivery; preserve idempotency keys and at-least-once semantics."}
+      - alert: SextansProjectionLag
+        expr: sextans_projection_lag > 10
+        for: 2m
+        labels: {severity: warning}
+        annotations: {threshold: "unprocessed task events > 10 (PROJECTION_LAG_MAX)", action: "Inspect transactional inbox projection; do not claim recovery until lag is within threshold."}
+      - alert: SextansCollaborationUnavailable
+        expr: up{job="collaboration"} == 0
+        for: 2m
+        labels: {severity: critical}
+        annotations: {threshold: "collaboration readiness scrape unavailable for 2m", action: "Inspect collaboration and control-plane readiness, scopes and internal network."}
+      - alert: SextansMemoryUnavailable
+        expr: up{job="memory"} == 0
+        for: 2m
+        labels: {severity: critical}
+        annotations: {threshold: "memory readiness scrape unavailable for 2m", action: "Inspect memory database, role grants, restricted views and health checks."}

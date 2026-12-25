@@ -1,18 +1,19 @@
 #!/usr/bin/env bash
 # Installs the offline delivery package on an air-gapped host:
-# verify checksums -> docker load -> docker compose up -d -> health checks.
+# verify checksums -> docker load -> compose up -d -> health checks.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PACKAGE=""
 INSTALL_DIR="${SEXTANS_INSTALL_DIR:-}"
+OVERRIDE_ENV=""
 DRY_RUN=0
 SKIP_HEALTH=0
 HEALTH_TIMEOUT="${HEALTH_TIMEOUT:-300}"
 
 usage() {
   cat <<'EOF'
-Usage: install.sh --package <dir|sextans-offline-x.y.z.tar.gz> [--install-dir DIR] [--dry-run] [--skip-health]
+Usage: install.sh --package <dir|sextans-offline-x.y.z.tar.gz> [--install-dir DIR] [--env-file FILE] [--dry-run] [--skip-health]
 
 Installs into a persistent directory (default: /opt/sextans/<version>) so the
 compose file, bind-mounted config files and .env survive restarts and rebuilds.
@@ -21,7 +22,7 @@ Steps:
   1. verify SHA256SUMS and manifest.json checksums
   2. install the package into --install-dir (or SEXTANS_INSTALL_DIR)
   3. docker load -i images.tar
-  4. docker compose up -d --no-build
+  4. compose up -d --no-build --pull never
   5. wait for all services to become healthy (deploy/offline/healthcheck.py)
 EOF
 }
@@ -30,6 +31,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --package) PACKAGE="$2"; shift 2 ;;
     --install-dir) INSTALL_DIR="$2"; shift 2 ;;
+    --env-file) OVERRIDE_ENV="$2"; shift 2 ;;
     --dry-run) DRY_RUN=1; shift ;;
     --skip-health) SKIP_HEALTH=1; shift ;;
     --timeout) HEALTH_TIMEOUT="$2"; shift 2 ;;
@@ -79,8 +81,13 @@ else
 fi
 
 export SEXTANS_VERSION="${VERSION}"
+export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-sextans}"
 if [ -z "${INSTALL_DIR}" ]; then
   INSTALL_DIR="/opt/sextans/${VERSION}"
+fi
+if [ -n "${OVERRIDE_ENV}" ] && [ ! -f "${OVERRIDE_ENV}" ]; then
+  echo "environment override file not found: ${OVERRIDE_ENV}" >&2
+  exit 1
 fi
 printf 'Install directory: %s\n' "${INSTALL_DIR}"
 
@@ -120,15 +127,45 @@ else
       printf '\nSEXTANS_VERSION=%s\n' "${VERSION}" >> "${ENV_TMP}"
     fi
     mv "${ENV_TMP}" "${ENV_FILE}"
+    if [ -n "${OVERRIDE_ENV}" ]; then
+      # Explicit deployment overrides are applied before any container starts.
+      # Subsequent reinstalls keep the installed file unless overrides are supplied again.
+      grep -v '^SEXTANS_VERSION=' "${OVERRIDE_ENV}" >> "${ENV_FILE}"
+    fi
   fi
 fi
 
 run docker load -i "${DEPLOY_DIR}/images.tar"
 export SEXTANS_VERSION="${VERSION}"
-run env SEXTANS_VERSION="${SEXTANS_VERSION}" bash -c "cd '${DEPLOY_DIR}' && docker compose up -d --no-build"
+MCP_MIGRATION_SERVICES=(compound-library molecule-properties knowledge formulation-rules experiment-templates memory)
+# Raw archive tables must exist before memory indexes. Owner grants are applied
+# only after every schema exists, on both empty and already-provisioned hosts.
+run env COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME}" SEXTANS_VERSION="${SEXTANS_VERSION}" bash -c \
+  "cd '${DEPLOY_DIR}' && docker compose -p \"${COMPOSE_PROJECT_NAME}\" up -d --no-build --pull never postgres redis minio minio-init"
+# A running PostgreSQL is not proof that its role/schema initialization ran.
+# Empty bind mounts must stop installation before migrations conceal that failure.
+for mounted_file in   /docker-entrypoint-initdb.d/01-schemas.sql   /docker-entrypoint-initdb.d/02-runtime-least-privilege.sql   /etc/pgbackrest/pgbackrest.conf; do
+  run env COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME}" SEXTANS_VERSION="${SEXTANS_VERSION}" bash -c \
+    "cd '${DEPLOY_DIR}' && docker compose -p \"${COMPOSE_PROJECT_NAME}\" exec -T postgres test -f '${mounted_file}'"
+done
+run env COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME}" SEXTANS_VERSION="${SEXTANS_VERSION}" bash -c "cd '${DEPLOY_DIR}' && docker compose -p \"${COMPOSE_PROJECT_NAME}\" exec -T postgres sh -c 'psql -U \"\$POSTGRES_USER\" -d \"\$POSTGRES_DB\" -v ON_ERROR_STOP=1' < '${DEPLOY_DIR}/deploy/compose/initdb/03-existing-database-provisioning.sql'"
+# PostgreSQL enables WAL archiving from first start. Create the pgBackRest
+# stanza during installation so WAL does not accumulate on a fresh host while
+# waiting for the first backup. stanza-create is idempotent.
+run env COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME}" SEXTANS_VERSION="${SEXTANS_VERSION}" bash -c \
+  "cd '${DEPLOY_DIR}' && docker compose -p \"${COMPOSE_PROJECT_NAME}\" exec -T -u postgres postgres pgbackrest --stanza=sextans stanza-create"
+run env COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME}" SEXTANS_VERSION="${SEXTANS_VERSION}" bash -c \
+  "cd '${DEPLOY_DIR}' && docker compose -p \"${COMPOSE_PROJECT_NAME}\" run --pull never --rm --no-deps --entrypoint sh control-plane -c 'python manage.py migrate --database=default --noinput && python manage.py migrate --database=session --noinput'"
+for service in "${MCP_MIGRATION_SERVICES[@]}"; do
+  run env COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME}" SEXTANS_VERSION="${SEXTANS_VERSION}" bash -c \
+    "cd '${DEPLOY_DIR}' && docker compose -p \"${COMPOSE_PROJECT_NAME}\" run --pull never --rm --no-deps --entrypoint '' '${service}' alembic upgrade head"
+done
+run env COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME}" SEXTANS_VERSION="${SEXTANS_VERSION}" bash -c "cd '${DEPLOY_DIR}' && docker compose -p \"${COMPOSE_PROJECT_NAME}\" exec -T postgres sh -c 'psql -U \"\$POSTGRES_USER\" -d \"\$POSTGRES_DB\" -v ON_ERROR_STOP=1' < '${DEPLOY_DIR}/deploy/compose/initdb/02-runtime-least-privilege.sql'"
+run env COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME}" SEXTANS_VERSION="${SEXTANS_VERSION}" bash -c "cd '${DEPLOY_DIR}' && docker compose -p \"${COMPOSE_PROJECT_NAME}\" up -d --no-build --pull never"
 if [ "$SKIP_HEALTH" -eq 0 ]; then
-  run python3 "${DEPLOY_DIR}/deploy/offline/healthcheck.py" --timeout "${HEALTH_TIMEOUT}"
+  run env COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME}" SEXTANS_VERSION="${SEXTANS_VERSION}" bash -c "cd '${DEPLOY_DIR}' && python3 deploy/offline/healthcheck.py --timeout '${HEALTH_TIMEOUT}'"
 fi
+run env COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME}" SEXTANS_VERSION="${SEXTANS_VERSION}" bash -c "cd '${DEPLOY_DIR}' && docker compose -p \"${COMPOSE_PROJECT_NAME}\" --profile operations run --pull never --rm --no-deps operations"
 
 echo "Sextans installed into ${INSTALL_DIR}."
 echo "Configuration: ${INSTALL_DIR}/.env"

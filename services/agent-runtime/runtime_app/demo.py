@@ -15,6 +15,7 @@ DEMO_SCRIPTS = (
     "knowledge_demo",
     "formulation_demo",
     "material_demo",
+    "delivery_demo",
 )
 
 
@@ -29,6 +30,7 @@ class DemoScript:
         "knowledge_demo": "knowledge_turns",
         "formulation_demo": "formulation_turns",
         "material_demo": "material_turns",
+        "delivery_demo": "delivery_turns",
     }
 
     @classmethod
@@ -330,4 +332,236 @@ class DemoScript:
                 ],
             ),
             AIMessage(content="批量物性计算已按您的确认完成，常规范围内的结果已整理。"),
+        ]
+
+    @staticmethod
+    def delivery_turn(messages: list[Any], index: int, session_id: str) -> AIMessage:
+        """Build the opt-in drill from real archived records and collaboration identities."""
+        import json
+
+        def output(name: str, occurrence: int = 0) -> dict[str, Any]:
+            matches = [message for message in messages if getattr(message, "name", "") == name]
+            if len(matches) <= occurrence:
+                raise ValueError(f"delivery demo requires completed tool output: {name}")
+            content = matches[occurrence].content
+            payload = json.loads(content) if isinstance(content, str) else content
+            if not isinstance(payload, dict) or not (
+                payload.get("ok", False)
+                or (name == "create_teammate" and isinstance(payload.get("teammate"), dict))
+            ):
+                raise ValueError(f"delivery demo tool failed: {name}")
+            return payload
+
+        from langchain_core.runnables.config import var_child_runnable_config
+
+        thread_id = str(
+            ((var_child_runnable_config.get() or {}).get("configurable") or {}).get("thread_id", "")
+        )
+        if thread_id.startswith("teammate:"):
+            actor = f"teammate:{thread_id.removeprefix('teammate:')}"
+            return DemoScript.delivery_teammate_turn(messages, index, actor, output)
+        if index == 0:
+            name, args, call_id = "activate_skill", {"skill_id": "molecule_screening"}, "activate"
+        elif index == 1:
+            name, args, call_id = (
+                "search_compounds",
+                {"query": "碳酸乙烯酯", "top_k": 5},
+                "large-result",
+            )
+        elif index == 2:
+            name, args, call_id = (
+                "memory_hot_note_update",
+                {
+                    "session_id": session_id,
+                    "expected_version": 0,
+                    "content": {
+                        "goal": "验证离线部署、协作记忆与完整原始档案恢复",
+                        "hotspots": ["raw SHA256", "协作任务", "语义索引"],
+                        "retrieval_manual": "仅通过公开 MCP 读取授权原始记录",
+                    },
+                },
+                "hot-note",
+            )
+        elif index in (3, 4):
+            suffix = "one" if index == 3 else "two"
+            name, args, call_id = (
+                "create_teammate",
+                {
+                    "name": f"delivery-recovery-{suffix}",
+                    "task": f"验证第 {index - 2} 位协作者的 board 任务、消息与原始档案恢复",
+                    "idempotency_key": f"issue-124:{session_id}:teammate-{suffix}",
+                    "tools": [
+                        "search_compounds",
+                        "list_team_tasks",
+                        "update_team_task",
+                        "send_team_message",
+                    ],
+                },
+                f"teammate-{suffix}",
+            )
+        elif index == 5:
+            reference = next(
+                (
+                    str(message.additional_kwargs["raw_record_id"])
+                    for message in messages
+                    if message.type == "human" and message.additional_kwargs.get("raw_record_id")
+                ),
+                None,
+            )
+            if not session_id or reference is None:
+                raise ValueError("delivery demo requires a persisted current-session raw record")
+            name, args, call_id = (
+                "memory_index_create",
+                {
+                    "session_id": session_id,
+                    "idempotency_key": f"issue-124:{session_id}:input",
+                    "reason": "恢复后必须能从语义索引逐字读回完整用户原始事实",
+                    "summary": "离线部署、备份恢复和继续消费的公开验收请求",
+                    "tags": ["issue-124", "offline-recovery"],
+                    "record_refs": [reference],
+                },
+                "memory-index",
+            )
+        elif index in (6, 7):
+            teammate = output("create_teammate", index - 6)["teammate"]
+            name, args, call_id = (
+                "get_teammate",
+                {"teammate_id": teammate["id"]},
+                f"actor-{index - 5}",
+            )
+        elif index in (8, 9):
+            actor = output("get_teammate", index - 8)["teammate"]["actor_id"]
+            name, args, call_id = (
+                "create_team_task",
+                {
+                    "title": f"离线恢复 board 任务 {index - 7}",
+                    "detail": "真实协作者任务、消息和关联原始记录必须在恢复后保持一致",
+                    "assignee_actor_id": actor,
+                    "idempotency_key": f"issue-124:{session_id}:board-{index - 7}",
+                },
+                f"board-{index - 7}",
+            )
+        elif index in (10, 11):
+            board = output("create_team_task", index - 10)
+            actor = output("get_teammate", index - 10)["teammate"]["actor_id"]
+            board_task = board.get("task") or board.get("team_task")
+            if not isinstance(board_task, dict):
+                raise ValueError("delivery demo requires the created board task identity")
+            name, args, call_id = (
+                "send_team_message",
+                {
+                    "task_id": board_task["id"],
+                    "recipient_actor_id": actor,
+                    "content": f"请在恢复后继续处理 board 任务 {index - 9}，保留完整原始档案。",
+                    "record_refs": board_task.get("record_refs", []),
+                    "idempotency_key": f"issue-124:{session_id}:message-{index - 9}",
+                },
+                f"message-{index - 9}",
+            )
+        elif index == 12:
+            name, args, call_id = (
+                "compute_properties",
+                {"smiles": ["CCO"], "properties": ["molecular_weight", "logp"]},
+                "declaration",
+            )
+        elif index == 13:
+            declarations = output("compute_properties").get("mcp_declarations") or []
+            suggestion_id = next(
+                (
+                    item.get("suggestion_id")
+                    for item in declarations
+                    if item.get("type") == "memory.index.suggested" and item.get("suggestion_id")
+                ),
+                None,
+            )
+            if suggestion_id is None:
+                raise ValueError("delivery demo requires a persisted memory suggestion identity")
+            name, args, call_id = (
+                "memory_index_ignore",
+                {"suggestion_id": suggestion_id},
+                "declaration-decision",
+            )
+        elif index == 14:
+            name, args, call_id = (
+                "get_compound",
+                {"compound_id": "issue-124-async-lease"},
+                "async-lease",
+            )
+        else:
+            return AIMessage(
+                content="issue-124 离线部署、多协作者 board、协作记忆与原始档案验收数据已写入。"
+            )
+        return AIMessage(
+            content="",
+            tool_calls=[
+                {"name": name, "args": args, "id": f"call-delivery-{session_id}-{call_id}"}
+            ],
+        )
+
+    @staticmethod
+    def delivery_teammate_turn(
+        messages: list[Any],
+        index: int,
+        actor: str,
+        output: Callable[[str, int], dict[str, Any]],
+    ) -> AIMessage:
+        if index == 0:
+            return AIMessage(content="等待主助手分配 board 任务；真实任务唤醒后再执行。")
+        if index == 1:
+            name, args, call_id = "list_team_tasks", {}, "board-list"
+        elif index == 2:
+            tasks = output("list_team_tasks").get("tasks") or []
+            task = next(
+                (
+                    item
+                    for item in tasks
+                    if item.get("assignee_actor_id") == actor
+                    and item.get("status") not in {"completed", "failed", "cancelled"}
+                ),
+                None,
+            )
+            if task is None:
+                raise ValueError("delivery demo teammate has no assigned active board task")
+            name, args, call_id = (
+                "update_team_task",
+                {
+                    "task_id": task["id"],
+                    "expected_version": task["version"],
+                    "status": "completed",
+                    "result": "协作者已核验 board 任务，恢复后继续消费保持幂等。",
+                    "record_refs": task.get("record_refs", []),
+                },
+                "board-complete",
+            )
+        else:
+            return AIMessage(content="协作者 board 任务已完成，原始档案与消息引用保持不变。")
+        return AIMessage(
+            content="",
+            tool_calls=[{"name": name, "args": args, "id": f"call-delivery-{actor}-{call_id}"}],
+        )
+
+    @staticmethod
+    def delivery_turns() -> list[AIMessage]:
+        """Static fallback for callers which inspect demo scripts outside a run."""
+        return [
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "activate_skill",
+                        "args": {"skill_id": "molecule_screening"},
+                        "id": "call-delivery-activate",
+                    }
+                ],
+            ),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "search_compounds",
+                        "args": {"query": "碳酸乙烯酯", "top_k": 5},
+                        "id": "call-delivery-large-result",
+                    }
+                ],
+            ),
         ]

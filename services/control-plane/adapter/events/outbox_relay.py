@@ -10,6 +10,7 @@ from typing import Any
 import redis
 from application.handoff.model import OutboxEvent
 from django.conf import settings
+from django.db import close_old_connections
 from sextans_common import ServiceMetrics
 
 from adapter.db.handoff_repository import DjangoOutboxRepository
@@ -92,4 +93,6 @@ class OutboxRelay:
                 self.poll_once()
             except Exception:
                 logger.exception("outbox relay loop error")
+            finally:
+                close_old_connections()
             time.sleep(interval_seconds)

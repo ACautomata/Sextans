@@ -29,14 +29,29 @@ class RestoreValidator:
             parsed = parsed.replace(tzinfo=UTC)
         return parsed.astimezone(UTC)
 
-    def validate(self, info_output: str, target_time: str = "") -> None:
+    def validate(self, info_output: str, target_time: str = "", backup_label: str = "") -> None:
         target = self.parse_target(target_time) if target_time.strip() else None
         try:
             stanzas = json.loads(info_output)
         except json.JSONDecodeError as exc:
             raise RestoreValidationError("pgBackRest info did not return valid JSON") from exc
         stanza = self.select_stanza(stanzas)
-        stops = self.successful_backup_stops(stanza)
+        if backup_label:
+            backup = next(
+                (
+                    item
+                    for item in stanza.get("backup", [])
+                    if item.get("label") == backup_label and not item.get("error")
+                ),
+                None,
+            )
+            if backup is None:
+                raise RestoreValidationError(
+                    f"sealed PostgreSQL backup label {backup_label} is unavailable"
+                )
+            stops = self.successful_backup_stops(stanza)
+        else:
+            stops = self.successful_backup_stops(stanza)
         if not stops:
             raise RestoreValidationError(
                 f"no completed pgBackRest backup found for stanza {STANZA_NAME}"
@@ -77,10 +92,11 @@ class RestoreValidationCommand:
     def run(self) -> int:
         parser = argparse.ArgumentParser(description="Validate restore target before stopping")
         parser.add_argument("--target-time", default="")
+        parser.add_argument("--backup-label", default="")
         args = parser.parse_args(self._argv)
         info_output = sys.stdin.read()
         try:
-            RestoreValidator().validate(info_output, args.target_time)
+            RestoreValidator().validate(info_output, args.target_time, args.backup_label)
         except RestoreValidationError as exc:
             print(f"restore validation failed: {exc}", file=sys.stderr)
             return 1

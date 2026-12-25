@@ -94,6 +94,7 @@ class DjangoRawArchiveRepository:
                 cursor.execute("SELECT complete_raw_archive_record(%s)", [record_id])
                 if cursor.fetchone() is None:
                     raise RawArchiveUnavailable("archive completion metadata is missing")
+            store.discard_staging(staging)
         except (RawArchiveUnavailable, RawRecordIntegrityError):
             raise
         except Exception as exc:

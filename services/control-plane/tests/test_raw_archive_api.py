@@ -20,6 +20,38 @@ def archive_store(settings):
 
 
 @pytest.mark.django_db(databases=["default", "session"], transaction=True)
+def test_control_plane_append_removes_staging_after_completion(archive_store) -> None:
+    from adapter.db.archive.repository import DjangoRawArchiveRepository
+    from application.archive.model import RawArchiveDraft
+
+    tenant = create_tenant()
+    member = create_user("member", tenant)
+    session = create_session_row(member)
+    record = DjangoRawArchiveRepository().append(
+        RawArchiveDraft.create(
+            tenant_id=tenant.id,
+            user_id=member.id,
+            session_id=session.id,
+            run_id="run-staging-cleanup",
+            actor_kind="main_assistant",
+            role="member",
+            kind="collaboration.message",
+            payload={"message": "完成归档后清理暂存副本"},
+            now=datetime.now(UTC),
+        )
+    )
+
+    assert all(not key.startswith("raw-staging/") for key in archive_store.objects)
+    assert len(archive_store.objects) == 1
+    assert f"raw/{tenant.id}/{session.id}/{record.id}/" in next(iter(archive_store.objects))
+    from application.archive.exceptions import RawArchiveUnavailable
+
+    with pytest.raises(RawArchiveUnavailable):
+        archive_store.discard_staging("raw/protected/final.json")
+    assert len(archive_store.objects) == 1
+
+
+@pytest.mark.django_db(databases=["default", "session"], transaction=True)
 def test_public_archive_read_returns_complete_raw_bytes_hash_and_history_source() -> None:
     from adapter.db.archive.repository import DjangoRawArchiveRepository
     from application.archive.model import RawArchiveDraft

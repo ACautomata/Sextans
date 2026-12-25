@@ -81,3 +81,10 @@ def test_command_reads_info_from_stdin_and_reports_failure(
 
     monkeypatch.setattr(sys, "stdin", io.StringIO(info_payload([utc(8)])))
     assert RestoreValidationCommand(["--target-time", "2026-12-19T07:00:00Z"]).run() == 1
+
+
+def test_sealed_restore_requires_exact_available_backup_label() -> None:
+    payload = info_payload([utc(8), utc(9)])
+    RestoreValidator().validate(payload, backup_label="20261219-080001F")
+    with pytest.raises(RestoreValidationError, match="sealed PostgreSQL backup label"):
+        RestoreValidator().validate(payload, backup_label="20261219-080099F")

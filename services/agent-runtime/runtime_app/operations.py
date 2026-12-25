@@ -7,6 +7,10 @@ from uuid import UUID
 from sextans_common import Uuid7
 
 
+class OperationIdentityConflict(RuntimeError):
+    """A globally unique operation identity is already owned by another session."""
+
+
 @dataclass(frozen=True)
 class Operation:
     operation_id: str
@@ -134,6 +138,23 @@ class InMemoryOperationStore:
     async def complete(self, operation: Operation, event_id: str = "") -> bool:
         return self.save(operation)
 
+    async def adopt_pending(self, operation: Operation, *, previous_id: str) -> Operation:
+        existing = self._operations.get(operation.operation_id)
+        if existing is not None:
+            return existing
+        previous = self._operations.get(previous_id)
+        if previous is None or previous.status not in {"pending", "indeterminate"}:
+            return await self.start(operation)
+        for field in ("session_id", "tool_call_id", "actor_id", "work_id"):
+            if getattr(previous, field) != getattr(operation, field):
+                raise OperationIdentityConflict("accepted operation identity differs")
+        self._operations.pop(previous_id)
+        self._operations[operation.operation_id] = operation
+        if previous_id in self._delivered:
+            self._delivered.remove(previous_id)
+            self._delivered.add(operation.operation_id)
+        return operation
+
     async def retire(self, operation_id: str) -> None:
         self._operations.pop(operation_id, None)
 
@@ -195,6 +216,12 @@ class OperationStoreGateway:
 
     async def complete(self, operation: Operation, event_id: str = "") -> bool:
         return await self._store.complete(operation, event_id)
+
+    async def adopt_pending(self, operation: Operation, *, previous_id: str) -> Operation:
+        method = getattr(self._store, "adopt_pending", None)
+        if method is None:
+            return await self.start(operation)
+        return await method(operation, previous_id=previous_id)
 
     async def retire(self, operation_id: str) -> None:
         await self._store.retire(operation_id)

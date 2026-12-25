@@ -36,12 +36,22 @@ class DispatchTaskEvents:
     def deliver_request(self, request) -> None:
         deliver_runtime_request(self._runtime, request)
 
+    def _deliver_once(self, run_id: str, request=None) -> None:
+        """Deliver through the repository's Outbox row claim when available."""
+        deliver_pending = getattr(self._events, "deliver_pending_run", None)
+        if deliver_pending is not None:
+            deliver_pending(run_id, self.deliver_request)
+            return
+        if request is None:
+            request = self._events.request_for_outbox(self._events.outbox_for_run(run_id))
+        self.deliver_request(request)
+        self._events.mark_run_published(run_id)
+
     def deliver(self, run_id: str, decision: DispatchResult) -> DispatchResult:
         """Deliver a request whose state and Outbox row were claimed atomically."""
         if not decision.started:
             return decision
-        self.deliver_request(self._events.request_for_outbox(self._events.outbox_for_run(run_id)))
-        self._events.mark_run_published(run_id)
+        self._deliver_once(run_id)
         return decision
 
     def execute(self, task_id: UUID, run_id: str | None = None) -> DispatchResult:
@@ -50,16 +60,16 @@ class DispatchTaskEvents:
             if decision.request is None:
                 existing = self._events.outbox_for_run(run_id)
                 if existing is not None and existing.published_at is None:
-                    self.deliver_request(self._events.request_for_outbox(existing))
-                    self._events.mark_run_published(run_id)
+                    # A concurrent relay may have published between the read
+                    # above and our delivery lock; only one request is sent.
+                    self._deliver_once(run_id, self._events.request_for_outbox(existing))
                     return DispatchResult(run_id=run_id, started=True, queued=0)
         else:
             run_id = str(Uuid7.new())
             decision = self._events.dispatch(task_id, run_id)
         if decision.request is None:
             return DispatchResult(run_id=None, started=False, queued=0)
-        self.deliver_request(decision.request)
-        self._events.mark_run_published(run_id)
+        self._deliver_once(run_id, decision.request)
         return DispatchResult(run_id=run_id, started=True, queued=0)
 
 

@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import io
+import logging
 from typing import NoReturn
 
 from application.archive.exceptions import RawArchiveUnavailable, RawRecordNotFound
 from django.conf import settings
 from minio import Minio
 from minio.error import S3Error
+
+logger = logging.getLogger(__name__)
 
 
 class MinioRawArchiveStore:
@@ -79,6 +82,19 @@ class MinioRawArchiveStore:
         data = self.get(staging_key)
         self.put(final_key, data, "application/json")
 
+    def discard_staging(self, key: str) -> bool:
+        """Remove only the staging copy after its final object and metadata are complete."""
+        if not key.startswith("raw-staging/"):
+            raise RawArchiveUnavailable("refusing to remove a non-staging archive object")
+        try:
+            self._client.remove_object(self._bucket, key)
+        except Exception as exc:
+            # The completed raw object and metadata remain intact; reconciliation
+            # reports this staging residue rather than making it publicly visible.
+            logger.warning("completed archive staging cleanup failed", exc_info=exc)
+            return False
+        return True
+
     def exists(self, key: str) -> bool:
         try:
             self._client.stat_object(self._bucket, key)
@@ -93,7 +109,8 @@ class MinioRawArchiveStore:
     def list_keys(self, prefix: str) -> list[str]:
         try:
             return [
-                item.object_name for item in self._client.list_objects(self._bucket, prefix=prefix)
+                item.object_name
+                for item in self._client.list_objects(self._bucket, prefix=prefix, recursive=True)
             ]
         except Exception as exc:
             self._fail(exc)
@@ -123,6 +140,11 @@ class InMemoryRawObjectStore:
         if self.fail_put:
             raise RawArchiveUnavailable("object promotion interrupted")
         self.objects[final_key] = self.get(staging_key)
+
+    def discard_staging(self, key: str) -> bool:
+        if not key.startswith("raw-staging/"):
+            raise RawArchiveUnavailable("refusing to remove a non-staging archive object")
+        return self.objects.pop(key, None) is not None
 
     def exists(self, key: str) -> bool:
         return key in self.objects

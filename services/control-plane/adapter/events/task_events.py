@@ -23,6 +23,11 @@ class TaskEventProjection:
         self._teammates = TeammateEventProjection(self._events)
 
     def handle(self, event: SSEEvent) -> None:
+        if event.type == SSEEventType.RUN_COMPLETED:
+            # Runtime and database leases have different lifetimes. A terminal
+            # event releases only its own still-active database lease; a delayed
+            # event can never clear the next run's claim.
+            self._events.release_run(event.session_id, event.data["run_id"])
         if (
             event.type
             in {
@@ -61,6 +66,9 @@ class TaskEventProjection:
             event_id=event.id,
             payload=event.data,
         )
+        if event.type in {SSEEventType.MEMORY_INDEX_CREATED, SSEEventType.MEMORY_INDEX_REVISED}:
+            self._events.receive_notification(source)
+            return
         if event.type == SSEEventType.OPERATION_WAITING:
             self._events.wait_for_operations(event.session_id, event.data["run_id"], source)
             return
