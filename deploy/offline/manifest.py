@@ -9,6 +9,17 @@ from pathlib import Path
 EXCLUDED_FILES = ("manifest.json", "SHA256SUMS")
 
 
+def _is_package_file(path: Path, root: Path) -> bool:
+    relative = path.relative_to(root)
+    return (
+        path.is_file()
+        and path.name not in EXCLUDED_FILES
+        and not path.name.startswith("._")
+        and path.suffix != ".pyc"
+        and "__pycache__" not in relative.parts
+    )
+
+
 class FileChecksum:
     """SHA256 digest and byte size of one file in an offline package."""
 
@@ -76,7 +87,7 @@ class PackageManifest:
         files = [
             FileChecksum.compute(path, root)
             for path in sorted(root.rglob("*"))
-            if path.is_file() and path.name not in EXCLUDED_FILES
+            if _is_package_file(path, root)
         ]
         return cls(
             version=version,
@@ -132,6 +143,14 @@ class PackageManifest:
                 problems.append(
                     f"checksum mismatch: {entry.path} (expected {entry.sha256}, got {actual})"
                 )
+        listed = {entry.path for entry in self.files}
+        actual = {
+            path.relative_to(root).as_posix()
+            for path in root.rglob("*")
+            if path.is_file() and path.name not in EXCLUDED_FILES
+        }
+        for relative in sorted(actual - listed):
+            problems.append(f"unlisted file: {relative}")
         return problems
 
     def write_checksums(self, path: Path) -> None:

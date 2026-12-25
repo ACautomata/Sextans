@@ -179,6 +179,12 @@ class RunRegistry:
     ) -> asyncio.Task[None] | None:
         if session_id in self._cancelled:
             return None
+        active = self._active.get(session_id)
+        if active is not None and not active[1].done() and active[0] == run_id:
+            # At-least-once delivery may retry the same durable run identity after
+            # a transport response is lost. Returning the existing task is
+            # idempotent; a different run id still hits RunBusy below.
+            return active[1]
         self.ensure_capacity()
         self._reserved += 1
         try:

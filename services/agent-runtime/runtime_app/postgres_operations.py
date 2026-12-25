@@ -6,7 +6,7 @@ from uuid import UUID
 import psycopg
 from psycopg.rows import dict_row
 
-from runtime_app.operations import Operation
+from runtime_app.operations import Operation, OperationIdentityConflict
 
 
 class PostgresOperationStore:
@@ -91,6 +91,39 @@ class PostgresOperationStore:
                     delivered_at TIMESTAMPTZ
                 )
             """)
+            for table in ("operation_event_receipt", "operation_delivery_receipt"):
+                await conn.execute(f"""
+                    DO $$
+                    DECLARE constraint_name TEXT;
+                    BEGIN
+                        FOR constraint_name IN
+                            SELECT conname FROM pg_constraint
+                            WHERE conrelid = '{table}'::regclass AND contype = 'f'
+                              AND confrelid = 'mcp_operation'::regclass
+                              AND confupdtype <> 'c'
+                        LOOP
+                            EXECUTE format(
+                                'ALTER TABLE {table} DROP CONSTRAINT %I', constraint_name
+                            );
+                        END LOOP;
+                    END $$
+                """)
+                await conn.execute(f"""
+                    DO $$
+                    BEGIN
+                        IF NOT EXISTS (
+                            SELECT 1 FROM pg_constraint
+                            WHERE conrelid = '{table}'::regclass
+                              AND conname = '{table}_operation_id_fkey'
+                        ) THEN
+                            ALTER TABLE {table}
+                            ADD CONSTRAINT {table}_operation_id_fkey
+                            FOREIGN KEY (operation_id)
+                            REFERENCES mcp_operation(operation_id)
+                            ON UPDATE CASCADE ON DELETE CASCADE;
+                        END IF;
+                    END $$
+                """)
 
     @staticmethod
     def _operation(row: dict[str, Any]) -> Operation:
@@ -145,7 +178,13 @@ class PostgresOperationStore:
         return self._operation(row) if row else None
 
     async def start(self, operation: Operation) -> Operation:
-        async with self._pool.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
+        # Checkpoint replays retain the receipt graph until the authoritative
+        # operation identity is known; only reconciliation may replace it.
+        async with (
+            self._pool.connection() as conn,
+            conn.transaction(),
+            conn.cursor(row_factory=dict_row) as cur,
+        ):
             await cur.execute(
                 """
                     INSERT INTO mcp_operation (
@@ -226,7 +265,53 @@ class PostgresOperationStore:
                     ),
                 )
                 row = await cur.fetchone()
+            if row is None:
+                raise OperationIdentityConflict(
+                    "operation identity is already owned by another session"
+                )
         return self._operation(row)
+
+    async def adopt_pending(self, operation: Operation, *, previous_id: str) -> Operation:
+        """Adopt the accepted external identity without orphaning durable receipts."""
+        if operation.operation_id == previous_id:
+            return await self.start(operation)
+        async with (
+            self._pool.connection() as conn,
+            conn.transaction(),
+            conn.cursor(row_factory=dict_row) as cur,
+        ):
+            await cur.execute(
+                """SELECT * FROM mcp_operation WHERE operation_id IN (%s, %s)
+                ORDER BY created_at FOR UPDATE""",
+                (previous_id, operation.operation_id),
+            )
+            rows = await cur.fetchall()
+            previous = next((row for row in rows if row["operation_id"] == previous_id), None)
+            existing = next(
+                (row for row in rows if row["operation_id"] == operation.operation_id), None
+            )
+            if existing is not None:
+                return self._operation(existing)
+            if previous is None or previous["status"] not in {"pending", "indeterminate"}:
+                return await self.start(operation)
+            for field in ("session_id", "tool_call_id", "actor_id", "work_id"):
+                if previous[field] != getattr(operation, field):
+                    raise OperationIdentityConflict("accepted operation identity differs")
+            await cur.execute(
+                """UPDATE mcp_operation SET operation_id=%s,
+                correlation_id=%s, idempotency_key=%s, run_id=%s,
+                status=%s, output=NULL, error=NULL, updated_at=now()
+                WHERE operation_id=%s RETURNING *""",
+                (
+                    operation.operation_id,
+                    operation.correlation_id,
+                    operation.idempotency_key,
+                    operation.run_id,
+                    operation.status,
+                    previous_id,
+                ),
+            )
+            return self._operation(await cur.fetchone())
 
     async def retire(self, operation_id: str) -> None:
         async with self._pool.connection() as conn:

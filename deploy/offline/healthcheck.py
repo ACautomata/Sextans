@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import time
 from collections.abc import Callable
 
 DEFAULT_SERVICES = [
+    "operations-exporter",
     "postgres",
     "redis",
     "minio",
@@ -20,6 +22,7 @@ DEFAULT_SERVICES = [
     "agent-runtime",
     "control-plane",
     "control-plane-celery-worker",
+    "control-plane-celery-beat",
     "control-plane-consumer",
     "control-plane-outbox-relay",
     "knowledge-ingest",
@@ -84,7 +87,17 @@ class ComposeHealthWaiter:
     @staticmethod
     def _compose_ps() -> str:
         completed = subprocess.run(
-            ["docker", "compose", "ps", "--format", "json"],
+            [
+                "docker",
+                "compose",
+                "-p",
+                os.environ.get("COMPOSE_PROJECT_NAME", "sextans"),
+                "-f",
+                os.environ.get("COMPOSE_FILE", "docker-compose.yml"),
+                "ps",
+                "--format",
+                "json",
+            ],
             check=True,
             capture_output=True,
             text=True,

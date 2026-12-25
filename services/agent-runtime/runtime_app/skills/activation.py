@@ -37,6 +37,17 @@ class SkillActivationTools:
     def handles(self, tool_name: str) -> bool:
         return tool_name in BUILTIN_TOOL_NAMES
 
+    def available_for_delegation(
+        self,
+        active_skills: list[str],
+        available_tools: list[str],
+        allowed_tools: list[str] | None,
+    ) -> list[str]:
+        """Current skill tools, unless the caller supplied an immutable whitelist."""
+        if allowed_tools is not None:
+            return list(allowed_tools)
+        return sorted({*available_tools, *self._skills.tools_for(active_skills)})
+
     @staticmethod
     def tool_schemas() -> list[dict[str, Any]]:
         parameters = {

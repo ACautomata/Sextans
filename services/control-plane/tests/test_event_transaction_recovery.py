@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from uuid import uuid4
 
 import pytest
@@ -7,6 +8,7 @@ from adapter.db.event_repository import DjangoEventRepository
 from adapter.db.session.models import InboxReceipt, Session, TaskEventOutbox
 from application.events.model import EventInput, MainRunPolicy
 from application.events.use_case import ReceiveEvent, RelayTaskRuns
+from sextans_contracts import SSEEvent, SSEEventType
 
 
 @pytest.mark.django_db(databases=["default", "session"])
@@ -256,3 +258,42 @@ def test_interrupt_dispatch_keeps_distinct_decisions_and_binds_actor_checkpoint(
     assert actor_request.resume.response.action == "reject"
     teammate_receipt = InboxReceipt.objects.using("session").get(event_id="decision-a")
     assert teammate_receipt.status == "processed"
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_run_completed_releases_only_its_own_interrupted_lease() -> None:
+    from adapter.db.event_repository import DjangoEventRepository
+    from adapter.events.task_events import TaskEventProjection
+
+    task_id = uuid4()
+    tenant_id = uuid4()
+    Session.objects.using("session").create(
+        id=task_id,
+        tenant_id=tenant_id,
+        user_id=uuid4(),
+        kind="research_task",
+        status="active",
+        run_state="interrupted",
+        active_run_id="gate-run",
+        created_at="2026-01-01T00:00:00Z",
+        updated_at="2026-01-01T00:00:00Z",
+    )
+    projection = TaskEventProjection(DjangoEventRepository())
+    event = SSEEvent(
+        id="gate-turn-ended",
+        type=SSEEventType.RUN_COMPLETED,
+        session_id=str(task_id),
+        data={"run_id": "gate-run", "status": "waiting", "actor_kind": "main_assistant"},
+        created_at=datetime.now(UTC),
+    )
+    projection.handle(event)
+    task = Session.objects.using("session").get(id=task_id)
+    assert task.run_state == "interrupted"
+    assert task.active_run_id is None
+    Session.objects.using("session").filter(id=task_id).update(
+        run_state="running", active_run_id="next-gate-run"
+    )
+    projection.handle(event)
+    task.refresh_from_db()
+    assert task.active_run_id == "next-gate-run"
+    assert task.run_state == "running"

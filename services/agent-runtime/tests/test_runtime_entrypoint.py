@@ -76,9 +76,11 @@ async def test_lifespan_closes_open_pools_when_later_startup_fails(monkeypatch) 
     import runtime_app.main as entry
 
     closed: list[str] = []
+    pool_options: list[dict] = []
 
-    class RecordingPool:
+    class RecordingPool(entry.AsyncConnectionPool):
         def __init__(self, conninfo: str, **kwargs) -> None:
+            pool_options.append(kwargs)
             self.kind = (
                 "archive"
                 if kwargs.get("kwargs", {}).get("row_factory") is None
@@ -139,6 +141,10 @@ async def test_lifespan_closes_open_pools_when_later_startup_fails(monkeypatch) 
             pass
 
     assert closed == ["archive", "checkpoint"]
+    assert len(pool_options) == 2
+    for options in pool_options:
+        assert options["check"] is entry.AsyncConnectionPool.check_connection
+        assert options["max_idle"] == 30
 
 
 async def _noop(*args, **kwargs) -> None:

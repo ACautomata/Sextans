@@ -30,7 +30,9 @@ from sextans_contracts import (
 )
 from sextans_llm_provider import LLMProvider, ModelPurpose
 
+from runtime_app.archive.capacity import ArchiveCapacityPolicy
 from runtime_app.archive.postgres import PostgresArchiveRecorder
+from runtime_app.archive.readiness import ArchiveReadinessProbe
 from runtime_app.archive.storage import MinioArchiveObjectStore
 from runtime_app.auth import InternalTokenVerifier
 from runtime_app.collaboration import ActorCheckpointGateway, TeammateRunCoordinator
@@ -91,8 +93,10 @@ class RuntimeApplication:
             )
         }
         self._pool: AsyncConnectionPool | None = None
+        self._archive_pool: AsyncConnectionPool | None = None
         self._events: RedisEventWriter | None = None
         self._orchestrator: RunOrchestrator | None = None
+        self._archive_readiness: ArchiveReadinessProbe | None = None
         self._teammates: TeammateRunCoordinator | None = None
         self._llm_provider: LLMProvider | None = None
         self._handoff_runner: HandoffDraftRunner | None = None
@@ -155,7 +159,12 @@ class RuntimeApplication:
     def _build_llm_and_classifier(self) -> tuple[Any, Any]:
         turns = DemoScript.turns_for(self._settings.fake_llm_script)
         if turns is not None:
-            return ScriptedToolModel(turns=turns), ScriptedReviewClassifier()
+            delivery = self._settings.fake_llm_script == "delivery_demo"
+            model = ScriptedToolModel(
+                turns=turns,
+                turn_builder=DemoScript.delivery_turn if delivery else None,
+            )
+            return model, ScriptedReviewClassifier()
         provider = self._ensure_llm_provider()
         llm = LangChainChatModel(provider.chat_model(ModelPurpose.AGENT_MAIN))
         classifier = (
@@ -382,6 +391,8 @@ class RuntimeApplication:
             pool = AsyncConnectionPool(
                 conninfo=conninfo,
                 open=False,
+                check=AsyncConnectionPool.check_connection,
+                max_idle=30,
                 kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row},
             )
             await pool.open()
@@ -397,22 +408,36 @@ class RuntimeApplication:
                 self._settings.conninfo("session"), autocommit=True
             ) as archive_connection:
                 await archive_connection.execute("SELECT 1 FROM raw_archive_record LIMIT 0")
+            objects = MinioArchiveObjectStore(
+                Minio(
+                    self._settings.minio_endpoint,
+                    access_key=self._settings.minio_access_key,
+                    secret_key=self._settings.minio_secret_key,
+                    secure=self._settings.minio_secure,
+                ),
+                self._settings.raw_archive_bucket,
+            )
             archive_pool = AsyncConnectionPool(
                 conninfo=self._settings.conninfo("session"),
                 open=False,
+                check=AsyncConnectionPool.check_connection,
+                max_idle=30,
                 kwargs={"autocommit": True, "prepare_threshold": 0},
             )
             await archive_pool.open()
             archive = PostgresArchiveRecorder(
                 archive_pool,
-                MinioArchiveObjectStore(
-                    Minio(
-                        self._settings.minio_endpoint,
-                        access_key=self._settings.minio_access_key,
-                        secret_key=self._settings.minio_secret_key,
-                        secure=self._settings.minio_secure,
-                    ),
-                    self._settings.raw_archive_bucket,
+                objects,
+                ArchiveCapacityPolicy(
+                    self._settings.archive_warning_bytes,
+                    self._settings.archive_fail_closed_bytes,
+                ),
+            )
+            self._archive_readiness = ArchiveReadinessProbe(
+                objects,
+                ArchiveCapacityPolicy(
+                    self._settings.archive_warning_bytes,
+                    self._settings.archive_fail_closed_bytes,
                 ),
             )
             skills = (
@@ -428,17 +453,19 @@ class RuntimeApplication:
                 self._settings.control_plane_url, self._settings.internal_jwt_secret
             )
             operation_delivery = DurableOperationDelivery(operations, operation_publisher)
+            script = self._settings.fake_llm_script
             demo_operation = DeterministicOperation(
-                operation_delivery, self._settings.async_demo_delay_seconds
+                operation_delivery,
+                self._settings.async_demo_delay_seconds,
+                tool_name="get_compound" if script == "delivery_demo" else "compute_properties",
             )
             tools = {
-                **DemoScript.tools_for(self._settings.fake_llm_script),
+                **DemoScript.tools_for(script),
                 **mcp_registry.invokers(),
-                **(
-                    {"compute_properties": demo_operation}
-                    if self._settings.fake_llm_script == "async_demo"
-                    else {}
-                ),
+                **({"compute_properties": demo_operation} if script == "async_demo" else {}),
+                # The delivery drill exercises one deterministic async operation so
+                # backup/restore acceptance covers a delivered actor-operation lease.
+                **({"get_compound": demo_operation} if script == "delivery_demo" else {}),
             }
             rules = DeterministicReviewRules.default(skills, catalog)
             llm, classifier = self._build_llm_and_classifier()
@@ -478,6 +505,7 @@ class RuntimeApplication:
             await self.aclose_llm()
             raise
         self._pool = pool
+        self._archive_pool = archive_pool
         self._events = events
         self._operations = operations
         self._operation_publisher = operation_publisher
@@ -542,8 +570,10 @@ class RuntimeApplication:
             await self._teammate_runs.aclose()
             await self._runs.aclose()
             await events.close()
+            if self._archive_pool is not None:
+                await self._archive_pool.close()
+                self._archive_pool = None
             await pool.close()
-            await archive_pool.close()
             self._pool = None
             self._events = None
             self._orchestrator = None
@@ -617,6 +647,14 @@ class RuntimeApplication:
             )
             checks["llm"] = "ok" if chat_ok else "error"
             checks["embedding"] = "ok" if embedding_ok else "error"
+        try:
+            checks["archive_objects"] = (
+                "ok"
+                if self._archive_readiness is not None and await self._archive_readiness.ready()
+                else "error"
+            )
+        except Exception:
+            checks["archive_objects"] = "error"
         healthy = all(v == "ok" for v in checks.values())
         return JSONResponse(
             {"status": "ok" if healthy else "degraded", "checks": checks},

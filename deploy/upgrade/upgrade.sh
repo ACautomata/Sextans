@@ -5,13 +5,16 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-COMPOSE_FILE="${ROOT_DIR}/docker-compose.yml"
+COMPOSE_FILE="${COMPOSE_FILE:-${ROOT_DIR}/docker-compose.yml}"
+export COMPOSE_FILE
+export COMPOSE_ENV_FILES="${COMPOSE_ENV_FILES:-$(dirname "${COMPOSE_FILE}")/.env}"
+export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-sextans}"
 PACKAGE=""
 DRY_RUN=0
 SKIP_BACKUP=0
 HEALTH_TIMEOUT="${HEALTH_TIMEOUT:-300}"
 
-MCP_MIGRATION_SERVICES=(compound-library knowledge formulation-rules experiment-templates memory)
+MCP_MIGRATION_SERVICES=(compound-library molecule-properties knowledge formulation-rules experiment-templates memory)
 ROLLING_ORDER=(
   compound-library
   molecule-properties
@@ -24,9 +27,11 @@ ROLLING_ORDER=(
   agent-runtime
   control-plane-consumer
   control-plane-outbox-relay
+  control-plane-celery-beat
   control-plane-celery-worker
   knowledge-ingest
   web
+  operations-exporter
 )
 
 usage() {
@@ -102,21 +107,38 @@ fi
 
 run docker load -i "${PKG}/images.tar"
 export SEXTANS_VERSION="${TARGET_VERSION}"
-
 # DB migrations run before application code switches over.
-run docker compose -f "${COMPOSE_FILE}" run --rm --no-deps --entrypoint sh control-plane \
+if [ "$DRY_RUN" -eq 1 ]; then
+  printf '[dry-run] apply 03-existing-database-provisioning.sql before migrations\n'
+else
+  docker compose -p "${COMPOSE_PROJECT_NAME}" -f "${COMPOSE_FILE}" exec -T postgres sh -c \
+    'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1' \
+    < "${PKG}/deploy/compose/initdb/03-existing-database-provisioning.sql"
+fi
+run docker compose -p "${COMPOSE_PROJECT_NAME}" -f "${COMPOSE_FILE}" run --pull never --rm --no-deps --entrypoint sh control-plane \
   -c "python manage.py migrate --database=default --noinput && python manage.py migrate --database=session --noinput"
 for service in "${MCP_MIGRATION_SERVICES[@]}"; do
-  run docker compose -f "${COMPOSE_FILE}" run --rm --no-deps --entrypoint "" "${service}" \
+  run docker compose -p "${COMPOSE_PROJECT_NAME}" -f "${COMPOSE_FILE}" run --pull never --rm --no-deps --entrypoint "" "${service}" \
     alembic upgrade head
 done
 
+# Owner grants depend on both raw archive and memory tables; legacy databases
+# do not have these objects until every migration above has completed.
+if [ "$DRY_RUN" -eq 1 ]; then
+  printf '[dry-run] apply 02-runtime-least-privilege.sql after all migrations\n'
+else
+  docker compose -p "${COMPOSE_PROJECT_NAME}" -f "${COMPOSE_FILE}" exec -T postgres sh -c \
+    'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1' \
+    < "${PKG}/deploy/compose/initdb/02-runtime-least-privilege.sql"
+fi
+
 # Rolling restart in dependency order (infrastructure stays up).
 for service in "${ROLLING_ORDER[@]}"; do
-  run docker compose -f "${COMPOSE_FILE}" up -d --no-build --no-deps "${service}"
+  run docker compose -p "${COMPOSE_PROJECT_NAME}" -f "${COMPOSE_FILE}" up -d --no-build --pull never --no-deps "${service}"
 done
 
 run python3 "${ROOT_DIR}/deploy/offline/healthcheck.py" --timeout "${HEALTH_TIMEOUT}"
+run docker compose -p "${COMPOSE_PROJECT_NAME}" -f "${COMPOSE_FILE}" --profile operations run --pull never --rm --no-deps operations
 run "${ROOT_DIR}/deploy/upgrade/smoke.sh"
 
 echo "upgraded ${CURRENT_VERSION} -> ${TARGET_VERSION}"

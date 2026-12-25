@@ -135,7 +135,7 @@ class DjangoTeammateRepository:
                 created_at=teammate.progress.created_at,
                 updated_at=teammate.progress.updated_at,
             )
-            ReceiveEvent(DjangoEventRepository()).execute(
+            DjangoEventRepository().receive_notification(
                 EventInput(
                     research_task_id=task.id,
                     actor_kind="main_assistant",

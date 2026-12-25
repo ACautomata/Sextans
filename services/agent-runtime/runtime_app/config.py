@@ -57,6 +57,8 @@ class Settings:
     minio_secret_key: str = "minioadmin"
     minio_secure: bool = False
     raw_archive_bucket: str = "runtime-archive"
+    archive_warning_bytes: int = 1024**3
+    archive_fail_closed_bytes: int = 2 * 1024**3
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None) -> Settings:
@@ -126,6 +128,8 @@ class Settings:
             minio_secret_key=env.get("MINIO_SECRET_KEY", "minioadmin"),
             minio_secure=env.get("MINIO_SECURE", "false").lower() == "true",
             raw_archive_bucket=env.get("MINIO_RAW_ARCHIVE_BUCKET", "runtime-archive"),
+            archive_warning_bytes=int(env.get("ARCHIVE_WARNING_BYTES", str(1024**3))),
+            archive_fail_closed_bytes=int(env.get("ARCHIVE_FAIL_CLOSED_BYTES", str(2 * 1024**3))),
         )
 
     def conninfo(self, schema: str) -> str:

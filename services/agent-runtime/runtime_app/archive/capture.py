@@ -103,6 +103,7 @@ class ArchiveCapture:
         key = self._reference_key(state, message)
         if key is not None:
             self._latest[key] = record_id
+            message.additional_kwargs["raw_record_id"] = str(record_id)
 
     async def list_records(self, session_id: UUID):
         if self._recorder is None:

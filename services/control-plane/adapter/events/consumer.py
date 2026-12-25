@@ -26,6 +26,7 @@ from application.session.use_case import (
     RecordToolCall,
 )
 from django.conf import settings
+from django.db import close_old_connections
 from pydantic import ValidationError
 from sextans_common import SessionEventStream
 from sextans_contracts import (
@@ -65,9 +66,10 @@ class EventStreamRegistry:
     without scanning the keyspace and expired streams prune themselves.
     """
 
-    def __init__(self, client: Any, group: str) -> None:
+    def __init__(self, client: Any, group: str, registry_key: str | None = None) -> None:
         self._redis = client
         self._group = group
+        self._registry = registry_key or SessionEventStream.durable_registry_key()
         self._known: set[str] = set()
 
     def _create_group(self, key: str) -> bool:
@@ -84,12 +86,11 @@ class EventStreamRegistry:
 
     def discover(self) -> list[str]:
         now = time.time()
-        registry = SessionEventStream.durable_registry_key()
-        self._redis.zremrangebyscore(registry, "-inf", now)
-        active = set(self._redis.zrangebyscore(registry, now, "+inf"))
+        self._redis.zremrangebyscore(self._registry, "-inf", now)
+        active = set(self._redis.zrangebyscore(self._registry, now, "+inf"))
         for key in active - self._known:
             if not self._redis.exists(key) or not self._create_group(key):
-                self._redis.zrem(registry, key)
+                self._redis.zrem(self._registry, key)
                 active.discard(key)
         self._known = active
         return sorted(active)
@@ -143,6 +144,7 @@ class EventConsumer:
         claim_idle_ms: int | None = None,
         max_deliveries: int | None = None,
         dead_letter_stream: str | None = None,
+        registry_key: str | None = None,
         confirmations: ConfirmationRepository | None = None,
     ) -> None:
         self._redis = client or redis.Redis.from_url(
@@ -175,7 +177,7 @@ class EventConsumer:
                 else settings.EVENT_DEAD_LETTER_STREAM
             ),
         )
-        self._streams = EventStreamRegistry(self._redis, self._group)
+        self._streams = EventStreamRegistry(self._redis, self._group, registry_key)
         self._task_events = TaskEventProjection()
         self._confirmations = confirmations or DjangoConfirmationRepository()
 
@@ -188,6 +190,8 @@ class EventConsumer:
             SSEEventType.OPERATION_STARTED,
             SSEEventType.OPERATION_WAITING,
             SSEEventType.OPERATION_COMPLETED,
+            SSEEventType.MEMORY_INDEX_CREATED,
+            SSEEventType.MEMORY_INDEX_REVISED,
             SSEEventType.MEMORY_INDEX_SUGGESTED,
             SSEEventType.MEMORY_INDEX_DECIDED,
             SSEEventType.MCP_DECLARATION,
@@ -608,3 +612,5 @@ class EventConsumer:
             except Exception:
                 logger.exception("event consumer loop error")
                 time.sleep(2)
+            finally:
+                close_old_connections()

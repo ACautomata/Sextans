@@ -143,6 +143,49 @@
       "title": "OperationWakeup",
       "type": "object"
     },
+    "ResumeConfirmationData": {
+      "properties": {
+        "confirmation_id": {
+          "format": "uuid",
+          "title": "Confirmation Id",
+          "type": "string"
+        },
+        "confirmation_version": {
+          "title": "Confirmation Version",
+          "type": "integer"
+        },
+        "decided_by": {
+          "format": "uuid",
+          "title": "Decided By",
+          "type": "string"
+        },
+        "original_run_id": {
+          "title": "Original Run Id",
+          "type": "string"
+        },
+        "resolved_version": {
+          "title": "Resolved Version",
+          "type": "integer"
+        },
+        "tool_call_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Tool Call Ids",
+          "type": "array"
+        }
+      },
+      "required": [
+        "confirmation_id",
+        "confirmation_version",
+        "resolved_version",
+        "decided_by",
+        "original_run_id",
+        "tool_call_ids"
+      ],
+      "title": "ResumeConfirmationData",
+      "type": "object"
+    },
     "ReviewMode": {
       "enum": [
         "auto",
@@ -193,6 +236,17 @@
           ],
           "title": "Actor Kind",
           "type": "string"
+        },
+        "confirmation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ResumeConfirmationData"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "execution_id": {
           "anyOf": [

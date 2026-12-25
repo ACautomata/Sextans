@@ -31,6 +31,12 @@ class ControlPlaneCollaborationGateway:
             headers={"Authorization": f"Bearer {token}"},
         )
 
+    async def ready(self) -> bool:
+        try:
+            response = await self._http().get(f"{self._base_url}/readyz")
+        except httpx.HTTPError:
+            return False
+        return response.status_code == 200
     async def request(self, task_id: str, path: str, token: str, payload=None) -> httpx.Response:
         url = f"{self._base_url}/internal/research-tasks/{task_id}/{path}"
         if payload is None:

@@ -119,11 +119,11 @@ sha256sum -c sextans-offline-0.1.0.tar.gz.sha256
 sudo ./deploy/offline/install.sh --package sextans-offline-0.1.0.tar.gz
 ```
 
-安装脚本依次执行：校验 `SHA256SUMS` 与 `manifest.json` → 解压并持久安装到安装目录 → 初始化 `.env` → `docker load -i images.tar` → `docker compose up -d --no-build` → 等待全部服务健康（`deploy/offline/healthcheck.py`）。`--dry-run` 只打印将执行的命令。
+安装脚本依次执行：校验 `SHA256SUMS` 与 `manifest.json` → 解压并持久安装到安装目录 → 初始化 `.env` → `docker load -i images.tar` → `docker compose -p "$COMPOSE_PROJECT_NAME" up -d --no-build` → 等待全部服务健康（`deploy/offline/healthcheck.py`）。`--dry-run` 只打印将执行的命令。
 
 - 安装目录默认为 `/opt/sextans/<version>`（例如 `/opt/sextans/0.1.0`），可通过 `--install-dir DIR` 或环境变量 `SEXTANS_INSTALL_DIR` 覆盖；需要对该目录有写权限（默认路径通常以 `sudo` 执行）。
 - 包内的 `docker-compose.yml` 与 `deploy/` 保留在安装目录中，compose 的相对 bind mount（`deploy/compose/initdb`、`deploy/backup/pgbackrest.conf`、`deploy/monitoring/*`）在容器重建与宿主机重启后仍然存在，pgBackRest WAL 归档可继续工作。不要删除安装目录。
-- `<install-dir>/.env` 是稳定的配置文件：首次安装时从 `.env.example` 生成；重复安装到同一目录时保留已有配置值，只把 `SEXTANS_VERSION` 更新为当前版本。后续的 `docker compose`、备份/恢复与升级脚本请在安装目录下执行（`cd /opt/sextans/<version>`）。
+- `<install-dir>/.env` 是稳定的配置文件：首次安装时从 `.env.example` 生成；重复安装到同一目录时保留已有配置值，只把 `SEXTANS_VERSION` 更新为当前版本。后续的 `docker compose`、备份/恢复与升级脚本请在安装目录下执行（`cd /opt/sextans/<version>`），并显式设置 `COMPOSE_PROJECT_NAME`。演练或多实例部署必须为每个项目配置独立容器、网络、数据卷、端口和子网。
 
 非开发部署请在 `<install-dir>/.env` 中设置 `DJANGO_DEBUG=false`、`ALLOW_DEV_DEFAULTS=false`、真实的 `DJANGO_SECRET_KEY`、`INTERNAL_JWT_SECRET`，并关闭 `SEED_DEMO`；同时替换默认的 PostgreSQL 与 MinIO 凭据（见上文「凭据与 .env 配置」）。
 
@@ -132,7 +132,7 @@ sudo ./deploy/offline/install.sh --package sextans-offline-0.1.0.tar.gz
 关闭 `SEED_DEMO` 后不会自动创建演示租户与账号。首次部署或需要新建租户时，在安装目录下通过控制面容器执行 `create_tenant_admin` 管理命令，一次创建处于 `active` 状态的租户和该租户的初始 `admin` 账号：
 
 ```bash
-docker compose exec control-plane python manage.py create_tenant_admin \
+docker compose -p "$COMPOSE_PROJECT_NAME" exec control-plane python manage.py create_tenant_admin \
   --tenant-name "示例电池材料有限公司" \
   --tenant-slug acme \
   --username admin \
@@ -141,7 +141,7 @@ docker compose exec control-plane python manage.py create_tenant_admin \
 ```
 
 - 租户 slug 全局唯一，用户名全局唯一且不区分大小写；重复时命令失败且不会留下半成品记录。
-- 密码可通过 `--password` 传入，或在交互终端中按提示输入并确认；也可通过环境变量 `SEXTANS_ADMIN_PASSWORD` 提供，适用于脚本化部署（例如 `docker compose exec -e SEXTANS_ADMIN_PASSWORD=... control-plane python manage.py create_tenant_admin ...`），避免把密码留在 shell 历史中。
+- 密码可通过 `--password` 传入，或在交互终端中按提示输入并确认；也可通过环境变量 `SEXTANS_ADMIN_PASSWORD` 提供，适用于脚本化部署（例如 `docker compose -p "$COMPOSE_PROJECT_NAME" exec -e SEXTANS_ADMIN_PASSWORD=... control-plane python manage.py create_tenant_admin ...`），避免把密码留在 shell 历史中。
 - 创建完成后即可使用该管理员账号在登录页登录。
 
 ## 备份与恢复
@@ -165,7 +165,7 @@ docker compose exec control-plane python manage.py create_tenant_admin \
 ./deploy/backup/restore.sh --target-time "2026-12-19 08:30:00+00"
 ```
 
-`restore.sh` 在停止任何服务前先校验目标时间格式与 pgBackRest 备份（`restore_validation.py`）；随后停止全部应用服务（含 `control-plane-celery-worker`）、PostgreSQL 与 Redis，把 `pgdata` 与 Redis 数据快照到 `BACKUP_DIR/snapshots/<时间戳>`，执行 `pgbackrest --delta restore`，等待 PostgreSQL 就绪（有超时）后清空 Redis 中的过期 Streams/队列状态并恢复 MinIO，再重启全栈并等待健康检查。若恢复失败、PostgreSQL/Redis 未在超时内就绪、MinIO 恢复或健康检查失败，会从快照恢复 `pgdata` 与 Redis 并重启原栈。`backup.sh` 与 WAL 归档均以 `postgres` 用户运行 `pgbackrest`，避免备份仓库目录属主冲突。
+`restore.sh` 在停止任何服务前先校验目标时间格式与 pgBackRest 备份（`restore_validation.py`）；随后停止全部应用服务（含 `control-plane-celery-worker`）、PostgreSQL 与 Redis，把 `pgdata` 与 Redis 数据快照到 `SNAPSHOT_PARENT/<时间戳>`（默认 `./restore-snapshots/<时间戳>`），执行 manifest 指定的精确 backup label 执行 `pgbackrest --delta restore`，等待 PostgreSQL 就绪（有超时）后清空 Redis 中的过期 Streams/队列状态并恢复 MinIO，再重启全栈并等待健康检查。若恢复失败、PostgreSQL/Redis 未在超时内就绪、MinIO 恢复或健康检查失败，会从快照恢复 `pgdata` 与 Redis 并重启原栈。`backup.sh` 与 WAL 归档均以 `postgres` 用户运行 `pgbackrest`，避免备份仓库目录属主冲突。
 
 恢复演练步骤与验收标准见 [`deploy/backup/restore-drill.md`](backup/restore-drill.md)。不内置异地备份，客户可将 `BACKUP_DIR` 与 `pgbackrest-repo` 同步到指定存储。
 

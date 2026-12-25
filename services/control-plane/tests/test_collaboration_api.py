@@ -238,6 +238,42 @@ def test_cancelled_work_never_dispatches_and_running_cancel_is_relayed() -> None
 
 
 @pytest.mark.django_db(databases=["default", "session"])
+def test_failed_operation_acknowledges_unpublished_dispatch_without_second_effect() -> None:
+    from adapter.db.collaboration_dispatch import DjangoTeammateDispatcher
+    from adapter.db.session.models import TaskEventOutbox, Teammate
+    from application.collaboration.dispatch import DispatchTeammateRuns
+
+    task_id, tenant_id, user_id, _ = make_task()
+    created = call_create(task_id, tenant_id, user_id, key="failure-before-dispatch")
+    teammate_id = created.json()["teammate"]["id"]
+
+    class Runtime:
+        def __init__(self):
+            self.started = []
+
+        def start_teammate(self, request):
+            self.started.append(request)
+
+        def cancel_teammate(self, request):
+            return True
+
+    runtime = Runtime()
+    dispatcher = DjangoTeammateDispatcher()
+    assert DispatchTeammateRuns(dispatcher, runtime).execute() == 1
+    outbox = TaskEventOutbox.objects.using("session").get(
+        event_type="teammate.run.requested", payload__teammate_id=teammate_id
+    )
+    outbox.published_at = None
+    outbox.save(using="session", update_fields=["published_at"])
+    Teammate.objects.using("session").filter(id=teammate_id).update(
+        deadline_at=datetime(2000, 1, 1, tzinfo=UTC)
+    )
+    assert DispatchTeammateRuns(dispatcher, runtime).execute() == 0
+    assert dispatcher.pending() == []
+    assert len(runtime.started) == 1
+
+
+@pytest.mark.django_db(databases=["default", "session"])
 def test_mailbox_message_waits_for_pending_confirmation_without_rebinding_its_run() -> None:
     from adapter.db.collaboration_dispatch import DjangoTeammateDispatcher
     from adapter.db.session.models import ReviewConfirmation, TaskEventOutbox, Teammate

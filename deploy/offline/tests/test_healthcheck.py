@@ -59,3 +59,36 @@ def test_compose_health_check_fails_on_nonzero_exit() -> None:
     healthy, problems = ComposeHealthCheck(EXPECTED).evaluate(payload)
     assert healthy is False
     assert any("postgres" in problem for problem in problems)
+
+
+def test_compose_health_waiter_explicitly_selects_the_isolated_project(
+    monkeypatch,
+) -> None:
+    from offline.healthcheck import ComposeHealthWaiter
+
+    monkeypatch.setenv("COMPOSE_PROJECT_NAME", "issue124-isolated")
+    monkeypatch.setenv("COMPOSE_FILE", "/isolated/install/docker-compose.yml")
+    calls = []
+
+    class Result:
+        stdout = ""
+
+    def run(command, **kwargs):
+        calls.append(command)
+        return Result()
+
+    monkeypatch.setattr("offline.healthcheck.subprocess.run", run)
+    ComposeHealthWaiter._compose_ps()
+    assert calls == [
+        [
+            "docker",
+            "compose",
+            "-p",
+            "issue124-isolated",
+            "-f",
+            "/isolated/install/docker-compose.yml",
+            "ps",
+            "--format",
+            "json",
+        ]
+    ]

@@ -55,6 +55,7 @@ class DjangoConfirmationRepository:
             confirmation = self._domain(row)
             if confirmation.authorize(request) is not None:
                 return confirmation, confirmation.resume_run_id or "", True
+            teammate = None
             if row.actor_kind == "teammate":
                 teammate = (
                     Teammate.objects.using("session")

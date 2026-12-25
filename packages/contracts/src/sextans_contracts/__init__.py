@@ -289,6 +289,15 @@ class InterruptResponse(BaseModel):
     edits: dict[str, dict[str, Any]] | None = None
 
 
+class ResumeConfirmationData(BaseModel):
+    confirmation_id: UUID
+    confirmation_version: int
+    resolved_version: int
+    decided_by: UUID
+    original_run_id: str
+    tool_call_ids: list[str]
+
+
 class RuntimeResumeRequest(BaseModel):
     session_id: UUID
     tenant_id: UUID
@@ -301,6 +310,7 @@ class RuntimeResumeRequest(BaseModel):
     execution_id: str | None = None
     actor_kind: Literal["main_assistant", "teammate"] = "main_assistant"
     actor_id: str = "main"
+    confirmation: ResumeConfirmationData | None = None
 
 
 class RunAccepted(BaseModel):

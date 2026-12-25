@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 
 from minio import Minio
 
 from runtime_app.archive.model import ArchiveUnavailable
+
+logger = logging.getLogger(__name__)
 
 
 class MinioArchiveObjectStore:
@@ -21,6 +24,15 @@ class MinioArchiveObjectStore:
         if not self._client.bucket_exists(self._bucket):
             self._client.make_bucket(self._bucket)
         self._ready = True
+
+    def put_sync(self, key: str, data: bytes) -> None:
+        self._put(key, data, "application/octet-stream")
+
+    def get_sync(self, key: str) -> bytes:
+        return self._get(key)
+
+    def remove_sync(self, key: str) -> None:
+        self._client.remove_object(self._bucket, key)
 
     def _put(self, key: str, data: bytes, content_type: str) -> None:
         self._ensure_bucket()
@@ -62,12 +74,33 @@ class MinioArchiveObjectStore:
         data = self._get(staging_key)
         self._put(final_key, data, "application/json")
 
+    async def discard_staging(self, key: str) -> bool:
+        """Remove only the staging copy after its final object and metadata are complete."""
+        if not key.startswith("raw-staging/"):
+            raise ArchiveUnavailable("refusing to remove a non-staging archive object")
+        try:
+            await asyncio.to_thread(self.remove_sync, key)
+        except Exception as exc:
+            # The completed raw object and metadata remain intact; reconciliation
+            # reports this staging residue rather than making it publicly visible.
+            logger.warning("completed archive staging cleanup failed", exc_info=exc)
+            return False
+        return True
+
+    def used_bytes(self) -> int:
+        return sum(
+            item.size or 0
+            for item in self._client.list_objects(self._bucket, prefix="raw/", recursive=True)
+        )
+
     async def list_keys(self, prefix: str) -> list[str]:
         try:
             return await asyncio.to_thread(
                 lambda: [
                     item.object_name
-                    for item in self._client.list_objects(self._bucket, prefix=prefix)
+                    for item in self._client.list_objects(
+                        self._bucket, prefix=prefix, recursive=True
+                    )
                 ]
             )
         except Exception as exc:
