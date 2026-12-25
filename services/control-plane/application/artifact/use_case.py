@@ -4,6 +4,8 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
+from sextans_contracts import ArtifactCard, ArtifactType
+
 from application.artifact.model import (
     ARTIFACT_ACTIONS,
     Artifact,
@@ -60,8 +62,6 @@ class RecordArtifact:
                 raise InvalidArtifactInput("重复产物身份不能绑定另一份核验报告")
             return existing
         if card is not None:
-            from sextans_contracts import ArtifactCard, ArtifactType
-
             parsed = ArtifactCard.model_validate(card)
             if (
                 parsed.artifact_type

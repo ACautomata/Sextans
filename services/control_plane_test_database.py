@@ -1,7 +1,14 @@
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import psycopg
 from django.conf import settings
 from django.core.management import call_command
+from django.db import connections
 
 
 class ControlPlaneTestDatabase:
@@ -9,9 +16,6 @@ class ControlPlaneTestDatabase:
 
     @staticmethod
     def prepare(*, include_memory: bool = False) -> None:
-        import psycopg
-        from django.db import connections
-
         connections.close_all()
         db = settings.DATABASES["default"]
         name = settings.DATABASES["default"]["TEST"]["NAME"]
@@ -33,14 +37,6 @@ class ControlPlaneTestDatabase:
 
     @staticmethod
     def prepare_memory() -> None:
-        import os
-        import subprocess
-        import sys
-        from pathlib import Path
-
-        import psycopg
-        from django.conf import settings
-
         db = settings.DATABASES["default"]
         env = dict(os.environ)
         env["MEMORY_DATABASE_URL"] = (

@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from typing import Any
 
 from langchain_core.messages import AIMessage
+from langchain_core.runnables.config import var_child_runnable_config
 
 ToolFn = Callable[[dict[str, Any]], Any]
 
@@ -182,6 +184,7 @@ class DemoScript:
                             "process_params": {
                                 "temperature_c": 45,
                                 "water_content_ppm": 12,
+                                "flash_point_c": 30,
                             },
                             "name": "高镍三元电解液候选配方 A",
                         },
@@ -204,6 +207,7 @@ class DemoScript:
                             "process_params": {
                                 "temperature_c": 45,
                                 "water_content_ppm": 12,
+                                "flash_point_c": 30,
                             },
                             "name": "高镍三元电解液候选配方 A",
                         },
@@ -337,8 +341,6 @@ class DemoScript:
     @staticmethod
     def delivery_turn(messages: list[Any], index: int, session_id: str) -> AIMessage:
         """Build the opt-in drill from real archived records and collaboration identities."""
-        import json
-
         def output(name: str, occurrence: int = 0) -> dict[str, Any]:
             matches = [message for message in messages if getattr(message, "name", "") == name]
             if len(matches) <= occurrence:
@@ -351,8 +353,6 @@ class DemoScript:
             ):
                 raise ValueError(f"delivery demo tool failed: {name}")
             return payload
-
-        from langchain_core.runnables.config import var_child_runnable_config
 
         thread_id = str(
             ((var_child_runnable_config.get() or {}).get("configurable") or {}).get("thread_id", "")

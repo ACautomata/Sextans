@@ -3,7 +3,7 @@ from __future__ import annotations
 from uuid import uuid4
 
 import pytest
-from memory.application.hot_note.model import ActorIdentity, TaskAccess
+from memory.application.hotnote.model import ActorIdentity, TaskAccess
 from memory.application.index.access import MemoryAuthorization
 from memory.application.index.model import MemoryIndexConflict, MemoryIndexForbidden
 from memory.application.index.use_case import MemoryIndexUseCase

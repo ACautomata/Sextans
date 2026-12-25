@@ -9,8 +9,8 @@ from sextans_contracts.memory import (
     MemoryIndexReviseInput,
 )
 
-from memory.application.hot_note.model import ActorIdentity, HotNoteNotFound
-from memory.application.hot_note.repository import TaskAccessRepository
+from memory.application.hotnote.model import ActorIdentity, HotNoteNotFound
+from memory.application.hotnote.repository import TaskAccessRepository
 from memory.application.index.access import MemoryAuthorization
 from memory.application.index.model import (
     MemoryIndexAggregate,
@@ -110,7 +110,14 @@ class MemoryIndexUseCase:
             raw = await self._records.load(record_id)
             if raw is None:
                 raise MemoryIndexNotFound(str(record_id))
-            raw.authorize(identity, request.session_id, task.owner_id)
+            raw.authorize(
+                self._authorization,
+                identity,
+                tenant_id=task.tenant_id,
+                session_id=request.session_id,
+                owner_id=task.owner_id,
+                write=True,
+            )
             refs.append(raw.reference())
         return tuple(refs)
 

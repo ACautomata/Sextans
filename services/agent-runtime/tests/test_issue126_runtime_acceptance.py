@@ -1,6 +1,13 @@
+"""#126 acceptance through public service seams with a deterministic scripted model.
+
+The MCP domain services, Control Plane ASGI app, memory MCP, archive API and
+event objects are exercised at their real HTTP/application boundaries. The
+scripted tool model is intentionally deterministic test input; these tests do
+not measure real-LLM quality or behavior.
+"""
+
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import json
 from dataclasses import replace
@@ -8,9 +15,24 @@ from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
+from adapter.db.archive.repository import DjangoRawArchiveRepository
+from adapter.db.session.models import Session
+from asgiref.sync import sync_to_async
+from compound.config import Settings as CompoundSettings
+from compound.main import CompoundLibraryApplication
+from config.asgi import application as control_plane
+from django.test import Client
+from formulation.config import Settings as FormulationSettings
+from formulation.main import FormulationApplication
+from knowledge.config import RetrievalSettings, ServerSettings
+from knowledge.config import Settings as KnowledgeSettings
+from knowledge.main import KnowledgeApplication
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.checkpoint.memory import InMemorySaver
+from memory.config import Settings as MemorySettings
+from memory.main import MemoryApplication
 from runtime_app.archive import InMemoryArchiveRecorder
+from runtime_app.archive.adapter import DjangoArchiveRecorder
 from runtime_app.context import ContextBudget
 from runtime_app.graph import ReActGraph
 from runtime_app.llm import ScriptedToolModel
@@ -18,6 +40,7 @@ from runtime_app.mcp.client import McpServerConfig, McpTool, McpToolClient
 from runtime_app.runner import RunOrchestrator
 from runtime_app.skills.catalog import ToolCatalog
 from runtime_app.skills.registry import SkillRegistry
+from runtime_app.tools import ToolContext
 from sextans_contracts import (
     CorpusVisibility,
     MemoryIndexSuggestion,
@@ -26,6 +49,8 @@ from sextans_contracts import (
     SSEEventType,
     ToolResultEnvelope,
 )
+from templates.config import Settings as TemplateSettings
+from templates.main import TemplateApplication
 from test_collaboration_mcp import LiveHttpService
 from test_formulation_runtime import FakeFormulationRepository
 from test_material_runtime import FakeTemplateRepository
@@ -36,6 +61,7 @@ from test_mcp_http import (
     InMemoryKnowledgeRepository,
     LiveServer,
 )
+from testsupport.rbac_fixtures import tenants, users
 
 SECRET = "issue126-runtime-acceptance-secret"
 INITIAL_COMPONENTS = [
@@ -54,11 +80,13 @@ REVISED_COMPONENTS = [
 ]
 
 
-def tool_call(name: str, args: dict[str, Any], call_id: str) -> AIMessage:
-    return AIMessage(
-        content="",
-        tool_calls=[{"name": name, "args": args, "id": call_id}],
-    )
+class ScriptedCalls:
+    @staticmethod
+    def one(name: str, args: dict[str, Any], call_id: str) -> AIMessage:
+        return AIMessage(
+            content="",
+            tool_calls=[{"name": name, "args": args, "id": call_id}],
+        )
 
 
 class TenantKnowledgeRepository(InMemoryKnowledgeRepository):
@@ -80,16 +108,6 @@ class RecordingEvents:
 
 @pytest.fixture
 async def domain_mcp_tools():
-    from compound.config import Settings as CompoundSettings
-    from compound.main import CompoundLibraryApplication
-    from formulation.config import Settings as FormulationSettings
-    from formulation.main import FormulationApplication
-    from knowledge.config import RetrievalSettings, ServerSettings
-    from knowledge.config import Settings as KnowledgeSettings
-    from knowledge.main import KnowledgeApplication
-    from templates.config import Settings as TemplateSettings
-    from templates.main import TemplateApplication
-
     tenant_id = UUID(TENANT_A)
     compound_app = CompoundLibraryApplication(
         CompoundSettings(
@@ -170,20 +188,23 @@ async def test_research_task_combines_all_domains_and_revises_plan_without_hando
             domain_mcp_tools["templates"], "render_experiment_plan"
         ),
     }
-    model = ScriptedToolModel(
-        turns=[
-            tool_call("search_knowledge", {"query": "成膜添加剂"}, "call-literature-1"),
-            tool_call("search_compounds", {"query": "丙烷"}, "call-molecule-1"),
-            tool_call(
+    scripted_turns = [
+            ScriptedCalls.one("search_knowledge", {"query": "成膜添加剂"}, "call-literature-1"),
+            ScriptedCalls.one("search_compounds", {"query": "丙烷"}, "call-molecule-1"),
+            ScriptedCalls.one(
                 "validate_formulation",
                 {
                     "components": INITIAL_COMPONENTS,
-                    "process_params": {"temperature_c": 45, "water_content_ppm": 12},
+                    "process_params": {
+                        "temperature_c": 45,
+                        "water_content_ppm": 12,
+                        "flash_point_c": 30,
+                    },
                     "name": "初始配方 A",
                 },
                 "call-formulation-1",
             ),
-            tool_call(
+            ScriptedCalls.one(
                 "render_experiment_plan",
                 {
                     "template_id": "electrolyte_preparation",
@@ -196,19 +217,23 @@ async def test_research_task_combines_all_domains_and_revises_plan_without_hando
                 "call-material-1",
             ),
             AIMessage(content="初版：文献、分子、配方校验与实验计划已组合完成"),
-            tool_call(
+            ScriptedCalls.one(
                 "search_knowledge", {"query": "碳酸丙烯酯 限制"}, "call-literature-2"
             ),
-            tool_call(
+            ScriptedCalls.one(
                 "validate_formulation",
                 {
                     "components": REVISED_COMPONENTS,
-                    "process_params": {"temperature_c": 40, "water_content_ppm": 10},
+                    "process_params": {
+                        "temperature_c": 40,
+                        "water_content_ppm": 10,
+                        "flash_point_c": 30,
+                    },
                     "name": "修订配方 A",
                 },
                 "call-formulation-2",
             ),
-            tool_call(
+            ScriptedCalls.one(
                 "render_experiment_plan",
                 {
                     "template_id": "electrolyte_preparation",
@@ -221,8 +246,19 @@ async def test_research_task_combines_all_domains_and_revises_plan_without_hando
                 "call-material-2",
             ),
             AIMessage(content="已按新约束修订配方校验与实验计划"),
+    ]
+    observed_model_calls: list[tuple[str, list[str]]] = []
+
+    def observe_model(messages, index, thread_id):
+        human_messages = [
+            str(message.content) for message in messages if isinstance(message, HumanMessage)
         ]
-    )
+        observed_model_calls.append((thread_id, human_messages))
+        if index < len(scripted_turns):
+            return scripted_turns[index]
+        return AIMessage(content="（脚本结束）")
+
+    model = ScriptedToolModel(turn_builder=observe_model)
     events = RecordingEvents()
     graph = ReActGraph(
         model,
@@ -315,12 +351,9 @@ async def test_research_task_combines_all_domains_and_revises_plan_without_hando
     assert all(
         "handoff" not in event_type.value.lower() for event_type, _ in events.items
     )
-    snapshot = await graph.aget_state({"configurable": {"thread_id": str(session_id)}})
-    assert snapshot.values["session_kind"] == "research_task"
-    assert snapshot.values["stage"] is None
-    assert [
-        message.content for message in snapshot.values["messages"] if message.type == "human"
-    ] == [
+    assert observed_model_calls
+    assert {thread_id for thread_id, _ in observed_model_calls} == {str(session_id)}
+    assert observed_model_calls[-1][1] == [
         "自由组合文献、分子、配方与材料工具",
         "碳酸丙烯酯超过 0.20 限制，增加闪点约束，请反向修订配方与实验计划",
     ]
@@ -340,16 +373,6 @@ class LongResultTool:
 async def test_large_tool_result_is_recovered_verbatim_through_hot_note_index_and_raw_mcp(
     settings,
 ) -> None:
-    from adapter.db.archive.repository import DjangoRawArchiveRepository
-    from adapter.db.session.models import Session
-    from asgiref.sync import sync_to_async
-    from config.asgi import application as control_plane
-    from memory.config import Settings as MemorySettings
-    from memory.main import MemoryApplication
-    from runtime_app.archive.adapter import DjangoArchiveRecorder
-    from runtime_app.tools import ToolContext
-    from testsupport.rbac_fixtures import tenants, users
-
     member = await sync_to_async(
         lambda: users.create(tenant=tenants.create(), password="secret"), thread_sensitive=True
     )()
@@ -428,8 +451,12 @@ async def test_large_tool_result_is_recovered_verbatim_through_hot_note_index_an
         long_tool = LongResultTool(envelope)
         state = {"result_record_id": ""}
         raw_read_call = {"index_id": "", "record_id": ""}
+        observed_model_messages: list[list[Any]] = []
+        model_threads: set[str] = set()
 
         def turn_builder(messages, index, thread_id):
+            observed_model_messages.append(list(messages))
+            model_threads.add(thread_id)
             last_human = max(
                 i for i, message in enumerate(messages) if isinstance(message, HumanMessage)
             )
@@ -445,14 +472,16 @@ async def test_large_tool_result_is_recovered_verbatim_through_hot_note_index_an
                     tool_payloads.append(parsed if isinstance(parsed, dict) else {"raw": parsed})
             if human_text == "读取完整实验数据":
                 if not tool_payloads:
-                    return tool_call("search_compounds", {"query": "全部记录"}, "call-large")
+                    return ScriptedCalls.one(
+                        "search_compounds", {"query": "全部记录"}, "call-large"
+                    )
                 return AIMessage(content="已读取完整实验数据")
             if len(tool_payloads) == 0:
-                return tool_call(
+                return ScriptedCalls.one(
                     "memory_hot_note_read", {"session_id": str(task_id)}, "call-note-read-1"
                 )
             if len(tool_payloads) == 1:
-                return tool_call(
+                return ScriptedCalls.one(
                     "memory_index_create",
                     {
                         "session_id": str(task_id),
@@ -465,7 +494,7 @@ async def test_large_tool_result_is_recovered_verbatim_through_hot_note_index_an
                     "call-index-create",
                 )
             if len(tool_payloads) == 2:
-                return tool_call(
+                return ScriptedCalls.one(
                     "memory_hot_note_update",
                     {
                         "session_id": str(task_id),
@@ -481,13 +510,13 @@ async def test_large_tool_result_is_recovered_verbatim_through_hot_note_index_an
                     "call-note-update",
                 )
             if len(tool_payloads) == 3:
-                return tool_call(
+                return ScriptedCalls.one(
                     "memory_hot_note_read", {"session_id": str(task_id)}, "call-note-read-2"
                 )
             if len(tool_payloads) == 4:
                 note = tool_payloads[-1]["note"]
                 template = note["content"]["sql_templates"][0]
-                return tool_call(
+                return ScriptedCalls.one(
                     "memory_index_query",
                     {"session_id": str(task_id), "sql": template},
                     "call-index-query",
@@ -497,7 +526,7 @@ async def test_large_tool_result_is_recovered_verbatim_through_hot_note_index_an
                 assert rows, tool_payloads[-1]
                 raw_read_call["index_id"] = rows[0]["index_id"]
                 raw_read_call["record_id"] = state["result_record_id"]
-                return tool_call(
+                return ScriptedCalls.one(
                     "memory_raw_record_read",
                     {
                         "session_id": str(task_id),
@@ -510,8 +539,7 @@ async def test_large_tool_result_is_recovered_verbatim_through_hot_note_index_an
 
         model = ScriptedToolModel(turn_builder=turn_builder)
         events = RecordingEvents()
-        archive_repository = DjangoRawArchiveRepository()
-        archive = DjangoArchiveRecorder(archive_repository)
+        archive = DjangoArchiveRecorder(DjangoRawArchiveRepository())
         graph = ReActGraph(
             model,
             tools={"search_compounds": long_tool, **memory_tools},
@@ -537,24 +565,39 @@ async def test_large_tool_result_is_recovered_verbatim_through_hot_note_index_an
         )
         await orchestrator.run(first, "run-large-1")
 
-        records = await asyncio.to_thread(
-            archive_repository.list_for_session, member.tenant_id, task_id
-        )
-        result_record = next(
-            record
-            for record in records
-            if record.kind == "tool.result"
-            and isinstance(record.payload, dict)
-            and record.payload.get("tool_call_id") == "call-large"
-        )
-        assert len(result_record.payload_text) > 12000
-        assert long_report in result_record.payload_text
-        assert result_record.sha256 == hashlib.sha256(
-            result_record.payload_text.encode("utf-8")
+        def read_public_archive():
+            client = Client()
+            users.login(client, member)
+            listed = client.get(f"/api/sessions/{task_id}/raw-records")
+            assert listed.status_code == 200, listed.content
+            body = listed.json()
+            result = next(
+                record
+                for record in body["records"]
+                if record["kind"] == "tool.result"
+                and isinstance(record["payload"], dict)
+                and record["payload"].get("tool_call_id") == "call-large"
+            )
+            detail = client.get(f"/api/sessions/{task_id}/raw-records/{result['id']}")
+            raw = client.get(f"/api/sessions/{task_id}/raw-records/{result['id']}/raw")
+            return body, result, detail, raw
+
+        archive_body, result_record, detail_response, raw_response = await sync_to_async(
+            read_public_archive, thread_sensitive=True
+        )()
+        assert archive_body["status"]["archive"] == "complete"
+        assert detail_response.status_code == 200
+        assert raw_response.status_code == 200
+        assert raw_response.content.decode("utf-8") == result_record["payload_text"]
+        assert detail_response.json()["record"]["sha256"] == result_record["sha256"]
+        assert len(result_record["payload_text"]) > 12000
+        assert long_report in result_record["payload_text"]
+        assert result_record["sha256"] == hashlib.sha256(
+            result_record["payload_text"].encode("utf-8")
         ).hexdigest()
-        assert result_record.payload["output"]["data"]["report"] == long_report
-        assert any(record.kind == "mcp.declaration" for record in records)
-        state["result_record_id"] = str(result_record.id)
+        assert result_record["payload"]["output"]["data"]["report"] == long_report
+        assert any(record["kind"] == "mcp.declaration" for record in archive_body["records"])
+        state["result_record_id"] = result_record["id"]
 
         suggested = [
             data
@@ -563,13 +606,11 @@ async def test_large_tool_result_is_recovered_verbatim_through_hot_note_index_an
         ]
         assert len(suggested) == 1
         assert suggested[0]["state"] == "pending"
-        assert str(result_record.id) in suggested[0]["raw_record_refs"]
-        snapshot = await graph.aget_state(
-            {"configurable": {"thread_id": str(task_id)}}
-        )
+        assert result_record["id"] in suggested[0]["raw_record_refs"]
         prompt_result = next(
             message
-            for message in snapshot.values["messages"]
+            for model_messages in observed_model_messages
+            for message in model_messages
             if isinstance(message, ToolMessage) and message.tool_call_id == "call-large"
         )
         assert len(prompt_result.content) <= 12000
@@ -577,7 +618,7 @@ async def test_large_tool_result_is_recovered_verbatim_through_hot_note_index_an
         assert truncated["truncated"] is True
         assert long_report not in prompt_result.content
         declaration_refs = truncated["mcp_declarations"][0]["raw_record_refs"]
-        assert str(result_record.id) in declaration_refs
+        assert result_record["id"] in declaration_refs
 
         before_note = await memory_client.call_tool(
             "memory_hot_note_read", {"session_id": str(task_id)}, context
@@ -589,7 +630,7 @@ async def test_large_tool_result_is_recovered_verbatim_through_hot_note_index_an
             {
                 "session_id": str(task_id),
                 "sql": "SELECT index_id, reason, summary FROM memory_index "
-                f"WHERE record_id = '{result_record.id}'",
+                f"WHERE record_id = '{result_record['id']}'",
             },
             context,
         )
@@ -638,21 +679,22 @@ async def test_large_tool_result_is_recovered_verbatim_through_hot_note_index_an
         }
         raw_read = completed["call-raw-read"]["output"]["record"]
         assert raw_read["content_json"]["output"]["data"]["report"] == long_report
-        assert raw_read["content"] == result_record.payload_text
-        assert raw_read["sha256"] == result_record.sha256
+        assert raw_read["content"] == result_record["payload_text"]
+        assert raw_read["sha256"] == result_record["sha256"]
         assert raw_read["integrity_verified"] is True
         assert hashlib.sha256(raw_read["content"].encode("utf-8")).hexdigest() == raw_read["sha256"]
-        snapshot = await graph.aget_state(
-            {"configurable": {"thread_id": str(task_id)}}
+        assert model_threads == {str(task_id)}
+        query_started = [
+            data
+            for event_type, data in events.items
+            if event_type == SSEEventType.TOOL_CALL_STARTED
+            and data.get("tool_call_id") == "call-index-query"
+        ]
+        assert query_started
+        assert (
+            query_started[0]["input"]["sql"]
+            == hot_notes[0]["note"]["content"]["sql_templates"][0]
         )
-        query_call = next(
-            call
-            for message in snapshot.values["messages"]
-            if isinstance(message, AIMessage)
-            for call in message.tool_calls
-            if call["name"] == "memory_index_query"
-        )
-        assert query_call["args"]["sql"] == hot_notes[0]["note"]["content"]["sql_templates"][0]
 
         replay = await memory_client.call_tool(
             "memory_index_create",

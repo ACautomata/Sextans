@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import logging
 
 from minio import Minio
@@ -39,7 +40,7 @@ class MinioArchiveObjectStore:
         self._client.put_object(
             self._bucket,
             key,
-            __import__("io").BytesIO(data),
+            io.BytesIO(data),
             length=len(data),
             content_type=content_type,
         )

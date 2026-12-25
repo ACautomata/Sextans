@@ -3,6 +3,7 @@ from __future__ import annotations
 from uuid import UUID
 
 from sextans_common import Uuid7
+from sextans_contracts import ActorKind
 
 from application.events.model import DispatchResult, EventInput, ReceivedEvent
 from application.events.repository import EventRepository, TaskRunRelay
@@ -17,13 +18,18 @@ class ReceiveEvent:
         return self._events.receive(event)
 
 
-def deliver_runtime_request(runtime: AgentRuntimeGateway, request) -> None:
-    """Keep independent actor resumes off the main run's transport and lease."""
-    resume = request.resume
-    if resume is not None and resume.actor_kind == "teammate":
-        runtime.resume(resume, resume.idempotency_key)
-        return
-    runtime.start_run(request)
+class RuntimeRequestDispatch:
+    """Routes main runs and independent actor resumes to the runtime transport."""
+
+    def __init__(self, runtime: AgentRuntimeGateway) -> None:
+        self._runtime = runtime
+
+    def deliver(self, request) -> None:
+        resume = request.resume
+        if resume is not None and ActorKind.is_teammate(resume.actor_kind):
+            self._runtime.resume(resume, resume.idempotency_key)
+            return
+        self._runtime.start_run(request)
 
 
 class DispatchTaskEvents:
@@ -31,10 +37,10 @@ class DispatchTaskEvents:
 
     def __init__(self, events: EventRepository, runtime: AgentRuntimeGateway) -> None:
         self._events = events
-        self._runtime = runtime
+        self._runtime = RuntimeRequestDispatch(runtime)
 
     def deliver_request(self, request) -> None:
-        deliver_runtime_request(self._runtime, request)
+        self._runtime.deliver(request)
 
     def _deliver_once(self, run_id: str, request=None) -> None:
         """Deliver through the repository's Outbox row claim when available."""

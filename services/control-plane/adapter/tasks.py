@@ -3,10 +3,13 @@ from __future__ import annotations
 from typing import Any
 
 from application.audit.use_case import PurgeAuditLogs
+from application.collaboration.dispatch import DispatchTeammateRuns
+from application.events.use_case import DispatchTaskEvents, RelayTaskRuns
 from celery.signals import worker_process_shutdown, worker_shutdown
 from config.celery import app
 from django.conf import settings
 
+from adapter.db.collaboration_dispatch import DjangoTeammateDispatcher
 from adapter.db.event_repository import DjangoEventRepository
 from adapter.db.repositories import DjangoAuditRepository
 from adapter.events.outbox_relay import OutboxRelay
@@ -47,12 +50,6 @@ def relay_task_events_once() -> int:
 
 @app.task(name="adapter.tasks.dispatch_research_task_events_once")
 def dispatch_research_task_events_once() -> int:
-    from application.collaboration.dispatch import DispatchTeammateRuns
-    from application.events.use_case import DispatchTaskEvents, RelayTaskRuns
-
-    from adapter.db.collaboration_dispatch import DjangoTeammateDispatcher
-    from adapter.runtime.client import HttpAgentRuntimeGateway
-
     runtime = HttpAgentRuntimeGateway()
     DispatchTeammateRuns(DjangoTeammateDispatcher(), runtime).execute()
     RelayTaskRuns(DjangoEventRepository()).execute(runtime)

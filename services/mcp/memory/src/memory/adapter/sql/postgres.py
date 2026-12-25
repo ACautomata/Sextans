@@ -8,7 +8,7 @@ from sextans_contracts.memory import MemoryIndexQueryOutput
 
 from memory.adapter.db.postgres import PostgresHotNoteRepository
 from memory.adapter.sql.postgres_policy import PostgresSelectPolicy
-from memory.application.hot_note.model import ActorIdentity
+from memory.application.hotnote.model import ActorIdentity
 
 
 class SqlResultTooLarge(ValueError):
@@ -50,7 +50,7 @@ class PostgresMemoryQuery:
                 ("sextans.role", identity.role),
             ):
                 await conn.execute("SELECT set_config(%s,%s,true)", (key, value))
-            cursor = await conn.execute(compiled.sql, compiled.parameters)
+            cursor = await conn.execute(compiled.sql, compiled.parameters or None)
             names = [column.name for column in cursor.description or []]
             rows = []
             size = 0

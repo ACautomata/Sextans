@@ -45,15 +45,24 @@ class RawRecordReference:
     complete: bool
     actor_kind: str
 
-    def authorize(self, identity, session_id: UUID, owner_id: UUID) -> None:
-        if self.tenant_id != identity.tenant_id or self.session_id != session_id:
-            raise MemoryIndexForbidden("record is outside the research task")
-        if not self.complete:
-            raise MemoryIndexConflict("raw record is not complete")
-        if self.kind.startswith("tool_call") and not self.kind.endswith(".completed"):
-            raise MemoryIndexConflict("tool call must be completed")
-        if identity.role != "admin" and self.actor_id != identity.actor_id:
-            raise MemoryIndexForbidden("record is outside the actor scope")
+    def authorize(
+        self,
+        policy,
+        identity,
+        *,
+        tenant_id: UUID,
+        session_id: UUID,
+        owner_id: UUID,
+        write: bool = True,
+    ) -> None:
+        policy.authorize_reference(
+            identity,
+            self,
+            tenant_id=tenant_id,
+            session_id=session_id,
+            owner_id=owner_id,
+            write=write,
+        )
 
     def reference(self) -> MemoryIndexReference:
         return MemoryIndexReference(

@@ -1,10 +1,12 @@
+import asyncio
 from datetime import UTC, datetime
 from uuid import uuid4
 
 import pytest
 from adapter.db.event_repository import DjangoEventRepository
 from adapter.events.task_events import TaskEventProjection
-from sextans_contracts import SSEEvent, SSEEventType
+from runtime_app.execution.emitter import SessionEventEmitter
+from sextans_contracts import OperationAcceptedData, SSEEvent, SSEEventType
 from test_research_task_dispatch import make_task
 
 
@@ -210,3 +212,60 @@ def test_declaration_audit_does_not_start_an_extra_main_run():
         InboxReceipt.objects.using("session").get(event_id="declaration:audit-only").status
         == "received"
     )
+
+
+@pytest.mark.django_db(databases=["default", "session"], transaction=True)
+def test_runtime_emitter_actor_identity_reaches_inbox_without_tool_name_fallback() -> None:
+
+
+    task_id, user = make_task()
+    teammate_id = uuid4()
+    actor_id = f"teammate:{teammate_id}"
+    captured = []
+
+    class CaptureWriter:
+        async def emit(self, session_id, event_type, data):
+            captured.append(
+                SSEEvent(
+                    id="operation-started-real",
+                    type=event_type,
+                    session_id=str(session_id),
+                    created_at=datetime.now(UTC),
+                    data=data,
+                )
+            )
+            return "1"
+
+    state = {
+        "session_id": str(task_id),
+        "tenant_id": str(user.tenant_id),
+        "user_id": str(user.id),
+        "run_id": "run-teammate",
+        "actor_kind": "teammate",
+        "actor_id": actor_id,
+        "teammate_id": str(teammate_id),
+    }
+    data = OperationAcceptedData(
+        run_id="run-teammate",
+        tenant_id=str(user.tenant_id),
+        operation_id="op-real-actor",
+        tool_call_id="call-real-actor",
+        tool_name="compute_properties",
+        correlation_id="call-real-actor",
+    ).model_dump(mode="json")
+    asyncio.run(
+        SessionEventEmitter(CaptureWriter()).emit(
+            state, SSEEventType.OPERATION_STARTED, data
+        )
+    )
+    assert captured[0].data["actor"] == {"kind": "teammate", "id": actor_id}
+    assert captured[0].data["actor_kind"] == "teammate"
+    assert captured[0].data["actor_id"] == actor_id
+    assert captured[0].data["teammate_id"] == str(teammate_id)
+
+    TaskEventProjection().handle(captured[0])
+    stored = DjangoEventRepository().events_for_task(task_id)
+    event = next(item for item in stored if item.event_id == "operation-started-real")
+    assert event.actor.kind == "teammate"
+    assert event.actor.id == actor_id
+    assert "compute_properties" not in event.actor.id

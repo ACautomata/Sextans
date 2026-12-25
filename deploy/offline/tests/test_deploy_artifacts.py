@@ -23,6 +23,7 @@ SCRIPTS = [
     ROOT / "deploy/upgrade/upgrade.sh",
     ROOT / "deploy/upgrade/rollback.sh",
     ROOT / "deploy/upgrade/smoke.sh",
+    ROOT / "deploy/acceptance/run_final_tree_acceptance.sh",
 ]
 
 
@@ -636,6 +637,58 @@ def test_restore_drill_and_deploy_docs_exist() -> None:
     assert "PITR" in drill
     assert "restore.sh" in drill
     assert "pgbackrest" in drill
+
+
+def test_final_acceptance_script_dry_run_plans_an_isolated_stack() -> None:
+    result = run_script(
+        ROOT / "deploy/acceptance/run_final_tree_acceptance.sh", "--dry-run"
+    )
+    assert result.returncode == 0, result.stderr
+    assert "project: sextans-final-" in result.stdout
+    assert "compose_subnet: 10." in result.stdout
+    ports_line = next(
+        line.strip() for line in result.stdout.splitlines() if line.strip().startswith("ports:")
+    )
+    assert "postgres=5432" not in ports_line
+    assert "control-plane=8000" not in ports_line
+
+
+def test_final_acceptance_script_refuses_shared_projects() -> None:
+    for project in ("sextans", "sextans124fresh11"):
+        result = run_script(
+            ROOT / "deploy/acceptance/run_final_tree_acceptance.sh",
+            "--project",
+            project,
+            "--dry-run",
+        )
+        assert result.returncode == 2
+        assert "refusing shared" in result.stderr
+
+
+def test_final_acceptance_script_documents_the_isolated_cleanup_only() -> None:
+    script = (
+        ROOT / "deploy/acceptance/run_final_tree_acceptance.sh"
+    ).read_text(encoding="utf-8")
+    assert "docker compose -p ${PROJECT} -f ${INSTALL_FILE} down -v --remove-orphans" in script
+    assert "never deletes the stack or volumes" in script
+    assert "--verify-continued-work" in script
+    assert "--create-smoke" in script
+
+
+def test_final_acceptance_script_trusts_real_e2e_origin_and_avoids_rate_limit_starvation() -> None:
+    script = (
+        ROOT / "deploy/acceptance/run_final_tree_acceptance.sh"
+    ).read_text(encoding="utf-8")
+    assert (
+        'export CSRF_TRUSTED_ORIGINS="http://localhost:8080,'
+        'http://localhost:${WEB_HOST_PORT},http://127.0.0.1:${WEB_HOST_PORT},'
+        'http://localhost:${E2E_WEB_PORT},http://127.0.0.1:${E2E_WEB_PORT}"'
+    ) in script
+    assert 'export RATE_LIMIT_READ="10000,60"' in script
+    assert 'export RATE_LIMIT_WRITE="1000,60"' in script
+    assert "CSRF_TRUSTED_ORIGINS=${CSRF_TRUSTED_ORIGINS}" in script
+    assert "RATE_LIMIT_READ=${RATE_LIMIT_READ}" in script
+    assert "RATE_LIMIT_WRITE=${RATE_LIMIT_WRITE}" in script
 
 
 def test_install_and_upgrade_include_properties_migration_and_never_pull() -> None:

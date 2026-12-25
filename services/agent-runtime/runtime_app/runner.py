@@ -11,6 +11,7 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.types import Command
 from sextans_common import Uuid7
 from sextans_contracts import (
+    ActorKind,
     ErrorCode,
     HandoffConfirmedEvent,
     InterruptRequestedData,
@@ -32,7 +33,7 @@ from runtime_app.archive.capture import ArchiveCapture
 from runtime_app.archive.model import ArchiveUnavailable
 from runtime_app.archive.repository import ArchiveRecorder
 from runtime_app.declarations import AsyncDeclarationConverter
-from runtime_app.events import EventWriter
+from runtime_app.events import EventActorEnvelope, EventWriter
 from runtime_app.gate.idempotency import (
     IdempotencyStore,
     InMemoryIdempotencyStore,
@@ -42,7 +43,7 @@ from runtime_app.gate.model import InterruptNotPending
 from runtime_app.graph import AgentState
 from runtime_app.handoff.consumer import HandoffInitializationError
 from runtime_app.operations import (
-    NullOperationStore,
+    InMemoryOperationStore,
     Operation,
     OperationStore,
     OperationStoreGateway,
@@ -78,7 +79,7 @@ class RunOrchestrator:
         self._idempotency = idempotency or InMemoryIdempotencyStore()
         self._skills = skills or SkillRegistry.default()
         self._run_timeout_seconds = run_timeout_seconds
-        self._operations = OperationStoreGateway(operations or NullOperationStore())
+        self._operations = OperationStoreGateway(operations or InMemoryOperationStore())
         self._archive = ArchiveCapture(archive)
         self._declarations = AsyncDeclarationConverter(self._archive, declarations)
 
@@ -107,6 +108,7 @@ class RunOrchestrator:
         session_id: UUID,
         run_id: str,
         reply: StreamedReply,
+        actor: dict[str, Any] | None = None,
     ) -> None:
         async for chunk, metadata in self._graph.astream(
             graph_input, config=config, stream_mode="messages"
@@ -120,7 +122,7 @@ class RunOrchestrator:
             await self._events.emit(
                 session_id,
                 SSEEventType.MESSAGE_DELTA,
-                {"run_id": run_id, "delta": text},
+                EventActorEnvelope.from_identity({"run_id": run_id, "delta": text}, actor),
             )
 
     async def _emit_status(
@@ -134,12 +136,15 @@ class RunOrchestrator:
         await self._events.emit(
             session_id,
             SSEEventType.SESSION_STATUS,
-            {
-                **SessionStatusData(
-                    tenant_id=str(tenant_id), run_id=run_id, status=state
-                ).model_dump(mode="json"),
-                **((actor or {}) if actor else {}),
-            },
+            EventActorEnvelope.from_identity(
+                {
+                    **SessionStatusData(
+                        tenant_id=str(tenant_id), run_id=run_id, status=state
+                    ).model_dump(mode="json"),
+                    **((actor or {}) if actor else {}),
+                },
+                actor,
+            ),
         )
 
     async def _emit_run_completed(
@@ -156,20 +161,23 @@ class RunOrchestrator:
         await self._events.emit(
             session_id,
             SSEEventType.RUN_COMPLETED,
-            RunCompletedData(
-                run_id=run_id,
-                status=status,
-                actor_kind=identity.get("actor_kind", "main_assistant"),
-                actor_id=identity.get("actor_id", "main"),
-                teammate_id=(
-                    str(identity.get("actor_id", "")).removeprefix("teammate:")
-                    if identity.get("actor_kind") == "teammate"
-                    else None
-                ),
-                summary=summary,
-                error=error,
-                raw_record_refs=raw_record_refs or [],
-            ).model_dump(mode="json"),
+            EventActorEnvelope.from_identity(
+                RunCompletedData(
+                    run_id=run_id,
+                    status=status,
+                    actor_kind=identity.get("actor_kind", "main_assistant"),
+                    actor_id=identity.get("actor_id", "main"),
+                    teammate_id=(
+                        str(identity.get("actor_id", "")).removeprefix("teammate:")
+                        if ActorKind.is_teammate(identity.get("actor_kind"))
+                        else None
+                    ),
+                    summary=summary,
+                    error=error,
+                    raw_record_refs=raw_record_refs or [],
+                ).model_dump(mode="json"),
+                actor,
+            ),
         )
 
     async def _emit_message_completed(
@@ -185,15 +193,18 @@ class RunOrchestrator:
         await self._events.emit(
             session_id,
             SSEEventType.MESSAGE_COMPLETED,
-            MessageCompletedData(
-                run_id=run_id,
-                tenant_id=str(tenant_id),
-                content=[{"type": "text", "text": text}],
-                status=status,
-                actor_kind=(actor or {}).get("actor_kind", "main_assistant"),
-                actor_id=(actor or {}).get("actor_id", "main"),
-                raw_record_refs=raw_record_refs or [],
-            ).model_dump(mode="json"),
+            EventActorEnvelope.from_identity(
+                MessageCompletedData(
+                    run_id=run_id,
+                    tenant_id=str(tenant_id),
+                    content=[{"type": "text", "text": text}],
+                    status=status,
+                    actor_kind=(actor or {}).get("actor_kind", "main_assistant"),
+                    actor_id=(actor or {}).get("actor_id", "main"),
+                    raw_record_refs=raw_record_refs or [],
+                ).model_dump(mode="json"),
+                actor,
+            ),
         )
 
     async def _finish(
@@ -207,23 +218,31 @@ class RunOrchestrator:
     ) -> bool:
         snapshot = await self._graph.aget_state(config)
         waits = list(snapshot.values.get("pending_waits", []))
+        actor_values = snapshot.values
+        snapshot_actor = {
+            "actor_kind": actor_values.get("actor_kind", "main_assistant"),
+            "actor_id": actor_values.get("actor_id", "main"),
+            "team_task_id": actor_values.get("team_task_id"),
+        }
         if waits:
             await self._events.emit(
                 session_id,
                 SSEEventType.OPERATION_WAITING,
-                OperationWaitingData(
-                    run_id=run_id,
-                    tenant_id=str(tenant_id),
-                    operation_ids=[item["operation_id"] for item in waits],
-                ).model_dump(mode="json"),
+                EventActorEnvelope.from_identity(
+                    OperationWaitingData(
+                        run_id=run_id,
+                        tenant_id=str(tenant_id),
+                        operation_ids=[item["operation_id"] for item in waits],
+                    ).model_dump(mode="json"),
+                    snapshot_actor,
+                ),
             )
-            actor = {
-                "actor_kind": snapshot.values.get("actor_kind", "main_assistant"),
-                "actor_id": snapshot.values.get("actor_id", "main"),
-                "team_task_id": snapshot.values.get("team_task_id"),
-            }
-            await self._emit_status(session_id, tenant_id, run_id, RunState.WAITING, actor)
-            await self._emit_run_completed(session_id, run_id, RunStatus.WAITING, actor)
+            await self._emit_status(
+                session_id, tenant_id, run_id, RunState.WAITING, snapshot_actor
+            )
+            await self._emit_run_completed(
+                session_id, run_id, RunStatus.WAITING, snapshot_actor
+            )
             return False
         if snapshot.interrupts:
             value = snapshot.interrupts[0].value or {}
@@ -237,7 +256,7 @@ class RunOrchestrator:
                 user_id=str(snapshot.values.get("user_id", "")) or None,
                 teammate_id=(
                     str(snapshot.values.get("actor_id", "")).removeprefix("teammate:")
-                    if snapshot.values.get("actor_kind") == "teammate"
+                    if ActorKind.is_teammate(snapshot.values.get("actor_kind"))
                     else None
                 ),
             )
@@ -249,39 +268,43 @@ class RunOrchestrator:
                     "run_id": run_id,
                 }
             )
+            interrupt_payload = EventActorEnvelope.from_identity(
+                requested.model_dump(mode="json"), snapshot_actor
+            )
             await self._archive.append(
                 archive_state,
                 "interrupt.requested",
-                requested.model_dump(mode="json"),
+                interrupt_payload,
                 correlation_id=requested.interrupt_id,
             )
             # Mark the session interrupted before advertising the pending gate so a
             # confirmation arriving right after the card is shown can claim the session.
-            actor = {
-                "actor_kind": snapshot.values.get("actor_kind", "main_assistant"),
-                "actor_id": snapshot.values.get("actor_id", "main"),
-                "team_task_id": snapshot.values.get("team_task_id"),
-            }
-            if actor["actor_kind"] == "teammate":
+            if ActorKind.is_teammate(snapshot_actor["actor_kind"]):
                 await self._events.emit(
-                    session_id,
-                    SSEEventType.INTERRUPT_REQUESTED,
-                    requested.model_dump(mode="json"),
+                    session_id, SSEEventType.INTERRUPT_REQUESTED, interrupt_payload
                 )
                 await self._emit_run_completed(
-                    session_id, run_id, RunStatus.WAITING, actor, summary="等待人工确认"
+                    session_id,
+                    run_id,
+                    RunStatus.WAITING,
+                    snapshot_actor,
+                    summary="等待人工确认",
                 )
             else:
-                await self._emit_status(session_id, tenant_id, run_id, RunState.INTERRUPTED, actor)
+                await self._emit_status(
+                    session_id, tenant_id, run_id, RunState.INTERRUPTED, snapshot_actor
+                )
                 await self._events.emit(
-                    session_id,
-                    SSEEventType.INTERRUPT_REQUESTED,
-                    requested.model_dump(mode="json"),
+                    session_id, SSEEventType.INTERRUPT_REQUESTED, interrupt_payload
                 )
                 # The graph turn ends at its gate. Complete this run so the
                 # control plane can release its lease before another confirmation.
                 await self._emit_run_completed(
-                    session_id, run_id, RunStatus.WAITING, actor, summary="等待人工确认"
+                    session_id,
+                    run_id,
+                    RunStatus.WAITING,
+                    snapshot_actor,
+                    summary="等待人工确认",
                 )
             return True
         final_text = streamed
@@ -307,12 +330,8 @@ class RunOrchestrator:
                 "final_text": final_text,
             },
         )
-        actor = {
-            "actor_kind": snapshot.values.get("actor_kind", "main_assistant"),
-            "actor_id": snapshot.values.get("actor_id", "main"),
-            "team_task_id": snapshot.values.get("team_task_id"),
-        }
-        if actor["actor_kind"] == "main_assistant":
+        actor = snapshot_actor
+        if ActorKind.is_main_assistant(actor["actor_kind"]):
             actor = None
         refs = [str(archived.record_id)] if archived is not None else []
         await self._emit_message_completed(
@@ -349,18 +368,22 @@ class RunOrchestrator:
         await self._events.emit(
             session_id,
             SSEEventType.ERROR,
-            {
-                "run_id": run_id,
-                "tenant_id": str(tenant_id),
-                "code": code.value,
-                "message": message,
-            },
+            EventActorEnvelope.from_identity(
+                {
+                    "run_id": run_id,
+                    "tenant_id": str(tenant_id),
+                    "code": code.value,
+                    "message": message,
+                },
+                actor,
+            ),
         )
         await self._emit_status(
             session_id,
             tenant_id,
             run_id,
             RunState.ARCHIVE_FAILED if archive_failed else RunState.IDLE,
+            actor,
         )
         await self._emit_run_completed(
             session_id,
@@ -411,7 +434,7 @@ class RunOrchestrator:
             actor_values = graph_input
         else:
             actor_values = (await self._graph.aget_state(config)).values
-        if actor_values.get("actor_kind") == "teammate":
+        if ActorKind.is_teammate(actor_values.get("actor_kind")):
             actor = {
                 "actor_kind": "teammate",
                 "actor_id": actor_values.get("actor_id", "main"),
@@ -420,7 +443,7 @@ class RunOrchestrator:
         await self._emit_status(session_id, tenant_id, run_id, RunState.RUNNING, actor)
         try:
             await asyncio.wait_for(
-                self._stream(graph_input, config, session_id, run_id, reply),
+                self._stream(graph_input, config, session_id, run_id, reply, actor),
                 timeout=self._run_timeout_seconds,
             )
             await self._finish(session_id, tenant_id, run_id, reply.text, config, graph_input)
@@ -431,7 +454,12 @@ class RunOrchestrator:
         except TimeoutError:
             logger.warning("run %s timed out for session %s", run_id, session_id)
             await self._emit_error(
-                session_id, tenant_id, run_id, ErrorCode.TIMEOUT, "回复生成超时，请重试"
+                session_id,
+                tenant_id,
+                run_id,
+                ErrorCode.TIMEOUT,
+                "回复生成超时，请重试",
+                actor=actor,
             )
             return False
         except ArchiveUnavailable:
@@ -490,7 +518,7 @@ class RunOrchestrator:
     def available_tools(
         self, actor_kind: str, allowed_tools: list[str] | None, active_skills: list[str]
     ) -> list[str] | None:
-        if actor_kind != "main_assistant":
+        if not ActorKind.is_main_assistant(actor_kind):
             return allowed_tools
         return sorted(
             {
@@ -555,17 +583,20 @@ class RunOrchestrator:
         await self._events.emit(
             session_id,
             SSEEventType.OPERATION_COMPLETED,
-            OperationCompletedData(
-                run_id=run_id,
-                tenant_id=str(snapshot.values.get("tenant_id", "")),
-                operation_id=resumed.operation_id,
-                tool_call_id=resumed.tool_call_id,
-                tool_name=resumed.tool_name,
-                correlation_id=resumed.correlation_id,
-                status=resumed.status,
-                output=resumed.output,
-                error=resumed.error,
-            ).model_dump(mode="json"),
+            EventActorEnvelope.from_state(
+                snapshot.values,
+                OperationCompletedData(
+                    run_id=run_id,
+                    tenant_id=str(snapshot.values.get("tenant_id", "")),
+                    operation_id=resumed.operation_id,
+                    tool_call_id=resumed.tool_call_id,
+                    tool_name=resumed.tool_name,
+                    correlation_id=resumed.correlation_id,
+                    status=resumed.status,
+                    output=resumed.output,
+                    error=resumed.error,
+                ).model_dump(mode="json"),
+            ),
         )
         declarations = [
             await self._declarations.convert(
@@ -578,7 +609,9 @@ class RunOrchestrator:
         ]
         for converted in declarations:
             for event_type, data in converted.get("events", []):
-                await self._events.emit(session_id, event_type, data)
+                await self._events.emit(
+                    session_id, event_type, EventActorEnvelope.from_state(snapshot.values, data)
+                )
         messages = [
             ToolMessage(
                 content=json.dumps(
@@ -611,26 +644,50 @@ class RunOrchestrator:
         )
         return True
 
-    async def finish_ignored(self, session_id: UUID, tenant_id: UUID, run_id: str) -> None:
+    @staticmethod
+    def _request_actor(request: Any) -> dict[str, Any] | None:
+        if not ActorKind.is_teammate(getattr(request, "actor_kind", None)):
+            return None
+        return {
+            "actor_kind": "teammate",
+            "actor_id": request.actor_id,
+            "team_task_id": str(request.team_task_id)
+            if getattr(request, "team_task_id", None)
+            else None,
+        }
+
+    async def finish_ignored(
+        self,
+        session_id: UUID,
+        tenant_id: UUID,
+        run_id: str,
+        actor: dict[str, Any] | None = None,
+    ) -> None:
         """Release a superseded wake lease without changing the saved checkpoint."""
-        await self._emit_status(session_id, tenant_id, run_id, RunState.IDLE)
-        await self._emit_run_completed(session_id, run_id, RunStatus.COMPLETED)
+        await self._emit_status(session_id, tenant_id, run_id, RunState.IDLE, actor)
+        await self._emit_run_completed(session_id, run_id, RunStatus.COMPLETED, actor)
 
     async def wake(self, request: RuntimeRunRequest, run_id: str) -> None:
         """Apply only completions for waits in the saved checkpoint, then resume once."""
         config = self._config(request.session_id)
         snapshot = await self._graph.aget_state(config)
         if snapshot.interrupts:
-            await self.finish_ignored(request.session_id, request.tenant_id, run_id)
+            await self.finish_ignored(
+                request.session_id, request.tenant_id, run_id, self._request_actor(request)
+            )
             return
         waits = list(snapshot.values.get("pending_waits", []))
         if request.wakeups and not waits and request.message is None:
-            await self.finish_ignored(request.session_id, request.tenant_id, run_id)
+            await self.finish_ignored(
+                request.session_id, request.tenant_id, run_id, self._request_actor(request)
+            )
             return
         waiting_ids = {item["operation_id"] for item in waits}
         accepted = [item for item in request.wakeups if item.operation_id in waiting_ids]
         if request.wakeups and not accepted and request.message is None:
-            await self.finish_ignored(request.session_id, request.tenant_id, run_id)
+            await self.finish_ignored(
+                request.session_id, request.tenant_id, run_id, self._request_actor(request)
+            )
             return
         seen: set[str] = set()
         for wakeup in accepted:
@@ -664,21 +721,26 @@ class RunOrchestrator:
             await self._events.emit(
                 request.session_id,
                 SSEEventType.OPERATION_COMPLETED,
-                OperationCompletedData(
-                    run_id=existing.run_id,
-                    tenant_id=str(request.tenant_id),
-                    operation_id=wakeup.operation_id,
-                    tool_call_id=wakeup.tool_call_id,
-                    tool_name=wakeup.tool_name,
-                    correlation_id=wakeup.correlation_id,
-                    status=wakeup.status,
-                    output=wakeup.output,
-                    error=wakeup.error,
-                ).model_dump(mode="json"),
+                EventActorEnvelope.from_state(
+                    snapshot.values,
+                    OperationCompletedData(
+                        run_id=existing.run_id,
+                        tenant_id=str(request.tenant_id),
+                        operation_id=wakeup.operation_id,
+                        tool_call_id=wakeup.tool_call_id,
+                        tool_name=wakeup.tool_name,
+                        correlation_id=wakeup.correlation_id,
+                        status=wakeup.status,
+                        output=wakeup.output,
+                        error=wakeup.error,
+                    ).model_dump(mode="json"),
+                ),
             )
         resolved = [await self._operations.get_async(item["operation_id"]) for item in waits]
         if accepted and any(item is None or not item.terminal for item in resolved):
-            await self.finish_ignored(request.session_id, request.tenant_id, run_id)
+            await self.finish_ignored(
+                request.session_id, request.tenant_id, run_id, self._request_actor(request)
+            )
             return
         declarations = []
         for wakeup in accepted:
@@ -690,7 +752,11 @@ class RunOrchestrator:
                 converted = {"payload": wakeup.output, "hints": [], "events": []}
             declarations.append(converted)
             for event_type, data in converted.get("events", []):
-                await self._events.emit(request.session_id, event_type, data)
+                await self._events.emit(
+                    request.session_id,
+                    event_type,
+                    EventActorEnvelope.from_state(snapshot.values, data),
+                )
         messages = [
             ToolMessage(
                 content=json.dumps(
@@ -729,7 +795,7 @@ class RunOrchestrator:
         config = self._config(session_id, request.execution_id)
         active_skills = await self._run_active_skills(request, config)
         previous = await self._checkpoint_values(config)
-        if request.actor_kind == "teammate" and previous:
+        if ActorKind.is_teammate(request.actor_kind) and previous:
             snapshot = await self._graph.aget_state(config)
             delivered_inputs = previous.get("delivered_input_ids", [])
             duplicate_input = (
@@ -919,7 +985,9 @@ class RunOrchestrator:
             await self._idempotency.discard(
                 str(session_id), request.idempotency_key, request.actor_id
             )
-            await self.finish_ignored(session_id, request.tenant_id, run_id)
+            await self.finish_ignored(
+                session_id, request.tenant_id, run_id, self._request_actor(request)
+            )
 
     async def resume(self, request: RuntimeResumeRequest, run_id: str) -> str:
         accepted = await self.begin_resume(request, run_id)

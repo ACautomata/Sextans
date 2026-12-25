@@ -1,31 +1,19 @@
 from __future__ import annotations
 
-import argparse
-import json
-import os
 import time
-from pathlib import Path
 
-try:
-    from backup.verify_recovery import (
-        ApiClient,
-        ConsumerRecoveryProbe,
-        PublicRecoveryEvidence,
-        RecoveryVerificationError,
-    )
-except ModuleNotFoundError:  # Direct execution from deploy/backup.
-    from verify_recovery import (
-        ApiClient,
-        ConsumerRecoveryProbe,
-        PublicRecoveryEvidence,
-        RecoveryVerificationError,
-    )
+from backup.verification_common import (
+    ApiClient,
+    DurableRecoveryProbe,
+    PublicRecoveryEvidence,
+    RecoveryVerificationError,
+)
 
 
 class DeliverySmoke:
     """Create acceptance data through the same authenticated public API as the UI."""
 
-    def __init__(self, client: ApiClient, durable: ConsumerRecoveryProbe | None = None) -> None:
+    def __init__(self, client: ApiClient, durable: DurableRecoveryProbe | None = None) -> None:
         self._client = client
         self._durable = durable
 
@@ -89,10 +77,13 @@ class DeliverySmoke:
                     and bool(confirmed) == with_confirmation
                 ):
                     signature = (latest["id"], listed["status"]["archive"])
-                    if signature == terminal_signature:
+                    if signature != terminal_signature:
+                        # Re-list after a short settle interval so late teammate
+                        # wakeups or archive completions cannot change the sealed
+                        # evidence after this smoke returns it.
+                        terminal_signature = signature
                         time.sleep(2)
                         continue
-                    terminal_signature = signature
                     evidence = PublicRecoveryEvidence(self._client).capture(task_id)
                     teammates = evidence["teammates"].get("teammates", [])
                     board = evidence["team_board"]
@@ -137,51 +128,10 @@ class DeliverySmoke:
                                 task_id, evidence["confirmation_receipts"]
                             )
                         return evidence
+                    terminal_signature = None
+                else:
+                    terminal_signature = None
             time.sleep(2)
         raise RecoveryVerificationError(
             f"public run did not complete; missing={missing}; latest={latest}"
         )
-
-
-class DeliverySmokeCommand:
-    def run(self, argv: list[str] | None = None) -> int:
-        parser = argparse.ArgumentParser(description="Real public-API backup/recovery fixture")
-        parser.add_argument("--api-url", default=os.environ.get("API_URL", "http://127.0.0.1:8000"))
-        parser.add_argument("--username", default=os.environ.get("SMOKE_USERNAME", "admin"))
-        parser.add_argument("--password", default=os.environ.get("SMOKE_PASSWORD", "admin1234"))
-        parser.add_argument("--timeout", type=float, default=300)
-        parser.add_argument("--with-confirmation", action="store_true")
-        parser.add_argument("--compose-file", type=Path)
-        parser.add_argument("--project", default=os.environ.get("COMPOSE_PROJECT_NAME", "sextans"))
-        parser.add_argument("--evidence", type=Path, required=True)
-        args = parser.parse_args(argv)
-        try:
-            if args.with_confirmation and args.compose_file is None:
-                raise RecoveryVerificationError("--with-confirmation requires --compose-file")
-            durable = (
-                ConsumerRecoveryProbe(args.compose_file, args.project)
-                if args.compose_file
-                else None
-            )
-            evidence = DeliverySmoke(
-                ApiClient(args.api_url, args.username, args.password), durable
-            ).run(
-                "执行离线交付恢复验收，保留完整原始结果、热点记忆和协作者任务。",
-                args.timeout,
-                with_confirmation=args.with_confirmation,
-            )
-            args.evidence.parent.mkdir(parents=True, exist_ok=True)
-            args.evidence.write_text(json.dumps(evidence, indent=2, ensure_ascii=False) + "\n")
-            print(json.dumps({"status": "passed", "task_id": evidence["task_id"]}))
-            return 0
-        except Exception as exc:
-            print(json.dumps({"status": "failed", "error": str(exc)}))
-            return 1
-
-
-def main(argv: list[str] | None = None) -> int:
-    return DeliverySmokeCommand().run(argv)
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

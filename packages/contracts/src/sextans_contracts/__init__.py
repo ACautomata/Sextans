@@ -26,6 +26,7 @@ from sextans_contracts.collaboration import (
     UpdateTeamTaskInput,
 )
 from sextans_contracts.events import (
+    ActorKind,
     EventActor,
     EventEnvelope,
     EventReceipt,
@@ -540,6 +541,7 @@ class SchemaExporter:
 
 
 __all__ = [
+    "ActorKind",
     "DeclarativeToolEvent",
     "DomainDeclarationFactory",
     "MemoryIndexSuggestion",

@@ -14,6 +14,8 @@ from sextans_contracts import (
 
 from application.session.model import Message, ResumeRecord, Session, ToolCall
 
+ANY_ACTIVE_RUN = object()
+
 
 class SessionRepository(Protocol):
     def add(self, session: Session) -> None: ...
@@ -45,10 +47,23 @@ class SessionRepository(Protocol):
     ) -> Session: ...
 
     def set_active_run(
-        self, tenant_id: UUID, session_id: UUID, run_id: str, now: datetime
-    ) -> Session: ...
+        self,
+        tenant_id: UUID,
+        session_id: UUID,
+        run_id: str,
+        now: datetime,
+        *,
+        expected_active_run_id: str | None | object = ANY_ACTIVE_RUN,
+    ) -> Session | None: ...
 
-    def release_run(self, tenant_id: UUID, session_id: UUID, now: datetime) -> Session: ...
+    def release_run(
+        self,
+        tenant_id: UUID,
+        session_id: UUID,
+        now: datetime,
+        *,
+        run_id: str | None = None,
+    ) -> Session | None: ...
 
     def set_run_state(
         self,
@@ -57,6 +72,10 @@ class SessionRepository(Protocol):
         run_state: str,
         now: datetime,
         run_id: str | None = None,
+        *,
+        expected_active_run_id: str | None | object = ANY_ACTIVE_RUN,
+        expected_states: tuple[str, ...] | None = None,
+        expected_claimed_at: datetime | None = None,
     ) -> Session | None: ...
 
     def restore_interrupted(
@@ -65,7 +84,9 @@ class SessionRepository(Protocol):
         session_id: UUID,
         active_run_id: str | None,
         now: datetime,
-    ) -> Session: ...
+        *,
+        expected_run_id: str | None = None,
+    ) -> Session | None: ...
 
     def find_resume(
         self, tenant_id: UUID, session_id: UUID, idempotency_key: str

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import io
 import logging
 from typing import NoReturn
@@ -55,7 +56,7 @@ class MinioRawArchiveStore:
                 io.BytesIO(data),
                 length=len(data),
                 content_type=content_type,
-                metadata={"sha256": __import__("hashlib").sha256(data).hexdigest()},
+                metadata={"sha256": hashlib.sha256(data).hexdigest()},
             )
         except Exception as exc:
             self._fail(exc)

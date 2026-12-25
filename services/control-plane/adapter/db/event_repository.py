@@ -12,11 +12,13 @@ from application.events.model import (
     MainRunPolicy,
     ReceivedEvent,
 )
+from application.events.use_case import RuntimeRequestDispatch
 from application.session.model import InterruptNotPending, ResumeRecord
 from django.db import transaction
 from django.db.models import Max
 from sextans_common import Uuid7
 from sextans_contracts import (
+    ActorKind,
     EventActor,
     EventEnvelope,
     OperationWakeup,
@@ -230,14 +232,14 @@ class DjangoEventRepository:
                 task_id=task_id,
                 status="received",
                 event__event_type__in={"interrupt.confirmed", "interrupt.rejected"},
-                event__payload__actor_kind="teammate",
+                event__payload__actor_kind=ActorKind.TEAMMATE,
             ).update(status="processed", processed_at=datetime.now(UTC))
             receipts = [
                 receipt
                 for receipt in receipts
                 if not (
                     receipt.event.event_type in {"interrupt.confirmed", "interrupt.rejected"}
-                    and receipt.event.payload.get("actor_kind") == "teammate"
+                    and ActorKind.is_teammate(receipt.event.payload.get("actor_kind"))
                 )
             ]
             if not receipts:
@@ -334,8 +336,6 @@ class DjangoEventRepository:
         self, task_id: UUID, run_id: str, event: EventInput
     ) -> DispatchDecision:
         """Queue a teammate resume without claiming the independent main run lease."""
-        from sextans_contracts import RuntimeResumeRequest, RuntimeRunRequest
-
         task = Session.objects.using("session").get(id=task_id)
         resume = RuntimeResumeRequest(
             session_id=task_id,
@@ -626,15 +626,28 @@ class DjangoEventRepository:
             )
             if row is None or row.published_at is not None:
                 return False
-            deliver(self.request_for_outbox(row))
+            request = self.request_for_outbox(row)
+            resume = request.resume
+            if resume is None or not ActorKind.is_teammate(resume.actor_kind):
+                task = Session.objects.using("session").filter(id=row.task_id).first()
+                if (
+                    task is None
+                    or task.run_state == "cancelled"
+                    or (task.active_run_id is not None and task.active_run_id != run_id)
+                ):
+                    # The run was cancelled or superseded while its Outbox row was
+                    # pending. Retire the stale row instead of delivering a late run.
+                    TaskEventOutbox.objects.using("session").filter(id=row.id).update(
+                        published_at=datetime.now(UTC)
+                    )
+                    return False
+            deliver(request)
             TaskEventOutbox.objects.using("session").filter(id=row.id).update(
                 published_at=datetime.now(UTC)
             )
             return True
 
     def publish_pending(self, runtime, limit: int = 50) -> int:
-        from application.events.use_case import deliver_runtime_request
-
         published = 0
         for row in self.list_pending_outbox(limit):
             run_id = str(row.payload.get("run_id") or "")
@@ -644,9 +657,10 @@ class DjangoEventRepository:
                 self.mark_failed(row.id)
                 continue
             try:
+                dispatch = RuntimeRequestDispatch(runtime)
                 delivered = self.deliver_pending_run(
                     run_id,
-                    lambda request, runtime=runtime: deliver_runtime_request(runtime, request),
+                    lambda request, dispatch=dispatch: dispatch.deliver(request),
                 )
             except Exception:
                 self.mark_failed(row.id)

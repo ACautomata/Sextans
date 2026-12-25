@@ -13,6 +13,7 @@ from application.session.model import (
     SessionBusy,
     ToolCall,
 )
+from application.session.repository import ANY_ACTIVE_RUN
 from django.contrib.auth.hashers import check_password, make_password
 from django.db import IntegrityError, connections, transaction
 from django.db.models import Max, Q
@@ -361,18 +362,42 @@ class DjangoSessionRepository:
         return self._session_from_row(row)
 
     def set_active_run(
-        self, tenant_id: UUID, session_id: UUID, run_id: str, now: datetime
-    ) -> Session:
-        SessionRow.objects.using("session").filter(
+        self,
+        tenant_id: UUID,
+        session_id: UUID,
+        run_id: str,
+        now: datetime,
+        *,
+        expected_active_run_id: str | None | object = ANY_ACTIVE_RUN,
+    ) -> Session | None:
+        sessions = SessionRow.objects.using("session").filter(
             tenant_id=tenant_id, id=session_id, run_state="running"
-        ).update(active_run_id=run_id, run_claimed_at=now, updated_at=now)
+        )
+        conditional = expected_active_run_id is not ANY_ACTIVE_RUN
+        if conditional:
+            sessions = sessions.filter(active_run_id=expected_active_run_id)
+        updated = sessions.update(active_run_id=run_id, run_claimed_at=now, updated_at=now)
+        if conditional and not updated:
+            return None
         row = SessionRow.objects.using("session").get(tenant_id=tenant_id, id=session_id)
         return self._session_from_row(row)
 
-    def release_run(self, tenant_id: UUID, session_id: UUID, now: datetime) -> Session:
-        SessionRow.objects.using("session").filter(tenant_id=tenant_id, id=session_id).update(
+    def release_run(
+        self,
+        tenant_id: UUID,
+        session_id: UUID,
+        now: datetime,
+        *,
+        run_id: str | None = None,
+    ) -> Session | None:
+        sessions = SessionRow.objects.using("session").filter(tenant_id=tenant_id, id=session_id)
+        if run_id is not None:
+            sessions = sessions.filter(active_run_id=run_id, run_state="running")
+        updated = sessions.update(
             run_state="idle", active_run_id=None, run_claimed_at=None, updated_at=now
         )
+        if run_id is not None and not updated:
+            return None
         row = SessionRow.objects.using("session").get(tenant_id=tenant_id, id=session_id)
         return self._session_from_row(row)
 
@@ -383,6 +408,10 @@ class DjangoSessionRepository:
         run_state: str,
         now: datetime,
         run_id: str | None = None,
+        *,
+        expected_active_run_id: str | None | object = ANY_ACTIVE_RUN,
+        expected_states: tuple[str, ...] | None = None,
+        expected_claimed_at: datetime | None = None,
     ) -> Session | None:
         updates: dict = {
             "run_state": run_state,
@@ -395,9 +424,19 @@ class DjangoSessionRepository:
             updates["waiting_for"] = []
         elif run_id is not None:
             updates["active_run_id"] = run_id
-        SessionRow.objects.using("session").filter(tenant_id=tenant_id, id=session_id).update(
-            **updates
-        )
+        sessions = SessionRow.objects.using("session").filter(tenant_id=tenant_id, id=session_id)
+        conditional = expected_active_run_id is not ANY_ACTIVE_RUN or bool(
+            expected_states
+        ) or expected_claimed_at is not None
+        if expected_active_run_id is not ANY_ACTIVE_RUN:
+            sessions = sessions.filter(active_run_id=expected_active_run_id)
+        if expected_states:
+            sessions = sessions.filter(run_state__in=expected_states)
+        if expected_claimed_at is not None:
+            sessions = sessions.filter(run_claimed_at=expected_claimed_at)
+        updated = sessions.update(**updates)
+        if conditional and not updated:
+            return None
         row = SessionRow.objects.using("session").filter(tenant_id=tenant_id, id=session_id).first()
         return self._session_from_row(row) if row else None
 
@@ -407,13 +446,22 @@ class DjangoSessionRepository:
         session_id: UUID,
         active_run_id: str | None,
         now: datetime,
-    ) -> Session:
-        SessionRow.objects.using("session").filter(tenant_id=tenant_id, id=session_id).update(
+        *,
+        expected_run_id: str | None = None,
+    ) -> Session | None:
+        sessions = SessionRow.objects.using("session").filter(
+            tenant_id=tenant_id, id=session_id
+        )
+        if expected_run_id is not None:
+            sessions = sessions.filter(active_run_id=expected_run_id, run_state="running")
+        updated = sessions.update(
             run_state="interrupted",
             active_run_id=active_run_id,
             run_claimed_at=None,
             updated_at=now,
         )
+        if expected_run_id is not None and not updated:
+            return None
         row = SessionRow.objects.using("session").get(tenant_id=tenant_id, id=session_id)
         return self._session_from_row(row)
 

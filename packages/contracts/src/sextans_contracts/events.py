@@ -1,12 +1,52 @@
 from __future__ import annotations
 
 from datetime import datetime
+from enum import StrEnum
 from typing import Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, Field
 
 from sextans_contracts.version import SCHEMA_VERSION
+
+
+class ActorKind(StrEnum):
+    """Authoritative actor categories and shared actor-scope predicates.
+
+    Cross-service policies must use these methods instead of scattering raw
+    ``actor_kind == "teammate"`` comparisons; the underlying wire values remain
+    unchanged lowercase strings.
+    """
+
+    USER = "user"
+    MAIN_ASSISTANT = "main_assistant"
+    TEAMMATE = "teammate"
+    MCP = "mcp"
+    SYSTEM = "system"
+
+    @classmethod
+    def is_teammate(cls, value: str | None) -> bool:
+        return value == cls.TEAMMATE
+
+    @classmethod
+    def is_main_assistant(cls, value: str | None) -> bool:
+        return value == cls.MAIN_ASSISTANT
+
+    @classmethod
+    def is_runtime_actor(cls, value: str | None) -> bool:
+        return value in (cls.MAIN_ASSISTANT, cls.TEAMMATE)
+
+    @classmethod
+    def teammate_actor_id(cls, teammate_id: UUID | str) -> str:
+        return f"{cls.TEAMMATE}:{teammate_id}"
+
+    @classmethod
+    def teammate_id_from_actor_id(cls, actor_id: str) -> str | None:
+        prefix = f"{cls.TEAMMATE}:"
+        if not actor_id.startswith(prefix):
+            return None
+        value = actor_id.removeprefix(prefix)
+        return value or None
 
 
 class EventActor(BaseModel):
@@ -80,6 +120,7 @@ class OperationWakeup(BaseModel):
 
 
 __all__ = [
+    "ActorKind",
     "EventActor",
     "EventEnvelope",
     "EventReceipt",

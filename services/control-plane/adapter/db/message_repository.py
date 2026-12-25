@@ -9,7 +9,7 @@ from application.events.model import EventInput
 from application.events.use_case import ReceiveEvent
 from django.db import transaction
 from sextans_common import Uuid7
-from sextans_contracts import SendTeamMessageInput, TeamMessageView
+from sextans_contracts import ActorKind, SendTeamMessageInput, TeamMessageView
 
 from adapter.db.archive.models import RawArchiveRecord
 from adapter.db.collaboration_archive import CollaborationArchive
@@ -156,7 +156,7 @@ class DjangoTeamMessageRepository:
             .exists()
         ):
             raise CollaborationForbidden("recipient is outside this agent team")
-        if actor.kind == "teammate" and task.assignee_actor_id != actor.id:
+        if actor.is_teammate and task.assignee_actor_id != actor.id:
             raise CollaborationForbidden("a teammate may only discuss its assigned tasks")
         cutoff = datetime.now(UTC) - timedelta(minutes=1)
         count = (
@@ -185,9 +185,11 @@ class DjangoTeamMessageRepository:
         events = DjangoEventRepository()
         source = EventInput(
             research_task_id=row.research_task_id,
-            actor_kind="teammate"
-            if row.sender_actor_id.startswith("teammate:")
-            else "main_assistant",
+            actor_kind=(
+                ActorKind.TEAMMATE
+                if ActorKind.teammate_id_from_actor_id(row.sender_actor_id) is not None
+                else ActorKind.MAIN_ASSISTANT
+            ),
             actor_id=row.sender_actor_id,
             type="collaboration.message.received",
             causal_id=row.causal_id,

@@ -6,7 +6,7 @@ from typing import Any
 from uuid import UUID
 
 from sextans_common import Uuid7
-from sextans_contracts import CreateTeammateInput, TeammateBudget
+from sextans_contracts import ActorKind, CreateTeammateInput, TeammateBudget
 
 
 class CollaborationError(Exception):
@@ -33,7 +33,15 @@ class CollaborationActor:
 
     @property
     def main(self) -> bool:
-        return self.kind == "main_assistant" and self.id == "main"
+        return ActorKind.is_main_assistant(self.kind) and self.id == "main"
+
+    @property
+    def is_teammate(self) -> bool:
+        return ActorKind.is_teammate(self.kind)
+
+    @property
+    def is_agent(self) -> bool:
+        return ActorKind.is_runtime_actor(self.kind)
 
 
 @dataclass(frozen=True)

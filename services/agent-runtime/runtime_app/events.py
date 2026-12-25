@@ -7,13 +7,57 @@ from uuid import UUID
 
 import redis.asyncio as aioredis
 from sextans_common import SessionEventStream, Uuid7
-from sextans_contracts import SSEEvent, SSEEventType
+from sextans_contracts import ActorKind, SSEEvent, SSEEventType
 
 
 class EventWriter(Protocol):
     async def emit(
         self, session_id: UUID, event_type: SSEEventType, data: dict[str, Any]
     ) -> str: ...
+
+
+class EventActorEnvelope:
+    """Builds the canonical actor fields carried by every runtime event."""
+
+    @classmethod
+    def apply(
+        cls,
+        data: dict[str, Any],
+        *,
+        kind: str = "main_assistant",
+        actor_id: str = "main",
+    ) -> dict[str, Any]:
+        payload = dict(data)
+        payload["actor_kind"] = kind
+        payload["actor_id"] = actor_id
+        payload["actor"] = {"kind": kind, "id": actor_id}
+        if ActorKind.is_teammate(kind):
+            payload["teammate_id"] = (
+                ActorKind.teammate_id_from_actor_id(str(actor_id))
+                or str(actor_id).removeprefix("teammate:")
+            )
+        else:
+            payload.pop("teammate_id", None)
+        return payload
+
+    @classmethod
+    def from_identity(
+        cls, data: dict[str, Any], actor: dict[str, Any] | None
+    ) -> dict[str, Any]:
+        identity = actor or {}
+        return cls.apply(
+            data,
+            kind=str(identity.get("actor_kind", "main_assistant")),
+            actor_id=str(identity.get("actor_id", "main")),
+        )
+
+    @classmethod
+    def from_state(cls, state: dict[str, Any], data: dict[str, Any]) -> dict[str, Any]:
+        return cls.apply(
+            data,
+            kind=str(state.get("actor_kind") or "main_assistant"),
+            actor_id=str(state.get("actor_id") or "main"),
+        )
 
 
 class RedisEventWriter:

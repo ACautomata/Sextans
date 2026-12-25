@@ -53,10 +53,16 @@ class FormulationPublication:
             "process_params": request.process_params,
             "name": request.name or DEFAULT_CANDIDATE_NAME,
         }
-        findings = tuple(
-            rule.evaluate(request.components, request.process_params) for rule in rules
+        outcomes = [
+            (rule, rule.evaluate_outcome(request.components, request.process_params))
+            for rule in rules
+        ]
+        applicable = [(rule, outcome) for rule, outcome in outcomes if outcome.applicable]
+        findings = tuple(rule.finding(outcome) for rule, outcome in applicable)
+        validation = FormulationValidation(
+            findings,
+            indeterminate=not rules or len(applicable) != len(outcomes),
         )
-        validation = FormulationValidation(findings)
         violations = [
             ValidationIssue(
                 code="hard_constraint_failed",
@@ -81,18 +87,45 @@ class FormulationPublication:
             for finding in findings
             if not finding.passed and finding.severity.value == "warning"
         ]
-        indeterminate = (
-            []
-            if rules
-            else [
+        indeterminate: list[ValidationIssue] = []
+        if not rules:
+            indeterminate.append(
                 ValidationIssue(
                     code="no_applicable_rules",
                     kind="indeterminate",
                     message="当前租户没有启用的配方规则，无法判定",
                     input_ref="components",
                 )
-            ]
-        )
+            )
+        for rule, outcome in outcomes:
+            if outcome.applicable:
+                continue
+            indeterminate.append(
+                ValidationIssue(
+                    code=(
+                        "required_input_missing"
+                        if not outcome.passed
+                        else "rule_not_applicable"
+                    ),
+                    kind="indeterminate",
+                    message=outcome.message,
+                    input_ref="process_params",
+                    rule_key=rule.rule_key,
+                    details={
+                        "category": rule.category,
+                        "severity": rule.severity.value,
+                    },
+                )
+            )
+        if rules and not applicable:
+            indeterminate.append(
+                ValidationIssue(
+                    code="no_applicable_rules",
+                    kind="indeterminate",
+                    message="当前输入没有可适用的配方规则，无法判定",
+                    input_ref="process_params",
+                )
+            )
         status = self._status(violations, indeterminate, warnings)
         report = ValidationReport(
             validation_id=str(Uuid7.new()),
@@ -100,7 +133,7 @@ class FormulationPublication:
             status=status,
             scope=ValidationScope(
                 domain="配方与工艺参数",
-                covered=[rule.rule_key for rule in rules],
+                covered=[rule.rule_key for rule, _outcome in applicable],
                 limitations=[
                     "通过仅表示通过当前编码规则，不证明可合成、绝对安全、实验成功或科学覆盖完整",
                     "未编码的相容性、安全和工艺条件不在通过范围内",

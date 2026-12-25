@@ -6,7 +6,7 @@ from typing import Any
 import redis
 from application.events.model import EventInput
 from django.conf import settings
-from sextans_contracts import SSEEvent, SSEEventType
+from sextans_contracts import ActorKind, EventActor, SSEEvent, SSEEventType
 
 from adapter.db.collaboration_repository import TeammateEventProjection
 from adapter.db.event_repository import DjangoEventRepository
@@ -22,7 +22,22 @@ class TaskEventProjection:
         self._events = events or DjangoEventRepository()
         self._teammates = TeammateEventProjection(self._events)
 
+    @staticmethod
+    def _actor(event: SSEEvent) -> EventActor:
+        raw = event.data.get("actor")
+        if isinstance(raw, dict):
+            kind = raw.get("kind")
+            actor_id = raw.get("id")
+        else:
+            kind = event.data.get("actor_kind")
+            actor_id = event.data.get("actor_id")
+        return EventActor(
+            kind=kind or "main_assistant",
+            id=str(actor_id or "main"),
+        )
+
     def handle(self, event: SSEEvent) -> None:
+        actor = self._actor(event)
         if event.type == SSEEventType.RUN_COMPLETED:
             # Runtime and database leases have different lifetimes. A terminal
             # event releases only its own still-active database lease; a delayed
@@ -39,7 +54,7 @@ class TaskEventProjection:
                 SSEEventType.REVIEW_DECIDED,
                 SSEEventType.ERROR,
             }
-            and event.data.get("actor_kind") == "teammate"
+            and ActorKind.is_teammate(actor.kind)
         ):
             self._teammates.handle(event)
             return
@@ -55,11 +70,10 @@ class TaskEventProjection:
         }
         if event.type not in mapping:
             return
-        actor = event.data.get("actor", {})
         source = EventInput(
             research_task_id=event.session_id,
-            actor_kind=actor.get("kind", "main_assistant"),
-            actor_id=actor.get("id", event.data.get("tool_name", "main")),
+            actor_kind=actor.kind,
+            actor_id=actor.id,
             type=mapping[event.type],
             correlation_id=event.data.get("correlation_id", event.data.get("run_id", event.id)),
             causal_id=event.data.get("causal_id", event.data.get("run_id")),

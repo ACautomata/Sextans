@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from fastmcp.server.dependencies import get_access_token
+from sextans_contracts import MCPErrorCode
 
 
 class CollaborationBoardTools:
@@ -31,9 +32,7 @@ class CollaborationBoardTools:
                 response = await self._gateway.request(task_id, path, token, payload)
         except Exception:
             return self._errors._error(
-                __import__(
-                    "sextans_contracts", fromlist=["MCPErrorCode"]
-                ).MCPErrorCode.UPSTREAM_UNAVAILABLE,
+                MCPErrorCode.UPSTREAM_UNAVAILABLE,
                 "协作控制面暂不可用",
                 retryable=True,
             )

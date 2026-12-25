@@ -46,7 +46,8 @@ class ValidateFormulation:
             .report
         )
         validation = FormulationValidation(
-            tuple(ValidationFinding.model_validate(finding) for finding in report.findings)
+            tuple(ValidationFinding.model_validate(finding) for finding in report.findings),
+            indeterminate=report.status == "indeterminate",
         )
         candidate = FormulationCandidate(
             name=request.name or DEFAULT_CANDIDATE_NAME,
@@ -57,7 +58,7 @@ class ValidateFormulation:
         # Standalone validation is evidence only; only the idempotent atomic
         # publication use case may create an authoritative candidate card.
         return ValidateFormulationOutput(
-            passed=validation.passed,
+            passed=report.passed,
             report=validation.to_report(),
             validation=report,
             artifact_card=None,

@@ -15,7 +15,7 @@ from memory.adapter.db.index import PostgresMemoryIndexRepository, PostgresRawRe
 from memory.adapter.db.postgres import PostgresHotNoteRepository, PostgresTaskAccessRepository
 from memory.adapter.http.raw_archive import ControlPlaneRawReader
 from memory.adapter.sql.postgres import PostgresMemoryQuery
-from memory.application.hot_note.repository import RepositoryHandle
+from memory.application.hotnote.repository import RepositoryHandle
 from memory.application.index.access import MemoryAuthorization
 from memory.application.index.query import QueryMemoryIndex
 from memory.application.index.raw import ReadIndexedRawRecord

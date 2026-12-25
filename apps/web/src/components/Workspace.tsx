@@ -56,6 +56,32 @@ function newIdempotencyKey(): string {
   return `idem-${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
 
+function stableConfirmationValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(stableConfirmationValue);
+  if (value && typeof value === "object") {
+    return Object.fromEntries(
+      Object.entries(value as Record<string, unknown>)
+        .sort(([left], [right]) => left.localeCompare(right))
+        .map(([key, item]) => [key, stableConfirmationValue(item)]),
+    );
+  }
+  return value;
+}
+
+function confirmationKeyFingerprint(
+  sessionId: string,
+  interruptId: string,
+  action: InterruptAction,
+  resolution?: ConfirmationResolution,
+): string {
+  return JSON.stringify({
+    sessionId,
+    interruptId,
+    action,
+    resolution: stableConfirmationValue(resolution ?? null),
+  });
+}
+
 export function Workspace({
   api,
   user,
@@ -101,7 +127,7 @@ export function Workspace({
   const sourceRef = useRef<EventSource | null>(null);
   const selectionSeqRef = useRef(0);
   const reviewModeRevisionRef = useRef<Record<string, number>>({});
-  const interruptKeyRef = useRef<{ interruptId: string; key: string } | null>(null);
+  const interruptKeyRef = useRef<{ fingerprint: string; key: string } | null>(null);
 
   const activeSession = sessions.find((session) => session.id === activeId) ?? null;
   const writeAccess = sessionWriteAccess(activeSession, user);
@@ -461,12 +487,16 @@ export function Workspace({
   async function resolveInterrupt(action: InterruptAction, resolution?: ConfirmationResolution) {
     const pending = stream.pendingInterrupt;
     if (!activeId || !pending || resolving || readOnly) return;
+    const fingerprint = confirmationKeyFingerprint(
+      activeId,
+      pending.interruptId,
+      action,
+      resolution,
+    );
     const cached = interruptKeyRef.current;
     const idempotencyKey =
-      cached && cached.interruptId === pending.interruptId
-        ? cached.key
-        : newIdempotencyKey();
-    interruptKeyRef.current = { interruptId: pending.interruptId, key: idempotencyKey };
+      cached && cached.fingerprint === fingerprint ? cached.key : newIdempotencyKey();
+    interruptKeyRef.current = { fingerprint, key: idempotencyKey };
     setResolving(true);
     setError(null);
     try {
@@ -476,15 +506,53 @@ export function Workspace({
         { action, ...resolution },
         idempotencyKey,
       );
+      interruptKeyRef.current = null;
       setStream((current) => ({ ...current, pendingInterrupt: null }));
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
-        setError("该确认已处理或已失效");
-        setStream((current) => ({
-          ...current,
-          pendingInterrupt: null,
-          runState: current.runState === "interrupted" ? "idle" : current.runState,
-        }));
+        const seqAtStart = selectionSeqRef.current;
+        const hasPendingEndpoint = typeof api.listPendingConfirmations === "function";
+        try {
+          const [latest, pendingConfirmations] = await Promise.all([
+            api.getSession(activeId),
+            hasPendingEndpoint
+              ? api.listPendingConfirmations(activeId).catch(
+                  () => null as PendingConfirmation[] | null,
+                )
+              : Promise.resolve(null as PendingConfirmation[] | null),
+          ]);
+          if (seqAtStart !== selectionSeqRef.current) return;
+          setSessions((current) =>
+            current.map((item) => (item.id === latest.id ? latest : item)),
+          );
+          const waitingOperationIds = (latest.waiting_for ?? []).flatMap((item) =>
+            typeof item.operation_id === "string" ? [item.operation_id] : [],
+          );
+          setStream((current) => {
+            const next: StreamState = {
+              ...current,
+              runState: latest.run_state ?? "idle",
+              waitingOperationIds,
+            };
+            if (pendingConfirmations !== null) {
+              return mergePendingConfirmations(next, pendingConfirmations);
+            }
+            return {
+              ...next,
+              pendingInterrupt: null,
+              pendingInterrupts: [],
+              runState:
+                !hasPendingEndpoint && next.runState === "interrupted"
+                  ? "idle"
+                  : next.runState,
+            };
+          });
+          interruptKeyRef.current = null;
+          setError("该确认已处理或已失效");
+        } catch {
+          if (seqAtStart !== selectionSeqRef.current) return;
+          setError("确认状态同步失败，请刷新后重试");
+        }
       } else {
         setError(fallbackErrorMessage(err, "提交确认失败，请重试"));
       }

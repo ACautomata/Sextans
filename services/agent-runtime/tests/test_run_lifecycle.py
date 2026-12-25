@@ -68,9 +68,24 @@ async def test_normal_run_emits_idle_status_and_completed_message() -> None:
     await orchestrator.run(request, "run-1")
 
     statuses = writer.of_type(SSEEventType.SESSION_STATUS)
+    actor = {
+        "actor_kind": "main_assistant",
+        "actor_id": "main",
+        "actor": {"kind": "main_assistant", "id": "main"},
+    }
     assert statuses == [
-        {"tenant_id": str(request.tenant_id), "run_id": "run-1", "status": RunState.RUNNING.value},
-        {"tenant_id": str(request.tenant_id), "run_id": "run-1", "status": RunState.IDLE.value},
+        {
+            "tenant_id": str(request.tenant_id),
+            "run_id": "run-1",
+            "status": RunState.RUNNING.value,
+            **actor,
+        },
+        {
+            "tenant_id": str(request.tenant_id),
+            "run_id": "run-1",
+            "status": RunState.IDLE.value,
+            **actor,
+        },
     ]
     completed = writer.of_type(SSEEventType.MESSAGE_COMPLETED)[0]
     assert completed["status"] == MessageStatus.COMPLETED.value
@@ -261,7 +276,7 @@ async def test_tool_exception_hides_raw_error_and_logs_full_exception(caplog) ->
     ).compile()
     request = make_request()
 
-    with caplog.at_level(logging.ERROR, logger="runtime_app.graph"):
+    with caplog.at_level(logging.ERROR, logger="runtime_app.execution.tool_calls"):
         await RunOrchestrator(graph, writer).run(request, "run-1")
 
     completed_tool = writer.of_type(SSEEventType.TOOL_CALL_COMPLETED)[0]
@@ -283,7 +298,7 @@ async def test_tool_exception_hides_raw_error_and_logs_full_exception(caplog) ->
     failures = [
         record
         for record in caplog.records
-        if record.name == "runtime_app.graph" and record.exc_info is not None
+        if record.name == "runtime_app.execution.tool_calls" and record.exc_info is not None
     ]
     assert len(failures) == 1
     failure = failures[0]

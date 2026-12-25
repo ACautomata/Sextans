@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
@@ -7,7 +8,7 @@ from uuid import UUID
 from sqlglot import exp, parse
 from sqlglot.errors import ParseError
 
-from memory.application.hot_note.model import ActorIdentity
+from memory.application.hotnote.model import ActorIdentity
 
 
 class SqlRejected(ValueError):
@@ -21,20 +22,18 @@ class CompiledSelect:
 
 
 class PostgresSelectPolicy:
-    """Structural PostgreSQL SELECT allowlist and fixed-scope view rewriter."""
+    """Structural PostgreSQL SELECT allowlist and fixed-scope view rewriter.
 
-    _NODES = (
-        exp.Select,
-        exp.Column,
-        exp.Identifier,
-        exp.Table,
-        exp.From,
-        exp.Where,
-        exp.Limit,
-        exp.Literal,
-        exp.EQ,
-    )
-    _COLUMNS = {
+    The policy accepts read-only metadata queries over the task-scoped
+    ``memory_index`` view: explicit column projections, boolean predicates over
+    exposed columns (equality, ordering comparisons, LIKE/ILIKE, IN, BETWEEN,
+    NULL checks and JSONB tag/reference containment), ordering and a bounded
+    LIMIT. Scope is never supplied by query parameters: the view derives tenant,
+    task, actor and role from the transaction-local settings injected by
+    :class:`PostgresMemoryQuery` and a read-only database role.
+    """
+
+    _METADATA_COLUMNS = (
         "index_id",
         "version",
         "reason",
@@ -45,7 +44,37 @@ class PostgresSelectPolicy:
         "actor_id",
         "created_at",
         "provenance",
-    }
+    )
+    _PREDICATE_COLUMNS = frozenset(_METADATA_COLUMNS) | {"record_id"}
+    _ORDER_COLUMNS = frozenset(_METADATA_COLUMNS) | {"record_id"}
+    _TEXT_COLUMNS = frozenset({"reason", "summary", "actor_id", "content_sha256", "provenance"})
+    _UUID_COLUMNS = frozenset({"index_id", "record_id"})
+    _TIME_COLUMNS = frozenset({"created_at"})
+    _INTEGER_COLUMNS = frozenset({"version"})
+    _JSON_COLUMNS = frozenset({"tags", "record_refs"})
+    _QUERY_KEYS = frozenset(
+        {
+            "kind",
+            "hint",
+            "distinct",
+            "expressions",
+            "limit",
+            "operation_modifiers",
+            "from_",
+            "where",
+            "order",
+        }
+    )
+    _REJECTED_QUERY_VALUES = (
+        "kind",
+        "hint",
+        "distinct",
+        "operation_modifiers",
+    )
+    _COMPARISONS = (exp.EQ, exp.NEQ, exp.GT, exp.GTE, exp.LT, exp.LTE)
+    _MAX_IN_LITERALS = 50
+    _MAX_LITERAL_CHARS = 4096
+    _MAX_JSON_CHARS = 8192
 
     def __init__(self, identity: ActorIdentity, session_id: UUID, *, row_limit: int) -> None:
         self.identity = identity
@@ -53,6 +82,8 @@ class PostgresSelectPolicy:
         self._row_limit = row_limit
 
     def compile(self, sql: str) -> CompiledSelect:
+        if "\x00" in sql:
+            raise SqlRejected("NUL bytes are not allowed")
         if sql.count(";") > (1 if sql.rstrip().endswith(";") else 0):
             raise SqlRejected("multiple SQL statements are not allowed")
         try:
@@ -73,75 +104,213 @@ class PostgresSelectPolicy:
         )
 
     def _validate(self, query: exp.Select) -> None:
-        for key in (
-            "with_",
-            "into",
-            "locks",
-            "laterals",
-            "joins",
-            "qualify",
-            "windows",
-            "distinct",
-            "kind",
-            "group",
-            "having",
-            "order",
-            "offset",
-            "sample",
-            "pivots",
-        ):
+        for key, value in query.args.items():
+            if value is None:
+                continue
+            if key not in self._QUERY_KEYS:
+                raise SqlRejected(f"SELECT {key} is not allowed")
+        for key in self._REJECTED_QUERY_VALUES:
             if query.args.get(key):
                 raise SqlRejected(f"SELECT {key} is not allowed")
+        self._reject_comments(query)
         source = query.args.get("from_")
-        if source is None or not isinstance(source.this, exp.Table):
+        if not isinstance(source, exp.From) or not isinstance(source.this, exp.Table):
             raise SqlRejected("one memory_index view is required")
         table = source.this
-        if table.name != "memory_index" or table.db or table.catalog:
+        if table.name != "memory_index" or table.db or table.catalog or table.alias:
             raise SqlRejected("only the unqualified memory_index view is allowed")
+        if not query.expressions:
+            raise SqlRejected("an explicit projection is required")
+        for projection in query.expressions:
+            if not isinstance(projection, exp.Column):
+                raise SqlRejected("only explicit metadata columns may be returned")
+            self._validate_column(projection, self._METADATA_COLUMNS)
+        where = query.args.get("where")
+        if where is not None:
+            if not isinstance(where, exp.Where):
+                raise SqlRejected("invalid WHERE clause")
+            self._validate_predicate(where.this, budget=[self._MAX_IN_LITERALS])
+        order = query.args.get("order")
+        if order is not None:
+            self._validate_order(order)
+
+    def _reject_comments(self, query: exp.Select) -> None:
         for node in query.walk():
-            if not isinstance(node, self._NODES):
-                raise SqlRejected(f"SQL construct {type(node).__name__} is not allowed")
             if node.comments or node.args.get("_comments"):
                 raise SqlRejected("SQL comments are not allowed")
-            if isinstance(node, exp.Column) and (
-                node.table
-                or node.db
-                or node.catalog
-                or node.name not in self._COLUMNS | {"record_id"}
+
+    def _validate_column(
+        self, column: exp.Column, allowed: frozenset[str] | tuple[str, ...]
+    ) -> str:
+        if not isinstance(column, exp.Column):
+            raise SqlRejected("only exposed columns may be referenced")
+        if column.table or column.db or column.catalog:
+            raise SqlRejected("qualified columns are not allowed")
+        name = column.name
+        if name not in allowed:
+            raise SqlRejected(f"column {name!r} is not exposed by memory_index")
+        return name
+
+    def _predicate_column(self, node: exp.Expression) -> str:
+        return self._validate_column(node, self._PREDICATE_COLUMNS)
+
+    def _literal(
+        self, node: exp.Expression, *, casts: frozenset[str] = frozenset()
+    ) -> exp.Literal:
+        if isinstance(node, exp.Cast):
+            target = node.args.get("to")
+            if (
+                not isinstance(target, exp.DataType)
+                or not isinstance(target.this, exp.DataType.Type)
+                or target.this.name not in casts
+                or not isinstance(node.this, exp.Literal)
             ):
-                raise SqlRejected("column is not exposed by memory_index")
-            if isinstance(node, exp.Table) and node is not table:
-                raise SqlRejected("additional tables are not allowed")
-        for projection in query.expressions:
-            if projection.is_star or projection.name not in self._COLUMNS:
-                raise SqlRejected("only explicit metadata columns may be returned")
+                raise SqlRejected("only validated literal casts are allowed")
+            node = node.this
+        if not isinstance(node, exp.Literal):
+            raise SqlRejected("comparisons require literal values")
+        return node
 
-    def _require_bounded_lookup(self, query: exp.Select) -> None:
-        where = query.args.get("where")
-        predicate = where.this if where else None
-        while isinstance(predicate, exp.Paren):
-            predicate = predicate.this
-        if not isinstance(predicate, exp.EQ) or not isinstance(predicate.this, exp.Column):
-            raise SqlRejected("WHERE index_id = '<uuid>' or record_id = '<uuid>' is required")
-        if predicate.this.name not in ("index_id", "record_id") or not isinstance(
-            predicate.expression, exp.Literal
-        ):
-            raise SqlRejected("record lookup must use a literal UUID")
+    def _string(
+        self, node: exp.Expression, *, casts: frozenset[str] = frozenset()
+    ) -> str:
+        literal = self._literal(node, casts=casts)
+        if not literal.is_string:
+            raise SqlRejected("a string literal is required")
+        value = str(literal.this)
+        if not value or len(value) > self._MAX_LITERAL_CHARS:
+            raise SqlRejected("string literal is empty or too long")
+        return value
+
+    def _uuid(self, node: exp.Expression) -> None:
+        value = self._string(node, casts=frozenset({"UUID"}))
         try:
-            from uuid import UUID
-
-            UUID(predicate.expression.this)
+            UUID(value)
         except ValueError as exc:
-            raise SqlRejected("record lookup must be a UUID") from exc
+            raise SqlRejected("UUID literals are required for identifiers") from exc
+
+    def _integer(self, node: exp.Expression) -> None:
+        literal = self._literal(node)
+        if literal.is_string or not str(literal.this).isdigit():
+            raise SqlRejected("a non-negative integer literal is required")
+
+    def _time(self, node: exp.Expression) -> None:
+        self._string(node, casts=frozenset({"TIMESTAMPTZ", "TIMESTAMP", "DATE"}))
+
+    def _json_array(self, node: exp.Expression) -> None:
+        value = self._string(node, casts=frozenset({"JSONB"}))
+        if len(value) > self._MAX_JSON_CHARS:
+            raise SqlRejected("JSON literal is too large")
+        try:
+            decoded = json.loads(value)
+        except ValueError as exc:
+            raise SqlRejected("invalid JSON literal") from exc
+        if not isinstance(decoded, list):
+            raise SqlRejected("JSON filters must be array literals")
+
+    def _validate_scalar_literal(self, column: str, node: exp.Expression) -> None:
+        if column in self._UUID_COLUMNS:
+            self._uuid(node)
+        elif column in self._INTEGER_COLUMNS:
+            self._integer(node)
+        elif column in self._TIME_COLUMNS:
+            self._time(node)
+        elif column in self._TEXT_COLUMNS:
+            self._string(node, casts=frozenset({"TEXT"}))
+        else:
+            raise SqlRejected(f"column {column!r} does not support scalar comparisons")
+
+    def _validate_predicate(self, node: exp.Expression, *, budget: list[int]) -> None:
+        while isinstance(node, exp.Paren):
+            node = node.this
+        if isinstance(node, (exp.And, exp.Or)):
+            self._validate_predicate(node.this, budget=budget)
+            self._validate_predicate(node.expression, budget=budget)
+            return
+        if isinstance(node, exp.Not):
+            self._validate_predicate(node.this, budget=budget)
+            return
+        if isinstance(node, exp.Escape):
+            raise SqlRejected("LIKE ESCAPE is not allowed")
+        if isinstance(node, exp.Is):
+            self._predicate_column(node.this)
+            if not isinstance(node.expression, exp.Null):
+                raise SqlRejected("IS predicates only support NULL")
+            return
+        if isinstance(node, self._COMPARISONS):
+            column = self._predicate_column(node.this)
+            self._validate_scalar_literal(column, node.expression)
+            return
+        if isinstance(node, (exp.Like, exp.ILike)):
+            column = self._predicate_column(node.this)
+            if column not in self._TEXT_COLUMNS:
+                raise SqlRejected("LIKE predicates require a text column")
+            self._string(node.expression, casts=frozenset({"TEXT"}))
+            return
+        if isinstance(node, exp.In):
+            self._validate_in(node, budget=budget)
+            return
+        if isinstance(node, exp.Between):
+            column = self._predicate_column(node.this)
+            self._validate_scalar_literal(column, node.args.get("low"))
+            self._validate_scalar_literal(column, node.args.get("high"))
+            return
+        if isinstance(node, exp.ArrayContainsAll):
+            self._validate_json_containment(node)
+            return
+        if isinstance(node, exp.JSONBContains):
+            column = self._predicate_column(node.this)
+            if column != "tags":
+                raise SqlRejected("JSON key predicates require the tags column")
+            self._string(node.expression)
+            return
+        raise SqlRejected(f"SQL predicate {type(node).__name__} is not allowed")
+
+    def _validate_in(self, node: exp.In, *, budget: list[int]) -> None:
+        if node.args.get("query") is not None:
+            raise SqlRejected("subqueries are not allowed")
+        column = self._predicate_column(node.this)
+        values = node.expressions
+        if not values or len(values) > budget[0]:
+            raise SqlRejected("IN lists must be non-empty and bounded")
+        budget[0] -= len(values)
+        for value in values:
+            self._validate_scalar_literal(column, value)
+
+    def _validate_json_containment(self, node: exp.ArrayContainsAll) -> None:
+        column = self._predicate_column(node.this)
+        if column not in self._JSON_COLUMNS:
+            raise SqlRejected("JSON containment requires tags or record_refs")
+        self._json_array(node.expression)
+
+    def _validate_order(self, order: exp.Order) -> None:
+        for key, value in order.args.items():
+            if key != "expressions" and value:
+                raise SqlRejected(f"ORDER BY {key} is not allowed")
+        if not order.expressions or len(order.expressions) > 4:
+            raise SqlRejected("ORDER BY must list between one and four columns")
+        for entry in order.expressions:
+            if not isinstance(entry, exp.Ordered):
+                raise SqlRejected("ORDER BY entries must be columns")
+            self._validate_column(entry.this, self._ORDER_COLUMNS)
+            for key, value in entry.args.items():
+                if key not in ("this", "desc", "nulls_first", "with_fill"):
+                    raise SqlRejected(f"ORDER BY {key} is not allowed")
+                if key == "with_fill" and value:
+                    raise SqlRejected("ORDER BY WITH FILL is not allowed")
 
     def _bound_limit(self, query: exp.Select) -> None:
-        self._require_bounded_lookup(query)
         limit = query.args.get("limit")
         if limit is None:
             query.set("limit", exp.Limit(expression=exp.Literal.number(self._row_limit)))
             return
+        if not isinstance(limit, exp.Limit):
+            raise SqlRejected("LIMIT must be an integer literal")
+        for key, value in limit.args.items():
+            if key != "expression" and value:
+                raise SqlRejected(f"LIMIT {key} is not allowed")
         value = limit.expression
-        if not isinstance(value, exp.Literal) or value.is_string or not value.this.isdigit():
+        if not isinstance(value, exp.Literal) or value.is_string or not str(value.this).isdigit():
             raise SqlRejected("LIMIT must be a non-negative integer literal")
         if int(value.this) < 1:
             raise SqlRejected("LIMIT must be positive")

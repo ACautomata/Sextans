@@ -4,10 +4,12 @@ import json
 from typing import Any
 from uuid import UUID
 
+from sextans_contracts import ActorKind
 from sextans_contracts.memory import DeclarativeMemoryEvent, MemoryIndexRevision
 
 from memory.adapter.db.postgres import PostgresHotNoteRepository
-from memory.application.hot_note.model import ActorIdentity
+from memory.application.hotnote.model import ActorIdentity
+from memory.application.index.access import MemoryAuthorization
 from memory.application.index.model import (
     MemoryIndexConflict,
     MemoryIndexForbidden,
@@ -144,6 +146,13 @@ class PostgresMemoryIndexRepository:
             raw = RawRecordReference(
                 **{key: row[key] for key in RawRecordReference.__dataclass_fields__}
             )
+            teammate_id = None
+            raw_teammate_id = ActorKind.teammate_id_from_actor_id(revision.actor_id)
+            if ActorKind.is_teammate(revision.actor_kind) and raw_teammate_id is not None:
+                try:
+                    teammate_id = UUID(raw_teammate_id)
+                except ValueError:
+                    teammate_id = None
             identity = ActorIdentity(
                 tenant_id=revision.tenant_id,
                 user_id=revision.user_id,
@@ -151,8 +160,16 @@ class PostgresMemoryIndexRepository:
                 role=actor_role,
                 actor_kind=revision.actor_kind,
                 actor_id=revision.actor_id,
+                teammate_id=teammate_id,
             )
-            raw.authorize(identity, revision.session_id, owner_id)
+            raw.authorize(
+                MemoryAuthorization(),
+                identity,
+                tenant_id=revision.tenant_id,
+                session_id=revision.session_id,
+                owner_id=owner_id,
+                write=True,
+            )
             if (raw.kind, raw.sequence, raw.sha256, raw.role) != (
                 reference.kind,
                 reference.sequence,

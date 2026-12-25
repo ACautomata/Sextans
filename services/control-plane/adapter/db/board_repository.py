@@ -13,7 +13,12 @@ from application.events.model import EventInput
 from application.events.use_case import ReceiveEvent
 from django.db import transaction
 from sextans_common import Uuid7
-from sextans_contracts import CreateTeamTaskInput, TeamTaskView, UpdateTeamTaskInput
+from sextans_contracts import (
+    ActorKind,
+    CreateTeamTaskInput,
+    TeamTaskView,
+    UpdateTeamTaskInput,
+)
 
 from adapter.db.archive.models import RawArchiveRecord
 from adapter.db.event_repository import DjangoEventRepository
@@ -155,16 +160,21 @@ class DjangoTeamBoardRepository:
                 created_at=datetime.fromisoformat(view.created_at),
                 updated_at=datetime.fromisoformat(view.updated_at),
             )
-            self._event(row, "team.task.created", request.tool_call_id)
+            self._event(row, "team.task.created", request.tool_call_id, actor)
             if row.status == "ready":
-                self._wake(row, request.tool_call_id)
+                self._wake(row, request.tool_call_id, actor)
             return TeamTask(self._view(row))
 
     def dispatching(self, row: TeamTaskRow, request_id: str) -> None:
         locked = TeamTaskRow.objects.using("session").select_for_update().get(id=row.id)
         started = TeamTask(self._view(locked)).start()
         self._save(locked, started)
-        self._event(locked, "team.task.executing", request_id)
+        actor = (
+            CollaborationActor(kind=ActorKind.MAIN_ASSISTANT, id="main")
+            if locked.assignee_actor_id == "main"
+            else CollaborationActor(kind=ActorKind.TEAMMATE, id=locked.assignee_actor_id)
+        )
+        self._event(locked, "team.task.executing", request_id, actor)
 
     def update(self, scope, actor: CollaborationActor, task_id: UUID, request: UpdateTeamTaskInput):
         with transaction.atomic(using="session"):
@@ -187,14 +197,14 @@ class DjangoTeamBoardRepository:
             if request.assignee_actor_id is not None:
                 self._assignee(task, row.assignee_actor_id)
                 if row.status != "blocked":
-                    self._release(row, request.tool_call_id, force=True)
-            self._event(row, "team.task.updated", request.tool_call_id)
+                    self._release(row, request.tool_call_id, force=True, actor=actor)
+            self._event(row, "team.task.updated", request.tool_call_id, actor)
             if row.status in {"failed", "cancelled"}:
-                self._block_dependents(row, request.tool_call_id)
+                self._block_dependents(row, request.tool_call_id, actor)
             if row.status == "completed":
-                self._release_dependents(row, request.tool_call_id)
+                self._release_dependents(row, request.tool_call_id, actor)
             if row.status in {"completed", "failed", "cancelled", "blocked"}:
-                self._completion(row, request.tool_call_id)
+                self._completion(row, request.tool_call_id, actor)
             return TeamTask(self._view(row))
 
     @staticmethod
@@ -220,7 +230,7 @@ class DjangoTeamBoardRepository:
             ],
         )
 
-    def _release_dependents(self, row, tool_call_id: str) -> None:
+    def _release_dependents(self, row, tool_call_id: str, actor) -> None:
         dependents = (
             TeamTaskRow.objects.using("session")
             .select_for_update()
@@ -231,9 +241,9 @@ class DjangoTeamBoardRepository:
             )
         )
         for dependent in dependents:
-            self._release(dependent, tool_call_id)
+            self._release(dependent, tool_call_id, actor=actor)
 
-    def _release(self, row, tool_call_id: str, force: bool = False) -> None:
+    def _release(self, row, tool_call_id: str, *, actor, force: bool = False) -> None:
         dependencies = TeamTaskRow.objects.using("session").filter(id__in=row.dependencies)
         view = self._view(row)
         if (
@@ -249,10 +259,10 @@ class DjangoTeamBoardRepository:
         if released.view.status == row.status:
             return
         self._save(row, released)
-        self._wake(row, tool_call_id)
-        self._event(row, "team.task.ready", tool_call_id)
+        self._wake(row, tool_call_id, actor)
+        self._event(row, "team.task.ready", tool_call_id, actor)
 
-    def _block_dependents(self, row, tool_call_id: str) -> None:
+    def _block_dependents(self, row, tool_call_id: str, actor) -> None:
         dependents = (
             TeamTaskRow.objects.using("session")
             .select_for_update()
@@ -265,15 +275,15 @@ class DjangoTeamBoardRepository:
         for dependent in dependents:
             blocked = TeamTask(self._view(dependent)).block_dependents()
             self._save(dependent, blocked)
-            self._event(dependent, "team.task.updated", tool_call_id)
-            self._completion(dependent, tool_call_id)
+            self._event(dependent, "team.task.updated", tool_call_id, actor)
+            self._completion(dependent, tool_call_id, actor)
 
-    def _completion(self, row, tool_call_id: str) -> None:
-        self._event(row, f"team.task.{row.status}", tool_call_id, wake=True)
+    def _completion(self, row, tool_call_id: str, actor) -> None:
+        self._event(row, f"team.task.{row.status}", tool_call_id, actor, wake=True)
 
-    def _wake(self, row, tool_call_id: str) -> None:
+    def _wake(self, row, tool_call_id: str, actor) -> None:
         if row.assignee_actor_id == "main":
-            self._event(row, "team.task.ready", tool_call_id, wake=True)
+            self._event(row, "team.task.ready", tool_call_id, actor, wake=True)
         else:
             self._notify_teammate(row, tool_call_id)
 
@@ -308,7 +318,9 @@ class DjangoTeamBoardRepository:
         )
 
     @staticmethod
-    def _event(row, event_type: str, tool_call_id: str, wake: bool = False) -> None:
+    def _event(
+        row, event_type: str, tool_call_id: str, actor: CollaborationActor, wake: bool = False
+    ) -> None:
         view = DjangoTeamBoardRepository._view(row)
         payload = {
             "task": view.model_dump(mode="json"),
@@ -321,10 +333,8 @@ class DjangoTeamBoardRepository:
         received = ReceiveEvent(DjangoEventRepository()).execute(
             EventInput(
                 research_task_id=row.research_task_id,
-                actor_kind="teammate"
-                if row.creator_actor_id.startswith("teammate:")
-                else "main_assistant",
-                actor_id=row.creator_actor_id,
+                actor_kind=actor.kind,
+                actor_id=actor.id,
                 type=event_type,
                 correlation_id=str(row.id),
                 causal_id=tool_call_id or None,

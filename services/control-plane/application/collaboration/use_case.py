@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from uuid import UUID
 
-from sextans_contracts import CreateTeammateInput
+from sextans_contracts import ActorKind, CreateTeammateInput
 
 from application.collaboration.model import (
     CollaborationForbidden,
@@ -25,7 +25,7 @@ class CreateTeammate:
         actor_kind: str,
         allowed_tools: tuple[str, ...] | None = None,
     ) -> Teammate:
-        if actor_kind != "main_assistant" or scope.role not in {"admin", "member"}:
+        if not ActorKind.is_main_assistant(actor_kind) or scope.role not in {"admin", "member"}:
             raise CollaborationForbidden("only the main assistant with write access may create")
         if len(request.context_refs) > request.budget.max_context_refs:
             raise CollaborationForbidden("context reference budget exceeded")

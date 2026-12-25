@@ -21,6 +21,7 @@ from application.session.model import (
     SessionNotFound,
     SessionNotWritable,
 )
+from application.session.repository import ANY_ACTIVE_RUN
 from application.session.use_case import (
     CreateSession,
     GetSession,
@@ -135,11 +136,22 @@ class InMemorySessions:
         return updated
 
     def set_active_run(
-        self, tenant_id: UUID, session_id: UUID, run_id: str, now: datetime
-    ) -> Session:
+        self,
+        tenant_id: UUID,
+        session_id: UUID,
+        run_id: str,
+        now: datetime,
+        *,
+        expected_active_run_id: str | None | object = ANY_ACTIVE_RUN,
+    ) -> Session | None:
         session = self.sessions[session_id]
         if session.run_state != "running":
-            return session
+            return None if expected_active_run_id is not ANY_ACTIVE_RUN else session
+        if (
+            expected_active_run_id is not ANY_ACTIVE_RUN
+            and session.active_run_id != expected_active_run_id
+        ):
+            return None
         updated = Session(
             **{
                 **session.__dict__,
@@ -151,8 +163,19 @@ class InMemorySessions:
         self.sessions[session_id] = updated
         return updated
 
-    def release_run(self, tenant_id: UUID, session_id: UUID, now: datetime) -> Session:
+    def release_run(
+        self,
+        tenant_id: UUID,
+        session_id: UUID,
+        now: datetime,
+        *,
+        run_id: str | None = None,
+    ) -> Session | None:
         session = self.sessions[session_id]
+        if run_id is not None and (
+            session.active_run_id != run_id or session.run_state != "running"
+        ):
+            return None
         updated = Session(
             **{
                 **session.__dict__,
@@ -172,9 +195,22 @@ class InMemorySessions:
         run_state: str,
         now: datetime,
         run_id: str | None = None,
+        *,
+        expected_active_run_id: str | None | object = ANY_ACTIVE_RUN,
+        expected_states: tuple[str, ...] | None = None,
+        expected_claimed_at: datetime | None = None,
     ) -> Session | None:
         session = self.sessions.get(session_id)
         if session is None:
+            return None
+        if (
+            expected_active_run_id is not ANY_ACTIVE_RUN
+            and session.active_run_id != expected_active_run_id
+        ):
+            return None
+        if expected_states and session.run_state not in expected_states:
+            return None
+        if expected_claimed_at is not None and session.run_claimed_at != expected_claimed_at:
             return None
         if run_state == "idle":
             active = None
