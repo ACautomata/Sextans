@@ -541,3 +541,70 @@ def test_internal_memory_raw_read_binds_teammate_actor_not_only_owner_user(setti
     ):
         denied = client.get(path, HTTP_AUTHORIZATION=f"Bearer {token(**claims)}")
         assert denied.status_code == 403
+
+
+@pytest.mark.django_db(databases=["default", "session"], transaction=True)
+def test_archive_status_distinguishes_historical_limited_from_object_incomplete(
+    archive_store,
+) -> None:
+    from adapter.db.archive.models import RawArchiveRecord
+    from adapter.db.archive.repository import DjangoRawArchiveRepository
+    from application.archive.model import RawArchiveDraft
+
+    tenant = create_tenant()
+    member = create_user("member", tenant)
+    session = create_session_row(member)
+    repository = DjangoRawArchiveRepository()
+    repository.append(
+        RawArchiveDraft.historical(
+            tenant_id=tenant.id,
+            user_id=member.id,
+            session_id=session.id,
+            run_id="run-history",
+            kind="historical.message",
+            payload={"content": "仅现存字节"},
+            now=datetime.now(UTC),
+        )
+    )
+    historical_status = repository.status(tenant.id, session.id)
+    assert historical_status.historical_limited is True
+    assert historical_status.limited_count == 1
+    assert historical_status.object_incomplete is False
+    assert historical_status.raw_missing is True
+
+    client = Client()
+    login_client(client, member)
+    listed = client.get(f"/api/sessions/{session.id}/raw-records").json()["status"]
+    assert listed["historical_limited"] is True
+    assert listed["object_incomplete"] is False
+    assert listed["limited_count"] == 1
+    assert listed["pending_count"] == 0
+
+    # A staged-but-uncompleted object is an object-incompleteness problem, not
+    # evidence that historical records were limited.
+    fresh = create_session_row(member)
+    RawArchiveRecord.objects.using("session").create(
+        id=uuid4(),
+        tenant_id=tenant.id,
+        user_id=member.id,
+        session_id=fresh.id,
+        run_id="run-pending",
+        sequence=2,
+        actor_kind="main_assistant",
+        actor_id="main",
+        role="member",
+        kind="tool.result",
+        object_key="raw/pending.json",
+        staging_key="raw-staging/pending.json",
+        sha256="a" * 64,
+        byte_length=1,
+        source="raw_runtime",
+        complete=False,
+        integrity="pending",
+        staged_at=datetime.now(UTC),
+        created_at=datetime.now(UTC),
+    )
+    pending_status = repository.status(tenant.id, fresh.id)
+    assert pending_status.object_incomplete is True
+    assert pending_status.pending_count == 1
+    assert pending_status.historical_limited is False

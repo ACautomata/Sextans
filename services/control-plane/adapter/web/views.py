@@ -56,6 +56,7 @@ from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import extend_schema
 from rest_framework import status
 from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.renderers import JSONRenderer
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from sextans_common import InternalToken
@@ -84,10 +85,11 @@ from adapter.identity.oidc_client import OidcClientFactory, OidcSettings
 from adapter.runtime.client import HttpAgentRuntimeGateway
 from adapter.storage.minio import MinioArtifactStore
 from adapter.web.audit import RequestAudit
-from adapter.web.auth import CsrfEnforcer
+from adapter.web.auth import CsrfEnforcer, DomainSessionAuthentication
 from adapter.web.errors import ApiErrorResponse
 from adapter.web.health import ReadinessProbe
 from adapter.web.metrics import ControlPlaneMetrics
+from adapter.web.renderers import EventStreamRenderer
 from adapter.web.schemas import (
     ArtifactDecisionRequestSerializer,
     ArtifactEnvelopeSerializer,
@@ -115,6 +117,7 @@ from adapter.web.schemas import (
     MemoryIndexListEnvelopeSerializer,
     MessageEnvelopeSerializer,
     MessagesEnvelopeSerializer,
+    PendingConfirmationsEnvelopeSerializer,
     RawArchiveAnomaliesEnvelopeSerializer,
     RawArchiveRecordEnvelopeSerializer,
     RawArchiveRecordsEnvelopeSerializer,
@@ -166,13 +169,13 @@ class MetricsView(APIView):
 
 class AuthMeView(APIView):
     anonymous_allowed = True
-    authentication_classes = []
+    authentication_classes = [DomainSessionAuthentication]
     permission_classes = [AllowAny]
 
     @extend_schema(responses=AuthMeEnvelopeSerializer)
     def get(self, request):
         get_token(request)  # ensure csrftoken cookie is set for the SPA
-        user = getattr(request._request, "user", None)
+        user = request.user
         return Response({"user": ApiSerializer.user(user) if user is not None else None})
 
 
@@ -453,6 +456,37 @@ class SessionDetailView(APIView):
         return Response({"session": ApiSerializer.session(session)})
 
 
+class SessionPendingConfirmationsView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(responses={200: PendingConfirmationsEnvelopeSerializer})
+    def get(self, request, session_id: UUID):
+        from application.session.use_case import ListPendingConfirmations
+
+        confirmations = ListPendingConfirmations(
+            SessionAccessGuard(
+                DjangoSessionRepository(), audit=RequestAudit.recorder_of(request)
+            ),
+            DjangoConfirmationRepository(),
+        ).execute(request.user, session_id)
+        return Response(
+            {
+                "confirmations": [
+                    {
+                        "confirmation_id": str(item.id),
+                        "interrupt_id": item.interrupt_id,
+                        "run_id": item.run_id,
+                        "actor_kind": item.actor_kind,
+                        "actor_id": item.actor_id,
+                        "version": item.version,
+                        "reviews": list(item.reviews),
+                    }
+                    for item in confirmations
+                ]
+            }
+        )
+
+
 class SessionArchiveView(APIView):
     permission_classes = [IsAuthenticated]
 
@@ -712,6 +746,7 @@ class SessionStopView(APIView):
 
 class SessionEventsView(APIView):
     permission_classes = [IsAuthenticated]
+    renderer_classes = [JSONRenderer, EventStreamRenderer]
 
     @extend_schema(responses={(200, "text/event-stream"): OpenApiTypes.STR})
     def get(self, request, session_id: UUID):

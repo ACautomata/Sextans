@@ -284,3 +284,17 @@ def test_dynamic_skill_tools_can_be_delegated_without_overriding_explicit_whitel
     assert tools.available_for_delegation(
         ["molecule_screening"], ["search_compounds"], ["search_compounds"]
     ) == ["search_compounds"]
+
+
+def test_delivery_demo_team_update_wake_does_not_repeat_final_acceptance_reply() -> None:
+    from langchain_core.messages import AIMessage, HumanMessage
+    from runtime_app.demo import DemoScript
+
+    messages = [
+        AIMessage(content=""),
+        AIMessage(content="issue-124 离线部署、多协作者 board、协作记忆与原始档案验收数据已写入。"),
+        HumanMessage(content='团队任务状态更新：{"id":"board-1","status":"completed"}'),
+    ]
+    reply = DemoScript.delivery_turn(messages, 16, "session-1")
+    assert reply.content != "issue-124 离线部署、多协作者 board、协作记忆与原始档案验收数据已写入。"
+    assert "团队任务" in str(reply.content)

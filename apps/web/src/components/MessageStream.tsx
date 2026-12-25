@@ -8,11 +8,13 @@ import type {
 } from "@sextans/api-client";
 import {
   messageText,
+  type ActivityEntry,
   type ConfirmationResolution,
   type MemorySuggestion,
   type PendingInterrupt,
   type ReviewRecord,
 } from "../stream";
+import { ActivityTimeline } from "./ActivityTimeline";
 import { MemorySuggestionCard } from "./MemorySuggestionCard";
 import { ConfirmCard } from "./ConfirmCard";
 import {
@@ -48,6 +50,8 @@ export function MessageStream({
   exporting = null,
   exportError = null,
   readOnly = false,
+  activities = [],
+  teammateStreaming = {},
 }: {
   messages: Message[];
   streamingText: string | null;
@@ -67,6 +71,8 @@ export function MessageStream({
   exporting?: { artifactId: string; format: ExportFormat } | null;
   exportError?: { artifactId: string; message: string } | null;
   readOnly?: boolean;
+  activities?: ActivityEntry[];
+  teammateStreaming?: Record<string, string>;
 }) {
   const empty =
     messages.length === 0 &&
@@ -76,7 +82,9 @@ export function MessageStream({
     declarations.length === 0 &&
     pendingInterrupt === null &&
     handoffDocument === null &&
-    referencedArtifacts.length === 0;
+    referencedArtifacts.length === 0 &&
+    activities.length === 0 &&
+    Object.keys(teammateStreaming).length === 0;
   const referencedTitles = referencedArtifacts.map((artifact) => artifact.title);
   return (
     <section className="message-stream" aria-label="消息流">
@@ -179,11 +187,19 @@ export function MessageStream({
           {hasQueryRecord(review) && <QueryRecordCard review={review} />}
         </Fragment>
       ))}
+      <ActivityTimeline
+        activities={activities}
+        teammateStreaming={teammateStreaming}
+      />
+      {pendingInterrupt && (
+        <p className="operation-state" role="status">等待您确认后继续。</p>
+      )}
       {pendingInterrupt && onResolveInterrupt && (
         <ConfirmCard
           interrupt={pendingInterrupt}
           onResolve={onResolveInterrupt}
           busy={resolving}
+          readOnly={readOnly}
         />
       )}
       {streamingText !== null && (

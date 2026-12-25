@@ -165,6 +165,14 @@ class DjangoConfirmationRepository:
         )
         return self._domain(row) if row else None
 
+    def list_pending(self, session_id: UUID) -> list[PendingConfirmation]:
+        return [
+            self._domain(row)
+            for row in ReviewConfirmation.objects.using("session")
+            .filter(session_id=session_id, status="pending")
+            .order_by("created_at")
+        ]
+
     def record_requested(self, event: Any) -> None:
         data = event.data
         with transaction.atomic(using="session"):

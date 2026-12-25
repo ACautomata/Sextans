@@ -60,6 +60,7 @@ export function Composer({
       <div className="composer-box">
         <textarea
           className="composer-input"
+          aria-label="研发目标"
           value={value}
           onChange={(event) => onChange(event.target.value)}
           placeholder={placeholder}
@@ -76,14 +77,14 @@ export function Composer({
         <div className="composer-actions">
           <span className="composer-hint">{hint}</span>
           <div className="composer-buttons">
-            {running && onStop && (
+            {(running || waiting) && onStop && (
               <button
                 type="button"
                 className="btn btn-danger btn-sm stop-btn"
                 disabled={stopping}
                 onClick={onStop}
               >
-                {stopping ? "正在停止…" : "停止"}
+                {stopping ? "正在停止…" : waiting && !running ? "取消等待" : "停止"}
               </button>
             )}
             <button

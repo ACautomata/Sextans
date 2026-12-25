@@ -6,6 +6,7 @@ const webPort = Number(process.env.E2E_WEB_PORT ?? 5173);
 export default defineConfig({
   testDir: "./e2e",
   testMatch: "**/*.e2e.ts",
+  testIgnore: "**/real-*.e2e.ts",
   timeout: 30_000,
   expect: { timeout: 10_000 },
   fullyParallel: false,

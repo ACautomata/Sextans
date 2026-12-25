@@ -147,3 +147,7 @@ class RawArchiveStatus:
     raw_missing: bool
     last_sequence: int | None
     anomaly_count: int = 0
+    pending_count: int = 0
+    limited_count: int = 0
+    object_incomplete: bool = False
+    historical_limited: bool = False

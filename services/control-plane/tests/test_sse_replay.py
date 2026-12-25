@@ -158,6 +158,26 @@ def test_sse_endpoint_replays_from_last_event_id_header() -> None:
 
 
 @pytest.mark.django_db(databases=["default", "session"])
+def test_sse_endpoint_accepts_browser_event_stream_accept_header() -> None:
+    user = create_user()
+    session = create_session_row(user)
+    client = Client()
+    login_client(client, user)
+    reader = FakeEventReader()
+
+    with patch("adapter.web.views.RedisEventStreamReader", return_value=reader):
+        response = client.get(
+            f"/api/sessions/{session.id}/events",
+            HTTP_ACCEPT="text/event-stream",
+        )
+        assert response.status_code == 200
+        assert response["Content-Type"] == "text/event-stream"
+        body = read_stream(response)
+
+    assert "id: 11-0" in body
+
+
+@pytest.mark.django_db(databases=["default", "session"])
 def test_sse_endpoint_accepts_after_query_and_defaults_to_dollar() -> None:
     user = create_user()
     session = create_session_row(user)

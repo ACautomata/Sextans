@@ -372,6 +372,6 @@ class UserTeamAdjustmentView(APIView):
             ).execute(
                 scope, TeamAdjustmentInput.model_validate(request.data)
             )
-        except (CollaborationForbidden, ValidationError) as exc:
+        except (CollaborationForbidden, CollaborationConflict, ValidationError) as exc:
             return InternalCollaborationView.error(request, exc)
         return Response({"accepted": True}, status=202)
