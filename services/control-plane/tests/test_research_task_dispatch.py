@@ -1,17 +1,21 @@
 from __future__ import annotations
 
+import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
+from threading import Event, Lock
 from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
 from adapter.db.event_repository import DjangoEventRepository
 from adapter.db.repositories import DjangoSessionRepository
-from adapter.db.session.models import InboxReceipt, Message, Session, TaskEvent
+from adapter.db.session.models import InboxReceipt, Message, Session, TaskEvent, TaskEventOutbox
 from application.events.model import EventInput
 from application.events.use_case import DispatchTaskEvents, ReceiveEvent
 from application.identity.model import User
 from application.session.use_case import SendMessage, StopRun
+from django.db import connections
 from sextans_contracts import RuntimeRunRequest
 
 
@@ -699,3 +703,83 @@ def test_collaboration_creation_fact_is_acknowledged_without_starting_a_main_run
     assert receipt.status == "processed"
     assert receipt.processed_at is not None
     assert Session.objects.using("session").get(id=task_id).run_state == "idle"
+
+
+class BlockingRuntime:
+    def __init__(self) -> None:
+        self.requests: list[RuntimeRunRequest] = []
+        self._lock = Lock()
+        self.entered = Event()
+        self.release = Event()
+
+    def start_run(self, request: RuntimeRunRequest) -> str:
+        with self._lock:
+            self.requests.append(request)
+        self.entered.set()
+        assert self.release.wait(timeout=10)
+        return request.run_id or "run-missing"
+
+
+@pytest.mark.django_db(transaction=True, databases=["default", "session"])
+def test_relay_and_api_race_on_one_pending_outbox_row_delivers_once() -> None:
+    task_id, user = make_task()
+    run_id = "run-outbox-race"
+    request = RuntimeRunRequest(
+        session_id=task_id,
+        tenant_id=user.tenant_id,
+        user_id=user.id,
+        session_kind="research_task",
+        request_id="request-outbox-race",
+        run_id=run_id,
+    )
+    TaskEventOutbox.objects.using("session").create(
+        id=uuid4(),
+        tenant_id=user.tenant_id,
+        task_id=task_id,
+        event_type="main.run.requested",
+        idempotency_key=f"main-run:{run_id}",
+        payload={"run_id": run_id, "request": request.model_dump(mode="json")},
+        created_at=datetime.now(UTC),
+    )
+    runtime = BlockingRuntime()
+    events = DjangoEventRepository()
+    read_outbox = Event()
+    original_outbox_for_run = events.outbox_for_run
+
+    def observed_outbox_for_run(run_id_arg: str):
+        row = original_outbox_for_run(run_id_arg)
+        read_outbox.set()
+        return row
+
+    events.outbox_for_run = observed_outbox_for_run
+
+    def relay():
+        try:
+            return events.publish_pending(runtime)
+        finally:
+            connections.close_all()
+
+    def api():
+        try:
+            return DispatchTaskEvents(events, runtime).execute(task_id, run_id)
+        finally:
+            connections.close_all()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        relay_future = pool.submit(relay)
+        assert runtime.entered.wait(timeout=10)
+        api_future = pool.submit(api)
+        assert read_outbox.wait(timeout=10)
+        # The API dispatcher has read the still-unpublished row and now tries
+        # to deliver while the relay holds the delivery lock.
+        time.sleep(0.1)
+        runtime.release.set()
+        relayed = relay_future.result(timeout=10)
+        result = api_future.result(timeout=10)
+
+    assert relayed == 1
+    assert result.run_id == run_id
+    assert result.started is True
+    assert [item.run_id for item in runtime.requests] == [run_id]
+    row = TaskEventOutbox.objects.using("session").get(idempotency_key=f"main-run:{run_id}")
+    assert row.published_at is not None

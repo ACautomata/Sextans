@@ -9,24 +9,67 @@ from pathlib import Path
 try:
     from backup.verify_recovery import (
         ApiClient,
+        ConsumerRecoveryProbe,
         PublicRecoveryEvidence,
         RecoveryVerificationError,
     )
 except ModuleNotFoundError:  # Direct execution from deploy/backup.
-    from verify_recovery import ApiClient, PublicRecoveryEvidence, RecoveryVerificationError
+    from verify_recovery import (
+        ApiClient,
+        ConsumerRecoveryProbe,
+        PublicRecoveryEvidence,
+        RecoveryVerificationError,
+    )
 
 
 class DeliverySmoke:
     """Create acceptance data through the same authenticated public API as the UI."""
 
-    def __init__(self, client: ApiClient) -> None:
+    def __init__(self, client: ApiClient, durable: ConsumerRecoveryProbe | None = None) -> None:
         self._client = client
+        self._durable = durable
 
-    def run(self, content: str, timeout: float) -> dict:
+    def _confirm_pending(self, task_id: str, records: list[dict]) -> set[str]:
+        resolved = {
+            row["payload"]["interrupt_id"]
+            for row in records
+            if row["kind"] == "interrupt.confirmed"
+            and row.get("actor_kind") == "main_assistant"
+        }
+        confirmed = set()
+        for row in records:
+            if (
+                row["kind"] != "interrupt.requested"
+                or row.get("actor_kind") != "main_assistant"
+            ):
+                continue
+            interrupt_id = row["payload"]["interrupt_id"]
+            if interrupt_id in resolved:
+                continue
+            path = f"/api/sessions/{task_id}/interrupts/{interrupt_id}/resume"
+            payload = {"action": "confirm", "expected_version": 1}
+            # Each gate is a distinct durable decision. Reusing the first key for
+            # another gate would falsely look like a replay instead of authorization.
+            headers = {"Idempotency-Key": f"issue124-confirmation-{task_id}-{interrupt_id}"}
+            response = self._client.request("POST", path, payload, headers=headers)
+            repeated = self._client.request("POST", path, payload, headers=headers)
+            if response != repeated:
+                raise RecoveryVerificationError(
+                    f"confirmation replay returned a different receipt: {interrupt_id}"
+                )
+            confirmed.add(interrupt_id)
+        return confirmed
+
+    def run(self, content: str, timeout: float, with_confirmation: bool = False) -> dict:
         title = f"issue-124 恢复验收 {time.time_ns()}"
         created = self._client.request("POST", "/api/sessions", {"title": title})
         task_id = created["session"]["id"]
+        if with_confirmation:
+            self._client.request(
+                "PATCH", f"/api/sessions/{task_id}/review-mode", {"mode": "manual"}
+            )
         self._client.request("POST", f"/api/sessions/{task_id}/messages", {"content": content})
+        confirmed: set[str] = set()
         deadline = time.monotonic() + timeout
         latest = None
         terminal_signature = None
@@ -34,6 +77,8 @@ class DeliverySmoke:
         while time.monotonic() < deadline:
             listed = self._client.request("GET", f"/api/sessions/{task_id}/raw-records")
             records = listed["records"]
+            if with_confirmation:
+                confirmed.update(self._confirm_pending(task_id, records))
             if records:
                 latest = records[-1]
                 if (
@@ -41,6 +86,7 @@ class DeliverySmoke:
                     and latest.get("actor_kind") == "main_assistant"
                     and latest.get("payload", {}).get("status") == "completed"
                     and listed["status"]["archive"] == "complete"
+                    and bool(confirmed) == with_confirmation
                 ):
                     signature = (latest["id"], listed["status"]["archive"])
                     if signature == terminal_signature:
@@ -66,6 +112,15 @@ class DeliverySmoke:
                             ("declaration decisions", bool(evidence["declaration_decisions"])),
                             ("indexed raw", bool(evidence["indexed_raw"])),
                             (
+                                "confirmation receipt",
+                                not with_confirmation
+                                or {
+                                    item["interrupt_id"]
+                                    for item in evidence["confirmation_receipts"]
+                                }
+                                == confirmed,
+                            ),
+                            (
                                 "clean reconciliation",
                                 not evidence["reconciliation"].get("anomalies"),
                             ),
@@ -73,6 +128,14 @@ class DeliverySmoke:
                         if not ready
                     ]
                     if not missing:
+                        if with_confirmation:
+                            if self._durable is None:
+                                raise RecoveryVerificationError(
+                                    "confirmation smoke requires a durable recovery probe"
+                                )
+                            evidence["durable_identity_json"] = self._durable.capture_identity(
+                                task_id, evidence["confirmation_receipts"]
+                            )
                         return evidence
             time.sleep(2)
         raise RecoveryVerificationError(
@@ -87,12 +150,25 @@ class DeliverySmokeCommand:
         parser.add_argument("--username", default=os.environ.get("SMOKE_USERNAME", "admin"))
         parser.add_argument("--password", default=os.environ.get("SMOKE_PASSWORD", "admin1234"))
         parser.add_argument("--timeout", type=float, default=300)
+        parser.add_argument("--with-confirmation", action="store_true")
+        parser.add_argument("--compose-file", type=Path)
+        parser.add_argument("--project", default=os.environ.get("COMPOSE_PROJECT_NAME", "sextans"))
         parser.add_argument("--evidence", type=Path, required=True)
         args = parser.parse_args(argv)
         try:
-            evidence = DeliverySmoke(ApiClient(args.api_url, args.username, args.password)).run(
+            if args.with_confirmation and args.compose_file is None:
+                raise RecoveryVerificationError("--with-confirmation requires --compose-file")
+            durable = (
+                ConsumerRecoveryProbe(args.compose_file, args.project)
+                if args.compose_file
+                else None
+            )
+            evidence = DeliverySmoke(
+                ApiClient(args.api_url, args.username, args.password), durable
+            ).run(
                 "执行离线交付恢复验收，保留完整原始结果、热点记忆和协作者任务。",
                 args.timeout,
+                with_confirmation=args.with_confirmation,
             )
             args.evidence.parent.mkdir(parents=True, exist_ok=True)
             args.evidence.write_text(json.dumps(evidence, indent=2, ensure_ascii=False) + "\n")

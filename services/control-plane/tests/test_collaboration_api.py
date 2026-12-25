@@ -271,6 +271,9 @@ def test_failed_operation_acknowledges_unpublished_dispatch_without_second_effec
     assert DispatchTeammateRuns(dispatcher, runtime).execute() == 0
     assert dispatcher.pending() == []
     assert len(runtime.started) == 1
+
+
+@pytest.mark.django_db(databases=["default", "session"])
 def test_mailbox_message_waits_for_pending_confirmation_without_rebinding_its_run() -> None:
     from adapter.db.collaboration_dispatch import DjangoTeammateDispatcher
     from adapter.db.session.models import ReviewConfirmation, TaskEventOutbox, Teammate

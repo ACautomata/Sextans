@@ -99,6 +99,23 @@ def test_install_and_upgrade_apply_owner_grants_after_every_schema_migration() -
     assert "GRANT SELECT ON mcp_memory.hot_note_revision TO control_plane" in sql
 
 
+def test_operational_compose_commands_explicitly_bind_the_isolated_project() -> None:
+    for relative in (
+        "deploy/backup/backup.sh",
+        "deploy/backup/restore.sh",
+        "deploy/offline/install.sh",
+        "deploy/upgrade/upgrade.sh",
+        "deploy/upgrade/rollback.sh",
+    ):
+        script = (ROOT / relative).read_text()
+        for line in script.splitlines():
+            if "docker compose " in line and not line.lstrip().startswith(("#", "printf")):
+                assert "docker compose -p" in line and "COMPOSE_PROJECT_NAME" in line, (
+                    relative,
+                    line,
+                )
+
+
 def test_preflight_fails_closed_for_missing_or_unwritable_object_store() -> None:
     from operations.preflight import OperationsMetrics, OperationsPreflight
 
@@ -181,3 +198,35 @@ def test_database_preflight_counts_only_dispatchable_projection_lag() -> None:
         operations.preflight.psycopg.connect = original
     assert state.inbox_backlog == 5
     assert state.projection_lag == 0
+
+
+def test_runtime_recovery_probe_is_read_only_and_explicitly_project_scoped() -> None:
+    source = (ROOT / "deploy/backup/verify_recovery.py").read_text()
+    probe = source[source.index("def verify_runtime_identity") :]
+    probe = probe[: probe.index("def replay_processed_event")]
+    command = probe[probe.index("[") : probe.index("],", probe.index("["))]
+    assert '"-p"' in command and "self._project" in command
+    assert '"/acceptance/runtime_recovery.py"' in probe
+    assert ":/acceptance:ro" in probe
+    assert ":/acceptance-evidence.json:ro" in probe
+    assert "dir=self._compose_file.parent" in probe
+    assert "evidence_file.chmod(0o644)" in probe
+    assert "FLUSHALL" not in probe
+
+
+def test_preflight_compose_inspection_explicitly_selects_the_project() -> None:
+    source = (ROOT / "deploy/operations/preflight.py").read_text()
+    inspection = source[source.index("if args.compose_file:") :]
+    inspection = inspection[: inspection.index("try:")]
+    expected = '"-p",\n                    os.environ.get("COMPOSE_PROJECT_NAME", "sextans")'
+    assert expected in inspection
+
+
+def test_offline_package_excludes_operational_backup_and_snapshot_data() -> None:
+    script = (ROOT / "deploy/offline/build_package.sh").read_text(encoding="utf-8")
+    assert "--exclude='deploy/backups'" in script
+    assert "--exclude='deploy/restore-snapshots'" in script
+    assert "--exclude='deploy/dist'" in script
+    compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
+    assert compose["services"]["redis"]["volumes"] == ["redisdata:/data"]
+    assert "redisdata" in compose["volumes"]

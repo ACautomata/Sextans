@@ -363,7 +363,17 @@ class PreflightCommand:
             return 0
         if args.compose_file:
             output = subprocess.run(
-                ["docker", "compose", "-f", args.compose_file, "ps", "--format", "json"],
+                [
+                    "docker",
+                    "compose",
+                    "-p",
+                    os.environ.get("COMPOSE_PROJECT_NAME", "sextans"),
+                    "-f",
+                    args.compose_file,
+                    "ps",
+                    "--format",
+                    "json",
+                ],
                 check=False,
                 capture_output=True,
                 text=True,

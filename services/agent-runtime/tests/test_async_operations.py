@@ -227,11 +227,10 @@ async def test_postgres_operation_store_dedupes_start_and_completion() -> None:
                 await connection.execute("SELECT count(*) AS count FROM operation_event_receipt")
             ).fetchone()
         assert receipts["count"] == 1
-        import pytest
-        from runtime_app.operations import OperationIdentityConflict
-
-        with pytest.raises(OperationIdentityConflict, match="another session"):
-            await store.start(replace(pending, session_id=uuid4(), operation_id="foreign-session"))
+        foreign = replace(pending, session_id=uuid4(), operation_id="foreign-session")
+        accepted_foreign = await store.start(foreign)
+        assert accepted_foreign == foreign
+        assert (await store.get_async("foreign-session")).session_id == foreign.session_id
         assert (await store.get_async("pg-operation")).session_id == pending.session_id
         recovered = await store.get_by_tool_call_async("pg-call")
         assert recovered is not None
@@ -257,6 +256,71 @@ async def test_postgres_operation_store_dedupes_start_and_completion() -> None:
         accepted = await store.start(replace(fast, status="pending", output=None))
         assert accepted.status == "completed"
         assert accepted.output == {"ok": True, "answer": 42}
+        internal = replace(
+            pending,
+            operation_id="pg-internal-operation",
+            tool_call_id="pg-adopt-call",
+            idempotency_key="pg-adopt-call",
+            correlation_id="pg-adopt-call",
+            status="pending",
+        )
+        await store.start(internal)
+        await store.complete(replace(internal, status="indeterminate"), "pg-adopt-attempt")
+        await store.claim_delivery(internal.operation_id, "pg-adopt-delivery")
+        await store.mark_delivery("pg-adopt-delivery", "pg-adopt-attempt")
+        external = replace(internal, operation_id="pg-external-operation")
+        adopted = await store.adopt_pending(external, previous_id=internal.operation_id)
+        assert adopted.operation_id == "pg-external-operation"
+        # Acceptance is a known non-terminal state, not the unknown-outcome
+        # placeholder that preceded the MCP call.
+        assert adopted.status == "pending"
+        async with pool.connection() as connection:
+            receipts = await (
+                await connection.execute(
+                    "SELECT operation_id FROM operation_event_receipt "
+                    "WHERE event_id='pg-adopt-attempt'"
+                )
+            ).fetchone()
+            lease = await (
+                await connection.execute(
+                    "SELECT operation_id, delivered_at FROM operation_delivery_receipt "
+                    "WHERE receipt_id='pg-adopt-delivery'"
+                )
+            ).fetchone()
+        assert receipts["operation_id"] == "pg-external-operation"
+        assert lease["operation_id"] == "pg-external-operation"
+        assert lease["delivered_at"] is not None
+        assert await store.claim_delivery(external.operation_id, "pg-adopt-replay") is False
+        # Unresolved placeholders that were never accepted remain retirable for
+        # rollback compatibility, including their non-authoritative receipts.
+        unresolved = replace(
+            internal,
+            operation_id="pg-unresolved-placeholder",
+            tool_call_id="pg-unresolved-call",
+            idempotency_key="pg-unresolved-call",
+            correlation_id="pg-unresolved-call",
+            status="indeterminate",
+        )
+        await store.start(unresolved)
+        await store.complete(unresolved, "pg-unresolved-attempt")
+        await store.retire(unresolved.operation_id)
+        async with pool.connection() as connection:
+            assert (
+                await (
+                    await connection.execute(
+                        "SELECT count(*) AS count FROM mcp_operation "
+                        "WHERE operation_id='pg-unresolved-placeholder'"
+                    )
+                ).fetchone()
+            )["count"] == 0
+            assert (
+                await (
+                    await connection.execute(
+                        "SELECT count(*) AS count FROM operation_event_receipt "
+                        "WHERE operation_id='pg-unresolved-placeholder'"
+                    )
+                ).fetchone()
+            )["count"] == 0
     finally:
         await pool.close()
         async with await psycopg.AsyncConnection.connect(conninfo, autocommit=True) as connection:
@@ -1262,3 +1326,152 @@ async def test_new_main_message_does_not_recover_an_earlier_turns_tool_result() 
         await orchestrator.run(request, f"run-{query}")
 
     assert calls == ["first", "second"]
+
+
+async def test_checkpoint_resume_adopts_accepted_operation_without_reinvocation() -> None:
+    from runtime_app.archive import InMemoryArchiveRecorder
+    from runtime_app.archive.model import ArchiveUnavailable
+
+    session_id = uuid4()
+    input_id = uuid4()
+    store = InMemoryOperationStore()
+    checkpointer = InMemorySaver()
+    events = RecordingEvents()
+    calls = 0
+
+    class InterruptingArchive(InMemoryArchiveRecorder):
+        def __init__(self):
+            super().__init__()
+            self.failed = False
+
+        async def append(self, draft):
+            if (
+                not self.failed
+                and draft.kind == "tool.result"
+                and draft.payload.get("output", {}).get("pending")
+            ):
+                self.failed = True
+                raise ArchiveUnavailable("interrupt after MCP acceptance")
+            return await super().append(draft)
+
+    archive = InterruptingArchive()
+
+    class InterruptingTool:
+        async def invoke(self, args, context):
+            nonlocal calls
+            calls += 1
+            return {
+                "ok": True,
+                "pending": True,
+                "operation_id": "external-after-interrupt",
+                "correlation_id": "call-interrupted",
+                "idempotency_key": "call-interrupted",
+            }
+
+    model = ScriptedToolModel(
+        turns=[
+            AIMessage(
+                content="",
+                tool_calls=[{"name": "compute_properties", "args": {}, "id": "call-interrupted"}],
+            ),
+            AIMessage(content="恢复完成"),
+        ]
+    )
+    catalog = ToolCatalog([ToolDefinition("compute_properties", "properties", {"type": "object"})])
+    graph = ReActGraph(
+        model,
+        tools={"compute_properties": InterruptingTool()},
+        checkpointer=checkpointer,
+        events=events,
+        operations=store,
+        archive=archive,
+        catalog=catalog,
+    ).compile()
+    request = RuntimeRunRequest(
+        session_id=session_id,
+        tenant_id=uuid4(),
+        user_id=uuid4(),
+        session_kind="research_task",
+        message=RuntimeMessage(id=input_id, seq=1, content=[{"type": "text", "text": "执行"}]),
+        request_id="request-interrupted",
+        active_skills=["molecule_screening"],
+    )
+    await RunOrchestrator(graph, events, operations=store, archive=archive).run(
+        request, "run-interrupted"
+    )
+    accepted = Operation(
+        operation_id="external-after-interrupt",
+        session_id=session_id,
+        tool_call_id="call-interrupted",
+        tool_name="compute_properties",
+        correlation_id="call-interrupted",
+        idempotency_key="call-interrupted",
+        status="pending",
+        run_id="run-interrupted",
+        work_id=str(input_id),
+    )
+    adopted = await store.adopt_pending(
+        accepted, previous_id=f"tool:{session_id}:main:{input_id}:call-interrupted"
+    )
+    assert adopted == accepted
+
+    class UnexpectedTool:
+        async def invoke(self, args, context):
+            raise AssertionError("accepted operation must not be invoked again")
+
+    resumed_graph = ReActGraph(
+        model,
+        tools={"compute_properties": UnexpectedTool()},
+        checkpointer=checkpointer,
+        events=events,
+        operations=store,
+        archive=archive,
+        catalog=catalog,
+    ).compile()
+    await RunOrchestrator(resumed_graph, events, operations=store, archive=archive).run(
+        request, "run-recovered"
+    )
+    assert calls == 1
+    assert store.get_by_tool_call("call-interrupted").operation_id == ("external-after-interrupt")
+    statuses = [
+        data["status"] for kind, data in events.events if kind == SSEEventType.SESSION_STATUS
+    ]
+    assert statuses[-1] == "waiting"
+
+
+@pytest.mark.asyncio
+async def test_deterministic_delivery_operation_uses_configured_tool_name() -> None:
+    import asyncio
+    from types import SimpleNamespace
+
+    from runtime_app.operation_events import DeterministicOperation
+
+    class Publisher:
+        def __init__(self) -> None:
+            self.calls: list[tuple[Operation, dict]] = []
+
+        async def publish(self, operation: Operation, **details) -> None:
+            self.calls.append((operation, details))
+
+    publisher = Publisher()
+    operation = DeterministicOperation(publisher, delay_seconds=0, tool_name="get_compound")
+    context = SimpleNamespace(
+        session_id=str(uuid4()),
+        tool_call_id="call-delivery-async",
+        tenant_id=str(uuid4()),
+        user_id=str(uuid4()),
+        request_id="run-1",
+    )
+    accepted = await operation.invoke({"compound_id": "issue-124-async-lease"}, context)
+    assert accepted["pending"] is True
+    assert accepted["operation_id"] == "demo-call-delivery-async"
+    await asyncio.gather(*list(operation._tasks))
+    saved, details = publisher.calls[0]
+    assert saved.tool_name == "get_compound"
+    assert details["status"] == "completed"
+    assert details["output"] == {
+        "ok": True,
+        "answer": 42,
+        "compound_id": "issue-124-async-lease",
+    }
+    await operation.aclose()

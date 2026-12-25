@@ -188,11 +188,13 @@ class ReviewCoordinator:
         catalog: ToolCatalog,
         skill_tools: SkillActivationTools,
         emitter: SessionEventEmitter,
+        archive: ArchiveCapture,
     ) -> None:
         self._policy = policy
         self._catalog = catalog
         self._skill_tools = skill_tools
         self._emitter = emitter
+        self._archive = archive
 
     def _review_context(self, state: AgentState, now: datetime) -> ReviewContext:
         recent = tuple(datetime.fromisoformat(stamp) for stamp in state.get("tool_call_times", []))
@@ -272,9 +274,14 @@ class ReviewCoordinator:
                 rule=outcome.rule,
                 review_mode=ReviewMode(context.review_mode),
             )
-            await self._emitter.emit(
-                state, SSEEventType.REVIEW_DECIDED, event.model_dump(mode="json")
+            payload = event.model_dump(mode="json")
+            await self._archive.append(
+                state,
+                "review.decided",
+                payload,
+                correlation_id=request.tool_call_id,
             )
+            await self._emitter.emit(state, SSEEventType.REVIEW_DECIDED, payload)
         updates: dict[str, Any] = {
             "pending_review": {"decisions": decisions},
             "tool_call_times": [
@@ -342,16 +349,19 @@ class ReviewCoordinator:
             resolved_action = InterruptAction(action)
         except ValueError:
             resolved_action = InterruptAction.REJECT
-        await self._emitter.emit(
+        payload = InterruptResolvedData(
+            tenant_id=str(state.get("tenant_id", "")),
+            interrupt_id=str(gate.get("interrupt_id", "")),
+            action=resolved_action,
+            decisions=resolved,
+        ).model_dump(mode="json")
+        await self._archive.append(
             state,
-            SSEEventType.INTERRUPT_RESOLVED,
-            InterruptResolvedData(
-                tenant_id=str(state.get("tenant_id", "")),
-                interrupt_id=str(gate.get("interrupt_id", "")),
-                action=resolved_action,
-                decisions=resolved,
-            ).model_dump(mode="json"),
+            "interrupt.resolved",
+            payload,
+            correlation_id=str(gate.get("interrupt_id", "")),
         )
+        await self._emitter.emit(state, SSEEventType.INTERRUPT_RESOLVED, payload)
         return {"pending_review": {"decisions": decisions}, "pending_gate": None}
 
     def _apply_gate_response(
@@ -487,6 +497,21 @@ class ToolExecutor:
             intents[decision["tool_call_id"]] = archived_intent.record_id
             if decision["tool_call_id"] in recovered:
                 execution = recovered[decision["tool_call_id"]]
+                if self._is_operation_accepted(execution):
+                    operation = await self._accept_operation(state, decision, execution.payload)
+                    if not operation.terminal:
+                        waits.append(
+                            {
+                                "operation_id": operation.operation_id,
+                                "tool_call_id": operation.tool_call_id,
+                                "tool_name": operation.tool_name,
+                                "correlation_id": operation.correlation_id,
+                            }
+                        )
+                        await self._archive_result(
+                            state, decision, execution, archived_intent.record_id
+                        )
+                        continue
                 archived_result = await self._archive_result(
                     state, decision, execution, archived_intent.record_id
                 )
@@ -683,9 +708,23 @@ class ToolExecutor:
             )
             if (
                 operation is None
-                or not operation.terminal
+                or (not operation.terminal and operation.status != "pending")
                 or operation.tool_name != decision["tool_name"]
             ):
+                continue
+            if operation.status == "pending":
+                recovered[decision["tool_call_id"]] = ToolExecution(
+                    status=ToolCallStatus.SUCCESS,
+                    payload={
+                        "ok": True,
+                        "pending": True,
+                        "operation_id": operation.operation_id,
+                        "correlation_id": operation.correlation_id,
+                        "idempotency_key": operation.idempotency_key,
+                    },
+                    error=None,
+                    duration_ms=0,
+                )
                 continue
             status = (
                 ToolCallStatus.SUCCESS if operation.status == "completed" else ToolCallStatus.ERROR
@@ -722,23 +761,31 @@ class ToolExecutor:
             actor_id=str(state.get("actor_id", "main")),
             work_id=str(state.get("work_id") or state.get("team_task_id") or ""),
         )
-        if previous is not None and previous.operation_id != payload["operation_id"]:
-            await self._operations.retire(previous.operation_id)
-        operation = await self._operations.start(
-            Operation(
-                operation_id=payload["operation_id"],
-                session_id=UUID(str(state["session_id"])),
-                tool_call_id=decision["tool_call_id"],
-                tool_name=decision["tool_name"],
-                correlation_id=str(payload.get("correlation_id") or decision["tool_call_id"]),
-                idempotency_key=str(payload.get("idempotency_key") or decision["tool_call_id"]),
-                status="pending",
-                run_id=str(state.get("run_id", "")),
-                actor_kind=str(state.get("actor_kind", "main_assistant")),
-                actor_id=str(state.get("actor_id", "main")),
-                work_id=str(state.get("work_id") or state.get("team_task_id") or ""),
-            )
+        operation = Operation(
+            operation_id=payload["operation_id"],
+            session_id=UUID(str(state["session_id"])),
+            tool_call_id=decision["tool_call_id"],
+            tool_name=decision["tool_name"],
+            correlation_id=str(payload.get("correlation_id") or decision["tool_call_id"]),
+            idempotency_key=str(payload.get("idempotency_key") or decision["tool_call_id"]),
+            status="pending",
+            run_id=str(state.get("run_id", "")),
+            actor_kind=str(state.get("actor_kind", "main_assistant")),
+            actor_id=str(state.get("actor_id", "main")),
+            work_id=str(state.get("work_id") or state.get("team_task_id") or ""),
         )
+        if (
+            previous is not None
+            and previous.operation_id != operation.operation_id
+            and previous.status in {"pending", "indeterminate"}
+        ):
+            operation = await self._operations.adopt_pending(
+                operation, previous_id=previous.operation_id
+            )
+        else:
+            if previous is not None and previous.operation_id != operation.operation_id:
+                await self._operations.retire(previous.operation_id)
+            operation = await self._operations.start(operation)
         await self._emitter.emit(
             state,
             SSEEventType.OPERATION_STARTED,
@@ -1108,7 +1155,9 @@ class ReActGraph:
         resolved_policy = policy or ReviewPolicy(
             DeterministicReviewRules.default(resolved_skills, resolved_catalog)
         )
-        self._review = ReviewCoordinator(resolved_policy, resolved_catalog, skill_tools, emitter)
+        self._review = ReviewCoordinator(
+            resolved_policy, resolved_catalog, skill_tools, emitter, capture
+        )
 
     async def _agent_node(self, state: AgentState) -> dict[str, Any]:
         schemas = self._prompts.schemas_for(state)

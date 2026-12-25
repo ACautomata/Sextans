@@ -241,6 +241,20 @@ class RunOrchestrator:
                     else None
                 ),
             )
+            archive_state = dict(snapshot.values)
+            archive_state.update(
+                {
+                    "session_id": str(session_id),
+                    "tenant_id": str(tenant_id),
+                    "run_id": run_id,
+                }
+            )
+            await self._archive.append(
+                archive_state,
+                "interrupt.requested",
+                requested.model_dump(mode="json"),
+                correlation_id=requested.interrupt_id,
+            )
             # Mark the session interrupted before advertising the pending gate so a
             # confirmation arriving right after the card is shown can claim the session.
             actor = {
@@ -263,6 +277,11 @@ class RunOrchestrator:
                     session_id,
                     SSEEventType.INTERRUPT_REQUESTED,
                     requested.model_dump(mode="json"),
+                )
+                # The graph turn ends at its gate. Complete this run so the
+                # control plane can release its lease before another confirmation.
+                await self._emit_run_completed(
+                    session_id, run_id, RunStatus.WAITING, actor, summary="等待人工确认"
                 )
             return True
         final_text = streamed
@@ -838,6 +857,44 @@ class RunOrchestrator:
                 run_id=run_id, interrupt_id=request.interrupt_id, actor_id=request.actor_id
             ),
         )
+        if receipt.run_id == run_id and request.confirmation is not None:
+            confirmation = request.confirmation
+            event_type = (
+                "interrupt.rejected"
+                if request.response.action.value == "reject"
+                else "interrupt.confirmed"
+            )
+            archive_state = dict(snapshot.values)
+            archive_state.update(
+                {
+                    "session_id": str(session_id),
+                    "tenant_id": str(request.tenant_id),
+                    "user_id": str(confirmation.decided_by),
+                    "run_id": run_id,
+                    "actor_kind": request.actor_kind,
+                    "actor_id": request.actor_id,
+                }
+            )
+            await self._archive.append(
+                archive_state,
+                event_type,
+                {
+                    "interrupt_id": request.interrupt_id,
+                    "idempotency_key": request.idempotency_key,
+                    "response": request.response.model_dump(mode="json"),
+                    "confirmation_id": str(confirmation.confirmation_id),
+                    "confirmation_version": confirmation.confirmation_version,
+                    "resolved_version": confirmation.resolved_version,
+                    "actor_kind": request.actor_kind,
+                    "actor_id": request.actor_id,
+                    "execution_id": request.execution_id,
+                    "run_id": confirmation.original_run_id,
+                    "resume_run_id": run_id,
+                    "decided_by": str(confirmation.decided_by),
+                    "tool_call_ids": confirmation.tool_call_ids,
+                },
+                correlation_id=request.interrupt_id,
+            )
         return receipt.run_id
 
     async def discard_resume(self, request: RuntimeResumeRequest) -> None:

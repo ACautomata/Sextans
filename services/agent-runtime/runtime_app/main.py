@@ -453,17 +453,19 @@ class RuntimeApplication:
                 self._settings.control_plane_url, self._settings.internal_jwt_secret
             )
             operation_delivery = DurableOperationDelivery(operations, operation_publisher)
+            script = self._settings.fake_llm_script
             demo_operation = DeterministicOperation(
-                operation_delivery, self._settings.async_demo_delay_seconds
+                operation_delivery,
+                self._settings.async_demo_delay_seconds,
+                tool_name="get_compound" if script == "delivery_demo" else "compute_properties",
             )
             tools = {
-                **DemoScript.tools_for(self._settings.fake_llm_script),
+                **DemoScript.tools_for(script),
                 **mcp_registry.invokers(),
-                **(
-                    {"compute_properties": demo_operation}
-                    if self._settings.fake_llm_script == "async_demo"
-                    else {}
-                ),
+                **({"compute_properties": demo_operation} if script == "async_demo" else {}),
+                # The delivery drill exercises one deterministic async operation so
+                # backup/restore acceptance covers a delivered actor-operation lease.
+                **({"get_compound": demo_operation} if script == "delivery_demo" else {}),
             }
             rules = DeterministicReviewRules.default(skills, catalog)
             llm, classifier = self._build_llm_and_classifier()

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Installs the offline delivery package on an air-gapped host:
-# verify checksums -> docker load -> docker compose up -d -> health checks.
+# verify checksums -> docker load -> compose up -d -> health checks.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -22,7 +22,7 @@ Steps:
   1. verify SHA256SUMS and manifest.json checksums
   2. install the package into --install-dir (or SEXTANS_INSTALL_DIR)
   3. docker load -i images.tar
-  4. docker compose up -d --no-build --pull never
+  4. compose up -d --no-build --pull never
   5. wait for all services to become healthy (deploy/offline/healthcheck.py)
 EOF
 }
@@ -140,27 +140,32 @@ export SEXTANS_VERSION="${VERSION}"
 MCP_MIGRATION_SERVICES=(compound-library molecule-properties knowledge formulation-rules experiment-templates memory)
 # Raw archive tables must exist before memory indexes. Owner grants are applied
 # only after every schema exists, on both empty and already-provisioned hosts.
-run env SEXTANS_VERSION="${SEXTANS_VERSION}" bash -c \
-  "cd '${DEPLOY_DIR}' && docker compose up -d --no-build --pull never postgres redis minio minio-init"
+run env COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME}" SEXTANS_VERSION="${SEXTANS_VERSION}" bash -c \
+  "cd '${DEPLOY_DIR}' && docker compose -p \"${COMPOSE_PROJECT_NAME}\" up -d --no-build --pull never postgres redis minio minio-init"
 # A running PostgreSQL is not proof that its role/schema initialization ran.
 # Empty bind mounts must stop installation before migrations conceal that failure.
 for mounted_file in   /docker-entrypoint-initdb.d/01-schemas.sql   /docker-entrypoint-initdb.d/02-runtime-least-privilege.sql   /etc/pgbackrest/pgbackrest.conf; do
-  run env SEXTANS_VERSION="${SEXTANS_VERSION}" bash -c \
-    "cd '${DEPLOY_DIR}' && docker compose exec -T postgres test -f '${mounted_file}'"
+  run env COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME}" SEXTANS_VERSION="${SEXTANS_VERSION}" bash -c \
+    "cd '${DEPLOY_DIR}' && docker compose -p \"${COMPOSE_PROJECT_NAME}\" exec -T postgres test -f '${mounted_file}'"
 done
-run env SEXTANS_VERSION="${SEXTANS_VERSION}" bash -c "cd '${DEPLOY_DIR}' && docker compose exec -T postgres sh -c 'psql -U \"\$POSTGRES_USER\" -d \"\$POSTGRES_DB\" -v ON_ERROR_STOP=1' < '${DEPLOY_DIR}/deploy/compose/initdb/03-existing-database-provisioning.sql'"
-run env SEXTANS_VERSION="${SEXTANS_VERSION}" bash -c \
-  "cd '${DEPLOY_DIR}' && docker compose run --pull never --rm --no-deps --entrypoint sh control-plane -c 'python manage.py migrate --database=default --noinput && python manage.py migrate --database=session --noinput'"
+run env COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME}" SEXTANS_VERSION="${SEXTANS_VERSION}" bash -c "cd '${DEPLOY_DIR}' && docker compose -p \"${COMPOSE_PROJECT_NAME}\" exec -T postgres sh -c 'psql -U \"\$POSTGRES_USER\" -d \"\$POSTGRES_DB\" -v ON_ERROR_STOP=1' < '${DEPLOY_DIR}/deploy/compose/initdb/03-existing-database-provisioning.sql'"
+# PostgreSQL enables WAL archiving from first start. Create the pgBackRest
+# stanza during installation so WAL does not accumulate on a fresh host while
+# waiting for the first backup. stanza-create is idempotent.
+run env COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME}" SEXTANS_VERSION="${SEXTANS_VERSION}" bash -c \
+  "cd '${DEPLOY_DIR}' && docker compose -p \"${COMPOSE_PROJECT_NAME}\" exec -T -u postgres postgres pgbackrest --stanza=sextans stanza-create"
+run env COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME}" SEXTANS_VERSION="${SEXTANS_VERSION}" bash -c \
+  "cd '${DEPLOY_DIR}' && docker compose -p \"${COMPOSE_PROJECT_NAME}\" run --pull never --rm --no-deps --entrypoint sh control-plane -c 'python manage.py migrate --database=default --noinput && python manage.py migrate --database=session --noinput'"
 for service in "${MCP_MIGRATION_SERVICES[@]}"; do
-  run env SEXTANS_VERSION="${SEXTANS_VERSION}" bash -c \
-    "cd '${DEPLOY_DIR}' && docker compose run --pull never --rm --no-deps --entrypoint '' '${service}' alembic upgrade head"
+  run env COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME}" SEXTANS_VERSION="${SEXTANS_VERSION}" bash -c \
+    "cd '${DEPLOY_DIR}' && docker compose -p \"${COMPOSE_PROJECT_NAME}\" run --pull never --rm --no-deps --entrypoint '' '${service}' alembic upgrade head"
 done
-run env SEXTANS_VERSION="${SEXTANS_VERSION}" bash -c "cd '${DEPLOY_DIR}' && docker compose exec -T postgres sh -c 'psql -U \"\$POSTGRES_USER\" -d \"\$POSTGRES_DB\" -v ON_ERROR_STOP=1' < '${DEPLOY_DIR}/deploy/compose/initdb/02-runtime-least-privilege.sql'"
-run env SEXTANS_VERSION="${SEXTANS_VERSION}" bash -c "cd '${DEPLOY_DIR}' && docker compose up -d --no-build --pull never"
+run env COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME}" SEXTANS_VERSION="${SEXTANS_VERSION}" bash -c "cd '${DEPLOY_DIR}' && docker compose -p \"${COMPOSE_PROJECT_NAME}\" exec -T postgres sh -c 'psql -U \"\$POSTGRES_USER\" -d \"\$POSTGRES_DB\" -v ON_ERROR_STOP=1' < '${DEPLOY_DIR}/deploy/compose/initdb/02-runtime-least-privilege.sql'"
+run env COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME}" SEXTANS_VERSION="${SEXTANS_VERSION}" bash -c "cd '${DEPLOY_DIR}' && docker compose -p \"${COMPOSE_PROJECT_NAME}\" up -d --no-build --pull never"
 if [ "$SKIP_HEALTH" -eq 0 ]; then
-  run env SEXTANS_VERSION="${SEXTANS_VERSION}" bash -c "cd '${DEPLOY_DIR}' && python3 deploy/offline/healthcheck.py --timeout '${HEALTH_TIMEOUT}'"
+  run env COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME}" SEXTANS_VERSION="${SEXTANS_VERSION}" bash -c "cd '${DEPLOY_DIR}' && python3 deploy/offline/healthcheck.py --timeout '${HEALTH_TIMEOUT}'"
 fi
-run env SEXTANS_VERSION="${SEXTANS_VERSION}" bash -c "cd '${DEPLOY_DIR}' && docker compose --profile operations run --pull never --rm --no-deps operations"
+run env COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME}" SEXTANS_VERSION="${SEXTANS_VERSION}" bash -c "cd '${DEPLOY_DIR}' && docker compose -p \"${COMPOSE_PROJECT_NAME}\" --profile operations run --pull never --rm --no-deps operations"
 
 echo "Sextans installed into ${INSTALL_DIR}."
 echo "Configuration: ${INSTALL_DIR}/.env"

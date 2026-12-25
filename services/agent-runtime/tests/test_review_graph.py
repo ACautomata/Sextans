@@ -205,7 +205,10 @@ async def test_escalate_interrupts_then_confirm_resumes_and_executes() -> None:
     assert interrupt["reviews"][0]["input"] == {"query": "成膜添加剂", "top_k": 5}
     assert events.of_type(SSEEventType.SESSION_STATUS)[-1]["status"] == "interrupted"
     assert events.of_type(SSEEventType.MESSAGE_COMPLETED) == []
-    assert events.of_type(SSEEventType.RUN_COMPLETED) == []
+    terminal = events.of_type(SSEEventType.RUN_COMPLETED)
+    assert len(terminal) == 1
+    assert terminal[0]["run_id"] == "run-3"
+    assert terminal[0]["status"] == "waiting"
 
     resume = make_resume(request, interrupt["interrupt_id"])
     run_id = await orchestrator.resume(resume, "run-4")
@@ -701,3 +704,122 @@ async def test_activated_skill_extends_main_delegation_scope_without_expanding_t
     )
     await orchestrator.run(teammate, "teammate-activation")
     assert contexts[-1].allowed_tools == ("create_teammate",)
+
+
+async def test_confirmation_gate_and_decisions_are_permanent_raw_archive_facts() -> None:
+    from runtime_app.archive import InMemoryArchiveRecorder
+
+    classifier = ScriptedReviewClassifier(
+        {"search_compounds": ClassifierVerdict(ReviewDecision.ESCALATE, "需人工确认")}
+    )
+    archive = InMemoryArchiveRecorder()
+    skills = SkillRegistry.default()
+    catalog = ToolCatalog.default()
+    events = FakeEventWriter()
+    graph = ReActGraph(
+        tool_call_model(),
+        tools={"search_compounds": lambda args: {"ok": True, "items": []}},
+        checkpointer=InMemorySaver(),
+        policy=ReviewPolicy(DeterministicReviewRules.default(skills, catalog), classifier),
+        skills=skills,
+        catalog=catalog,
+        events=events,
+        archive=archive,
+    ).compile()
+    orchestrator = RunOrchestrator(
+        graph, events, idempotency=InMemoryIdempotencyStore(), skills=skills, archive=archive
+    )
+    request = make_request()
+    await orchestrator.run(request, "run-archive-gate")
+    requested = events.of_type(SSEEventType.INTERRUPT_REQUESTED)[0]
+    resume = make_resume(request, requested["interrupt_id"], key="archive-confirmation-key")
+    from sextans_contracts import ResumeConfirmationData
+
+    resume = resume.model_copy(update={"run_id": "run-archive-resume"})
+    resume.confirmation = ResumeConfirmationData(
+        confirmation_id=request.user_id,
+        confirmation_version=1,
+        resolved_version=2,
+        decided_by=request.user_id,
+        original_run_id="run-archive-gate",
+        tool_call_ids=["call-1"],
+    )
+    await orchestrator.resume(resume, "run-archive-resume")
+
+    records = await archive.list_records(request.session_id)
+    by_kind = {kind: [item for item in records if item.kind == kind] for kind in (
+        "review.decided", "interrupt.requested", "interrupt.confirmed", "interrupt.resolved"
+    )}
+    assert by_kind["review.decided"][0].payload["decision"] == "escalate"
+    assert by_kind["interrupt.requested"][0].payload == requested
+    assert by_kind["interrupt.confirmed"][0].payload == {
+        "interrupt_id": requested["interrupt_id"],
+        "idempotency_key": "archive-confirmation-key",
+        "response": {"action": "confirm", "args": None, "edits": None},
+        "confirmation_id": str(request.user_id),
+        "confirmation_version": 1,
+        "resolved_version": 2,
+        "actor_kind": "main_assistant",
+        "actor_id": "main",
+        "execution_id": None,
+        "run_id": "run-archive-gate",
+        "resume_run_id": "run-archive-resume",
+        "decided_by": str(request.user_id),
+        "tool_call_ids": ["call-1"],
+    }
+    assert by_kind["interrupt.resolved"][0].payload["action"] == "confirm"
+    assert all(item.integrity == "complete" for records in by_kind.values() for item in records)
+    await orchestrator.resume(resume, "run-archive-replay")
+    replayed = await archive.list_records(request.session_id)
+    assert sum(item.kind == "interrupt.confirmed" for item in replayed) == 1
+
+
+async def test_confirmation_archive_failure_prevents_resume_tool_effects() -> None:
+    from runtime_app.archive import InMemoryArchiveRecorder
+    from runtime_app.archive.model import ArchiveUnavailable
+
+    class UnavailableArchive(InMemoryArchiveRecorder):
+        async def append(self, draft):
+            if draft.kind == "interrupt.confirmed":
+                raise ArchiveUnavailable("archive unavailable")
+            return await super().append(draft)
+
+    classifier = ScriptedReviewClassifier(
+        {"search_compounds": ClassifierVerdict(ReviewDecision.ESCALATE, "需人工确认")}
+    )
+    archive = UnavailableArchive()
+    skills = SkillRegistry.default()
+    catalog = ToolCatalog.default()
+    events = FakeEventWriter()
+    graph = ReActGraph(
+        tool_call_model(),
+        tools={"search_compounds": lambda args: {"ok": True, "items": []}},
+        checkpointer=InMemorySaver(),
+        policy=ReviewPolicy(DeterministicReviewRules.default(skills, catalog), classifier),
+        skills=skills,
+        catalog=catalog,
+        events=events,
+        archive=archive,
+    ).compile()
+    orchestrator = RunOrchestrator(
+        graph, events, idempotency=InMemoryIdempotencyStore(), skills=skills, archive=archive
+    )
+    request = make_request()
+    await orchestrator.run(request, "run-archive-gate")
+    requested = events.of_type(SSEEventType.INTERRUPT_REQUESTED)[0]
+    resume = make_resume(request, requested["interrupt_id"], key="failed-archive-key")
+    from sextans_contracts import ResumeConfirmationData
+
+    resume.confirmation = ResumeConfirmationData(
+        confirmation_id=request.user_id,
+        confirmation_version=1,
+        resolved_version=2,
+        decided_by=request.user_id,
+        original_run_id="run-archive-gate",
+        tool_call_ids=["call-1"],
+    )
+    with pytest.raises(ArchiveUnavailable):
+        await orchestrator.resume(resume, "run-archive-resume")
+    records = await archive.list_records(request.session_id)
+    assert not any(item.kind == "tool.call" for item in records)
+    assert not events.of_type(SSEEventType.INTERRUPT_RESOLVED)

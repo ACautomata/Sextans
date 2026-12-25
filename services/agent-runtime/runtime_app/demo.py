@@ -481,6 +481,12 @@ class DemoScript:
                 {"suggestion_id": suggestion_id},
                 "declaration-decision",
             )
+        elif index == 14:
+            name, args, call_id = (
+                "get_compound",
+                {"compound_id": "issue-124-async-lease"},
+                "async-lease",
+            )
         else:
             return AIMessage(
                 content="issue-124 离线部署、多协作者 board、协作记忆与原始档案验收数据已写入。"

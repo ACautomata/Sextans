@@ -8,6 +8,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 COMPOSE_FILE="${COMPOSE_FILE:-${ROOT_DIR}/docker-compose.yml}"
 export COMPOSE_FILE
 export COMPOSE_ENV_FILES="${COMPOSE_ENV_FILES:-$(dirname "${COMPOSE_FILE}")/.env}"
+export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-sextans}"
 PACKAGE=""
 DRY_RUN=0
 SKIP_BACKUP=0
@@ -110,14 +111,14 @@ export SEXTANS_VERSION="${TARGET_VERSION}"
 if [ "$DRY_RUN" -eq 1 ]; then
   printf '[dry-run] apply 03-existing-database-provisioning.sql before migrations\n'
 else
-  docker compose -f "${COMPOSE_FILE}" exec -T postgres sh -c \
+  docker compose -p "${COMPOSE_PROJECT_NAME}" -f "${COMPOSE_FILE}" exec -T postgres sh -c \
     'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1' \
     < "${PKG}/deploy/compose/initdb/03-existing-database-provisioning.sql"
 fi
-run docker compose -f "${COMPOSE_FILE}" run --pull never --rm --no-deps --entrypoint sh control-plane \
+run docker compose -p "${COMPOSE_PROJECT_NAME}" -f "${COMPOSE_FILE}" run --pull never --rm --no-deps --entrypoint sh control-plane \
   -c "python manage.py migrate --database=default --noinput && python manage.py migrate --database=session --noinput"
 for service in "${MCP_MIGRATION_SERVICES[@]}"; do
-  run docker compose -f "${COMPOSE_FILE}" run --pull never --rm --no-deps --entrypoint "" "${service}" \
+  run docker compose -p "${COMPOSE_PROJECT_NAME}" -f "${COMPOSE_FILE}" run --pull never --rm --no-deps --entrypoint "" "${service}" \
     alembic upgrade head
 done
 
@@ -126,18 +127,18 @@ done
 if [ "$DRY_RUN" -eq 1 ]; then
   printf '[dry-run] apply 02-runtime-least-privilege.sql after all migrations\n'
 else
-  docker compose -f "${COMPOSE_FILE}" exec -T postgres sh -c \
+  docker compose -p "${COMPOSE_PROJECT_NAME}" -f "${COMPOSE_FILE}" exec -T postgres sh -c \
     'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1' \
     < "${PKG}/deploy/compose/initdb/02-runtime-least-privilege.sql"
 fi
 
 # Rolling restart in dependency order (infrastructure stays up).
 for service in "${ROLLING_ORDER[@]}"; do
-  run docker compose -f "${COMPOSE_FILE}" up -d --no-build --pull never --no-deps "${service}"
+  run docker compose -p "${COMPOSE_PROJECT_NAME}" -f "${COMPOSE_FILE}" up -d --no-build --pull never --no-deps "${service}"
 done
 
 run python3 "${ROOT_DIR}/deploy/offline/healthcheck.py" --timeout "${HEALTH_TIMEOUT}"
-run docker compose -f "${COMPOSE_FILE}" --profile operations run --pull never --rm --no-deps operations
+run docker compose -p "${COMPOSE_PROJECT_NAME}" -f "${COMPOSE_FILE}" --profile operations run --pull never --rm --no-deps operations
 run "${ROOT_DIR}/deploy/upgrade/smoke.sh"
 
 echo "upgraded ${CURRENT_VERSION} -> ${TARGET_VERSION}"

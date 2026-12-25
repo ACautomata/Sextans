@@ -36,7 +36,7 @@ BACKUP_DIR="${BACKUP_DIR:-${BACKUP_PARENT}/${BACKUP_ID}}"
 if [ "$DRY_RUN" -eq 0 ] && [ -e "${BACKUP_DIR}" ]; then
   echo "refusing to overwrite sealed backup ${BACKUP_DIR}" >&2; exit 1
 fi
-compose() { docker compose -f "${COMPOSE_FILE}" "$@"; }
+compose() { docker compose -p "${COMPOSE_PROJECT_NAME}" -f "${COMPOSE_FILE}" "$@"; }
 compose_with_backup_env() { BACKUP_DIR="${BACKUP_DIR}" COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME}" compose "$@"; }
 run() { if [ "$DRY_RUN" -eq 1 ]; then printf '[dry-run] %s\n' "$*"; else "$@"; fi; }
 run mkdir -p "${BACKUP_DIR}" "${BACKUP_PARENT}"

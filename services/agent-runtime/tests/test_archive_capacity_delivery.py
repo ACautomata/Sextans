@@ -93,7 +93,7 @@ def test_delivery_demo_binds_current_session_and_persisted_raw_reference() -> No
     calls = []
     teammate_number = 0
     board_number = 0
-    for _ in range(15):
+    for _ in range(16):
         turn = model._turn_for(messages)
         messages.append(turn)
         calls.extend(turn.tool_calls)
@@ -137,6 +137,7 @@ def test_delivery_demo_binds_current_session_and_persisted_raw_reference() -> No
         "send_team_message",
         "compute_properties",
         "memory_index_ignore",
+        "get_compound",
     ]
     assert calls[2]["args"]["session_id"] == session
     assert calls[2]["args"]["content"]["goal"]
@@ -152,7 +153,7 @@ def test_delivery_demo_binds_current_session_and_persisted_raw_reference() -> No
     from runtime_app.skills.catalog import ToolCatalog
 
     catalog = ToolCatalog.default()
-    for index in (8, 10):
+    for index in (8, 10, 14):
         name = calls[index]["name"]
         Draft202012Validator(catalog.schema_for(name)).validate(calls[index]["args"])
     assert calls[8]["args"]["assignee_actor_id"] == "teammate:actor-1"
@@ -166,6 +167,9 @@ def test_delivery_demo_binds_current_session_and_persisted_raw_reference() -> No
         "properties": ["molecular_weight", "logp"],
     }
     assert calls[13]["args"] == {"suggestion_id": "01a2a6db-f4c9-7f68-b0e2-15d0e52c3010"}
+    assert calls[14]["name"] == "get_compound"
+    assert calls[14]["args"] == {"compound_id": "issue-124-async-lease"}
+    assert calls[14]["id"] == f"call-delivery-{session}-async-lease"
     assert all(call["id"].startswith(f"call-delivery-{session}-") for call in calls)
 
     board_number = 0

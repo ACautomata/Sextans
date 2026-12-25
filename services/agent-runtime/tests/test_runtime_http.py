@@ -427,7 +427,12 @@ async def test_resume_endpoint_accepts_once_and_dedupes_by_idempotency_key(monke
 
     assert first.run_id == second.run_id
     assert calls == [{"query": "成膜添加剂"}]
-    assert len([e for e in events.events if e[1] == SSEEventType.RUN_COMPLETED]) == 1
+    completions = [
+        data for _sid, kind, data in events.events if kind == SSEEventType.RUN_COMPLETED
+    ]
+    # The interrupted run reports waiting to release its lease; the idempotent
+    # replay must not produce a second terminal completion.
+    assert [event["status"] for event in completions] == ["waiting", "completed"]
 
 
 async def test_resume_endpoint_requires_matching_idempotency_header(monkeypatch) -> None:

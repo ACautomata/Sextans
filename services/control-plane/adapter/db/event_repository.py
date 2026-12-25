@@ -349,6 +349,18 @@ class DjangoEventRepository:
             execution_id=event.payload["execution_id"],
             actor_kind=event.payload["actor_kind"],
             actor_id=event.payload["actor_id"],
+            confirmation=(
+                {
+                    "confirmation_id": event.payload["confirmation_id"],
+                    "confirmation_version": event.payload["confirmation_version"] - 1,
+                    "resolved_version": event.payload["confirmation_version"],
+                    "decided_by": event.payload["decided_by"],
+                    "original_run_id": event.payload["run_id"],
+                    "tool_call_ids": event.payload["tool_call_ids"],
+                }
+                if event.payload.get("confirmation_id") is not None
+                else None
+            ),
         )
         request = RuntimeRunRequest(
             session_id=task_id,
@@ -472,6 +484,18 @@ class DjangoEventRepository:
                 execution_id=decision.event.payload.get("execution_id"),
                 actor_kind=decision.event.payload.get("actor_kind", "main_assistant"),
                 actor_id=decision.event.payload.get("actor_id", "main"),
+                confirmation=(
+                    {
+                        "confirmation_id": decision.event.payload["confirmation_id"],
+                        "confirmation_version": decision.event.payload["confirmation_version"] - 1,
+                        "resolved_version": decision.event.payload["confirmation_version"],
+                        "decided_by": decision.event.payload["decided_by"],
+                        "original_run_id": decision.event.payload["run_id"],
+                        "tool_call_ids": decision.event.payload["tool_call_ids"],
+                    }
+                    if decision.event.payload.get("confirmation_id") is not None
+                    else None
+                ),
             )
         last_user = next(
             (
@@ -584,21 +608,51 @@ class DjangoEventRepository:
             idempotency_key=f"main-run:{run_id}"
         ).update(published_at=datetime.now(UTC))
 
+    def deliver_pending_run(self, run_id: str, deliver) -> bool:
+        """Deliver one main-run Outbox row under a row lock.
+
+        The synchronous API dispatcher and the background relay can both see the
+        same pending row. Holding ``SELECT ... FOR UPDATE`` across the transport
+        call (and publishing in the same transaction) makes one caller the sole
+        deliverer; a delayed caller sees ``published_at`` after the lock is
+        released and skips the duplicate start/resume request.
+        """
+        with transaction.atomic(using="session"):
+            row = (
+                TaskEventOutbox.objects.using("session")
+                .select_for_update()
+                .filter(idempotency_key=f"main-run:{run_id}")
+                .first()
+            )
+            if row is None or row.published_at is not None:
+                return False
+            deliver(self.request_for_outbox(row))
+            TaskEventOutbox.objects.using("session").filter(id=row.id).update(
+                published_at=datetime.now(UTC)
+            )
+            return True
+
     def publish_pending(self, runtime, limit: int = 50) -> int:
         from application.events.use_case import deliver_runtime_request
-        from sextans_contracts import RuntimeRunRequest
 
         published = 0
         for row in self.list_pending_outbox(limit):
+            run_id = str(row.payload.get("run_id") or "")
+            if not run_id and row.idempotency_key.startswith("main-run:"):
+                run_id = row.idempotency_key.removeprefix("main-run:")
+            if not run_id:
+                self.mark_failed(row.id)
+                continue
             try:
-                deliver_runtime_request(
-                    runtime, RuntimeRunRequest.model_validate(row.payload["request"])
+                delivered = self.deliver_pending_run(
+                    run_id,
+                    lambda request, runtime=runtime: deliver_runtime_request(runtime, request),
                 )
             except Exception:
                 self.mark_failed(row.id)
                 continue
-            self.mark_published(row.id)
-            published += 1
+            if delivered:
+                published += 1
         return published
 
     def mark_published(self, outbox_id: UUID) -> None:
@@ -614,9 +668,10 @@ class DjangoEventRepository:
     def release_run(self, task_id: UUID, run_id: str) -> None:
         with transaction.atomic(using="session"):
             Session.objects.using("session").filter(
-                id=task_id, active_run_id=run_id, run_state="running"
+                id=task_id,
+                active_run_id=run_id,
+                run_state__in={"running", "interrupted", "waiting"},
             ).update(
-                run_state="idle",
                 active_run_id=None,
                 run_claimed_at=None,
                 updated_at=datetime.now(UTC),

@@ -21,6 +21,13 @@ class RecordingRuntime:
         self.resumes = []
 
     def start_run(self, request):
+        if request.resume is not None and any(
+            existing.resume is not None
+            and existing.resume.interrupt_id == request.resume.interrupt_id
+            and existing.run_id != request.run_id
+            for existing in self.requests
+        ):
+            raise AssertionError("a published confirmation must not be dispatched again")
         self.requests.append(request)
         return request.run_id
 
@@ -372,3 +379,74 @@ def test_teammate_rejection_does_not_claim_main_wait_or_swallow_next_message(
     # The teammate decision remains a durable, independently dispatched receipt,
     # rather than becoming a duplicate main run with an empty user message.
     assert confirmation_outbox.payload["request"]["resume"]["actor_id"] == gate.actor_id
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_main_assistant_confirmation_and_idempotent_replay(pending_confirmation) -> None:
+    from adapter.db.session.models import InterruptResume
+
+    owner, gate = pending_confirmation
+    Session.objects.using("session").filter(id=gate.session_id).update(
+        run_state="interrupted", active_run_id=gate.run_id
+    )
+    ReviewConfirmation.objects.using("session").filter(id=gate.id).update(
+        actor_kind="main_assistant", actor_id="main", interrupt_id="gate-main"
+    )
+    gate.refresh_from_db(using="session")
+    runtime = RecordingRuntime()
+    use_case = ResumeInterrupt(
+        DjangoSessionRepository(),
+        runtime,
+        events=DjangoEventRepository(),
+        confirmations=DjangoConfirmationRepository(),
+    )
+    first = use_case.execute(
+        owner,
+        gate.session_id,
+        "gate-main",
+        "confirm",
+        None,
+        "main-confirmation-key",
+        "request-main",
+        expected_version=1,
+    )
+    # A new gate may already be pending by the time the client repeats the
+    # original request. That gate must not turn this replay into a new run.
+    Session.objects.using("session").filter(id=gate.session_id).update(
+        run_state="interrupted", active_run_id="next-gate-run"
+    )
+    replay = use_case.execute(
+        owner,
+        gate.session_id,
+        "gate-main",
+        "confirm",
+        None,
+        "main-confirmation-key",
+        "request-retry",
+        expected_version=1,
+    )
+    assert replay == first
+    gate.refresh_from_db(using="session")
+    receipt = InterruptResume.objects.using("session").get(
+        session_id=gate.session_id, idempotency_key="main-confirmation-key"
+    )
+    assert gate.status == "decided"
+    assert gate.actor_kind == "main_assistant" and gate.actor_id == "main"
+    assert gate.resume_run_id == receipt.run_id == first
+    assert gate.decision["idempotency_key"] == "main-confirmation-key"
+    outbox = TaskEventOutbox.objects.using("session").get(idempotency_key=f"main-run:{first}")
+    assert outbox.published_at is not None
+    assert outbox.payload["request"]["resume"]["actor_id"] == "main"
+    assert runtime.resumes == []
+    assert len(runtime.requests) == 1
+    assert runtime.requests[0].resume.actor_id == "main"
+    assert runtime.requests[0].resume.idempotency_key == "main-confirmation-key"
+    confirmation = runtime.requests[0].resume.confirmation
+    assert confirmation is not None
+    assert confirmation.confirmation_id == gate.id
+    assert confirmation.confirmation_version == 1
+    assert confirmation.resolved_version == 2
+    assert confirmation.decided_by == owner.id
+    assert confirmation.original_run_id == gate.run_id
+    assert confirmation.tool_call_ids == ["dangerous-call"]
+    assert outbox.payload["request"]["resume"]["confirmation"]["confirmation_id"] == str(gate.id)

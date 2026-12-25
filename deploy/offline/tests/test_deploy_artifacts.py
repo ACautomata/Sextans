@@ -59,7 +59,11 @@ def build_offline_package(root: Path, version: str = "0.1.0") -> Path:
         shutil.copy2(ROOT / name, package / name)
     (package / "VERSION").write_text(f"{version}\n", encoding="utf-8")
     shutil.copy2(ROOT / "docker-compose.yml", package / "docker-compose.yml")
-    shutil.copytree(ROOT / "deploy", package / "deploy")
+    shutil.copytree(
+        ROOT / "deploy",
+        package / "deploy",
+        ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "._*"),
+    )
     (package / "images.tar").write_bytes(b"offline images")
     manifest = PackageManifest.generate(version=version, images=[], directory=package)
     manifest.write(package / "manifest.json")
@@ -219,6 +223,7 @@ def test_compose_postgres_enables_pgbackrest_wal_archiving() -> None:
     command = " ".join(str(part) for part in postgres["command"])
     assert "archive_mode=on" in command
     assert "pgbackrest --stanza=sextans archive-push %p" in command
+    assert "max_connections=${POSTGRES_MAX_CONNECTIONS:-300}" in command
     volumes = " ".join(str(volume) for volume in postgres["volumes"])
     assert "pgbackrest.conf:/etc/pgbackrest/pgbackrest.conf:ro" in volumes
     assert "pgbackrest-repo:/var/lib/pgbackrest" in volumes
@@ -286,8 +291,10 @@ def test_install_dry_run_prints_load_compose_and_health_steps(tmp_path) -> None:
     assert "sha256sum -c SHA256SUMS" in output
     assert "manifest.py verify" in output
     assert "docker load -i" in output
-    assert "docker compose up -d --no-build" in output
+    assert 'docker compose -p' in output and 'up -d --no-build' in output
     assert "healthcheck.py" in output
+    assert "pgbackrest --stanza=sextans stanza-create" in output
+    assert output.index("stanza-create") < output.index("manage.py migrate")
     assert output.index("healthcheck.py") < output.index("--profile operations")
 
 
@@ -349,13 +356,17 @@ def test_install_from_tarball_persists_mount_targets_and_env(tmp_path) -> None:
     assert "SEXTANS_VERSION=0.1.0" in env_text
     assert "DJANGO_SECRET_KEY=change-me" in env_text
     docker_calls = docker_log.read_text(encoding="utf-8")
-    assert f"{install_dir}|compose up -d --no-build" in docker_calls
+    assert f"{install_dir}|compose -p sextans up -d --no-build" in docker_calls
     for mount in (
         "/docker-entrypoint-initdb.d/01-schemas.sql",
         "/etc/pgbackrest/pgbackrest.conf",
     ):
-        assert f"{install_dir}|compose exec -T postgres test -f {mount}" in docker_calls
+        assert f"{install_dir}|compose -p sextans exec -T postgres test -f {mount}" in docker_calls
     assert str(install_dir / "images.tar") in docker_calls
+    assert (
+        f"{install_dir}|compose -p sextans exec -T -u postgres postgres "
+        "pgbackrest --stanza=sextans stanza-create"
+    ) in docker_calls
     installer = (ROOT / "deploy/offline/install.sh").read_text(encoding="utf-8")
     assert (
         "< '${DEPLOY_DIR}/deploy/compose/initdb/03-existing-database-provisioning.sql'" in installer
@@ -633,7 +644,9 @@ def test_install_and_upgrade_include_properties_migration_and_never_pull() -> No
         services = re.search(r"MCP_MIGRATION_SERVICES=\(([^)]*)\)", script)
         assert services and "molecule-properties" in services.group(1)
         if relative.endswith("install.sh"):
-            assert "compose up -d --no-build --pull never" in script
+            quoted_project = chr(92) + '"${COMPOSE_PROJECT_NAME}' + chr(92) + '"'
+            expected = f"compose -p {quoted_project} up -d --no-build --pull never"
+            assert expected in script
         else:
             assert "up -d --no-build --pull never --no-deps" in script
         assert " run --pull never --rm " in script
@@ -668,7 +681,7 @@ def test_install_applies_isolated_environment_before_first_compose_start(tmp_pat
     assert "CONTROL_PLANE_HOST_PORT=48010" in installed
     assert "SEXTANS_VERSION=not-allowed" not in installed
     assert "SEXTANS_VERSION=0.1.0" in installed
-    assert f"{install_dir}|compose up" in docker_log.read_text(encoding="utf-8")
+    assert f"{install_dir}|compose -p fresh-project up" in docker_log.read_text(encoding="utf-8")
 
 
 def test_build_package_uses_clean_staging_and_excludes_cache(tmp_path) -> None:

@@ -5,6 +5,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 VERSION="$(tr -d '[:space:]' < "${ROOT_DIR}/VERSION")"
 OUTPUT_DIR="${ROOT_DIR}/dist"
+export COPYFILE_DISABLE=1
 DRY_RUN=0
 SKIP_BUILD=0
 INCLUDE_VLLM=0
@@ -97,7 +98,9 @@ run cp "${ROOT_DIR}/README.md" "${STAGE_DIR}/README.md"
 if [ "$DRY_RUN" -eq 1 ]; then
   printf '[dry-run] copy deploy sources (excluding caches) to %s/deploy\n' "${STAGE_DIR}"
 else
-  tar -C "${ROOT_DIR}" --exclude=__pycache__ --exclude='*.pyc' -cf - deploy | tar -C "${STAGE_DIR}" -xf -
+  tar -C "${ROOT_DIR}" --exclude=__pycache__ --exclude='*.pyc' --exclude='._*' \
+    --exclude='deploy/backups' --exclude='deploy/restore-snapshots' --exclude='deploy/dist' \
+    -cf - deploy | tar -C "${STAGE_DIR}" -xf -
 fi
 run python3 "${ROOT_DIR}/deploy/offline/manifest.py" generate \
   --version "${VERSION}" \

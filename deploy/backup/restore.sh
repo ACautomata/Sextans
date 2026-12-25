@@ -72,14 +72,14 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-compose() { docker compose -f "${COMPOSE_FILE}" "$@"; }
+compose() { docker compose -p "${COMPOSE_PROJECT_NAME}" -f "${COMPOSE_FILE}" "$@"; }
 compose_with_backup_env() { BACKUP_DIR="${BACKUP_DIR}" compose "$@"; }
 
 resolve_version() {
   if [ -n "${SEXTANS_VERSION:-}" ]; then
     printf '%s' "${SEXTANS_VERSION}"
   elif [ "${DRY_RUN}" -eq 0 ] && [ -f "${COMPOSE_ENV_FILES}" ]; then
-    docker compose -f "${COMPOSE_FILE}" config --images | python3 -c 'import sys; versions = {line.strip().rsplit(":", 1)[1] for line in sys.stdin if line.startswith("sextans-") and ":" in line}; assert len(versions) <= 1, f"inconsistent Sextans image versions: {sorted(versions)}"; print(next(iter(versions), ""))'
+    docker compose -p "${COMPOSE_PROJECT_NAME}" -f "${COMPOSE_FILE}" config --images | python3 -c 'import sys; versions = {line.strip().rsplit(":", 1)[1] for line in sys.stdin if line.startswith("sextans-") and ":" in line}; assert len(versions) <= 1, f"inconsistent Sextans image versions: {sorted(versions)}"; print(next(iter(versions), ""))'
   fi
 }
 
@@ -100,8 +100,8 @@ SNAPSHOT_DIR="${SNAPSHOT_DIR:-${SNAPSHOT_PARENT}/${SNAPSHOT_ID}}"
 
 validate_restore() {
   if [ "$DRY_RUN" -eq 1 ]; then
-    printf '[dry-run] docker compose -f %s run --rm --no-deps --user postgres --entrypoint pgbackrest postgres --stanza=sextans --output=json info | python3 %s/deploy/backup/restore_validation.py --target-time %s --backup-label %s\n' \
-      "${COMPOSE_FILE}" "${ROOT_DIR}" "${TARGET_TIME}" "${BACKUP_DIR}/backup-manifest.json:postgres_backup_label"
+    printf '[dry-run] docker compose -p %s -f %s run --rm --no-deps --user postgres --entrypoint pgbackrest postgres --stanza=sextans --output=json info | python3 %s/deploy/backup/restore_validation.py --target-time %s --backup-label %s\n' \
+      "${COMPOSE_PROJECT_NAME}" "${COMPOSE_FILE}" "${ROOT_DIR}" "${TARGET_TIME}" "${BACKUP_DIR}/backup-manifest.json:postgres_backup_label"
     return 0
   fi
   local info_json
@@ -127,11 +127,12 @@ restore_pgdata_snapshot() {
 }
 
 snapshot_redis() {
-  run compose cp redis:/data/. "${SNAPSHOT_DIR}/redis"
+  # Use the project's named volume, not compose cp against an anonymous mount.
+  run compose run --pull never --rm --no-deps     -v "${SNAPSHOT_DIR}:/snapshot" --entrypoint tar redis     -czf /snapshot/redis.tar.gz -C /data .
 }
 
 restore_redis_snapshot() {
-  run compose cp "${SNAPSHOT_DIR}/redis/." redis:/data
+  run compose run --pull never --rm --no-deps     -v "${SNAPSHOT_DIR}:/snapshot:ro" --entrypoint sh redis -c     "find /data -mindepth 1 -maxdepth 1 -exec rm -rf {} + && tar -xzf /snapshot/redis.tar.gz -C /data"
 }
 
 wait_for_postgres() {

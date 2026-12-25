@@ -506,6 +506,12 @@ class ResumeInterrupt:
                         )
                         return result.run_id or allocated_run_id
                     if claimed:
+                        outbox = self._events.outbox_for_run(allocated_run_id)
+                        if outbox is not None and outbox.published_at is not None:
+                            # The decision receipt is authoritative. Replaying a
+                            # delivered confirmation must not acquire a new run
+                            # lease after the next gate has already appeared.
+                            return allocated_run_id
                         result = DispatchTaskEvents(self._events, self._runtime).execute(
                             session.id, allocated_run_id
                         )
@@ -540,9 +546,12 @@ class ResumeInterrupt:
                 now=datetime.now(UTC),
             )
             if self._confirmations is not None:
-                return DispatchTaskEvents(self._events, self._runtime).execute(
-                    session.id, allocated_run_id
-                ).run_id or allocated_run_id
+                return (
+                    DispatchTaskEvents(self._events, self._runtime)
+                    .execute(session.id, allocated_run_id)
+                    .run_id
+                    or allocated_run_id
+                )
             if self._audit is not None and existing is None:
                 self._audit.record(
                     tenant_id=user.tenant_id,

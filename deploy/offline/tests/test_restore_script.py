@@ -97,7 +97,7 @@ def make_sandbox(tmp_path: Path) -> tuple[Path, Path, Path, dict[str, str]]:
         "  fi\n"
         "  exit 0\n"
         "fi\n"
-        'if [[ "$cmd" == *" up -d "* && -f "${STUB_STATE}/fail-up" ]]; then\n'
+        'if [[ "$cmd" == *" up -d"* && -f "${STUB_STATE}/fail-up" ]]; then\n'
         '  if [ ! -f "${STUB_STATE}/rolled-back" ]; then\n'
         '    touch "${STUB_STATE}/rolled-back"; exit 1\n'
         "  fi\n"
@@ -206,7 +206,7 @@ def test_restore_validates_before_stopping_and_snapshots_before_restoring(tmp_pa
     assert " stop redis" in stopped
 
     snapshot_index = find_index(calls, "-czf /snapshot/pgdata.tar.gz")
-    restore_index = find_index(calls, " restore")
+    restore_index = find_index(calls, " --type=")
     assert first_stop < snapshot_index < restore_index
     restore_call = calls[restore_index]
     assert "--user postgres" in restore_call
@@ -215,7 +215,7 @@ def test_restore_validates_before_stopping_and_snapshots_before_restoring(tmp_pa
     assert "--target=2026-12-19 08:30:00+00" in restore_call
     assert "--delta" in restore_call
 
-    redis_snapshot = find_index(calls, "cp redis:/data")
+    redis_snapshot = find_index(calls, "-czf /snapshot/redis.tar.gz")
     assert redis_snapshot < restore_index
     assert first_stop < redis_snapshot
 
@@ -255,11 +255,11 @@ def test_restore_rolls_back_pgdata_and_redis_when_pgbackrest_fails(tmp_path) -> 
     assert "rolling back" in result.stderr
     calls = docker_calls(log)
     snapshot_index = find_index(calls, "-czf /snapshot/pgdata.tar.gz")
-    restore_index = find_index(calls, " restore")
+    restore_index = find_index(calls, " --type=")
     rollback_pgdata_index = find_index(calls, "tar -xzf /snapshot/pgdata.tar.gz")
     assert snapshot_index < restore_index < rollback_pgdata_index
     redis_restore_calls = [
-        call for call in calls if " redis:/data" in call and "cp redis:/data" not in call
+        call for call in calls if "tar -xzf /snapshot/redis.tar.gz -C /data" in call
     ]
     assert redis_restore_calls, "rollback must restore the Redis snapshot"
     rollback_redis_index = calls.index(redis_restore_calls[0])
@@ -314,7 +314,7 @@ def test_restore_uses_installed_offline_image_version(tmp_path) -> None:
     assert result.returncode == 0, result.stderr
     calls = docker_calls(log)
     assert any("config --images" in call for call in calls)
-    up = next(call for call in calls if " up -d " in call)
+    up = next(call for call in calls if " up -d" in call)
     assert " --pull never" in up
     assert " --pull never --pull never" not in up
 
@@ -326,7 +326,7 @@ def test_restore_rolls_back_when_application_startup_fails(tmp_path) -> None:
     assert result.returncode != 0
     assert "application startup failed after restore" in result.stderr
     calls = docker_calls(log)
-    startup = find_index(calls, " up -d ")
+    startup = find_index(calls, " up -d")
     rollback_pgdata = find_index(calls, "tar -xzf /snapshot/pgdata.tar.gz")
     assert startup < rollback_pgdata
     assert any(" up -d " in call for call in calls[rollback_pgdata:])
@@ -336,7 +336,9 @@ def test_default_restore_uses_sealed_label_and_immediate_promotion(tmp_path) -> 
     root, log, _state, env = make_sandbox(tmp_path)
     result = run_restore(root, env)
     assert result.returncode == 0, result.stderr
-    restore = next(call for call in docker_calls(log) if " restore" in call)
+    restore = next(
+        call for call in docker_calls(log) if "--set=20261219-080000F" in call and "--type=" in call
+    )
     assert "--set=20261219-080000F" in restore
     assert "--type=immediate" in restore
     assert "--target-action=promote" in restore

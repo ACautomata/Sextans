@@ -156,9 +156,12 @@ class DurableOperationDelivery:
 class DeterministicOperation:
     """Explicit demo tool; delayed delivery belongs to the outer adapter."""
 
-    def __init__(self, publisher: Any, delay_seconds: float = 0.05) -> None:
+    def __init__(
+        self, publisher: Any, delay_seconds: float = 0.05, tool_name: str = "compute_properties"
+    ) -> None:
         self._publisher = publisher
         self._delay_seconds = delay_seconds
+        self._tool_name = tool_name
         self._tasks: set[asyncio.Task[None]] = set()
 
     async def invoke(self, args: dict[str, Any], context: Any) -> dict[str, Any]:
@@ -167,7 +170,7 @@ class DeterministicOperation:
             operation_id=operation_id,
             session_id=UUID(context.session_id),
             tool_call_id=context.tool_call_id,
-            tool_name="compute_properties",
+            tool_name=self._tool_name,
             correlation_id=context.tool_call_id,
             idempotency_key=context.tool_call_id,
             status="pending",
@@ -190,15 +193,18 @@ class DeterministicOperation:
         try:
             await asyncio.sleep(self._delay_seconds)
             failed = bool(args.get("fail"))
+            output: dict[str, Any] = {"ok": True, "answer": 42}
+            if self._tool_name == "compute_properties":
+                output["smiles"] = args.get("smiles", [])
+            elif self._tool_name == "get_compound":
+                output["compound_id"] = args.get("compound_id", "")
             await self._publisher.publish(
                 operation,
                 tenant_id=context.tenant_id,
                 user_id=context.user_id,
                 event_id=f"completion:{operation.operation_id}",
                 status="failed" if failed else "completed",
-                output=None
-                if failed
-                else {"ok": True, "answer": 42, "smiles": args.get("smiles", [])},
+                output=None if failed else output,
                 error={
                     "code": "DETERMINISTIC_FAILURE",
                     "message": "确定性异步核验失败",
