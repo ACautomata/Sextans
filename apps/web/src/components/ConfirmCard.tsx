@@ -7,10 +7,12 @@ export function ConfirmCard({
   interrupt,
   onResolve,
   busy = false,
+  readOnly = false,
 }: {
   interrupt: PendingInterrupt;
   onResolve: (action: InterruptAction, options?: ConfirmationResolution) => void;
   busy?: boolean;
+  readOnly?: boolean;
 }) {
   const [editing, setEditing] = useState(false);
   const [drafts, setDrafts] = useState<Record<string, string>>(() =>
@@ -69,6 +71,9 @@ export function ConfirmCard({
         </div>
       ))}
       {editError && <p className="error">{editError}</p>}
+      {readOnly ? (
+        <div className="artifact-note">只读查看：仅任务所有者可确认或修改此操作</div>
+      ) : (
       <div className="confirm-actions">
         {editing ? (
           <>
@@ -91,6 +96,7 @@ export function ConfirmCard({
           </>
         )}
       </div>
+      )}
     </section>
   );
 }

@@ -182,20 +182,26 @@ class DjangoTeamMessageRepository:
             "tool_name": "receive_team_message",
             "output": {"message": view.model_dump(mode="json")},
         }
-        received = ReceiveEvent(DjangoEventRepository()).execute(
-            EventInput(
-                research_task_id=row.research_task_id,
-                actor_kind="teammate"
-                if row.sender_actor_id.startswith("teammate:")
-                else "main_assistant",
-                actor_id=row.sender_actor_id,
-                type="collaboration.message.received",
-                causal_id=row.causal_id,
-                correlation_id=row.correlation_id,
-                event_id=f"team-message:{row.id}",
-                payload=payload,
-            )
+        events = DjangoEventRepository()
+        source = EventInput(
+            research_task_id=row.research_task_id,
+            actor_kind="teammate"
+            if row.sender_actor_id.startswith("teammate:")
+            else "main_assistant",
+            actor_id=row.sender_actor_id,
+            type="collaboration.message.received",
+            causal_id=row.causal_id,
+            correlation_id=row.correlation_id,
+            event_id=f"team-message:{row.id}",
+            payload=payload,
         )
+        if row.recipient_actor_id == "main":
+            received = ReceiveEvent(events).execute(source)
+        else:
+            # A message addressed to a teammate is delivered by that actor's own
+            # Outbox; recording it as a processed notification preserves the task
+            # event without waking the main assistant for its own outgoing message.
+            received = events.receive_notification(source)
         TeamStreamPublisher.on_commit(received.event)
         if row.recipient_actor_id != "main":
             teammate = Teammate.objects.using("session").get(

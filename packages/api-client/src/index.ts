@@ -180,6 +180,7 @@ export interface SSEEvent {
   session_id: string;
   data: Record<string, unknown>;
   created_at: string;
+  cursor?: string;
 }
 
 export type ReviewDecision = "allow" | "escalate" | "deny";
@@ -387,6 +388,20 @@ export class ApiClient {
     return data.anomalies;
   }
 
+  async listRawArchiveRecords(sessionId: string): Promise<RawArchiveRecord[]> {
+    const data = await this.request<{ records: RawArchiveRecord[] }>(
+      `/api/sessions/${sessionId}/raw-records`,
+    );
+    return data.records;
+  }
+
+  async listPendingConfirmations(sessionId: string): Promise<PendingConfirmation[]> {
+    const data = await this.request<{ confirmations: PendingConfirmation[] }>(
+      `/api/sessions/${sessionId}/confirmations`,
+    );
+    return data.confirmations;
+  }
+
   async listMemoryIndexes(sessionId: string): Promise<MemoryIndexRevision[]> {
     const data = await this.request<{ indexes: MemoryIndexRevision[] }>(`/api/sessions/${sessionId}/memory-indexes`);
     return data.indexes;
@@ -419,10 +434,20 @@ export class ApiClient {
     return this.request(`/api/sessions/${sessionId}/team-board`);
   }
 
-  async requestTeamAdjustment(sessionId: string, content: string, taskId?: string): Promise<void> {
+  async requestTeamAdjustment(
+    sessionId: string,
+    content: string,
+    taskId?: string | null,
+    expectedTaskVersion?: number | null,
+  ): Promise<void> {
     await this.request(`/api/sessions/${sessionId}/team-adjustments`, {
       method: "POST",
-      body: JSON.stringify({ content, task_id: taskId ?? null, idempotency_key: crypto.randomUUID() }),
+      body: JSON.stringify({
+        content,
+        task_id: taskId ?? null,
+        expected_task_version: expectedTaskVersion ?? null,
+        idempotency_key: crypto.randomUUID(),
+      }),
     });
   }
 
@@ -541,7 +566,9 @@ export class ApiClient {
     });
     source.onmessage = (raw) => {
       try {
-        onEvent(JSON.parse(raw.data) as SSEEvent);
+        const event = JSON.parse(raw.data) as SSEEvent;
+        if (raw.lastEventId) event.cursor = raw.lastEventId;
+        onEvent(event);
       } catch {
         // ignore malformed frames
       }
@@ -558,6 +585,44 @@ export interface RawArchiveStatus {
   raw_missing: boolean;
   last_sequence: number | null;
   anomaly_count: number;
+  pending_count?: number;
+  limited_count?: number;
+  object_incomplete?: boolean;
+  historical_limited?: boolean;
+}
+
+export interface PendingConfirmation {
+  confirmation_id: string;
+  interrupt_id: string;
+  run_id: string;
+  actor_kind: "main_assistant" | "teammate";
+  actor_id: string;
+  version: number;
+  reviews: PendingReviewItem[];
+}
+
+export interface RawArchiveRecord {
+  id: string;
+  tenant_id: string;
+  session_id: string;
+  user_id: string;
+  run_id: string;
+  sequence: number;
+  actor_kind: string;
+  actor_id: string;
+  role: string;
+  kind: string;
+  payload: Record<string, unknown>;
+  payload_text: string;
+  sha256: string;
+  source: string;
+  integrity: string;
+  integrity_verified: boolean;
+  history_completeness: "complete" | "limited";
+  correlation_id: string | null;
+  causation_id: string | null;
+  references: string[];
+  created_at: string;
 }
 
 export interface RawArchiveAnomaly {

@@ -170,9 +170,13 @@ class DjangoRawArchiveRepository:
                 trimmed=Max("sequence", filter=Q(kind="context.trimmed")),
             )
             count = complete.count()
-            pending = rows.filter(complete=False).exists()
-            limited = complete.exclude(integrity="complete").exists()
-            anomalies = len(self.reconcile(tenant_id, session_id))
+            pending_count = rows.filter(complete=False).count()
+            limited_count = complete.exclude(integrity="complete").count()
+            anomaly_rows = self.reconcile(tenant_id, session_id)
+            anomalies = len(anomaly_rows)
+            pending = pending_count > 0
+            limited = limited_count > 0
+            object_incomplete = pending or anomalies > 0
         except DatabaseError as exc:
             raise RawArchiveUnavailable("raw archive metadata unavailable") from exc
         return RawArchiveStatus(
@@ -186,6 +190,10 @@ class DjangoRawArchiveRepository:
             raw_missing=pending or limited or anomalies > 0 or not count,
             last_sequence=aggregate["last_sequence"],
             anomaly_count=anomalies,
+            pending_count=pending_count,
+            limited_count=limited_count,
+            object_incomplete=object_incomplete,
+            historical_limited=limited,
         )
 
     def reconcile(self, tenant_id: UUID, session_id: UUID) -> list[RawArchiveAnomaly]:

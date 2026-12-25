@@ -578,3 +578,28 @@ def test_rate_limit_thresholds_settings_follow_environment_overrides() -> None:
         check=True,
     )
     assert result.stdout.splitlines()[-2:] == ["(30, 15)", "(42, 20)"]
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_auth_me_restores_authenticated_user_after_login() -> None:
+    tenant = TenantRow.objects.using("default").create(name="demo", slug=f"demo-{uuid4().hex[:8]}")
+    user = UserRow.objects.using("default").create(
+        tenant=tenant,
+        username=f"user-{uuid4().hex[:8]}",
+        role="member",
+        password_hash=make_password("secret-pass-123"),
+    )
+    client = Client()
+    login = client.post(
+        "/api/auth/login",
+        data=json.dumps({"username": user.username, "password": "secret-pass-123"}),
+        content_type="application/json",
+    )
+    assert login.status_code == 200
+    me = client.get("/api/auth/me")
+    assert me.status_code == 200
+    assert me.json()["user"]["username"] == user.username
+    sessions = client.get("/api/sessions")
+    assert sessions.status_code == 200
+    assert client.post("/api/auth/logout").status_code == 204
+    assert client.get("/api/auth/me").json() == {"user": None}

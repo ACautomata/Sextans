@@ -13,15 +13,18 @@ const BASE_COMPONENTS = [
 ];
 
 const now = () => new Date().toISOString();
-const user = {
-  id: "u1",
-  tenant_id: "t1",
-  username: "lin",
-  display_name: "林工",
-  role: "member",
+const users = {
+  member: {
+    id: "u1", tenant_id: "t1", username: "lin", display_name: "林工", role: "member",
+  },
+  viewer: {
+    id: "v1", tenant_id: "t1", username: "viewer", display_name: "访客", role: "viewer",
+  },
+  admin: {
+    id: "a1", tenant_id: "t1", username: "admin", display_name: "管理账号", role: "admin",
+  },
 };
-
-let loggedIn = false;
+let currentUser = null;
 let eventSeq = 0;
 let messageSeq = 0;
 let sessionSeq = 1;
@@ -33,6 +36,13 @@ const handoffs = [];
 const events = new Map();
 const sseClients = new Map();
 const hotNotes = new Map();
+const teammatesBySession = new Map();
+const teamBoards = new Map();
+const pendingConfirmations = new Map();
+const rawArchiveStatuses = new Map();
+const rawArchiveAnomalies = new Map();
+const rawArchiveRecords = new Map();
+const memoryIndexes = new Map();
 
 function emptyHotNote(sessionId) {
   return { schema_version: "1", ok: true, session_id: sessionId, version: 0, note: null };
@@ -47,7 +57,7 @@ function createSessionRecord(overrides = {}) {
   const record = {
     id,
     tenant_id: "t1",
-    user_id: "u1",
+    user_id: overrides.user_id || currentUser?.id || "u1",
     kind: "research_task",
     stage: null,
     history_completeness: "not_declared",
@@ -71,7 +81,92 @@ function createSessionRecord(overrides = {}) {
   if (!messages.has(id)) messages.set(id, []);
   if (!artifacts.has(id)) artifacts.set(id, []);
   if (!events.has(id)) events.set(id, []);
+  if (!teammatesBySession.has(id)) teammatesBySession.set(id, []);
+  if (!teamBoards.has(id)) teamBoards.set(id, { tasks: [], messages: [] });
+  if (!pendingConfirmations.has(id)) pendingConfirmations.set(id, []);
+  if (!memoryIndexes.has(id)) memoryIndexes.set(id, []);
+  if (!rawArchiveRecords.has(id)) rawArchiveRecords.set(id, []);
+  if (!rawArchiveAnomalies.has(id)) rawArchiveAnomalies.set(id, []);
+  if (!rawArchiveStatuses.has(id)) {
+    rawArchiveStatuses.set(id, {
+      record_count: 0, archive: "not_declared", prompt_trimmed: false, raw_missing: true,
+      last_sequence: null, anomaly_count: 0, pending_count: 0, limited_count: 0,
+      object_incomplete: false, historical_limited: false,
+    });
+  }
   return record;
+}
+
+function rawRecord(id, sessionId, sequence, kind, payload) {
+  const payloadText = JSON.stringify(payload);
+  return {
+    id, tenant_id: "t1", session_id: sessionId, user_id: "u1", run_id: `run-${sequence}`,
+    sequence, actor_kind: "main_assistant", actor_id: "main", role: "member", kind,
+    payload, payload_text: payloadText, sha256: "a".repeat(64), source: "raw_runtime",
+    integrity: "complete", integrity_verified: true, history_completeness: "complete",
+    correlation_id: null, causation_id: null, references: [], created_at: now(),
+  };
+}
+
+function canWriteSession(session) {
+  return Boolean(session && currentUser && currentUser.role !== "viewer" &&
+    session.tenant_id === currentUser.tenant_id && session.user_id === currentUser.id);
+}
+
+function rejectForbidden(res) {
+  return sendJson(res, 403, { code: "FORBIDDEN", message: "forbidden" });
+}
+
+function upsertTeammate(sessionId, overrides = {}) {
+  const list = teammatesBySession.get(sessionId) || [];
+  const teammateId = overrides.id || "tm1";
+  const existing = list.find((item) => item.id === teammateId);
+  const teammate = {
+    id: teammateId, research_task_id: sessionId, actor_id: `teammate:${teammateId}`, name: "调查员甲",
+    task: "独立核对成膜添加剂证据", tools: [], context_refs: [], raw_record_refs: [],
+    status: "created", result: null, error: null, run_id: null,
+    created_at: now(), updated_at: now(), ...existing, ...overrides,
+  };
+  if (existing) {
+    Object.assign(existing, teammate, { updated_at: now() });
+  } else {
+    list.push(teammate);
+    teammatesBySession.set(sessionId, list);
+  }
+  return existing || teammate;
+}
+
+function updateBoardTask(sessionId, task) {
+  const board = teamBoards.get(sessionId) || { tasks: [], messages: [] };
+  const index = board.tasks.findIndex((item) => item.id === task.id);
+  if (index >= 0) board.tasks[index] = task;
+  else board.tasks.push(task);
+  teamBoards.set(sessionId, board);
+  return task;
+}
+
+function storePendingConfirmation(sessionId, data) {
+  const list = pendingConfirmations.get(sessionId) || [];
+  const item = {
+    confirmation_id: `conf-${data.interrupt_id}`,
+    interrupt_id: data.interrupt_id,
+    run_id: data.run_id,
+    actor_kind: data.actor_kind || "main_assistant",
+    actor_id: data.actor_id || "main",
+    version: data.version || 1,
+    reviews: data.reviews || [],
+  };
+  pendingConfirmations.set(
+    sessionId,
+    [...list.filter((entry) => entry.interrupt_id !== item.interrupt_id), item],
+  );
+}
+
+function clearPendingConfirmation(sessionId, interruptId) {
+  pendingConfirmations.set(
+    sessionId,
+    (pendingConfirmations.get(sessionId) || []).filter((item) => item.interrupt_id !== interruptId),
+  );
 }
 
 function resetState() {
@@ -90,12 +185,28 @@ function resetState() {
   artifacts.clear();
   events.clear();
   handoffs.length = 0;
-  loggedIn = false;
   eventSeq = 0;
   messageSeq = 0;
   sessionSeq = 1;
+  currentUser = null;
   hotNotes.clear();
+  teammatesBySession.clear();
+  teamBoards.clear();
+  pendingConfirmations.clear();
+  rawArchiveStatuses.clear();
+  rawArchiveAnomalies.clear();
+  rawArchiveRecords.clear();
+  memoryIndexes.clear();
   createSessionRecord({ id: "s1" });
+  rawArchiveStatuses.set("s1", {
+    record_count: 2, archive: "complete", prompt_trimmed: false, raw_missing: false,
+    last_sequence: 2, anomaly_count: 0, pending_count: 0, limited_count: 0,
+    object_incomplete: false, historical_limited: false,
+  });
+  rawArchiveRecords.set("s1", [
+    rawRecord("r1", "s1", 1, "domain.validation.completed", { ok: true, status: "passed" }),
+    rawRecord("r2", "s1", 2, "memory.hot_note.updated", { version: 1 }),
+  ]);
   hotNotes.set("s1", {
     schema_version: "1", ok: true, session_id: "s1", version: 1,
     note: {
@@ -312,7 +423,7 @@ async function runEscalateScript(sessionId, runId) {
     review_mode: "auto",
   });
   await delay(40);
-  emit(sessionId, "interrupt.requested", {
+  const gate = {
     tenant_id: "t1",
     run_id: runId,
     interrupt_id: "int-1",
@@ -325,12 +436,21 @@ async function runEscalateScript(sessionId, runId) {
         reason,
       },
     ],
-  });
+  };
+  emit(sessionId, "interrupt.requested", gate);
+  storePendingConfirmation(sessionId, gate);
+  const session = sessions.get(sessionId);
+  if (session) session.run_state = "interrupted";
   emit(sessionId, "session.status", { tenant_id: "t1", run_id: runId, status: "interrupted" });
 }
 
 async function runAsyncScript(sessionId, runId, failed = false) {
   const operationId = `operation-${runId}`;
+  const sessionRecord = sessions.get(sessionId);
+  if (sessionRecord) {
+    sessionRecord.run_state = "running";
+    sessionRecord.active_run_id = runId;
+  }
   emit(sessionId, "session.status", { tenant_id: "t1", run_id: runId, status: "running" });
   emit(sessionId, "operation.started", {
     run_id: runId, tenant_id: "t1", operation_id: operationId,
@@ -342,9 +462,11 @@ async function runAsyncScript(sessionId, runId, failed = false) {
   });
   const waitingSession = sessions.get(sessionId);
   waitingSession.waiting_for = [{ operation_id: operationId }];
+  waitingSession.run_state = "waiting";
   emit(sessionId, "session.status", { tenant_id: "t1", run_id: runId, status: "waiting" });
   emit(sessionId, "run.completed", { run_id: runId, status: "waiting" });
   await delay(900);
+  if (waitingSession.run_state === "cancelled") return;
   const terminal = emit(sessionId, "operation.completed", {
     run_id: runId, tenant_id: "t1", operation_id: operationId,
     tool_call_id: `call-${runId}`, tool_name: "compute_properties", correlation_id: runId,
@@ -357,7 +479,10 @@ async function runAsyncScript(sessionId, runId, failed = false) {
     client.write(`id: ${terminal.id}\ndata: ${JSON.stringify(terminal)}\n\n`);
   }
   const text = failed ? "异步操作失败：确定性异步核验失败。" : "确定性异步核验已完成，计算结果为 42。";
-  sessions.get(sessionId).waiting_for = [];
+  const finished = sessions.get(sessionId);
+  finished.waiting_for = [];
+  finished.run_state = "idle";
+  finished.active_run_id = null;
   emit(sessionId, "session.status", { tenant_id: "t1", run_id: runId, status: "idle" });
   const completed = emit(sessionId, "message.completed", {
     run_id: runId, tenant_id: "t1", role: "assistant",
@@ -387,7 +512,10 @@ async function runDenyScript(sessionId, runId) {
   const text = "该查询超出当前已启用能力的范围，已拒绝执行。";
   emit(sessionId, "message.delta", { run_id: runId, delta: text });
   await delay(40);
-  sessions.get(sessionId).waiting_for = [];
+  const resumeSession = sessions.get(sessionId);
+  resumeSession.waiting_for = [];
+  resumeSession.run_state = "idle";
+  resumeSession.active_run_id = null;
   emit(sessionId, "session.status", { tenant_id: "t1", run_id: runId, status: "idle" });
   const completed = emit(sessionId, "message.completed", {
     run_id: runId,
@@ -405,7 +533,10 @@ async function runSimpleReplyScript(sessionId, runId, text) {
   await delay(40);
   emit(sessionId, "message.delta", { run_id: runId, delta: text });
   await delay(40);
-  sessions.get(sessionId).waiting_for = [];
+  const resumeSession = sessions.get(sessionId);
+  resumeSession.waiting_for = [];
+  resumeSession.run_state = "idle";
+  resumeSession.active_run_id = null;
   emit(sessionId, "session.status", { tenant_id: "t1", run_id: runId, status: "idle" });
   const completed = emit(sessionId, "message.completed", {
     run_id: runId,
@@ -551,7 +682,10 @@ async function runResumeScript(sessionId, interruptId, action, args) {
   await delay(60);
   emit(sessionId, "message.delta", { run_id: runId, delta: text.slice(12) });
   await delay(40);
-  sessions.get(sessionId).waiting_for = [];
+  const resumeSession = sessions.get(sessionId);
+  resumeSession.waiting_for = [];
+  resumeSession.run_state = "idle";
+  resumeSession.active_run_id = null;
   emit(sessionId, "session.status", { tenant_id: "t1", run_id: runId, status: "idle" });
   const completed = emit(sessionId, "message.completed", {
     run_id: runId,
@@ -561,6 +695,271 @@ async function runResumeScript(sessionId, interruptId, action, args) {
     status: "completed",
   });
   appendAssistantMessage(sessionId, text, completed.id);
+  emit(sessionId, "run.completed", { run_id: runId, status: "completed" });
+}
+
+
+function seedTeamBoardTask(sessionId, overrides = {}) {
+  return updateBoardTask(sessionId, {
+    id: "team-task-1",
+    research_task_id: sessionId,
+    parent_task_id: null,
+    title: "核对成膜添加剂独立证据",
+    detail: "对比含硫添加剂与常规成膜剂的稳定性",
+    creator_actor_id: "main",
+    assignee_actor_id: "teammate:tm1",
+    status: "ready",
+    dependencies: [],
+    result: null,
+    blocked_reason: null,
+    error: null,
+    record_refs: [],
+    version: 1,
+    created_at: now(),
+    updated_at: now(),
+    ...overrides,
+  });
+}
+
+async function runTeamScript(sessionId, runId) {
+  const session = sessions.get(sessionId);
+  session.run_state = "running";
+  session.active_run_id = runId;
+  emit(sessionId, "session.status", { tenant_id: "t1", run_id: runId, status: "running" });
+  await delay(30);
+  emit(sessionId, "message.delta", { run_id: runId, delta: "已分派独立调查并同步团队看板。" });
+  const teammateRunId = "run-mate";
+  const mate = upsertTeammate(sessionId, {
+    status: "executing", run_id: teammateRunId, task: "核对成膜添加剂独立证据",
+  });
+  emit(sessionId, "session.status", {
+    tenant_id: "t1", run_id: teammateRunId, status: "running",
+    actor_kind: "teammate", actor_id: mate.actor_id,
+  });
+  await delay(60);
+  emit(sessionId, "message.delta", { run_id: teammateRunId, delta: "协作者正在核对独立依据…" });
+  const createdTask = seedTeamBoardTask(sessionId);
+  emit(sessionId, "team.board.updated", {
+    task: createdTask, task_id: createdTask.id, tool_call_id: "call-team-1",
+    tool_name: "create_team_task", sequence: 1,
+  });
+  await delay(80);
+  emit(sessionId, "message.completed", {
+    run_id: teammateRunId, tenant_id: "t1", actor_kind: "teammate", actor_id: mate.actor_id,
+    content: [{ type: "text", text: "协作者结论：含硫添加剂 A 的成膜稳定性更高。" }],
+    status: "completed", raw_record_refs: ["r3"],
+  });
+  upsertTeammate(sessionId, {
+    status: "completed", result: "含硫添加剂 A 的成膜稳定性更高", raw_record_refs: ["r3"],
+  });
+  const doneTask = updateBoardTask(sessionId, {
+    ...createdTask, status: "completed", version: 2, result: "已核对两条独立依据",
+    updated_at: now(),
+  });
+  emit(sessionId, "team.board.updated", {
+    task: doneTask, task_id: doneTask.id, tool_call_id: "call-team-2",
+    tool_name: "update_team_task", sequence: 2,
+  });
+  const teamMessage = {
+    id: "team-message-1", research_task_id: sessionId, task_id: doneTask.id,
+    sender_actor_id: mate.actor_id, recipient_actor_id: "main",
+    content: "独立结论已写入共享任务，请关注配方相容性。", causal_id: "call-team-2",
+    correlation_id: doneTask.id, record_refs: ["r3"], created_at: now(),
+  };
+  const board = teamBoards.get(sessionId);
+  board.messages.push(teamMessage);
+  emit(sessionId, "team.board.updated", {
+    message: teamMessage, message_id: teamMessage.id, tool_call_id: teamMessage.id,
+    tool_name: "receive_team_message", sequence: 3,
+  });
+  emit(sessionId, "run.completed", {
+    run_id: teammateRunId, status: "completed", actor_kind: "teammate",
+    actor_id: mate.actor_id, teammate_id: mate.id, summary: "协作者已完成独立调查",
+  });
+  await delay(40);
+  const note = {
+    schema_version: "1", revision_id: "0190f000-0000-7000-8000-0000000000e2",
+    tenant_id: "t1", session_id: sessionId, version: 2,
+    content: {
+      goal: "核对含硫成膜添加剂与配方相容性",
+      hotspots: ["协作者独立结论：含硫添加剂 A 更稳定"],
+      hypotheses: ["配方相容性可能受添加剂配比影响"],
+      unresolved_questions: ["最优添加比例？"],
+      retrieval_manual: "SELECT 仅作为笔记，不代表原始事实",
+      source_refs: ["r1"],
+    },
+    content_sha256: "b".repeat(64), previous_sha256: "a".repeat(64),
+    author_id: "u1", created_at: now(), provenance: "agent_summary",
+  };
+  hotNotes.set(sessionId, {
+    schema_version: "1", ok: true, session_id: sessionId, version: 2, note,
+  });
+  emit(sessionId, "memory.hot_note.updated", { version: 2, note, provenance: "agent_summary" });
+  await delay(30);
+  const index = {
+    schema_version: "1", index_id: "idx-1", tenant_id: "t1", session_id: sessionId,
+    version: 1, idempotency_key: "idx-key-1", reason: "保存确定性核验与团队独立结论",
+    summary: "主助手摘要：核验通过，协作者发现含硫添加剂 A 更稳定", tags: ["validation", "team"],
+    record_refs: [{
+      record_id: "r1", kind: "domain.validation.completed", sequence: 1,
+      sha256: "a".repeat(64), role: "member",
+    }],
+    content_sha256: "c".repeat(64), user_id: "u1", actor_id: "main",
+    actor_kind: "main_assistant", actor_role: "member", created_at: now(),
+    provenance: "agent_summary",
+  };
+  memoryIndexes.set(sessionId, [index]);
+  emit(sessionId, "memory.index.created", { version: 1, index, provenance: "agent_summary" });
+  rawArchiveRecords.set(sessionId, [
+    ...(rawArchiveRecords.get(sessionId) || []),
+    rawRecord("r3", sessionId, 3, "collaboration.message", {
+      content: "独立结论已写入共享任务，请关注配方相容性。",
+    }),
+  ]);
+  rawArchiveStatuses.set(sessionId, {
+    record_count: 3, archive: "complete", prompt_trimmed: false, raw_missing: false,
+    last_sequence: 3, anomaly_count: 0, pending_count: 0, limited_count: 0,
+    object_incomplete: false, historical_limited: false,
+  });
+  const text = "团队已返回独立结论，已更新热点笔记与语义索引。";
+  emit(sessionId, "message.completed", {
+    run_id: runId, tenant_id: "t1", actor_kind: "main_assistant", actor_id: "main",
+    content: [{ type: "text", text }], status: "completed",
+  });
+  appendAssistantMessage(sessionId, text);
+  session.run_state = "idle";
+  session.active_run_id = null;
+  emit(sessionId, "session.status", { tenant_id: "t1", run_id: runId, status: "idle" });
+  emit(sessionId, "run.completed", { run_id: runId, status: "completed" });
+}
+
+async function runTeamGateScript(sessionId, runId) {
+  const session = sessions.get(sessionId);
+  session.run_state = "running";
+  session.active_run_id = runId;
+  emit(sessionId, "session.status", { tenant_id: "t1", run_id: runId, status: "running" });
+  await delay(30);
+  const mate = upsertTeammate(sessionId, {
+    status: "waiting", run_id: "run-mate-gate", task: "批量检索协作者证据",
+  });
+  emit(sessionId, "session.status", {
+    tenant_id: "t1", run_id: "run-mate-gate", status: "running",
+    actor_kind: "teammate", actor_id: mate.actor_id,
+  });
+  const review = {
+    tool_call_id: "call-team-gate", tool_name: "search_compounds", mcp_server: "compound",
+    input: { query: "含硫成膜添加剂", top_k: 20 },
+    reason: "协作者批量检索需您确认",
+  };
+  emit(sessionId, "review.decided", {
+    tenant_id: "t1", ...review, decision: "escalate", rule: "classifier", review_mode: "auto",
+    actor_kind: "teammate", actor_id: mate.actor_id,
+  });
+  const gate = {
+    tenant_id: "t1", run_id: "run-mate-gate", interrupt_id: "gate-team-1",
+    actor_kind: "teammate", actor_id: mate.actor_id, version: 2, reviews: [review],
+  };
+  emit(sessionId, "interrupt.requested", gate);
+  storePendingConfirmation(sessionId, gate);
+  session.run_state = "interrupted";
+  emit(sessionId, "session.status", { tenant_id: "t1", run_id: runId, status: "interrupted" });
+}
+
+async function runTeamGateResumeScript(sessionId, interruptId, action) {
+  const session = sessions.get(sessionId);
+  session.run_state = "running";
+  emit(sessionId, "interrupt.resolved", {
+    tenant_id: "t1", interrupt_id: interruptId, action,
+    decisions: [{
+      tenant_id: "t1", tool_call_id: "call-team-gate", tool_name: "search_compounds",
+      mcp_server: "compound", input: { query: "含硫成膜添加剂", top_k: 20 },
+      decision: action === "reject" ? "deny" : "allow",
+      reason: action === "reject" ? "用户拒绝协作者批量检索" : "用户已确认协作者批量检索",
+      rule: action === "reject" ? "human_reject" : "human_confirm", review_mode: "auto",
+    }],
+  });
+  await delay(40);
+  if (action !== "reject") {
+    const mate = upsertTeammate(sessionId, { status: "completed", result: "发现含硫添加剂 A 更稳定" });
+    emit(sessionId, "message.completed", {
+      run_id: "run-mate-gate", tenant_id: "t1", actor_kind: "teammate", actor_id: mate.actor_id,
+      content: [{ type: "text", text: "协作者检索完成：含硫添加剂 A 稳定性更高。" }],
+      status: "completed",
+    });
+    emit(sessionId, "run.completed", {
+      run_id: "run-mate-gate", status: "completed", actor_kind: "teammate",
+      actor_id: mate.actor_id, summary: "协作者确认后完成检索",
+    });
+  }
+  const text = action === "reject"
+    ? "已按您的拒绝停止协作者检索，未执行批量查询。"
+    : "协作者批量检索已按您的确认完成，结论已汇总。";
+  await delay(40);
+  emit(sessionId, "message.completed", {
+    run_id: session.active_run_id || "run-team-gate", tenant_id: "t1",
+    actor_kind: "main_assistant", actor_id: "main",
+    content: [{ type: "text", text }], status: "completed",
+  });
+  appendAssistantMessage(sessionId, text);
+  session.run_state = "idle";
+  session.active_run_id = null;
+  emit(sessionId, "session.status", {
+    tenant_id: "t1", run_id: session.active_run_id || "run-team-gate", status: "idle",
+  });
+  emit(sessionId, "run.completed", { run_id: session.active_run_id || "run-team-gate", status: "completed" });
+}
+
+async function runTeamCancelScript(sessionId, runId) {
+  const session = sessions.get(sessionId);
+  session.run_state = "running";
+  session.active_run_id = runId;
+  emit(sessionId, "session.status", { tenant_id: "t1", run_id: runId, status: "running" });
+  await delay(30);
+  const mate = upsertTeammate(sessionId, {
+    status: "executing", run_id: "run-mate-cancel", task: "耗时调查（可取消）",
+  });
+  emit(sessionId, "session.status", {
+    tenant_id: "t1", run_id: "run-mate-cancel", status: "running",
+    actor_kind: "teammate", actor_id: mate.actor_id,
+  });
+  emit(sessionId, "message.delta", { run_id: "run-mate-cancel", delta: "协作者正在执行长任务…" });
+  const task = seedTeamBoardTask(sessionId, {
+    title: "可取消的团队调查", status: "executing", version: 1,
+  });
+  emit(sessionId, "team.board.updated", {
+    task, task_id: task.id, tool_call_id: "call-team-cancel", tool_name: "update_team_task", sequence: 1,
+  });
+  await delay(2500);
+  const latest = (teammatesBySession.get(sessionId) || []).find((item) => item.id === mate.id);
+  const cancelled = latest?.status === "cancelled";
+  if (cancelled) {
+    const cancelledTask = updateBoardTask(sessionId, {
+      ...task, status: "cancelled", version: 2, blocked_reason: "用户取消协作者", updated_at: now(),
+    });
+    emit(sessionId, "team.board.updated", {
+      task: cancelledTask, task_id: cancelledTask.id, tool_call_id: "call-team-cancel-2",
+      tool_name: "update_team_task", sequence: 2,
+    });
+  }
+  const text = cancelled
+    ? "已取消协作者，团队任务已停止。"
+    : "协作者长任务已完成。";
+  if (!cancelled) {
+    upsertTeammate(sessionId, { status: "completed", result: "长任务完成" });
+    emit(sessionId, "message.completed", {
+      run_id: "run-mate-cancel", tenant_id: "t1", actor_kind: "teammate", actor_id: mate.actor_id,
+      content: [{ type: "text", text: "协作者长任务已完成。" }], status: "completed",
+    });
+  }
+  await delay(40);
+  emit(sessionId, "message.completed", {
+    run_id: runId, tenant_id: "t1", actor_kind: "main_assistant", actor_id: "main",
+    content: [{ type: "text", text }], status: "completed",
+  });
+  appendAssistantMessage(sessionId, text);
+  session.run_state = "idle";
+  session.active_run_id = null;
+  emit(sessionId, "session.status", { tenant_id: "t1", run_id: runId, status: "idle" });
   emit(sessionId, "run.completed", { run_id: runId, status: "completed" });
 }
 
@@ -614,18 +1013,23 @@ const server = http.createServer(async (req, res) => {
     return sendJson(res, 200, { reset: true });
   }
   if (method === "GET" && path === "/api/auth/me") {
-    return sendJson(res, 200, { user: loggedIn ? user : null });
+    return sendJson(res, 200, { user: currentUser });
   }
   if (method === "POST" && path === "/api/auth/login") {
     const body = await readBody(req);
     if (!body.username || !body.password) {
       return sendJson(res, 401, { code: "UNAUTHENTICATED", message: "账号或密码错误" });
     }
-    loggedIn = true;
-    return sendJson(res, 200, { user });
+    const name = String(body.username || "").toLowerCase();
+    currentUser = name.includes("viewer") || name.includes("guest")
+      ? users.viewer
+      : name.includes("admin")
+        ? users.admin
+        : users.member;
+    return sendJson(res, 200, { user: currentUser });
   }
   if (method === "POST" && path === "/api/auth/logout") {
-    loggedIn = false;
+    currentUser = null;
     return sendJson(res, 204, null);
   }
   if (method === "GET" && path === "/api/sessions/lineage") {
@@ -635,6 +1039,7 @@ const server = http.createServer(async (req, res) => {
     return sendJson(res, 200, { sessions: [...sessions.values()] });
   }
   if (method === "POST" && path === "/api/sessions") {
+    if (!currentUser || currentUser.role === "viewer") return rejectForbidden(res);
     const body = await readBody(req);
     const created = createSessionRecord({
       kind: "research_task",
@@ -652,8 +1057,77 @@ const server = http.createServer(async (req, res) => {
     if (!session) {
       return sendJson(res, 404, { code: "NOT_FOUND", message: "session not found" });
     }
+    const writeMethod = ["POST", "PATCH", "PUT", "DELETE"].includes(method);
+    if (writeMethod && !currentUser) {
+      return sendJson(res, 401, { code: "UNAUTHENTICATED", message: "login required" });
+    }
+    if (writeMethod && !canWriteSession(session)) return rejectForbidden(res);
     if (method === "GET" && rest === "") {
       return sendJson(res, 200, { session });
+    }
+    if (method === "GET" && rest === "teammates") {
+      return sendJson(res, 200, { teammates: teammatesBySession.get(sessionId) || [] });
+    }
+    const cancelTeammateMatch = rest.match(/^teammates\/([^/]+)\/cancel$/);
+    if (method === "POST" && cancelTeammateMatch) {
+      const list = teammatesBySession.get(sessionId) || [];
+      const teammate = list.find((item) => item.id === cancelTeammateMatch[1]);
+      if (!teammate) return sendJson(res, 404, { code: "NOT_FOUND", message: "teammate not found" });
+      teammate.status = "cancelled";
+      teammate.updated_at = now();
+      emit(sessionId, "session.status", {
+        tenant_id: "t1", run_id: teammate.run_id || "run-teammate", status: "cancelled",
+        actor_kind: "teammate", actor_id: teammate.actor_id,
+      });
+      emit(sessionId, "run.completed", {
+        run_id: teammate.run_id || "run-teammate", status: "cancelled",
+        actor_kind: "teammate", actor_id: teammate.actor_id, summary: "协作者已按用户请求取消",
+      });
+      return sendJson(res, 202, { teammate });
+    }
+    if (method === "GET" && rest === "team-board") {
+      return sendJson(res, 200, teamBoards.get(sessionId) || { tasks: [], messages: [] });
+    }
+    if (method === "POST" && rest === "team-adjustments") {
+      const body = await readBody(req);
+      const content = String(body.content || "").trim();
+      if (!content) return sendJson(res, 400, { code: "INVALID_INPUT", message: "content required" });
+      const board = teamBoards.get(sessionId) || { tasks: [], messages: [] };
+      if (body.task_id) {
+        const task = board.tasks.find((item) => item.id === body.task_id);
+        if (!task) return sendJson(res, 403, { code: "FORBIDDEN", message: "task outside scope" });
+        if (
+          content.includes("触发版本冲突") ||
+          (typeof body.expected_task_version === "number" &&
+            task.version !== body.expected_task_version)
+        ) {
+          return sendJson(res, 409, { code: "CONFLICT", message: "task version conflict" });
+        }
+      }
+      return sendJson(res, 202, { accepted: true });
+    }
+    if (method === "GET" && rest === "confirmations") {
+      return sendJson(res, 200, { confirmations: pendingConfirmations.get(sessionId) || [] });
+    }
+    if (method === "GET" && rest === "memory-indexes") {
+      return sendJson(res, 200, { indexes: memoryIndexes.get(sessionId) || [] });
+    }
+    if (method === "GET" && rest === "raw-records") {
+      return sendJson(res, 200, {
+        records: rawArchiveRecords.get(sessionId) || [],
+        status: rawArchiveStatuses.get(sessionId),
+      });
+    }
+    if (method === "GET" && rest === "raw-records/reconciliation") {
+      return sendJson(res, 200, { anomalies: rawArchiveAnomalies.get(sessionId) || [] });
+    }
+    const rawRecordMatch = rest.match(/^raw-records\/([^/]+)$/);
+    if (method === "GET" && rawRecordMatch) {
+      const record = (rawArchiveRecords.get(sessionId) || [])
+        .find((item) => item.id === rawRecordMatch[1]);
+      return record
+        ? sendJson(res, 200, { record })
+        : sendJson(res, 404, { code: "NOT_FOUND", message: "record not found" });
     }
     if (method === "GET" && rest === "messages") {
       return sendJson(res, 200, { messages: messages.get(sessionId) || [] });
@@ -673,6 +1147,12 @@ const server = http.createServer(async (req, res) => {
         text.includes("篡改") ? "tampered" : null;
       if (validationMode) {
         void runValidationScript(sessionId, runId, validationMode);
+      } else if (text.includes("团队确认")) {
+        void runTeamGateScript(sessionId, runId);
+      } else if (text.includes("团队取消")) {
+        void runTeamCancelScript(sessionId, runId);
+      } else if (text.includes("团队异步") || text.includes("异步团队")) {
+        void runTeamScript(sessionId, runId);
       } else if (text.includes("异步失败")) {
         void runAsyncScript(sessionId, runId, true);
       } else if (text.includes("异步")) {
@@ -775,6 +1255,12 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { session });
     }
     if (method === "POST" && rest === "stop") {
+      if (session.run_state === "waiting") {
+        session.run_state = "cancelled";
+        session.waiting_for = [];
+        session.active_run_id = null;
+        return sendJson(res, 202, { cancelled: false });
+      }
       const stoppedRunId = session.active_run_id || `stop-${Date.now()}`;
       session.run_state = "cancelled";
       session.active_run_id = null;
@@ -788,9 +1274,12 @@ const server = http.createServer(async (req, res) => {
     if (method === "POST" && resumeMatch) {
       const body = await readBody(req);
       const action = ["confirm", "edit", "reject"].includes(body.action) ? body.action : "reject";
+      clearPendingConfirmation(sessionId, resumeMatch[1]);
       sendJson(res, 202, { run_id: `run-resume-${resumeMatch[1]}` });
       if (resumeMatch[1].startsWith("int-127-")) {
         void runValidationResumeScript(sessionId, resumeMatch[1], action);
+      } else if (resumeMatch[1].startsWith("gate-team")) {
+        void runTeamGateResumeScript(sessionId, resumeMatch[1], action);
       } else {
         void runResumeScript(sessionId, resumeMatch[1], action, body.args);
       }

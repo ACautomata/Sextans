@@ -193,6 +193,7 @@ class TeamAdjustmentInput(BaseModel):
 
     content: str = Field(min_length=1, max_length=4000)
     task_id: UUID | None = None
+    expected_task_version: int | None = Field(default=None, ge=1)
     idempotency_key: str = Field(min_length=1, max_length=200)
 
 

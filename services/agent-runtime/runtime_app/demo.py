@@ -488,6 +488,19 @@ class DemoScript:
                 "async-lease",
             )
         else:
+            last_human = next(
+                (item for item in reversed(messages) if getattr(item, "type", "") == "human"),
+                None,
+            )
+            human_text = (
+                last_human.content
+                if isinstance(getattr(last_human, "content", ""), str)
+                else json.dumps(getattr(last_human, "content", ""), ensure_ascii=False)
+            )
+            if "团队任务状态更新：" in human_text:
+                return AIMessage(
+                    content="已记录协作者团队任务状态更新，结果与原始档案引用保持不变。"
+                )
             return AIMessage(
                 content="issue-124 离线部署、多协作者 board、协作记忆与原始档案验收数据已写入。"
             )

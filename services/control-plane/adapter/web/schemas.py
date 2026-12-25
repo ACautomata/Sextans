@@ -334,6 +334,10 @@ class RawArchiveStatusSerializer(serializers.Serializer):
     raw_missing = serializers.BooleanField()
     last_sequence = serializers.IntegerField(allow_null=True)
     anomaly_count = serializers.IntegerField()
+    pending_count = serializers.IntegerField(required=False)
+    limited_count = serializers.IntegerField(required=False)
+    object_incomplete = serializers.BooleanField(required=False)
+    historical_limited = serializers.BooleanField(required=False)
 
 
 class RawArchiveAnomalySerializer(serializers.Serializer):
@@ -497,4 +501,21 @@ class TeamBoardEnvelopeSerializer(serializers.Serializer):
 class TeamAdjustmentRequestSerializer(serializers.Serializer):
     content = serializers.CharField()
     task_id = serializers.UUIDField(required=False, allow_null=True)
+    expected_task_version = serializers.IntegerField(
+        required=False, allow_null=True, min_value=1
+    )
     idempotency_key = serializers.CharField()
+
+
+class PendingConfirmationSerializer(serializers.Serializer):
+    confirmation_id = serializers.UUIDField()
+    interrupt_id = serializers.CharField()
+    run_id = serializers.CharField()
+    actor_kind = serializers.ChoiceField(choices=["main_assistant", "teammate"])
+    actor_id = serializers.CharField()
+    version = serializers.IntegerField()
+    reviews = serializers.ListField(child=serializers.DictField())
+
+
+class PendingConfirmationsEnvelopeSerializer(serializers.Serializer):
+    confirmations = PendingConfirmationSerializer(many=True)

@@ -45,6 +45,9 @@ export interface paths {
   "/api/sessions/{session_id}/artifacts/{artifact_id}/export/{export_format}": {
     get: operations["api_sessions_artifacts_export_retrieve"];
   };
+  "/api/sessions/{session_id}/confirmations": {
+    get: operations["api_sessions_confirmations_retrieve"];
+  };
   "/api/sessions/{session_id}/events": {
     get: operations["api_sessions_events_retrieve"];
   };
@@ -151,6 +154,7 @@ export interface paths {
 export interface components {
   schemas: {
     "ActionEnum": "confirm" | "edit" | "reject";
+    "ActorKindEnum": "main_assistant" | "teammate";
     "ArchiveEnum": "complete" | "incomplete" | "not_declared";
     "Artifact": {
       artifact_type: components["schemas"]["ArtifactTypeEnum"];
@@ -410,6 +414,18 @@ export interface components {
     "PatchedReviewModeRequest": {
       mode?: components["schemas"]["ModeEnum"];
     };
+    "PendingConfirmation": {
+      actor_id: string;
+      actor_kind: components["schemas"]["ActorKindEnum"];
+      confirmation_id: string;
+      interrupt_id: string;
+      reviews: Record<string, unknown>[];
+      run_id: string;
+      version: number;
+    };
+    "PendingConfirmationsEnvelope": {
+      confirmations: components["schemas"]["PendingConfirmation"][];
+    };
     "ProvenanceEnum": "agent_summary";
     "RawArchiveAnomaliesEnvelope": {
       anomalies: components["schemas"]["RawArchiveAnomaly"][];
@@ -453,7 +469,11 @@ export interface components {
     "RawArchiveStatus": {
       anomaly_count: number;
       archive: components["schemas"]["ArchiveEnum"];
+      historical_limited?: boolean;
       last_sequence: number | null;
+      limited_count?: number;
+      object_incomplete?: boolean;
+      pending_count?: number;
       prompt_trimmed: boolean;
       raw_missing: boolean;
       record_count: number;
@@ -509,6 +529,7 @@ export interface components {
     "StatusBd8Enum": "initializing" | "initializing_failed" | "active" | "archived";
     "TeamAdjustmentRequest": {
       content: string;
+      expected_task_version?: number | null;
       idempotency_key: string;
       task_id?: string | null;
     };
@@ -731,6 +752,20 @@ export interface operations {
       };
     };
   };
+  "api_sessions_confirmations_retrieve": {
+    parameters: {
+      path: {
+        session_id: string;
+      };
+    };
+    responses: {
+      200: {
+        content: {
+          "application/json": components["schemas"]["PendingConfirmationsEnvelope"];
+        };
+      };
+    };
+  };
   "api_sessions_create": {
     requestBody?: {
       content: {
@@ -771,6 +806,9 @@ export interface operations {
     parameters: {
       path: {
         session_id: string;
+      };
+      query: {
+        format?: "event-stream" | "json";
       };
     };
     responses: {

@@ -786,6 +786,18 @@ class RecordToolCall:
         )
 
 
+class ListPendingConfirmations:
+    """Restores durable human gates when the transient event stream is unavailable."""
+
+    def __init__(self, sessions: SessionAccessGuard, confirmations: Any) -> None:
+        self._sessions = sessions
+        self._confirmations = confirmations
+
+    def execute(self, user: User, session_id: UUID) -> list[Any]:
+        self._sessions.load(user, session_id)
+        return self._confirmations.list_pending(session_id)
+
+
 class StreamSessionEvents:
     """SSE gateway use case: authorize, then relay the session's Redis event stream."""
 
@@ -813,6 +825,7 @@ __all__ = [
     "GetLineage",
     "GetSession",
     "InvalidSessionInput",
+    "ListPendingConfirmations",
     "ListMessages",
     "ListSessions",
     "RecordAssistantMessage",

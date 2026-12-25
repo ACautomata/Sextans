@@ -1132,3 +1132,167 @@
   margin-top: 8px;
   padding-top: 8px;
 }
+
+/* ---------- collaboration, permissions and unified activity stream ---------- */
+.role-badge,
+.readonly-badge {
+  font-family: var(--sans);
+  font-size: 11.5px;
+  border: 1px solid var(--rule-strong);
+  padding: 1px 6px;
+  color: var(--ink);
+  background: var(--card);
+}
+
+.readonly-badge {
+  border-color: var(--red);
+  color: var(--red);
+  background: var(--red-wash);
+}
+
+.activity-timeline {
+  margin-top: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.activity-card {
+  border: 1px solid var(--rule);
+  border-left: 3px solid var(--blue);
+  background: var(--card);
+  padding: 8px 10px;
+}
+
+.activity-card.activity-failure {
+  border-left-color: var(--red);
+  background: var(--red-wash);
+}
+
+.activity-card.activity-waiting {
+  border-left-color: #7a5c12;
+  background: #fbf6e7;
+}
+
+.activity-card.activity-cancel {
+  border-left-color: var(--muted);
+  background: #f0efea;
+}
+
+.activity-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.activity-kind {
+  font-family: var(--sans);
+  font-size: 11.5px;
+  letter-spacing: 0.08em;
+  color: var(--blue-deep);
+  border: 1px solid var(--rule);
+  padding: 0 4px;
+}
+
+.activity-actor {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.activity-title {
+  font-size: 13px;
+}
+
+.activity-detail {
+  margin: 4px 0 2px;
+  font-size: 13px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.activity-evidence {
+  margin-top: 4px;
+  font-size: 12px;
+}
+
+.activity-evidence pre,
+.activity-full-detail {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 260px;
+  overflow: auto;
+  background: var(--paper);
+  border: 1px solid var(--rule);
+  padding: 6px;
+  font-size: 12px;
+}
+
+.msg-teammate {
+  border-left: 3px solid var(--blue-deep);
+  background: var(--blue-wash);
+  padding: 8px 12px;
+  margin: 8px 0;
+}
+
+.msg-teammate .msg-kicker {
+  display: block;
+  font-family: var(--sans);
+  font-size: 11.5px;
+  letter-spacing: 0.08em;
+  color: var(--blue-deep);
+  margin-bottom: 4px;
+}
+
+.collaborator-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.connection-state {
+  border-left: 3px solid #7a5c12;
+}
+
+.query-call-state {
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: 2px;
+}
+
+.query-uncovered,
+.query-scope-note,
+.artifact-uncovered {
+  font-size: 12px;
+  margin: 4px 0;
+  padding: 3px 6px;
+  border-left: 2px solid var(--red);
+  background: var(--red-wash);
+}
+
+.query-validation-issues,
+.artifact-validation-issues {
+  margin: 4px 0;
+  padding-left: 18px;
+  font-size: 12.5px;
+}
+
+.issue-violation { color: var(--red); }
+.issue-warning { color: #7a5c12; }
+.issue-indeterminate { color: var(--muted); }
+
+.archive-diagnostics {
+  margin-top: 4px;
+}
+
+.ctx-handoff-prompt {
+  overflow-wrap: anywhere;
+}
+
+#team-adjustment-task {
+  width: 100%;
+  font: inherit;
+  font-size: 13px;
+  margin-bottom: 6px;
+}

@@ -86,6 +86,10 @@ class ApiSerializer:
             "raw_missing": status.raw_missing,
             "last_sequence": status.last_sequence,
             "anomaly_count": status.anomaly_count,
+            "pending_count": status.pending_count,
+            "limited_count": status.limited_count,
+            "object_incomplete": status.object_incomplete,
+            "historical_limited": status.historical_limited,
         }
 
     @staticmethod

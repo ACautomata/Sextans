@@ -838,3 +838,140 @@ def test_teammate_terminal_event_completes_its_board_task() -> None:
         .values_list("id", flat=True)
     )
     assert pending_after == pending_before
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_user_adjustment_checks_task_version_and_preserves_conflict_semantics() -> None:
+    from testsupport.rbac_fixtures import tenants, users
+
+    member = users.create(tenant=tenants.create(), role="member")
+    task_id = uuid4()
+    Session.objects.using("session").create(
+        id=task_id,
+        tenant_id=member.tenant_id,
+        user_id=member.id,
+        kind="research_task",
+        status="active",
+        created_at=datetime.now(UTC),
+        updated_at=datetime.now(UTC),
+    )
+    main = internal(task_id, member.tenant_id, member.id)
+    created = main.post(
+        f"/internal/research-tasks/{task_id}/team-tasks",
+        {
+            "title": "需要调整的调查",
+            "detail": "等待主助手重新安排",
+            "assignee_actor_id": "main",
+            "dependency_ids": [],
+            "idempotency_key": "adjust-version-task",
+        },
+        format="json",
+    )
+    assert created.status_code == 202, created.content
+    board_task = created.json()["task"]
+    assert board_task["version"] == 1
+
+    client = APIClient()
+    users.login(client, member)
+    payload = {
+        "content": "请把任务改派给新的调查方向",
+        "task_id": board_task["id"],
+        "expected_task_version": 1,
+        "idempotency_key": "adjust-version-1",
+    }
+    accepted = client.post(
+        f"/api/sessions/{task_id}/team-adjustments", payload, format="json"
+    )
+    assert accepted.status_code == 202, accepted.content
+
+    advanced = main.post(
+        f"/internal/research-tasks/{task_id}/team-tasks",
+        {
+            "title": "新任务替换",
+            "detail": "让版本前进一步",
+            "assignee_actor_id": "main",
+            "dependency_ids": [],
+            "idempotency_key": "adjust-version-advance",
+        },
+        format="json",
+    )
+    assert advanced.status_code == 202
+    # Advance the existing task's version through its assignee update endpoint.
+    from adapter.db.session.models import TeamTask
+
+    row = TeamTask.objects.using("session").get(id=board_task["id"])
+    TeamTask.objects.using("session").filter(id=row.id).update(version=2)
+    conflict = client.post(
+        f"/api/sessions/{task_id}/team-adjustments",
+        {**payload, "idempotency_key": "adjust-version-2"},
+        format="json",
+    )
+    assert conflict.status_code == 409, conflict.content
+    assert conflict.json()["code"] == "CONFLICT"
+
+    viewer = users.create(tenant=member.tenant, role="viewer")
+    users.login(client, viewer)
+    denied = client.post(
+        f"/api/sessions/{task_id}/team-adjustments",
+        {**payload, "idempotency_key": "adjust-version-viewer"},
+        format="json",
+    )
+    assert denied.status_code == 403
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_main_to_teammate_message_is_recorded_without_waking_main() -> None:
+    from adapter.db.event_repository import DjangoEventRepository
+    from adapter.db.session.models import InboxReceipt, TaskEvent
+
+    task_id, tenant_id, user_id, _ = make_task()
+    first = call_create(task_id, tenant_id, user_id, key="outgoing-message")
+    actor = first.json()["teammate"]["actor_id"]
+    main = internal(task_id, tenant_id, user_id)
+    created = main.post(
+        f"/internal/research-tasks/{task_id}/team-tasks",
+        {
+            "title": "主助手发出的协作者任务",
+            "detail": "任务消息不应反向唤醒主助手",
+            "assignee_actor_id": actor,
+            "dependency_ids": [],
+            "idempotency_key": "outgoing-message-task",
+        },
+        format="json",
+    )
+    assert created.status_code == 202, created.content
+    board_task_id = created.json()["task"]["id"]
+    Session.objects.using("session").filter(id=task_id).update(
+        run_state="idle", active_run_id=None
+    )
+    response = main.post(
+        f"/internal/research-tasks/{task_id}/team-messages",
+        {
+            "task_id": board_task_id,
+            "recipient_actor_id": actor,
+            "content": "请在恢复后继续处理任务",
+            "idempotency_key": "outgoing-message-1",
+            "causal_id": "board-task",
+            "correlation_id": board_task_id,
+            "record_refs": [],
+        },
+        format="json",
+    )
+    assert response.status_code == 202, response.content
+    assert (
+        TaskEvent.objects.using("session")
+        .filter(task_id=task_id, event_type="collaboration.message.received")
+        .count()
+        == 1
+    )
+    assert (
+        InboxReceipt.objects.using("session")
+        .filter(
+            task_id=task_id,
+            status="received",
+            event__event_type="collaboration.message.received",
+        )
+        .count()
+        == 0
+    )
+    assert DjangoEventRepository().dispatch(task_id, "outgoing-message-main").request is None
