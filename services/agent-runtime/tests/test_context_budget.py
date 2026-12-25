@@ -448,3 +448,132 @@ async def test_trimmed_context_window_is_logged_with_counts(caplog) -> None:
     assert records
     assert records[0].dropped_messages >= 1
     assert hasattr(records[0], "truncated_messages")
+
+
+def test_orphan_tool_call_block_is_excluded_from_the_prompt() -> None:
+    budget = ContextBudget(max_tokens=10000, tool_output_max_chars=400)
+    messages = [
+        HumanMessage(content="开始工作"),
+        AIMessage(
+            content="",
+            tool_calls=[
+                {"name": "search_compounds", "args": {"query": "孤儿"}, "id": "call-orphan"}
+            ],
+        ),
+        HumanMessage(content="取消后重新开始"),
+    ]
+
+    window = budget.fit("系统提示", messages)
+
+    assert [message.type for message in window.messages] == ["human", "human"]
+    assert "孤儿" not in prompt_text(window.messages)
+
+
+def test_partial_parallel_tool_results_keep_only_the_paired_call() -> None:
+    budget = ContextBudget(max_tokens=10000, tool_output_max_chars=400)
+    messages = [
+        HumanMessage(content="并行工具调用"),
+        AIMessage(
+            content="",
+            tool_calls=[
+                {"name": "search_compounds", "args": {"query": "甲"}, "id": "call-a"},
+                {"name": "search_compounds", "args": {"query": "乙"}, "id": "call-b"},
+            ],
+        ),
+        ToolMessage(
+            content='{"ok": true, "result": "甲结果"}',
+            tool_call_id="call-a",
+            name="search_compounds",
+        ),
+        HumanMessage(content="继续"),
+    ]
+
+    window = budget.fit("系统提示", messages)
+
+    sent = window.messages
+    assert [message.type for message in sent] == ["human", "ai", "tool", "human"]
+    calls = [
+        call["id"]
+        for message in sent
+        if isinstance(message, AIMessage)
+        for call in message.tool_calls
+    ]
+    results = [
+        message.tool_call_id for message in sent if isinstance(message, ToolMessage)
+    ]
+    assert calls == results == ["call-a"]
+    assert "乙" not in prompt_text(sent)
+
+
+def test_orphan_and_mismatched_tool_results_never_enter_the_prompt() -> None:
+    budget = ContextBudget(max_tokens=10000, tool_output_max_chars=400)
+    messages = [
+        HumanMessage(content="开始"),
+        AIMessage(
+            content="",
+            tool_calls=[
+                {"name": "search_compounds", "args": {"query": "甲"}, "id": "call-a"}
+            ],
+        ),
+        ToolMessage(
+            content='{"ok": true, "result": "别处结果"}',
+            tool_call_id="call-b",
+            name="search_compounds",
+        ),
+        HumanMessage(content="继续"),
+    ]
+
+    window = budget.fit("系统提示", messages)
+
+    assert not any(
+        isinstance(message, AIMessage) and message.tool_calls
+        for message in window.messages
+    )
+    assert not any(isinstance(message, ToolMessage) for message in window.messages)
+    assert [message.content for message in window.messages] == ["开始", "继续"]
+
+
+async def test_interrupted_checkpoint_orphan_tool_call_is_not_sent_to_model() -> None:
+    recorder = RecordingResponder(reply="已恢复")
+    model = ScriptedChatModel(responder=recorder)
+    graph = ReActGraph(
+        model,
+        catalog=ToolCatalog([]),
+        checkpointer=InMemorySaver(),
+        context_budget=ContextBudget(max_tokens=10000, tool_output_max_chars=400),
+    ).compile()
+    await graph.ainvoke(
+        {
+            "messages": [
+                HumanMessage(content="开始"),
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "search_compounds",
+                            "args": {"query": "中断的调用"},
+                            "id": "call-orphan",
+                        }
+                    ],
+                ),
+            ],
+            "stage": None,
+            "session_kind": "research_task",
+            "active_skills": [],
+            "available_skills": [],
+            "session_id": str(uuid4()),
+            "tenant_id": str(uuid4()),
+            "user_id": str(uuid4()),
+            "run_id": "run-orphan-checkpoint",
+            "artifacts": [],
+            "review_mode": "auto",
+            "tool_call_times": [],
+        },
+        config={"configurable": {"thread_id": str(uuid4())}},
+    )
+
+    sent = recorder.seen[0]
+    assert not any(isinstance(message, AIMessage) and message.tool_calls for message in sent)
+    assert any(
+        isinstance(message, HumanMessage) and message.content == "开始" for message in sent
+    )

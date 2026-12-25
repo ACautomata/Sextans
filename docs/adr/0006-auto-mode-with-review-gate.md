@@ -1,5 +1,7 @@
 # Auto mode with a review gate instead of per-step confirmation
 
+> **历史语境（#126 清理）**：本文记录首版三阶段会话与交接设计。新研发任务不再由用户点击 handoff 推进，也不存在下游会话或由交接文档预置能力；统一研发任务由主助手与按需创建的异步协作者组成，审核与确认规则继续适用，历史阶段会话只读保留。下文中的 handoff 触发点、三阶段共用 graph 与交接预置能力仅描述历史架构。
+
 Sessions default to auto mode: the agent plans and calls tools autonomously, and a human is involved only when the user clicks handoff, when the review gate escalates a tool call, or when the user sends a message (a per-session manual mode that confirms every tool call is available). Every MCP tool call passes a review node: a deterministic rules layer (capability whitelist, argument schema, tenant scope, sensitive fields, call-rate limit) followed by a pluggable LLM classifier returning allow, escalate or deny; escalate interrupts the graph for human confirmation, deny returns a structured reason to the agent, and every decision is audited. All three stages share one generic ReAct graph (agent → review → tools → agent, with a human gate node) and differ only by configuration; capabilities are progressively disclosed `SKILL.md` components that the agent activates on demand.
 
 ## Considered Options
