@@ -76,7 +76,7 @@ CSRF_TRUSTED_ORIGINS=https://sextans.example.com
     - `sextans_sse_connections{service}`
     - `sextans_tool_call_duration_seconds{service,status,tool}`
     - `sextans_llm_tokens_total{service,model,purpose,kind}`（只记 token 用量与模型名）
-    - `sextans_queue_depth{service,queue}`（`handoff_events`、`knowledge_ingest`）
+    - `sextans_queue_depth{service,queue}`（`handoff_events` 为历史阶段交接流兼容指标，`knowledge_ingest` 为知识入库队列）
     - `sextans_outbox_backlog{service}`
     - `sextans_build_info{service,version}`
 - 日志：全部服务向 stdout 输出单行 JSON（`timestamp`、`level`、`service`、`logger`、`message`，以及请求上下文 `request_id`、`tenant_id`、`session_id`），统一经过 `sextans_common.RedactingFilter` 脱敏（凭据、Bearer token、数据库 URL 密码、邮箱、手机号）。nginx 访问日志同样为 JSON 格式。审计日志在 PostgreSQL `audit_log` 表，与运行日志分离。

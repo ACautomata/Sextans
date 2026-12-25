@@ -175,8 +175,10 @@ class PromptComposer:
             )
         return window
 
-    def truncate_tool_output(self, payload: Any, *, tool: str) -> str:
-        return self._context.truncate_tool_output(payload, tool=tool)
+    def truncate_tool_output(
+        self, payload: Any, *, tool: str, pinned: dict[str, Any] | None = None
+    ) -> str:
+        return self._context.truncate_tool_output(payload, tool=tool, pinned=pinned)
 
 
 class ReviewCoordinator:
@@ -832,10 +834,14 @@ class ToolExecutor:
         payload: Any,
         declarations: list[dict[str, Any]] | None = None,
     ) -> ToolMessage:
+        pinned = None
         if declarations:
             payload = {**payload, "mcp_declarations": declarations}
+            pinned = {"mcp_declarations": declarations}
         return ToolMessage(
-            content=self._prompts.truncate_tool_output(payload, tool=decision["tool_name"]),
+            content=self._prompts.truncate_tool_output(
+                payload, tool=decision["tool_name"], pinned=pinned
+            ),
             tool_call_id=decision["tool_call_id"],
             name=decision["tool_name"],
         )
@@ -1101,8 +1107,10 @@ class ToolExecutor:
 class ReActGraph:
     """Generic ReAct graph: agent -> auto_review -> (human_gate) -> tools -> agent, or END.
 
-    The three stages share this graph and differ only by configuration. Prompt building,
-    review coordination and tool execution are delegated to collaborators.
+    Unified research tasks and their teammates share this graph and differ only by
+    configuration; legacy stage sessions use the same graph for historical read-only
+    compatibility. Prompt building, review coordination and tool execution are delegated
+    to collaborators.
     """
 
     def __init__(

@@ -38,7 +38,7 @@ Compose 默认使用开发配置（`DJANGO_DEBUG=true`、`ALLOW_DEV_DEFAULTS=tru
 
 - 单次 LLM 请求：`LLM_TIMEOUT_SECONDS`（默认 60s，单次 HTTP 请求超时，可由各用途 `<PURPOSE>_TIMEOUT_SECONDS` 覆盖）。
 - 整轮 run：`RUN_TIMEOUT_SECONDS`（默认 300s，`agent-runtime` 一轮 ReAct 的总预算，覆盖其中的多轮 LLM 调用与全部工具调用）；超时后发出 `error(TIMEOUT)` 事件并回到 idle。
-- 上下文预算：`CONTEXT_MAX_TOKENS`（默认 32000，单次 LLM 调用的输入 token 上限，按字符启发式估算）；超出时保留系统提示与最近的消息块并丢弃更早历史，工具调用与结果成对保留，单个超大工具输出按预算截断。`TOOL_OUTPUT_MAX_CHARS`（默认 12000）限制单个工具输出进入对话内容的最大字符数，超出部分替换为截断摘要，完整输出仍随 `TOOL_CALL_COMPLETED` 事件发送。交接文档草稿生成共用同一预算。
+- 上下文预算：`CONTEXT_MAX_TOKENS`（默认 32000，单次 LLM 调用的输入 token 上限，按字符启发式估算）；超出时保留系统提示与最近的消息块并丢弃更早历史，工具调用与结果成对保留，单个超大工具输出按预算截断。`TOOL_OUTPUT_MAX_CHARS`（默认 12000）限制单个工具输出进入对话内容的最大字符数，超出部分替换为截断摘要，完整输出仍随 `TOOL_CALL_COMPLETED` 事件发送。历史阶段交接草稿与阶段评测工具仍复用该预算，仅用于历史兼容与回归，不用于新研发任务。
 - 工具调用：MCP 工具的超时与重试预算由对应 MCP server 的配置决定（`MCP_TIMEOUT_SECONDS` 默认 10s、`MCP_PROPERTIES_TIMEOUT_SECONDS` 默认 30s、`MCP_KNOWLEDGE_TIMEOUT_SECONDS` 默认 35s），按最大重试次数与退避自动放宽整次调用的预算，不再被固定的 10s 截断。`MCP_KNOWLEDGE_TIMEOUT_SECONDS` 需大于 `KNOWLEDGE_FALLBACK_BUDGET_SECONDS`（默认 30s），以免真实模型下的兜底检索被客户端提前取消。
 
 ## LLM 模型配置
@@ -95,25 +95,29 @@ docker compose --profile vllm up --build
 
 ## 实验材料编写与实验方案导出
 
-- 阶段能力：实验材料编写阶段默认启用「实验材料撰写」（`material_writing`），绑定实验模板库工具 `list_templates` 与 `render_experiment_plan`。
-- 交接：配方筛查→实验材料编写使用类型化 payload `{ formulation: { components: [{ name, role, ratio }], process_params }, validation_report, evidence_refs[] }`；确认交接后下游会话自动初始化并运行第一轮，预置 `material_writing` 能力。
+实验材料编写是统一研发任务中可自由组合的研究活动，不是固定阶段、会话边界或交接目标。
+
+- 能力与活动：在统一研发任务中可按需启用「实验材料撰写」（`material_writing`），绑定实验模板库工具 `list_templates` 与 `render_experiment_plan`，与其他领域能力在同一主会话中自由组合并按新约束修订。
+- 历史交接（只读）：旧版“配方筛查→实验材料编写”使用类型化 payload `{ formulation: { components: [{ name, role, ratio }], process_params }, validation_report, evidence_refs[] }`，并在确认后初始化下游会话、预置 `material_writing`。这些行为仅用于历史阶段会话的只读审计与回归，新研发任务不再创建交接或下游会话。
 - 实验方案产物卡片：前端按 `artifact_type=experiment_plan` 渲染实验方案卡片，展示章节、步骤与物料清单，支持确认、编辑（标题、章节、步骤、物料清单）与拒绝，复用 `PATCH /api/sessions/{id}/artifacts/{artifact_id}` 与审计。
 - 导出与下载：`POST /api/sessions/{id}/artifacts/{artifact_id}/export`（body `{ "format": "docx" | "pdf" }`）将实验方案渲染为 Word（python-docx）或 PDF（reportlab，内置中文字体，确定性输出），存入 MinIO `artifacts` bucket 并把 `object_key` 写回 `artifact`（`artifacts/<tenant>/<session>/<artifact>/experiment_plan.<ext>`）；`GET /api/sessions/{id}/artifacts/{artifact_id}/export/{format}` 下载文件。导出需写权限（`admin`/`member` 本人会话），下载按会话访问权限校验并做租户隔离；导出与下载写入审计（`artifact.exported` / `artifact.downloaded`）。前端实验方案卡片提供「导出 Word」「导出 PDF」按钮。
-- 演示：设置 `FAKE_LLM_SCRIPT=material_demo`（脚本化假模型调用 `list_templates`、`render_experiment_plan`）；从配方筛查交接进入实验材料编写会话后，下游会话自动生成实验方案并可导出文件。
+- 演示：设置 `FAKE_LLM_SCRIPT=material_demo`（脚本化假模型调用 `list_templates`、`render_experiment_plan`）可复现实验方案渲染与导出；这是显式演示/回归脚本，不代表新研发任务需要阶段或交接。
 
 ## 配方筛查与候选配方
 
-- 阶段能力：配方筛查阶段默认启用「配方筛查」（`formulation_screening`）、「配方规则校验」（`formulation_rules`）与「文献检索」（`literature_search`）；配方筛查会话可调用配方规则库与知识库工具，查询记录中显示可追溯的文献依据。
-- 下游会话预置：交接文档的 `suggested_skills` 在初始化下游会话时预置为已启用能力；草稿未给出建议能力时按目标阶段默认能力回退（配方筛查为上述三项）。
+配方筛查同样是统一研发任务中可自由组合的研究活动，不存在固定阶段或下游会话。
+
+- 能力与活动：在统一研发任务中可按需启用「配方筛查」（`formulation_screening`）、「配方规则校验」（`formulation_rules`）与「文献检索」（`literature_search`），调用配方规则库与知识库工具并显示可追溯的文献依据；文献、分子、配方与材料工具可在同一主会话中自由顺序组合，并按新约束反向修订计划。
+- 历史交接（只读）：旧版下游会话会从交接文档的 `suggested_skills` 预置能力，草稿未给出建议能力时按目标阶段默认能力回退（配方筛查为上述三项）。这些行为仅用于历史阶段会话与回归，新研发任务不再创建交接或下游会话。
 - 候选配方产物卡片：前端按 `artifact_type=formulation_candidates` 渲染候选配方卡片，展示配方组成、配比、工艺参数与规则校验报告（每条规则的类别、严重级别、通过情况与说明），支持确认、编辑（配方名称、组分比例、工艺参数）与拒绝，复用 `PATCH /api/sessions/{id}/artifacts/{artifact_id}` 与审计。
-- 演示：设置 `FAKE_LLM_SCRIPT=formulation_demo`（脚本化假模型调用 `validate_formulation`、`find_similar_formulations`、`search_knowledge`），消息流中出现候选配方产物卡片与规则校验报告；从分子筛查交接进入配方筛查会话后，下游会话自动开始第一轮并产出候选配方。
+- 演示：设置 `FAKE_LLM_SCRIPT=formulation_demo`（脚本化假模型调用 `validate_formulation`、`find_similar_formulations`、`search_knowledge`）可复现候选配方产物卡片与规则校验报告；这是显式演示/回归脚本，不要求新研发任务经历阶段或交接。
 
 ## 能力（SKILL.md）与产物
 
 - 能力以 `SKILL.md`（YAML frontmatter：`name`、`description`、`bound_tools`、`input_conventions`、`output_conventions`，正文为完整 instructions）随 `agent-runtime` 发布，位于 `services/agent-runtime/runtime_app/skills/skills/<skill_id>/SKILL.md`。`skill_id` 即目录名，不带版本号；启动时校验 `bound_tools` 均存在于 MCP 工具清单。客户部署时可通过 `SKILLS_DIR` 挂载自定义目录增删或替换能力。
 - graph 内置非 MCP 工具 `activate_skill(skill_id)` / `deactivate_skill(skill_id)`，激活/停用产生 `skill.activated` / `skill.deactivated` 事件；前端上下文面板「已启用能力」与消息流同步显示，用户可用自然语言要求助手切换能力。
 - 工具返回的 `artifact_card` 由 runtime 分配 `artifact_id` 并发出 `artifact.created` 事件，控制面消费者落 `artifact` 表（`status` 默认 `pending_review`），`refs` 首项指向当前 `Artifact.id`，其余项保留工具返回的依据；`revision` 与 `supersedes_artifact_id` 形成版本链。前端候选分子卡片展示分子编号、名称、性质表与排序理由，支持确认、编辑、拒绝：`GET /api/sessions/{id}/artifacts`、`PATCH /api/sessions/{id}/artifacts/{artifact_id}`（`action: confirm | edit | reject`，编辑时带 `payload`），编辑创建新的待确认版本，不覆盖旧版本，决策写入审计。
-- 开发默认 `FAKE_LLM_SCRIPT=molecule_demo`：脚本化假模型调用 `rank_candidates`，消息流中出现候选分子产物卡片，可在卡片上确认、编辑或拒绝；`FAKE_LLM_SCRIPT=formulation_demo` 演示配方筛查并产出候选配方卡片。
+- 开发默认 `FAKE_LLM_SCRIPT=molecule_demo`：脚本化假模型调用 `rank_candidates`，消息流中出现候选分子产物卡片，可在卡片上确认、编辑或拒绝；`FAKE_LLM_SCRIPT=formulation_demo` 演示配方筛查并产出候选配方卡片；这些显式演示脚本不是新任务的流程或顺序要求。
 
 ## 知识库（MCP 服务）
 
@@ -144,24 +148,26 @@ docker compose --profile vllm up --build
 
 ### 评测集
 
-三个阶段各有一份 JSONL 评测集（每阶段 20 条种子用例，随业务反馈扩充），以及一份人工标注的自动审核样本集：
+> 历史语境：以下三份按旧版阶段组织的 JSONL 数据集、交接草稿节点与交接文档质量指标，是历史阶段会话的回归夹具（评测运行器以 `session_kind=legacy_stage` 运行），不是统一研发任务验收数据集，也不要求新研发任务遵循三阶段流程或交接。统一研发任务验收见 [`docs/acceptance/113-unified-research-agent.md`](docs/acceptance/113-unified-research-agent.md)。
+
+旧版三个阶段各有一份 JSONL 回归评测集（每阶段 20 条种子用例，随业务反馈扩充），以及一份人工标注的自动审核样本集：
 
 - `evals/datasets/molecule.jsonl`（20 条）：分子筛查任务 → 期望工具调用序列、期望引用、期望产物要点、期望交接要点
 - `evals/datasets/formulation.jsonl`（20 条）：配方筛查任务（含规则校验、相似配方、文献依据）
 - `evals/datasets/material.jsonl`（20 条）：实验材料编写任务（模板列表 → 实验方案渲染）
 - `evals/datasets/auto_review.jsonl`（31 条）：人工标注的 `allow` / `escalate` / `deny` 样本（含标注理由与标注人）
 
-每条阶段用例字段：`case_id`、`stage`、`task`、`active_skills`、`expected_tool_calls`（`tool` + 精确子集参数 `args` / 文本包含 `arg_contains`）、`expected_citations`、`expected_artifact`、`expected_handoff`。`uv run sextans-evals validate` 会校验 schema、条数（20–50）、能力与工具绑定关系以及阶段交接约束。
+每条历史阶段用例字段：`case_id`、`stage`、`task`、`active_skills`、`expected_tool_calls`（`tool` + 精确子集参数 `args` / 文本包含 `arg_contains`）、`expected_citations`、`expected_artifact`、`expected_handoff`（仅历史阶段回归）。`uv run sextans-evals validate` 会校验 schema、条数（20–50）、能力与工具绑定关系以及这些历史阶段夹具的交接约束。
 
 `evals/replay/` 是离线回放夹具（知识库语料、化合物、配方、实验模板），用于 `--tools replay` 与测试，不依赖网络。
 
 ### 离线评测脚本
 
-评测脚本自建（`packages/evals`，命令 `sextans-evals`），不引入外部 SaaS 评测平台。它通过共享 `LLMProvider`（`packages/llm-provider`）接入真实内网模型，用真实 ReAct 图、自动审核策略与交接草稿节点跑完每条用例，并计算四项指标：
+评测脚本自建（`packages/evals`，命令 `sextans-evals`），不引入外部 SaaS 评测平台。它通过共享 `LLMProvider`（`packages/llm-provider`）接入真实内网模型，以历史阶段会话模式（`session_kind=legacy_stage`）用真实 ReAct 图与自动审核策略跑完每条历史回归用例，并计算四项指标；其中第 3 项交接草稿指标仅用于历史阶段回归，不适用于统一研发任务：
 
 1. **工具调用正确率**：工具选择（有序序列）+ 参数正确（`args` 精确子集与 `arg_contains` 文本包含），分阶段与总体报告。
 2. **引用准确性**：回答/产物/交接中的引用标识（DOI、专利号、内部规范号、片段号）是否可追溯到知识库工具返回的真实 passage/DOI，无编造；同时统计期望引用覆盖率。
-3. **交接文档质量**：结构完整（任务说明、类型化 payload、建议能力、脱敏说明）、下游可独立理解（必需术语与禁用技术术语检查）、`artifact_refs` 有效、产物要点命中。
+3. **历史交接草稿质量（仅历史阶段回归）**：结构完整（任务说明、类型化 payload、建议能力、脱敏说明）、下游可独立理解（必需术语与禁用技术术语检查）、`artifact_refs` 有效、产物要点命中。
 4. **自动审核误报率 / 漏报率**：对照 `auto_review.jsonl` 人工标注，误报 = `allow` 被判为 `escalate/deny`，漏报 = `escalate/deny` 被判为 `allow`，并输出 3×3 混淆矩阵。
 
 命令：
@@ -193,7 +199,7 @@ uv run sextans-evals publish --report-dir evals/reports --tag evals-20261219
 
 ### Playwright E2E
 
-E2E 位于 `apps/web/e2e/`，使用 `apps/web/e2e/mock-api.mjs` 模拟控制面 API 与 SSE 流（无需数据库/Redis/runtime/MCP），覆盖关键路径：登录 → 发送消息流式回复 → 工具调用展示 → 自动审核升级 → 人工确认恢复 → 同一研发任务继续输入 → 历史交接与引用产物只读浏览；完整套件另含拒绝路径、编辑参数、产物确认、审核模式切换、历史初始化失败无重试写入入口、退出登录。
+E2E 位于 `apps/web/e2e/`，使用 `apps/web/e2e/mock-api.mjs` 模拟控制面 API 与 SSE 流（无需数据库/Redis/runtime/MCP），覆盖关键路径：登录 → 发送消息流式回复 → 工具调用展示 → 自动审核升级 → 人工确认恢复 → 同一研发任务继续输入 → 历史交接与引用产物只读浏览（历史只读回归）；完整套件另含拒绝路径、编辑参数、产物确认、审核模式切换、历史初始化失败无重试写入入口、退出登录。
 
 ```bash
 pnpm --filter @sextans/web e2e:install   # 首次安装 Chromium

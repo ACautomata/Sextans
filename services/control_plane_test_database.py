@@ -78,3 +78,11 @@ class ControlPlaneTestDatabase:
             )
             conn.execute("GRANT SELECT ON mcp_memory.memory_index_scoped TO mcp_memory_test")
             conn.execute("GRANT SELECT ON session.raw_archive_record TO mcp_memory_test")
+            conn.execute(
+                "DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE "
+                "rolname = 'mcp_memory_read') THEN CREATE ROLE mcp_memory_read NOLOGIN; "
+                "END IF; END $$"
+            )
+            conn.execute("GRANT USAGE ON SCHEMA mcp_memory TO mcp_memory_read")
+            conn.execute("GRANT SELECT ON mcp_memory.memory_index_scoped TO mcp_memory_read")
+            conn.execute("GRANT mcp_memory_read TO mcp_memory_test WITH INHERIT FALSE")

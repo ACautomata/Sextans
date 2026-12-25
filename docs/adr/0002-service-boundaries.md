@@ -1,5 +1,7 @@
 # Service boundaries: modular-monolith control plane, standalone runtime, MCP microservices
 
+> **历史语境（#126 清理）**：本文记录首版三阶段会话/交接架构下的服务边界。新研发任务的分阶段会话与交接已由 ADR-0008 取代（历史阶段会话与已确认交接只读保留），统一事件、原始档案与记忆侧车见 ADR-0009/0011。下文中的“three stage graphs”“session creation + handoff + outbox”“handoff events”仅描述历史架构；服务边界、schema/角色划分与 MCP 边界仍然有效。
+
 The deployable units are three kinds: `control-plane` (a single Django service containing identity, session, handoff, artifact, audit, SSE gateway, Celery workers and the outbox relay, organized internally by business module), `agent-runtime` (a standalone FastAPI + LangGraph service hosting the three stage graphs), and five MCP server microservices (`knowledge`, `compound-library`, `molecule-properties`, `formulation-rules`, `experiment-templates`). Identity, session and file responsibilities are not split into separate services in the first version: they share one domain model and one transactional boundary (session creation + handoff + outbox must commit atomically), and the control plane is the sole writer of business data. `api-gateway` is a reverse proxy with no business code; `file-service` is a storage adapter inside the control plane backed by MinIO; `knowledge-service` is the `knowledge` MCP server.
 
 ## Consequences

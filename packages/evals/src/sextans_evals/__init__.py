@@ -1,4 +1,4 @@
-"""Offline evaluation harness for the Sextans agent stages and auto-review policy."""
+"""Offline regression harness for historical stage fixtures and the auto-review policy."""
 
 from __future__ import annotations
 
