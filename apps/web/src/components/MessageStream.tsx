@@ -8,6 +8,7 @@ import type {
 } from "@sextans/api-client";
 import {
   messageText,
+  type ConfirmationResolution,
   type MemorySuggestion,
   type PendingInterrupt,
   type ReviewRecord,
@@ -54,7 +55,7 @@ export function MessageStream({
   reviews?: ReviewRecord[];
   declarations?: MemorySuggestion[];
   pendingInterrupt?: PendingInterrupt | null;
-  onResolveInterrupt?: (action: InterruptAction, args?: Record<string, unknown>) => void;
+  onResolveInterrupt?: (action: InterruptAction, resolution?: ConfirmationResolution) => void;
   resolving?: boolean;
   artifacts?: Artifact[];
   onDecideArtifact?: ArtifactDecisionHandler;

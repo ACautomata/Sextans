@@ -320,6 +320,8 @@ export interface components {
     "InterruptResumeRequest": {
       action: components["schemas"]["ActionEnum"];
       args?: Record<string, unknown> | null;
+      edits?: Record<string, Record<string, unknown>> | null;
+      expected_version?: number;
     };
     "KindEnum": "research_task" | "legacy_stage";
     "LineageEnvelope": {

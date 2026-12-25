@@ -6,7 +6,7 @@ import json
 import logging
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Annotated, Any, TypedDict
 from uuid import UUID
@@ -91,6 +91,7 @@ class AgentState(TypedDict, total=False):
     max_tool_calls: int
     available_tools: list[str] | None
     team_task_id: str | None
+    work_id: str
     delivered_input_ids: list[str]
 
 
@@ -299,6 +300,11 @@ class ReviewCoordinator:
                     )
                     for decision in escalated
                 ],
+                actor_kind=str(state.get("actor_kind", "main_assistant")),
+                actor_id=str(state.get("actor_id", "main")),
+                run_id=str(state.get("run_id", "")),
+                user_id=str(state.get("user_id", "")),
+                tenant_id=str(state.get("tenant_id", "")),
             )
             updates["pending_gate"] = gate.to_payload()
         else:
@@ -369,7 +375,17 @@ class ReviewCoordinator:
             decision["code"] = "USER_REJECTED"
             return
         if action == InterruptAction.EDIT.value:
-            new_args = edits.get(decision["tool_call_id"]) or args_override or decision["args"]
+            if edits:
+                new_args = edits.get(decision["tool_call_id"])
+                if new_args is None:
+                    decision["decision"] = ReviewDecision.DENY.value
+                    decision["reason"] = "批量编辑必须逐项指定全部待确认调用"
+                    decision["rule"] = "human_edit"
+                    decision["code"] = "EDIT_TARGET_REQUIRED"
+                    return
+            else:
+                new_args = args_override
+            new_args = new_args or decision["args"]
             decision["args"] = dict(new_args)
             evaluation = self._policy.evaluate_rules(
                 ReviewRequest(
@@ -433,6 +449,7 @@ class ToolExecutor:
         artifacts = list(state.get("artifacts", []))
         pending: list[tuple[int, dict[str, Any]]] = []
         waits: list[dict[str, Any]] = []
+        available_tools = state.get("available_tools")
         for index, decision in enumerate(decisions):
             if decision["decision"] != ReviewDecision.ALLOW.value:
                 denied = self._denied_tool_message(decision)
@@ -488,6 +505,8 @@ class ToolExecutor:
                     decision["tool_name"], decision["args"], active_skills
                 )
                 active_skills = outcome.active_skills
+                if outcome.available_tools is not None:
+                    available_tools = sorted({*(available_tools or []), *outcome.available_tools})
                 if outcome.event is not None and outcome.event_type is not None:
                     event_data = outcome.event.model_dump(mode="json")
                     event_data["tenant_id"] = str(state.get("tenant_id", ""))
@@ -514,12 +533,15 @@ class ToolExecutor:
                 continue
             await self._emit_tool_started(state, decision)
             pending.append((index, decision))
+        started = await self._start_operations(state, [decision for _, decision in pending])
         if pending:
             executions = await asyncio.gather(
                 *(self._run_tool(state, decision) for _index, decision in pending)
             )
             for (index, decision), execution in zip(pending, executions, strict=True):
-                if self._is_operation_accepted(execution):
+                accepted = self._is_operation_accepted(execution)
+                execution = await self._record_outcome(started[decision["tool_call_id"]], execution)
+                if accepted:
                     operation = await self._accept_operation(state, decision, execution.payload)
                     if not operation.terminal:
                         waits.append(
@@ -569,14 +591,81 @@ class ToolExecutor:
             "messages": [message for message in results if message is not None],
             "pending_review": None,
             "active_skills": active_skills,
-            "available_tools": self._skill_tools.available_for_delegation(
-                active_skills,
-                list(state.get("available_tools") or []),
-                state.get("allowed_tools"),
-            ),
+            "available_tools": available_tools,
             "artifacts": artifacts,
             "pending_waits": waits,
         }
+
+    async def _start_operations(
+        self, state: AgentState, decisions: list[dict[str, Any]]
+    ) -> dict[str, Operation]:
+        started: dict[str, Operation] = {}
+        for decision in decisions:
+            tool_call_id = decision["tool_call_id"]
+            actor_id = str(state.get("actor_id", "main"))
+            work_id = str(state.get("work_id") or state.get("team_task_id") or "")
+            operation = Operation(
+                operation_id=(f"tool:{state['session_id']}:{actor_id}:{work_id}:{tool_call_id}"),
+                session_id=UUID(str(state["session_id"])),
+                tool_call_id=tool_call_id,
+                tool_name=decision["tool_name"],
+                correlation_id=tool_call_id,
+                idempotency_key=f"{state['session_id']}:{actor_id}:{work_id}:{tool_call_id}",
+                status="pending",
+                run_id=str(state.get("run_id", "")),
+                actor_kind=str(state.get("actor_kind", "main_assistant")),
+                actor_id=actor_id,
+                work_id=work_id,
+            )
+            existing = await self._operations.start(operation)
+            if existing.tool_name != decision["tool_name"]:
+                raise ArchiveUnavailable("tool call identity belongs to a different operation")
+            if existing.status == "pending":
+                await self._operations.complete(
+                    replace(
+                        existing,
+                        status="indeterminate",
+                        error={
+                            "code": "OUTCOME_UNKNOWN",
+                            "message": "工具是否已执行尚未确定，请先按幂等键恢复原结果",
+                            "retryable": False,
+                            "details": {
+                                "tool": decision["tool_name"],
+                                "idempotency_key": existing.idempotency_key,
+                            },
+                        },
+                    ),
+                    f"attempt:{operation.operation_id}",
+                )
+            started[tool_call_id] = existing
+        return started
+
+    async def _record_outcome(
+        self, operation: Operation, execution: ToolExecution
+    ) -> ToolExecution:
+        if self._is_operation_accepted(execution):
+            return execution
+        payload = execution.payload
+        status = "completed" if execution.status == ToolCallStatus.SUCCESS else "failed"
+        saved = replace(
+            operation,
+            status=status,
+            output=(
+                {
+                    **payload,
+                    "operation_id": payload.get("operation_id") or operation.operation_id,
+                    "idempotency_key": operation.idempotency_key,
+                }
+                if isinstance(payload, dict)
+                else {"ok": True, "content": payload}
+            ),
+            error=execution.error,
+        )
+        try:
+            await self._operations.complete(saved, f"result:{operation.operation_id}")
+        except Exception as exc:
+            raise ArchiveUnavailable("tool outcome persistence failed") from exc
+        return execution
 
     async def _recover_terminal_results(
         self, state: AgentState, decisions: list[dict[str, Any]]
@@ -586,8 +675,17 @@ class ToolExecutor:
             return {}
         recovered: dict[str, ToolExecution] = {}
         for decision in decisions:
-            operation = await method(decision["tool_call_id"], UUID(str(state["session_id"])))
-            if operation is None or not operation.terminal:
+            operation = await method(
+                decision["tool_call_id"],
+                session_id=str(state["session_id"]),
+                actor_id=str(state.get("actor_id", "main")),
+                work_id=str(state.get("work_id") or state.get("team_task_id") or ""),
+            )
+            if (
+                operation is None
+                or not operation.terminal
+                or operation.tool_name != decision["tool_name"]
+            ):
                 continue
             status = (
                 ToolCallStatus.SUCCESS if operation.status == "completed" else ToolCallStatus.ERROR
@@ -618,6 +716,14 @@ class ToolExecutor:
     async def _accept_operation(
         self, state: AgentState, decision: dict[str, Any], payload: dict[str, Any]
     ) -> Operation:
+        previous = await self._operations.get_by_tool_call_async(
+            decision["tool_call_id"],
+            session_id=str(state["session_id"]),
+            actor_id=str(state.get("actor_id", "main")),
+            work_id=str(state.get("work_id") or state.get("team_task_id") or ""),
+        )
+        if previous is not None and previous.operation_id != payload["operation_id"]:
+            await self._operations.retire(previous.operation_id)
         operation = await self._operations.start(
             Operation(
                 operation_id=payload["operation_id"],
@@ -630,6 +736,7 @@ class ToolExecutor:
                 run_id=str(state.get("run_id", "")),
                 actor_kind=str(state.get("actor_kind", "main_assistant")),
                 actor_id=str(state.get("actor_id", "main")),
+                work_id=str(state.get("work_id") or state.get("team_task_id") or ""),
             )
         )
         await self._emitter.emit(

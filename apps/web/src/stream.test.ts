@@ -308,6 +308,33 @@ describe("memory-index replay", () => {
   });
 });
 
+describe("parallel collaborator gates", () => {
+  it("keeps a teammate confirmation while another actor completes", () => {
+    const pending = {
+      tenant_id: "t1", run_id: "run-a", interrupt_id: "gate-a",
+      actor_kind: "teammate", actor_id: "teammate:a", user_id: "u1",
+      reviews: [reviewData("escalate", "危险操作")],
+    };
+    let state = applyStreamEvent(emptyStreamState, event("interrupt.requested", pending, "1-1"));
+    state = applyStreamEvent(state, event("run.completed", {
+      run_id: "run-b", status: "completed", actor_kind: "teammate", actor_id: "teammate:b",
+    }, "1-2"));
+    expect(state.pendingInterrupt?.actorId).toBe("teammate:a");
+    expect(state.pendingInterrupts).toHaveLength(1);
+    expect(state.runState).toBe("interrupted");
+    state = applyStreamEvent(state, event("interrupt.requested", {
+      ...pending, run_id: "run-main", interrupt_id: "gate-main",
+      actor_kind: "main_assistant", actor_id: "main",
+    }, "1-3"));
+    expect(state.pendingInterrupts).toHaveLength(2);
+    state = applyStreamEvent(state, event("interrupt.resolved", {
+      tenant_id: "t1", interrupt_id: "gate-a", action: "reject", decisions: [],
+    }, "1-4"));
+    expect(state.pendingInterrupt?.interruptId).toBe("gate-main");
+    expect(state.pendingInterrupts).toHaveLength(1);
+  });
+});
+
 describe("MCP declaration suggestions", () => {
   it("deduplicates replay and applies accepted and ignored agent decisions", () => {
     const suggestionId = crypto.randomUUID();

@@ -35,14 +35,14 @@ from runtime_app.archive.postgres import PostgresArchiveRecorder
 from runtime_app.archive.readiness import ArchiveReadinessProbe
 from runtime_app.archive.storage import MinioArchiveObjectStore
 from runtime_app.auth import InternalTokenVerifier
-from runtime_app.collaboration import TeammateRunCoordinator
+from runtime_app.collaboration import ActorCheckpointGateway, TeammateRunCoordinator
 from runtime_app.config import Settings
 from runtime_app.context import ContextBudget
 from runtime_app.declaration_store import PostgresDeclarationReceiptStore
 from runtime_app.demo import DemoScript
 from runtime_app.events import RedisEventWriter
-from runtime_app.gate.idempotency import InMemoryIdempotencyStore
 from runtime_app.gate.model import InterruptNotPending
+from runtime_app.gate.postgres_idempotency import OperationResumeReceiptStore
 from runtime_app.graph import ReActGraph
 from runtime_app.handoff.consumer import HandoffConsumer, RuntimeHandoffInitializer
 from runtime_app.handoff.draft import (
@@ -97,6 +97,7 @@ class RuntimeApplication:
         self._events: RedisEventWriter | None = None
         self._orchestrator: RunOrchestrator | None = None
         self._archive_readiness: ArchiveReadinessProbe | None = None
+        self._teammates: TeammateRunCoordinator | None = None
         self._llm_provider: LLMProvider | None = None
         self._handoff_runner: HandoffDraftRunner | None = None
         self._handoff_consumer: HandoffConsumer | None = None
@@ -105,7 +106,10 @@ class RuntimeApplication:
         self._demo_operation: DeterministicOperation | None = None
         self._operation_delivery: DurableOperationDelivery | None = None
         self._runs = RunRegistry(max_concurrent_runs=self._settings.max_concurrent_runs)
-        self._teammate_runs = RunRegistry(max_concurrent_runs=self._settings.max_concurrent_runs)
+        self._teammate_runs = RunRegistry(
+            max_concurrent_runs=self._settings.max_concurrent_runs,
+            retain_cancellations=True,
+        )
         self.app = FastAPI(title="Sextans Agent Runtime", lifespan=self.lifespan)
         self.app.middleware("http")(self.request_id_middleware)
         self.app.add_api_route("/healthz", self.healthz, methods=["GET"])
@@ -290,15 +294,22 @@ class RuntimeApplication:
     def verify_token(self, scope: str, authorization: str | None) -> dict[str, Any]:
         return self._verifiers[scope](authorization)
 
+    @staticmethod
+    def verify_actor(claims: dict[str, Any], actor_kind: str, actor_id: str) -> None:
+        if actor_kind == "teammate" and (
+            claims.get("actor_kind") != actor_kind or claims.get("actor_id") != actor_id
+        ):
+            raise HTTPException(status_code=403, detail="actor scope mismatch")
+
     async def _guarded_run(
         self,
         session_id: str,
         tenant_id: str,
         run_id: str,
-        coro: Coroutine[Any, Any, None],
+        coro_factory: Callable[[], Coroutine[Any, Any, None]],
     ) -> None:
         try:
-            await coro
+            await coro_factory()
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -356,7 +367,7 @@ class RuntimeApplication:
         if self._orchestrator is None or self._operation_delivery is None:
             return 0
         try:
-            return await self._operation_delivery.recover(self._orchestrator)
+            return await self._operation_delivery.recover(ActorCheckpointGateway(self))
         except Exception:
             logger.exception("operation recovery failed")
             return 0
@@ -501,7 +512,7 @@ class RuntimeApplication:
         self._orchestrator = RunOrchestrator(
             graph,
             events,
-            idempotency=InMemoryIdempotencyStore(),
+            idempotency=OperationResumeReceiptStore(operations),
             skills=skills,
             run_timeout_seconds=self._settings.run_timeout_seconds,
             operations=operations,
@@ -654,13 +665,18 @@ class RuntimeApplication:
         tenant_id: str,
         run_id: str,
         coro_factory: Callable[[], Coroutine[Any, Any, None]],
+        *,
+        teammate: bool = False,
     ) -> None:
+        registry = self._teammate_runs if teammate else self._runs
         try:
-            await self._runs.start(session_id, run_id, coro_factory, tenant_id=tenant_id)
+            started = await registry.start(session_id, run_id, coro_factory, tenant_id=tenant_id)
         except RunCapacityExceeded as exc:
             raise HTTPException(status_code=429, detail="too many concurrent runs") from exc
         except RunBusy as exc:
             raise HTTPException(status_code=409, detail="main run already active") from exc
+        if started is None:
+            raise HTTPException(status_code=409, detail="actor run is cancelled")
 
     async def start_run(
         self,
@@ -673,16 +689,33 @@ class RuntimeApplication:
             raise HTTPException(status_code=400, detail="session_id mismatch")
         if claims.get("tenant_id") != str(payload.tenant_id):
             raise HTTPException(status_code=403, detail="tenant mismatch")
-        orchestrator = self._orchestrator
+        actor = payload.resume if payload.resume is not None else payload
+        self.verify_actor(claims, actor.actor_kind, actor.actor_id)
+        orchestrator = (
+            self._teammates.runner
+            if payload.resume is not None
+            and payload.resume.actor_kind == "teammate"
+            and self._teammates is not None
+            else self._orchestrator
+        )
         if orchestrator is None:
             raise HTTPException(status_code=503, detail="runtime not ready")
         run_id = payload.run_id or str(Uuid7.new())
         tenant_id = str(payload.tenant_id)
+        execution_id = (
+            payload.resume.execution_id
+            if payload.resume is not None and payload.resume.execution_id
+            else payload.execution_id or session_id
+        )
         with LogContext.bound(tenant_id=tenant_id, session_id=session_id):
             resume = payload.resume
             if resume is not None:
                 try:
-                    accepted = await orchestrator.begin_resume(resume, run_id)
+                    accepted = await orchestrator.begin_resume(
+                        resume,
+                        run_id,
+                        actor_is_cancelled=self._teammate_runs.is_cancelled(execution_id),
+                    )
                 except InterruptNotPending as exc:
                     raise HTTPException(status_code=409, detail="interrupt not pending") from exc
                 if accepted != run_id:
@@ -690,20 +723,25 @@ class RuntimeApplication:
                     return RunAccepted(run_id=accepted)
             try:
                 await self._launch_run(
-                    session_id,
+                    execution_id,
                     tenant_id,
                     run_id,
                     lambda: self._guarded_run(
                         session_id,
                         tenant_id,
                         run_id,
-                        (
+                        lambda: (
                             orchestrator.execute_resume(resume, run_id)
                             if resume is not None
                             else orchestrator.wake(payload, run_id)
                             if payload.wakeups
                             else orchestrator.run(payload, run_id)
                         ),
+                    ),
+                    teammate=(
+                        payload.resume.actor_kind == "teammate"
+                        if payload.resume is not None
+                        else payload.actor_kind == "teammate"
                     ),
                 )
             except HTTPException:
@@ -730,6 +768,8 @@ class RuntimeApplication:
             raise HTTPException(status_code=403, detail="teammate scope mismatch")
         if self._teammates is None:
             raise HTTPException(status_code=503, detail="runtime not ready")
+        if self._teammate_runs.is_cancelled(f"teammate:{teammate_id}"):
+            raise HTTPException(status_code=409, detail="teammate run is cancelled")
         try:
             await self._teammate_runs.start(
                 f"teammate:{teammate_id}",
@@ -774,32 +814,43 @@ class RuntimeApplication:
             raise HTTPException(status_code=400, detail="session_id mismatch")
         if claims.get("tenant_id") != str(payload.tenant_id):
             raise HTTPException(status_code=403, detail="tenant mismatch")
+        self.verify_actor(claims, payload.actor_kind, payload.actor_id)
         if not idempotency_key:
             raise HTTPException(status_code=400, detail="Idempotency-Key header is required")
         if idempotency_key != payload.idempotency_key:
             raise HTTPException(status_code=400, detail="Idempotency-Key mismatch")
-        orchestrator = self._orchestrator
+        orchestrator = (
+            self._teammates.runner
+            if payload.actor_kind == "teammate" and self._teammates is not None
+            else self._orchestrator
+        )
         if orchestrator is None:
             raise HTTPException(status_code=503, detail="runtime not ready")
         run_id = payload.run_id or str(Uuid7.new())
         tenant_id = str(payload.tenant_id)
+        execution_id = payload.execution_id or session_id
         with LogContext.bound(tenant_id=tenant_id, session_id=session_id):
             try:
-                accepted = await orchestrator.begin_resume(payload, run_id)
+                accepted = await orchestrator.begin_resume(
+                    payload,
+                    run_id,
+                    actor_is_cancelled=self._teammate_runs.is_cancelled(execution_id),
+                )
             except InterruptNotPending as exc:
                 raise HTTPException(status_code=409, detail="interrupt not pending") from exc
             if accepted == run_id:
                 try:
                     await self._launch_run(
-                        session_id,
+                        execution_id,
                         tenant_id,
                         run_id,
                         lambda: self._guarded_run(
                             session_id,
                             tenant_id,
                             run_id,
-                            orchestrator.execute_resume(payload, run_id),
+                            lambda: orchestrator.execute_resume(payload, run_id),
                         ),
+                        teammate=payload.actor_kind == "teammate",
                     )
                 except HTTPException:
                     await orchestrator.discard_resume(payload)

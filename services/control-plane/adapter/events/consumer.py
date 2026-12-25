@@ -17,6 +17,7 @@ from application.audit.repository import AuditSink
 from application.audit.use_case import AuditRecorder
 from application.handoff.model import HandoffError
 from application.identity.model import IdentityError
+from application.session.confirmation import ConfirmationRepository
 from application.session.model import SessionError
 from application.session.use_case import (
     RecordAssistantMessage,
@@ -46,6 +47,7 @@ from sextans_contracts import (
 )
 
 from adapter.db.artifact_repository import DjangoArtifactRepository
+from adapter.db.confirmation_repository import DjangoConfirmationRepository
 from adapter.db.repositories import DjangoAuditRepository, DjangoSessionRepository
 from adapter.domain.mcp_validation import McpValidationAuthorizer
 from adapter.events.task_events import TaskEventProjection
@@ -143,6 +145,7 @@ class EventConsumer:
         max_deliveries: int | None = None,
         dead_letter_stream: str | None = None,
         registry_key: str | None = None,
+        confirmations: ConfirmationRepository | None = None,
     ) -> None:
         self._redis = client or redis.Redis.from_url(
             redis_url or settings.REDIS_URL, decode_responses=True
@@ -176,6 +179,7 @@ class EventConsumer:
         )
         self._streams = EventStreamRegistry(self._redis, self._group, registry_key)
         self._task_events = TaskEventProjection()
+        self._confirmations = confirmations or DjangoConfirmationRepository()
 
     @property
     def redis_client(self) -> Any:
@@ -344,6 +348,7 @@ class EventConsumer:
         )
 
     def _handle_interrupt_requested(self, event: SSEEvent) -> None:
+        self._confirmations.record_requested(event)
         data = InterruptRequestedData.model_validate(event.data)
         self._audit.record(
             tenant_id=UUID(data.tenant_id),
@@ -366,6 +371,7 @@ class EventConsumer:
         )
 
     def _handle_interrupt_resolved(self, event: SSEEvent) -> None:
+        self._confirmations.record_resolved(event)
         data = InterruptResolvedData.model_validate(event.data)
         self._audit.record(
             tenant_id=UUID(data.tenant_id),

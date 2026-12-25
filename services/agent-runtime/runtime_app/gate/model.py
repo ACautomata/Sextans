@@ -34,8 +34,28 @@ class PendingGate:
     reviews: tuple[GateReviewItem, ...]
 
     @classmethod
-    def build(cls, session_id: str, reviews: Sequence[GateReviewItem]) -> PendingGate:
-        raw = "|".join([session_id, *(item.tool_call_id for item in reviews)])
+    def build(
+        cls,
+        session_id: str,
+        reviews: Sequence[GateReviewItem],
+        *,
+        actor_kind: str = "main_assistant",
+        actor_id: str = "main",
+        run_id: str = "",
+        user_id: str = "",
+        tenant_id: str = "",
+    ) -> PendingGate:
+        raw = "|".join(
+            [
+                session_id,
+                tenant_id,
+                user_id,
+                actor_kind,
+                actor_id,
+                run_id,
+                *(item.tool_call_id for item in reviews),
+            ]
+        )
         digest = hashlib.sha256(raw.encode()).hexdigest()[:16]
         return cls(interrupt_id=f"gate-{digest}", reviews=tuple(reviews))
 

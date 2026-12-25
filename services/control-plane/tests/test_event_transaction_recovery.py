@@ -166,3 +166,93 @@ def test_durable_main_run_preserves_owner_role_for_collaboration_authorization()
     request = repository.request_for_outbox(row)
 
     assert request.role == "member"
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_interrupt_dispatch_keeps_distinct_decisions_and_binds_actor_checkpoint() -> None:
+    from adapter.db.session.models import ReviewConfirmation
+
+    task_id = uuid4()
+    user_id = uuid4()
+    Session.objects.using("session").create(
+        id=task_id,
+        tenant_id=uuid4(),
+        user_id=user_id,
+        kind="research_task",
+        status="active",
+        run_state="interrupted",
+        created_at="2026-01-01T00:00:00Z",
+        updated_at="2026-01-01T00:00:00Z",
+    )
+    ReviewConfirmation.objects.using("session").create(
+        id=uuid4(),
+        tenant_id=uuid4(),
+        session_id=task_id,
+        interrupt_id="gate-bound",
+        actor_kind="teammate",
+        actor_id="teammate:worker",
+        run_id="original-run",
+        user_id=user_id,
+        reviews=[{"tool_call_id": "call-a"}, {"tool_call_id": "call-b"}],
+        created_at="2026-01-01T00:00:00Z",
+        updated_at="2026-01-01T00:00:00Z",
+    )
+    ReviewConfirmation.objects.using("session").create(
+        id=uuid4(),
+        tenant_id=uuid4(),
+        session_id=task_id,
+        interrupt_id="gate-other",
+        actor_kind="main_assistant",
+        actor_id="main",
+        run_id="main-run",
+        user_id=user_id,
+        reviews=[{"tool_call_id": "call-c"}],
+        created_at="2026-01-01T00:00:00Z",
+        updated_at="2026-01-01T00:00:00Z",
+    )
+    repository = DjangoEventRepository()
+    for event_id, interrupt_id, action in [
+        ("decision-a", "gate-bound", "reject"),
+        ("decision-b", "gate-other", "confirm"),
+    ]:
+        event = EventInput(
+            research_task_id=task_id,
+            actor_kind="user",
+            actor_id=str(user_id),
+            type="interrupt.confirmed" if action == "confirm" else "interrupt.rejected",
+            correlation_id=interrupt_id,
+            event_id=event_id,
+            payload={
+                "interrupt_id": interrupt_id,
+                "idempotency_key": event_id,
+                "response": {"action": action},
+                "decided_by": str(user_id),
+                "actor_kind": "teammate" if interrupt_id == "gate-bound" else "main_assistant",
+                "actor_id": "teammate:worker" if interrupt_id == "gate-bound" else "main",
+                "execution_id": "teammate:worker" if interrupt_id == "gate-bound" else None,
+                "run_id": "original-run" if interrupt_id == "gate-bound" else "main-run",
+                "tool_call_ids": ["call-a", "call-b"],
+            },
+        )
+        ReceiveEvent(repository).execute(event)
+        if interrupt_id == "gate-bound":
+            repository.dispatch_confirmation(task_id, "actor-bound", event)
+    repository.dispatch(task_id, "run-bound")
+    request = repository.request_for_outbox(
+        TaskEventOutbox.objects.using("session").get(idempotency_key="main-run:run-bound")
+    )
+    assert request.resume is not None
+    assert request.resume.interrupt_id == "gate-other"
+    assert request.resume.execution_id is None
+    assert request.resume.actor_id == "main"
+    assert request.resume.response.action == "confirm"
+    actor_request = repository.request_for_outbox(
+        TaskEventOutbox.objects.using("session").get(idempotency_key="main-run:actor-bound")
+    )
+    assert actor_request.resume is not None
+    assert actor_request.resume.interrupt_id == "gate-bound"
+    assert actor_request.resume.execution_id == "teammate:worker"
+    assert actor_request.resume.actor_id == "teammate:worker"
+    assert actor_request.resume.response.action == "reject"
+    teammate_receipt = InboxReceipt.objects.using("session").get(event_id="decision-a")
+    assert teammate_receipt.status == "processed"

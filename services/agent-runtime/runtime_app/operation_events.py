@@ -132,7 +132,10 @@ class DurableOperationDelivery:
     async def recover(self, checkpoints: Any) -> int:
         delivered = 0
         for operation in await self._operations.terminal_operations():
-            snapshot = await checkpoints.checkpoint_for(operation.session_id)
+            snapshot = await checkpoints.checkpoint_for(
+                operation.session_id,
+                operation.actor_id if operation.actor_kind == "teammate" else None,
+            )
             waits = snapshot.values.get("pending_waits", [])
             if not any(item["operation_id"] == operation.operation_id for item in waits):
                 continue

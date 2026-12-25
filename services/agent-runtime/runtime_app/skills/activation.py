@@ -20,6 +20,7 @@ BUILTIN_TOOL_NAMES = frozenset({"activate_skill", "deactivate_skill"})
 class SkillActivationOutcome:
     payload: dict[str, Any]
     active_skills: list[str]
+    available_tools: list[str] | None = None
     event: SkillActivationData | None = None
     event_type: SSEEventType | None = None
 
@@ -29,6 +30,9 @@ class SkillActivationTools:
 
     def __init__(self, skills: SkillRegistry) -> None:
         self._skills = skills
+
+    def available_tools(self, active_skills: list[str]) -> list[str]:
+        return sorted(self._skills.tools_for(active_skills))
 
     def handles(self, tool_name: str) -> bool:
         return tool_name in BUILTIN_TOOL_NAMES
@@ -111,6 +115,7 @@ class SkillActivationTools:
         return SkillActivationOutcome(
             payload=self._success(skill.id, skill.name, active_skills, f"已启用能力：{skill.name}"),
             active_skills=active_skills,
+            available_tools=self.available_tools(active_skills),
             event=event,
             event_type=SSEEventType.SKILL_ACTIVATED,
         )
@@ -156,8 +161,6 @@ class SkillActivationTools:
         details: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         envelope = MCPErrorEnvelope(
-            error=MCPError(
-                code=code, message=message, retryable=False, details=details or {}
-            )
+            error=MCPError(code=code, message=message, retryable=False, details=details or {})
         )
         return envelope.model_dump(mode="json")

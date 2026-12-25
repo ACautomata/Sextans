@@ -63,6 +63,7 @@ from sextans_contracts import ErrorCode, EventEnvelope
 
 from adapter.db.archive.repository import DjangoRawArchiveRepository
 from adapter.db.artifact_repository import DjangoArtifactRepository
+from adapter.db.confirmation_repository import DjangoConfirmationRepository
 from adapter.db.event_repository import DjangoEventRepository
 from adapter.db.handoff_repository import (
     DjangoHandoffRepository,
@@ -679,6 +680,7 @@ class InterruptResumeView(APIView):
             HttpAgentRuntimeGateway(),
             audit=RequestAudit.recorder_of(request),
             events=DjangoEventRepository(),
+            confirmations=DjangoConfirmationRepository(),
         )
         run_id = use_case.execute(
             request.user,
@@ -688,6 +690,8 @@ class InterruptResumeView(APIView):
             args,
             idempotency_key,
             request.request_id,
+            expected_version=request.data.get("expected_version"),
+            edits=request.data.get("edits"),
         )
         return Response({"run_id": run_id}, status=status.HTTP_202_ACCEPTED)
 

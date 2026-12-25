@@ -16,21 +16,23 @@ class PostgresOperationStore:
         self._pool = pool
 
     async def setup(self) -> None:
-        async with self._pool.connection() as conn:
+        async with self._pool.connection() as conn, conn.transaction():
+            await conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", ("mcp_operation",))
             await conn.execute("""
                 CREATE TABLE IF NOT EXISTS mcp_operation (
                     operation_id TEXT PRIMARY KEY,
                     session_id UUID NOT NULL,
-                    tool_call_id TEXT NOT NULL UNIQUE,
+                    tool_call_id TEXT NOT NULL,
                     tool_name TEXT NOT NULL,
                     correlation_id TEXT NOT NULL,
-                    idempotency_key TEXT NOT NULL UNIQUE,
+                    idempotency_key TEXT NOT NULL,
                     status TEXT NOT NULL,
                     output JSONB,
                     error JSONB,
                     run_id TEXT NOT NULL,
                     actor_kind TEXT NOT NULL DEFAULT 'main_assistant',
                     actor_id TEXT NOT NULL DEFAULT 'main',
+                    work_id TEXT NOT NULL DEFAULT '',
                     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
                     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
                 )
@@ -43,6 +45,37 @@ class PostgresOperationStore:
                 "ALTER TABLE mcp_operation ADD COLUMN IF NOT EXISTS actor_id "
                 "TEXT NOT NULL DEFAULT 'main'"
             )
+            await conn.execute(
+                "ALTER TABLE mcp_operation ADD COLUMN IF NOT EXISTS work_id "
+                "TEXT NOT NULL DEFAULT ''"
+            )
+            await conn.execute("DROP INDEX IF EXISTS mcp_operation_actor_call")
+            await conn.execute("DROP INDEX IF EXISTS mcp_operation_actor_idempotency")
+            await conn.execute("""
+                CREATE UNIQUE INDEX IF NOT EXISTS mcp_operation_actor_call
+                ON mcp_operation (session_id, actor_id, work_id, tool_call_id)
+            """)
+            await conn.execute("""
+                CREATE UNIQUE INDEX IF NOT EXISTS mcp_operation_actor_idempotency
+                ON mcp_operation (session_id, actor_id, work_id, idempotency_key)
+            """)
+            await conn.execute("""
+                DO $$
+                DECLARE constraint_name TEXT;
+                BEGIN
+                    FOR constraint_name IN
+                        SELECT conname FROM pg_constraint
+                        WHERE conrelid = 'mcp_operation'::regclass AND contype = 'u'
+                          AND pg_get_constraintdef(oid) IN (
+                            'UNIQUE (tool_call_id)', 'UNIQUE (idempotency_key)'
+                          )
+                    LOOP
+                        EXECUTE format(
+                            'ALTER TABLE mcp_operation DROP CONSTRAINT %I', constraint_name
+                        );
+                    END LOOP;
+                END $$
+            """)
             await conn.execute("""
                 CREATE TABLE IF NOT EXISTS operation_event_receipt (
                     event_id TEXT PRIMARY KEY,
@@ -74,19 +107,27 @@ class PostgresOperationStore:
             run_id=row["run_id"],
             actor_kind=row.get("actor_kind", "main_assistant"),
             actor_id=row.get("actor_id", "main"),
+            work_id=row.get("work_id", ""),
         )
 
     def get_by_tool_call(self, tool_call_id: str) -> Operation | None:
         raise RuntimeError("use get_by_tool_call_async outside synchronous tool code")
 
     async def get_by_tool_call_async(
-        self, tool_call_id: str, session_id: UUID | None = None
+        self,
+        tool_call_id: str,
+        *,
+        session_id: str | None = None,
+        actor_id: str | None = None,
+        work_id: str | None = None,
     ) -> Operation | None:
         async with self._pool.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
             await cur.execute(
-                "SELECT * FROM mcp_operation WHERE tool_call_id = %s "
-                "AND (%s::uuid IS NULL OR session_id = %s)",
-                (tool_call_id, session_id, session_id),
+                """SELECT * FROM mcp_operation WHERE tool_call_id = %s
+                AND (%s::uuid IS NULL OR session_id = %s::uuid)
+                AND (%s::text IS NULL OR actor_id = %s)
+                AND (%s::text IS NULL OR work_id = %s)""",
+                (tool_call_id, session_id, session_id, actor_id, actor_id, work_id, work_id),
             )
             row = await cur.fetchone()
         return self._operation(row) if row else None
@@ -109,8 +150,9 @@ class PostgresOperationStore:
                 """
                     INSERT INTO mcp_operation (
                         operation_id, session_id, tool_call_id, tool_name, correlation_id,
-                        idempotency_key, status, output, error, run_id, actor_kind, actor_id
-                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                        idempotency_key, status, output, error, run_id, actor_kind,
+                        actor_id, work_id
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                     ON CONFLICT DO NOTHING RETURNING *
                 """,
                 (
@@ -130,17 +172,58 @@ class PostgresOperationStore:
                     operation.run_id,
                     operation.actor_kind,
                     operation.actor_id,
+                    operation.work_id,
                 ),
             )
             row = await cur.fetchone()
             if row is None and operation.terminal:
-                await self.complete(operation, f"terminal:{operation.operation_id}")
+                # Reconcile only the existing idempotent row. Completing the new
+                # operation id first could overwrite a receipt that already won.
+                await cur.execute(
+                    """UPDATE mcp_operation
+                    SET status=%s, output=%s, error=%s, updated_at=now()
+                    WHERE status IN ('pending', 'indeterminate')
+                      AND (
+                        operation_id=%s
+                        OR (session_id=%s AND actor_id=%s AND work_id=%s AND tool_call_id=%s)
+                        OR (session_id=%s AND actor_id=%s AND work_id=%s AND idempotency_key=%s)
+                      )""",
+                    (
+                        operation.status,
+                        psycopg.types.json.Jsonb(operation.output)
+                        if operation.output is not None
+                        else None,
+                        psycopg.types.json.Jsonb(operation.error)
+                        if operation.error is not None
+                        else None,
+                        operation.operation_id,
+                        operation.session_id,
+                        operation.actor_id,
+                        operation.work_id,
+                        operation.tool_call_id,
+                        operation.session_id,
+                        operation.actor_id,
+                        operation.work_id,
+                        operation.idempotency_key,
+                    ),
+                )
             if row is None:
                 await cur.execute(
-                    "SELECT * FROM mcp_operation WHERE "
-                    "(operation_id = %s OR tool_call_id = %s) AND session_id = %s "
-                    "ORDER BY created_at LIMIT 1",
-                    (operation.operation_id, operation.tool_call_id, operation.session_id),
+                    """SELECT * FROM mcp_operation WHERE operation_id = %s
+                    OR (session_id=%s AND actor_id=%s AND work_id=%s AND tool_call_id=%s)
+                    OR (session_id=%s AND actor_id=%s AND work_id=%s AND idempotency_key=%s)
+                    ORDER BY created_at LIMIT 1""",
+                    (
+                        operation.operation_id,
+                        operation.session_id,
+                        operation.actor_id,
+                        operation.work_id,
+                        operation.tool_call_id,
+                        operation.session_id,
+                        operation.actor_id,
+                        operation.work_id,
+                        operation.idempotency_key,
+                    ),
                 )
                 row = await cur.fetchone()
             if row is None:
@@ -149,13 +232,36 @@ class PostgresOperationStore:
                 )
         return self._operation(row)
 
+    async def retire(self, operation_id: str) -> None:
+        async with self._pool.connection() as conn:
+            await conn.execute(
+                """DELETE FROM mcp_operation
+                WHERE operation_id=%s
+                  AND (status='indeterminate' OR tool_name='human_confirmation')""",
+                (operation_id,),
+            )
+
+    async def find_resume(
+        self, session_id: str, interrupt_id: str, actor_id: str
+    ) -> Operation | None:
+        async with self._pool.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
+            await cur.execute(
+                """SELECT * FROM mcp_operation
+                WHERE session_id=%s AND tool_name='human_confirmation'
+                  AND correlation_id=%s AND output->>'actor_id'=%s
+                ORDER BY created_at LIMIT 1""",
+                (session_id, interrupt_id, actor_id),
+            )
+            row = await cur.fetchone()
+        return self._operation(row) if row else None
+
     async def complete(self, operation: Operation, event_id: str) -> bool:
         async with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
             await cur.execute(
                 """
                 UPDATE mcp_operation
                 SET status=%s, output=%s, error=%s, updated_at=now()
-                WHERE operation_id=%s AND status='pending'
+                WHERE operation_id=%s AND status IN ('pending', 'indeterminate')
                 RETURNING operation_id
                 """,
                 (
