@@ -14,8 +14,8 @@ from application.ratelimit.model import RateLimitRule
 from django.conf import settings
 from django.http import JsonResponse
 from django.urls import Resolver404, resolve
-from sextans_common import LogContext, Uuid7
-from sextans_contracts import ErrorCode
+from sextans.common import LogContext, Uuid7
+from sextans.contracts import ErrorCode
 
 from adapter.db.repositories import DjangoAuditRepository, DjangoUserRepository
 from adapter.ratelimit.redis_window import RedisSlidingWindowLimiter
@@ -26,27 +26,31 @@ logger = logging.getLogger(__name__)
 SAFE_METHODS = ("GET", "HEAD", "OPTIONS", "TRACE")
 
 
-class RequestPathSession:
+class SessionPathExtractor:
     """Extracts the session id from /api/sessions/<uuid>... paths for log context."""
 
     PATTERN = re.compile(r"^/api/sessions/([0-9a-fA-F-]{36})(?:/|$)")
 
-    @staticmethod
-    def extract(path: str) -> str | None:
-        match = RequestPathSession.PATTERN.match(path)
+    def extract(self, path: str) -> str | None:
+        match = self.PATTERN.match(path)
         return match.group(1) if match else None
 
 
-class RequestId:
+RequestPathSession = SessionPathExtractor()
+
+
+class RequestIdResolver:
     """Accepts client-supplied X-Request-ID values only when they are safe to echo and log."""
 
     PATTERN = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 
-    @staticmethod
-    def resolve(candidate: str | None) -> str:
-        if candidate and RequestId.PATTERN.fullmatch(candidate):
+    def resolve(self, candidate: str | None) -> str:
+        if candidate and self.PATTERN.fullmatch(candidate):
             return candidate
         return str(Uuid7.new())
+
+
+RequestId = RequestIdResolver()
 
 
 class RequestIDMiddleware:

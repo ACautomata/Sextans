@@ -7,8 +7,8 @@ from uuid import UUID
 import redis.asyncio as aioredis
 from application.session.model import EventCursor
 from django.conf import settings
-from sextans_common import SessionEventStream
-from sextans_contracts import SSEEvent
+from sextans.common import SessionEventStream
+from sextans.contracts import SSEEvent
 
 logger = logging.getLogger(__name__)
 

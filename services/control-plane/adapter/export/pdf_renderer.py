@@ -11,22 +11,25 @@ from reportlab.lib.units import mm
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.cidfonts import UnicodeCIDFont
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
-from sextans_contracts import BillOfMaterialsItem
+from sextans.contracts import BillOfMaterialsItem
 
 FONT_NAME = "STSong-Light"
 
 
-class PdfFontRegistrar:
+class ChinesePdfFontRegistrar:
     """Registers the built-in Simplified Chinese CID font once per process."""
 
-    _registered = False
+    def __init__(self) -> None:
+        self._registered = False
 
-    @classmethod
-    def ensure_registered(cls) -> str:
-        if not cls._registered:
+    def ensure_registered(self) -> str:
+        if not self._registered:
             pdfmetrics.registerFont(UnicodeCIDFont(FONT_NAME))
-            cls._registered = True
+            self._registered = True
         return FONT_NAME
+
+
+PdfFontRegistrar = ChinesePdfFontRegistrar()
 
 
 class PdfPlanRenderer:

@@ -5,9 +5,9 @@ from uuid import UUID
 
 from fastmcp import FastMCP
 from fastmcp.server.dependencies import get_access_token
-from sextans_common.mcp_auth import InternalJwtVerifier
-from sextans_contracts import MCPErrorCode, MCPErrorEnvelope
-from sextans_contracts.memory import (
+from sextans.common.mcp_auth import InternalJwtVerifier
+from sextans.contracts import MCPErrorCode, MCPErrorEnvelope
+from sextans.contracts.memory import (
     HotNoteContent,
     MemoryIndexCreateInput,
     MemoryIndexQueryInput,

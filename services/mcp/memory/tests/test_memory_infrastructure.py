@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import os
 import subprocess
 import sys
@@ -11,7 +12,7 @@ import pytest
 from memory.adapter.db.postgres import PostgresHotNoteRepository, PostgresTaskAccessRepository
 from memory.application.hotnote.model import ActorIdentity, HotNoteConflict
 from memory.application.hotnote.use_case import HotNoteUseCase
-from sextans_contracts.memory import HotNoteContent
+from sextans.contracts.memory import HotNoteContent
 
 
 class MemoryDatabase:
@@ -111,108 +112,125 @@ class MemoryDatabase:
             conn.execute(f'DROP DATABASE IF EXISTS "{self.name}" WITH (FORCE)')
 
 
-@pytest.fixture
-def memory_database():
-    database = MemoryDatabase()
-    database.prepare()
-    yield database
-    database.drop()
+class MemoryDatabaseFixtures:
+    @pytest.fixture
+    def memory_database(self):
+        database = MemoryDatabase()
+        database.prepare()
+        yield database
+        database.drop()
 
 
-async def test_real_role_atomic_history_and_no_archive_or_identity_write(
-    memory_database: MemoryDatabase,
-) -> None:
-    repository = await PostgresHotNoteRepository.connect(
-        memory_database.dsn(role=memory_database.role) + " options='-c search_path=mcp_memory'"
-    )
-    access = PostgresTaskAccessRepository(repository)
-    identity = ActorIdentity(
-        memory_database.tenant_id, memory_database.owner_id, memory_database.session_id, "member"
-    )
-    use_case = HotNoteUseCase(repository, access)
-    try:
-        first = await use_case.update(
-            identity,
-            memory_database.session_id,
-            0,
-            HotNoteContent(goal="目标", retrieval_manual="SELECT * FROM somewhere"),
-        )
-        second = await use_case.update(
-            identity, memory_database.session_id, 1, HotNoteContent(goal="新目标")
-        )
-        assert second.note.previous_sha256 == first.note.content_sha256
-        assert [
-            row.version
-            for row in (await use_case.history(identity, memory_database.session_id)).versions
-        ] == [2, 1]
-        pool = repository._pool
-        for statement in (
-            "UPDATE session.raw_archive_record SET sha256='bypass'",
-            "UPDATE session.session SET kind='bypass'",
-            "UPDATE identity.user SET role='admin'",
-            "DELETE FROM mcp_memory.hot_note_revision",
-            "DELETE FROM mcp_memory.memory_event",
-        ):
-            with pytest.raises(psycopg.errors.InsufficientPrivilege):
-                async with pool.connection() as conn:
-                    await conn.execute(statement)
-    finally:
-        await repository.close()
-    with psycopg.connect(memory_database.dsn()) as conn:
-        assert (
-            conn.execute("SELECT sha256 FROM session.raw_archive_record").fetchone()[0] == "a" * 64
-        )
-        assert conn.execute("SELECT count(*) FROM mcp_memory.hot_note_revision").fetchone()[0] == 2
-        assert conn.execute("SELECT count(*) FROM mcp_memory.memory_event").fetchone()[0] == 2
-        assert (
-            conn.execute(
-                "SELECT content->>'retrieval_manual' FROM "
-                "mcp_memory.hot_note_revision WHERE version=1"
-            ).fetchone()[0]
-            == "SELECT * FROM somewhere"
-        )
+_fixtures = MemoryDatabaseFixtures()
+memory_database = _fixtures.memory_database
 
 
-async def test_real_postgres_allows_only_one_concurrent_first_writer(
-    memory_database: MemoryDatabase,
-) -> None:
-    import asyncio
-
-    repositories = [
-        await PostgresHotNoteRepository.connect(
+class TestMemoryInfrastructure:
+    async def test_real_role_atomic_history_and_no_archive_or_identity_write(
+        self,
+        memory_database: MemoryDatabase,
+    ) -> None:
+        repository = await PostgresHotNoteRepository.connect(
             memory_database.dsn(role=memory_database.role) + " options='-c search_path=mcp_memory'"
         )
-        for _ in range(2)
-    ]
-    identity = ActorIdentity(
-        memory_database.tenant_id, memory_database.owner_id, memory_database.session_id, "member"
-    )
-
-    async def write(repository: PostgresHotNoteRepository, goal: str):
-        return await HotNoteUseCase(repository, PostgresTaskAccessRepository(repository)).update(
-            identity, memory_database.session_id, 0, HotNoteContent(goal=goal)
+        access = PostgresTaskAccessRepository(repository)
+        identity = ActorIdentity(
+            memory_database.tenant_id,
+            memory_database.owner_id,
+            memory_database.session_id,
+            "member",
         )
-
-    try:
-        results = await asyncio.gather(
-            write(repositories[0], "并行写入 A"),
-            write(repositories[1], "并行写入 B"),
-            return_exceptions=True,
-        )
-        assert len([item for item in results if not isinstance(item, Exception)]) == 1
-        conflict = next(item for item in results if isinstance(item, Exception))
-        assert isinstance(conflict, HotNoteConflict)
-        assert (conflict.expected_version, conflict.actual_version) == (0, 1)
-        current = await repositories[0].current(
-            memory_database.tenant_id, memory_database.session_id
-        )
-        assert current is not None and current.version == 1
-        assert (
-            len(
-                await repositories[0].history(memory_database.tenant_id, memory_database.session_id)
+        use_case = HotNoteUseCase(repository, access)
+        try:
+            first = await use_case.update(
+                identity,
+                memory_database.session_id,
+                0,
+                HotNoteContent(goal="目标", retrieval_manual="SELECT * FROM somewhere"),
             )
-            == 1
-        )
-    finally:
-        for repository in repositories:
+            second = await use_case.update(
+                identity, memory_database.session_id, 1, HotNoteContent(goal="新目标")
+            )
+            assert second.note.previous_sha256 == first.note.content_sha256
+            assert [
+                row.version
+                for row in (await use_case.history(identity, memory_database.session_id)).versions
+            ] == [2, 1]
+            pool = repository._pool
+            for statement in (
+                "UPDATE session.raw_archive_record SET sha256='bypass'",
+                "UPDATE session.session SET kind='bypass'",
+                "UPDATE identity.user SET role='admin'",
+                "DELETE FROM mcp_memory.hot_note_revision",
+                "DELETE FROM mcp_memory.memory_event",
+            ):
+                with pytest.raises(psycopg.errors.InsufficientPrivilege):
+                    async with pool.connection() as conn:
+                        await conn.execute(statement)
+        finally:
             await repository.close()
+        with psycopg.connect(memory_database.dsn()) as conn:
+            assert (
+                conn.execute("SELECT sha256 FROM session.raw_archive_record").fetchone()[0]
+                == "a" * 64
+            )
+            assert (
+                conn.execute("SELECT count(*) FROM mcp_memory.hot_note_revision").fetchone()[0] == 2
+            )
+            assert conn.execute("SELECT count(*) FROM mcp_memory.memory_event").fetchone()[0] == 2
+            assert (
+                conn.execute(
+                    "SELECT content->>'retrieval_manual' FROM "
+                    "mcp_memory.hot_note_revision WHERE version=1"
+                ).fetchone()[0]
+                == "SELECT * FROM somewhere"
+            )
+
+    async def test_real_postgres_allows_only_one_concurrent_first_writer(
+        self,
+        memory_database: MemoryDatabase,
+    ) -> None:
+        repositories = [
+            await PostgresHotNoteRepository.connect(
+                memory_database.dsn(role=memory_database.role)
+                + " options='-c search_path=mcp_memory'"
+            )
+            for _ in range(2)
+        ]
+        identity = ActorIdentity(
+            memory_database.tenant_id,
+            memory_database.owner_id,
+            memory_database.session_id,
+            "member",
+        )
+
+        async def write(repository: PostgresHotNoteRepository, goal: str):
+            return await HotNoteUseCase(
+                repository, PostgresTaskAccessRepository(repository)
+            ).update(identity, memory_database.session_id, 0, HotNoteContent(goal=goal))
+
+        try:
+            results = await asyncio.gather(
+                write(repositories[0], "并行写入 A"),
+                write(repositories[1], "并行写入 B"),
+                return_exceptions=True,
+            )
+            assert len([item for item in results if not isinstance(item, Exception)]) == 1
+            conflict = next(item for item in results if isinstance(item, Exception))
+            assert isinstance(conflict, HotNoteConflict)
+            assert (conflict.expected_version, conflict.actual_version) == (0, 1)
+            current = await repositories[0].current(
+                memory_database.tenant_id, memory_database.session_id
+            )
+            assert current is not None and current.version == 1
+            assert (
+                len(
+                    await repositories[0].history(
+                        memory_database.tenant_id, memory_database.session_id
+                    )
+                )
+                == 1
+            )
+        finally:
+            for repository in repositories:
+                await repository.close()

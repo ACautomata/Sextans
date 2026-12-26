@@ -9,8 +9,7 @@ from sqlalchemy import create_engine, pool
 class MigrationEnvironment:
     """Alembic environment: runs migrations against the mcp_formulation schema."""
 
-    @staticmethod
-    def database_url() -> str:
+    def database_url(self) -> str:
         url = os.environ.get("FORMULATION_DATABASE_URL") or os.environ.get("DATABASE_URL")
         if not url:
             raise RuntimeError(
@@ -20,9 +19,8 @@ class MigrationEnvironment:
             url = "postgresql+psycopg://" + url.removeprefix("postgresql://")
         return url
 
-    @staticmethod
-    def run() -> None:
-        engine = create_engine(MigrationEnvironment.database_url(), poolclass=pool.NullPool)
+    def run(self) -> None:
+        engine = create_engine(self.database_url(), poolclass=pool.NullPool)
         try:
             with engine.connect() as connection:
                 connection.exec_driver_sql("CREATE SCHEMA IF NOT EXISTS mcp_formulation")
@@ -38,4 +36,4 @@ class MigrationEnvironment:
             engine.dispose()
 
 
-MigrationEnvironment.run()
+MigrationEnvironment().run()

@@ -6,8 +6,8 @@ from typing import Any
 from fastmcp import FastMCP
 from fastmcp.server.dependencies import get_access_token
 from pydantic import ValidationError
-from sextans_common.mcp_auth import InternalJwtVerifier
-from sextans_contracts import (
+from sextans.common.mcp_auth import InternalJwtVerifier
+from sextans.contracts import (
     CreateTeammateInput,
     MCPError,
     MCPErrorCode,
@@ -17,7 +17,7 @@ from sextans_contracts import (
 
 from collaboration.adapter.control_plane import ControlPlaneCollaborationGateway
 from collaboration.config import Settings
-from collaboration.tools import CollaborationBoardTools
+from collaboration.tools import CollaborationBoardAdapter
 
 logger = logging.getLogger(__name__)
 
@@ -120,7 +120,7 @@ class CollaborationMcpServer:
     def __init__(self, settings: Settings, gateway: ControlPlaneCollaborationGateway) -> None:
         self._settings = settings
         self._toolbox = CollaborationToolbox(gateway)
-        self._board_tools = CollaborationBoardTools(gateway, self._toolbox)
+        self._board_tools = CollaborationBoardAdapter(gateway, self._toolbox)
 
     def build(self) -> FastMCP:
         mcp = FastMCP(

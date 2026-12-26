@@ -17,44 +17,55 @@ from adapter.events.task_events import TaskEventOutboxRelay
 from adapter.runtime.client import HttpAgentRuntimeGateway
 
 
-# Celery task entry points are module-level callables required by the framework.
-@app.task(name="adapter.tasks.purge_audit_logs")
-def purge_audit_logs(days: int | None = None) -> int:
-    """Delete audit entries older than the retention window (defaults to settings)."""
-    retention_days = days if days is not None else settings.AUDIT_RETENTION_DAYS
-    return PurgeAuditLogs(DjangoAuditRepository()).execute(retention_days)
+class ControlPlaneTasks:
+    """Periodic Celery task bodies for control-plane maintenance and event relay."""
 
+    def purge_audit_logs(self, days: int | None = None) -> int:
+        """Delete audit entries older than the retention window (defaults to settings)."""
+        retention_days = days if days is not None else settings.AUDIT_RETENTION_DAYS
+        return PurgeAuditLogs(DjangoAuditRepository()).execute(retention_days)
 
-@app.task(name="adapter.tasks.relay_outbox_once")
-def relay_outbox_once() -> int:
-    """Publish one batch of pending outbox events to Redis Streams."""
-    return OutboxRelay().poll_once()
+    def relay_outbox_once(self) -> int:
+        """Publish one batch of pending outbox events to Redis Streams."""
+        return OutboxRelay().poll_once()
+
+    def relay_task_events_once(self) -> int:
+        return TaskEventOutboxRelay().poll_once()
+
+    def dispatch_research_task_events_once(self) -> int:
+        runtime = HttpAgentRuntimeGateway()
+        DispatchTeammateRuns(DjangoTeammateDispatcher(), runtime).execute()
+        RelayTaskRuns(DjangoEventRepository()).execute(runtime)
+        count = 0
+        for task_id in DjangoEventRepository().tasks_with_received_events():
+            DispatchTaskEvents(DjangoEventRepository(), runtime).execute(task_id)
+            count += 1
+        return count
 
 
 class WorkerShutdownHooks:
     """Releases process-wide adapter resources when a Celery worker exits."""
 
-    @staticmethod
-    def close_runtime_client(**_kwargs: Any) -> None:
+    def close_runtime_client(self, **_kwargs: Any) -> None:
         HttpAgentRuntimeGateway.close_shared_client()
 
 
-worker_shutdown.connect(WorkerShutdownHooks.close_runtime_client)
-worker_process_shutdown.connect(WorkerShutdownHooks.close_runtime_client)
+_control_plane_tasks = ControlPlaneTasks()
+_shutdown_hooks = WorkerShutdownHooks()
 
+# Celery task entry points are module-level callables registered by the framework.
+purge_audit_logs = app.task(name="adapter.tasks.purge_audit_logs")(
+    _control_plane_tasks.purge_audit_logs
+)
+relay_outbox_once = app.task(name="adapter.tasks.relay_outbox_once")(
+    _control_plane_tasks.relay_outbox_once
+)
+relay_task_events_once = app.task(name="adapter.tasks.relay_task_events_once")(
+    _control_plane_tasks.relay_task_events_once
+)
+dispatch_research_task_events_once = app.task(
+    name="adapter.tasks.dispatch_research_task_events_once"
+)(_control_plane_tasks.dispatch_research_task_events_once)
 
-@app.task(name="adapter.tasks.relay_task_events_once")
-def relay_task_events_once() -> int:
-    return TaskEventOutboxRelay().poll_once()
-
-
-@app.task(name="adapter.tasks.dispatch_research_task_events_once")
-def dispatch_research_task_events_once() -> int:
-    runtime = HttpAgentRuntimeGateway()
-    DispatchTeammateRuns(DjangoTeammateDispatcher(), runtime).execute()
-    RelayTaskRuns(DjangoEventRepository()).execute(runtime)
-    count = 0
-    for task_id in DjangoEventRepository().tasks_with_received_events():
-        DispatchTaskEvents(DjangoEventRepository(), runtime).execute(task_id)
-        count += 1
-    return count
+worker_shutdown.connect(_shutdown_hooks.close_runtime_client)
+worker_process_shutdown.connect(_shutdown_hooks.close_runtime_client)

@@ -6,7 +6,7 @@ from enum import StrEnum
 from typing import Any
 from uuid import UUID
 
-from sextans_common import Uuid7
+from sextans.common import Uuid7
 
 AUDIT_OUTCOMES = ("success", "denied", "error")
 UNKNOWN_TENANT_ID = UUID(int=0)

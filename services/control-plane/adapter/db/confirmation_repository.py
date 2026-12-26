@@ -13,8 +13,8 @@ from application.session.confirmation import (
     PendingConfirmation,
 )
 from django.db import IntegrityError, transaction
-from sextans_common import Uuid7
-from sextans_contracts import ActorKind, InterruptAction, InterruptResponse
+from sextans.common import Uuid7
+from sextans.contracts import ActorKind, InterruptAction, InterruptResponse
 
 from adapter.db.event_repository import DjangoEventRepository
 from adapter.db.session.models import InterruptResume, ReviewConfirmation, Session, Teammate

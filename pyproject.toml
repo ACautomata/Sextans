@@ -32,11 +32,11 @@ select = ["E", "F", "I", "UP", "B", "SIM"]
 
 [tool.coverage.run]
 source = [
-    "services/agent-runtime/runtime_app",
+    "services/agent-runtime/runtime/app",
     "services/control-plane/application",
-    "packages/contracts/src/sextans_contracts",
-    "packages/llm-provider/src/sextans_llm_provider",
-    "packages/evals/src/sextans_evals",
+    "packages/contracts/src/sextans/contracts",
+    "packages/llm-provider/src/sextans/llm/provider",
+    "packages/evals/src/sextans/evals",
     "services/mcp/compound-library/src/compound/application",
     "services/mcp/molecule-properties/src/properties/application",
     "services/mcp/knowledge/src/knowledge/application",

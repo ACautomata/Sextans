@@ -21,8 +21,8 @@ from application.session.model import (
     SessionNotFound,
 )
 from django.conf import settings
-from sextans_common import InternalToken
-from sextans_contracts import (
+from sextans.common import InternalToken
+from sextans.contracts import (
     HandoffDraft,
     HandoffDraftRequest,
     RunAccepted,

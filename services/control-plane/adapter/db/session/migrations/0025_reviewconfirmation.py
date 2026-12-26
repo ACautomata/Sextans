@@ -1,6 +1,6 @@
 from django.db import migrations, models
 import django.db.models.deletion
-import sextans_common
+import sextans.common
 
 
 class Migration(migrations.Migration):
@@ -9,7 +9,7 @@ class Migration(migrations.Migration):
         migrations.CreateModel(
             name="ReviewConfirmation",
             fields=[
-                ("id", models.UUIDField(default=sextans_common.Uuid7.new, editable=False, primary_key=True, serialize=False)),
+                ("id", models.UUIDField(default=sextans.common.Uuid7.new, editable=False, primary_key=True, serialize=False)),
                 ("tenant_id", models.UUIDField()),
                 ("interrupt_id", models.TextField(unique=True)),
                 ("actor_kind", models.TextField(default="main_assistant")),

@@ -2,8 +2,8 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from sextans_common import Uuid7
-from sextans_contracts import ActorKind
+from sextans.common import Uuid7
+from sextans.contracts import ActorKind
 
 from application.events.model import DispatchResult, EventInput, ReceivedEvent
 from application.events.repository import EventRepository, TaskRunRelay

@@ -3,26 +3,28 @@ from __future__ import annotations
 import os
 import time
 
-from sextans_common import ServiceMetrics
+from sextans.common import ServiceMetrics
 
 
-class ControlPlaneMetrics:
+class ControlPlaneMetricRegistry:
     """Process-wide Prometheus metric set for the control-plane service."""
 
-    _service_metrics: ServiceMetrics | None = None
+    def __init__(self) -> None:
+        self._service_metrics: ServiceMetrics | None = None
 
-    @classmethod
-    def service(cls) -> ServiceMetrics:
-        if cls._service_metrics is None:
-            cls._service_metrics = ServiceMetrics(
+    def service(self) -> ServiceMetrics:
+        if self._service_metrics is None:
+            self._service_metrics = ServiceMetrics(
                 service=os.environ.get("SERVICE_NAME", "control-plane"),
                 version=os.environ.get("SEXTANS_VERSION", "0.1.0"),
             )
-        return cls._service_metrics
+        return self._service_metrics
 
-    @classmethod
-    def reset(cls) -> None:
-        cls._service_metrics = None
+    def reset(self) -> None:
+        self._service_metrics = None
+
+
+ControlPlaneMetrics = ControlPlaneMetricRegistry()
 
 
 class MetricsMiddleware:

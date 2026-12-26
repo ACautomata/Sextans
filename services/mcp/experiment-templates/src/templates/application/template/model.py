@@ -8,7 +8,7 @@ from typing import Any
 from uuid import UUID
 
 from pydantic import ValidationError
-from sextans_contracts import (
+from sextans.contracts import (
     ArtifactCard,
     ArtifactType,
     BillOfMaterialsItem,
@@ -112,11 +112,10 @@ class BomSpec:
         )
 
 
-class ValueFormatter:
+class TemplateValueFormatter:
     """Deterministic text formatting for template placeholders."""
 
-    @staticmethod
-    def text(value: Any) -> str:
+    def text(self, value: Any) -> str:
         if value is None:
             return ""
         if isinstance(value, bool):
@@ -129,15 +128,13 @@ class ValueFormatter:
             return value
         return str(value)
 
-    @staticmethod
-    def percent(ratio: Any) -> str:
+    def percent(self, ratio: Any) -> str:
         if isinstance(ratio, bool) or not isinstance(ratio, int | float):
-            return ValueFormatter.text(ratio)
+            return self.text(ratio)
         rounded = round(float(ratio) * 1000) / 10
         return f"{rounded:g}%"
 
-    @staticmethod
-    def number(value: Any) -> float | None:
+    def number(self, value: Any) -> float | None:
         if isinstance(value, bool):
             return None
         if isinstance(value, int | float):
@@ -150,18 +147,19 @@ class ValueFormatter:
         return None
 
 
-class PlaceholderResolver:
+ValueFormatter = TemplateValueFormatter()
+
+
+class TemplatePlaceholderResolver:
     """Replaces ``{{ name }}`` placeholders from a flat context mapping."""
 
-    @staticmethod
-    def render(template: str, context: Mapping[str, Any]) -> str:
+    def render(self, template: str, context: Mapping[str, Any]) -> str:
         def replace(match: re.Match[str]) -> str:
-            return ValueFormatter.text(PlaceholderResolver.lookup(context, match.group(1)))
+            return ValueFormatter.text(self.lookup(context, match.group(1)))
 
         return PLACEHOLDER_PATTERN.sub(replace, template)
 
-    @staticmethod
-    def lookup(context: Mapping[str, Any], path: str) -> Any:
+    def lookup(self, context: Mapping[str, Any], path: str) -> Any:
         if path in context:
             return context[path]
         current: Any = context
@@ -170,6 +168,9 @@ class PlaceholderResolver:
                 return None
             current = current[part]
         return current
+
+
+PlaceholderResolver = TemplatePlaceholderResolver()
 
 
 class TemplateBody:
@@ -568,6 +569,12 @@ class RenderRequest:
 
     ref: TemplateRef
     params: dict[str, Any]
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.ref, TemplateRef):
+            raise InvalidTemplateQuery("模板标识不能为空")
+        if not isinstance(self.params, dict):
+            raise InvalidTemplateQuery("实验方案参数必须是对象")
 
     @classmethod
     def from_request(cls, template_id: Any, params: Any) -> RenderRequest:

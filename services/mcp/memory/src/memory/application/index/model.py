@@ -7,8 +7,8 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from sextans_common import Uuid7
-from sextans_contracts.memory import (
+from sextans.common import Uuid7
+from sextans.contracts.memory import (
     DeclarativeMemoryEvent,
     MemoryIndexReference,
     MemoryIndexRevision,
@@ -81,6 +81,10 @@ class MemoryIndexDraft:
     tags: tuple[str, ...]
     record_refs: tuple[MemoryIndexReference, ...]
     content_sha256: str
+
+    def __post_init__(self) -> None:
+        if any(len(tag) > 100 for tag in self.tags):
+            raise ValueError("memory index tag is too long")
 
     @classmethod
     def create(

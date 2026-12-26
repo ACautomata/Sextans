@@ -8,9 +8,9 @@ from typing import Any
 
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
-from runtime_app.config import Settings
-from runtime_app.gate.postgres_idempotency import OperationResumeReceiptStore
-from runtime_app.postgres_operations import PostgresOperationStore
+from runtime.app.config import Settings
+from runtime.app.gate.postgres_idempotency import OperationResumeReceiptStore
+from runtime.app.postgres_operations import PostgresOperationStore
 
 
 class RuntimeRecoveryError(RuntimeError):

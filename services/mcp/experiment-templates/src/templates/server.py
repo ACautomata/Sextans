@@ -6,8 +6,8 @@ from uuid import UUID
 
 from fastmcp import FastMCP
 from fastmcp.server.dependencies import get_access_token
-from sextans_common.mcp_auth import InternalJwtVerifier
-from sextans_contracts import MCPError, MCPErrorCode, MCPErrorEnvelope
+from sextans.common.mcp_auth import InternalJwtVerifier
+from sextans.contracts import MCPError, MCPErrorCode, MCPErrorEnvelope
 
 from templates.application.template.model import (
     InvalidTemplateBody,

@@ -13,6 +13,10 @@ class Settings:
     host: str = "0.0.0.0"
     port: int = 8008
 
+    def __post_init__(self) -> None:
+        if not self.internal_jwt_secret.strip():
+            raise RuntimeError("a non-default INTERNAL_JWT_SECRET is required")
+
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None) -> Settings:
         env = os.environ if environ is None else environ

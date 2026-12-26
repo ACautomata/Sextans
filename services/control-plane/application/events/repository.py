@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Protocol
 from uuid import UUID
 
-from sextans_contracts import EventEnvelope
+from sextans.contracts import EventEnvelope
 
 from application.events.model import DispatchDecision, EventInput, ReceivedEvent
 from application.session.repository import AgentRuntimeGateway

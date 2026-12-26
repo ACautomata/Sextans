@@ -2,8 +2,8 @@ from __future__ import annotations
 
 from math import isfinite
 
-from sextans_common import Uuid7
-from sextans_contracts import (
+from sextans.common import Uuid7
+from sextans.contracts import (
     SUPPORTED_PROPERTIES,
     ArtifactCard,
     ArtifactType,

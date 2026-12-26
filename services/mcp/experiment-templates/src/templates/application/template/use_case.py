@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from sextans_contracts import ListTemplatesOutput, RenderExperimentPlanOutput
+from sextans.contracts import ListTemplatesOutput, RenderExperimentPlanOutput
 
 from templates.application.template.model import (
     ExperimentTemplate,

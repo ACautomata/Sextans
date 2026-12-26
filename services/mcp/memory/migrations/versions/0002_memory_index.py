@@ -13,8 +13,7 @@ depends_on = None
 class MemoryIndexMigration:
     """Revision storage and server-enforced projection; raw payloads stay in #116."""
 
-    @staticmethod
-    def upgrade() -> None:
+    def upgrade(self) -> None:
         for statement in (
             "ALTER TABLE mcp_memory.memory_event "
             "DROP CONSTRAINT IF EXISTS memory_event_revision_unique",
@@ -137,15 +136,11 @@ class MemoryIndexMigration:
             """
         )
 
-    @staticmethod
-    def downgrade() -> None:
+    def downgrade(self) -> None:
         op.execute("DROP VIEW IF EXISTS mcp_memory.memory_index_scoped")
         op.execute("DROP TABLE IF EXISTS mcp_memory.memory_index_revision")
 
 
-def upgrade() -> None:
-    MemoryIndexMigration.upgrade()
-
-
-def downgrade() -> None:
-    MemoryIndexMigration.downgrade()
+migration = MemoryIndexMigration()
+upgrade = migration.upgrade
+downgrade = migration.downgrade

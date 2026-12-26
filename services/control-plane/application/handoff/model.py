@@ -5,8 +5,8 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from sextans_common import Uuid7
-from sextans_contracts import (
+from sextans.common import Uuid7
+from sextans.contracts import (
     SCHEMA_VERSION,
     HandoffPayloadValidator,
     HandoffStatus,
@@ -207,6 +207,12 @@ class OutboxEvent:
     status: str = "pending"
     attempts: int = 0
     published_at: datetime | None = None
+
+    def __post_init__(self) -> None:
+        if self.status not in {"pending", "published", "failed"}:
+            raise ValueError(f"invalid outbox status: {self.status}")
+        if self.attempts < 0:
+            raise ValueError("outbox attempts must not be negative")
 
     @classmethod
     def create(

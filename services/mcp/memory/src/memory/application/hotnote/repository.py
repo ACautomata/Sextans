@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Protocol
 from uuid import UUID
 
-from sextans_contracts.memory import DeclarativeMemoryEvent, HotNoteRevision
+from sextans.contracts.memory import DeclarativeMemoryEvent, HotNoteRevision
 
 from memory.application.hotnote.model import ActorIdentity, TaskAccess
 

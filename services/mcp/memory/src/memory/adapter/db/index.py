@@ -4,8 +4,8 @@ import json
 from typing import Any
 from uuid import UUID
 
-from sextans_contracts import ActorKind
-from sextans_contracts.memory import DeclarativeMemoryEvent, MemoryIndexRevision
+from sextans.contracts import ActorKind
+from sextans.contracts.memory import DeclarativeMemoryEvent, MemoryIndexRevision
 
 from memory.adapter.db.postgres import PostgresHotNoteRepository
 from memory.application.hotnote.model import ActorIdentity

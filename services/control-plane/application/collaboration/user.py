@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from sextans_common import Uuid7
+from sextans.common import Uuid7
 
 from application.collaboration.model import (
     CollaborationConflict,

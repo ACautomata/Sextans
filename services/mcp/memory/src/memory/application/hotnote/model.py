@@ -5,9 +5,9 @@ from dataclasses import dataclass
 from datetime import datetime
 from uuid import UUID
 
-from sextans_common import Uuid7
-from sextans_contracts import ActorKind
-from sextans_contracts.memory import (
+from sextans.common import Uuid7
+from sextans.contracts import ActorKind
+from sextans.contracts.memory import (
     DeclarativeMemoryEvent,
     HotNoteContent,
     HotNoteRevision,

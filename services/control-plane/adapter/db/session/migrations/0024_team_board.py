@@ -1,13 +1,13 @@
 from django.db import migrations, models
 import django.db.models.deletion
-import sextans_common
+import sextans.common
 
 
 class Migration(migrations.Migration):
     dependencies = [("session_db", "0023_raw_archive_actor_id")]
     operations = [
         migrations.CreateModel(name="TeamTask", fields=[
-            ("id", models.UUIDField(default=sextans_common.Uuid7.new, editable=False, primary_key=True, serialize=False)),
+            ("id", models.UUIDField(default=sextans.common.Uuid7.new, editable=False, primary_key=True, serialize=False)),
             ("tenant_id", models.UUIDField()), ("user_id", models.UUIDField()),
             ("parent_task_id", models.UUIDField(blank=True, null=True)),
             ("title", models.TextField()), ("detail", models.TextField(default="")),
@@ -20,7 +20,7 @@ class Migration(migrations.Migration):
             ("research_task", models.ForeignKey(db_column="research_task_id", on_delete=django.db.models.deletion.CASCADE, to="session_db.session")),
         ], options={"db_table": "team_task"}),
         migrations.CreateModel(name="TeamMessage", fields=[
-            ("id", models.UUIDField(default=sextans_common.Uuid7.new, editable=False, primary_key=True, serialize=False)),
+            ("id", models.UUIDField(default=sextans.common.Uuid7.new, editable=False, primary_key=True, serialize=False)),
             ("tenant_id", models.UUIDField()), ("user_id", models.UUIDField()),
             ("task_id", models.UUIDField()), ("sender_actor_id", models.TextField()), ("recipient_actor_id", models.TextField()),
             ("content", models.TextField()), ("causal_id", models.TextField(blank=True, null=True)), ("correlation_id", models.TextField()),
