@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from sextans_contracts.memory import MemoryIndexListOutput
+from sextans.contracts.memory import MemoryIndexListOutput
 
 from application.identity.model import User
 from application.index.repository import MemoryIndexReadRepository

@@ -60,7 +60,7 @@ docker compose --profile vllm up --build
 
 - 种子数据：`src/compound/seed/compounds.csv`，容器启动时由 `compound-seed` 幂等加载到演示租户（`SEED_TENANT_ID`，默认与 `seed_demo` 创建的演示租户一致）。
 - 导入 CLI：`compound-import --tenant-id <uuid> --source <csv|xlsx> [--format csv|xlsx]`（在服务目录或容器内执行），也可通过 MCP 工具 `import_compounds(source)` 导入。
-- 契约与 JSON Schema 快照在 `packages/contracts`（`uv run python scripts/export_schemas.py` 更新快照）。
+- 契约与 JSON Schema 快照在 `packages/contracts`（`uv run python -m sextans.contracts.schema_snapshots` 更新快照）。
 - 开发默认 `FAKE_LLM_SCRIPT=compound_demo`：脚本化假模型会调用 `search_compounds`，消息流中出现可展开的查询记录（参数、结果表），服务名显示为「化合物库」。
 
 ## 物性数据库（MCP 服务）
@@ -70,7 +70,7 @@ docker compose --profile vllm up --build
 - 确定性计算：内置轻量 SMILES 解析与原子/基团加和模型，计算分子式、分子量、HOMO/LUMO 能级、logP、TPSA、氢键供体/受体数、可旋转键数与重原子数；结果可复现，不依赖外部模型或 RDKit。模型为工程近似（用于候选比较与排序），不替代量子化学计算。
 - `compute_properties`：批量计算，无效 SMILES 在结果中逐条标记 `valid: false` 与原因；不支持的物性名或空输入返回 `INVALID_INPUT` 错误信封。
 - `rank_candidates`：按 `criteria.weights` 加权排序（正权重偏好高值、负权重偏好低值，按候选间 min-max 归一化），支持 `criteria.ranges` 硬过滤与 `top_k`；候选缺少性质时可用其 SMILES 现算。返回排序结果、排序理由与 `artifact_card`（`molecule_candidates` 产物卡片）；无满足条件候选时 `ok: true` 且 `artifact_card` 为空。
-- 契约与 JSON Schema 快照在 `packages/contracts`（`uv run python scripts/export_schemas.py` 更新快照）。
+- 契约与 JSON Schema 快照在 `packages/contracts`（`uv run python -m sextans.contracts.schema_snapshots` 更新快照）。
 
 ## 配方规则库（MCP 服务）
 
@@ -81,7 +81,7 @@ docker compose --profile vllm up --build
 - 种子数据：`src/formulation/seed/rules.json`（10 条规则，覆盖相容性、安全、成本、法规四类硬约束与提示）与 `src/formulation/seed/formulations.json`（3 个历史配方）；容器启动时由 `formulation-seed` 幂等加载到演示租户（`SEED_FORMULATION`、`SEED_TENANT_ID`）。
 - `validate_formulation`：返回 `{ ok: true, passed, report, artifact_card, summary }`，`report.findings` 列出每条规则的类别、严重级别、通过情况与说明；通过全部硬约束时返回 `formulation_candidates` 产物卡片（组成、配比、工艺参数、规则校验报告），未通过时 `passed=false` 且不产出产物卡片（未通过校验是正常结果，不是错误）。
 - `find_similar_formulations`：按组分 Jaccard 相似度（0.7）与工艺参数一致率（0.3）对历史配方打分排序，返回相似度与匹配理由；无结果时 `ok: true` + 空列表。
-- 契约与 JSON Schema 快照在 `packages/contracts`（`uv run python scripts/export_schemas.py` 更新快照）。
+- 契约与 JSON Schema 快照在 `packages/contracts`（`uv run python -m sextans.contracts.schema_snapshots` 更新快照）。
 
 ## 实验模板库（MCP 服务）
 
@@ -91,7 +91,7 @@ docker compose --profile vllm up --build
 - 版本化模板文件：`src/templates/seed/templates/<模板名>/v<版本>.yaml`（内置 `electrolyte_preparation` v1/v2 与 `electrode_slurry_preparation` v1）；容器启动时由 `templates-seed` 幂等加载到演示租户（`SEED_TEMPLATES`、`SEED_TENANT_ID`）。
 - `list_templates`：返回每个模板的最新启用版本及参数定义；无模板时 `ok: true` + 空列表。
 - `render_experiment_plan`：`template_id` 为模板名（最新启用版本）或「模板名@版本」；按 `params`（配方名称、组分、工艺参数、批次质量、文献依据等）确定性渲染章节、步骤与物料清单，返回 `experiment_plan` 产物卡片。必填参数缺失/类型不符返回 `INVALID_INPUT`，模板不存在返回 `NOT_FOUND`。
-- 契约与 JSON Schema 快照在 `packages/contracts`（`uv run python scripts/export_schemas.py` 更新快照）。详见 `services/mcp/experiment-templates/README.md`。
+- 契约与 JSON Schema 快照在 `packages/contracts`（`uv run python -m sextans.contracts.schema_snapshots` 更新快照）。详见 `services/mcp/experiment-templates/README.md`。
 
 ## 实验材料编写与实验方案导出
 
@@ -114,7 +114,7 @@ docker compose --profile vllm up --build
 
 ## 能力（SKILL.md）与产物
 
-- 能力以 `SKILL.md`（YAML frontmatter：`name`、`description`、`bound_tools`、`input_conventions`、`output_conventions`，正文为完整 instructions）随 `agent-runtime` 发布，位于 `services/agent-runtime/runtime_app/skills/skills/<skill_id>/SKILL.md`。`skill_id` 即目录名，不带版本号；启动时校验 `bound_tools` 均存在于 MCP 工具清单。客户部署时可通过 `SKILLS_DIR` 挂载自定义目录增删或替换能力。
+- 能力以 `SKILL.md`（YAML frontmatter：`name`、`description`、`bound_tools`、`input_conventions`、`output_conventions`，正文为完整 instructions）随 `agent-runtime` 发布，位于 `services/agent-runtime/runtime/app/skills/skills/<skill_id>/SKILL.md`。`skill_id` 即目录名，不带版本号；启动时校验 `bound_tools` 均存在于 MCP 工具清单。客户部署时可通过 `SKILLS_DIR` 挂载自定义目录增删或替换能力。
 - graph 内置非 MCP 工具 `activate_skill(skill_id)` / `deactivate_skill(skill_id)`，激活/停用产生 `skill.activated` / `skill.deactivated` 事件；前端上下文面板「已启用能力」与消息流同步显示，用户可用自然语言要求助手切换能力。
 - 工具返回的 `artifact_card` 由 runtime 分配 `artifact_id` 并发出 `artifact.created` 事件，控制面消费者落 `artifact` 表（`status` 默认 `pending_review`），`refs` 首项指向当前 `Artifact.id`，其余项保留工具返回的依据；`revision` 与 `supersedes_artifact_id` 形成版本链。前端候选分子卡片展示分子编号、名称、性质表与排序理由，支持确认、编辑、拒绝：`GET /api/sessions/{id}/artifacts`、`PATCH /api/sessions/{id}/artifacts/{artifact_id}`（`action: confirm | edit | reject`，编辑时带 `payload`），编辑创建新的待确认版本，不覆盖旧版本，决策写入审计。
 - 开发默认 `FAKE_LLM_SCRIPT=molecule_demo`：脚本化假模型调用 `rank_candidates`，消息流中出现候选分子产物卡片，可在卡片上确认、编辑或拒绝；`FAKE_LLM_SCRIPT=formulation_demo` 演示配方筛查并产出候选配方卡片；这些显式演示脚本不是新任务的流程或顺序要求。
@@ -133,7 +133,7 @@ docker compose --profile vllm up --build
   - `knowledge-archive --tenant-id <uuid> --document-id <uuid>` 或 `--identifier <DOI/专利号/内部编号> [--corpus <名称>]`（下架文档，不再参与检索）
   - `knowledge-purge --days 90`（清理过期检索日志）
 - 证据卡片（`EvidenceCard`）字段：`passage_id`、`corpus_id`、`source_type`、`title`、`authors_or_assignee`、`year`、`identifier`、`locator`、`excerpt`、`score`、`url?`；前端查询记录展开后显示「文献依据」，可追溯到原文位置（页码/章节）。
-- 契约与 JSON Schema 快照在 `packages/contracts`（`uv run python scripts/export_schemas.py` 更新快照）。检索黄金集测试位于 `services/mcp/knowledge/tests/test_golden_set.py`（`fixtures/golden/`）。
+- 契约与 JSON Schema 快照在 `packages/contracts`（`uv run python -m sextans.contracts.schema_snapshots` 更新快照）。检索黄金集测试位于 `services/mcp/knowledge/tests/test_golden_set.py`（`fixtures/golden/`）。
 - 演示：设置 `FAKE_LLM_SCRIPT=knowledge_demo`（脚本化假模型调用 `search_knowledge`），导入文档后消息流查询记录显示「文献依据」。
 
 ## 研发任务与历史阶段会话
@@ -143,6 +143,10 @@ docker compose --profile vllm up --build
 显式传入 `stage` 的创建请求会返回 `400 INVALID_INPUT`；研发任务的交接草稿/确认请求返回 `409 CONFLICT`，不创建下游会话。历史阶段会话以 `kind=legacy_stage` 标识，保留原 ID、阶段、消息、产物、父子关系、分叉及已确认交接文档；可读取会话脉络、`GET /api/sessions/{id}/handoffs`、`GET /api/sessions/{id}/handoff-context` 和按引用访问的产物，但消息、产物、归档、停止、审核、交接与初始化重试等写入均返回 `409 CONFLICT`。迟到运行事件也不能改写历史记录。
 
 历史消息表与 SSE 副本不宣称是完整原始执行档案。`history_completeness=not_declared` 表示本次未声明全量轨迹完整性；完整原始归档由 ADR-0009 的后续切片负责。升级与回滚步骤见 [`deploy/README.md`](deploy/README.md#统一研发任务升级与回滚)。
+
+## 工程流程与 AI 检查
+
+仓库采用 Git Flow + Conventional Commits（规则见 `gitflow.toml`，流程见 `docs/agents/git-flow.md`）。所有任务统一通过根目录 `Makefile` 运行（`make help`），本地 git hooks 由 `make hooks` 启用；PR 的 AI 审查（PR-Agent + Claude Code 深审）与 review autofix 见 `docs/agents/git-flow.md`，首次会话会通过 `make bootstrap-auto` 幂等补齐 `develop` 分支、rulesets、标签与 hooks。
 
 ## 评测与 CI 分层
 
@@ -207,4 +211,4 @@ pnpm e2e:smoke                           # PR 门禁冒烟子集（@smoke）
 pnpm e2e                                 # 完整 E2E
 ```
 
-`just evals`、`just evals-validate`、`just evals-publish <tag>`、`just coverage`、`just e2e`、`just e2e-smoke` 提供等价快捷命令。
+`make evals`、`make evals-validate`、`make evals-publish TAG=<tag>`、`make coverage`、`make e2e`、`make e2e-smoke` 提供等价快捷命令；全部任务见 `make help`。

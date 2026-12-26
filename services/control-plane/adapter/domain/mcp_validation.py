@@ -7,8 +7,8 @@ from application.artifact.model import InvalidArtifactInput
 from django.conf import settings
 from fastmcp import Client
 from fastmcp.client.transports import StreamableHttpTransport
-from sextans_common import InternalToken
-from sextans_contracts import ArtifactCard
+from sextans.common import InternalToken
+from sextans.contracts import ArtifactCard
 
 
 class McpValidationAuthorizer:

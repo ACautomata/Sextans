@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from sextans_contracts import ArtifactCard, ArtifactType
+from sextans.contracts import ArtifactCard, ArtifactType
 
 from application.artifact.model import (
     ARTIFACT_ACTIONS,

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 from fake_openai_server import ScriptedOpenAIServer
-from sextans_llm_provider import (
+from sextans.llm.provider import (
     ChatMessage,
     ModelEndpoint,
     ModelPurpose,
@@ -13,7 +13,7 @@ from sextans_llm_provider import (
     ToolCall,
     ToolSpec,
 )
-from sextans_llm_provider.openai_compatible import ToolCallAccumulator, ToolCallFragment
+from sextans.llm.provider.openai_compatible import ToolCallAccumulator, ToolCallFragment
 
 SEARCH_TOOLS = [
     ToolSpec(
@@ -60,374 +60,360 @@ SEARCH_TOOL_PAYLOAD = [
 ]
 
 
-def chat_endpoint(base_url: str, api_key: str | None = "secret") -> ModelEndpoint:
-    return ModelEndpoint(
-        purpose=ModelPurpose.AGENT_MAIN,
-        base_url=base_url,
-        model="Qwen/Qwen2.5-72B-Instruct",
-        api_key=api_key,
-        connectivity_timeout_seconds=2.0,
-    )
+class TestOpenaiCompatible:
+    def chat_endpoint(self, base_url: str, api_key: str | None = "secret") -> ModelEndpoint:
+        return ModelEndpoint(
+            purpose=ModelPurpose.AGENT_MAIN,
+            base_url=base_url,
+            model="Qwen/Qwen2.5-72B-Instruct",
+            api_key=api_key,
+            connectivity_timeout_seconds=2.0,
+        )
 
+    def embedding_endpoint(self, base_url: str, api_key: str | None = "secret") -> ModelEndpoint:
+        return ModelEndpoint(
+            purpose=ModelPurpose.EMBEDDING,
+            base_url=base_url,
+            model="bge-m3",
+            api_key=api_key,
+            connectivity_timeout_seconds=2.0,
+        )
 
-def embedding_endpoint(base_url: str, api_key: str | None = "secret") -> ModelEndpoint:
-    return ModelEndpoint(
-        purpose=ModelPurpose.EMBEDDING,
-        base_url=base_url,
-        model="bge-m3",
-        api_key=api_key,
-        connectivity_timeout_seconds=2.0,
-    )
-
-
-async def test_openai_chat_provider_streams_sse_deltas(
-    openai_server: ScriptedOpenAIServer,
-) -> None:
-    openai_server.chat_chunks = ["电解", "液", "添加剂"]
-    provider = OpenAICompatibleChatProvider()
-    messages = [
-        ChatMessage(role="system", content="你是助手"),
-        ChatMessage(role="user", content="你好"),
-    ]
-    try:
-        chunks = [
-            chunk
-            async for chunk in provider.stream(messages, chat_endpoint(openai_server.base_url))
+    async def test_openai_chat_provider_streams_sse_deltas(self, 
+        openai_server: ScriptedOpenAIServer,
+    ) -> None:
+        openai_server.chat_chunks = ["电解", "液", "添加剂"]
+        provider = OpenAICompatibleChatProvider()
+        messages = [
+            ChatMessage(role="system", content="你是助手"),
+            ChatMessage(role="user", content="你好"),
         ]
-    finally:
-        await provider.aclose()
-
-    assert "".join(chunk.delta for chunk in chunks) == "电解液添加剂"
-    assert chunks[-1].finish_reason == "stop"
-    assert chunks[-1].usage is not None
-    assert chunks[-1].usage.completion_tokens == 2
-
-    request = openai_server.requests[-1]
-    assert request.path == "/v1/chat/completions"
-    assert request.headers["authorization"] == "Bearer secret"
-    assert request.body["model"] == "Qwen/Qwen2.5-72B-Instruct"
-    assert request.body["stream"] is True
-    assert request.body["stream_options"] == {"include_usage": True}
-    assert request.body["messages"] == [
-        {"role": "system", "content": "你是助手"},
-        {"role": "user", "content": "你好"},
-    ]
-
-
-async def test_openai_chat_provider_omits_authorization_without_api_key(
-    openai_server: ScriptedOpenAIServer,
-) -> None:
-    provider = OpenAICompatibleChatProvider()
-    try:
-        await provider.complete(
-            [ChatMessage(role="user", content="你好")],
-            chat_endpoint(openai_server.base_url, api_key=None),
-        )
-    finally:
-        await provider.aclose()
-    assert "authorization" not in openai_server.requests[-1].headers
-
-
-async def test_openai_chat_provider_complete_returns_content_and_usage(
-    openai_server: ScriptedOpenAIServer,
-) -> None:
-    openai_server.chat_reply = "完整回复"
-    provider = OpenAICompatibleChatProvider()
-    try:
-        response = await provider.complete(
-            [ChatMessage(role="user", content="你好")],
-            chat_endpoint(openai_server.base_url),
-        )
-    finally:
-        await provider.aclose()
-
-    assert response.content == "完整回复"
-    assert response.model == "Qwen/Qwen2.5-72B-Instruct"
-    assert response.usage is not None
-    assert response.usage.prompt_tokens == 3
-    assert openai_server.requests[-1].body["stream"] is False
-
-
-async def test_openai_chat_provider_connectivity_checks_served_model(
-    openai_server: ScriptedOpenAIServer,
-) -> None:
-    provider = OpenAICompatibleChatProvider()
-    try:
-        await provider.check_connectivity(chat_endpoint(openai_server.base_url))
-        with pytest.raises(ProviderUnavailableError, match="not served"):
-            await provider.check_connectivity(
-                ModelEndpoint(
-                    purpose=ModelPurpose.AUTO_REVIEW,
-                    base_url=openai_server.base_url,
-                    model="missing-model",
-                    connectivity_timeout_seconds=2.0,
+        try:
+            chunks = [
+                chunk
+                async for chunk in provider.stream(
+                    messages, self.chat_endpoint(openai_server.base_url)
                 )
-            )
-    finally:
-        await provider.aclose()
+            ]
+        finally:
+            await provider.aclose()
 
+        assert "".join(chunk.delta for chunk in chunks) == "电解液添加剂"
+        assert chunks[-1].finish_reason == "stop"
+        assert chunks[-1].usage is not None
+        assert chunks[-1].usage.completion_tokens == 2
 
-async def test_openai_chat_provider_reports_unreachable_endpoint_clearly() -> None:
-    provider = OpenAICompatibleChatProvider()
-    endpoint = ModelEndpoint(
-        purpose=ModelPurpose.AGENT_MAIN,
-        base_url="http://127.0.0.1:1/v1",
-        model="main-model",
-        connectivity_timeout_seconds=1.0,
-    )
-    try:
-        with pytest.raises(ProviderUnavailableError) as exc_info:
-            await provider.check_connectivity(endpoint)
-    finally:
-        await provider.aclose()
-    message = str(exc_info.value)
-    assert "agent_main" in message
-    assert "main-model" in message
-    assert "http://127.0.0.1:1/v1" in message
+        request = openai_server.requests[-1]
+        assert request.path == "/v1/chat/completions"
+        assert request.headers["authorization"] == "Bearer secret"
+        assert request.body["model"] == "Qwen/Qwen2.5-72B-Instruct"
+        assert request.body["stream"] is True
+        assert request.body["stream_options"] == {"include_usage": True}
+        assert request.body["messages"] == [
+            {"role": "system", "content": "你是助手"},
+            {"role": "user", "content": "你好"},
+        ]
 
-
-async def test_openai_chat_provider_raises_on_http_error(
-    openai_server: ScriptedOpenAIServer,
-) -> None:
-    openai_server.error_status = 503
-    provider = OpenAICompatibleChatProvider()
-    try:
-        with pytest.raises(ProviderUnavailableError, match="503"):
+    async def test_openai_chat_provider_omits_authorization_without_api_key(self, 
+        openai_server: ScriptedOpenAIServer,
+    ) -> None:
+        provider = OpenAICompatibleChatProvider()
+        try:
             await provider.complete(
                 [ChatMessage(role="user", content="你好")],
-                chat_endpoint(openai_server.base_url),
+                self.chat_endpoint(openai_server.base_url, api_key=None),
             )
-    finally:
-        await provider.aclose()
+        finally:
+            await provider.aclose()
+        assert "authorization" not in openai_server.requests[-1].headers
 
-
-async def test_openai_chat_provider_raises_on_malformed_response(
-    openai_server: ScriptedOpenAIServer,
-) -> None:
-    openai_server.malformed_chat_body = True
-    provider = OpenAICompatibleChatProvider()
-    try:
-        with pytest.raises(ProviderResponseError):
-            await provider.complete(
+    async def test_openai_chat_provider_complete_returns_content_and_usage(self, 
+        openai_server: ScriptedOpenAIServer,
+    ) -> None:
+        openai_server.chat_reply = "完整回复"
+        provider = OpenAICompatibleChatProvider()
+        try:
+            response = await provider.complete(
                 [ChatMessage(role="user", content="你好")],
-                chat_endpoint(openai_server.base_url),
+                self.chat_endpoint(openai_server.base_url),
             )
-    finally:
-        await provider.aclose()
+        finally:
+            await provider.aclose()
 
+        assert response.content == "完整回复"
+        assert response.model == "Qwen/Qwen2.5-72B-Instruct"
+        assert response.usage is not None
+        assert response.usage.prompt_tokens == 3
+        assert openai_server.requests[-1].body["stream"] is False
 
-async def test_openai_embedding_provider_posts_to_v1_embeddings(
-    openai_server: ScriptedOpenAIServer,
-) -> None:
-    openai_server.embedding_dimension = 3
-    provider = OpenAICompatibleEmbeddingProvider()
-    try:
-        response = await provider.embed(
-            ["电解液", "正极材料"],
-            embedding_endpoint(openai_server.root_url, api_key=None),
+    async def test_openai_chat_provider_connectivity_checks_served_model(self, 
+        openai_server: ScriptedOpenAIServer,
+    ) -> None:
+        provider = OpenAICompatibleChatProvider()
+        try:
+            await provider.check_connectivity(self.chat_endpoint(openai_server.base_url))
+            with pytest.raises(ProviderUnavailableError, match="not served"):
+                await provider.check_connectivity(
+                    ModelEndpoint(
+                        purpose=ModelPurpose.AUTO_REVIEW,
+                        base_url=openai_server.base_url,
+                        model="missing-model",
+                        connectivity_timeout_seconds=2.0,
+                    )
+                )
+        finally:
+            await provider.aclose()
+
+    async def test_openai_chat_provider_reports_unreachable_endpoint_clearly(self) -> None:
+        provider = OpenAICompatibleChatProvider()
+        endpoint = ModelEndpoint(
+            purpose=ModelPurpose.AGENT_MAIN,
+            base_url="http://127.0.0.1:1/v1",
+            model="main-model",
+            connectivity_timeout_seconds=1.0,
         )
-    finally:
-        await provider.aclose()
+        try:
+            with pytest.raises(ProviderUnavailableError) as exc_info:
+                await provider.check_connectivity(endpoint)
+        finally:
+            await provider.aclose()
+        message = str(exc_info.value)
+        assert "agent_main" in message
+        assert "main-model" in message
+        assert "http://127.0.0.1:1/v1" in message
 
-    assert len(response.vectors) == 2
-    assert response.vectors[0] == (1.0, 1.1, 1.2)
-    assert response.vectors[1] == (2.0, 2.1, 2.2)
-    assert response.model == "bge-m3"
-    assert response.prompt_tokens == 2
+    async def test_openai_chat_provider_raises_on_http_error(self, 
+        openai_server: ScriptedOpenAIServer,
+    ) -> None:
+        openai_server.error_status = 503
+        provider = OpenAICompatibleChatProvider()
+        try:
+            with pytest.raises(ProviderUnavailableError, match="503"):
+                await provider.complete(
+                    [ChatMessage(role="user", content="你好")],
+                    self.chat_endpoint(openai_server.base_url),
+                )
+        finally:
+            await provider.aclose()
 
-    request = openai_server.requests[-1]
-    assert request.path == "/v1/embeddings"
-    assert request.body == {"model": "bge-m3", "input": ["电解液", "正极材料"]}
-    assert "authorization" not in request.headers
+    async def test_openai_chat_provider_raises_on_malformed_response(self, 
+        openai_server: ScriptedOpenAIServer,
+    ) -> None:
+        openai_server.malformed_chat_body = True
+        provider = OpenAICompatibleChatProvider()
+        try:
+            with pytest.raises(ProviderResponseError):
+                await provider.complete(
+                    [ChatMessage(role="user", content="你好")],
+                    self.chat_endpoint(openai_server.base_url),
+                )
+        finally:
+            await provider.aclose()
 
-
-async def test_openai_embedding_provider_connectivity_calls_embeddings(
-    openai_server: ScriptedOpenAIServer,
-) -> None:
-    provider = OpenAICompatibleEmbeddingProvider()
-    try:
-        await provider.check_connectivity(embedding_endpoint(openai_server.base_url))
-        assert openai_server.requests[-1].path == "/v1/embeddings"
-        openai_server.error_status = 404
-        with pytest.raises(ProviderUnavailableError, match="embedding"):
-            await provider.check_connectivity(embedding_endpoint(openai_server.base_url))
-    finally:
-        await provider.aclose()
-
-
-async def test_openai_embedding_provider_rejects_mismatched_vector_count(
-    openai_server: ScriptedOpenAIServer,
-) -> None:
-    openai_server.embedding_count_override = 1
-    provider = OpenAICompatibleEmbeddingProvider()
-    try:
-        with pytest.raises(ProviderResponseError, match="expected 2 embeddings"):
-            await provider.embed(
-                ["a", "b"], embedding_endpoint(openai_server.base_url)
+    async def test_openai_embedding_provider_posts_to_v1_embeddings(self, 
+        openai_server: ScriptedOpenAIServer,
+    ) -> None:
+        openai_server.embedding_dimension = 3
+        provider = OpenAICompatibleEmbeddingProvider()
+        try:
+            response = await provider.embed(
+                ["电解液", "正极材料"],
+                self.embedding_endpoint(openai_server.root_url, api_key=None),
             )
-    finally:
-        await provider.aclose()
+        finally:
+            await provider.aclose()
 
+        assert len(response.vectors) == 2
+        assert response.vectors[0] == (1.0, 1.1, 1.2)
+        assert response.vectors[1] == (2.0, 2.1, 2.2)
+        assert response.model == "bge-m3"
+        assert response.prompt_tokens == 2
 
-async def test_openai_embedding_provider_handles_empty_input(
-    openai_server: ScriptedOpenAIServer,
-) -> None:
-    provider = OpenAICompatibleEmbeddingProvider()
-    try:
-        response = await provider.embed([], embedding_endpoint(openai_server.base_url))
-    finally:
-        await provider.aclose()
-    assert response.vectors == ()
-    assert openai_server.requests == []
+        request = openai_server.requests[-1]
+        assert request.path == "/v1/embeddings"
+        assert request.body == {"model": "bge-m3", "input": ["电解液", "正极材料"]}
+        assert "authorization" not in request.headers
 
+    async def test_openai_embedding_provider_connectivity_calls_embeddings(self, 
+        openai_server: ScriptedOpenAIServer,
+    ) -> None:
+        provider = OpenAICompatibleEmbeddingProvider()
+        try:
+            await provider.check_connectivity(self.embedding_endpoint(openai_server.base_url))
+            assert openai_server.requests[-1].path == "/v1/embeddings"
+            openai_server.error_status = 404
+            with pytest.raises(ProviderUnavailableError, match="embedding"):
+                await provider.check_connectivity(self.embedding_endpoint(openai_server.base_url))
+        finally:
+            await provider.aclose()
 
-async def test_openai_chat_provider_complete_sends_tools_and_parses_tool_calls(
-    openai_server: ScriptedOpenAIServer,
-) -> None:
-    openai_server.chat_tool_calls = SEARCH_TOOL_CALLS
-    openai_server.chat_reply = ""
-    provider = OpenAICompatibleChatProvider()
-    try:
-        response = await provider.complete(
-            [ChatMessage(role="user", content="找成膜添加剂")],
-            chat_endpoint(openai_server.base_url),
-            tools=SEARCH_TOOLS,
-        )
-    finally:
-        await provider.aclose()
+    async def test_openai_embedding_provider_rejects_mismatched_vector_count(self, 
+        openai_server: ScriptedOpenAIServer,
+    ) -> None:
+        openai_server.embedding_count_override = 1
+        provider = OpenAICompatibleEmbeddingProvider()
+        try:
+            with pytest.raises(ProviderResponseError, match="expected 2 embeddings"):
+                await provider.embed(
+                    ["a", "b"], self.embedding_endpoint(openai_server.base_url)
+                )
+        finally:
+            await provider.aclose()
 
-    assert response.content == ""
-    assert response.tool_calls == (SEARCH_TOOL_CALL,)
-    body = openai_server.requests[-1].body
-    assert body["tools"] == SEARCH_TOOL_PAYLOAD
+    async def test_openai_embedding_provider_handles_empty_input(self, 
+        openai_server: ScriptedOpenAIServer,
+    ) -> None:
+        provider = OpenAICompatibleEmbeddingProvider()
+        try:
+            response = await provider.embed([], self.embedding_endpoint(openai_server.base_url))
+        finally:
+            await provider.aclose()
+        assert response.vectors == ()
+        assert openai_server.requests == []
 
-
-async def test_openai_chat_provider_stream_merges_tool_call_deltas(
-    openai_server: ScriptedOpenAIServer,
-) -> None:
-    openai_server.chat_tool_calls = SEARCH_TOOL_CALLS
-    provider = OpenAICompatibleChatProvider()
-    try:
-        chunks = [
-            chunk
-            async for chunk in provider.stream(
+    async def test_openai_chat_provider_complete_sends_tools_and_parses_tool_calls(self, 
+        openai_server: ScriptedOpenAIServer,
+    ) -> None:
+        openai_server.chat_tool_calls = SEARCH_TOOL_CALLS
+        openai_server.chat_reply = ""
+        provider = OpenAICompatibleChatProvider()
+        try:
+            response = await provider.complete(
                 [ChatMessage(role="user", content="找成膜添加剂")],
-                chat_endpoint(openai_server.base_url),
+                self.chat_endpoint(openai_server.base_url),
                 tools=SEARCH_TOOLS,
             )
+        finally:
+            await provider.aclose()
+
+        assert response.content == ""
+        assert response.tool_calls == (SEARCH_TOOL_CALL,)
+        body = openai_server.requests[-1].body
+        assert body["tools"] == SEARCH_TOOL_PAYLOAD
+
+    async def test_openai_chat_provider_stream_merges_tool_call_deltas(self, 
+        openai_server: ScriptedOpenAIServer,
+    ) -> None:
+        openai_server.chat_tool_calls = SEARCH_TOOL_CALLS
+        provider = OpenAICompatibleChatProvider()
+        try:
+            chunks = [
+                chunk
+                async for chunk in provider.stream(
+                    [ChatMessage(role="user", content="找成膜添加剂")],
+                    self.chat_endpoint(openai_server.base_url),
+                    tools=SEARCH_TOOLS,
+                )
+            ]
+        finally:
+            await provider.aclose()
+
+        merged = [chunk.tool_calls for chunk in chunks if chunk.tool_calls]
+        assert merged == [(SEARCH_TOOL_CALL,)]
+        assert "".join(chunk.delta for chunk in chunks) == ""
+        assert any(chunk.finish_reason == "tool_calls" for chunk in chunks)
+        assert openai_server.requests[-1].body["tools"] == SEARCH_TOOL_PAYLOAD
+
+    async def test_openai_chat_provider_serializes_assistant_tool_calls_and_tool_results(self, 
+        openai_server: ScriptedOpenAIServer,
+    ) -> None:
+        openai_server.chat_reply = "已完成检索"
+        provider = OpenAICompatibleChatProvider()
+        messages = [
+            ChatMessage(role="user", content="找成膜添加剂"),
+            ChatMessage(role="assistant", content="", tool_calls=(SEARCH_TOOL_CALL,)),
+            ChatMessage(
+                role="tool",
+                content='{"ok": true}',
+                tool_call_id="call-1",
+                name="search_compounds",
+            ),
         ]
-    finally:
-        await provider.aclose()
+        try:
+            response = await provider.complete(messages, self.chat_endpoint(openai_server.base_url))
+        finally:
+            await provider.aclose()
 
-    merged = [chunk.tool_calls for chunk in chunks if chunk.tool_calls]
-    assert merged == [(SEARCH_TOOL_CALL,)]
-    assert "".join(chunk.delta for chunk in chunks) == ""
-    assert any(chunk.finish_reason == "tool_calls" for chunk in chunks)
-    assert openai_server.requests[-1].body["tools"] == SEARCH_TOOL_PAYLOAD
+        assert response.content == "已完成检索"
+        assert response.tool_calls == ()
+        body = openai_server.requests[-1].body
+        assert "tools" not in body
+        assert body["messages"] == [
+            {"role": "user", "content": "找成膜添加剂"},
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "call-1",
+                        "type": "function",
+                        "function": {
+                            "name": "search_compounds",
+                            "arguments": '{"query": "碳酸乙烯酯", "top_k": 2}',
+                        },
+                    }
+                ],
+            },
+            {
+                "role": "tool",
+                "content": '{"ok": true}',
+                "name": "search_compounds",
+                "tool_call_id": "call-1",
+            },
+        ]
 
+    async def test_openai_chat_provider_stream_merges_parallel_tool_calls(self, 
+        openai_server: ScriptedOpenAIServer,
+    ) -> None:
+        openai_server.chat_tool_calls = [
+            {
+                "id": "call-1",
+                "type": "function",
+                "function": {"name": "search_compounds", "arguments": '{"query": "a"}'},
+            },
+            {
+                "id": "call-2",
+                "type": "function",
+                "function": {"name": "get_compound", "arguments": '{"compound_id": "c1"}'},
+            },
+        ]
+        provider = OpenAICompatibleChatProvider()
+        try:
+            chunks = [
+                chunk
+                async for chunk in provider.stream(
+                    [ChatMessage(role="user", content="找化合物")],
+                    self.chat_endpoint(openai_server.base_url),
+                    tools=SEARCH_TOOLS,
+                )
+            ]
+        finally:
+            await provider.aclose()
 
-async def test_openai_chat_provider_serializes_assistant_tool_calls_and_tool_results(
-    openai_server: ScriptedOpenAIServer,
-) -> None:
-    openai_server.chat_reply = "已完成检索"
-    provider = OpenAICompatibleChatProvider()
-    messages = [
-        ChatMessage(role="user", content="找成膜添加剂"),
-        ChatMessage(role="assistant", content="", tool_calls=(SEARCH_TOOL_CALL,)),
-        ChatMessage(
-            role="tool",
-            content='{"ok": true}',
-            tool_call_id="call-1",
-            name="search_compounds",
-        ),
-    ]
-    try:
-        response = await provider.complete(messages, chat_endpoint(openai_server.base_url))
-    finally:
-        await provider.aclose()
-
-    assert response.content == "已完成检索"
-    assert response.tool_calls == ()
-    body = openai_server.requests[-1].body
-    assert "tools" not in body
-    assert body["messages"] == [
-        {"role": "user", "content": "找成膜添加剂"},
-        {
-            "role": "assistant",
-            "content": "",
-            "tool_calls": [
-                {
-                    "id": "call-1",
-                    "type": "function",
-                    "function": {
-                        "name": "search_compounds",
-                        "arguments": '{"query": "碳酸乙烯酯", "top_k": 2}',
-                    },
-                }
-            ],
-        },
-        {
-            "role": "tool",
-            "content": '{"ok": true}',
-            "name": "search_compounds",
-            "tool_call_id": "call-1",
-        },
-    ]
-
-
-async def test_openai_chat_provider_stream_merges_parallel_tool_calls(
-    openai_server: ScriptedOpenAIServer,
-) -> None:
-    openai_server.chat_tool_calls = [
-        {
-            "id": "call-1",
-            "type": "function",
-            "function": {"name": "search_compounds", "arguments": '{"query": "a"}'},
-        },
-        {
-            "id": "call-2",
-            "type": "function",
-            "function": {"name": "get_compound", "arguments": '{"compound_id": "c1"}'},
-        },
-    ]
-    provider = OpenAICompatibleChatProvider()
-    try:
-        chunks = [
-            chunk
-            async for chunk in provider.stream(
-                [ChatMessage(role="user", content="找化合物")],
-                chat_endpoint(openai_server.base_url),
-                tools=SEARCH_TOOLS,
+        assert [chunk.tool_calls for chunk in chunks if chunk.tool_calls] == [
+            (
+                ToolCall(id="call-1", name="search_compounds", arguments='{"query": "a"}'),
+                ToolCall(id="call-2", name="get_compound", arguments='{"compound_id": "c1"}'),
             )
         ]
-    finally:
-        await provider.aclose()
 
-    assert [chunk.tool_calls for chunk in chunks if chunk.tool_calls] == [
-        (
-            ToolCall(id="call-1", name="search_compounds", arguments='{"query": "a"}'),
-            ToolCall(id="call-2", name="get_compound", arguments='{"compound_id": "c1"}'),
+    def test_tool_call_accumulator_merges_streamed_fragments(self) -> None:
+        accumulator = ToolCallAccumulator()
+        accumulator.merge(
+            ToolCallFragment(index=0, id="call-1", name="search_compounds", arguments='{"que')
         )
-    ]
+        accumulator.merge(ToolCallFragment(index=0, arguments='ry": "成膜添加剂"}'))
+        accumulator.merge(ToolCallFragment(index=0, name="ignored_duplicate", id="ignored"))
 
-
-def test_tool_call_accumulator_merges_streamed_fragments() -> None:
-    accumulator = ToolCallAccumulator()
-    accumulator.merge(
-        ToolCallFragment(index=0, id="call-1", name="search_compounds", arguments='{"que')
-    )
-    accumulator.merge(ToolCallFragment(index=0, arguments='ry": "成膜添加剂"}'))
-    accumulator.merge(ToolCallFragment(index=0, name="ignored_duplicate", id="ignored"))
-
-    call = accumulator.to_tool_call(0)
-    assert call == ToolCall(
-        id="call-1",
-        name="search_compounds",
-        arguments='{"query": "成膜添加剂"}',
-    )
-    assert ToolCallAccumulator().to_tool_call(0) is None
-    anonymous = ToolCallAccumulator(arguments="{}")
-    anonymous.merge(ToolCallFragment(index=1, name="list_templates", arguments=""))
-    assert anonymous.to_tool_call(1) == ToolCall(
-        id="call-2", name="list_templates", arguments="{}"
-    )
+        call = accumulator.to_tool_call(0)
+        assert call == ToolCall(
+            id="call-1",
+            name="search_compounds",
+            arguments='{"query": "成膜添加剂"}',
+        )
+        assert ToolCallAccumulator().to_tool_call(0) is None
+        anonymous = ToolCallAccumulator(arguments="{}")
+        anonymous.merge(ToolCallFragment(index=1, name="list_templates", arguments=""))
+        assert anonymous.to_tool_call(1) == ToolCall(
+            id="call-2", name="list_templates", arguments="{}"
+        )

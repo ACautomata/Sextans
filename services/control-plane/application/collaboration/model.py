@@ -5,8 +5,8 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from sextans_common import Uuid7
-from sextans_contracts import ActorKind, CreateTeammateInput, TeammateBudget
+from sextans.common import Uuid7
+from sextans.contracts import ActorKind, CreateTeammateInput, TeammateBudget
 
 
 class CollaborationError(Exception):

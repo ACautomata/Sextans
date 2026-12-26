@@ -234,3 +234,10 @@ apps/web/playwright-report/
 apps/web/test-results/
 playwright-report/
 test-results/
+
+# Ordo template: git hooks call scripts under .githooks/lib
+!.githooks/lib/
+!.githooks/lib/*.py
+
+# Claude Code local settings
+**/.claude/settings.local.json

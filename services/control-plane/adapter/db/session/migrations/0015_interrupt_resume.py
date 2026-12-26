@@ -2,7 +2,7 @@
 
 from django.db import migrations, models
 import django.db.models.deletion
-from sextans_common import Uuid7
+from sextans.common import Uuid7
 
 
 class Migration(migrations.Migration):

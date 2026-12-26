@@ -16,8 +16,8 @@ from application.events.use_case import RuntimeRequestDispatch
 from application.session.model import InterruptNotPending, ResumeRecord
 from django.db import transaction
 from django.db.models import Max
-from sextans_common import Uuid7
-from sextans_contracts import (
+from sextans.common import Uuid7
+from sextans.contracts import (
     ActorKind,
     EventActor,
     EventEnvelope,

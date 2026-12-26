@@ -6,8 +6,8 @@ from uuid import uuid4
 from application.events.model import EventInput
 from application.events.use_case import ReceiveEvent
 from django.db import transaction
-from sextans_common import Uuid7
-from sextans_contracts import TeammateBudget, TeammateCancelRequest, TeammateRunRequest
+from sextans.common import Uuid7
+from sextans.contracts import TeammateBudget, TeammateCancelRequest, TeammateRunRequest
 
 from adapter.db.event_repository import DjangoEventRepository
 from adapter.db.session.models import (
@@ -20,9 +20,10 @@ from adapter.db.session.models import (
 from adapter.db.teammate_mailbox import TeammateMailbox
 
 
-class TeammateRunRequestFactory:
-    @staticmethod
-    def from_row(row: Teammate, outbox: TaskEventOutbox) -> TeammateRunRequest:
+class TeammateRunRequests:
+    """Builds runtime run requests from persisted teammate and outbox rows."""
+
+    def from_row(self, row: Teammate, outbox: TaskEventOutbox) -> TeammateRunRequest:
         return TeammateRunRequest(
             research_task_id=row.task_id,
             teammate_id=row.id,
@@ -69,7 +70,7 @@ class DjangoTeammateDispatcher:
             ):
                 return None
             request = TeammateMailbox.bind(
-                row, outbox, TeammateRunRequestFactory.from_row(row, outbox)
+                row, outbox, TeammateRunRequests().from_row(row, outbox)
             )
             if request is None:
                 return None

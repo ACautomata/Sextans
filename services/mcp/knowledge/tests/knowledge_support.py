@@ -7,7 +7,8 @@ import os
 from collections.abc import Sequence
 from uuid import UUID
 
-from sextans_llm_provider import ChatChunk, ChatResponse
+from knowledge.application.knowledge.tokenizer import SearchTokenizer
+from sextans.llm.provider import ChatChunk, ChatResponse
 
 TEST_DB = f"test_sextans_mcp_knowledge_{os.getpid()}"
 ADMIN_DSN = "host=127.0.0.1 port=5432 dbname=postgres user=postgres password=postgres"
@@ -41,8 +42,6 @@ class ScriptedTokenEmbedder:
         return self._model_name
 
     async def embed(self, texts: Sequence[str]) -> list[tuple[float, ...]]:
-        from knowledge.application.knowledge.tokenizer import SearchTokenizer
-
         vectors: list[tuple[float, ...]] = []
         for text in texts:
             vector = [0.0] * self._dimension
@@ -85,9 +84,7 @@ class ReplayChatProvider:
         user_text = next(
             (message.content for message in reversed(messages) if message.role == "user"), ""
         )
-        record = next(
-            (item for item in self._records if str(item["query"]) in user_text), None
-        )
+        record = next((item for item in self._records if str(item["query"]) in user_text), None)
         if record is None:
             raise LookupError(f"no recorded model output for {user_text}")
         query = str(record["query"])

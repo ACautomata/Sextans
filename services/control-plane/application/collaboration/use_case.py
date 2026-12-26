@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from uuid import UUID
 
-from sextans_contracts import ActorKind, CreateTeammateInput
+from sextans.contracts import ActorKind, CreateTeammateInput
 
 from application.collaboration.model import (
     CollaborationForbidden,

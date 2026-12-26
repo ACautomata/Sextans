@@ -12,7 +12,7 @@ from application.audit.model import (
     AuditOutcome,
     AuditQuery,
 )
-from application.audit.redaction import AuditRedactor
+from application.audit.redaction import AuditRedactionPolicy, AuditRedactor
 from application.audit.repository import AuditRepository
 from application.identity.model import User
 
@@ -23,11 +23,11 @@ class AuditRecorder:
     def __init__(
         self,
         repository: AuditRepository,
-        redactor: AuditRedactor | None = None,
+        redactor: AuditRedactionPolicy | None = None,
         context: AuditContext | None = None,
     ) -> None:
         self._repository = repository
-        self._redactor = redactor or AuditRedactor()
+        self._redactor = redactor or AuditRedactor
         self._context = context
 
     def with_context(self, context: AuditContext | None) -> AuditRecorder:

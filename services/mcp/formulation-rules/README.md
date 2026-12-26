@@ -38,4 +38,4 @@
 
 ## 契约
 
-工具输入/输出与产物卡片 payload 的 Pydantic 模型定义在 `packages/contracts/src/sextans_contracts/formulation.py`，JSON Schema 快照在 `packages/contracts/schemas/`（`uv run python scripts/export_schemas.py` 更新）。
+工具输入/输出与产物卡片 payload 的 Pydantic 模型定义在 `packages/contracts/src/sextans/contracts/formulation.py`，JSON Schema 快照在 `packages/contracts/schemas/`（`uv run python -m sextans.contracts.schema_snapshots` 更新）。

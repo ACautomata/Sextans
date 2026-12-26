@@ -30,4 +30,4 @@ ENV PATH="/app/.venv/bin:$PATH"
 WORKDIR /app/services/agent-runtime
 
 EXPOSE 8001
-CMD ["uvicorn", "runtime_app.main:main", "--factory", "--host", "0.0.0.0", "--port", "8001"]
+CMD ["uvicorn", "runtime.app.main:main", "--factory", "--host", "0.0.0.0", "--port", "8001"]

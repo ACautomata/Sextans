@@ -4,7 +4,7 @@ import argparse
 import asyncio
 from uuid import UUID
 
-from sextans_common import DatabaseUrl
+from sextans.common import DatabaseUrl
 
 from knowledge.adapter.db.postgres import PostgresKnowledgeRepository
 from knowledge.application.knowledge.ingest import ArchiveDocument

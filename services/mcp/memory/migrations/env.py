@@ -7,8 +7,7 @@ from sqlalchemy import create_engine, pool
 
 
 class MigrationEnvironment:
-    @staticmethod
-    def database_url() -> str:
+    def database_url(self) -> str:
         url = os.environ.get("MEMORY_DATABASE_URL") or os.environ.get("DATABASE_URL")
         if not url:
             raise RuntimeError("MEMORY_DATABASE_URL or DATABASE_URL must be set")
@@ -16,9 +15,8 @@ class MigrationEnvironment:
             return "postgresql+psycopg://" + url.removeprefix("postgresql://")
         return url
 
-    @staticmethod
-    def run() -> None:
-        engine = create_engine(MigrationEnvironment.database_url(), poolclass=pool.NullPool)
+    def run(self) -> None:
+        engine = create_engine(self.database_url(), poolclass=pool.NullPool)
         try:
             with engine.connect() as connection:
                 connection.exec_driver_sql("CREATE SCHEMA IF NOT EXISTS mcp_memory")
@@ -34,4 +32,4 @@ class MigrationEnvironment:
             engine.dispose()
 
 
-MigrationEnvironment.run()
+MigrationEnvironment().run()

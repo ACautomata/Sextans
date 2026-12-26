@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Protocol
 from uuid import UUID
 
-from sextans_contracts.memory import HotNoteRevision
+from sextans.contracts.memory import HotNoteRevision
 
 
 class HotNoteReadRepository(Protocol):

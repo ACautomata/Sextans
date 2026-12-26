@@ -11,12 +11,11 @@ class BackupIntegrityError(ValueError):
     pass
 
 
-class BackupObjectManifest:
+class BackupManifestBuilder:
     """Checksums every copied object and records the non-transactional DB/object boundary."""
 
-    @classmethod
     def create(
-        cls,
+        self,
         backup_dir: Path,
         *,
         backup_id: str,
@@ -31,7 +30,7 @@ class BackupObjectManifest:
                     {
                         "path": path.relative_to(root).as_posix(),
                         "size": path.stat().st_size,
-                        "sha256": cls.digest(path),
+                        "sha256": self.digest(path),
                     }
                 )
         return {
@@ -67,24 +66,21 @@ class BackupObjectManifest:
             "objects": objects,
         }
 
-    @staticmethod
-    def digest(path: Path) -> str:
+    def digest(self, path: Path) -> str:
         digest = hashlib.sha256()
         with path.open("rb") as handle:
             for block in iter(lambda: handle.read(1024 * 1024), b""):
                 digest.update(block)
         return digest.hexdigest()
 
-    @classmethod
-    def write(cls, backup_dir: Path, **metadata: str) -> dict[str, object]:
-        manifest = cls.create(backup_dir, **metadata)
+    def write(self, backup_dir: Path, **metadata: str) -> dict[str, object]:
+        manifest = self.create(backup_dir, **metadata)
         (backup_dir / "backup-manifest.json").write_text(
             json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
         )
         return manifest
 
-    @classmethod
-    def verify(cls, backup_dir: Path) -> dict[str, object]:
+    def verify(self, backup_dir: Path) -> dict[str, object]:
         root = Path(backup_dir)
         path = root / "backup-manifest.json"
         if not path.is_file():
@@ -98,7 +94,7 @@ class BackupObjectManifest:
             target = (root / relative).resolve()
             if not target.is_relative_to(root.resolve()) or not target.is_file():
                 raise BackupIntegrityError(f"missing backup object: {relative}")
-            if target.stat().st_size != entry["size"] or cls.digest(target) != entry["sha256"]:
+            if target.stat().st_size != entry["size"] or self.digest(target) != entry["sha256"]:
                 raise BackupIntegrityError(f"backup object checksum mismatch: {relative}")
             listed.add(relative)
         actual = {
@@ -113,6 +109,9 @@ class BackupObjectManifest:
         if not manifest.get("postgres_backup_label"):
             raise BackupIntegrityError("manifest has no exact PostgreSQL backup label")
         return manifest
+
+
+BackupObjectManifest = BackupManifestBuilder()
 
 
 class BackupManifestCommand:

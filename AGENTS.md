@@ -15,3 +15,11 @@ Single-context layout: `GLOSSARY.md` at the repo root and ADRs under `docs/adr/`
 ## Coding rules
 
 Language-specific coding rules (including the TypeScript exemption from the standalone-function rule) live in `docs/agents/coding-rules.md`.
+
+## Development workflow
+
+Git Flow + Conventional Commits (`gitflow.toml`); process in `docs/agents/git-flow.md`.
+
+Short-lived branches (`feature/*`, `release/*`, `hotfix/*`) are deleted **only** by GitHub Actions when their linked issues close. Never merge PRs with `--delete-branch`, and never delete them via `git push --delete` or the API. Merge feature/release/hotfix PRs with squash; merge `main` → `develop` sync PRs with a merge commit.
+
+Every task runs through the root `Makefile` (`make help`); run `make check` before pushing. Governance checks (`make lint-git`, `make lint-python`, `make test-agent`) follow the Ordo template; product checks run with `make lint-app` and `make test-app`.

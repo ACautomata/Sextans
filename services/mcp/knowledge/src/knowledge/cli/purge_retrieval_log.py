@@ -4,7 +4,7 @@ import argparse
 import asyncio
 from datetime import UTC, datetime, timedelta
 
-from sextans_common import DatabaseUrl
+from sextans.common import DatabaseUrl
 
 from knowledge.adapter.db.postgres import PostgresKnowledgeRepository
 from knowledge.config import Settings

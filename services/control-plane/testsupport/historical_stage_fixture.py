@@ -13,7 +13,7 @@ from adapter.db.session.models import Session as SessionRow
 from application.artifact.model import Artifact
 from application.handoff.model import HandoffDocument
 from application.session.model import Session
-from sextans_contracts import HandoffConfirmedEvent, HandoffDraft
+from sextans.contracts import HandoffConfirmedEvent, HandoffDraft
 
 
 class HistoricalStageFixture:

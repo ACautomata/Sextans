@@ -7,19 +7,17 @@ from django.db import connections
 from minio import Minio
 
 
-class ReadinessProbe:
+class DependencyReadinessProbe:
     """Checks control-plane dependencies: PostgreSQL, Redis, and MinIO."""
 
-    @staticmethod
-    def checks() -> dict[str, str]:
+    def checks(self) -> dict[str, str]:
         return {
-            "postgres": ReadinessProbe.postgres_status(),
-            "redis": ReadinessProbe.redis_status(),
-            "minio": ReadinessProbe.minio_status(),
+            "postgres": self.postgres_status(),
+            "redis": self.redis_status(),
+            "minio": self.minio_status(),
         }
 
-    @staticmethod
-    def postgres_status() -> str:
+    def postgres_status(self) -> str:
         try:
             for alias in ("default", "session"):
                 with connections[alias].cursor() as cursor:
@@ -28,16 +26,14 @@ class ReadinessProbe:
             return "error"
         return "ok"
 
-    @staticmethod
-    def redis_status() -> str:
+    def redis_status(self) -> str:
         try:
             redis.Redis.from_url(settings.REDIS_URL, socket_timeout=2).ping()
         except Exception:
             return "error"
         return "ok"
 
-    @staticmethod
-    def minio_status() -> str:
+    def minio_status(self) -> str:
         try:
             client = Minio(
                 settings.MINIO_ENDPOINT,
@@ -52,3 +48,6 @@ class ReadinessProbe:
         except Exception:
             return "error"
         return "ok"
+
+
+ReadinessProbe = DependencyReadinessProbe()

@@ -7,7 +7,7 @@ from typing import Any, Protocol
 from uuid import UUID
 
 from pydantic import ValidationError
-from sextans_contracts import (
+from sextans.contracts import (
     BillOfMaterialsItem,
     ExperimentPlanPayload,
     ExperimentPlanSection,
@@ -81,6 +81,12 @@ class ExperimentPlanDocument:
     materials: tuple[BillOfMaterialsItem, ...]
     evidence_refs: tuple[str, ...]
     created_at: datetime
+
+    def __post_init__(self) -> None:
+        for name in ("sections", "steps", "materials", "evidence_refs"):
+            value = getattr(self, name)
+            if not isinstance(value, tuple):
+                object.__setattr__(self, name, tuple(value))
 
     @classmethod
     def from_artifact(cls, artifact: Artifact) -> ExperimentPlanDocument:

@@ -1,0 +1,94 @@
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from runtime.app.skills.registry import SkillRegistry
+
+STAGE_NAMES: dict[str, str] = {
+    "molecule": "分子筛查",
+    "formulation": "配方筛查",
+    "material": "实验材料编写",
+}
+
+
+class AgentPromptBuilder:
+    """Assembles the stage system prompt with progressive skill disclosure."""
+
+    def __init__(self, skills: SkillRegistry) -> None:
+        self._skills = skills
+
+    def build(self, state: dict[str, Any]) -> str:
+        stage = state.get("stage")
+        stage_name = STAGE_NAMES.get(str(stage), "") if stage else ""
+        active = list(state.get("active_skills", []))
+        lines = [
+            "你是电池化工智能工作台的助手，负责理解研发目标、启用能力、发起查询并产出结果。",
+            "",
+            "## 可用能力（按需启用）",
+        ]
+        for skill in self._skills.all():
+            lines.append(f"- {skill.name}（{skill.id}）：{skill.description}")
+        lines.extend(
+            [
+                "",
+                "## 内置工具",
+                "- activate_skill(skill_id)：启用一项能力",
+                "- deactivate_skill(skill_id)：停用一项能力",
+                "当用户要求切换能力或当前能力不足以完成任务时，调用内置工具启用或停用能力，并在回复中说明。",
+                "- memory_hot_note_read(session_id)：仅在你主动需要时读取自己维护的热点笔记",
+                "- memory_hot_note_update(session_id, expected_version, content):"
+                "读取后按版本修订自己的热点笔记",
+                "热点笔记是 Agent 摘要而非原始事实。系统不会自动读取、总结或注入热点；"
+                "详细检索经验由你自行记录并按需读取。",
+                "- memory_index_create / memory_index_revise：主动为重要原始记录建立或修订索引",
+                "- memory_index_query / memory_raw_record_read："
+                "显式按 UUID 查询索引并读回完整原始事实",
+                "索引与 SQL 摘要不是核验凭证；不自动建索引、召回或执行笔记 SQL。",
+            ]
+        )
+        if stage_name:
+            lines.insert(1, f"当前历史阶段：{stage_name}。此会话仅供只读查看。")
+        else:
+            lines.insert(
+                1,
+                "这是一个持续的研发任务主会话。分子、配方、文献与实验材料是可自由组合的活动，"
+                "可按新约束修订先前计划，不存在固定阶段或活动顺序。",
+            )
+        active_sections: list[str] = []
+        for skill_id in active:
+            skill = self._skills.get(skill_id)
+            if skill is None:
+                continue
+            active_sections.extend(
+                [
+                    "",
+                    f"## 已启用能力：{skill.name}",
+                    skill.instructions,
+                    f"输入约定：{skill.input_conventions}",
+                    f"输出约定：{skill.output_conventions}",
+                ]
+            )
+        if active_sections:
+            lines.extend(["", "# 已启用能力完整说明", *active_sections])
+        handoff = state.get("handoff_context")
+        if isinstance(handoff, dict) and handoff:
+            lines.extend(
+                [
+                    "",
+                    "# 交接文档（来自上级会话）",
+                    "你只能看到这份交接文档与其中引用的产物，不能读取上级会话的聊天记录。",
+                    f"任务说明：{handoff.get('prompt', '')}",
+                ]
+            )
+            if handoff.get("instruction"):
+                lines.append(f"交接说明：{handoff['instruction']}")
+            payload = handoff.get("payload") or {}
+            lines.append("结构化数据：" + json.dumps(payload, ensure_ascii=False, default=str))
+            refs = handoff.get("artifact_refs") or []
+            if refs:
+                lines.append("引用产物（可按引用只读查看）：" + ", ".join(str(r) for r in refs))
+            skills = handoff.get("suggested_skills") or []
+            if skills:
+                lines.append("建议启用能力：" + ", ".join(str(s) for s in skills))
+        return "\n".join(lines)

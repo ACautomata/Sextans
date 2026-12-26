@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Protocol
 from uuid import UUID
 
-from sextans_contracts import CreateTeammateInput
+from sextans.contracts import CreateTeammateInput
 
 from application.collaboration.model import CollaborationScope, Teammate
 

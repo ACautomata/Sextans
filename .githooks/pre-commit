@@ -1,0 +1,5 @@
+#!/bin/sh
+# Reject commits on protected/non-Git-Flow branches and enforce Python OOP rules on staged files.
+set -eu
+repo_root=$(git rev-parse --show-toplevel)
+make -s --no-print-directory -C "$repo_root" hook-pre-commit || exit 1

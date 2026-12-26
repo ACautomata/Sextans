@@ -5,7 +5,7 @@ from io import BytesIO
 from application.artifact.export import ExperimentPlanDocument
 from docx import Document
 from docx.shared import Pt
-from sextans_contracts import BillOfMaterialsItem
+from sextans.contracts import BillOfMaterialsItem
 
 
 class DocxPlanRenderer:

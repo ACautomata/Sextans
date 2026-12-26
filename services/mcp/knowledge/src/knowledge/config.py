@@ -4,8 +4,8 @@ import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 
-from sextans_common import DatabaseUrl
-from sextans_llm_provider import ProviderSettings
+from sextans.common import DatabaseUrl
+from sextans.llm.provider import ProviderSettings
 
 DEFAULT_DATABASE_URL = "postgresql://mcp_knowledge:mcp_knowledge@localhost:5432/sextans"
 

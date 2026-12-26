@@ -4,7 +4,7 @@ import json
 from uuid import UUID
 
 from django.db import connections
-from sextans_contracts.memory import MemoryIndexRevision
+from sextans.contracts.memory import MemoryIndexRevision
 
 
 class DjangoMemoryIndexReadRepository:

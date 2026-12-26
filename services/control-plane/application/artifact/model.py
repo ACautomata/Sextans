@@ -6,8 +6,8 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from sextans_common import Uuid7
-from sextans_contracts import ArtifactValidationState, ValidationReport
+from sextans.common import Uuid7
+from sextans.contracts import ArtifactValidationState, ValidationReport
 
 ARTIFACT_TYPES = (
     "molecule_candidates",

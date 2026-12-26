@@ -5,7 +5,7 @@ import asyncio
 from pathlib import Path
 from uuid import UUID
 
-from sextans_common import DatabaseUrl
+from sextans.common import DatabaseUrl
 
 from templates.adapter.db.postgres import PostgresTemplateRepository
 from templates.application.template.seed import InvalidSeedData, SeedTemplates

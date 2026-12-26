@@ -12,9 +12,8 @@ from application.identity.oidc import (
 from django.conf import settings
 
 
-class OidcSettings:
-    @staticmethod
-    def load() -> OidcConfig:
+class OidcConfigurationLoader:
+    def load(self) -> OidcConfig:
         return OidcConfig(
             issuer=settings.OIDC_ISSUER,
             client_id=settings.OIDC_CLIENT_ID,
@@ -24,6 +23,9 @@ class OidcSettings:
             provider_name=settings.OIDC_PROVIDER_NAME,
             post_login_redirect=settings.OIDC_POST_LOGIN_REDIRECT,
         )
+
+
+OidcSettings = OidcConfigurationLoader()
 
 
 class HttpOidcClient:
@@ -143,7 +145,9 @@ class HttpOidcClient:
         return payload
 
 
-class OidcClientFactory:
-    @staticmethod
-    def create() -> HttpOidcClient:
+class OidcClientCreator:
+    def create(self) -> HttpOidcClient:
         return HttpOidcClient(timeout=settings.OIDC_HTTP_TIMEOUT)
+
+
+OidcClientFactory = OidcClientCreator()

@@ -7,8 +7,8 @@ import os
 import time
 from datetime import UTC, datetime, timedelta
 
-from sextans_common import DatabaseUrl, HealthEndpoint, HealthProbe, LoggingSetup, ServiceMetrics
-from sextans_llm_provider import LLMProvider, ModelPurpose
+from sextans.common import DatabaseUrl, HealthEndpoint, HealthProbe, LoggingSetup, ServiceMetrics
+from sextans.llm.provider import LLMProvider, ModelPurpose
 
 from knowledge.adapter.db.postgres import PostgresKnowledgeRepository
 from knowledge.adapter.embedding.provider import ProviderEmbedder

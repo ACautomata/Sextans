@@ -5,7 +5,7 @@ from uuid import UUID
 
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
-from sextans_contracts import ArtifactCard, ValidationReport
+from sextans.contracts import ArtifactCard, ValidationReport
 
 from properties.application.properties.publication import MoleculePublication, PublicationConflict
 

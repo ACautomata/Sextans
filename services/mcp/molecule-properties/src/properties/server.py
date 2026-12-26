@@ -7,11 +7,11 @@ from uuid import UUID
 from fastmcp import FastMCP
 from fastmcp.server.dependencies import get_access_token
 from pydantic import ValidationError
-from sextans_common.mcp_auth import InternalJwtVerifier
-from sextans_common.mcp_declarations import DeclarativeToolResultMiddleware
-from sextans_contracts import (
+from sextans.common.mcp_auth import InternalJwtVerifier
+from sextans.common.mcp_declarations import DeclarativeToolResultMiddleware
+from sextans.contracts import (
     ComputePropertiesInput,
-    DomainDeclarationFactory,
+    DomainDeclarations,
     MCPError,
     MCPErrorCode,
     MCPErrorEnvelope,
@@ -34,6 +34,7 @@ class PropertiesToolbox:
 
     def __init__(self, repository=None) -> None:
         self._repository = repository or InMemoryPublicationRepository()
+        self._declarations = DomainDeclarations()
 
     @staticmethod
     def _error(
@@ -65,7 +66,7 @@ class PropertiesToolbox:
             return self._error(
                 MCPErrorCode.UPSTREAM_UNAVAILABLE, "物性数据库暂不可用，请稍后重试", retryable=True
             )
-        return DomainDeclarationFactory.properties(output.model_dump(mode="json")).model_dump(
+        return self._declarations.properties(output.model_dump(mode="json")).model_dump(
             mode="json"
         )
 
@@ -121,7 +122,7 @@ class PropertiesToolbox:
             return self._error(
                 MCPErrorCode.UPSTREAM_UNAVAILABLE, "物性服务暂不可用", retryable=True
             )
-        return DomainDeclarationFactory.validation(output.model_dump(mode="json")).model_dump(
+        return self._declarations.validation(output.model_dump(mode="json")).model_dump(
             mode="json"
         )
 

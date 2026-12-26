@@ -28,47 +28,53 @@ from services.control_plane_test_database import ControlPlaneTestDatabase  # noq
 ControlPlaneTestDatabase.prepare(include_memory=True)
 
 import pytest  # noqa: E402
+from adapter.storage.archive import InMemoryRawObjectStore  # noqa: E402
+from django.conf import settings  # noqa: E402
+from runtime.app.archive import InMemoryArchiveRecorder  # noqa: E402
+from runtime.app.graph import ReActGraph  # noqa: E402
+from runtime.app.runner import RunOrchestrator  # noqa: E402
 
 
-@pytest.fixture(autouse=True)
-def raw_archive_object_store():
-    from adapter.storage.archive import InMemoryRawObjectStore
-    from django.conf import settings
+class RuntimeTestFixtures:
+    """Shared pytest fixtures for the agent-runtime integration tests."""
 
-    settings.RAW_ARCHIVE_STORE = InMemoryRawObjectStore()
-    yield
-    if hasattr(settings, "RAW_ARCHIVE_STORE"):
-        del settings.RAW_ARCHIVE_STORE
+    @pytest.fixture(autouse=True)
+    def raw_archive_object_store(self):
+        settings.RAW_ARCHIVE_STORE = InMemoryRawObjectStore()
+        yield
+        if hasattr(settings, "RAW_ARCHIVE_STORE"):
+            del settings.RAW_ARCHIVE_STORE
 
+    @pytest.fixture(autouse=True)
+    def archive_database_access(self, django_db_blocker):
+        with django_db_blocker.unblock():
+            yield
 
-@pytest.fixture(autouse=True)
-def archive_database_access(django_db_blocker):
-    with django_db_blocker.unblock():
+    @pytest.fixture(autouse=True)
+    def default_memory_archive(self, monkeypatch):
+        graph_init = ReActGraph.__init__
+        runner_init = RunOrchestrator.__init__
+
+        def graph_with_archive(self, llm, tools=None, checkpointer=None, **kwargs):
+            kwargs.setdefault("archive", InMemoryArchiveRecorder())
+            graph_init(self, llm, tools, checkpointer, **kwargs)
+
+        def runner_with_archive(self, graph, events, *args, **kwargs):
+            kwargs.setdefault("archive", InMemoryArchiveRecorder())
+            runner_init(self, graph, events, *args, **kwargs)
+
+        monkeypatch.setattr(ReActGraph, "__init__", graph_with_archive)
+        monkeypatch.setattr(RunOrchestrator, "__init__", runner_with_archive)
+
+    @pytest.fixture(scope="session")
+    @classmethod
+    def django_db_setup(cls, django_test_environment, django_db_blocker):
+        # The physical test database was prepared by ControlPlaneTestDatabase above.
         yield
 
 
-@pytest.fixture(autouse=True)
-def default_memory_archive(monkeypatch):
-    from runtime_app.archive import InMemoryArchiveRecorder
-    from runtime_app.graph import ReActGraph
-    from runtime_app.runner import RunOrchestrator
-
-    graph_init = ReActGraph.__init__
-    runner_init = RunOrchestrator.__init__
-
-    def graph_with_archive(self, llm, tools=None, checkpointer=None, **kwargs):
-        kwargs.setdefault("archive", InMemoryArchiveRecorder())
-        graph_init(self, llm, tools, checkpointer, **kwargs)
-
-    def runner_with_archive(self, graph, events, *args, **kwargs):
-        kwargs.setdefault("archive", InMemoryArchiveRecorder())
-        runner_init(self, graph, events, *args, **kwargs)
-
-    monkeypatch.setattr(ReActGraph, "__init__", graph_with_archive)
-    monkeypatch.setattr(RunOrchestrator, "__init__", runner_with_archive)
-
-
-@pytest.fixture(scope="session")
-def django_db_setup(django_test_environment, django_db_blocker):
-    # The physical test database was prepared by ControlPlaneTestDatabase above.
-    yield
+_runtime_test_fixtures = RuntimeTestFixtures()
+raw_archive_object_store = _runtime_test_fixtures.raw_archive_object_store
+archive_database_access = _runtime_test_fixtures.archive_database_access
+default_memory_archive = _runtime_test_fixtures.default_memory_archive
+django_db_setup = _runtime_test_fixtures.django_db_setup

@@ -3,8 +3,8 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 
-from sextans_common import Uuid7
-from sextans_contracts import CreateTeamTaskInput, TeamTaskView, UpdateTeamTaskInput
+from sextans.common import Uuid7
+from sextans.contracts import CreateTeamTaskInput, TeamTaskView, UpdateTeamTaskInput
 
 from application.collaboration.model import (
     CollaborationActor,

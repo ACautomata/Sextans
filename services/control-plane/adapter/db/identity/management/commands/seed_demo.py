@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 
 from django.contrib.auth.hashers import make_password
 from django.core.management.base import BaseCommand
-from sextans_common import DEMO_TENANT_ID, Uuid7
+from sextans.common import DEMO_TENANT_ID, Uuid7
 
 from adapter.db.identity.models import Tenant, User
 from adapter.db.session.models import Message, Session
