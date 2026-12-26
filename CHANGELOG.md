@@ -8,6 +8,17 @@ Upgrades only make backward-compatible database changes (add column / dual write
 switch reads, drop later), so rolling back to the previous image package does not
 require down migrations.
 
+## [Unreleased]
+
+### Changed
+
+- 统一研发任务主助手：一个研发任务只保留一个持续主会话，分子、配方、文献与实验材料成为可自由组合的活动，不再创建阶段会话或新交接；历史阶段会话、分叉交接与历史产物保持只读可追溯。
+- 持久事件与记忆：统一事件信封与任务内顺序、因果、关联；原始运行档案追加保存并 fail-closed；热点笔记、记忆索引与受限只读 SQL 由 Agent 显式维护，不自动召回或全量语义索引。
+- 异步协作者、团队任务看板、直接消息与人工确认使用统一事件与幂等语义；确定性领域校验与核验并发布按 ADR-0011 执行。
+- 离线部署、备份恢复与运维验收覆盖全量轨迹、热点、索引、团队状态和哈希一致性；最终验收报告作为未入库验收产物单独归档，不发布在仓库中。
+
+> 历史语境：下方 0.1.0 条目记录首版的三阶段会话与交接架构；新研发任务已由统一研发任务主助手取代，历史阶段会话与已确认交接只读保留。
+
 ## [0.1.0] - 2026-12-19
 
 ### Added

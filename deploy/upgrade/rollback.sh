@@ -5,19 +5,26 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-COMPOSE_FILE="${ROOT_DIR}/docker-compose.yml"
+COMPOSE_FILE="${COMPOSE_FILE:-${ROOT_DIR}/docker-compose.yml}"
+export COMPOSE_FILE
+export COMPOSE_ENV_FILES="${COMPOSE_ENV_FILES:-$(dirname "${COMPOSE_FILE}")/.env}"
+export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-sextans}"
 PACKAGE=""
 DRY_RUN=0
 HEALTH_TIMEOUT="${HEALTH_TIMEOUT:-300}"
 
 ROLLBACK_ORDER=(
+  operations-exporter
   web
   knowledge-ingest
   control-plane-celery-worker
+  control-plane-celery-beat
   control-plane-outbox-relay
   control-plane-consumer
-  control-plane
   agent-runtime
+  collaboration
+  control-plane
+  memory
   experiment-templates
   formulation-rules
   knowledge
@@ -90,7 +97,7 @@ run docker load -i "${PKG}/images.tar"
 export SEXTANS_VERSION="${TARGET_VERSION}"
 
 for service in "${ROLLBACK_ORDER[@]}"; do
-  run docker compose -f "${COMPOSE_FILE}" up -d --no-build --no-deps "${service}"
+  run docker compose -p "${COMPOSE_PROJECT_NAME}" -f "${COMPOSE_FILE}" up -d --no-build --pull never --no-deps "${service}"
 done
 
 run python3 "${ROOT_DIR}/deploy/offline/healthcheck.py" --timeout "${HEALTH_TIMEOUT}"

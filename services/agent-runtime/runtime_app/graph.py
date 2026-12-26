@@ -1,55 +1,28 @@
 from __future__ import annotations
 
-import asyncio
-import inspect
-import json
-import logging
-import time
-from collections.abc import Callable
-from dataclasses import dataclass
-from datetime import UTC, datetime
 from typing import Annotated, Any, TypedDict
-from uuid import UUID
 
 from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.messages import AnyMessage, SystemMessage, ToolMessage
+from langchain_core.messages import AnyMessage
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 from langgraph.types import interrupt
-from sextans_contracts import (
-    ArtifactCreatedData,
-    InterruptAction,
-    InterruptResolvedData,
-    ReviewDecision,
-    ReviewDecisionData,
-    ReviewMode,
-    SSEEventType,
-    ToolCallCompletedData,
-    ToolCallStartedData,
-    ToolCallStatus,
-)
 
-from runtime_app.artifacts import ArtifactPublisher
-from runtime_app.context import ContextBudget, ContextWindow
+from runtime_app.context import ContextBudget
 from runtime_app.events import EventWriter, NullEventWriter
-from runtime_app.gate.model import GateReviewItem, PendingGate
-from runtime_app.metrics import RuntimeMetrics
-from runtime_app.review.model import ReviewContext, ReviewRequest
+from runtime_app.execution.stack import ExecutionStack
+from runtime_app.operations import OperationStore
 from runtime_app.review.policy import ReviewPolicy
 from runtime_app.review.rules import DeterministicReviewRules
-from runtime_app.skills.activation import SkillActivationTools
 from runtime_app.skills.catalog import ToolCatalog
-from runtime_app.skills.prompt import AgentPromptBuilder
 from runtime_app.skills.registry import SkillRegistry
-from runtime_app.tools import TimedToolInvoker, ToolContext, ToolInvoker
-
-logger = logging.getLogger(__name__)
 
 
 class AgentState(TypedDict, total=False):
     messages: Annotated[list[AnyMessage], add_messages]
     session_id: str
-    stage: str
+    stage: str | None
+    session_kind: str
     tenant_id: str
     user_id: str
     available_skills: list[str]
@@ -60,547 +33,34 @@ class AgentState(TypedDict, total=False):
     pending_gate: dict[str, Any] | None
     tool_call_times: list[str]
     request_id: str
+    run_id: str
     role: str
     handoff_context: dict[str, Any] | None
-
-
-ToolFn = Callable[[dict[str, Any]], Any]
-
-
-@dataclass(frozen=True)
-class ToolExecution:
-    """Outcome of one tool invocation, emitted after concurrent execution completes."""
-
-    status: ToolCallStatus
-    payload: Any
-    error: dict[str, Any] | None
-    duration_ms: int
-    artifact_id: str | None = None
-    artifact_event: ArtifactCreatedData | None = None
-
-
-class SessionEventEmitter:
-    """Publishes graph events to the session named in graph state."""
-
-    def __init__(self, events: EventWriter) -> None:
-        self._events = events
-
-    async def emit(
-        self, state: AgentState, event_type: SSEEventType, data: dict[str, Any]
-    ) -> None:
-        session_id = state.get("session_id")
-        if not session_id:
-            return
-        await self._events.emit(UUID(str(session_id)), event_type, data)
-
-
-class PromptComposer:
-    """Builds the prompt, tool schemas and bounded context window for one model call."""
-
-    def __init__(
-        self,
-        skills: SkillRegistry,
-        catalog: ToolCatalog,
-        skill_tools: SkillActivationTools,
-        context_budget: ContextBudget,
-    ) -> None:
-        self._prompt = AgentPromptBuilder(skills)
-        self._catalog = catalog
-        self._skill_tools = skill_tools
-        self._context = context_budget
-
-    def tool_schemas(self) -> list[dict[str, Any]]:
-        return [*self._catalog.tool_schemas(), *self._skill_tools.tool_schemas()]
-
-    def window_for(
-        self, state: AgentState, schemas: list[dict[str, Any]]
-    ) -> ContextWindow:
-        extra_tokens = self._context.estimate_text(
-            json.dumps(schemas, ensure_ascii=False, default=str)
-        )
-        window = self._context.fit(
-            self._prompt.build(state), state["messages"], extra_tokens=extra_tokens
-        )
-        if window.dropped_messages or window.truncated_messages:
-            session_id = str(state.get("session_id", ""))
-            logger.info(
-                "context window trimmed conversation history for session %s",
-                session_id,
-                extra={
-                    "session_id": session_id,
-                    "dropped_messages": window.dropped_messages,
-                    "truncated_messages": window.truncated_messages,
-                },
-            )
-        return window
-
-    def truncate_tool_output(self, payload: Any, *, tool: str) -> str:
-        return self._context.truncate_tool_output(payload, tool=tool)
-
-
-class ReviewCoordinator:
-    """Reviews model tool calls and resolves human approval gates for one turn."""
-
-    def __init__(
-        self,
-        policy: ReviewPolicy,
-        catalog: ToolCatalog,
-        skill_tools: SkillActivationTools,
-        emitter: SessionEventEmitter,
-    ) -> None:
-        self._policy = policy
-        self._catalog = catalog
-        self._skill_tools = skill_tools
-        self._emitter = emitter
-
-    def _review_context(self, state: AgentState, now: datetime) -> ReviewContext:
-        recent = tuple(
-            datetime.fromisoformat(stamp) for stamp in state.get("tool_call_times", [])
-        )
-        return ReviewContext(
-            tenant_id=str(state.get("tenant_id", "")),
-            user_id=str(state.get("user_id", "")),
-            session_id=str(state.get("session_id", "")),
-            active_skills=tuple(state.get("active_skills", [])),
-            review_mode=state.get("review_mode", ReviewMode.AUTO.value),
-            recent_call_times=recent,
-            now=now,
-            max_calls_per_window=self._policy.max_calls_per_window,
-            window_seconds=self._policy.window_seconds,
-        )
-
-    async def auto_review(self, state: AgentState) -> dict[str, Any]:
-        last = state["messages"][-1]
-        calls = getattr(last, "tool_calls", None) or []
-        now = datetime.now(UTC)
-        context = self._review_context(state, now)
-        decisions: list[dict[str, Any]] = []
-        reviewed_calls = 0
-        for call in calls:
-            request = ReviewRequest(
-                tool_call_id=str(call.get("id") or ""),
-                tool_name=call["name"],
-                args=dict(call.get("args") or {}),
-            )
-            if self._skill_tools.handles(request.tool_name):
-                decisions.append(
-                    {
-                        "tool_call_id": request.tool_call_id,
-                        "tool_name": request.tool_name,
-                        "mcp_server": "runtime",
-                        "args": request.args,
-                        "review_result": ReviewDecision.ALLOW.value,
-                        "decision": ReviewDecision.ALLOW.value,
-                        "reason": "内置能力切换工具",
-                        "rule": "builtin_tool",
-                        "code": None,
-                        "review_mode": context.review_mode,
-                    }
-                )
-                continue
-            reviewed_calls += 1
-            outcome = await self._policy.review(request, context)
-            mcp_server = self._catalog.mcp_server_for(request.tool_name)
-            decisions.append(
-                {
-                    "tool_call_id": request.tool_call_id,
-                    "tool_name": request.tool_name,
-                    "mcp_server": mcp_server,
-                    "args": request.args,
-                    "review_result": outcome.decision.value,
-                    "decision": outcome.decision.value,
-                    "reason": outcome.reason,
-                    "rule": outcome.rule,
-                    "code": outcome.code,
-                    "review_mode": context.review_mode,
-                }
-            )
-            event = ReviewDecisionData(
-                tenant_id=str(state.get("tenant_id", "")),
-                tool_call_id=request.tool_call_id,
-                tool_name=request.tool_name,
-                mcp_server=mcp_server,
-                input=request.args,
-                decision=outcome.decision,
-                reason=outcome.reason,
-                rule=outcome.rule,
-                review_mode=ReviewMode(context.review_mode),
-            )
-            await self._emitter.emit(
-                state, SSEEventType.REVIEW_DECIDED, event.model_dump(mode="json")
-            )
-        updates: dict[str, Any] = {
-            "pending_review": {"decisions": decisions},
-            "tool_call_times": [
-                *state.get("tool_call_times", []),
-                *[now.isoformat() for _ in range(reviewed_calls)],
-            ],
-        }
-        escalated = [
-            decision
-            for decision in decisions
-            if decision["decision"] == ReviewDecision.ESCALATE.value
-        ]
-        if escalated:
-            gate = PendingGate.build(
-                str(state.get("session_id", "")),
-                [
-                    GateReviewItem(
-                        tool_call_id=decision["tool_call_id"],
-                        tool_name=decision["tool_name"],
-                        mcp_server=decision["mcp_server"],
-                        args=decision["args"],
-                        reason=decision["reason"],
-                    )
-                    for decision in escalated
-                ],
-            )
-            updates["pending_gate"] = gate.to_payload()
-        else:
-            updates["pending_gate"] = None
-        return updates
-
-    async def resolve_gate(
-        self, state: AgentState, response: Any
-    ) -> dict[str, Any]:
-        gate = state["pending_gate"] or {}
-        action = response.get("action") if isinstance(response, dict) else None
-        args_override = response.get("args") if isinstance(response, dict) else None
-        edits = response.get("edits") if isinstance(response, dict) else None
-        context = self._review_context(state, datetime.now(UTC))
-        pending = state.get("pending_review") or {}
-        decisions = [dict(item) for item in pending.get("decisions", [])]
-        for decision in decisions:
-            if decision["decision"] != ReviewDecision.ESCALATE.value:
-                continue
-            self._apply_gate_response(
-                decision, action, args_override, edits or {}, context
-            )
-        resolved = [
-            ReviewDecisionData(
-                tenant_id=str(state.get("tenant_id", "")),
-                tool_call_id=decision["tool_call_id"],
-                tool_name=decision["tool_name"],
-                mcp_server=decision["mcp_server"],
-                input=decision["args"],
-                decision=ReviewDecision(decision["decision"]),
-                reason=decision["reason"],
-                rule=decision["rule"],
-                review_mode=ReviewMode(decision["review_mode"]),
-            )
-            for decision in decisions
-            if decision["review_result"] == ReviewDecision.ESCALATE.value
-        ]
-        try:
-            resolved_action = InterruptAction(action)
-        except ValueError:
-            resolved_action = InterruptAction.REJECT
-        await self._emitter.emit(
-            state,
-            SSEEventType.INTERRUPT_RESOLVED,
-            InterruptResolvedData(
-                tenant_id=str(state.get("tenant_id", "")),
-                interrupt_id=str(gate.get("interrupt_id", "")),
-                action=resolved_action,
-                decisions=resolved,
-            ).model_dump(mode="json"),
-        )
-        return {"pending_review": {"decisions": decisions}, "pending_gate": None}
-
-    def _apply_gate_response(
-        self,
-        decision: dict[str, Any],
-        action: str | None,
-        args_override: dict[str, Any] | None,
-        edits: dict[str, dict[str, Any]],
-        context: ReviewContext,
-    ) -> None:
-        if action == InterruptAction.CONFIRM.value:
-            decision["decision"] = ReviewDecision.ALLOW.value
-            decision["reason"] = "用户已确认"
-            decision["rule"] = "human_confirm"
-            decision["code"] = None
-            return
-        if action == InterruptAction.REJECT.value:
-            decision["decision"] = ReviewDecision.DENY.value
-            decision["reason"] = "用户拒绝了该查询"
-            decision["rule"] = "human_reject"
-            decision["code"] = "USER_REJECTED"
-            return
-        if action == InterruptAction.EDIT.value:
-            new_args = (
-                edits.get(decision["tool_call_id"]) or args_override or decision["args"]
-            )
-            decision["args"] = dict(new_args)
-            evaluation = self._policy.evaluate_rules(
-                ReviewRequest(
-                    tool_call_id=decision["tool_call_id"],
-                    tool_name=decision["tool_name"],
-                    args=decision["args"],
-                ),
-                context,
-            )
-            if not evaluation.allowed:
-                primary = evaluation.primary
-                assert primary is not None
-                decision["decision"] = ReviewDecision.DENY.value
-                decision["reason"] = primary.message
-                decision["rule"] = primary.rule
-                decision["code"] = primary.code
-            else:
-                decision["decision"] = ReviewDecision.ALLOW.value
-                decision["reason"] = "用户已编辑参数并确认"
-                decision["rule"] = "human_edit"
-                decision["code"] = None
-            return
-        decision["decision"] = ReviewDecision.DENY.value
-        decision["reason"] = "无法识别的确认响应"
-        decision["rule"] = "human_gate"
-        decision["code"] = "INVALID_RESPONSE"
-
-
-class ToolExecutor:
-    """Executes reviewed tool calls (including built-in skill tools) and emits their events."""
-
-    def __init__(
-        self,
-        registry: dict[str, ToolFn],
-        skill_tools: SkillActivationTools,
-        prompts: PromptComposer,
-        artifacts: ArtifactPublisher,
-        tool_timeout_seconds: float,
-        emitter: SessionEventEmitter,
-    ) -> None:
-        self._registry = registry
-        self._skill_tools = skill_tools
-        self._prompts = prompts
-        self._artifacts = artifacts
-        self._tool_timeout_seconds = tool_timeout_seconds
-        self._emitter = emitter
-
-    async def execute(self, state: AgentState) -> dict[str, Any]:
-        decisions = (state.get("pending_review") or {}).get("decisions", [])
-        results: list[ToolMessage | None] = [None] * len(decisions)
-        active_skills = list(state.get("active_skills", []))
-        artifacts = list(state.get("artifacts", []))
-        pending: list[tuple[int, dict[str, Any]]] = []
-        for index, decision in enumerate(decisions):
-            if decision["decision"] != ReviewDecision.ALLOW.value:
-                results[index] = self._denied_tool_message(decision)
-                continue
-            if self._skill_tools.handles(decision["tool_name"]):
-                outcome = self._skill_tools.execute(
-                    decision["tool_name"], decision["args"], active_skills
-                )
-                active_skills = outcome.active_skills
-                if outcome.event is not None and outcome.event_type is not None:
-                    event_data = outcome.event.model_dump(mode="json")
-                    event_data["tenant_id"] = str(state.get("tenant_id", ""))
-                    await self._emitter.emit(state, outcome.event_type, event_data)
-                results[index] = ToolMessage(
-                    content=self._prompts.truncate_tool_output(
-                        outcome.payload, tool=decision["tool_name"]
-                    ),
-                    tool_call_id=decision["tool_call_id"],
-                    name=decision["tool_name"],
-                )
-                continue
-            await self._emit_tool_started(state, decision)
-            pending.append((index, decision))
-        if pending:
-            executions = await asyncio.gather(
-                *(self._run_tool(state, decision) for _index, decision in pending)
-            )
-            for (index, decision), execution in zip(pending, executions, strict=True):
-                await self._emit_tool_completed(state, decision, execution)
-                results[index] = self._tool_message(decision, execution.payload)
-                if execution.artifact_id is not None:
-                    artifacts.append(execution.artifact_id)
-        return {
-            "messages": [message for message in results if message is not None],
-            "pending_review": None,
-            "active_skills": active_skills,
-            "artifacts": artifacts,
-        }
-
-    def _denied_tool_message(self, decision: dict[str, Any]) -> ToolMessage:
-        payload = {
-            "ok": False,
-            "decision": "deny",
-            "tool": decision["tool_name"],
-            "review_result": decision["review_result"],
-            "reason": decision["reason"],
-            "error": {
-                "code": "REVIEW_DENIED",
-                "message": decision["reason"],
-                "retryable": False,
-                "details": {
-                    "rule": decision["rule"],
-                    "review_code": decision.get("code"),
-                },
-            },
-        }
-        return self._tool_message(decision, payload)
-
-    def _tool_message(self, decision: dict[str, Any], payload: Any) -> ToolMessage:
-        return ToolMessage(
-            content=self._prompts.truncate_tool_output(
-                payload, tool=decision["tool_name"]
-            ),
-            tool_call_id=decision["tool_call_id"],
-            name=decision["tool_name"],
-        )
-
-    async def _emit_tool_started(
-        self, state: AgentState, decision: dict[str, Any]
-    ) -> None:
-        await self._emitter.emit(
-            state,
-            SSEEventType.TOOL_CALL_STARTED,
-            ToolCallStartedData(
-                tenant_id=str(state.get("tenant_id", "")),
-                tool_call_id=decision["tool_call_id"],
-                tool_name=decision["tool_name"],
-                mcp_server=decision["mcp_server"],
-                input=decision["args"],
-                review_result=ReviewDecision(decision["review_result"]),
-            ).model_dump(mode="json"),
-        )
-
-    def _timeout_for(self, fn: ToolFn) -> float:
-        if isinstance(fn, TimedToolInvoker):
-            return fn.timeout_seconds
-        return self._tool_timeout_seconds
-
-    async def _run_tool(
-        self, state: AgentState, decision: dict[str, Any]
-    ) -> ToolExecution:
-        started = time.monotonic()
-        status = ToolCallStatus.SUCCESS
-        error: dict[str, Any] | None = None
-        try:
-            fn = self._registry.get(decision["tool_name"])
-            if fn is None:
-                raise LookupError(f"tool not registered: {decision['tool_name']}")
-            timeout_seconds = self._timeout_for(fn)
-            if isinstance(fn, ToolInvoker):
-                context = ToolContext(
-                    tenant_id=str(state.get("tenant_id", "")),
-                    user_id=str(state.get("user_id", "")),
-                    session_id=str(state.get("session_id", "")),
-                    request_id=str(state.get("request_id", "")),
-                    tool_call_id=decision["tool_call_id"],
-                    role=state.get("role") or None,
-                )
-                payload = await asyncio.wait_for(
-                    fn.invoke(decision["args"], context),
-                    timeout=timeout_seconds,
-                )
-            else:
-                payload = fn(decision["args"])
-                if inspect.isawaitable(payload):
-                    payload = await asyncio.wait_for(payload, timeout=timeout_seconds)
-            if isinstance(payload, dict) and payload.get("ok") is False:
-                error = payload.get("error")
-                status = (
-                    ToolCallStatus.TIMEOUT
-                    if isinstance(error, dict) and error.get("code") == "TIMEOUT"
-                    else ToolCallStatus.ERROR
-                )
-        except TimeoutError:
-            status = ToolCallStatus.TIMEOUT
-            error = {
-                "code": "TIMEOUT",
-                "message": "该服务响应超时",
-                "retryable": True,
-                "details": {
-                    "tool": decision["tool_name"],
-                    "timeout_seconds": timeout_seconds,
-                },
-            }
-            payload = {"ok": False, "error": error}
-        except Exception:
-            logger.exception(
-                "tool %s failed in session %s",
-                decision["tool_name"],
-                state.get("session_id", ""),
-                extra={
-                    "tool_name": decision["tool_name"],
-                    "tool_call_id": decision["tool_call_id"],
-                    "session_id": str(state.get("session_id", "")),
-                    "tenant_id": str(state.get("tenant_id", "")),
-                    "request_id": str(state.get("request_id", "")),
-                },
-            )
-            status = ToolCallStatus.ERROR
-            error = {
-                "code": "UPSTREAM_UNAVAILABLE",
-                "message": "该服务暂不可用",
-                "retryable": True,
-                "details": {"tool": decision["tool_name"]},
-            }
-            payload = {"ok": False, "error": error}
-        published_artifact_id: str | None = None
-        artifact_event: ArtifactCreatedData | None = None
-        if status == ToolCallStatus.SUCCESS and isinstance(payload, dict):
-            published = self._artifacts.publish(
-                payload,
-                tenant_id=str(state.get("tenant_id", "")),
-                tool_call_id=decision["tool_call_id"],
-            )
-            payload = published.payload
-            if published.event is not None:
-                published_artifact_id = published.event.artifact_id
-                artifact_event = published.event
-        elapsed = time.monotonic() - started
-        RuntimeMetrics.record_tool_call(
-            tool=decision["tool_name"], status=status.value, duration_seconds=elapsed
-        )
-        return ToolExecution(
-            status=status,
-            payload=payload,
-            error=error,
-            duration_ms=int(elapsed * 1000),
-            artifact_id=published_artifact_id,
-            artifact_event=artifact_event,
-        )
-
-    async def _emit_tool_completed(
-        self, state: AgentState, decision: dict[str, Any], execution: ToolExecution
-    ) -> None:
-        await self._emitter.emit(
-            state,
-            SSEEventType.TOOL_CALL_COMPLETED,
-            ToolCallCompletedData(
-                tenant_id=str(state.get("tenant_id", "")),
-                tool_call_id=decision["tool_call_id"],
-                tool_name=decision["tool_name"],
-                status=execution.status,
-                output=execution.payload,
-                error=execution.error,
-                duration_ms=execution.duration_ms,
-                review_result=ReviewDecision(decision["review_result"]),
-            ).model_dump(mode="json"),
-        )
-        if execution.artifact_event is not None:
-            await self._emitter.emit(
-                state,
-                SSEEventType.ARTIFACT_CREATED,
-                execution.artifact_event.model_dump(mode="json"),
-            )
+    pending_waits: list[dict[str, Any]]
+    actor_kind: str
+    actor_id: str
+    allowed_tools: list[str] | None
+    context_refs: list[str]
+    max_tool_calls: int
+    available_tools: list[str] | None
+    team_task_id: str | None
+    work_id: str
+    delivered_input_ids: list[str]
 
 
 class ReActGraph:
-    """Generic ReAct graph: agent -> auto_review -> (human_gate) -> tools -> agent, or END.
+    """Thin ReAct loop: agent -> auto_review -> (human_gate) -> tools -> agent, or END.
 
-    The three stages share this graph and differ only by configuration. Prompt building,
-    review coordination and tool execution are delegated to collaborators.
+    Unified research tasks and their teammates share this graph and differ only by
+    configuration; legacy stage sessions use the same graph for historical read-only
+    compatibility. Model capture, review, archiving, operations and declarations are
+    delegated to the injected ExecutionStack rather than performed by the loop.
     """
 
     def __init__(
         self,
         llm: BaseChatModel,
-        tools: dict[str, ToolFn] | None = None,
+        tools: dict[str, Any] | None = None,
         checkpointer: Any = None,
         *,
         policy: ReviewPolicy | None = None,
@@ -609,54 +69,52 @@ class ReActGraph:
         events: EventWriter | None = None,
         tool_timeout_seconds: float = 10.0,
         context_budget: ContextBudget | None = None,
+        operations: OperationStore | None = None,
+        archive: Any | None = None,
+        declarations: Any | None = None,
+        execution: ExecutionStack | None = None,
     ) -> None:
-        self._llm = llm
         self._checkpointer = checkpointer
-        resolved_skills = skills or SkillRegistry.default()
-        resolved_catalog = catalog or ToolCatalog.default()
-        skill_tools = SkillActivationTools(resolved_skills)
-        emitter = SessionEventEmitter(events or NullEventWriter())
-        self._prompts = PromptComposer(
-            resolved_skills,
-            resolved_catalog,
-            skill_tools,
-            context_budget or ContextBudget(),
-        )
-        self._tools = ToolExecutor(
-            tools or {},
-            skill_tools,
-            self._prompts,
-            ArtifactPublisher(),
-            tool_timeout_seconds,
-            emitter,
-        )
-        resolved_policy = policy or ReviewPolicy(
-            DeterministicReviewRules.default(resolved_skills, resolved_catalog)
-        )
-        self._review = ReviewCoordinator(
-            resolved_policy, resolved_catalog, skill_tools, emitter
-        )
+        if execution is None:
+            resolved_skills = skills or SkillRegistry.default()
+            resolved_catalog = catalog or ToolCatalog.default()
+            resolved_policy = policy or ReviewPolicy(
+                DeterministicReviewRules.default(resolved_skills, resolved_catalog)
+            )
+            execution = ExecutionStack(
+                llm=llm,
+                tools=tools,
+                skills=resolved_skills,
+                catalog=resolved_catalog,
+                policy=resolved_policy,
+                events=events or NullEventWriter(),
+                operations=operations,
+                archive=archive,
+                declarations=declarations,
+                tool_timeout_seconds=tool_timeout_seconds,
+                context_budget=context_budget,
+            )
+        self._execution = execution
 
     async def _agent_node(self, state: AgentState) -> dict[str, Any]:
-        schemas = self._prompts.tool_schemas()
-        llm = self._llm.bind_tools(schemas)
-        window = self._prompts.window_for(state, schemas)
-        prompt = SystemMessage(content=window.system_prompt)
-        response = await llm.ainvoke([prompt, *window.messages])
-        return {"messages": [response]}
+        return await self._execution.model_call.execute(state)
 
     async def _auto_review_node(self, state: AgentState) -> dict[str, Any]:
-        return await self._review.auto_review(state)
+        return await self._execution.review.auto_review(state)
 
     async def _human_gate_node(self, state: AgentState) -> dict[str, Any]:
         gate = state["pending_gate"] or {}
         response = interrupt(
             {"interrupt_id": gate.get("interrupt_id"), "reviews": gate.get("reviews", [])}
         )
-        return await self._review.resolve_gate(state, response)
+        return await self._execution.review.resolve_gate(state, response)
 
     async def _tools_node(self, state: AgentState) -> dict[str, Any]:
-        return await self._tools.execute(state)
+        return await self._execution.tools.execute(state)
+
+    @staticmethod
+    def _route_after_tools(state: AgentState) -> str:
+        return END if state.get("pending_waits") else "agent"
 
     @staticmethod
     def _route_after_agent(state: AgentState) -> str:
@@ -686,8 +144,6 @@ class ReActGraph:
             self._route_after_review,
             {"human_gate": "human_gate", "tools": "tools"},
         )
-        graph.add_conditional_edges(
-            "human_gate", self._route_after_gate, {"tools": "tools"}
-        )
-        graph.add_edge("tools", "agent")
+        graph.add_conditional_edges("human_gate", self._route_after_gate, {"tools": "tools"})
+        graph.add_conditional_edges("tools", self._route_after_tools, {"agent": "agent", END: END})
         return graph.compile(checkpointer=self._checkpointer)

@@ -21,6 +21,7 @@ import {
   serviceLabel,
   sessionStatusLabel,
   stageLabel,
+  queryOutcomeLabel,
 } from "./domain";
 
 function session(overrides: Partial<Session>): Session {
@@ -28,6 +29,7 @@ function session(overrides: Partial<Session>): Session {
     id: "s1",
     tenant_id: "t1",
     user_id: "u1",
+    kind: "legacy_stage",
     stage: "molecule",
     title: "会话",
     status: "active",
@@ -139,19 +141,19 @@ describe("domain labels", () => {
 });
 
 describe("handoff rules", () => {
-  it("allows handoff only from an active, non-final stage below max depth", () => {
-    expect(canHandoff(session({ stage: "molecule", depth: 0 }))).toBe(true);
-    expect(canHandoff(session({ stage: "formulation", depth: 1 }))).toBe(true);
-    expect(canHandoff(session({ stage: "material", depth: 2 }))).toBe(false);
-    expect(canHandoff(session({ stage: "molecule", status: "archived" }))).toBe(false);
-    expect(canHandoff(session({ stage: "molecule", depth: 2 }))).toBe(false);
-    expect(canHandoff(null)).toBe(false);
+  it("does not allow new handoffs from research tasks or historical stage sessions", () => {
+    expect(canHandoff(session({ kind: "research_task", stage: null }))).toBe(false);
+    expect(canHandoff(session({ kind: "legacy_stage", stage: "molecule", depth: 0 }))).toBe(false);
+    expect(canHandoff(session({ kind: "legacy_stage", stage: "formulation", depth: 1 }))).toBe(false);
+    expect(canHandoff(session({ kind: "legacy_stage", stage: "material", depth: 2 }))).toBe(false);
+    expect(canHandoff(session({ kind: "research_task", stage: null, status: "archived" }))).toBe(false);
   });
 
-  it("names the next stage for the handoff button", () => {
-    expect(handoffTargetLabel(session({ stage: "molecule" }))).toBe("配方筛查");
-    expect(handoffTargetLabel(session({ stage: "formulation" }))).toBe("实验材料编写");
-    expect(handoffTargetLabel(session({ stage: "material" }))).toBeNull();
+  it("names the original next stage for historical handoff presentation only", () => {
+    expect(handoffTargetLabel(session({ kind: "research_task", stage: null }))).toBeNull();
+    expect(handoffTargetLabel(session({ kind: "legacy_stage", stage: "molecule" }))).toBe("配方筛查");
+    expect(handoffTargetLabel(session({ kind: "legacy_stage", stage: "formulation" }))).toBe("实验材料编写");
+    expect(handoffTargetLabel(session({ kind: "legacy_stage", stage: "material" }))).toBeNull();
   });
 });
 
@@ -188,5 +190,18 @@ describe("lineage and context data", () => {
     ];
     expect(collectCapabilities(messages)).toEqual(["molecule-screening", "literature-evidence"]);
     expect(collectArtifactRefs(messages)).toEqual(["art-1", "art-2"]);
+  });
+});
+
+describe("deterministic domain validation states", () => {
+  it("keeps transport success, validation outcome and human confirmation distinct", () => {
+    expect(queryOutcomeLabel({ ok: true, validation: { status: "passed" } })).toBe("领域服务返回成功 · 领域核验通过");
+    expect(queryOutcomeLabel({ ok: true, validation: { status: "passed_with_warnings" } })).toBe("领域服务返回成功 · 带警告通过");
+    expect(queryOutcomeLabel({ ok: true, validation: { status: "failed" } })).toBe("领域服务返回成功 · 领域核验未通过");
+    expect(queryOutcomeLabel({ ok: true, validation: { status: "indeterminate" } })).toBe("领域服务返回成功 · 无法判定");
+    expect(queryOutcomeLabel({ ok: false, error: { code: "FORBIDDEN" } })).toBe("权限拒绝");
+    expect(queryOutcomeLabel({ ok: true, validation: { status: "unverified" } })).toBe("领域服务返回成功 · 未核验");
+    expect(queryOutcomeLabel({ ok: false, error: { code: "DOMAIN_VALIDATION_FAILED" } })).toBe("领域服务返回成功 · 领域核验未通过");
+    expect(queryOutcomeLabel({ ok: false, error: { code: "DOMAIN_INDETERMINATE" } })).toBe("领域服务返回成功 · 无法判定");
   });
 });

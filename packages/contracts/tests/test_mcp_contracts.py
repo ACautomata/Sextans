@@ -8,6 +8,7 @@ from pydantic import ValidationError
 from sextans_contracts import (
     SCHEMA_VERSION,
     ArtifactCard,
+    ArtifactCreatedData,
     ArtifactType,
     CompoundFilters,
     CompoundRecord,
@@ -35,6 +36,12 @@ def test_error_code_enum_is_the_fixed_mcp_set() -> None:
         "TIMEOUT",
         "UPSTREAM_UNAVAILABLE",
         "RATE_LIMITED",
+        "VERSION_CONFLICT",
+        "PERMISSION_DENIED",
+        "UNAUTHENTICATED",
+        "FORBIDDEN",
+        "DOMAIN_VALIDATION_FAILED",
+        "DOMAIN_INDETERMINATE",
     ]
 
 
@@ -87,8 +94,22 @@ def test_artifact_card_envelope_and_types() -> None:
         "summary",
         "payload",
         "refs",
+        "supersedes_artifact_id",
+        "revision",
+        "artifact_id",
+        "validation",
+        "validation_state",
     }
     assert dumped["artifact_type"] == "molecule_candidates"
+    assert ArtifactCreatedData(
+        tenant_id="0190f000-0000-7000-8000-0000000000aa",
+        artifact_id="0190f000-0000-7000-8000-0000000000ab",
+        artifact_type=ArtifactType.MOLECULE_CANDIDATES,
+        title="修订产物",
+        summary="修订",
+        supersedes_artifact_id="0190f000-0000-7000-8000-0000000000aa",
+        revision=2,
+    ).revision == 2
 
 
 def test_search_compounds_contract_accepts_empty_result_as_success() -> None:

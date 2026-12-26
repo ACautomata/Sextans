@@ -26,6 +26,7 @@
 | `knowledge` | 8004 | 内部 | 知识库 MCP |
 | `formulation-rules` | 8005 | 内部 | 配方规则库 MCP |
 | `experiment-templates` | 8006 | 内部 | 实验模板库 MCP |
+| `memory` | 8007 | 内部 | 独立记忆 MCP（显式、版本化热点笔记，无自动召回或 SQL 执行） |
 | `knowledge-ingest` | 8010 | 内部 | 知识库入库 worker（单副本） |
 | `control-plane-outbox-relay` | 8011 | 内部 | Outbox 中继 worker |
 | `control-plane-consumer` | 8012 | 内部 | 事件落库 worker |
@@ -61,7 +62,7 @@ CSRF_TRUSTED_ORIGINS=https://sextans.example.com
 - **MinIO**：`MINIO_ACCESS_KEY` / `MINIO_SECRET_KEY` 同时用于 `minio` 根用户、`minio-init` bucket 初始化、`minio-mirror` / `minio-restore` 备份镜像，以及 `control-plane`、`knowledge`、`knowledge-ingest` 的读写。非开发部署请替换默认的 `minioadmin`（用户名至少 3 字符、密码至少 8 字符）。
 - **PostgreSQL**：
   - `POSTGRES_USER` / `POSTGRES_PASSWORD`：数据库超级用户（也通过 `PGBACKREST_PG1_USER` 传给 pgBackRest，`restore.sh` 使用容器内环境探测就绪）。
-  - 各业务角色：`CONTROL_PLANE_DB_USER` / `CONTROL_PLANE_DB_PASSWORD`、`AGENT_RUNTIME_DB_USER` / `AGENT_RUNTIME_DB_PASSWORD`、`MCP_COMPOUND_DB_USER` / `MCP_COMPOUND_DB_PASSWORD`、`MCP_KNOWLEDGE_DB_USER` / `MCP_KNOWLEDGE_DB_PASSWORD`、`MCP_FORMULATION_DB_USER` / `MCP_FORMULATION_DB_PASSWORD`、`MCP_TEMPLATES_DB_USER` / `MCP_TEMPLATES_DB_PASSWORD`，分别注入 `initdb/01-schemas.sql` 的角色创建与各服务的 `DATABASE_URL` / `POSTGRES_*` 环境变量。
+  - 各业务角色：`CONTROL_PLANE_DB_USER` / `CONTROL_PLANE_DB_PASSWORD`、`AGENT_RUNTIME_DB_USER` / `AGENT_RUNTIME_DB_PASSWORD`、`MCP_COMPOUND_DB_USER` / `MCP_COMPOUND_DB_PASSWORD`、`MCP_KNOWLEDGE_DB_USER` / `MCP_KNOWLEDGE_DB_PASSWORD`、`MCP_FORMULATION_DB_USER` / `MCP_FORMULATION_DB_PASSWORD`、`MCP_TEMPLATES_DB_USER` / `MCP_TEMPLATES_DB_PASSWORD`、`MCP_MEMORY_DB_USER` / `MCP_MEMORY_DB_PASSWORD`，分别注入 `initdb/01-schemas.sql` 的角色创建与各服务的 `DATABASE_URL` / `POSTGRES_*` 环境变量。
   - 这些凭据只在 `pgdata` 卷**首次初始化**时由 `initdb` 写入数据库；对已有数据卷修改 `.env` 不会自动更新角色口令，需要重建卷或手动执行 `ALTER ROLE ... PASSWORD`。
   - 若业务角色口令包含 `@`、`:`、`/` 等 URL 保留字符，请在 `DATABASE_URL` 中做 URL 编码（如 `@` 写作 `%40`）；`control-plane` 通过独立的 `POSTGRES_PASSWORD` 连接，不受影响。
 
@@ -75,7 +76,7 @@ CSRF_TRUSTED_ORIGINS=https://sextans.example.com
     - `sextans_sse_connections{service}`
     - `sextans_tool_call_duration_seconds{service,status,tool}`
     - `sextans_llm_tokens_total{service,model,purpose,kind}`（只记 token 用量与模型名）
-    - `sextans_queue_depth{service,queue}`（`handoff_events`、`knowledge_ingest`）
+    - `sextans_queue_depth{service,queue}`（`handoff_events` 为历史阶段交接流兼容指标，`knowledge_ingest` 为知识入库队列）
     - `sextans_outbox_backlog{service}`
     - `sextans_build_info{service,version}`
 - 日志：全部服务向 stdout 输出单行 JSON（`timestamp`、`level`、`service`、`logger`、`message`，以及请求上下文 `request_id`、`tenant_id`、`session_id`），统一经过 `sextans_common.RedactingFilter` 脱敏（凭据、Bearer token、数据库 URL 密码、邮箱、手机号）。nginx 访问日志同样为 JSON 格式。审计日志在 PostgreSQL `audit_log` 表，与运行日志分离。
@@ -118,11 +119,11 @@ sha256sum -c sextans-offline-0.1.0.tar.gz.sha256
 sudo ./deploy/offline/install.sh --package sextans-offline-0.1.0.tar.gz
 ```
 
-安装脚本依次执行：校验 `SHA256SUMS` 与 `manifest.json` → 解压并持久安装到安装目录 → 初始化 `.env` → `docker load -i images.tar` → `docker compose up -d --no-build` → 等待全部服务健康（`deploy/offline/healthcheck.py`）。`--dry-run` 只打印将执行的命令。
+安装脚本依次执行：校验 `SHA256SUMS` 与 `manifest.json` → 解压并持久安装到安装目录 → 初始化 `.env` → `docker load -i images.tar` → `docker compose -p "$COMPOSE_PROJECT_NAME" up -d --no-build` → 等待全部服务健康（`deploy/offline/healthcheck.py`）。`--dry-run` 只打印将执行的命令。
 
 - 安装目录默认为 `/opt/sextans/<version>`（例如 `/opt/sextans/0.1.0`），可通过 `--install-dir DIR` 或环境变量 `SEXTANS_INSTALL_DIR` 覆盖；需要对该目录有写权限（默认路径通常以 `sudo` 执行）。
 - 包内的 `docker-compose.yml` 与 `deploy/` 保留在安装目录中，compose 的相对 bind mount（`deploy/compose/initdb`、`deploy/backup/pgbackrest.conf`、`deploy/monitoring/*`）在容器重建与宿主机重启后仍然存在，pgBackRest WAL 归档可继续工作。不要删除安装目录。
-- `<install-dir>/.env` 是稳定的配置文件：首次安装时从 `.env.example` 生成；重复安装到同一目录时保留已有配置值，只把 `SEXTANS_VERSION` 更新为当前版本。后续的 `docker compose`、备份/恢复与升级脚本请在安装目录下执行（`cd /opt/sextans/<version>`）。
+- `<install-dir>/.env` 是稳定的配置文件：首次安装时从 `.env.example` 生成；重复安装到同一目录时保留已有配置值，只把 `SEXTANS_VERSION` 更新为当前版本。后续的 `docker compose`、备份/恢复与升级脚本请在安装目录下执行（`cd /opt/sextans/<version>`），并显式设置 `COMPOSE_PROJECT_NAME`。演练或多实例部署必须为每个项目配置独立容器、网络、数据卷、端口和子网。
 
 非开发部署请在 `<install-dir>/.env` 中设置 `DJANGO_DEBUG=false`、`ALLOW_DEV_DEFAULTS=false`、真实的 `DJANGO_SECRET_KEY`、`INTERNAL_JWT_SECRET`，并关闭 `SEED_DEMO`；同时替换默认的 PostgreSQL 与 MinIO 凭据（见上文「凭据与 .env 配置」）。
 
@@ -131,7 +132,7 @@ sudo ./deploy/offline/install.sh --package sextans-offline-0.1.0.tar.gz
 关闭 `SEED_DEMO` 后不会自动创建演示租户与账号。首次部署或需要新建租户时，在安装目录下通过控制面容器执行 `create_tenant_admin` 管理命令，一次创建处于 `active` 状态的租户和该租户的初始 `admin` 账号：
 
 ```bash
-docker compose exec control-plane python manage.py create_tenant_admin \
+docker compose -p "$COMPOSE_PROJECT_NAME" exec control-plane python manage.py create_tenant_admin \
   --tenant-name "示例电池材料有限公司" \
   --tenant-slug acme \
   --username admin \
@@ -140,7 +141,7 @@ docker compose exec control-plane python manage.py create_tenant_admin \
 ```
 
 - 租户 slug 全局唯一，用户名全局唯一且不区分大小写；重复时命令失败且不会留下半成品记录。
-- 密码可通过 `--password` 传入，或在交互终端中按提示输入并确认；也可通过环境变量 `SEXTANS_ADMIN_PASSWORD` 提供，适用于脚本化部署（例如 `docker compose exec -e SEXTANS_ADMIN_PASSWORD=... control-plane python manage.py create_tenant_admin ...`），避免把密码留在 shell 历史中。
+- 密码可通过 `--password` 传入，或在交互终端中按提示输入并确认；也可通过环境变量 `SEXTANS_ADMIN_PASSWORD` 提供，适用于脚本化部署（例如 `docker compose -p "$COMPOSE_PROJECT_NAME" exec -e SEXTANS_ADMIN_PASSWORD=... control-plane python manage.py create_tenant_admin ...`），避免把密码留在 shell 历史中。
 - 创建完成后即可使用该管理员账号在登录页登录。
 
 ## 备份与恢复
@@ -164,13 +165,15 @@ docker compose exec control-plane python manage.py create_tenant_admin \
 ./deploy/backup/restore.sh --target-time "2026-12-19 08:30:00+00"
 ```
 
-`restore.sh` 在停止任何服务前先校验目标时间格式与 pgBackRest 备份（`restore_validation.py`）；随后停止全部应用服务（含 `control-plane-celery-worker`）、PostgreSQL 与 Redis，把 `pgdata` 与 Redis 数据快照到 `BACKUP_DIR/snapshots/<时间戳>`，执行 `pgbackrest --delta restore`，等待 PostgreSQL 就绪（有超时）后清空 Redis 中的过期 Streams/队列状态并恢复 MinIO，再重启全栈并等待健康检查。若恢复失败、PostgreSQL/Redis 未在超时内就绪、MinIO 恢复或健康检查失败，会从快照恢复 `pgdata` 与 Redis 并重启原栈。`backup.sh` 与 WAL 归档均以 `postgres` 用户运行 `pgbackrest`，避免备份仓库目录属主冲突。
+`restore.sh` 在停止任何服务前先校验目标时间格式与 pgBackRest 备份（`restore_validation.py`）；随后停止全部应用服务（含 `control-plane-celery-worker`）、PostgreSQL 与 Redis，把 `pgdata` 与 Redis 数据快照到 `SNAPSHOT_PARENT/<时间戳>`（默认 `./restore-snapshots/<时间戳>`），执行 manifest 指定的精确 backup label 执行 `pgbackrest --delta restore`，等待 PostgreSQL 就绪（有超时）后清空 Redis 中的过期 Streams/队列状态并恢复 MinIO，再重启全栈并等待健康检查。若恢复失败、PostgreSQL/Redis 未在超时内就绪、MinIO 恢复或健康检查失败，会从快照恢复 `pgdata` 与 Redis 并重启原栈。`backup.sh` 与 WAL 归档均以 `postgres` 用户运行 `pgbackrest`，避免备份仓库目录属主冲突。
 
 恢复演练步骤与验收标准见 [`deploy/backup/restore-drill.md`](backup/restore-drill.md)。不内置异地备份，客户可将 `BACKUP_DIR` 与 `pgbackrest-repo` 同步到指定存储。
 
+最终合并树在独立项目上的离线构建、安装、真实备份恢复、继续消费与真实 E2E 联合验收可执行 `./deploy/acceptance/run_final_tree_acceptance.sh`（`--dry-run` 仅打印隔离计划；默认拒绝共享 `sextans` 项目与共享卷，不自动删除隔离栈）。步骤与清理方式见 [`deploy/backup/restore-drill.md`](backup/restore-drill.md) 的“最终树隔离验收脚本”。
+
 ## 升级与回滚
 
-版本号遵循语义化版本（`VERSION` 文件），每次发布在 `CHANGELOG.md` 记录条目。迁移只做向后兼容变更（先加列/双写、再切换、后删列），因此回滚只需切回上一版镜像，无需 down migration。以下命令在安装目录（默认 `/opt/sextans/<version>`，见「离线交付包」）下执行；安装目录中的 bind mount 目标与 `.env` 会持续保留。
+版本号遵循语义化版本（`VERSION` 文件），每次发布在 `CHANGELOG.md` 记录条目。迁移通常只做向后兼容变更（先加列/双写、再切换、后删列），因此这类发布的回滚只需切回上一版镜像，无需 down migration；#115 的会话模型切换属于例外，必须遵循下方「统一研发任务升级与回滚」。以下命令在安装目录（默认 `/opt/sextans/<version>`，见「离线交付包」）下执行；安装目录中的 bind mount 目标与 `.env` 会持续保留。
 
 ```bash
 # 升级到新离线包
@@ -185,9 +188,36 @@ docker compose exec control-plane python manage.py create_tenant_admin \
 1. 校验目标版本大于当前 `VERSION` 且 `CHANGELOG.md` 有对应条目，校验离线包 manifest。
 2. 全量备份（`deploy/backup/backup.sh --type full`）。
 3. `docker load -i images.tar` 加载新镜像。
-4. 按依赖顺序执行数据库迁移：控制面 `python manage.py migrate`（default + session），随后各 MCP 服务 `alembic upgrade head`（compound-library、knowledge、formulation-rules、experiment-templates）。
+4. 按依赖顺序执行数据库迁移：控制面 `python manage.py migrate`（default + session），随后各 MCP 服务 `alembic upgrade head`（compound-library、knowledge、formulation-rules、experiment-templates、memory）。
 5. 按依赖顺序滚动重启应用服务（MCP → agent-runtime → control-plane → worker → web；基础设施保持运行）。
 6. 等待全部服务健康（`deploy/offline/healthcheck.py`）。
 7. 冒烟验证（`deploy/upgrade/smoke.sh`：web `/healthz` `/readyz` `/`、控制面 `/metrics`）。
 
 升级后请把 `SEXTANS_VERSION=<新版本>` 写入安装目录下的 `<install-dir>/.env`，保证后续 `docker compose` 命令使用新镜像标签。`rollback.sh` 加载上一版镜像并按逆序重启应用服务、做健康检查与冒烟验证；若数据需要回退，使用 `deploy/backup/restore.sh --target-time ...` 做 PITR。首版不做蓝绿/灰度。
+
+## 统一研发任务升级与回滚
+
+#115 只修改控制面 `session` 数据库。`session_db.0016_research_task_kind` 增加会话 `kind`、允许新任务 `stage=NULL`，并把已有行全部标识为 `legacy_stage`；`0017_artifact_revision` 为产物增加依据、正数版本号和前版指针，历史产物初始版本为 `1`。迁移不改写旧 ID、消息、父子关系、阶段、已确认交接文档或产物 payload。
+
+### 升级
+
+1. 先完成可恢复的数据库备份，并记录当前版本与迁移状态。备份与 PITR 操作沿用本文前述 `backup/` 流程。
+2. 停止 `control-plane`、`control-plane-consumer`、`control-plane-outbox-relay` 与 `agent-runtime` 的写入流量。不要只停 Web 后继续消费迟到事件。
+3. 使用新版本镜像执行 `python manage.py migrate`，确认 `default` 与 `session` 两个数据库均完成；不需要 MCP 数据库迁移。
+4. 部署新版 runtime、控制面、consumer 与 Web，再恢复流量。
+5. 验证空 body 的研发任务创建、同一 `session_id` 连续消息、产物新版本及历史阶段会话只读。历史 `kind=legacy_stage` 与 `history_completeness=not_declared` 应原样可见。
+
+仓库中的 `test_research_task_migration.py` 在独立 PostgreSQL 数据库执行空库升级/回滚/再升级，以及从 `0015_interrupt_resume` 写入含分子、配方、材料、分叉交接、消息和产物的非空库后执行同样的往返。它验证的是 `0015 ↔ 0016 ↔ 0017` 的数据库行为，不是生产部署或备份恢复演练。
+
+### 回滚
+
+- **尚未创建任何 `research_task`，且尚无修订产物**：停写后，先部署仍能识别旧响应的客户端，再执行 `python manage.py migrate session_db 0015_interrupt_resume --database=session`，最后恢复旧版控制面、runtime 与 worker。执行前必须由运维核对没有新任务或 `revision > 1` 的数据。
+- **已经创建 `research_task` 或修订产物**：不要直接降级数据库或让旧版代码接管。`0016` 会删除新任务所依赖的 `kind` 列，`0017` 会删除版本链，旧代码也不能理解 `stage=NULL`。保持停写，使用升级前备份做 PITR/恢复；恢复后只启动与该备份匹配的旧版服务，并核对备份时间点之后写入的处置。
+- 回滚不会恢复升级前不存在的原始运行轨迹，也不应把消息表或 Redis 副本当作完整档案。Redis/进程内 checkpoint 的兼容性与备份恢复不在本迁移测试的验证范围，回滚前应按部署环境另行处理。
+
+## 热点笔记与记忆 MCP
+
+- `memory` 使用独立 `mcp_memory` schema 与数据库角色；角色仅能修改自己的热点投影，读取 `identity.user` 与 `session.session` 以执行真实用户、租户、研发任务权限判断，无身份、主会话、产物或原始档案写权限。
+- 主助手只能显式调用 `memory_hot_note_read`、`memory_hot_note_update` 与 `memory_hot_note_history`。热点内容不进入系统提示，不自动召回、总结或注入；`retrieval_manual` 中的 SQL 只是不可执行笔记文本。
+- 更新必须携带 `expected_version`，冲突返回 `VERSION_CONFLICT` 与当前版本。版本与 `memory.hot_note.updated` 事件同一 PostgreSQL 事务追加，历史不可修改；Redis 仅负责 SSE 传输和重放，记忆服务故障不影响原始档案。
+- 控制面 `GET /api/sessions/<id>/hot-note` 与 `/history` 只读展示 Agent 摘要，权限复用研发任务访问策略。

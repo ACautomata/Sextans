@@ -27,7 +27,13 @@
 
 CREATE ROLE :"control_plane_user" LOGIN PASSWORD :'control_plane_password';
 CREATE ROLE :"agent_runtime_user" LOGIN PASSWORD :'agent_runtime_password';
+\set mcp_properties_user mcp_properties
+\getenv mcp_properties_user MCP_PROPERTIES_DB_USER
+\set mcp_properties_password mcp_properties
+\getenv mcp_properties_password MCP_PROPERTIES_DB_PASSWORD
+
 CREATE ROLE :"mcp_compound_user" LOGIN PASSWORD :'mcp_compound_password';
+CREATE ROLE :"mcp_properties_user" LOGIN PASSWORD :'mcp_properties_password';
 CREATE ROLE :"mcp_knowledge_user" LOGIN PASSWORD :'mcp_knowledge_password';
 CREATE ROLE :"mcp_formulation_user" LOGIN PASSWORD :'mcp_formulation_password';
 CREATE ROLE :"mcp_templates_user" LOGIN PASSWORD :'mcp_templates_password';
@@ -40,10 +46,31 @@ CREATE SCHEMA identity AUTHORIZATION :"control_plane_user";
 CREATE SCHEMA session AUTHORIZATION :"control_plane_user";
 CREATE SCHEMA runtime_checkpoint AUTHORIZATION :"agent_runtime_user";
 CREATE SCHEMA mcp_compound AUTHORIZATION :"mcp_compound_user";
+CREATE SCHEMA mcp_properties AUTHORIZATION :"mcp_properties_user";
 CREATE SCHEMA mcp_knowledge AUTHORIZATION :"mcp_knowledge_user";
 CREATE SCHEMA mcp_formulation AUTHORIZATION :"mcp_formulation_user";
 CREATE SCHEMA mcp_templates AUTHORIZATION :"mcp_templates_user";
 
-GRANT CONNECT ON DATABASE sextans TO :"control_plane_user", :"agent_runtime_user", :"mcp_compound_user", :"mcp_knowledge_user", :"mcp_formulation_user", :"mcp_templates_user";
-GRANT CREATE ON DATABASE sextans TO :"agent_runtime_user", :"mcp_compound_user", :"mcp_knowledge_user", :"mcp_formulation_user", :"mcp_templates_user";
-GRANT USAGE ON SCHEMA public TO :"control_plane_user", :"agent_runtime_user", :"mcp_compound_user", :"mcp_knowledge_user", :"mcp_formulation_user", :"mcp_templates_user";
+GRANT CONNECT ON DATABASE sextans TO :"control_plane_user", :"agent_runtime_user", :"mcp_compound_user", :"mcp_properties_user", :"mcp_knowledge_user", :"mcp_formulation_user", :"mcp_templates_user";
+GRANT CREATE ON DATABASE sextans TO :"agent_runtime_user", :"mcp_compound_user", :"mcp_properties_user", :"mcp_knowledge_user", :"mcp_formulation_user", :"mcp_templates_user";
+GRANT USAGE ON SCHEMA public TO :"control_plane_user", :"agent_runtime_user", :"mcp_compound_user", :"mcp_properties_user", :"mcp_knowledge_user", :"mcp_formulation_user", :"mcp_templates_user";
+
+\set mcp_memory_user mcp_memory
+\getenv mcp_memory_user MCP_MEMORY_DB_USER
+\set mcp_memory_password mcp_memory
+\getenv mcp_memory_password MCP_MEMORY_DB_PASSWORD
+CREATE ROLE :"mcp_memory_user" LOGIN PASSWORD :'mcp_memory_password';
+\set mcp_memory_read mcp_memory_read
+\getenv mcp_memory_read MCP_MEMORY_READ_ROLE
+CREATE ROLE :"mcp_memory_read" NOLOGIN;
+-- The login may SET ROLE for scoped SQL; it inherits no write grants from the read role.
+GRANT :"mcp_memory_read" TO :"mcp_memory_user";
+ALTER ROLE :"mcp_memory_user" NOINHERIT;
+CREATE SCHEMA mcp_memory AUTHORIZATION :"mcp_memory_user";
+GRANT CONNECT ON DATABASE sextans TO :"mcp_memory_user";
+GRANT CREATE ON DATABASE sextans TO :"mcp_memory_user";
+-- Only authoritative identity/task reads cross the memory schema boundary.
+GRANT USAGE ON SCHEMA identity, session TO :"mcp_memory_user";
+GRANT SELECT ON identity.user, session.session TO :"mcp_memory_user";
+-- Control-plane receives a projection grant after the memory migration creates the table.
+GRANT USAGE ON SCHEMA mcp_memory TO :"control_plane_user";

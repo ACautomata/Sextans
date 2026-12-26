@@ -150,7 +150,7 @@ describe("MoleculeCandidatesCard", () => {
     const { rerender } = render(
       <MoleculeCandidatesCard artifact={artifact({ status: "approved" })} onDecide={vi.fn()} />,
     );
-    expect(screen.getByText("已确认 · 可作为交接的引用产物")).toBeInTheDocument();
+    expect(screen.getByText("已确认 · 可作为计划与后续产物的依据")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "确认" })).not.toBeInTheDocument();
     rerender(
       <MoleculeCandidatesCard artifact={artifact({ status: "rejected" })} onDecide={vi.fn()} />,
@@ -168,5 +168,28 @@ describe("MoleculeCandidatesCard", () => {
     const table = screen.getByRole("table");
     expect(within(table).queryAllByRole("row")).toHaveLength(1);
     expect(screen.getByText("暂无候选分子")).toBeInTheDocument();
+  });
+});
+
+
+describe("MoleculeCandidatesCard validation", () => {
+  it("shows the complete report for an indeterminate exploration without offering confirmation", () => {
+    render(
+      <MoleculeCandidatesCard
+        artifact={artifact({
+          validation_state: "indeterminate",
+          validation_report: {
+            status: "indeterminate",
+            scope: { covered: [], limitations: ["缺少外部物性来源"] },
+            indeterminate: [{ code: "property_indeterminate", message: "缺少 logP" }],
+          },
+        })}
+        onDecide={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("无法判定")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "确认" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText("查看完整原始核验报告"));
+    expect(screen.getByText(/property_indeterminate/)).toBeInTheDocument();
   });
 });

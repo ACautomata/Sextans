@@ -8,6 +8,34 @@ from uuid import UUID
 from pydantic import BaseModel, Field
 
 from sextans_contracts.artifacts import ArtifactCard, ArtifactCreatedData, ArtifactType
+from sextans_contracts.collaboration import (
+    CreateTeammateInput,
+    CreateTeammateOutput,
+    CreateTeamTaskInput,
+    SendTeamMessageInput,
+    TeamAdjustmentInput,
+    TeamBoardView,
+    TeammateBudget,
+    TeammateCancelRequest,
+    TeammateRunRequest,
+    TeammateStatus,
+    TeammateSuggestion,
+    TeammateView,
+    TeamMessageView,
+    TeamTaskView,
+    UpdateTeamTaskInput,
+)
+from sextans_contracts.events import (
+    ActorKind,
+    EventActor,
+    EventEnvelope,
+    EventReceipt,
+    OperationAcceptedData,
+    OperationCompletedData,
+    OperationCompletionRequest,
+    OperationWaitingData,
+    OperationWakeup,
+)
 from sextans_contracts.formulation import (
     FindSimilarFormulationsInput,
     FindSimilarFormulationsOutput,
@@ -18,6 +46,7 @@ from sextans_contracts.formulation import (
     FormulationValidationReport,
     RuleSeverity,
     SimilarFormulationRecord,
+    ValidateAndPublishFormulationOutput,
     ValidateFormulationInput,
     ValidateFormulationOutput,
     ValidationFinding,
@@ -67,12 +96,32 @@ from sextans_contracts.mcp import (
     SearchCompoundsInput,
     SearchCompoundsOutput,
 )
+from sextans_contracts.memory import (
+    DeclarativeMemoryEvent,
+    HotNoteContent,
+    HotNoteHistoryInput,
+    HotNoteHistoryOutput,
+    HotNoteReadInput,
+    HotNoteReadOutput,
+    HotNoteRevision,
+    HotNoteUpdateInput,
+    HotNoteUpdateOutput,
+    MemoryIndexCreateInput,
+    MemoryIndexListOutput,
+    MemoryIndexOutput,
+    MemoryIndexQueryInput,
+    MemoryIndexQueryOutput,
+    MemoryIndexReference,
+    MemoryIndexReviseInput,
+    MemoryIndexRevision,
+)
 from sextans_contracts.properties import (
     SUPPORTED_PROPERTIES,
     ComputePropertiesInput,
     ComputePropertiesOutput,
     ExcludedCandidate,
     MoleculeProperties,
+    PropertySource,
     RankCandidate,
     RankCandidatesInput,
     RankCandidatesOutput,
@@ -90,6 +139,20 @@ from sextans_contracts.templates import (
     RenderExperimentPlanOutput,
     TemplateParameter,
     TemplateSummary,
+)
+from sextans_contracts.tool_results import (
+    DeclarativeToolEvent,
+    DomainDeclarationFactory,
+    MemoryIndexSuggestion,
+    ToolResultEnvelope,
+    ValidationCompleted,
+)
+from sextans_contracts.validation import (
+    ArtifactValidationState,
+    ValidationIssue,
+    ValidationReport,
+    ValidationScope,
+    ValidationStatus,
 )
 from sextans_contracts.version import SCHEMA_VERSION
 
@@ -121,6 +184,16 @@ class SSEEventType(StrEnum):
     SESSION_STATUS = "session.status"
     ERROR = "error"
     RUN_COMPLETED = "run.completed"
+    MEMORY_HOT_NOTE_UPDATED = "memory.hot_note.updated"
+    MEMORY_INDEX_CREATED = "memory.index.created"
+    MEMORY_INDEX_REVISED = "memory.index.revised"
+    MEMORY_INDEX_SUGGESTED = "memory.index.suggested"
+    MEMORY_INDEX_DECIDED = "memory.index.decided"
+    MCP_DECLARATION = "mcp.declaration"
+    OPERATION_STARTED = "operation.started"
+    OPERATION_WAITING = "operation.waiting"
+    OPERATION_COMPLETED = "operation.completed"
+    TEAM_BOARD_UPDATED = "team.board.updated"
 
 
 class ReviewDecision(StrEnum):
@@ -151,7 +224,9 @@ class RunState(StrEnum):
     IDLE = "idle"
     RUNNING = "running"
     INTERRUPTED = "interrupted"
+    WAITING = "waiting"
     INITIALIZING_FAILED = "initializing_failed"
+    ARCHIVE_FAILED = "archive_failed"
 
 
 class MessageStatus(StrEnum):
@@ -163,6 +238,7 @@ class RunStatus(StrEnum):
     COMPLETED = "completed"
     CANCELLED = "cancelled"
     ERROR = "error"
+    WAITING = "waiting"
 
 
 class ContentBlock(BaseModel):
@@ -189,19 +265,38 @@ class RuntimeRunRequest(BaseModel):
     session_id: UUID
     tenant_id: UUID
     user_id: UUID
-    stage: Literal["molecule", "formulation", "material"]
-    message: RuntimeMessage
+    stage: Literal["molecule", "formulation", "material"] | None = None
+    session_kind: Literal["research_task", "legacy_stage"] = "legacy_stage"
+    message: RuntimeMessage | None = None
+    wakeups: list[OperationWakeup] = Field(default_factory=list)
+    resume: RuntimeResumeRequest | None = None
     request_id: str
     review_mode: ReviewMode = ReviewMode.AUTO
     active_skills: list[str] = Field(default_factory=list)
     role: str | None = None
     run_id: str | None = None
+    execution_id: str | None = None
+    actor_kind: Literal["main_assistant", "teammate"] = "main_assistant"
+    actor_id: str = "main"
+    allowed_tools: list[str] | None = None
+    context_refs: list[str] = Field(default_factory=list)
+    max_tool_calls: int = 30
+    team_task_id: UUID | None = None
 
 
 class InterruptResponse(BaseModel):
     action: InterruptAction
     args: dict[str, Any] | None = None
     edits: dict[str, dict[str, Any]] | None = None
+
+
+class ResumeConfirmationData(BaseModel):
+    confirmation_id: UUID
+    confirmation_version: int
+    resolved_version: int
+    decided_by: UUID
+    original_run_id: str
+    tool_call_ids: list[str]
 
 
 class RuntimeResumeRequest(BaseModel):
@@ -213,6 +308,10 @@ class RuntimeResumeRequest(BaseModel):
     response: InterruptResponse
     request_id: str
     run_id: str | None = None
+    execution_id: str | None = None
+    actor_kind: Literal["main_assistant", "teammate"] = "main_assistant"
+    actor_id: str = "main"
+    confirmation: ResumeConfirmationData | None = None
 
 
 class RunAccepted(BaseModel):
@@ -257,6 +356,10 @@ class InterruptRequestedData(BaseModel):
     run_id: str
     interrupt_id: str
     reviews: list[PendingReviewItem]
+    actor_kind: Literal["main_assistant", "teammate"] = "main_assistant"
+    actor_id: str = "main"
+    user_id: str | None = None
+    teammate_id: UUID | None = None
 
 
 class InterruptResolvedData(BaseModel):
@@ -289,6 +392,9 @@ class ToolCallCompletedData(BaseModel):
 class MessageCompletedData(BaseModel):
     run_id: str
     tenant_id: str
+    actor_kind: Literal["main_assistant", "teammate"] = "main_assistant"
+    actor_id: str = "main"
+    raw_record_refs: list[str] = Field(default_factory=list)
     role: Literal["assistant"] = "assistant"
     content: list[ContentBlock]
     status: MessageStatus = MessageStatus.COMPLETED
@@ -303,6 +409,13 @@ class SessionStatusData(BaseModel):
 class RunCompletedData(BaseModel):
     run_id: str
     status: RunStatus = RunStatus.COMPLETED
+    actor_kind: Literal["main_assistant", "teammate"] = "main_assistant"
+    actor_id: str = "main"
+    teammate_id: UUID | None = None
+    summary: str | None = None
+    error: dict[str, Any] | None = None
+    raw_record_refs: list[str] = Field(default_factory=list)
+    team_task_id: str | None = None
 
 
 class ErrorEventData(BaseModel):
@@ -325,6 +438,11 @@ class SchemaExporter:
     def export() -> dict[str, dict[str, Any]]:
         return {
             "sse_event.schema.json": SSEEvent.model_json_schema(),
+            "event_envelope.schema.json": EventEnvelope.model_json_schema(),
+            "event_receipt.schema.json": EventReceipt.model_json_schema(),
+            "operation_accepted_data.schema.json": OperationAcceptedData.model_json_schema(),
+            "operation_completed_data.schema.json": OperationCompletedData.model_json_schema(),
+            "operation_waiting_data.schema.json": OperationWaitingData.model_json_schema(),
             "runtime_run_request.schema.json": RuntimeRunRequest.model_json_schema(),
             "runtime_resume_request.schema.json": RuntimeResumeRequest.model_json_schema(),
             "review_decision_data.schema.json": ReviewDecisionData.model_json_schema(),
@@ -341,6 +459,28 @@ class SchemaExporter:
             "error_response.schema.json": ErrorResponse.model_json_schema(),
             "artifact_card.schema.json": ArtifactCard.model_json_schema(),
             "mcp_error_envelope.schema.json": MCPErrorEnvelope.model_json_schema(),
+            "tool_result_envelope.schema.json": ToolResultEnvelope.model_json_schema(),
+            "memory_index_suggestion.schema.json": MemoryIndexSuggestion.model_json_schema(),
+            "validation_completed.schema.json": ValidationCompleted.model_json_schema(),
+            "hot_note_read_input.schema.json": HotNoteReadInput.model_json_schema(),
+            "hot_note_update_input.schema.json": HotNoteUpdateInput.model_json_schema(),
+            "hot_note_revision.schema.json": HotNoteRevision.model_json_schema(),
+            "hot_note_read_output.schema.json": HotNoteReadOutput.model_json_schema(),
+            "hot_note_update_output.schema.json": HotNoteUpdateOutput.model_json_schema(),
+            "hot_note_history_output.schema.json": HotNoteHistoryOutput.model_json_schema(),
+            "memory_index_create_input.schema.json": MemoryIndexCreateInput.model_json_schema(),
+            "memory_index_revise_input.schema.json": MemoryIndexReviseInput.model_json_schema(),
+            "memory_index_revision.schema.json": MemoryIndexRevision.model_json_schema(),
+            "memory_index_output.schema.json": MemoryIndexOutput.model_json_schema(),
+            "memory_index_query_input.schema.json": MemoryIndexQueryInput.model_json_schema(),
+            "memory_index_query_output.schema.json": MemoryIndexQueryOutput.model_json_schema(),
+            "declarative_memory_event.schema.json": DeclarativeMemoryEvent.model_json_schema(),
+            "team_task.schema.json": TeamTaskView.model_json_schema(),
+            "team_message.schema.json": TeamMessageView.model_json_schema(),
+            "team_board.schema.json": TeamBoardView.model_json_schema(),
+            "create_team_task_input.schema.json": CreateTeamTaskInput.model_json_schema(),
+            "update_team_task_input.schema.json": UpdateTeamTaskInput.model_json_schema(),
+            "send_team_message_input.schema.json": SendTeamMessageInput.model_json_schema(),
             "compound_filters.schema.json": CompoundFilters.model_json_schema(),
             "compound_record.schema.json": CompoundRecord.model_json_schema(),
             "search_compounds_input.schema.json": SearchCompoundsInput.model_json_schema(),
@@ -396,15 +536,57 @@ class SchemaExporter:
             "render_experiment_plan_output.schema.json": (
                 RenderExperimentPlanOutput.model_json_schema()
             ),
-            "experiment_plan_payload.schema.json": (
-                ExperimentPlanPayload.model_json_schema()
-            ),
+            "experiment_plan_payload.schema.json": (ExperimentPlanPayload.model_json_schema()),
         }
 
 
 __all__ = [
+    "ActorKind",
+    "DeclarativeToolEvent",
+    "DomainDeclarationFactory",
+    "MemoryIndexSuggestion",
+    "ToolResultEnvelope",
+    "ValidationCompleted",
+    "DeclarativeMemoryEvent",
+    "MemoryIndexCreateInput",
+    "MemoryIndexListOutput",
+    "MemoryIndexOutput",
+    "MemoryIndexQueryInput",
+    "MemoryIndexQueryOutput",
+    "MemoryIndexReference",
+    "MemoryIndexReviseInput",
+    "MemoryIndexRevision",
+    "HotNoteContent",
+    "HotNoteHistoryInput",
+    "HotNoteHistoryOutput",
+    "HotNoteReadInput",
+    "HotNoteReadOutput",
+    "HotNoteRevision",
+    "HotNoteUpdateInput",
+    "HotNoteUpdateOutput",
     "SCHEMA_VERSION",
     "SUPPORTED_PROPERTIES",
+    "ValidateAndPublishFormulationOutput",
+    "ArtifactValidationState",
+    "ValidationIssue",
+    "ValidationReport",
+    "ValidationScope",
+    "ValidationStatus",
+    "CreateTeamTaskInput",
+    "SendTeamMessageInput",
+    "TeamAdjustmentInput",
+    "TeamBoardView",
+    "TeamMessageView",
+    "TeamTaskView",
+    "UpdateTeamTaskInput",
+    "CreateTeammateInput",
+    "CreateTeammateOutput",
+    "TeammateBudget",
+    "TeammateCancelRequest",
+    "TeammateRunRequest",
+    "TeammateStatus",
+    "TeammateSuggestion",
+    "TeammateView",
     "ArtifactCard",
     "ArtifactCreatedData",
     "ArtifactType",
@@ -417,6 +599,7 @@ __all__ = [
     "RankCandidatesOutput",
     "RankCriteria",
     "RankedCandidate",
+    "PropertySource",
     "SkillActivationData",
     "MAX_HANDOFF_DEPTH",
     "STAGE_ORDER",
@@ -451,6 +634,14 @@ __all__ = [
     "CorpusRecord",
     "CorpusVisibility",
     "ErrorCode",
+    "EventActor",
+    "EventEnvelope",
+    "EventReceipt",
+    "OperationAcceptedData",
+    "OperationCompletedData",
+    "OperationCompletionRequest",
+    "OperationWaitingData",
+    "OperationWakeup",
     "ErrorEventData",
     "ErrorResponse",
     "EvidenceCard",

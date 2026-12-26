@@ -10,10 +10,12 @@ members = [
     "sextans-control-plane",
     "sextans-evals",
     "sextans-llm-provider",
+    "sextans-mcp-collaboration",
     "sextans-mcp-compound-library",
     "sextans-mcp-experiment-templates",
     "sextans-mcp-formulation-rules",
     "sextans-mcp-knowledge",
+    "sextans-mcp-memory",
     "sextans-mcp-molecule-properties",
     "sextans-workspace",
 ]
@@ -1926,10 +1928,12 @@ source = { editable = "services/agent-runtime" }
 dependencies = [
     { name = "fastapi" },
     { name = "fastmcp" },
+    { name = "httpx" },
     { name = "jsonschema" },
     { name = "langchain-core" },
     { name = "langgraph" },
     { name = "langgraph-checkpoint-postgres" },
+    { name = "minio" },
     { name = "psycopg", extra = ["binary", "pool"] },
     { name = "pyjwt" },
     { name = "pyyaml" },
@@ -1944,10 +1948,12 @@ dependencies = [
 requires-dist = [
     { name = "fastapi", specifier = ">=0.115,<1" },
     { name = "fastmcp", specifier = ">=4.2,<5" },
+    { name = "httpx", specifier = ">=0.28,<1" },
     { name = "jsonschema", specifier = ">=4.26.0" },
     { name = "langchain-core", specifier = ">=0.3,<2" },
     { name = "langgraph", specifier = ">=0.4,<2" },
     { name = "langgraph-checkpoint-postgres", specifier = ">=2.0,<4" },
+    { name = "minio", specifier = ">=7.2,<8" },
     { name = "psycopg", extras = ["binary", "pool"], specifier = ">=3.2,<4" },
     { name = "pyjwt", specifier = ">=2.9,<3" },
     { name = "pyyaml", specifier = ">=6,<7" },
@@ -2052,10 +2058,39 @@ version = "0.1.0"
 source = { editable = "packages/llm-provider" }
 dependencies = [
     { name = "httpx" },
+    { name = "sextans-common" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "httpx", specifier = ">=0.28,<1" }]
+requires-dist = [
+    { name = "httpx", specifier = ">=0.28,<1" },
+    { name = "sextans-common", editable = "packages/common" },
+]
+
+[[package]]
+name = "sextans-mcp-collaboration"
+version = "0.1.0"
+source = { editable = "services/mcp/collaboration" }
+dependencies = [
+    { name = "fastmcp" },
+    { name = "httpx" },
+    { name = "pyjwt" },
+    { name = "sextans-common" },
+    { name = "sextans-contracts" },
+    { name = "starlette" },
+    { name = "uvicorn" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "fastmcp", specifier = ">=4.2,<5" },
+    { name = "httpx", specifier = ">=0.28,<1" },
+    { name = "pyjwt", specifier = ">=2.9,<3" },
+    { name = "sextans-common", editable = "packages/common" },
+    { name = "sextans-contracts", editable = "packages/contracts" },
+    { name = "starlette", specifier = ">=1.0.1,<2" },
+    { name = "uvicorn", specifier = ">=0.34,<1" },
+]
 
 [[package]]
 name = "sextans-mcp-compound-library"
@@ -2164,11 +2199,40 @@ requires-dist = [
 ]
 
 [[package]]
+name = "sextans-mcp-memory"
+version = "0.1.0"
+source = { editable = "services/mcp/memory" }
+dependencies = [
+    { name = "alembic" },
+    { name = "fastmcp" },
+    { name = "httpx" },
+    { name = "psycopg", extra = ["binary", "pool"] },
+    { name = "sextans-common" },
+    { name = "sextans-contracts" },
+    { name = "sqlglot" },
+    { name = "uvicorn" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "alembic", specifier = ">=1.14,<2" },
+    { name = "fastmcp", specifier = ">=4.2,<5" },
+    { name = "httpx", specifier = ">=0.28,<1" },
+    { name = "psycopg", extras = ["binary", "pool"], specifier = ">=3.2,<4" },
+    { name = "sextans-common", editable = "packages/common" },
+    { name = "sextans-contracts", editable = "packages/contracts" },
+    { name = "sqlglot", specifier = ">=28,<29" },
+    { name = "uvicorn", specifier = ">=0.34,<1" },
+]
+
+[[package]]
 name = "sextans-mcp-molecule-properties"
 version = "0.1.0"
 source = { editable = "services/mcp/molecule-properties" }
 dependencies = [
+    { name = "alembic" },
     { name = "fastmcp" },
+    { name = "psycopg", extra = ["binary", "pool"] },
     { name = "sextans-common" },
     { name = "sextans-contracts" },
     { name = "uvicorn" },
@@ -2176,7 +2240,9 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
+    { name = "alembic", specifier = ">=1.14,<2" },
     { name = "fastmcp", specifier = ">=4.2,<5" },
+    { name = "psycopg", extras = ["binary", "pool"], specifier = ">=3.2,<4" },
     { name = "sextans-common", editable = "packages/common" },
     { name = "sextans-contracts", editable = "packages/contracts" },
     { name = "uvicorn", specifier = ">=0.34,<1" },
@@ -2257,6 +2323,15 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/d5/7f/06246b3b9f3ee0f6aebac7d303a01dcadf35fe79557b733643e0c953e9aa/sqlalchemy-2.1.10-cp313-cp313-win_amd64.whl", hash = "sha256:da096e6bac5e7bf9c4c6cf058515759c040873d3dceb5be80290077d00ce80f3", size = 2448219, upload-time = "2026-12-04T22:37:34.555Z" },
     { url = "https://files.pythonhosted.org/packages/05/7b/eb21d5f9271d241b5b9ff43d7744b1f09e3aa7470e5cc3947f86745a851e/sqlalchemy-2.1.10-cp313-cp313-win_arm64.whl", hash = "sha256:cc659b004249d531b6691227357dd6f692d40ad09f44e962d3c910cb6379a010", size = 2411758, upload-time = "2026-12-04T23:16:11.032Z" },
     { url = "https://files.pythonhosted.org/packages/1d/b2/f7d6a749946b0e032f322f2fa8088084717b5a1aa75432bd9496f2f58518/sqlalchemy-2.1.10-py3-none-any.whl", hash = "sha256:36e0fa81c6913ea27d3d7785a9ee93e3d136563cb70b24b87286de3cd37cf12c", size = 2077325, upload-time = "2026-12-04T22:30:00.48Z" },
+]
+
+[[package]]
+name = "sqlglot"
+version = "28.10.1"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/1c/66/b2b300f325227044aa6f511ea7c9f3109a1dc74b13a0897931c1754b504e/sqlglot-28.10.1.tar.gz", hash = "sha256:66e0dae43b4bce23314b80e9aef41b8c88fea0e17ada62de095b45262084a8c5", size = 5739510, upload-time = "2026-02-09T23:36:23.671Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/55/ff/5a768b34202e1ee485737bfa167bd84592585aa40383f883a8e346d767cc/sqlglot-28.10.1-py3-none-any.whl", hash = "sha256:214aef51fd4ce16407022f81cfc80c173409dab6d0f6ae18c52b43f43b31d4dd", size = 597053, upload-time = "2026-02-09T23:36:21.385Z" },
 ]
 
 [[package]]

@@ -2,6 +2,7 @@ import type { Session } from "@sextans/api-client";
 import {
   STAGE_COLORS,
   buildLineage,
+  sessionKindLabel,
   sessionStatusLabel,
   stageLabel,
   type LineageNode,
@@ -13,6 +14,7 @@ interface LineagePaneProps {
   onSelect: (sessionId: string) => void;
   onCreate: () => void;
   onLogout: () => void;
+  canCreate?: boolean;
 }
 
 function relationLabel(node: Session, active: Session | null): string | null {
@@ -53,14 +55,20 @@ function LineageBranch({
             >
               <span
                 className="lineage-dot"
-                style={{ background: STAGE_COLORS[session.stage] ?? "var(--blue)" }}
+                style={{ background: (session.stage ? STAGE_COLORS[session.stage] : undefined) ?? "var(--blue)" }}
                 aria-hidden="true"
               />
               <span className="lineage-text">
                 <span className="lineage-title">{session.title ?? "新会话"}</span>
                 <span className="lineage-meta">
-                  {stageLabel(session.stage)} · {sessionStatusLabel(session.status)}
-                  {session.read_only && session.status === "active" ? " · 只读" : ""}
+                  {session.kind === "research_task"
+                    ? sessionKindLabel(session)
+                    : `${sessionKindLabel(session)} · ${stageLabel(session.stage)}`}
+                  {" · "}
+                  {sessionStatusLabel(session.status)}
+                  {(session.read_only || session.kind === "legacy_stage") && session.status === "active"
+                    ? " · 只读"
+                    : ""}
                 </span>
                 {relation && <span className="lineage-relation">{relation}</span>}
                 {children.length > 1 && <span className="lineage-relation">分叉</span>}
@@ -87,24 +95,39 @@ export function LineagePane({
   onSelect,
   onCreate,
   onLogout,
+  canCreate = true,
 }: LineagePaneProps) {
   const active = sessions.find((session) => session.id === activeId) ?? null;
-  const roots = buildLineage(sessions);
+  const researchRoots = buildLineage(sessions.filter((session) => session.kind !== "legacy_stage"));
+  const historical = sessions.filter((session) => session.kind === "legacy_stage");
+  const historicalRoots = buildLineage(historical);
   return (
     <aside className="lineage-pane" aria-label="会话脉络">
       <div className="pane-head">
         <h2 className="pane-title">会话脉络</h2>
-        <button type="button" className="btn btn-sm" onClick={onCreate}>
-          新建会话
-        </button>
+        {canCreate && (
+          <button type="button" className="btn btn-sm" onClick={onCreate}>
+            新建研发任务
+          </button>
+        )}
       </div>
-      {roots.length === 0 ? (
-        <p className="ctx-empty">暂无会话</p>
-      ) : (
-        <LineageBranch nodes={roots} depth={0} active={active} onSelect={onSelect} />
+      {!canCreate && <p className="ctx-meta">查看者只读，可浏览任务与证据</p>}
+      <section aria-label="研发任务与会话">
+        <h3 className="ctx-label">研发任务</h3>
+        {researchRoots.length === 0 ? (
+          <p className="ctx-empty">暂无研发任务</p>
+        ) : (
+          <LineageBranch nodes={researchRoots} depth={0} active={active} onSelect={onSelect} />
+        )}
+      </section>
+      {historicalRoots.length > 0 && (
+        <section aria-label="历史阶段会话（只读）">
+          <h3 className="ctx-label">历史阶段会话（只读）</h3>
+          <LineageBranch nodes={historicalRoots} depth={0} active={active} onSelect={onSelect} />
+        </section>
       )}
       <div className="pane-foot">
-        <p>最多 3 层 · 可分叉 · 上级会话只读</p>
+        <p>研发任务持续对话 · 历史阶段会话只读</p>
         <button type="button" className="link-btn" onClick={onLogout}>
           退出登录
         </button>

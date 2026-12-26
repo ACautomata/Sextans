@@ -3,6 +3,19 @@
     "ArtifactCard": {
       "description": "Unified artifact envelope rendered by the workbench by artifact_type.",
       "properties": {
+        "artifact_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Artifact Id"
+        },
         "artifact_type": {
           "$ref": "#/$defs/ArtifactType"
         },
@@ -18,6 +31,12 @@
           "title": "Refs",
           "type": "array"
         },
+        "revision": {
+          "default": 1,
+          "minimum": 1,
+          "title": "Revision",
+          "type": "integer"
+        },
         "schema_version": {
           "default": "1",
           "title": "Schema Version",
@@ -27,9 +46,37 @@
           "title": "Summary",
           "type": "string"
         },
+        "supersedes_artifact_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Supersedes Artifact Id"
+        },
         "title": {
           "title": "Title",
           "type": "string"
+        },
+        "validation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ValidationReport"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "validation_state": {
+          "$ref": "#/$defs/ArtifactValidationState",
+          "default": "unverified"
         }
       },
       "required": [
@@ -50,8 +97,31 @@
       "title": "ArtifactType",
       "type": "string"
     },
+    "ArtifactValidationState": {
+      "enum": [
+        "verified",
+        "failed",
+        "indeterminate",
+        "unverified"
+      ],
+      "title": "ArtifactValidationState",
+      "type": "string"
+    },
     "ExcludedCandidate": {
       "properties": {
+        "code": {
+          "enum": [
+            "invalid_molecular_structure",
+            "hard_constraint_failed",
+            "property_indeterminate"
+          ],
+          "title": "Code",
+          "type": "string"
+        },
+        "input_ref": {
+          "title": "Input Ref",
+          "type": "string"
+        },
         "molecule_id": {
           "title": "Molecule Id",
           "type": "string"
@@ -63,7 +133,9 @@
       },
       "required": [
         "molecule_id",
-        "reason"
+        "reason",
+        "code",
+        "input_ref"
       ],
       "title": "ExcludedCandidate",
       "type": "object"
@@ -97,6 +169,37 @@
         }
       },
       "title": "NumericRange",
+      "type": "object"
+    },
+    "PropertySource": {
+      "additionalProperties": false,
+      "description": "Whether a ranking value was recomputed or remains externally supplied.",
+      "properties": {
+        "implementation_version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Implementation Version"
+        },
+        "source": {
+          "enum": [
+            "computed",
+            "external"
+          ],
+          "title": "Source",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source"
+      ],
+      "title": "PropertySource",
       "type": "object"
     },
     "RankCriteria": {
@@ -157,6 +260,13 @@
           "title": "Properties",
           "type": "object"
         },
+        "property_sources": {
+          "additionalProperties": {
+            "$ref": "#/$defs/PropertySource"
+          },
+          "title": "Property Sources",
+          "type": "object"
+        },
         "rank": {
           "title": "Rank",
           "type": "integer"
@@ -190,6 +300,217 @@
       ],
       "title": "RankedCandidate",
       "type": "object"
+    },
+    "ValidationIssue": {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "title": "Code",
+          "type": "string"
+        },
+        "details": {
+          "additionalProperties": true,
+          "title": "Details",
+          "type": "object"
+        },
+        "input_ref": {
+          "title": "Input Ref",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "violation",
+            "warning",
+            "indeterminate"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        },
+        "rule_key": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rule Key"
+        }
+      },
+      "required": [
+        "code",
+        "kind",
+        "message",
+        "input_ref"
+      ],
+      "title": "ValidationIssue",
+      "type": "object"
+    },
+    "ValidationReport": {
+      "additionalProperties": false,
+      "description": "Public, archivable report bound to exactly one canonical input.",
+      "properties": {
+        "artifact_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Artifact Id"
+        },
+        "artifact_payload_hash": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Artifact Payload Hash"
+        },
+        "domain": {
+          "title": "Domain",
+          "type": "string"
+        },
+        "findings": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "title": "Findings",
+          "type": "array"
+        },
+        "implementation_version": {
+          "title": "Implementation Version",
+          "type": "string"
+        },
+        "indeterminate": {
+          "items": {
+            "$ref": "#/$defs/ValidationIssue"
+          },
+          "title": "Indeterminate",
+          "type": "array"
+        },
+        "input": {
+          "additionalProperties": true,
+          "title": "Input",
+          "type": "object"
+        },
+        "input_hash": {
+          "title": "Input Hash",
+          "type": "string"
+        },
+        "passed": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Passed"
+        },
+        "rule_set_version": {
+          "title": "Rule Set Version",
+          "type": "string"
+        },
+        "scope": {
+          "$ref": "#/$defs/ValidationScope"
+        },
+        "status": {
+          "$ref": "#/$defs/ValidationStatus"
+        },
+        "validation_id": {
+          "title": "Validation Id",
+          "type": "string"
+        },
+        "violations": {
+          "items": {
+            "$ref": "#/$defs/ValidationIssue"
+          },
+          "title": "Violations",
+          "type": "array"
+        },
+        "warnings": {
+          "items": {
+            "$ref": "#/$defs/ValidationIssue"
+          },
+          "title": "Warnings",
+          "type": "array"
+        }
+      },
+      "required": [
+        "validation_id",
+        "domain",
+        "status",
+        "scope",
+        "input",
+        "input_hash",
+        "rule_set_version",
+        "implementation_version"
+      ],
+      "title": "ValidationReport",
+      "type": "object"
+    },
+    "ValidationScope": {
+      "additionalProperties": false,
+      "properties": {
+        "covered": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Covered",
+          "type": "array"
+        },
+        "domain": {
+          "title": "Domain",
+          "type": "string"
+        },
+        "limitations": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Limitations",
+          "type": "array"
+        },
+        "required_inputs": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Required Inputs",
+          "type": "array"
+        }
+      },
+      "required": [
+        "domain"
+      ],
+      "title": "ValidationScope",
+      "type": "object"
+    },
+    "ValidationStatus": {
+      "enum": [
+        "passed",
+        "passed_with_warnings",
+        "failed",
+        "indeterminate",
+        "unverified"
+      ],
+      "title": "ValidationStatus",
+      "type": "string"
     }
   },
   "properties": {
@@ -235,10 +556,14 @@
     "summary": {
       "title": "Summary",
       "type": "string"
+    },
+    "validation": {
+      "$ref": "#/$defs/ValidationReport"
     }
   },
   "required": [
     "criteria",
+    "validation",
     "summary"
   ],
   "title": "RankCandidatesOutput",

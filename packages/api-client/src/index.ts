@@ -4,20 +4,30 @@ export * from "./generated";
 
 export type ApiSchemas = components["schemas"];
 export type ApiErrorResponse = ApiSchemas["ErrorResponse"];
+export type HotNote = ApiSchemas["HotNoteEnvelope"];
+export type HotNoteRevision = ApiSchemas["HotNoteRevision"];
+export type MemoryIndexRevision = ApiSchemas["MemoryIndexRevision"];
 export type User = ApiSchemas["User"];
+export type Teammate = ApiSchemas["Teammate"];
+export type TeamBoard = ApiSchemas["TeamBoardEnvelope"];
+export type TeamTask = ApiSchemas["TeamTask"];
+export type TeamMessage = ApiSchemas["TeamMessage"];
 
-export type RunState = "idle" | "running" | "interrupted";
+export type RunState = "idle" | "running" | "interrupted" | "waiting" | "cancelled" | "archive_failed";
 
 export interface Session {
   id: string;
   tenant_id: string;
   user_id: string;
-  stage: "molecule" | "formulation" | "material";
+  kind: "research_task" | "legacy_stage";
+  stage: "molecule" | "formulation" | "material" | null;
+  history_completeness?: "complete" | "not_declared";
   title: string | null;
   status: "initializing" | "initializing_failed" | "active" | "archived";
   review_mode?: "auto" | "manual";
   run_state?: RunState;
   active_run_id?: string | null;
+  waiting_for?: Array<{ operation_id?: string }>;
   last_event_id?: string | null;
   depth: number;
   parent_session_id: string | null;
@@ -53,6 +63,7 @@ export type ArtifactType =
   | "experiment_plan";
 
 export type ArtifactStatus = "pending_review" | "approved" | "rejected";
+export type ArtifactValidationState = "verified" | "failed" | "indeterminate" | "unverified";
 export type ArtifactAction = "confirm" | "edit" | "reject";
 export type ExportFormat = "docx" | "pdf";
 
@@ -87,6 +98,11 @@ export interface Artifact {
   status: ArtifactStatus;
   created_at: string;
   updated_at?: string | null;
+  refs?: string[];
+  revision?: number;
+  supersedes_artifact_id?: string | null;
+  validation_state?: ArtifactValidationState;
+  validation_report?: Record<string, unknown> | null;
 }
 
 export interface HandoffDocument {
@@ -145,7 +161,17 @@ export type SSEEventType =
   | "interrupt.resolved"
   | "session.status"
   | "error"
-  | "run.completed";
+  | "run.completed"
+  | "memory.hot_note.updated"
+  | "memory.index.created"
+  | "memory.index.revised"
+  | "memory.index.suggested"
+  | "memory.index.decided"
+  | "mcp.declaration"
+  | "operation.started"
+  | "operation.waiting"
+  | "operation.completed"
+  | "team.board.updated";
 
 export interface SSEEvent {
   schema_version: string;
@@ -154,6 +180,7 @@ export interface SSEEvent {
   session_id: string;
   data: Record<string, unknown>;
   created_at: string;
+  cursor?: string;
 }
 
 export type ReviewDecision = "allow" | "escalate" | "deny";
@@ -185,6 +212,10 @@ export interface InterruptRequestedData {
   run_id: string;
   interrupt_id: string;
   reviews: PendingReviewItem[];
+  actor_kind?: "main_assistant" | "teammate";
+  actor_id?: string;
+  user_id?: string | null;
+  teammate_id?: string | null;
 }
 
 export interface InterruptResolvedData {
@@ -343,6 +374,83 @@ export class ApiClient {
     return data.session;
   }
 
+  async getRawArchiveStatus(sessionId: string): Promise<RawArchiveStatus> {
+    const data = await this.request<{ status: RawArchiveStatus }>(
+      `/api/sessions/${sessionId}/raw-records`,
+    );
+    return data.status;
+  }
+
+  async listRawArchiveAnomalies(sessionId: string): Promise<RawArchiveAnomaly[]> {
+    const data = await this.request<{ anomalies: RawArchiveAnomaly[] }>(
+      `/api/sessions/${sessionId}/raw-records/reconciliation`,
+    );
+    return data.anomalies;
+  }
+
+  async listRawArchiveRecords(sessionId: string): Promise<RawArchiveRecord[]> {
+    const data = await this.request<{ records: RawArchiveRecord[] }>(
+      `/api/sessions/${sessionId}/raw-records`,
+    );
+    return data.records;
+  }
+
+  async listPendingConfirmations(sessionId: string): Promise<PendingConfirmation[]> {
+    const data = await this.request<{ confirmations: PendingConfirmation[] }>(
+      `/api/sessions/${sessionId}/confirmations`,
+    );
+    return data.confirmations;
+  }
+
+  async listMemoryIndexes(sessionId: string): Promise<MemoryIndexRevision[]> {
+    const data = await this.request<{ indexes: MemoryIndexRevision[] }>(`/api/sessions/${sessionId}/memory-indexes`);
+    return data.indexes;
+  }
+
+  async getHotNote(sessionId: string): Promise<HotNote> {
+    return this.request(`/api/sessions/${sessionId}/hot-note`);
+  }
+
+  async getHotNoteHistory(sessionId: string): Promise<ApiSchemas["HotNoteHistoryEnvelope"]> {
+    return this.request(`/api/sessions/${sessionId}/hot-note/history`);
+  }
+
+  async listTeammates(sessionId: string): Promise<Teammate[]> {
+    const data = await this.request<ApiSchemas["TeammatesEnvelope"]>(
+      `/api/sessions/${sessionId}/teammates`,
+    );
+    return data.teammates;
+  }
+
+  async cancelTeammate(sessionId: string, teammateId: string): Promise<Teammate> {
+    const data = await this.request<ApiSchemas["TeammateEnvelope"]>(
+      `/api/sessions/${sessionId}/teammates/${teammateId}/cancel`,
+      { method: "POST" },
+    );
+    return data.teammate;
+  }
+
+  async getTeamBoard(sessionId: string): Promise<TeamBoard> {
+    return this.request(`/api/sessions/${sessionId}/team-board`);
+  }
+
+  async requestTeamAdjustment(
+    sessionId: string,
+    content: string,
+    taskId?: string | null,
+    expectedTaskVersion?: number | null,
+  ): Promise<void> {
+    await this.request(`/api/sessions/${sessionId}/team-adjustments`, {
+      method: "POST",
+      body: JSON.stringify({
+        content,
+        task_id: taskId ?? null,
+        expected_task_version: expectedTaskVersion ?? null,
+        idempotency_key: crypto.randomUUID(),
+      }),
+    });
+  }
+
   async listMessages(sessionId: string): Promise<Message[]> {
     const data = await this.request<{ messages: Message[] }>(
       `/api/sessions/${sessionId}/messages`,
@@ -407,9 +515,9 @@ export class ApiClient {
     return { blob: await response.blob(), filename };
   }
 
-  async sendMessage(sessionId: string, content: string): Promise<{ message: Message; run_id: string }> {
+  async sendMessage(sessionId: string, content: string, idempotencyKey = `message-${crypto.randomUUID()}`): Promise<{ message: Message; run_id: string }> {
     return this.request(`/api/sessions/${sessionId}/messages`, {
-      method: "POST",
+      method: "POST", headers: { "Idempotency-Key": idempotencyKey },
       body: JSON.stringify({ content }),
     });
   }
@@ -432,7 +540,12 @@ export class ApiClient {
   async resumeInterrupt(
     sessionId: string,
     interruptId: string,
-    input: { action: InterruptAction; args?: Record<string, unknown> },
+    input: {
+      action: InterruptAction;
+      args?: Record<string, unknown>;
+      edits?: Record<string, Record<string, unknown>>;
+      expectedVersion?: number;
+    },
     idempotencyKey: string,
   ): Promise<{ run_id: string }> {
     return this.request(`/api/sessions/${sessionId}/interrupts/${interruptId}/resume`, {
@@ -453,11 +566,68 @@ export class ApiClient {
     });
     source.onmessage = (raw) => {
       try {
-        onEvent(JSON.parse(raw.data) as SSEEvent);
+        const event = JSON.parse(raw.data) as SSEEvent;
+        if (raw.lastEventId) event.cursor = raw.lastEventId;
+        onEvent(event);
       } catch {
         // ignore malformed frames
       }
     };
     return source;
   }
+}
+
+
+export interface RawArchiveStatus {
+  record_count: number;
+  archive: "complete" | "incomplete" | "not_declared";
+  prompt_trimmed: boolean;
+  raw_missing: boolean;
+  last_sequence: number | null;
+  anomaly_count: number;
+  pending_count?: number;
+  limited_count?: number;
+  object_incomplete?: boolean;
+  historical_limited?: boolean;
+}
+
+export interface PendingConfirmation {
+  confirmation_id: string;
+  interrupt_id: string;
+  run_id: string;
+  actor_kind: "main_assistant" | "teammate";
+  actor_id: string;
+  version: number;
+  reviews: PendingReviewItem[];
+}
+
+export interface RawArchiveRecord {
+  id: string;
+  tenant_id: string;
+  session_id: string;
+  user_id: string;
+  run_id: string;
+  sequence: number;
+  actor_kind: string;
+  actor_id: string;
+  role: string;
+  kind: string;
+  payload: Record<string, unknown>;
+  payload_text: string;
+  sha256: string;
+  source: string;
+  integrity: string;
+  integrity_verified: boolean;
+  history_completeness: "complete" | "limited";
+  correlation_id: string | null;
+  causation_id: string | null;
+  references: string[];
+  created_at: string;
+}
+
+export interface RawArchiveAnomaly {
+  kind: string;
+  object_key: string | null;
+  record_id: string | null;
+  detail: string;
 }

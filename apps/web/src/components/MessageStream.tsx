@@ -6,7 +6,16 @@ import type {
   InterruptAction,
   Message,
 } from "@sextans/api-client";
-import { messageText, type PendingInterrupt, type ReviewRecord } from "../stream";
+import {
+  messageText,
+  type ActivityEntry,
+  type ConfirmationResolution,
+  type MemorySuggestion,
+  type PendingInterrupt,
+  type ReviewRecord,
+} from "../stream";
+import { ActivityTimeline } from "./ActivityTimeline";
+import { MemorySuggestionCard } from "./MemorySuggestionCard";
 import { ConfirmCard } from "./ConfirmCard";
 import {
   ArtifactCard,
@@ -27,6 +36,7 @@ export function MessageStream({
   streamingText,
   error,
   reviews = [],
+  declarations = [],
   pendingInterrupt = null,
   onResolveInterrupt,
   resolving = false,
@@ -40,13 +50,16 @@ export function MessageStream({
   exporting = null,
   exportError = null,
   readOnly = false,
+  activities = [],
+  teammateStreaming = {},
 }: {
   messages: Message[];
   streamingText: string | null;
   error: string | null;
   reviews?: ReviewRecord[];
+  declarations?: MemorySuggestion[];
   pendingInterrupt?: PendingInterrupt | null;
-  onResolveInterrupt?: (action: InterruptAction, args?: Record<string, unknown>) => void;
+  onResolveInterrupt?: (action: InterruptAction, resolution?: ConfirmationResolution) => void;
   resolving?: boolean;
   artifacts?: Artifact[];
   onDecideArtifact?: ArtifactDecisionHandler;
@@ -58,15 +71,20 @@ export function MessageStream({
   exporting?: { artifactId: string; format: ExportFormat } | null;
   exportError?: { artifactId: string; message: string } | null;
   readOnly?: boolean;
+  activities?: ActivityEntry[];
+  teammateStreaming?: Record<string, string>;
 }) {
   const empty =
     messages.length === 0 &&
     streamingText === null &&
     !error &&
     reviews.length === 0 &&
+    declarations.length === 0 &&
     pendingInterrupt === null &&
     handoffDocument === null &&
-    referencedArtifacts.length === 0;
+    referencedArtifacts.length === 0 &&
+    activities.length === 0 &&
+    Object.keys(teammateStreaming).length === 0;
   const referencedTitles = referencedArtifacts.map((artifact) => artifact.title);
   return (
     <section className="message-stream" aria-label="消息流">
@@ -160,17 +178,28 @@ export function MessageStream({
           </ArtifactCard>
         ),
       )}
+      {declarations.map((suggestion) => (
+        <MemorySuggestionCard key={suggestion.id} suggestion={suggestion} />
+      ))}
       {reviews.map((review) => (
         <Fragment key={review.toolCallId}>
           <ReviewBar review={review} />
           {hasQueryRecord(review) && <QueryRecordCard review={review} />}
         </Fragment>
       ))}
+      <ActivityTimeline
+        activities={activities}
+        teammateStreaming={teammateStreaming}
+      />
+      {pendingInterrupt && (
+        <p className="operation-state" role="status">等待您确认后继续。</p>
+      )}
       {pendingInterrupt && onResolveInterrupt && (
         <ConfirmCard
           interrupt={pendingInterrupt}
           onResolve={onResolveInterrupt}
           busy={resolving}
+          readOnly={readOnly}
         />
       )}
       {streamingText !== null && (

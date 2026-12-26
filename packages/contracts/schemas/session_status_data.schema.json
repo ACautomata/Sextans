@@ -5,7 +5,9 @@
         "idle",
         "running",
         "interrupted",
-        "initializing_failed"
+        "waiting",
+        "initializing_failed",
+        "archive_failed"
       ],
       "title": "RunState",
       "type": "string"

@@ -48,9 +48,10 @@ def application_services() -> set[str]:
     return default_running_services() - INFRASTRUCTURE_SERVICES
 
 
-def test_default_running_services_include_celery_worker() -> None:
+def test_default_running_services_include_celery_worker_and_scheduler() -> None:
     running = default_running_services()
     assert "control-plane-celery-worker" in running
+    assert "control-plane-celery-beat" in running
     assert running == {
         "postgres",
         "redis",
@@ -61,12 +62,16 @@ def test_default_running_services_include_celery_worker() -> None:
         "knowledge",
         "formulation-rules",
         "experiment-templates",
+        "memory",
+        "collaboration",
         "knowledge-ingest",
         "control-plane",
         "control-plane-celery-worker",
+        "control-plane-celery-beat",
         "control-plane-consumer",
         "control-plane-outbox-relay",
         "web",
+        "operations-exporter",
     }
 
 

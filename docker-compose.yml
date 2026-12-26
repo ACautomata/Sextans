@@ -1,4 +1,4 @@
-name: sextans
+name: ${COMPOSE_PROJECT_NAME:-sextans}
 
 x-logging: &default-logging
   driver: json-file
@@ -21,6 +21,10 @@ services:
       - archive_command=pgbackrest --stanza=sextans archive-push %p
       - -c
       - archive_timeout=60
+      # The ASGI thread pool, Celery prefork workers, runtime and MCP services all
+      # keep their own pools; the PostgreSQL default of 100 exhausts under bursts.
+      - -c
+      - max_connections=${POSTGRES_MAX_CONNECTIONS:-300}
     environment:
       POSTGRES_DB: sextans
       POSTGRES_USER: ${POSTGRES_USER:-postgres}
@@ -32,20 +36,25 @@ services:
       AGENT_RUNTIME_DB_PASSWORD: ${AGENT_RUNTIME_DB_PASSWORD:-agent_runtime}
       MCP_COMPOUND_DB_USER: ${MCP_COMPOUND_DB_USER:-mcp_compound}
       MCP_COMPOUND_DB_PASSWORD: ${MCP_COMPOUND_DB_PASSWORD:-mcp_compound}
+      MCP_PROPERTIES_DB_USER: ${MCP_PROPERTIES_DB_USER:-mcp_properties}
+      MCP_PROPERTIES_DB_PASSWORD: ${MCP_PROPERTIES_DB_PASSWORD:-mcp_properties}
       MCP_KNOWLEDGE_DB_USER: ${MCP_KNOWLEDGE_DB_USER:-mcp_knowledge}
       MCP_KNOWLEDGE_DB_PASSWORD: ${MCP_KNOWLEDGE_DB_PASSWORD:-mcp_knowledge}
       MCP_FORMULATION_DB_USER: ${MCP_FORMULATION_DB_USER:-mcp_formulation}
       MCP_FORMULATION_DB_PASSWORD: ${MCP_FORMULATION_DB_PASSWORD:-mcp_formulation}
       MCP_TEMPLATES_DB_USER: ${MCP_TEMPLATES_DB_USER:-mcp_templates}
       MCP_TEMPLATES_DB_PASSWORD: ${MCP_TEMPLATES_DB_PASSWORD:-mcp_templates}
+      MCP_MEMORY_DB_USER: ${MCP_MEMORY_DB_USER:-mcp_memory}
+      MCP_MEMORY_DB_PASSWORD: ${MCP_MEMORY_DB_PASSWORD:-mcp_memory}
     volumes:
       - pgdata:/var/lib/postgresql/data
       - pgbackrest-repo:/var/lib/pgbackrest
       - ./deploy/compose/initdb:/docker-entrypoint-initdb.d:ro
       - ./deploy/backup/pgbackrest.conf:/etc/pgbackrest/pgbackrest.conf:ro
     ports:
-      - "127.0.0.1:5432:5432"
+      - "127.0.0.1:${POSTGRES_HOST_PORT:-5432}:5432"
     logging: *default-logging
+    networks: [edge, internal]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
       interval: 5s
@@ -56,9 +65,12 @@ services:
     image: redis:7-alpine
     restart: unless-stopped
     command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
+    volumes:
+      - redisdata:/data
     ports:
-      - "127.0.0.1:6379:6379"
+      - "127.0.0.1:${REDIS_HOST_PORT:-6379}:6379"
     logging: *default-logging
+    networks: [edge, internal]
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -73,6 +85,7 @@ services:
     volumes:
       - miniodata:/data
     logging: *default-logging
+    networks: [edge, internal]
 
   minio:
     image: bitnamilegacy/minio:latest
@@ -86,11 +99,12 @@ services:
       MINIO_ROOT_USER: ${MINIO_ACCESS_KEY:-minioadmin}
       MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY:-minioadmin}
     ports:
-      - "127.0.0.1:9000:9000"
-      - "127.0.0.1:9001:9001"
+      - "127.0.0.1:${MINIO_HOST_PORT:-9000}:9000"
+      - "127.0.0.1:${MINIO_CONSOLE_HOST_PORT:-9001}:9001"
     volumes:
       - miniodata:/data
     logging: *default-logging
+    networks: [edge, internal]
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
       interval: 5s
@@ -110,11 +124,14 @@ services:
       - -c
       - |
         mc alias set local http://minio:9000 "$$MINIO_ACCESS_KEY" "$$MINIO_SECRET_KEY" &&
-        mc mb --ignore-existing local/artifacts &&
-        mc mb --ignore-existing local/corpus &&
-        mc version enable local/artifacts &&
-        mc version enable local/corpus
+        mc mb --ignore-existing local/${MINIO_ARTIFACTS_BUCKET:-artifacts} &&
+        mc mb --ignore-existing local/${MINIO_CORPUS_BUCKET:-corpus} &&
+        mc mb --ignore-existing local/${MINIO_RAW_ARCHIVE_BUCKET:-runtime-archive} &&
+        mc version enable local/${MINIO_ARTIFACTS_BUCKET:-artifacts} &&
+        mc version enable local/${MINIO_CORPUS_BUCKET:-corpus} &&
+        mc version enable local/${MINIO_RAW_ARCHIVE_BUCKET:-runtime-archive}
     logging: *default-logging
+    networks: [edge, internal]
 
   # 备份 profile：把 MinIO 的 artifacts / corpus 镜像到 BACKUP_DIR（默认 ./backups）。
   minio-mirror:
@@ -131,12 +148,14 @@ services:
       - -c
       - |
         mc alias set local http://minio:9000 "$$MINIO_ACCESS_KEY" "$$MINIO_SECRET_KEY" &&
-        mkdir -p /backup/minio/artifacts /backup/minio/corpus &&
+        mkdir -p /backup/minio/artifacts /backup/minio/corpus /backup/minio/runtime-archive &&
         mc mirror --overwrite local/artifacts /backup/minio/artifacts &&
-        mc mirror --overwrite local/corpus /backup/minio/corpus
+        mc mirror --overwrite local/corpus /backup/minio/corpus &&
+        mc mirror --overwrite local/runtime-archive /backup/minio/runtime-archive
     volumes:
       - ${BACKUP_DIR:-./backups}/minio:/backup/minio
     logging: *default-logging
+    networks: [edge, internal]
 
   minio-restore:
     profiles: ["backup"]
@@ -154,11 +173,72 @@ services:
         mc alias set local http://minio:9000 "$$MINIO_ACCESS_KEY" "$$MINIO_SECRET_KEY" &&
         mc mb --ignore-existing local/artifacts &&
         mc mb --ignore-existing local/corpus &&
+        mc mb --ignore-existing local/runtime-archive &&
         mc mirror --overwrite /backup/minio/artifacts local/artifacts &&
-        mc mirror --overwrite /backup/minio/corpus local/corpus
+        mc mirror --overwrite /backup/minio/corpus local/corpus &&
+        mc mirror --overwrite /backup/minio/runtime-archive local/runtime-archive
     volumes:
       - ${BACKUP_DIR:-./backups}/minio:/backup/minio
     logging: *default-logging
+    networks: [edge, internal]
+
+  operations:
+    profiles: ["operations"]
+    build:
+      context: .
+      dockerfile: deploy/operations/Dockerfile
+    image: sextans-operations:${SEXTANS_VERSION:-0.1.0}
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/sextans
+      MINIO_ENDPOINT: ${MINIO_ENDPOINT:-minio:9000}
+      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-minioadmin}
+      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-minioadmin}
+      MINIO_RAW_ARCHIVE_BUCKET: ${MINIO_RAW_ARCHIVE_BUCKET:-runtime-archive}
+      MINIO_SECURE: ${MINIO_SECURE:-false}
+      ARCHIVE_WARNING_BYTES: ${ARCHIVE_WARNING_BYTES:-1073741824}
+      ARCHIVE_FAIL_CLOSED_BYTES: ${ARCHIVE_FAIL_CLOSED_BYTES:-2147483648}
+      ARCHIVE_EXPECTED_TOTAL_BYTES: ${ARCHIVE_EXPECTED_TOTAL_BYTES:-0}
+      ARCHIVE_OLDEST_PENDING_SECONDS: ${ARCHIVE_OLDEST_PENDING_SECONDS:-300}
+      INBOX_BACKLOG_MAX: ${INBOX_BACKLOG_MAX:-100}
+      OUTBOX_BACKLOG_MAX: ${OUTBOX_BACKLOG_MAX:-100}
+      PROJECTION_LAG_MAX: ${PROJECTION_LAG_MAX:-10}
+      PYTHONPATH: /opt/sextans-offline
+    volumes:
+      - ./deploy/operations/preflight.py:/workspace/preflight.py:ro
+      - ./deploy/operations:/workspace/operations:ro
+      - ./deploy/offline:/opt/sextans-offline/offline:ro
+    entrypoint: ["python", "/workspace/preflight.py"]
+    logging: *default-logging
+    networks: [internal]
+
+  operations-exporter:
+    build:
+      context: .
+      dockerfile: deploy/operations/Dockerfile
+    image: sextans-operations:${SEXTANS_VERSION:-0.1.0}
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/sextans
+      MINIO_ENDPOINT: ${MINIO_ENDPOINT:-minio:9000}
+      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-minioadmin}
+      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-minioadmin}
+      MINIO_RAW_ARCHIVE_BUCKET: ${MINIO_RAW_ARCHIVE_BUCKET:-runtime-archive}
+      ARCHIVE_WARNING_BYTES: ${ARCHIVE_WARNING_BYTES:-1073741824}
+      ARCHIVE_FAIL_CLOSED_BYTES: ${ARCHIVE_FAIL_CLOSED_BYTES:-2147483648}
+      ARCHIVE_EXPECTED_TOTAL_BYTES: ${ARCHIVE_EXPECTED_TOTAL_BYTES:-0}
+      PYTHONPATH: /opt/sextans-offline
+    volumes:
+      - ./deploy/operations/preflight.py:/workspace/preflight.py:ro
+      - ./deploy/operations:/workspace/operations:ro
+      - ./deploy/offline:/opt/sextans-offline/offline:ro
+    entrypoint: ["python", "/workspace/preflight.py", "--serve"]
+    logging: *default-logging
+    networks: [edge, internal]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8013/healthz')"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
 
   # 可选 vLLM profile：docker compose --profile vllm up，并将 LLM_PROVIDER 设为 openai_compatible。
   # 离线部署时把模型权重放到 VLLM_MODEL_DIR（默认 ./models）并设置 VLLM_MODEL_PATH / VLLM_EMBEDDING_MODEL_PATH。
@@ -180,8 +260,9 @@ services:
     volumes:
       - ${VLLM_MODEL_DIR:-./models}:/models:ro
     ports:
-      - "127.0.0.1:8100:8000"
+      - "127.0.0.1:${VLLM_HOST_PORT:-8100}:8000"
     logging: *default-logging
+    networks: [edge]
     healthcheck:
       test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
       interval: 10s
@@ -209,8 +290,9 @@ services:
     volumes:
       - ${VLLM_MODEL_DIR:-./models}:/models:ro
     ports:
-      - "127.0.0.1:8101:8000"
+      - "127.0.0.1:${VLLM_EMBEDDING_HOST_PORT:-8101}:8000"
     logging: *default-logging
+    networks: [edge]
     healthcheck:
       test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
       interval: 10s
@@ -229,10 +311,16 @@ services:
       SEXTANS_VERSION: ${SEXTANS_VERSION:-0.1.0}
       DATABASE_URL: postgresql://${AGENT_RUNTIME_DB_USER:-agent_runtime}:${AGENT_RUNTIME_DB_PASSWORD:-agent_runtime}@postgres:5432/sextans
       REDIS_URL: redis://redis:6379/0
+      CONTROL_PLANE_URL: http://control-plane:8000
       EVENT_STREAM_MAXLEN: ${EVENT_STREAM_MAXLEN:-1000}
       EVENT_STREAM_TTL_SECONDS: ${EVENT_STREAM_TTL_SECONDS:-3600}
       CONTEXT_MAX_TOKENS: ${CONTEXT_MAX_TOKENS:-32000}
       TOOL_OUTPUT_MAX_CHARS: ${TOOL_OUTPUT_MAX_CHARS:-12000}
+      MINIO_ENDPOINT: ${MINIO_ENDPOINT:-minio:9000}
+      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-minioadmin}
+      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-minioadmin}
+      MINIO_RAW_ARCHIVE_BUCKET: ${MINIO_RAW_ARCHIVE_BUCKET:-runtime-archive}
+      MINIO_SECURE: ${MINIO_SECURE:-false}
       INTERNAL_JWT_SECRET: ${INTERNAL_JWT_SECRET:-dev-internal-jwt-secret}
       ALLOW_DEV_DEFAULTS: ${ALLOW_DEV_DEFAULTS:-true}
       FAKE_LLM_DELAY_SECONDS: ${FAKE_LLM_DELAY_SECONDS:-0.02}
@@ -258,10 +346,14 @@ services:
       MCP_FORMULATION_SCOPE: ${MCP_FORMULATION_SCOPE:-mcp:formulation}
       MCP_TEMPLATES_URL: ${MCP_TEMPLATES_URL:-http://experiment-templates:8006/mcp}
       MCP_TEMPLATES_SCOPE: ${MCP_TEMPLATES_SCOPE:-mcp:templates}
+      MCP_COLLABORATION_URL: ${MCP_COLLABORATION_URL:-http://collaboration:8008/mcp}
+      MCP_COLLABORATION_SCOPE: ${MCP_COLLABORATION_SCOPE:-mcp:collaboration}
       MCP_PROPERTIES_URL: ${MCP_PROPERTIES_URL:-http://molecule-properties:8003/mcp}
       MCP_PROPERTIES_SCOPE: ${MCP_PROPERTIES_SCOPE:-mcp:properties}
       MCP_PROPERTIES_TIMEOUT_SECONDS: ${MCP_PROPERTIES_TIMEOUT_SECONDS:-30}
       SKILLS_DIR: ${SKILLS_DIR:-}
+      MCP_MEMORY_URL: ${MCP_MEMORY_URL:-http://memory:8007/mcp}
+      MCP_MEMORY_SCOPE: ${MCP_MEMORY_SCOPE:-mcp:memory}
       MCP_TIMEOUT_SECONDS: ${MCP_TIMEOUT_SECONDS:-10}
       MCP_MAX_RETRIES: ${MCP_MAX_RETRIES:-2}
       HANDOFF_CONSUMER_ENABLED: ${HANDOFF_CONSUMER_ENABLED:-true}
@@ -274,6 +366,8 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
       compound-library:
         condition: service_healthy
       molecule-properties:
@@ -284,6 +378,8 @@ services:
         condition: service_healthy
       experiment-templates:
         condition: service_healthy
+      memory:
+        condition: service_healthy
       vllm:
         condition: service_healthy
         required: false
@@ -291,8 +387,9 @@ services:
         condition: service_healthy
         required: false
     logging: *default-logging
+    networks: [edge, internal]
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8001/healthz')"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8001/readyz')"]
       interval: 5s
       timeout: 3s
       retries: 20
@@ -316,6 +413,7 @@ services:
       postgres:
         condition: service_healthy
     logging: *default-logging
+    networks: [edge]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8002/healthz')"]
       interval: 5s
@@ -332,10 +430,15 @@ services:
       SERVICE_NAME: molecule-properties
       SEXTANS_VERSION: ${SEXTANS_VERSION:-0.1.0}
       INTERNAL_JWT_SECRET: ${INTERNAL_JWT_SECRET:-dev-internal-jwt-secret}
+      DATABASE_URL: postgresql://${MCP_PROPERTIES_DB_USER:-mcp_properties}:${MCP_PROPERTIES_DB_PASSWORD:-mcp_properties}@postgres:5432/sextans
       ALLOW_DEV_DEFAULTS: ${ALLOW_DEV_DEFAULTS:-true}
       MCP_PROPERTIES_SCOPE: ${MCP_PROPERTIES_SCOPE:-mcp:properties}
       PORT: "8003"
+    depends_on:
+      postgres:
+        condition: service_healthy
     logging: *default-logging
+    networks: [edge]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8003/healthz')"]
       interval: 5s
@@ -362,6 +465,7 @@ services:
       postgres:
         condition: service_healthy
     logging: *default-logging
+    networks: [edge]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8005/healthz')"]
       interval: 5s
@@ -388,8 +492,59 @@ services:
       postgres:
         condition: service_healthy
     logging: *default-logging
+    networks: [edge]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8006/healthz')"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  memory:
+    build:
+      context: .
+      dockerfile: services/mcp/memory/Dockerfile
+    image: sextans-memory:${SEXTANS_VERSION:-0.1.0}
+    restart: unless-stopped
+    environment:
+      SERVICE_NAME: memory
+      SEXTANS_VERSION: ${SEXTANS_VERSION:-0.1.0}
+      DATABASE_URL: postgresql://${MCP_MEMORY_DB_USER:-mcp_memory}:${MCP_MEMORY_DB_PASSWORD:-mcp_memory}@postgres:5432/sextans
+      INTERNAL_JWT_SECRET: ${INTERNAL_JWT_SECRET:-dev-internal-jwt-secret}
+      ALLOW_DEV_DEFAULTS: ${ALLOW_DEV_DEFAULTS:-true}
+      MCP_MEMORY_SCOPE: ${MCP_MEMORY_SCOPE:-mcp:memory}
+      PORT: "8007"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    logging: *default-logging
+    networks: [edge, internal]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8007/readyz')"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  collaboration:
+    build:
+      context: .
+      dockerfile: services/mcp/collaboration/Dockerfile
+    image: sextans-collaboration:${SEXTANS_VERSION:-0.1.0}
+    restart: unless-stopped
+    environment:
+      SERVICE_NAME: collaboration
+      SEXTANS_VERSION: ${SEXTANS_VERSION:-0.1.0}
+      INTERNAL_JWT_SECRET: ${INTERNAL_JWT_SECRET:-dev-internal-jwt-secret}
+      ALLOW_DEV_DEFAULTS: ${ALLOW_DEV_DEFAULTS:-true}
+      CONTROL_PLANE_URL: http://control-plane:8000
+      MCP_COLLABORATION_SCOPE: ${MCP_COLLABORATION_SCOPE:-mcp:collaboration}
+      PORT: "8008"
+    depends_on:
+      control-plane:
+        condition: service_healthy
+    logging: *default-logging
+    networks: [edge, internal]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8008/readyz')"]
       interval: 5s
       timeout: 3s
       retries: 20
@@ -436,6 +591,7 @@ services:
         condition: service_healthy
         required: false
     logging: *default-logging
+    networks: [edge]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8004/healthz')"]
       interval: 5s
@@ -486,6 +642,7 @@ services:
         condition: service_healthy
         required: false
     logging: *default-logging
+    networks: [edge]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8010/healthz')"]
       interval: 5s
@@ -537,6 +694,7 @@ services:
       MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-minioadmin}
       MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-minioadmin}
       MINIO_ARTIFACTS_BUCKET: ${MINIO_ARTIFACTS_BUCKET:-artifacts}
+      MINIO_RAW_ARCHIVE_BUCKET: ${MINIO_RAW_ARCHIVE_BUCKET:-runtime-archive}
       MINIO_SECURE: ${MINIO_SECURE:-false}
       AUDIT_RETENTION_DAYS: ${AUDIT_RETENTION_DAYS:-180}
       CELERY_BROKER_URL: ${CELERY_BROKER_URL:-redis://redis:6379/0}
@@ -550,8 +708,9 @@ services:
       agent-runtime:
         condition: service_healthy
     ports:
-      - "127.0.0.1:8000:8000"
+      - "127.0.0.1:${CONTROL_PLANE_HOST_PORT:-8000}:8000"
     logging: *default-logging
+    networks: [edge, internal]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')"]
       interval: 5s
@@ -578,6 +737,8 @@ services:
       REDIS_URL: redis://redis:6379/0
       CELERY_BROKER_URL: ${CELERY_BROKER_URL:-redis://redis:6379/0}
       CELERY_RESULT_BACKEND: ${CELERY_RESULT_BACKEND:-redis://redis:6379/0}
+      AGENT_RUNTIME_URL: http://agent-runtime:8001
+      DB_CONN_MAX_AGE: "0"
       INTERNAL_JWT_SECRET: ${INTERNAL_JWT_SECRET:-dev-internal-jwt-secret}
       HANDOFF_STREAM: ${HANDOFF_STREAM:-handoff:events}
       AUDIT_RETENTION_DAYS: ${AUDIT_RETENTION_DAYS:-180}
@@ -589,10 +750,49 @@ services:
       control-plane:
         condition: service_healthy
     logging: *default-logging
+    networks: [edge, internal]
     healthcheck:
       test: ["CMD-SHELL", "celery -A config inspect ping -t 5 || exit 1"]
       interval: 15s
       timeout: 10s
+      retries: 10
+
+  control-plane-celery-beat:
+    build:
+      context: .
+      dockerfile: services/control-plane/Dockerfile
+    image: sextans-control-plane:${SEXTANS_VERSION:-0.1.0}
+    restart: unless-stopped
+    entrypoint: ["celery", "-A", "config", "beat", "-l", "info", "--pidfile=", "--schedule=/tmp/celerybeat-schedule"]
+    environment:
+      SERVICE_NAME: control-plane-celery-beat
+      SEXTANS_VERSION: ${SEXTANS_VERSION:-0.1.0}
+      DJANGO_DEBUG: ${DJANGO_DEBUG:-true}
+      DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:-dev-insecure-secret-key}
+      POSTGRES_DB: sextans
+      POSTGRES_USER: ${CONTROL_PLANE_DB_USER:-control_plane}
+      POSTGRES_PASSWORD: ${CONTROL_PLANE_DB_PASSWORD:-control_plane}
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      REDIS_URL: redis://redis:6379/0
+      CELERY_BROKER_URL: ${CELERY_BROKER_URL:-redis://redis:6379/0}
+      CELERY_RESULT_BACKEND: ${CELERY_RESULT_BACKEND:-redis://redis:6379/0}
+      DB_CONN_MAX_AGE: "0"
+      INTERNAL_JWT_SECRET: ${INTERNAL_JWT_SECRET:-dev-internal-jwt-secret}
+      AUDIT_RETENTION_DAYS: ${AUDIT_RETENTION_DAYS:-180}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      control-plane:
+        condition: service_healthy
+    logging: *default-logging
+    networks: [edge, internal]
+    healthcheck:
+      test: ["CMD-SHELL", "test \"$$(find /tmp -maxdepth 1 -name 'celerybeat-schedule*' -mmin -1 -print -quit 2>/dev/null)\" || exit 1"]
+      interval: 15s
+      timeout: 5s
       retries: 10
 
   control-plane-consumer:
@@ -618,12 +818,14 @@ services:
       EVENT_CLAIM_IDLE_MS: ${EVENT_CLAIM_IDLE_MS:-60000}
       EVENT_MAX_DELIVERIES: ${EVENT_MAX_DELIVERIES:-5}
       EVENT_DEAD_LETTER_STREAM: ${EVENT_DEAD_LETTER_STREAM:-events:dead-letter}
+      DB_CONN_MAX_AGE: "0"
     depends_on:
       control-plane:
         condition: service_healthy
       redis:
         condition: service_healthy
     logging: *default-logging
+    networks: [edge, internal]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8012/healthz')"]
       interval: 5s
@@ -651,12 +853,14 @@ services:
       REDIS_URL: redis://redis:6379/0
       INTERNAL_JWT_SECRET: ${INTERNAL_JWT_SECRET:-dev-internal-jwt-secret}
       HANDOFF_STREAM: ${HANDOFF_STREAM:-handoff:events}
+      DB_CONN_MAX_AGE: "0"
     depends_on:
       control-plane:
         condition: service_healthy
       redis:
         condition: service_healthy
     logging: *default-logging
+    networks: [edge, internal]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8011/healthz')"]
       interval: 5s
@@ -673,8 +877,9 @@ services:
       control-plane:
         condition: service_healthy
     ports:
-      - "127.0.0.1:8080:80"
+      - "127.0.0.1:${WEB_HOST_PORT:-8080}:80"
     logging: *default-logging
+    networks: [edge]
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/"]
       interval: 5s
@@ -695,7 +900,7 @@ services:
       - ./deploy/monitoring/alerts.yml:/etc/prometheus/alerts.yml:ro
       - promdata:/prometheus
     ports:
-      - "127.0.0.1:9090:9090"
+      - "127.0.0.1:${PROMETHEUS_HOST_PORT:-9090}:9090"
     depends_on:
       control-plane:
         condition: service_healthy
@@ -715,9 +920,12 @@ services:
         condition: service_healthy
       control-plane-consumer:
         condition: service_healthy
+      control-plane-celery-beat:
+        condition: service_healthy
       control-plane-outbox-relay:
         condition: service_healthy
     logging: *default-logging
+    networks: [edge]
     healthcheck:
       test: ["CMD", "wget", "--spider", "-q", "http://localhost:9090/-/healthy"]
       interval: 10s
@@ -737,11 +945,12 @@ services:
       - ./deploy/monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
       - grafanadata:/var/lib/grafana
     ports:
-      - "127.0.0.1:3000:3000"
+      - "127.0.0.1:${GRAFANA_HOST_PORT:-3000}:3000"
     depends_on:
       prometheus:
         condition: service_healthy
     logging: *default-logging
+    networks: [edge]
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:3000/api/health || exit 1"]
       interval: 10s
@@ -753,9 +962,13 @@ networks:
     ipam:
       config:
         - subnet: ${COMPOSE_SUBNET:-172.28.0.0/24}
+  internal:
+    internal: true
+  edge:
 
 volumes:
   pgdata:
+  redisdata:
   miniodata:
   pgbackrest-repo:
   promdata:

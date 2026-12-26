@@ -1,6 +1,17 @@
 from django.urls import path
 
 from adapter.web import views
+from adapter.web.collaboration import (
+    InternalTeammateCollectionView,
+    InternalTeammateDetailView,
+    InternalTeamMessageCollectionView,
+    InternalTeamTaskCollectionView,
+    InternalTeamTaskDetailView,
+    UserTeamAdjustmentView,
+    UserTeamBoardView,
+    UserTeammateCancelView,
+    UserTeammateCollectionView,
+)
 
 urlpatterns = [
     path("healthz", views.HealthzView.as_view()),
@@ -12,11 +23,70 @@ urlpatterns = [
     path("api/auth/logout", views.LogoutView.as_view()),
     path("api/auth/oidc/login", views.OidcLoginView.as_view()),
     path("api/auth/oidc/callback", views.OidcCallbackView.as_view()),
+    path(
+        "internal/research-tasks/<uuid:task_id>/events",
+        views.ResearchTaskEventView.as_view(),
+    ),
+    path(
+        "internal/research-tasks/<uuid:task_id>/teammates", InternalTeammateCollectionView.as_view()
+    ),
+    path(
+        "internal/research-tasks/<uuid:task_id>/teammates/<uuid:teammate_id>",
+        InternalTeammateDetailView.as_view(),
+    ),
+    path(
+        "internal/research-tasks/<uuid:task_id>/team-messages",
+        InternalTeamMessageCollectionView.as_view(),
+    ),
+    path(
+        "internal/research-tasks/<uuid:task_id>/team-tasks",
+        InternalTeamTaskCollectionView.as_view(),
+    ),
+    path(
+        "internal/research-tasks/<uuid:task_id>/team-tasks/<uuid:team_task_id>",
+        InternalTeamTaskDetailView.as_view(),
+    ),
     path("api/sessions", views.SessionListCreateView.as_view()),
     path("api/sessions/lineage", views.SessionLineageView.as_view()),
     path("api/sessions/<uuid:session_id>", views.SessionDetailView.as_view()),
     path("api/sessions/<uuid:session_id>/archive", views.SessionArchiveView.as_view()),
+    path(
+        "api/sessions/<uuid:session_id>/confirmations",
+        views.SessionPendingConfirmationsView.as_view(),
+    ),
+    path("api/sessions/<uuid:session_id>/hot-note", views.SessionHotNoteView.as_view()),
+    path(
+        "api/sessions/<uuid:session_id>/hot-note/history",
+        views.SessionHotNoteHistoryView.as_view(),
+    ),
+    path(
+        "api/sessions/<uuid:session_id>/memory-indexes", views.SessionMemoryIndexListView.as_view()
+    ),
+    path(
+        "internal/research-tasks/<uuid:session_id>/raw-records/<uuid:record_id>",
+        views.InternalRawArchiveRecordView.as_view(),
+    ),
+    path("api/sessions/<uuid:session_id>/raw-records", views.SessionRawArchiveListView.as_view()),
+    path(
+        "api/sessions/<uuid:session_id>/raw-records/reconciliation",
+        views.SessionRawArchiveReconciliationView.as_view(),
+    ),
+    path(
+        "api/sessions/<uuid:session_id>/raw-records/<uuid:record_id>",
+        views.SessionRawArchiveDetailView.as_view(),
+    ),
+    path(
+        "api/sessions/<uuid:session_id>/raw-records/<uuid:record_id>/raw",
+        views.SessionRawArchiveBytesView.as_view(),
+    ),
     path("api/sessions/<uuid:session_id>/messages", views.MessageListCreateView.as_view()),
+    path("api/sessions/<uuid:session_id>/team-board", UserTeamBoardView.as_view()),
+    path("api/sessions/<uuid:session_id>/team-adjustments", UserTeamAdjustmentView.as_view()),
+    path("api/sessions/<uuid:session_id>/teammates", UserTeammateCollectionView.as_view()),
+    path(
+        "api/sessions/<uuid:session_id>/teammates/<uuid:teammate_id>/cancel",
+        UserTeammateCancelView.as_view(),
+    ),
     path(
         "api/sessions/<uuid:session_id>/review-mode",
         views.SessionReviewModeView.as_view(),

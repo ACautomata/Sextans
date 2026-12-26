@@ -1,0 +1,263 @@
+{
+  "$defs": {
+    "DeclarativeMemoryEvent": {
+      "properties": {
+        "actor_id": {
+          "format": "uuid",
+          "title": "Actor Id",
+          "type": "string"
+        },
+        "actor_kind": {
+          "default": "main_assistant",
+          "enum": [
+            "main_assistant",
+            "teammate"
+          ],
+          "title": "Actor Kind",
+          "type": "string"
+        },
+        "content_sha256": {
+          "title": "Content Sha256",
+          "type": "string"
+        },
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "data": {
+          "additionalProperties": true,
+          "title": "Data",
+          "type": "object"
+        },
+        "event_id": {
+          "format": "uuid",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "memory_actor_id": {
+          "default": "main",
+          "title": "Memory Actor Id",
+          "type": "string"
+        },
+        "revision_id": {
+          "format": "uuid",
+          "title": "Revision Id",
+          "type": "string"
+        },
+        "session_id": {
+          "format": "uuid",
+          "title": "Session Id",
+          "type": "string"
+        },
+        "type": {
+          "enum": [
+            "memory.hot_note.updated",
+            "memory.index.created",
+            "memory.index.revised"
+          ],
+          "title": "Type",
+          "type": "string"
+        },
+        "version": {
+          "title": "Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "type",
+        "event_id",
+        "session_id",
+        "version",
+        "revision_id",
+        "content_sha256",
+        "actor_id",
+        "created_at"
+      ],
+      "title": "DeclarativeMemoryEvent",
+      "type": "object"
+    },
+    "MemoryIndexReference": {
+      "additionalProperties": false,
+      "description": "Immutable pointer to a raw record; no payload or prompt copy is stored.",
+      "properties": {
+        "kind": {
+          "maxLength": 100,
+          "minLength": 1,
+          "title": "Kind",
+          "type": "string"
+        },
+        "record_id": {
+          "format": "uuid",
+          "title": "Record Id",
+          "type": "string"
+        },
+        "role": {
+          "maxLength": 100,
+          "minLength": 1,
+          "title": "Role",
+          "type": "string"
+        },
+        "sequence": {
+          "minimum": 1,
+          "title": "Sequence",
+          "type": "integer"
+        },
+        "sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Sha256",
+          "type": "string"
+        }
+      },
+      "required": [
+        "record_id",
+        "kind",
+        "sequence",
+        "sha256",
+        "role"
+      ],
+      "title": "MemoryIndexReference",
+      "type": "object"
+    },
+    "MemoryIndexRevision": {
+      "properties": {
+        "actor_id": {
+          "title": "Actor Id",
+          "type": "string"
+        },
+        "actor_kind": {
+          "default": "main_assistant",
+          "enum": [
+            "main_assistant",
+            "teammate"
+          ],
+          "title": "Actor Kind",
+          "type": "string"
+        },
+        "actor_role": {
+          "default": "member",
+          "title": "Actor Role",
+          "type": "string"
+        },
+        "content_sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Content Sha256",
+          "type": "string"
+        },
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "idempotency_key": {
+          "title": "Idempotency Key",
+          "type": "string"
+        },
+        "index_id": {
+          "format": "uuid",
+          "title": "Index Id",
+          "type": "string"
+        },
+        "provenance": {
+          "const": "agent_summary",
+          "default": "agent_summary",
+          "title": "Provenance",
+          "type": "string"
+        },
+        "reason": {
+          "title": "Reason",
+          "type": "string"
+        },
+        "record_refs": {
+          "items": {
+            "$ref": "#/$defs/MemoryIndexReference"
+          },
+          "title": "Record Refs",
+          "type": "array"
+        },
+        "schema_version": {
+          "default": "1",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "session_id": {
+          "format": "uuid",
+          "title": "Session Id",
+          "type": "string"
+        },
+        "summary": {
+          "title": "Summary",
+          "type": "string"
+        },
+        "tags": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Tags",
+          "type": "array"
+        },
+        "tenant_id": {
+          "format": "uuid",
+          "title": "Tenant Id",
+          "type": "string"
+        },
+        "user_id": {
+          "format": "uuid",
+          "title": "User Id",
+          "type": "string"
+        },
+        "version": {
+          "minimum": 1,
+          "title": "Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "index_id",
+        "tenant_id",
+        "session_id",
+        "version",
+        "idempotency_key",
+        "reason",
+        "summary",
+        "tags",
+        "record_refs",
+        "content_sha256",
+        "user_id",
+        "actor_id",
+        "created_at"
+      ],
+      "title": "MemoryIndexRevision",
+      "type": "object"
+    }
+  },
+  "properties": {
+    "events": {
+      "items": {
+        "$ref": "#/$defs/DeclarativeMemoryEvent"
+      },
+      "title": "Events",
+      "type": "array"
+    },
+    "index": {
+      "$ref": "#/$defs/MemoryIndexRevision"
+    },
+    "ok": {
+      "const": true,
+      "default": true,
+      "title": "Ok",
+      "type": "boolean"
+    },
+    "schema_version": {
+      "default": "1",
+      "title": "Schema Version",
+      "type": "string"
+    }
+  },
+  "required": [
+    "index",
+    "events"
+  ],
+  "title": "MemoryIndexOutput",
+  "type": "object"
+}

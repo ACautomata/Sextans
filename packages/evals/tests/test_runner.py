@@ -58,7 +58,9 @@ async def test_runner_executes_molecule_case_with_tools_artifact_citations_and_h
     assert [call.tool_name for call in trace.tool_calls] == [
         call.tool for call in case.expected_tool_calls
     ]
-    assert trace.artifact_ids, "rank_candidates should publish a molecule_candidates artifact"
+    assert trace.artifact_ids, (
+        "publish_ranked_candidates should publish a molecule_candidates artifact"
+    )
     assert "10.1000/sextans.2023.001" in trace.available_identifiers
     assert trace.handoff is not None
     assert trace.handoff["to_stage"] == "formulation"

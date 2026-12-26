@@ -1,6 +1,8 @@
 import { useState } from "react";
 import type { Artifact } from "@sextans/api-client";
 import { artifactKindLabel, artifactStatusLabel, propertyLabel } from "../domain";
+import { ArtifactRevision } from "./ArtifactRevision";
+import { ArtifactValidationReport } from "./ArtifactValidationReport";
 import { useArtifactEdit, type ArtifactDecideHandler } from "./useArtifactEdit";
 
 export interface CandidateEntry {
@@ -52,7 +54,8 @@ export function MoleculeCandidatesCard({
   const { editing, saving, editError, beginEditing, cancelEditing, submitEdit } =
     useArtifactEdit(onDecide);
   const [drafts, setDrafts] = useState<CandidateDraft[]>([]);
-  const pending = artifact.status === "pending_review" && !readOnly;
+  const confirmable = artifact.validation_state !== "failed" && artifact.validation_state !== "indeterminate";
+  const pending = artifact.status === "pending_review" && !readOnly && confirmable;
 
   function startEditing() {
     beginEditing(() => {
@@ -88,6 +91,7 @@ export function MoleculeCandidatesCard({
   return (
     <article className="msg msg-artifact">
       <div className={`artifact-card status-${artifact.status}`}>
+        <ArtifactRevision artifact={artifact} />
         <header className="artifact-head">
           <div>
             <div className="artifact-kicker">产物 · {artifactKindLabel(artifact.artifact_type)}</div>
@@ -95,6 +99,7 @@ export function MoleculeCandidatesCard({
           </div>
           <span className="artifact-status">{artifactStatusLabel(artifact.status)}</span>
         </header>
+        <ArtifactValidationReport artifact={artifact} />
         <div className="artifact-body">
           {artifact.summary && <p className="artifact-summary">{artifact.summary}</p>}
           {candidates.length === 0 ? (
@@ -199,7 +204,7 @@ export function MoleculeCandidatesCard({
           <div className="artifact-note">来自上级会话 · 只读</div>
         )}
         {!readOnly && artifact.status === "approved" && (
-          <div className="artifact-note">已确认 · 可作为交接的引用产物</div>
+          <div className="artifact-note">已确认 · 可作为计划与后续产物的依据</div>
         )}
         {artifact.status === "rejected" && (
           <div className="artifact-note danger">已拒绝 · 不会进入下游</div>

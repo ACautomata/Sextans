@@ -205,7 +205,10 @@ async def test_escalate_interrupts_then_confirm_resumes_and_executes() -> None:
     assert interrupt["reviews"][0]["input"] == {"query": "成膜添加剂", "top_k": 5}
     assert events.of_type(SSEEventType.SESSION_STATUS)[-1]["status"] == "interrupted"
     assert events.of_type(SSEEventType.MESSAGE_COMPLETED) == []
-    assert events.of_type(SSEEventType.RUN_COMPLETED) == []
+    terminal = events.of_type(SSEEventType.RUN_COMPLETED)
+    assert len(terminal) == 1
+    assert terminal[0]["run_id"] == "run-3"
+    assert terminal[0]["status"] == "waiting"
 
     resume = make_resume(request, interrupt["interrupt_id"])
     run_id = await orchestrator.resume(resume, "run-4")
@@ -461,3 +464,362 @@ async def test_concurrent_resume_with_different_keys_executes_once() -> None:
     assert calls == [{"query": "成膜添加剂", "top_k": 5}]
     assert len(events.of_type(SSEEventType.INTERRUPT_RESOLVED)) == 1
     assert len(events.of_type(SSEEventType.MESSAGE_COMPLETED)) == 1
+
+
+async def test_interrupt_identity_binds_actor_run_and_review_batch() -> None:
+    classifier = ScriptedReviewClassifier(
+        {"search_compounds": ClassifierVerdict(ReviewDecision.ESCALATE, "需您确认")}
+    )
+    graph, events, orchestrator = build(
+        tool_call_model(), {"search_compounds": lambda args: {"ok": True}}, classifier=classifier
+    )
+    worker_a = uuid4()
+    worker_b = uuid4()
+    request = make_request().model_copy(
+        update={
+            "session_kind": "research_task",
+            "actor_kind": "teammate",
+            "actor_id": f"teammate:{worker_a}",
+            "execution_id": f"teammate:{worker_a}",
+        }
+    )
+    await orchestrator.run(request, "run-worker-a")
+    first = events.of_type(SSEEventType.INTERRUPT_REQUESTED)[0]
+
+    resumed = make_resume(request, first["interrupt_id"]).model_copy(
+        update={
+            "run_id": "run-worker-a",
+            "execution_id": f"teammate:{worker_a}",
+            "actor_kind": "teammate",
+            "actor_id": f"teammate:{worker_a}",
+        }
+    )
+    await orchestrator.resume(resumed, "run-worker-a-resume")
+    request_with_same_call = make_request().model_copy(
+        update={
+            "session_id": request.session_id,
+            "session_kind": "research_task",
+            "actor_kind": "teammate",
+            "actor_id": f"teammate:{worker_b}",
+            "execution_id": f"teammate:{worker_b}",
+        }
+    )
+    await orchestrator.run(request_with_same_call, "run-worker-b")
+    second = events.of_type(SSEEventType.INTERRUPT_REQUESTED)[-1]
+
+    assert first["actor_kind"] == "teammate"
+    assert first["actor_id"] == f"teammate:{worker_a}"
+    assert second["actor_id"] == f"teammate:{worker_b}"
+    assert first["interrupt_id"] != second["interrupt_id"]
+    snapshot = await graph.aget_state({"configurable": {"thread_id": f"teammate:{worker_a}"}})
+    assert not snapshot.interrupts
+
+
+async def test_batch_edit_requires_an_explicit_mapping_for_every_escalated_call() -> None:
+    calls: list[dict] = []
+
+    def search(args: dict) -> dict:
+        calls.append(args)
+        return {"ok": True}
+
+    classifier = ScriptedReviewClassifier(
+        {"search_compounds": ClassifierVerdict(ReviewDecision.ESCALATE, "需您确认")}
+    )
+    model = ScriptedToolModel(
+        turns=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "search_compounds",
+                        "args": {"query": "甲", "top_k": 5},
+                        "id": "call-a",
+                    },
+                    {
+                        "name": "search_compounds",
+                        "args": {"query": "乙", "top_k": 5},
+                        "id": "call-b",
+                    },
+                ],
+            ),
+            AIMessage(content="逐项结果已保留"),
+        ]
+    )
+    graph, events, orchestrator = build(model, {"search_compounds": search}, classifier=classifier)
+    request = make_request()
+    await orchestrator.run(request, "run-batch")
+    interrupt_id = events.of_type(SSEEventType.INTERRUPT_REQUESTED)[0]["interrupt_id"]
+    resume = make_resume(request, interrupt_id, action=InterruptAction.EDIT)
+    resume.response.edits = {"call-a": {"query": "仅修改甲", "top_k": 2}}
+
+    await orchestrator.resume(resume, "run-batch-edited")
+
+    assert calls == [{"query": "仅修改甲", "top_k": 2}]
+    resolved = events.of_type(SSEEventType.INTERRUPT_RESOLVED)[0]["decisions"]
+    by_call = {item["tool_call_id"]: item for item in resolved}
+    assert by_call["call-a"]["decision"] == "allow"
+    assert by_call["call-b"]["decision"] == "deny"
+    assert by_call["call-b"]["input"] == {"query": "乙", "top_k": 5}
+
+
+async def test_teammate_gate_is_visible_before_waiting_completion() -> None:
+    classifier = ScriptedReviewClassifier(
+        {"search_compounds": ClassifierVerdict(ReviewDecision.ESCALATE, "需您确认")}
+    )
+    _graph, events, orchestrator = build(
+        tool_call_model(),
+        {"search_compounds": lambda _args: {"ok": True}},
+        classifier=classifier,
+    )
+    request = make_request().model_copy(
+        update={
+            "execution_id": f"teammate:{uuid4()}",
+            "actor_kind": "teammate",
+            "actor_id": f"teammate:{uuid4()}",
+            "allowed_tools": ["search_compounds"],
+        }
+    )
+    await orchestrator.run(request, "teammate-run")
+    kinds = [kind for _sid, kind, _data in events.events]
+    assert kinds.index(SSEEventType.INTERRUPT_REQUESTED) < kinds.index(SSEEventType.RUN_COMPLETED)
+
+
+async def test_cancelled_actor_cannot_start_or_resume() -> None:
+    from runtime_app.runs import RunRegistry
+
+    registry = RunRegistry(retain_cancellations=True)
+    _graph, _events, orchestrator = build(
+        tool_call_model(),
+        {"search_compounds": lambda _args: {"ok": True}},
+    )
+    request = make_request()
+    await registry.cancel(str(request.session_id))
+    assert (
+        await registry.start(
+            str(request.session_id),
+            "cancelled-run",
+            lambda: orchestrator.run(request, "cancelled-run"),
+        )
+        is None
+    )
+    with pytest.raises(InterruptNotPending):
+        await orchestrator.begin_resume(
+            make_resume(request, "cancelled-gate"),
+            "cancelled-resume",
+            actor_is_cancelled=registry.is_cancelled(str(request.session_id)),
+        )
+
+
+async def test_failed_cancellation_does_not_tombstone_a_teammate() -> None:
+    from runtime_app.runs import RunRegistry
+
+    registry = RunRegistry(retain_cancellations=True)
+    session_id = str(uuid4())
+    release = asyncio.Event()
+
+    async def active_run() -> None:
+        await release.wait()
+
+    task = await registry.start(session_id, "run-current", active_run)
+    assert task is not None
+    assert await registry.cancel(session_id, "run-stale") is False
+    assert registry.is_cancelled(session_id) is False
+    assert await registry.cancel(session_id, "run-current") is True
+    assert registry.is_cancelled(session_id) is True
+    release.set()
+    await registry.aclose()
+
+
+async def test_activated_skill_extends_main_delegation_scope_without_expanding_teammate() -> None:
+    contexts = []
+
+    class CreateTeammate:
+        async def invoke(self, _args, context):
+            contexts.append(context)
+            return {"ok": True}
+
+    model = ScriptedToolModel(
+        turns=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "activate_skill",
+                        "args": {"skill_id": "molecule_screening"},
+                        "id": "activate",
+                    }
+                ],
+            ),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "create_teammate",
+                        "args": {"name": "调查员", "task": "独立调查"},
+                        "id": "delegate",
+                    }
+                ],
+            ),
+            AIMessage(content="已委派"),
+        ]
+    )
+    _graph, events, orchestrator = build(model, {"create_teammate": CreateTeammate()})
+    await orchestrator.run(make_request(active_skills=[]), "main-activation")
+
+    assert "search_compounds" in contexts[0].allowed_tools
+
+    teammate_model = ScriptedToolModel(
+        turns=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "activate_skill",
+                        "args": {"skill_id": "molecule_screening"},
+                        "id": "activate-teammate",
+                    }
+                ],
+            ),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "create_teammate",
+                        "args": {"name": "调查员", "task": "独立调查"},
+                        "id": "delegate-teammate",
+                    }
+                ],
+            ),
+            AIMessage(content="已处理"),
+        ]
+    )
+    _graph, _events, orchestrator = build(teammate_model, {"create_teammate": CreateTeammate()})
+    teammate = make_request(active_skills=[]).model_copy(
+        update={
+            "actor_kind": "teammate",
+            "actor_id": f"teammate:{uuid4()}",
+            "execution_id": f"teammate:{uuid4()}",
+            "allowed_tools": ["create_teammate"],
+        }
+    )
+    await orchestrator.run(teammate, "teammate-activation")
+    assert contexts[-1].allowed_tools == ("create_teammate",)
+
+
+async def test_confirmation_gate_and_decisions_are_permanent_raw_archive_facts() -> None:
+    from runtime_app.archive import InMemoryArchiveRecorder
+
+    classifier = ScriptedReviewClassifier(
+        {"search_compounds": ClassifierVerdict(ReviewDecision.ESCALATE, "需人工确认")}
+    )
+    archive = InMemoryArchiveRecorder()
+    skills = SkillRegistry.default()
+    catalog = ToolCatalog.default()
+    events = FakeEventWriter()
+    graph = ReActGraph(
+        tool_call_model(),
+        tools={"search_compounds": lambda args: {"ok": True, "items": []}},
+        checkpointer=InMemorySaver(),
+        policy=ReviewPolicy(DeterministicReviewRules.default(skills, catalog), classifier),
+        skills=skills,
+        catalog=catalog,
+        events=events,
+        archive=archive,
+    ).compile()
+    orchestrator = RunOrchestrator(
+        graph, events, idempotency=InMemoryIdempotencyStore(), skills=skills, archive=archive
+    )
+    request = make_request()
+    await orchestrator.run(request, "run-archive-gate")
+    requested = events.of_type(SSEEventType.INTERRUPT_REQUESTED)[0]
+    resume = make_resume(request, requested["interrupt_id"], key="archive-confirmation-key")
+    from sextans_contracts import ResumeConfirmationData
+
+    resume = resume.model_copy(update={"run_id": "run-archive-resume"})
+    resume.confirmation = ResumeConfirmationData(
+        confirmation_id=request.user_id,
+        confirmation_version=1,
+        resolved_version=2,
+        decided_by=request.user_id,
+        original_run_id="run-archive-gate",
+        tool_call_ids=["call-1"],
+    )
+    await orchestrator.resume(resume, "run-archive-resume")
+
+    records = await archive.list_records(request.session_id)
+    by_kind = {kind: [item for item in records if item.kind == kind] for kind in (
+        "review.decided", "interrupt.requested", "interrupt.confirmed", "interrupt.resolved"
+    )}
+    assert by_kind["review.decided"][0].payload["decision"] == "escalate"
+    assert by_kind["interrupt.requested"][0].payload == requested
+    assert by_kind["interrupt.confirmed"][0].payload == {
+        "interrupt_id": requested["interrupt_id"],
+        "idempotency_key": "archive-confirmation-key",
+        "response": {"action": "confirm", "args": None, "edits": None},
+        "confirmation_id": str(request.user_id),
+        "confirmation_version": 1,
+        "resolved_version": 2,
+        "actor_kind": "main_assistant",
+        "actor_id": "main",
+        "execution_id": None,
+        "run_id": "run-archive-gate",
+        "resume_run_id": "run-archive-resume",
+        "decided_by": str(request.user_id),
+        "tool_call_ids": ["call-1"],
+    }
+    assert by_kind["interrupt.resolved"][0].payload["action"] == "confirm"
+    assert all(item.integrity == "complete" for records in by_kind.values() for item in records)
+    await orchestrator.resume(resume, "run-archive-replay")
+    replayed = await archive.list_records(request.session_id)
+    assert sum(item.kind == "interrupt.confirmed" for item in replayed) == 1
+
+
+async def test_confirmation_archive_failure_prevents_resume_tool_effects() -> None:
+    from runtime_app.archive import InMemoryArchiveRecorder
+    from runtime_app.archive.model import ArchiveUnavailable
+
+    class UnavailableArchive(InMemoryArchiveRecorder):
+        async def append(self, draft):
+            if draft.kind == "interrupt.confirmed":
+                raise ArchiveUnavailable("archive unavailable")
+            return await super().append(draft)
+
+    classifier = ScriptedReviewClassifier(
+        {"search_compounds": ClassifierVerdict(ReviewDecision.ESCALATE, "需人工确认")}
+    )
+    archive = UnavailableArchive()
+    skills = SkillRegistry.default()
+    catalog = ToolCatalog.default()
+    events = FakeEventWriter()
+    graph = ReActGraph(
+        tool_call_model(),
+        tools={"search_compounds": lambda args: {"ok": True, "items": []}},
+        checkpointer=InMemorySaver(),
+        policy=ReviewPolicy(DeterministicReviewRules.default(skills, catalog), classifier),
+        skills=skills,
+        catalog=catalog,
+        events=events,
+        archive=archive,
+    ).compile()
+    orchestrator = RunOrchestrator(
+        graph, events, idempotency=InMemoryIdempotencyStore(), skills=skills, archive=archive
+    )
+    request = make_request()
+    await orchestrator.run(request, "run-archive-gate")
+    requested = events.of_type(SSEEventType.INTERRUPT_REQUESTED)[0]
+    resume = make_resume(request, requested["interrupt_id"], key="failed-archive-key")
+    from sextans_contracts import ResumeConfirmationData
+
+    resume.confirmation = ResumeConfirmationData(
+        confirmation_id=request.user_id,
+        confirmation_version=1,
+        resolved_version=2,
+        decided_by=request.user_id,
+        original_run_id="run-archive-gate",
+        tool_call_ids=["call-1"],
+    )
+    with pytest.raises(ArchiveUnavailable):
+        await orchestrator.resume(resume, "run-archive-resume")
+    records = await archive.list_records(request.session_id)
+    assert not any(item.kind == "tool.call" for item in records)
+    assert not events.of_type(SSEEventType.INTERRUPT_RESOLVED)

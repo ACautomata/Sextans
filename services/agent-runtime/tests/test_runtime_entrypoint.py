@@ -70,3 +70,82 @@ async def test_lifespan_configures_logging_on_startup(monkeypatch) -> None:
         async with runtime.lifespan(runtime.app):
             pass
     assert configured == ["agent-runtime"]
+
+
+async def test_lifespan_closes_open_pools_when_later_startup_fails(monkeypatch) -> None:
+    import runtime_app.main as entry
+
+    closed: list[str] = []
+    pool_options: list[dict] = []
+
+    class RecordingPool(entry.AsyncConnectionPool):
+        def __init__(self, conninfo: str, **kwargs) -> None:
+            pool_options.append(kwargs)
+            self.kind = (
+                "archive"
+                if kwargs.get("kwargs", {}).get("row_factory") is None
+                else "checkpoint"
+            )
+
+        async def open(self) -> None:
+            return None
+
+        async def close(self) -> None:
+            closed.append(self.kind)
+
+    class FakeConnection:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def execute(self, *args):
+            return None
+
+    class FakeCheckpointer:
+        def __init__(self, pool) -> None:
+            pass
+
+        async def setup(self) -> None:
+            return None
+
+    class FakeStore:
+        def __init__(self, pool) -> None:
+            pass
+
+        async def setup(self) -> None:
+            return None
+
+    monkeypatch.setattr(entry, "AsyncConnectionPool", RecordingPool)
+    async def connect(*args, **kwargs):
+        return FakeConnection()
+
+    monkeypatch.setattr(entry.psycopg.AsyncConnection, "connect", connect)
+    monkeypatch.setattr(entry, "AsyncPostgresSaver", FakeCheckpointer)
+    monkeypatch.setattr(entry, "PostgresOperationStore", FakeStore)
+    monkeypatch.setattr(entry, "PostgresDeclarationReceiptStore", FakeStore)
+    monkeypatch.setattr(entry.MinioArchiveObjectStore, "__init__", lambda self, *args: None)
+    runtime = RuntimeApplication()
+    provider = type("Provider", (), {"validate_startup": lambda self: _noop()})()
+    monkeypatch.setattr(runtime, "_ensure_llm_provider", lambda: provider)
+
+    def fail_archive(*args, **kwargs):
+        raise RuntimeError("archive startup failed")
+
+    monkeypatch.setattr(entry, "PostgresArchiveRecorder", fail_archive)
+    monkeypatch.setattr(runtime, "aclose_llm", _noop)
+
+    with pytest.raises(RuntimeError, match="archive startup failed"):
+        async with runtime.lifespan(runtime.app):
+            pass
+
+    assert closed == ["archive", "checkpoint"]
+    assert len(pool_options) == 2
+    for options in pool_options:
+        assert options["check"] is entry.AsyncConnectionPool.check_connection
+        assert options["max_idle"] == 30
+
+
+async def _noop(*args, **kwargs) -> None:
+    return None

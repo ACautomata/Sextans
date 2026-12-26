@@ -30,6 +30,8 @@ from sextans_contracts import (
     RuntimeCancelRequest,
     RuntimeResumeRequest,
     RuntimeRunRequest,
+    TeammateCancelRequest,
+    TeammateRunRequest,
 )
 
 logger = logging.getLogger(__name__)
@@ -99,6 +101,9 @@ class HttpAgentRuntimeGateway:
             user_id=str(request.user_id),
             request_id=request.request_id,
             scope="runtime:run",
+            actor_kind=request.resume.actor_kind if request.resume else request.actor_kind,
+            actor_id=request.resume.actor_id if request.resume else request.actor_id,
+            session_id=str(request.session_id),
         )
         response = self._send(
             f"{self._base_url}/internal/sessions/{request.session_id}/runs",
@@ -113,6 +118,29 @@ class HttpAgentRuntimeGateway:
             logger.warning("agent runtime start_run returned an invalid response: %s", exc)
             raise RuntimeUnavailable(str(exc)) from exc
 
+    def start_teammate(self, request: TeammateRunRequest) -> str:
+        token = InternalToken.issue(
+            secret=self._secret,
+            tenant_id=str(request.tenant_id),
+            user_id=str(request.user_id),
+            request_id=request.request_id,
+            scope="runtime:teammate",
+            role=request.role,
+            actor_kind="teammate",
+            actor_id=request.actor_id,
+            allowed_tools=request.tools,
+            teammate_id=str(request.teammate_id),
+            session_id=str(request.research_task_id),
+        )
+        response = self._send(
+            f"{self._base_url}/internal/research-tasks/{request.research_task_id}/teammates/{request.teammate_id}/runs",
+            payload=request.model_dump(mode="json"),
+            headers={"Authorization": f"Bearer {token}", "X-Request-ID": request.request_id},
+            timeout=5.0,
+            errors=self.SESSION_ERRORS,
+        )
+        return RunAccepted.model_validate(response.json()).run_id
+
     def resume(self, request: RuntimeResumeRequest, idempotency_key: str) -> str:
         token = InternalToken.issue(
             secret=self._secret,
@@ -120,6 +148,9 @@ class HttpAgentRuntimeGateway:
             user_id=str(request.user_id),
             request_id=request.request_id,
             scope="runtime:resume",
+            actor_kind=request.actor_kind,
+            actor_id=request.actor_id,
+            session_id=str(request.session_id),
         )
         response = self._send(
             f"{self._base_url}/internal/sessions/{request.session_id}/resumes",
@@ -226,6 +257,27 @@ class HttpAgentRuntimeGateway:
         if isinstance(payload, dict) and isinstance(payload.get("detail"), str):
             return payload["detail"]
         return response.text
+
+    def cancel_teammate(self, request: TeammateCancelRequest) -> bool:
+        token = InternalToken.issue(
+            secret=self._secret,
+            tenant_id=str(request.tenant_id),
+            user_id=str(request.user_id),
+            request_id=request.request_id,
+            scope="runtime:teammate",
+            actor_kind="teammate",
+            actor_id=request.actor_id,
+            teammate_id=str(request.teammate_id),
+            session_id=str(request.research_task_id),
+        )
+        response = self._send(
+            f"{self._base_url}/internal/research-tasks/{request.research_task_id}/teammates/{request.teammate_id}/cancel",
+            payload=request.model_dump(mode="json"),
+            headers={"Authorization": f"Bearer {token}", "X-Request-ID": request.request_id},
+            timeout=5.0,
+            errors=self.SESSION_ERRORS,
+        )
+        return RunCancelled.model_validate(response.json()).cancelled
 
 
 atexit.register(HttpAgentRuntimeGateway.close_shared_client)

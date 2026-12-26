@@ -1,17 +1,21 @@
 import type {
   Artifact,
   ArtifactType,
+  HotNote,
   ContentBlock,
   InterruptAction,
   InterruptRequestedData,
   InterruptResolvedData,
+  MemoryIndexRevision,
   Message,
+  PendingConfirmation,
   PendingReviewItem,
   ReviewDecision,
   ReviewDecisionData,
   ReviewMode,
   RunState,
   SSEEvent,
+  TeamBoard,
   ToolCallCompletedData,
   ToolCallStartedData,
 } from "@sextans/api-client";
@@ -37,11 +41,66 @@ export interface PendingInterrupt {
   interruptId: string;
   runId: string;
   reviews: PendingReviewItem[];
+  actorKind: "main_assistant" | "teammate";
+  actorId: string;
+  version?: number;
+}
+
+export interface ConfirmationResolution {
+  args?: Record<string, unknown>;
+  edits?: Record<string, Record<string, unknown>>;
+  expectedVersion?: number;
 }
 
 export interface ResolvedInterrupt {
   interruptId: string;
   action: InterruptAction;
+}
+
+export interface MemorySuggestion {
+  id: string;
+  suggestionId: string;
+  state: "pending" | "accepted" | "ignored";
+  reason: string;
+  summary: string;
+  tags: string[];
+  operation: { tool_name: string; tool_call_id: string };
+  rawRecordRefs: string[];
+}
+
+export type ActivityKind =
+  | "team"
+  | "teammate"
+  | "waiting"
+  | "cancel"
+  | "memory"
+  | "failure"
+  | "tool"
+  | "review";
+
+export interface ActivityEntry {
+  id: string;
+  kind: ActivityKind;
+  actorKind: "main_assistant" | "teammate" | "user" | "system";
+  actorId: string;
+  title: string;
+  detail: string;
+  raw: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface RunActor {
+  actorKind: "main_assistant" | "teammate";
+  actorId: string;
+}
+
+export interface StreamCollaborationState {
+  activities: ActivityEntry[];
+  teammateStreaming: Record<string, string>;
+  runActors: Record<string, RunActor>;
+  lastEventCursor: string | null;
+  lastEventType: string | null;
+  streamingRunId: string | null;
 }
 
 export interface StreamState {
@@ -52,8 +111,15 @@ export interface StreamState {
   error: string | null;
   reviews: ReviewRecord[];
   pendingInterrupt: PendingInterrupt | null;
+  pendingInterrupts: PendingInterrupt[];
   lastResolvedInterrupt: ResolvedInterrupt | null;
   runState: RunState;
+  hotNote: HotNote | null;
+  memoryIndexes: MemoryIndexRevision[];
+  declarations: MemorySuggestion[];
+  waitingOperationIds: string[];
+  processedOperationIds?: string[];
+  collaboration: StreamCollaborationState;
 }
 
 export const emptyStreamState: StreamState = {
@@ -64,13 +130,151 @@ export const emptyStreamState: StreamState = {
   error: null,
   reviews: [],
   pendingInterrupt: null,
+  pendingInterrupts: [],
   lastResolvedInterrupt: null,
   runState: "idle",
+  hotNote: null,
+  memoryIndexes: [],
+  declarations: [],
+  waitingOperationIds: [],
+  collaboration: {
+    activities: [],
+    teammateStreaming: {},
+    runActors: {},
+    lastEventCursor: null,
+    lastEventType: null,
+    streamingRunId: null,
+  },
 };
+
+function parseCursor(value: string | null | undefined): [number, number] | null {
+  if (!value) return null;
+  const match = /^(\d+)(?:-(\d+))?$/.exec(value);
+  if (!match) return null;
+  return [Number(match[1]), Number(match[2] ?? 0)];
+}
+
+function compareCursor(left: [number, number], right: [number, number]): number {
+  if (left[0] !== right[0]) return left[0] < right[0] ? -1 : 1;
+  if (left[1] !== right[1]) return left[1] < right[1] ? -1 : 1;
+  return 0;
+}
+
+function cursorOf(event: SSEEvent): string | null {
+  if (event.cursor && parseCursor(event.cursor)) return event.cursor;
+  return parseCursor(event.id) ? event.id : null;
+}
+
+function withCursor(state: StreamState, event: SSEEvent, cursor: string | null): StreamState {
+  if (!cursor) return state;
+  if (
+    state.collaboration.lastEventCursor === cursor &&
+    state.collaboration.lastEventType === event.type
+  ) {
+    return state;
+  }
+  return {
+    ...state,
+    collaboration: {
+      ...state.collaboration,
+      lastEventCursor: cursor,
+      lastEventType: event.type,
+    },
+  };
+}
+
+function asText(value: unknown): string {
+  return typeof value === "string" ? value : "";
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function appendActivity(state: StreamState, entry: ActivityEntry): StreamState {
+  if (state.collaboration.activities.some((item) => item.id === entry.id)) return state;
+  return {
+    ...state,
+    collaboration: {
+      ...state.collaboration,
+      activities: [...state.collaboration.activities, entry],
+    },
+  };
+}
+
+function activityId(event: SSEEvent, suffix = ""): string {
+  const base = event.cursor ?? event.id;
+  return suffix ? `event:${base}:${event.type}:${suffix}` : `event:${base}:${event.type}`;
+}
+
+function activityEntry(
+  event: SSEEvent,
+  fields: Pick<ActivityEntry, "kind" | "actorKind" | "actorId" | "title" | "detail">,
+  suffix = "",
+): ActivityEntry {
+  return {
+    id: activityId(event, suffix),
+    ...fields,
+    raw: event.data,
+    createdAt: event.created_at,
+  };
+}
+
+function actorFor(
+  data: Record<string, unknown>,
+  collaboration: StreamCollaborationState,
+  runId: string | null,
+): RunActor {
+  const known = runId ? collaboration.runActors[runId] : undefined;
+  const explicitKind =
+    data.actor_kind === "teammate"
+      ? "teammate"
+      : data.actor_kind === "main_assistant"
+        ? "main_assistant"
+        : null;
+  const explicitId = asText(data.actor_id);
+  return {
+    actorKind: explicitKind ?? known?.actorKind ?? "main_assistant",
+    actorId: explicitId || known?.actorId || "main",
+  };
+}
+
+function withRunActor(
+  state: StreamState,
+  runId: string | null,
+  actor: RunActor,
+  explicit: boolean,
+): StreamState {
+  if (!runId || !explicit) return state;
+  const existing = state.collaboration.runActors[runId];
+  if (
+    existing &&
+    existing.actorKind === actor.actorKind &&
+    existing.actorId === actor.actorId
+  ) {
+    return state;
+  }
+  return {
+    ...state,
+    collaboration: {
+      ...state.collaboration,
+      runActors: { ...state.collaboration.runActors, [runId]: actor },
+    },
+  };
+}
+
+function hasExplicitActor(data: Record<string, unknown>): boolean {
+  return data.actor_kind === "teammate" || data.actor_kind === "main_assistant" || Boolean(data.actor_id);
+}
 
 function applySessionStatus(state: StreamState, data: Record<string, unknown>): StreamState {
   const status = data.status;
-  if (status === "idle" || status === "running" || status === "interrupted") {
+  if (
+    status === "idle" || status === "running" || status === "interrupted" ||
+    status === "waiting" || status === "cancelled" || status === "archive_failed"
+  ) {
     return { ...state, runState: status };
   }
   return state;
@@ -136,14 +340,35 @@ function applyToolCallCompleted(state: StreamState, data: ToolCallCompletedData)
 }
 
 function applyInterruptRequested(state: StreamState, data: InterruptRequestedData): StreamState {
+  const incoming: PendingInterrupt = {
+    interruptId: data.interrupt_id,
+    runId: data.run_id,
+    reviews: data.reviews ?? [],
+    actorKind: data.actor_kind ?? "main_assistant",
+    actorId: data.actor_id ?? "main",
+    version: typeof (data as unknown as { version?: unknown }).version === "number"
+      ? (data as unknown as { version: number }).version
+      : 1,
+  };
+  const existing = state.pendingInterrupts.find(
+    (item) => item.interruptId === incoming.interruptId,
+  );
+  const interrupt: PendingInterrupt = existing
+    ? {
+        ...incoming,
+        version: Math.max(existing.version ?? 1, incoming.version ?? 1),
+      }
+    : incoming;
+  const pendingInterrupts = existing
+    ? state.pendingInterrupts.map((item) =>
+        item.interruptId === interrupt.interruptId ? interrupt : item,
+      )
+    : [...state.pendingInterrupts, interrupt];
   return {
     ...state,
     runState: "interrupted",
-    pendingInterrupt: {
-      interruptId: data.interrupt_id,
-      runId: data.run_id,
-      reviews: data.reviews ?? [],
-    },
+    pendingInterrupt: pendingInterrupts[0] ?? null,
+    pendingInterrupts,
   };
 }
 
@@ -155,13 +380,15 @@ function applyInterruptResolved(state: StreamState, data: InterruptResolvedData)
       status: decision.decision === "deny" ? "error" : "reviewed",
     });
   }
-  const pendingInterrupt =
-    state.pendingInterrupt?.interruptId === data.interrupt_id ? null : state.pendingInterrupt;
+  const pendingInterrupts = state.pendingInterrupts.filter(
+    (item) => item.interruptId !== data.interrupt_id,
+  );
   return {
     ...state,
     reviews,
-    pendingInterrupt,
-    runState: "running",
+    pendingInterrupt: pendingInterrupts[0] ?? null,
+    pendingInterrupts,
+    runState: pendingInterrupts.length > 0 ? "interrupted" : "running",
     lastResolvedInterrupt: { interruptId: data.interrupt_id, action: data.action },
   };
 }
@@ -184,6 +411,10 @@ function applyArtifactCreated(state: StreamState, event: SSEEvent): StreamState 
       data.payload && typeof data.payload === "object"
         ? (data.payload as Record<string, unknown>)
         : {},
+    refs: Array.isArray(data.refs) ? data.refs.filter((ref): ref is string => typeof ref === "string") : [],
+    revision: typeof data.revision === "number" ? data.revision : 1,
+    supersedes_artifact_id:
+      typeof data.supersedes_artifact_id === "string" ? data.supersedes_artifact_id : null,
     status: "pending_review",
     created_at: event.created_at,
   };
@@ -211,19 +442,229 @@ function applySkillEvent(
   return { ...state, activeSkills: state.activeSkills.filter((item) => item !== skillId) };
 }
 
-export function applyStreamEvent(state: StreamState, event: SSEEvent): StreamState {
+function applyHotNoteUpdated(state: StreamState, event: SSEEvent): StreamState {
+  const raw = event.data.note;
+  if (!raw || typeof raw !== "object") return state;
+  const note = raw as HotNote["note"];
+  const version = typeof event.data.version === "number" ? event.data.version : note?.version;
+  if (!note || typeof version !== "number") return state;
+  if (state.hotNote && version < state.hotNote.version) return state;
+  const next: StreamState = {
+    ...state,
+    hotNote: {
+      schema_version: "1",
+      ok: true,
+      session_id: event.session_id,
+      version,
+      note: { ...note, provenance: "agent_summary" },
+    },
+  };
+  return appendActivity(
+    next,
+    activityEntry(event, {
+      kind: "memory",
+      actorKind: "main_assistant",
+      actorId: "main",
+      title: "热点笔记已更新",
+      detail: `版本 ${version} · 主助手摘要`,
+    }),
+  );
+}
+
+function applyMemoryIndexUpdated(state: StreamState, event: SSEEvent): StreamState {
+  const raw = event.data.index;
+  if (!raw || typeof raw !== "object") return state;
+  const index = raw as MemoryIndexRevision;
+  if (typeof index.index_id !== "string" || typeof index.version !== "number") return state;
+  if (index.session_id !== event.session_id || index.version < 1) return state;
+  const existing = state.memoryIndexes.find((item) => item.index_id === index.index_id);
+  if (existing && existing.version >= index.version) return state;
+  const next: StreamState = {
+    ...state,
+    memoryIndexes: existing
+      ? state.memoryIndexes.map((item) => item.index_id === index.index_id ? index : item)
+      : [...state.memoryIndexes, index],
+  };
+  return appendActivity(
+    next,
+    activityEntry(
+      event,
+      {
+        kind: "memory",
+        actorKind: "main_assistant",
+        actorId: "main",
+        title: event.type === "memory.index.created" ? "语义记忆索引已创建" : "语义记忆索引已更新",
+        detail: `${index.reason} · 版本 ${index.version} · SQL 索引只引用原始事实`,
+      },
+      index.index_id,
+    ),
+  );
+}
+
+function applyMemorySuggestion(state: StreamState, event: SSEEvent): StreamState {
+  const data = event.data;
+  if (typeof data.suggestion_id !== "string" || typeof data.event_id !== "string") return state;
+  if (state.declarations.some((item) => item.suggestionId === data.suggestion_id)) return state;
+  const operation = data.operation && typeof data.operation === "object"
+    ? data.operation as Record<string, unknown> : {};
+  const next: StreamState = { ...state, declarations: [...state.declarations, {
+    id: data.event_id, suggestionId: data.suggestion_id, state: "pending",
+    reason: typeof data.reason === "string" ? data.reason : "",
+    summary: typeof data.summary === "string" ? data.summary : "",
+    tags: Array.isArray(data.tags) ? data.tags.filter((item): item is string => typeof item === "string") : [],
+    operation: { tool_name: String(operation.tool_name ?? ""), tool_call_id: String(operation.tool_call_id ?? "") },
+    rawRecordRefs: Array.isArray(data.raw_record_refs) ? data.raw_record_refs.filter((item): item is string => typeof item === "string") : [],
+  }] };
+  return appendActivity(
+    next,
+    activityEntry(
+      event,
+      {
+        kind: "memory",
+        actorKind: "main_assistant",
+        actorId: "main",
+        title: "发现可保存的记忆依据",
+        detail: typeof data.reason === "string" ? data.reason : "等待决定是否保存",
+      },
+      data.event_id,
+    ),
+  );
+}
+
+function applyMemoryDecision(state: StreamState, event: SSEEvent): StreamState {
+  const data = event.data;
+  if (typeof data.suggestion_id !== "string") return state;
+  const decision = data.state === "accepted" ? "accepted" : data.state === "ignored" ? "ignored" : null;
+  if (!decision) return state;
+  const next: StreamState = { ...state, declarations: state.declarations.map((item) =>
+    item.suggestionId === data.suggestion_id ? { ...item, state: decision } : item,
+  ) };
+  return appendActivity(
+    next,
+    activityEntry(
+      event,
+      {
+        kind: "memory",
+        actorKind: "main_assistant",
+        actorId: "main",
+        title: decision === "accepted" ? "记忆建议已接受" : "记忆建议已忽略",
+        detail: typeof data.reason === "string" ? data.reason : `建议 ${data.suggestion_id}`,
+      },
+      data.suggestion_id,
+    ),
+  );
+}
+
+function teamBoardActivity(state: StreamState, event: SSEEvent): StreamState {
+  const message = asRecord(event.data.message);
+  if (message) {
+    const sender = asText(message.sender_actor_id) || "unknown";
+    const recipient = asText(message.recipient_actor_id) || "unknown";
+    const content = asText(message.content);
+    return appendActivity(
+      state,
+      activityEntry(event, {
+        kind: "teammate",
+        actorKind: sender.startsWith("teammate:") ? "teammate" : "main_assistant",
+        actorId: sender,
+        title: "团队定向消息",
+        detail: `${sender} → ${recipient}：${content}`,
+      }),
+    );
+  }
+  const task = asRecord(event.data.task);
+  if (task) {
+    const creator = asText(task.creator_actor_id) || "main";
+    const title = asText(task.title) || "未命名任务";
+    const status = asText(task.status) || "unknown";
+    const version = typeof task.version === "number" ? task.version : 1;
+    const assignee = asText(task.assignee_actor_id);
+    return appendActivity(
+      state,
+      activityEntry(event, {
+        kind: "team",
+        actorKind: creator.startsWith("teammate:") ? "teammate" : "main_assistant",
+        actorId: creator,
+        title: "团队任务更新",
+        detail: `${title} · ${status} · v${version}${assignee ? ` · 负责 ${assignee}` : ""}`,
+      }),
+    );
+  }
+  return appendActivity(
+    state,
+    activityEntry(event, {
+      kind: "team",
+      actorKind: "system",
+      actorId: "team",
+      title: "团队看板已更新",
+      detail: `序列 ${String(event.data.sequence ?? "")}`.trim(),
+    }),
+  );
+}
+
+function applyStreamEventInner(state: StreamState, event: SSEEvent): StreamState {
   switch (event.type) {
     case "message.delta": {
       const delta = typeof event.data.delta === "string" ? event.data.delta : "";
-      return { ...state, streamingText: (state.streamingText ?? "") + delta, error: null };
+      const runId = asText(event.data.run_id) || null;
+      const actor = actorFor(event.data, state.collaboration, runId);
+      if (actor.actorKind === "teammate") {
+        if (!delta) return state;
+        return {
+          ...state,
+          collaboration: {
+            ...state.collaboration,
+            teammateStreaming: {
+              ...state.collaboration.teammateStreaming,
+              [actor.actorId]: (state.collaboration.teammateStreaming[actor.actorId] ?? "") + delta,
+            },
+          },
+        };
+      }
+      return {
+        ...state,
+        streamingText: (state.streamingText ?? "") + delta,
+        error: null,
+        collaboration: {
+          ...state.collaboration,
+          streamingRunId: runId ?? state.collaboration.streamingRunId,
+        },
+      };
     }
     case "message.completed": {
+      const runId = asText(event.data.run_id) || null;
+      const actor = actorFor(event.data, state.collaboration, runId);
       const blocks = Array.isArray(event.data.content)
         ? (event.data.content as ContentBlock[])
         : [];
       const status = event.data.status === "cancelled" ? "cancelled" : "completed";
+      const text = blocks.map((block) => block?.text ?? "").join("");
+      if (actor.actorKind === "teammate") {
+        const teammateStreaming = { ...state.collaboration.teammateStreaming };
+        delete teammateStreaming[actor.actorId];
+        let next: StreamState = {
+          ...state,
+          collaboration: { ...state.collaboration, teammateStreaming },
+        };
+        next = appendActivity(
+          next,
+          activityEntry(event, {
+            kind: "teammate",
+            actorKind: "teammate",
+            actorId: actor.actorId,
+            title: status === "cancelled" ? "协作者回复已取消" : "协作者回复",
+            detail: text || "（无文本内容）",
+          }),
+        );
+        return next;
+      }
       if (state.messages.some((item) => item.event_id === event.id)) {
-        return { ...state, streamingText: null, error: null };
+        return {
+          ...state,
+          streamingText: null,
+          error: null,
+          collaboration: { ...state.collaboration, streamingRunId: null },
+        };
       }
       const last = state.messages[state.messages.length - 1];
       const message: Message = {
@@ -238,32 +679,293 @@ export function applyStreamEvent(state: StreamState, event: SSEEvent): StreamSta
         event_id: event.id,
         created_at: event.created_at,
       };
-      return {
+      let next: StreamState = {
         ...state,
         messages: [...state.messages, message],
         streamingText: null,
         error: null,
+        collaboration: { ...state.collaboration, streamingRunId: null },
       };
+      if (status === "cancelled") {
+        next = appendActivity(
+          next,
+          activityEntry(event, {
+            kind: "cancel",
+            actorKind: "system",
+            actorId: "system",
+            title: "回复已停止",
+            detail: "保留已输出的部分内容",
+          }),
+        );
+      }
+      return next;
     }
-    case "session.status":
-      return applySessionStatus(state, event.data);
-    case "run.completed":
-      return { ...state, runState: "idle" };
+    case "operation.started": {
+      const data = event.data;
+      const review = {
+        toolCallId: String(data.tool_call_id), toolName: String(data.tool_name),
+        mcpServer: "mcp", input: {}, decision: "allow" as const,
+        reason: "操作已提交，等待完成", rule: "async_operation", reviewMode: "auto" as const,
+        status: "running" as const, output: { operation_id: data.operation_id },
+      };
+      return { ...state, reviews: upsertReview(state.reviews, review) };
+    }
+    case "operation.waiting": {
+      const ids = Array.isArray(event.data.operation_ids)
+        ? event.data.operation_ids.filter((item): item is string => typeof item === "string")
+        : [];
+      const runId = asText(event.data.run_id) || null;
+      const actor = actorFor(event.data, state.collaboration, runId);
+      const next: StreamState = actor.actorKind === "teammate"
+        ? state
+        : { ...state, runState: "waiting", waitingOperationIds: ids };
+      return appendActivity(
+        next,
+        activityEntry(event, {
+          kind: "waiting",
+          actorKind: actor.actorKind,
+          actorId: actor.actorId,
+          title: "等待后台操作",
+          detail: ids.length > 0
+            ? `等待操作：${ids.map((id) => `#${id}`).join("、")}`
+            : "等待后台操作完成",
+        }),
+      );
+    }
+    case "operation.completed": {
+      const data = event.data;
+      const operationId = String(data.operation_id ?? "");
+      if (state.processedOperationIds?.includes(operationId)) return state;
+      const failed = data.status !== "completed";
+      const next = {
+        toolCallId: String(data.tool_call_id), toolName: String(data.tool_name),
+        mcpServer: "mcp", input: {}, decision: "allow" as const,
+        reason: failed ? "操作失败" : "操作已完成，正在恢复助手", rule: "async_operation",
+        reviewMode: "auto" as const, status: failed ? "error" as const : "success" as const,
+        output: data.output, error: data.error ?? undefined,
+      };
+      const waitingOperationIds = state.waitingOperationIds.filter((id) => id !== operationId);
+      const runState = state.pendingInterrupts.length > 0
+        ? "interrupted"
+        : waitingOperationIds.length > 0
+          ? "waiting"
+          : "running";
+      let updated: StreamState = {
+        ...state, reviews: upsertReview(state.reviews, next), waitingOperationIds,
+        processedOperationIds: [...(state.processedOperationIds ?? []), operationId],
+        runState,
+      };
+      if (failed) {
+        const errorRecord = asRecord(data.error);
+        const message = asText(errorRecord?.message) || "后台操作失败，未产生结果";
+        updated = appendActivity(
+          updated,
+          activityEntry(event, {
+            kind: "failure",
+            actorKind: "main_assistant",
+            actorId: "main",
+            title: "后台操作失败",
+            detail: message,
+          }),
+        );
+      } else {
+        updated = appendActivity(
+          updated,
+          activityEntry(event, {
+            kind: "tool",
+            actorKind: "main_assistant",
+            actorId: "main",
+            title: "后台操作完成",
+            detail: `操作 ${operationId} 已完成`,
+          }),
+        );
+      }
+      return updated;
+    }
+    case "session.status": {
+      const runId = asText(event.data.run_id) || null;
+      let next = state;
+      if (runId && hasExplicitActor(event.data)) {
+        next = withRunActor(
+          next,
+          runId,
+          actorFor(event.data, next.collaboration, runId),
+          true,
+        );
+      }
+      const actor = actorFor(event.data, next.collaboration, runId);
+      if (actor.actorKind === "teammate") {
+        const status = asText(event.data.status) || "unknown";
+        return appendActivity(
+          next,
+          activityEntry(event, {
+            kind: "teammate",
+            actorKind: "teammate",
+            actorId: actor.actorId,
+            title: "协作者状态更新",
+            detail: `${actor.actorId} · ${status}`,
+          }),
+        );
+      }
+      const applied = applySessionStatus(next, event.data);
+      if (event.data.status === "cancelled") {
+        return appendActivity(
+          applied,
+          activityEntry(event, {
+            kind: "cancel",
+            actorKind: "system",
+            actorId: "system",
+            title: "运行已取消",
+            detail: "当前运行已停止",
+          }),
+        );
+      }
+      return applied;
+    }
+    case "run.completed": {
+      const runId = asText(event.data.run_id) || null;
+      const actor = actorFor(event.data, state.collaboration, runId);
+      const explicit = hasExplicitActor(event.data);
+      let next = withRunActor(state, runId, actor, explicit);
+      const status = asText(event.data.status);
+      if (actor.actorKind === "teammate") {
+        const errorRecord = asRecord(event.data.error);
+        if (status === "failed" || status === "error" || errorRecord) {
+          return appendActivity(
+            next,
+            activityEntry(event, {
+              kind: "failure",
+              actorKind: "teammate",
+              actorId: actor.actorId,
+              title: "协作者运行失败",
+              detail: asText(errorRecord?.message) || asText(event.data.summary) || "协作者运行未完成",
+            }),
+          );
+        }
+        if (status === "cancelled") {
+          return appendActivity(
+            next,
+            activityEntry(event, {
+              kind: "cancel",
+              actorKind: "teammate",
+              actorId: actor.actorId,
+              title: "协作者运行已取消",
+              detail: asText(event.data.summary) || "协作者已停止",
+            }),
+          );
+        }
+        const summary = asText(event.data.summary);
+        return appendActivity(
+          next,
+          activityEntry(event, {
+            kind: "teammate",
+            actorKind: "teammate",
+            actorId: actor.actorId,
+            title: "协作者运行完成",
+            detail: summary || `${actor.actorId} 已完成本轮工作`,
+          }),
+        );
+      }
+      const runState = next.pendingInterrupts.length > 0
+        ? "interrupted"
+        : status === "waiting"
+          ? "waiting"
+          : status === "cancelled"
+            ? "cancelled"
+            : "idle";
+      next = { ...next, runState };
+      const errorRecord = asRecord(event.data.error);
+      if (status === "failed" || status === "error" || errorRecord) {
+        return appendActivity(
+          next,
+          activityEntry(event, {
+            kind: "failure",
+            actorKind: "main_assistant",
+            actorId: actor.actorId,
+            title: "运行失败",
+            detail: asText(errorRecord?.message) || asText(event.data.summary) || "运行未完成",
+          }),
+        );
+      }
+      if (status === "cancelled") {
+        return appendActivity(
+          next,
+          activityEntry(event, {
+            kind: "cancel",
+            actorKind: "system",
+            actorId: "system",
+            title: "运行已取消",
+            detail: asText(event.data.summary) || "当前运行已停止",
+          }),
+        );
+      }
+      if (status === "waiting") {
+        return appendActivity(
+          next,
+          activityEntry(event, {
+            kind: "waiting",
+            actorKind: "main_assistant",
+            actorId: actor.actorId,
+            title: "等待后台操作",
+            detail: "运行进入等待状态",
+          }),
+        );
+      }
+      return next;
+    }
     case "review.decided":
       return applyReviewDecided(state, event.data as unknown as ReviewDecisionData);
     case "tool_call.started":
       return applyToolCallStarted(state, event.data as unknown as ToolCallStartedData);
     case "tool_call.completed":
       return applyToolCallCompleted(state, event.data as unknown as ToolCallCompletedData);
-    case "interrupt.requested":
-      return applyInterruptRequested(state, event.data as unknown as InterruptRequestedData);
-    case "interrupt.resolved":
-      return applyInterruptResolved(state, event.data as unknown as InterruptResolvedData);
+    case "interrupt.requested": {
+      const data = event.data as unknown as InterruptRequestedData;
+      const applied = applyInterruptRequested(state, data);
+      const actorKind = data.actor_kind ?? "main_assistant";
+      const actorId = data.actor_id ?? "main";
+      const tools = (data.reviews ?? []).map((review) => review.tool_name).filter(Boolean);
+      return appendActivity(
+        applied,
+        activityEntry(event, {
+          kind: "waiting",
+          actorKind,
+          actorId,
+          title: "等待人工确认",
+          detail: `${actorKind === "teammate" ? `协作者 ${actorId}` : "主助手"} · ${tools.join("、") || "需要确认后继续"}`,
+        }),
+      );
+    }
+    case "interrupt.resolved": {
+      const data = event.data as unknown as InterruptResolvedData;
+      const applied = applyInterruptResolved(state, data);
+      return appendActivity(
+        applied,
+        activityEntry(event, {
+          kind: "review",
+          actorKind: "user",
+          actorId: "user",
+          title: "人工确认已处理",
+          detail: `处理方式：${data.action}`,
+        }),
+      );
+    }
+    case "memory.hot_note.updated":
+      return applyHotNoteUpdated(state, event);
+    case "memory.index.suggested":
+      return applyMemorySuggestion(state, event);
+    case "memory.index.decided":
+      return applyMemoryDecision(state, event);
+    case "memory.index.created":
+    case "memory.index.revised":
+      return applyMemoryIndexUpdated(state, event);
     case "artifact.created":
       return applyArtifactCreated(state, event);
     case "skill.activated":
     case "skill.deactivated":
       return applySkillEvent(state, event.type, event.data);
+    case "team.board.updated":
+      return teamBoardActivity(state, event);
     case "error": {
       const message =
         event.data.code === "RATE_LIMITED"
@@ -271,13 +973,146 @@ export function applyStreamEvent(state: StreamState, event: SSEEvent): StreamSta
           : typeof event.data.message === "string"
             ? event.data.message
             : "回复生成失败，请重试";
-      return { ...state, streamingText: null, error: message, runState: "idle" };
+      const runId = asText(event.data.run_id) || null;
+      const actor = actorFor(event.data, state.collaboration, runId);
+      if (actor.actorKind === "teammate") {
+        const teammateStreaming = { ...state.collaboration.teammateStreaming };
+        delete teammateStreaming[actor.actorId];
+        return appendActivity(
+          { ...state, collaboration: { ...state.collaboration, teammateStreaming } },
+          activityEntry(event, {
+            kind: "failure",
+            actorKind: "teammate",
+            actorId: actor.actorId,
+            title: "协作者运行失败",
+            detail: message,
+          }),
+        );
+      }
+      return appendActivity(
+        {
+          ...state,
+          streamingText: null,
+          error: message,
+          runState: "idle",
+          collaboration: { ...state.collaboration, streamingRunId: null },
+        },
+        activityEntry(event, {
+          kind: "failure",
+          actorKind: "main_assistant",
+          actorId: actor.actorId,
+          title: "回复生成失败",
+          detail: `错误：${message}`,
+        }),
+      );
     }
     default:
       return state;
   }
 }
 
+export function applyStreamEvent(state: StreamState, event: SSEEvent): StreamState {
+  const cursor = cursorOf(event);
+  const parsed = parseCursor(cursor);
+  const lastParsed = parseCursor(state.collaboration.lastEventCursor);
+  if (parsed && lastParsed) {
+    const order = compareCursor(parsed, lastParsed);
+    if (order < 0) return state;
+    if (order === 0 && state.collaboration.lastEventType === event.type) return state;
+  }
+  const next = applyStreamEventInner(state, event);
+  return withCursor(next, event, cursor);
+}
+
+export function seedTeamBoardActivities(state: StreamState, board: TeamBoard): StreamState {
+  let next = state;
+  for (const task of board.tasks) {
+    const creator = task.creator_actor_id || "main";
+    next = appendActivity(next, {
+      id: `loaded:task:${task.id}:v${task.version}`,
+      kind: "team",
+      actorKind: creator.startsWith("teammate:") ? "teammate" : "main_assistant",
+      actorId: creator,
+      title: "团队任务更新",
+      detail: `${task.title} · ${task.status} · v${task.version}${task.assignee_actor_id ? ` · 负责 ${task.assignee_actor_id}` : ""}`,
+      raw: { task } as Record<string, unknown>,
+      createdAt: task.updated_at,
+    });
+  }
+  for (const message of board.messages) {
+    const sender = message.sender_actor_id || "unknown";
+    next = appendActivity(next, {
+      id: `loaded:message:${message.id}`,
+      kind: "teammate",
+      actorKind: sender.startsWith("teammate:") ? "teammate" : "main_assistant",
+      actorId: sender,
+      title: "团队定向消息",
+      detail: `${sender} → ${message.recipient_actor_id || "unknown"}：${message.content}`,
+      raw: { message } as Record<string, unknown>,
+      createdAt: message.created_at,
+    });
+  }
+  return next;
+}
+
+export function recordLocalActivity(
+  state: StreamState,
+  activity: Omit<ActivityEntry, "id" | "createdAt">,
+): StreamState {
+  const id = typeof crypto !== "undefined" && "randomUUID" in crypto
+    ? `local:${crypto.randomUUID()}`
+    : `local:${Date.now()}:${Math.random().toString(16).slice(2)}`;
+  return appendActivity(state, {
+    ...activity,
+    id,
+    createdAt: new Date().toISOString(),
+  });
+}
+
+export function mergePendingConfirmations(
+  state: StreamState,
+  confirmations: PendingConfirmation[],
+): StreamState {
+  const pendingInterrupts = confirmations.map((confirmation) => {
+    const existing = state.pendingInterrupts.find(
+      (item) => item.interruptId === confirmation.interrupt_id,
+    );
+    if (existing && (existing.version ?? 1) > confirmation.version) return existing;
+    return {
+      interruptId: confirmation.interrupt_id,
+      runId: confirmation.run_id,
+      reviews: confirmation.reviews ?? [],
+      actorKind: confirmation.actor_kind,
+      actorId: confirmation.actor_id,
+      version: confirmation.version,
+    };
+  });
+  const runState = pendingInterrupts.length > 0
+    ? "interrupted"
+    : state.runState === "interrupted"
+      ? "idle"
+      : state.runState;
+  return {
+    ...state,
+    pendingInterrupt: pendingInterrupts[0] ?? null,
+    pendingInterrupts,
+    runState,
+  };
+}
+
 export function messageText(message: Message): string {
   return message.content.map((block) => block.text).join("");
+}
+
+export function applyTeamBoardEvent<T extends { id: string; version: number }>(
+  tasks: T[],
+  event: { data?: Record<string, unknown> },
+): T[] {
+  const task = event.data?.task as T | undefined;
+  if (!task?.id || typeof task.version !== "number") return tasks;
+  const existing = tasks.find((item) => item.id === task.id);
+  if (existing && existing.version > task.version) return tasks;
+  return existing
+    ? tasks.map((item) => (item.id === task.id ? task : item))
+    : [...tasks, task];
 }

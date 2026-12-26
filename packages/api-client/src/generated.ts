@@ -45,6 +45,9 @@ export interface paths {
   "/api/sessions/{session_id}/artifacts/{artifact_id}/export/{export_format}": {
     get: operations["api_sessions_artifacts_export_retrieve"];
   };
+  "/api/sessions/{session_id}/confirmations": {
+    get: operations["api_sessions_confirmations_retrieve"];
+  };
   "/api/sessions/{session_id}/events": {
     get: operations["api_sessions_events_retrieve"];
   };
@@ -63,12 +66,33 @@ export interface paths {
   "/api/sessions/{session_id}/handoffs/{handoff_id}/confirm": {
     post: operations["api_sessions_handoffs_confirm_create"];
   };
+  "/api/sessions/{session_id}/hot-note": {
+    get: operations["api_sessions_hot_note_retrieve"];
+  };
+  "/api/sessions/{session_id}/hot-note/history": {
+    get: operations["api_sessions_hot_note_history_retrieve"];
+  };
   "/api/sessions/{session_id}/interrupts/{interrupt_id}/resume": {
     post: operations["api_sessions_interrupts_resume_create"];
+  };
+  "/api/sessions/{session_id}/memory-indexes": {
+    get: operations["api_sessions_memory_indexes_retrieve"];
   };
   "/api/sessions/{session_id}/messages": {
     get: operations["api_sessions_messages_retrieve"];
     post: operations["api_sessions_messages_create"];
+  };
+  "/api/sessions/{session_id}/raw-records": {
+    get: operations["api_sessions_raw_records_retrieve"];
+  };
+  "/api/sessions/{session_id}/raw-records/reconciliation": {
+    get: operations["api_sessions_raw_records_reconciliation_retrieve"];
+  };
+  "/api/sessions/{session_id}/raw-records/{record_id}": {
+    get: operations["api_sessions_raw_records_retrieve_2"];
+  };
+  "/api/sessions/{session_id}/raw-records/{record_id}/raw": {
+    get: operations["api_sessions_raw_records_raw_retrieve"];
   };
   "/api/sessions/{session_id}/referenced-artifacts/{artifact_id}": {
     get: operations["api_sessions_referenced_artifacts_retrieve"];
@@ -79,8 +103,45 @@ export interface paths {
   "/api/sessions/{session_id}/stop": {
     post: operations["api_sessions_stop_create"];
   };
+  "/api/sessions/{session_id}/team-adjustments": {
+    post: operations["api_sessions_team_adjustments_create"];
+  };
+  "/api/sessions/{session_id}/team-board": {
+    get: operations["api_sessions_team_board_retrieve"];
+  };
+  "/api/sessions/{session_id}/teammates": {
+    get: operations["api_sessions_teammates_retrieve"];
+  };
+  "/api/sessions/{session_id}/teammates/{teammate_id}/cancel": {
+    post: operations["api_sessions_teammates_cancel_create"];
+  };
   "/healthz": {
     get: operations["healthz_retrieve"];
+  };
+  "/internal/research-tasks/{session_id}/raw-records/{record_id}": {
+    get: operations["internal_research_tasks_raw_records_retrieve"];
+  };
+  "/internal/research-tasks/{task_id}/events": {
+    post: operations["internal_research_tasks_events_create"];
+  };
+  "/internal/research-tasks/{task_id}/team-messages": {
+    get: operations["internal_research_tasks_team_messages_retrieve"];
+    post: operations["internal_research_tasks_team_messages_create"];
+  };
+  "/internal/research-tasks/{task_id}/team-tasks": {
+    get: operations["internal_research_tasks_team_tasks_retrieve"];
+    post: operations["internal_research_tasks_team_tasks_create"];
+  };
+  "/internal/research-tasks/{task_id}/team-tasks/{team_task_id}": {
+    get: operations["internal_research_tasks_team_tasks_retrieve_2"];
+    patch: operations["internal_research_tasks_team_tasks_partial_update"];
+  };
+  "/internal/research-tasks/{task_id}/teammates": {
+    get: operations["internal_research_tasks_teammates_retrieve"];
+    post: operations["internal_research_tasks_teammates_create"];
+  };
+  "/internal/research-tasks/{task_id}/teammates/{teammate_id}": {
+    get: operations["internal_research_tasks_teammates_retrieve_2"];
   };
   "/metrics": {
     get: operations["metrics_retrieve"];
@@ -93,18 +154,25 @@ export interface paths {
 export interface components {
   schemas: {
     "ActionEnum": "confirm" | "edit" | "reject";
+    "ActorKindEnum": "main_assistant" | "teammate";
+    "ArchiveEnum": "complete" | "incomplete" | "not_declared";
     "Artifact": {
       artifact_type: components["schemas"]["ArtifactTypeEnum"];
       created_at: string;
       id: string;
       object_key: string | null;
       payload: Record<string, unknown>;
+      refs: string[];
+      revision: number;
       session_id: string;
       status: components["schemas"]["ArtifactStatusEnum"];
       summary: string;
+      supersedes_artifact_id: string | null;
       tenant_id: string;
       title: string;
       updated_at: string | null;
+      validation_report: Record<string, unknown> | null;
+      validation_state: components["schemas"]["ValidationStateEnum"];
     };
     "ArtifactEnvelope": {
       artifact: components["schemas"]["Artifact"];
@@ -216,20 +284,62 @@ export interface components {
       checks: Record<string, string>;
       status: string;
     };
+    "HistoryCompleteness5ceEnum": "complete" | "not_declared";
+    "HistoryCompleteness9fcEnum": "complete" | "limited";
+    "HotNoteContent": {
+      goal: string;
+      hotspots: string[];
+      hypotheses: string[];
+      retrieval_manual: string;
+      source_refs: string[];
+      unresolved_questions: string[];
+    };
+    "HotNoteEnvelope": {
+      note: components["schemas"]["HotNoteRevision"] | null;
+      ok: boolean;
+      schema_version: string;
+      session_id: string;
+      version: number;
+    };
+    "HotNoteHistoryEnvelope": {
+      ok: boolean;
+      schema_version: string;
+      session_id: string;
+      versions: components["schemas"]["HotNoteRevision"][];
+    };
+    "HotNoteRevision": {
+      author_id: string;
+      content: components["schemas"]["HotNoteContent"];
+      content_sha256: string;
+      created_at: string;
+      previous_sha256: string | null;
+      provenance: components["schemas"]["ProvenanceEnum"];
+      revision_id: string;
+      schema_version: string;
+      session_id: string;
+      tenant_id: string;
+      version: number;
+    };
+    "IntegrityEnum": "complete" | "limited";
     "InterruptResumeRequest": {
       action: components["schemas"]["ActionEnum"];
       args?: Record<string, unknown> | null;
+      edits?: Record<string, Record<string, unknown>> | null;
+      expected_version?: number;
     };
+    "KindEnum": "research_task" | "legacy_stage";
     "LineageEnvelope": {
       roots: components["schemas"]["LineageNode"][];
     };
     "LineageNode": {
       children: Record<string, unknown>[];
       depth: number;
+      history_completeness: components["schemas"]["HistoryCompleteness5ceEnum"];
       id: string;
+      kind: components["schemas"]["KindEnum"];
       parent_session_id: string | null;
       read_only: boolean;
-      stage: components["schemas"]["ToStageEnum"];
+      stage: components["schemas"]["ToStageEnum"] | components["schemas"]["NullEnum"] | null;
       status: components["schemas"]["StatusBd8Enum"];
       tenant_id: string;
       title: string | null;
@@ -241,6 +351,37 @@ export interface components {
     "LoginRequest": {
       password: string;
       username: string;
+    };
+    "MemoryIndexListEnvelope": {
+      indexes: components["schemas"]["MemoryIndexRevision"][];
+      ok: boolean;
+      schema_version: string;
+    };
+    "MemoryIndexReference": {
+      kind: string;
+      record_id: string;
+      role: string;
+      sequence: number;
+      sha256: string;
+    };
+    "MemoryIndexRevision": {
+      actor_id: string;
+      actor_kind: string;
+      actor_role: string;
+      content_sha256: string;
+      created_at: string;
+      idempotency_key: string;
+      index_id: string;
+      provenance: string;
+      reason: string;
+      record_refs: components["schemas"]["MemoryIndexReference"][];
+      schema_version: string;
+      session_id: string;
+      summary: string;
+      tags: string[];
+      tenant_id: string;
+      user_id: string;
+      version: number;
     };
     "Message": {
       artifact_refs: string[];
@@ -264,6 +405,7 @@ export interface components {
       messages: components["schemas"]["Message"][];
     };
     "ModeEnum": "auto" | "manual";
+    "NullEnum": null;
     "OutcomeEnum": "success" | "denied" | "error";
     "PatchedArtifactDecisionRequest": {
       action?: components["schemas"]["ActionEnum"];
@@ -272,11 +414,87 @@ export interface components {
     "PatchedReviewModeRequest": {
       mode?: components["schemas"]["ModeEnum"];
     };
+    "PendingConfirmation": {
+      actor_id: string;
+      actor_kind: components["schemas"]["ActorKindEnum"];
+      confirmation_id: string;
+      interrupt_id: string;
+      reviews: Record<string, unknown>[];
+      run_id: string;
+      version: number;
+    };
+    "PendingConfirmationsEnvelope": {
+      confirmations: components["schemas"]["PendingConfirmation"][];
+    };
+    "ProvenanceEnum": "agent_summary";
+    "RawArchiveAnomaliesEnvelope": {
+      anomalies: components["schemas"]["RawArchiveAnomaly"][];
+    };
+    "RawArchiveAnomaly": {
+      detail: string;
+      kind: string;
+      object_key: string | null;
+      record_id: string | null;
+    };
+    "RawArchiveRecord": {
+      actor_id: string;
+      actor_kind: string;
+      causation_id: string | null;
+      correlation_id: string | null;
+      created_at: string;
+      history_completeness: components["schemas"]["HistoryCompleteness9fcEnum"];
+      id: string;
+      integrity: components["schemas"]["IntegrityEnum"];
+      integrity_verified: boolean;
+      kind: string;
+      payload: unknown | null;
+      payload_text: string;
+      references: string[];
+      role: string;
+      run_id: string;
+      sequence: number;
+      session_id: string;
+      sha256: string;
+      source: components["schemas"]["SourceEnum"];
+      tenant_id: string;
+      user_id: string;
+    };
+    "RawArchiveRecordEnvelope": {
+      record: components["schemas"]["RawArchiveRecord"];
+    };
+    "RawArchiveRecordsEnvelope": {
+      records: components["schemas"]["RawArchiveRecord"][];
+      status: components["schemas"]["RawArchiveStatus"];
+    };
+    "RawArchiveStatus": {
+      anomaly_count: number;
+      archive: components["schemas"]["ArchiveEnum"];
+      historical_limited?: boolean;
+      last_sequence: number | null;
+      limited_count?: number;
+      object_incomplete?: boolean;
+      pending_count?: number;
+      prompt_trimmed: boolean;
+      raw_missing: boolean;
+      record_count: number;
+    };
+    "ResearchTaskEventRequest": {
+      actor: Record<string, unknown>;
+      causal_id?: string | null;
+      correlation_id: string;
+      event_id: string;
+      occurred_at: string;
+      payload: Record<string, unknown>;
+      research_task_id: string;
+      schema_version: string;
+      sequence?: number;
+      type: string;
+    };
     "ReviewModeEnum": "auto" | "manual";
     "RunIdEnvelope": {
       run_id: string;
     };
-    "RunStateEnum": "idle" | "running" | "interrupted";
+    "RunStateEnum": "idle" | "running" | "interrupted" | "waiting" | "cancelled" | "archive_failed";
     "SendMessageRequest": {
       content: unknown;
     };
@@ -285,14 +503,16 @@ export interface components {
       created_at: string;
       depth: number;
       handoff_id: string | null;
+      history_completeness: components["schemas"]["HistoryCompleteness5ceEnum"];
       id: string;
+      kind: components["schemas"]["KindEnum"];
       last_event_id: string | null;
       last_message_at: string | null;
       parent_session_id: string | null;
       read_only: boolean;
       review_mode: components["schemas"]["ReviewModeEnum"];
       run_state: components["schemas"]["RunStateEnum"];
-      stage: components["schemas"]["ToStageEnum"];
+      stage: components["schemas"]["ToStageEnum"] | components["schemas"]["NullEnum"] | null;
       status: components["schemas"]["StatusBd8Enum"];
       tenant_id: string;
       title: string | null;
@@ -305,7 +525,72 @@ export interface components {
     "SessionsEnvelope": {
       sessions: components["schemas"]["Session"][];
     };
+    "SourceEnum": "raw_runtime" | "historical_checkpoint" | "historical_message";
     "StatusBd8Enum": "initializing" | "initializing_failed" | "active" | "archived";
+    "TeamAdjustmentRequest": {
+      content: string;
+      expected_task_version?: number | null;
+      idempotency_key: string;
+      task_id?: string | null;
+    };
+    "TeamBoardEnvelope": {
+      messages: components["schemas"]["TeamMessage"][];
+      tasks: components["schemas"]["TeamTask"][];
+    };
+    "TeamMessage": {
+      causal_id: string | null;
+      content: string;
+      correlation_id: string;
+      created_at: string;
+      id: string;
+      recipient_actor_id: string;
+      record_refs: string[];
+      research_task_id: string;
+      sender_actor_id: string;
+      task_id: string;
+    };
+    "TeamTask": {
+      assignee_actor_id: string;
+      blocked_reason: string | null;
+      created_at: string;
+      creator_actor_id: string;
+      dependencies: string[];
+      detail: string;
+      error: unknown | null;
+      id: string;
+      parent_task_id: string | null;
+      record_refs: string[];
+      research_task_id: string;
+      result: string | null;
+      status: components["schemas"]["TeamTaskStatusEnum"];
+      title: string;
+      updated_at: string;
+      version: number;
+    };
+    "TeamTaskStatusEnum": "pending" | "ready" | "executing" | "blocked" | "completed" | "failed" | "cancelled";
+    "Teammate": {
+      actor_id: string;
+      context_refs: string[];
+      created_at: string;
+      error: unknown | null;
+      id: string;
+      name: string;
+      raw_record_refs: string[];
+      research_task_id: string;
+      result: string | null;
+      run_id: string | null;
+      status: components["schemas"]["TeammateStatusEnum"];
+      task: string;
+      tools: string[];
+      updated_at: string;
+    };
+    "TeammateEnvelope": {
+      teammate: components["schemas"]["Teammate"];
+    };
+    "TeammateStatusEnum": "created" | "executing" | "waiting" | "completed" | "failed" | "cancelled";
+    "TeammatesEnvelope": {
+      teammates: components["schemas"]["Teammate"][];
+    };
     "ToStageEnum": "molecule" | "formulation" | "material";
     "User": {
       display_name: string | null;
@@ -315,6 +600,7 @@ export interface components {
       username: string;
     };
     "UserRoleEnum": "admin" | "member" | "viewer";
+    "ValidationStateEnum": "verified" | "failed" | "indeterminate" | "unverified";
   };
 }
 
@@ -466,6 +752,20 @@ export interface operations {
       };
     };
   };
+  "api_sessions_confirmations_retrieve": {
+    parameters: {
+      path: {
+        session_id: string;
+      };
+    };
+    responses: {
+      200: {
+        content: {
+          "application/json": components["schemas"]["PendingConfirmationsEnvelope"];
+        };
+      };
+    };
+  };
   "api_sessions_create": {
     requestBody?: {
       content: {
@@ -506,6 +806,9 @@ export interface operations {
     parameters: {
       path: {
         session_id: string;
+      };
+      query: {
+        format?: "event-stream" | "json";
       };
     };
     responses: {
@@ -601,6 +904,34 @@ export interface operations {
       };
     };
   };
+  "api_sessions_hot_note_history_retrieve": {
+    parameters: {
+      path: {
+        session_id: string;
+      };
+    };
+    responses: {
+      200: {
+        content: {
+          "application/json": components["schemas"]["HotNoteHistoryEnvelope"];
+        };
+      };
+    };
+  };
+  "api_sessions_hot_note_retrieve": {
+    parameters: {
+      path: {
+        session_id: string;
+      };
+    };
+    responses: {
+      200: {
+        content: {
+          "application/json": components["schemas"]["HotNoteEnvelope"];
+        };
+      };
+    };
+  };
   "api_sessions_interrupts_resume_create": {
     parameters: {
       path: {
@@ -628,6 +959,20 @@ export interface operations {
       200: {
         content: {
           "application/json": components["schemas"]["LineageEnvelope"];
+        };
+      };
+    };
+  };
+  "api_sessions_memory_indexes_retrieve": {
+    parameters: {
+      path: {
+        session_id: string;
+      };
+    };
+    responses: {
+      200: {
+        content: {
+          "application/json": components["schemas"]["MemoryIndexListEnvelope"];
         };
       };
     };
@@ -663,6 +1008,64 @@ export interface operations {
       200: {
         content: {
           "application/json": components["schemas"]["MessagesEnvelope"];
+        };
+      };
+    };
+  };
+  "api_sessions_raw_records_raw_retrieve": {
+    parameters: {
+      path: {
+        record_id: string;
+        session_id: string;
+      };
+    };
+    responses: {
+      200: {
+        content: {
+          "application/json": string;
+        };
+      };
+    };
+  };
+  "api_sessions_raw_records_reconciliation_retrieve": {
+    parameters: {
+      path: {
+        session_id: string;
+      };
+    };
+    responses: {
+      200: {
+        content: {
+          "application/json": components["schemas"]["RawArchiveAnomaliesEnvelope"];
+        };
+      };
+    };
+  };
+  "api_sessions_raw_records_retrieve": {
+    parameters: {
+      path: {
+        session_id: string;
+      };
+    };
+    responses: {
+      200: {
+        content: {
+          "application/json": components["schemas"]["RawArchiveRecordsEnvelope"];
+        };
+      };
+    };
+  };
+  "api_sessions_raw_records_retrieve_2": {
+    parameters: {
+      path: {
+        record_id: string;
+        session_id: string;
+      };
+    };
+    responses: {
+      200: {
+        content: {
+          "application/json": components["schemas"]["RawArchiveRecordEnvelope"];
         };
       };
     };
@@ -755,6 +1158,66 @@ export interface operations {
       };
     };
   };
+  "api_sessions_team_adjustments_create": {
+    parameters: {
+      path: {
+        session_id: string;
+      };
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["TeamAdjustmentRequest"];
+        "application/x-www-form-urlencoded": components["schemas"]["TeamAdjustmentRequest"];
+        "multipart/form-data": components["schemas"]["TeamAdjustmentRequest"];
+      };
+    };
+    responses: {
+      202: {};
+    };
+  };
+  "api_sessions_team_board_retrieve": {
+    parameters: {
+      path: {
+        session_id: string;
+      };
+    };
+    responses: {
+      200: {
+        content: {
+          "application/json": components["schemas"]["TeamBoardEnvelope"];
+        };
+      };
+    };
+  };
+  "api_sessions_teammates_cancel_create": {
+    parameters: {
+      path: {
+        session_id: string;
+        teammate_id: string;
+      };
+    };
+    responses: {
+      202: {
+        content: {
+          "application/json": components["schemas"]["TeammateEnvelope"];
+        };
+      };
+    };
+  };
+  "api_sessions_teammates_retrieve": {
+    parameters: {
+      path: {
+        session_id: string;
+      };
+    };
+    responses: {
+      200: {
+        content: {
+          "application/json": components["schemas"]["TeammatesEnvelope"];
+        };
+      };
+    };
+  };
   "healthz_retrieve": {
     responses: {
       200: {
@@ -762,6 +1225,127 @@ export interface operations {
           "application/json": components["schemas"]["Health"];
         };
       };
+    };
+  };
+  "internal_research_tasks_events_create": {
+    parameters: {
+      path: {
+        task_id: string;
+      };
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["ResearchTaskEventRequest"];
+        "application/x-www-form-urlencoded": components["schemas"]["ResearchTaskEventRequest"];
+        "multipart/form-data": components["schemas"]["ResearchTaskEventRequest"];
+      };
+    };
+    responses: {
+      202: {};
+    };
+  };
+  "internal_research_tasks_raw_records_retrieve": {
+    parameters: {
+      path: {
+        record_id: string;
+        session_id: string;
+      };
+    };
+    responses: {
+      200: {};
+    };
+  };
+  "internal_research_tasks_team_messages_create": {
+    parameters: {
+      path: {
+        task_id: string;
+      };
+    };
+    responses: {
+      200: {};
+    };
+  };
+  "internal_research_tasks_team_messages_retrieve": {
+    parameters: {
+      path: {
+        task_id: string;
+      };
+    };
+    responses: {
+      200: {};
+    };
+  };
+  "internal_research_tasks_team_tasks_create": {
+    parameters: {
+      path: {
+        task_id: string;
+      };
+    };
+    responses: {
+      200: {};
+    };
+  };
+  "internal_research_tasks_team_tasks_partial_update": {
+    parameters: {
+      path: {
+        task_id: string;
+        team_task_id: string;
+      };
+    };
+    responses: {
+      200: {};
+    };
+  };
+  "internal_research_tasks_team_tasks_retrieve": {
+    parameters: {
+      path: {
+        task_id: string;
+      };
+    };
+    responses: {
+      200: {};
+    };
+  };
+  "internal_research_tasks_team_tasks_retrieve_2": {
+    parameters: {
+      path: {
+        task_id: string;
+        team_task_id: string;
+      };
+    };
+    responses: {
+      200: {};
+    };
+  };
+  "internal_research_tasks_teammates_create": {
+    parameters: {
+      path: {
+        task_id: string;
+      };
+    };
+    responses: {
+      200: {};
+    };
+  };
+  "internal_research_tasks_teammates_retrieve": {
+    parameters: {
+      path: {
+        task_id: string;
+      };
+    };
+    responses: {
+      200: {};
+    };
+  };
+  "internal_research_tasks_teammates_retrieve_2": {
+    parameters: {
+      path: {
+        task_id: string;
+        teammate_id: string;
+      };
+    };
+    responses: {
+      200: {};
     };
   };
   "metrics_retrieve": {

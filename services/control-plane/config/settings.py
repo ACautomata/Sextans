@@ -74,6 +74,7 @@ _DB_USER = os.environ.get("POSTGRES_USER", "control_plane")
 _DB_PASSWORD = os.environ.get("POSTGRES_PASSWORD", "control_plane")
 _DB_HOST = os.environ.get("POSTGRES_HOST", "localhost")
 _DB_PORT = os.environ.get("POSTGRES_PORT", "5432")
+_DB_CONN_MAX_AGE = int(os.environ.get("DB_CONN_MAX_AGE", "60"))
 _TEST_DB_NAME = os.environ.get("POSTGRES_TEST_DB", f"test_sextans_cp_{os.getpid()}")
 
 
@@ -89,7 +90,7 @@ class DatabaseConfig:
             "HOST": _DB_HOST,
             "PORT": _DB_PORT,
             "OPTIONS": {"options": f"-c search_path={schema},public"},
-            "CONN_MAX_AGE": 60,
+            "CONN_MAX_AGE": _DB_CONN_MAX_AGE,
             "TEST": test,
         }
 
@@ -107,9 +108,7 @@ class ProxySSLConfig:
         header, separator, expected = raw.partition(":")
         name = header.strip().upper().replace("-", "_")
         if not separator or not name or not expected.strip():
-            raise RuntimeError(
-                "SECURE_PROXY_SSL_HEADER must be in the form 'Header-Name:value'"
-            )
+            raise RuntimeError("SECURE_PROXY_SSL_HEADER must be in the form 'Header-Name:value'")
         if not name.startswith("HTTP_"):
             name = f"HTTP_{name}"
         return (name, expected.strip())
@@ -153,9 +152,7 @@ class TrustedProxyConfig:
             try:
                 networks.append(ipaddress.ip_network(cidr, strict=False))
             except ValueError as error:
-                raise RuntimeError(
-                    f"{self.ENV_VAR} contains an invalid network: {cidr}"
-                ) from error
+                raise RuntimeError(f"{self.ENV_VAR} contains an invalid network: {cidr}") from error
         self._networks = tuple(networks)
 
     @classmethod
@@ -183,8 +180,7 @@ class TrustedProxyConfig:
         except ValueError:
             return False
         return any(
-            network.version == address.version and address in network
-            for network in self._networks
+            network.version == address.version and address in network for network in self._networks
         )
 
     def resolve_client_ip(
@@ -221,9 +217,7 @@ class TrustedProxyConfig:
 TRUSTED_PROXY_CONFIG = TrustedProxyConfig.from_env(os.environ)
 TRUSTED_PROXY_CIDRS = TRUSTED_PROXY_CONFIG.cidrs
 CSRF_COOKIE_SAMESITE = "Lax"
-CSRF_TRUSTED_ORIGINS = [
-    o for o in os.environ.get("CSRF_TRUSTED_ORIGINS", "").split(",") if o
-]
+CSRF_TRUSTED_ORIGINS = [o for o in os.environ.get("CSRF_TRUSTED_ORIGINS", "").split(",") if o]
 
 REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": ["adapter.web.auth.DomainSessionAuthentication"],
@@ -247,6 +241,10 @@ if not DEBUG and _INTERNAL_JWT_SECRET == "dev-internal-jwt-secret":
         "INTERNAL_JWT_SECRET must not use the dev default when DJANGO_DEBUG is false"
     )
 INTERNAL_JWT_SECRET = _INTERNAL_JWT_SECRET
+MCP_PROPERTIES_URL = os.environ.get("MCP_PROPERTIES_URL", "http://localhost:8003/mcp")
+MCP_PROPERTIES_SCOPE = os.environ.get("MCP_PROPERTIES_SCOPE", "mcp:properties")
+MCP_FORMULATION_URL = os.environ.get("MCP_FORMULATION_URL", "http://localhost:8005/mcp")
+MCP_FORMULATION_SCOPE = os.environ.get("MCP_FORMULATION_SCOPE", "mcp:formulation")
 REDIS_URL = os.environ.get("REDIS_URL", "redis://localhost:6379/0")
 # Celery (Redis broker) runs handoff/background tasks: audit retention purge and
 # periodic outbox flushing. Workers are started with `celery -A config worker`.
@@ -258,6 +256,14 @@ CELERY_BEAT_SCHEDULE = {
     "purge-audit-logs-daily": {
         "task": "adapter.tasks.purge_audit_logs",
         "schedule": 86400.0,
+    },
+    "relay-task-events-periodic": {
+        "task": "adapter.tasks.relay_task_events_once",
+        "schedule": 1.0,
+    },
+    "dispatch-research-task-events-periodic": {
+        "task": "adapter.tasks.dispatch_research_task_events_once",
+        "schedule": 1.0,
     },
     "relay-outbox-periodic": {
         "task": "adapter.tasks.relay_outbox_once",
@@ -275,6 +281,7 @@ MINIO_ENDPOINT = os.environ.get("MINIO_ENDPOINT", "localhost:9000")
 MINIO_ACCESS_KEY = os.environ.get("MINIO_ACCESS_KEY", "minioadmin")
 MINIO_SECRET_KEY = os.environ.get("MINIO_SECRET_KEY", "minioadmin")
 MINIO_ARTIFACTS_BUCKET = os.environ.get("MINIO_ARTIFACTS_BUCKET", "artifacts")
+MINIO_RAW_ARCHIVE_BUCKET = os.environ.get("MINIO_RAW_ARCHIVE_BUCKET", "runtime-archive")
 MINIO_SECURE = os.environ.get("MINIO_SECURE", "false").lower() == "true"
 
 
@@ -290,9 +297,7 @@ class RateLimitConfig:
             return default
         parts = [part.strip() for part in raw.split(",")]
         if len(parts) != 2:
-            raise RuntimeError(
-                f"{name} must be in the form 'limit,window_seconds' (e.g. 60,60)"
-            )
+            raise RuntimeError(f"{name} must be in the form 'limit,window_seconds' (e.g. 60,60)")
         try:
             limit = int(parts[0])
             window_seconds = int(parts[1])

@@ -2,6 +2,11 @@ from __future__ import annotations
 
 import logging
 
+from application.archive.exceptions import (
+    RawArchiveUnavailable,
+    RawRecordIntegrityError,
+    RawRecordNotFound,
+)
 from application.artifact.model import (
     ArtifactNotFound,
     ExportNotFound,
@@ -19,6 +24,7 @@ from application.handoff.model import (
     InvalidHandoffInput,
 )
 from application.identity.model import AccountLocked, InvalidCredentials
+from application.session.confirmation import ConfirmationOutsideTask
 from application.session.model import (
     InterruptNotPending,
     InvalidSessionInput,
@@ -72,9 +78,25 @@ class ApiExceptionHandler:
             return ApiErrorResponse.build(
                 ErrorCode.CONFLICT, str(exc), status.HTTP_409_CONFLICT, request
             )
+        if isinstance(exc, ConfirmationOutsideTask):
+            return ApiErrorResponse.build(
+                ErrorCode.NOT_FOUND, "interrupt not found", status.HTTP_404_NOT_FOUND, request
+            )
         if isinstance(exc, InterruptNotPending):
             return ApiErrorResponse.build(
                 ErrorCode.CONFLICT, "interrupt not pending", status.HTTP_409_CONFLICT, request
+            )
+        if isinstance(exc, RawRecordNotFound):
+            return ApiErrorResponse.build(
+                ErrorCode.NOT_FOUND, "raw archive record not found", 404, request
+            )
+        if isinstance(exc, RawRecordIntegrityError):
+            return ApiErrorResponse.build(
+                ErrorCode.DATA_MISSING, "raw archive integrity verification failed", 409, request
+            )
+        if isinstance(exc, RawArchiveUnavailable):
+            return ApiErrorResponse.build(
+                ErrorCode.UPSTREAM_UNAVAILABLE, "raw archive unavailable", 503, request
             )
         if isinstance(exc, ArtifactNotFound):
             return ApiErrorResponse.build(

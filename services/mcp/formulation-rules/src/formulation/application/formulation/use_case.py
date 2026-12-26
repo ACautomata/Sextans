@@ -5,7 +5,9 @@ from uuid import UUID
 from sextans_contracts import (
     FindSimilarFormulationsOutput,
     SimilarFormulationRecord,
+    ValidateAndPublishFormulationOutput,
     ValidateFormulationOutput,
+    ValidationFinding,
 )
 
 from formulation.application.formulation.model import (
@@ -17,6 +19,7 @@ from formulation.application.formulation.model import (
     FormulationValidation,
     ValidateFormulationRequest,
 )
+from formulation.application.formulation.publication import FormulationPublication
 from formulation.application.formulation.repository import FormulationRepository
 
 SIMILAR_FORMULATION_LIMIT = 5
@@ -37,21 +40,29 @@ class ValidateFormulation:
     ) -> ValidateFormulationOutput:
         request = ValidateFormulationRequest.from_request(components, process_params, name)
         rules = await self._repository.list_active_rules(tenant_id)
-        findings = tuple(
-            rule.evaluate(request.components, request.process_params) for rule in rules
+        report = (
+            FormulationPublication()
+            .evaluate(tenant_id, "standalone-validation", request, rules, publish=False)
+            .report
         )
-        validation = FormulationValidation(findings)
+        validation = FormulationValidation(
+            tuple(ValidationFinding.model_validate(finding) for finding in report.findings),
+            indeterminate=report.status == "indeterminate",
+        )
         candidate = FormulationCandidate(
             name=request.name or DEFAULT_CANDIDATE_NAME,
             components=request.components,
             process_params=request.process_params,
             validation=validation,
         )
+        # Standalone validation is evidence only; only the idempotent atomic
+        # publication use case may create an authoritative candidate card.
         return ValidateFormulationOutput(
-            passed=validation.passed,
+            passed=report.passed,
             report=validation.to_report(),
-            artifact_card=candidate.to_artifact_card(),
-            summary=candidate.summary(),
+            validation=report,
+            artifact_card=None,
+            summary=candidate.summary() + "；独立核验不是发布凭证",
         )
 
 
@@ -93,3 +104,33 @@ class FindSimilarFormulations:
             return "未找到相似的历史配方"
         top = items[0]
         return f"找到 {total} 个相似配方，最相似：{top.name}（相似度 {top.similarity:.2f}）"
+
+
+class ValidateAndPublishFormulation:
+    """Validate and save the exact proposal as one idempotent local transaction."""
+
+    def __init__(self, repository: FormulationRepository) -> None:
+        self._repository = repository
+
+    async def execute(
+        self,
+        tenant_id: UUID,
+        operation_id: str,
+        components: object,
+        process_params: object = None,
+        name: object = None,
+    ) -> ValidateAndPublishFormulationOutput:
+        request = ValidateFormulationRequest.from_request(components, process_params, name)
+        rules = await self._repository.list_active_rules(tenant_id)
+        publication = FormulationPublication().evaluate(tenant_id, operation_id, request, rules)
+        publication = await self._repository.publish(tenant_id, publication)
+        return ValidateAndPublishFormulationOutput(
+            operation_id=operation_id,
+            validation=publication.report,
+            artifact_card=publication.card,
+            summary=(
+                "已核验并发布；仅通过当前编码规则，仍需人工确认有后果的动作"
+                if publication.report.passed
+                else "未发布已核验候选；请根据核验报告修正或补充依据"
+            ),
+        )

@@ -1,0 +1,692 @@
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime
+from typing import Any
+from uuid import UUID
+
+from application.events.model import (
+    DispatchDecision,
+    EventInput,
+    EventReceiptFactory,
+    MainRunPolicy,
+    ReceivedEvent,
+)
+from application.events.use_case import RuntimeRequestDispatch
+from application.session.model import InterruptNotPending, ResumeRecord
+from django.db import transaction
+from django.db.models import Max
+from sextans_common import Uuid7
+from sextans_contracts import (
+    ActorKind,
+    EventActor,
+    EventEnvelope,
+    OperationWakeup,
+    ReviewMode,
+    RuntimeMessage,
+    RuntimeResumeRequest,
+    RuntimeRunRequest,
+)
+
+from adapter.db.identity.models import User
+from adapter.db.session.models import (
+    InboxReceipt,
+    Session,
+    TaskEvent,
+    TaskEventOutbox,
+)
+
+
+class DjangoEventRepository:
+    @staticmethod
+    def _envelope(row: TaskEvent) -> EventEnvelope:
+        return EventEnvelope(
+            schema_version=row.schema_version,
+            event_id=row.event_id,
+            research_task_id=row.task_id,
+            actor=EventActor(kind=row.actor_kind, id=row.actor_id),
+            sequence=row.sequence,
+            causal_id=row.causal_id,
+            correlation_id=row.correlation_id,
+            occurred_at=row.occurred_at,
+            type=row.event_type,
+            payload=row.payload or {},
+        )
+
+    def receive(self, event: EventInput) -> ReceivedEvent:
+        with transaction.atomic(using="session"):
+            existing = TaskEvent.objects.using("session").filter(event_id=event.event_id).first()
+            if existing is not None:
+                return ReceivedEvent(self._envelope(existing), duplicate=True)
+            task = (
+                Session.objects.using("session").select_for_update().get(id=event.research_task_id)
+            )
+            if event.type in {
+                "mcp.operation.completed",
+                "mcp.operation.failed",
+                "teammate.completed",
+                "teammate.failed",
+                "teammate.cancelled",
+            }:
+                operation_id = event.payload.get("operation_id")
+                terminal = (
+                    TaskEvent.objects.using("session")
+                    .filter(
+                        task_id=task.id,
+                        event_type__in=[
+                            "mcp.operation.completed",
+                            "mcp.operation.failed",
+                            "teammate.completed",
+                            "teammate.failed",
+                            "teammate.cancelled",
+                        ],
+                        payload__operation_id=operation_id,
+                    )
+                    .first()
+                )
+                if terminal is not None:
+                    return ReceivedEvent(self._envelope(terminal), duplicate=True)
+            sequence = (
+                TaskEvent.objects.using("session")
+                .filter(task_id=task.id)
+                .aggregate(last=Max("sequence"))["last"]
+                or 0
+            ) + 1
+            envelope = EventReceiptFactory.envelope(event, sequence)
+            row = TaskEvent.objects.using("session").create(
+                event_id=envelope.event_id,
+                tenant_id=task.tenant_id,
+                task_id=task.id,
+                actor_kind=envelope.actor.kind,
+                actor_id=envelope.actor.id,
+                sequence=envelope.sequence,
+                causal_id=envelope.causal_id,
+                correlation_id=envelope.correlation_id,
+                occurred_at=envelope.occurred_at,
+                schema_version=envelope.schema_version,
+                event_type=envelope.type,
+                payload=envelope.payload,
+                received_at=datetime.now(UTC),
+            )
+            InboxReceipt.objects.using("session").create(
+                event_id=row.event_id,
+                tenant_id=task.tenant_id,
+                task_id=task.id,
+                received_at=datetime.now(UTC),
+            )
+        return ReceivedEvent(envelope)
+
+    def receive_notification(self, event: EventInput) -> ReceivedEvent:
+        """Acknowledge a durable notification without dispatching another model run."""
+        with transaction.atomic(using="session"):
+            received = self.receive(event)
+            InboxReceipt.objects.using("session").filter(event_id=event.event_id).update(
+                status="processed",
+                processed_at=datetime.now(UTC),
+                claimed_at=None,
+                claim_token=None,
+            )
+            return received
+
+    def wait_for_operations(self, task_id: UUID, run_id: str, event: EventInput) -> ReceivedEvent:
+        """Release the run lease and record its durable wait in one local transaction."""
+        with transaction.atomic(using="session"):
+            received = self.receive(event)
+            task = Session.objects.using("session").select_for_update().get(id=task_id)
+            if task.active_run_id == run_id and task.run_state == "running":
+                task.run_state = "waiting"
+                task.active_run_id = None
+                task.run_claimed_at = None
+                task.waiting_for = [
+                    {"operation_id": item} for item in event.payload.get("operation_ids", [])
+                ]
+                task.updated_at = datetime.now(UTC)
+                task.save(
+                    using="session",
+                    update_fields=[
+                        "run_state",
+                        "active_run_id",
+                        "run_claimed_at",
+                        "waiting_for",
+                        "updated_at",
+                    ],
+                )
+            TaskEventOutbox.objects.using("session").get_or_create(
+                idempotency_key=f"main-wait:{event.event_id}",
+                defaults={
+                    "id": Uuid7.new(),
+                    "tenant_id": task.tenant_id,
+                    "task": task,
+                    "event_type": "main.wait_requested",
+                    "payload": {"event_id": event.event_id, "run_id": run_id},
+                    "created_at": datetime.now(UTC),
+                },
+            )
+        return received
+
+    def accept_interrupt(
+        self,
+        sessions: Any,
+        *,
+        event: EventInput,
+        tenant_id: UUID,
+        user_id: UUID,
+        interrupt_id: str,
+        idempotency_key: str,
+        now: datetime,
+    ) -> ResumeRecord:
+        """Commit a human decision and its idempotency receipt before runtime delivery."""
+        with transaction.atomic(using="session"):
+            task = (
+                Session.objects.using("session").select_for_update().get(id=event.research_task_id)
+            )
+            if task.run_state != "interrupted":
+                existing = sessions.find_resume(tenant_id, task.id, idempotency_key)
+                if existing is not None:
+                    return existing
+                raise InterruptNotPending(interrupt_id)
+            run_id = str(Uuid7.new())
+            self.receive(event)
+            sessions.record_resume(
+                tenant_id=tenant_id,
+                session_id=task.id,
+                interrupt_id=interrupt_id,
+                idempotency_key=idempotency_key,
+                run_id=run_id,
+                now=now,
+            )
+            return ResumeRecord(interrupt_id=interrupt_id, run_id=run_id)
+
+    def list_pending_task_events(self, limit: int = 50) -> list[ReceivedEvent]:
+        rows = (
+            TaskEvent.objects.using("session")
+            .filter(published_at__isnull=True)
+            .order_by("task_id", "sequence")[:limit]
+        )
+        return [ReceivedEvent(self._envelope(row)) for row in rows]
+
+    def mark_task_event_published(self, event_id: str) -> None:
+        TaskEvent.objects.using("session").filter(event_id=event_id).update(
+            published_at=datetime.now(UTC)
+        )
+
+    def events_for_task(self, task_id: UUID) -> list[EventEnvelope]:
+        rows = TaskEvent.objects.using("session").filter(task_id=task_id).order_by("sequence")
+        return [self._envelope(row) for row in rows]
+
+    def dispatch(self, task_id: UUID, run_id: str) -> DispatchDecision:
+        """Atomically deduplicate, update the run lease and record a run request."""
+        with transaction.atomic(using="session"):
+            task = Session.objects.using("session").select_for_update().get(id=task_id)
+            receipts = list(
+                InboxReceipt.objects.using("session")
+                .filter(task_id=task_id, status="received")
+                .select_related("event")
+                .order_by("event__sequence")
+            )
+            if not receipts or not MainRunPolicy.can_start(task.run_state):
+                return DispatchDecision(run_id=run_id)
+            # Teammate decisions have their own actor-scoped Outbox and resume
+            # transport. They must never resume or occupy the main assistant.
+            InboxReceipt.objects.using("session").filter(
+                task_id=task_id,
+                status="received",
+                event__event_type__in={"interrupt.confirmed", "interrupt.rejected"},
+                event__payload__actor_kind=ActorKind.TEAMMATE,
+            ).update(status="processed", processed_at=datetime.now(UTC))
+            receipts = [
+                receipt
+                for receipt in receipts
+                if not (
+                    receipt.event.event_type in {"interrupt.confirmed", "interrupt.rejected"}
+                    and ActorKind.is_teammate(receipt.event.payload.get("actor_kind"))
+                )
+            ]
+            if not receipts:
+                return DispatchDecision(run_id=run_id)
+            pending = list(task.waiting_for or [])
+            if task.run_state == "cancelled":
+                InboxReceipt.objects.using("session").filter(
+                    task_id=task_id, status="received", event__event_type="run.cancel_requested"
+                ).update(status="processed", processed_at=datetime.now(UTC))
+                if not any(
+                    receipt.event.event_type
+                    in {"user.message.received", "collaboration.message.received"}
+                    for receipt in receipts
+                ):
+                    return DispatchDecision(run_id=run_id)
+            selected = self._selected(receipts, task.run_state, pending)
+            if not selected:
+                return DispatchDecision(run_id=run_id)
+            by_id = {receipt.event_id: receipt for receipt in receipts}
+            consumed = set(selected)
+            if task.run_state not in {"waiting", "interrupted"}:
+                consumed.update(
+                    receipt.event_id
+                    for receipt in receipts
+                    if receipt.event.event_type
+                    in {"user.message.received", "collaboration.message.received"}
+                )
+            if task.run_state == "interrupted":
+                consumed.intersection_update(selected)
+            request = self._request(
+                task,
+                [
+                    by_id[event_id]
+                    for event_id in sorted(consumed, key=lambda item: by_id[item].event.sequence)
+                ],
+                run_id,
+            )
+            TaskEventOutbox.objects.using("session").create(
+                id=Uuid7.new(),
+                tenant_id=task.tenant_id,
+                task=task,
+                event_type="main.run.requested",
+                idempotency_key=f"main-run:{run_id}",
+                payload={"run_id": run_id, "request": request.model_dump(mode="json")},
+                created_at=datetime.now(UTC),
+            )
+            InboxReceipt.objects.using("session").filter(
+                task_id=task_id, event_id__in=consumed
+            ).update(
+                status="processed",
+                processed_at=datetime.now(UTC),
+                claim_token=run_id,
+            )
+            if task.run_state == "waiting":
+                task.waiting_for = [
+                    item
+                    for item in pending
+                    if item.get("operation_id")
+                    not in {
+                        receipt.event.payload.get("operation_id")
+                        for receipt in receipts
+                        if receipt.event_id in consumed
+                    }
+                ]
+            waiting_ids = {
+                receipt.event_id
+                for receipt in receipts
+                if receipt.event.event_type == "main.wait_requested"
+            }
+            if waiting_ids:
+                TaskEventOutbox.objects.using("session").filter(
+                    task_id=task.id,
+                    event_type="main.wait_requested",
+                    published_at__isnull=True,
+                    payload__event_id__in=waiting_ids,
+                ).update(published_at=datetime.now(UTC))
+            task.run_state = "running"
+            task.active_run_id = run_id
+            task.run_claimed_at = datetime.now(UTC)
+            task.updated_at = datetime.now(UTC)
+            task.save(
+                using="session",
+                update_fields=[
+                    "run_state",
+                    "active_run_id",
+                    "run_claimed_at",
+                    "waiting_for",
+                    "updated_at",
+                ],
+            )
+            return DispatchDecision(run_id=run_id, request=request)
+
+    def dispatch_confirmation(
+        self, task_id: UUID, run_id: str, event: EventInput
+    ) -> DispatchDecision:
+        """Queue a teammate resume without claiming the independent main run lease."""
+        task = Session.objects.using("session").get(id=task_id)
+        resume = RuntimeResumeRequest(
+            session_id=task_id,
+            tenant_id=task.tenant_id,
+            user_id=UUID(event.payload["decided_by"]),
+            interrupt_id=event.payload["interrupt_id"],
+            idempotency_key=event.payload["idempotency_key"],
+            response=event.payload["response"],
+            request_id=run_id,
+            run_id=run_id,
+            execution_id=event.payload["execution_id"],
+            actor_kind=event.payload["actor_kind"],
+            actor_id=event.payload["actor_id"],
+            confirmation=(
+                {
+                    "confirmation_id": event.payload["confirmation_id"],
+                    "confirmation_version": event.payload["confirmation_version"] - 1,
+                    "resolved_version": event.payload["confirmation_version"],
+                    "decided_by": event.payload["decided_by"],
+                    "original_run_id": event.payload["run_id"],
+                    "tool_call_ids": event.payload["tool_call_ids"],
+                }
+                if event.payload.get("confirmation_id") is not None
+                else None
+            ),
+        )
+        request = RuntimeRunRequest(
+            session_id=task_id,
+            tenant_id=task.tenant_id,
+            user_id=resume.user_id,
+            session_kind="research_task",
+            resume=resume,
+            request_id=run_id,
+            run_id=run_id,
+        )
+        TaskEventOutbox.objects.using("session").create(
+            id=Uuid7.new(),
+            tenant_id=task.tenant_id,
+            task=task,
+            event_type="main.run.requested",
+            idempotency_key=f"main-run:{run_id}",
+            payload={"run_id": run_id, "request": request.model_dump(mode="json")},
+            created_at=datetime.now(UTC),
+        )
+        return DispatchDecision(run_id=run_id, request=request)
+
+    @classmethod
+    def _selected(
+        cls,
+        receipts: list[InboxReceipt],
+        run_state: str,
+        pending: list[dict[str, Any]],
+        waiting_ids: set[str] | None = None,
+    ) -> list[str]:
+        ordered = sorted(
+            receipts,
+            key=lambda receipt: (
+                MainRunPolicy.priority(receipt.event.event_type),
+                receipt.event.sequence,
+            ),
+        )
+        if run_state == "interrupted":
+            decisions = [
+                receipt
+                for receipt in ordered
+                if receipt.event.event_type in {"interrupt.rejected", "interrupt.confirmed"}
+            ]
+            return [decisions[0].event_id] if decisions else []
+        if run_state != "waiting":
+            return [
+                receipt.event_id
+                for receipt in ordered
+                if receipt.event.event_type in MainRunPolicy.MAIN_RUN_TRIGGERS
+                and (
+                    receipt.event.event_type
+                    not in {
+                        "mcp.operation.completed",
+                        "mcp.operation.failed",
+                        "teammate.completed",
+                        "teammate.failed",
+                        "teammate.cancelled",
+                    }
+                    or (
+                        pending
+                        and MainRunPolicy.matching_wait(pending, cls._envelope(receipt.event))
+                    )
+                )
+            ]
+        return [
+            receipt.event_id
+            for receipt in ordered
+            if receipt.event.event_type
+            in {
+                "user.message.received",
+                "collaboration.message.received",
+                "run.cancel_requested",
+                "interrupt.rejected",
+                "interrupt.confirmed",
+            }
+            or MainRunPolicy.matching_wait(pending, cls._envelope(receipt.event))
+        ]
+
+    @staticmethod
+    def _request(task: Session, receipts: list[InboxReceipt], run_id: str) -> RuntimeRunRequest:
+        users = [
+            receipt
+            for receipt in receipts
+            if receipt.event.event_type
+            in {
+                "user.message.received",
+                "collaboration.message.received",
+                "team.task.completed",
+                "team.task.failed",
+                "team.task.cancelled",
+            }
+        ]
+        wakeups = [
+            receipt
+            for receipt in receipts
+            if receipt.event.event_type
+            in {
+                "mcp.operation.completed",
+                "mcp.operation.failed",
+                "teammate.completed",
+                "teammate.failed",
+                "teammate.cancelled",
+            }
+        ]
+        decisions = [
+            receipt
+            for receipt in receipts
+            if receipt.event.event_type in {"interrupt.confirmed", "interrupt.rejected"}
+        ]
+        decision = decisions[-1] if decisions else None
+        resume = None
+        if decision is not None:
+            resume = RuntimeResumeRequest(
+                session_id=task.id,
+                tenant_id=task.tenant_id,
+                user_id=UUID(decision.event.payload.get("decided_by") or str(task.user_id)),
+                interrupt_id=decision.event.payload["interrupt_id"],
+                idempotency_key=decision.event.payload["idempotency_key"],
+                response=decision.event.payload["response"],
+                request_id=run_id,
+                run_id=run_id,
+                execution_id=decision.event.payload.get("execution_id"),
+                actor_kind=decision.event.payload.get("actor_kind", "main_assistant"),
+                actor_id=decision.event.payload.get("actor_id", "main"),
+                confirmation=(
+                    {
+                        "confirmation_id": decision.event.payload["confirmation_id"],
+                        "confirmation_version": decision.event.payload["confirmation_version"] - 1,
+                        "resolved_version": decision.event.payload["confirmation_version"],
+                        "decided_by": decision.event.payload["decided_by"],
+                        "original_run_id": decision.event.payload["run_id"],
+                        "tool_call_ids": decision.event.payload["tool_call_ids"],
+                    }
+                    if decision.event.payload.get("confirmation_id") is not None
+                    else None
+                ),
+            )
+        last_user = next(
+            (
+                receipt
+                for receipt in reversed(users)
+                if receipt.event.event_type
+                in {"user.message.received", "collaboration.message.received"}
+            ),
+            users[-1] if users else None,
+        )
+        message = None
+        if last_user is not None:
+            content = last_user.event.payload.get("content") or [{"type": "text", "text": ""}]
+            if last_user.event.event_type == "collaboration.message.received":
+                data = last_user.event.payload.get("message") or last_user.event.payload
+                content = [
+                    {
+                        "type": "text",
+                        "text": (
+                            "团队消息 "
+                            f"{data.get('sender_actor_id')} → {data.get('recipient_actor_id')}"
+                            f"（任务 {data.get('task_id')}）：{data.get('content')}"
+                        ),
+                    }
+                ]
+            elif last_user.event.event_type.startswith("team.task."):
+                content = [
+                    {
+                        "type": "text",
+                        "text": "团队任务状态更新："
+                        + json.dumps(last_user.event.payload["task"], ensure_ascii=False),
+                    }
+                ]
+            message = RuntimeMessage(
+                id=UUID(
+                    last_user.event.payload.get("message_id")
+                    or last_user.event.payload.get("task_id")
+                    or last_user.event_id
+                ),
+                seq=last_user.event.payload.get("message_seq") or last_user.event.sequence,
+                content=content,
+            )
+        return RuntimeRunRequest(
+            session_id=task.id,
+            tenant_id=task.tenant_id,
+            user_id=task.user_id,
+            stage=task.stage,
+            session_kind=task.kind,
+            message=message,
+            request_id=run_id,
+            review_mode=ReviewMode(task.review_mode),
+            role=(
+                User.objects.using("default")
+                .filter(id=task.user_id, tenant_id=task.tenant_id, is_active=True)
+                .values_list("role", flat=True)
+                .first()
+                or "viewer"
+            ),
+            run_id=run_id,
+            resume=resume,
+            wakeups=[
+                OperationWakeup(
+                    event_id=receipt.event_id,
+                    operation_id=receipt.event.payload["operation_id"],
+                    tool_call_id=receipt.event.payload["tool_call_id"],
+                    tool_name=receipt.event.payload.get("tool_name", ""),
+                    correlation_id=receipt.event.correlation_id,
+                    status=(
+                        "cancelled"
+                        if receipt.event.event_type.endswith("cancelled")
+                        else "completed"
+                        if receipt.event.event_type.endswith("completed")
+                        else "failed"
+                    ),
+                    output=receipt.event.payload.get("output"),
+                    error=receipt.event.payload.get("error"),
+                )
+                for receipt in wakeups
+            ],
+        )
+
+    def outbox_for_run(self, run_id: str) -> TaskEventOutbox | None:
+        return (
+            TaskEventOutbox.objects.using("session")
+            .filter(idempotency_key=f"main-run:{run_id}")
+            .first()
+        )
+
+    @staticmethod
+    def request_for_outbox(row: TaskEventOutbox) -> RuntimeRunRequest:
+        return RuntimeRunRequest.model_validate(row.payload["request"])
+
+    def tasks_with_received_events(self) -> list[UUID]:
+        return list(
+            InboxReceipt.objects.using("session")
+            .filter(status="received")
+            .values_list("task_id", flat=True)
+            .distinct()
+        )
+
+    def list_pending_outbox(self, limit: int = 50) -> list[TaskEventOutbox]:
+        return list(
+            TaskEventOutbox.objects.using("session")
+            .filter(event_type="main.run.requested", published_at__isnull=True)
+            .order_by("created_at")[:limit]
+        )
+
+    def mark_run_published(self, run_id: str) -> None:
+        TaskEventOutbox.objects.using("session").filter(
+            idempotency_key=f"main-run:{run_id}"
+        ).update(published_at=datetime.now(UTC))
+
+    def deliver_pending_run(self, run_id: str, deliver) -> bool:
+        """Deliver one main-run Outbox row under a row lock.
+
+        The synchronous API dispatcher and the background relay can both see the
+        same pending row. Holding ``SELECT ... FOR UPDATE`` across the transport
+        call (and publishing in the same transaction) makes one caller the sole
+        deliverer; a delayed caller sees ``published_at`` after the lock is
+        released and skips the duplicate start/resume request.
+        """
+        with transaction.atomic(using="session"):
+            row = (
+                TaskEventOutbox.objects.using("session")
+                .select_for_update()
+                .filter(idempotency_key=f"main-run:{run_id}")
+                .first()
+            )
+            if row is None or row.published_at is not None:
+                return False
+            request = self.request_for_outbox(row)
+            resume = request.resume
+            if resume is None or not ActorKind.is_teammate(resume.actor_kind):
+                task = Session.objects.using("session").filter(id=row.task_id).first()
+                if (
+                    task is None
+                    or task.run_state == "cancelled"
+                    or (task.active_run_id is not None and task.active_run_id != run_id)
+                ):
+                    # The run was cancelled or superseded while its Outbox row was
+                    # pending. Retire the stale row instead of delivering a late run.
+                    TaskEventOutbox.objects.using("session").filter(id=row.id).update(
+                        published_at=datetime.now(UTC)
+                    )
+                    return False
+            deliver(request)
+            TaskEventOutbox.objects.using("session").filter(id=row.id).update(
+                published_at=datetime.now(UTC)
+            )
+            return True
+
+    def publish_pending(self, runtime, limit: int = 50) -> int:
+        published = 0
+        for row in self.list_pending_outbox(limit):
+            run_id = str(row.payload.get("run_id") or "")
+            if not run_id and row.idempotency_key.startswith("main-run:"):
+                run_id = row.idempotency_key.removeprefix("main-run:")
+            if not run_id:
+                self.mark_failed(row.id)
+                continue
+            try:
+                dispatch = RuntimeRequestDispatch(runtime)
+                delivered = self.deliver_pending_run(
+                    run_id,
+                    lambda request, dispatch=dispatch: dispatch.deliver(request),
+                )
+            except Exception:
+                self.mark_failed(row.id)
+                continue
+            if delivered:
+                published += 1
+        return published
+
+    def mark_published(self, outbox_id: UUID) -> None:
+        TaskEventOutbox.objects.using("session").filter(id=outbox_id).update(
+            published_at=datetime.now(UTC)
+        )
+
+    def mark_failed(self, outbox_id: UUID) -> None:
+        row = TaskEventOutbox.objects.using("session").get(id=outbox_id)
+        row.attempts += 1
+        row.save(using="session", update_fields=["attempts"])
+
+    def release_run(self, task_id: UUID, run_id: str) -> None:
+        with transaction.atomic(using="session"):
+            Session.objects.using("session").filter(
+                id=task_id,
+                active_run_id=run_id,
+                run_state__in={"running", "interrupted", "waiting"},
+            ).update(
+                active_run_id=None,
+                run_claimed_at=None,
+                updated_at=datetime.now(UTC),
+            )

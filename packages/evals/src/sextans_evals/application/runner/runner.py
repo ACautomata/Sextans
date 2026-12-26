@@ -9,6 +9,7 @@ from uuid import UUID, uuid4
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, ToolMessage
 from langgraph.checkpoint.memory import InMemorySaver
+from runtime_app.archive import InMemoryArchiveRecorder
 from runtime_app.gate.idempotency import InMemoryIdempotencyStore
 from runtime_app.graph import ReActGraph
 from runtime_app.handoff.draft import HandoffDraftGraph, HandoffDraftRunner
@@ -140,7 +141,12 @@ class TraceBuilder:
             tool_calls=tuple(tool_calls),
             final_answer=final_answer,
             artifacts=tuple(artifacts),
-            artifact_ids=tuple(str(item.get("artifact_id")) for item in artifacts),
+            artifact_ids=tuple(
+                str(item.get("artifact_id"))
+                for item in artifacts
+                if item.get("validation_state") != "failed"
+                and item.get("validation_state") != "indeterminate"
+            ),
             available_identifiers=frozenset(available),
             cited_identifiers=tuple(cited),
             handoff=handoff,
@@ -248,6 +254,7 @@ class EvalRunner:
         events = RecordingEventWriter()
         rules = DeterministicReviewRules.default(self._skills, self._catalog)
         policy = ReviewPolicy(rules, LlmReviewClassifier(self._review_model))
+        archive = InMemoryArchiveRecorder()
         graph = ReActGraph(
             self._main_model,
             tools=self._tool_provider.tools(),
@@ -256,9 +263,14 @@ class EvalRunner:
             skills=self._skills,
             catalog=self._catalog,
             events=events,
+            archive=archive,
         ).compile()
         orchestrator = RunOrchestrator(
-            graph, events, idempotency=InMemoryIdempotencyStore(), skills=self._skills
+            graph,
+            events,
+            idempotency=InMemoryIdempotencyStore(),
+            skills=self._skills,
+            archive=archive,
         )
         session_id = uuid4()
         tenant_id = uuid4()

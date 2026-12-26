@@ -1,0 +1,26 @@
+{
+  "properties": {
+    "operation_ids": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Operation Ids",
+      "type": "array"
+    },
+    "run_id": {
+      "title": "Run Id",
+      "type": "string"
+    },
+    "tenant_id": {
+      "title": "Tenant Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "run_id",
+    "tenant_id",
+    "operation_ids"
+  ],
+  "title": "OperationWaitingData",
+  "type": "object"
+}

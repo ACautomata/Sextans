@@ -4,7 +4,6 @@ import json
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import patch
 from uuid import UUID, uuid4
 
 import pytest
@@ -21,6 +20,7 @@ from application.session.model import Session
 from django.contrib.auth.hashers import make_password
 from django.test import Client
 from sextans_contracts import HandoffDraft, SSEEvent, SSEEventType
+from testsupport.historical_stage_fixture import HistoricalStageFixture
 
 
 class FakeRedis:
@@ -138,6 +138,7 @@ def login_client(client: Client, user: UserRow) -> None:
 def create_session_row(
     user: UserRow,
     *,
+    legacy: bool = True,
     stage: str = "formulation",
     depth: int = 0,
     parent_session_id: UUID | None = None,
@@ -149,7 +150,8 @@ def create_session_row(
         id=uuid4(),
         tenant_id=user.tenant_id,
         user_id=user.id,
-        stage=stage,
+        stage=stage if legacy else None,
+        kind="legacy_stage" if legacy else "research_task",
         title=title,
         status=status,
         depth=depth,
@@ -163,10 +165,8 @@ def create_session_row(
 
 
 def seed_formulation_artifact(session: Session) -> UUID:
-    artifact = RecordArtifact(DjangoArtifactRepository()).execute(
-        tenant_id=session.tenant_id,
-        session_id=session.id,
-        artifact_id=uuid4(),
+    artifact = HistoricalStageFixture(session).artifact(
+        session,
         artifact_type="formulation_candidates",
         title="候选配方：高镍三元电解液候选配方 A",
         summary="高镍三元电解液候选配方 A 通过 10 条规则校验",
@@ -192,7 +192,7 @@ def post_json(client: Client, url: str, payload: dict | None = None, **extra):
 def test_formulation_candidates_event_persists_artifact_with_rule_report() -> None:
     tenant = create_tenant()
     member = create_user("member", tenant)
-    session = create_session_row(member)
+    session = create_session_row(member, legacy=False)
     artifact_id = uuid4()
     redis = FakeRedis()
     audit = FakeAudit()
@@ -234,8 +234,20 @@ def test_formulation_candidates_event_persists_artifact_with_rule_report() -> No
 def test_formulation_artifact_confirm_edit_reject_through_api() -> None:
     tenant = create_tenant()
     member = create_user("member", tenant)
-    session = create_session_row(member)
-    artifact_id = seed_formulation_artifact(session)
+    session = create_session_row(member, legacy=False)
+    artifact_id = (
+        RecordArtifact(DjangoArtifactRepository())
+        .execute(
+            tenant_id=session.tenant_id,
+            session_id=session.id,
+            artifact_id=uuid4(),
+            artifact_type="formulation_candidates",
+            title="候选配方",
+            summary="规则校验",
+            payload=FORMULATION_PAYLOAD,
+        )
+        .id
+    )
     client = Client()
     login_client(client, member)
     url = f"/api/sessions/{session.id}/artifacts/{artifact_id}"
@@ -256,15 +268,22 @@ def test_formulation_artifact_confirm_edit_reject_through_api() -> None:
     edited = patch_json(client, url, {"action": "edit", "payload": edited_payload})
     assert edited.status_code == 200
     assert edited.json()["artifact"]["payload"]["candidates"][0]["components"][0]["ratio"] == 0.25
+    revision_id = UUID(edited.json()["artifact"]["id"])
     row = ArtifactRow.objects.using("session").get(id=artifact_id)
-    assert row.payload["candidates"][0]["process_params"]["temperature_c"] == 40
+    assert row.payload["candidates"][0]["process_params"]["temperature_c"] == 45
+    revision = ArtifactRow.objects.using("session").get(id=revision_id)
+    assert revision.payload["candidates"][0]["process_params"]["temperature_c"] == 40
+    assert revision.revision == 2
+    assert revision.supersedes_artifact_id == artifact_id
 
-    rejected = patch_json(client, url, {"action": "reject"})
+    rejected = patch_json(
+        client, f"/api/sessions/{session.id}/artifacts/{revision_id}", {"action": "reject"}
+    )
     assert rejected.status_code == 200
     assert rejected.json()["artifact"]["status"] == "rejected"
     actions = list(
         AuditLogRow.objects.using("session")
-        .filter(resource_id=artifact_id)
+        .filter(resource_id__in=[artifact_id, revision_id])
         .order_by("created_at")
         .values_list("action", flat=True)
     )
@@ -275,8 +294,20 @@ def test_formulation_artifact_confirm_edit_reject_through_api() -> None:
 def test_formulation_edit_rejects_ratio_outside_unit_interval() -> None:
     tenant = create_tenant()
     member = create_user("member", tenant)
-    session = create_session_row(member)
-    artifact_id = seed_formulation_artifact(session)
+    session = create_session_row(member, legacy=False)
+    artifact_id = (
+        RecordArtifact(DjangoArtifactRepository())
+        .execute(
+            tenant_id=session.tenant_id,
+            session_id=session.id,
+            artifact_id=uuid4(),
+            artifact_type="formulation_candidates",
+            title="候选配方",
+            summary="规则校验",
+            payload=FORMULATION_PAYLOAD,
+        )
+        .id
+    )
     client = Client()
     login_client(client, member)
     url = f"/api/sessions/{session.id}/artifacts/{artifact_id}"
@@ -306,8 +337,6 @@ def test_formulation_artifact_is_read_only_for_downstream_material_session() -> 
     client = Client()
     login_client(client, member)
 
-
-
     draft = HandoffDraft(
         from_stage="formulation",
         to_stage="material",
@@ -323,20 +352,10 @@ def test_formulation_artifact_is_read_only_for_downstream_material_session() -> 
         artifact_refs=[str(artifact_id)],
         suggested_skills=["material_writing"],
     )
-    with patch("adapter.web.views.HttpAgentRuntimeGateway") as gateway:
-        gateway.return_value.draft_handoff.return_value = draft
-        response = post_json(client, f"/api/sessions/{upstream.id}/handoff/drafts", {})
-    assert response.status_code == 201, response.content
-    handoff_id = response.json()["handoff"]["handoff_id"]
-    confirmed = post_json(
-        client,
-        f"/api/sessions/{upstream.id}/handoffs/{handoff_id}/confirm",
-        {},
-        HTTP_IDEMPOTENCY_KEY="formulation-material-1",
-    )
-    assert confirmed.status_code == 200, confirmed.content
-    downstream_id = confirmed.json()["session"]["id"]
-    assert confirmed.json()["session"]["stage"] == "material"
+    handoff, downstream = HistoricalStageFixture(upstream).handoff(upstream, draft)
+    downstream_id = downstream.id
+    assert handoff.status == "confirmed"
+    assert downstream.stage == "material"
 
     context = client.get(f"/api/sessions/{downstream_id}/handoff-context")
     assert context.status_code == 200
@@ -345,9 +364,7 @@ def test_formulation_artifact_is_read_only_for_downstream_material_session() -> 
     assert artifacts[0]["artifact_type"] == "formulation_candidates"
     assert artifacts[0]["payload"]["candidates"][0]["validation_report"]["passed"] is True
 
-    referenced = client.get(
-        f"/api/sessions/{downstream_id}/referenced-artifacts/{artifact_id}"
-    )
+    referenced = client.get(f"/api/sessions/{downstream_id}/referenced-artifacts/{artifact_id}")
     assert referenced.status_code == 200
     assert referenced.json()["artifact"]["id"] == str(artifact_id)
 
@@ -357,4 +374,4 @@ def test_formulation_artifact_is_read_only_for_downstream_material_session() -> 
         f"/api/sessions/{downstream_id}/artifacts/{artifact_id}",
         {"action": "confirm"},
     )
-    assert read_only.status_code == 404
+    assert read_only.status_code == 409

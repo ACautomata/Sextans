@@ -254,7 +254,7 @@ describe("ExperimentPlanCard", () => {
         onExport={vi.fn()}
       />,
     );
-    expect(screen.getByText("已确认 · 可作为交接的引用产物")).toBeInTheDocument();
+    expect(screen.getByText("已确认 · 可作为计划与后续产物的依据")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "确认" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "导出 Word" })).toBeInTheDocument();
     rerender(

@@ -19,6 +19,9 @@ import django  # noqa: E402
 
 django.setup()
 
+from services.control_plane_test_database import ControlPlaneTestDatabase  # noqa: E402
+
+ControlPlaneTestDatabase.prepare(include_memory=True)
 
 class TestDatabase:
     """Provisions one PostgreSQL test database shared by the identity and session schemas."""
@@ -53,27 +56,6 @@ class TestDatabase:
             conn.execute(f'DROP DATABASE IF EXISTS "{self._name}" WITH (FORCE)')
 
 
-@pytest.fixture(scope="session")
-def django_db_setup(django_test_environment, django_db_blocker):
-    from django.core.management import call_command
-    from django.db import connections
-    from django.test.utils import setup_databases, teardown_databases
-
-    database = TestDatabase()
-    database.create()
-    with django_db_blocker.unblock():
-        old_config = setup_databases(verbosity=0, interactive=False, keepdb=True)
-        call_command("migrate", database="session", verbosity=0, interactive=False)
-    yield
-    with django_db_blocker.unblock():
-        connections.close_all()
-        try:
-            teardown_databases(old_config, verbosity=0)
-        finally:
-            connections.close_all()
-            database.drop()
-
-
 @pytest.fixture(autouse=True)
 def redis_client():
     import redis
@@ -87,3 +69,9 @@ def redis_client():
     for key in client.scan_iter(match=f"{prefix}:*"):
         client.delete(key)
     client.close()
+
+
+@pytest.fixture(scope="session")
+def django_db_setup(django_test_environment, django_db_blocker):
+    # The physical test database is already created and migrated exactly once above.
+    yield

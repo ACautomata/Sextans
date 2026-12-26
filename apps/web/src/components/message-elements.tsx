@@ -6,6 +6,9 @@ import {
   queryLabel,
   reviewDecisionLabel,
   serviceLabel,
+  queryOutcomeLabel,
+  validationScopeText,
+  validationView,
 } from "../domain";
 
 export interface EvidenceItem {
@@ -121,9 +124,14 @@ export interface QueryRecordProps {
   duration?: string;
   summary?: string;
   params?: unknown;
+  output?: unknown;
   evidence?: EvidenceItem[];
   table?: ResultTable;
   defaultOpen?: boolean;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 export function QueryRecord({
@@ -133,12 +141,22 @@ export function QueryRecord({
   duration,
   summary,
   params,
+  output,
   evidence,
   table,
   defaultOpen = false,
 }: QueryRecordProps) {
   const [open, setOpen] = useState(defaultOpen);
-  const hasBody = params !== undefined || (evidence && evidence.length > 0) || table;
+  const hasBody = params !== undefined || output !== undefined || (evidence && evidence.length > 0) || table;
+  const validation = isRecord(output) ? output.validation : undefined;
+  const outcome = queryOutcomeLabel(output);
+  const validationDetails = validationView(validation);
+  const callState = isRecord(output)
+    ? output.ok === false
+      ? "领域服务调用未成功"
+      : "领域服务调用成功"
+    : null;
+  const scopeText = validationScopeText(validation);
   return (
     <article className="msg msg-query">
       <div className="query-card">
@@ -157,6 +175,39 @@ export function QueryRecord({
           <span className={`query-status ${status}`}>{QUERY_STATUS_LABELS[status]}</span>
           {duration && <span className="query-duration">{duration}</span>}
         </button>
+        {callState && <div className="query-call-state">{callState}</div>}
+        {outcome && <div className="query-validation-outcome">{outcome}</div>}
+        {validationDetails?.uncovered && (
+          <div className="query-uncovered" role="status">
+            规则未覆盖：无已编码覆盖，不能视为通过
+          </div>
+        )}
+        {validationDetails && validationDetails.covered.length > 0 && (
+          <div className="query-scope-note">核验结果仅适用于当前已编码规则范围</div>
+        )}
+        {validationDetails && (
+          validationDetails.violations.length > 0 ||
+          validationDetails.warnings.length > 0 ||
+          validationDetails.indeterminate.length > 0
+        ) && (
+          <ul className="query-validation-issues">
+            {validationDetails.violations.map((message, index) => (
+              <li className="issue-violation" key={`violation-${index}`}>未通过：{message}</li>
+            ))}
+            {validationDetails.warnings.map((message, index) => (
+              <li className="issue-warning" key={`warning-${index}`}>提示：{message}</li>
+            ))}
+            {validationDetails.indeterminate.map((message, index) => (
+              <li className="issue-indeterminate" key={`indeterminate-${index}`}>无法判定：{message}</li>
+            ))}
+          </ul>
+        )}
+        {scopeText && (
+          <details className="query-validation-scope">
+            <summary>核验范围与依据</summary>
+            <pre>{scopeText}</pre>
+          </details>
+        )}
         {summary && <p className="query-summary">{summary}</p>}
         {open && hasBody && (
           <div className="query-body">
@@ -298,7 +349,7 @@ export function ArtifactCard({
         )}
         {readOnly && <div className="artifact-note">来自上级会话 · 只读</div>}
         {!readOnly && status === "approved" && (
-          <div className="artifact-note">已确认 · 可作为交接的引用产物</div>
+          <div className="artifact-note">已确认 · 可作为计划与后续产物的依据</div>
         )}
         {!readOnly && status === "rejected" && (
           <div className="artifact-note danger">已拒绝 · 不会进入下游</div>

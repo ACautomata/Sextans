@@ -15,7 +15,8 @@ const session: Session = {
   id: "s1",
   tenant_id: "t1",
   user_id: "u1",
-  stage: "molecule",
+  kind: "research_task",
+  stage: null,
   title: "高镍三元电解液添加剂筛查",
   status: "active",
   depth: 0,
@@ -110,7 +111,7 @@ describe("Workspace artifacts and active capabilities", () => {
     await waitFor(() =>
       expect(api.decideArtifact).toHaveBeenCalledWith("s1", "art-1", "confirm", undefined),
     );
-    expect(await within(center).findByText("已确认 · 可作为交接的引用产物")).toBeInTheDocument();
+    expect(await within(center).findByText("已确认 · 可作为计划与后续产物的依据")).toBeInTheDocument();
     const context = screen.getByRole("complementary", { name: "上下文面板" });
     expect(within(context).getByText("候选分子（1 个）")).toBeInTheDocument();
     expect(within(context).getByText("已确认")).toBeInTheDocument();
@@ -153,7 +154,9 @@ describe("Workspace artifacts and active capabilities", () => {
             title: "候选分子（1 个）",
             summary: "已排序",
             payload: artifact.payload,
-            refs: ["art-9"],
+            refs: ["art-9", "literature-1"],
+            revision: 2,
+            supersedes_artifact_id: "art-1",
             tool_call_id: "call-rank",
           },
           "3-0",
@@ -166,6 +169,8 @@ describe("Workspace artifacts and active capabilities", () => {
     const context = screen.getByRole("complementary", { name: "上下文面板" });
     expect(within(context).getByText("分子筛查")).toBeInTheDocument();
     expect(within(context).getByText("配方筛查")).toBeInTheDocument();
+    expect(within(center).getByText(/版本 2 · 替代版本 art-1 · 1 条依据/)).toBeInTheDocument();
+    expect(within(center).getByText(/替代版本 art-1 · 1 条依据/)).toBeInTheDocument();
   });
 
   it("disables artifact actions and the review-mode toggle in a read-only handed-off session", async () => {
@@ -235,7 +240,11 @@ describe("Workspace artifacts and active capabilities", () => {
         (_sessionId: string, _artifactId: string, _action: string, payload: Record<string, unknown>) =>
           Promise.resolve({
             ...planArtifact,
-            status: "approved",
+            id: "art-plan-2",
+            revision: 2,
+            supersedes_artifact_id: "art-plan-1",
+            refs: ["art-plan-2", "literature-1"],
+            status: "pending_review",
             title: payload.title,
             payload,
           }),
@@ -256,6 +265,8 @@ describe("Workspace artifacts and active capabilities", () => {
       await within(center).findByRole("heading", { name: "实验方案：新标题" }),
     ).toBeInTheDocument();
     expect(within(center).queryByLabelText("实验方案标题")).not.toBeInTheDocument();
+    expect(within(center).getByText(/版本 2 · 替代版本 art-plan-1 · 1 条依据/)).toBeInTheDocument();
+    expect(within(center).getByText(/替代版本 art-plan-1 · 1 条依据/)).toBeInTheDocument();
     expect(decideArtifact.mock.calls[0][3].title).toBe("实验方案：新标题");
   });
 

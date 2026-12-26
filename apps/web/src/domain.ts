@@ -1,4 +1,4 @@
-import { ApiError, type HandoffDocument, type LineageTreeNode, type Message, type Session } from "@sextans/api-client";
+import { ApiError, type Artifact, type HandoffDocument, type LineageTreeNode, type Message, type RawArchiveStatus, type Session, type User } from "@sextans/api-client";
 
 export const RATE_LIMITED_MESSAGE = "操作过于频繁，请稍后再试";
 
@@ -87,8 +87,10 @@ export const QUERY_LABELS: Record<string, string> = {
   get_compound: "化合物详情",
   compute_properties: "分子物性计算",
   rank_candidates: "候选排序",
+  publish_ranked_candidates: "核验并发布分子",
   evaluate_molecule: "分子物性评估",
   validate_formulation: "配方规则校验",
+  validate_and_publish_formulation: "核验并发布配方",
   find_similar_formulations: "相似配方检索",
   check_formulation_constraints: "配方约束校验",
   list_templates: "模板列表",
@@ -155,8 +157,12 @@ export const REVIEW_DECISION_LABELS: Record<string, string> = {
   deny: "拒绝",
 };
 
-export function stageLabel(stage: string): string {
-  return STAGE_LABELS[stage] ?? "阶段";
+export function stageLabel(stage: string | null): string {
+  return stage ? (STAGE_LABELS[stage] ?? "阶段") : "研发任务";
+}
+
+export function sessionKindLabel(session: Session): string {
+  return session.kind === "legacy_stage" ? "历史阶段会话" : "研发任务";
 }
 
 export function capabilityLabel(id: string): string {
@@ -212,20 +218,21 @@ export function formatRatio(ratio: number): string {
   return `${Number.isInteger(rounded) ? rounded.toFixed(0) : rounded.toFixed(1)}%`;
 }
 
-export function nextStage(stage: string): string | null {
+export function nextStage(stage: string | null): string | null {
   const index = STAGE_ORDER.indexOf(stage as (typeof STAGE_ORDER)[number]);
   if (index < 0 || index >= STAGE_ORDER.length - 1) return null;
   return STAGE_ORDER[index + 1];
 }
 
 export function handoffTargetLabel(session: Session | null): string | null {
-  if (!session) return null;
+  if (!session || session.kind !== "legacy_stage") return null;
   const next = nextStage(session.stage);
   return next ? stageLabel(next) : null;
 }
 
 export function canHandoff(session: Session | null): boolean {
-  if (!session) return false;
+  // Historical stage sessions are readable but cannot create further handoffs.
+  if (!session || session.kind !== "legacy_stage" || isSessionReadOnly(session)) return false;
   if (session.status !== "active") return false;
   if (session.depth >= 2) return false;
   return nextStage(session.stage) !== null;
@@ -233,7 +240,62 @@ export function canHandoff(session: Session | null): boolean {
 
 export function isSessionReadOnly(session: Session | null): boolean {
   if (!session) return false;
-  return session.status === "archived" || session.read_only === true;
+  return session.kind === "legacy_stage" || session.status === "archived" || session.read_only === true;
+}
+
+export type WriteAccessReason =
+  | "viewer"
+  | "not_owner"
+  | "legacy_stage"
+  | "archived"
+  | "read_only"
+  | "not_active";
+
+export interface SessionWriteAccess {
+  canWrite: boolean;
+  reason: WriteAccessReason | null;
+}
+
+export function canCreateSession(user: User): boolean {
+  return user.role === "admin" || user.role === "member";
+}
+
+export function userRoleLabel(role: string): string {
+  if (role === "admin") return "管理员";
+  if (role === "viewer") return "查看者";
+  return "成员";
+}
+
+export function sessionWriteAccess(session: Session | null, user: User): SessionWriteAccess {
+  if (!session) return { canWrite: false, reason: "not_active" };
+  if (session.kind === "legacy_stage") return { canWrite: false, reason: "legacy_stage" };
+  if (session.status === "archived") return { canWrite: false, reason: "archived" };
+  if (session.read_only === true) return { canWrite: false, reason: "read_only" };
+  if (!canCreateSession(user)) return { canWrite: false, reason: "viewer" };
+  if (session.tenant_id !== user.tenant_id || session.user_id !== user.id) {
+    return { canWrite: false, reason: "not_owner" };
+  }
+  if (session.status !== "active") return { canWrite: false, reason: "not_active" };
+  return { canWrite: true, reason: null };
+}
+
+export function writeAccessReason(access: SessionWriteAccess): string {
+  switch (access.reason) {
+    case "legacy_stage":
+      return "历史阶段会话只读，可浏览消息、脉络、交接与产物";
+    case "archived":
+      return "归档会话只读";
+    case "read_only":
+      return "上级会话只读";
+    case "viewer":
+      return "查看者只读，可浏览任务、证据与团队动态";
+    case "not_owner":
+      return "仅任务所有者可操作，管理员只读查看";
+    case "not_active":
+      return "会话初始化中";
+    default:
+      return "";
+  }
 }
 
 export const HANDOFF_STATUS_LABELS: Record<string, string> = {
@@ -412,4 +474,215 @@ export function handoffPayloadSummary(draft: HandoffDocument): string {
   const items = handoffPayloadItems(draft);
   if (items.length === 0) return "无结构化条目";
   return items.map((item) => item.label).join("、");
+}
+
+export type ValidationStatusView =
+  | "passed"
+  | "passed_with_warnings"
+  | "failed"
+  | "indeterminate"
+  | "unverified";
+
+export interface ValidationView {
+  status: ValidationStatusView | null;
+  statusLabel: string;
+  uncovered: boolean;
+  covered: string[];
+  limitations: string[];
+  warnings: string[];
+  violations: string[];
+  indeterminate: string[];
+  scopeText?: string;
+  ruleSetVersion?: string;
+  implementationVersion?: string;
+  inputHash?: string;
+}
+
+const VALIDATION_STATUS_LABELS: Record<ValidationStatusView, string> = {
+  passed: "核验通过",
+  passed_with_warnings: "带警告通过",
+  failed: "未通过",
+  indeterminate: "无法判定",
+  unverified: "未核验",
+};
+
+function validationStatus(value: unknown): ValidationStatusView | null {
+  return value === "passed" || value === "passed_with_warnings" ||
+    value === "failed" || value === "indeterminate" || value === "unverified"
+    ? value
+    : null;
+}
+
+function validationIssueMessages(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item) => {
+    if (typeof item === "string") return [item];
+    const record = asRecord(item);
+    if (!record) return [];
+    const message = textOf(record.message);
+    if (message) return [message];
+    const code = textOf(record.code);
+    const inputRef = textOf(record.input_ref);
+    return code ? [inputRef ? `${code}（${inputRef}）` : code] : [];
+  });
+}
+
+export function validationView(
+  validation: unknown,
+  fallbackStatus: ValidationStatusView | null = null,
+): ValidationView | null {
+  const report = asRecord(validation);
+  const status = validationStatus(report?.status) ?? fallbackStatus;
+  if (!report && status === null) return null;
+  const scope = asRecord(report?.scope);
+  const covered = Array.isArray(scope?.covered)
+    ? scope.covered.filter((item): item is string => typeof item === "string")
+    : [];
+  const limitations = Array.isArray(scope?.limitations)
+    ? scope.limitations.filter((item): item is string => typeof item === "string")
+    : [];
+  const uncovered = Boolean(scope && Array.isArray(scope.covered) && covered.length === 0);
+  return {
+    status,
+    statusLabel: status ? VALIDATION_STATUS_LABELS[status] : "未核验",
+    uncovered,
+    covered,
+    limitations,
+    warnings: validationIssueMessages(report?.warnings),
+    violations: validationIssueMessages(report?.violations),
+    indeterminate: validationIssueMessages(report?.indeterminate),
+    scopeText: validationScopeText(validation),
+    ruleSetVersion: textOf(report?.rule_set_version) || undefined,
+    implementationVersion: textOf(report?.implementation_version) || undefined,
+    inputHash: textOf(report?.input_hash) || undefined,
+  };
+}
+
+export function artifactValidationView(artifact: Artifact): ValidationView {
+  const fallback: ValidationStatusView =
+    artifact.validation_state === "verified"
+      ? "passed"
+      : artifact.validation_state === "failed"
+        ? "failed"
+        : artifact.validation_state === "indeterminate"
+          ? "indeterminate"
+          : "unverified";
+  return validationView(artifact.validation_report, fallback) as ValidationView;
+}
+
+export function queryOutcomeLabel(output: unknown): string | undefined {
+  if (typeof output !== "object" || output === null) return undefined;
+  const envelope = output as {
+    ok?: boolean;
+    validation?: { status?: string; scope?: { covered?: unknown } };
+    error?: { code?: string; message?: string };
+  };
+  if (envelope.ok === false) {
+    if (envelope.error?.code === "DOMAIN_VALIDATION_FAILED") return "领域服务返回成功 · 领域核验未通过";
+    if (envelope.error?.code === "DOMAIN_INDETERMINATE") return "领域服务返回成功 · 无法判定";
+    if (envelope.error?.code === "FORBIDDEN" || envelope.error?.code === "UNAUTHENTICATED") {
+      return "权限拒绝";
+    }
+    if (envelope.error?.code === "INVALID_INPUT") return "输入格式错误";
+    return "传输或服务失败";
+  }
+  const status = envelope.validation?.status;
+  const validation = validationView(envelope.validation);
+  let label = "领域服务返回成功 · 未核验";
+  if (status === "passed") label = "领域服务返回成功 · 领域核验通过";
+  else if (status === "passed_with_warnings") label = "领域服务返回成功 · 带警告通过";
+  else if (status === "failed") label = "领域服务返回成功 · 领域核验未通过";
+  else if (status === "indeterminate") label = "领域服务返回成功 · 无法判定";
+  return validation?.uncovered ? `${label} · 规则未覆盖` : label;
+}
+
+export function validationScopeText(validation: unknown): string | undefined {
+  if (typeof validation !== "object" || validation === null) return undefined;
+  const report = validation as {
+    scope?: { covered?: unknown; limitations?: unknown };
+    rule_set_version?: unknown;
+    implementation_version?: unknown;
+    input_hash?: unknown;
+  };
+  const covered = Array.isArray(report.scope?.covered)
+    ? report.scope.covered.filter((item): item is string => typeof item === "string")
+    : [];
+  const limitations = Array.isArray(report.scope?.limitations)
+    ? report.scope.limitations.filter((item): item is string => typeof item === "string")
+    : [];
+  const versions = [report.rule_set_version, report.implementation_version]
+    .filter((item): item is string => typeof item === "string")
+    .join(" · ");
+  return [
+    covered.length ? `适用范围：${covered.join("、")}` : "适用范围：无已编码覆盖，不能视为通过",
+    ...limitations,
+    versions ? `规则/实现版本：${versions}` : undefined,
+    typeof report.input_hash === "string" ? `输入哈希：${report.input_hash}` : undefined,
+  ].filter((item): item is string => Boolean(item)).join("\n");
+}
+
+export interface ArchiveDiagnostics {
+  kind: "complete" | "object_incomplete" | "historical_limited" | "not_declared" | "incomplete";
+  summary: string;
+  details: string[];
+}
+
+export function archiveDiagnostics(status: RawArchiveStatus): ArchiveDiagnostics {
+  const pendingCount = status.pending_count ?? 0;
+  const limitedCount = status.limited_count ?? 0;
+  const historicalLimited = status.historical_limited ?? limitedCount > 0;
+  const objectIncomplete = status.object_incomplete ??
+    (status.archive === "incomplete" && !historicalLimited);
+  const details: string[] = [];
+  if (pendingCount > 0) details.push(`待完成对象 ${pendingCount} 项`);
+  if (status.anomaly_count > 0) details.push(`对象异常 ${status.anomaly_count} 项`);
+  if (limitedCount > 0) details.push(`历史有限记录 ${limitedCount} 条：仅保留现存内容`);
+  if (status.prompt_trimmed) details.push("上下文已裁剪，不代表原始事实丢失");
+  if (status.archive === "not_declared" && status.record_count === 0) {
+    return { kind: "not_declared", summary: "尚未声明原始档案", details };
+  }
+  if (objectIncomplete) {
+    return {
+      kind: "object_incomplete",
+      summary: "对象不完整：部分原始记录缺失或尚未完成",
+      details,
+    };
+  }
+  if (historicalLimited) {
+    return {
+      kind: "historical_limited",
+      summary: "历史记录有限：仅保留现存内容，与对象完整性无关",
+      details,
+    };
+  }
+  if (status.archive === "complete") {
+    return {
+      kind: "complete",
+      summary: `原始档案完整 · ${status.record_count} 条`,
+      details,
+    };
+  }
+  return {
+    kind: "incomplete",
+    summary: archiveStatusLabel(status).archive,
+    details,
+  };
+}
+
+export function archiveStatusLabel(status: RawArchiveStatus): {
+  prompt: string;
+  archive: string;
+  tone: "complete" | "warning" | "neutral";
+} {
+  return {
+    prompt: status.prompt_trimmed
+      ? status.raw_missing
+        ? "Prompt 已裁剪，但部分原始档案缺失"
+        : "Prompt 已裁剪，完整原始记录仍保留"
+      : "Prompt 未裁剪",
+    archive: status.raw_missing
+      ? "原始档案缺失或尚未完成"
+      : `原始档案完整 · ${status.record_count} 条`,
+    tone: status.raw_missing ? "warning" : "complete",
+  };
 }

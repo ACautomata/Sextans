@@ -13,6 +13,10 @@ from sextans_common import Uuid7
 logger = logging.getLogger(__name__)
 
 
+class RunBusy(Exception):
+    """A research task already has one active main run."""
+
+
 class RunCapacityExceeded(Exception):
     """Raised when a new run would exceed the configured concurrency limit."""
 
@@ -72,18 +76,14 @@ class RedisInflightRunStore:
     async def start(self) -> None:
         if self._heartbeat_task is not None and not self._heartbeat_task.done():
             return
-        await self._redis().set(
-            self._heartbeat_key(), "1", ex=self._heartbeat_ttl_seconds
-        )
+        await self._redis().set(self._heartbeat_key(), "1", ex=self._heartbeat_ttl_seconds)
         self._heartbeat_task = asyncio.create_task(self._heartbeat_loop())
 
     async def _heartbeat_loop(self) -> None:
         while True:
             await asyncio.sleep(self._heartbeat_interval_seconds)
             try:
-                await self._redis().set(
-                    self._heartbeat_key(), "1", ex=self._heartbeat_ttl_seconds
-                )
+                await self._redis().set(self._heartbeat_key(), "1", ex=self._heartbeat_ttl_seconds)
             except Exception:
                 logger.warning("runtime heartbeat failed", exc_info=True)
 
@@ -153,23 +153,24 @@ class RunRegistry:
         self,
         max_concurrent_runs: int = 8,
         inflight: InflightRunStore | None = None,
+        retain_cancellations: bool = False,
     ) -> None:
         self.tasks: set[asyncio.Task[None]] = set()
         self._active: dict[str, tuple[str, asyncio.Task[None]]] = {}
         self._max_concurrent_runs = max_concurrent_runs
         self._inflight = inflight
         self._reserved: int = 0
+        self._starting: dict[str, str] = {}
+        self._cancelled: set[str] = set()
+        self._cancelled_runs: set[str] = set()
+        self._retain_cancellations = retain_cancellations
 
     def active_count(self) -> int:
-        return self._reserved + sum(
-            1 for _run_id, task in self._active.values() if not task.done()
-        )
+        return self._reserved + sum(1 for _run_id, task in self._active.values() if not task.done())
 
     def ensure_capacity(self) -> None:
         if self.active_count() >= self._max_concurrent_runs:
-            raise RunCapacityExceeded(
-                f"concurrency limit {self._max_concurrent_runs} reached"
-            )
+            raise RunCapacityExceeded(f"concurrency limit {self._max_concurrent_runs} reached")
 
     async def start(
         self,
@@ -177,16 +178,40 @@ class RunRegistry:
         run_id: str,
         coro_factory: Callable[[], Coroutine[Any, Any, None]],
         tenant_id: str = "",
-    ) -> asyncio.Task[None]:
+    ) -> asyncio.Task[None] | None:
+        if session_id in self._cancelled:
+            return None
+        if run_id in self._cancelled_runs:
+            return None
+        active = self._active.get(session_id)
+        if active is not None and not active[1].done() and active[0] == run_id:
+            # At-least-once delivery may retry the same durable run identity after
+            # a transport response is lost. Returning the existing task is
+            # idempotent; a different run id still hits RunBusy below.
+            return active[1]
         self.ensure_capacity()
         self._reserved += 1
         try:
-            await self._record_inflight(session_id, run_id, tenant_id)
-            task = asyncio.create_task(self._tracked(session_id, run_id, coro_factory()))
-            self.tasks.add(task)
-            self._active[session_id] = (run_id, task)
-            task.add_done_callback(lambda finished: self._forget(session_id, run_id, finished))
-            return task
+            if self._starting.get(session_id) is not None:
+                raise RunBusy(f"session {session_id} already has an active run")
+            if self.active_run_id(session_id) is not None:
+                raise RunBusy(f"session {session_id} already has an active run")
+            self._starting[session_id] = run_id
+            try:
+                await self._record_inflight(session_id, run_id, tenant_id)
+                if self._starting.get(session_id) != run_id:
+                    return None
+                if run_id in self._cancelled_runs or session_id in self._cancelled:
+                    await self._remove_inflight(session_id, run_id)
+                    return None
+                task = asyncio.create_task(self._tracked(session_id, run_id, coro_factory))
+                self.tasks.add(task)
+                self._active[session_id] = (run_id, task)
+                task.add_done_callback(lambda finished: self._forget(session_id, run_id, finished))
+                return task
+            finally:
+                if self._starting.get(session_id) == run_id:
+                    self._starting.pop(session_id, None)
         finally:
             self._reserved -= 1
 
@@ -199,21 +224,25 @@ class RunRegistry:
         except Exception:
             logger.warning("failed to record inflight run %s", run_id, exc_info=True)
 
+    async def _remove_inflight(self, session_id: str, run_id: str) -> None:
+        inflight = self._inflight
+        if inflight is None:
+            return
+        try:
+            await inflight.remove(session_id, run_id)
+        except Exception:
+            logger.warning("failed to clear inflight run %s", run_id, exc_info=True)
+
     async def _tracked(
         self,
         session_id: str,
         run_id: str,
-        coro: Coroutine[Any, Any, None],
+        coro_factory: Callable[[], Coroutine[Any, Any, None]],
     ) -> None:
         try:
-            await coro
+            await coro_factory()
         finally:
-            inflight = self._inflight
-            if inflight is not None:
-                try:
-                    await inflight.remove(session_id, run_id)
-                except Exception:
-                    logger.warning("failed to clear inflight run %s", run_id, exc_info=True)
+            await self._remove_inflight(session_id, run_id)
 
     def _forget(self, session_id: str, run_id: str, task: asyncio.Task[None]) -> None:
         self.tasks.discard(task)
@@ -221,24 +250,51 @@ class RunRegistry:
         if active is not None and active[0] == run_id:
             self._active.pop(session_id, None)
 
+    def is_cancelled(self, session_id: str) -> bool:
+        return session_id in self._cancelled
+
     def active_run_id(self, session_id: str) -> str | None:
         active = self._active.get(session_id)
         if active is None or active[1].done():
             return None
         return active[0]
 
+    def _remember_cancelled_run(self, run_id: str) -> None:
+        self._cancelled_runs.add(run_id)
+        while len(self._cancelled_runs) > 1024:
+            self._cancelled_runs.pop()
+
     async def cancel(self, session_id: str, run_id: str | None = None) -> bool:
         active = self._active.get(session_id)
-        if active is None:
+        if active is not None and not active[1].done():
+            active_run_id, task = active
+            if run_id is not None and active_run_id != run_id:
+                return False
+            self._remember_cancelled_run(active_run_id)
+            if self._retain_cancellations:
+                self._cancelled.add(session_id)
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            return True
+        starting = self._starting.get(session_id)
+        if starting is not None:
+            if run_id is not None and starting != run_id:
+                return False
+            self._remember_cancelled_run(starting)
+            if self._retain_cancellations:
+                self._cancelled.add(session_id)
+                return True
+            # No run task existed yet: report that nothing was cancelled, while
+            # the remembered run id still blocks the late claim from starting.
             return False
-        active_run_id, task = active
-        if task.done():
-            return False
-        if run_id is not None and active_run_id != run_id:
-            return False
-        task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
-        return True
+        if run_id is not None:
+            # Remember a cancellation that arrives before a preallocated run's
+            # start request reaches this runtime, so the late claim cannot run.
+            self._remember_cancelled_run(run_id)
+        if self._retain_cancellations:
+            self._cancelled.add(session_id)
+            return True
+        return False
 
     async def startup(self) -> list[InflightRun]:
         if self._inflight is None:

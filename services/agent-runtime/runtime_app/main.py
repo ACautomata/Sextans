@@ -13,10 +13,12 @@ import psycopg
 from fastapi import FastAPI, Header, HTTPException, Request, status
 from fastapi.responses import JSONResponse, Response
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+from minio import Minio
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 from sextans_common import HandoffEventStream, LogContext, LoggingSetup, Uuid7
 from sextans_contracts import (
+    ActorKind,
     ErrorCode,
     HandoffDraft,
     HandoffDraftRequest,
@@ -25,16 +27,24 @@ from sextans_contracts import (
     RuntimeCancelRequest,
     RuntimeResumeRequest,
     RuntimeRunRequest,
+    TeammateCancelRequest,
+    TeammateRunRequest,
 )
 from sextans_llm_provider import LLMProvider, ModelPurpose
 
-from runtime_app.auth import InternalTokenVerifier
+from runtime_app.archive.capacity import ArchiveCapacityPolicy
+from runtime_app.archive.postgres import PostgresArchiveRecorder
+from runtime_app.archive.readiness import ArchiveReadinessProbe
+from runtime_app.archive.storage import MinioArchiveObjectStore
+from runtime_app.collaboration import ActorCheckpointGateway, TeammateRunCoordinator
 from runtime_app.config import Settings
 from runtime_app.context import ContextBudget
+from runtime_app.declaration_store import PostgresDeclarationReceiptStore
 from runtime_app.demo import DemoScript
 from runtime_app.events import RedisEventWriter
-from runtime_app.gate.idempotency import InMemoryIdempotencyStore
+from runtime_app.execution import ExecutionStack
 from runtime_app.gate.model import InterruptNotPending
+from runtime_app.gate.postgres_idempotency import OperationResumeReceiptStore
 from runtime_app.graph import ReActGraph
 from runtime_app.handoff.consumer import HandoffConsumer, RuntimeHandoffInitializer
 from runtime_app.handoff.draft import (
@@ -46,11 +56,26 @@ from runtime_app.handoff.draft import (
 from runtime_app.llm import LangChainChatModel, ScriptedToolModel
 from runtime_app.mcp import McpServerConfig, McpToolClient, McpToolRegistry
 from runtime_app.metrics import RuntimeMetrics
+from runtime_app.operation_events import (
+    DeterministicOperation,
+    DurableOperationDelivery,
+    HttpOperationEventPublisher,
+)
+from runtime_app.operations.repository import OperationStore
+from runtime_app.postgres_operations import PostgresOperationStore
 from runtime_app.review.classifier import LlmReviewClassifier, ScriptedReviewClassifier
 from runtime_app.review.policy import ReviewPolicy
 from runtime_app.review.rules import DeterministicReviewRules
 from runtime_app.runner import RunOrchestrator
-from runtime_app.runs import RedisInflightRunStore, RunCapacityExceeded, RunRegistry
+from runtime_app.runs import RunBusy, RunCapacityExceeded, RunRegistry
+from runtime_app.runtime_state import (
+    ExecutionRuntime,
+    InternalCallAuthority,
+    ModelAccess,
+    OperationRuntime,
+    RunRegistries,
+    RuntimeInfrastructure,
+)
 from runtime_app.skills.catalog import ToolCatalog
 from runtime_app.skills.registry import SkillRegistry
 
@@ -64,25 +89,28 @@ class RuntimeApplication:
     SCOPE_RESUME = "runtime:resume"
     SCOPE_CANCEL = "runtime:cancel"
     SCOPE_HANDOFF_DRAFT = "runtime:handoff_draft"
+    SCOPE_TEAMMATE = "runtime:teammate"
 
     def __init__(self, settings: Settings | None = None) -> None:
         self._settings = settings or Settings.from_env()
-        self._verifiers = {
-            scope: InternalTokenVerifier(self._settings.internal_jwt_secret, scope)
-            for scope in (
+        self._authority = InternalCallAuthority(
+            self._settings.internal_jwt_secret,
+            (
                 self.SCOPE_RUN,
                 self.SCOPE_RESUME,
                 self.SCOPE_CANCEL,
                 self.SCOPE_HANDOFF_DRAFT,
-            )
-        }
-        self._pool: AsyncConnectionPool | None = None
-        self._events: RedisEventWriter | None = None
-        self._orchestrator: RunOrchestrator | None = None
-        self._llm_provider: LLMProvider | None = None
-        self._handoff_runner: HandoffDraftRunner | None = None
-        self._handoff_consumer: HandoffConsumer | None = None
-        self._runs = RunRegistry(max_concurrent_runs=self._settings.max_concurrent_runs)
+                self.SCOPE_TEAMMATE,
+            ),
+        )
+        self._models = ModelAccess(self._settings)
+        self._infrastructure = RuntimeInfrastructure()
+        self._execution_runtime = ExecutionRuntime()
+        self._operations_runtime = OperationRuntime()
+        self._run_registries = RunRegistries(
+            self._settings.max_concurrent_runs,
+            self._settings.redis_url,
+        )
         self.app = FastAPI(title="Sextans Agent Runtime", lifespan=self.lifespan)
         self.app.middleware("http")(self.request_id_middleware)
         self.app.add_api_route("/healthz", self.healthz, methods=["GET"])
@@ -115,16 +143,106 @@ class RuntimeApplication:
             response_model=HandoffDraft,
         )
 
+        self.app.add_api_route(
+            "/internal/research-tasks/{task_id}/teammates/{teammate_id}/runs",
+            self.start_teammate,
+            methods=["POST"],
+            status_code=status.HTTP_202_ACCEPTED,
+            response_model=RunAccepted,
+        )
+        self.app.add_api_route(
+            "/internal/research-tasks/{task_id}/teammates/{teammate_id}/cancel",
+            self.cancel_teammate,
+            methods=["POST"],
+            response_model=RunCancelled,
+        )
+
+    # Internal accessors kept for tests that wire focused collaborators directly.
+    @property
+    def _orchestrator(self) -> RunOrchestrator | None:
+        return self._execution_runtime.orchestrator
+
+    @_orchestrator.setter
+    def _orchestrator(self, value: RunOrchestrator | None) -> None:
+        self._execution_runtime.orchestrator = value
+
+    @property
+    def _teammates(self) -> TeammateRunCoordinator | None:
+        return self._execution_runtime.teammates
+
+    @_teammates.setter
+    def _teammates(self, value: TeammateRunCoordinator | None) -> None:
+        self._execution_runtime.teammates = value
+
+    @property
+    def _handoff_runner(self) -> HandoffDraftRunner | None:
+        return self._execution_runtime.handoff_runner
+
+    @_handoff_runner.setter
+    def _handoff_runner(self, value: HandoffDraftRunner | None) -> None:
+        self._execution_runtime.handoff_runner = value
+
+    @property
+    def _operations(self) -> OperationStore | None:
+        return self._operations_runtime.store
+
+    @_operations.setter
+    def _operations(self, value: OperationStore | None) -> None:
+        self._operations_runtime.store = value
+
+    @property
+    def _operation_publisher(self) -> HttpOperationEventPublisher | None:
+        return self._operations_runtime.publisher
+
+    @_operation_publisher.setter
+    def _operation_publisher(self, value: HttpOperationEventPublisher | None) -> None:
+        self._operations_runtime.publisher = value
+
+    @property
+    def _operation_delivery(self) -> DurableOperationDelivery | None:
+        return self._operations_runtime.delivery
+
+    @_operation_delivery.setter
+    def _operation_delivery(self, value: DurableOperationDelivery | None) -> None:
+        self._operations_runtime.delivery = value
+
+    @property
+    def _events(self) -> RedisEventWriter | None:
+        return self._infrastructure.events
+
+    @_events.setter
+    def _events(self, value: RedisEventWriter | None) -> None:
+        self._infrastructure.events = value
+
+    @property
+    def _runs(self) -> RunRegistry:
+        return self._run_registries.runs
+
+    @_runs.setter
+    def _runs(self, value: RunRegistry) -> None:
+        self._run_registries.runs = value
+
+    @property
+    def _teammate_runs(self) -> RunRegistry:
+        return self._run_registries.teammate_runs
+
+    @_teammate_runs.setter
+    def _teammate_runs(self, value: RunRegistry) -> None:
+        self._run_registries.teammate_runs = value
+
     def _build_llm_and_classifier(self) -> tuple[Any, Any]:
         turns = DemoScript.turns_for(self._settings.fake_llm_script)
         if turns is not None:
-            return ScriptedToolModel(turns=turns), ScriptedReviewClassifier()
+            delivery = self._settings.fake_llm_script == "delivery_demo"
+            model = ScriptedToolModel(
+                turns=turns,
+                turn_builder=DemoScript.delivery_turn if delivery else None,
+            )
+            return model, ScriptedReviewClassifier()
         provider = self._ensure_llm_provider()
         llm = LangChainChatModel(provider.chat_model(ModelPurpose.AGENT_MAIN))
         classifier = (
-            LlmReviewClassifier(
-                LangChainChatModel(provider.chat_model(ModelPurpose.AUTO_REVIEW))
-            )
+            LlmReviewClassifier(LangChainChatModel(provider.chat_model(ModelPurpose.AUTO_REVIEW)))
             if self._settings.review_classifier_enabled
             else None
         )
@@ -188,6 +306,20 @@ class RuntimeApplication:
                     self._settings.internal_jwt_secret,
                 )
             )
+        if self._settings.mcp_collaboration_url:
+            clients.append(
+                McpToolClient(
+                    McpServerConfig(
+                        url=self._settings.mcp_collaboration_url,
+                        name="collaboration",
+                        scope=self._settings.mcp_collaboration_scope,
+                        timeout_seconds=self._settings.mcp_timeout_seconds,
+                        max_retries=self._settings.mcp_max_retries,
+                        retry_backoff_seconds=self._settings.mcp_retry_backoff_seconds,
+                    ),
+                    self._settings.internal_jwt_secret,
+                )
+            )
         if self._settings.mcp_templates_url:
             clients.append(
                 McpToolClient(
@@ -202,35 +334,51 @@ class RuntimeApplication:
                     self._settings.internal_jwt_secret,
                 )
             )
+        if self._settings.mcp_memory_url:
+            clients.append(
+                McpToolClient(
+                    McpServerConfig(
+                        name="memory",
+                        url=self._settings.mcp_memory_url,
+                        scope=self._settings.mcp_memory_scope,
+                        timeout_seconds=self._settings.mcp_timeout_seconds,
+                        max_retries=self._settings.mcp_max_retries,
+                        retry_backoff_seconds=self._settings.mcp_retry_backoff_seconds,
+                    ),
+                    self._settings.internal_jwt_secret,
+                )
+            )
         return McpToolRegistry(clients, catalog)
 
     def _ensure_llm_provider(self) -> LLMProvider:
-        if self._llm_provider is None:
-            self._llm_provider = LLMProvider.from_settings(self._settings.llm)
-        return self._llm_provider
+        return self._models.provider()
 
     async def validate_llm_startup(self) -> None:
         provider = self._ensure_llm_provider()
         await provider.validate_startup()
 
     async def aclose_llm(self) -> None:
-        provider = self._llm_provider
-        self._llm_provider = None
-        if provider is not None:
-            await provider.aclose()
+        await self._models.close()
 
     def verify_token(self, scope: str, authorization: str | None) -> dict[str, Any]:
-        return self._verifiers[scope](authorization)
+        return self._authority.verify(scope, authorization)
+
+    @staticmethod
+    def verify_actor(claims: dict[str, Any], actor_kind: str, actor_id: str) -> None:
+        if ActorKind.is_teammate(actor_kind) and (
+            claims.get("actor_kind") != actor_kind or claims.get("actor_id") != actor_id
+        ):
+            raise HTTPException(status_code=403, detail="actor scope mismatch")
 
     async def _guarded_run(
         self,
         session_id: str,
         tenant_id: str,
         run_id: str,
-        coro: Coroutine[Any, Any, None],
+        coro_factory: Callable[[], Coroutine[Any, Any, None]],
     ) -> None:
         try:
-            await coro
+            await coro_factory()
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -239,14 +387,12 @@ class RuntimeApplication:
 
     async def reconcile_inflight_runs(self) -> None:
         try:
-            orphans = await self._runs.startup()
+            orphans = await self._run_registries.runs.startup()
         except Exception:
             logger.warning("failed to reconcile inflight runs", exc_info=True)
             return
         for orphan in orphans:
-            with LogContext.bound(
-                tenant_id=orphan.tenant_id, session_id=orphan.session_id
-            ):
+            with LogContext.bound(tenant_id=orphan.tenant_id, session_id=orphan.session_id):
                 logger.warning(
                     "reconciling orphaned run %s after runtime restart or instance failure",
                     orphan.run_id,
@@ -271,7 +417,7 @@ class RuntimeApplication:
         run_id: str,
         message: str = "回复生成失败，请重试",
     ) -> None:
-        orchestrator = self._orchestrator
+        orchestrator = self._execution_runtime.orchestrator
         if orchestrator is None:
             return
         try:
@@ -285,10 +431,28 @@ class RuntimeApplication:
         except Exception:
             logger.exception("failed to emit error event for run %s", run_id)
 
+    async def recover_waiting_operations(self) -> int:
+        """Replay terminal facts into durable intake after a transport/runtime restart."""
+        delivery = self._operations_runtime.delivery
+        if self._execution_runtime.orchestrator is None or delivery is None:
+            return 0
+        try:
+            return await delivery.recover(ActorCheckpointGateway(self))
+        except Exception:
+            logger.exception("operation recovery failed")
+            return 0
+
+    async def _recover_waiting_operations_loop(self) -> None:
+        while True:
+            await asyncio.sleep(1.0)
+            await self.recover_waiting_operations()
+
     @asynccontextmanager
     async def lifespan(self, app: FastAPI):
         LoggingSetup.configure_from_env("agent-runtime")
         provider = self._ensure_llm_provider()
+        pool: AsyncConnectionPool | None = None
+        archive_pool: AsyncConnectionPool | None = None
         try:
             await provider.validate_startup()
             conninfo = self._settings.conninfo("runtime_checkpoint")
@@ -297,11 +461,53 @@ class RuntimeApplication:
             pool = AsyncConnectionPool(
                 conninfo=conninfo,
                 open=False,
+                check=AsyncConnectionPool.check_connection,
+                max_idle=30,
                 kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row},
             )
             await pool.open()
             checkpointer = AsyncPostgresSaver(pool)
             await checkpointer.setup()
+            operations = PostgresOperationStore(pool)
+            await operations.setup()
+            declarations = PostgresDeclarationReceiptStore(pool)
+            await declarations.setup()
+            async with await psycopg.AsyncConnection.connect(
+                self._settings.conninfo("session"), autocommit=True
+            ) as archive_connection:
+                await archive_connection.execute("SELECT 1 FROM raw_archive_record LIMIT 0")
+            objects = MinioArchiveObjectStore(
+                Minio(
+                    self._settings.minio_endpoint,
+                    access_key=self._settings.minio_access_key,
+                    secret_key=self._settings.minio_secret_key,
+                    secure=self._settings.minio_secure,
+                ),
+                self._settings.raw_archive_bucket,
+            )
+            archive_pool = AsyncConnectionPool(
+                conninfo=self._settings.conninfo("session"),
+                open=False,
+                check=AsyncConnectionPool.check_connection,
+                max_idle=30,
+                kwargs={"autocommit": True, "prepare_threshold": 0},
+            )
+            await archive_pool.open()
+            archive = PostgresArchiveRecorder(
+                archive_pool,
+                objects,
+                ArchiveCapacityPolicy(
+                    self._settings.archive_warning_bytes,
+                    self._settings.archive_fail_closed_bytes,
+                ),
+            )
+            archive_readiness = ArchiveReadinessProbe(
+                objects,
+                ArchiveCapacityPolicy(
+                    self._settings.archive_warning_bytes,
+                    self._settings.archive_fail_closed_bytes,
+                ),
+            )
             skills = (
                 SkillRegistry.from_directory(Path(self._settings.skills_dir))
                 if self._settings.skills_dir
@@ -311,9 +517,23 @@ class RuntimeApplication:
             skills.validate_bound_tools(catalog)
             mcp_registry = self.build_mcp_registry(catalog)
             await mcp_registry.discover()
+            operation_publisher = HttpOperationEventPublisher(
+                self._settings.control_plane_url, self._settings.internal_jwt_secret
+            )
+            operation_delivery = DurableOperationDelivery(operations, operation_publisher)
+            script = self._settings.fake_llm_script
+            demo_operation = DeterministicOperation(
+                operation_delivery,
+                self._settings.async_demo_delay_seconds,
+                tool_name="get_compound" if script == "delivery_demo" else "compute_properties",
+            )
             tools = {
-                **DemoScript.tools_for(self._settings.fake_llm_script),
+                **DemoScript.tools_for(script),
                 **mcp_registry.invokers(),
+                **({"compute_properties": demo_operation} if script == "async_demo" else {}),
+                # The delivery drill exercises one deterministic async operation so
+                # backup/restore acceptance covers a delivered actor-operation lease.
+                **({"get_compound": demo_operation} if script == "delivery_demo" else {}),
             }
             rules = DeterministicReviewRules.default(skills, catalog)
             llm, classifier = self._build_llm_and_classifier()
@@ -332,47 +552,73 @@ class RuntimeApplication:
                 max_tokens=self._settings.context_max_tokens,
                 tool_output_max_chars=self._settings.tool_output_max_chars,
             )
-            graph = ReActGraph(
-                llm,
+            execution = ExecutionStack(
+                llm=llm,
                 tools=tools,
-                checkpointer=checkpointer,
-                policy=policy,
                 skills=skills,
                 catalog=catalog,
+                policy=policy,
                 events=events,
+                operations=operations,
+                declarations=declarations,
+                archive=archive,
                 context_budget=context_budget,
-            ).compile()
+            )
+            graph = ReActGraph(llm, checkpointer=checkpointer, execution=execution).compile()
         except Exception:
+            if archive_pool is not None:
+                await archive_pool.close()
+            if pool is not None:
+                await pool.close()
             await self.aclose_llm()
             raise
-        self._pool = pool
-        self._events = events
-        self._orchestrator = RunOrchestrator(
+        self._infrastructure.install(
+            pool=pool,
+            archive_pool=archive_pool,
+            events=events,
+            archive_readiness=archive_readiness,
+        )
+        self._operations_runtime.install(
+            store=operations,
+            publisher=operation_publisher,
+            delivery=operation_delivery,
+            demo_operation=demo_operation,
+        )
+        orchestrator = RunOrchestrator(
             graph,
             events,
-            idempotency=InMemoryIdempotencyStore(),
+            idempotency=OperationResumeReceiptStore(operations),
             skills=skills,
             run_timeout_seconds=self._settings.run_timeout_seconds,
+            operations=operations,
+            declarations=declarations,
+            archive=archive,
         )
-        self._handoff_runner = HandoffDraftRunner(
+        teammates = TeammateRunCoordinator(orchestrator)
+        handoff_runner = HandoffDraftRunner(
             graph,
             HandoffDraftGraph(llm, context_budget=context_budget).compile(),
             skills,
         )
-        self._handoff_consumer = HandoffConsumer(
-            RuntimeHandoffInitializer(graph, self._orchestrator),
+        handoff_consumer = HandoffConsumer(
+            RuntimeHandoffInitializer(graph, orchestrator),
             events,
             redis_url=self._settings.redis_url,
             group=self._settings.handoff_consumer_group,
             claim_idle_ms=self._settings.handoff_claim_idle_ms,
         )
-        self._runs = RunRegistry(
-            max_concurrent_runs=self._settings.max_concurrent_runs,
-            inflight=RedisInflightRunStore(self._settings.redis_url),
+        self._execution_runtime.install(
+            orchestrator=orchestrator,
+            teammates=teammates,
+            handoff_runner=handoff_runner,
+            handoff_consumer=handoff_consumer,
         )
+        self._run_registries.enable_durable_inflight()
         await self.reconcile_inflight_runs()
+        await self.recover_waiting_operations()
+        operation_recovery_task = asyncio.create_task(self._recover_waiting_operations_loop())
         handoff_task = (
-            asyncio.create_task(self._handoff_consumer.run_forever())
+            asyncio.create_task(handoff_consumer.run_forever())
             if self._settings.handoff_consumer_enabled
             else None
         )
@@ -380,21 +626,18 @@ class RuntimeApplication:
         try:
             yield
         finally:
+            operation_recovery_task.cancel()
+            await asyncio.gather(operation_recovery_task, return_exceptions=True)
             reconcile_task.cancel()
             await asyncio.gather(reconcile_task, return_exceptions=True)
             if handoff_task is not None:
                 handoff_task.cancel()
                 await asyncio.gather(handoff_task, return_exceptions=True)
-            if self._handoff_consumer is not None:
-                await self._handoff_consumer.aclose()
-                self._handoff_consumer = None
-            self._handoff_runner = None
-            await self._runs.aclose()
-            await events.close()
-            await pool.close()
-            self._pool = None
-            self._events = None
-            self._orchestrator = None
+            await self._execution_runtime.close_handoff()
+            await self._operations_runtime.close()
+            await self._run_registries.close()
+            await self._infrastructure.close()
+            self._execution_runtime.clear_orchestrator()
             await self.aclose_llm()
 
     async def request_id_middleware(self, request: Request, call_next):
@@ -417,14 +660,15 @@ class RuntimeApplication:
         return response
 
     async def refresh_queue_metrics(self) -> None:
-        if self._events is None:
+        if self._infrastructure.events is None:
             return
         try:
-            length = await self._events.stream_length(HandoffEventStream.key())
+            length = await self._infrastructure.stream_depth(HandoffEventStream.key())
         except Exception:
             logger.warning("failed to read handoff stream depth", exc_info=True)
             return
-        RuntimeMetrics.service().set_queue_depth("handoff_events", length)
+        if length is not None:
+            RuntimeMetrics.service().set_queue_depth("handoff_events", length)
 
     async def metrics(self) -> Response:
         await self.refresh_queue_metrics()
@@ -437,17 +681,12 @@ class RuntimeApplication:
     async def readyz(self) -> JSONResponse:
         checks: dict[str, str] = {}
         try:
-            if self._pool is None:
-                raise RuntimeError("pool not initialized")
-            async with self._pool.connection() as conn:
-                await conn.execute("SELECT 1")
+            await self._infrastructure.check_postgres()
             checks["postgres"] = "ok"
         except Exception:
             checks["postgres"] = "error"
         try:
-            checks["redis"] = (
-                "ok" if self._events is not None and await self._events.ping() else "error"
-            )
+            checks["redis"] = "ok" if await self._infrastructure.check_redis() else "error"
         except Exception:
             checks["redis"] = "error"
         try:
@@ -465,6 +704,12 @@ class RuntimeApplication:
             )
             checks["llm"] = "ok" if chat_ok else "error"
             checks["embedding"] = "ok" if embedding_ok else "error"
+        try:
+            checks["archive_objects"] = (
+                "ok" if await self._infrastructure.check_archive_objects() else "error"
+            )
+        except Exception:
+            checks["archive_objects"] = "error"
         healthy = all(v == "ok" for v in checks.values())
         return JSONResponse(
             {"status": "ok" if healthy else "degraded", "checks": checks},
@@ -477,11 +722,18 @@ class RuntimeApplication:
         tenant_id: str,
         run_id: str,
         coro_factory: Callable[[], Coroutine[Any, Any, None]],
+        *,
+        teammate: bool = False,
     ) -> None:
+        registry = self._run_registries.teammate_runs if teammate else self._run_registries.runs
         try:
-            await self._runs.start(session_id, run_id, coro_factory, tenant_id=tenant_id)
+            started = await registry.start(session_id, run_id, coro_factory, tenant_id=tenant_id)
         except RunCapacityExceeded as exc:
             raise HTTPException(status_code=429, detail="too many concurrent runs") from exc
+        except RunBusy as exc:
+            raise HTTPException(status_code=409, detail="main run already active") from exc
+        if started is None:
+            raise HTTPException(status_code=409, detail="actor run is cancelled")
 
     async def start_run(
         self,
@@ -494,24 +746,127 @@ class RuntimeApplication:
             raise HTTPException(status_code=400, detail="session_id mismatch")
         if claims.get("tenant_id") != str(payload.tenant_id):
             raise HTTPException(status_code=403, detail="tenant mismatch")
-        orchestrator = self._orchestrator
+        actor = payload.resume if payload.resume is not None else payload
+        self.verify_actor(claims, actor.actor_kind, actor.actor_id)
+        orchestrator = (
+            self._execution_runtime.teammates.runner
+            if payload.resume is not None
+            and ActorKind.is_teammate(payload.resume.actor_kind)
+            and self._execution_runtime.teammates is not None
+            else self._execution_runtime.orchestrator
+        )
         if orchestrator is None:
             raise HTTPException(status_code=503, detail="runtime not ready")
         run_id = payload.run_id or str(Uuid7.new())
         tenant_id = str(payload.tenant_id)
+        execution_id = (
+            payload.resume.execution_id
+            if payload.resume is not None and payload.resume.execution_id
+            else payload.execution_id or session_id
+        )
         with LogContext.bound(tenant_id=tenant_id, session_id=session_id):
-            await self._launch_run(
-                session_id,
-                tenant_id,
-                run_id,
-                lambda: self._guarded_run(
-                    session_id,
+            resume = payload.resume
+            if resume is not None:
+                try:
+                    accepted = await orchestrator.begin_resume(
+                        resume,
+                        run_id,
+                        actor_is_cancelled=self._run_registries.teammate_runs.is_cancelled(execution_id),
+                    )
+                except InterruptNotPending as exc:
+                    raise HTTPException(status_code=409, detail="interrupt not pending") from exc
+                if accepted != run_id:
+                    ignored_actor = (
+                        {"actor_kind": actor.actor_kind, "actor_id": actor.actor_id}
+                        if ActorKind.is_teammate(actor.actor_kind)
+                        else None
+                    )
+                    await orchestrator.finish_ignored(
+                        payload.session_id, payload.tenant_id, run_id, ignored_actor
+                    )
+                    return RunAccepted(run_id=accepted)
+            try:
+                await self._launch_run(
+                    execution_id,
                     tenant_id,
                     run_id,
-                    orchestrator.run(payload, run_id),
-                ),
-            )
+                    lambda: self._guarded_run(
+                        session_id,
+                        tenant_id,
+                        run_id,
+                        lambda: (
+                            orchestrator.execute_resume(resume, run_id)
+                            if resume is not None
+                            else orchestrator.wake(payload, run_id)
+                            if payload.wakeups
+                            else orchestrator.run(payload, run_id)
+                        ),
+                    ),
+                    teammate=(
+                        ActorKind.is_teammate(payload.resume.actor_kind)
+                        if payload.resume is not None
+                        else ActorKind.is_teammate(payload.actor_kind)
+                    ),
+                )
+            except HTTPException:
+                if resume is not None:
+                    await orchestrator.discard_resume(resume)
+                raise
         return RunAccepted(run_id=run_id)
+
+    async def start_teammate(
+        self,
+        task_id: str,
+        teammate_id: str,
+        payload: TeammateRunRequest,
+        authorization: Annotated[str | None, Header()] = None,
+    ) -> RunAccepted:
+        claims = self.verify_token(self.SCOPE_TEAMMATE, authorization)
+        if (
+            str(payload.research_task_id) != task_id
+            or str(payload.teammate_id) != teammate_id
+            or claims.get("teammate_id") != teammate_id
+            or claims.get("tenant_id") != str(payload.tenant_id)
+            or claims.get("actor_id") != payload.actor_id
+        ):
+            raise HTTPException(status_code=403, detail="teammate scope mismatch")
+        if self._execution_runtime.teammates is None:
+            raise HTTPException(status_code=503, detail="runtime not ready")
+        if self._run_registries.teammate_runs.is_cancelled(f"teammate:{teammate_id}"):
+            raise HTTPException(status_code=409, detail="teammate run is cancelled")
+        try:
+            await self._run_registries.teammate_runs.start(
+                f"teammate:{teammate_id}",
+                payload.run_id,
+                lambda: self._execution_runtime.teammates.execute(payload),
+                tenant_id=str(payload.tenant_id),
+            )
+        except RunBusy as exc:
+            raise HTTPException(status_code=409, detail="teammate run already active") from exc
+        except RunCapacityExceeded as exc:
+            raise HTTPException(status_code=429, detail="teammate capacity reached") from exc
+        return RunAccepted(run_id=payload.run_id)
+
+    async def cancel_teammate(
+        self,
+        task_id: str,
+        teammate_id: str,
+        payload: TeammateCancelRequest,
+        authorization: Annotated[str | None, Header()] = None,
+    ) -> RunCancelled:
+        claims = self.verify_token(self.SCOPE_TEAMMATE, authorization)
+        if (
+            str(payload.research_task_id) != task_id
+            or str(payload.teammate_id) != teammate_id
+            or claims.get("teammate_id") != teammate_id
+            or claims.get("tenant_id") != str(payload.tenant_id)
+            or claims.get("actor_id") != payload.actor_id
+        ):
+            raise HTTPException(status_code=403, detail="teammate scope mismatch")
+        cancelled = await self._run_registries.teammate_runs.cancel(
+            f"teammate:{teammate_id}", payload.run_id
+        )
+        return RunCancelled(cancelled=cancelled, run_id=payload.run_id)
 
     async def resume_run(
         self,
@@ -525,32 +880,46 @@ class RuntimeApplication:
             raise HTTPException(status_code=400, detail="session_id mismatch")
         if claims.get("tenant_id") != str(payload.tenant_id):
             raise HTTPException(status_code=403, detail="tenant mismatch")
+        self.verify_actor(claims, payload.actor_kind, payload.actor_id)
         if not idempotency_key:
             raise HTTPException(status_code=400, detail="Idempotency-Key header is required")
         if idempotency_key != payload.idempotency_key:
             raise HTTPException(status_code=400, detail="Idempotency-Key mismatch")
-        orchestrator = self._orchestrator
+        orchestrator = (
+            self._execution_runtime.teammates.runner
+            if (
+                ActorKind.is_teammate(payload.actor_kind)
+                and self._execution_runtime.teammates is not None
+            )
+            else self._execution_runtime.orchestrator
+        )
         if orchestrator is None:
             raise HTTPException(status_code=503, detail="runtime not ready")
         run_id = payload.run_id or str(Uuid7.new())
         tenant_id = str(payload.tenant_id)
+        execution_id = payload.execution_id or session_id
         with LogContext.bound(tenant_id=tenant_id, session_id=session_id):
             try:
-                accepted = await orchestrator.begin_resume(payload, run_id)
+                accepted = await orchestrator.begin_resume(
+                    payload,
+                    run_id,
+                    actor_is_cancelled=self._run_registries.teammate_runs.is_cancelled(execution_id),
+                )
             except InterruptNotPending as exc:
                 raise HTTPException(status_code=409, detail="interrupt not pending") from exc
             if accepted == run_id:
                 try:
                     await self._launch_run(
-                        session_id,
+                        execution_id,
                         tenant_id,
                         run_id,
                         lambda: self._guarded_run(
                             session_id,
                             tenant_id,
                             run_id,
-                            orchestrator.execute_resume(payload, run_id),
+                            lambda: orchestrator.execute_resume(payload, run_id),
                         ),
+                        teammate=ActorKind.is_teammate(payload.actor_kind),
                     )
                 except HTTPException:
                     await orchestrator.discard_resume(payload)
@@ -568,11 +937,13 @@ class RuntimeApplication:
             raise HTTPException(status_code=400, detail="session_id mismatch")
         if claims.get("tenant_id") != str(payload.tenant_id):
             raise HTTPException(status_code=403, detail="tenant mismatch")
-        if self._handoff_runner is None:
+        if self._execution_runtime.handoff_runner is None:
             raise HTTPException(status_code=503, detail="runtime not ready")
         with LogContext.bound(tenant_id=str(payload.tenant_id), session_id=session_id):
             try:
-                return await self._handoff_runner.draft(UUID(session_id), payload.instruction)
+                return await self._execution_runtime.handoff_runner.draft(
+                UUID(session_id), payload.instruction
+            )
             except HandoffDraftUnavailable as exc:
                 raise HTTPException(status_code=409, detail=str(exc)) from exc
             except HandoffDraftError as exc:
@@ -589,10 +960,10 @@ class RuntimeApplication:
             raise HTTPException(status_code=400, detail="session_id mismatch")
         if claims.get("tenant_id") != str(payload.tenant_id):
             raise HTTPException(status_code=403, detail="tenant mismatch")
-        if self._orchestrator is None:
+        if self._execution_runtime.orchestrator is None:
             raise HTTPException(status_code=503, detail="runtime not ready")
         with LogContext.bound(tenant_id=str(payload.tenant_id), session_id=session_id):
-            cancelled = await self._runs.cancel(session_id, payload.run_id)
+            cancelled = await self._run_registries.runs.cancel(session_id, payload.run_id)
         return RunCancelled(cancelled=cancelled, run_id=payload.run_id)
 
 

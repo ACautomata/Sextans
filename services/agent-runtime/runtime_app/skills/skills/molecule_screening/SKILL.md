@@ -6,6 +6,7 @@ bound_tools:
   - get_compound
   - compute_properties
   - rank_candidates
+  - publish_ranked_candidates
   - list_corpora
   - search_knowledge
   - fetch_passage
@@ -28,3 +29,6 @@ output_conventions: 输出候选分子产物卡片，包含分子编号、名称
 - 物性数值必须来自物性数据库的计算结果，不要自行估算或编造。
 - 没有满足条件的候选分子时，如实说明并给出放宽条件的建议。
 - 文献依据要标注来源与位置，无法找到依据时明确说明。
+
+- 独立排序仅作为探索证据；正式候选必须通过「核验并发布」原子操作。
+- 可计算物性以带版本的计算值为准，自报冲突会明确警告。

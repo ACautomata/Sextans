@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime, timedelta
+from typing import Any
 from uuid import UUID
 
 from sextans_common import Uuid7
@@ -18,8 +19,15 @@ from sextans_contracts import (
 
 from application.audit.model import AuditAction, AuditOutcome
 from application.audit.repository import AuditSink
+from application.events.model import EventInput
+from application.events.use_case import DispatchTaskEvents, ReceiveEvent
 from application.identity.model import User
 from application.session.access import SessionAccessGuard
+from application.session.confirmation import (
+    ConfirmationDecision,
+    ConfirmationNotFound,
+    ConfirmationRequest,
+)
 from application.session.model import (
     DEFAULT_MAX_MESSAGE_CONTENT_LENGTH,
     DEFAULT_MAX_SESSION_TITLE_LENGTH,
@@ -34,10 +42,10 @@ from application.session.model import (
     SessionBusy,
     SessionForbidden,
     SessionNotFound,
-    SessionNotWritable,
     ToolCall,
 )
 from application.session.repository import (
+    ANY_ACTIVE_RUN,
     AgentRuntimeGateway,
     EventStreamReader,
     SessionRepository,
@@ -57,7 +65,7 @@ class CreateSession:
         self._access = SessionAccessGuard(sessions, audit)
         self._max_title_length = max_title_length
 
-    def execute(self, user: User, *, stage: str = "molecule", title: str | None = None) -> Session:
+    def execute(self, user: User, *, stage: str | None = None, title: str | None = None) -> Session:
         if not user.can_create_session():
             self._access.record_denied(
                 user,
@@ -82,7 +90,7 @@ class CreateSession:
                 action=AuditAction.SESSION_CREATED,
                 resource_type="session",
                 resource_id=session.id,
-                detail={"stage": session.stage, "depth": session.depth},
+                detail={"kind": session.kind, "stage": session.stage, "depth": session.depth},
             )
         return session
 
@@ -138,10 +146,12 @@ class SendMessage:
         *,
         max_message_length: int = DEFAULT_MAX_MESSAGE_CONTENT_LENGTH,
         run_lease_seconds: int = DEFAULT_RUN_LEASE_SECONDS,
+        events: Any | None = None,
     ) -> None:
         self._sessions = sessions
         self._runtime = runtime
         self._audit = audit
+        self._events = events
         self._access = SessionAccessGuard(sessions, audit)
         self._max_message_length = max_message_length
         self._run_lease_seconds = run_lease_seconds
@@ -155,15 +165,54 @@ class SendMessage:
     ) -> tuple[Message, str]:
         session = self._access.load(user, session_id)
         self._access.require_write(user, session)
-        if not session.accepts_messages:
-            raise SessionNotWritable(f"session status is {session.status}")
+        session.require_writable()
         blocks = Message.normalize_content(content, max_text_length=self._max_message_length)
         now = datetime.now(UTC)
+        if session.kind == "research_task" and self._events is not None:
+            event_id = f"user:{session.id}:{request_id}"
+            message = self._sessions.append_message(
+                tenant_id=session.tenant_id,
+                session_id=session.id,
+                role="user",
+                content=blocks,
+                now=now,
+                event_id=event_id,
+            )
+            received = ReceiveEvent(self._events).execute(
+                EventInput(
+                    research_task_id=session.id,
+                    actor_kind="user",
+                    actor_id=str(user.id),
+                    type="user.message.received",
+                    correlation_id=request_id,
+                    event_id=event_id,
+                    causal_id=request_id,
+                    payload={
+                        "message_id": str(message.id),
+                        "message_seq": message.seq,
+                        "content": blocks,
+                    },
+                )
+            )
+            if received.duplicate:
+                return message, f"queued-{request_id}"
+            if self._audit is not None:
+                self._audit.record(
+                    tenant_id=user.tenant_id,
+                    actor_id=user.id,
+                    action=AuditAction.MESSAGE_SENT,
+                    resource_type="session",
+                    resource_id=session.id,
+                    detail={"message_id": str(message.id), "seq": message.seq},
+                )
+            result = DispatchTaskEvents(self._events, self._runtime).execute(session.id)
+            return message, result.run_id or f"queued-{request_id}"
         allocated_run_id = str(Uuid7.new())
         self._sessions.claim_run(
             session.tenant_id,
             session.id,
             now,
+            from_states=("idle", "cancelled"),
             stale_before=now - timedelta(seconds=self._run_lease_seconds),
             run_id=allocated_run_id,
         )
@@ -182,6 +231,7 @@ class SendMessage:
                 tenant_id=session.tenant_id,
                 user_id=user.id,
                 stage=session.stage,
+                session_kind=session.kind,
                 message=RuntimeMessage(id=message.id, seq=message.seq, content=blocks),
                 request_id=request_id,
                 review_mode=ReviewMode(session.review_mode),
@@ -190,13 +240,50 @@ class SendMessage:
             )
             run_id = self._runtime.start_run(run_request)
             started = True
-            self._sessions.set_active_run(session.tenant_id, session.id, run_id, datetime.now(UTC))
+            activated = self._sessions.set_active_run(
+                session.tenant_id,
+                session.id,
+                run_id,
+                datetime.now(UTC),
+                expected_active_run_id=allocated_run_id,
+            )
+            current = (
+                activated
+                if activated is not None
+                else self._sessions.get(session.tenant_id, session.id)
+            )
+            lost_claim = (
+                current is None
+                or current.active_run_id != run_id
+                or current.run_state != "running"
+            )
+            fast_completed = (
+                current is not None
+                and current.run_state == "idle"
+                and current.active_run_id is None
+            )
+            if lost_claim and not fast_completed:
+                self._runtime.cancel(
+                    RuntimeCancelRequest(
+                        session_id=session.id,
+                        tenant_id=session.tenant_id,
+                        user_id=user.id,
+                        run_id=run_id,
+                        request_id=request_id,
+                    )
+                )
+                raise SessionBusy(current.run_state if current is not None else "missing")
         except Exception:
             try:
                 if message is not None and not started:
                     self._sessions.delete_message(session.tenant_id, session.id, message.id)
             finally:
-                self._sessions.release_run(session.tenant_id, session.id, datetime.now(UTC))
+                self._sessions.release_run(
+                    session.tenant_id,
+                    session.id,
+                    datetime.now(UTC),
+                    run_id=allocated_run_id,
+                )
             raise
         if self._audit is not None:
             self._audit.record(
@@ -221,6 +308,7 @@ class ArchiveSession:
     def execute(self, user: User, session_id: UUID) -> Session:
         session = self._access.load(user, session_id)
         self._access.require_write(user, session)
+        session.require_writable()
         if session.status == "archived":
             return session
         archived = self._sessions.archive(session.tenant_id, session.id, datetime.now(UTC))
@@ -254,8 +342,7 @@ class RecordAssistantMessage:
         session = self._sessions.get(tenant_id, session_id)
         if session is None:
             raise SessionNotFound(str(session_id))
-        if not session.accepts_messages:
-            raise SessionNotWritable(f"session status is {session.status}")
+        session.require_writable()
         blocks = Message.normalize_content(content)
         return self._sessions.append_message(
             tenant_id=tenant_id,
@@ -293,17 +380,28 @@ class RecordSessionStatus:
         if run_state != "initializing_failed" and run_state not in RUN_STATES:
             raise InvalidSessionInput(f"unknown run state: {run_state}")
         session = self._sessions.get(tenant_id, session_id)
+        if session is not None and session.kind == "legacy_stage":
+            session.require_writable()
         if session is not None and not self._matches_active_run(session, run_id):
             return session
         now = datetime.now(UTC)
         if run_state == "initializing_failed":
-            return self._sessions.set_status(
-                tenant_id, session_id, "initializing_failed", now
-            )
+            return self._sessions.set_status(tenant_id, session_id, "initializing_failed", now)
         if session is not None and session.status == "initializing":
             self._sessions.set_status(tenant_id, session_id, "active", now)
+        expected_active_run_id: str | None | object = ANY_ACTIVE_RUN
+        expected_states: tuple[str, ...] | None = None
+        if session is not None and run_id is not None:
+            expected_active_run_id = session.active_run_id
+            expected_states = (session.run_state,)
         return self._sessions.set_run_state(
-            tenant_id, session_id, run_state, now, run_id
+            tenant_id,
+            session_id,
+            run_state,
+            now,
+            run_id,
+            expected_active_run_id=expected_active_run_id,
+            expected_states=expected_states,
         )
 
     @staticmethod
@@ -337,8 +435,7 @@ class RecordSkillActivation:
         session = self._sessions.get(tenant_id, session_id)
         if session is None:
             raise SessionNotFound(str(session_id))
-        if not session.accepts_messages:
-            raise SessionNotWritable(f"session status is {session.status}")
+        session.require_writable()
         verb = "已启用能力" if action == "activated" else "已停用能力"
         return self._sessions.append_message(
             tenant_id=tenant_id,
@@ -361,8 +458,7 @@ class SetReviewMode:
             raise InvalidSessionInput(f"unknown review mode: {mode}")
         session = self._access.load(user, session_id)
         self._access.require_write(user, session)
-        if not session.accepts_messages:
-            raise SessionNotWritable(f"session status is {session.status}")
+        session.require_writable()
         return self._sessions.set_review_mode(
             session.tenant_id, session.id, mode, datetime.now(UTC)
         )
@@ -376,10 +472,14 @@ class ResumeInterrupt:
         sessions: SessionRepository,
         runtime: AgentRuntimeGateway,
         audit: AuditSink | None = None,
+        events: Any | None = None,
+        confirmations: Any | None = None,
     ) -> None:
         self._sessions = sessions
         self._runtime = runtime
         self._audit = audit
+        self._events = events
+        self._confirmations = confirmations
         self._access = SessionAccessGuard(sessions, audit)
 
     def execute(
@@ -391,24 +491,133 @@ class ResumeInterrupt:
         args: dict | None,
         idempotency_key: str,
         request_id: str,
+        expected_version: int | None = None,
+        edits: dict[str, dict] | None = None,
     ) -> str:
         session = self._access.load(user, session_id)
         self._access.require_write(user, session)
-        if not session.accepts_messages:
-            raise SessionNotWritable(f"session status is {session.status}")
+        session.require_writable()
         if not idempotency_key or not idempotency_key.strip():
             raise InvalidSessionInput("Idempotency-Key is required")
         try:
             interrupt_action = InterruptAction(action)
         except ValueError as exc:
             raise InvalidSessionInput(f"unknown interrupt action: {action}") from exc
-        if interrupt_action == InterruptAction.EDIT and not isinstance(args, dict):
-            raise InvalidSessionInput("edit requires args")
+        if (
+            interrupt_action == InterruptAction.EDIT
+            and not isinstance(args, dict)
+            and edits is None
+        ):
+            raise InvalidSessionInput("edit requires args or edits")
         if args is not None and not isinstance(args, dict):
             raise InvalidSessionInput("args must be an object")
-        existing = self._sessions.find_resume(
-            session.tenant_id, session.id, idempotency_key
-        )
+        if edits is not None and (
+            not isinstance(edits, dict)
+            or any(
+                not isinstance(key, str) or not isinstance(value, dict)
+                for key, value in edits.items()
+            )
+        ):
+            raise InvalidSessionInput("edits must map tool call ids to objects")
+        response = InterruptResponse(action=interrupt_action, args=args, edits=edits)
+        existing = self._sessions.find_resume(session.tenant_id, session.id, idempotency_key)
+        if session.kind == "research_task" and self._events is not None:
+            binding: dict[str, Any] = {}
+            if self._confirmations is not None:
+                decision_request = ConfirmationRequest(
+                    session_id=session.id,
+                    tenant_id=session.tenant_id,
+                    user_id=user.id,
+                    expected_version=expected_version if expected_version is not None else 1,
+                    decision=ConfirmationDecision(
+                        action=interrupt_action.value,
+                        response=response.model_dump(mode="json"),
+                        idempotency_key=idempotency_key,
+                    ),
+                )
+                try:
+                    confirmation, allocated_run_id, claimed = self._confirmations.decide(
+                        interrupt_id, decision_request, datetime.now(UTC)
+                    )
+                except ConfirmationNotFound:
+                    self._confirmations = None
+                else:
+                    if (
+                        confirmation.session_id != session.id
+                        or confirmation.tenant_id != user.tenant_id
+                    ):
+                        raise InterruptNotPending(interrupt_id)
+                    if not isinstance(claimed, bool):
+                        result = DispatchTaskEvents(self._events, self._runtime).deliver(
+                            allocated_run_id, claimed
+                        )
+                        return result.run_id or allocated_run_id
+                    if claimed:
+                        outbox = self._events.outbox_for_run(allocated_run_id)
+                        if outbox is not None and outbox.published_at is not None:
+                            # The decision receipt is authoritative. Replaying a
+                            # delivered confirmation must not acquire a new run
+                            # lease after the next gate has already appeared.
+                            return allocated_run_id
+                        result = DispatchTaskEvents(self._events, self._runtime).execute(
+                            session.id, allocated_run_id
+                        )
+                        return result.run_id or allocated_run_id
+
+            event_type = (
+                "interrupt.rejected"
+                if interrupt_action == InterruptAction.REJECT
+                else "interrupt.confirmed"
+            )
+            receipt = self._events.accept_interrupt(
+                self._sessions,
+                event=EventInput(
+                    research_task_id=session.id,
+                    actor_kind="user",
+                    actor_id=str(user.id),
+                    type=event_type,
+                    correlation_id=interrupt_id,
+                    event_id=f"interrupt:{idempotency_key}",
+                    causal_id=session.active_run_id,
+                    payload={
+                        "interrupt_id": interrupt_id,
+                        "idempotency_key": idempotency_key,
+                        "response": response.model_dump(mode="json"),
+                        **binding,
+                    },
+                ),
+                tenant_id=session.tenant_id,
+                user_id=user.id,
+                interrupt_id=interrupt_id,
+                idempotency_key=idempotency_key,
+                now=datetime.now(UTC),
+            )
+            if self._confirmations is not None:
+                return (
+                    DispatchTaskEvents(self._events, self._runtime)
+                    .execute(session.id, allocated_run_id)
+                    .run_id
+                    or allocated_run_id
+                )
+            if self._audit is not None and existing is None:
+                self._audit.record(
+                    tenant_id=user.tenant_id,
+                    actor_id=user.id,
+                    action=AuditAction.REVIEW_DECIDED,
+                    outcome=(
+                        AuditOutcome.DENIED
+                        if interrupt_action == InterruptAction.REJECT
+                        else AuditOutcome.SUCCESS
+                    ),
+                    resource_type="session",
+                    resource_id=session.id,
+                    detail={"interrupt_id": interrupt_id, "action": interrupt_action.value},
+                )
+            result = DispatchTaskEvents(self._events, self._runtime).execute(
+                session.id, allocated_run_id if binding else receipt.run_id
+            )
+            return result.run_id or (allocated_run_id if binding else receipt.run_id)
+        existing = self._sessions.find_resume(session.tenant_id, session.id, idempotency_key)
         if existing is not None:
             return existing.run_id
         previous_run_id = session.active_run_id
@@ -432,9 +641,7 @@ class ResumeInterrupt:
                 run_id=allocated_run_id,
             )
         except SessionBusy as exc:
-            existing = self._sessions.find_resume(
-                session.tenant_id, session.id, idempotency_key
-            )
+            existing = self._sessions.find_resume(session.tenant_id, session.id, idempotency_key)
             if existing is not None:
                 return existing.run_id
             raise InterruptNotPending(interrupt_id) from exc
@@ -442,7 +649,11 @@ class ResumeInterrupt:
             run_id = self._runtime.resume(request, idempotency_key)
         except Exception:
             self._sessions.restore_interrupted(
-                session.tenant_id, session.id, previous_run_id, datetime.now(UTC)
+                session.tenant_id,
+                session.id,
+                previous_run_id,
+                datetime.now(UTC),
+                expected_run_id=allocated_run_id,
             )
             raise
         self._sessions.record_resume(
@@ -454,7 +665,11 @@ class ResumeInterrupt:
             now=datetime.now(UTC),
         )
         self._sessions.set_active_run(
-            session.tenant_id, session.id, run_id, datetime.now(UTC)
+            session.tenant_id,
+            session.id,
+            run_id,
+            datetime.now(UTC),
+            expected_active_run_id=allocated_run_id,
         )
         if self._audit is not None:
             self._audit.record(
@@ -481,17 +696,34 @@ class StopRun:
         sessions: SessionRepository,
         runtime: AgentRuntimeGateway,
         audit: AuditSink | None = None,
+        events: Any | None = None,
     ) -> None:
         self._sessions = sessions
         self._runtime = runtime
         self._audit = audit
+        self._events = events
         self._access = SessionAccessGuard(sessions, audit)
 
     def execute(self, user: User, session_id: UUID, request_id: str) -> tuple[Session, bool]:
         session = self._access.load(user, session_id)
         self._access.require_write(user, session)
-        if session.run_state not in ("running", "interrupted"):
+        session.require_writable()
+        if session.run_state not in ("running", "interrupted", "waiting", "cancelled"):
             return session, False
+        now = datetime.now(UTC)
+        if session.kind == "research_task" and self._events is not None:
+            ReceiveEvent(self._events).execute(
+                EventInput(
+                    research_task_id=session.id,
+                    actor_kind="user",
+                    actor_id=str(user.id),
+                    type="run.cancel_requested",
+                    correlation_id=request_id,
+                    event_id=f"cancel:{request_id}",
+                    causal_id=session.active_run_id,
+                    payload={"run_id": session.active_run_id},
+                )
+            )
         request = RuntimeCancelRequest(
             session_id=session.id,
             tenant_id=session.tenant_id,
@@ -500,11 +732,22 @@ class StopRun:
             request_id=request_id,
         )
         cancelled = self._runtime.cancel(request)
-        now = datetime.now(UTC)
         if not cancelled:
-            # The runtime may have restarted and lost its in-process run; release
-            # the durable state so the session is not stuck busy forever.
-            released = self._sessions.release_run(session.tenant_id, session.id, now)
+            # A waiting run has no in-flight task. Both it and a lost runtime lease
+            # become cancelled, never idle with an obsolete pending wakeup. The
+            # transition is conditional on the run identity/state we inspected so
+            # a concurrent newer run or status event is never clobbered.
+            released = self._sessions.set_run_state(
+                session.tenant_id,
+                session.id,
+                "cancelled",
+                now,
+                expected_active_run_id=session.active_run_id,
+                expected_states=(session.run_state,),
+            )
+            if released is None:
+                current = self._sessions.get(session.tenant_id, session.id)
+                return current or session, False
             return released, False
         if self._audit is not None:
             self._audit.record(
@@ -524,6 +767,12 @@ class RecordToolCall:
     def __init__(self, sessions: SessionRepository) -> None:
         self._sessions = sessions
 
+    def _require_writable(self, tenant_id: UUID, session_id: UUID) -> None:
+        session = self._sessions.get(tenant_id, session_id)
+        if session is None:
+            raise SessionNotFound(str(session_id))
+        session.require_writable()
+
     def review_decided(
         self,
         *,
@@ -537,6 +786,7 @@ class RecordToolCall:
         reason: str,
         now: datetime,
     ) -> ToolCall:
+        self._require_writable(tenant_id, session_id)
         return self._sessions.record_tool_call_review(
             tenant_id=tenant_id,
             session_id=session_id,
@@ -561,6 +811,7 @@ class RecordToolCall:
         review_result: str,
         now: datetime,
     ) -> ToolCall:
+        self._require_writable(tenant_id, session_id)
         return self._sessions.record_tool_call_started(
             tenant_id=tenant_id,
             session_id=session_id,
@@ -586,6 +837,7 @@ class RecordToolCall:
         review_result: str,
         now: datetime,
     ) -> ToolCall:
+        self._require_writable(tenant_id, session_id)
         return self._sessions.record_tool_call_completed(
             tenant_id=tenant_id,
             session_id=session_id,
@@ -598,6 +850,18 @@ class RecordToolCall:
             review_result=review_result,
             now=now,
         )
+
+
+class ListPendingConfirmations:
+    """Restores durable human gates when the transient event stream is unavailable."""
+
+    def __init__(self, sessions: SessionAccessGuard, confirmations: Any) -> None:
+        self._sessions = sessions
+        self._confirmations = confirmations
+
+    def execute(self, user: User, session_id: UUID) -> list[Any]:
+        self._sessions.load(user, session_id)
+        return self._confirmations.list_pending(session_id)
 
 
 class StreamSessionEvents:
@@ -627,6 +891,7 @@ __all__ = [
     "GetLineage",
     "GetSession",
     "InvalidSessionInput",
+    "ListPendingConfirmations",
     "ListMessages",
     "ListSessions",
     "RecordAssistantMessage",

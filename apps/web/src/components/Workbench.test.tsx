@@ -19,7 +19,8 @@ function session(overrides: Partial<Session>): Session {
     id: "s1",
     tenant_id: "t1",
     user_id: "u1",
-    stage: "molecule",
+    kind: "research_task",
+    stage: null,
     title: "高镍三元电解液添加剂筛查",
     status: "active",
     depth: 0,
@@ -50,22 +51,21 @@ describe("TopBar", () => {
     render(<TopBar session={session({})} user={user} />);
     expect(screen.getByText("LISHEN")).toBeInTheDocument();
     expect(screen.getByText("电池化工智能工作台")).toBeInTheDocument();
-    expect(screen.getByText("分子筛查")).toBeInTheDocument();
+    expect(screen.getByText("研发任务")).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "高镍三元电解液添加剂筛查" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "交接 → 配方筛查" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /交接/ })).not.toBeInTheDocument();
     expect(screen.getByText("林工")).toBeInTheDocument();
   });
 
-  it("disables handoff on the final stage and for archived sessions", () => {
+  it("never offers a handoff for historical or archived sessions", () => {
     const { rerender } = render(
-      <TopBar session={session({ stage: "material", depth: 2 })} user={user} />,
+      <TopBar session={session({ kind: "legacy_stage", stage: "material", depth: 2 })} user={user} />,
     );
-    expect(screen.getByRole("button", { name: "交接" })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: /交接/ })).not.toBeInTheDocument();
 
     rerender(<TopBar session={session({ status: "archived" })} user={user} />);
-    expect(screen.getByRole("button", { name: "交接" })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: /交接/ })).not.toBeInTheDocument();
   });
-
 
   it("disables the review mode toggle for read-only sessions", () => {
     const onToggleReviewMode = vi.fn();
@@ -164,8 +164,8 @@ describe("LineagePane", () => {
         onLogout={onLogout}
       />,
     );
-    expect(screen.getByText("暂无会话")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "新建会话" }));
+    expect(screen.getByText("暂无研发任务")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "新建研发任务" }));
     fireEvent.click(screen.getByRole("button", { name: "退出登录" }));
     expect(onCreate).toHaveBeenCalledOnce();
     expect(onLogout).toHaveBeenCalledOnce();
@@ -248,5 +248,59 @@ describe("Composer run controls", () => {
 
     fireEvent.keyDown(input, { key: "Enter" });
     expect(onSubmit).toHaveBeenCalledOnce();
+  });
+});
+
+describe("raw archive status", () => {
+  it("distinguishes a trimmed prompt from complete permanent raw records", async () => {
+    const { archiveStatusLabel } = await import("../domain");
+    expect(
+      archiveStatusLabel({
+        record_count: 8,
+        archive: "complete",
+        prompt_trimmed: true,
+        raw_missing: false,
+        last_sequence: 8,
+        anomaly_count: 0,
+      }),
+    ).toEqual({
+      prompt: "Prompt 已裁剪，完整原始记录仍保留",
+      archive: "原始档案完整 · 8 条",
+      tone: "complete",
+    });
+    expect(
+      archiveStatusLabel({
+        record_count: 3,
+        archive: "incomplete",
+        prompt_trimmed: true,
+        raw_missing: true,
+        last_sequence: 3,
+        anomaly_count: 1,
+      }).archive,
+    ).toBe("原始档案缺失或尚未完成");
+  });
+});
+
+describe("archive status rendering", () => {
+  it("keeps trimming visible when raw records are missing", () => {
+    const root = session({});
+    render(
+      <ContextPanel
+        session={root}
+        sessions={[root]}
+        messages={[]}
+        rawArchiveStatus={{
+          record_count: 3,
+          archive: "incomplete",
+          prompt_trimmed: true,
+          raw_missing: true,
+          last_sequence: 3,
+          anomaly_count: 1,
+        }}
+      />,
+    );
+    expect(screen.getByText("Prompt 已裁剪，但部分原始档案缺失")).toBeInTheDocument();
+    expect(screen.getByText("原始档案缺失或尚未完成")).toBeInTheDocument();
+    expect(screen.queryByText("完整原始记录仍保留")).not.toBeInTheDocument();
   });
 });

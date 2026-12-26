@@ -1,5 +1,7 @@
 # Redis Streams with a PostgreSQL transactional outbox for asynchronous messaging
 
+> **历史语境（#126 清理）**：本文写于首版阶段交接时期，文中“handoff events”“events that create sessions and artifacts”的三阶段交接含义已被 ADR-0008 取代，统一研发任务的事件入站/出站、原始档案与记忆语义见 ADR-0009。Outbox、Redis Streams 传输、幂等消费与 PostgreSQL 作为权威记录的原则仍然有效。
+
 Asynchronous work (handoff events, runtime event fan-out, background tasks) uses a PostgreSQL transactional outbox as the authoritative record and Redis 7 (Streams + Pub/Sub) as the transport: a relay publishes outbox rows to Streams, consumers are idempotent by `event_id`, and SSE replay reads the per-session event stream. Redis also serves as Celery broker, SSE fan-out, session locks, rate limiting and cache, but is never the source of truth. This keeps on-premise operations to one lightweight component while guaranteeing at-least-once delivery for the events that create sessions and artifacts.
 
 ## Considered Options

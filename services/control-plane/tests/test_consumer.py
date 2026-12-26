@@ -5,9 +5,15 @@ from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
 import pytest
-from adapter.events.consumer import EventConsumer
-from application.session.model import InvalidSessionInput, SessionNotWritable
+from adapter.db.identity.models import Tenant as TenantRow
+from adapter.db.identity.models import User as UserRow
+from adapter.db.repositories import DjangoSessionRepository
+from adapter.db.session.models import Message as MessageRow
+from adapter.events.consumer import EventConsumer, EventStreamRegistry
+from application.session.model import InvalidSessionInput, Session, SessionNotWritable
+from application.session.use_case import RecordAssistantMessage
 from django.conf import settings
+from django.db import connections
 from runtime_app.events import RedisEventWriter
 from sextans_common import SessionEventStream
 from sextans_contracts import SSEEvent, SSEEventType
@@ -360,6 +366,9 @@ async def test_consumer_persists_event_from_durable_stream_after_replay_trimmed(
         durable_entry_id, durable_fields = redis_client.xrange(durable_key)[0]
         persisted = SSEEvent.model_validate_json(durable_fields["event"])
         assert persisted.type == SSEEventType.MESSAGE_COMPLETED
+        for key in list(redis_client.zrangebyscore(durable_registry, "-inf", "+inf")):
+            if key != durable_key:
+                redis_client.zrem(durable_registry, key)
         record = FakeRecord()
         consumer = EventConsumer(
             group=f"test-group-{uuid4().hex[:8]}",
@@ -367,7 +376,6 @@ async def test_consumer_persists_event_from_durable_stream_after_replay_trimmed(
             record=record,
             claim_idle_ms=0,
         )
-
         assert consumer.poll_once(block_ms=0) >= 1
 
         assert record.calls == [
@@ -386,3 +394,96 @@ async def test_consumer_persists_event_from_durable_stream_after_replay_trimmed(
         redis_client.zrem(replay_registry, replay_key)
         redis_client.zrem(durable_registry, durable_key)
         await writer.close()
+
+
+def test_disappearing_stream_is_rediscovered_without_crashing_the_consumer() -> None:
+    import redis as redis_library
+
+    redis = FakeRedis()
+    redis.streams.add(STREAM)
+    redis.registry[STREAM] = float("inf")
+
+    def disappear(*args, **kwargs):
+        redis.streams.clear()
+        redis.registry.clear()
+        raise redis_library.ResponseError("NOGROUP No such key or consumer group")
+
+    redis.xautoclaim = disappear
+    consumer = make_consumer(redis, FakeRecord())
+    assert consumer.poll_once(block_ms=0) == 0
+    assert consumer.poll_once(block_ms=0) == 0
+
+
+class StopLoop(BaseException):
+    pass
+
+
+@pytest.mark.django_db(transaction=True, databases=["default", "session"])
+def test_consumer_loop_recovers_after_database_connection_is_closed(monkeypatch) -> None:
+    tenant = TenantRow.objects.create(name="恢复测试租户", slug=f"recovery-{uuid4().hex}")
+    user = UserRow.objects.create(
+        tenant=tenant, username=f"recovery-{uuid4().hex}", role="member"
+    )
+    session = Session.create(
+        tenant_id=tenant.id, user_id=user.id, title="连接恢复", now=datetime.now(UTC)
+    )
+    DjangoSessionRepository().add(session)
+    stream = SessionEventStream.durable_key(session.id)
+    redis = FakeRedis()
+    event = make_event(
+        "evt-recovered",
+        {"tenant_id": str(tenant.id), "content": [{"type": "text", "text": "恢复结果"}]},
+    )
+    event.session_id = str(session.id)
+    redis.add(stream, "1-0", {"event": event.model_dump_json()})
+    consumer = EventConsumer(
+        group=f"recovery-{uuid4().hex}",
+        client=redis,
+        record=RecordAssistantMessage(DjangoSessionRepository()),
+        claim_idle_ms=0,
+    )
+    connection = connections["session"]
+    connection.ensure_connection()
+    connection.connection.close()
+    connection.close_at = 0
+    calls = 0
+    original_poll = consumer.poll_once
+
+    def poll_twice(**kwargs):
+        nonlocal calls
+        calls += 1
+        result = original_poll(**kwargs)
+        if calls == 2:
+            raise StopLoop
+        return result
+
+    monkeypatch.setattr(consumer, "poll_once", poll_twice)
+    with pytest.raises(StopLoop):
+        consumer.run_forever()
+
+    assert calls == 2
+    assert MessageRow.objects.filter(event_id="evt-recovered").count() == 1
+    assert redis.acked == [(stream, ("1-0",))]
+
+
+def test_verification_registry_does_not_consume_business_streams() -> None:
+    redis = FakeRedis()
+    redis.add(STREAM, "1-0", {"event": make_event("business-event").model_dump_json()})
+    verification_stream = "recovery-verification:test"
+    redis.unread[verification_stream] = [
+        ("1-0", {"event": make_event("verification-event").model_dump_json()})
+    ]
+    redis.streams.add(verification_stream)
+    verification_registry = "recovery-verification:registry:test"
+    registries = {
+        SessionEventStream.durable_registry_key(): {STREAM: float("inf")},
+        verification_registry: {verification_stream: float("inf")},
+    }
+    redis.registry = registries[SessionEventStream.durable_registry_key()]
+    redis.zremrangebyscore = lambda name, min, max: 0
+    redis.zrangebyscore = lambda name, min, max: sorted(registries[name])
+    consumer = make_consumer(redis, FakeRecord())
+    consumer._streams = EventStreamRegistry(redis, "test-group", verification_registry)
+    assert consumer.poll_once(block_ms=0) == 1
+    assert redis.acked == [(verification_stream, ("1-0",))]
+    assert len(redis.unread[STREAM]) == 1

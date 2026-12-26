@@ -19,6 +19,173 @@
       "title": "ContentBlock",
       "type": "object"
     },
+    "InterruptAction": {
+      "enum": [
+        "confirm",
+        "edit",
+        "reject"
+      ],
+      "title": "InterruptAction",
+      "type": "string"
+    },
+    "InterruptResponse": {
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/InterruptAction"
+        },
+        "args": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Args"
+        },
+        "edits": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Edits"
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "title": "InterruptResponse",
+      "type": "object"
+    },
+    "OperationWakeup": {
+      "properties": {
+        "correlation_id": {
+          "title": "Correlation Id",
+          "type": "string"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Error"
+        },
+        "event_id": {
+          "title": "Event Id",
+          "type": "string"
+        },
+        "operation_id": {
+          "title": "Operation Id",
+          "type": "string"
+        },
+        "output": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Output"
+        },
+        "run_id": {
+          "default": "",
+          "title": "Run Id",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "completed",
+            "failed",
+            "cancelled"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "tool_call_id": {
+          "title": "Tool Call Id",
+          "type": "string"
+        },
+        "tool_name": {
+          "title": "Tool Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "event_id",
+        "operation_id",
+        "tool_call_id",
+        "tool_name",
+        "correlation_id",
+        "status"
+      ],
+      "title": "OperationWakeup",
+      "type": "object"
+    },
+    "ResumeConfirmationData": {
+      "properties": {
+        "confirmation_id": {
+          "format": "uuid",
+          "title": "Confirmation Id",
+          "type": "string"
+        },
+        "confirmation_version": {
+          "title": "Confirmation Version",
+          "type": "integer"
+        },
+        "decided_by": {
+          "format": "uuid",
+          "title": "Decided By",
+          "type": "string"
+        },
+        "original_run_id": {
+          "title": "Original Run Id",
+          "type": "string"
+        },
+        "resolved_version": {
+          "title": "Resolved Version",
+          "type": "integer"
+        },
+        "tool_call_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Tool Call Ids",
+          "type": "array"
+        }
+      },
+      "required": [
+        "confirmation_id",
+        "confirmation_version",
+        "resolved_version",
+        "decided_by",
+        "original_run_id",
+        "tool_call_ids"
+      ],
+      "title": "ResumeConfirmationData",
+      "type": "object"
+    },
     "ReviewMode": {
       "enum": [
         "auto",
@@ -53,6 +220,100 @@
       ],
       "title": "RuntimeMessage",
       "type": "object"
+    },
+    "RuntimeResumeRequest": {
+      "properties": {
+        "actor_id": {
+          "default": "main",
+          "title": "Actor Id",
+          "type": "string"
+        },
+        "actor_kind": {
+          "default": "main_assistant",
+          "enum": [
+            "main_assistant",
+            "teammate"
+          ],
+          "title": "Actor Kind",
+          "type": "string"
+        },
+        "confirmation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ResumeConfirmationData"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "execution_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Execution Id"
+        },
+        "idempotency_key": {
+          "title": "Idempotency Key",
+          "type": "string"
+        },
+        "interrupt_id": {
+          "title": "Interrupt Id",
+          "type": "string"
+        },
+        "request_id": {
+          "title": "Request Id",
+          "type": "string"
+        },
+        "response": {
+          "$ref": "#/$defs/InterruptResponse"
+        },
+        "run_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Run Id"
+        },
+        "session_id": {
+          "format": "uuid",
+          "title": "Session Id",
+          "type": "string"
+        },
+        "tenant_id": {
+          "format": "uuid",
+          "title": "Tenant Id",
+          "type": "string"
+        },
+        "user_id": {
+          "format": "uuid",
+          "title": "User Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "tenant_id",
+        "user_id",
+        "interrupt_id",
+        "idempotency_key",
+        "response",
+        "request_id"
+      ],
+      "title": "RuntimeResumeRequest",
+      "type": "object"
     }
   },
   "properties": {
@@ -63,12 +324,84 @@
       "title": "Active Skills",
       "type": "array"
     },
+    "actor_id": {
+      "default": "main",
+      "title": "Actor Id",
+      "type": "string"
+    },
+    "actor_kind": {
+      "default": "main_assistant",
+      "enum": [
+        "main_assistant",
+        "teammate"
+      ],
+      "title": "Actor Kind",
+      "type": "string"
+    },
+    "allowed_tools": {
+      "anyOf": [
+        {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Allowed Tools"
+    },
+    "context_refs": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Context Refs",
+      "type": "array"
+    },
+    "execution_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Execution Id"
+    },
+    "max_tool_calls": {
+      "default": 30,
+      "title": "Max Tool Calls",
+      "type": "integer"
+    },
     "message": {
-      "$ref": "#/$defs/RuntimeMessage"
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RuntimeMessage"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "request_id": {
       "title": "Request Id",
       "type": "string"
+    },
+    "resume": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RuntimeResumeRequest"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "review_mode": {
       "$ref": "#/$defs/ReviewMode",
@@ -103,14 +436,44 @@
       "title": "Session Id",
       "type": "string"
     },
-    "stage": {
+    "session_kind": {
+      "default": "legacy_stage",
       "enum": [
-        "molecule",
-        "formulation",
-        "material"
+        "research_task",
+        "legacy_stage"
       ],
-      "title": "Stage",
+      "title": "Session Kind",
       "type": "string"
+    },
+    "stage": {
+      "anyOf": [
+        {
+          "enum": [
+            "molecule",
+            "formulation",
+            "material"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Stage"
+    },
+    "team_task_id": {
+      "anyOf": [
+        {
+          "format": "uuid",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Team Task Id"
     },
     "tenant_id": {
       "format": "uuid",
@@ -121,14 +484,19 @@
       "format": "uuid",
       "title": "User Id",
       "type": "string"
+    },
+    "wakeups": {
+      "items": {
+        "$ref": "#/$defs/OperationWakeup"
+      },
+      "title": "Wakeups",
+      "type": "array"
     }
   },
   "required": [
     "session_id",
     "tenant_id",
     "user_id",
-    "stage",
-    "message",
     "request_id"
   ],
   "title": "RuntimeRunRequest",

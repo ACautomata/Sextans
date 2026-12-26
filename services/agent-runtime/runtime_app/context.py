@@ -78,7 +78,13 @@ class ContextBudget:
             return marker[:max_chars]
         return text[: max_chars - len(marker)] + marker
 
-    def truncate_tool_output(self, payload: Any, *, tool: str) -> str:
+    def truncate_tool_output(
+        self,
+        payload: Any,
+        *,
+        tool: str,
+        pinned: dict[str, Any] | None = None,
+    ) -> str:
         serialized = json.dumps(payload, ensure_ascii=False, default=str)
         limit = self._tool_output_max_chars
         if len(serialized) <= limit:
@@ -90,6 +96,8 @@ class ContextBudget:
             "tool": tool,
             "original_chars": len(serialized),
         }
+        if pinned:
+            base.update(pinned)
         probe = json.dumps({**base, "preview": ""}, ensure_ascii=False)
         prefix_len = max(limit - len(probe) - len(self._PREVIEW_MARKER), 0)
         while True:
@@ -200,11 +208,29 @@ class ContextBudget:
                 if blocks and self._accepts_tool_result(blocks[-1], message):
                     blocks[-1].append(message)
                 continue
-            if isinstance(message, AIMessage) and message.tool_calls:
-                blocks.append([message])
-            else:
-                blocks.append([message])
-        return blocks
+            blocks.append([message])
+        paired: list[list[AnyMessage]] = []
+        for block in blocks:
+            complete = self._paired_tool_block(block)
+            if complete is not None:
+                paired.append(complete)
+        return paired
+
+    @staticmethod
+    def _paired_tool_block(block: list[AnyMessage]) -> list[AnyMessage] | None:
+        head = block[0]
+        if not isinstance(head, AIMessage) or not head.tool_calls:
+            return block
+        results: dict[str, ToolMessage] = {}
+        for message in block[1:]:
+            if isinstance(message, ToolMessage) and message.tool_call_id not in results:
+                results[message.tool_call_id] = message
+        calls = [call for call in head.tool_calls if call.get("id") in results]
+        if not calls:
+            return None
+        if len(calls) != len(head.tool_calls):
+            head = head.model_copy(update={"tool_calls": calls})
+        return [head, *(results[call["id"]] for call in calls)]
 
     @staticmethod
     def _accepts_tool_result(

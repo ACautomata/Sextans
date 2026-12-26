@@ -5,9 +5,10 @@ import logging
 from typing import Any
 from uuid import UUID, uuid4
 
+import pytest
 from runtime_app.config import Settings
 from runtime_app.main import RuntimeApplication
-from runtime_app.runs import InflightRun, RedisInflightRunStore, RunRegistry
+from runtime_app.runs import InflightRun, RedisInflightRunStore, RunBusy, RunRegistry
 from sextans_contracts import ErrorCode
 
 
@@ -221,3 +222,90 @@ async def test_redis_inflight_store_start_is_idempotent_and_keeps_one_heartbeat(
     assert store._heartbeat_task is first_task
     await store.close()
     assert redis.closed is True
+
+
+async def test_run_registry_accepts_same_run_id_retry_and_rejects_another_run() -> None:
+    registry = RunRegistry()
+    release = asyncio.Event()
+    starts: list[str] = []
+
+    async def run() -> None:
+        starts.append("run-1")
+        await release.wait()
+
+    first = await registry.start("session-1", "run-1", run)
+    duplicate = await registry.start("session-1", "run-1", run)
+    assert duplicate is first
+    with pytest.raises(RunBusy):
+        await registry.start("session-1", "run-2", run)
+    release.set()
+    await first
+    assert starts == ["run-1"]
+
+
+async def test_cancel_during_inflight_start_prevents_side_effects_and_cleans_inflight() -> None:
+    class BlockingInflightStore(FakeInflightStore):
+        def __init__(self) -> None:
+            super().__init__()
+            self.entered = asyncio.Event()
+            self.release = asyncio.Event()
+
+        async def add(self, session_id: str, run_id: str, tenant_id: str) -> None:
+            self.added.append((session_id, run_id, tenant_id))
+            self.entered.set()
+            await self.release.wait()
+
+    store = BlockingInflightStore()
+    registry = RunRegistry(inflight=store)
+    ran: list[str] = []
+
+    async def side_effect() -> None:
+        ran.append("old")
+
+    starting = asyncio.create_task(
+        registry.start("session-1", "run-1", side_effect, tenant_id="tenant-1")
+    )
+    await asyncio.wait_for(store.entered.wait(), timeout=1)
+    assert await registry.cancel("session-1", "run-1") is False
+    store.release.set()
+    assert await asyncio.wait_for(starting, timeout=1) is None
+    await asyncio.sleep(0)
+    assert ran == []
+    assert store.removed == [("session-1", "run-1")]
+
+    release = asyncio.Event()
+
+    async def next_run() -> None:
+        ran.append("next")
+        await release.wait()
+
+    task = await registry.start("session-1", "run-2", next_run)
+    assert task is not None
+    release.set()
+    await task
+    assert ran == ["next"]
+
+
+async def test_cancel_before_late_start_blocks_same_run_but_not_new_run() -> None:
+    registry = RunRegistry()
+    ran: list[str] = []
+
+    async def side_effect() -> None:
+        ran.append("old")
+
+    assert await registry.cancel("session-1", "run-1") is False
+    assert await registry.start("session-1", "run-1", side_effect) is None
+    await asyncio.sleep(0)
+    assert ran == []
+
+    release = asyncio.Event()
+
+    async def next_run() -> None:
+        ran.append("next")
+        await release.wait()
+
+    task = await registry.start("session-1", "run-2", next_run)
+    assert task is not None
+    release.set()
+    await task
+    assert ran == ["next"]

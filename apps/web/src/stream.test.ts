@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SSEEvent } from "@sextans/api-client";
-import { applyStreamEvent, emptyStreamState, messageText } from "./stream";
+import { applyStreamEvent, applyTeamBoardEvent, emptyStreamState, messageText } from "./stream";
 
 function event(type: SSEEvent["type"], data: Record<string, unknown>, id = "1-0"): SSEEvent {
   return {
@@ -263,5 +263,103 @@ describe("run lifecycle events", () => {
       ),
     );
     expect(state.runState).toBe("running");
+  });
+});
+
+describe("hot-note replay", () => {
+  it("applies a versioned note once and keeps the newest replayed version", () => {
+    const note = { revision_id: "r2", version: 2, content: { goal: "目标" }, content_sha256: "b".repeat(64) };
+    const first = applyStreamEvent(emptyStreamState, event("memory.hot_note.updated", { version: 1, note: { ...note, revision_id: "r1", version: 1 }, provenance: "agent_summary" }));
+    const second = applyStreamEvent(first, event("memory.hot_note.updated", { version: 2, note, provenance: "agent_summary" }, "1-1"));
+    const replayed = applyStreamEvent(second, event("memory.hot_note.updated", { version: 2, note, provenance: "agent_summary" }, "1-1"));
+    expect(replayed.hotNote?.version).toBe(2);
+    expect(replayed.hotNote?.note?.content.goal).toBe("目标");
+    expect(replayed.hotNote?.note?.provenance).toBe("agent_summary");
+  });
+});
+
+describe("team board replay", () => {
+  it("does not regress a completed task when an older event is replayed", () => {
+    const pending = { id: "task-1", version: 2, status: "ready", title: "调查" };
+    const completed = { ...pending, version: 3, status: "completed" };
+    const tasks = applyTeamBoardEvent([pending], { data: { task: completed } });
+    expect(applyTeamBoardEvent(tasks, { data: { task: pending } })).toEqual([completed]);
+  });
+});
+
+describe("memory-index replay", () => {
+  it("upserts only newer revisions and never duplicates an index", () => {
+    const index = {
+      schema_version: "1", index_id: "i1", tenant_id: "t1", session_id: "s1", version: 1,
+      idempotency_key: "key", reason: "关键核验", summary: "第一版", tags: [],
+      record_refs: [], content_sha256: "a".repeat(64), user_id: "u1", actor_id: "main", actor_kind: "main_assistant",
+      created_at: "2026-01-01T00:00:00Z", provenance: "agent_summary",
+    };
+    const created = event("memory.index.created", { version: 1, index });
+    const revised = event("memory.index.revised", {
+      version: 2, index: { ...index, version: 2, summary: "第二版" },
+    }, "1-1");
+    let state = applyStreamEvent(emptyStreamState, created);
+    state = applyStreamEvent(state, created);
+    state = applyStreamEvent(state, revised);
+    state = applyStreamEvent(state, created);
+    expect(state.memoryIndexes).toHaveLength(1);
+    expect(state.memoryIndexes[0]).toMatchObject({ index_id: "i1", version: 2, summary: "第二版" });
+  });
+});
+
+describe("parallel collaborator gates", () => {
+  it("keeps a teammate confirmation while another actor completes", () => {
+    const pending = {
+      tenant_id: "t1", run_id: "run-a", interrupt_id: "gate-a",
+      actor_kind: "teammate", actor_id: "teammate:a", user_id: "u1",
+      reviews: [reviewData("escalate", "危险操作")],
+    };
+    let state = applyStreamEvent(emptyStreamState, event("interrupt.requested", pending, "1-1"));
+    state = applyStreamEvent(state, event("run.completed", {
+      run_id: "run-b", status: "completed", actor_kind: "teammate", actor_id: "teammate:b",
+    }, "1-2"));
+    expect(state.pendingInterrupt?.actorId).toBe("teammate:a");
+    expect(state.pendingInterrupts).toHaveLength(1);
+    expect(state.runState).toBe("interrupted");
+    state = applyStreamEvent(state, event("interrupt.requested", {
+      ...pending, run_id: "run-main", interrupt_id: "gate-main",
+      actor_kind: "main_assistant", actor_id: "main",
+    }, "1-3"));
+    expect(state.pendingInterrupts).toHaveLength(2);
+    state = applyStreamEvent(state, event("interrupt.resolved", {
+      tenant_id: "t1", interrupt_id: "gate-a", action: "reject", decisions: [],
+    }, "1-4"));
+    expect(state.pendingInterrupt?.interruptId).toBe("gate-main");
+    expect(state.pendingInterrupts).toHaveLength(1);
+  });
+});
+
+describe("MCP declaration suggestions", () => {
+  it("deduplicates replay and applies accepted and ignored agent decisions", () => {
+    const suggestionId = crypto.randomUUID();
+    const suggested = event("memory.index.suggested", {
+      event_id: `declaration:${suggestionId}:call-1`,
+      suggestion_id: suggestionId, state: "pending", reason: "保留原始依据",
+      tags: ["properties"], raw_record_refs: ["raw-tool-result"],
+      operation: { tool_name: "compute_properties", tool_call_id: "call-1" },
+    });
+    let state = applyStreamEvent(emptyStreamState, suggested);
+    state = applyStreamEvent(state, suggested);
+    expect(state.declarations).toHaveLength(1);
+    expect(state.declarations[0].state).toBe("pending");
+    expect(state.memoryIndexes).toHaveLength(0);
+
+    state = applyStreamEvent(state, event("memory.index.decided", {
+      event_id: `decision:${suggestionId}`, suggestion_id: suggestionId,
+      state: "accepted", operation: { tool_name: "memory_index_create" },
+    }));
+    expect(state.declarations[0].state).toBe("accepted");
+    state = applyStreamEvent(emptyStreamState, suggested);
+    state = applyStreamEvent(state, event("memory.index.decided", {
+      event_id: `decision:${suggestionId}`, suggestion_id: suggestionId,
+      state: "ignored", operation: { tool_name: "memory_index_ignore" },
+    }));
+    expect(state.declarations[0].state).toBe("ignored");
   });
 });

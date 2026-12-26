@@ -6,6 +6,9 @@ function makeInterrupt() {
   return {
     interruptId: "gate-1",
     runId: "run-1",
+    actorKind: "main_assistant" as const,
+    actorId: "main",
+    version: 1,
     reviews: [
       {
         tool_call_id: "call-1",
@@ -32,9 +35,9 @@ describe("ConfirmCard", () => {
     const onResolve = vi.fn();
     render(<ConfirmCard interrupt={makeInterrupt()} onResolve={onResolve} />);
     fireEvent.click(screen.getByText("确认"));
-    expect(onResolve).toHaveBeenCalledWith("confirm");
+    expect(onResolve).toHaveBeenCalledWith("confirm", { expectedVersion: 1 });
     fireEvent.click(screen.getByText("拒绝"));
-    expect(onResolve).toHaveBeenCalledWith("reject");
+    expect(onResolve).toHaveBeenCalledWith("reject", { expectedVersion: 1 });
   });
 
   it("edits parameters and submits parsed args", () => {
@@ -46,7 +49,7 @@ describe("ConfirmCard", () => {
       target: { value: '{"smiles": ["C"], "properties": ["mw"]}' },
     });
     fireEvent.click(screen.getByText("提交修改"));
-    expect(onResolve).toHaveBeenCalledWith("edit", { smiles: ["C"], properties: ["mw"] });
+    expect(onResolve).toHaveBeenCalledWith("edit", { args: { smiles: ["C"], properties: ["mw"] }, expectedVersion: 1 });
   });
 
   it("rejects invalid edited parameters", () => {
@@ -57,5 +60,33 @@ describe("ConfirmCard", () => {
     fireEvent.click(screen.getByText("提交修改"));
     expect(screen.getByText("参数格式有误，请检查后重试")).toBeTruthy();
     expect(onResolve).not.toHaveBeenCalled();
+  });
+});
+
+describe("parallel tool confirmations", () => {
+  it("submits a distinct argument object for every tool call", () => {
+    const onResolve = vi.fn();
+    const interrupt = {
+      ...makeInterrupt(),
+      actorKind: "teammate" as const,
+      actorId: "teammate:a",
+      reviews: [
+        { ...makeInterrupt().reviews[0], tool_call_id: "call-a", input: { smiles: ["C"] } },
+        { ...makeInterrupt().reviews[0], tool_call_id: "call-b", input: { smiles: ["CC"] } },
+      ],
+    };
+    render(<ConfirmCard interrupt={interrupt} onResolve={onResolve} />);
+    fireEvent.click(screen.getByText("编辑参数"));
+    fireEvent.change(screen.getByLabelText("call-a 查询参数"), {
+      target: { value: '{"smiles": ["N"]}' },
+    });
+    fireEvent.change(screen.getByLabelText("call-b 查询参数"), {
+      target: { value: '{"smiles": ["O"]}' },
+    });
+    fireEvent.click(screen.getByText("提交修改"));
+    expect(onResolve).toHaveBeenCalledWith("edit", {
+      edits: { "call-a": { smiles: ["N"] }, "call-b": { smiles: ["O"] } },
+      expectedVersion: 1,
+    });
   });
 });

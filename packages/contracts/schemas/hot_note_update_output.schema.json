@@ -1,0 +1,260 @@
+{
+  "$defs": {
+    "DeclarativeMemoryEvent": {
+      "properties": {
+        "actor_id": {
+          "format": "uuid",
+          "title": "Actor Id",
+          "type": "string"
+        },
+        "actor_kind": {
+          "default": "main_assistant",
+          "enum": [
+            "main_assistant",
+            "teammate"
+          ],
+          "title": "Actor Kind",
+          "type": "string"
+        },
+        "content_sha256": {
+          "title": "Content Sha256",
+          "type": "string"
+        },
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "data": {
+          "additionalProperties": true,
+          "title": "Data",
+          "type": "object"
+        },
+        "event_id": {
+          "format": "uuid",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "memory_actor_id": {
+          "default": "main",
+          "title": "Memory Actor Id",
+          "type": "string"
+        },
+        "revision_id": {
+          "format": "uuid",
+          "title": "Revision Id",
+          "type": "string"
+        },
+        "session_id": {
+          "format": "uuid",
+          "title": "Session Id",
+          "type": "string"
+        },
+        "type": {
+          "enum": [
+            "memory.hot_note.updated",
+            "memory.index.created",
+            "memory.index.revised"
+          ],
+          "title": "Type",
+          "type": "string"
+        },
+        "version": {
+          "title": "Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "type",
+        "event_id",
+        "session_id",
+        "version",
+        "revision_id",
+        "content_sha256",
+        "actor_id",
+        "created_at"
+      ],
+      "title": "DeclarativeMemoryEvent",
+      "type": "object"
+    },
+    "HotNoteContent": {
+      "additionalProperties": false,
+      "description": "Agent-authored summary data. Query text is never executable input.",
+      "properties": {
+        "goal": {
+          "default": "",
+          "maxLength": 10000,
+          "title": "Goal",
+          "type": "string"
+        },
+        "hotspots": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 100,
+          "title": "Hotspots",
+          "type": "array"
+        },
+        "hypotheses": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 100,
+          "title": "Hypotheses",
+          "type": "array"
+        },
+        "retrieval_manual": {
+          "default": "",
+          "maxLength": 30000,
+          "title": "Retrieval Manual",
+          "type": "string"
+        },
+        "source_refs": {
+          "items": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "maxItems": 100,
+          "title": "Source Refs",
+          "type": "array"
+        },
+        "sql_templates": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 20,
+          "title": "Sql Templates",
+          "type": "array"
+        },
+        "unresolved_questions": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 100,
+          "title": "Unresolved Questions",
+          "type": "array"
+        }
+      },
+      "title": "HotNoteContent",
+      "type": "object"
+    },
+    "HotNoteRevision": {
+      "properties": {
+        "author_id": {
+          "format": "uuid",
+          "title": "Author Id",
+          "type": "string"
+        },
+        "content": {
+          "$ref": "#/$defs/HotNoteContent"
+        },
+        "content_sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Content Sha256",
+          "type": "string"
+        },
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "previous_sha256": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Previous Sha256"
+        },
+        "provenance": {
+          "const": "agent_summary",
+          "default": "agent_summary",
+          "title": "Provenance",
+          "type": "string"
+        },
+        "revision_id": {
+          "format": "uuid",
+          "title": "Revision Id",
+          "type": "string"
+        },
+        "schema_version": {
+          "default": "1",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "session_id": {
+          "format": "uuid",
+          "title": "Session Id",
+          "type": "string"
+        },
+        "tenant_id": {
+          "format": "uuid",
+          "title": "Tenant Id",
+          "type": "string"
+        },
+        "version": {
+          "minimum": 1,
+          "title": "Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "revision_id",
+        "tenant_id",
+        "session_id",
+        "version",
+        "content",
+        "content_sha256",
+        "author_id",
+        "created_at"
+      ],
+      "title": "HotNoteRevision",
+      "type": "object"
+    }
+  },
+  "properties": {
+    "events": {
+      "items": {
+        "$ref": "#/$defs/DeclarativeMemoryEvent"
+      },
+      "title": "Events",
+      "type": "array"
+    },
+    "note": {
+      "$ref": "#/$defs/HotNoteRevision"
+    },
+    "ok": {
+      "const": true,
+      "default": true,
+      "title": "Ok",
+      "type": "boolean"
+    },
+    "schema_version": {
+      "default": "1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "session_id": {
+      "format": "uuid",
+      "title": "Session Id",
+      "type": "string"
+    },
+    "version": {
+      "title": "Version",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "session_id",
+    "version",
+    "note",
+    "events"
+  ],
+  "title": "HotNoteUpdateOutput",
+  "type": "object"
+}

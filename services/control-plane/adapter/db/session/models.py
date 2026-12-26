@@ -10,7 +10,8 @@ class Session(models.Model):
     id = models.UUIDField(primary_key=True, default=Uuid7.new, editable=False)
     tenant_id = models.UUIDField()
     user_id = models.UUIDField()
-    stage = models.TextField()
+    stage = models.TextField(null=True, blank=True)
+    kind = models.TextField(default="legacy_stage")
     title = models.TextField(null=True, blank=True)
     parent_session_id = models.UUIDField(null=True, blank=True)
     handoff_id = models.UUIDField(null=True, blank=True)
@@ -19,6 +20,7 @@ class Session(models.Model):
     run_state = models.TextField(default="idle")
     active_run_id = models.TextField(null=True, blank=True)
     run_claimed_at = models.DateTimeField(null=True, blank=True)
+    waiting_for = models.JSONField(default=list)
     last_event_id = models.TextField(null=True, blank=True)
     depth = models.SmallIntegerField(default=0)
     created_at = models.DateTimeField()
@@ -38,8 +40,14 @@ class Session(models.Model):
         ]
         constraints = [
             models.CheckConstraint(
-                condition=models.Q(stage__in=["molecule", "formulation", "material"]),
-                name="session_stage_valid",
+                condition=(
+                    models.Q(kind="research_task", stage__isnull=True)
+                    | models.Q(
+                        kind="legacy_stage",
+                        stage__in=["molecule", "formulation", "material"],
+                    )
+                ),
+                name="session_kind_stage_valid",
             ),
             models.CheckConstraint(
                 condition=models.Q(
@@ -55,7 +63,16 @@ class Session(models.Model):
                 name="session_review_mode_valid",
             ),
             models.CheckConstraint(
-                condition=models.Q(run_state__in=["idle", "running", "interrupted"]),
+                condition=models.Q(
+                    run_state__in=[
+                        "idle",
+                        "running",
+                        "interrupted",
+                        "waiting",
+                        "cancelled",
+                        "archive_failed",
+                    ]
+                ),
                 name="session_run_state_valid",
             ),
             models.CheckConstraint(
@@ -192,6 +209,11 @@ class Artifact(models.Model):
     status = models.TextField(default="pending_review")
     created_at = models.DateTimeField()
     updated_at = models.DateTimeField(null=True, blank=True)
+    refs = models.JSONField(default=list)
+    revision = models.PositiveIntegerField(default=1)
+    supersedes_artifact_id = models.UUIDField(null=True, blank=True)
+    validation_state = models.TextField(default="unverified")
+    validation_report = models.JSONField(null=True, blank=True)
 
     class Meta:
         app_label = "session_db"
@@ -217,6 +239,15 @@ class Artifact(models.Model):
             models.CheckConstraint(
                 condition=models.Q(status__in=["pending_review", "approved", "rejected"]),
                 name="artifact_status_valid",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(
+                    validation_state__in=["verified", "failed", "indeterminate", "unverified"]
+                ),
+                name="artifact_validation_state_valid",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(revision__gte=1), name="artifact_revision_positive"
             ),
         ]
 
@@ -245,9 +276,7 @@ class HandoffDocument(models.Model):
         app_label = "session_db"
         db_table = "handoff_document"
         indexes = [
-            models.Index(
-                fields=["tenant_id", "from_session_id"], name="handoff_tenant_from_idx"
-            ),
+            models.Index(fields=["tenant_id", "from_session_id"], name="handoff_tenant_from_idx"),
             models.Index(fields=["tenant_id", "to_session_id"], name="handoff_tenant_to_idx"),
         ]
         constraints = [
@@ -322,5 +351,312 @@ class OutboxEvent(models.Model):
             ),
             models.CheckConstraint(
                 condition=models.Q(attempts__gte=0), name="outbox_attempts_valid"
+            ),
+        ]
+
+
+class TaskEvent(models.Model):
+    event_id = models.TextField(primary_key=True)
+    tenant_id = models.UUIDField()
+    task = models.ForeignKey(Session, on_delete=models.CASCADE, db_column="task_id")
+    actor_kind = models.TextField()
+    actor_id = models.TextField()
+    sequence = models.BigIntegerField()
+    causal_id = models.TextField(null=True, blank=True)
+    correlation_id = models.TextField()
+    occurred_at = models.DateTimeField()
+    schema_version = models.TextField(default=SCHEMA_VERSION)
+    event_type = models.TextField()
+    payload = models.JSONField(default=dict)
+    received_at = models.DateTimeField()
+    published_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        app_label = "session_db"
+        db_table = "task_event"
+        constraints = [
+            models.UniqueConstraint(fields=["task", "sequence"], name="task_event_sequence_unique"),
+            models.CheckConstraint(
+                condition=models.Q(sequence__gte=1), name="task_event_sequence_positive"
+            ),
+        ]
+
+
+class InboxReceipt(models.Model):
+    event = models.OneToOneField(
+        TaskEvent, on_delete=models.CASCADE, primary_key=True, db_column="event_id"
+    )
+    tenant_id = models.UUIDField()
+    task = models.ForeignKey(Session, on_delete=models.CASCADE, db_column="task_id")
+    status = models.TextField(default="received")
+    received_at = models.DateTimeField()
+    processed_at = models.DateTimeField(null=True, blank=True)
+    claimed_at = models.DateTimeField(null=True, blank=True)
+    claim_token = models.TextField(null=True, blank=True)
+    attempts = models.IntegerField(default=0)
+
+    class Meta:
+        app_label = "session_db"
+        db_table = "event_inbox"
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(status__in=["received", "processing", "processed"]),
+                name="inbox_status_valid",
+            )
+        ]
+
+
+class TaskEventOutbox(models.Model):
+    id = models.UUIDField(primary_key=True)
+    tenant_id = models.UUIDField()
+    task = models.ForeignKey(Session, on_delete=models.CASCADE, db_column="task_id")
+    event_type = models.TextField()
+    payload = models.JSONField(default=dict)
+    idempotency_key = models.TextField(unique=True)
+    created_at = models.DateTimeField()
+    published_at = models.DateTimeField(null=True, blank=True)
+    attempts = models.IntegerField(default=0)
+
+    class Meta:
+        app_label = "session_db"
+        db_table = "task_event_outbox"
+        indexes = [
+            models.Index(fields=["published_at", "created_at"], name="task_outbox_pending_idx")
+        ]
+
+
+class Teammate(models.Model):
+    id = models.UUIDField(primary_key=True, default=Uuid7.new, editable=False)
+    tenant_id = models.UUIDField()
+    user_id = models.UUIDField()
+    task = models.ForeignKey(Session, on_delete=models.CASCADE, db_column="task_id")
+    actor_id = models.TextField(unique=True)
+    role = models.TextField()
+    name = models.TextField()
+    assignment = models.TextField()
+    tools = models.JSONField(default=list)
+    context_refs = models.JSONField(default=list)
+    budget = models.JSONField(default=dict)
+    idempotency_key = models.TextField()
+    tool_call_id = models.TextField(default="")
+    status = models.TextField(default="created")
+    run_id = models.TextField(null=True, blank=True)
+    result = models.TextField(null=True, blank=True)
+    error = models.JSONField(null=True, blank=True)
+    raw_record_refs = models.JSONField(default=list)
+    created_at = models.DateTimeField()
+    updated_at = models.DateTimeField()
+    deadline_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        app_label = "session_db"
+        db_table = "teammate"
+        indexes = [
+            models.Index(fields=["tenant_id", "task", "status"], name="teammate_scope_status_idx")
+        ]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["task", "idempotency_key"], name="teammate_task_idempotency_unique"
+            ),
+            models.CheckConstraint(
+                condition=models.Q(
+                    status__in=[
+                        "created",
+                        "executing",
+                        "waiting",
+                        "completed",
+                        "failed",
+                        "cancelled",
+                    ]
+                ),
+                name="teammate_status_valid",
+            ),
+        ]
+
+
+class RawArchiveRecord(models.Model):
+    """Permanent archive fact; no session foreign key means no deletion cascade."""
+
+    id = models.UUIDField(primary_key=True, default=Uuid7.new, editable=False)
+    tenant_id = models.UUIDField()
+    user_id = models.UUIDField()
+    session_id = models.UUIDField()
+    run_id = models.TextField()
+    sequence = models.BigIntegerField()
+    actor_kind = models.TextField(default="main_assistant")
+    actor_id = models.TextField(default="main")
+    role = models.TextField(default="member")
+    kind = models.TextField()
+    payload_json = models.JSONField(null=True, blank=True)
+    payload_text = models.TextField(null=True, blank=True)
+    object_key = models.TextField(null=True, blank=True)
+    staging_key = models.TextField(null=True, blank=True)
+    sha256 = models.CharField(max_length=64)
+    byte_length = models.BigIntegerField()
+    source = models.TextField(default="raw_runtime")
+    complete = models.BooleanField(default=False)
+    integrity = models.TextField(default="pending")
+    staged_at = models.DateTimeField()
+    completed_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField()
+    correlation_id = models.TextField(null=True, blank=True)
+    causation_id = models.TextField(null=True, blank=True)
+    record_refs = ArrayField(models.UUIDField(), default=list)
+
+    class Meta:
+        app_label = "session_db"
+        db_table = "raw_archive_record"
+        indexes = [
+            models.Index(
+                fields=["tenant_id", "session_id", "sequence"], name="raw_archive_scope_seq_idx"
+            ),
+            models.Index(fields=["tenant_id", "object_key"], name="raw_archive_object_idx"),
+        ]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["session_id", "sequence"], name="raw_archive_session_seq_unique"
+            ),
+            models.CheckConstraint(
+                condition=models.Q(sequence__gte=1), name="raw_archive_seq_positive"
+            ),
+            models.CheckConstraint(
+                condition=models.Q(sha256__regex=r"^[0-9a-f]{64}$"),
+                name="raw_archive_sha256_format",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(
+                    source__in=["raw_runtime", "historical_checkpoint", "historical_message"]
+                ),
+                name="raw_archive_source_valid",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(integrity__in=["pending", "complete", "limited"]),
+                name="raw_archive_integrity_valid",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(complete=False) | models.Q(completed_at__isnull=False),
+                name="raw_archive_completion_marker",
+            ),
+        ]
+
+
+class TeamTask(models.Model):
+    id = models.UUIDField(primary_key=True, default=Uuid7.new, editable=False)
+    tenant_id = models.UUIDField()
+    user_id = models.UUIDField()
+    research_task = models.ForeignKey(
+        Session, on_delete=models.CASCADE, db_column="research_task_id"
+    )
+    parent_task_id = models.UUIDField(null=True, blank=True)
+    title = models.TextField()
+    detail = models.TextField(default="")
+    creator_actor_id = models.TextField()
+    assignee_actor_id = models.TextField()
+    status = models.TextField(default="pending")
+    dependencies = models.JSONField(default=list)
+    result = models.TextField(null=True, blank=True)
+    blocked_reason = models.TextField(null=True, blank=True)
+    error = models.JSONField(null=True, blank=True)
+    record_refs = models.JSONField(default=list)
+    version = models.PositiveIntegerField(default=1)
+    idempotency_key = models.TextField()
+    tool_call_id = models.TextField(default="")
+    created_at = models.DateTimeField()
+    updated_at = models.DateTimeField()
+
+    class Meta:
+        app_label = "session_db"
+        db_table = "team_task"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["research_task", "idempotency_key"], name="team_task_idempotency_unique"
+            ),
+            models.CheckConstraint(
+                condition=models.Q(
+                    status__in=[
+                        "pending",
+                        "ready",
+                        "executing",
+                        "blocked",
+                        "completed",
+                        "failed",
+                        "cancelled",
+                    ]
+                ),
+                name="team_task_status_valid",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(version__gte=1), name="team_task_version_positive"
+            ),
+            models.CheckConstraint(
+                condition=~models.Q(id=models.F("parent_task_id")), name="team_task_no_self_parent"
+            ),
+        ]
+
+
+class TeamMessage(models.Model):
+    id = models.UUIDField(primary_key=True, default=Uuid7.new, editable=False)
+    tenant_id = models.UUIDField()
+    user_id = models.UUIDField()
+    research_task = models.ForeignKey(
+        Session, on_delete=models.CASCADE, db_column="research_task_id"
+    )
+    task_id = models.UUIDField()
+    sender_actor_id = models.TextField()
+    recipient_actor_id = models.TextField()
+    content = models.TextField()
+    causal_id = models.TextField(null=True, blank=True)
+    correlation_id = models.TextField()
+    record_refs = models.JSONField(default=list)
+    idempotency_key = models.TextField()
+    created_at = models.DateTimeField()
+
+    class Meta:
+        app_label = "session_db"
+        db_table = "team_message"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["research_task", "sender_actor_id", "idempotency_key"],
+                name="team_message_idempotency_unique",
+            )
+        ]
+
+
+class ReviewConfirmation(models.Model):
+    """Authoritative, versioned human gate bound to one actor/run/tool-call batch."""
+
+    id = models.UUIDField(primary_key=True, default=Uuid7.new, editable=False)
+    tenant_id = models.UUIDField()
+    session = models.ForeignKey(Session, on_delete=models.CASCADE, db_column="session_id")
+    interrupt_id = models.TextField(unique=True)
+    actor_kind = models.TextField(default="main_assistant")
+    actor_id = models.TextField(default="main")
+    run_id = models.TextField()
+    user_id = models.UUIDField()
+    reviews = models.JSONField(default=list)
+    version = models.PositiveIntegerField(default=1)
+    status = models.TextField(default="pending")
+    decided_by = models.UUIDField(null=True, blank=True)
+    decision = models.JSONField(null=True, blank=True)
+    decided_at = models.DateTimeField(null=True, blank=True)
+    resume_run_id = models.TextField(null=True, blank=True)
+    created_at = models.DateTimeField()
+    updated_at = models.DateTimeField()
+
+    class Meta:
+        app_label = "session_db"
+        db_table = "review_confirmation"
+        indexes = [
+            models.Index(
+                fields=["session", "actor_id", "status"], name="review_gate_actor_status_idx"
+            )
+        ]
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(status__in=["pending", "decided", "resolved", "cancelled"]),
+                name="review_confirmation_status_valid",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(version__gte=1), name="review_confirmation_version_positive"
             ),
         ]

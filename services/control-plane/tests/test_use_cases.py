@@ -21,6 +21,7 @@ from application.session.model import (
     SessionNotFound,
     SessionNotWritable,
 )
+from application.session.repository import ANY_ACTIVE_RUN
 from application.session.use_case import (
     CreateSession,
     GetSession,
@@ -135,11 +136,22 @@ class InMemorySessions:
         return updated
 
     def set_active_run(
-        self, tenant_id: UUID, session_id: UUID, run_id: str, now: datetime
-    ) -> Session:
+        self,
+        tenant_id: UUID,
+        session_id: UUID,
+        run_id: str,
+        now: datetime,
+        *,
+        expected_active_run_id: str | None | object = ANY_ACTIVE_RUN,
+    ) -> Session | None:
         session = self.sessions[session_id]
         if session.run_state != "running":
-            return session
+            return None if expected_active_run_id is not ANY_ACTIVE_RUN else session
+        if (
+            expected_active_run_id is not ANY_ACTIVE_RUN
+            and session.active_run_id != expected_active_run_id
+        ):
+            return None
         updated = Session(
             **{
                 **session.__dict__,
@@ -151,8 +163,19 @@ class InMemorySessions:
         self.sessions[session_id] = updated
         return updated
 
-    def release_run(self, tenant_id: UUID, session_id: UUID, now: datetime) -> Session:
+    def release_run(
+        self,
+        tenant_id: UUID,
+        session_id: UUID,
+        now: datetime,
+        *,
+        run_id: str | None = None,
+    ) -> Session | None:
         session = self.sessions[session_id]
+        if run_id is not None and (
+            session.active_run_id != run_id or session.run_state != "running"
+        ):
+            return None
         updated = Session(
             **{
                 **session.__dict__,
@@ -172,9 +195,22 @@ class InMemorySessions:
         run_state: str,
         now: datetime,
         run_id: str | None = None,
+        *,
+        expected_active_run_id: str | None | object = ANY_ACTIVE_RUN,
+        expected_states: tuple[str, ...] | None = None,
+        expected_claimed_at: datetime | None = None,
     ) -> Session | None:
         session = self.sessions.get(session_id)
         if session is None:
+            return None
+        if (
+            expected_active_run_id is not ANY_ACTIVE_RUN
+            and session.active_run_id != expected_active_run_id
+        ):
+            return None
+        if expected_states and session.run_state not in expected_states:
+            return None
+        if expected_claimed_at is not None and session.run_claimed_at != expected_claimed_at:
             return None
         if run_state == "idle":
             active = None
@@ -341,7 +377,7 @@ def test_create_session_requires_writable_role() -> None:
     with pytest.raises(SessionForbidden):
         CreateSession(repo).execute(viewer)
     member = make_user(role="member")
-    session = CreateSession(repo).execute(member, stage="molecule", title=" ")
+    session = CreateSession(repo).execute(member, title=" ")
     assert session.title == "新会话"
     assert session.status == "active"
     with pytest.raises(InvalidSessionInput):
@@ -359,13 +395,10 @@ def test_user_title_is_rejected_over_limit_while_derived_handoff_title_is_trunca
             now=NOW,
             max_title_length=10,
         )
-    parent = Session.create(
-        tenant_id=user.tenant_id,
-        user_id=user.id,
-        stage="molecule",
-        title="x" * 8,
-        now=NOW,
-        max_title_length=10,
+    parent = Session(
+        id=uuid4(), tenant_id=user.tenant_id, user_id=user.id,
+        stage="molecule", title="x" * 8, status="active", depth=0,
+        created_at=NOW, updated_at=NOW,
     )
     derived_title = "x" * 8 + " · 配方设计"
     downstream = Session.create_downstream(
@@ -379,12 +412,10 @@ def test_user_title_is_rejected_over_limit_while_derived_handoff_title_is_trunca
     assert downstream.title == derived_title[:10]
     assert len(downstream.title) == 10
 
-    full_parent = Session.create(
-        tenant_id=user.tenant_id,
-        user_id=user.id,
-        stage="molecule",
-        title="x" * 200,
-        now=NOW,
+    full_parent = Session(
+        id=uuid4(), tenant_id=user.tenant_id, user_id=user.id,
+        stage="molecule", title="x" * 200, status="active", depth=0,
+        created_at=NOW, updated_at=NOW,
     )
     full_downstream = Session.create_downstream(
         parent=full_parent,
@@ -497,7 +528,6 @@ def test_session_access_guard_loads_owned_sessions_and_audits_foreign_access() -
     session = Session.create(
         tenant_id=owner.tenant_id,
         user_id=owner.id,
-        stage="molecule",
         title="mine",
         now=NOW,
     )
@@ -531,7 +561,6 @@ def test_session_access_guard_requires_write_role_and_records_resource_override(
     session = Session.create(
         tenant_id=owner.tenant_id,
         user_id=owner.id,
-        stage="molecule",
         title="mine",
         now=NOW,
     )
@@ -560,7 +589,6 @@ def test_session_access_guard_without_audit_sink_still_enforces_permissions() ->
     session = Session.create(
         tenant_id=owner.tenant_id,
         user_id=owner.id,
-        stage="molecule",
         title="mine",
         now=NOW,
     )

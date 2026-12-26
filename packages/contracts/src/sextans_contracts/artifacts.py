@@ -2,9 +2,11 @@ from __future__ import annotations
 
 from enum import StrEnum
 from typing import Any
+from uuid import UUID
 
 from pydantic import BaseModel, Field
 
+from sextans_contracts.validation import ArtifactValidationState, ValidationReport
 from sextans_contracts.version import SCHEMA_VERSION
 
 
@@ -26,7 +28,11 @@ class ArtifactCreatedData(BaseModel):
     summary: str
     payload: dict[str, Any] = Field(default_factory=dict)
     refs: list[str] = Field(default_factory=list)
+    supersedes_artifact_id: UUID | None = None
+    revision: int = Field(default=1, ge=1)
     tool_call_id: str | None = None
+    validation_state: ArtifactValidationState = ArtifactValidationState.UNVERIFIED
+    validation: ValidationReport | None = None
 
 
 class ArtifactCard(BaseModel):
@@ -38,6 +44,11 @@ class ArtifactCard(BaseModel):
     summary: str
     payload: dict[str, Any] = Field(default_factory=dict)
     refs: list[str] = Field(default_factory=list)
+    supersedes_artifact_id: UUID | None = None
+    revision: int = Field(default=1, ge=1)
+    artifact_id: UUID | None = None
+    validation: ValidationReport | None = None
+    validation_state: ArtifactValidationState = ArtifactValidationState.UNVERIFIED
 
 
-__all__ = ["ArtifactCard", "ArtifactCreatedData", "ArtifactType"]
+__all__ = ["ArtifactCard", "ArtifactCreatedData", "ArtifactType", "ArtifactValidationState"]

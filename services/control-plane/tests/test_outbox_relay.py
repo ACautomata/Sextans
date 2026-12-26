@@ -9,6 +9,7 @@ from adapter.db.handoff_repository import DjangoOutboxRepository
 from adapter.db.session.models import OutboxEvent as OutboxEventRow
 from adapter.events.outbox_relay import OutboxRelay
 from application.handoff.model import OutboxEvent
+from django.db import connections
 from sextans_contracts import HandoffConfirmedEvent
 
 
@@ -95,3 +96,36 @@ def test_relay_keeps_event_pending_on_publish_failure_and_retries() -> None:
     assert row.attempts == 2
     assert len(redis.entries) == 1
     assert json.loads(redis.entries[0][1]["event"])["stage"] == "formulation"
+
+
+class StopLoop(BaseException):
+    pass
+
+
+@pytest.mark.django_db(transaction=True, databases=["default", "session"])
+def test_relay_loop_recovers_after_database_connection_is_closed(monkeypatch) -> None:
+    outbox = DjangoOutboxRepository()
+    outbox.add(make_event())
+    redis = FakeRedis()
+    relay = OutboxRelay(outbox=outbox, client=redis, stream="handoff:events")
+    connection = connections["session"]
+    connection.ensure_connection()
+    connection.connection.close()
+    connection.close_at = 0
+    calls = 0
+    original_poll = relay.poll_once
+
+    def poll_twice():
+        nonlocal calls
+        calls += 1
+        result = original_poll()
+        if calls == 2:
+            raise StopLoop
+        return result
+
+    monkeypatch.setattr(relay, "poll_once", poll_twice)
+    with pytest.raises(StopLoop):
+        relay.run_forever()
+
+    assert calls == 2
+    assert len(redis.entries) == 1

@@ -2,19 +2,20 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime
-from unittest.mock import patch
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 import pytest
 from adapter.db.identity.models import Tenant as TenantRow
 from adapter.db.identity.models import User as UserRow
 from adapter.db.repositories import DjangoSessionRepository
+from adapter.db.session.models import HandoffDocument as HandoffDocumentRow
 from adapter.db.session.models import OutboxEvent as OutboxEventRow
 from adapter.db.session.models import Session as SessionRow
 from application.session.model import Session
 from django.contrib.auth.hashers import make_password
 from django.test import Client
 from sextans_contracts import HandoffDraft
+from testsupport.historical_stage_fixture import HistoricalStageFixture
 
 FORMULATION_SKILLS = ["formulation_screening", "formulation_rules", "literature_search"]
 
@@ -94,82 +95,59 @@ def molecule_to_formulation_draft() -> HandoffDraft:
 
 
 @pytest.mark.django_db(databases=["default", "session"])
-def test_molecule_to_formulation_handoff_carries_typed_payload_and_suggested_skills() -> None:
-    tenant = create_tenant()
-    member = create_user("member", tenant)
+def test_historical_molecule_to_formulation_handoff_retains_typed_payload_and_skills() -> None:
+    member = create_user("member", create_tenant())
     session = create_session_row(member)
     client = Client()
     login_client(client, member)
-
-    with patch("adapter.web.views.HttpAgentRuntimeGateway") as gateway:
-        gateway.return_value.draft_handoff.return_value = molecule_to_formulation_draft()
-        draft_response = post_json(
-            client,
-            f"/api/sessions/{session.id}/handoff/drafts",
-            {"instruction": "优先考虑成膜性能与成本"},
-        )
-    assert draft_response.status_code == 201, draft_response.content
-    handoff = draft_response.json()["handoff"]
+    document, downstream = HistoricalStageFixture(session).handoff(
+        session,
+        molecule_to_formulation_draft(),
+    )
+    listed = client.get(f"/api/sessions/{session.id}/handoffs")
+    assert listed.status_code == 200
+    handoff = listed.json()["handoffs"][0]
     assert handoff["to_stage"] == "formulation"
     assert handoff["suggested_skills"] == FORMULATION_SKILLS
     assert handoff["payload"]["candidates"][0]["molecule_id"] == "M-001"
-
-    confirmed = post_json(
-        client,
-        f"/api/sessions/{session.id}/handoffs/{handoff['handoff_id']}/confirm",
-        {},
-        HTTP_IDEMPOTENCY_KEY="molecule-formulation-1",
-    )
-    assert confirmed.status_code == 200, confirmed.content
-    downstream = confirmed.json()["session"]
-    assert downstream["stage"] == "formulation"
-    assert downstream["depth"] == 1
-    assert downstream["parent_session_id"] == str(session.id)
-    assert downstream["status"] == "initializing"
-
-    event = OutboxEventRow.objects.using("session").get(
-        aggregate_id=UUID(handoff["handoff_id"])
-    )
+    assert downstream.stage == "formulation"
+    assert downstream.depth == 1
+    assert downstream.parent_session_id == session.id
+    event = OutboxEventRow.objects.using("session").get(aggregate_id=document.id)
     assert event.event_type == "handoff.confirmed"
     assert event.payload["stage"] == "formulation"
-    assert event.payload["to_session_id"] == downstream["id"]
+    assert event.payload["to_session_id"] == str(downstream.id)
     assert event.payload["suggested_skills"] == FORMULATION_SKILLS
     assert event.payload["payload"]["candidates"][0]["smiles"] == "O=S1(=O)CCCO1"
     assert event.payload["payload"]["criteria"] == {"weights": {"homo_ev": -1.0}}
-
-    # The upstream session becomes read-only after handing off.
     blocked = post_json(client, f"/api/sessions/{session.id}/messages", {"content": "继续"})
     assert blocked.status_code == 409
 
 
 @pytest.mark.django_db(databases=["default", "session"])
-def test_confirm_rejects_invalid_molecule_to_formulation_payload() -> None:
-    tenant = create_tenant()
-    member = create_user("member", tenant)
+def test_historical_handoff_cannot_replace_payload_or_create_downstream_session() -> None:
+    member = create_user("member", create_tenant())
     session = create_session_row(member)
     client = Client()
     login_client(client, member)
-
-    with patch("adapter.web.views.HttpAgentRuntimeGateway") as gateway:
-        gateway.return_value.draft_handoff.return_value = molecule_to_formulation_draft()
-        draft_response = post_json(client, f"/api/sessions/{session.id}/handoff/drafts", {})
-    handoff_id = draft_response.json()["handoff"]["handoff_id"]
-
+    document, _ = HistoricalStageFixture(session).handoff(session, molecule_to_formulation_draft())
     invalid = post_json(
         client,
-        f"/api/sessions/{session.id}/handoffs/{handoff_id}/confirm",
+        f"/api/sessions/{session.id}/handoffs/{document.id}/confirm",
         {"payload": {"candidates": "not-a-list"}},
         HTTP_IDEMPOTENCY_KEY="invalid-payload-1",
     )
-    assert invalid.status_code == 400
-    assert SessionRow.objects.using("session").filter(parent_session_id=session.id).count() == 0
-    assert OutboxEventRow.objects.using("session").count() == 0
+    assert invalid.status_code == 409
+    assert SessionRow.objects.using("session").filter(parent_session_id=session.id).count() == 1
+    assert OutboxEventRow.objects.using("session").count() == 1
+    assert (
+        HandoffDocumentRow.objects.using("session").get(id=document.id).payload == document.payload
+    )
 
 
 @pytest.mark.django_db(databases=["default", "session"])
-def test_formulation_to_material_handoff_accepts_typed_formulation_payload() -> None:
-    tenant = create_tenant()
-    member = create_user("member", tenant)
+def test_historical_formulation_to_material_handoff_retains_typed_payload() -> None:
+    member = create_user("member", create_tenant())
     session = create_session_row(member, stage="formulation")
     client = Client()
     login_client(client, member)
@@ -191,24 +169,13 @@ def test_formulation_to_material_handoff_accepts_typed_formulation_payload() -> 
         artifact_refs=[],
         suggested_skills=["material_writing"],
     )
-    with patch("adapter.web.views.HttpAgentRuntimeGateway") as gateway:
-        gateway.return_value.draft_handoff.return_value = draft
-        draft_response = post_json(client, f"/api/sessions/{session.id}/handoff/drafts", {})
-    assert draft_response.status_code == 201, draft_response.content
-    handoff = draft_response.json()["handoff"]
+    document, downstream = HistoricalStageFixture(session).handoff(session, draft)
+    listed = client.get(f"/api/sessions/{session.id}/handoffs")
+    assert listed.status_code == 200
+    handoff = listed.json()["handoffs"][0]
     assert handoff["to_stage"] == "material"
     assert handoff["payload"]["formulation"]["components"][0]["ratio"] == 0.3
     assert handoff["payload"]["validation_report"]["passed"] is True
-
-    confirmed = post_json(
-        client,
-        f"/api/sessions/{session.id}/handoffs/{handoff['handoff_id']}/confirm",
-        {},
-        HTTP_IDEMPOTENCY_KEY="formulation-material-1",
-    )
-    assert confirmed.status_code == 200, confirmed.content
-    assert confirmed.json()["session"]["stage"] == "material"
-    event = OutboxEventRow.objects.using("session").get(
-        aggregate_id=UUID(handoff["handoff_id"])
-    )
+    assert downstream.stage == "material"
+    event = OutboxEventRow.objects.using("session").get(aggregate_id=document.id)
     assert event.payload["payload"]["formulation"]["process_params"]["water_content_ppm"] == 12

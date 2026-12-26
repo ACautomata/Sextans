@@ -160,6 +160,19 @@ jobs:
     if: needs.changes.outputs.agent_runtime == 'true'
     runs-on: ubuntu-latest
     services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_DB: sextans
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d sextans"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
       redis:
         image: redis:7-alpine
         ports:
@@ -176,6 +189,8 @@ jobs:
           enable-cache: true
       - run: uv sync --frozen --all-packages
       - run: uv run pytest -q services/agent-runtime
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/sextans
 
   mcp-services:
     name: MCP service tests
@@ -262,6 +277,8 @@ jobs:
           enable-cache: true
       - run: uv sync --frozen --all-packages
       - run: uv run pytest -q --cov --cov-fail-under=70
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/sextans
 
   api-client:
     name: API client generated from OpenAPI schema

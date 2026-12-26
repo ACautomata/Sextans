@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from application.archive.model import RawArchiveAnomaly, RawArchiveRecord, RawArchiveStatus
 from application.artifact.export import ArtifactExport
 from application.artifact.model import Artifact
 from application.audit.model import AuditEntry
@@ -28,11 +29,14 @@ class ApiSerializer:
             "tenant_id": str(session.tenant_id),
             "user_id": str(session.user_id),
             "stage": session.stage,
+            "kind": session.kind,
+            "history_completeness": session.history_completeness,
             "title": session.title,
             "status": session.status,
             "review_mode": session.review_mode,
             "run_state": session.run_state,
             "active_run_id": session.active_run_id,
+            "waiting_for": session.waiting_for or [],
             "last_event_id": session.last_event_id,
             "depth": session.depth,
             "parent_session_id": (
@@ -45,6 +49,56 @@ class ApiSerializer:
             "last_message_at": (
                 session.last_message_at.isoformat() if session.last_message_at else None
             ),
+        }
+
+    @staticmethod
+    def raw_archive_record(record: RawArchiveRecord) -> dict:
+        return {
+            "id": str(record.id),
+            "tenant_id": str(record.tenant_id),
+            "session_id": str(record.session_id),
+            "user_id": str(record.user_id),
+            "run_id": record.run_id,
+            "sequence": record.sequence,
+            "actor_kind": record.actor_kind,
+            "actor_id": record.actor_id,
+            "role": record.role,
+            "kind": record.kind,
+            "payload": record.payload,
+            "payload_text": record.payload_text,
+            "sha256": record.sha256,
+            "source": record.source,
+            "integrity": record.integrity,
+            "integrity_verified": record.integrity_verified,
+            "history_completeness": record.history_completeness,
+            "correlation_id": record.correlation_id,
+            "causation_id": record.causation_id,
+            "references": [str(ref) for ref in record.references],
+            "created_at": record.created_at.isoformat(),
+        }
+
+    @staticmethod
+    def raw_archive_status(status: RawArchiveStatus) -> dict:
+        return {
+            "record_count": status.record_count,
+            "archive": status.archive,
+            "prompt_trimmed": status.prompt_trimmed,
+            "raw_missing": status.raw_missing,
+            "last_sequence": status.last_sequence,
+            "anomaly_count": status.anomaly_count,
+            "pending_count": status.pending_count,
+            "limited_count": status.limited_count,
+            "object_incomplete": status.object_incomplete,
+            "historical_limited": status.historical_limited,
+        }
+
+    @staticmethod
+    def raw_archive_anomaly(anomaly: RawArchiveAnomaly) -> dict:
+        return {
+            "kind": anomaly.kind,
+            "object_key": anomaly.object_key,
+            "record_id": str(anomaly.record_id) if anomaly.record_id else None,
+            "detail": anomaly.detail,
         }
 
     @staticmethod
@@ -74,8 +128,15 @@ class ApiSerializer:
             "payload": artifact.payload,
             "object_key": artifact.object_key,
             "status": artifact.status,
+            "validation_state": artifact.validation_state,
+            "validation_report": artifact.validation_report,
             "created_at": artifact.created_at.isoformat(),
             "updated_at": artifact.updated_at.isoformat() if artifact.updated_at else None,
+            "refs": artifact.refs or [],
+            "revision": artifact.revision,
+            "supersedes_artifact_id": (
+                str(artifact.supersedes_artifact_id) if artifact.supersedes_artifact_id else None
+            ),
         }
 
     @staticmethod
@@ -97,9 +158,7 @@ class ApiSerializer:
             "schema_version": document.schema_version,
             "tenant_id": str(document.tenant_id),
             "from_session_id": str(document.from_session_id),
-            "to_session_id": (
-                str(document.to_session_id) if document.to_session_id else None
-            ),
+            "to_session_id": (str(document.to_session_id) if document.to_session_id else None),
             "from_stage": document.from_stage,
             "to_stage": document.to_stage,
             "instruction": document.instruction,
@@ -111,9 +170,7 @@ class ApiSerializer:
             "status": document.status,
             "created_by": str(document.created_by) if document.created_by else None,
             "created_at": document.created_at.isoformat(),
-            "confirmed_at": (
-                document.confirmed_at.isoformat() if document.confirmed_at else None
-            ),
+            "confirmed_at": (document.confirmed_at.isoformat() if document.confirmed_at else None),
             "idempotency_key": document.idempotency_key,
         }
 
@@ -127,9 +184,7 @@ class ApiSerializer:
         for session in sessions:
             node = nodes[str(session.id)]
             parent = (
-                nodes.get(str(session.parent_session_id))
-                if session.parent_session_id
-                else None
+                nodes.get(str(session.parent_session_id)) if session.parent_session_id else None
             )
             if parent is not None:
                 parent["children"].append(node)

@@ -204,7 +204,7 @@ def test_viewer_write_is_denied_by_authorization_layer_and_audited() -> None:
     login_client(client, viewer)
     response = client.post(
         "/api/sessions",
-        data=json.dumps({"stage": "molecule"}),
+        data=json.dumps({}),
         content_type="application/json",
         HTTP_USER_AGENT="pytest-agent",
         REMOTE_ADDR="10.1.2.3",
@@ -306,7 +306,6 @@ def test_sse_endpoint_skips_buffering_and_sets_no_accel_buffering() -> None:
     session = Session.create(
         tenant_id=user.tenant_id,
         user_id=user.id,
-        stage="molecule",
         title="sse",
         now=datetime.now(UTC),
     )
@@ -360,7 +359,7 @@ def test_authorization_runs_before_rate_limit_for_forbidden_writes() -> None:
     with patch.object(RateLimitMiddleware, "_get_limiter", return_value=RecordingLimiter()):
         response = client.post(
             "/api/sessions",
-            data=json.dumps({"stage": "molecule"}),
+            data=json.dumps({}),
             content_type="application/json",
         )
     assert response.status_code == 403
@@ -403,7 +402,7 @@ def test_authorized_request_still_reaches_rate_limit_and_view() -> None:
     with patch.object(RateLimitMiddleware, "_get_limiter", return_value=RecordingLimiter()):
         response = client.post(
             "/api/sessions",
-            data=json.dumps({"stage": "molecule"}),
+            data=json.dumps({}),
             content_type="application/json",
         )
     assert response.status_code == 201
@@ -579,3 +578,28 @@ def test_rate_limit_thresholds_settings_follow_environment_overrides() -> None:
         check=True,
     )
     assert result.stdout.splitlines()[-2:] == ["(30, 15)", "(42, 20)"]
+
+
+@pytest.mark.django_db(databases=["default", "session"])
+def test_auth_me_restores_authenticated_user_after_login() -> None:
+    tenant = TenantRow.objects.using("default").create(name="demo", slug=f"demo-{uuid4().hex[:8]}")
+    user = UserRow.objects.using("default").create(
+        tenant=tenant,
+        username=f"user-{uuid4().hex[:8]}",
+        role="member",
+        password_hash=make_password("secret-pass-123"),
+    )
+    client = Client()
+    login = client.post(
+        "/api/auth/login",
+        data=json.dumps({"username": user.username, "password": "secret-pass-123"}),
+        content_type="application/json",
+    )
+    assert login.status_code == 200
+    me = client.get("/api/auth/me")
+    assert me.status_code == 200
+    assert me.json()["user"]["username"] == user.username
+    sessions = client.get("/api/sessions")
+    assert sessions.status_code == 200
+    assert client.post("/api/auth/logout").status_code == 204
+    assert client.get("/api/auth/me").json() == {"user": None}

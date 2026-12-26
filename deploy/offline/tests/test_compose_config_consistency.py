@@ -23,16 +23,20 @@ ROLE_DEFAULTS = {
     "CONTROL_PLANE": "control_plane",
     "AGENT_RUNTIME": "agent_runtime",
     "MCP_COMPOUND": "mcp_compound",
+    "MCP_PROPERTIES": "mcp_properties",
     "MCP_KNOWLEDGE": "mcp_knowledge",
     "MCP_FORMULATION": "mcp_formulation",
     "MCP_TEMPLATES": "mcp_templates",
+    "MCP_MEMORY": "mcp_memory",
 }
 
 DATABASE_URL_SERVICES = {
     "agent-runtime": "AGENT_RUNTIME",
     "compound-library": "MCP_COMPOUND",
+    "molecule-properties": "MCP_PROPERTIES",
     "formulation-rules": "MCP_FORMULATION",
     "experiment-templates": "MCP_TEMPLATES",
+    "memory": "MCP_MEMORY",
     "knowledge": "MCP_KNOWLEDGE",
     "knowledge-ingest": "MCP_KNOWLEDGE",
 }
@@ -40,6 +44,7 @@ DATABASE_URL_SERVICES = {
 CONTROL_PLANE_SERVICES = (
     "control-plane",
     "control-plane-celery-worker",
+    "control-plane-celery-beat",
     "control-plane-consumer",
     "control-plane-outbox-relay",
 )
@@ -153,6 +158,12 @@ def test_env_example_documents_compose_credentials() -> None:
     assert "MINIO_SECRET_KEY=minioadmin" in env_example
     for oidc_var in OIDC_ENV:
         assert oidc_var in env_example, oidc_var
+
+
+def test_env_example_allows_internal_readiness_hostname_without_wildcard() -> None:
+    env_example = (ROOT / ".env.example").read_text(encoding="utf-8")
+    assert "DJANGO_ALLOWED_HOSTS=localhost,127.0.0.1,control-plane" in env_example
+    assert "DJANGO_ALLOWED_HOSTS=*" not in env_example
 
 
 def test_deploy_readme_documents_credential_configuration() -> None:

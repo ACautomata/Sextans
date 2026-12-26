@@ -14,6 +14,8 @@ MCP_SERVICES = {
     "knowledge": "MCP_KNOWLEDGE_URL",
     "formulation-rules": "MCP_FORMULATION_URL",
     "experiment-templates": "MCP_TEMPLATES_URL",
+    "memory": "MCP_MEMORY_URL",
+    "collaboration": "MCP_COLLABORATION_URL",
 }
 
 
@@ -67,7 +69,8 @@ def test_mcp_service_ports_agree_across_dockerfile_compose_urls_and_prometheus()
         healthcheck = " ".join(
             str(part) for part in services[service]["healthcheck"]["test"]
         )
-        assert f"http://localhost:{port}/healthz" in healthcheck, (
+        expected_endpoint = "readyz" if service in {"memory", "collaboration"} else "healthz"
+        assert f"http://localhost:{port}/{expected_endpoint}" in healthcheck, (
             f"{service} compose healthcheck"
         )
 

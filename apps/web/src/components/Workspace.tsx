@@ -9,19 +9,38 @@ import {
   type HandoffDocument,
   type HandoffEdits,
   type HandoffList,
+  type HotNote,
   type InterruptAction,
+  type MemoryIndexRevision,
   type Message,
+  type PendingConfirmation,
+  type RawArchiveAnomaly,
+  type RawArchiveRecord,
+  type RawArchiveStatus,
   type Session,
+  type TeamBoard,
+  type Teammate,
   type User,
 } from "@sextans/api-client";
 import {
   apiErrorMessage,
+  canCreateSession,
   collectCapabilities,
   fallbackErrorMessage,
   flattenLineage,
-  isSessionReadOnly,
+  sessionWriteAccess,
+  writeAccessReason,
 } from "../domain";
-import { applyStreamEvent, emptyStreamState, type StreamState } from "../stream";
+import {
+  applyStreamEvent,
+  applyTeamBoardEvent,
+  emptyStreamState,
+  mergePendingConfirmations,
+  recordLocalActivity,
+  seedTeamBoardActivities,
+  type ConfirmationResolution,
+  type StreamState,
+} from "../stream";
 import { Composer } from "./Composer";
 import { ContextPanel } from "./ContextPanel";
 import { HandoffDialog } from "./HandoffDialog";
@@ -35,6 +54,32 @@ function newIdempotencyKey(): string {
     return crypto.randomUUID();
   }
   return `idem-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+}
+
+function stableConfirmationValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(stableConfirmationValue);
+  if (value && typeof value === "object") {
+    return Object.fromEntries(
+      Object.entries(value as Record<string, unknown>)
+        .sort(([left], [right]) => left.localeCompare(right))
+        .map(([key, item]) => [key, stableConfirmationValue(item)]),
+    );
+  }
+  return value;
+}
+
+function confirmationKeyFingerprint(
+  sessionId: string,
+  interruptId: string,
+  action: InterruptAction,
+  resolution?: ConfirmationResolution,
+): string {
+  return JSON.stringify({
+    sessionId,
+    interruptId,
+    action,
+    resolution: stableConfirmationValue(resolution ?? null),
+  });
 }
 
 export function Workspace({
@@ -64,6 +109,15 @@ export function Workspace({
   } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [handoffs, setHandoffs] = useState<HandoffList | null>(null);
+  const [rawArchiveStatus, setRawArchiveStatus] = useState<RawArchiveStatus | null>(null);
+  const [rawArchiveError, setRawArchiveError] = useState<string | null>(null);
+  const [rawArchiveAnomalies, setRawArchiveAnomalies] = useState<RawArchiveAnomaly[]>([]);
+  const [rawArchiveRecords, setRawArchiveRecords] = useState<RawArchiveRecord[] | null>(null);
+  const [connectionNotice, setConnectionNotice] = useState<string | null>(null);
+  const [hotNoteError, setHotNoteError] = useState<string | null>(null);
+  const [memoryIndexError, setMemoryIndexError] = useState<string | null>(null);
+  const [teammates, setTeammates] = useState<Teammate[]>([]);
+  const [teamBoard, setTeamBoard] = useState<import("@sextans/api-client").TeamBoard>({ tasks: [], messages: [] });
   const [handoffContext, setHandoffContext] = useState<HandoffContext | null>(null);
   const [handoffStage, setHandoffStage] = useState<"instruction" | "preview" | null>(null);
   const [handoffDraft, setHandoffDraft] = useState<HandoffDocument | null>(null);
@@ -72,20 +126,19 @@ export function Workspace({
   const [retrying, setRetrying] = useState(false);
   const sourceRef = useRef<EventSource | null>(null);
   const selectionSeqRef = useRef(0);
-  const interruptKeyRef = useRef<{ interruptId: string; key: string } | null>(null);
+  const reviewModeRevisionRef = useRef<Record<string, number>>({});
+  const interruptKeyRef = useRef<{ fingerprint: string; key: string } | null>(null);
 
   const activeSession = sessions.find((session) => session.id === activeId) ?? null;
-  const readOnly = isSessionReadOnly(activeSession);
+  const writeAccess = sessionWriteAccess(activeSession, user);
+  const readOnly = !writeAccess.canWrite;
   const sessionActive = activeSession?.status === "active";
   const composerDisabled = readOnly || !sessionActive;
-  const readOnlyReason = readOnly
-    ? activeSession?.status === "archived"
-      ? "归档会话只读"
-      : "上级会话只读"
-    : "会话初始化中";
+  const readOnlyReason = writeAccessReason(writeAccess) || "会话初始化中";
+  const canCreate = canCreateSession(user);
   const running = stream.runState === "running";
   const interrupted = stream.runState === "interrupted";
-  const busy = running || interrupted;
+  const waiting = stream.runState === "waiting";
 
   const closeStream = useCallback(() => {
     sourceRef.current?.close();
@@ -103,13 +156,27 @@ export function Workspace({
   const selectSession = useCallback(
     async (sessionId: string) => {
       const seq = ++selectionSeqRef.current;
+      const reviewRevision = reviewModeRevisionRef.current[sessionId] ?? 0;
       closeStream();
       setActiveId(sessionId);
+      try {
+        window.localStorage.setItem(`sextans.active-session.${user.id}`, sessionId);
+      } catch {
+        // Storage can be unavailable in privacy-restricted browser contexts.
+      }
       setError(null);
       setStream(emptyStreamState);
       setHandoffStage(null);
       setHandoffDraft(null);
       setHandoffError(null);
+      setRawArchiveStatus(null);
+      setRawArchiveError(null);
+      setRawArchiveAnomalies([]);
+      setRawArchiveRecords(null);
+      setConnectionNotice(null);
+      setHotNoteError(null);
+      setMemoryIndexError(null);
+      setTeammates([]);
       setExporting(null);
       setExportError(null);
       let session: Session;
@@ -117,6 +184,15 @@ export function Workspace({
       let artifacts: Artifact[];
       let handoffList: HandoffList | null;
       let context: HandoffContext | null;
+      let archiveStatus: RawArchiveStatus | null = null;
+      let teammateList: Teammate[] = [];
+      let archiveError: string | null = null;
+      let hotNote: HotNote | null = null;
+      let indexes: MemoryIndexRevision[] = [];
+      let pendingConfirmations: PendingConfirmation[] | null = null;
+      let archiveAnomalies: RawArchiveAnomaly[] = [];
+      let archiveRecords: RawArchiveRecord[] | null = null;
+      let loadedBoard: TeamBoard = { tasks: [], messages: [] };
       try {
         const loadArtifacts =
           typeof api.listArtifacts === "function"
@@ -130,38 +206,127 @@ export function Workspace({
           typeof api.getHandoffContext === "function"
             ? api.getHandoffContext(sessionId)
             : Promise.resolve(null);
-        [session, messages, artifacts, handoffList, context] = await Promise.all([
+        const loadTeammates =
+          typeof api.listTeammates === "function"
+            ? api.listTeammates(sessionId)
+            : Promise.resolve([] as Teammate[]);
+        const loadTeamBoard = typeof api.getTeamBoard === "function"
+          ? api.getTeamBoard(sessionId)
+          : Promise.resolve({ tasks: [], messages: [] });
+        const loadRawArchiveStatus =
+          typeof api.getRawArchiveStatus === "function"
+            ? api.getRawArchiveStatus(sessionId)
+            : Promise.resolve(null);
+        const loadHotNote =
+          typeof api.getHotNote === "function" ? api.getHotNote(sessionId) : Promise.resolve(null);
+        const loadIndexes = typeof api.listMemoryIndexes === "function" ? api.listMemoryIndexes(sessionId) : Promise.resolve([]);
+        const loadPendingConfirmations =
+          typeof api.listPendingConfirmations === "function"
+            ? api.listPendingConfirmations(sessionId).catch(() => null as PendingConfirmation[] | null)
+            : Promise.resolve(null as PendingConfirmation[] | null);
+        const loadRawAnomalies =
+          typeof api.listRawArchiveAnomalies === "function"
+            ? api.listRawArchiveAnomalies(sessionId).catch(() => [] as RawArchiveAnomaly[])
+            : Promise.resolve([] as RawArchiveAnomaly[]);
+        const loadRawRecords =
+          typeof api.listRawArchiveRecords === "function"
+            ? api.listRawArchiveRecords(sessionId).catch(() => null as RawArchiveRecord[] | null)
+            : Promise.resolve(null as RawArchiveRecord[] | null);
+        const loaded = await Promise.all([
           api.getSession(sessionId),
           api.listMessages(sessionId),
           loadArtifacts,
           loadHandoffs,
           loadContext,
+          loadTeammates.catch(() => [] as Teammate[]),
+          loadRawArchiveStatus.catch(() => {
+            archiveError = "原始档案状态暂不可用";
+            return null;
+          }),
+          loadHotNote.catch(() => {
+            setHotNoteError("热点笔记暂不可用");
+            return null;
+          }),
+          loadTeamBoard.catch(() => ({ tasks: [], messages: [] })),
+          loadIndexes.catch(() => {
+            setMemoryIndexError("语义索引暂不可用");
+            return [];
+          }),
+          loadPendingConfirmations,
+          loadRawAnomalies,
+          loadRawRecords,
         ]);
+        loadedBoard = loaded[8] ?? { tasks: [], messages: [] };
+        setTeamBoard(loadedBoard);
+        teammateList = loaded[5];
+        [session, messages, artifacts, handoffList, context, , archiveStatus, hotNote, , indexes, pendingConfirmations, archiveAnomalies, archiveRecords] = loaded;
       } catch (err) {
         if (seq === selectionSeqRef.current) setError(fallbackErrorMessage(err, "无法加载历史消息"));
         return;
       }
       if (seq !== selectionSeqRef.current) return;
+      const reviewChangedWhileLoading =
+        (reviewModeRevisionRef.current[session.id] ?? 0) !== reviewRevision;
       setSessions((current) =>
-        current.map((item) => (item.id === session.id ? session : item)),
+        current.map((item) =>
+          item.id === session.id
+            ? reviewChangedWhileLoading
+              ? { ...session, review_mode: item.review_mode }
+              : session
+            : item,
+        ),
       );
       setHandoffs(handoffList);
+      setTeammates(teammateList ?? []);
+      setRawArchiveStatus(archiveStatus);
+      setRawArchiveError(archiveError);
+      setRawArchiveAnomalies(archiveAnomalies);
+      setRawArchiveRecords(archiveRecords);
       setHandoffContext(context);
       const runState = session.run_state ?? "idle";
-      setStream({
-        ...emptyStreamState,
-        messages,
-        artifacts,
-        activeSkills: collectCapabilities(messages),
-        runState,
-      });
+      const waitingOperationIds = (session.waiting_for ?? []).flatMap((item) =>
+        typeof item.operation_id === "string" ? [item.operation_id] : [],
+      );
+      const seededStream: StreamState = seedTeamBoardActivities(
+        {
+          ...emptyStreamState,
+          messages,
+          artifacts,
+          activeSkills: collectCapabilities(messages),
+          runState,
+          hotNote,
+          memoryIndexes: indexes,
+          waitingOperationIds,
+        },
+        loadedBoard,
+      );
+      setStream(
+        pendingConfirmations !== null
+          ? mergePendingConfirmations(seededStream, pendingConfirmations)
+          : seededStream,
+      );
       const after =
         session.last_event_id ??
-        (runState === "running" || runState === "interrupted" ? "0-0" : null);
+        (runState !== "idle" ? "0-0" : null);
       const source = api.openEventStream(
         sessionId,
         (event) => {
+          setConnectionNotice(null);
           setStream((current) => applyStreamEvent(current, event));
+          if (event.type === "team.board.updated") {
+            setTeamBoard((current) => ({
+              tasks: applyTeamBoardEvent(current.tasks, event),
+              messages: event.data.message
+                ? [...current.messages.filter((item) => item.id !== (event.data.message as import("@sextans/api-client").TeamMessage).id), event.data.message as import("@sextans/api-client").TeamMessage]
+                : current.messages,
+            }));
+          }
+          if (
+            event.data.actor_kind === "teammate" ||
+            (event.type === "tool_call.completed" && event.data.tool_name === "create_teammate")
+          ) {
+            void api.listTeammates(sessionId).then(setTeammates).catch(() => undefined);
+          }
           if (event.type === "session.status") {
             const status = String(event.data.status ?? "");
             if (status === "initializing_failed") {
@@ -170,7 +335,7 @@ export function Workspace({
                   item.id === sessionId ? { ...item, status: "initializing_failed" } : item,
                 ),
               );
-            } else if (status === "running" || status === "idle" || status === "interrupted") {
+            } else if (["running", "idle", "interrupted", "waiting", "cancelled"].includes(status)) {
               setSessions((current) =>
                 current.map((item) =>
                   item.id === sessionId && item.status === "initializing"
@@ -187,6 +352,7 @@ export function Workspace({
         // EventSource reconnects automatically with Last-Event-ID; also verify the
         // session is still reachable so an expired session does not stay stuck.
         if (seq !== selectionSeqRef.current) return;
+        setConnectionNotice("连接已中断，正在重新连接并同步最新状态…");
         void api
           .getSession(sessionId)
           .then((latest) => {
@@ -195,9 +361,38 @@ export function Workspace({
               current.map((item) => (item.id === latest.id ? latest : item)),
             );
             const runState = latest.run_state;
-            if (runState) {
-              setStream((current) => ({ ...current, runState }));
-            }
+            const waitingOperationIds = (latest.waiting_for ?? []).flatMap((item) =>
+              typeof item.operation_id === "string" ? [item.operation_id] : [],
+            );
+            setStream((current) => ({
+              ...current,
+              ...(runState ? { runState } : {}),
+              waitingOperationIds,
+            }));
+            void Promise.all([
+              api.listMessages(sessionId),
+              typeof api.listPendingConfirmations === "function"
+                ? api.listPendingConfirmations(sessionId).catch(() => null)
+                : Promise.resolve(null),
+            ])
+              .then(([latestMessages, pending]) => {
+                if (seq !== selectionSeqRef.current) return;
+                setStream((current) => {
+                  const temps = current.messages.filter((item) => item.id.startsWith("temp-"));
+                  const serverIds = new Set(latestMessages.map((item) => item.id));
+                  let next: StreamState = {
+                    ...current,
+                    messages: [
+                      ...latestMessages,
+                      ...temps.filter((item) => !serverIds.has(item.id)),
+                    ],
+                  };
+                  if (pending !== null) next = mergePendingConfirmations(next, pending);
+                  return next;
+                });
+                setConnectionNotice("已重新连接，已同步最新状态");
+              })
+              .catch(() => undefined);
           })
           .catch((err: unknown) => {
             if (seq !== selectionSeqRef.current) return;
@@ -219,24 +414,53 @@ export function Workspace({
       };
       sourceRef.current = source;
     },
-    [api, closeStream],
+    [api, closeStream, user.id],
   );
 
   useEffect(() => {
     loadSessions()
       .then((list) => {
         setSessions(list);
-        if (list.length > 0) void selectSession(list[0].id);
+        let initialId = list[0]?.id;
+        try {
+          const remembered = window.localStorage.getItem(`sextans.active-session.${user.id}`);
+          if (remembered && list.some((session) => session.id === remembered)) {
+            initialId = remembered;
+          }
+        } catch {
+          // Fall back to the server ordering when storage is unavailable.
+        }
+        if (initialId) void selectSession(initialId);
       })
       .catch((err) => setError(fallbackErrorMessage(err, "无法加载会话列表")));
-  }, [loadSessions, selectSession]);
+  }, [loadSessions, selectSession, user.id]);
 
   useEffect(() => closeStream, [closeStream]);
 
+  useEffect(() => {
+    const handleOffline = () => {
+      setConnectionNotice("连接已中断，正在重新连接并同步最新状态…");
+    };
+    const handleOnline = () => {
+      if (activeId) {
+        void selectSession(activeId);
+      } else {
+        setConnectionNotice("已重新连接，正在同步最新状态…");
+      }
+    };
+    window.addEventListener("offline", handleOffline);
+    window.addEventListener("online", handleOnline);
+    return () => {
+      window.removeEventListener("offline", handleOffline);
+      window.removeEventListener("online", handleOnline);
+    };
+  }, [activeId, selectSession]);
+
   async function createSession() {
+    if (!canCreate) return;
     setError(null);
     try {
-      const session = await api.createSession({ stage: "molecule" });
+      const session = await api.createSession({});
       setSessions((current) => [session, ...current]);
       await selectSession(session.id);
     } catch (err) {
@@ -250,6 +474,8 @@ export function Workspace({
     setError(null);
     try {
       const updated = await api.setReviewMode(activeSession.id, next);
+      reviewModeRevisionRef.current[updated.id] =
+        (reviewModeRevisionRef.current[updated.id] ?? 0) + 1;
       setSessions((current) =>
         current.map((session) => (session.id === updated.id ? updated : session)),
       );
@@ -258,33 +484,75 @@ export function Workspace({
     }
   }
 
-  async function resolveInterrupt(action: InterruptAction, args?: Record<string, unknown>) {
+  async function resolveInterrupt(action: InterruptAction, resolution?: ConfirmationResolution) {
     const pending = stream.pendingInterrupt;
-    if (!activeId || !pending || resolving) return;
+    if (!activeId || !pending || resolving || readOnly) return;
+    const fingerprint = confirmationKeyFingerprint(
+      activeId,
+      pending.interruptId,
+      action,
+      resolution,
+    );
     const cached = interruptKeyRef.current;
     const idempotencyKey =
-      cached && cached.interruptId === pending.interruptId
-        ? cached.key
-        : newIdempotencyKey();
-    interruptKeyRef.current = { interruptId: pending.interruptId, key: idempotencyKey };
+      cached && cached.fingerprint === fingerprint ? cached.key : newIdempotencyKey();
+    interruptKeyRef.current = { fingerprint, key: idempotencyKey };
     setResolving(true);
     setError(null);
     try {
       await api.resumeInterrupt(
         activeId,
         pending.interruptId,
-        args === undefined ? { action } : { action, args },
+        { action, ...resolution },
         idempotencyKey,
       );
+      interruptKeyRef.current = null;
       setStream((current) => ({ ...current, pendingInterrupt: null }));
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
-        setError("该确认已处理或已失效");
-        setStream((current) => ({
-          ...current,
-          pendingInterrupt: null,
-          runState: current.runState === "interrupted" ? "idle" : current.runState,
-        }));
+        const seqAtStart = selectionSeqRef.current;
+        const hasPendingEndpoint = typeof api.listPendingConfirmations === "function";
+        try {
+          const [latest, pendingConfirmations] = await Promise.all([
+            api.getSession(activeId),
+            hasPendingEndpoint
+              ? api.listPendingConfirmations(activeId).catch(
+                  () => null as PendingConfirmation[] | null,
+                )
+              : Promise.resolve(null as PendingConfirmation[] | null),
+          ]);
+          if (seqAtStart !== selectionSeqRef.current) return;
+          setSessions((current) =>
+            current.map((item) => (item.id === latest.id ? latest : item)),
+          );
+          const waitingOperationIds = (latest.waiting_for ?? []).flatMap((item) =>
+            typeof item.operation_id === "string" ? [item.operation_id] : [],
+          );
+          setStream((current) => {
+            const next: StreamState = {
+              ...current,
+              runState: latest.run_state ?? "idle",
+              waitingOperationIds,
+            };
+            if (pendingConfirmations !== null) {
+              return mergePendingConfirmations(next, pendingConfirmations);
+            }
+            return {
+              ...next,
+              pendingInterrupt: null,
+              pendingInterrupts: [],
+              runState:
+                !hasPendingEndpoint && next.runState === "interrupted"
+                  ? "idle"
+                  : next.runState,
+            };
+          });
+          interruptKeyRef.current = null;
+          setError("该确认已处理或已失效");
+        } catch {
+          if (seqAtStart !== selectionSeqRef.current) return;
+          setError("确认状态同步失败，请刷新后重试");
+        }
       } else {
         setError(fallbackErrorMessage(err, "提交确认失败，请重试"));
       }
@@ -305,9 +573,9 @@ export function Workspace({
       const updated = await api.decideArtifact(activeId, artifact.id, action, payload);
       setStream((current) => ({
         ...current,
-        artifacts: current.artifacts.map((item) =>
-          item.id === updated.id ? updated : item,
-        ),
+        artifacts: current.artifacts.some((item) => item.id === updated.id)
+          ? current.artifacts.map((item) => (item.id === updated.id ? updated : item))
+          : [...current.artifacts, updated],
       }));
       return true;
     } catch (err) {
@@ -354,12 +622,50 @@ export function Workspace({
     }
   }
 
+  async function cancelTeammate(teammate: Teammate) {
+    if (!activeId || readOnly) return;
+    setError(null);
+    try {
+      const cancelled = await api.cancelTeammate(activeId, teammate.id);
+      setTeammates((current) => current.map((item) => item.id === cancelled.id ? cancelled : item));
+    } catch (err) {
+      setError(fallbackErrorMessage(err, "取消协作者失败，请重试"));
+      throw err;
+    }
+  }
+
   async function stopRun() {
-    if (!activeId || stopping) return;
+    if (!activeId || stopping || readOnly) return;
     setStopping(true);
     setError(null);
     try {
-      await api.stopRun(activeId);
+      const result = await api.stopRun(activeId);
+      if (result && result.cancelled === false) {
+        setStream((current) =>
+          recordLocalActivity(
+            { ...current, runState: "cancelled", waitingOperationIds: [] },
+            {
+              kind: "cancel",
+              actorKind: "system",
+              actorId: "system",
+              title: "已取消等待",
+              detail: "已取消等待中的后台操作，可继续输入新要求",
+              raw: { cancelled: false },
+            },
+          ),
+        );
+      } else {
+        setStream((current) =>
+          recordLocalActivity(current, {
+            kind: "cancel",
+            actorKind: "system",
+            actorId: "system",
+            title: "已请求停止运行",
+            detail: "正在停止当前运行并保存已输出内容",
+            raw: { cancelled: true },
+          }),
+        );
+      }
     } catch (err) {
       setError(fallbackErrorMessage(err, "停止失败，请重试"));
     } finally {
@@ -369,10 +675,11 @@ export function Workspace({
 
   async function sendMessage() {
     const text = input.trim();
-    if (!activeId || !text || sending || readOnly || !sessionActive || busy) return;
+    if (!activeId || !text || sending || readOnly || !sessionActive || interrupted) return;
     setSending(true);
     setError(null);
     const tempId = `temp-${Date.now()}`;
+    const idempotencyKey = newIdempotencyKey();
     const optimistic: Message = {
       id: tempId,
       session_id: activeId,
@@ -386,7 +693,7 @@ export function Workspace({
     setStream((current) => ({ ...current, messages: [...current.messages, optimistic] }));
     setInput("");
     try {
-      const { message } = await api.sendMessage(activeId, text);
+      const { message } = await api.sendMessage(activeId, text, idempotencyKey);
       setStream((current) => ({
         ...current,
         messages: current.messages.map((m) => (m.id === tempId ? message : m)),
@@ -408,14 +715,14 @@ export function Workspace({
   }
 
   function openHandoff() {
-    if (!activeSession) return;
+    if (!activeSession || readOnly) return;
     setHandoffError(null);
     setHandoffDraft(null);
     setHandoffStage("instruction");
   }
 
   async function generateHandoffDraft(instruction: string) {
-    if (!activeId || handoffBusy) return;
+    if (!activeId || handoffBusy || readOnly) return;
     setHandoffBusy(true);
     setHandoffError(null);
     try {
@@ -430,7 +737,7 @@ export function Workspace({
   }
 
   async function confirmHandoff(edits: HandoffEdits) {
-    if (!activeId || !handoffDraft || handoffBusy) return;
+    if (!activeId || !handoffDraft || handoffBusy || readOnly) return;
     setHandoffBusy(true);
     setHandoffError(null);
     try {
@@ -457,7 +764,7 @@ export function Workspace({
   }
 
   async function retryInitialization() {
-    if (!activeId || retrying) return;
+    if (!activeId || retrying || readOnly) return;
     setRetrying(true);
     setError(null);
     try {
@@ -502,6 +809,7 @@ export function Workspace({
           onSelect={selectSession}
           onCreate={createSession}
           onLogout={logout}
+          canCreate={canCreate}
         />
         <main className="workbench-center">
           {!activeId ? (
@@ -518,24 +826,49 @@ export function Workspace({
               {activeSession?.status === "initializing_failed" && (
                 <div className="init-failed" role="alert">
                   <p>下游会话初始化失败，交接文档已保留。</p>
-                  <button
-                    type="button"
-                    className="btn btn-primary btn-sm"
-                    onClick={retryInitialization}
-                    disabled={retrying}
-                  >
-                    {retrying ? "正在重试…" : "重试初始化"}
-                  </button>
+                  {!readOnly && (
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={retryInitialization}
+                      disabled={retrying}
+                    >
+                      {retrying ? "正在重试…" : "重试初始化"}
+                    </button>
+                  )}
                 </div>
               )}
               {activeSession?.status === "initializing" && (
                 <p className="init-note">正在初始化下游会话…</p>
+              )}
+              {connectionNotice && (
+                <p className="operation-state connection-state" role="status">
+                  {connectionNotice}
+                </p>
+              )}
+              {waiting && (
+                <div className="operation-state" role="status">
+                  <p>等待异步操作完成；您可以继续输入，结果到达后会自动恢复。</p>
+                  {stream.waitingOperationIds.length > 0 && (
+                    <p>等待操作：{stream.waitingOperationIds.map((id) => `#${id}`).join("、")}</p>
+                  )}
+                  {teammates.filter((item) => ["created", "executing", "waiting"].includes(item.status)).length > 0 && (
+                    <p>
+                      等待协作者：
+                      {teammates
+                        .filter((item) => ["created", "executing", "waiting"].includes(item.status))
+                        .map((item) => `${item.name}（${item.status === "executing" ? "执行中" : item.status === "waiting" ? "等待中" : "已创建"}）`)
+                        .join("、")}
+                    </p>
+                  )}
+                </div>
               )}
               <MessageStream
                 messages={stream.messages}
                 streamingText={stream.streamingText}
                 error={stream.error ?? error}
                 reviews={stream.reviews}
+                declarations={stream.declarations}
                 pendingInterrupt={stream.pendingInterrupt}
                 onResolveInterrupt={resolveInterrupt}
                 resolving={resolving}
@@ -549,6 +882,8 @@ export function Workspace({
                 exporting={exporting}
                 exportError={exportError}
                 readOnly={readOnly}
+                activities={stream.collaboration.activities}
+                teammateStreaming={stream.collaboration.teammateStreaming}
               />
               <Composer
                 value={input}
@@ -560,6 +895,8 @@ export function Workspace({
                 sending={sending}
                 running={running && !composerDisabled}
                 interrupted={interrupted && !composerDisabled}
+                waiting={waiting && !composerDisabled}
+                busy={activeSession?.kind === "research_task" && !composerDisabled && (running || waiting)}
                 stopping={stopping}
               />
             </>
@@ -572,6 +909,23 @@ export function Workspace({
           artifacts={stream.artifacts}
           activeSkills={stream.activeSkills}
           handoffs={handoffs}
+          rawArchiveStatus={rawArchiveStatus}
+          rawArchiveError={rawArchiveError}
+          rawArchiveAnomalies={rawArchiveAnomalies}
+          rawArchiveRecords={rawArchiveRecords}
+          hotNote={stream.hotNote}
+          hotNoteError={hotNoteError}
+          memoryIndexes={stream.memoryIndexes}
+          memoryIndexError={memoryIndexError}
+          teammates={teammates}
+          teamBoard={teamBoard}
+          onRequestTeamAdjustment={async (content, taskId, expectedTaskVersion) => {
+            if (activeId) {
+              await api.requestTeamAdjustment(activeId, content, taskId, expectedTaskVersion);
+            }
+          }}
+          onCancelTeammate={cancelTeammate}
+          readOnly={readOnly}
         />
       </div>
       {handoffStage === "instruction" && activeSession && (
