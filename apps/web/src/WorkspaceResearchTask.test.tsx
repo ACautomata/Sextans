@@ -1,7 +1,11 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ApiClient, Session, User } from "@sextans/api-client";
 import { Workspace } from "./components/Workspace";
+
+beforeEach(() => {
+  window.localStorage.clear();
+});
 
 const user: User = {
   id: "u1", tenant_id: "t1", username: "lin", display_name: "林工", role: "member",

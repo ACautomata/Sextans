@@ -12,6 +12,7 @@ os.environ.setdefault("POSTGRES_DB", "sextans")
 os.environ.setdefault("POSTGRES_USER", "postgres")
 os.environ.setdefault("POSTGRES_PASSWORD", "postgres")
 os.environ.setdefault("POSTGRES_TEST_DB", f"test_sextans_runtime_{os.getpid()}")
+os.environ.setdefault("DATABASE_URL", "postgresql://postgres:postgres@127.0.0.1:5432/sextans")
 
 import sys  # noqa: E402
 from pathlib import Path  # noqa: E402
