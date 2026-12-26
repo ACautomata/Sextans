@@ -113,7 +113,7 @@ python3 deploy/backup/verify_recovery.py --create-smoke \
 - 仅对该隔离项目的 `.env` 追加其 Web/E2E 来源的 `CSRF_TRUSTED_ORIGINS`（Vite 代理会改写 Host，浏览器仍保留自身 Origin）并提高该隔离栈的 `RATE_LIMIT_READ`/`RATE_LIMIT_WRITE`，避免人工确认与逐条公开档案校验触发生产限流；不修改共享 `sextans` 项目或任何其他项目。
 - 所有证据保存在工作目录（`delivery-evidence.json`、`continued-evidence.json`、`recovery-report.json`、`backups/`、`restore-snapshots/`、`restore-diagnostics/`）。脚本不会自动删除容器、网络或卷；检查证据后，仅按脚本末尾打印的 `docker compose -p <独立项目> -f <安装目录>/docker-compose.yml down -v --remove-orphans` 清理该隔离项目。
 
-若 Docker CLI/daemon 或 Compose 插件不可用，脚本以非零状态明确失败，不会降级为静态检查或触碰共享项目。当前工作树的最终验收证据与是否已执行该脚本见 `docs/acceptance/113-unified-research-agent.md`。
+若 Docker CLI/daemon 或 Compose 插件不可用，脚本以非零状态明确失败，不会降级为静态检查或触碰共享项目。是否已执行该脚本以最终验收记录为准。
 
 ### 一致性与不可逆边界
 

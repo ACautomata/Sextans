@@ -148,7 +148,7 @@ docker compose --profile vllm up --build
 
 ### 评测集
 
-> 历史语境：以下三份按旧版阶段组织的 JSONL 数据集、交接草稿节点与交接文档质量指标，是历史阶段会话的回归夹具（评测运行器以 `session_kind=legacy_stage` 运行），不是统一研发任务验收数据集，也不要求新研发任务遵循三阶段流程或交接。统一研发任务验收见 [`docs/acceptance/113-unified-research-agent.md`](docs/acceptance/113-unified-research-agent.md)。
+> 历史语境：以下三份按旧版阶段组织的 JSONL 数据集、交接草稿节点与交接文档质量指标，是历史阶段会话的回归夹具（评测运行器以 `session_kind=legacy_stage` 运行），不是统一研发任务验收数据集，也不要求新研发任务遵循三阶段流程或交接。统一研发任务验收以可执行验收测试与最终验收记录为准。
 
 旧版三个阶段各有一份 JSONL 回归评测集（每阶段 20 条种子用例，随业务反馈扩充），以及一份人工标注的自动审核样本集：
 
