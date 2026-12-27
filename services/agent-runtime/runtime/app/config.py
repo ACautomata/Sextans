@@ -63,6 +63,7 @@ class Settings:
     context_window_tokens: int = DEFAULT_CONTEXT_WINDOW_TOKENS
     context_max_tokens: int = DEFAULT_MAX_TOKENS
     tool_output_max_chars: int = 12000
+    handoff_draft_max_tokens: int | None = None
     minio_endpoint: str = "localhost:9000"
     minio_access_key: str = "minioadmin"
     minio_secret_key: str = "minioadmin"
@@ -82,6 +83,19 @@ class Settings:
                 "TOOL_OUTPUT_MAX_CHARS must be a positive integer, got "
                 f"{self.tool_output_max_chars!r}"
             )
+        draft_budget = (
+            self.context_window_tokens - self.llm.max_output_tokens
+            if self.handoff_draft_max_tokens is None
+            else self.handoff_draft_max_tokens
+        )
+        ContextBudget.check_limits(
+            window_tokens=self.context_window_tokens,
+            max_tokens=draft_budget,
+            output_reserve_tokens=self.llm.max_output_tokens,
+            input_name="HANDOFF_DRAFT_MAX_TOKENS",
+        )
+        object.__setattr__(self, "handoff_draft_max_tokens", draft_budget)
+
         self._validate_mcp_call_budget()
 
     def _validate_mcp_call_budget(self) -> None:
@@ -136,6 +150,11 @@ class Settings:
     def llm_max_output_tokens(self) -> int:
         return self.llm.max_output_tokens
 
+    @property
+    def resolved_handoff_draft_max_tokens(self) -> int:
+        assert self.handoff_draft_max_tokens is not None
+        return self.handoff_draft_max_tokens
+
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None) -> Settings:
         env = os.environ if environ is None else environ
@@ -166,6 +185,12 @@ class Settings:
             context_max_tokens = derived_budget
         else:
             context_max_tokens = cls._int_env(env, "CONTEXT_MAX_TOKENS", 0)
+        raw_handoff_draft = env.get("HANDOFF_DRAFT_MAX_TOKENS")
+        handoff_draft_max_tokens = (
+            None
+            if raw_handoff_draft is None or raw_handoff_draft.strip() == ""
+            else cls._int_env(env, "HANDOFF_DRAFT_MAX_TOKENS", 0)
+        )
         return cls(
             database_url=env.get(
                 "DATABASE_URL",
@@ -216,6 +241,7 @@ class Settings:
             context_window_tokens=context_window_tokens,
             context_max_tokens=context_max_tokens,
             tool_output_max_chars=cls._int_env(env, "TOOL_OUTPUT_MAX_CHARS", 12000),
+            handoff_draft_max_tokens=handoff_draft_max_tokens,
             minio_endpoint=env.get("MINIO_ENDPOINT", "localhost:9000"),
             minio_access_key=env.get("MINIO_ACCESS_KEY", "minioadmin"),
             minio_secret_key=env.get("MINIO_SECRET_KEY", "minioadmin"),

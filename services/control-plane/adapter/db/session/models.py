@@ -266,6 +266,7 @@ class HandoffDocument(models.Model):
     artifact_refs = ArrayField(models.UUIDField(), default=list)
     suggested_skills = ArrayField(models.TextField(), default=list)
     redaction_notes = ArrayField(models.TextField(), default=list)
+    context_report = models.JSONField(default=dict)
     status = models.TextField(default="draft")
     created_by = models.UUIDField(null=True, blank=True)
     created_at = models.DateTimeField()

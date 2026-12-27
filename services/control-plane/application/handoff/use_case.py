@@ -86,6 +86,7 @@ class CreateHandoffDraft:
             artifact_refs=draft.artifact_refs,
             suggested_skills=draft.suggested_skills,
             redaction_notes=draft.redaction_notes,
+            context_report=draft.context_report.model_dump(mode="json"),
             created_by=user.id,
             now=datetime.now(UTC),
         )

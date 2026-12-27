@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any
 from uuid import UUID
@@ -68,6 +68,7 @@ class HandoffDocument:
     to_session_id: UUID | None = None
     confirmed_at: datetime | None = None
     idempotency_key: str | None = None
+    context_report: dict[str, Any] = field(default_factory=dict)
     schema_version: str = SCHEMA_VERSION
 
     def __post_init__(self) -> None:
@@ -95,6 +96,7 @@ class HandoffDocument:
         redaction_notes: list[str],
         created_by: UUID,
         now: datetime,
+        context_report: dict[str, Any] | None = None,
     ) -> HandoffDocument:
         try:
             StageChain.validate_transition(from_stage, to_stage, depth)
@@ -115,6 +117,7 @@ class HandoffDocument:
             artifact_refs=cls.normalize_artifact_refs(artifact_refs),
             suggested_skills=list(dict.fromkeys(suggested_skills)),
             redaction_notes=list(redaction_notes),
+            context_report=dict(context_report or {}),
             status=HandoffStatus.DRAFT.value,
             created_by=created_by,
             created_at=now,

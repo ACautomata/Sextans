@@ -4,6 +4,7 @@ import pytest
 from knowledge.config import RetrievalSettings
 from psycopg.conninfo import conninfo_to_dict
 from runtime.app.config import Settings
+from runtime.app.context import ContextBudgetConfigError
 from runtime.app.mcp.client import McpCallBudgetConfigError
 from sextans.llm.provider import ModelPurpose
 
@@ -99,3 +100,46 @@ class TestRuntimeConfig:
             Settings.from_env({**base, "MCP_MAX_RETRIES": "11"})
         with pytest.raises(McpCallBudgetConfigError, match="MCP_TIMEOUT_SECONDS"):
             Settings.from_env({**base, "MCP_TIMEOUT_SECONDS": "0"})
+
+class TestHandoffDraftBudgetConfig:
+    def make_settings(self, environ: dict[str, str]) -> Settings:
+        return Settings.from_env(
+            {
+                "INTERNAL_JWT_SECRET": "injected-secret",
+                "ALLOW_DEV_DEFAULTS": "true",
+                "LLM_PROVIDER": "scripted",
+                **environ,
+            }
+        )
+
+    def test_draft_budget_defaults_to_window_minus_output_reserve(self) -> None:
+        settings = self.make_settings({})
+        assert settings.handoff_draft_max_tokens == 24000
+        assert settings.handoff_draft_max_tokens == (
+            settings.context_window_tokens - settings.llm_max_output_tokens
+        )
+
+    def test_draft_budget_stays_wider_than_a_lowered_chat_budget(self) -> None:
+        settings = self.make_settings({"CONTEXT_MAX_TOKENS": "8000"})
+        assert settings.context_max_tokens == 8000
+        assert settings.handoff_draft_max_tokens == 24000
+
+    def test_draft_budget_is_configurable(self) -> None:
+        settings = self.make_settings({"HANDOFF_DRAFT_MAX_TOKENS": "12000"})
+        assert settings.handoff_draft_max_tokens == 12000
+
+    @pytest.mark.parametrize(
+        ("environ", "expected"),
+        [
+            ({"HANDOFF_DRAFT_MAX_TOKENS": "30000"}, "HANDOFF_DRAFT_MAX_TOKENS"),
+            ({"HANDOFF_DRAFT_MAX_TOKENS": "0"}, "HANDOFF_DRAFT_MAX_TOKENS"),
+            ({"HANDOFF_DRAFT_MAX_TOKENS": "-1"}, "HANDOFF_DRAFT_MAX_TOKENS"),
+            ({"HANDOFF_DRAFT_MAX_TOKENS": "many"}, "HANDOFF_DRAFT_MAX_TOKENS"),
+        ],
+    )
+    def test_invalid_draft_budget_fails_fast(
+        self, environ: dict[str, str], expected: str
+    ) -> None:
+        with pytest.raises(ContextBudgetConfigError) as raised:
+            self.make_settings(environ)
+        assert expected in str(raised.value)

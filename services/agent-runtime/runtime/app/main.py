@@ -562,6 +562,12 @@ class RuntimeApplication:
                 window_tokens=self._settings.context_window_tokens,
                 output_reserve_tokens=self._settings.llm_max_output_tokens,
             )
+            handoff_draft_budget = ContextBudget(
+                max_tokens=self._settings.resolved_handoff_draft_max_tokens,
+                tool_output_max_chars=self._settings.tool_output_max_chars,
+                window_tokens=self._settings.context_window_tokens,
+                output_reserve_tokens=self._settings.llm_max_output_tokens,
+            )
             execution = ExecutionStack(
                 llm=llm,
                 tools=tools,
@@ -607,7 +613,7 @@ class RuntimeApplication:
         teammates = TeammateRunCoordinator(orchestrator)
         handoff_runner = HandoffDraftRunner(
             graph,
-            HandoffDraftGraph(llm, context_budget=context_budget).compile(),
+            HandoffDraftGraph(llm, context_budget=handoff_draft_budget).compile(),
             skills,
         )
         handoff_consumer = HandoffConsumer(
