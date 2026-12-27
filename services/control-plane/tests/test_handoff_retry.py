@@ -11,7 +11,11 @@ from adapter.db.session.models import HandoffDocument as HandoffDocumentRow
 from adapter.db.session.models import OutboxEvent as OutboxEventRow
 from adapter.db.session.models import Session as SessionRow
 from adapter.events.consumer import EventConsumer
-from application.session.model import Session
+from application.session.model import (
+    HistoricalSessionReadOnly,
+    Session,
+    SessionNotWritable,
+)
 from django.contrib.auth.hashers import make_password
 from django.test import Client
 from sextans.contracts import SSEEvent, SSEEventType
@@ -179,3 +183,46 @@ class TestHandoffRetry:
         SessionRow.objects.using("session").filter(id=session.id).update(status="archived")
         archived = client.post(f"/api/sessions/{session.id}/handoff/retry")
         assert archived.status_code == 409
+
+
+class TestSessionRetryPolicy:
+    def make_session(
+        self,
+        *,
+        status: str = "initializing_allowed",
+        kind: str = "research_task",
+        read_only: bool = False,
+    ) -> Session:
+        now = datetime.now(UTC)
+        return Session(
+            id=uuid4(),
+            tenant_id=uuid4(),
+            user_id=uuid4(),
+            stage=None if kind == "research_task" else "molecule",
+            kind=kind,
+            title="下游配方会话",
+            status="initializing" if status == "initializing_allowed" else status,
+            depth=1,
+            created_at=now,
+            updated_at=now,
+            read_only=read_only,
+        )
+
+    @pytest.mark.parametrize("status", ["initializing", "initializing_failed"])
+    def test_initializing_states_may_retry(self, status: str) -> None:
+        assert self.make_session(status=status).retry_handoff_initialization() is True
+
+    def test_active_session_needs_no_retry(self) -> None:
+        assert self.make_session(status="active").retry_handoff_initialization() is False
+
+    def test_archived_session_is_not_writable(self) -> None:
+        with pytest.raises(SessionNotWritable, match="archived"):
+            self.make_session(status="archived").retry_handoff_initialization()
+
+    def test_read_only_session_is_not_writable(self) -> None:
+        with pytest.raises(SessionNotWritable, match="initializing"):
+            self.make_session(read_only=True).retry_handoff_initialization()
+
+    def test_legacy_stage_session_is_read_only(self) -> None:
+        with pytest.raises(HistoricalSessionReadOnly):
+            self.make_session(kind="legacy_stage").retry_handoff_initialization()

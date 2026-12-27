@@ -18,7 +18,6 @@ from application.audit.repository import AuditSink
 from application.handoff.model import (
     HandoffDocument,
     HandoffDraftUnavailable,
-    HandoffInitializationNotRetryable,
     HandoffNotAllowed,
     HandoffNotFound,
     InvalidHandoffInput,
@@ -27,10 +26,7 @@ from application.handoff.model import (
 from application.handoff.repository import HandoffRepository, OutboxRepository
 from application.identity.model import User
 from application.session.access import SessionAccessGuard
-from application.session.model import (
-    Session,
-    SessionNotWritable,
-)
+from application.session.model import Session
 from application.session.repository import SessionRepository
 
 
@@ -257,16 +253,8 @@ class RetryHandoffInitialization:
         """
         session = self._access.load(user, session_id)
         self._access.require_write(user, session)
-        if session.kind == "legacy_stage":
-            session.require_writable()
-        if session.read_only:
-            raise SessionNotWritable(f"session status is {session.status}")
-        if session.status == "active":
+        if not session.retry_handoff_initialization():
             return session
-        if session.status not in ("initializing_failed", "initializing"):
-            raise HandoffInitializationNotRetryable(
-                f"session status is {session.status}"
-            )
         handoff = self._handoffs.get_incoming(session.tenant_id, session.id)
         if handoff is None or not handoff.is_confirmed:
             raise HandoffNotFound(str(session_id))

@@ -219,6 +219,23 @@ class Session:
         if self.status != "active" or self.read_only:
             raise SessionNotWritable(f"session status is {self.status}")
 
+    def retry_handoff_initialization(self) -> bool:
+        """Decide whether the session's handoff first turn must be re-enqueued.
+
+        Historical stage sessions stay read-only and sessions flagged read-only
+        cannot be retried. An active session has already finished initializing and
+        needs no retry; only the initializing states may enqueue another attempt.
+        """
+        if self.kind == "legacy_stage":
+            raise HistoricalSessionReadOnly()
+        if self.read_only:
+            raise SessionNotWritable(f"session status is {self.status}")
+        if self.status == "active":
+            return False
+        if self.status not in ("initializing", "initializing_failed"):
+            raise SessionNotWritable(f"session status is {self.status}")
+        return True
+
     def accepts_initialization_failure(self) -> bool:
         """Handoff first-turn failure arrives after its run ended, outside the run owner."""
         if self.status not in ("initializing", "initializing_failed", "active"):
