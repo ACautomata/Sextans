@@ -30,6 +30,18 @@ class PresentationDecision(StrEnum):
     DENY = "deny"
 
 
+class InterfaceSurface(StrEnum):
+    """Where a generated interface is displayed; non-message surfaces show details only."""
+
+    MESSAGE = "message"
+    HOT_NOTE = "hot_note"
+    MEMORY_INDEX = "memory_index"
+    ACTIVITY_TIMELINE = "activity_timeline"
+    TEAM_BOARD = "team_board"
+    REVIEW_DETAIL = "review_detail"
+    VALIDATION_DETAIL = "validation_detail"
+
+
 class InterfaceDescriptor(BaseModel):
     """One generated interface program wrapped in a versioned envelope."""
 
@@ -40,6 +52,8 @@ class InterfaceDescriptor(BaseModel):
     library: str = Field(default=INTERFACE_LIBRARY, min_length=1, max_length=128)
     library_version: str = Field(default=INTERFACE_LIBRARY_VERSION, min_length=1, max_length=32)
     program: str = Field(min_length=1, max_length=INTERFACE_PROGRAM_MAX_CHARS)
+    # Optional so archived descriptors from before surfaces default to the message stream.
+    surface: InterfaceSurface = InterfaceSurface.MESSAGE
 
 
 class GenerateInterfaceInput(BaseModel):

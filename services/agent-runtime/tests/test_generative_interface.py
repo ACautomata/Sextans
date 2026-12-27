@@ -191,12 +191,12 @@ class TestGenerateInterfaceAllowPath:
         assert generated["tenant_id"] == str(request.tenant_id)
         assert generated["interface_id"] == "call-iface"
         assert generated["tool_call_id"] == "call-iface"
-        assert generated["descriptor"] == descriptor
+        assert generated["descriptor"] == {**descriptor, "surface": "message"}
         assert generated["decision"] == "allow"
         assert generated["reason"]
         completed = events.of_type(SSEEventType.TOOL_CALL_COMPLETED)[0]
         assert completed["status"] == "success"
-        assert completed["output"]["descriptor"] == descriptor
+        assert completed["output"]["descriptor"] == {**descriptor, "surface": "message"}
         assert completed["output"]["presentation"]["decision"] == "allow"
         assert completed["output"]["presentation"]["reason"]
 
@@ -210,7 +210,7 @@ class TestGenerateInterfaceAllowPath:
         ]
         assert len(results) == 1
         archived_output = results[0].payload["output"]
-        assert archived_output["descriptor"] == descriptor
+        assert archived_output["descriptor"] == {**descriptor, "surface": "message"}
         assert archived_output["presentation"]["decision"] == "allow"
 
     async def test_full_descriptor_is_archived_when_context_truncates_tool_output(self) -> None:
@@ -728,6 +728,16 @@ class TestInterfaceScopeAndWiring:
         assert descriptor_schema["properties"]["program"]["maxLength"] == (
             INTERFACE_PROGRAM_MAX_CHARS
         )
+        assert descriptor_schema["properties"]["surface"]["enum"] == [
+            "message",
+            "hot_note",
+            "memory_index",
+            "activity_timeline",
+            "team_board",
+            "review_detail",
+            "validation_detail",
+        ]
+        assert "surface" not in descriptor_schema["required"]
 
     def test_main_assistant_prompt_includes_interface_generation_instructions(self) -> None:
         prompt = AgentPromptBuilder(SkillRegistry.default()).build(
@@ -738,6 +748,12 @@ class TestInterfaceScopeAndWiring:
         assert "Table(" in prompt
         assert "3D 分子视图" in prompt
         assert "include_conformer" in prompt
+        assert "hot_note" in prompt
+        assert "memory_index" in prompt
+        assert "activity_timeline" in prompt
+        assert "review_record" in prompt
+        assert "validation_report" in prompt
+        assert "surface" in prompt
         teammate_prompt = AgentPromptBuilder(SkillRegistry.default()).build(
             {
                 "stage": None,
@@ -801,3 +817,45 @@ class TestInterfaceScopeAndWiring:
         assert "不得在 html 或脚本中写入任何坐标" in library.system_prompt
         assert "不得在页面内由结构文本" in library.system_prompt
         assert "暂无可用的权威构象数据" in library.system_prompt
+
+    async def test_detail_surface_interface_is_allowed_when_bound_to_current_task_record(
+        self,
+    ) -> None:
+        harness = PresentationGraphHarness()
+        request = harness.make_request()
+        descriptor = interface_descriptor(
+            program=(
+                "root = Col([view])\n"
+                f'view = HtmlView("<p>x</p>", "hot_note:{request.session_id}")'
+            ),
+            surface="hot_note",
+        )
+        model = harness.model_for({"descriptor": descriptor})
+        _graph, events, orchestrator, _archive = harness.build(model)
+
+        await orchestrator.run(request, "run-1")
+
+        generated = events.of_type(SSEEventType.INTERFACE_GENERATED)
+        assert len(generated) == 1
+        assert generated[0]["descriptor"]["surface"] == "hot_note"
+        assert generated[0]["decision"] == "allow"
+
+    async def test_detail_surface_interface_is_denied_when_bound_to_another_task(self) -> None:
+        harness = PresentationGraphHarness()
+        request = harness.make_request()
+        descriptor = interface_descriptor(
+            program=(
+                "root = Col([view])\n"
+                'view = HtmlView("<p>x</p>", "hot_note:other-session")'
+            ),
+            surface="hot_note",
+        )
+        model = harness.model_for({"descriptor": descriptor})
+        _graph, events, orchestrator, _archive = harness.build(model)
+
+        await orchestrator.run(request, "run-1")
+
+        reviews = events.of_type(SSEEventType.REVIEW_DECIDED)
+        assert reviews[-1]["decision"] == "deny"
+        assert reviews[-1]["rule"] == "interface_surface"
+        assert events.of_type(SSEEventType.INTERFACE_GENERATED) == []

@@ -23,6 +23,7 @@ from runtime.app.presentation.reason import PresentationReasonGuard
 from runtime.app.presentation.rules import (
     AuthoritativeDataRule,
     DeterministicPresentationRules,
+    SurfaceBindingRule,
 )
 
 logger = logging.getLogger(__name__)
@@ -50,6 +51,7 @@ class PresentationGate:
         self._rules = rules or DeterministicPresentationRules(self._spec)
         self._classifier = classifier
         self._data_rule = data_rule
+        self._surface_rule = SurfaceBindingRule()
         self._classifier_timeout_seconds = classifier_timeout_seconds
         self._reason_guard = PresentationReasonGuard(self._spec.banned_terms)
 
@@ -117,6 +119,10 @@ class PresentationGate:
         descriptor, deterministic = self.evaluate(args)
         if deterministic is not None:
             return descriptor, deterministic
+        if descriptor is not None:
+            surface_violation = await self._surface_rule.check(descriptor, context)
+            if surface_violation is not None:
+                return descriptor, self._outcome_from_violation(surface_violation)
         if descriptor is not None and self._data_rule is not None:
             violation = await self._data_rule.check(descriptor, context)
             if violation is not None:

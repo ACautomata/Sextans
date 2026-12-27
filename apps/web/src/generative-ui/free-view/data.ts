@@ -24,6 +24,10 @@ export const FREE_VIEW_DATA_REF_KINDS = [
   "artifact",
   "hot_note",
   "team_board",
+  "memory_index",
+  "activity_timeline",
+  "review_record",
+  "validation_report",
 ] as const;
 export type FreeViewDataRefKind = (typeof FREE_VIEW_DATA_REF_KINDS)[number];
 
@@ -98,6 +102,43 @@ export interface FreeViewQueryRecordSource {
   mcpServer: string;
   status: string;
   output?: unknown;
+  input?: Record<string, unknown>;
+  decision?: string;
+  reason?: string;
+  rule?: string;
+  reviewMode?: string;
+  error?: unknown;
+  durationMs?: number;
+}
+
+export interface FreeViewMemoryIndexSource {
+  index_id: string;
+  tenant_id?: string;
+  session_id?: string;
+  version?: number;
+  reason?: string;
+  summary?: string;
+  tags?: readonly string[];
+  record_refs?: readonly {
+    record_id?: string;
+    kind?: string;
+    sequence?: number;
+    role?: string;
+  }[];
+  content_sha256?: string;
+  actor_kind?: string;
+  actor_id?: string;
+  created_at?: string;
+}
+
+export interface FreeViewActivitySource {
+  id: string;
+  kind: string;
+  actorKind?: string;
+  actorId?: string;
+  title?: string;
+  detail?: string;
+  createdAt?: string;
 }
 
 export interface FreeViewArtifactSource {
@@ -143,6 +184,8 @@ export interface FreeViewTeamBoardSource {
 export interface FreeViewArchiveRecordSource {
   kind: string;
   payload: unknown;
+  session_id?: string;
+  sequence?: number;
 }
 
 /** Everything the host may expose to free views for the current task. */
@@ -154,6 +197,10 @@ export interface FreeViewTaskDataSources {
   hotNote: FreeViewHotNoteSource | null;
   teamBoard: FreeViewTeamBoardSource | null;
   rawArchiveRecords: readonly FreeViewArchiveRecordSource[] | null;
+  /** Current task's semantic memory indexes (REST projection plus live events). */
+  memoryIndexes?: readonly FreeViewMemoryIndexSource[];
+  /** Current task's timeline entries derived from the session event stream. */
+  activities?: readonly FreeViewActivitySource[];
 }
 
 const SENSITIVE_KEY_NAMES = new Set([
@@ -314,6 +361,174 @@ export function createFreeViewDataResolver(
     };
   }
 
+  function memoryIndex(recordId: string): unknown | null {
+    if (recordId !== sessionId) return null;
+    const items = (sources.memoryIndexes ?? []).filter(
+      (item) => item.session_id === sessionId && item.tenant_id === tenantId,
+    );
+    if (items.length === 0) return null;
+    return {
+      session_id: sessionId,
+      indexes: items.map((item) => ({
+        index_id: item.index_id,
+        version: item.version ?? null,
+        reason: item.reason ?? "",
+        summary: item.summary ?? "",
+        tags: [...(item.tags ?? [])],
+        record_refs: (item.record_refs ?? []).map((ref) => ({
+          record_id: ref.record_id ?? "",
+          kind: ref.kind ?? "",
+          sequence: ref.sequence ?? 0,
+          role: ref.role ?? "",
+        })),
+        content_sha256: item.content_sha256 ?? null,
+        actor_kind: item.actor_kind ?? null,
+        actor_id: item.actor_id ?? null,
+        created_at: item.created_at ?? null,
+      })),
+    };
+  }
+
+  function activityTimeline(recordId: string): unknown | null {
+    if (recordId !== sessionId) return null;
+    return {
+      session_id: sessionId,
+      entries: (sources.activities ?? []).map((entry) => ({
+        id: entry.id,
+        kind: entry.kind,
+        actor_kind: entry.actorKind ?? null,
+        actor_id: entry.actorId ?? null,
+        title: entry.title ?? "",
+        detail: entry.detail ?? "",
+        created_at: entry.createdAt ?? null,
+      })),
+    };
+  }
+
+  function reviewRecord(recordId: string): unknown | null {
+    if (recordId !== sessionId) return null;
+    interface ReviewItem {
+      tool_call_id: string;
+      tool_name: string;
+      service: string;
+      decision: string | null;
+      reason: string;
+      rule: string;
+      review_mode: string | null;
+      status: string;
+      input: unknown;
+      output: unknown;
+      error: unknown;
+      duration_ms: number | null;
+    }
+    const byId = new Map<string, ReviewItem>();
+    for (const record of sources.rawArchiveRecords ?? []) {
+      if (record.session_id && record.session_id !== sessionId) continue;
+      if (!isRecord(record.payload)) continue;
+      const payload = record.payload;
+      if (typeof payload.tool_call_id !== "string" || !payload.tool_call_id) continue;
+      const id = payload.tool_call_id;
+      if (record.kind === "review.decided") {
+        byId.set(id, {
+          tool_call_id: id,
+          tool_name: typeof payload.tool_name === "string" ? payload.tool_name : "",
+          service: typeof payload.mcp_server === "string" ? payload.mcp_server : "",
+          decision: typeof payload.decision === "string" ? payload.decision : null,
+          reason: typeof payload.reason === "string" ? payload.reason : "",
+          rule: typeof payload.rule === "string" ? payload.rule : "",
+          review_mode: typeof payload.review_mode === "string" ? payload.review_mode : null,
+          status: "reviewed",
+          input: sanitizeFreeViewData(payload.input ?? null),
+          output: null,
+          error: null,
+          duration_ms: null,
+        });
+      } else if (record.kind === "tool.result") {
+        const existing = byId.get(id);
+        if (!existing) continue;
+        existing.status = typeof payload.status === "string" ? payload.status : existing.status;
+        existing.output = payload.output !== undefined ? sanitizeFreeViewData(payload.output) : null;
+        existing.error = payload.error !== undefined ? sanitizeFreeViewData(payload.error) : null;
+        existing.duration_ms =
+          typeof payload.duration_ms === "number" ? payload.duration_ms : existing.duration_ms;
+      }
+    }
+    for (const review of sources.reviews) {
+      byId.set(review.toolCallId, {
+        tool_call_id: review.toolCallId,
+        tool_name: review.toolName,
+        service: review.mcpServer,
+        decision: review.decision ?? null,
+        reason: review.reason ?? "",
+        rule: review.rule ?? "",
+        review_mode: review.reviewMode ?? null,
+        status: review.status,
+        input: sanitizeFreeViewData(review.input ?? null),
+        output: review.output !== undefined ? sanitizeFreeViewData(review.output) : null,
+        error: review.error !== undefined ? sanitizeFreeViewData(review.error) : null,
+        duration_ms: review.durationMs ?? null,
+      });
+    }
+    if (byId.size === 0) return null;
+    return { session_id: sessionId, reviews: [...byId.values()] };
+  }
+
+  function validationReport(recordId: string): unknown | null {
+    if (recordId !== sessionId) return null;
+    const artifacts = sources.artifacts
+      .filter(
+        (item) => item.session_id === sessionId && item.tenant_id === tenantId,
+      )
+      .map((item) => ({
+        id: item.id,
+        artifact_type: item.artifact_type,
+        title: item.title,
+        validation_state: item.validation_state ?? "unverified",
+        validation_report: item.validation_report
+          ? sanitizeFreeViewData(item.validation_report)
+          : null,
+        status: item.status,
+        revision: item.revision ?? 1,
+      }));
+    interface ValidationItem {
+      tool_call_id: string;
+      tool_name: string;
+      service: string;
+      validation: unknown;
+    }
+    const byId = new Map<string, ValidationItem>();
+    for (const record of sources.rawArchiveRecords ?? []) {
+      if (record.session_id && record.session_id !== sessionId) continue;
+      if (record.kind !== "tool.result" || !isRecord(record.payload)) continue;
+      const payload = record.payload;
+      if (typeof payload.tool_call_id !== "string" || !payload.tool_call_id) continue;
+      if (payload.status !== "success" || !isRecord(payload.output)) continue;
+      if (!("validation" in payload.output) || payload.output.validation == null) continue;
+      byId.set(payload.tool_call_id, {
+        tool_call_id: payload.tool_call_id,
+        tool_name: typeof payload.tool_name === "string" ? payload.tool_name : "",
+        service: "",
+        validation: sanitizeFreeViewData(payload.output.validation),
+      });
+    }
+    for (const review of sources.reviews) {
+      if (review.status !== "success" || !isRecord(review.output)) continue;
+      if (!("validation" in review.output) || review.output.validation == null) continue;
+      byId.set(review.toolCallId, {
+        tool_call_id: review.toolCallId,
+        tool_name: review.toolName,
+        service: review.mcpServer,
+        validation: sanitizeFreeViewData(review.output.validation),
+      });
+    }
+    if (artifacts.length === 0 && byId.size === 0) return null;
+    return {
+      session_id: sessionId,
+      artifacts,
+      query_records: [...byId.values()],
+    };
+  }
+
   function lookup(kind: FreeViewDataRefKind, recordId: string): unknown | null {
     switch (kind) {
       case "query_record":
@@ -324,6 +539,14 @@ export function createFreeViewDataResolver(
         return hotNote(recordId);
       case "team_board":
         return teamBoard(recordId);
+      case "memory_index":
+        return memoryIndex(recordId);
+      case "activity_timeline":
+        return activityTimeline(recordId);
+      case "review_record":
+        return reviewRecord(recordId);
+      case "validation_report":
+        return validationReport(recordId);
     }
   }
 

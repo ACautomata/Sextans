@@ -131,4 +131,51 @@ describe("validateDescriptor", () => {
     expect(validateInterface({ ...descriptor, program: 'root = Col([Nope("x")])' }).ok).toBe(false);
     expect(validateInterface(descriptor).ok).toBe(true);
   });
+
+  it("defaults the surface to message and accepts detail surfaces", () => {
+    const defaulted = validateDescriptor(descriptor);
+    expect(defaulted.ok).toBe(true);
+    if (defaulted.ok) expect(defaulted.descriptor.surface).toBe("message");
+    for (const surface of [
+      "hot_note",
+      "memory_index",
+      "activity_timeline",
+      "team_board",
+      "review_detail",
+      "validation_detail",
+    ]) {
+      const accepted = validateDescriptor({ ...descriptor, surface });
+      expect(accepted.ok).toBe(true);
+      if (accepted.ok) expect(accepted.descriptor.surface).toBe(surface);
+    }
+  });
+
+  it.each([
+    ["unknown surface", { ...descriptor, surface: "sidebar" }],
+    ["non-string surface", { ...descriptor, surface: 42 }],
+  ])("rejects %s", (_label, value) => {
+    const result = validateDescriptor(value);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.code).toBe("envelope_invalid");
+  });
+
+  it("reports normalized free-view data refs for surface binding", () => {
+    const result = validateInterface({
+      ...descriptor,
+      program: htmlViewProgram("<p>x</p>", "hot_note:s1"),
+    });
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.dataRefs).toEqual(["hot_note:s1"]);
+
+    const multiple = validateInterface({
+      ...descriptor,
+      program: `root = Col([view])\nview = HtmlView("<p>x</p>", ["hot_note:s1", "team_board:s1"])`,
+    });
+    expect(multiple.ok).toBe(true);
+    if (multiple.ok) expect(multiple.dataRefs).toEqual(["hot_note:s1", "team_board:s1"]);
+
+    const controlled = validateInterface(descriptor);
+    expect(controlled.ok).toBe(true);
+    if (controlled.ok) expect(controlled.dataRefs).toEqual([]);
+  });
 });

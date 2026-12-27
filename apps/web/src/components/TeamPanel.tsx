@@ -1,6 +1,9 @@
 import { useState } from "react";
 import { ApiError, type TeamBoard, type Teammate } from "@sextans/api-client";
 import { actorLabel, apiErrorMessage, displayTitle } from "../domain";
+import { SurfaceInterface } from "../generative-ui/SurfaceInterface";
+import type { FreeViewDataResolver } from "../generative-ui/free-view/data";
+import type { GeneratedInterfaceRecord } from "../generative-ui/types";
 
 const statusLabels: Record<Teammate["status"], string> = {
   created: "已创建",
@@ -24,12 +27,20 @@ const TASK_STATUS_LABELS: Record<string, string> = {
 export function TeamPanel({
   teammates,
   board = { tasks: [], messages: [] },
+  interfaces = [],
+  sessionId = null,
+  resolveFreeViewData,
+  onContinueAsking,
   onCancel,
   onRequestAdjustment,
   readOnly = false,
 }: {
   teammates: Teammate[];
   board?: TeamBoard;
+  interfaces?: readonly GeneratedInterfaceRecord[];
+  sessionId?: string | null;
+  resolveFreeViewData?: FreeViewDataResolver;
+  onContinueAsking?: (text: string) => void | boolean | Promise<void | boolean>;
   onCancel: (teammate: Teammate) => Promise<void>;
   onRequestAdjustment?: (
     content: string,
@@ -95,6 +106,13 @@ export function TeamPanel({
   return (
     <section className="ctx-block" aria-label="协作者团队">
       <h3 className="ctx-label">协作者团队</h3>
+      <SurfaceInterface
+        surface="team_board"
+        interfaces={interfaces}
+        sessionId={sessionId}
+        onContinueAsking={onContinueAsking}
+        resolveFreeViewData={resolveFreeViewData}
+      />
       {hasCollaborators && (
         <>
           <ul className="ctx-list">

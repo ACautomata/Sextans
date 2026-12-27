@@ -1,12 +1,21 @@
 // Rebuilds generated-interface records from the raw archive so a page refresh
 // can restore previously rendered interfaces through the existing REST route.
-import type { InterfaceDescriptor, PresentationDecision, RawArchiveRecord } from "@sextans/api-client";
+import type {
+  InterfaceDescriptor,
+  InterfaceSurface,
+  PresentationDecision,
+  RawArchiveRecord,
+} from "@sextans/api-client";
+import { isInterfaceSurface } from "./surface";
 import type { GeneratedInterfaceRecord } from "./types";
 
 function asDescriptor(value: unknown): InterfaceDescriptor | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const candidate = value as Record<string, unknown>;
   if (typeof candidate.program !== "string") return null;
+  const surface: InterfaceSurface = isInterfaceSurface(candidate.surface)
+    ? candidate.surface
+    : "message";
   return {
     schema_version: typeof candidate.schema_version === "string" ? candidate.schema_version : "",
     kind: typeof candidate.kind === "string" ? candidate.kind : "",
@@ -14,6 +23,7 @@ function asDescriptor(value: unknown): InterfaceDescriptor | null {
     library_version:
       typeof candidate.library_version === "string" ? candidate.library_version : "",
     program: candidate.program,
+    surface,
   };
 }
 

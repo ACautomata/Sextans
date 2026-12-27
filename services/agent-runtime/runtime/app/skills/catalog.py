@@ -10,6 +10,7 @@ from sextans.contracts import (
     INTERFACE_PROGRAM_MAX_CHARS,
     INTERFACE_SCHEMA_VERSION,
     INTERFACE_TOOL_NAME,
+    InterfaceSurface,
 )
 
 
@@ -35,8 +36,9 @@ class ToolCatalog:
                     name=INTERFACE_TOOL_NAME,
                     description=(
                         "生成只读的受控界面描述（OpenUI Lang 程序），把查询结果呈现为结果表格、"
-                        "对比、图表或 3D 分子视图；3D 分子视图使用自由视图并通过 dataRef 引用"
-                        "含权威构象的分子查询记录（调用 compute_properties 时设置 "
+                        "对比、图表或 3D 分子视图，或用 surface 为热点笔记、记忆索引、活动时间线、"
+                        "团队看板、审核与核验明细生成只读明细界面；3D 分子视图使用自由视图并通过 "
+                        "dataRef 引用含权威构象的分子查询记录（调用 compute_properties 时设置 "
                         "include_conformer=true）；程序必须遵循系统提示中的界面生成规范"
                     ),
                     mcp_server="runtime",
@@ -63,6 +65,10 @@ class ToolCatalog:
                                         "type": "string",
                                         "minLength": 1,
                                         "maxLength": INTERFACE_PROGRAM_MAX_CHARS,
+                                    },
+                                    "surface": {
+                                        "type": "string",
+                                        "enum": [surface.value for surface in InterfaceSurface],
                                     },
                                 },
                                 "required": ["program"],

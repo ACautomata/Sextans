@@ -133,6 +133,29 @@ describe("stream interfaces", () => {
     expect(interfacesFromArchive(null)).toEqual([]);
   });
 
+  it("preserves the display surface across archive recovery and defaults old records to message", () => {
+    const withSurface = {
+      ...archiveRecord({
+        payload: {
+          tool_call_id: "call-1",
+          tool_name: "generate_interface",
+          status: "success",
+          output: {
+            ok: true,
+            interface_id: "call-1",
+            schema_version: "1",
+            descriptor: { ...DESCRIPTOR, surface: "team_board" },
+            presentation: { decision: "allow", reason: "符合要求", rule: "presentation_rules" },
+          },
+        },
+      }),
+    };
+    const interfaces = interfacesFromArchive([withSurface]);
+    expect(interfaces[0].descriptor.surface).toBe("team_board");
+    const legacy = interfacesFromArchive([archiveRecord()]);
+    expect(legacy[0].descriptor.surface).toBe("message");
+  });
+
   it("merges live events over archive records without duplicates", () => {
     const archived = interfacesFromArchive([archiveRecord()]);
     const live = [

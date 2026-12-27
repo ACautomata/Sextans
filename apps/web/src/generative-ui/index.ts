@@ -16,3 +16,6 @@ export {
   REMOVED_COMPONENTS,
   generativeLibrary,
 } from "./library";
+export { SurfaceInterface, surfaceInterfaceFor, surfaceInterfaceRenderable } from "./SurfaceInterface";
+export type { SurfaceInterfaceProps } from "./SurfaceInterface";
+export { descriptorSurface, isInterfaceSurface, surfaceBindingMatched } from "./surface";

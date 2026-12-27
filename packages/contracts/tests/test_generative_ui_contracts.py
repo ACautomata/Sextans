@@ -13,6 +13,7 @@ from sextans.contracts import (
     INTERFACE_SCHEMA_VERSION,
     InterfaceDescriptor,
     InterfaceGeneratedData,
+    InterfaceSurface,
     PresentationDecision,
     PresentationRecord,
     SchemaExporter,
@@ -48,7 +49,27 @@ class TestInterfaceDescriptor:
             "library": INTERFACE_LIBRARY,
             "library_version": INTERFACE_LIBRARY_VERSION,
             "program": VALID_PROGRAM,
+            "surface": "message",
         }
+
+    def test_surface_defaults_to_message_and_accepts_detail_surfaces(self) -> None:
+        assert descriptor().surface is InterfaceSurface.MESSAGE
+        for surface in (
+            "hot_note",
+            "memory_index",
+            "activity_timeline",
+            "team_board",
+            "review_detail",
+            "validation_detail",
+        ):
+            assert descriptor(surface=surface).surface.value == surface
+        # Archived descriptors without a surface stay valid and render in the message stream.
+        legacy = InterfaceDescriptor.model_validate({"program": VALID_PROGRAM})
+        assert legacy.surface is InterfaceSurface.MESSAGE
+
+    def test_rejects_unknown_surface(self) -> None:
+        with pytest.raises(ValidationError):
+            descriptor(surface="sidebar")
 
     def test_rejects_unknown_fields_and_invalid_programs(self) -> None:
         with pytest.raises(ValidationError):

@@ -332,13 +332,17 @@
       "query_record",
       "artifact",
       "hot_note",
-      "team_board"
+      "team_board",
+      "memory_index",
+      "activity_timeline",
+      "review_record",
+      "validation_report"
     ],
     "data_ref_max_items": 8,
     "data_ref_max_chars": 256,
     "data_ref_max_id_chars": 200
   },
   "prompt_version": "sextans-openui-prompt-2026-12-28.v4",
-  "spec_sha256": "45268821fe416583dd58c1ed3e998b9d192805e40dfb3d18c93c10ca6258a512",
-  "prompt_sha256": "02da58b6dc9a3f1aca54145c38ab0a00fd7c2bc9cd37585a3baf88282903e404"
+  "spec_sha256": "03da50d60821110cc6f755b5d1d2ebc72be464d643d519f1004b94b10a45c37a",
+  "prompt_sha256": "bd43ed15c0f7cdbea398d289eb7a09a7c3455448667f3abb5da0bc93917c86a0"
 }
