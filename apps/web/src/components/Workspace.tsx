@@ -9,23 +9,20 @@ import {
   type HandoffDocument,
   type HandoffEdits,
   type HandoffList,
-  type HotNote,
   type InterruptAction,
-  type MemoryIndexRevision,
   type Message,
-  type PendingConfirmation,
   type RawArchiveAnomaly,
   type RawArchiveRecord,
   type RawArchiveStatus,
   type Session,
   type TeamBoard,
+  type TeamMessage,
   type Teammate,
   type User,
 } from "@sextans/api-client";
 import {
   apiErrorMessage,
   canCreateSession,
-  collectCapabilities,
   displayTitle,
   fallbackErrorMessage,
   flattenLineage,
@@ -36,14 +33,13 @@ import {
   applyStreamEvent,
   applyTeamBoardEvent,
   emptyStreamState,
-  mergePendingConfirmations,
   recordLocalActivity,
   removePendingInterrupt,
-  seedTeamBoardActivities,
   syncSessionState,
   type ConfirmationResolution,
   type StreamState,
 } from "../stream";
+import { hydrateStream, loadProjections, watchSession } from "../workspaceRecovery";
 import { Composer } from "./Composer";
 import { ContextPanel } from "./ContextPanel";
 import { HandoffDialog } from "./HandoffDialog";
@@ -121,14 +117,14 @@ export function Workspace({
   const [hotNoteError, setHotNoteError] = useState<string | null>(null);
   const [memoryIndexError, setMemoryIndexError] = useState<string | null>(null);
   const [teammates, setTeammates] = useState<Teammate[]>([]);
-  const [teamBoard, setTeamBoard] = useState<import("@sextans/api-client").TeamBoard>({ tasks: [], messages: [] });
+  const [teamBoard, setTeamBoard] = useState<TeamBoard>({ tasks: [], messages: [] });
   const [handoffContext, setHandoffContext] = useState<HandoffContext | null>(null);
   const [handoffStage, setHandoffStage] = useState<"instruction" | "preview" | null>(null);
   const [handoffDraft, setHandoffDraft] = useState<HandoffDocument | null>(null);
   const [handoffBusy, setHandoffBusy] = useState(false);
   const [handoffError, setHandoffError] = useState<string | null>(null);
   const [retrying, setRetrying] = useState(false);
-  const sourceRef = useRef<EventSource | null>(null);
+  const sourceRef = useRef<ReturnType<typeof watchSession> | null>(null);
   const selectionSeqRef = useRef(0);
   const syncRevisionRef = useRef(0);
   const reviewModeRevisionRef = useRef<Record<string, number>>({});
@@ -164,9 +160,10 @@ export function Workspace({
   const selectSession = useCallback(
     async (sessionId: string) => {
       const seq = ++selectionSeqRef.current;
-      const reviewRevision = reviewModeRevisionRef.current[sessionId] ?? 0;
       closeStream();
       setActiveId(sessionId);
+      setSending(false);
+      setStopping(false);
       setResolving(false);
       setConfirmationSyncFailed(false);
       try {
@@ -174,154 +171,81 @@ export function Workspace({
       } catch {
         // Storage can be unavailable in privacy-restricted browser contexts.
       }
+      const clearProjections = () => {
+        setStream(emptyStreamState);
+        setHandoffStage(null);
+        setHandoffDraft(null);
+        setHandoffError(null);
+        setRawArchiveStatus(null);
+        setRawArchiveError(null);
+        setRawArchiveAnomalies([]);
+        setRawArchiveRecords(null);
+        setConnectionNotice(null);
+        setHotNoteError(null);
+        setMemoryIndexError(null);
+        setTeammates([]);
+        setTeamBoard({ tasks: [], messages: [] });
+        setHandoffs(null);
+        setHandoffContext(null);
+        setExporting(null);
+        setExportError(null);
+      };
       setError(null);
-      setStream(emptyStreamState);
-      setHandoffStage(null);
-      setHandoffDraft(null);
-      setHandoffError(null);
-      setRawArchiveStatus(null);
-      setRawArchiveError(null);
-      setRawArchiveAnomalies([]);
-      setRawArchiveRecords(null);
-      setConnectionNotice(null);
-      setHotNoteError(null);
-      setMemoryIndexError(null);
-      setTeammates([]);
-      setExporting(null);
-      setExportError(null);
+      clearProjections();
+      const selected = () => seq === selectionSeqRef.current;
+      const revision = () => reviewModeRevisionRef.current[sessionId] ?? 0;
+      const applySnapshot = (
+        session: Session,
+        data: Awaited<ReturnType<typeof loadProjections>>,
+        reviewRevision: number,
+      ) => {
+        const reviewChanged = revision() !== reviewRevision;
+        setSessions((current) => current.map((item) =>
+          item.id !== sessionId ? item : reviewChanged ? { ...session, review_mode: item.review_mode } : session,
+        ));
+        if (data.teammates) setTeammates(data.teammates);
+        if (data.board) setTeamBoard(data.board);
+        if (data.archive) setRawArchiveStatus(data.archive);
+        if (data.anomalies) setRawArchiveAnomalies(data.anomalies);
+        if (data.records) setRawArchiveRecords(data.records);
+        if (data.archive !== undefined) setRawArchiveError(data.archive === null ? "原始档案状态暂不可用" : null);
+        if (data.hotNote !== undefined) setHotNoteError(data.hotNote === null ? "热点笔记暂不可用" : null);
+        if (data.indexes !== undefined) setMemoryIndexError(data.indexes === null ? "语义索引暂不可用" : null);
+        setConfirmationSyncFailed(data.pending === null);
+        setStream((current) => hydrateStream(current, session, data));
+      };
+
       let session: Session;
-      let messages: Message[];
-      let artifacts: Artifact[];
-      let handoffList: HandoffList | null;
-      let context: HandoffContext | null;
-      let archiveStatus: RawArchiveStatus | null = null;
-      let teammateList: Teammate[] = [];
-      let archiveError: string | null = null;
-      let hotNote: HotNote | null = null;
-      let indexes: MemoryIndexRevision[] = [];
-      let pendingConfirmations: PendingConfirmation[] | null = null;
-      let archiveAnomalies: RawArchiveAnomaly[] = [];
-      let archiveRecords: RawArchiveRecord[] | null = null;
-      let loadedBoard: TeamBoard = { tasks: [], messages: [] };
       try {
-        const loadArtifacts =
-          typeof api.listArtifacts === "function"
-            ? api.listArtifacts(sessionId)
-            : Promise.resolve([] as Artifact[]);
-        const loadHandoffs =
-          typeof api.listHandoffs === "function"
-            ? api.listHandoffs(sessionId)
-            : Promise.resolve(null);
-        const loadContext =
-          typeof api.getHandoffContext === "function"
-            ? api.getHandoffContext(sessionId)
-            : Promise.resolve(null);
-        const loadTeammates =
-          typeof api.listTeammates === "function"
-            ? api.listTeammates(sessionId)
-            : Promise.resolve([] as Teammate[]);
-        const loadTeamBoard = typeof api.getTeamBoard === "function"
-          ? api.getTeamBoard(sessionId)
-          : Promise.resolve({ tasks: [], messages: [] });
-        const loadRawArchiveStatus =
-          typeof api.getRawArchiveStatus === "function"
-            ? api.getRawArchiveStatus(sessionId)
-            : Promise.resolve(null);
-        const loadHotNote =
-          typeof api.getHotNote === "function" ? api.getHotNote(sessionId) : Promise.resolve(null);
-        const loadIndexes = typeof api.listMemoryIndexes === "function" ? api.listMemoryIndexes(sessionId) : Promise.resolve([]);
-        const loadPendingConfirmations =
-          typeof api.listPendingConfirmations === "function"
-            ? api.listPendingConfirmations(sessionId).catch(() => null as PendingConfirmation[] | null)
-            : Promise.resolve(null as PendingConfirmation[] | null);
-        const loadRawAnomalies =
-          typeof api.listRawArchiveAnomalies === "function"
-            ? api.listRawArchiveAnomalies(sessionId).catch(() => [] as RawArchiveAnomaly[])
-            : Promise.resolve([] as RawArchiveAnomaly[]);
-        const loadRawRecords =
-          typeof api.listRawArchiveRecords === "function"
-            ? api.listRawArchiveRecords(sessionId).catch(() => null as RawArchiveRecord[] | null)
-            : Promise.resolve(null as RawArchiveRecord[] | null);
-        const loaded = await Promise.all([
+        const reviewRevision = revision();
+        const [initial, projections, handoffList, context] = await Promise.all([
           api.getSession(sessionId),
-          api.listMessages(sessionId),
-          loadArtifacts,
-          loadHandoffs,
-          loadContext,
-          loadTeammates.catch(() => [] as Teammate[]),
-          loadRawArchiveStatus.catch(() => {
-            archiveError = "原始档案状态暂不可用";
-            return null;
-          }),
-          loadHotNote.catch(() => {
-            setHotNoteError("热点笔记暂不可用");
-            return null;
-          }),
-          loadTeamBoard.catch(() => ({ tasks: [], messages: [] })),
-          loadIndexes.catch(() => {
-            setMemoryIndexError("语义索引暂不可用");
-            return [];
-          }),
-          loadPendingConfirmations,
-          loadRawAnomalies,
-          loadRawRecords,
+          loadProjections(api, sessionId),
+          api.listHandoffs?.(sessionId),
+          api.getHandoffContext?.(sessionId),
         ]);
-        loadedBoard = loaded[8] ?? { tasks: [], messages: [] };
-        setTeamBoard(loadedBoard);
-        teammateList = loaded[5];
-        [session, messages, artifacts, handoffList, context, , archiveStatus, hotNote, , indexes, pendingConfirmations, archiveAnomalies, archiveRecords] = loaded;
+        if (!selected()) return;
+        session = initial;
+        setHandoffs(handoffList ?? null);
+        setHandoffContext(context ?? null);
+        applySnapshot(session, projections, reviewRevision);
+        if (!projections.messages) setError(fallbackErrorMessage(projections.historyError, "无法加载历史消息"));
       } catch (err) {
-        if (seq === selectionSeqRef.current) setError(fallbackErrorMessage(err, "无法加载历史消息"));
+        if (selected()) setError(fallbackErrorMessage(err, "无法加载历史消息"));
         return;
       }
-      if (seq !== selectionSeqRef.current) return;
-      const reviewChangedWhileLoading =
-        (reviewModeRevisionRef.current[session.id] ?? 0) !== reviewRevision;
-      setSessions((current) =>
-        current.map((item) =>
-          item.id === session.id
-            ? reviewChangedWhileLoading
-              ? { ...session, review_mode: item.review_mode }
-              : session
-            : item,
-        ),
-      );
-      setHandoffs(handoffList);
-      setTeammates(teammateList ?? []);
-      setRawArchiveStatus(archiveStatus);
-      setRawArchiveError(archiveError);
-      setRawArchiveAnomalies(archiveAnomalies);
-      setRawArchiveRecords(archiveRecords);
-      setHandoffContext(context);
-      const runState = session.run_state ?? "idle";
-      const waitingOperationIds = (session.waiting_for ?? []).flatMap((item) =>
-        typeof item.operation_id === "string" ? [item.operation_id] : [],
-      );
-      const seededStream: StreamState = seedTeamBoardActivities(
-        {
-          ...emptyStreamState,
-          messages,
-          artifacts,
-          activeSkills: collectCapabilities(messages),
-          runState,
-          hotNote,
-          memoryIndexes: indexes,
-          waitingOperationIds,
-        },
-        loadedBoard,
-      );
-      setStream(
-        pendingConfirmations !== null
-          ? mergePendingConfirmations(seededStream, pendingConfirmations)
-          : seededStream,
-      );
-      const after =
-        session.last_event_id ??
-        (runState !== "idle" ? "0-0" : null);
-      const source = api.openEventStream(
-        sessionId,
-        (event) => {
-          if (event.type === "interrupt.requested" || event.type === "interrupt.resolved") {
+
+      let projectionRevision = 0;
+      let teammateRevision = 0;
+      sourceRef.current = watchSession(
+        api,
+        session,
+        (event, isCurrent) => {
+          ++projectionRevision;
+          const mainStateChanged = event.data.actor_kind !== "teammate" && [
+            "session.status", "run.completed", "operation.waiting", "operation.completed", "error",
+          ].includes(event.type);
+          if (mainStateChanged || event.type === "interrupt.requested" || event.type === "interrupt.resolved") {
             ++syncRevisionRef.current;
           }
           if (event.type === "interrupt.resolved" && typeof event.data.interrupt_id === "string") {
@@ -330,10 +254,11 @@ export function Workspace({
           setConnectionNotice(null);
           setStream((current) => applyStreamEvent(current, event));
           if (event.type === "team.board.updated") {
+            const message = event.data.message as TeamMessage | undefined;
             setTeamBoard((current) => ({
               tasks: applyTeamBoardEvent(current.tasks, event),
-              messages: event.data.message
-                ? [...current.messages.filter((item) => item.id !== (event.data.message as import("@sextans/api-client").TeamMessage).id), event.data.message as import("@sextans/api-client").TeamMessage]
+              messages: message
+                ? [...current.messages.filter((item) => item.id !== message.id), message]
                 : current.messages,
             }));
           }
@@ -341,7 +266,10 @@ export function Workspace({
             event.data.actor_kind === "teammate" ||
             (event.type === "tool_call.completed" && event.data.tool_name === "create_teammate")
           ) {
-            void api.listTeammates(sessionId).then(setTeammates).catch(() => undefined);
+            const request = ++teammateRevision;
+            void api.listTeammates?.(sessionId).then((list) => {
+              if (isCurrent() && request === teammateRevision) setTeammates(list);
+            }).catch(() => undefined);
           }
           if (event.type === "session.status") {
             const status = String(event.data.status ?? "");
@@ -362,80 +290,44 @@ export function Workspace({
             }
           }
         },
-        after,
+        async (isCurrent, connected) => {
+          const ticket = ++syncRevisionRef.current;
+          const snapshot = projectionRevision;
+          const current = () => isCurrent() && ticket === syncRevisionRef.current && snapshot === projectionRevision;
+          const reviewRevision = revision();
+          let latest: Session;
+          try {
+            latest = await api.getSession(sessionId);
+          } catch (err) {
+            if (!current() || !(err instanceof ApiError) || ![401, 403, 404].includes(err.status)) return null;
+            const expired = ++selectionSeqRef.current;
+            closeStream();
+            clearProjections();
+            setActiveId(null);
+            setError("会话已失效，请重新选择会话");
+            void loadSessions().then((list) => {
+              if (expired === selectionSeqRef.current) setSessions(list);
+            }).catch(() => undefined);
+            return null;
+          }
+          if (!current()) return null;
+          if (connected) ++teammateRevision;
+          const data = await loadProjections(api, sessionId, connected);
+          if (!current()) return null;
+          applySnapshot(latest, data, reviewRevision);
+          return data.messages !== null && data.pending !== null ? latest : null;
+        },
+        setConnectionNotice,
       );
-      source.onerror = () => {
-        // EventSource reconnects automatically with Last-Event-ID; also verify the
-        // session is still reachable so an expired session does not stay stuck.
-        if (seq !== selectionSeqRef.current) return;
-        setConnectionNotice("连接已中断，正在重新连接并同步最新状态…");
-        void api
-          .getSession(sessionId)
-          .then((latest) => {
-            if (seq !== selectionSeqRef.current) return;
-            setSessions((current) =>
-              current.map((item) => (item.id === latest.id ? latest : item)),
-            );
-            const runState = latest.run_state;
-            const waitingOperationIds = (latest.waiting_for ?? []).flatMap((item) =>
-              typeof item.operation_id === "string" ? [item.operation_id] : [],
-            );
-            setStream((current) => ({
-              ...current,
-              ...(runState ? { runState } : {}),
-              waitingOperationIds,
-            }));
-            void Promise.all([
-              api.listMessages(sessionId),
-              typeof api.listPendingConfirmations === "function"
-                ? api.listPendingConfirmations(sessionId).catch(() => null)
-                : Promise.resolve(null),
-            ])
-              .then(([latestMessages, pending]) => {
-                if (seq !== selectionSeqRef.current) return;
-                setStream((current) => {
-                  const temps = current.messages.filter((item) => item.id.startsWith("temp-"));
-                  const serverIds = new Set(latestMessages.map((item) => item.id));
-                  let next: StreamState = {
-                    ...current,
-                    messages: [
-                      ...latestMessages,
-                      ...temps.filter((item) => !serverIds.has(item.id)),
-                    ],
-                  };
-                  if (pending !== null) next = mergePendingConfirmations(next, pending);
-                  return next;
-                });
-                setConnectionNotice("已重新连接，已同步最新状态");
-              })
-              .catch(() => undefined);
-          })
-          .catch((err: unknown) => {
-            if (seq !== selectionSeqRef.current) return;
-            const expired =
-              err instanceof ApiError &&
-              (err.status === 401 || err.status === 403 || err.status === 404);
-            setError(
-              fallbackErrorMessage(
-                err,
-                expired ? "会话已失效，请重新选择会话" : "连接已中断，请刷新会话状态",
-              ),
-            );
-            source.close();
-            if (sourceRef.current === source) sourceRef.current = null;
-            void loadSessions()
-              .then((list) => setSessions(list))
-              .catch(() => undefined);
-          });
-      };
-      sourceRef.current = source;
     },
-    [api, closeStream, user.id],
+    [api, closeStream, loadSessions, user.id],
   );
 
   useEffect(() => {
+    const initial = selectionSeqRef.current;
     loadSessions()
       .then((list) => {
+        if (initial !== selectionSeqRef.current) return;
         setSessions(list);
         let initialId = list[0]?.id;
         try {
@@ -448,20 +340,24 @@ export function Workspace({
         }
         if (initialId) void selectSession(initialId);
       })
-      .catch((err) => setError(fallbackErrorMessage(err, "无法加载会话列表")));
-  }, [loadSessions, selectSession, user.id]);
-
-  useEffect(() => closeStream, [closeStream]);
+      .catch((err) => {
+        if (initial === selectionSeqRef.current) setError(fallbackErrorMessage(err, "无法加载会话列表"));
+      });
+    return () => {
+      ++selectionSeqRef.current;
+      closeStream();
+    };
+  }, [closeStream, loadSessions, selectSession, user.id]);
 
   useEffect(() => {
     const handleOffline = () => {
       setConnectionNotice("连接已中断，正在重新连接并同步最新状态…");
     };
     const handleOnline = () => {
-      if (activeId) {
+      if (sourceRef.current) {
+        sourceRef.current.online();
+      } else if (activeId) {
         void selectSession(activeId);
-      } else {
-        setConnectionNotice("已重新连接，正在同步最新状态…");
       }
     };
     window.addEventListener("offline", handleOffline);
@@ -649,11 +545,14 @@ export function Workspace({
 
   async function stopRun() {
     if (!activeId || stopping || readOnly) return;
+    const seq = selectionSeqRef.current;
     setStopping(true);
     setError(null);
     try {
       const result = await api.stopRun(activeId);
+      if (seq !== selectionSeqRef.current) return;
       if (result && result.cancelled === false) {
+        ++syncRevisionRef.current;
         setStream((current) =>
           recordLocalActivity(
             { ...current, runState: "cancelled", waitingOperationIds: [] },
@@ -680,15 +579,16 @@ export function Workspace({
         );
       }
     } catch (err) {
-      setError(fallbackErrorMessage(err, "停止失败，请重试"));
+      if (seq === selectionSeqRef.current) setError(fallbackErrorMessage(err, "停止失败，请重试"));
     } finally {
-      setStopping(false);
+      if (seq === selectionSeqRef.current) setStopping(false);
     }
   }
 
   async function sendMessage() {
     const text = input.trim();
     if (!activeId || !text || sending || readOnly || !sessionActive || interrupted) return;
+    const seq = selectionSeqRef.current;
     setSending(true);
     setError(null);
     const tempId = `temp-${Date.now()}`;
@@ -707,11 +607,16 @@ export function Workspace({
     setInput("");
     try {
       const { message } = await api.sendMessage(activeId, text, idempotencyKey);
+      if (seq !== selectionSeqRef.current) return;
       setStream((current) => ({
         ...current,
-        messages: current.messages.map((m) => (m.id === tempId ? message : m)),
+        messages: [
+          ...current.messages.filter((m) => m.id !== tempId && m.id !== message.id),
+          message,
+        ].sort((a, b) => a.seq - b.seq),
       }));
     } catch (err) {
+      if (seq !== selectionSeqRef.current) return;
       const message =
         err instanceof ApiError && err.status === 409
           ? "当前会话正在运行，请等待完成或先停止"
@@ -721,9 +626,9 @@ export function Workspace({
         messages: current.messages.filter((m) => m.id !== tempId),
         error: message,
       }));
-      setInput(text);
+      setInput((draft) => draft || text);
     } finally {
-      setSending(false);
+      if (seq === selectionSeqRef.current) setSending(false);
     }
   }
 
