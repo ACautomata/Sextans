@@ -36,6 +36,10 @@ class SessionRepository(Protocol):
 
     def archive(self, tenant_id: UUID, session_id: UUID, now: datetime) -> Session: ...
 
+    def reopen_handoff_initialization(
+        self, tenant_id: UUID, session_id: UUID, now: datetime
+    ) -> Session | None: ...
+
     def claim_run(
         self,
         tenant_id: UUID,

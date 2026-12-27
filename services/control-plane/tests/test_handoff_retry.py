@@ -140,7 +140,7 @@ class TestHandoffRetry:
             ),
             self.status_event("evt-idle", session_id, tenant_id, "run-init", "idle"),
             self.status_event(
-                "evt-failed", session_id, tenant_id, "run-init-failed", "initializing_failed"
+                "evt-failed", session_id, tenant_id, "run-init", "initializing_failed"
             ),
         )
         for event in events:
@@ -160,6 +160,7 @@ class TestHandoffRetry:
 
         row = SessionRow.objects.using("session").get(id=session.id)
         assert row.status == "initializing"
+        assert row.last_run_id is None
         handoff = HandoffDocumentRow.objects.using("session").get(id=handoff_id)
         assert handoff.status == "confirmed"
         assert handoff.prompt == PROMPT
@@ -183,6 +184,100 @@ class TestHandoffRetry:
         SessionRow.objects.using("session").filter(id=session.id).update(status="archived")
         archived = client.post(f"/api/sessions/{session.id}/handoff/retry")
         assert archived.status_code == 409
+
+    @pytest.mark.django_db(databases=["default", "session"])
+    def test_redelivered_initialization_failure_cannot_demote_a_retried_session(self) -> None:
+        member = self.create_user("member", self.create_tenant())
+        session, _handoff_id = self.create_downstream_session(member)
+        session_id = str(session.id)
+        tenant_id = str(member.tenant_id)
+        consumer = EventConsumer(group=f"handoff-retry-{uuid4().hex[:8]}")
+        failed_event = self.status_event(
+            "evt-failed", session_id, tenant_id, "run-init", "initializing_failed"
+        )
+        for event in (
+            self.status_event("evt-running", session_id, tenant_id, "run-init", "running"),
+            self.status_event("evt-idle", session_id, tenant_id, "run-init", "idle"),
+            failed_event,
+        ):
+            consumer.handle_event(event)
+        row = SessionRow.objects.using("session").get(id=session.id)
+        assert row.status == "initializing_failed"
+        assert row.last_run_id == "run-init"
+
+        client = Client()
+        self.login_client(client, member)
+        retry = client.post(f"/api/sessions/{session.id}/handoff/retry")
+        assert retry.status_code == 202
+        row = SessionRow.objects.using("session").get(id=session.id)
+        assert row.status == "initializing"
+        assert row.last_run_id is None
+
+        # Crash-redelivery while the retry is still queued must leave it initializing.
+        consumer.handle_event(failed_event)
+        row = SessionRow.objects.using("session").get(id=session.id)
+        assert row.status == "initializing"
+        assert row.run_state == "idle"
+
+        # The retry run starts; the old failure must not demote it.
+        consumer.handle_event(
+            self.status_event("evt-retry-running", session_id, tenant_id, "run-retry", "running")
+        )
+        consumer.handle_event(failed_event)
+        row = SessionRow.objects.using("session").get(id=session.id)
+        assert row.status == "active"
+        assert row.run_state == "running"
+        assert row.active_run_id == "run-retry"
+
+        # The retry completes; redelivery must leave the active session untouched.
+        consumer.handle_event(
+            self.status_event("evt-retry-idle", session_id, tenant_id, "run-retry", "idle")
+        )
+        consumer.handle_event(failed_event)
+        row = SessionRow.objects.using("session").get(id=session.id)
+        assert row.status == "active"
+        assert row.run_state == "idle"
+        assert row.active_run_id is None
+        assert row.last_run_id == "run-retry"
+
+    @pytest.mark.django_db(databases=["default", "session"])
+    def test_declined_retry_idle_status_activates_initializing_session(self) -> None:
+        member = self.create_user("member", self.create_tenant())
+        session, _handoff_id = self.create_downstream_session(member)
+        session_id = str(session.id)
+        tenant_id = str(member.tenant_id)
+        consumer = EventConsumer(group=f"handoff-retry-{uuid4().hex[:8]}")
+        for event in (
+            self.status_event("evt-running", session_id, tenant_id, "run-init", "running"),
+            self.status_event("evt-idle", session_id, tenant_id, "run-init", "idle"),
+            self.status_event(
+                "evt-failed", session_id, tenant_id, "run-init", "initializing_failed"
+            ),
+        ):
+            consumer.handle_event(event)
+
+        client = Client()
+        self.login_client(client, member)
+        retry = client.post(f"/api/sessions/{session.id}/handoff/retry")
+        assert retry.status_code == 202
+        assert SessionRow.objects.using("session").get(id=session.id).status == "initializing"
+
+        # The runtime declines the retry because the thread already finished
+        # initializing and emits a terminal idle status for its declined run.
+        consumer.handle_event(
+            self.status_event("evt-declined", session_id, tenant_id, "run-declined", "idle")
+        )
+        row = SessionRow.objects.using("session").get(id=session.id)
+        assert row.status == "active"
+        assert row.run_state == "idle"
+        assert row.active_run_id is None
+        assert row.last_run_id == "run-declined"
+
+        # A duplicate declined status on the now-active session is ignored.
+        consumer.handle_event(
+            self.status_event("evt-declined-dup", session_id, tenant_id, "run-declined", "idle")
+        )
+        assert SessionRow.objects.using("session").get(id=session.id).status == "active"
 
 
 class TestSessionRetryPolicy:
