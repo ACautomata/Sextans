@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from application.events.model import DispatchResult, EventInput
+from application.events.model import EventInput
 from application.session.confirmation import (
     ConfirmationConflict,
     ConfirmationNotFound,
@@ -45,7 +45,7 @@ class DjangoConfirmationRepository:
         interrupt_id: str,
         request: ConfirmationRequest,
         now: datetime,
-    ) -> tuple[PendingConfirmation, str, bool | DispatchResult]:
+    ) -> PendingConfirmation:
         with transaction.atomic(using="session"):
             row = (
                 ReviewConfirmation.objects.using("session")
@@ -59,7 +59,7 @@ class DjangoConfirmationRepository:
                 raise ConfirmationOutsideTask("confirmation belongs to another research task")
             confirmation = self._domain(row)
             if confirmation.authorize(request) is not None:
-                return confirmation, confirmation.resume_run_id or "", True
+                return confirmation
             teammate = None
             if ActorKind.is_teammate(row.actor_kind):
                 teammate = (
@@ -76,6 +76,20 @@ class DjangoConfirmationRepository:
                 )
                 if teammate is None:
                     raise ConfirmationConflict("confirmation is no longer pending")
+            else:
+                task = (
+                    Session.objects.using("session")
+                    .select_for_update()
+                    .get(id=row.session_id, tenant_id=row.tenant_id)
+                )
+                # run.completed may already have released the interrupted lease.
+                # Never authorize a different owner or reopen a stopped session.
+                if (
+                    task.kind != "research_task"
+                    or task.run_state != "interrupted"
+                    or task.active_run_id not in (None, row.run_id)
+                ):
+                    raise ConfirmationConflict("confirmation no longer owns the interrupted run")
             run_id = str(Uuid7.new())
             if teammate is not None:
                 # The decision reserves the actor before its Outbox is delivered.
@@ -114,6 +128,7 @@ class DjangoConfirmationRepository:
                     session_id=row.session_id,
                     interrupt_id=row.interrupt_id,
                     idempotency_key=request.decision.idempotency_key,
+                    fingerprint=decision["fingerprint"],
                     run_id=run_id,
                     created_at=now,
                 )
@@ -136,7 +151,7 @@ class DjangoConfirmationRepository:
                     else "interrupt.confirmed"
                 ),
                 correlation_id=interrupt_id,
-                event_id=f"interrupt:{request.decision.idempotency_key}",
+                event_id=f"interrupt:{row.session_id}:{request.decision.idempotency_key}",
                 causal_id=row.run_id,
                 payload={
                     "interrupt_id": interrupt_id,
@@ -152,9 +167,14 @@ class DjangoConfirmationRepository:
                 if ActorKind.is_teammate(row.actor_kind)
                 else events.dispatch(row.session_id, run_id)
             )
-            if receipt.request is None:
+            if (
+                receipt.request is None
+                or receipt.request.resume is None
+                or receipt.request.resume.interrupt_id != interrupt_id
+                or receipt.request.resume.idempotency_key != request.decision.idempotency_key
+            ):
                 raise ConfirmationConflict("interrupt is not dispatchable")
-            return self._domain(row), run_id, DispatchResult(run_id=run_id, started=True, queued=0)
+            return self._domain(row)
 
     def find_pending(self, session_id: UUID, actor_id: str) -> PendingConfirmation | None:
         row = (

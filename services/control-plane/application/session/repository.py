@@ -99,6 +99,7 @@ class SessionRepository(Protocol):
         session_id: UUID,
         interrupt_id: str,
         idempotency_key: str,
+        fingerprint: str,
         run_id: str,
         now: datetime,
     ) -> None: ...

@@ -4,12 +4,27 @@ import asyncio
 from dataclasses import dataclass
 from typing import Protocol
 
+from runtime.app.gate.model import InterruptNotPending
+
+
+@dataclass(frozen=True)
+class ResumeReservation:
+    run_id: str
+    acquired: bool
+
 
 @dataclass(frozen=True)
 class ResumeReceipt:
     run_id: str
     interrupt_id: str
     actor_id: str = "main"
+    fingerprint: str | None = None
+    attempt_id: str | None = None
+
+    def replay(self, interrupt_id: str, fingerprint: str) -> ResumeReservation:
+        if self.interrupt_id != interrupt_id or self.fingerprint != fingerprint:
+            raise InterruptNotPending(interrupt_id)
+        return ResumeReservation(self.run_id, acquired=False)
 
 
 class IdempotencyStore(Protocol):

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import json
 from datetime import datetime
 from enum import StrEnum
 from typing import Any, Literal
@@ -287,6 +289,10 @@ class InterruptResponse(BaseModel):
     action: InterruptAction
     args: dict[str, Any] | None = None
     edits: dict[str, dict[str, Any]] | None = None
+
+    def fingerprint(self) -> str:
+        canonical = json.dumps(self.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(canonical.encode()).hexdigest()
 
 
 class ResumeConfirmationData(BaseModel):

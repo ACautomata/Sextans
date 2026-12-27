@@ -14,7 +14,7 @@ from langchain_core.messages import AIMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from runtime.app.collaboration import TeammateRunCoordinator
 from runtime.app.config import Settings
-from runtime.app.gate.idempotency import InMemoryIdempotencyStore
+from runtime.app.gate.idempotency import InMemoryIdempotencyStore, ResumeReservation
 from runtime.app.graph import ReActGraph
 from runtime.app.llm import ScriptedChatModel, ScriptedToolModel
 from runtime.app.main import RuntimeApplication
@@ -75,8 +75,8 @@ class BlockingOrchestrator:
         run_id: str,
         *,
         actor_is_cancelled: bool = False,
-    ) -> str:
-        return run_id
+    ) -> ResumeReservation:
+        return ResumeReservation(run_id, acquired=True)
 
     async def execute_resume(self, payload: RuntimeResumeRequest, run_id: str) -> None:
         self.started.set()
@@ -492,6 +492,43 @@ class TestRuntimeHttp:
         # The interrupted run reports waiting to release its lease; the idempotent
         # replay must not produce a second terminal completion.
         assert [event["status"] for event in completions] == ["waiting", "completed"]
+
+    async def test_redelivery_of_allocated_resume_cannot_repeat_or_change_its_gate(
+        self, monkeypatch
+    ) -> None:
+        monkeypatch.setenv("ALLOW_DEV_DEFAULTS", "true")
+        application, orchestrator, events, calls = self.build_application()
+        request = self.make_run_request()
+        await orchestrator.run(request, "initial")
+        gate = next(
+            data["interrupt_id"]
+            for _sid, kind, data in events.events
+            if kind == SSEEventType.INTERRUPT_REQUESTED
+        )
+        payload = self.make_resume(request, gate).model_copy(update={"run_id": "reserved"})
+        auth = self.auth_for(request, scope="runtime:resume")
+
+        async def submit(body):
+            result = await application.resume_run(
+                str(request.session_id), body, body.idempotency_key, auth
+            )
+            await asyncio.gather(*list(application._runs.tasks))
+            return result.run_id
+
+        assert await submit(payload) == "reserved"
+        first_events = list(events.events)
+        assert await submit(payload) == "reserved"
+        assert events.events == first_events
+        for update in (
+            {"interrupt_id": "different"},
+            {"response": InterruptResponse(action=InterruptAction.REJECT)},
+            {"response": InterruptResponse(action=InterruptAction.EDIT, args={"limit": 2})},
+        ):
+            with pytest.raises(HTTPException) as error:
+                await submit(payload.model_copy(update=update))
+            assert error.value.status_code == 409
+        assert calls == [{"query": "成膜添加剂"}]
+        assert events.events == first_events
 
     async def test_resume_endpoint_requires_matching_idempotency_header(self, monkeypatch) -> None:
         monkeypatch.setenv("ALLOW_DEV_DEFAULTS", "true")

@@ -38,6 +38,7 @@ from runtime.app.gate.idempotency import (
     IdempotencyStore,
     InMemoryIdempotencyStore,
     ResumeReceipt,
+    ResumeReservation,
 )
 from runtime.app.gate.model import InterruptNotPending
 from runtime.app.graph import AgentState
@@ -893,22 +894,23 @@ class RunOrchestrator:
 
     async def begin_resume(
         self, request: RuntimeResumeRequest, run_id: str, *, actor_is_cancelled: bool = False
-    ) -> str:
-        """Reserve a resume for an interrupt; returns the run id that owns it."""
+    ) -> ResumeReservation:
+        """Distinguish the winning delivery from a retry with the same preallocated run."""
         session_id = request.session_id
         if actor_is_cancelled:
             raise InterruptNotPending(request.interrupt_id)
         session_key = str(session_id)
+        fingerprint = request.response.fingerprint()
         existing = await self._idempotency.get(
             session_key, request.idempotency_key, request.actor_id
         )
         if existing is not None:
-            return existing.run_id
+            return existing.replay(request.interrupt_id, fingerprint)
         existing = await self._idempotency.get_by_interrupt(
             session_key, request.interrupt_id, request.actor_id
         )
         if existing is not None:
-            return existing.run_id
+            return existing.replay(request.interrupt_id, fingerprint)
         config = self._resume_config(request)
         snapshot = await self._graph.aget_state(config)
         if not snapshot.interrupts:
@@ -916,14 +918,21 @@ class RunOrchestrator:
         value = snapshot.interrupts[0].value or {}
         if value.get("interrupt_id") != request.interrupt_id:
             raise InterruptNotPending(request.interrupt_id)
+        attempt_id = str(Uuid7.new())
         receipt = await self._idempotency.put_if_absent(
             session_key,
             request.idempotency_key,
             ResumeReceipt(
-                run_id=run_id, interrupt_id=request.interrupt_id, actor_id=request.actor_id
+                run_id=run_id,
+                interrupt_id=request.interrupt_id,
+                actor_id=request.actor_id,
+                fingerprint=fingerprint,
+                attempt_id=attempt_id,
             ),
         )
-        if receipt.run_id == run_id and request.confirmation is not None:
+        if receipt.attempt_id != attempt_id:
+            return receipt.replay(request.interrupt_id, fingerprint)
+        if request.confirmation is not None:
             confirmation = request.confirmation
             event_type = (
                 "interrupt.rejected"
@@ -961,7 +970,7 @@ class RunOrchestrator:
                 },
                 correlation_id=request.interrupt_id,
             )
-        return receipt.run_id
+        return ResumeReservation(receipt.run_id, acquired=True)
 
     async def discard_resume(self, request: RuntimeResumeRequest) -> None:
         await self._idempotency.discard(
@@ -991,7 +1000,7 @@ class RunOrchestrator:
 
     async def resume(self, request: RuntimeResumeRequest, run_id: str) -> str:
         accepted = await self.begin_resume(request, run_id)
-        if accepted != run_id:
-            return accepted
+        if not accepted.acquired:
+            return accepted.run_id
         await self.execute_resume(request, run_id)
         return run_id

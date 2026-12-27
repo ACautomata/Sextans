@@ -75,6 +75,12 @@ class ResumeRecord:
 
     interrupt_id: str
     run_id: str
+    fingerprint: str | None
+
+    def replay(self, interrupt_id: str, fingerprint: str) -> str:
+        if self.interrupt_id != interrupt_id or self.fingerprint != fingerprint:
+            raise InterruptNotPending("idempotency key belongs to another confirmation request")
+        return self.run_id
 
 
 @dataclass(frozen=True)

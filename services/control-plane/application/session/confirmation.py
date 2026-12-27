@@ -1,15 +1,12 @@
 from __future__ import annotations
 
-import hashlib
-import json
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Protocol
 from uuid import UUID
 
-from sextans.contracts import ActorKind
+from sextans.contracts import ActorKind, InterruptResponse
 
-from application.events.model import DispatchResult
 from application.session.model import InterruptNotPending
 
 
@@ -32,8 +29,7 @@ class ConfirmationDecision:
     idempotency_key: str
 
     def fingerprint(self) -> str:
-        canonical = json.dumps(self.response, sort_keys=True, separators=(",", ":"))
-        return hashlib.sha256(canonical.encode()).hexdigest()
+        return InterruptResponse.model_validate(self.response).fingerprint()
 
 
 @dataclass(frozen=True)
@@ -100,7 +96,7 @@ class ConfirmationRepository(Protocol):
         interrupt_id: str,
         request: ConfirmationRequest,
         now: datetime,
-    ) -> tuple[PendingConfirmation, str, bool | DispatchResult]: ...
+    ) -> PendingConfirmation: ...
 
     def find_pending(self, session_id: UUID, actor_id: str) -> PendingConfirmation | None: ...
 

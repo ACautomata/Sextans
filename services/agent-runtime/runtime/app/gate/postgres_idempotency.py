@@ -30,6 +30,8 @@ class OperationResumeReceiptStore:
             run_id=str(output["run_id"]),
             interrupt_id=str(output["interrupt_id"]),
             actor_id=str(output.get("actor_id", "main")),
+            fingerprint=output.get("fingerprint"),
+            attempt_id=output.get("attempt_id"),
         )
 
     async def get(self, session_id: str, key: str, actor_id: str = "main") -> ResumeReceipt | None:
@@ -74,6 +76,8 @@ class OperationResumeReceiptStore:
                     "run_id": receipt.run_id,
                     "interrupt_id": receipt.interrupt_id,
                     "actor_id": receipt.actor_id,
+                    "fingerprint": receipt.fingerprint,
+                    "attempt_id": receipt.attempt_id,
                 },
                 run_id=receipt.run_id,
                 actor_kind=(

@@ -38,7 +38,7 @@ class InMemorySessions:
         self.sessions: dict[UUID, Session] = {}
         self.messages: list[Message] = []
         self.tool_calls: dict[tuple[UUID, str], ToolCall] = {}
-        self.resumes: dict[tuple[UUID, str], tuple[str, str]] = {}
+        self.resumes: dict[tuple[UUID, str], ResumeRecord] = {}
 
     def add(self, session: Session) -> None:
         self.sessions[session.id] = session
@@ -194,10 +194,7 @@ class InMemorySessions:
     def find_resume(
         self, tenant_id: UUID, session_id: UUID, idempotency_key: str
     ) -> ResumeRecord | None:
-        existing = self.resumes.get((session_id, idempotency_key))
-        if existing is None:
-            return None
-        return ResumeRecord(interrupt_id=existing[0], run_id=existing[1])
+        return self.resumes.get((session_id, idempotency_key))
 
     def record_resume(
         self,
@@ -206,10 +203,13 @@ class InMemorySessions:
         session_id: UUID,
         interrupt_id: str,
         idempotency_key: str,
+        fingerprint: str,
         run_id: str,
         now: datetime,
     ) -> None:
-        self.resumes.setdefault((session_id, idempotency_key), (interrupt_id, run_id))
+        self.resumes.setdefault(
+            (session_id, idempotency_key), ResumeRecord(interrupt_id, run_id, fingerprint)
+        )
 
     def append_message(
         self,

@@ -445,7 +445,9 @@ class TestResearchTaskDispatch:
         assert failed_run is not None
         assert events.outbox_for_run(failed_run).published_at is None
         assert (
-            InboxReceipt.objects.using("session").get(event_id="interrupt:human-retry").status
+            InboxReceipt.objects.using("session")
+            .get(event_id=f"interrupt:{task_id}:human-retry")
+            .status
             == "processed"
         )
 

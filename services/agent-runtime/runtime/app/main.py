@@ -775,7 +775,9 @@ class RuntimeApplication:
                     )
                 except InterruptNotPending as exc:
                     raise HTTPException(status_code=409, detail="interrupt not pending") from exc
-                if accepted != run_id:
+                if not accepted.acquired:
+                    if accepted.run_id == run_id:
+                        return RunAccepted(run_id=accepted.run_id)
                     ignored_actor = (
                         {"actor_kind": actor.actor_kind, "actor_id": actor.actor_id}
                         if ActorKind.is_teammate(actor.actor_kind)
@@ -784,7 +786,7 @@ class RuntimeApplication:
                     await orchestrator.finish_ignored(
                         payload.session_id, payload.tenant_id, run_id, ignored_actor
                     )
-                    return RunAccepted(run_id=accepted)
+                    return RunAccepted(run_id=accepted.run_id)
             try:
                 await self._launch_run(
                     execution_id,
@@ -907,7 +909,7 @@ class RuntimeApplication:
                 )
             except InterruptNotPending as exc:
                 raise HTTPException(status_code=409, detail="interrupt not pending") from exc
-            if accepted == run_id:
+            if accepted.acquired:
                 try:
                     await self._launch_run(
                         execution_id,
@@ -924,7 +926,7 @@ class RuntimeApplication:
                 except HTTPException:
                     await orchestrator.discard_resume(payload)
                     raise
-        return RunAccepted(run_id=accepted)
+        return RunAccepted(run_id=accepted.run_id)
 
     async def draft_handoff(
         self,
