@@ -166,6 +166,35 @@ class TestIssue124Operations:
         assert "GRANT SELECT ON mcp_memory.hot_note_current TO control_plane" in sql
         assert "GRANT SELECT ON mcp_memory.hot_note_revision TO control_plane" in sql
 
+    def test_domain_migrations_grant_cross_schema_privileges_without_install_scripts(self) -> None:
+        control_plane_grants = (
+            ROOT
+            / "services/control-plane/adapter/db/session/migrations"
+            / "0029_runtime_least_privilege_grants.py"
+        ).read_text()
+        assert (
+            "GRANT SELECT ON identity.user, session.session TO mcp_memory"
+            in control_plane_grants
+        )
+        assert (
+            "GRANT SELECT, INSERT ON session.raw_archive_record TO agent_runtime"
+            in control_plane_grants
+        )
+        assert (
+            "GRANT UPDATE ON session.raw_archive_record TO control_plane"
+            in control_plane_grants
+        )
+        assert (
+            "REVOKE ALL ON session.raw_archive_record FROM mcp_memory_read"
+            in control_plane_grants
+        )
+        memory_grants = (
+            ROOT
+            / "services/mcp/memory/migrations/versions/0003_memory_cross_schema_grants.py"
+        ).read_text()
+        assert "GRANT SELECT ON mcp_memory.hot_note_current TO control_plane" in memory_grants
+        assert "GRANT SELECT ON mcp_memory.hot_note_revision TO control_plane" in memory_grants
+
     def test_operational_compose_commands_explicitly_bind_the_isolated_project(self) -> None:
         for relative in (
             "deploy/backup/backup.sh",

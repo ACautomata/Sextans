@@ -1,4 +1,6 @@
 -- Re-runnable delivery grants. Apply after control-plane and all MCP migrations.
+-- Owner-side migrations (control-plane 0029, memory 0003) also grant these
+-- privileges so a fresh database started only by docker compose is covered.
 \connect sextans
 DO $$
 BEGIN
