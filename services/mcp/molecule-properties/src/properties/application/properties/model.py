@@ -236,6 +236,13 @@ class Molecule:
         return float(sum(1 for atom in self.atoms if atom.element in {"N", "O"}))
 
     def tpsa(self) -> float:
+        """Topological PSA using Ertl et al. (2000) Table 1 atom contributions.
+
+        Reference: P. Ertl, B. Rohde, P. Selzer, J. Med. Chem. 2000, 43,
+        3714-3717 (doi:10.1021/jm000942e), Table 1. Aromatic pyrrole-type
+        [nH](:*):* contributes 15.79, aromatic [n](:*):* 12.89, aliphatic
+        [NH](-*)-* 12.03, [NH2](-*)-* 26.02 and [N](-*)(-*)-* 3.24.
+        """
         total = 0.0
         for atom in self.atoms:
             bonds = [bond for bond in self.bonds if atom.index in (bond.a, bond.b)]
@@ -249,6 +256,8 @@ class Molecule:
             elif atom.element == "N":
                 if atom.aromatic and self.total_hydrogens(atom) == 0:
                     total += 12.89
+                elif atom.aromatic and self.total_hydrogens(atom) == 1:
+                    total += 15.79
                 elif any(bond.order == 3.0 for bond in bonds):
                     total += 23.79
                 elif self.total_hydrogens(atom) >= 2:
