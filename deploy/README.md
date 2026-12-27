@@ -92,6 +92,7 @@ TRUSTED_PROXY_CIDRS=172.28.0.2/32,10.8.0.10/32
 - 输入长度上限通过 `MAX_SESSION_TITLE_LENGTH`（默认 200）与 `MAX_MESSAGE_CONTENT_LENGTH`（默认 10000）配置，超限请求返回 `400 INVALID_INPUT` 错误信封。
 - 控制面启动时要求 `SESSION_RUN_LEASE_SECONDS > RUN_TIMEOUT_SECONDS > 0`。租约取正整数秒，默认 600 秒。整轮超时取有限正数秒，默认 300 秒。租约从领取运行开始计时，运行中的状态事件会刷新租约。请为启动调度和状态事件投递预留时间，例如将整轮超时调到 900 秒时可将租约设为 1200 秒，保留默认的 300 秒余量。
 - Compose 从同一份 `.env` 将整轮超时传给 `agent-runtime` 与所有控制面进程，并将租约传给所有控制面进程。独立部署时也应同步这些值。配置不合法时，控制面会报告两个值并拒绝启动。
+- `agent-runtime` 的 MCP 工具整次调用预算 `MCP_CALL_BUDGET_SECONDS`（默认 40 秒）必须不小于各 MCP server 的单次超时且小于 `RUN_TIMEOUT_SECONDS`；单次 MCP 工具调用最坏耗时为该预算加 1 秒调度余量（默认 41 秒）。超时与重试含义见根目录 `README.md` 的「超时配置」。
 
 ## 凭据与 .env 配置
 

@@ -261,6 +261,7 @@ class RuntimeApplication:
                         timeout_seconds=self._settings.mcp_timeout_seconds,
                         max_retries=self._settings.mcp_max_retries,
                         retry_backoff_seconds=self._settings.mcp_retry_backoff_seconds,
+                        call_budget_seconds=self._settings.mcp_call_budget_seconds,
                     ),
                     self._settings.internal_jwt_secret,
                 )
@@ -275,6 +276,7 @@ class RuntimeApplication:
                         timeout_seconds=self._settings.mcp_properties_timeout_seconds,
                         max_retries=self._settings.mcp_max_retries,
                         retry_backoff_seconds=self._settings.mcp_retry_backoff_seconds,
+                        call_budget_seconds=self._settings.mcp_call_budget_seconds,
                     ),
                     self._settings.internal_jwt_secret,
                 )
@@ -289,6 +291,7 @@ class RuntimeApplication:
                         timeout_seconds=self._settings.mcp_knowledge_timeout_seconds,
                         max_retries=self._settings.mcp_max_retries,
                         retry_backoff_seconds=self._settings.mcp_retry_backoff_seconds,
+                        call_budget_seconds=self._settings.mcp_call_budget_seconds,
                     ),
                     self._settings.internal_jwt_secret,
                 )
@@ -303,6 +306,7 @@ class RuntimeApplication:
                         timeout_seconds=self._settings.mcp_timeout_seconds,
                         max_retries=self._settings.mcp_max_retries,
                         retry_backoff_seconds=self._settings.mcp_retry_backoff_seconds,
+                        call_budget_seconds=self._settings.mcp_call_budget_seconds,
                     ),
                     self._settings.internal_jwt_secret,
                 )
@@ -317,6 +321,7 @@ class RuntimeApplication:
                         timeout_seconds=self._settings.mcp_timeout_seconds,
                         max_retries=self._settings.mcp_max_retries,
                         retry_backoff_seconds=self._settings.mcp_retry_backoff_seconds,
+                        call_budget_seconds=self._settings.mcp_call_budget_seconds,
                     ),
                     self._settings.internal_jwt_secret,
                 )
@@ -331,6 +336,7 @@ class RuntimeApplication:
                         timeout_seconds=self._settings.mcp_timeout_seconds,
                         max_retries=self._settings.mcp_max_retries,
                         retry_backoff_seconds=self._settings.mcp_retry_backoff_seconds,
+                        call_budget_seconds=self._settings.mcp_call_budget_seconds,
                     ),
                     self._settings.internal_jwt_secret,
                 )
@@ -345,6 +351,7 @@ class RuntimeApplication:
                         timeout_seconds=self._settings.mcp_timeout_seconds,
                         max_retries=self._settings.mcp_max_retries,
                         retry_backoff_seconds=self._settings.mcp_retry_backoff_seconds,
+                        call_budget_seconds=self._settings.mcp_call_budget_seconds,
                     ),
                     self._settings.internal_jwt_secret,
                 )
