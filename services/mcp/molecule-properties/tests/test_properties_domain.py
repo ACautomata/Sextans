@@ -5,10 +5,11 @@ from properties.application.properties.model import (
     InvalidPropertyRequest,
     InvalidSmiles,
     Molecule,
+    RankRequest,
 )
 from properties.application.properties.ranking import CandidateRanker
 from properties.application.properties.use_case import ComputeProperties, RankCandidates
-from sextans.contracts import RankCandidate, RankCriteria
+from sextans.contracts import ArtifactPayloadError, RankCandidate, RankCriteria
 
 
 class TestPropertiesDomain:
@@ -262,3 +263,38 @@ class TestPropertiesDomain:
         assert output.validation.implementation_version
         assert output.validation.input_hash
         assert output.artifact_card is None
+
+
+class TestRankRequest:
+    """Domain validation shared by rank_candidates and publish_ranked_candidates."""
+
+    def test_valid_request_returns_typed_candidates_and_criteria(self) -> None:
+        request = RankRequest(
+            [
+                {
+                    "molecule_id": "M-001",
+                    "smiles": "CCO",
+                    "properties": {"molecular_weight": 46.07},
+                }
+            ],
+            {"weights": {"molecular_weight": 1.0}, "top_k": 5},
+        )
+        assert [candidate.molecule_id for candidate in request.candidates] == ["M-001"]
+        assert request.criteria.top_k == 5
+        assert request.criteria.weights == {"molecular_weight": 1.0}
+
+    def test_out_of_range_criteria_raises_shared_payload_violation(self) -> None:
+        with pytest.raises(ArtifactPayloadError) as raised:
+            RankRequest(
+                [{"molecule_id": "M-001", "smiles": "CCO"}],
+                {"weights": {"molecular_weight": 1.0}, "top_k": 101},
+            )
+        assert str(raised.value) == "top_k must be <= 100"
+        assert raised.value.artifact_type == "molecule_candidates"
+        violation = raised.value.details()["violations"][0]
+        assert violation["path"] == "criteria.top_k"
+        assert violation["rule"] == "maximum"
+
+    def test_malformed_candidate_is_rejected_as_invalid_property_request(self) -> None:
+        with pytest.raises(InvalidPropertyRequest, match="candidates"):
+            RankRequest([{"smiles": "CCO"}], {"weights": {"logp": 1.0}})

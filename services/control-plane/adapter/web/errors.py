@@ -20,7 +20,6 @@ from application.audit.model import AuditForbidden
 from application.handoff.model import (
     HandoffDraftUnavailable,
     HandoffImmutable,
-    HandoffInitializationNotRetryable,
     HandoffNotAllowed,
     HandoffNotFound,
     InvalidHandoffInput,
@@ -145,8 +144,7 @@ class ApiExceptionHandler:
             (
                 HandoffNotAllowed,
                 HandoffImmutable,
-                HandoffInitializationNotRetryable,
-                HandoffDraftUnavailable,
+                            HandoffDraftUnavailable,
             ),
         ):
             return ApiErrorResponse.build(

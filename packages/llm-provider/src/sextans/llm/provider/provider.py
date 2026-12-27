@@ -62,7 +62,7 @@ class ChatModel:
     ) -> ToolChoice | None:
         if tool_choice is None:
             return None
-        return ToolChoice.from_value(tool_choice).validate_for(tools)
+        return tool_choice.validate_for(tools)
 
     async def stream(
         self,
@@ -85,7 +85,9 @@ class ChatModel:
         choice = self._checked_tool_choice(tools, tool_choice)
         observed = getattr(self._provider, "observed_stream", None)
         if observed is None:
-            async for chunk in self.stream(messages, tools=tools, tool_choice=choice):
+            async for chunk in self._provider.stream(
+                messages, self._endpoint, tools=tools, tool_choice=choice
+            ):
                 yield chunk
             return
         async for event in observed(
@@ -102,7 +104,12 @@ class ChatModel:
         choice = self._checked_tool_choice(tools, tool_choice)
         observed = getattr(self._provider, "observed_complete", None)
         if observed is None:
-            return await self.complete(messages, tools=tools, tool_choice=choice), ()
+            return (
+                await self._provider.complete(
+                    messages, self._endpoint, tools=tools, tool_choice=choice
+                ),
+                (),
+            )
         result = await observed(
             messages, self._endpoint, tools=tools, tool_choice=choice
         )

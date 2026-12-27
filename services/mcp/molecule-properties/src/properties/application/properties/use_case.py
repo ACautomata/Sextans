@@ -6,7 +6,6 @@ from sextans.common import Uuid7
 from sextans.contracts import (
     SUPPORTED_PROPERTIES,
     ArtifactCard,
-    ArtifactPayloadRules,
     ArtifactType,
     ComputePropertiesOutput,
     ExcludedCandidate,
@@ -130,8 +129,6 @@ class RankCandidates:
             if artifact_id is not None
             else None
         )
-        if card is not None:
-            ArtifactPayloadRules().validate(ArtifactType.MOLECULE_CANDIDATES.value, card.payload)
         return RankCandidatesOutput(
             ranked=outcome.ranked,
             excluded=outcome.excluded,

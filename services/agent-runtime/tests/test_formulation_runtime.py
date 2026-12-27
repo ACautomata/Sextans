@@ -535,6 +535,7 @@ class TestFormulationRuntime:
         assert values["stage"] == "formulation"
         assert values["active_skills"] == FORMULATION_SKILLS
         assert values["handoff_context"]["payload"]["candidates"][0]["molecule_id"] == "M-001"
+        assert values["handoff_init_status"] == "completed"
         assert values["messages"][0].content == event.prompt
 
         created = [e for e in writer.events if e[1] == SSEEventType.ARTIFACT_CREATED]
@@ -557,6 +558,10 @@ class TestFormulationRuntime:
         assert completed[2][2]["output"]["items"][0]["name"] == "高镍三元电解液基准配方"
         assert completed[3][2]["output"]["passages"][0]["title"]
         assert SSEEventType.MESSAGE_COMPLETED in [e[1] for e in writer.events]
+
+        event_count = len(writer.events)
+        assert await consumer.handle_event("evt-formulation-dup", event.model_dump_json()) is False
+        assert len(writer.events) == event_count
 
     async def test_handoff_draft_falls_back_to_formulation_stage_capabilities(self) -> None:
         model = DraftModel()

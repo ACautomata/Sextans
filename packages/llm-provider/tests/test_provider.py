@@ -61,6 +61,32 @@ class RecordingChatProvider:
         return None
 
 
+class PlainChatProvider:
+    """Provider without observed_* extensions, exercising the wrapper fallback path."""
+
+    def __init__(self) -> None:
+        self.calls: list[dict[str, object]] = []
+
+    def _record(self, method: str, tools, tool_choice) -> None:
+        self.calls.append(
+            {"method": method, "tools": tuple(tools), "tool_choice": tool_choice}
+        )
+
+    async def stream(self, messages, endpoint, tools=(), tool_choice=None):
+        self._record("stream", tools, tool_choice)
+        yield ChatChunk(delta="ok")
+
+    async def complete(self, messages, endpoint, tools=(), tool_choice=None):
+        self._record("complete", tools, tool_choice)
+        return ChatResponse(content="ok", model=endpoint.model)
+
+    async def check_connectivity(self, endpoint) -> None:
+        return None
+
+    async def aclose(self) -> None:
+        return None
+
+
 class TestProvider:
     def openai_settings(self, base_url: str, **overrides: str) -> ProviderSettings:
         env = {
@@ -290,5 +316,50 @@ class TestChatModelToolChoice:
                 [ChatMessage(role="user", content="你好")],
                 tools=tools,
                 tool_choice=ToolChoice.from_value(choice),
+            )
+        assert provider.calls == []
+
+    async def test_observed_paths_fall_back_to_plain_provider_once(self) -> None:
+        provider = PlainChatProvider()
+        chat = ChatModel(provider, self.endpoint())
+        choice = ToolChoice.from_value("search_compounds")
+        messages = [ChatMessage(role="user", content="你好")]
+
+        events = [
+            event
+            async for event in chat.stream_observed(
+                messages, tools=(SEARCH_TOOL,), tool_choice=choice
+            )
+        ]
+        response, interactions = await chat.complete_observed(
+            messages, tools=(SEARCH_TOOL,), tool_choice=choice
+        )
+
+        assert [event.delta for event in events if isinstance(event, ChatChunk)] == ["ok"]
+        assert response.content == "ok"
+        assert interactions == ()
+        assert provider.calls == [
+            {"method": "stream", "tools": (SEARCH_TOOL,), "tool_choice": choice},
+            {"method": "complete", "tools": (SEARCH_TOOL,), "tool_choice": choice},
+        ]
+
+    async def test_observed_paths_reject_invalid_tool_choice_before_provider(self) -> None:
+        provider = PlainChatProvider()
+        chat = ChatModel(provider, self.endpoint())
+        messages = [ChatMessage(role="user", content="你好")]
+        with pytest.raises(ValueError, match="tool_choice"):
+            [
+                event
+                async for event in chat.stream_observed(
+                    messages,
+                    tools=(SEARCH_TOOL,),
+                    tool_choice=ToolChoice.from_value("missing_tool"),
+                )
+            ]
+        with pytest.raises(ValueError, match="tool_choice"):
+            await chat.complete_observed(
+                messages,
+                tools=(SEARCH_TOOL,),
+                tool_choice=ToolChoice.from_value("missing_tool"),
             )
         assert provider.calls == []

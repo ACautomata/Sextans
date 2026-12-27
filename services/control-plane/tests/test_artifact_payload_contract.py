@@ -118,7 +118,9 @@ class TestArtifactPayloadContract:
     def test_control_plane_structural_helpers_report_invalid_input(self) -> None:
         with pytest.raises(InvalidArtifactInput, match="steps must be a list"):
             ArtifactPayloadRules.records_of("bad", "steps")
-        assert ArtifactPayloadRules.object_items(["bad", {"title": "ok"}]) == [{"title": "ok"}]
+        assert SharedArtifactPayloadRules.object_items(["bad", {"title": "ok"}]) == [
+            {"title": "ok"}
+        ]
 
     def test_mcp_produced_payloads_pass_control_plane_confirmation(self) -> None:
         tenant_id = uuid4()

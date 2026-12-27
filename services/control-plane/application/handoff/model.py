@@ -45,10 +45,6 @@ class HandoffDraftUnavailable(HandoffError):
     pass
 
 
-class HandoffInitializationNotRetryable(HandoffError):
-    pass
-
-
 @dataclass(frozen=True)
 class HandoffDocument:
     id: UUID
