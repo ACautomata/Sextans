@@ -20,7 +20,7 @@ import type {
   ToolCallCompletedData,
   ToolCallStartedData,
 } from "@sextans/api-client";
-import { RATE_LIMITED_MESSAGE, actorLabel, displayTitle } from "./domain";
+import { actorLabel, displayTitle, limitMessage } from "./domain";
 import { mcpServerForTool } from "./toolNames";
 
 export interface ReviewRecord {
@@ -1026,12 +1026,7 @@ function applyStreamEventInner(state: StreamState, event: SSEEvent): StreamState
     case "team.board.updated":
       return teamBoardActivity(state, event);
     case "error": {
-      const message =
-        event.data.code === "RATE_LIMITED"
-          ? RATE_LIMITED_MESSAGE
-          : typeof event.data.message === "string"
-            ? event.data.message
-            : "回复生成失败，请重试";
+      const message = limitMessage(event.data.code) ?? (asText(event.data.message) || "回复生成失败，请重试");
       const runId = asText(event.data.run_id) || null;
       const actor = actorFor(event.data, state.collaboration, runId);
       if (actor.actorKind === "teammate") {
@@ -1061,7 +1056,7 @@ function applyStreamEventInner(state: StreamState, event: SSEEvent): StreamState
           actorKind: "main_assistant",
           actorId: actor.actorId,
           title: "回复生成失败",
-          detail: `错误：${message}`,
+          detail: message,
         }),
       );
     }

@@ -1,11 +1,11 @@
 import { useState } from "react";
 import { ApiClient, type User } from "@sextans/api-client";
-import { apiErrorMessage } from "../domain";
+import { requestNotice, useRequestError } from "./useRequestError";
 
 export function Login({ api, onLogin }: { api: ApiClient; onLogin: (user: User) => void }) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useRequestError();
   const [submitting, setSubmitting] = useState(false);
 
   async function handleSubmit(event: React.FormEvent) {
@@ -16,7 +16,7 @@ export function Login({ api, onLogin }: { api: ApiClient; onLogin: (user: User) 
       const user = await api.login(username, password);
       onLogin(user);
     } catch (err) {
-      setError(apiErrorMessage(err, "登录失败，请稍后重试"));
+      setError(requestNotice(err, "登录失败，请稍后重试"));
     } finally {
       setSubmitting(false);
     }

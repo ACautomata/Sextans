@@ -68,6 +68,10 @@ class SessionBusy(SessionError):
 class RuntimeRateLimited(SessionError):
     """Raised when the agent runtime rejects a request due to capacity limits."""
 
+    def __init__(self, message: str, *, retry_after: str | None = None) -> None:
+        super().__init__(message)
+        self.retry_after = retry_after
+
 
 @dataclass(frozen=True)
 class ResumeRecord:

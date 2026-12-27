@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { Artifact, ArtifactAction } from "@sextans/api-client";
+import { fallbackErrorMessage } from "../domain";
 
 export type ArtifactDecideHandler = (
   action: ArtifactAction,
@@ -60,8 +61,8 @@ export function useArtifactEdit(onDecide?: ArtifactDecideHandler): ArtifactEditS
         return;
       }
       setEditing(false);
-    } catch {
-      setEditError(SAVE_FAILED_MESSAGE);
+    } catch (error) {
+      setEditError(fallbackErrorMessage(error, SAVE_FAILED_MESSAGE));
     } finally {
       setSaving(false);
     }

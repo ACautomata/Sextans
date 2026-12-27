@@ -53,11 +53,41 @@ describe("ApiClient rate limit errors", () => {
     }
   });
 
-  it("leaves retryAfter null when the response has no valid Retry-After", async () => {
+  it.each([
+    ["ACCOUNT_LOCKED", "account temporarily locked"],
+    ["RUNTIME_CAPACITY_EXCEEDED", "too many concurrent runs"],
+  ])("preserves %s and a Retry-After date", async (code, message) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-01-01T00:00:00.400Z"));
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(
+      response(429, { code, message }, { "Retry-After": "Thu, 01 Jan 2026 00:00:10 GMT" }),
+    ));
+    try {
+      await expect(new ApiClient().getSession("s1")).rejects.toMatchObject({
+        status: 429, code, message, retryAfter: 10,
+      });
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("retains status and retry seconds on a legacy 429 without an error envelope", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response(429, null, { "Retry-After": "8" })));
+    try {
+      await expect(new ApiClient().getSession("s1")).rejects.toMatchObject({
+        status: 429, code: "INTERNAL", retryAfter: 8,
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each(["", "12oops", "-1", "0", "3.5"])("ignores invalid Retry-After %s", async (value) => {
     vi.stubGlobal(
       "fetch",
       vi.fn().mockResolvedValue(
-        response(429, { code: "RATE_LIMITED", message: "too many requests" }),
+        response(429, { code: "RATE_LIMITED", message: "too many requests" }, { "Retry-After": value }),
       ),
     );
     try {

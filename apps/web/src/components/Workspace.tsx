@@ -47,6 +47,7 @@ import { HandoffPreviewDialog } from "./HandoffPreviewDialog";
 import { LineagePane } from "./LineagePane";
 import { MessageStream } from "./MessageStream";
 import { TopBar } from "./TopBar";
+import { requestNotice, useRequestError } from "./useRequestError";
 
 function newIdempotencyKey(): string {
   if (typeof crypto !== "undefined" && "randomUUID" in crypto) {
@@ -107,7 +108,7 @@ export function Workspace({
     artifactId: string;
     message: string;
   } | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useRequestError();
   const [handoffs, setHandoffs] = useState<HandoffList | null>(null);
   const [rawArchiveStatus, setRawArchiveStatus] = useState<RawArchiveStatus | null>(null);
   const [rawArchiveError, setRawArchiveError] = useState<string | null>(null);
@@ -488,6 +489,8 @@ export function Workspace({
       }));
       return true;
     } catch (err) {
+      // The edit form owns its inline error and preserves the current draft.
+      if (action === "edit") throw err;
       setError(fallbackErrorMessage(err, "产物操作失败，请重试"));
       return false;
     } finally {
@@ -533,14 +536,8 @@ export function Workspace({
 
   async function cancelTeammate(teammate: Teammate) {
     if (!activeId || readOnly) return;
-    setError(null);
-    try {
-      const cancelled = await api.cancelTeammate(activeId, teammate.id);
-      setTeammates((current) => current.map((item) => item.id === cancelled.id ? cancelled : item));
-    } catch (err) {
-      setError(fallbackErrorMessage(err, "取消协作者失败，请重试"));
-      throw err;
-    }
+    const cancelled = await api.cancelTeammate(activeId, teammate.id);
+    setTeammates((current) => current.map((item) => item.id === cancelled.id ? cancelled : item));
   }
 
   async function stopRun() {
@@ -620,12 +617,12 @@ export function Workspace({
       const message =
         err instanceof ApiError && err.status === 409
           ? "当前会话正在运行，请等待完成或先停止"
-          : apiErrorMessage(err, "发送失败");
+          : requestNotice(err, "发送失败");
       setStream((current) => ({
         ...current,
         messages: current.messages.filter((m) => m.id !== tempId),
-        error: message,
       }));
+      setError(message);
       setInput((draft) => draft || text);
     } finally {
       if (seq === selectionSeqRef.current) setSending(false);
@@ -799,7 +796,8 @@ export function Workspace({
               <MessageStream
                 messages={stream.messages}
                 streamingText={stream.streamingText}
-                error={stream.error ?? error}
+                // SSE failures already have an alert in the activity timeline.
+                error={error}
                 reviews={stream.reviews}
                 declarations={stream.declarations}
                 pendingInterrupt={stream.pendingInterrupt}
