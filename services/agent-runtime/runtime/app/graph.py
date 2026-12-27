@@ -12,7 +12,7 @@ from runtime.app.context import ContextBudget
 from runtime.app.events import EventWriter, NullEventWriter
 from runtime.app.execution.stack import ExecutionStack
 from runtime.app.operations import OperationStore
-from runtime.app.presentation import PresentationGate
+from runtime.app.presentation import PresentationReviewer
 from runtime.app.review.policy import ReviewPolicy
 from runtime.app.review.rules import DeterministicReviewRules
 from runtime.app.skills.catalog import ToolCatalog
@@ -74,7 +74,8 @@ class ReActGraph:
         archive: Any | None = None,
         declarations: Any | None = None,
         execution: ExecutionStack | None = None,
-        presentation: PresentationGate | None = None,
+        presentation: PresentationReviewer | None = None,
+        interface_prompt: str = "",
     ) -> None:
         self._checkpointer = checkpointer
         if execution is None:
@@ -96,6 +97,7 @@ class ReActGraph:
                 tool_timeout_seconds=tool_timeout_seconds,
                 context_budget=context_budget,
                 presentation=presentation,
+                interface_prompt=interface_prompt,
             )
         self._execution = execution
 

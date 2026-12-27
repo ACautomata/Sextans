@@ -11,6 +11,7 @@ from runtime.app.context import ContextBudget
 from runtime.app.declarations import McpDeclarationPublisher, SuggestionDecisionTool
 from runtime.app.events import EventWriter
 from runtime.app.execution.emitter import SessionEventEmitter
+from runtime.app.execution.interface_review import InterfacePresentationReview
 from runtime.app.execution.model_turn import AgentModelCall, PromptComposer
 from runtime.app.execution.review import ReviewCoordinator, ReviewJournal
 from runtime.app.execution.tool_calls import (
@@ -22,7 +23,7 @@ from runtime.app.execution.tool_calls import (
     ToolMessageBuilder,
 )
 from runtime.app.operations import InMemoryOperationStore, OperationStore
-from runtime.app.presentation import PresentationGate
+from runtime.app.presentation import PresentationReviewer
 from runtime.app.review.policy import ReviewPolicy
 from runtime.app.skills.activation import SkillActivationCommands
 from runtime.app.skills.catalog import ToolCatalog
@@ -46,7 +47,8 @@ class ExecutionStack:
         declarations: Any | None,
         tool_timeout_seconds: float = 10.0,
         context_budget: ContextBudget | None = None,
-        presentation: PresentationGate | None = None,
+        presentation: PresentationReviewer | None = None,
+        interface_prompt: str = "",
     ) -> None:
         skill_tools = SkillActivationCommands(skills)
         emitter = SessionEventEmitter(events)
@@ -57,6 +59,7 @@ class ExecutionStack:
             catalog,
             skill_tools,
             context_budget or ContextBudget(),
+            interface_prompt,
         )
         registry = dict(tools or {})
         registry["memory_index_ignore"] = SuggestionDecisionTool(publisher)
@@ -72,7 +75,7 @@ class ExecutionStack:
             catalog,
             skill_tools,
             review_journal,
-            presentation or PresentationGate.default(),
+            InterfacePresentationReview(presentation),
         )
         self.tools = ToolExecutionCoordinator(
             skill_tools, runner, journal, ledger, reporter, messages

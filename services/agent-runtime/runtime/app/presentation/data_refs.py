@@ -11,7 +11,7 @@ from runtime.app.presentation.data_ref_format import (
     DATA_REFERENCE_MAX_ITEMS,
     RECORD_ID_PATTERN,
 )
-from runtime.app.presentation.library import InterfaceLibrary, InterfaceSpec
+from runtime.app.presentation.library import InterfaceSpec
 from runtime.app.presentation.model import DataReference
 from runtime.app.presentation.program import ProgramCalls
 
@@ -43,8 +43,8 @@ class FreeViewDataReferenceExtractor:
     authoritative-data rule deterministically denies it.
     """
 
-    def __init__(self, spec: InterfaceSpec | None = None) -> None:
-        self._spec = spec or InterfaceLibrary.default()
+    def __init__(self, spec: InterfaceSpec) -> None:
+        self._spec = spec
         self._calls = ProgramCalls()
         self._references = DataReferences()
 

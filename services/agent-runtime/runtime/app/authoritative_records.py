@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
+from enum import StrEnum
 from typing import Any
 from uuid import UUID
 
@@ -7,16 +9,30 @@ from psycopg_pool import AsyncConnectionPool
 
 from runtime.app.presentation.model import DataReference, PresentationContext
 
-TASK_SCOPED_KINDS = frozenset(
-    {
-        "hot_note",
-        "team_board",
-        "memory_index",
-        "activity_timeline",
-        "review_record",
-        "validation_report",
-    }
-)
+
+class RecordIdForm(StrEnum):
+    """How a dataRef record id maps to the control-plane row key."""
+
+    TOOL_CALL = "tool_call"
+    ARTIFACT = "artifact"
+    TASK = "task"
+
+
+class LookupSlot(StrEnum):
+    """One positional SQL parameter bound for an authoritative record lookup."""
+
+    TENANT = "tenant"
+    SESSION = "session"
+    RECORD = "record"
+
+
+@dataclass(frozen=True)
+class AuthoritativeRecordLookup:
+    """One authoritative record kind: its SQL query, record id form and parameter slots."""
+
+    sql: str
+    record_id_form: RecordIdForm
+    slots: tuple[LookupSlot, ...]
 
 
 class PostgresAuthoritativeRecordQuery:
@@ -24,39 +40,77 @@ class PostgresAuthoritativeRecordQuery:
 
     The tenant and research task (session) come from the presentation context, so a
     reference only resolves inside the caller's tenant and current task. Query records
-    are successful tool calls, artifacts are session artifacts, and hot-note and team
-    board references use the task id itself. This is a read-only outer adapter over
-    the control plane's session schema, the same database the raw archive uses.
+    are successful tool calls, artifacts are session artifacts, and hot-note, team
+    board, memory index, activity timeline, review and validation references use the
+    task id itself. This is a read-only outer adapter over the control plane's session
+    schema, the same database the raw archive uses.
     """
 
-    _QUERIES: dict[str, str] = {
-        "query_record": (
-            "SELECT 1 FROM tool_call WHERE tenant_id = %s AND session_id = %s "
-            "AND tool_call_id = %s AND status = 'success' LIMIT 1"
+    _LOOKUPS: dict[str, AuthoritativeRecordLookup] = {
+        "query_record": AuthoritativeRecordLookup(
+            sql=(
+                "SELECT 1 FROM tool_call WHERE tenant_id = %s AND session_id = %s "
+                "AND tool_call_id = %s AND status = 'success' LIMIT 1"
+            ),
+            record_id_form=RecordIdForm.TOOL_CALL,
+            slots=(LookupSlot.TENANT, LookupSlot.SESSION, LookupSlot.RECORD),
         ),
-        "artifact": (
-            "SELECT 1 FROM artifact WHERE tenant_id = %s AND session_id = %s "
-            "AND id = %s LIMIT 1"
+        "artifact": AuthoritativeRecordLookup(
+            sql=(
+                "SELECT 1 FROM artifact WHERE tenant_id = %s AND session_id = %s "
+                "AND id = %s LIMIT 1"
+            ),
+            record_id_form=RecordIdForm.ARTIFACT,
+            slots=(LookupSlot.TENANT, LookupSlot.SESSION, LookupSlot.RECORD),
         ),
-        "hot_note": (
-            "SELECT 1 FROM mcp_memory.hot_note_current "
-            "WHERE tenant_id = %s AND session_id = %s LIMIT 1"
+        "hot_note": AuthoritativeRecordLookup(
+            sql=(
+                "SELECT 1 FROM mcp_memory.hot_note_current "
+                "WHERE tenant_id = %s AND session_id = %s LIMIT 1"
+            ),
+            record_id_form=RecordIdForm.TASK,
+            slots=(LookupSlot.TENANT, LookupSlot.SESSION),
         ),
-        "team_board": "SELECT 1 FROM session WHERE tenant_id = %s AND id = %s LIMIT 1",
-        "memory_index": (
-            "SELECT 1 FROM mcp_memory.memory_index_revision "
-            "WHERE tenant_id = %s AND session_id = %s LIMIT 1"
+        "team_board": AuthoritativeRecordLookup(
+            sql="SELECT 1 FROM session WHERE tenant_id = %s AND id = %s LIMIT 1",
+            record_id_form=RecordIdForm.TASK,
+            slots=(LookupSlot.TENANT, LookupSlot.SESSION),
         ),
-        "activity_timeline": "SELECT 1 FROM session WHERE tenant_id = %s AND id = %s LIMIT 1",
-        "review_record": (
-            "SELECT 1 FROM tool_call WHERE tenant_id = %s AND session_id = %s "
-            "AND review_result IS NOT NULL LIMIT 1"
+        "memory_index": AuthoritativeRecordLookup(
+            sql=(
+                "SELECT 1 FROM mcp_memory.memory_index_revision "
+                "WHERE tenant_id = %s AND session_id = %s LIMIT 1"
+            ),
+            record_id_form=RecordIdForm.TASK,
+            slots=(LookupSlot.TENANT, LookupSlot.SESSION),
         ),
-        "validation_report": (
-            "SELECT 1 FROM artifact WHERE tenant_id = %s AND session_id = %s "
-            "UNION ALL "
-            "SELECT 1 FROM tool_call WHERE tenant_id = %s AND session_id = %s "
-            "AND status = 'success' AND output ? 'validation' LIMIT 1"
+        "activity_timeline": AuthoritativeRecordLookup(
+            sql="SELECT 1 FROM session WHERE tenant_id = %s AND id = %s LIMIT 1",
+            record_id_form=RecordIdForm.TASK,
+            slots=(LookupSlot.TENANT, LookupSlot.SESSION),
+        ),
+        "review_record": AuthoritativeRecordLookup(
+            sql=(
+                "SELECT 1 FROM tool_call WHERE tenant_id = %s AND session_id = %s "
+                "AND review_result IS NOT NULL LIMIT 1"
+            ),
+            record_id_form=RecordIdForm.TASK,
+            slots=(LookupSlot.TENANT, LookupSlot.SESSION),
+        ),
+        "validation_report": AuthoritativeRecordLookup(
+            sql=(
+                "SELECT 1 FROM artifact WHERE tenant_id = %s AND session_id = %s "
+                "UNION ALL "
+                "SELECT 1 FROM tool_call WHERE tenant_id = %s AND session_id = %s "
+                "AND status = 'success' AND output ? 'validation' LIMIT 1"
+            ),
+            record_id_form=RecordIdForm.TASK,
+            slots=(
+                LookupSlot.TENANT,
+                LookupSlot.SESSION,
+                LookupSlot.TENANT,
+                LookupSlot.SESSION,
+            ),
         ),
     }
 
@@ -66,39 +120,41 @@ class PostgresAuthoritativeRecordQuery:
     async def exists(self, reference: DataReference, context: PresentationContext) -> bool:
         if not reference.is_valid:
             return False
-        query = self._QUERIES.get(reference.kind)
-        if query is None:
+        lookup = self._LOOKUPS.get(reference.kind)
+        if lookup is None:
             return False
         try:
             tenant_id = UUID(context.tenant_id)
             session_id = UUID(context.session_id)
         except (AttributeError, TypeError, ValueError):
             return False
-        parameters = self._parameters(reference, tenant_id, session_id)
+        parameters = self._parameters(lookup, reference.record_id, tenant_id, session_id)
         if parameters is None:
             return False
         async with self._pool.connection() as connection:
-            cursor = await connection.execute(query, parameters)
+            cursor = await connection.execute(lookup.sql, parameters)
             row = await cursor.fetchone()
         return row is not None
 
     def _parameters(
-        self, reference: DataReference, tenant_id: UUID, session_id: UUID
+        self,
+        lookup: AuthoritativeRecordLookup,
+        record_id: str,
+        tenant_id: UUID,
+        session_id: UUID,
     ) -> tuple[Any, ...] | None:
-        if reference.kind == "query_record":
-            return (tenant_id, session_id, reference.record_id)
-        if reference.kind == "artifact":
+        if lookup.record_id_form is RecordIdForm.TOOL_CALL:
+            record_value: Any = record_id
+        else:
             try:
-                artifact_id = UUID(reference.record_id)
+                record_value = UUID(record_id)
             except ValueError:
                 return None
-            return (tenant_id, session_id, artifact_id)
-        try:
-            referenced_task = UUID(reference.record_id)
-        except ValueError:
+        if lookup.record_id_form is RecordIdForm.TASK and record_value != session_id:
             return None
-        if referenced_task != session_id:
-            return None
-        if reference.kind == "validation_report":
-            return (tenant_id, session_id, tenant_id, session_id)
-        return (tenant_id, session_id)
+        values: dict[LookupSlot, Any] = {
+            LookupSlot.TENANT: tenant_id,
+            LookupSlot.SESSION: session_id,
+            LookupSlot.RECORD: record_value,
+        }
+        return tuple(values[slot] for slot in lookup.slots)

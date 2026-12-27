@@ -4,7 +4,6 @@ from datetime import UTC, datetime
 from typing import Any
 
 from sextans.contracts import (
-    INTERFACE_TOOL_NAME,
     ActorKind,
     InterruptAction,
     InterruptResolvedData,
@@ -15,9 +14,10 @@ from sextans.contracts import (
 )
 
 from runtime.app.execution.emitter import SessionEventEmitter
+from runtime.app.execution.interface_review import InterfacePresentationReview
 from runtime.app.execution.ports import TrajectoryRecorder
 from runtime.app.gate.model import GateReviewItem, PendingGate
-from runtime.app.presentation import PresentationContext, PresentationGate
+from runtime.app.presentation import PresentationContext
 from runtime.app.review.model import ReviewContext, ReviewRequest
 from runtime.app.review.policy import ReviewPolicy
 from runtime.app.skills.activation import SkillActivationCommands
@@ -76,13 +76,13 @@ class ReviewCoordinator:
         catalog: ToolCatalog,
         skill_tools: SkillActivationCommands,
         journal: ReviewJournal,
-        presentation: PresentationGate | None = None,
+        interface_review: InterfacePresentationReview,
     ) -> None:
         self._policy = policy
         self._catalog = catalog
         self._skill_tools = skill_tools
         self._journal = journal
-        self._presentation = presentation or PresentationGate.default()
+        self._interface_review = interface_review
 
     def _review_context(self, state: dict[str, Any], now: datetime) -> ReviewContext:
         recent = tuple(datetime.fromisoformat(stamp) for stamp in state.get("tool_call_times", []))
@@ -105,6 +105,17 @@ class ReviewCoordinator:
                 if ActorKind.is_teammate(state.get("actor_kind"))
                 else None
             ),
+        )
+
+    def _presentation_context(
+        self, state: dict[str, Any], context: ReviewContext
+    ) -> PresentationContext:
+        return PresentationContext(
+            tenant_id=context.tenant_id,
+            user_id=context.user_id,
+            session_id=context.session_id,
+            actor_kind=context.actor_kind,
+            actor_id=str(state.get("actor_id", "main")),
         )
 
     async def auto_review(self, state: dict[str, Any]) -> dict[str, Any]:
@@ -140,16 +151,9 @@ class ReviewCoordinator:
             mcp_server = self._catalog.mcp_server_for(request.tool_name)
             presentation: dict[str, Any] | None = None
             presentation_audit: dict[str, Any] | None = None
-            if request.tool_name == INTERFACE_TOOL_NAME:
-                _descriptor, presentation_outcome = await self._presentation.review(
-                    request.args,
-                    PresentationContext(
-                        tenant_id=context.tenant_id,
-                        user_id=context.user_id,
-                        session_id=context.session_id,
-                        actor_kind=context.actor_kind,
-                        actor_id=str(state.get("actor_id", "main")),
-                    ),
+            if self._interface_review.applies_to(request.tool_name):
+                presentation_outcome = await self._interface_review.decide(
+                    request, self._presentation_context(state, context)
                 )
                 presentation = presentation_outcome.as_dict()
                 presentation_audit = presentation_outcome.audit_dict()
@@ -190,7 +194,7 @@ class ReviewCoordinator:
             outcome = await self._policy.review(
                 request,
                 context,
-                use_classifier=request.tool_name != INTERFACE_TOOL_NAME,
+                use_classifier=not self._interface_review.applies_to(request.tool_name),
             )
             decision_payload: dict[str, Any] = {
                 "tool_call_id": request.tool_call_id,
@@ -273,7 +277,9 @@ class ReviewCoordinator:
         for decision in decisions:
             if decision["decision"] != ReviewDecision.ESCALATE.value:
                 continue
-            await self._apply_gate_response(decision, action, args_override, edits or {}, context)
+            await self._apply_gate_response(
+                state, decision, action, args_override, edits or {}, context
+            )
         resolved = [
             ReviewDecisionData(
                 tenant_id=str(state.get("tenant_id", "")),
@@ -300,6 +306,7 @@ class ReviewCoordinator:
 
     async def _apply_gate_response(
         self,
+        state: dict[str, Any],
         decision: dict[str, Any],
         action: str | None,
         args_override: dict[str, Any] | None,
@@ -311,7 +318,9 @@ class ReviewCoordinator:
             decision["reason"] = "用户已确认"
             decision["rule"] = "human_confirm"
             decision["code"] = None
-            await self._apply_presentation_check(decision, context, recheck_args=False)
+            await self._interface_review.recheck_after_gate(
+                decision, self._presentation_context(state, context), recheck_args=False
+            )
             return
         if action == InterruptAction.REJECT.value:
             decision["decision"] = ReviewDecision.DENY.value
@@ -352,38 +361,11 @@ class ReviewCoordinator:
                 decision["reason"] = "用户已编辑参数并确认"
                 decision["rule"] = "human_edit"
                 decision["code"] = None
-                await self._apply_presentation_check(decision, context, recheck_args=True)
+                await self._interface_review.recheck_after_gate(
+                    decision, self._presentation_context(state, context), recheck_args=True
+                )
             return
         decision["decision"] = ReviewDecision.DENY.value
         decision["reason"] = "无法识别的确认响应"
         decision["rule"] = "human_gate"
         decision["code"] = "INVALID_RESPONSE"
-
-    async def _apply_presentation_check(
-        self, decision: dict[str, Any], context: ReviewContext, *, recheck_args: bool
-    ) -> bool:
-        """Re-runs deterministic presentation rules after a human gate confirms or edits."""
-        if decision["tool_name"] != INTERFACE_TOOL_NAME:
-            return True
-        _descriptor, denial = await self._presentation.recheck(
-            decision["args"],
-            PresentationContext(
-                tenant_id=context.tenant_id,
-                user_id=context.user_id,
-                session_id=context.session_id,
-                actor_kind=context.actor_kind,
-            ),
-        )
-        if denial is not None:
-            decision["decision"] = ReviewDecision.DENY.value
-            decision["reason"] = denial.reason
-            decision["rule"] = denial.rule
-            decision["code"] = denial.code
-            decision["presentation"] = denial.as_dict()
-            decision["presentation_audit"] = denial.audit_dict()
-            return False
-        if recheck_args or decision.get("presentation") is None:
-            allowed = self._presentation.deterministic_allow()
-            decision["presentation"] = allowed.as_dict()
-            decision["presentation_audit"] = allowed.audit_dict()
-        return True
