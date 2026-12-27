@@ -171,7 +171,8 @@ export type SSEEventType =
   | "operation.started"
   | "operation.waiting"
   | "operation.completed"
-  | "team.board.updated";
+  | "team.board.updated"
+  | "interface.generated";
 
 export interface SSEEvent {
   schema_version: string;
@@ -181,6 +182,34 @@ export interface SSEEvent {
   data: Record<string, unknown>;
   created_at: string;
   cursor?: string;
+}
+
+export interface InterfaceDescriptor {
+  schema_version: string;
+  kind: string;
+  library: string;
+  library_version: string;
+  program: string;
+}
+
+export type PresentationDecision = "allow" | "downgrade" | "deny";
+
+export interface PresentationRecord {
+  decision: PresentationDecision;
+  reason: string;
+  rule: string;
+  code?: string | null;
+}
+
+export interface InterfaceGeneratedData {
+  tenant_id: string;
+  interface_id: string;
+  tool_call_id: string;
+  descriptor: InterfaceDescriptor;
+  decision: PresentationDecision;
+  reason: string;
+  rule: string;
+  code?: string | null;
 }
 
 export type ReviewDecision = "allow" | "escalate" | "deny";

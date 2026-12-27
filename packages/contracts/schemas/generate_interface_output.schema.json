@@ -1,0 +1,123 @@
+{
+  "$defs": {
+    "InterfaceDescriptor": {
+      "additionalProperties": false,
+      "description": "One generated interface program wrapped in a versioned envelope.",
+      "properties": {
+        "kind": {
+          "default": "openui_lang",
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Kind",
+          "type": "string"
+        },
+        "library": {
+          "default": "@openuidev/intelligent-ui-library",
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Library",
+          "type": "string"
+        },
+        "library_version": {
+          "default": "0.0.7",
+          "maxLength": 32,
+          "minLength": 1,
+          "title": "Library Version",
+          "type": "string"
+        },
+        "program": {
+          "maxLength": 12000,
+          "minLength": 1,
+          "title": "Program",
+          "type": "string"
+        },
+        "schema_version": {
+          "default": "sextans.interface.v1",
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Schema Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "program"
+      ],
+      "title": "InterfaceDescriptor",
+      "type": "object"
+    },
+    "PresentationDecision": {
+      "enum": [
+        "allow",
+        "downgrade",
+        "deny"
+      ],
+      "title": "PresentationDecision",
+      "type": "string"
+    },
+    "PresentationRecord": {
+      "additionalProperties": false,
+      "description": "One presentation decision written to audit records and event payloads.",
+      "properties": {
+        "code": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Code"
+        },
+        "decision": {
+          "$ref": "#/$defs/PresentationDecision",
+          "default": "allow"
+        },
+        "reason": {
+          "default": "",
+          "title": "Reason",
+          "type": "string"
+        },
+        "rule": {
+          "default": "",
+          "title": "Rule",
+          "type": "string"
+        }
+      },
+      "title": "PresentationRecord",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Successful tool result; the review gate attaches the presentation record.",
+  "properties": {
+    "descriptor": {
+      "$ref": "#/$defs/InterfaceDescriptor"
+    },
+    "interface_id": {
+      "title": "Interface Id",
+      "type": "string"
+    },
+    "ok": {
+      "default": true,
+      "title": "Ok",
+      "type": "boolean"
+    },
+    "presentation": {
+      "$ref": "#/$defs/PresentationRecord"
+    },
+    "schema_version": {
+      "default": "1",
+      "title": "Schema Version",
+      "type": "string"
+    }
+  },
+  "required": [
+    "interface_id",
+    "descriptor",
+    "presentation"
+  ],
+  "title": "GenerateInterfaceOutput",
+  "type": "object"
+}
