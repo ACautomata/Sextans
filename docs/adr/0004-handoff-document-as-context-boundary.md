@@ -21,3 +21,11 @@ Sessions form a tree (maximum depth 3, one session per stage) that forks when a 
 ## Supersession for new research tasks
 
 ADR-0008 replaces stage sessions and forward-only handoffs with one research-task conversation and a main assistant coordinating asynchronous teammates. Existing stage sessions, lineage and confirmed handoff documents remain immutable and read-only under the rules above; no new handoffs are created. ADR-0009 supplies the event and memory infrastructure for the unified conversation.
+
+## Draft context policy
+
+Issue #91 (ADR-0014): the historical stage handoff draft uses a dedicated
+`HANDOFF_DRAFT_MAX_TOKENS` input budget, keeps the earliest and newest turns and
+condenses omitted middle turns into a labelled excerpt digest, and reports
+included/summarized/dropped/truncated message counts through the API and preview.
+The confirmation, immutability and read-only upstream rules below are unchanged.
