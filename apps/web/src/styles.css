@@ -221,3 +221,20 @@ textarea {
   background: var(--blue-deep);
 }
 
+
+.generated-interface {
+  margin: 12px 0;
+  padding: 12px 14px;
+  border: 1px solid var(--rule);
+  border-radius: 0;
+  background: var(--card);
+}
+
+.generated-interface-fallback {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.generated-interface-fallback p {
+  margin: 0;
+}

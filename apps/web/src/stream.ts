@@ -3,6 +3,7 @@ import type {
   ArtifactType,
   HotNote,
   ContentBlock,
+  InterfaceGeneratedData,
   InterruptAction,
   InterruptRequestedData,
   InterruptResolvedData,
@@ -22,6 +23,7 @@ import type {
 } from "@sextans/api-client";
 import { actorLabel, displayTitle, limitMessage } from "./domain";
 import { mcpServerForTool } from "./toolNames";
+import type { GeneratedInterfaceRecord } from "./generative-ui/types";
 
 export interface ReviewRecord {
   toolCallId: string;
@@ -119,6 +121,7 @@ export interface StreamState {
   hotNote: HotNote | null;
   memoryIndexes: MemoryIndexRevision[];
   declarations: MemorySuggestion[];
+  interfaces: GeneratedInterfaceRecord[];
   waitingOperationIds: string[];
   processedOperationIds?: string[];
   collaboration: StreamCollaborationState;
@@ -138,6 +141,7 @@ export const emptyStreamState: StreamState = {
   hotNote: null,
   memoryIndexes: [],
   declarations: [],
+  interfaces: [],
   waitingOperationIds: [],
   collaboration: {
     activities: [],
@@ -669,6 +673,31 @@ function teamBoardActivity(state: StreamState, event: SSEEvent): StreamState {
   );
 }
 
+function applyInterfaceGenerated(state: StreamState, data: InterfaceGeneratedData): StreamState {
+  if (!data || typeof data.interface_id !== "string" || !data.interface_id) return state;
+  const descriptor = data.descriptor;
+  if (!descriptor || typeof descriptor !== "object" || typeof descriptor.program !== "string") {
+    return state;
+  }
+  const decision =
+    data.decision === "downgrade" || data.decision === "deny" ? data.decision : "allow";
+  const record: GeneratedInterfaceRecord = {
+    interfaceId: data.interface_id,
+    toolCallId: typeof data.tool_call_id === "string" ? data.tool_call_id : "",
+    descriptor,
+    decision,
+    reason: typeof data.reason === "string" ? data.reason : "",
+    rule: typeof data.rule === "string" ? data.rule : undefined,
+    code: typeof data.code === "string" ? data.code : null,
+  };
+  const index = state.interfaces.findIndex((item) => item.interfaceId === record.interfaceId);
+  const interfaces =
+    index === -1
+      ? [...state.interfaces, record]
+      : state.interfaces.map((item, i) => (i === index ? record : item));
+  return { ...state, interfaces };
+}
+
 function endTeammateReply(state: StreamState, actorId: string, runId: string | null): StreamState {
   const active = state.collaboration.teammateRunIds[actorId];
   if (active && runId && runId !== active) return state;
@@ -1053,6 +1082,8 @@ function applyStreamEventInner(state: StreamState, event: SSEEvent, coveredByHis
       return applySkillEvent(state, event.type, event.data);
     case "team.board.updated":
       return teamBoardActivity(state, event);
+    case "interface.generated":
+      return applyInterfaceGenerated(state, event.data as unknown as InterfaceGeneratedData);
     case "error": {
       const message = limitMessage(event.data.code) ?? (asText(event.data.message) || "回复生成失败，请重试");
       const runId = asText(event.data.run_id) || null;

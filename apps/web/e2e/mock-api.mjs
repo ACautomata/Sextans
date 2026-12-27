@@ -531,6 +531,53 @@ async function runDenyScript(sessionId, runId) {
   emit(sessionId, "run.completed", { run_id: runId, status: "completed" });
 }
 
+async function runInterfaceScript(sessionId, runId, mode) {
+  emit(sessionId, "session.status", { tenant_id: "t1", run_id: runId, status: "running" });
+  const toolCallId = `call-${runId}`;
+  const program = mode === "degraded"
+    ? 'root = Col([widget])\nwidget = UnknownWidget("降级测试")'
+    : 'root = Col([title, table])\ntitle = Title("候选分子")\ntable = Table(["名称", "SMILES"], [["候选 A", "CCO"], ["候选 B", "CCN"]])';
+  const descriptor = {
+    schema_version: "sextans.interface.v1",
+    kind: "openui_lang",
+    library: "@openuidev/intelligent-ui-library",
+    library_version: "0.0.7",
+    program,
+  };
+  const presentation = {
+    decision: "allow",
+    reason: "界面描述符合受控组件与确定性要求",
+    rule: "presentation_rules",
+    code: null,
+  };
+  const base = {
+    tenant_id: "t1", tool_call_id: toolCallId, tool_name: "generate_interface",
+    mcp_server: "runtime", input: { descriptor },
+  };
+  const output = { ok: true, interface_id: toolCallId, schema_version: "1", descriptor, presentation };
+  emit(sessionId, "review.decided", { ...base, decision: "allow", reason: presentation.reason,
+    rule: presentation.rule, review_mode: "auto", presentation });
+  emit(sessionId, "tool_call.started", { ...base, review_result: "allow" });
+  emit(sessionId, "tool_call.completed", { ...base, status: "success", output,
+    error: null, duration_ms: 6, review_result: "allow" });
+  const records = rawArchiveRecords.get(sessionId) || [];
+  const sequence = records.length + 1;
+  records.push(rawRecord(`raw-${toolCallId}`, sessionId, sequence, "tool.result", {
+    tool_call_id: toolCallId, tool_name: "generate_interface", status: "success", output,
+  }));
+  rawArchiveRecords.set(sessionId, records);
+  rawArchiveStatuses.set(sessionId, {
+    record_count: records.length, archive: "complete", prompt_trimmed: false, raw_missing: false,
+    last_sequence: sequence, anomaly_count: 0, pending_count: 0, limited_count: 0,
+    object_incomplete: false, historical_limited: false,
+  });
+  emit(sessionId, "interface.generated", { tenant_id: "t1", interface_id: toolCallId,
+    tool_call_id: toolCallId, descriptor, ...presentation });
+  const text = mode === "degraded" ? "已生成界面，但内容不符合受控要求，已降级为文字说明。"
+    : "已通过受控组件生成候选分子界面。";
+  await runSimpleReplyScript(sessionId, runId, text);
+}
+
 async function runSimpleReplyScript(sessionId, runId, text) {
   emit(sessionId, "session.status", { tenant_id: "t1", run_id: runId, status: "running" });
   await delay(40);
@@ -1166,6 +1213,10 @@ const server = http.createServer(async (req, res) => {
         text.includes("篡改") ? "tampered" : null;
       if (validationMode) {
         void runValidationScript(sessionId, runId, validationMode);
+      } else if (text.includes("降级界面")) {
+        void runInterfaceScript(sessionId, runId, "degraded");
+      } else if (text.includes("生成界面")) {
+        void runInterfaceScript(sessionId, runId, "valid");
       } else if (text.includes("团队确认")) {
         void runTeamGateScript(sessionId, runId);
       } else if (text.includes("团队取消")) {
