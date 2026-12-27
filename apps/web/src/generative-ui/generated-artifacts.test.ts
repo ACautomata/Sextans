@@ -95,5 +95,8 @@ describe("generated OpenUI artifacts", () => {
     expect(spec.free_view.data_ref_max_id_chars).toBe(200);
     expect(fresh.promptText).toContain("dataRef");
     expect(fresh.promptText).toContain("HtmlView(");
+    expect(fresh.promptText).toContain("artifact:");
+    expect(fresh.promptText).toContain("候选配方");
+    expect(fresh.promptText).toContain("实验方案");
   });
 });

@@ -716,6 +716,210 @@ async function runFreeViewScript(sessionId, runId, mode) {
   await runSimpleReplyScript(sessionId, runId, text);
 }
 
+function displayValidationReport(artifactId) {
+  return {
+    validation_id: `validation-${artifactId}`,
+    artifact_id: artifactId,
+    domain: "molecule_candidates",
+    status: "passed",
+    passed: true,
+    scope: { domain: "候选分子", covered: ["homo.rank"], limitations: ["仅通过当前编码规则"] },
+    violations: [],
+    warnings: [],
+    indeterminate: [],
+  };
+}
+
+function displayArtifactHtml() {
+  return (
+    '<div id="artifact-view">等待</div><script>' +
+    'var d=window.__SEXTANS_DATA__;' +
+    'var r=d&&d.records&&d.records[0]?d.records[0].data:null;' +
+    'var el=document.getElementById("artifact-view");' +
+    'if(r){var p=r.payload||{};' +
+    'var names=p.candidates?p.candidates.map(function(c){return c.name||c.molecule_id}).join(","):' +
+    '(p.steps?p.steps.map(function(s){return s.title}).join(","):r.summary);' +
+    'el.textContent="产物已展示:"+r.id+"|"+r.title+"|"+names;}' +
+    'else{el.textContent="无数据";}' +
+    '</script>'
+  );
+}
+
+function artifactRecord(sessionId, id, type, title, summary, payload, options = {}) {
+  const report = options.report ?? null;
+  const artifact = {
+    id,
+    tenant_id: "t1",
+    session_id: sessionId,
+    artifact_type: type,
+    title,
+    summary,
+    payload,
+    object_key: null,
+    status: "pending_review",
+    created_at: now(),
+    updated_at: null,
+    refs: options.refs ?? [id],
+    revision: 1,
+    supersedes_artifact_id: null,
+    validation_state: options.validation_state ?? "unverified",
+  };
+  if (report) artifact.validation_report = report;
+  return artifact;
+}
+
+function emitArtifactCreatedEvent(sessionId, artifact) {
+  const list = artifacts.get(sessionId) || [];
+  if (!list.some((item) => item.id === artifact.id)) list.push(artifact);
+  artifacts.set(sessionId, list);
+  emit(sessionId, "artifact.created", {
+    schema_version: "1.0",
+    tenant_id: "t1",
+    artifact_id: artifact.id,
+    artifact_type: artifact.artifact_type,
+    title: artifact.title,
+    summary: artifact.summary,
+    payload: artifact.payload,
+    refs: artifact.refs,
+    revision: artifact.revision,
+    supersedes_artifact_id: null,
+    tool_call_id: `call-${artifact.id}`,
+    validation_state: artifact.validation_state,
+    validation: artifact.validation_report ?? null,
+  });
+}
+
+function emitArchivedInterface(sessionId, toolCallId, descriptor, presentation) {
+  const base = {
+    tenant_id: "t1", tool_call_id: toolCallId, tool_name: "generate_interface",
+    mcp_server: "runtime", input: { descriptor },
+  };
+  const output = { ok: true, interface_id: toolCallId, schema_version: "1", descriptor, presentation };
+  emit(sessionId, "review.decided", { ...base, decision: "allow", reason: presentation.reason,
+    rule: presentation.rule, review_mode: "auto", presentation });
+  emit(sessionId, "tool_call.started", { ...base, review_result: "allow" });
+  emit(sessionId, "tool_call.completed", { ...base, status: "success", output,
+    error: null, duration_ms: 6, review_result: "allow" });
+  const records = rawArchiveRecords.get(sessionId) || [];
+  const sequence = records.length + 1;
+  records.push(rawRecord(`raw-${toolCallId}`, sessionId, sequence, "tool.result", {
+    tool_call_id: toolCallId, tool_name: "generate_interface", status: "success", output,
+  }));
+  rawArchiveRecords.set(sessionId, records);
+  rawArchiveStatuses.set(sessionId, {
+    record_count: records.length, archive: "complete", prompt_trimmed: false, raw_missing: false,
+    last_sequence: sequence, anomaly_count: 0, pending_count: 0, limited_count: 0,
+    object_incomplete: false, historical_limited: false,
+  });
+  emit(sessionId, "interface.generated", {
+    tenant_id: "t1", interface_id: toolCallId, tool_call_id: toolCallId,
+    descriptor, ...presentation,
+  });
+}
+
+function artifactDisplayDescriptor(ref, title = "产物视图") {
+  const program =
+    `root = Col([view])\nview = HtmlView(${JSON.stringify(displayArtifactHtml())}, ` +
+    `${JSON.stringify(ref)}, 280, ${JSON.stringify(title)})`;
+  return {
+    schema_version: "sextans.interface.v1",
+    kind: "openui_lang",
+    library: "@openuidev/intelligent-ui-library",
+    library_version: "0.0.7",
+    program,
+  };
+}
+
+async function runArtifactDisplayScript(sessionId, runId, mode) {
+  emit(sessionId, "session.status", { tenant_id: "t1", run_id: runId, status: "running" });
+  const allowPresentation = {
+    decision: "allow",
+    reason: "界面描述符合受控组件与确定性要求",
+    rule: "presentation_rules",
+    code: null,
+  };
+  const report = displayValidationReport("art-display-1");
+  const molecule = artifactRecord(
+    sessionId,
+    "art-display-1",
+    "molecule_candidates",
+    mode === "degraded" ? "候选分子（降级展示）" : "候选分子（展示）",
+    "已按 HOMO 能级排序",
+    {
+      candidates: [
+        {
+          molecule_id: "M-001",
+          name: "1,3-丙烷磺酸内酯",
+          smiles: "O=S1(=O)CCCO1",
+          rank: 1,
+          properties: { homo_ev: -6.8 },
+          rationale: "成膜性能好",
+        },
+        {
+          molecule_id: "M-002",
+          name: "碳酸亚乙烯酯",
+          smiles: "C1COC(=O)O1",
+          rank: 2,
+          properties: { homo_ev: -7.3 },
+          rationale: "常用成膜添加剂",
+        },
+      ],
+    },
+    { refs: ["art-display-1", "literature-1"], validation_state: "verified", report },
+  );
+
+  if (mode === "degraded") {
+    emitArtifactCreatedEvent(sessionId, molecule);
+    emitArchivedInterface(sessionId, `call-${runId}`, artifactDisplayDescriptor("artifact:art-display-1"), {
+      decision: "downgrade",
+      reason: "本轮数据不适合完整渲染，已降级为文字说明",
+      rule: "presentation_classifier",
+      code: null,
+    });
+    await runSimpleReplyScript(sessionId, runId, "已按原有固定卡片展示候选分子。");
+    return;
+  }
+
+  emitArtifactCreatedEvent(sessionId, molecule);
+  emitArchivedInterface(sessionId, `call-${runId}`, artifactDisplayDescriptor("artifact:art-display-1"), allowPresentation);
+
+  if (mode === "multi") {
+    const plan = artifactRecord(
+      sessionId,
+      "art-display-2",
+      "experiment_plan",
+      "实验方案（展示）",
+      "包含 2 个步骤",
+      {
+        template_name: "电解液评估模板",
+        template_version: 2,
+        objective: "验证低阻配方循环稳定性",
+        sections: [{ title: "背景", content: "高镍正极匹配需求" }],
+        steps: [
+          { order: 1, title: "配制电解液", description: "按配比称量并溶解", duration_min: 30 },
+          { order: 2, title: "循环测试", description: "0.5C 充放电 50 圈", duration_min: 120 },
+        ],
+        bill_of_materials: [
+          { name: "LiPF6", role: "锂盐", ratio: 0.12, amount: 12, unit: "g", note: "干燥保存" },
+        ],
+        evidence_refs: ["literature-1"],
+      },
+      { refs: ["art-display-2", "literature-1"], validation_state: "unverified" },
+    );
+    emitArtifactCreatedEvent(sessionId, plan);
+    emitArchivedInterface(
+      sessionId,
+      `call-${runId}-plan`,
+      artifactDisplayDescriptor("artifact:art-display-2"),
+      allowPresentation,
+    );
+    await runSimpleReplyScript(sessionId, runId, "已分别按权威产物数据展示两个产物界面。");
+    return;
+  }
+
+  await runSimpleReplyScript(sessionId, runId, "已按权威产物数据展示候选分子界面。");
+}
+
 async function runSimpleReplyScript(sessionId, runId, text) {
   emit(sessionId, "session.status", { tenant_id: "t1", run_id: runId, status: "running" });
   await delay(40);
@@ -1351,6 +1555,12 @@ const server = http.createServer(async (req, res) => {
         text.includes("篡改") ? "tampered" : null;
       if (validationMode) {
         void runValidationScript(sessionId, runId, validationMode);
+      } else if (text.includes("产物展示降级")) {
+        void runArtifactDisplayScript(sessionId, runId, "degraded");
+      } else if (text.includes("产物展示多产物")) {
+        void runArtifactDisplayScript(sessionId, runId, "multi");
+      } else if (text.includes("产物展示")) {
+        void runArtifactDisplayScript(sessionId, runId, "valid");
       } else if (text.includes("降级界面")) {
         void runInterfaceScript(sessionId, runId, "degraded");
       } else if (text.includes("生成界面")) {

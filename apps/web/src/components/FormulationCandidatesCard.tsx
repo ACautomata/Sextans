@@ -7,7 +7,9 @@ import {
   ruleCategoryLabel,
   ruleSeverityLabel,
 } from "../domain";
+import type { ArtifactGeneratedDisplay } from "../generative-ui/artifact-binding";
 import { ArtifactCardShell } from "./ArtifactCardShell";
+import { ArtifactDisplayBody } from "./ArtifactDisplayBody";
 import { ArtifactRevision } from "./ArtifactRevision";
 import { ArtifactValidationReport } from "./ArtifactValidationReport";
 import { useArtifactEdit, type ArtifactDecideHandler } from "./useArtifactEdit";
@@ -125,11 +127,13 @@ export function FormulationCandidatesCard({
   onDecide,
   busy = false,
   readOnly = false,
+  generated = null,
 }: {
   artifact: Artifact;
   onDecide?: ArtifactDecideHandler;
   busy?: boolean;
   readOnly?: boolean;
+  generated?: ArtifactGeneratedDisplay | null;
 }) {
   const candidates = candidatesOf(artifact);
   const { editing, saving, editError, beginEditing, cancelEditing, submitEdit } =
@@ -209,6 +213,132 @@ export function FormulationCandidatesCard({
     );
   }
 
+  const nativeBody = (editing: boolean) => (
+    <>
+      {artifact.summary && <p className="artifact-summary">{artifact.summary}</p>}
+      {candidates.length === 0 ? <p className="ctx-empty">暂无候选配方</p> : null}
+      {candidates.map((candidate, index) => {
+        const components = componentsOf(candidate);
+        const params = paramsOf(candidate);
+        const report = candidate.validation_report;
+        const findings = Array.isArray(report?.findings) ? report.findings : [];
+        return (
+          <section className="formulation-candidate" key={index}>
+            {editing ? (
+              <input
+                aria-label="候选配方名称"
+                className="inline-input formulation-name-input"
+                value={drafts[index]?.name ?? ""}
+                onChange={(event) => updateName(index, event.target.value)}
+              />
+            ) : (
+              <h3 className="formulation-name">{candidate.name ?? "候选配方"}</h3>
+            )}
+            <h4 className="section-label">配方组成</h4>
+            {components.length === 0 ? (
+              <p className="ctx-empty">暂无配方组分</p>
+            ) : (
+              <table className="result-table formulation-table">
+                <thead>
+                  <tr>
+                    <th>组分</th>
+                    <th>角色</th>
+                    <th>配比</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {components.map((component, componentIndex) => (
+                    <tr key={`${component.name ?? "component"}-${componentIndex}`}>
+                      <td>{component.name ?? "—"}</td>
+                      <td>{formulationRoleLabel(component.role ?? "")}</td>
+                      <td>
+                        {editing ? (
+                          <input
+                            aria-label="配比"
+                            type="number"
+                            step="0.01"
+                            min="0"
+                            max="1"
+                            className="inline-input ratio-input"
+                            value={drafts[index]?.ratios[componentIndex] ?? ""}
+                            onChange={(event) =>
+                              updateRatio(index, componentIndex, event.target.value)
+                            }
+                          />
+                        ) : (
+                          formatRatio(component.ratio ?? 0)
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+            <h4 className="section-label">工艺参数</h4>
+            {params.length === 0 ? (
+              <p className="ctx-empty">暂无工艺参数</p>
+            ) : (
+              <ul className="process-params">
+                {params.map((param, paramIndex) => (
+                  <li className="param-item" key={param.key}>
+                    <span className="param-label">{processParamLabel(param.key)}</span>
+                    {editing ? (
+                      <input
+                        aria-label={`工艺参数 ${processParamLabel(param.key)}`}
+                        className="inline-input"
+                        value={drafts[index]?.params[paramIndex]?.value ?? ""}
+                        onChange={(event) =>
+                          updateParam(index, paramIndex, event.target.value)
+                        }
+                      />
+                    ) : (
+                      <span className="param-value">
+                        {formatParamValue(candidate.process_params?.[param.key])}
+                      </span>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+            <h4 className="section-label">规则校验报告</h4>
+            <p
+              className={`report-summary ${
+                report?.passed === false ? "failed" : "passed"
+              }`}
+            >
+              {reportSummary(report)}
+            </p>
+            {findings.length > 0 && (
+              <ul className="finding-list">
+                {findings.map((finding, findingIndex) => (
+                  <li
+                    key={`${finding.rule_key ?? "rule"}-${findingIndex}`}
+                    className={`finding ${finding.passed ? "passed" : "failed"} severity-${
+                      finding.severity ?? "error"
+                    }`}
+                  >
+                    <span className="finding-category">
+                      {ruleCategoryLabel(finding.category ?? "")}
+                    </span>
+                    <span className="finding-severity">
+                      {ruleSeverityLabel(finding.severity ?? "")}
+                    </span>
+                    <span className="finding-description">
+                      {finding.description ?? finding.rule_key ?? "规则"}
+                    </span>
+                    <span className="finding-status">{findingStatus(finding)}</span>
+                    <span className="finding-message">{finding.message ?? ""}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+        );
+      })}
+
+    </>
+  );
+
   return (
     <ArtifactCardShell
       kind={artifact.artifact_type}
@@ -228,126 +358,7 @@ export function FormulationCandidatesCard({
       onSaveEdit={saveEdit}
       onCancelEdit={cancelEditing}
     >
-          {artifact.summary && <p className="artifact-summary">{artifact.summary}</p>}
-          {candidates.length === 0 ? <p className="ctx-empty">暂无候选配方</p> : null}
-          {candidates.map((candidate, index) => {
-            const components = componentsOf(candidate);
-            const params = paramsOf(candidate);
-            const report = candidate.validation_report;
-            const findings = Array.isArray(report?.findings) ? report.findings : [];
-            return (
-              <section className="formulation-candidate" key={index}>
-                {editing ? (
-                  <input
-                    aria-label="候选配方名称"
-                    className="inline-input formulation-name-input"
-                    value={drafts[index]?.name ?? ""}
-                    onChange={(event) => updateName(index, event.target.value)}
-                  />
-                ) : (
-                  <h3 className="formulation-name">{candidate.name ?? "候选配方"}</h3>
-                )}
-                <h4 className="section-label">配方组成</h4>
-                {components.length === 0 ? (
-                  <p className="ctx-empty">暂无配方组分</p>
-                ) : (
-                  <table className="result-table formulation-table">
-                    <thead>
-                      <tr>
-                        <th>组分</th>
-                        <th>角色</th>
-                        <th>配比</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {components.map((component, componentIndex) => (
-                        <tr key={`${component.name ?? "component"}-${componentIndex}`}>
-                          <td>{component.name ?? "—"}</td>
-                          <td>{formulationRoleLabel(component.role ?? "")}</td>
-                          <td>
-                            {editing ? (
-                              <input
-                                aria-label="配比"
-                                type="number"
-                                step="0.01"
-                                min="0"
-                                max="1"
-                                className="inline-input ratio-input"
-                                value={drafts[index]?.ratios[componentIndex] ?? ""}
-                                onChange={(event) =>
-                                  updateRatio(index, componentIndex, event.target.value)
-                                }
-                              />
-                            ) : (
-                              formatRatio(component.ratio ?? 0)
-                            )}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                )}
-                <h4 className="section-label">工艺参数</h4>
-                {params.length === 0 ? (
-                  <p className="ctx-empty">暂无工艺参数</p>
-                ) : (
-                  <ul className="process-params">
-                    {params.map((param, paramIndex) => (
-                      <li className="param-item" key={param.key}>
-                        <span className="param-label">{processParamLabel(param.key)}</span>
-                        {editing ? (
-                          <input
-                            aria-label={`工艺参数 ${processParamLabel(param.key)}`}
-                            className="inline-input"
-                            value={drafts[index]?.params[paramIndex]?.value ?? ""}
-                            onChange={(event) =>
-                              updateParam(index, paramIndex, event.target.value)
-                            }
-                          />
-                        ) : (
-                          <span className="param-value">
-                            {formatParamValue(candidate.process_params?.[param.key])}
-                          </span>
-                        )}
-                      </li>
-                    ))}
-                  </ul>
-                )}
-                <h4 className="section-label">规则校验报告</h4>
-                <p
-                  className={`report-summary ${
-                    report?.passed === false ? "failed" : "passed"
-                  }`}
-                >
-                  {reportSummary(report)}
-                </p>
-                {findings.length > 0 && (
-                  <ul className="finding-list">
-                    {findings.map((finding, findingIndex) => (
-                      <li
-                        key={`${finding.rule_key ?? "rule"}-${findingIndex}`}
-                        className={`finding ${finding.passed ? "passed" : "failed"} severity-${
-                          finding.severity ?? "error"
-                        }`}
-                      >
-                        <span className="finding-category">
-                          {ruleCategoryLabel(finding.category ?? "")}
-                        </span>
-                        <span className="finding-severity">
-                          {ruleSeverityLabel(finding.severity ?? "")}
-                        </span>
-                        <span className="finding-description">
-                          {finding.description ?? finding.rule_key ?? "规则"}
-                        </span>
-                        <span className="finding-status">{findingStatus(finding)}</span>
-                        <span className="finding-message">{finding.message ?? ""}</span>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </section>
-            );
-          })}
+      <ArtifactDisplayBody display={generated} editing={editing} renderNative={nativeBody} />
     </ArtifactCardShell>
   );
 }

@@ -730,6 +730,8 @@ class TestInterfaceScopeAndWiring:
         assert "generate_interface" in prompt
         assert "界面描述" in prompt
         assert "Table(" in prompt
+        assert "artifact:" in prompt
+        assert "产物" in prompt
         teammate_prompt = AgentPromptBuilder(SkillRegistry.default()).build(
             {
                 "stage": None,
