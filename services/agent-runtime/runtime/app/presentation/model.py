@@ -1,9 +1,24 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any, Protocol
 
 from sextans.contracts import InterfaceDescriptor, PresentationDecision
+
+PRESENTATION_CLASSIFIER_MARKER = "PRESENTATION_CLASSIFIER_V1"
+
+
+@dataclass(frozen=True)
+class TermMatcher:
+    """Case-insensitive whole-word matching for one visible-language term."""
+
+    term: str
+
+    def matches(self, text: str) -> bool:
+        body = r"\s+".join(re.escape(part) for part in self.term.split())
+        pattern = rf"(?<![A-Za-z0-9_]){body}(?![A-Za-z0-9_])"
+        return re.search(pattern, text, re.IGNORECASE) is not None
 
 
 @dataclass(frozen=True)
@@ -19,11 +34,12 @@ class PresentationContext:
 
 @dataclass(frozen=True)
 class PresentationViolation:
-    """One deterministic presentation rule violation in business language."""
+    """One deterministic presentation rule outcome in business language."""
 
     rule: str
     code: str
     message: str
+    decision: PresentationDecision = PresentationDecision.DENY
 
 
 @dataclass(frozen=True)
@@ -34,18 +50,65 @@ class PresentationOutcome:
     reason: str
     rule: str = "presentation_rules"
     code: str | None = None
+    source: str = ""
+    classifier: str | None = None
 
     @property
     def denied(self) -> bool:
         return self.decision is PresentationDecision.DENY
 
     def as_dict(self) -> dict[str, Any]:
+        """The contract-facing record: business reason plus internal rule metadata."""
+
         return {
             "decision": self.decision.value,
             "reason": self.reason,
             "rule": self.rule,
             "code": self.code,
         }
+
+    def audit_dict(self) -> dict[str, Any]:
+        """The raw-archive audit view including where the decision came from."""
+
+        return {
+            **self.as_dict(),
+            "source": self.source,
+            "classifier": self.classifier,
+        }
+
+
+@dataclass(frozen=True)
+class DataReference:
+    """One reference to an authoritative record of the current research task."""
+
+    kind: str
+    record_id: str
+
+    @property
+    def is_valid(self) -> bool:
+        return bool(self.kind.strip() and self.record_id.strip())
+
+    @property
+    def canonical(self) -> str:
+        return f"{self.kind.strip()}:{self.record_id.strip()}"
+
+
+class DataReferenceExtractor(Protocol):
+    """Extracts authoritative-data references from one interface descriptor.
+
+    The free-view syntax for ``dataRef`` arrives with its own ticket; this port
+    lets that adapter plug into the presentation gate without changing its rules.
+    """
+
+    def extract(self, descriptor: InterfaceDescriptor) -> tuple[DataReference, ...]: ...
+
+
+class AuthoritativeRecordQuery(Protocol):
+    """Async existence lookup scoped to the current research task and caller."""
+
+    async def exists(
+        self, reference: DataReference, context: PresentationContext
+    ) -> bool: ...
 
 
 class PresentationRule(Protocol):

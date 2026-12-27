@@ -29,6 +29,7 @@ class ModelPurpose(StrEnum):
 
     AGENT_MAIN = "agent_main"
     AUTO_REVIEW = "auto_review"
+    PRESENTATION_REVIEW = "presentation_review"
     KNOWLEDGE_SEARCH = "knowledge_search"
     EMBEDDING = "embedding"
 
@@ -36,6 +37,7 @@ class ModelPurpose(StrEnum):
 CHAT_PURPOSES: tuple[ModelPurpose, ...] = (
     ModelPurpose.AGENT_MAIN,
     ModelPurpose.AUTO_REVIEW,
+    ModelPurpose.PRESENTATION_REVIEW,
     ModelPurpose.KNOWLEDGE_SEARCH,
 )
 

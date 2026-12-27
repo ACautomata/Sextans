@@ -10,6 +10,8 @@ from sextans.contracts import (
     INTERFACE_KIND,
     INTERFACE_LIBRARY,
     INTERFACE_LIBRARY_VERSION,
+    INTERFACE_PROGRAM_DOWNGRADE_CHARS,
+    INTERFACE_PROGRAM_MAX_CHARS,
     INTERFACE_SCHEMA_VERSION,
 )
 
@@ -38,6 +40,7 @@ class InterfaceSpec:
     free_view_csp: str
     free_view_policy_name: str
     program_max_chars: int
+    program_downgrade_chars: int
     spec_sha256: str
     prompt_sha256: str
     prompt_version: str
@@ -95,6 +98,7 @@ class InterfaceLibrary:
             free_view_csp=str(free_view["csp"]),
             free_view_policy_name=str(free_view["policy_name"]),
             program_max_chars=int(metadata["interface"]["program_max_chars"]),
+            program_downgrade_chars=int(metadata["interface"]["program_downgrade_chars"]),
             spec_sha256=str(metadata["spec_sha256"]),
             prompt_sha256=str(metadata["prompt_sha256"]),
             prompt_version=str(metadata["prompt_version"]),
@@ -115,6 +119,12 @@ class InterfaceLibrary:
             raise RuntimeError("interface whitelist envelope version does not match the contract")
         if interface.get("kind") != INTERFACE_KIND:
             raise RuntimeError("interface whitelist kind does not match the contract")
+        if interface.get("program_max_chars") != INTERFACE_PROGRAM_MAX_CHARS:
+            raise RuntimeError("interface whitelist program limit does not match the contract")
+        if interface.get("program_downgrade_chars") != INTERFACE_PROGRAM_DOWNGRADE_CHARS:
+            raise RuntimeError(
+                "interface whitelist downgrade limit does not match the contract"
+            )
         self._verify_free_view(metadata)
         digest = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
         if digest != metadata.get("prompt_sha256"):

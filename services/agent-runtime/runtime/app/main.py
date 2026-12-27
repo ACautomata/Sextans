@@ -30,7 +30,7 @@ from sextans.contracts import (
     TeammateCancelRequest,
     TeammateRunRequest,
 )
-from sextans.llm.provider import LLMProvider, ModelPurpose
+from sextans.llm.provider import LLMProvider, ModelPurpose, ProviderKind
 
 from runtime.app.archive.capacity import ArchiveCapacityPolicy
 from runtime.app.archive.postgres import PostgresArchiveRecorder
@@ -64,7 +64,15 @@ from runtime.app.operation_events import (
 )
 from runtime.app.operations.repository import OperationStore
 from runtime.app.postgres_operations import PostgresOperationStore
-from runtime.app.presentation import GenerateInterfaceTool
+from runtime.app.presentation import (
+    GenerateInterfaceTool,
+    PresentationClassifier,
+    PresentationGate,
+)
+from runtime.app.presentation.classifier import (
+    LlmPresentationClassifier,
+    ScriptedPresentationClassifier,
+)
 from runtime.app.review.classifier import LlmReviewClassifier, ScriptedReviewClassifier
 from runtime.app.review.policy import ReviewPolicy
 from runtime.app.review.rules import DeterministicReviewRules
@@ -231,6 +239,17 @@ class RuntimeApplication:
     @_teammate_runs.setter
     def _teammate_runs(self, value: RunRegistry) -> None:
         self._run_registries.teammate_runs = value
+
+    def _build_presentation_classifier(self) -> PresentationClassifier | None:
+        if not self._settings.presentation_classifier_enabled:
+            return None
+        turns = DemoScript.turns_for(self._settings.fake_llm_script)
+        if turns is not None or self._settings.llm.provider is ProviderKind.SCRIPTED:
+            return ScriptedPresentationClassifier()
+        provider = self._ensure_llm_provider()
+        return LlmPresentationClassifier(
+            LangChainChatModel(provider.chat_model(ModelPurpose.PRESENTATION_REVIEW))
+        )
 
     def _build_llm_and_classifier(self) -> tuple[Any, Any]:
         turns = DemoScript.turns_for(self._settings.fake_llm_script)
@@ -555,6 +574,10 @@ class RuntimeApplication:
                 max_tokens=self._settings.context_max_tokens,
                 tool_output_max_chars=self._settings.tool_output_max_chars,
             )
+            presentation = PresentationGate(
+                classifier=self._build_presentation_classifier(),
+                classifier_timeout_seconds=self._settings.presentation_classifier_timeout_seconds,
+            )
             execution = ExecutionStack(
                 llm=llm,
                 tools=tools,
@@ -566,6 +589,7 @@ class RuntimeApplication:
                 declarations=declarations,
                 archive=archive,
                 context_budget=context_budget,
+                presentation=presentation,
             )
             graph = ReActGraph(llm, checkpointer=checkpointer, execution=execution).compile()
         except Exception:

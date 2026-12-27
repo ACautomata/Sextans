@@ -22,6 +22,8 @@ export const LANG_CORE_VERSION = "1.4.2";
 export const INTERFACE_SCHEMA_VERSION = "sextans.interface.v1";
 export const INTERFACE_KIND = "openui_lang";
 export const PROGRAM_MAX_CHARS = 12000;
+/** Programs longer than this soft limit are downgraded to plain text by the presentation gate. */
+export const PROGRAM_DOWNGRADE_CHARS = 8000;
 export const OPENUI_SPEC_SCHEMA_VERSION = "sextans.openui-spec.v1";
 export const OPENUI_WHITELIST_SCHEMA_VERSION = "sextans.openui-whitelist.v1";
 

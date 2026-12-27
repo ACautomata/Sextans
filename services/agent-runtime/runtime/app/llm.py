@@ -29,6 +29,7 @@ from sextans.llm.provider import (
 from sextans.llm.provider.provider import ProviderObservationError
 
 from runtime.app.metrics import RuntimeMetrics
+from runtime.app.presentation.model import PRESENTATION_CLASSIFIER_MARKER
 from runtime.app.review.model import REVIEW_CLASSIFIER_MARKER
 
 
@@ -54,6 +55,12 @@ class ScriptedChatModel(BaseChatModel):
             for message in messages
         ):
             return '{"decision": "allow", "reason": "常规查询，符合当前任务范围"}'
+        if any(
+            isinstance(message, SystemMessage)
+            and PRESENTATION_CLASSIFIER_MARKER in str(message.content)
+            for message in messages
+        ):
+            return '{"decision": "allow", "reason": "界面展示符合当前任务范围"}'
         last_human = next((m for m in reversed(messages) if isinstance(m, HumanMessage)), None)
         user_text = last_human.text if last_human is not None else ""
         return DEFAULT_SCRIPTED_REPLY_TEMPLATE.format(user_text=user_text)

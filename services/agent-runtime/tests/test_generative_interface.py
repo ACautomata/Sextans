@@ -30,6 +30,7 @@ from sextans.contracts import (
     INTERFACE_KIND,
     INTERFACE_LIBRARY,
     INTERFACE_LIBRARY_VERSION,
+    INTERFACE_PROGRAM_DOWNGRADE_CHARS,
     INTERFACE_PROGRAM_MAX_CHARS,
     INTERFACE_SCHEMA_VERSION,
     INTERFACE_TOOL_NAME,
@@ -332,6 +333,8 @@ class TestDeterministicPresentationRules:
         assert review["tool_name"] == INTERFACE_TOOL_NAME
         assert review["rule"] == rule
         assert review["reason"]
+        assert "@" not in review["reason"]
+        assert "root =" not in review["reason"]
         assert events.of_type(SSEEventType.TOOL_CALL_STARTED) == []
         assert events.of_type(SSEEventType.TOOL_CALL_COMPLETED) == []
         assert events.of_type(SSEEventType.INTERFACE_GENERATED) == []
@@ -387,6 +390,31 @@ class TestDeterministicPresentationRules:
         )
         payload = json.loads(tool_message.content)
         assert payload["error"]["details"]["review_code"] == code
+
+    async def test_program_over_downgrade_limit_within_max_is_downgraded(self) -> None:
+        harness = PresentationGraphHarness()
+        padding = "甲" * INTERFACE_PROGRAM_DOWNGRADE_CHARS
+        program = 'root = Col([Text("' + padding + '")])'
+        assert INTERFACE_PROGRAM_DOWNGRADE_CHARS < len(program) <= INTERFACE_PROGRAM_MAX_CHARS
+        descriptor = interface_descriptor(program)
+        model = harness.model_for({"descriptor": descriptor})
+        classifier = RecordingClassifier(
+            PresentationOutcome(decision=PresentationDecision.ALLOW, reason="放行")
+        )
+        _graph, events, orchestrator, _archive = harness.build(model, classifier=classifier)
+        request = harness.make_request()
+
+        await orchestrator.run(request, "run-1")
+
+        assert classifier.calls == []
+        generated = events.of_type(SSEEventType.INTERFACE_GENERATED)[0]
+        assert generated["decision"] == "downgrade"
+        assert generated["rule"] == "interface_size"
+        assert generated["code"] == "INTERFACE_LONG_PROGRAM"
+        assert generated["reason"]
+        completed = events.of_type(SSEEventType.TOOL_CALL_COMPLETED)[0]
+        assert completed["status"] == "success"
+        assert completed["output"]["presentation"]["decision"] == "downgrade"
 
 
 class TestFreeViewPolicy:
@@ -513,6 +541,156 @@ class TestPresentationClassifier:
         assert review["rule"] == "interface_terminology"
 
 
+    async def test_deny_returns_structured_presentation_reason_and_audits_it(
+        self,
+    ) -> None:
+        harness = PresentationGraphHarness()
+        classifier = RecordingClassifier(
+            PresentationOutcome(
+                decision=PresentationDecision.DENY,
+                reason="该展示超出允许范围",
+                rule="presentation_classifier",
+                code="PRESENTATION_DENIED",
+                source="classifier",
+                classifier="test-presentation-model",
+            )
+        )
+        descriptor = interface_descriptor()
+        model = harness.model_for({"descriptor": descriptor})
+        graph, events, orchestrator, archive = harness.build(model, classifier=classifier)
+        request = harness.make_request()
+
+        await orchestrator.run(request, "run-1")
+
+        snapshot = await graph.aget_state(
+            {"configurable": {"thread_id": str(request.session_id)}}
+        )
+        tool_message = next(
+            message for message in snapshot.values["messages"] if message.type == "tool"
+        )
+        payload = json.loads(tool_message.content)
+        assert payload["ok"] is False
+        assert payload["decision"] == "deny"
+        assert payload["reason"] == "该展示超出允许范围"
+        assert payload["error"]["details"]["rule"] == "presentation_classifier"
+        assert payload["error"]["details"]["review_code"] == "PRESENTATION_DENIED"
+        assert payload["presentation"]["decision"] == "deny"
+        assert payload["presentation"]["reason"] == "该展示超出允许范围"
+
+        records = await archive.list_records(request.session_id)
+        review_record = next(
+            record
+            for record in records
+            if record.kind == "review.decided"
+            and record.payload.get("tool_call_id") == "call-iface"
+        )
+        assert review_record.payload["decision"] == "deny"
+        audit = review_record.payload["presentation"]
+        assert audit["decision"] == "deny"
+        assert audit["reason"] == "该展示超出允许范围"
+        assert audit["rule"] == "presentation_classifier"
+        assert audit["code"] == "PRESENTATION_DENIED"
+        assert audit["source"] == "classifier"
+        assert audit["classifier"] == "test-presentation-model"
+        denied_result = next(
+            record
+            for record in records
+            if record.kind == "tool.result"
+            and record.payload.get("tool_call_id") == "call-iface"
+            and record.payload.get("status") == "denied"
+        )
+        assert denied_result.payload["decision"]["presentation"]["decision"] == "deny"
+        assert denied_result.payload["decision"]["presentation_audit"]["source"] == "classifier"
+
+    async def test_review_archive_records_deterministic_rule_hit_as_rules_source(self) -> None:
+        harness = PresentationGraphHarness()
+        descriptor = interface_descriptor('root = Col([Text("本 Agent 的说明")])')
+        model = harness.model_for({"descriptor": descriptor})
+        _graph, _events, orchestrator, archive = harness.build(model)
+        request = harness.make_request()
+
+        await orchestrator.run(request, "run-1")
+
+        records = await archive.list_records(request.session_id)
+        review_record = next(
+            record
+            for record in records
+            if record.kind == "review.decided"
+            and record.payload.get("tool_call_id") == "call-iface"
+        )
+        audit = review_record.payload["presentation"]
+        assert audit["decision"] == "deny"
+        assert audit["rule"] == "interface_terminology"
+        assert audit["code"] == "INTERFACE_BANNED_TERM"
+        assert audit["source"] == "rules"
+        assert audit["classifier"] is None
+        assert audit["reason"]
+
+
+    async def test_classifier_downgrade_audits_source_and_reason_in_review_record(self) -> None:
+        harness = PresentationGraphHarness()
+        classifier = RecordingClassifier(
+            PresentationOutcome(
+                decision=PresentationDecision.DOWNGRADE,
+                reason="本轮数据不适合完整渲染，已降级为文字说明",
+                rule="presentation_classifier",
+                source="classifier",
+                classifier="presentation-model-x",
+            )
+        )
+        descriptor = interface_descriptor()
+        model = harness.model_for({"descriptor": descriptor})
+        _graph, events, orchestrator, archive = harness.build(model, classifier=classifier)
+        request = harness.make_request()
+
+        await orchestrator.run(request, "run-1")
+
+        records = await archive.list_records(request.session_id)
+        review_record = next(
+            record
+            for record in records
+            if record.kind == "review.decided"
+            and record.payload.get("tool_call_id") == "call-iface"
+        )
+        audit = review_record.payload["presentation"]
+        assert audit["decision"] == "downgrade"
+        assert audit["reason"] == "本轮数据不适合完整渲染，已降级为文字说明"
+        assert audit["rule"] == "presentation_classifier"
+        assert audit["source"] == "classifier"
+        assert audit["classifier"] == "presentation-model-x"
+        intent = next(
+            record
+            for record in records
+            if record.kind == "tool.call"
+            and record.payload.get("tool_call_id") == "call-iface"
+        )
+        assert intent.payload["review"]["presentation_audit"]["source"] == "classifier"
+        assert intent.payload["review"]["presentation"]["decision"] == "downgrade"
+        generated = events.of_type(SSEEventType.INTERFACE_GENERATED)[0]
+        assert generated["decision"] == "downgrade"
+
+    async def test_deterministic_allow_audits_rules_source(self) -> None:
+        harness = PresentationGraphHarness()
+        descriptor = interface_descriptor()
+        model = harness.model_for({"descriptor": descriptor})
+        _graph, _events, orchestrator, archive = harness.build(model)
+        request = harness.make_request()
+
+        await orchestrator.run(request, "run-1")
+
+        records = await archive.list_records(request.session_id)
+        review_record = next(
+            record
+            for record in records
+            if record.kind == "review.decided"
+            and record.payload.get("tool_call_id") == "call-iface"
+        )
+        audit = review_record.payload["presentation"]
+        assert audit["decision"] == "allow"
+        assert audit["source"] == "rules"
+        assert audit["classifier"] is None
+        assert audit["reason"] == "界面描述符合受控组件与确定性要求"
+
 class TestInterfaceScopeAndWiring:
     async def test_teammate_cannot_call_generate_interface(self) -> None:
         harness = PresentationGraphHarness()
@@ -572,6 +750,7 @@ class TestInterfaceScopeAndWiring:
         assert library.interface_schema_version == INTERFACE_SCHEMA_VERSION
         assert library.interface_kind == INTERFACE_KIND
         assert library.program_max_chars == INTERFACE_PROGRAM_MAX_CHARS
+        assert library.program_downgrade_chars == INTERFACE_PROGRAM_DOWNGRADE_CHARS
         assert "Table" in library.components
         assert "HtmlView" in library.components
         assert library.free_view_component == "HtmlView"

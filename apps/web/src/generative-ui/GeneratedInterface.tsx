@@ -5,11 +5,46 @@ import { continueAskingFromAction } from "./free-view/action";
 import { FreeViewContext, type FreeViewBridge } from "./free-view/context";
 import { emptyFreeViewDataResolver, type FreeViewDataResolver } from "./free-view/data";
 import { FREE_VIEW_CONTINUE_MAX_CHARS } from "./free-view/policy";
-import { generativeLibrary } from "./library";
+import { BANNED_TERMS, generativeLibrary } from "./library";
 import type { GeneratedInterfaceRecord } from "./types";
 import { validateInterface } from "./validate";
 
 export const GENERATED_INTERFACE_FALLBACK_TEXT = "此界面暂不可用，已降级为文字说明。";
+
+const INTERNAL_REASON_TERMS = [
+  "classifier",
+  "分类器",
+  "presentation_classifier",
+  "presentation_rules",
+  "classifier_unavailable",
+  "classifier_timeout",
+  "classifier_unparseable",
+  "openui",
+  "dataref",
+  "htmlview",
+];
+
+function escapedTermPattern(term: string): RegExp {
+  const body = term
+    .split(/\s+/)
+    .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+    .join("\\s+");
+  return new RegExp(`(?<![A-Za-z0-9_])${body}(?![A-Za-z0-9_])`, "i");
+}
+
+/** Keeps downgrade copy in business language: no banned or internal wording. */
+export function businessReason(reason: string): string {
+  const cleaned = reason.replace(/\s+/g, " ").trim();
+  if (!cleaned) return GENERATED_INTERFACE_FALLBACK_TEXT;
+  if (BANNED_TERMS.some((term) => escapedTermPattern(term).test(cleaned))) {
+    return GENERATED_INTERFACE_FALLBACK_TEXT;
+  }
+  const lowered = cleaned.toLowerCase();
+  if (INTERNAL_REASON_TERMS.some((term) => lowered.includes(term))) {
+    return GENERATED_INTERFACE_FALLBACK_TEXT;
+  }
+  return cleaned;
+}
 
 class GeneratedInterfaceBoundary extends Component<
   { fallback: ReactNode; children: ReactNode },
@@ -79,9 +114,11 @@ export function GeneratedInterface({
   }, [onContinueAsking, proposal]);
 
   if (record.decision === "deny") return null;
+  const fallbackText =
+    record.decision === "downgrade" ? businessReason(record.reason) : GENERATED_INTERFACE_FALLBACK_TEXT;
   const fallback = (
     <div className="generated-interface-fallback" data-generated-interface="fallback">
-      <p>{record.decision === "downgrade" && record.reason ? record.reason : GENERATED_INTERFACE_FALLBACK_TEXT}</p>
+      <p>{fallbackText}</p>
     </div>
   );
   if (record.decision !== "allow" || !validation.ok || renderFailed) {

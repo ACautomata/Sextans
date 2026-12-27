@@ -8,7 +8,8 @@
   "interface": {
     "schema_version": "sextans.interface.v1",
     "kind": "openui_lang",
-    "program_max_chars": 12000
+    "program_max_chars": 12000,
+    "program_downgrade_chars": 8000
   },
   "root": "Col",
   "components": [

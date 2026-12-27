@@ -42,7 +42,11 @@ describe("generated OpenUI artifacts", () => {
       allowed_actions: string[];
       removed_components: string[];
       non_deterministic_functions: string[];
-      interface: { schema_version: string; program_max_chars: number };
+      interface: {
+        schema_version: string;
+        program_max_chars: number;
+        program_downgrade_chars: number;
+      };
       free_view: {
         component: string;
         min_height: number;
@@ -58,6 +62,7 @@ describe("generated OpenUI artifacts", () => {
     expect(spec.lang_core_version).toBe("1.4.2");
     expect(spec.interface.schema_version).toBe("sextans.interface.v1");
     expect(spec.interface.program_max_chars).toBe(12000);
+    expect(spec.interface.program_downgrade_chars).toBe(8000);
     expect(spec.components).toContain("HtmlView");
     expect(spec.removed_components).toEqual([]);
     expect(spec.functions).not.toContain("Random");
