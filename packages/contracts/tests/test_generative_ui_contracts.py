@@ -8,6 +8,7 @@ from sextans.contracts import (
     INTERFACE_KIND,
     INTERFACE_LIBRARY,
     INTERFACE_LIBRARY_VERSION,
+    INTERFACE_PROGRAM_DOWNGRADE_CHARS,
     INTERFACE_PROGRAM_MAX_CHARS,
     INTERFACE_SCHEMA_VERSION,
     InterfaceDescriptor,
@@ -61,6 +62,9 @@ class TestInterfaceDescriptor:
         assert len(descriptor(program="x" * INTERFACE_PROGRAM_MAX_CHARS).program) == (
             INTERFACE_PROGRAM_MAX_CHARS
         )
+
+    def test_program_downgrade_limit_is_below_the_hard_limit(self) -> None:
+        assert 0 < INTERFACE_PROGRAM_DOWNGRADE_CHARS < INTERFACE_PROGRAM_MAX_CHARS
 
 
 class TestGenerateInterfaceToolContracts:

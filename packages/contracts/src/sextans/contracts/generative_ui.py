@@ -18,6 +18,9 @@ INTERFACE_KIND = "openui_lang"
 INTERFACE_LIBRARY = "@openuidev/intelligent-ui-library"
 INTERFACE_LIBRARY_VERSION = "0.0.7"
 INTERFACE_PROGRAM_MAX_CHARS = 12000
+# Programs longer than this soft limit still pass deterministic rules but the
+# presentation gate downgrades them to plain text to keep rendering reliable.
+INTERFACE_PROGRAM_DOWNGRADE_CHARS = 8000
 INTERFACE_TOOL_NAME = "generate_interface"
 
 
