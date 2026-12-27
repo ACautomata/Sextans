@@ -8,7 +8,26 @@ Upgrades only make backward-compatible database changes (add column / dual write
 switch reads, drop later), so rolling back to the previous image package does not
 require down migrations.
 
-## [Unreleased]
+## [0.3.2] - 2026-12-28
+
+### Added
+
+- 交接初始化失败后的重试归属与恢复：`Session.last_run_id` 归属校验（迁移 `0028_session_last_run_id`），拒绝重试时发出终态 idle 状态事件，避免会话卡在 `initializing`（#83）。
+- 上下文窗口与输入预算拆分、输出预留与保守 token 估算（#88）；交接草稿预算、保留早期结论与 `context_report`（#91）。
+- 工具结果在 checkpoint 中完整保存并按上限在构造 prompt 时截断（#105）；MCP 调用整调用截止时间与重放安全重试分类（#107）。
+- 恢复快照保留与清理策略 `SNAPSHOT_RETENTION_*`、`.keep` 与 `prune_snapshots.py`（#103）。
+- 共享产物数值范围约束与结构化校验错误、不静默丢失的确认/导出错误提示（#100、#102）。
+- 管理员口令策略、Argon2id 与安全凭据输入文档（#104）；评测原生 tool calling 路径对照与 `artifact_accuracy` 适用性语义（#98、#99）。
+- 安装前 compose 子网/动态范围预检（`subnet_preflight.py`）与 `network_topology.py` 拓扑检测/网络重建（#89、#106）。
+
+### Fixed
+
+- 修复 handoff 首轮失败后无法重试、重复投递初始失败事件误降级已重试会话的问题（#83）。
+- 修复上下文裁剪遗留孤儿 tool-call 块、缺失工具调用 ID 回退不唯一、`tool_choice` 未透传与 runtime 等价分支冗余（#90、#92、#110）。
+- 修复恢复快照权限兼容、删除前校验与 PITR 演练问题（#87）。
+- 修复可信代理链信任边界与 `X-Forwarded-For` 处理（#96）；修正芳香吡咯型 `[nH]` TPSA 贡献值（#101）。
+- 修复离线升级/回滚未同步部署定义、compose 网络拓扑升级冲突与直接 `docker compose up` 静态地址冲突，补齐跨 schema 授权迁移与回滚兼容（#89）。
+- 固定 CI action 版本并补齐升级 CHANGELOG（#108）。
 
 ### Upgrade notes
 
