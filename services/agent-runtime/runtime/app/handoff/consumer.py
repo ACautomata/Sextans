@@ -110,8 +110,8 @@ class HandoffConsumer:
             )
         return self._client
 
-    async def _emit_initializing_failed(
-        self, event: HandoffConfirmedEvent, run_id: str
+    async def _emit_terminal_status(
+        self, event: HandoffConfirmedEvent, run_id: str, state: RunState
     ) -> None:
         await self._events.emit(
             UUID(event.to_session_id),
@@ -119,9 +119,14 @@ class HandoffConsumer:
             SessionStatusData(
                 tenant_id=event.tenant_id,
                 run_id=run_id,
-                status=RunState.INITIALIZING_FAILED,
+                status=state,
             ).model_dump(mode="json"),
         )
+
+    async def _emit_initializing_failed(
+        self, event: HandoffConfirmedEvent, run_id: str
+    ) -> None:
+        await self._emit_terminal_status(event, run_id, RunState.INITIALIZING_FAILED)
 
     async def handle_event(self, event_id: str, raw: str) -> bool:
         if event_id in self._processed:
@@ -138,6 +143,9 @@ class HandoffConsumer:
             return False
         if not initialized:
             logger.info("handoff event %s already initialized", event_id)
+            # A declined retry still ends its run with a terminal status so the
+            # control plane never leaves the session waiting in initializing.
+            await self._emit_terminal_status(event, run_id, RunState.IDLE)
         return initialized
 
     async def _ensure_group(self, client: Any) -> None:
