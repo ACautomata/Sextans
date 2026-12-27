@@ -11,6 +11,7 @@ from sextans.llm.provider import (
     ProviderResponseError,
     ProviderUnavailableError,
     ToolCall,
+    ToolChoice,
     ToolSpec,
 )
 from sextans.llm.provider.openai_compatible import ToolCallAccumulator, ToolCallFragment
@@ -290,6 +291,127 @@ class TestOpenaiCompatible:
         assert response.tool_calls == (SEARCH_TOOL_CALL,)
         body = openai_server.requests[-1].body
         assert body["tools"] == SEARCH_TOOL_PAYLOAD
+
+    @pytest.mark.parametrize(
+        ("raw_choice", "expected_payload"),
+        [
+            ("auto", "auto"),
+            ("none", "none"),
+            ("required", "required"),
+            (
+                "search_compounds",
+                {"type": "function", "function": {"name": "search_compounds"}},
+            ),
+        ],
+    )
+    async def test_openai_chat_provider_complete_sends_supported_tool_choice(
+        self,
+        openai_server: ScriptedOpenAIServer,
+        raw_choice,
+        expected_payload,
+    ) -> None:
+        provider = OpenAICompatibleChatProvider()
+        try:
+            await provider.complete(
+                [ChatMessage(role="user", content="找成膜添加剂")],
+                self.chat_endpoint(openai_server.base_url),
+                tools=SEARCH_TOOLS,
+                tool_choice=ToolChoice.from_value(raw_choice),
+            )
+        finally:
+            await provider.aclose()
+
+        body = openai_server.requests[-1].body
+        assert body["tools"] == SEARCH_TOOL_PAYLOAD
+        assert body["tool_choice"] == expected_payload
+
+    @pytest.mark.parametrize(
+        ("raw_choice", "expected_payload"),
+        [
+            ("auto", "auto"),
+            ("none", "none"),
+            ("required", "required"),
+            (
+                "search_compounds",
+                {"type": "function", "function": {"name": "search_compounds"}},
+            ),
+        ],
+    )
+    async def test_openai_chat_provider_stream_sends_supported_tool_choice(
+        self,
+        openai_server: ScriptedOpenAIServer,
+        raw_choice,
+        expected_payload,
+    ) -> None:
+        provider = OpenAICompatibleChatProvider()
+        try:
+            chunks = [
+                chunk
+                async for chunk in provider.stream(
+                    [ChatMessage(role="user", content="找成膜添加剂")],
+                    self.chat_endpoint(openai_server.base_url),
+                    tools=SEARCH_TOOLS,
+                    tool_choice=ToolChoice.from_value(raw_choice),
+                )
+            ]
+        finally:
+            await provider.aclose()
+
+        assert chunks
+        body = openai_server.requests[-1].body
+        assert body["tools"] == SEARCH_TOOL_PAYLOAD
+        assert body["tool_choice"] == expected_payload
+
+    async def test_openai_chat_provider_omits_tool_choice_when_unset(
+        self,
+        openai_server: ScriptedOpenAIServer,
+    ) -> None:
+        provider = OpenAICompatibleChatProvider()
+        try:
+            await provider.complete(
+                [ChatMessage(role="user", content="找成膜添加剂")],
+                self.chat_endpoint(openai_server.base_url),
+                tools=SEARCH_TOOLS,
+            )
+        finally:
+            await provider.aclose()
+
+        assert "tool_choice" not in openai_server.requests[-1].body
+
+    async def test_openai_chat_provider_rejects_unknown_named_tool_choice_before_request(
+        self,
+        openai_server: ScriptedOpenAIServer,
+    ) -> None:
+        provider = OpenAICompatibleChatProvider()
+        try:
+            with pytest.raises(ValueError, match="missing_tool"):
+                await provider.complete(
+                    [ChatMessage(role="user", content="找成膜添加剂")],
+                    self.chat_endpoint(openai_server.base_url),
+                    tools=SEARCH_TOOLS,
+                    tool_choice=ToolChoice.from_value("missing_tool"),
+                )
+        finally:
+            await provider.aclose()
+
+        assert openai_server.requests == []
+
+    async def test_openai_chat_provider_rejects_tool_choice_without_offered_tools(
+        self,
+        openai_server: ScriptedOpenAIServer,
+    ) -> None:
+        provider = OpenAICompatibleChatProvider()
+        try:
+            with pytest.raises(ValueError, match="tool_choice"):
+                await provider.complete(
+                    [ChatMessage(role="user", content="找成膜添加剂")],
+                    self.chat_endpoint(openai_server.base_url),
+                    tool_choice=ToolChoice.from_value("auto"),
+                )
+        finally:
+            await provider.aclose()
+
+        assert openai_server.requests == []
 
     async def test_openai_chat_provider_stream_merges_tool_call_deltas(self, 
         openai_server: ScriptedOpenAIServer,

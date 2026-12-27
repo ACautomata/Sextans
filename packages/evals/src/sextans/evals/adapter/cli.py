@@ -20,6 +20,7 @@ from sextans.evals.adapter.replay_tools import ReplayToolSet
 from sextans.evals.adapter.report_writer import ReportWriter
 from sextans.evals.application.dataset.loader import DatasetValidationError
 from sextans.evals.application.dataset.model import STAGES, EvalDataset
+from sextans.evals.application.protocol import ToolProtocol
 from sextans.evals.application.report.model import EvalReport
 from sextans.evals.application.runner.review_evaluator import ReviewPolicyEvaluator
 from sextans.evals.application.runner.runner import EvalRunner
@@ -73,6 +74,12 @@ class EvalCli:
             help="env=共享 LLMProvider（真实内网模型）；replay=回放假模型；scripted=脚本化假模型",
         )
         run.add_argument(
+            "--protocol",
+            choices=ToolProtocol.choices(),
+            default=ToolProtocol.LEGACY_JSON.value,
+            help="工具调用协议：legacy_json=历史文本 JSON 协议；native=生产原生 tool calling",
+        )
+        run.add_argument(
             "--tools",
             choices=TOOL_CHOICES,
             default="replay",
@@ -103,8 +110,9 @@ class EvalCli:
         store = JsonlDatasetStore(args.datasets_dir)
         datasets, review = store.load_all()
         selected = self._select_stages(datasets, args.stages)
+        protocol = ToolProtocol(args.protocol)
         factory = EvalModelFactory(datasets_dir=args.datasets_dir)
-        bundle = factory.build(args.provider)
+        bundle = factory.build(args.provider, protocol)
         try:
             tool_provider = await self._tool_provider(args.tools, args.replay_dir)
             runner = EvalRunner(bundle.main, bundle.review, tool_provider)
@@ -120,6 +128,7 @@ class EvalCli:
                 provider=bundle.provider_label,
                 model=bundle.model_label,
                 tool_mode=args.tools,
+                tool_protocol=protocol,
                 metadata={
                     "stages": list(selected),
                     "datasets_dir": str(args.datasets_dir),
@@ -150,11 +159,13 @@ class EvalCli:
 
     def _print_summary(self, report: EvalReport, json_path: Path, markdown_path: Path) -> None:
         print(
-            f"评测完成：provider={report.provider} model={report.model} tools={report.tool_mode}",
+            f"评测完成：provider={report.provider} model={report.model} "
+            f"tools={report.tool_mode} protocol={report.tool_protocol}",
             file=self._stdout,
         )
         for key, value in report.overall.items():
-            print(f"  {key}: {value * 100:.1f}%", file=self._stdout)
+            rendered = "—" if value is None else f"{value * 100:.1f}%"
+            print(f"  {key}: {rendered}", file=self._stdout)
         print(f"报告已写入：{json_path}", file=self._stdout)
         print(f"           {markdown_path}", file=self._stdout)
 

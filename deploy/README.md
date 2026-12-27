@@ -48,8 +48,46 @@ SESSION_COOKIE_SECURE=true
 CSRF_TRUSTED_ORIGINS=https://sextans.example.com
 ```
 
+### 支持的代理拓扑（客户端 IP 与登录限流）
+
+| 拓扑 | 入口路径 | 客户端 IP 解析 | 配置 |
+| --- | --- | --- | --- |
+| 仅内置 nginx（默认） | 客户端 → nginx → control-plane | nginx 在 `X-Forwarded-For` 后追加客户端地址，控制面从右向左取第一个不可信跳 | 默认即可：只信任内置 nginx 的静态地址 `<WEB_EDGE_IP>/32`（默认 `172.28.0.2/32`） |
+| 一层外部可信负载均衡 | 客户端 → 外部 L7 LB → nginx → control-plane | LB 必须写入或追加 `X-Forwarded-For`；nginx 用 `$proxy_add_x_forwarded_for` 追加 LB 地址；控制面逐跳跳过可信代理后取客户端 | 在 `TRUSTED_PROXY_CIDRS` 中同时列出 nginx 静态地址与 LB 的 CIDR，例如 `172.28.0.2/32,10.8.0.10/32` |
+
+解析规则：
+
+- nginx 以 `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;` 追加自己看到的对端地址（`X-Real-IP` 为 `$remote_addr`），不再把客户端自带的 `X-Forwarded-For` 当作可信来源。
+- compose 在固定子网的 `edge` 网络上为 nginx 指定静态地址 `WEB_EDGE_IP`（默认 `172.28.0.2`），控制面的默认信任值由它推导为 `/32`，避免 Docker 动态分配地址变化导致信任失效或被迫放宽整段网段。非 compose（独立进程）部署时控制面的 `TRUSTED_PROXY_CIDRS` 默认为空，即只使用 `REMOTE_ADDR`、不信任任何转发头；请显式填写实际 nginx 地址的 `/32` 或最小 CIDR。
+- 控制面只信任 `TRUSTED_PROXY_CIDRS` 中的代理：`REMOTE_ADDR` 不在其中时直接返回 `REMOTE_ADDR` 并忽略所有转发头（直接访问 `control-plane` 的 `127.0.0.1:8000` 或业务容器直连都走这条路径）。
+- `REMOTE_ADDR` 是可信代理时，控制面从右向左逐跳验证 `X-Forwarded-For`：只有仍在名单中的代理才继续向左，第一个不可信地址即客户端；左侧客户端伪造的跳不会被采纳；遇到无法解析的跳时失败闭合，停在最后一个可信代理。`X-Forwarded-For` 为空时才回退到 `X-Real-IP`。
+- 登录限流键与审计 IP 复用同一次解析结果（登录同时按客户端 IP 与用户名限流）。
+- IPv4-mapped IPv6（如 `::ffff:203.0.113.9`）先归一化为 IPv4（`203.0.113.9`），再判断可信代理、写入审计 IP 并生成限流键；因此与同地址的 IPv4 客户端共享限流窗口，`::ffff:172.28.0.2` 也与 `172.28.0.2` 等价。
+
+不在支持矩阵内：
+
+- 两层及以上 L7 代理/CDN 链（例如 CDN → WAF → LB → nginx）默认不承诺支持。只有每一层都按顺序追加 `X-Forwarded-For` 且全部显式列入 `TRUSTED_PROXY_CIDRS` 时才可能还原真实客户端，否则客户端地址会折叠为最近的未知中间跳。
+- 覆盖或清空 `X-Forwarded-For`、或只设置 `X-Real-IP` 的外部代理不保证还原客户端 IP（会退化为该代理地址）。
+- 不要将 `COMPOSE_SUBNET`（整个 compose 边缘网络）或业务容器网段写入 `TRUSTED_PROXY_CIDRS`。业务容器与 nginx 同在 `edge` 网络，而控制面默认只信任 nginx 的静态地址 `WEB_EDGE_IP/32`；因此普通业务容器即使能访问控制面，也不能伪造客户端 IP 来绕过登录限流或污染审计。
+
+配置示例：
+
+```dotenv
+# 默认（仅内置 nginx），等价于：
+COMPOSE_SUBNET=172.28.0.0/24
+WEB_EDGE_IP=172.28.0.2
+# TRUSTED_PROXY_CIDRS=172.28.0.2/32
+
+# 修改 compose 边缘子网以避免宿主机网段冲突：同步调整 nginx 静态地址。
+# TRUSTED_PROXY_CIDRS 留空时自动推导为 <WEB_EDGE_IP>/32。
+COMPOSE_SUBNET=10.50.0.0/24
+WEB_EDGE_IP=10.50.0.2
+
+# 内置 nginx 前再加一层可信 L7 负载均衡：
+TRUSTED_PROXY_CIDRS=172.28.0.2/32,10.8.0.10/32
+```
+
 - `SECURE_PROXY_SSL_HEADER` 格式为 `Header-Name:value`（默认关闭/留空）。仅当控制面只能经由受信反代访问时启用；`X-Forwarded-Proto: https` 会被识别为安全请求（`request.is_secure() == True`）。
-- 客户端 IP 只信任 `TRUSTED_PROXY_CIDRS`（逗号分隔 CIDR，默认留空=只看 `REMOTE_ADDR`）中的代理设置的 `X-Forwarded-For` / `X-Real-IP`；内置 nginx 会以 `$remote_addr` 覆盖 `X-Forwarded-For`，客户端自带的伪造值不会透传。compose 网络子网由 `COMPOSE_SUBNET` 配置（默认 `172.28.0.0/24`），控制面的 `TRUSTED_PROXY_CIDRS` 默认跟随该子网；若宿主机已有同网段网络，可设置 `COMPOSE_SUBNET=10.50.0.0/24`（必要时同时设置 `TRUSTED_PROXY_CIDRS`）避免冲突。
 - 对外提供 HTTPS 时同时开启 `SESSION_COOKIE_SECURE` 并把实际访问来源写入 `CSRF_TRUSTED_ORIGINS`。
 - 输入长度上限通过 `MAX_SESSION_TITLE_LENGTH`（默认 200）与 `MAX_MESSAGE_CONTENT_LENGTH`（默认 10000）配置，超限请求返回 `400 INVALID_INPUT` 错误信封。
 - 控制面启动时要求 `SESSION_RUN_LEASE_SECONDS > RUN_TIMEOUT_SECONDS > 0`。租约取正整数秒，默认 600 秒。整轮超时取有限正数秒，默认 300 秒。租约从领取运行开始计时，运行中的状态事件会刷新租约。请为启动调度和状态事件投递预留时间，例如将整轮超时调到 900 秒时可将租约设为 1200 秒，保留默认的 300 秒余量。
@@ -65,7 +103,9 @@ CSRF_TRUSTED_ORIGINS=https://sextans.example.com
   - `POSTGRES_USER` / `POSTGRES_PASSWORD`：数据库超级用户（也通过 `PGBACKREST_PG1_USER` 传给 pgBackRest，`restore.sh` 使用容器内环境探测就绪）。
   - 各业务角色：`CONTROL_PLANE_DB_USER` / `CONTROL_PLANE_DB_PASSWORD`、`AGENT_RUNTIME_DB_USER` / `AGENT_RUNTIME_DB_PASSWORD`、`MCP_COMPOUND_DB_USER` / `MCP_COMPOUND_DB_PASSWORD`、`MCP_KNOWLEDGE_DB_USER` / `MCP_KNOWLEDGE_DB_PASSWORD`、`MCP_FORMULATION_DB_USER` / `MCP_FORMULATION_DB_PASSWORD`、`MCP_TEMPLATES_DB_USER` / `MCP_TEMPLATES_DB_PASSWORD`、`MCP_MEMORY_DB_USER` / `MCP_MEMORY_DB_PASSWORD`，分别注入 `initdb/01-schemas.sql` 的角色创建与各服务的 `DATABASE_URL` / `POSTGRES_*` 环境变量。
   - 这些凭据只在 `pgdata` 卷**首次初始化**时由 `initdb` 写入数据库；对已有数据卷修改 `.env` 不会自动更新角色口令，需要重建卷或手动执行 `ALTER ROLE ... PASSWORD`。
-  - 若业务角色口令包含 `@`、`:`、`/` 等 URL 保留字符，请在 `DATABASE_URL` 中做 URL 编码（如 `@` 写作 `%40`）；`control-plane` 通过独立的 `POSTGRES_PASSWORD` 连接，不受影响。
+  - `.env` 中的 `*_DB_PASSWORD` 是**原始值**，不要预先做 URL 编码：`initdb/01-schemas.sql` 按原始值创建角色，`control-plane` 通过独立的 `POSTGRES_PASSWORD` 按原始值连接（不经过 URL 解析）。
+  - 其他服务（`agent-runtime`、各 MCP 服务与 `knowledge-ingest`）的 `DATABASE_URL` 由 `docker-compose.yml` 把同一原始值直接拼入 `postgresql://用户:口令@postgres:5432/sextans`。因此 compose 部署的业务角色口令请仅使用 URL 非保留字符 `A-Z a-z 0-9 - . _ ~`（示例：`Sextans-Db_2026~acme`），不要使用 `@`、`:`、`/`、`?`、`#`、`%`、`[`、`]` 或空白。在 `.env` 里提前写成 `%40` 之类的编码值无效：`initdb` 会把 `%40` 当字面口令，而 URL 解析得到的却是 `@`，两边不一致。
+  - 如果确实需要含保留字符的口令，请改用不使用 compose 模板拼装 `DATABASE_URL` 的独立部署：`.env`/initdb 与 `control-plane` 的 `POSTGRES_PASSWORD` 保持原始值，仅在**手动编写的完整 `DATABASE_URL`** 中对口令部分做 URL 编码（例如原始值 `p@ss:word` 写作 `DATABASE_URL=postgresql://agent_runtime:p%40ss%3Aword@postgres:5432/sextans`）。运行时解析器会解码该 URL；不要把原始值与编码值混用到同一变量。
 
 ## 健康检查、指标与日志
 
@@ -125,6 +165,11 @@ sudo ./deploy/offline/install.sh --package sextans-offline-0.1.0.tar.gz
 - 安装目录默认为 `/opt/sextans/<version>`（例如 `/opt/sextans/0.1.0`），可通过 `--install-dir DIR` 或环境变量 `SEXTANS_INSTALL_DIR` 覆盖；需要对该目录有写权限（默认路径通常以 `sudo` 执行）。
 - 包内的 `docker-compose.yml` 与 `deploy/` 保留在安装目录中，compose 的相对 bind mount（`deploy/compose/initdb`、`deploy/backup/pgbackrest.conf`、`deploy/monitoring/*`）在容器重建与宿主机重启后仍然存在，pgBackRest WAL 归档可继续工作。不要删除安装目录。
 - `<install-dir>/.env` 是稳定的配置文件：首次安装时从 `.env.example` 生成；重复安装到同一目录时保留已有配置值，只把 `SEXTANS_VERSION` 更新为当前版本。后续的 `docker compose`、备份/恢复与升级脚本请在安装目录下执行（`cd /opt/sextans/<version>`），并显式设置 `COMPOSE_PROJECT_NAME`。演练或多实例部署必须为每个项目配置独立容器、网络、数据卷、端口和子网。
+- **安装到新的版本目录不会自动继承旧 `.env`**。默认安装路径 `/opt/sextans/<version>` 随版本变化；`install.sh` 在新目录只会从包内 `.env.example` 生成开发默认值的 `.env`，旧版本目录的 `.env`、数据卷与数据都不会自动迁移。推荐在旧安装目录中按「升级与回滚」执行 `upgrade.sh` 原地升级；确需切换到新版本目录时，按以下安全步骤迁移配置：
+  1. 先在旧目录完成全量备份并停止旧栈写入；确认新目录使用与旧目录相同的 `COMPOSE_PROJECT_NAME` 才会复用同一组数据卷、网络与端口。旧栈未停止前不要在新目录对同一项目启动服务。
+  2. 创建新目录并复制旧生产配置：`install -d -m 750 /opt/sextans/<new>`，`install -m 600 /opt/sextans/<old>/.env /opt/sextans/<new>/.env`。禁止把包内 `.env.example` 直接当作生产 `.env` 使用，也不要改成 `DJANGO_DEBUG=true` 或 `ALLOW_DEV_DEFAULTS=true`（保持两者为 `false`）；保留真实密钥与已替换的 PostgreSQL / MinIO 凭据。
+  3. 对照新包的 `docker-compose.yml` 与 `.env.example` 检查新增配置键（如 `TRUSTED_PROXY_CIDRS`、`COMPOSE_SUBNET`、`RATE_LIMIT_*`），把需要的键和值补进新 `.env`。
+  4. 执行 `install.sh --package <新包> --install-dir /opt/sextans/<new>`：安装脚本保留已有 `.env` 值，只更新 `SEXTANS_VERSION`，随后使用新版本的 compose 启动同一项目。
 
 非开发部署请在 `<install-dir>/.env` 中设置 `DJANGO_DEBUG=false`、`ALLOW_DEV_DEFAULTS=false`、真实的 `DJANGO_SECRET_KEY`、`INTERNAL_JWT_SECRET`，并关闭 `SEED_DEMO`；同时替换默认的 PostgreSQL 与 MinIO 凭据（见上文「凭据与 .env 配置」）。
 
@@ -142,7 +187,26 @@ docker compose -p "$COMPOSE_PROJECT_NAME" exec control-plane python manage.py cr
 ```
 
 - 租户 slug 全局唯一，用户名全局唯一且不区分大小写；重复时命令失败且不会留下半成品记录。
-- 密码可通过 `--password` 传入，或在交互终端中按提示输入并确认；也可通过环境变量 `SEXTANS_ADMIN_PASSWORD` 提供，适用于脚本化部署（例如 `docker compose -p "$COMPOSE_PROJECT_NAME" exec -e SEXTANS_ADMIN_PASSWORD=... control-plane python manage.py create_tenant_admin ...`），避免把密码留在 shell 历史中。
+- 口令策略由身份用例 `CreateTenantAdmin` 统一执行，所有创建路径一致：
+  - 长度至少 15 个 Unicode 码点、最多 1024 个码点；这是单因子本地口令，下限取 NIST SP 800-63B-4 §3.1.1.2 的 15 码点要求（并满足至少允许 64 码点的上限建议）；不要求大小写、数字或符号组合。允许空格与 Unicode，但拒绝空白口令和控制字符。
+  - 口令不得与用户名、租户 slug 或租户名称相同（忽略大小写），并与内置常见/泄露口令基线比较（整条口令、忽略大小写；基线来自 SecLists `Pwdb_top-1000.txt`，MIT）。内置 1000 条只是基线；可设置 `SEXTANS_ADMIN_PASSWORD_BLOCKLIST_FILE` 指向每行一个口令的本地文件，追加更大的本地泄露口令列表（文件不可读时命令失败）。
+  - 存储使用 Django 5.2 内置 Argon2id（Django 默认参数 `m=102400 KiB, t=2, p=8`，高于 OWASP Password Storage Cheat Sheet 的最低参数；每个口令使用独立随机盐）。既有 PBKDF2-SHA256 哈希仍可校验与登录，不强制重置。
+- 口令输入方式与优先级：显式输入选项（`--password-stdin` 或兼容的 `--password`，两者互斥）> `SEXTANS_ADMIN_PASSWORD` > 交互隐藏输入。
+  1. **交互终端（推荐）**：直接运行上面的命令（保留默认 TTY）。命令使用 `getpass` 隐藏回显并再次输入确认；口令不进入 shell 历史、进程参数或环境变量。
+  2. **非交互自动化**：`--password-stdin` 从标准输入读取一行口令（仅去掉行尾换行，不裁剪前后空格），配合 `docker compose exec -T` 从权限受控的文件或密码管理器管道输入。示例（先在宿主机用编辑器或密码管理器把口令写入仅本人可读的文件，不要把口令写进命令行；完成后删除该文件）：
+     ```bash
+     install -m 0600 /dev/null "$HOME/sextans_admin_password"
+     # 写入口令后：
+     docker compose -p "$COMPOSE_PROJECT_NAME" exec -T control-plane \
+       python manage.py create_tenant_admin \
+       --tenant-name "示例电池材料有限公司" --tenant-slug acme --username admin \
+       --email admin@example.com --display-name "管理员" \
+       --password-stdin < "$HOME/sextans_admin_password"
+     ```
+     也可从密码管理器管道输入：`pass show sextans/admin | docker compose -p "$COMPOSE_PROJECT_NAME" exec -T control-plane python manage.py create_tenant_admin ... --password-stdin`。`--password-stdin` 在终端 TTY 下会拒绝执行，避免口令回显。
+  3. **环境变量 `SEXTANS_ADMIN_PASSWORD`**：优先级低于显式选项、高于交互提示，适合由容器编排器的秘密机制注入。注意进程环境对同用户进程可见（Linux `/proc/<pid>/environ`、`ps e` 等）并会继承给子进程；`docker compose exec -e SEXTANS_ADMIN_PASSWORD=...` 会把口令写入 shell 历史并出现在宿主进程参数中，**不能避免 shell 历史**，请勿使用该形式。
+  4. **`--password`**：仅为兼容保留；口令会进入 shell 历史、进程参数与进程列表，不安全，文档示例与自动化均不建议使用。
+- 依据与决策记录（核查日期 2026-12-27）：NIST SP 800-63B-4（2025-07-31，https://doi.org/10.6028/NIST.SP.800-63B-4）、OWASP Authentication Cheat Sheet 与 Password Storage Cheat Sheet；Anthropic 公开的 Claude Code Security/Authentication 文档与 API key 最佳实践；OpenAI 公开的 `Keeping your OpenAI account secure`、`Advanced Account Security`（2026-04-30）与 `openai/skills` 安全基线；SecLists（MIT）。Anthropic 与 OpenAI 均未公开面向第三方的专用口令散列算法，本实现采用 NIST/OWASP 通用基线 + Django Argon2id；仓库 `docs/security/admin-credential-policy.md` 记录了事实、厂商特定方案与本项目建议的区分。
 - 创建完成后即可使用该管理员账号在登录页登录。
 
 ## 备份与恢复
@@ -193,7 +257,7 @@ sudo ./deploy/backup/restore.sh --target-time "2026-12-19 08:30:00+00"
 
 ## 升级与回滚
 
-版本号遵循语义化版本（`VERSION` 文件），每次发布在 `CHANGELOG.md` 记录条目。迁移通常只做向后兼容变更（先加列/双写、再切换、后删列），因此这类发布的回滚只需切回上一版镜像，无需 down migration；#115 的会话模型切换属于例外，必须遵循下方「统一研发任务升级与回滚」。以下命令在安装目录（默认 `/opt/sextans/<version>`，见「离线交付包」）下执行；安装目录中的 bind mount 目标与 `.env` 会持续保留。
+版本号遵循语义化版本（`VERSION` 文件），每次发布在 [`CHANGELOG.md`](../CHANGELOG.md) 记录条目与升级注意事项（迁移、部署配置同步、备份恢复和人工步骤）。升级前请先阅读目标版本的「Upgrade notes」，并按其中的步骤同步部署配置。迁移通常只做向后兼容变更（先加列/双写、再切换、后删列），因此这类发布的回滚只需切回上一版镜像，无需 down migration；#115 的会话模型切换属于例外，必须遵循下方「统一研发任务升级与回滚」。以下命令在安装目录（默认 `/opt/sextans/<version>`，见「离线交付包」）下执行；安装目录中的 bind mount 目标与 `.env` 会持续保留。
 
 ```bash
 # 升级到新离线包
@@ -205,15 +269,38 @@ sudo ./deploy/backup/restore.sh --target-time "2026-12-19 08:30:00+00"
 
 `upgrade.sh` 步骤：
 
-1. 校验目标版本大于当前 `VERSION` 且 `CHANGELOG.md` 有对应条目，校验离线包 manifest。
+1. 校验目标版本大于当前 `VERSION` 且包内 `CHANGELOG.md` 有对应条目，校验离线包 manifest；任一步失败都不会改动安装目录、`.env` 或运行中的服务。
 2. 全量备份（`deploy/backup/backup.sh --type full`）。
 3. `docker load -i images.tar` 加载新镜像。
-4. 按依赖顺序执行数据库迁移：控制面 `python manage.py migrate`（default + session），随后各 MCP 服务 `alembic upgrade head`（compound-library、knowledge、formulation-rules、experiment-templates、memory）。
-5. 按依赖顺序滚动重启应用服务（MCP → agent-runtime → control-plane → worker → web；基础设施保持运行）。
-6. 等待全部服务健康（`deploy/offline/healthcheck.py`）。
-7. 冒烟验证（`deploy/upgrade/smoke.sh`：web `/healthz` `/readyz` `/`、控制面 `/metrics`）。
+4. 在迁移与重启前，把已校验包中的部署定义同步到安装目录：`docker-compose.yml`、`deploy/`（nginx、initdb、pgBackRest 配置、entrypoint 等 bind mount 文件）、`VERSION`、`CHANGELOG.md`、`README.md`、`.env.example`。同步先写入安装目录内的临时目录并逐个校验 SHA256，再原子替换；旧部署定义保存在 `<install-dir>/.sextans-previous-deploy/`。`.env` 不会被包覆盖，生产值保持不变，只按现有规则更新 `SEXTANS_VERSION`；安装目录缺少 `.env` 时拒绝继续，避免回退到开发默认值。
+5. 之后所有步骤（initdb SQL、数据库迁移、健康检查、operations preflight、冒烟）都使用同步后的 compose 与部署文件：控制面 `python manage.py migrate`（default + session），随后各 MCP 服务 `alembic upgrade head`（compound-library、molecule-properties、knowledge、formulation-rules、experiment-templates、memory）。
+6. 按依赖顺序滚动重启应用服务（MCP → agent-runtime → control-plane → worker → web；基础设施保持运行）。
+7. 等待全部服务健康（`deploy/offline/healthcheck.py`）。
+8. 冒烟验证（`deploy/upgrade/smoke.sh`：web `/healthz` `/readyz` `/`、控制面 `/metrics`）。
 
-升级后请把 `SEXTANS_VERSION=<新版本>` 写入安装目录下的 `<install-dir>/.env`，保证后续 `docker compose` 命令使用新镜像标签。`rollback.sh` 加载上一版镜像并按逆序重启应用服务、做健康检查与冒烟验证；若数据需要回退，使用 `deploy/backup/restore.sh --target-time ...` 做 PITR。首版不做蓝绿/灰度。
+失败与恢复：
+
+- manifest/校验失败、`.env` 缺失或复制/替换失败时脚本以非零退出并打印 `package verification failed` 或 `deploy sync failed`，已安装的部署定义、`.env` 与运行中服务保持原样（同步失败会回滚已移动的文件，不留下半套配置）。
+- 同步成功后若迁移、服务启动、健康检查或冒烟失败，脚本明确报告 deployment definitions 已被替换为目标版本；安装目录保持目标版本的全套定义（不会静默混用新旧 compose），并给出恢复路径：重跑 `upgrade.sh`、用上一版离线包运行 `rollback.sh`，或需要回退数据时使用 `deploy/backup/restore.sh --target-time <ISO8601>`。旧部署定义仍保存在 `<install-dir>/.sextans-previous-deploy/`。
+- 升级完成后 `SEXTANS_VERSION=<新版本>` 已自动写入 `<install-dir>/.env`，无需手工修改；后续 `docker compose` 命令在安装目录执行并显式设置 `COMPOSE_PROJECT_NAME`。
+
+`rollback.sh --package <上一版离线包>` 先校验包 manifest，加载上一版镜像，并在重启前把该包的 `docker-compose.yml`、`deploy/` 与版本元数据同步回安装目录，同时把 `.env` 中的 `SEXTANS_VERSION` 改回上一版：镜像与部署配置始终属于同一匹配版本，不会把新版本 compose、nginx/initdb/pgBackRest 配置留给旧镜像。脚本按逆序重启应用服务、做健康检查与冒烟验证，不执行 down migration，也不修改数据卷。回滚中途失败时同样给出恢复路径，并把回滚前（较新版本）的定义保存在 `<install-dir>/.sextans-previous-deploy/`。若新版本迁移不兼容、数据需要回退，使用 `deploy/backup/restore.sh --target-time ...` 做 PITR。首版不做蓝绿/灰度。
+
+从尚未包含部署定义同步的旧版本升级时（安装目录中的旧 `upgrade.sh` 不会读取新包 compose），先校验新包并把新包中的升级脚本一次性更新到安装目录，再按上面的方式执行升级；此后升级与回滚自动同步，无需重复：
+
+```bash
+tar -xzf sextans-offline-<version>.tar.gz -C /tmp/sextans-package
+PKG_DIR=/tmp/sextans-package/sextans-offline-<version>
+python3 "${PKG_DIR}/deploy/offline/manifest.py" verify --directory "${PKG_DIR}"
+for script in upgrade.sh rollback.sh; do
+  install -m 755 "${PKG_DIR}/deploy/upgrade/${script}" "<install-dir>/deploy/upgrade/${script}"
+done
+install -m 644 "${PKG_DIR}/deploy/upgrade/deployment_sync.py" \
+  "<install-dir>/deploy/upgrade/deployment_sync.py"
+cd "<install-dir>" && ./deploy/upgrade/upgrade.sh --package /path/to/sextans-offline-<version>.tar.gz
+```
+
+真实 Docker 升级与回滚演练步骤及最近一次记录见 [`deploy/upgrade/upgrade-drill.md`](upgrade/upgrade-drill.md)。
 
 ## 统一研发任务升级与回滚
 

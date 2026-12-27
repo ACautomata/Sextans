@@ -7,6 +7,7 @@ from uuid import UUID
 from sextans.common import Uuid7
 from sextans.contracts import (
     ArtifactCard,
+    ArtifactPayloadRules,
     ArtifactType,
     ArtifactValidationState,
     ValidationIssue,
@@ -167,6 +168,7 @@ class FormulationPublication:
             card = card.model_copy(update={"validation": report})
         else:
             card = self._exploration_card(report)
+        ArtifactPayloadRules().validate(ArtifactType.FORMULATION_CANDIDATES.value, card.payload)
         return Publication(operation_id=operation_id, report=report, card=card)
 
     @staticmethod

@@ -6,6 +6,7 @@ from typing import Any
 from sextans.evals.application.dataset.model import EvalDataset, ReviewDataset
 from sextans.evals.application.metrics.review import ReviewRateMetric
 from sextans.evals.application.metrics.scorer import CaseScorer
+from sextans.evals.application.protocol import ToolProtocol
 from sextans.evals.application.report.builder import ReportBuilder
 from sextans.evals.application.report.model import EvalReport
 from sextans.evals.application.runner.review_evaluator import ReviewPolicyEvaluator
@@ -39,6 +40,7 @@ class EvalService:
         model: str,
         tool_mode: str,
         metadata: dict[str, Any] | None = None,
+        tool_protocol: ToolProtocol | str = ToolProtocol.LEGACY_JSON,
     ) -> EvalReport:
         stage_scores = {}
         for stage, dataset in datasets.items():
@@ -57,4 +59,5 @@ class EvalService:
             model=model,
             tool_mode=tool_mode,
             metadata=metadata,
+            tool_protocol=tool_protocol,
         )

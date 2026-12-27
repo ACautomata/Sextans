@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 
 class DatabaseUrlParser:
@@ -15,12 +15,17 @@ class DatabaseUrlParser:
             [
                 f"host={parsed.hostname or 'localhost'}",
                 f"port={parsed.port or 5432}",
-                f"dbname={parsed.path.lstrip('/')}",
-                f"user={parsed.username or ''}",
-                f"password={parsed.password or ''}",
+                f"dbname={self._quote(unquote(parsed.path.lstrip('/')))}",
+                f"user={self._quote(unquote(parsed.username or ''))}",
+                f"password={self._quote(unquote(parsed.password or ''))}",
                 f"options='-c search_path={search_path}'",
             ]
         )
 
+    def _quote(self, value: str) -> str:
+        if value and not any(character.isspace() or character in "'\\" for character in value):
+            return value
+        escaped = value.replace("\\", "\\\\").replace("'", "\\'")
+        return f"'{escaped}'"
 
 DatabaseUrl = DatabaseUrlParser()

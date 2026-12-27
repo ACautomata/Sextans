@@ -24,8 +24,11 @@ class TestReport:
         tool: float = 1.0,
         citation: float = 1.0,
         handoff: float | None = 1.0,
-        artifact_ok: bool = True,
+        artifact_ok: bool | None = True,
     ) -> CaseScore:
+        checks: dict[str, bool] = {}
+        if artifact_ok is not None:
+            checks["artifact_key_points"] = artifact_ok
         return CaseScore(
             case_id=case_id,
             stage=stage,
@@ -34,7 +37,7 @@ class TestReport:
             handoff=HandoffScore(
                 applicable=handoff is not None,
                 quality=handoff,
-                checks={"artifact_key_points": artifact_ok} if handoff is not None else {},
+                checks=checks,
             ),
         )
 
@@ -101,6 +104,103 @@ class TestReport:
         assert "产物要点未命中" in markdown
         parsed = json.loads(renderer.to_json(report))
         assert parsed["overall"]["tool_call_accuracy"] == 0.5
+
+    def test_artifact_accuracy_uses_only_cases_with_expected_artifact(self) -> None:
+        report = ReportBuilder().build(
+            {
+                "molecule": [
+                    self.case_score("molecule-001", "molecule", artifact_ok=True),
+                    self.case_score("molecule-002", "molecule", artifact_ok=False),
+                    self.case_score("molecule-003", "molecule", artifact_ok=None),
+                ],
+                "material": [
+                    self.case_score("material-001", "material", handoff=None, artifact_ok=True),
+                    self.case_score("material-002", "material", handoff=None, artifact_ok=None),
+                ],
+            },
+            self.review_score(),
+            generated_at="2026-12-19T00:00:00Z",
+            provider="replay",
+            model="replay-model",
+            tool_mode="replay",
+        )
+        assert report.stages["molecule"].artifact_accuracy == 0.5
+        assert report.stages["material"].artifact_accuracy == 1.0
+        assert report.overall["artifact_accuracy"] == 2 / 3
+        assert report.overall["tool_call_accuracy"] == 1.0
+        assert report.stages["molecule"].handoff_quality == 1.0
+        data = report.to_dict()
+        molecule_cases = {case["case_id"]: case for case in data["stages"]["molecule"]["cases"]}
+        assert molecule_cases["molecule-001"]["artifact_applicable"] is True
+        assert molecule_cases["molecule-001"]["artifact_ok"] is True
+        assert molecule_cases["molecule-002"]["artifact_applicable"] is True
+        assert molecule_cases["molecule-002"]["artifact_ok"] is False
+        assert molecule_cases["molecule-003"]["artifact_applicable"] is False
+        assert molecule_cases["molecule-003"]["artifact_ok"] is None
+        assert "artifact_key_points" not in molecule_cases["molecule-003"]["handoff_checks"]
+
+    def test_artifact_accuracy_is_null_when_no_case_declares_expected_artifact(self) -> None:
+        report = ReportBuilder().build(
+            {
+                "molecule": [
+                    self.case_score("molecule-001", "molecule", artifact_ok=None),
+                    self.case_score("molecule-002", "molecule", artifact_ok=None),
+                ]
+            },
+            self.review_score(),
+            generated_at="2026-12-19T00:00:00Z",
+            provider="replay",
+            model="replay-model",
+            tool_mode="replay",
+        )
+        assert report.stages["molecule"].artifact_accuracy is None
+        assert report.overall["artifact_accuracy"] is None
+        renderer = ReportRenderer()
+        parsed = json.loads(renderer.to_json(report))
+        assert parsed["stages"]["molecule"]["artifact_accuracy"] is None
+        assert parsed["overall"]["artifact_accuracy"] is None
+        assert parsed["stages"]["molecule"]["cases"][0]["artifact_ok"] is None
+        markdown = renderer.to_markdown(report)
+        assert "| 产物要点命中率 | — |" in markdown
+        assert "产物要点未命中" not in markdown
+        assert "全部用例在工具调用、引用、交接文档与产物要点上均满分。" in markdown
+
+    def test_report_defaults_to_legacy_json_protocol_and_keeps_legacy_fields_readable(
+        self,
+    ) -> None:
+        report = ReportBuilder().build(
+            {"molecule": [self.case_score("molecule-001", "molecule")]},
+            self.review_score(),
+            generated_at="2026-12-19T00:00:00Z",
+            provider="replay",
+            model="replay-model",
+            tool_mode="replay",
+        )
+        data = report.to_dict()
+        assert data["tool_protocol"] == "legacy_json"
+        assert data["metadata"]["tool_protocol"] == "legacy_json"
+        assert data["provider"] == "replay"
+        assert data["overall"]["tool_call_accuracy"] == 1.0
+        markdown = ReportRenderer().to_markdown(report)
+        assert "- 工具调用协议：legacy_json" in markdown
+
+    def test_report_labels_native_protocol_in_json_metadata_and_markdown(self) -> None:
+        report = ReportBuilder().build(
+            {"molecule": [self.case_score("molecule-001", "molecule")]},
+            self.review_score(),
+            generated_at="2026-12-19T00:00:00Z",
+            provider="replay",
+            model="replay-model",
+            tool_mode="replay",
+            metadata={"tag": "native-run"},
+            tool_protocol="native",
+        )
+        data = report.to_dict()
+        assert data["tool_protocol"] == "native"
+        assert data["metadata"]["tool_protocol"] == "native"
+        assert data["metadata"]["tag"] == "native-run"
+        markdown = ReportRenderer().to_markdown(report)
+        assert "- 工具调用协议：native" in markdown
 
     def test_report_writer_writes_json_and_markdown_files(self, tmp_path: Path) -> None:
         report = ReportBuilder().build(
