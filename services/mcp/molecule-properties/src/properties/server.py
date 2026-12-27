@@ -10,6 +10,8 @@ from pydantic import ValidationError
 from sextans.common.mcp_auth import InternalJwtVerifier
 from sextans.common.mcp_declarations import DeclarativeToolResultMiddleware
 from sextans.contracts import (
+    ArtifactPayloadError,
+    ArtifactPayloadRules,
     ComputePropertiesInput,
     DomainDeclarations,
     MCPError,
@@ -75,8 +77,11 @@ class PropertiesToolbox:
     ) -> dict[str, Any]:
         """按加权指标对候选分子排序，返回排序结果、排序理由与候选分子产物卡片。"""
         try:
+            self._reject_invalid_criteria(criteria)
             request = RankCandidatesInput(candidates=candidates, criteria=criteria)
             output = RankCandidates().execute(request.candidates, request.criteria)
+        except ArtifactPayloadError as exc:
+            return self._error(MCPErrorCode.INVALID_INPUT, str(exc), details=exc.details())
         except (ValidationError, InvalidPropertyRequest) as exc:
             return self._error(MCPErrorCode.INVALID_INPUT, self._message_of(exc))
         except Exception:
@@ -85,6 +90,14 @@ class PropertiesToolbox:
                 MCPErrorCode.UPSTREAM_UNAVAILABLE, "物性数据库暂不可用，请稍后重试", retryable=True
             )
         return output.model_dump(mode="json")
+
+    @staticmethod
+    def _reject_invalid_criteria(criteria: Any) -> None:
+        violations = ArtifactPayloadRules().rank_criteria_violations(
+            criteria, artifact_type="molecule_candidates"
+        )
+        if violations:
+            raise ArtifactPayloadError(violations)
 
     @staticmethod
     def _tenant_id() -> str:
@@ -105,6 +118,7 @@ class PropertiesToolbox:
                 return self._error(MCPErrorCode.FORBIDDEN, "viewer 不能发布产物")
             if not operation_id.strip() or len(operation_id) > 200:
                 raise InvalidPropertyRequest("operation_id 必须是 1-200 字符")
+            self._reject_invalid_criteria(criteria)
             request = RankCandidatesInput(candidates=candidates, criteria=criteria)
             output = await RankCandidates().publish(
                 self._repository,
@@ -113,6 +127,8 @@ class PropertiesToolbox:
                 request.candidates,
                 request.criteria,
             )
+        except ArtifactPayloadError as exc:
+            return self._error(MCPErrorCode.INVALID_INPUT, str(exc), details=exc.details())
         except PublicationConflict as exc:
             return self._error(MCPErrorCode.INVALID_INPUT, str(exc))
         except (ValidationError, InvalidPropertyRequest, ValueError) as exc:

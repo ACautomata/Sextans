@@ -184,8 +184,17 @@ docker compose --profile vllm up --build
 
 1. **工具调用正确率**：工具选择（有序序列）+ 参数正确（`args` 精确子集与 `arg_contains` 文本包含），分阶段与总体报告。
 2. **引用准确性**：回答/产物/交接中的引用标识（DOI、专利号、内部规范号、片段号）是否可追溯到知识库工具返回的真实 passage/DOI，无编造；同时统计期望引用覆盖率。
-3. **历史交接草稿质量（仅历史阶段回归）**：结构完整（任务说明、类型化 payload、建议能力、脱敏说明）、下游可独立理解（必需术语与禁用技术术语检查）、`artifact_refs` 有效、产物要点命中。
+3. **历史交接草稿质量（仅历史阶段回归）**：结构完整（任务说明、类型化 payload、建议能力、脱敏说明）、下游可独立理解（必需术语与禁用技术术语检查）、`artifact_refs` 有效、产物要点命中。报告中的「产物要点命中率」（`artifact_accuracy`）只统计声明了 `expected_artifact` 的用例，未声明产物要点的用例不进分母；若全部用例都未声明，该值为 `null`（Markdown 显示 `—`），不走 0% 或 100% 兜底。每个用例保留 `artifact_applicable` 与 `artifact_ok`（不适用时为 `null`）以便解释分母。
 4. **自动审核误报率 / 漏报率**：对照 `auto_review.jsonl` 人工标注，误报 = `allow` 被判为 `escalate/deny`，漏报 = `escalate/deny` 被判为 `allow`，并输出 3×3 混淆矩阵。
+
+#### 工具调用协议（legacy_json / native）
+
+评测模型 `EvalChatModel` 的 `bind_tools` 支持两种工具调用协议，通过 `--protocol` 显式选择，协议会写入报告元数据：
+
+- `legacy_json`（默认）：沿用历史文本 JSON 工具调用协议（回复 `{"tool_calls": [...]}`），既有数据集、回放夹具与历史指标语义保持不变，用于纵向比较。
+- `native`：复用生产 `LangChainChatModel` 适配器，`bind_tools` 真正把工具 schema 发送给 provider，解析（含流式合并的）原生 `tool_calls`，并把工具结果作为 `tool` 消息回传，衡量生产 runtime 实际使用的原生 tool calling 路径。native 模式沿用生产 adapter 的 schema 转换、消息转换与解析，不另写一套协议实现。
+
+报告顶层 `tool_protocol` 字段与 `metadata.tool_protocol` 都记录本次协议，Markdown 报告「工具调用协议」一行同样标注，CLI 摘要输出 `protocol=...`。`tool_protocol` 是新增的可缺省字段（缺省值为 `legacy_json`），历史报告的其余字段保持不变；不同协议的结果不要混比，请使用独立输出目录。
 
 命令：
 
@@ -196,15 +205,41 @@ uv run sextans-evals validate
 # 跑真实内网模型（环境变量同 agent-runtime：LLM_PROVIDER=openai_compatible、VLLM_BASE_URL、MODEL_NAME、AUTO_REVIEW_MODEL 等）
 uv run sextans-evals run --provider env --tools replay --output-dir evals/reports
 
-# 本地演示 / 测试：回放假模型 + 回放工具（不访问网络）
+# 生产原生 tool calling 路径对照（--protocol native，输出到独立目录）
+uv run sextans-evals run --provider env --tools replay --protocol native --output-dir evals/reports/native
+
+# legacy JSON 协议基线（与历史指标纵向比较）
+uv run sextans-evals run --provider env --tools replay --protocol legacy_json --output-dir evals/reports/legacy_json
+
+# 本地演示 / 测试：回放假模型 + 回放工具（不访问网络；默认 legacy_json，也支持 --protocol native）
 uv run sextans-evals run --provider replay --tools replay --output-dir evals/reports
+uv run sextans-evals run --provider replay --protocol native --tools replay --output-dir evals/reports/native
 
 # 对接真实 MCP 服务（全栈已启动时）
 uv run sextans-evals run --provider env --tools mcp --output-dir evals/reports
 
 ```
 
-报告输出 `evals/reports/eval-report.json` 与 `eval-report.md`。按实验日志规则，评测报告**不入 git**（`.gitignore` 已忽略 `evals/reports/`），只作为 CI artifact 归档。首版只做报告与基线跟踪，不做 PR 硬门禁。
+默认 `make evals`（`PROVIDER=env` 时即真实内网模型）会同时运行 legacy JSON 基线与 native 生产路径对照：legacy 报告输出 `evals/reports/eval-report.json` 与 `eval-report.md`，native 报告输出 `evals/reports/native/eval-report.json` 与 `eval-report.md`。按实验日志规则，评测报告**不入 git**（`.gitignore` 已忽略 `evals/reports/`），只作为 CI artifact 归档。首版只做报告与基线跟踪，不做 PR 硬门禁。
+
+#### 夜间生产路径对照（Nightly）
+
+Nightly 工作流已按 #132 停用，不再由 GitHub Actions 定时运行离线评测；如需在夜间任务中运行生产路径对照，在配置了与 agent-runtime 相同 LLM 环境变量（`LLM_PROVIDER`、`VLLM_BASE_URL`、`MODEL_NAME`、`AUTO_REVIEW_MODEL` 等）的 runner 或定时任务里执行：
+
+```bash
+# 同一晚分别跑 legacy JSON 基线与 native 生产路径，写入各自目录
+make evals-compare PROVIDER=env
+
+# 只跑生产路径对照
+make evals-native PROVIDER=env
+```
+
+结果位置（`evals/reports/` 已 gitignore，不入库；接入 CI / 夜间平台时把这两个目录作为 artifact 归档）：
+
+- legacy JSON：`evals/reports/legacy_json/eval-report.json` 与 `eval-report.md`（`tool_protocol=legacy_json`）
+- native tool calling：`evals/reports/native/eval-report.json` 与 `eval-report.md`（`tool_protocol=native`）
+
+默认 `make evals` 仍把 legacy 基线写入 `evals/reports/eval-report.json`（`legacy_json`），并额外把 native 生产路径对照写入 `evals/reports/native/`；`make evals-compare` 则把两种协议分别写入 `evals/reports/legacy_json/` 与 `evals/reports/native/`。对照时请分别读取两个目录的报告，报告内的 `tool_protocol` / `metadata.tool_protocol` 标明协议，避免跨模式误比。
 
 ### CI 分层与门禁
 
@@ -221,4 +256,4 @@ pnpm e2e:smoke                           # PR 门禁冒烟子集（@smoke）
 pnpm e2e                                 # 完整 E2E
 ```
 
-`make evals`、`make evals-validate`、`make coverage`、`make e2e`、`make e2e-smoke` 提供等价快捷命令；全部任务见 `make help`。
+`make evals`、`make evals-validate`、`make evals-native`、`make evals-compare`、`make coverage`、`make e2e`、`make e2e-smoke` 提供等价快捷命令；全部任务见 `make help`。
