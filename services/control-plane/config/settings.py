@@ -333,9 +333,28 @@ MAX_SESSION_TITLE_LENGTH = int(
 MAX_MESSAGE_CONTENT_LENGTH = int(
     os.environ.get("MAX_MESSAGE_CONTENT_LENGTH", str(DEFAULT_MAX_MESSAGE_CONTENT_LENGTH))
 )
-SESSION_RUN_LEASE_SECONDS = int(
-    os.environ.get("SESSION_RUN_LEASE_SECONDS", str(DEFAULT_RUN_LEASE_SECONDS))
-)
+
+
+class RunTimingConfig:
+    def from_env(self, environ: Mapping[str, str]) -> tuple[int, float]:
+        raw_lease = environ.get("SESSION_RUN_LEASE_SECONDS", str(DEFAULT_RUN_LEASE_SECONDS))
+        raw_timeout = environ.get("RUN_TIMEOUT_SECONDS", "300")
+        message = (
+            "Expected SESSION_RUN_LEASE_SECONDS > RUN_TIMEOUT_SECONDS > 0 "
+            "(integer lease, finite timeout in seconds), "
+            f"got SESSION_RUN_LEASE_SECONDS={raw_lease}, RUN_TIMEOUT_SECONDS={raw_timeout}"
+        )
+        try:
+            lease = int(raw_lease)
+            timeout = float(raw_timeout)
+        except ValueError as error:
+            raise RuntimeError(message) from error
+        if not 0 < timeout < lease:
+            raise RuntimeError(message)
+        return lease, timeout
+
+
+SESSION_RUN_LEASE_SECONDS, RUN_TIMEOUT_SECONDS = RunTimingConfig().from_env(os.environ)
 
 # AuditLog retention is 180 days; purging is an operational partition task.
 AUDIT_RETENTION_DAYS = int(os.environ.get("AUDIT_RETENTION_DAYS", "180"))

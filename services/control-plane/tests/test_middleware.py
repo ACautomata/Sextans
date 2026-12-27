@@ -520,8 +520,51 @@ class TestMiddleware:
         )
 
     def test_default_run_lease_exceeds_default_runtime_timeout(self) -> None:
+        defaults = self.deployment_settings()
         assert DEFAULT_RUN_LEASE_SECONDS == 600
-        assert DEFAULT_RUN_LEASE_SECONDS > 300
+        assert defaults.RUN_TIMEOUT_SECONDS == 300
+        assert defaults.SESSION_RUN_LEASE_SECONDS > defaults.RUN_TIMEOUT_SECONDS
+
+    def test_custom_run_timeout_can_be_fractional(self) -> None:
+        configured = self.deployment_settings(
+            SESSION_RUN_LEASE_SECONDS="751", RUN_TIMEOUT_SECONDS="750.5"
+        )
+        assert configured.SESSION_RUN_LEASE_SECONDS == 751
+        assert configured.RUN_TIMEOUT_SECONDS == 750.5
+
+    @pytest.mark.parametrize(
+        "overrides", [{"RUN_TIMEOUT_SECONDS": "700"}, {"SESSION_RUN_LEASE_SECONDS": "300"}]
+    )
+    def test_single_override_must_be_safe_with_other_default(self, overrides: dict) -> None:
+        with pytest.raises(RuntimeError, match="SESSION_RUN_LEASE_SECONDS > RUN_TIMEOUT_SECONDS"):
+            self.deployment_settings(**overrides)
+
+    @pytest.mark.parametrize(
+        ("lease", "timeout"),
+        [
+            ("750", "750"),
+            ("750", "750.5"),
+            ("", "300"),
+            ("long", "300"),
+            ("0", "300"),
+            ("-1", "300"),
+            ("600.5", "300"),
+            ("600", ""),
+            ("600", "bad"),
+            ("600", "0"),
+            ("600", "-1"),
+            ("600", "nan"),
+            ("600", "inf"),
+            ("600", "-inf"),
+        ],
+    )
+    def test_unsafe_run_lease_prevents_startup(self, lease: str, timeout: str) -> None:
+        with pytest.raises(RuntimeError) as error:
+            self.deployment_settings(SESSION_RUN_LEASE_SECONDS=lease, RUN_TIMEOUT_SECONDS=timeout)
+        message = str(error.value)
+        assert "SESSION_RUN_LEASE_SECONDS > RUN_TIMEOUT_SECONDS" in message
+        assert f"SESSION_RUN_LEASE_SECONDS={lease}" in message
+        assert f"RUN_TIMEOUT_SECONDS={timeout}" in message
 
     def test_rate_limit_config_is_driven_by_environment(self) -> None:
         default = (10, 60)
