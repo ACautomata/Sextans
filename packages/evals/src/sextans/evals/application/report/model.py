@@ -19,7 +19,7 @@ class StageSummary:
     citation_traceability: float
     citation_coverage: float
     handoff_quality: float | None
-    artifact_accuracy: float
+    artifact_accuracy: float | None
     fabricated_citations: int
     missing_citations: int
     cases: tuple[CaseScore, ...] = ()
@@ -52,7 +52,7 @@ class EvalReport:
     tool_mode: str
     stages: dict[str, StageSummary]
     review: ReviewScore
-    overall: dict[str, float]
+    overall: dict[str, float | None]
     metadata: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:

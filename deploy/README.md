@@ -48,8 +48,46 @@ SESSION_COOKIE_SECURE=true
 CSRF_TRUSTED_ORIGINS=https://sextans.example.com
 ```
 
+### 支持的代理拓扑（客户端 IP 与登录限流）
+
+| 拓扑 | 入口路径 | 客户端 IP 解析 | 配置 |
+| --- | --- | --- | --- |
+| 仅内置 nginx（默认） | 客户端 → nginx → control-plane | nginx 在 `X-Forwarded-For` 后追加客户端地址，控制面从右向左取第一个不可信跳 | 默认即可：只信任内置 nginx 的静态地址 `<WEB_EDGE_IP>/32`（默认 `172.28.0.2/32`） |
+| 一层外部可信负载均衡 | 客户端 → 外部 L7 LB → nginx → control-plane | LB 必须写入或追加 `X-Forwarded-For`；nginx 用 `$proxy_add_x_forwarded_for` 追加 LB 地址；控制面逐跳跳过可信代理后取客户端 | 在 `TRUSTED_PROXY_CIDRS` 中同时列出 nginx 静态地址与 LB 的 CIDR，例如 `172.28.0.2/32,10.8.0.10/32` |
+
+解析规则：
+
+- nginx 以 `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;` 追加自己看到的对端地址（`X-Real-IP` 为 `$remote_addr`），不再把客户端自带的 `X-Forwarded-For` 当作可信来源。
+- compose 在固定子网的 `edge` 网络上为 nginx 指定静态地址 `WEB_EDGE_IP`（默认 `172.28.0.2`），控制面的默认信任值由它推导为 `/32`，避免 Docker 动态分配地址变化导致信任失效或被迫放宽整段网段。非 compose（独立进程）部署时控制面的 `TRUSTED_PROXY_CIDRS` 默认为空，即只使用 `REMOTE_ADDR`、不信任任何转发头；请显式填写实际 nginx 地址的 `/32` 或最小 CIDR。
+- 控制面只信任 `TRUSTED_PROXY_CIDRS` 中的代理：`REMOTE_ADDR` 不在其中时直接返回 `REMOTE_ADDR` 并忽略所有转发头（直接访问 `control-plane` 的 `127.0.0.1:8000` 或业务容器直连都走这条路径）。
+- `REMOTE_ADDR` 是可信代理时，控制面从右向左逐跳验证 `X-Forwarded-For`：只有仍在名单中的代理才继续向左，第一个不可信地址即客户端；左侧客户端伪造的跳不会被采纳；遇到无法解析的跳时失败闭合，停在最后一个可信代理。`X-Forwarded-For` 为空时才回退到 `X-Real-IP`。
+- 登录限流键与审计 IP 复用同一次解析结果（登录同时按客户端 IP 与用户名限流）。
+- IPv4-mapped IPv6（如 `::ffff:203.0.113.9`）先归一化为 IPv4（`203.0.113.9`），再判断可信代理、写入审计 IP 并生成限流键；因此与同地址的 IPv4 客户端共享限流窗口，`::ffff:172.28.0.2` 也与 `172.28.0.2` 等价。
+
+不在支持矩阵内：
+
+- 两层及以上 L7 代理/CDN 链（例如 CDN → WAF → LB → nginx）默认不承诺支持。只有每一层都按顺序追加 `X-Forwarded-For` 且全部显式列入 `TRUSTED_PROXY_CIDRS` 时才可能还原真实客户端，否则客户端地址会折叠为最近的未知中间跳。
+- 覆盖或清空 `X-Forwarded-For`、或只设置 `X-Real-IP` 的外部代理不保证还原客户端 IP（会退化为该代理地址）。
+- 不要将 `COMPOSE_SUBNET`（整个 compose 边缘网络）或业务容器网段写入 `TRUSTED_PROXY_CIDRS`。业务容器与 nginx 同在 `edge` 网络，而控制面默认只信任 nginx 的静态地址 `WEB_EDGE_IP/32`；因此普通业务容器即使能访问控制面，也不能伪造客户端 IP 来绕过登录限流或污染审计。
+
+配置示例：
+
+```dotenv
+# 默认（仅内置 nginx），等价于：
+COMPOSE_SUBNET=172.28.0.0/24
+WEB_EDGE_IP=172.28.0.2
+# TRUSTED_PROXY_CIDRS=172.28.0.2/32
+
+# 修改 compose 边缘子网以避免宿主机网段冲突：同步调整 nginx 静态地址。
+# TRUSTED_PROXY_CIDRS 留空时自动推导为 <WEB_EDGE_IP>/32。
+COMPOSE_SUBNET=10.50.0.0/24
+WEB_EDGE_IP=10.50.0.2
+
+# 内置 nginx 前再加一层可信 L7 负载均衡：
+TRUSTED_PROXY_CIDRS=172.28.0.2/32,10.8.0.10/32
+```
+
 - `SECURE_PROXY_SSL_HEADER` 格式为 `Header-Name:value`（默认关闭/留空）。仅当控制面只能经由受信反代访问时启用；`X-Forwarded-Proto: https` 会被识别为安全请求（`request.is_secure() == True`）。
-- 客户端 IP 只信任 `TRUSTED_PROXY_CIDRS`（逗号分隔 CIDR，默认留空=只看 `REMOTE_ADDR`）中的代理设置的 `X-Forwarded-For` / `X-Real-IP`；内置 nginx 会以 `$remote_addr` 覆盖 `X-Forwarded-For`，客户端自带的伪造值不会透传。compose 网络子网由 `COMPOSE_SUBNET` 配置（默认 `172.28.0.0/24`），控制面的 `TRUSTED_PROXY_CIDRS` 默认跟随该子网；若宿主机已有同网段网络，可设置 `COMPOSE_SUBNET=10.50.0.0/24`（必要时同时设置 `TRUSTED_PROXY_CIDRS`）避免冲突。
 - 对外提供 HTTPS 时同时开启 `SESSION_COOKIE_SECURE` 并把实际访问来源写入 `CSRF_TRUSTED_ORIGINS`。
 - 输入长度上限通过 `MAX_SESSION_TITLE_LENGTH`（默认 200）与 `MAX_MESSAGE_CONTENT_LENGTH`（默认 10000）配置，超限请求返回 `400 INVALID_INPUT` 错误信封。
 - 控制面启动时要求 `SESSION_RUN_LEASE_SECONDS > RUN_TIMEOUT_SECONDS > 0`。租约取正整数秒，默认 600 秒。整轮超时取有限正数秒，默认 300 秒。租约从领取运行开始计时，运行中的状态事件会刷新租约。请为启动调度和状态事件投递预留时间，例如将整轮超时调到 900 秒时可将租约设为 1200 秒，保留默认的 300 秒余量。
@@ -195,7 +233,7 @@ docker compose -p "$COMPOSE_PROJECT_NAME" exec control-plane python manage.py cr
 
 ## 升级与回滚
 
-版本号遵循语义化版本（`VERSION` 文件），每次发布在 `CHANGELOG.md` 记录条目。迁移通常只做向后兼容变更（先加列/双写、再切换、后删列），因此这类发布的回滚只需切回上一版镜像，无需 down migration；#115 的会话模型切换属于例外，必须遵循下方「统一研发任务升级与回滚」。以下命令在安装目录（默认 `/opt/sextans/<version>`，见「离线交付包」）下执行；安装目录中的 bind mount 目标与 `.env` 会持续保留。
+版本号遵循语义化版本（`VERSION` 文件），每次发布在 [`CHANGELOG.md`](../CHANGELOG.md) 记录条目与升级注意事项（迁移、部署配置同步、备份恢复和人工步骤）。升级前请先阅读目标版本的「Upgrade notes」，并按其中的步骤同步部署配置。迁移通常只做向后兼容变更（先加列/双写、再切换、后删列），因此这类发布的回滚只需切回上一版镜像，无需 down migration；#115 的会话模型切换属于例外，必须遵循下方「统一研发任务升级与回滚」。以下命令在安装目录（默认 `/opt/sextans/<version>`，见「离线交付包」）下执行；安装目录中的 bind mount 目标与 `.env` 会持续保留。
 
 ```bash
 # 升级到新离线包
