@@ -60,6 +60,7 @@ class DjangoConfirmationRepository:
             confirmation = self._domain(row)
             if confirmation.authorize(request) is not None:
                 return confirmation, confirmation.resume_run_id or "", True
+            events = DjangoEventRepository()
             teammate = None
             if ActorKind.is_teammate(row.actor_kind):
                 teammate = (
@@ -76,6 +77,14 @@ class DjangoConfirmationRepository:
                 )
                 if teammate is None:
                     raise ConfirmationConflict("confirmation is no longer pending")
+            else:
+                task = (
+                    Session.objects.using("session")
+                    .select_for_update()
+                    .get(id=row.session_id, tenant_id=row.tenant_id)
+                )
+                if task.kind != "research_task" or events.interrupted_owner(task) != row.run_id:
+                    raise ConfirmationConflict("confirmation no longer owns the interrupted run")
             run_id = str(Uuid7.new())
             if teammate is not None:
                 # The decision reserves the actor before its Outbox is delivered.
@@ -145,14 +154,18 @@ class DjangoConfirmationRepository:
                     **self._domain(row).payload(request),
                 },
             )
-            events = DjangoEventRepository()
             events.receive(event)
             receipt = (
                 events.dispatch_confirmation(row.session_id, run_id, event)
                 if ActorKind.is_teammate(row.actor_kind)
                 else events.dispatch(row.session_id, run_id)
             )
-            if receipt.request is None:
+            if (
+                receipt.request is None
+                or receipt.request.resume is None
+                or receipt.request.resume.interrupt_id != interrupt_id
+                or receipt.request.resume.idempotency_key != request.decision.idempotency_key
+            ):
                 raise ConfirmationConflict("interrupt is not dispatchable")
             return self._domain(row), run_id, DispatchResult(run_id=run_id, started=True, queued=0)
 

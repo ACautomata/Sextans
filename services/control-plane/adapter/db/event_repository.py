@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
@@ -14,9 +16,12 @@ from application.events.model import (
 )
 from application.events.use_case import RuntimeRequestDispatch
 from application.session.model import InterruptNotPending, ResumeRecord
+from application.session.model import Session as DomainSession
+from application.session.repository import SessionRepository
 from django.conf import settings
 from django.db import transaction
 from django.db.models import Exists, Max
+from django.db.models.functions import Greatest
 from sextans.common import Uuid7
 from sextans.contracts import (
     ActorKind,
@@ -32,6 +37,7 @@ from sextans.contracts import (
 from adapter.db.identity.models import User
 from adapter.db.session.models import (
     InboxReceipt,
+    ReviewConfirmation,
     Session,
     TaskEvent,
     TaskEventOutbox,
@@ -59,7 +65,19 @@ class DjangoEventRepository:
             task = (
                 Session.objects.using("session").select_for_update().get(id=event.research_task_id)
             )
-            existing = TaskEvent.objects.using("session").filter(event_id=event.event_id).first()
+            if event.type == "run.cancel_requested":
+                # Stops originally used a global key. A retry after an upgrade
+                # must still target the original run, only within the same task.
+                existing = TaskEvent.objects.using("session").filter(
+                    task_id=task.id,
+                    event_type=event.type,
+                    correlation_id=event.correlation_id,
+                    event_id__in=[event.event_id, f"cancel:{event.correlation_id}"],
+                ).first()
+            else:
+                existing = (
+                    TaskEvent.objects.using("session").filter(event_id=event.event_id).first()
+                )
             if existing is not None:
                 return ReceivedEvent(self._envelope(existing), duplicate=True)
             if event.type in {
@@ -165,9 +183,23 @@ class DjangoEventRepository:
             )
         return received
 
+    def interrupted_owner(self, task: Session) -> str | None:
+        """Read under the task lock. Finishing a turn releases the lease but keeps its gate."""
+        if task.run_state != "interrupted":
+            return None
+        if task.active_run_id is not None:
+            return task.active_run_id
+        return (
+            TaskEvent.objects.using("session")
+            .filter(task_id=task.id, event_type="main.interrupt_released")
+            .order_by("-sequence")
+            .values_list("causal_id", flat=True)
+            .first()
+        )
+
     def accept_interrupt(
         self,
-        sessions: Any,
+        sessions: SessionRepository,
         *,
         event: EventInput,
         tenant_id: UUID,
@@ -175,16 +207,37 @@ class DjangoEventRepository:
         interrupt_id: str,
         idempotency_key: str,
         now: datetime,
+        observed_at: datetime,
     ) -> ResumeRecord:
-        """Commit a human decision and its idempotency receipt before runtime delivery."""
+        """Commit the decision, receipt and Outbox before runtime delivery."""
         with transaction.atomic(using="session"):
             task = (
                 Session.objects.using("session").select_for_update().get(id=event.research_task_id)
             )
-            if task.run_state != "interrupted":
-                existing = sessions.find_resume(tenant_id, task.id, idempotency_key)
-                if existing is not None:
-                    return existing
+            existing = sessions.find_resume(tenant_id, task.id, idempotency_key)
+            if existing is not None and existing.interrupt_id == interrupt_id:
+                return existing
+            owner = self.interrupted_owner(task)
+            if event.causal_id is None and task.active_run_id is None:
+                if task.updated_at != observed_at:
+                    raise InterruptNotPending(interrupt_id)
+                event = replace(event, causal_id=owner)
+            pending = ReviewConfirmation.objects.using("session").filter(
+                session_id=task.id,
+                tenant_id=tenant_id,
+                status="pending",
+                actor_kind=ActorKind.MAIN_ASSISTANT,
+            )
+            if owner is not None:
+                pending = pending.filter(run_id=owner)
+            if (
+                existing is not None
+                or task.run_state != "interrupted"
+                or owner != event.causal_id
+                or event.payload.get("run_id", owner) != owner
+                # The compatibility path must never bypass an authoritative gate.
+                or pending.exists()
+            ):
                 raise InterruptNotPending(interrupt_id)
             run_id = str(Uuid7.new())
             self.receive(event)
@@ -196,6 +249,14 @@ class DjangoEventRepository:
                 run_id=run_id,
                 now=now,
             )
+            request = self.dispatch(task.id, run_id).request
+            if (
+                request is None
+                or request.resume is None
+                or request.resume.interrupt_id != interrupt_id
+                or request.resume.idempotency_key != idempotency_key
+            ):
+                raise InterruptNotPending(interrupt_id)
             return ResumeRecord(interrupt_id=interrupt_id, run_id=run_id)
 
     def list_pending_task_events(self, limit: int = 50) -> list[ReceivedEvent]:
@@ -214,6 +275,18 @@ class DjangoEventRepository:
     def events_for_task(self, task_id: UUID) -> list[EventEnvelope]:
         rows = TaskEvent.objects.using("session").filter(task_id=task_id).order_by("sequence")
         return [self._envelope(row) for row in rows]
+
+    def accept_stop(
+        self, event: EventInput, local_stop: Callable[[], DomainSession | None] | None
+    ) -> ReceivedEvent:
+        """Commit ownerless cancellation and its receipt together under receive's task lock."""
+        with transaction.atomic(using="session"):
+            if event.causal_id is not None:
+                return self.receive(event)
+            received = self.receive_notification(event)
+            if not received.duplicate and local_stop is not None:
+                local_stop()
+            return received
 
     def has_pending_run(self, run_id: str | None) -> bool:
         return run_id is not None and TaskEventOutbox.objects.using("session").filter(
@@ -250,6 +323,30 @@ class DjangoEventRepository:
             event_id__in=[stop.event_id for stop in stops]
         ).update(status="processed", processed_at=now)
 
+    def _main_receipts(self, task: Session, receipts: list[InboxReceipt]) -> list[InboxReceipt]:
+        """Acknowledge independent actor decisions and superseded main gates."""
+        discarded = set()
+        owner = self.interrupted_owner(task)
+        for receipt in receipts:
+            event = receipt.event
+            if event.event_type not in {"interrupt.confirmed", "interrupt.rejected"}:
+                continue
+            # Legacy ownerless gates have no causal ID. A named interruption
+            # must match the run in both the envelope and the decision, if set.
+            run_id = event.payload.get("run_id")
+            if (
+                ActorKind.is_teammate(event.payload.get("actor_kind"))
+                or task.run_state != "interrupted"
+                or event.causal_id is not None and event.causal_id != owner
+                or owner is not None and (run_id or event.causal_id) != owner
+            ):
+                discarded.add(receipt.event_id)
+        if discarded:
+            InboxReceipt.objects.using("session").filter(
+                task_id=task.id, event_id__in=discarded
+            ).update(status="processed", processed_at=datetime.now(UTC))
+        return [receipt for receipt in receipts if receipt.event_id not in discarded]
+
     def dispatch(self, task_id: UUID, run_id: str) -> DispatchDecision:
         """Atomically deduplicate, update the run lease and record a run request."""
         with transaction.atomic(using="session"):
@@ -263,25 +360,8 @@ class DjangoEventRepository:
                 .order_by("event__sequence")
             )
             self._settle_stops(task, receipts)
+            receipts = self._main_receipts(task, receipts)
             if not receipts or not MainRunPolicy.can_start(task.run_state):
-                return DispatchDecision(run_id=run_id)
-            # Teammate decisions have their own actor-scoped Outbox and resume
-            # transport. They must never resume or occupy the main assistant.
-            InboxReceipt.objects.using("session").filter(
-                task_id=task_id,
-                status="received",
-                event__event_type__in={"interrupt.confirmed", "interrupt.rejected"},
-                event__payload__actor_kind=ActorKind.TEAMMATE,
-            ).update(status="processed", processed_at=datetime.now(UTC))
-            receipts = [
-                receipt
-                for receipt in receipts
-                if not (
-                    receipt.event.event_type in {"interrupt.confirmed", "interrupt.rejected"}
-                    and ActorKind.is_teammate(receipt.event.payload.get("actor_kind"))
-                )
-            ]
-            if not receipts:
                 return DispatchDecision(run_id=run_id)
             pending = list(task.waiting_for or [])
             if task.run_state == "cancelled" and not any(
@@ -466,8 +546,6 @@ class DjangoEventRepository:
             in {
                 "user.message.received",
                 "collaboration.message.received",
-                "interrupt.rejected",
-                "interrupt.confirmed",
             }
             or MainRunPolicy.matching_wait(pending, cls._envelope(receipt.event))
         ]
@@ -663,6 +741,7 @@ class DjangoEventRepository:
             request = self.request_for_outbox(row)
             resume = request.resume
             owner = None
+            should_deliver = True
             if resume is None or not ActorKind.is_teammate(resume.actor_kind):
                 owner = Session.objects.using("session").filter(
                     id=row.task_id, kind="research_task", run_state="running", active_run_id=run_id
@@ -673,21 +752,16 @@ class DjangoEventRepository:
                     event__event_type="run.cancel_requested",
                     event__causal_id=run_id,
                 )
-                if not owner.filter(~Exists(pending_stop)).exists():
-                    # The run was cancelled or superseded while its Outbox row was
-                    # pending. Retire the stale row instead of delivering a late run.
-                    TaskEventOutbox.objects.using("session").filter(id=row.id).update(
-                        published_at=datetime.now(UTC)
-                    )
-                    return False
-            deliver(request)
+                should_deliver = owner.filter(~Exists(pending_stop)).exists()
+            if should_deliver:
+                deliver(request)
+            now = datetime.now(UTC)
             if owner is not None:
-                # Delivery may have waited in the Outbox for longer than a lease.
-                owner.update(run_claimed_at=datetime.now(UTC))
-            TaskEventOutbox.objects.using("session").filter(id=row.id).update(
-                published_at=datetime.now(UTC)
-            )
-            return True
+                # Even a retired delivery may have started remotely before a lost
+                # ACK. Protect its current owner for one lease after the last attempt.
+                owner.update(run_claimed_at=Greatest("run_claimed_at", now))
+            TaskEventOutbox.objects.using("session").filter(id=row.id).update(published_at=now)
+            return should_deliver
 
     def publish_pending(self, runtime, limit: int = 50) -> int:
         published = 0
@@ -723,8 +797,9 @@ class DjangoEventRepository:
 
     def release_run(self, task_id: UUID, run_id: str) -> None:
         with transaction.atomic(using="session"):
-            Session.objects.using("session").filter(
+            released = Session.objects.using("session").filter(
                 id=task_id,
+                kind="research_task",
                 active_run_id=run_id,
                 run_state__in={"running", "interrupted", "waiting"},
             ).update(
@@ -732,3 +807,17 @@ class DjangoEventRepository:
                 run_claimed_at=None,
                 updated_at=datetime.now(UTC),
             )
+            if released and Session.objects.using("session").filter(
+                id=task_id, run_state="interrupted"
+            ).exists():
+                self.receive_notification(
+                    EventInput(
+                        research_task_id=task_id,
+                        actor_kind=ActorKind.MAIN_ASSISTANT,
+                        actor_id="main",
+                        type="main.interrupt_released",
+                        correlation_id=run_id,
+                        event_id=f"interrupt-release:{task_id}:{run_id}",
+                        causal_id=run_id,
+                    )
+                )

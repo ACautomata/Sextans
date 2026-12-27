@@ -16,7 +16,7 @@ from application.session.model import (
 from django.contrib.auth.hashers import check_password, make_password
 from django.db import IntegrityError, connections, transaction
 from django.db.models import Max, Q
-from django.db.models.functions import Lower
+from django.db.models.functions import Greatest, Lower
 
 from adapter.db.identity.models import Tenant as TenantRow
 from adapter.db.identity.models import User as UserRow
@@ -409,8 +409,8 @@ class DjangoSessionRepository:
             expected_active_run_id=expected_active_run_id,
             expected_states=("running",),
             active_run_id=run_id,
-            run_claimed_at=now,
-            updated_at=now,
+            run_claimed_at=Greatest("run_claimed_at", now),
+            updated_at=Greatest("updated_at", now),
         )
 
     def release_run(
@@ -450,8 +450,8 @@ class DjangoSessionRepository:
     ) -> Session | None:
         updates: dict = {
             "run_state": run_state,
-            "run_claimed_at": now if run_state == "running" else None,
-            "updated_at": now,
+            "run_claimed_at": Greatest("run_claimed_at", now) if run_state == "running" else None,
+            "updated_at": Greatest("updated_at", now),
         }
         if run_state in {"idle", "cancelled", "archive_failed"}:
             updates["active_run_id"] = None
@@ -671,16 +671,9 @@ class DjangoSessionRepository:
                 "status": status_value,
                 "error": error,
             },
-            update_values={
-                "tenant_id": tenant_id,
-                "tool_name": tool_name,
-                "mcp_server": mcp_server,
-                "input": input,
-                "review_result": decision,
-                "review_reason": reason,
-                "status": status_value,
-                "error": error,
-            },
+            # A pending row may already describe execution with human-edited
+            # arguments. Only the review reason is absent from tool_call.started.
+            update_values={"review_reason": reason},
         )
         return self._tool_call_from_row(row)
 

@@ -14,6 +14,7 @@ from adapter.db.identity.models import User as UserRow
 from adapter.db.repositories import DjangoAuditRepository, DjangoSessionRepository
 from adapter.db.session.management.commands import consume_events
 from adapter.db.session.models import AuditLog as AuditLogRow
+from adapter.db.session.models import ToolCall as ToolCallRow
 from adapter.events.consumer import EventConsumer
 from application.audit.use_case import AuditRecorder
 from application.session.confirmation import ConfirmationConflict
@@ -150,6 +151,55 @@ class TestConsumerAudit:
         entries = DjangoAuditRepository().list_for_tenant(tenant.id)
         assert [entry.action for entry in entries] == ["tool_call.reviewed"]
         assert entries[0].resource_id is not None
+
+    @pytest.mark.django_db(databases=["default", "session"])
+    def test_replayed_review_preserves_edited_arguments_after_execution_starts(self) -> None:
+        tenant = self.create_tenant()
+        session = self.create_session(self.create_user("member", tenant))
+        consumer = EventConsumer()
+        tool = {"tool_call_id": "call-edited", "tool_name": "search_compounds"}
+        review = self.make_event(
+            session,
+            SSEEventType.REVIEW_DECIDED,
+            {
+                **tool,
+                "mcp_server": "compound",
+                "input": {"query": "before"},
+                "decision": "escalate",
+                "reason": "需确认",
+                "rule": "classifier",
+                "review_mode": "auto",
+            },
+            "review",
+        )
+        consumer.handle_event(review)
+        consumer.handle_event(
+            self.make_event(
+                session,
+                SSEEventType.TOOL_CALL_STARTED,
+                {
+                    **tool,
+                    "mcp_server": "compound",
+                    "input": {"query": "edited"},
+                    "review_result": "allow",
+                },
+                "started",
+            )
+        )
+        consumer.handle_event(review)
+        consumer.handle_event(
+            self.make_event(
+                session,
+                SSEEventType.TOOL_CALL_COMPLETED,
+                {**tool, "status": "success", "review_result": "allow"},
+                "completed",
+            )
+        )
+        call = ToolCallRow.objects.using("session").get(session_id=session.id)
+        assert call.status == "success"
+        assert call.input == {"query": "edited"}
+        entries = DjangoAuditRepository().list_for_tenant(tenant.id, action="tool_call.reviewed")
+        assert len(entries) == 1
 
     @pytest.mark.django_db(databases=["default", "session"])
     def test_replay_after_confirmation_commit_recovers_audit_and_rejects_rebinding(self) -> None:

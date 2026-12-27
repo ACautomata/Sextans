@@ -655,6 +655,31 @@ class TestConcurrencyApi:
         assert reclaimed.run_claimed_at == now
 
     @pytest.mark.django_db(databases=["default", "session"])
+    def test_replayed_or_delayed_heartbeat_cannot_change_a_newer_lease(self) -> None:
+        member = users.create("member", tenants.create())
+        session = self.create_session_row(member)
+        repo = DjangoSessionRepository()
+        claimed = datetime.now(UTC) - timedelta(minutes=1)
+        repo.claim_run(member.tenant_id, session.id, claimed, run_id="run")
+        consumer = EventConsumer()
+        heartbeat = self.make_event(
+            SSEEventType.SESSION_STATUS,
+            {"tenant_id": str(member.tenant_id), "run_id": "run", "status": "running"},
+            session_id=session.id,
+        ).model_copy(update={"created_at": claimed + timedelta(seconds=20)})
+        consumer.handle_event(heartbeat)
+        assert repo.get(member.tenant_id, session.id).run_claimed_at == heartbeat.created_at
+        consumer.handle_event(heartbeat)
+        consumer.handle_event(
+            heartbeat.model_copy(update={"id": "late", "created_at": claimed})
+        )
+        assert repo.get(member.tenant_id, session.id).run_claimed_at == heartbeat.created_at
+        consumer.handle_event(
+            heartbeat.model_copy(update={"id": "ahead", "created_at": claimed + timedelta(days=1)})
+        )
+        assert repo.get(member.tenant_id, session.id).run_claimed_at <= datetime.now(UTC)
+
+    @pytest.mark.django_db(databases=["default", "session"])
     def test_stale_running_session_queues_input_until_lease_recovery(self) -> None:
         tenant = tenants.create()
         member = users.create("member", tenant)

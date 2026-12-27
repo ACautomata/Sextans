@@ -162,7 +162,11 @@ class SessionEventProjector:
     def session_status(self, event: SSEEvent) -> None:
         data = SessionStatusData.model_validate(event.data)
         self._status.execute(
-            UUID(data.tenant_id), UUID(event.session_id), data.status.value, data.run_id
+            UUID(data.tenant_id),
+            UUID(event.session_id),
+            data.status.value,
+            data.run_id,
+            occurred_at=event.created_at,
         )
 
     def error(self, event: SSEEvent) -> None:

@@ -66,8 +66,6 @@ class MainRunSchedulingPolicy:
         {
             "user.message.received",
             "collaboration.message.received",
-            "interrupt.rejected",
-            "interrupt.confirmed",
             "mcp.operation.completed",
             "mcp.operation.failed",
             "teammate.completed",

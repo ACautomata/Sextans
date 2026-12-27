@@ -20,6 +20,7 @@ from sextans.contracts import (
 from application.audit.model import AuditAction, AuditOutcome
 from application.audit.repository import AuditSink
 from application.events.model import EventInput, MainRunPolicy
+from application.events.repository import StopEventRepository
 from application.events.use_case import DispatchTaskEvents, ReceiveEvent
 from application.identity.model import User
 from application.session.access import SessionAccessGuard
@@ -363,6 +364,8 @@ class RecordSessionStatus:
         session_id: UUID,
         run_state: str,
         run_id: str | None = None,
+        *,
+        occurred_at: datetime | None = None,
     ) -> Session | None:
         """Apply a status event only when it belongs to the session's active run.
 
@@ -389,6 +392,11 @@ class RecordSessionStatus:
         # can resume work, never a redelivered heartbeat of the paused run.
         if run_state == "running" and session.run_state in ("interrupted", "waiting"):
             return None
+        if run_state == "running" and occurred_at is not None:
+            # Replaying an old heartbeat does not buy another lease at consumption time.
+            if occurred_at.tzinfo is None:
+                occurred_at = occurred_at.replace(tzinfo=UTC)
+            now = min(occurred_at, now)
         return self._sessions.set_run_state(
             tenant_id,
             session_id,
@@ -519,7 +527,6 @@ class ResumeInterrupt:
         response = InterruptResponse(action=interrupt_action, args=args, edits=edits)
         existing = self._sessions.find_resume(session.tenant_id, session.id, idempotency_key)
         if session.kind == "research_task" and self._events is not None:
-            binding: dict[str, Any] = {}
             if self._confirmations is not None:
                 decision_request = ConfirmationRequest(
                     session_id=session.id,
@@ -537,7 +544,9 @@ class ResumeInterrupt:
                         interrupt_id, decision_request, datetime.now(UTC)
                     )
                 except ConfirmationNotFound:
-                    self._confirmations = None
+                    # Only old gates without a persisted confirmation may use
+                    # accept_interrupt. It checks the current gate under the task lock.
+                    pass
                 else:
                     if (
                         confirmation.session_id != session.id
@@ -580,7 +589,6 @@ class ResumeInterrupt:
                         "interrupt_id": interrupt_id,
                         "idempotency_key": idempotency_key,
                         "response": response.model_dump(mode="json"),
-                        **binding,
                     },
                 ),
                 tenant_id=session.tenant_id,
@@ -588,14 +596,8 @@ class ResumeInterrupt:
                 interrupt_id=interrupt_id,
                 idempotency_key=idempotency_key,
                 now=datetime.now(UTC),
+                observed_at=session.updated_at,
             )
-            if self._confirmations is not None:
-                return (
-                    DispatchTaskEvents(self._events, self._runtime)
-                    .execute(session.id, allocated_run_id)
-                    .run_id
-                    or allocated_run_id
-                )
             if self._audit is not None and existing is None:
                 self._audit.record(
                     tenant_id=user.tenant_id,
@@ -611,9 +613,9 @@ class ResumeInterrupt:
                     detail={"interrupt_id": interrupt_id, "action": interrupt_action.value},
                 )
             result = DispatchTaskEvents(self._events, self._runtime).execute(
-                session.id, allocated_run_id if binding else receipt.run_id
+                session.id, receipt.run_id
             )
-            return result.run_id or (allocated_run_id if binding else receipt.run_id)
+            return result.run_id or receipt.run_id
         existing = self._sessions.find_resume(session.tenant_id, session.id, idempotency_key)
         if existing is not None:
             return existing.run_id
@@ -694,7 +696,7 @@ class StopRun:
         sessions: SessionRepository,
         runtime: AgentRuntimeGateway,
         audit: AuditSink | None = None,
-        events: Any | None = None,
+        events: StopEventRepository | None = None,
         *,
         run_lease_seconds: int = DEFAULT_RUN_LEASE_SECONDS,
     ) -> None:
@@ -709,28 +711,35 @@ class StopRun:
         session = self._access.load(user, session_id)
         self._access.require_write(user, session)
         session.require_writable()
-        if session.run_state not in ("running", "interrupted", "waiting"):
-            return session, False
+        active = session.run_state in ("running", "interrupted", "waiting")
         now = datetime.now(UTC)
         event_id = None
         if session.kind == "research_task" and self._events is not None:
-            event_id = f"cancel:{session.id}:{request_id}"
-            received = ReceiveEvent(self._events).execute(
+            target = session.active_run_id if active else None
+            received = self._events.accept_stop(
                 EventInput(
                     research_task_id=session.id,
                     actor_kind="user",
                     actor_id=str(user.id),
                     type="run.cancel_requested",
                     correlation_id=request_id,
-                    event_id=event_id,
-                    causal_id=session.active_run_id,
-                    payload={"run_id": session.active_run_id},
-                )
+                    event_id=f"cancel:{session.id}:{request_id}",
+                    causal_id=target,
+                    payload={"run_id": target},
+                ),
+                local_stop=(
+                    (lambda: self._release(session, now))
+                    if session.run_state in ("interrupted", "waiting")
+                    else None
+                ),
             )
-            if received.duplicate and (
-                session.active_run_id is None or received.event.causal_id != session.active_run_id
-            ):
+            event_id = received.event.event_id
+            if target is None and session.run_state != "running":
+                return self._sessions.get(session.tenant_id, session.id) or session, False
+            if received.duplicate and (target is None or received.event.causal_id != target):
                 return session, False
+        if not active:
+            return session, False
         # A missing id is a wildcard in the runtime registry. A wait without
         # an owner can only be stopped locally, never by targeting the session.
         cancelled = False
@@ -754,16 +763,7 @@ class StopRun:
                 or self._events is not None and self._events.has_pending_run(session.active_run_id)
             ):
                 return self._sessions.get(session.tenant_id, session.id) or session, False
-            released = self._sessions.set_run_state(
-                session.tenant_id,
-                session.id,
-                "cancelled",
-                now,
-                expected_active_run_id=session.active_run_id,
-                expected_states=(session.run_state,),
-                expected_claimed_at=session.run_claimed_at,
-                expected_updated_at=session.updated_at if session.run_claimed_at is None else None,
-            )
+            released = self._release(session, now)
             if released is None:
                 current = self._sessions.get(session.tenant_id, session.id)
                 return current or session, False
@@ -779,6 +779,18 @@ class StopRun:
                 detail={"run_id": session.active_run_id},
             )
         return session, cancelled
+
+    def _release(self, session: Session, now: datetime) -> Session | None:
+        return self._sessions.set_run_state(
+            session.tenant_id,
+            session.id,
+            "cancelled",
+            now,
+            expected_active_run_id=session.active_run_id,
+            expected_states=(session.run_state,),
+            expected_claimed_at=session.run_claimed_at,
+            expected_updated_at=session.updated_at if session.run_claimed_at is None else None,
+        )
 
 
 class RecordToolCall:

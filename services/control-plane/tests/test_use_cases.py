@@ -30,6 +30,7 @@ from application.session.use_case import (
     SendMessage,
 )
 from sextans.contracts import RuntimeRunRequest
+from testsupport.run_state import InMemoryRunState
 
 NOW = datetime(2026, 1, 1, tzinfo=UTC)
 
@@ -77,6 +78,7 @@ class RecordingHasher:
 class InMemorySessions:
     def __init__(self) -> None:
         self.sessions: dict[UUID, Session] = {}
+        self.set_run_state = InMemoryRunState(self.sessions).set_run_state
         self.messages: list[Message] = []
 
     def add(self, session: Session) -> None:
@@ -169,54 +171,6 @@ class InMemorySessions:
                 "run_state": "idle",
                 "active_run_id": None,
                 "run_claimed_at": None,
-                "updated_at": now,
-            }
-        )
-        self.sessions[session_id] = updated
-        return updated
-
-    def set_run_state(
-        self,
-        tenant_id: UUID,
-        session_id: UUID,
-        run_state: str,
-        now: datetime,
-        run_id: str | None = None,
-        *,
-        expected_active_run_id: str | None,
-        expected_states: tuple[str, ...],
-        expected_claimed_at: datetime | None = None,
-        expected_updated_at: datetime | None = None,
-        activate: bool = False,
-    ) -> Session | None:
-        session = self.sessions.get(session_id)
-        if session is None or session.kind != "research_task":
-            return None
-        if activate and session.status != "initializing":
-            return None
-        if session.active_run_id != expected_active_run_id:
-            return None
-        if session.run_state not in expected_states:
-            return None
-        if (
-            expected_claimed_at is not None or expected_updated_at is not None
-        ) and session.run_claimed_at != expected_claimed_at:
-            return None
-        if expected_updated_at is not None and session.updated_at != expected_updated_at:
-            return None
-        if run_state == "idle":
-            active = None
-        elif run_id is not None:
-            active = run_id
-        else:
-            active = session.active_run_id
-        updated = Session(
-            **{
-                **session.__dict__,
-                "run_state": run_state,
-                "status": "active" if activate else session.status,
-                "active_run_id": active,
-                "run_claimed_at": now if run_state == "running" else None,
                 "updated_at": now,
             }
         )
