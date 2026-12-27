@@ -5,8 +5,7 @@ from adapter.db.session.models import ReviewConfirmation, Session
 
 
 class ConfirmationFixtures:
-    @staticmethod
-    def main(session_id: UUID, gate: str = "gate-1") -> ReviewConfirmation:
+    def main(self, session_id: UUID, gate: str = "gate-1") -> ReviewConfirmation:
         task = Session.objects.using("session").get(id=session_id)
         assert task.run_state == "interrupted" and task.active_run_id
         now = datetime.now(UTC)
