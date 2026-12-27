@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import type { Artifact } from "@sextans/api-client";
+import { ApiError, type Artifact } from "@sextans/api-client";
 import { ExperimentPlanCard } from "./ExperimentPlanCard";
 import { MessageStream } from "./MessageStream";
 
@@ -182,6 +182,38 @@ describe("ExperimentPlanCard", () => {
     expect(screen.getByRole("alert")).toHaveTextContent("保存失败，修改已保留，请重试");
     expect(screen.getByLabelText("实验方案标题")).toHaveValue("修订后的标题");
     expect(screen.getByRole("button", { name: "保存修改" })).toBeInTheDocument();
+  });
+
+  it("shows the server field error once and keeps the draft after an edit rejection", async () => {
+    const onDecide = vi.fn().mockRejectedValue(
+      new ApiError(400, "INVALID_INPUT", "ratio must be <= 1", null, {
+        artifact_type: "experiment_plan",
+        violations: [
+          {
+            artifact_type: "experiment_plan",
+            path: "bill_of_materials[0].ratio",
+            rule: "maximum",
+            message: "ratio must be <= 1",
+          },
+        ],
+      }),
+    );
+    render(<ExperimentPlanCard artifact={artifact()} onDecide={onDecide} />);
+    fireEvent.click(screen.getByRole("button", { name: "编辑产物" }));
+    fireEvent.change(screen.getByLabelText("实验方案标题"), {
+      target: { value: "修订后的标题" },
+    });
+    fireEvent.change(screen.getByLabelText("物料配比 1"), { target: { value: "0.3" } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "保存修改" }));
+    });
+    const alerts = screen.getAllByRole("alert");
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).toHaveTextContent("保存失败，修改已保留");
+    expect(alerts[0]).toHaveTextContent("bill_of_materials[0].ratio");
+    expect(alerts[0]).toHaveTextContent("ratio must be <= 1");
+    expect(screen.getByLabelText("实验方案标题")).toHaveValue("修订后的标题");
+    expect(screen.getByLabelText("物料配比 1")).toHaveValue(0.3);
   });
 
   it("rejects negative durations and out-of-range ratios before saving", async () => {
