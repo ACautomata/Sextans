@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import hashlib
 import json
+import re
+from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
@@ -20,6 +23,7 @@ from runtime.app.presentation import (
     PresentationGate,
     PresentationOutcome,
 )
+from runtime.app.presentation.model import TermMatcher
 from runtime.app.review.policy import ReviewPolicy
 from runtime.app.review.rules import DeterministicReviewRules
 from runtime.app.runner import RunOrchestrator
@@ -861,3 +865,214 @@ class TestInterfaceScopeAndWiring:
         assert reviews[-1]["decision"] == "deny"
         assert reviews[-1]["rule"] == "interface_surface"
         assert events.of_type(SSEEventType.INTERFACE_GENERATED) == []
+
+
+GENERATED_DIR = (
+    Path(__file__).resolve().parents[1]
+    / "runtime"
+    / "app"
+    / "presentation"
+    / "generated"
+)
+REPO_ROOT = Path(__file__).resolve().parents[3]
+EXPECTED_BANNED_TERMS = (
+    "A2UI",
+    "Open Generative UI",
+    "CopilotKit",
+    "HtmlView",
+    "Agent",
+    "Skill",
+    "LLM",
+    "MCP",
+    "Loop",
+    "HITL",
+    "Copilot",
+)
+EXPECTED_UPSTREAM_ENGLISH_PROMPT_MARKERS = (
+    "## Syntax Rules",
+    "## Component Signatures",
+    "## Built-in Functions",
+    "## Action — Button Behavior",
+    "## Hoisting & Streaming",
+    "## Important Rules",
+    "## Final Verification",
+    "Example — simple nav",
+    "Tap to flip",
+    "Choose…",
+    "Compose the answer like a page",
+    "Use Image only with a URL",
+    "Answer with a working tool whenever",
+    "@Random, @Pick and @Shuffle",
+)
+EXPECTED_CHINESE_HEADINGS = (
+    "## 语法规则",
+    "## 组件签名",
+    "## 内置函数",
+    "## 动作",
+    "## 变量提升与流式输出",
+    "## 示例",
+    "## 重要规则",
+    "## 最终检查",
+)
+EXPECTED_BUILTIN_FUNCTIONS = (
+    "Count",
+    "First",
+    "Last",
+    "Sum",
+    "Avg",
+    "Min",
+    "Max",
+    "Sort",
+    "Filter",
+    "Round",
+    "Abs",
+    "Floor",
+    "Ceil",
+    "Each",
+)
+
+
+class TestTerminologyLocalizationAndVersionPinning:
+    @pytest.mark.parametrize("term", EXPECTED_BANNED_TERMS)
+    def test_each_banned_term_is_rejected_in_visible_literals(self, term: str) -> None:
+        gate = PresentationGate()
+        program = f'root = Col([Text("前缀 {term} 后缀")])'
+        descriptor, outcome = gate.evaluate({"descriptor": interface_descriptor(program)})
+        assert descriptor is not None
+        assert outcome is not None
+        assert outcome.decision is PresentationDecision.DENY
+        assert outcome.rule == "interface_terminology"
+        assert outcome.code == "INTERFACE_BANNED_TERM"
+
+    def test_generated_prompt_uses_chinese_copy_and_avoids_banned_terms(self) -> None:
+        library = InterfaceLibrary.default()
+        assert library.banned_terms == EXPECTED_BANNED_TERMS
+        prompt = library.system_prompt
+        syntax_stripped = re.sub(r"HtmlView\s*\(", "", prompt)
+        for term in EXPECTED_BANNED_TERMS:
+            assert TermMatcher(term).matches(syntax_stripped) is False, term
+        for marker in EXPECTED_UPSTREAM_ENGLISH_PROMPT_MARKERS:
+            assert marker not in prompt, marker
+        for heading in EXPECTED_CHINESE_HEADINGS:
+            assert heading in prompt, heading
+        assert "自由视图" in prompt
+        assert "### 类型" in prompt
+        builtin_lines = {
+            match.group(1): line
+            for line in prompt.splitlines()
+            if (match := re.match(r"^@([A-Za-z]+)\(", line)) is not None
+        }
+        for name in EXPECTED_BUILTIN_FUNCTIONS:
+            line = builtin_lines.get(name)
+            assert line is not None, name
+            assert re.search(r"[\u4e00-\u9fff]", line.split(" — ", 1)[-1]), name
+        for name in library.components:
+            line = next(
+                (
+                    candidate
+                    for candidate in prompt.splitlines()
+                    if candidate.startswith(f"{name}(")
+                ),
+                None,
+            )
+            assert line is not None, name
+            description = line.split(" — ", 1)[-1]
+            assert re.search(r"[\u4e00-\u9fff]", description), name
+
+    def test_versions_are_pinned_across_package_contract_and_generated_artifacts(self) -> None:
+        web_package = json.loads(
+            (REPO_ROOT / "apps" / "web" / "package.json").read_text("utf-8")
+        )
+        dependencies = web_package["dependencies"]
+        exact = re.compile(r"^\d+\.\d+\.\d+$")
+        for name in (
+            "@openuidev/intelligent-ui-library",
+            "@openuidev/react-lang",
+            "@openuidev/lang-core",
+            "zod",
+        ):
+            assert exact.match(dependencies[name]), name
+        assert dependencies["@openuidev/intelligent-ui-library"] == INTERFACE_LIBRARY_VERSION
+        assert dependencies["@openuidev/intelligent-ui-library"] == "0.0.7"
+        assert dependencies["@openuidev/react-lang"] == "1.4.2"
+        assert dependencies["@openuidev/lang-core"] == "1.4.2"
+        lockfile = (REPO_ROOT / "pnpm-lock.yaml").read_text("utf-8")
+        for name, version in (
+            ("@openuidev/intelligent-ui-library", "0.0.7"),
+            ("@openuidev/react-lang", "1.4.2"),
+            ("@openuidev/lang-core", "1.4.2"),
+            ("zod", "4.6.7"),
+        ):
+            assert (
+                f"'{name}':\n        specifier: {version}\n" in lockfile
+                or f"{name}:\n        specifier: {version}\n" in lockfile
+            ), name
+        whitelist = json.loads(
+            (GENERATED_DIR / "openui-library.json").read_text("utf-8")
+        )
+        spec = json.loads(
+            (
+                REPO_ROOT
+                / "apps"
+                / "web"
+                / "src"
+                / "generative-ui"
+                / "generated"
+                / "openui-spec.json"
+            ).read_text("utf-8")
+        )
+        prompt = (GENERATED_DIR / "system-prompt.zh.txt").read_text("utf-8")
+        web_prompt = (
+            REPO_ROOT
+            / "apps"
+            / "web"
+            / "src"
+            / "generative-ui"
+            / "generated"
+            / "system-prompt.zh.txt"
+        ).read_text("utf-8")
+        for artifact in (whitelist, spec):
+            assert artifact["library"] == INTERFACE_LIBRARY
+            assert artifact["library_version"] == INTERFACE_LIBRARY_VERSION
+            assert artifact["react_lang_version"] == dependencies["@openuidev/react-lang"]
+            assert artifact["lang_core_version"] == dependencies["@openuidev/lang-core"]
+            assert artifact["prompt_version"] == whitelist["prompt_version"]
+            assert artifact["prompt_sha256"] == hashlib.sha256(prompt.encode("utf-8")).hexdigest()
+        assert prompt == web_prompt
+        library = InterfaceLibrary.default()
+        assert library.library_version == INTERFACE_LIBRARY_VERSION
+        assert library.prompt_version == whitelist["prompt_version"]
+        assert library.prompt_sha256 == whitelist["prompt_sha256"]
+        assert library.system_prompt == prompt
+
+    def test_runtime_loader_rejects_version_or_prompt_drift(
+        self, tmp_path: Path
+    ) -> None:
+        whitelist_path = GENERATED_DIR / "openui-library.json"
+        prompt_path = GENERATED_DIR / "system-prompt.zh.txt"
+        original_whitelist = json.loads(whitelist_path.read_text("utf-8"))
+        original_prompt = prompt_path.read_text("utf-8")
+
+        drifted_version = tmp_path / "version-drift"
+        drifted_version.mkdir()
+        metadata = json.loads(json.dumps(original_whitelist))
+        metadata["library_version"] = "9.9.9"
+        (drifted_version / "openui-library.json").write_text(
+            json.dumps(metadata), "utf-8"
+        )
+        (drifted_version / "system-prompt.zh.txt").write_text(
+            original_prompt, "utf-8"
+        )
+        with pytest.raises(RuntimeError, match="library version does not match"):
+            InterfaceLibrary(drifted_version).load()
+
+        drifted_prompt = tmp_path / "prompt-drift"
+        drifted_prompt.mkdir()
+        (drifted_prompt / "openui-library.json").write_text(
+            json.dumps(original_whitelist), "utf-8"
+        )
+        (drifted_prompt / "system-prompt.zh.txt").write_text(
+            original_prompt + "\n漂移", "utf-8"
+        )
+        with pytest.raises(RuntimeError, match="does not match its recorded digest"):
+            InterfaceLibrary(drifted_prompt).load()

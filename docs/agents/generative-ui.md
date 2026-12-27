@@ -11,11 +11,22 @@
 - `@openuidev/lang-core` 1.4.2
 - `zod` 4.6.7
 
-安装遥测默认关闭：根 `package.json` 的 `pnpm.onlyBuiltDependencies` 为空（不运行依赖的 postinstall），`apps/web` 的生成脚本、`Makefile`、`apps/web/Dockerfile` 与 CI 的 web 任务都设置 `OPENUI_TELEMETRY_DISABLED=1 DO_NOT_TRACK=1`。`apps/web/src/generative-ui/devtools-guard.ts` 在开发模式关闭 devtools 自动挂载；生产构建由 `NODE_ENV` 条件剔除 devtools 引导代码。
+固定版本只用 `--save-exact` 写入（不要加 `^` / `~`）；`apps/web/src/generative-ui/version-pinning.test.ts` 与后端 `TestTerminologyLocalizationAndVersionPinning` 校验 `package.json`、`pnpm-lock.yaml`、`library.tsx` 常量、合同常量与生成产物互相一致。
+
+安装与运行时遥测默认关闭：
+
+- 根 `package.json` 的 `pnpm.onlyBuiltDependencies` 为空（依赖 postinstall 不执行），`OPENUI_TELEMETRY_DISABLED=1 DO_NOT_TRACK=1` 同时阻止安装/CLI 遥测；本地安装建议用 `OPENUI_TELEMETRY_DISABLED=1 DO_NOT_TRACK=1 pnpm install`。
+- `apps/web/package.json` 的所有 Node 入口脚本（`dev`/`build`/`preview`/`test`/`typecheck`/`e2e*`/`generate:openui*`/`verify:openui-build`）、`Makefile` 的 `openui`/`openui-check`/`openui-build-check`/`openui-build-verify`、`apps/web/Dockerfile`、CI 的 `web`/`e2e-smoke` 任务都设置 `OPENUI_TELEMETRY_DISABLED=1 DO_NOT_TRACK=1`。
+- 上游 `@openuidev/lang-core` 运行时遥测还需 `OPENUI_RUNTIME_TELEMETRY_ENABLED=1` 才开启，且浏览器环境不发送；Node 构建脚本已被上述环境变量关闭。
+
+Devtools：`apps/web/src/generative-ui/devtools-guard.ts` 在导入 `@openuidev/react-lang` 之前设置 `Symbol.for("openui.devtools.autoMount")`，开发模式不自动挂载；生产构建由上游 `NODE_ENV === "development"` 条件死代码消除 devtools 引导。`make openui-build-check`（本地；CI 在 `pnpm build` 后执行 `make openui-build-verify`）会构建并扫描全部 `dist` 文本资源（`apps/web/src/generative-ui/build-guard.ts` + `verify-build.node.ts`），出现 `@openuidev/devtools`、`data-openui-devtools`、`OpenUIDevtools`、`__autoMounted`、`devtools.browser` 即失败（仅允许我们设置的 guard symbol 名称）。
 
 ## 适配层文件
 
-- `apps/web/src/generative-ui/library.tsx`：加固后的组件库——移除非确定性函数 `Random/Pick/Shuffle/Now/Today`；以 adapter 覆盖注册 `HtmlView` 自由视图（不剪裁官方库）；通过同 props 包装覆盖可见英文默认文案（`Select`/`Input`/`TextArea`/`Flashcard`/`Timer`）。
+- `apps/web/src/generative-ui/library.tsx`：加固后的组件库——移除非确定性函数 `Random/Pick/Shuffle/Now/Today`；以 adapter 覆盖注册 `HtmlView` 自由视图（不剪裁官方库）；替换全部组件/分组/函数/notes 的中文描述与函数说明；通过同 props 包装覆盖可见英文默认文案（`Select`/`Input`/`TextArea`/`Flashcard`/`Timer`/`YouTube`）并接入 `Code`/`Carousel` 的本地化渲染器。
+- `apps/web/src/generative-ui/localization.ts`：官方库 52 个组件、6 个组件分组及 notes、54 个确定性函数、14 个内置函数的中文描述/规则文案；适配层在缺失任何条目时直接抛错，避免上游升级后静默回退英文。
+- `apps/web/src/generative-ui/localized-components.tsx`：官方 `Code` 与 `Carousel` 的本地化覆盖渲染器（中文默认语言/复制按钮与状态、中文上一项/下一项与区域标签），保留官方组件 schema 与 props 契约。
+- `apps/web/src/generative-ui/build-guard.ts` / `verify-build.node.ts`：生产构建的纯扫描规则与 Node 校验脚本（devtools 引导泄漏、入口文件与最大 chunk 报告）。
 - `apps/web/src/generative-ui/free-view/policy.ts`：adapter 独立维护的自由视图策略——固定库 URL 白名单与 SRI、严格 CSP、URL 预检、数据转义注入、Trusted Types 策略与受保护水槽/高度测量脚本的生成。
 - `apps/web/src/generative-ui/free-view/HtmlView.tsx`：官方 `HtmlView` 的 adapter 覆盖组件（`sandbox="allow-scripts"`、`srcDoc`、`referrerPolicy="no-referrer"`、高度 80–2400 px、中文占位与默认标题、必需 `dataRef`）。
 - `apps/web/src/generative-ui/free-view/data.ts` / `context.ts`：`dataRef` 格式（`kind:record-id`）、权威记录解析器 `createFreeViewDataResolver`（仅当前租户/当前研发任务，失败即整体不可用，凭据字段剥离）与宿主桥（数据解析、继续提问）。
@@ -39,16 +50,17 @@
 - `services/agent-runtime/runtime/app/presentation/generated/openui-library.json`：运行时确定性校验使用的白名单（组件、函数、内建函数、允许/拒绝动作、非确定性函数、禁用词、长度上限与降级软上限 `program_downgrade_chars`、自由视图策略：组件名、CSP、固定库 URL、命名空间豁免、`data_ref_kinds` / 长度与数量上限）。
 - `services/agent-runtime/runtime/app/presentation/generated/system-prompt.zh.txt`：运行时注入主助手系统提示词的同一份中文提示词。
 
-`make openui-check` 与 `apps/web/src/generative-ui/generated-artifacts.test.ts` 校验提交产物与适配层一致（含 spec 摘要和提示词摘要）；运行时 `InterfaceLibrary` 还会校验白名单与合同的库名/版本/信封版本及提示词摘要。
+当前提示词版本为 `sextans-openui-prompt-2026-12-28.v6`（`apps/web/src/generative-ui/prompt.ts` 的 `PROMPT_VERSION`）。`make openui-check` 与 `apps/web/src/generative-ui/generated-artifacts.test.ts` 校验提交产物与适配层一致（含 spec 摘要和提示词摘要）；运行时 `InterfaceLibrary` 还会校验白名单与合同的库名/版本/信封版本及提示词摘要。`make openui-build-check` 额外构建生产包并验证 devtools 已被排除。
 
 ## 升级 OpenUI 的流程
 
-1. 在 `apps/web/package.json` 修改三个 `@openuidev/*` 包与 `zod` 的精确版本，并同步 `apps/web/src/generative-ui/library.tsx` 中的版本常量（`LIBRARY_VERSION`、`REACT_LANG_VERSION`、`LANG_CORE_VERSION`）以及 `packages/contracts/src/sextans/contracts/generative_ui.py` 的 `INTERFACE_LIBRARY_VERSION`。
-2. `OPENUI_TELEMETRY_DISABLED=1 DO_NOT_TRACK=1 pnpm install` 更新锁文件。
-3. 检查上游新增/移除的组件与函数：在 `library.tsx` 更新 `REMOVED_COMPONENTS`、`BUILTIN_FUNCTIONS`、`ALLOWED_ACTIONS`/`DENIED_ACTIONS` 与默认文案覆盖；检查上游 `HtmlView` 的沙箱/高度语义是否变化并同步 `free-view/` 覆盖组件；必要时更新 `prompt.ts`。固定库 URL 与 SRI 只在 `free-view/policy.ts` 维护，不跟随上游白名单变化。
-4. `make openui` 重新生成 spec、白名单与提示词；`make schemas` 重新导出合同快照（若信封版本变更）。
-5. 运行 `pnpm --filter @sextans/web test`（含 spec/提示词漂移与严格解析回归）、`uv run pytest`（合同与运行时校验）与 `make check`，并确认 `pnpm build` 产物不含 `data-openui-devtools-auto-mount`。
-6. 版本变化记入 PR 描述；若仓库内有可靠性样本（`evals/` 或 issue #147 结果），重跑一次确认合法率不回退。
+1. 用 `--save-exact` 修改 `apps/web/package.json`；至少同步以下四处版本：`@openuidev/react-lang`、`@openuidev/intelligent-ui-library`、`@openuidev/lang-core`、`zod` 的精确版本 → `apps/web/src/generative-ui/library.tsx` 的 `LIBRARY_VERSION`/`REACT_LANG_VERSION`/`LANG_CORE_VERSION` → `packages/contracts/src/sextans/contracts/generative_ui.py` 的 `INTERFACE_LIBRARY_VERSION`。任何一处漏改都会被 `version-pinning.test.ts` 与后端版本测试拦截。
+2. 运行 `OPENUI_TELEMETRY_DISABLED=1 DO_NOT_TRACK=1 pnpm install` 更新 `pnpm-lock.yaml`；确认锁文件 importer specifier 为不带 `^`/`~` 的精确版本，且 `pnpm.onlyBuiltDependencies` 仍为空。
+3. 核对上游变更：新增/移除的组件、函数、组件分组、notes、默认文案与可见英文文案。更新 `localization.ts`（适配层在描述/分组/notes/函数缺失时会抛错）与 `library.tsx` 的 `REMOVED_COMPONENTS`、`BUILTIN_FUNCTIONS`、`ALLOWED_ACTIONS`/`DENIED_ACTIONS`、`DEFAULT_PROP_OVERRIDES`；如有新的可见英文文案，在 `localized-components.tsx` 或默认 props 覆盖并扩展 `localization.test.tsx`，确实无法安全覆盖的更新「术语与本地化」下的已知未覆盖清单与原因。
+4. `prompt.ts` 的 `localizeUpstreamPrompt` 对上游英文段落的替换带存在性断言（缺少 `## Syntax Rules`、`## Component Signatures`、`## Built-in Functions`、`## Action — Button Behavior`、`## Hoisting & Streaming`、`## Important Rules`、`## Final Verification` 或任一内置函数行会直接抛错）；按上游变化同步中文规则、内置函数描述与 `PROMPT_VERSION`（当前 `sextans-openui-prompt-2026-12-28.v6`）。固定库 URL 与 SRI 只在 `free-view/policy.ts` 维护，不跟随上游白名单变化；检查上游 `HtmlView` 的沙箱/高度语义，必要时同步 `free-view/` 覆盖组件。
+5. 运行 `make openui` 重新生成 spec、白名单与提示词；若信封/合同变更再运行 `make schemas` 更新快照。
+6. 依次运行 `make openui-check`、`pnpm --filter @sextans/web test`（含 spec/提示词漂移、术语、本地化、版本绑定、严格解析回归）、`uv run pytest`（运行时加载与提示词/禁用词/版本校验）、`make check`、`make openui-build-check` / `make openui-build-verify`（产物构建 + devtools 扫描 + chunk 大小）与 `make e2e`。PR 中记录版本变化、`prompt_version`、主要 chunk 大小与任何新增未覆盖文案/残余风险。
+7. 若仓库内有可靠性样本（`evals/` 或 issue #147 结果），重跑一次确认合法率不回退。
 
 ## 呈现决策审核门
 
@@ -67,6 +79,64 @@
 - 后端（`services/agent-runtime/runtime/app/presentation/`）做确定性关键词/白名单校验与呈现决策（先确定性规则，再可插拔分类器），并写入审核事件与原始运行记录；它不解析 OpenUI Lang。
 - 前端 `validate.ts` 运行 OpenUI 严格解析：根组件、组件/函数存在性、必填与类型、孤儿语句、`Query`/`Mutation`、非确定性函数、动作白名单与禁用词；失败或 `downgrade` 决策都降级为纯文本，不展示空白或报错页。
 - 新的审查规则应加在 `presentation/rules.py` 与 `validate.ts` 两处并各配测试；新的呈现决策分类器只依赖 `PresentationClassifier` 协议。
+
+## 术语与本地化
+
+### 禁用术语
+
+界面可见文字与生成程序字符串字面量不得出现以下术语（大小写不敏感、整词/整短语匹配；清单同时写入生成的 spec/白名单的 `banned_terms`）：
+
+`A2UI`、`Open Generative UI`、`CopilotKit`、`HtmlView`、`Agent`、`Skill`、`LLM`、`MCP`、`Loop`、`HITL`、`Copilot`。
+
+- 前后端审核门都检查程序字符串字面量：前端 `validate.ts` 返回 `banned_term`，后端 `BannedTermRule` 返回 `interface_terminology` / `INTERFACE_BANNED_TERM`；前后端均按逐词用例覆盖。
+- `HtmlView` 仅允许作为组件调用语法出现（提示词语法 `HtmlView(...)` 与程序中的自由视图调用）；提示词扫描先剥离 `HtmlView(` 语法再检查其余文本。提示词规则/描述/示例本身不出现任何禁用词（包括 `HtmlView` 的散文提法，统一写「自由视图」）。
+- 主助手技能提示中的散文中也统一用「自由视图」，不出现组件名。
+
+### 官方提示词与组件目录中文化
+
+不 fork、不剪裁官方包；所有中文化在 adapter 完成：
+
+- **组件描述**：`localization.ts` 提供全部 52 个组件的中文描述，`library.tsx` 映射替换；`HtmlView` 使用自由视图 adapter 的中文描述。
+- **组件分组与 notes**：6 个分组名及全部 notes 中文化，并校验 notes 数量与上游一致，上游新增 notes 时抛错提示更新。
+- **函数描述**：54 个确定性函数（已移除 `Random/Pick/Shuffle/Now/Today`）与 14 个内置函数（`Count`…`Each`）全部中文描述。
+- **提示词结构**：`prompt.ts` 通过 `localizeUpstreamPrompt` 替换上游英文的语法规则、组件签名引导、内置函数说明、按钮动作说明、变量提升/流式规则、示例标题、重要规则与最终检查，并生成中文 `STYLE_RULES` 替代上游英文 `additionalRules`；示例为 4 个中文示例，只保留 `@ToAssistant`，不展示 `@OpenUrl`/`@Run` 示例。
+- 机器语法保留英文：组件名/函数名/参数名、类型表达式、枚举值、程序示例代码与 `HtmlView(` 调用语法是解析器语法，不是可见文案。
+- `terminology.test.ts` 扫描生成的 spec/提示词：所有描述/分组/notes/规则/示例含中文且无禁用词，提示词含 8 个中文段标题、无上游英文段落/示例残留；`generated-artifacts.test.ts` 校验提示词与产物无漂移。
+
+### 可见英文默认文案覆盖清单
+
+通过默认 props 包装或 adapter 渲染器覆盖（均有 `localization.test.tsx` 渲染断言）：
+
+| 组件 | 覆盖内容 |
+| --- | --- |
+| `HtmlView`（自由视图） | 中文占位「正在准备自由视图…」、默认标题「自由视图」、不可用/缺数据提示 |
+| `Select` | 默认占位 `请选择…` |
+| `Input` / `TextArea` | 默认占位 `请输入` |
+| `Flashcard` | 默认提示 `点击翻转` |
+| `Timer` | 默认 label 与 `aria-label` 为 `计时器` |
+| `YouTube` | 默认 iframe title `视频` |
+| `Code` | 默认语言 `代码`；复制按钮文案与 `aria-label`：`复制` / `复制代码`、`已复制` / `已复制`、`复制失败` / `复制失败` |
+| `Carousel` | 上一项/下一项按钮 `aria-label` 为 `上一项` / `下一项`，轨道区域标签 `可横向滚动内容` |
+
+### 已知未覆盖的官方英文文案及原因
+
+以下文案来自官方包的内部实现，导出的 props/公共组件无法注入替换；不剪裁、不修改官方源码，故如实列出：
+
+- **`Timer` 内部按钮 `Start` / `Pause` / `Resume` / `Reset`**：上游 Timer 组件本身未导出，且 `TimerBinding` 依赖 intelligent-ui-library 内部未导出的 `controls` hooks（字段命名、状态绑定、隐藏恢复）；在 adapter 重写倒计时状态机会改变确定性/表单语义，因此只覆盖了 label/`aria-label`，内部按钮保持上游英文。
+- **`DatePicker` / `Calendar`**：`react-components` 的日期选择内部文案（`Select a date`、`Select a month`、`Invalid Month`、月份/星期英文与 `react-day-picker` 默认 locale）及校验错误（`Choose <date> or later`、`<x> is not a date`，使用 `toLocaleDateString("en-US")`）位于内部实现，未通过 public props 暴露 locale/文案注入点。
+- **`Input` 数值校验错误 `Enter a number`**：由上游内部字段校验生成，组件 props 只接收 `rules`，不能替换错误文案；`Form` 的表单校验消息同理（lang-core `validate` 支持 customValidators，但 intelligent-ui-library 的 Form 绑定未暴露注入点）。
+- **`Popover` 未命名触发器的 `aria-label="Show details"`**：内部默认无障碍标签，仅在触发器未提供可访问名称时出现；模型应提供触发器文案/标签。
+- **内部字段回退名**（`Select`/`Input`/`Text`/`Choice`/`Date`/`Form`）：仅作为表单字段 key 使用；正常渲染有中文 label 或默认 placeholder 时不作为可见文案出现。
+- **格式化函数的 `en-US` 输出**：`@FormatDate`（如 `Oct 9, 2026` / `Friday, October 9, 2026`）、`@Plural`（英文复数词尾）、`@Duration`（`1h 20m`）及 `@Format` 的货币/紧凑格式保持上游输出；提示词已中文标注 `FormatDate` 输出为英文格式、中文可见文案不要使用，`@Format` 数字千分位/小数位与中文习惯一致。这是函数语义的一部分，不在组件文案层替换。
+
+新增上游英文文案时优先用 adapter 覆盖并补 `localization.test.tsx`；确实只能依赖内部实现时更新本清单与原因。
+
+## 构建优化与遥测验证
+
+- **代码分割**：`apps/web/vite.config.ts` 的 `manualChunks` 只把 `@openuidev/react-lang`/`lang-core`/`observability` 拆为 `openui-core`、React 拆为 `react-vendor`；不把 `lucide-react` 图标动态映射、KaTeX、PrismRenderer 合并进手工 chunk，避免把它们原本的懒加载 chunk 内联成首屏大包（这些依赖仍由 Rollup 自动拆分，1659 个 lucide 图标保持按需加载）。
+- **chunk 大小（`pnpm --filter @sextans/web build`，同一代码基线）**：优化前 `index` 1,670.89 kB（gzip 499.97 kB），懒加载 `PrismRenderer` 621.63 kB（gzip 219.93 kB）、`katex` 261.33 kB（gzip 77.25 kB）；优化后 `index` 1,323.98 kB（gzip 385.86 kB）+ `react-vendor` 223.65 kB（gzip 69.35 kB）+ `openui-core` 217.80 kB（gzip 69.18 kB），后两者可跨应用变更缓存；懒加载 `PrismRenderer` 621.71 kB、`katex` 261.33 kB 与图标动态 chunk 数量不变（1661 个 JS 文件）。
+- **devtools 生产排除**：`devtools-guard.ts` 在开发模式关闭自动挂载；生产构建由上游 `NODE_ENV` 条件死代码消除 devtools 引导。`make openui-build-check` = `pnpm --filter @sextans/web build` + `verify:openui-build`，扫描 `dist` 全部文本资源并断言无 devtools 引导标记、`index.html` 引用入口脚本；同时打印最大 chunk。CI 的 `web` 任务执行 `make openui-check`、`pnpm build`（保留既有 CI 契约）与 `make openui-build-verify`（扫描生产构建）。
+- **遥测默认关闭**：安装阶段由 `pnpm.onlyBuiltDependencies: []` 与 `OPENUI_TELEMETRY_DISABLED=1 DO_NOT_TRACK=1` 双重关闭；CLI/构建/测试/开发/生成脚本在 `apps/web/package.json`、`Makefile`、Dockerfile、CI 中统一带环境变量；运行时遥测需要显式 `OPENUI_RUNTIME_TELEMETRY_ENABLED=1` 且非禁用，浏览器环境不发送。`telemetry.test.ts` 断言根配置、脚本、Makefile、Dockerfile、CI、guard 导入顺序与构建扫描规则；`build-guard.ts` 单测验证泄漏标记能被检出。
 
 ## 自由视图（HtmlView 覆盖）
 
@@ -139,7 +209,7 @@ adapter 施加比上游更严格的 CSP（`free-view/policy.ts`，`buildFreeView
 - **关联映射**：`apps/web/src/generative-ui/artifact-binding.ts` 只从程序里 `HtmlView` 的字面量 `dataRef` 提取 `artifact:<id>`。仅当界面恰好引用当前任务中的一个产物时，才绑定到该产物卡片（多个界面绑定同一产物时最后一条生效）；引用多个产物、引用缺失产物或不引用产物的界面保持独立渲染，不抢占任何产物卡片。绑定只依赖稳定的 artifact id，不按标题、顺序或内容猜测，避免多个 artifact/记录混淆。
 - **原生边界**：产物卡片的外壳、标题、状态徽标、`ArtifactRevision`、`ArtifactValidationReport`（核验通过/失败、规则覆盖与原始报告）、确认/编辑/拒绝按钮、原生编辑表单与实验方案导出按钮始终由原生组件渲染。生成界面仅替换 `ArtifactCardShell` 内的数据关键内容；进入编辑时让位于原生编辑表单，保存后恢复生成界面，确认/编辑/拒绝仍经既有 REST。
 - **降级**：绑定的界面被降级/拒绝、校验不通过、渲染异常，或没有生成界面（旧会话、历史产物）时，卡片内容回退到既有固定组件（`MoleculeCandidatesCard` / `FormulationCandidatesCard` / `ExperimentPlanCard`），不空白、不渲染额外的纯文字降级条；原生控件与核验状态保持不变。刷新/重放从原始运行记录恢复绑定界面，并按当前产物状态重新注入权威数据。
-- **路由提示**：生成提示词（`prompt.ts`，版本 `sextans-openui-prompt-2026-12-28.v5`）与运行时主助手提示（`skills/prompt.py`）要求数据关键内容走自由视图 + `dataRef`，不得用受控组件转写产物数据；运行时呈现分类器提示（`presentation/classifier.py`）同步强调该路由，对以受控组件字面量转写数据关键内容的程序倾向降级。
+- **路由提示**：生成提示词（`prompt.ts`，版本 `sextans-openui-prompt-2026-12-28.v6`）与运行时主助手提示（`skills/prompt.py`）要求数据关键内容走自由视图 + `dataRef`，不得用受控组件转写产物数据；运行时呈现分类器提示（`presentation/classifier.py`）同步强调该路由，对以受控组件字面量转写数据关键内容的程序倾向降级。
 - **测试**：Vitest `WorkspaceArtifactDisplay.test.tsx` 覆盖四类产物的生成界面渲染、权威数据注入、原生控件/核验状态保持、降级/非法程序/旧会话回退、多产物关联、编辑与确认流程、刷新档案恢复；`stream-artifacts.test.ts` 覆盖 `artifact.created` 的核验字段；E2E `generated-interface.e2e.ts` 的「产物展示迁移」覆盖渲染与刷新恢复、降级回退与多产物绑定。
 
 ## 查询记录展示迁移（#157）
@@ -154,5 +224,7 @@ adapter 施加比上游更严格的 CSP（`free-view/policy.ts`，`buildFreeView
 
 ## 安全回归测试
 
-- 单元测试：`apps/web/src/generative-ui/free-view/policy.test.ts`（固定 URL 精确匹配、query/fragment/额外路径/非白名单主机拒绝、CSP 指令、SRI 注入、数据转义注入、高度 clamp）、`HtmlView.test.tsx`（`sandbox="allow-scripts"` 无同源、`referrerpolicy`、中文占位/标题、高度缩放、`event.source` 校验、`dataRef` 归一化）、`validate.test.ts` / `GeneratedInterface.test.tsx`（`missing_data_ref`、`invalid_data_ref`、`free_view_url`、`inline_data`、动作白名单、原生确认发送、只读禁用）、`inline-data.test.ts` / `data.test.ts` / `WorkspaceFreeViewData.test.tsx`（内联数据检测、引用解析与凭据剥离、多引用、跨租户/跨任务/缺失占位、刷新恢复）、`services/agent-runtime/tests/test_generative_interface.py` 与 `test_authoritative_data.py`（后端同规则、权威记录数据库查询、审核门集成）。
-- E2E：`apps/web/e2e/generated-interface.e2e.ts` 的「自由视图与只读交互闸门」覆盖沙箱属性与 CSP、Trusted Types 策略名限制与查询串拒绝、白名单外 CDN 与 wrong-path、追加 query/fragment 的字面量与运行时水槽插入（script/style/innerHTML）、fetch/XHR/frame/form 无请求、输入控件不写入、加载与重放自动发送被忽略、刷新重放重新渲染、缺失 `dataRef` 与字面非法 URL 降级、多引用注入与刷新恢复、缺失权威记录占位、内联任务数据降级、凭据不泄露。
+- 单元测试：`apps/web/src/generative-ui/free-view/policy.test.ts`（固定 URL 精确匹配、query/fragment/额外路径/非白名单主机拒绝、CSP 指令、SRI 注入、数据转义注入、高度 clamp）、`HtmlView.test.tsx`（`sandbox="allow-scripts"` 无同源、`referrerpolicy`、中文占位/标题、高度缩放、`event.source` 校验、`dataRef` 归一化）、`validate.test.ts` / `GeneratedInterface.test.tsx`（`missing_data_ref`、`invalid_data_ref`、`free_view_url`、`inline_data`、逐禁用词 `banned_term`、动作白名单、原生确认发送、只读禁用）、`inline-data.test.ts` / `data.test.ts` / `WorkspaceFreeViewData.test.tsx`（内联数据检测、引用解析与凭据剥离、多引用、跨租户/跨任务/缺失占位、刷新恢复）、`services/agent-runtime/tests/test_generative_interface.py` 与 `test_authoritative_data.py`（后端同规则、权威记录数据库查询、审核门集成；`TestTerminologyLocalizationAndVersionPinning` 覆盖逐禁用词拒绝、提示词中文化/无禁用词、版本绑定与运行时加载器拒绝版本/摘要漂移）。
+- 本地化/术语/版本测试：`apps/web/src/generative-ui/terminology.test.ts`（禁用词精确清单、组件/分组/函数描述与提示词/规则/示例扫描、中文段标题与上游英文残留检查）、`localization.test.tsx`（默认文案渲染与复制状态）、`version-pinning.test.ts`（package/lock/常量/合同/产物版本绑定）、`telemetry.test.ts`（安装遥测、入口 env、devtools guard、构建扫描规则）。
+- E2E：`apps/web/e2e/generated-interface.e2e.ts` 的「自由视图与只读交互闸门」覆盖沙箱属性与 CSP、Trusted Types 策略名限制与查询串拒绝、白名单外 CDN 与 wrong-path、追加 query/fragment 的字面量（script 与 stylesheet）与运行时水槽插入（script/style/innerHTML）、fetch/XHR/frame/form 无请求、输入控件不写入、加载与重放自动发送被忽略、刷新重放重新渲染、缺失 `dataRef` 与字面非法 URL/追加 query/fragment 降级、多引用注入与刷新恢复、缺失权威记录占位、内联任务数据降级、凭据不泄露。
+- 执行入口：`make check` 运行前端 vitest（含上述单元测试与 `make openui-check` 等价的漂移测试）与后端 pytest；`make openui-build-check` 运行生产构建与 devtools 扫描；`make e2e` 运行 Playwright 回归。残余外联风险声明见本文件「自由视图」小节与 `deploy/README.md`，不宣称完整外联保证。

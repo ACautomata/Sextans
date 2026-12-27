@@ -21,10 +21,12 @@ docker compose up --build
 
 ```bash
 uv sync
-pnpm install
+OPENUI_TELEMETRY_DISABLED=1 DO_NOT_TRACK=1 pnpm install
 uv run ruff check . && uv run pytest
 pnpm lint && pnpm test
 ```
+
+OpenUI 安装/CLI/运行时遥测默认关闭：根 `package.json` 不执行依赖 postinstall（`pnpm.onlyBuiltDependencies: []`），`apps/web` 的 Node 脚本与 `Makefile` 目标带 `OPENUI_TELEMETRY_DISABLED=1 DO_NOT_TRACK=1`；生成式界面产物检查用 `make openui-check`，生产构建与 devtools 排除验证用 `make openui-build-check`。自由视图的固定库 CDN 出站要求与离线部署说明见 [`deploy/README.md`](deploy/README.md#生成式界面与-cdn-出站)。
 
 目录结构见 `docs/adr/0002-service-boundaries.md`：`apps/web`、`services/control-plane`、`services/agent-runtime`、`services/mcp/compound-library`、`services/mcp/molecule-properties`、`services/mcp/knowledge`、`services/mcp/formulation-rules`、`services/mcp/experiment-templates`、`packages/contracts`、`packages/common`、`packages/llm-provider`、`packages/api-client`、`deploy/`。
 

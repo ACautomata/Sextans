@@ -123,9 +123,12 @@ export interface FreeViewMemoryIndexSource {
     record_id?: string;
     kind?: string;
     sequence?: number;
+    sha256?: string;
     role?: string;
   }[];
   content_sha256?: string;
+  user_id?: string;
+  idempotency_key?: string;
   actor_kind?: string;
   actor_id?: string;
   created_at?: string;
@@ -139,6 +142,7 @@ export interface FreeViewActivitySource {
   title?: string;
   detail?: string;
   createdAt?: string;
+  raw?: unknown;
 }
 
 export interface FreeViewArtifactSource {
