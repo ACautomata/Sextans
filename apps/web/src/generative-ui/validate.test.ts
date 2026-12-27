@@ -26,6 +26,24 @@ describe("validateProgram", () => {
     expect(validateProgram(program).ok).toBe(true);
   });
 
+  it("accepts a 3D conformer rendering script reading injected authoritative data", () => {
+    const html =
+      "<div id='viewer' style='width:100%;height:320px'></div><p id='status'>正在读取构象数据…</p>" +
+      "<script src='https://unpkg.com/3dmol@2.4.2/build/3Dmol-min.js'></script>" +
+      "<script>var data=window.__SEXTANS_DATA__||{records:[]};var record=data.records[0];" +
+      "var output=record&&record.data?record.data.output:null;" +
+      "var item=output&&output.results?output.results[0]:null;var conformer=item&&item.conformer;" +
+      "var statusNode=document.getElementById('status');" +
+      "if(!conformer||!conformer.atoms||!conformer.atoms.length){" +
+      "statusNode.textContent='该分子暂无可用的权威构象数据';" +
+      "}else{var atoms=conformer.atoms.map(function(a){return {elem:a.element,x:a.x,y:a.y,z:a.z};});" +
+      "var viewer=$3Dmol.createViewer('viewer',{backgroundColor:'white'});" +
+      "viewer.addModel(JSON.stringify({atoms:atoms,bonds:conformer.bonds}),'json');" +
+      "viewer.setStyle({stick:{radius:0.14}});viewer.zoomTo();viewer.render();}</script>";
+    const program = `root = Col([view])\nview = HtmlView(${JSON.stringify(html)}, "query_record:call-3d", 360, "3D 分子视图")`;
+    expect(validateProgram(program).ok).toBe(true);
+  });
+
   it("accepts a free view with multiple data refs reading injected data", () => {
     const html =
       "<div id='out'></div><script>var d=window.__SEXTANS_DATA__;document.getElementById('out').textContent=d.records.length;</script>";
@@ -46,6 +64,16 @@ describe("validateProgram", () => {
     ["inline numeric array", htmlViewProgram("<script>var ys=[1.2, 3.4, 5.6, 7.8];</script>", "query_record:q1"), "inline_data"],
     ["inline SMILES", htmlViewProgram("<script>var s=\"c1ccccc1\";</script>", "query_record:q1"), "inline_data"],
     ["inline scientific value", htmlViewProgram("<table><tr><td>-6.812</td></tr></table>", "query_record:q1"), "inline_data"],
+    ["inline fabricated atom literals", htmlViewProgram('<script>var atoms=[["C",0,0,0],["O",1,0,0]];</script>', "query_record:q1"), "inline_data"],
+    ["inline geometry buffer", htmlViewProgram("<script>var p=new Float32Array([0,0,0,1.4,0,0.5,0,1,0]);</script>", "query_record:q1"), "inline_data"],
+    [
+      "inline SMILES-derived geometry",
+      htmlViewProgram(
+        '<script>var s=window.__SEXTANS_DATA__.records[0].data.output.results[0].smiles;var v=$3Dmol.createViewer("viewer");v.addModel(s,"smi");</script>',
+        "query_record:q1",
+      ),
+      "inline_data",
+    ],
   ])("rejects free view %s", (_label, program, code) => {
     const result = validateProgram(program);
     expect(result.ok).toBe(false);

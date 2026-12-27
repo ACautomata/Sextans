@@ -25,6 +25,8 @@
 - `apps/web/src/generative-ui/validate.ts`：渲染前的严格校验与降级判定（含 `HtmlView` 的 `dataRef` 格式（`missing_data_ref` / `invalid_data_ref`）、外部 URL（`free_view_url`）与内联任务数据（`inline_data`）预检）。
 - `apps/web/src/generative-ui/GeneratedInterface.tsx`：`ThemeProvider` + `Renderer` 渲染与纯文本降级（错误边界兜底）、自由视图宿主上下文、继续提问原生确认输入。
 - `apps/web/src/generative-ui/archive.ts`：从原始运行记录的 `tool.result` 派生界面，用于刷新恢复。
+- `apps/web/src/generative-ui/query-record.ts`：查询记录与生成界面的关联映射（按 `HtmlView` 的 `dataRef` 解析 `query_record:<tool_call_id>`、界面可用性判定、绑定与独立渲染分类）。
+- `apps/web/src/components/GeneratedQueryRecord.tsx`：查询记录位置的生成界面/启发式降级选择（生成界面渲染失败回退启发式）。
 - `apps/web/src/generative-ui/generate-openui.node.ts`：构建期生成脚本。
 
 ## 生成产物（已提交）
@@ -120,8 +122,18 @@ adapter 施加比上游更严格的 CSP（`free-view/policy.ts`，`buildFreeView
 - **关联映射**：`apps/web/src/generative-ui/artifact-binding.ts` 只从程序里 `HtmlView` 的字面量 `dataRef` 提取 `artifact:<id>`。仅当界面恰好引用当前任务中的一个产物时，才绑定到该产物卡片（多个界面绑定同一产物时最后一条生效）；引用多个产物、引用缺失产物或不引用产物的界面保持独立渲染，不抢占任何产物卡片。绑定只依赖稳定的 artifact id，不按标题、顺序或内容猜测，避免多个 artifact/记录混淆。
 - **原生边界**：产物卡片的外壳、标题、状态徽标、`ArtifactRevision`、`ArtifactValidationReport`（核验通过/失败、规则覆盖与原始报告）、确认/编辑/拒绝按钮、原生编辑表单与实验方案导出按钮始终由原生组件渲染。生成界面仅替换 `ArtifactCardShell` 内的数据关键内容；进入编辑时让位于原生编辑表单，保存后恢复生成界面，确认/编辑/拒绝仍经既有 REST。
 - **降级**：绑定的界面被降级/拒绝、校验不通过、渲染异常，或没有生成界面（旧会话、历史产物）时，卡片内容回退到既有固定组件（`MoleculeCandidatesCard` / `FormulationCandidatesCard` / `ExperimentPlanCard`），不空白、不渲染额外的纯文字降级条；原生控件与核验状态保持不变。刷新/重放从原始运行记录恢复绑定界面，并按当前产物状态重新注入权威数据。
-- **路由提示**：生成提示词（`prompt.ts`，版本 `sextans-openui-prompt-2026-12-28.v4`）与运行时主助手提示（`skills/prompt.py`）要求数据关键内容走自由视图 + `dataRef`，不得用受控组件转写产物数据；运行时呈现分类器提示（`presentation/classifier.py`）同步强调该路由，对以受控组件字面量转写数据关键内容的程序倾向降级。
+- **路由提示**：生成提示词（`prompt.ts`，版本 `sextans-openui-prompt-2026-12-28.v5`）与运行时主助手提示（`skills/prompt.py`）要求数据关键内容走自由视图 + `dataRef`，不得用受控组件转写产物数据；运行时呈现分类器提示（`presentation/classifier.py`）同步强调该路由，对以受控组件字面量转写数据关键内容的程序倾向降级。
 - **测试**：Vitest `WorkspaceArtifactDisplay.test.tsx` 覆盖四类产物的生成界面渲染、权威数据注入、原生控件/核验状态保持、降级/非法程序/旧会话回退、多产物关联、编辑与确认流程、刷新档案恢复；`stream-artifacts.test.ts` 覆盖 `artifact.created` 的核验字段；E2E `generated-interface.e2e.ts` 的「产物展示迁移」覆盖渲染与刷新恢复、降级回退与多产物绑定。
+
+## 查询记录展示迁移（#157）
+
+查询记录的结果表、对比、图表与文献依据属于数据关键展示，统一由 `HtmlView` 自由视图通过 `dataRef`（`query_record:<tool_call_id>`）读取权威载荷渲染；不用受控组件把查询结果或文献依据转写为程序字面量。
+
+- **提示词与呈现决策路由**：中文系统提示词（`prompt.ts` 生成产物）与 `LlmPresentationClassifier.SYSTEM_PROMPT` 明确要求查询记录展示使用自由视图 + `dataRef`；文献依据逐项来自权威载荷（`window.__SEXTANS_DATA__` 中该记录的 `output`，如 `passages`/`passage`），保留标题、来源类型、作者/申请人、年份、标识符、原文位置与摘录，可追溯到原文来源且不得补写、改写、替换或合并文献条目；查询记录 `dataRef` 的 `data` 是 `{ tool_call_id, tool_name, service, output }`，`output` 为权威载荷。分类器对用受控组件转写查询记录数据判为降级，对补写/改写/替换/合并文献依据判为拒绝。主助手提示词（`skills/prompt.py`）的 `generate_interface` 工具说明同步该路由。
+- **关联映射**（`apps/web/src/generative-ui/query-record.ts`）：`queryRecordIdsFor` 从校验通过的程序的 `HtmlView` `dataRef` 解析 `query_record` 引用（程序校验失败时按字面引用解析，使失败界面仍在对应记录原位降级）；`bindQueryRecordInterfaces` 把只引用一个查询记录的界面绑定到该记录的工具调用 id，同一记录有多个界面时以后者为准；引用多个查询记录或无查询记录引用的界面保持独立渲染，避免跨记录串扰。`MessageStream` 只把与当前消息流中存在的查询记录匹配的绑定界面收入记录位置，其余界面继续独立渲染（刷新后没有查询记录事件时，归档界面仍从原始运行记录独立恢复并注入权威数据）。
+- **替换与降级**：`GeneratedQueryRecord` 在界面记录决策为 `allow` 且前端严格校验通过时，用生成界面替换 `QueryRecordCard` 的启发式结果表/证据正文（`query-generated` 插槽），记录卡片仍是原生外壳（服务/查询名/状态/耗时、摘要与领域核验结论/问题/范围）；决策为 `downgrade`/拒绝、校验不通过（含 `missing_data_ref`、非法格式、内联任务数据等）、没有界面或渲染期出错时回退到既有启发式 `QueryRecordCard` 并保留 `GenerateInterface` 的降级/拒绝业务文案。没有生成界面事件时行为与旧会话一致。`generate_interface` 自身的工具调用不再渲染为查询记录卡片。
+- **审计关键状态原生保持**：`ReviewBar`（放行/需您确认/拒绝）与 `QueryRecord` 的原生领域核验（通过/带警告通过/未通过/无法判定/未覆盖）始终由原生组件渲染；生成界面只能出现在其下方，不能替换或改写它们。
+- **测试**：`apps/web/src/generative-ui/query-record.test.ts`（引用解析、单/多引用绑定、可用性）、`WorkspaceQueryRecordDisplay.test.tsx`（生成界面替换启发式、原生审核与核验保留、多记录隔离、`generate_interface` 不自成查询记录、文献依据逐项来自注入的权威载荷且模型 HTML 不含证据字面量、降级/非法/内联数据回退、无界面原样、刷新经档案恢复）、`generated-interface.e2e.ts` 的「查询记录展示迁移」；运行时 `test_generative_interface.py` 与 `test_presentation_classifier.py` 校验提示词与分类器路由。
 
 ## 安全回归测试
 

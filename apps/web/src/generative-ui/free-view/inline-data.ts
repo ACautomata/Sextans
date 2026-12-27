@@ -6,6 +6,8 @@
 
 export type InlineFreeViewDataKind =
   | "coordinates"
+  | "atom_literal"
+  | "smiles_geometry"
   | "inline_data"
   | "smiles"
   | "scientific_value";
@@ -31,6 +33,19 @@ const OBJECT_RECORD_PAIR = /\[\s*\{([^{}]*)\}\s*,\s*\{([^{}]*)\}/g;
 const NUMBER = /-?\d+(?:\.\d+)?/g;
 const KEY_VALUE = /[A-Za-z_$][\w$]*\s*:|["'][^"']+["']\s*:/;
 const SCIENTIFIC_TEXT = /-?\d+\.\d{2,}/;
+const ATOM_LITERAL =
+  /["'](?:Cl|Br|Si|H|C|N|O|S|P|F|I)["']\s*,\s*-?\d+(?:\.\d+)?\s*,\s*-?\d+(?:\.\d+)?\s*,\s*-?\d+(?:\.\d+)?/;
+const ATOM_OBJECT =
+  /\{(?=[^{}]{0,200}(?:element|elem|symbol)\s*:\s*["'][A-Za-z]{1,2}["'])(?=[^{}]{0,200}["']?x["']?\s*:\s*-?\d)(?=[^{}]{0,200}["']?y["']?\s*:\s*-?\d)(?=[^{}]{0,200}["']?z["']?\s*:\s*-?\d)[^{}]{0,220}\}/;
+const FLOAT32_LITERAL_ALL = /new\s+Float32Array\s*\(\s*\[([^\]]*)\]\s*\)/g;
+const XYZ_LINE =
+  /\b(?:Cl|Br|Si|H|C|N|O|S|P|F|I)\s+-?\d+\.\d{3,}\s+-?\d+\.\d{3,}\s+-?\d+\.\d{3,}\b/;
+const MOL_COORDS =
+  /-?\d+\.\d{3,}\s+-?\d+\.\d{3,}\s+-?\d+\.\d{3,}\s+(?:Cl|Br|Si|H|C|N|O|S|P|F|I)\b/;
+const SCRIPT_BLOCK = /<script\b[^>]*>([\s\S]*?)<\/script\s*>/gi;
+const SMILES_FORMAT_MODEL = /\baddModels?\s*\([^)]{0,300},\s*["'](?:smi|smiles)["']\s*\)/i;
+const SMILES_GEOMETRY_TOOL =
+  /\b(?:RDKit|rdkit|MolFromSmiles|smilesToMol|SmilesParser|embedMolecule|generate3DCoordinates)\b/;
 
 const SMILES_ALLOWED = /^[A-Za-z0-9@+\-[\]()=#$%\\/]+$/;
 const ATOM = /Cl|Br|Si|Se|Na|Li|Mg|Ca|Zn|Fe|Cu|Al|[BCNOPSFIbcnos]/g;
@@ -72,7 +87,28 @@ function hasCoordinates(html: string): boolean {
     );
     if (max >= 4) return true;
   }
-  return XYZ_OBJECT.test(html) || VECTOR_CALL.test(html);
+  if (XYZ_OBJECT.test(html) || VECTOR_CALL.test(html)) return true;
+  return XYZ_LINE.test(html) || MOL_COORDS.test(html);
+}
+
+function hasAtomLiteral(html: string): boolean {
+  if (ATOM_LITERAL.test(html) || ATOM_OBJECT.test(html)) return true;
+  for (const match of html.matchAll(FLOAT32_LITERAL_ALL)) {
+    const numbers = match[1]?.match(NUMBER) ?? [];
+    if (numbers.length >= 6) return true;
+  }
+  return false;
+}
+
+function scriptText(html: string): string {
+  const parts: string[] = [];
+  for (const match of html.matchAll(SCRIPT_BLOCK)) parts.push(match[1] ?? "");
+  return parts.join(" ");
+}
+
+function hasSmilesGeometry(html: string): boolean {
+  const script = scriptText(html);
+  return SMILES_FORMAT_MODEL.test(script) || SMILES_GEOMETRY_TOOL.test(script);
 }
 
 function hasNumericDataLiteral(html: string): boolean {
@@ -127,6 +163,8 @@ function hasSmiles(html: string): boolean {
 
 export function detectInlineFreeViewData(html: string): InlineFreeViewDataFinding | null {
   if (hasCoordinates(html)) return { kind: "coordinates" };
+  if (hasAtomLiteral(html)) return { kind: "atom_literal" };
+  if (hasSmilesGeometry(html)) return { kind: "smiles_geometry" };
   if (hasNumericDataLiteral(html)) return { kind: "inline_data" };
   if (hasSmiles(html)) return { kind: "smiles" };
   if (SCIENTIFIC_TEXT.test(visibleText(html))) return { kind: "scientific_value" };

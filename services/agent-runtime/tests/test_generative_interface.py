@@ -714,6 +714,12 @@ class TestInterfaceScopeAndWiring:
         schema = catalog.schema_for(INTERFACE_TOOL_NAME)
         assert schema is not None
         assert catalog.mcp_server_for(INTERFACE_TOOL_NAME) == "runtime"
+        description = catalog.get(INTERFACE_TOOL_NAME).description
+        assert "3D" in description
+        assert "构象" in description
+        properties_description = catalog.get("compute_properties").description
+        assert "3D" in properties_description
+        assert "include_conformer" in properties_description
         assert schema["required"] == ["descriptor"]
         assert schema["additionalProperties"] is False
         descriptor_schema = schema["properties"]["descriptor"]
@@ -732,6 +738,8 @@ class TestInterfaceScopeAndWiring:
         assert "Table(" in prompt
         assert "artifact:" in prompt
         assert "产物" in prompt
+        assert "3D 分子视图" in prompt
+        assert "include_conformer" in prompt
         teammate_prompt = AgentPromptBuilder(SkillRegistry.default()).build(
             {
                 "stage": None,
@@ -741,6 +749,23 @@ class TestInterfaceScopeAndWiring:
             }
         )
         assert "generate_interface" not in teammate_prompt
+
+    def test_main_assistant_prompt_routes_query_record_display_to_free_view_data_ref(self) -> None:
+        prompt = AgentPromptBuilder(SkillRegistry.default()).build(
+            {"stage": None, "active_skills": []}
+        )
+        assert "query_record:" in prompt
+        assert "dataRef" in prompt
+        assert "结果表" in prompt
+        assert "文献依据" in prompt
+        assert "权威载荷" in prompt
+        library_prompt = InterfaceLibrary.default().system_prompt
+        assert "查询记录展示" in library_prompt
+        assert "query_record:" in library_prompt
+        assert "文献依据必须逐项来自权威载荷" in library_prompt
+        assert "不得用你自己的知识补充" in library_prompt
+        # Data-critical query display is no longer routed through controlled transcription.
+        assert "使用受控组件展示数值时" not in library_prompt
 
     def test_interface_generated_event_is_persisted_for_replay(self) -> None:
         assert SSEEventType.INTERFACE_GENERATED in RedisEventWriter.PERSISTED_EVENT_TYPES
@@ -768,3 +793,13 @@ class TestInterfaceScopeAndWiring:
         assert "ToAssistant" in library.allowed_actions
         assert "OpenUrl" in library.denied_actions
         assert "界面描述" in library.system_prompt
+        assert "3D 分子视图" in library.system_prompt
+        assert "include_conformer" in library.system_prompt
+        assert "conformer" in library.system_prompt
+        assert "window.__SEXTANS_DATA__" in library.system_prompt
+        assert "https://cdn.jsdelivr.net/npm/3dmol@2.4.2/build/3Dmol-min.js" in (
+            library.system_prompt
+        )
+        assert "不得在 html 或脚本中写入任何坐标" in library.system_prompt
+        assert "不得在页面内由结构文本" in library.system_prompt
+        assert "暂无可用的权威构象数据" in library.system_prompt

@@ -2,6 +2,7 @@
 // No database, Redis, runtime or MCP services are required: it reproduces the key
 // path (login -> streaming reply -> tool call -> auto_review escalate -> confirm ->
 // same-session revision plus read-only historical lineage).
+import { readFileSync } from "node:fs";
 import http from "node:http";
 
 const PORT = Number(process.env.MOCK_API_PORT || 8000);
@@ -11,6 +12,37 @@ const BASE_COMPONENTS = [
   { name: "氟代碳酸乙烯酯", role: "additive", ratio: 0.05 },
   { name: "六氟磷酸锂", role: "lithium_salt", ratio: 0.2 },
 ];
+
+const conformerFixture = JSON.parse(
+  readFileSync(new URL("./fixtures/conformer-samples.json", import.meta.url), "utf-8"),
+);
+const conformerQueryOutput = {
+  schema_version: "1",
+  ok: true,
+  results: [conformerFixture.ethanol.results[0], conformerFixture.aspirin.results[0]],
+  valid_count: 2,
+  invalid_count: 0,
+  summary: "共计算 2 个分子，成功 2 个，无效 0 个",
+};
+const THREE_D_VIEW_HTML =
+  "<div id='viewer' style='width:100%;height:320px'></div>" +
+  "<p id='status'>正在读取构象数据…</p>" +
+  "<script src='https://unpkg.com/3dmol@2.4.2/build/3Dmol-min.js'></script>" +
+  "<script>var data=window.__SEXTANS_DATA__||{records:[]};var record=data.records[0];" +
+  "var output=record&&record.data?record.data.output:null;" +
+  "var item=output&&output.results?output.results[0]:null;var conformer=item&&item.conformer;" +
+  "var statusNode=document.getElementById('status');" +
+  "if(!conformer||!conformer.atoms||!conformer.atoms.length){" +
+  "statusNode.textContent=(item&&item.conformer_error?item.conformer_error.message:'')" +
+  "||'该分子暂无可用的权威构象数据';" +
+  "}else{statusNode.textContent=item.molecular_formula+'：'+conformer.atoms.length" +
+  "+' 个原子，'+conformer.bonds.length+' 个键（权威构象，种子 '+conformer.seed+'）';" +
+  "if(typeof $3Dmol!=='undefined'){" +
+  "var atoms=conformer.atoms.map(function(a){return {elem:a.element,x:a.x,y:a.y,z:a.z};});" +
+  "var bonds=conformer.bonds.map(function(b){return {a:b.a,b:b.b,order:b.order};});" +
+  "var viewer=$3Dmol.createViewer('viewer',{backgroundColor:'white'});" +
+  "viewer.addModel(JSON.stringify({atoms:atoms,bonds:bonds}),'json');" +
+  "viewer.setStyle({stick:{radius:0.14}});viewer.zoomTo();viewer.render();}}</script>";
 
 const now = () => new Date().toISOString();
 const users = {
@@ -599,6 +631,182 @@ function recordFreeViewQuery(sessionId, toolCallId, output) {
   });
 }
 
+function appendRawArchive(sessionId, recordId, payload) {
+  const records = rawArchiveRecords.get(sessionId) || [];
+  const sequence = records.length + 1;
+  records.push(rawRecord(recordId, sessionId, sequence, "tool.result", payload));
+  rawArchiveRecords.set(sessionId, records);
+  rawArchiveStatuses.set(sessionId, {
+    record_count: records.length, archive: "complete", prompt_trimmed: false, raw_missing: false,
+    last_sequence: sequence, anomaly_count: 0, pending_count: 0, limited_count: 0,
+    object_incomplete: false, historical_limited: false,
+  });
+}
+
+function recordQueryDisplayQuery(sessionId, toolCallId, toolName, mcpServer, input, output) {
+  const base = { tenant_id: "t1", tool_call_id: toolCallId, tool_name: toolName, mcp_server: mcpServer };
+  emit(sessionId, "review.decided", {
+    ...base, input, decision: "allow", reason: "常规查询，符合当前任务范围",
+    rule: "classifier", review_mode: "auto",
+  });
+  emit(sessionId, "tool_call.started", { ...base, input, review_result: "allow" });
+  emit(sessionId, "tool_call.completed", { ...base, status: "success", output,
+    error: null, duration_ms: 6, review_result: "allow" });
+  appendRawArchive(sessionId, `raw-${toolCallId}`, {
+    tool_call_id: toolCallId, tool_name: toolName, status: "success", output,
+  });
+}
+
+async function runQueryRecordDisplayScript(sessionId, runId, mode) {
+  emit(sessionId, "session.status", { tenant_id: "t1", run_id: runId, status: "running" });
+  const interfaceId = `call-${runId}-view`;
+  let queryId;
+  let html;
+  let descriptor;
+  let presentation;
+  if (mode === "degraded") {
+    queryId = "call-query-degrade";
+    recordQueryDisplayQuery(sessionId, queryId, "search_compounds", "compound",
+      { query: "碳酸乙烯酯", top_k: 5 }, {
+        ok: true,
+        schema_version: "1",
+        items: [{
+          compound_id: "c1", name: "碳酸乙烯酯", cas_number: "96-49-1",
+          smiles: "C1COC(=O)O1", molecular_formula: "C3H4O3", molecular_weight: 88.06,
+        }],
+        validation: {
+          status: "failed",
+          scope: { domain: "compound", covered: ["compound.exists"], limitations: ["仅当前编码规则"] },
+          violations: [{ code: "name-mismatch", message: "结构式与名称不一致" }],
+        },
+        summary: "检索「碳酸乙烯酯」共命中 1 个化合物",
+      });
+    html =
+      '<div id="rows"></div><script>' +
+      'var d=window.__SEXTANS_DATA__;var r=d&&d.records&&d.records[0]?d.records[0].data:null;' +
+      'var items=(r&&r.output&&r.output.items)||[];var ul=document.createElement("ul");' +
+      'for(var i=0;i<items.length;i++){var li=document.createElement("li");' +
+      'li.textContent=items[i].name+"｜"+items[i].smiles;ul.appendChild(li);}' +
+      'document.getElementById("rows").appendChild(ul);' +
+      '</script>';
+    presentation = {
+      decision: "downgrade",
+      reason: "本轮展示不适合完整渲染，已降级为原有表格",
+      rule: "presentation_classifier",
+      code: null,
+    };
+  } else {
+    queryId = "call-query-view";
+    recordQueryDisplayQuery(sessionId, queryId, "search_knowledge", "knowledge",
+      { query: "成膜添加剂", top_k: 8 }, {
+        ok: true,
+        schema_version: "1",
+        query: "成膜添加剂",
+        total: 2,
+        passages: [
+          {
+            passage_id: "p1", corpus_id: "c1", source_type: "literature",
+            title: "高镍三元正极电解液成膜添加剂研究进展",
+            authors_or_assignee: "张伟, 李娜", year: 2023,
+            identifier: "10.1000/sextans.2023.001",
+            locator: { page: 3, section: "2 成膜添加剂作用机理" },
+            excerpt: "碳酸亚乙烯酯（VC）在正极表面优先氧化，形成致密的正极电解质界面膜。",
+            score: 0.82,
+          },
+          {
+            passage_id: "p2", corpus_id: "c2", source_type: "patent",
+            title: "一种高镍三元锂电池电解液及添加剂",
+            authors_or_assignee: "宁德时代新能源科技股份有限公司", year: 2022,
+            identifier: "CN114123456A",
+            locator: { section: "实施例 1" },
+            excerpt: "电解液包含质量分数为 1% 的碳酸亚乙烯酯。",
+            score: 0.64,
+          },
+        ],
+        validation: {
+          status: "passed_with_warnings",
+          scope: { domain: "knowledge", covered: ["passage.locator"], limitations: ["仅当前编码规则"] },
+          warnings: [{ code: "locator-partial", message: "第 2 条文献缺少页码，已保留原文位置" }],
+        },
+        summary: "检索「成膜添加剂」共命中 2 条文献依据",
+      });
+    html =
+      '<div id="evidence">加载中</div><script>' +
+      'var d=window.__SEXTANS_DATA__;var r=d&&d.records&&d.records[0]?d.records[0].data:null;' +
+      'var list=(r&&r.output&&r.output.passages)||[];var ul=document.createElement("ul");' +
+      'for(var i=0;i<list.length;i++){var p=list[i];var li=document.createElement("li");' +
+      'var loc=p.locator&&p.locator.page?("第 "+p.locator.page+" 页"):(p.locator&&p.locator.section||"");' +
+      'li.textContent=p.title+"｜"+p.identifier+"｜"+loc+"｜"+p.excerpt;ul.appendChild(li);}' +
+      'document.getElementById("evidence").appendChild(ul);' +
+      '</script>';
+    presentation = {
+      decision: "allow",
+      reason: "界面描述符合受控组件与确定性要求",
+      rule: "presentation_rules",
+      code: null,
+    };
+  }
+  descriptor = {
+    schema_version: "sextans.interface.v1",
+    kind: "openui_lang",
+    library: "@openuidev/intelligent-ui-library",
+    library_version: "0.0.7",
+    program: `root = Col([view])\nview = HtmlView(${JSON.stringify(html)}, "query_record:${queryId}", 300, "查询记录视图")`,
+  };
+  const base = {
+    tenant_id: "t1", tool_call_id: interfaceId, tool_name: "generate_interface",
+    mcp_server: "runtime", input: { descriptor },
+  };
+  const output = { ok: true, interface_id: interfaceId, schema_version: "1", descriptor, presentation };
+  emit(sessionId, "review.decided", { ...base, decision: "allow", reason: presentation.reason,
+    rule: presentation.rule, review_mode: "auto", presentation });
+  emit(sessionId, "tool_call.started", { ...base, review_result: "allow" });
+  emit(sessionId, "tool_call.completed", { ...base, status: "success", output,
+    error: null, duration_ms: 6, review_result: "allow" });
+  appendRawArchive(sessionId, `raw-${interfaceId}`, {
+    tool_call_id: interfaceId, tool_name: "generate_interface", status: "success", output,
+  });
+  emit(sessionId, "interface.generated", { tenant_id: "t1", interface_id: interfaceId,
+    tool_call_id: interfaceId, descriptor, ...presentation });
+  await runSimpleReplyScript(sessionId, runId, mode === "degraded"
+    ? "查询记录展示已降级为原有表格。"
+    : "已根据权威查询记录生成文献依据视图。");
+}
+
+function recordConformerQuery(sessionId, toolCallId, output) {
+  const base = {
+    tenant_id: "t1", tool_call_id: toolCallId, tool_name: "compute_properties",
+    mcp_server: "properties",
+    input: {
+      smiles: ["CCO", "CC(=O)Oc1ccccc1C(=O)O"],
+      properties: ["molecular_weight", "logp"],
+      include_conformer: true,
+    },
+  };
+  emit(sessionId, "tool_call.started", { ...base, review_result: "allow" });
+  emit(sessionId, "tool_call.completed", {
+    ...base, status: "success", output, error: null, duration_ms: 12, review_result: "allow",
+  });
+  appendRawArchive(sessionId, `raw-${toolCallId}`, {
+    tool_call_id: toolCallId,
+    tool_name: "compute_properties",
+    status: "success",
+    output: {
+      schema_version: "mcp.tool-result.v1",
+      data: output,
+      declarations: [
+        {
+          type: "memory.index.suggested",
+          reason: "保留可复现的确定性物性计算依据",
+          summary: output.summary,
+          tags: ["properties", "deterministic"],
+          operation: { tool_name: "compute_properties" },
+        },
+      ],
+    },
+  });
+}
+
 async function runFreeViewScript(sessionId, runId, mode) {
   emit(sessionId, "session.status", { tenant_id: "t1", run_id: runId, status: "running" });
   const toolCallId = `call-${runId}`;
@@ -613,8 +821,41 @@ async function runFreeViewScript(sessionId, runId, mode) {
   if (mode === "multi-ref") {
     recordFreeViewQuery(sessionId, "q2", { items: [{ name: "候选 B", logP: -0.52 }] });
   }
+  const conformerId = `call-3d-${runId}`;
   let html;
-  if (mode === "missing-ref") {
+  if (mode === "3d") {
+    recordConformerQuery(sessionId, conformerId, conformerQueryOutput);
+    html = THREE_D_VIEW_HTML;
+  } else if (mode === "3d-missing-conformer") {
+    recordConformerQuery(sessionId, conformerId, {
+      ...conformerQueryOutput,
+      results: [
+        {
+          ...conformerQueryOutput.results[0],
+          conformer: null,
+          conformer_error: { code: "embedding_failed", message: "无法生成分子构象" },
+        },
+      ],
+      valid_count: 1,
+      summary: "共计算 1 个分子，成功 1 个，无效 0 个",
+    });
+    html = THREE_D_VIEW_HTML;
+  } else if (mode === "3d-missing-record") {
+    html = THREE_D_VIEW_HTML;
+  } else if (mode === "3d-inline-atoms") {
+    html =
+      "<div id='viewer'></div><script src='https://unpkg.com/3dmol@2.4.2/build/3Dmol-min.js'></script>" +
+      "<script>var atoms=[[\"C\",0,0,0],[\"O\",1,0,0]];" +
+      "var v=$3Dmol.createViewer('viewer');" +
+      "atoms.forEach(function(a){v.addAtom({elem:a[0],x:a[1],y:a[2],z:a[3]});});" +
+      "v.zoomTo();v.render();</script>";
+  } else if (mode === "3d-smiles-geometry") {
+    html =
+      "<div id='viewer'></div><script src='https://unpkg.com/3dmol@2.4.2/build/3Dmol-min.js'></script>" +
+      "<script>var s=window.__SEXTANS_DATA__.records[0].data.output.results[0].smiles;" +
+      "var v=$3Dmol.createViewer('viewer');v.addModel(s,'smi');" +
+      "v.setStyle({stick:{}});v.zoomTo();v.render();</script>";
+  } else if (mode === "missing-ref") {
     html = '<p>缺少引用</p>';
   } else if (mode === "nonpinned") {
     html = '<script src="https://evil.example/from-literal.js"></script><p>非法地址</p>';
@@ -669,11 +910,15 @@ async function runFreeViewScript(sessionId, runId, mode) {
       ? ',"query_record:missing"'
       : mode === "multi-ref"
         ? ',["query_record:q1","query_record:q2"]'
-        : ',"query_record:q1"';
+        : mode === "3d" || mode === "3d-missing-conformer" || mode === "3d-missing-record"
+          ? `,"query_record:${conformerId}"`
+          : ',"query_record:q1"';
   const htmlArg = JSON.stringify(html);
+  const height = mode.startsWith("3d") ? 420 : 260;
+  const title = mode.startsWith("3d") ? "3D 分子视图" : "分子视图";
   const program = mode === "missing-ref"
     ? `root = Col([view])\nview = HtmlView(${htmlArg})`
-    : `root = Col([view])\nview = HtmlView(${htmlArg}${dataRef}, 260, "分子视图")`;
+    : `root = Col([view])\nview = HtmlView(${htmlArg}${dataRef}, ${height}, "${title}")`;
   const descriptor = {
     schema_version: "sextans.interface.v1",
     kind: "openui_lang",
@@ -711,6 +956,7 @@ async function runFreeViewScript(sessionId, runId, mode) {
   emit(sessionId, "interface.generated", { tenant_id: "t1", interface_id: toolCallId,
     tool_call_id: toolCallId, descriptor, ...presentation });
   const text = mode === "missing-ref" || mode === "nonpinned" || mode === "inline"
+    || mode === "3d-inline-atoms" || mode === "3d-smiles-geometry"
     ? "已生成界面，但内容不符合受控要求，已降级为文字说明。"
     : "已生成自由视图界面。";
   await runSimpleReplyScript(sessionId, runId, text);
@@ -1561,6 +1807,10 @@ const server = http.createServer(async (req, res) => {
         void runArtifactDisplayScript(sessionId, runId, "multi");
       } else if (text.includes("产物展示")) {
         void runArtifactDisplayScript(sessionId, runId, "valid");
+      } else if (text.includes("查询记录展示降级")) {
+        void runQueryRecordDisplayScript(sessionId, runId, "degraded");
+      } else if (text.includes("查询记录展示")) {
+        void runQueryRecordDisplayScript(sessionId, runId, "generated");
       } else if (text.includes("降级界面")) {
         void runInterfaceScript(sessionId, runId, "degraded");
       } else if (text.includes("生成界面")) {
@@ -1579,6 +1829,16 @@ const server = http.createServer(async (req, res) => {
         void runFreeViewScript(sessionId, runId, "egress");
       } else if (text.includes("自由视图自动发送")) {
         void runFreeViewScript(sessionId, runId, "autosend");
+      } else if (text.includes("自由视图 3D 缺构象")) {
+        void runFreeViewScript(sessionId, runId, "3d-missing-conformer");
+      } else if (text.includes("自由视图 3D 缺记录")) {
+        void runFreeViewScript(sessionId, runId, "3d-missing-record");
+      } else if (text.includes("自由视图 3D 自造坐标")) {
+        void runFreeViewScript(sessionId, runId, "3d-inline-atoms");
+      } else if (text.includes("自由视图 3D 结构文本几何")) {
+        void runFreeViewScript(sessionId, runId, "3d-smiles-geometry");
+      } else if (text.includes("自由视图 3D 分子")) {
+        void runFreeViewScript(sessionId, runId, "3d");
       } else if (text.includes("自由视图")) {
         void runFreeViewScript(sessionId, runId, "valid");
       } else if (text.includes("团队确认")) {

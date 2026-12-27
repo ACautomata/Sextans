@@ -247,23 +247,105 @@ class TestAuthoritativeDataRuleWithExtractor:
         assert outcome.code == "AUTHORITATIVE_DATA_NOT_FOUND"
 
 
+THREE_D_CONFORMER_HTML = (
+    "<div id='viewer' style='width:100%;height:320px'></div>"
+    "<p id='status'>正在读取构象数据…</p>"
+    "<script src='https://unpkg.com/3dmol@2.4.2/build/3Dmol-min.js'></script>"
+    "<script>var data=window.__SEXTANS_DATA__||{records:[]};var record=data.records[0];"
+    "var output=record&&record.data?record.data.output:null;"
+    "var item=output&&output.results?output.results[0]:null;var conformer=item&&item.conformer;"
+    "var statusNode=document.getElementById('status');"
+    "if(!conformer||!conformer.atoms||!conformer.atoms.length){"
+    "statusNode.textContent=(item&&item.conformer_error?item.conformer_error.message:'')"
+    "||'该分子暂无可用的权威构象数据';"
+    "}else{statusNode.textContent=item.molecular_formula+'：'+conformer.atoms.length"
+    "+' 个原子，'+conformer.bonds.length+' 个键（权威构象，种子 '+conformer.seed+'）';"
+    "if(typeof $3Dmol!=='undefined'){"
+    "var atoms=conformer.atoms.map(function(a){return {elem:a.element,x:a.x,y:a.y,z:a.z};});"
+    "var bonds=conformer.bonds.map(function(b){return {a:b.a,b:b.b,order:b.order};});"
+    "var viewer=$3Dmol.createViewer('viewer',{backgroundColor:'white'});"
+    "viewer.addModel(JSON.stringify({atoms:atoms,bonds:bonds}),'json');"
+    "viewer.setStyle({stick:{radius:0.14}});viewer.zoomTo();viewer.render();}}</script>"
+)
+
+THREE_MODULE_CONFORMER_HTML = (
+    "<div id='scene'></div><script type='module'>"
+    "import * as THREE from 'https://unpkg.com/three@0.160.0/build/three.module.js';"
+    "var data=window.__SEXTANS_DATA__;"
+    "var conformer=data.records[0].data.output.results[0].conformer;"
+    "var scene=new THREE.Scene();"
+    "var atomGeometry=new THREE.SphereGeometry(0.25,16,12);"
+    "var material=new THREE.MeshStandardMaterial({color:0x8899aa});"
+    "var camera=new THREE.PerspectiveCamera(45,1,0.1,100);"
+    "camera.position.set(0,0,12);"
+    "conformer.atoms.forEach(function(atom){"
+    "var mesh=new THREE.Mesh(atomGeometry,material);"
+    "mesh.position.set(atom.x,atom.y,atom.z);scene.add(mesh);});</script>"
+)
+
+COORDINATES_MESSAGE = "自由视图不得内联分子坐标，3D 分子视图必须读取查询记录中的权威构象数据"
+ATOM_LITERAL_MESSAGE = "自由视图不得自行拼凑分子几何，3D 分子视图必须读取查询记录中的权威构象数据"
+SMILES_MESSAGE = "自由视图不得内联分子结构文本，只能读取宿主注入的权威记录"
+SMILES_GEOMETRY_MESSAGE = (
+    "自由视图不得由结构文本在页面内生成分子几何，"
+    "3D 分子视图必须读取查询记录中的权威构象数据"
+)
+INLINE_MESSAGE = "自由视图不得内联任务数据，只能读取宿主注入的权威记录"
+SCIENTIFIC_MESSAGE = "自由视图不得内联科学数值，只能读取宿主注入的权威记录"
+
+
 class TestInlineFreeViewDataRule:
     @pytest.mark.parametrize(
-        "html",
+        ("html", "message"),
         [
-            "<script>var c=[[1.234,2.345,3.456],[4.567,5.678,6.789]];</script>",
-            "<script>var a=[0.1234,0.5678,0.9012];</script>",
-            "<script>var pts=[1.2345,2.3456,3.4567];</script>",
-            '<script>var smiles = "c1ccccc1";</script>',
-            "<script>var smiles = 'CC(=O)O';</script>",
-            '<div data-smiles="C1=CC=CC=C1"></div>',
-            "<p>CC(=O)O</p>",
-            '<script>var rows = [["A", 1.5], ["B", 2.5], ["C", 3.5]];</script>',
-            "<script>var rows = [{name: 'A', value: 1.5}, {name: 'B', value: 2.5}];</script>",
-            "<table><tr><td>-6.812</td></tr></table>",
+            (
+                "<script>var c=[[1.234,2.345,3.456],[4.567,5.678,6.789]];</script>",
+                COORDINATES_MESSAGE,
+            ),
+            ("<script>var a=[0.1234,0.5678,0.9012];</script>", COORDINATES_MESSAGE),
+            ("<script>var pts=[1.2345,2.3456,3.4567];</script>", COORDINATES_MESSAGE),
+            (
+                '<script>var mol="C 0.1234 1.2345 -2.3456 O 1.4000 0.0000 0.0000";</script>',
+                COORDINATES_MESSAGE,
+            ),
+            (
+                '<script>var atoms=[["C",0,0,0],["O",1,0,0]];</script>',
+                ATOM_LITERAL_MESSAGE,
+            ),
+            (
+                "<script>var p=new Float32Array([0,0,0,1.4,0,0.5,0,1,0]);</script>",
+                ATOM_LITERAL_MESSAGE,
+            ),
+            (
+                '<script>var a={elem:"C",x:0,y:0,z:0};</script>',
+                ATOM_LITERAL_MESSAGE,
+            ),
+            (
+                '<script>var s=window.__SEXTANS_DATA__.records[0].data.output.results[0].smiles;'
+                'var v=$3Dmol.createViewer("viewer");v.addModel(s,"smi");</script>',
+                SMILES_GEOMETRY_MESSAGE,
+            ),
+            (
+                '<script>var s=window.__SEXTANS_DATA__.records[0].data.output.results[0].smiles;'
+                "var m=RDKit.MolFromSmiles(s);</script>",
+                SMILES_GEOMETRY_MESSAGE,
+            ),
+            ('<script>var smiles = "c1ccccc1";</script>', SMILES_MESSAGE),
+            ("<script>var smiles = 'CC(=O)O';</script>", SMILES_MESSAGE),
+            ('<div data-smiles="C1=CC=CC=C1"></div>', SMILES_MESSAGE),
+            ("<p>CC(=O)O</p>", SMILES_MESSAGE),
+            (
+                '<script>var rows = [["A", 1.5], ["B", 2.5], ["C", 3.5]];</script>',
+                INLINE_MESSAGE,
+            ),
+            (
+                "<script>var rows = [{name: 'A', value: 1.5}, {name: 'B', value: 2.5}];</script>",
+                INLINE_MESSAGE,
+            ),
+            ("<table><tr><td>-6.812</td></tr></table>", SCIENTIFIC_MESSAGE),
         ],
     )
-    def test_flags_inline_task_data(self, html: str) -> None:
+    def test_flags_inline_task_data_with_business_reason(self, html: str, message: str) -> None:
         program = ProgramFixtures().free_view(html)
         violation = FreeViewInlineDataRule().check(
             ProgramFixtures().descriptor_model(program), InterfaceLibrary.default()
@@ -271,7 +353,7 @@ class TestInlineFreeViewDataRule:
         assert violation is not None
         assert violation.rule == "interface_free_view"
         assert violation.code == "FREE_VIEW_INLINE_DATA"
-        assert violation.message == "自由视图不得内联任务数据，只能读取宿主注入的权威记录"
+        assert violation.message == message
 
     @pytest.mark.parametrize(
         "html",
@@ -293,6 +375,8 @@ class TestInlineFreeViewDataRule:
             "<svg viewBox='0 0 100.5 50.25'><path d='M 10.5 20.5 L 30.25 40.75'/></svg>",
             "<script>var width=640,height=360;var opts={margin:12,padding:8};</script>",
             "<div class='toolbar'><button type='button'>继续提问</button></div>",
+            THREE_D_CONFORMER_HTML,
+            THREE_MODULE_CONFORMER_HTML,
         ],
     )
     def test_allows_rendering_scripts_and_styles(self, html: str) -> None:
@@ -301,6 +385,18 @@ class TestInlineFreeViewDataRule:
             ProgramFixtures().descriptor_model(program), InterfaceLibrary.default()
         )
         assert violation is None
+
+    def test_3d_conformer_free_view_passes_deterministic_rules_and_keeps_data_ref(self) -> None:
+        program = ProgramFixtures().free_view(THREE_D_CONFORMER_HTML)
+        descriptor = ProgramFixtures().descriptor_model(program)
+        violation = DeterministicPresentationRules(InterfaceLibrary.default()).first_violation(
+            descriptor
+        )
+        assert violation is None
+        references = FreeViewDataReferenceExtractor(InterfaceLibrary.default()).extract(descriptor)
+        assert [(ref.kind, ref.record_id) for ref in references] == [
+            ("query_record", "call-1")
+        ]
 
     def test_rule_is_part_of_default_deterministic_rules(self) -> None:
         program = ProgramFixtures().free_view('<script>var s="CCO";</script>')
@@ -633,5 +729,5 @@ class TestPresentationGateGraphIntegration:
         review = events.of_type(SSEEventType.REVIEW_DECIDED)[0]
         assert review["decision"] == "deny"
         assert review["rule"] == "interface_free_view"
-        assert review["reason"] == "自由视图不得内联任务数据，只能读取宿主注入的权威记录"
+        assert review["reason"] == COORDINATES_MESSAGE
         assert events.of_type(SSEEventType.INTERFACE_GENERATED) == []

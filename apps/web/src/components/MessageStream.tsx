@@ -30,8 +30,10 @@ import { ExperimentPlanCard } from "./ExperimentPlanCard";
 import { FormulationCandidatesCard } from "./FormulationCandidatesCard";
 import { MoleculeCandidatesCard } from "./MoleculeCandidatesCard";
 import { hasQueryRecord, QueryRecordCard } from "./QueryRecordCard";
+import { GeneratedQueryRecord } from "./GeneratedQueryRecord";
 import { ReviewBar } from "./ReviewBar";
 import { GeneratedInterface } from "../generative-ui/GeneratedInterface";
+import { bindQueryRecordInterfaces } from "../generative-ui/query-record";
 import type { GeneratedInterfaceRecord } from "../generative-ui/types";
 import type { FreeViewDataResolver } from "../generative-ui/free-view/data";
 import {
@@ -90,6 +92,17 @@ export function MessageStream({
   /** Authoritative record resolver for free views (issue #153 wires it from task state). */
   resolveFreeViewData?: FreeViewDataResolver;
 }) {
+  const bindings = useMemo(() => bindQueryRecordInterfaces(interfaces), [interfaces]);
+  const reviewIds = new Set(reviews.filter(hasQueryRecord).map((review) => review.toolCallId));
+  const claimedInterfaces = new Set<string>();
+  for (const [recordId, record] of bindings.byRecord) {
+    if (reviewIds.has(recordId)) claimedInterfaces.add(record.interfaceId);
+  }
+  const artifactCandidates = interfaces.filter(
+    (record) => !claimedInterfaces.has(record.interfaceId),
+  );
+  const interfaceBinding = bindArtifactInterfaces(artifactCandidates, artifacts);
+  const standaloneInterfaces = interfaceBinding.standalone;
   const empty =
     messages.length === 0 &&
     streamingText === null &&
@@ -103,10 +116,6 @@ export function MessageStream({
     interfaces.length === 0 &&
     Object.keys(teammateStreaming).length === 0;
   const referencedTitles = referencedArtifacts.map((artifact) => displayTitle(artifact.title));
-  const interfaceBinding = useMemo(
-    () => bindArtifactInterfaces(interfaces, artifacts),
-    [interfaces, artifacts],
-  );
   const generatedDisplay = (artifact: Artifact): ArtifactGeneratedDisplay | null => {
     const record = interfaceBinding.byArtifactId.get(artifact.id);
     return record ? { record, onContinueAsking, resolveFreeViewData } : null;
@@ -213,13 +222,28 @@ export function MessageStream({
       {declarations.map((suggestion) => (
         <MemorySuggestionCard key={suggestion.id} suggestion={suggestion} />
       ))}
-      {reviews.map((review) => (
-        <Fragment key={review.toolCallId}>
-          <ReviewBar review={review} />
-          {hasQueryRecord(review) && <QueryRecordCard review={review} />}
-        </Fragment>
-      ))}
-      {interfaceBinding.standalone.map((record) => (
+      {reviews.map((review) => {
+        const bound = hasQueryRecord(review)
+          ? bindings.byRecord.get(review.toolCallId)
+          : undefined;
+        return (
+          <Fragment key={review.toolCallId}>
+            <ReviewBar review={review} />
+            {hasQueryRecord(review) &&
+              (bound ? (
+                <GeneratedQueryRecord
+                  review={review}
+                  interfaceRecord={bound}
+                  onContinueAsking={onContinueAsking}
+                  resolveFreeViewData={resolveFreeViewData}
+                />
+              ) : (
+                <QueryRecordCard review={review} />
+              ))}
+          </Fragment>
+        );
+      })}
+      {standaloneInterfaces.map((record) => (
         <GeneratedInterface
           key={record.interfaceId}
           record={record}

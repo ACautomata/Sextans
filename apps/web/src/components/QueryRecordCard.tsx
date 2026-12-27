@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { displayTitle } from "../domain";
 import type { ReviewRecord } from "../stream";
 import {
@@ -130,9 +131,17 @@ function queryStatus(status: ReviewRecord["status"]): QueryStatus {
   return "done";
 }
 
-export function QueryRecordCard({ review }: { review: ReviewRecord }) {
+export function QueryRecordCard({
+  review,
+  generated,
+}: {
+  review: ReviewRecord;
+  /** Validated generated interface that replaces the heuristic table/evidence. */
+  generated?: ReactNode;
+}) {
   return (
     <QueryRecord
+      recordId={review.toolCallId}
       service={review.mcpServer}
       query={review.toolName}
       status={queryStatus(review.status)}
@@ -142,11 +151,14 @@ export function QueryRecordCard({ review }: { review: ReviewRecord }) {
       output={review.output}
       evidence={evidenceFor(review.output)}
       table={resultTableFor(review.output)}
+      generated={generated}
     />
   );
 }
 
 export function hasQueryRecord(review: ReviewRecord): boolean {
+  // Generating an interface is not a domain query record of its own.
+  if (review.toolName === "generate_interface") return false;
   if (review.status === "running" || review.status === "success") return true;
   return review.status === "error" && review.output !== undefined;
 }

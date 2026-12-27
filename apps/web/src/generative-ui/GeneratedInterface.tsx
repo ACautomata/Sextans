@@ -80,6 +80,8 @@ export interface GeneratedInterfaceProps {
   fallback?: ReactNode;
   /** Drops the outer card chrome when embedded in a native artifact card body. */
   embedded?: boolean;
+  /** Reports a runtime render failure so a host can fall back to its own display. */
+  onRenderError?: () => void;
 }
 
 /**
@@ -95,14 +97,18 @@ export function GeneratedInterface({
   resolveFreeViewData = unavailableFreeViewDataResolver,
   fallback,
   embedded = false,
+  onRenderError,
 }: GeneratedInterfaceProps) {
   const validation = useMemo(() => validateInterface(record.descriptor), [record.descriptor]);
   const [renderFailed, setRenderFailed] = useState(false);
   const [proposal, setProposal] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const handleErrors = useCallback((errors: OpenUIError[]) => {
-    if (errors.some((error) => error.severity !== "warning")) setRenderFailed(true);
-  }, []);
+    if (errors.some((error) => error.severity !== "warning")) {
+      setRenderFailed(true);
+      onRenderError?.();
+    }
+  }, [onRenderError]);
   const requestContinueAsking = useCallback((text: string) => {
     if (!text.trim()) return;
     setProposal(text.trim().slice(0, FREE_VIEW_CONTINUE_MAX_CHARS));
@@ -162,7 +168,13 @@ export function GeneratedInterface({
       data-interface-decision="allow"
       aria-label="生成界面"
     >
-      <GeneratedInterfaceBoundary fallback={fallbackNode} onError={() => setRenderFailed(true)}>
+      <GeneratedInterfaceBoundary
+        fallback={fallbackNode}
+        onError={() => {
+          setRenderFailed(true);
+          onRenderError?.();
+        }}
+      >
         <FreeViewContext.Provider value={bridge}>
           <ThemeProvider mode="light">
             <Renderer

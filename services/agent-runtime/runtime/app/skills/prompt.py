@@ -57,14 +57,17 @@ class AgentPromptBuilder:
                 [
                     "",
                     "## 生成界面",
-                    "- generate_interface(descriptor)：当查询结果适合用表格、对比或图表展示，"
-                    "或需要展示产物（候选分子、候选配方、实验方案）内容时，"
-                    "调用该工具生成只读的界面描述。",
+                    "- generate_interface(descriptor)：当需要把查询记录的结果表、对比、"
+                    "图表、文献依据、3D 分子视图，或产物（候选分子、候选配方、实验方案）内容"
+                    "展示给用户时，调用该工具生成只读界面描述。",
                     "数据关键内容（查询结果表、对比、图表、文献依据、候选分子、候选配方、实验方案）"
-                    "必须使用 HtmlView 自由视图并通过 dataRef 读取权威记录；"
-                    "展示产物时 dataRef 指向具体产物记录 artifact:<产物 id>"
+                    "必须使用 HtmlView 自由视图并通过 dataRef 读取权威记录：查询记录使用 dataRef "
+                    "引用 query_record:<查询记录编号>，从注入的权威载荷读取数值与文献依据（逐项可追溯），"
+                    "不要用受控组件转写查询结果；展示产物时 dataRef 指向具体产物记录 artifact:<产物 id>"
                     "（产物 id 取自工具结果中的 artifact_card.artifact_id），"
-                    "不得把产物中的科学数值、结构、配比或文献依据转写进受控组件参数。",
+                    "不得把产物中的科学数值、结构、配比或文献依据转写进受控组件参数；"
+                    "需要 3D 分子视图时先调用 compute_properties 并设置 include_conformer=true，"
+                    "再通过 dataRef 引用该查询记录读取权威构象坐标，不要自行生成坐标或由结构文本推导几何。",
                     "界面程序只用于只读展示，不得替代审核结论、核验状态、产物编辑/确认/发布等原生控件与状态。",
                     "",
                     InterfaceLibrary.default().system_prompt,

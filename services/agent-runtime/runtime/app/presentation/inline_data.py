@@ -1,9 +1,11 @@
 """Deterministic inline-data detection for free views, mirrored by the web adapter.
 
-The detector is intentionally narrow so layout CSS and rendering scripts pass:
-it flags decimal coordinate triples or x/y/z objects, numeric data literals
-(nested numeric arrays, decimal numeric arrays and array-of-object records),
-SMILES-like literals and visible text holding scientific decimal values. The
+The detector is intentionally narrow so layout CSS and rendering scripts that
+read ``window.__SEXTANS_DATA__`` pass: it flags decimal or bundled coordinate
+records (numeric triples, x/y/z objects, XYZ/MOL coordinate lines), hand-built
+atom literals and geometry buffers, SMILES-like literals, geometry generated in
+the page from structure text (3Dmol ``addModel(..., "smi")``, browser-side
+cheminformatics) and visible text holding scientific decimal values. The
 TypeScript twin lives in ``apps/web/src/generative-ui/free-view/inline-data.ts``
 and the two implementations must stay in step.
 """
@@ -50,6 +52,33 @@ class FreeViewInlineDataDetector:
     _NUMBER = re.compile(r"-?\d+(?:\.\d+)?")
     _KEY_VALUE = re.compile(r"[A-Za-z_$][\w$]*\s*:|[\"'][^\"']+[\"']\s*:")
     _SCIENTIFIC_TEXT = re.compile(r"-?\d+\.\d{2,}")
+    _ATOM_LITERAL = re.compile(
+        r"""[\"'](?:Cl|Br|Si|H|C|N|O|S|P|F|I)[\"']\s*,\s*-?\d+(?:\.\d+)?\s*,"""
+        r"""\s*-?\d+(?:\.\d+)?\s*,\s*-?\d+(?:\.\d+)?"""
+    )
+    _ATOM_OBJECT = re.compile(
+        r"""\{(?=[^{}]{0,200}(?:element|elem|symbol)\s*:\s*[\"'][A-Za-z]{1,2}[\"'])"""
+        r"""(?=[^{}]{0,200}[\"']?x[\"']?\s*:\s*-?\d)"""
+        r"""(?=[^{}]{0,200}[\"']?y[\"']?\s*:\s*-?\d)"""
+        r"""(?=[^{}]{0,200}[\"']?z[\"']?\s*:\s*-?\d)[^{}]{0,220}\}"""
+    )
+    _FLOAT32_LITERAL = re.compile(r"new\s+Float32Array\s*\(\s*\[([^\]]*)\]\s*\)")
+    _XYZ_LINE = re.compile(
+        r"\b(?:Cl|Br|Si|H|C|N|O|S|P|F|I)\s+-?\d+\.\d{3,}\s+"
+        r"-?\d+\.\d{3,}\s+-?\d+\.\d{3,}\b"
+    )
+    _MOL_COORDS = re.compile(
+        r"-?\d+\.\d{3,}\s+-?\d+\.\d{3,}\s+-?\d+\.\d{3,}\s+"
+        r"(?:Cl|Br|Si|H|C|N|O|S|P|F|I)\b"
+    )
+    _SCRIPT_BLOCK = re.compile(r"<script\b[^>]*>(.*?)</script\s*>", re.IGNORECASE | re.DOTALL)
+    _SMILES_FORMAT_MODEL = re.compile(
+        r"\baddModels?\s*\([^)]{0,300},\s*[\"'](?:smi|smiles)[\"']\s*\)", re.IGNORECASE
+    )
+    _SMILES_GEOMETRY_TOOL = re.compile(
+        r"\b(?:RDKit|rdkit|MolFromSmiles|smilesToMol|SmilesParser|embedMolecule"
+        r"|generate3DCoordinates)\b"
+    )
     _SMILES_ALLOWED = re.compile(r"^[A-Za-z0-9@+\-\[\]()=#$%\\/]+$")
     _ATOM = re.compile(r"Cl|Br|Si|Se|Na|Li|Mg|Ca|Zn|Fe|Cu|Al|[BCNOPSFIbcnos]")
     _SMILES_PUNCTUATION = frozenset("0123456789()[]=#$@+-/%\\")
@@ -60,6 +89,10 @@ class FreeViewInlineDataDetector:
     def detect(self, html: str) -> InlineDataFinding | None:
         if self._has_coordinates(html):
             return InlineDataFinding(kind="coordinates")
+        if self._has_atom_literal(html):
+            return InlineDataFinding(kind="atom_literal")
+        if self._has_smiles_geometry(html):
+            return InlineDataFinding(kind="smiles_geometry")
         if self._has_numeric_data_literal(html):
             return InlineDataFinding(kind="inline_data")
         if self._has_smiles(html):
@@ -78,7 +111,27 @@ class FreeViewInlineDataDetector:
             )
             if digits >= 4:
                 return True
-        return bool(self._XYZ_OBJECT.search(html) or self._VECTOR_CALL.search(html))
+        if self._XYZ_OBJECT.search(html) or self._VECTOR_CALL.search(html):
+            return True
+        return bool(self._XYZ_LINE.search(html) or self._MOL_COORDS.search(html))
+
+    def _has_atom_literal(self, html: str) -> bool:
+        if self._ATOM_LITERAL.search(html) or self._ATOM_OBJECT.search(html):
+            return True
+        for match in self._FLOAT32_LITERAL.finditer(html):
+            if len(self._NUMBER.findall(match.group(1))) >= 6:
+                return True
+        return False
+
+    def _has_smiles_geometry(self, html: str) -> bool:
+        script = self._script_text(html)
+        return bool(
+            self._SMILES_FORMAT_MODEL.search(script)
+            or self._SMILES_GEOMETRY_TOOL.search(script)
+        )
+
+    def _script_text(self, html: str) -> str:
+        return " ".join(match.group(1) for match in self._SCRIPT_BLOCK.finditer(html))
 
     def _has_numeric_data_literal(self, html: str) -> bool:
         if self._NESTED_NUMERIC_ARRAY.search(html):
