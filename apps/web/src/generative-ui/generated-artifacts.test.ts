@@ -96,4 +96,20 @@ describe("generated OpenUI artifacts", () => {
     expect(fresh.promptText).toContain("dataRef");
     expect(fresh.promptText).toContain("HtmlView(");
   });
+
+  it("guides 3D molecular views to read authoritative conformer coordinates only", () => {
+    const fresh = buildOpenUiArtifacts();
+    const prompt = fresh.promptText;
+    expect(prompt).toContain("3D 分子视图");
+    expect(prompt).toContain("include_conformer");
+    expect(prompt).toContain("conformer");
+    expect(prompt).toContain("window.__SEXTANS_DATA__");
+    expect(prompt).toContain("atoms");
+    expect(prompt).toContain("bonds");
+    expect(prompt).toContain("conformer_error");
+    expect(prompt).toContain("https://unpkg.com/3dmol@2.4.2/build/3Dmol-min.js");
+    expect(prompt).toContain("不得在 html 或脚本中写入任何坐标");
+    expect(prompt).toContain("不得在页面内由结构文本");
+    expect(prompt).toContain("暂无可用的权威构象数据");
+  });
 });

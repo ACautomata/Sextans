@@ -210,6 +210,19 @@ class FreeViewRule:
 class FreeViewInlineDataRule:
     """Free views must read authoritative data from injected data, never inline it."""
 
+    MESSAGES = {
+        "coordinates": "自由视图不得内联分子坐标，3D 分子视图必须读取查询记录中的权威构象数据",
+        "atom_literal": "自由视图不得自行拼凑分子几何，3D 分子视图必须读取查询记录中的权威构象数据",
+        "smiles_geometry": (
+            "自由视图不得由结构文本在页面内生成分子几何，"
+            "3D 分子视图必须读取查询记录中的权威构象数据"
+        ),
+        "smiles": "自由视图不得内联分子结构文本，只能读取宿主注入的权威记录",
+        "inline_data": "自由视图不得内联任务数据，只能读取宿主注入的权威记录",
+        "scientific_value": "自由视图不得内联科学数值，只能读取宿主注入的权威记录",
+    }
+    DEFAULT_MESSAGE = "自由视图不得内联任务数据，只能读取宿主注入的权威记录"
+
     def __init__(self) -> None:
         self._calls = ProgramCalls()
         self._detector = FreeViewInlineDataDetector()
@@ -225,11 +238,12 @@ class FreeViewInlineDataRule:
             html = self._calls.string_literal(arguments[0])
             if html is None:
                 continue
-            if self._detector.detect(html) is not None:
+            finding = self._detector.detect(html)
+            if finding is not None:
                 return PresentationViolation(
                     rule="interface_free_view",
                     code="FREE_VIEW_INLINE_DATA",
-                    message="自由视图不得内联任务数据，只能读取宿主注入的权威记录",
+                    message=self.MESSAGES.get(finding.kind, self.DEFAULT_MESSAGE),
                 )
         return None
 

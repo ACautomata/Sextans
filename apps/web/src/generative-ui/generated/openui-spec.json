@@ -338,9 +338,9 @@
     "data_ref_max_chars": 256,
     "data_ref_max_id_chars": 200
   },
-  "prompt_version": "sextans-openui-prompt-2026-12-27.v3",
-  "spec_sha256": "8e76e41d8197a1c68738a1bcaa1d2daf2d61b8b6635fcded71b88d7e375d3440",
-  "prompt_sha256": "6d2ff15f79e15e0ebe96196a53702b4a37d93590645ce17ced75dde0924dde69",
+  "prompt_version": "sextans-openui-prompt-2026-12-28.v4",
+  "spec_sha256": "45268821fe416583dd58c1ed3e998b9d192805e40dfb3d18c93c10ca6258a512",
+  "prompt_sha256": "ad106bd975db9c03288372fd5f563a3074d8834a7f5c183e893209632c293828",
   "spec": {
     "root": "Col",
     "components": {
@@ -550,7 +550,7 @@
       },
       "HtmlView": {
         "signature": "HtmlView(html: string, dataRef: string | string[], height?: number, title?: string)",
-        "description": "自由视图：在沙箱 iframe 中运行 HTML/CSS/JS 展示权威数据。必须通过 dataRef 引用当前研发任务中已有的权威记录，格式为 kind:record-id，kind 只能是 query_record、artifact、hot_note、team_board，可传字符串或字符串数组（最多 8 个）；数据由宿主注入 window.__SEXTANS_DATA__ = { refs, records: [{ ref, kind, id, data }] }，不得在 html 中内联任务数据、科学数值、SMILES 或坐标。html 中只能出现白名单固定库 URL（见提示词），不得出现其他外部 URL、query 或 fragment；运行时用 window.__SEXTANS_TRUST__.createScriptURL(固定URL) 加载库，禁止 eval、fetch、XHR、WebSocket、iframe、form。唯一动作是继续提问：只能在用户点击处理中调用 window.__SEXTANS_CONTINUE_ASKING__(提议文本)，不要直接 postMessage。height 为 80 到 2400 像素，省略则自适应。"
+        "description": "自由视图：在沙箱 iframe 中运行 HTML/CSS/JS 展示权威数据。必须通过 dataRef 引用当前研发任务中已有的权威记录，格式为 kind:record-id，kind 只能是 query_record、artifact、hot_note、team_board，可传字符串或字符串数组（最多 8 个）；数据由宿主注入 window.__SEXTANS_DATA__ = { refs, records: [{ ref, kind, id, data }] }，不得在 html 中内联任务数据、科学数值、SMILES 或坐标。html 中只能出现白名单固定库 URL（见提示词），不得出现其他外部 URL、query 或 fragment；运行时用 window.__SEXTANS_TRUST__.createScriptURL(固定URL) 加载库，禁止 eval、fetch、XHR、WebSocket、iframe、form。唯一动作是继续提问：只能在用户点击处理中调用 window.__SEXTANS_CONTINUE_ASKING__(提议文本)，不要直接 postMessage。height 为 80 到 2400 像素，省略则自适应。展示 3D 分子时必须通过 dataRef 引用包含权威构象的分子查询记录（来自设置了 include_conformer=true 的物性计算），渲染脚本只从 window.__SEXTANS_DATA__ 的 data.output.results[*].conformer 读取 atoms/bonds 坐标；不得内联坐标数字、原子坐标表、Float32Array 几何缓冲或 SMILES 字面量，不得在页面内由结构文本生成几何或使用示意性近似几何；构象缺失或带 conformer_error 时显示中文文字或表格说明。"
       }
     },
     "componentGroups": [
@@ -2807,7 +2807,7 @@
             "dataRef"
           ],
           "additionalProperties": false,
-          "description": "自由视图：在沙箱 iframe 中运行 HTML/CSS/JS 展示权威数据。必须通过 dataRef 引用当前研发任务中已有的权威记录，格式为 kind:record-id，kind 只能是 query_record、artifact、hot_note、team_board，可传字符串或字符串数组（最多 8 个）；数据由宿主注入 window.__SEXTANS_DATA__ = { refs, records: [{ ref, kind, id, data }] }，不得在 html 中内联任务数据、科学数值、SMILES 或坐标。html 中只能出现白名单固定库 URL（见提示词），不得出现其他外部 URL、query 或 fragment；运行时用 window.__SEXTANS_TRUST__.createScriptURL(固定URL) 加载库，禁止 eval、fetch、XHR、WebSocket、iframe、form。唯一动作是继续提问：只能在用户点击处理中调用 window.__SEXTANS_CONTINUE_ASKING__(提议文本)，不要直接 postMessage。height 为 80 到 2400 像素，省略则自适应。"
+          "description": "自由视图：在沙箱 iframe 中运行 HTML/CSS/JS 展示权威数据。必须通过 dataRef 引用当前研发任务中已有的权威记录，格式为 kind:record-id，kind 只能是 query_record、artifact、hot_note、team_board，可传字符串或字符串数组（最多 8 个）；数据由宿主注入 window.__SEXTANS_DATA__ = { refs, records: [{ ref, kind, id, data }] }，不得在 html 中内联任务数据、科学数值、SMILES 或坐标。html 中只能出现白名单固定库 URL（见提示词），不得出现其他外部 URL、query 或 fragment；运行时用 window.__SEXTANS_TRUST__.createScriptURL(固定URL) 加载库，禁止 eval、fetch、XHR、WebSocket、iframe、form。唯一动作是继续提问：只能在用户点击处理中调用 window.__SEXTANS_CONTINUE_ASKING__(提议文本)，不要直接 postMessage。height 为 80 到 2400 像素，省略则自适应。展示 3D 分子时必须通过 dataRef 引用包含权威构象的分子查询记录（来自设置了 include_conformer=true 的物性计算），渲染脚本只从 window.__SEXTANS_DATA__ 的 data.output.results[*].conformer 读取 atoms/bonds 坐标；不得内联坐标数字、原子坐标表、Float32Array 几何缓冲或 SMILES 字面量，不得在页面内由结构文本生成几何或使用示意性近似几何；构象缺失或带 conformer_error 时显示中文文字或表格说明。"
         }
       },
       "functions": {

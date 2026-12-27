@@ -57,8 +57,11 @@ class AgentPromptBuilder:
                 [
                     "",
                     "## 生成界面",
-                    "- generate_interface(descriptor)：当查询结果适合用表格、对比或图表展示时，"
-                    "调用该工具生成只读的受控界面描述。",
+                    "- generate_interface(descriptor)：当查询结果适合用表格、对比、图表"
+                    "或 3D 分子视图展示时，调用该工具生成只读的受控界面描述；需要 3D 分子视图时"
+                    "先调用 compute_properties 并设置 include_conformer=true，再在界面描述中通过 "
+                    "dataRef 引用该查询记录读取权威构象坐标，"
+                    "不要自行生成坐标或由结构文本推导几何。",
                     "界面程序只用于只读展示，不得替代审核结论、核验状态等原生审计状态。",
                     "",
                     InterfaceLibrary.default().system_prompt,

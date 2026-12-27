@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { loadConformerSamples } from "../../test/conformer-fixture";
 import {
   FREE_VIEW_DATA_REF_KINDS,
   createFreeViewDataResolver,
@@ -305,6 +306,79 @@ describe("authoritative task data resolver", () => {
     expect(resolver(["hot_note:s1"])).toEqual({ ok: false, data: null });
     expect(resolver(["team_board:s1"])).toEqual({ ok: false, data: null });
     expect(resolver(["artifact:art-1"])).toEqual({ ok: false, data: null });
+  });
+
+  it("resolves a real authoritative conformer query record for a 3D view", () => {
+    const samples = loadConformerSamples();
+    const { ethanol, aspirin } = samples;
+    const ethanolConformer = ethanol.results[0].conformer;
+    const aspirinConformer = aspirin.results[0].conformer;
+    expect(ethanolConformer).not.toBeNull();
+    expect(aspirinConformer).not.toBeNull();
+    expect(ethanolConformer?.atoms).toHaveLength(9);
+    expect(ethanolConformer?.bonds).toHaveLength(8);
+    expect(aspirinConformer?.atoms).toHaveLength(21);
+    expect(aspirinConformer?.bonds).toHaveLength(21);
+    expect(ethanolConformer?.method).toBe("rdkit-etkdg-v3-mmff94");
+    expect(ethanolConformer?.seed).toBe(98859589);
+    const resolution = createFreeViewDataResolver(
+      sources({
+        reviews: [
+          {
+            toolCallId: "call-3d",
+            toolName: "compute_properties",
+            mcpServer: "properties",
+            status: "success",
+            output: ethanol,
+          },
+        ],
+      }),
+    )(["query_record:call-3d"]);
+    expect(resolution.ok).toBe(true);
+    const data = resolution.data as {
+      records: Array<{ data: { output: typeof ethanol; tool_name: string } }>;
+    };
+    expect(data.records[0].data.tool_name).toBe("compute_properties");
+    expect(data.records[0].data.output).toEqual(ethanol);
+  });
+
+  it("unwraps archived tool-result envelopes so refreshed 3D views read conformer data", () => {
+    const { ethanol } = loadConformerSamples();
+    const envelope = {
+      schema_version: "mcp.tool-result.v1",
+      data: ethanol,
+      declarations: [
+        {
+          type: "memory.index.suggested",
+          reason: "保留可复现的确定性物性计算依据",
+          summary: ethanol.summary,
+          tags: ["properties", "deterministic"],
+          operation: { tool_name: "compute_properties" },
+        },
+      ],
+    };
+    const resolution = createFreeViewDataResolver(
+      sources({
+        reviews: [],
+        rawArchiveRecords: [
+          {
+            kind: "tool.result",
+            payload: {
+              tool_call_id: "call-3d",
+              tool_name: "compute_properties",
+              status: "success",
+              output: envelope,
+            },
+          },
+        ],
+      }),
+    )(["query_record:call-3d"]);
+    expect(resolution.ok).toBe(true);
+    const data = resolution.data as {
+      records: Array<{ data: { output: typeof ethanol } }>;
+    };
+    expect(data.records[0].data.output).toEqual(ethanol);
+    expect(data.records[0].data.output.results[0].conformer?.atoms).toHaveLength(9);
   });
 
   it("never exposes credentials embedded in authoritative records", () => {

@@ -13,6 +13,8 @@ import type {
 } from "@sextans/api-client";
 import { Workspace } from "./components/Workspace";
 import { FREE_VIEW_UNAVAILABLE_TEXT } from "./generative-ui/free-view/HtmlView";
+import { FREE_VIEW_3D_EXAMPLE_PROGRAM } from "./generative-ui/prompt";
+import { loadConformerSamples } from "./test/conformer-fixture";
 
 const user: User = {
   id: "u1", tenant_id: "t1", username: "lin", display_name: "林工", role: "member",
@@ -43,6 +45,29 @@ function freeViewDescriptor(refs: string | string[], html = '<div id="out"></div
     library: "@openuidev/intelligent-ui-library",
     library_version: "0.0.7",
     program,
+  };
+}
+
+function descriptorForProgram(program: string) {
+  return {
+    schema_version: "sextans.interface.v1",
+    kind: "openui_lang",
+    library: "@openuidev/intelligent-ui-library",
+    library_version: "0.0.7",
+    program,
+  };
+}
+
+function interfaceEventForProgram(program: string, interfaceId = "call-iface-3d") {
+  return {
+    tenant_id: "t1",
+    interface_id: interfaceId,
+    tool_call_id: interfaceId,
+    descriptor: descriptorForProgram(program),
+    decision: "allow",
+    reason: "界面描述符合受控组件与确定性要求",
+    rule: "presentation_rules",
+    code: null,
   };
 }
 
@@ -318,6 +343,130 @@ describe("Workspace free view authoritative data", () => {
     });
     expect(await screen.findByText(FREE_VIEW_UNAVAILABLE_TEXT)).toBeVisible();
     expect(container.querySelector("iframe")).toBeNull();
+  });
+
+  it("streams a real authoritative conformer into a 3D free view without inline coordinates", async () => {
+    const { emit, container } = await openWorkspace();
+    const ethanol = loadConformerSamples().ethanol;
+    await act(async () => {
+      emit(
+        "tool_call.started",
+        {
+          tenant_id: "t1",
+          tool_call_id: "call-3d",
+          tool_name: "compute_properties",
+          mcp_server: "properties",
+          input: { smiles: ["CCO"], properties: ["molecular_weight", "logp"], include_conformer: true },
+          review_result: "allow",
+        },
+        "30-0",
+      );
+      emit(
+        "tool_call.completed",
+        {
+          tenant_id: "t1",
+          tool_call_id: "call-3d",
+          tool_name: "compute_properties",
+          status: "success",
+          output: ethanol,
+          error: null,
+          duration_ms: 12,
+          review_result: "allow",
+        },
+        "30-1",
+      );
+      emit("interface.generated", interfaceEventForProgram(FREE_VIEW_3D_EXAMPLE_PROGRAM), "30-2");
+    });
+    await waitFor(() => expect(container.querySelector('[data-free-view="frame"]')).not.toBeNull());
+    const injected = injectedData(container);
+    expect(injected.refs).toEqual(["query_record:call-3d"]);
+    expect(injected.records[0].data).toMatchObject({
+      tool_call_id: "call-3d",
+      tool_name: "compute_properties",
+      service: "properties",
+    });
+    expect(injected.records[0].data.output).toEqual(ethanol);
+    const srcDoc = container.querySelector('[data-free-view="frame"]')?.getAttribute("srcdoc") ?? "";
+    expect(srcDoc).toContain("https://unpkg.com/3dmol@2.4.2/build/3Dmol-min.js");
+    expect(srcDoc).toContain('"method":"rdkit-etkdg-v3-mmff94"');
+    expect(srcDoc).toContain('"seed":98859589');
+    const modelHtml = srcDoc.slice(srcDoc.lastIndexOf("<div id='viewer'"));
+    for (const atom of ethanol.results[0].conformer!.atoms) {
+      expect(modelHtml).not.toContain(String(atom.x));
+      expect(modelHtml).not.toContain(String(atom.y));
+      expect(modelHtml).not.toContain(String(atom.z));
+    }
+    expect(modelHtml).not.toContain("CCO");
+  });
+
+  it("restores the archived conformer from the tool-result envelope after refresh", async () => {
+    const ethanol = loadConformerSamples().ethanol;
+    const archivedQuery = archiveRecord({
+      id: "r1",
+      sequence: 1,
+      correlation_id: "call-3d",
+      payload: {
+        tool_call_id: "call-3d",
+        tool_name: "compute_properties",
+        status: "success",
+        output: {
+          schema_version: "mcp.tool-result.v1",
+          data: ethanol,
+          declarations: [
+            {
+              type: "memory.index.suggested",
+              reason: "保留可复现的确定性物性计算依据",
+              summary: ethanol.summary,
+              tags: ["properties", "deterministic"],
+              operation: { tool_name: "compute_properties" },
+            },
+          ],
+        },
+      },
+    });
+    const archivedInterface = archiveRecord({
+      id: "r2",
+      sequence: 2,
+      correlation_id: "call-iface-3d",
+      payload: {
+        tool_call_id: "call-iface-3d",
+        tool_name: "generate_interface",
+        status: "success",
+        output: {
+          ok: true,
+          interface_id: "call-iface-3d",
+          schema_version: "1",
+          descriptor: descriptorForProgram(FREE_VIEW_3D_EXAMPLE_PROGRAM),
+          presentation: {
+            decision: "allow",
+            reason: "界面描述符合受控组件与确定性要求",
+            rule: "presentation_rules",
+            code: null,
+          },
+        },
+      },
+    });
+    const { container } = await openWorkspace({
+      getRawArchive: vi.fn().mockResolvedValue({
+        status: ARCHIVE_STATUS,
+        records: [archivedQuery, archivedInterface],
+      }),
+      listArtifacts: vi.fn().mockResolvedValue([]),
+      getHotNote: vi.fn().mockResolvedValue({ ok: true, schema_version: "1", session_id: "s1", version: 0, note: null }),
+      getTeamBoard: vi.fn().mockResolvedValue({ tasks: [], messages: [] }),
+    });
+    await waitFor(() => expect(container.querySelector('[data-free-view="frame"]')).not.toBeNull());
+    const injected = injectedData(container);
+    expect(injected.refs).toEqual(["query_record:call-3d"]);
+    expect(injected.records[0].data).toMatchObject({
+      tool_call_id: "call-3d",
+      tool_name: "compute_properties",
+      output: ethanol,
+    });
+    expect(injected.records[0].data).not.toHaveProperty("declarations");
+    const srcDoc = container.querySelector('[data-free-view="frame"]')?.getAttribute("srcdoc") ?? "";
+    expect(srcDoc).toContain('"seed":98859589');
+    expect(srcDoc).toContain('"x":-0.8595');
   });
 
   it("resolves refs after refresh from the raw archive and projections", async () => {
