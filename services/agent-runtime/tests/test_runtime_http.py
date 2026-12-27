@@ -14,10 +14,16 @@ from langchain_core.messages import AIMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from runtime.app.collaboration import TeammateRunCoordinator
 from runtime.app.config import Settings
-from runtime.app.gate.idempotency import InMemoryIdempotencyStore, ResumeReservation
+from runtime.app.gate.idempotency import (
+    IdempotencyStore,
+    InMemoryIdempotencyStore,
+    ResumeReservation,
+)
+from runtime.app.gate.postgres_idempotency import OperationResumeReceiptStore
 from runtime.app.graph import ReActGraph
 from runtime.app.llm import ScriptedChatModel, ScriptedToolModel
 from runtime.app.main import RuntimeApplication
+from runtime.app.operations import InMemoryOperationStore
 from runtime.app.review.classifier import ScriptedReviewClassifier
 from runtime.app.review.model import ClassifierVerdict
 from runtime.app.review.policy import ReviewPolicy
@@ -157,7 +163,7 @@ class BlockingInflightStore:
 
 class TestRuntimeHttp:
     def build_application(
-        self,
+        self, idempotency: IdempotencyStore | None = None,
     ) -> tuple[RuntimeApplication, RunOrchestrator, FakeEventWriter, list[dict]]:
         calls: list[dict] = []
 
@@ -196,9 +202,7 @@ class TestRuntimeHttp:
             catalog=catalog,
             events=events,
         ).compile()
-        orchestrator = RunOrchestrator(
-            graph, events, idempotency=InMemoryIdempotencyStore(), skills=skills
-        )
+        orchestrator = RunOrchestrator(graph, events, idempotency=idempotency, skills=skills)
         application = RuntimeApplication()
         application._orchestrator = orchestrator
         return application, orchestrator, events, calls
@@ -496,11 +500,25 @@ class TestRuntimeHttp:
         # replay must not produce a second terminal completion.
         assert [event["status"] for event in completions] == ["waiting", "completed"]
 
+    @pytest.mark.parametrize("disconnect", [None, "before_commit", "after_commit"])
     async def test_redelivery_of_allocated_resume_cannot_repeat_or_change_its_gate(
-        self, monkeypatch
+        self, monkeypatch, disconnect
     ) -> None:
         monkeypatch.setenv("ALLOW_DEV_DEFAULTS", "true")
-        application, orchestrator, events, calls = self.build_application()
+        store = None
+        if disconnect:
+            operations = InMemoryOperationStore()
+            complete = operations.complete
+
+            async def lose_connection(operation, event_id):
+                monkeypatch.setattr(operations, "complete", complete)
+                if disconnect == "after_commit":
+                    await complete(operation, event_id)
+                raise ConnectionError("database connection lost")
+
+            monkeypatch.setattr(operations, "complete", lose_connection)
+            store = OperationResumeReceiptStore(operations)
+        application, orchestrator, events, calls = self.build_application(store)
         request = self.make_run_request()
         await orchestrator.run(request, "initial")
         gate = next(
@@ -518,6 +536,10 @@ class TestRuntimeHttp:
             await asyncio.gather(*list(application._runs.tasks))
             return result.run_id
 
+        if disconnect == "before_commit":
+            with pytest.raises(ConnectionError):
+                await submit(payload)
+            assert not calls
         assert await submit(payload) == "reserved"
         first_events = list(events.events)
         assert await submit(payload) == "reserved"
