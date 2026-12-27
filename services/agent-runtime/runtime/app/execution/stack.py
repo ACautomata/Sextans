@@ -22,6 +22,7 @@ from runtime.app.execution.tool_calls import (
     ToolMessageBuilder,
 )
 from runtime.app.operations import InMemoryOperationStore, OperationStore
+from runtime.app.presentation import PresentationGate
 from runtime.app.review.policy import ReviewPolicy
 from runtime.app.skills.activation import SkillActivationCommands
 from runtime.app.skills.catalog import ToolCatalog
@@ -45,6 +46,7 @@ class ExecutionStack:
         declarations: Any | None,
         tool_timeout_seconds: float = 10.0,
         context_budget: ContextBudget | None = None,
+        presentation: PresentationGate | None = None,
     ) -> None:
         skill_tools = SkillActivationCommands(skills)
         emitter = SessionEventEmitter(events)
@@ -65,7 +67,13 @@ class ExecutionStack:
         reporter = ToolCompletionReporter(emitter, publisher)
         review_journal = ReviewJournal(capture, emitter)
         self.model_call = AgentModelCall(llm, prompts, capture)
-        self.review = ReviewCoordinator(policy, catalog, skill_tools, review_journal)
+        self.review = ReviewCoordinator(
+            policy,
+            catalog,
+            skill_tools,
+            review_journal,
+            presentation or PresentationGate.default(),
+        )
         self.tools = ToolExecutionCoordinator(
             skill_tools, runner, journal, ledger, reporter, messages
         )

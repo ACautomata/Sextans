@@ -24,7 +24,8 @@
         "operation.started",
         "operation.waiting",
         "operation.completed",
-        "team.board.updated"
+        "team.board.updated",
+        "interface.generated"
       ],
       "title": "SSEEventType",
       "type": "string"

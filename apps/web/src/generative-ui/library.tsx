@@ -1,0 +1,119 @@
+// Adapter over the pinned official OpenUI packages. The official library is
+// never forked; this module only registers a hardened view of it: removed
+// non-deterministic functions, removed (not yet exposed) components, and
+// localized visible defaults.
+import "./devtools-guard";
+import { createElement } from "react";
+import {
+  createLibrary,
+  type ComponentRenderer,
+} from "@openuidev/react-lang";
+import {
+  componentGroups,
+  intelligentComponents,
+  library as upstreamLibrary,
+} from "@openuidev/intelligent-ui-library";
+
+export const LIBRARY_NAME = "@openuidev/intelligent-ui-library";
+export const LIBRARY_VERSION = "0.0.7";
+export const REACT_LANG_VERSION = "1.4.2";
+export const LANG_CORE_VERSION = "1.4.2";
+export const INTERFACE_SCHEMA_VERSION = "sextans.interface.v1";
+export const INTERFACE_KIND = "openui_lang";
+export const PROGRAM_MAX_CHARS = 12000;
+export const OPENUI_SPEC_SCHEMA_VERSION = "sextans.openui-spec.v1";
+export const OPENUI_WHITELIST_SCHEMA_VERSION = "sextans.openui-whitelist.v1";
+
+/** Functions that would make a controlled program non-deterministic on replay. */
+export const NON_DETERMINISTIC_FUNCTIONS = [
+  "Random",
+  "Pick",
+  "Shuffle",
+  "Now",
+  "Today",
+] as const;
+
+/** Components removed from the adapter library. HtmlView (free view) is #152. */
+export const REMOVED_COMPONENTS = ["HtmlView"] as const;
+
+/** Built-in expression functions provided by @openuidev/lang-core. */
+export const BUILTIN_FUNCTIONS = [
+  "Count",
+  "First",
+  "Last",
+  "Sum",
+  "Avg",
+  "Min",
+  "Max",
+  "Sort",
+  "Filter",
+  "Round",
+  "Abs",
+  "Floor",
+  "Ceil",
+  "Each",
+] as const;
+
+/** Built-in action steps the adapter allows; ToAssistant is the only forwarded one. */
+export const ALLOWED_ACTIONS = ["ToAssistant", "Set", "Reset"] as const;
+export const DENIED_ACTIONS = ["OpenUrl", "Run"] as const;
+
+/** Visible-language terms forbidden in generated interface programs. */
+export const BANNED_TERMS = [
+  "A2UI",
+  "Open Generative UI",
+  "CopilotKit",
+  "HtmlView",
+  "Agent",
+  "Skill",
+  "LLM",
+  "MCP",
+  "Loop",
+  "HITL",
+  "Copilot",
+] as const;
+
+/** Visible English defaults overridden through the adapter (never upstream source). */
+export const DEFAULT_PROP_OVERRIDES: Record<string, Record<string, unknown>> = {
+  Select: { placeholder: "请选择…" },
+  Input: { placeholder: "请输入" },
+  TextArea: { placeholder: "请输入" },
+  Flashcard: { hint: "点击翻转" },
+  Timer: { label: "计时器" },
+};
+
+type LibraryComponent = (typeof intelligentComponents)[number];
+
+function withDefaultProps(
+  component: LibraryComponent,
+  defaults: Record<string, unknown>,
+): LibraryComponent {
+  const Original = component.component as unknown as ComponentRenderer<Record<string, unknown>>;
+  const Wrapped: ComponentRenderer<Record<string, unknown>> = (renderProps) => {
+    const props = { ...defaults, ...renderProps.props };
+    return createElement(Original, { ...renderProps, props });
+  };
+  return { ...component, component: Wrapped } as unknown as LibraryComponent;
+}
+
+const removedComponents = new Set<string>(REMOVED_COMPONENTS);
+const nonDeterministic = new Set<string>(NON_DETERMINISTIC_FUNCTIONS);
+
+const hardenedComponents = intelligentComponents
+  .filter((component) => !removedComponents.has(component.name))
+  .map((component) => {
+    const defaults = DEFAULT_PROP_OVERRIDES[component.name];
+    return defaults ? withDefaultProps(component, defaults) : component;
+  });
+
+const deterministicFunctions = Object.values(upstreamLibrary.functions ?? {}).filter(
+  (fn) => !nonDeterministic.has(fn.name),
+);
+
+/** The adapter library rendered by the web app and used to generate artifacts. */
+export const generativeLibrary = createLibrary({
+  root: "Col",
+  components: hardenedComponents,
+  componentGroups,
+  functions: deterministicFunctions,
+});

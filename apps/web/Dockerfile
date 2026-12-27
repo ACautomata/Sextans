@@ -7,6 +7,7 @@ COPY package.json pnpm-workspace.yaml pnpm-lock.yaml ./
 COPY packages/api-client/package.json ./packages/api-client/package.json
 COPY apps/web/package.json ./apps/web/package.json
 
+ENV OPENUI_TELEMETRY_DISABLED=1 DO_NOT_TRACK=1
 RUN pnpm install --frozen-lockfile
 
 COPY packages/api-client ./packages/api-client

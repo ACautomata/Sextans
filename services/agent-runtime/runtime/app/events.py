@@ -97,6 +97,7 @@ class RedisEventWriter:
             SSEEventType.MEMORY_INDEX_SUGGESTED,
             SSEEventType.MEMORY_INDEX_DECIDED,
             SSEEventType.MCP_DECLARATION,
+            SSEEventType.INTERFACE_GENERATED,
         }
     )
 

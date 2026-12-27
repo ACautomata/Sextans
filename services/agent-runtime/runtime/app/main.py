@@ -64,6 +64,7 @@ from runtime.app.operation_events import (
 )
 from runtime.app.operations.repository import OperationStore
 from runtime.app.postgres_operations import PostgresOperationStore
+from runtime.app.presentation import GenerateInterfaceTool
 from runtime.app.review.classifier import LlmReviewClassifier, ScriptedReviewClassifier
 from runtime.app.review.policy import ReviewPolicy
 from runtime.app.review.rules import DeterministicReviewRules
@@ -531,6 +532,7 @@ class RuntimeApplication:
             tools = {
                 **DemoScript.tools_for(script),
                 **mcp_registry.invokers(),
+                "generate_interface": GenerateInterfaceTool(),
                 **({"compute_properties": demo_operation} if script == "async_demo" else {}),
                 # The delivery drill exercises one deterministic async operation so
                 # backup/restore acceptance covers a delivered actor-operation lease.

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ApiClient,
   ApiError,
@@ -39,6 +39,7 @@ import {
   type StreamState,
 } from "../stream";
 import { hydrateStream, loadProjections, watchSession } from "../workspaceRecovery";
+import { interfacesFromArchive, mergeInterfaces } from "../generative-ui/archive";
 import { Composer } from "./Composer";
 import { ContextPanel } from "./ContextPanel";
 import { HandoffDialog } from "./HandoffDialog";
@@ -132,6 +133,14 @@ export function Workspace({
   const interruptKeysRef = useRef(new Map<string, { fingerprint: string; key: string }>());
   const retryDraftRef = useRef<{ sessionId: string; text: string; key: string } | null>(null);
 
+  const archivedInterfaces = useMemo(
+    () => interfacesFromArchive(rawArchiveRecords),
+    [rawArchiveRecords],
+  );
+  const streamInterfaces = useMemo(
+    () => mergeInterfaces(stream.interfaces, archivedInterfaces),
+    [stream.interfaces, archivedInterfaces],
+  );
   const activeSession = sessions.find((session) => session.id === activeId) ?? null;
   const writeAccess = sessionWriteAccess(activeSession, user);
   const readOnly = !writeAccess.canWrite;
@@ -866,6 +875,7 @@ export function Workspace({
                 readOnly={readOnly}
                 activities={stream.collaboration.activities}
                 teammateStreaming={stream.collaboration.teammateStreaming}
+                interfaces={streamInterfaces}
               />
               <Composer
                 value={input}

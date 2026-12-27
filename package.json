@@ -10,5 +10,8 @@
     "typecheck": "pnpm -r --if-present typecheck",
     "e2e": "pnpm --filter @sextans/web e2e",
     "e2e:smoke": "pnpm --filter @sextans/web e2e:smoke"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": []
   }
 }

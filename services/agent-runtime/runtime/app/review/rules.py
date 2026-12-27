@@ -7,7 +7,7 @@ from typing import Any, Protocol
 
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError
-from sextans.contracts import ActorKind
+from sextans.contracts import INTERFACE_TOOL_NAME, ActorKind
 
 from runtime.app.review.model import (
     ReviewContext,
@@ -54,7 +54,8 @@ class CapabilityWhitelistRule:
         if (
             request.tool_name in self.MEMORY_TOOLS
             or request.tool_name in {"create_teammate", "get_teammate", "suggest_teammate",
-                "create_team_task", "update_team_task", "send_team_message", "list_team_tasks"}
+                "create_team_task", "update_team_task", "send_team_message", "list_team_tasks",
+                INTERFACE_TOOL_NAME}
         ) and ActorKind.is_main_assistant(context.actor_kind):
             return None
         if not context.active_skills:

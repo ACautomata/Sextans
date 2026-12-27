@@ -35,6 +35,18 @@ const formulationCandidatesValidator = validatorFor(
 const computePropertiesOutputValidator = validatorFor(
   "compute_properties_output.schema.json",
 );
+const interfaceDescriptorValidator = validatorFor("interface_descriptor.schema.json");
+const interfaceGeneratedValidator = validatorFor("interface_generated_data.schema.json");
+const generateInterfaceInputValidator = validatorFor("generate_interface_input.schema.json");
+const generateInterfaceOutputValidator = validatorFor("generate_interface_output.schema.json");
+
+const INTERFACE_DESCRIPTOR = {
+  schema_version: "sextans.interface.v1",
+  kind: "openui_lang",
+  library: "@openuidev/intelligent-ui-library",
+  library_version: "0.0.7",
+  program: 'root = Col([Text("查询结果")])',
+};
 
 function sseEvent(type: string, data: Record<string, unknown>) {
   return {
@@ -208,6 +220,16 @@ describe("SSE event envelope JSON Schema", () => {
       message: "该服务暂不可用",
     }),
     sseEvent("run.completed", { run_id: "run-1", status: "completed" }),
+    sseEvent("interface.generated", {
+      tenant_id: "0190f000-0000-7000-8000-000000000001",
+      interface_id: "call-1",
+      tool_call_id: "call-1",
+      descriptor: INTERFACE_DESCRIPTOR,
+      decision: "allow",
+      reason: "界面描述符合受控组件与确定性要求",
+      rule: "presentation_rules",
+      code: null,
+    }),
   ];
 
   it.each(events.map((event) => [event.type, event] as const))(
@@ -336,6 +358,66 @@ describe("molecule properties compute output schema", () => {
         ...output,
         results: [{ ...output.results[1], error_code: "unknown" }],
       }),
+    ).toBe(false);
+  });
+});
+
+describe("generated interface contracts", () => {
+  it("validates the versioned interface descriptor envelope", () => {
+    expect(interfaceDescriptorValidator(INTERFACE_DESCRIPTOR)).toBe(true);
+    expect(interfaceDescriptorValidator({ ...INTERFACE_DESCRIPTOR, extra: true })).toBe(false);
+    expect(interfaceDescriptorValidator({ ...INTERFACE_DESCRIPTOR, program: "" })).toBe(false);
+    expect(
+      interfaceDescriptorValidator({ ...INTERFACE_DESCRIPTOR, program: "x".repeat(12001) }),
+    ).toBe(false);
+    expect(
+      interfaceDescriptorValidator({ ...INTERFACE_DESCRIPTOR, schema_version: "v9" }),
+    ).toBe(true);
+    expect(interfaceDescriptorValidator({ kind: "openui_lang" })).toBe(false);
+  });
+
+  it("validates interface.generated data and the tool input/output envelope", () => {
+    const eventData = {
+      tenant_id: "0190f000-0000-7000-8000-000000000001",
+      interface_id: "call-1",
+      tool_call_id: "call-1",
+      descriptor: INTERFACE_DESCRIPTOR,
+      decision: "downgrade",
+      reason: "已降级为文字说明",
+      rule: "presentation_classifier",
+      code: null,
+    };
+    expect(interfaceGeneratedValidator(eventData)).toBe(true);
+    expect(
+      interfaceGeneratedValidator({ ...eventData, decision: "blocked" }),
+    ).toBe(false);
+    expect(
+      interfaceGeneratedValidator({ ...eventData, descriptor: undefined }),
+    ).toBe(false);
+
+    expect(
+      generateInterfaceInputValidator({ descriptor: INTERFACE_DESCRIPTOR }),
+    ).toBe(true);
+    expect(generateInterfaceInputValidator({ descriptor: INTERFACE_DESCRIPTOR, extra: 1 })).toBe(
+      false,
+    );
+    expect(generateInterfaceInputValidator({})).toBe(false);
+
+    const output = {
+      ok: true,
+      interface_id: "call-1",
+      schema_version: "1",
+      descriptor: INTERFACE_DESCRIPTOR,
+      presentation: {
+        decision: "allow",
+        reason: "界面描述符合受控组件与确定性要求",
+        rule: "presentation_rules",
+        code: null,
+      },
+    };
+    expect(generateInterfaceOutputValidator(output)).toBe(true);
+    expect(
+      generateInterfaceOutputValidator({ ...output, presentation: { decision: "skip" } }),
     ).toBe(false);
   });
 });

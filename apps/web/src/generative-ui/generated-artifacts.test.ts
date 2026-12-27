@@ -1,0 +1,63 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { describe, expect, it } from "vitest";
+import { buildOpenUiArtifacts } from "./artifacts";
+
+const REPO_ROOT = resolve(process.cwd(), "../..");
+
+function committed(path: string): string {
+  return readFileSync(resolve(REPO_ROOT, path), "utf-8");
+}
+
+describe("generated OpenUI artifacts", () => {
+  it("match the adapter library, whitelist and Chinese prompt", () => {
+    const fresh = buildOpenUiArtifacts();
+    expect(committed("apps/web/src/generative-ui/generated/openui-spec.json")).toBe(
+      fresh.specJson,
+    );
+    expect(committed("apps/web/src/generative-ui/generated/system-prompt.zh.txt")).toBe(
+      fresh.promptText,
+    );
+    expect(
+      committed("services/agent-runtime/runtime/app/presentation/generated/openui-library.json"),
+    ).toBe(fresh.runtimeLibraryJson);
+    expect(
+      committed(
+        "services/agent-runtime/runtime/app/presentation/generated/system-prompt.zh.txt",
+      ),
+    ).toBe(fresh.promptText);
+  });
+
+  it("keeps the spec, whitelist and prompt on the pinned versions", () => {
+    const fresh = buildOpenUiArtifacts();
+    expect(fresh.promptText).toContain("界面描述");
+    expect(fresh.promptText).toContain("Table(");
+    const spec = JSON.parse(fresh.specJson) as {
+      library: string;
+      library_version: string;
+      react_lang_version: string;
+      lang_core_version: string;
+      components: string[];
+      functions: string[];
+      allowed_actions: string[];
+      non_deterministic_functions: string[];
+      interface: { schema_version: string; program_max_chars: number };
+    };
+    expect(spec.library).toBe("@openuidev/intelligent-ui-library");
+    expect(spec.library_version).toBe("0.0.7");
+    expect(spec.react_lang_version).toBe("1.4.2");
+    expect(spec.lang_core_version).toBe("1.4.2");
+    expect(spec.interface.schema_version).toBe("sextans.interface.v1");
+    expect(spec.interface.program_max_chars).toBe(12000);
+    expect(spec.components).not.toContain("HtmlView");
+    expect(spec.functions).not.toContain("Random");
+    expect(spec.non_deterministic_functions).toEqual([
+      "Now",
+      "Pick",
+      "Random",
+      "Shuffle",
+      "Today",
+    ]);
+    expect(spec.allowed_actions).toContain("ToAssistant");
+  });
+});

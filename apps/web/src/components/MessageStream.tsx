@@ -30,6 +30,8 @@ import { FormulationCandidatesCard } from "./FormulationCandidatesCard";
 import { MoleculeCandidatesCard } from "./MoleculeCandidatesCard";
 import { hasQueryRecord, QueryRecordCard } from "./QueryRecordCard";
 import { ReviewBar } from "./ReviewBar";
+import { GeneratedInterface } from "../generative-ui/GeneratedInterface";
+import type { GeneratedInterfaceRecord } from "../generative-ui/types";
 import type { ArtifactDecisionHandler } from "./useArtifactEdit";
 
 export function MessageStream({
@@ -53,6 +55,7 @@ export function MessageStream({
   readOnly = false,
   activities = [],
   teammateStreaming = {},
+  interfaces = [],
 }: {
   messages: Message[];
   streamingText: string | null;
@@ -74,6 +77,7 @@ export function MessageStream({
   readOnly?: boolean;
   activities?: ActivityEntry[];
   teammateStreaming?: Record<string, string>;
+  interfaces?: GeneratedInterfaceRecord[];
 }) {
   const empty =
     messages.length === 0 &&
@@ -85,6 +89,7 @@ export function MessageStream({
     handoffDocument === null &&
     referencedArtifacts.length === 0 &&
     activities.length === 0 &&
+    interfaces.length === 0 &&
     Object.keys(teammateStreaming).length === 0;
   const referencedTitles = referencedArtifacts.map((artifact) => displayTitle(artifact.title));
   return (
@@ -187,6 +192,9 @@ export function MessageStream({
           <ReviewBar review={review} />
           {hasQueryRecord(review) && <QueryRecordCard review={review} />}
         </Fragment>
+      ))}
+      {interfaces.map((record) => (
+        <GeneratedInterface key={record.interfaceId} record={record} />
       ))}
       <ActivityTimeline
         activities={activities}
