@@ -138,7 +138,9 @@ class TestIssue124Operations:
         assert compose["services"]["postgres"]["networks"] == ["edge", "internal"]
         assert compose["services"]["redis"]["networks"] == ["edge", "internal"]
         assert compose["services"]["minio"]["networks"] == ["edge", "internal"]
-        assert compose["services"]["web"]["networks"] == ["edge"]
+        web_networks = compose["services"]["web"]["networks"]
+        assert list(web_networks) == ["edge"]
+        assert web_networks["edge"]["ipv4_address"] == "${WEB_EDGE_IP:-172.28.0.2}"
 
     def test_upgrade_and_offline_delivery_include_preflight_and_operations_image(self) -> None:
         upgrade = (ROOT / "deploy/upgrade/upgrade.sh").read_text()
