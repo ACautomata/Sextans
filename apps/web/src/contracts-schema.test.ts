@@ -32,6 +32,9 @@ const formulationMaterialValidator = validatorFor(
 const formulationCandidatesValidator = validatorFor(
   "formulation_candidates_payload.schema.json",
 );
+const computePropertiesOutputValidator = validatorFor(
+  "compute_properties_output.schema.json",
+);
 
 function sseEvent(type: string, data: Record<string, unknown>) {
   return {
@@ -272,5 +275,67 @@ describe("artifact payload JSON Schemas", () => {
         formulation: { components: [{ name: "A", ratio: 0.5 }] },
       }),
     ).toBe(true);
+  });
+});
+
+describe("molecule properties compute output schema", () => {
+  const output = {
+    schema_version: "1",
+    ok: true,
+    results: [
+      {
+        smiles: "CCO",
+        valid: true,
+        molecular_formula: "C2H6O",
+        molecular_weight: 46.07,
+        properties: { molecular_weight: 46.07 },
+        conformer: {
+          method: "rdkit-etkdg-v3-mmff94",
+          seed: 98859589,
+          units: "angstrom",
+          atoms: [
+            { element: "C", x: -0.8595, y: 0.0479, z: -0.277 },
+            { element: "O", x: 0.4357, y: 0.2314, z: 0.4864 },
+          ],
+          bonds: [{ a: 0, b: 1, order: 1.0, aromatic: false }],
+        },
+        conformer_error: null,
+        error: null,
+        error_code: null,
+      },
+      {
+        smiles: "not-a-smiles",
+        valid: false,
+        molecular_formula: null,
+        molecular_weight: null,
+        properties: {},
+        conformer: null,
+        conformer_error: null,
+        error: "无法识别的字符：n",
+        error_code: "invalid_smiles",
+      },
+    ],
+    valid_count: 1,
+    invalid_count: 1,
+    summary: "共计算 2 个分子，成功 1 个，无效 1 个",
+  };
+
+  it("accepts conformer coordinates and structured invalid-SMILES errors", () => {
+    expect(computePropertiesOutputValidator(output)).toBe(true);
+  });
+
+  it("rejects malformed conformer atoms and unknown error codes", () => {
+    expect(
+      computePropertiesOutputValidator({
+        ...output,
+        results: [{ ...output.results[0], conformer: { method: "x", seed: 1, atoms: [] } }],
+      }),
+    ).toBe(false);
+    expect(
+      computePropertiesOutputValidator({
+        ...output,
+        results: [{ ...output.results[1], error_code: "unknown" }],
+      }),
+    ).toBe(false);
   });
 });

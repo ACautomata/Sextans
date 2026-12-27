@@ -45,8 +45,13 @@ class TestPropertiesToolHandlers:
         assert {"compute_properties", "rank_candidates"} <= names
         compute = next(tool for tool in tools if tool.name == "compute_properties")
         assert compute.description
-        assert set(compute.input_schema["properties"]) == {"smiles", "properties"}
+        assert set(compute.input_schema["properties"]) == {
+            "smiles",
+            "properties",
+            "include_conformer",
+        }
         assert set(compute.input_schema["required"]) == {"smiles", "properties"}
+        assert compute.input_schema["properties"]["include_conformer"]["type"] == "boolean"
         rank = next(tool for tool in tools if tool.name == "rank_candidates")
         assert set(rank.input_schema["properties"]) == {"candidates", "criteria"}
         assert set(rank.input_schema["required"]) == {"candidates", "criteria"}
@@ -325,3 +330,47 @@ class TestPropertiesToolHandlers:
         async with open_client(mcp_server.base_url, viewer_token) as client:
             denied = await client.call_tool_mcp("publish_ranked_candidates", args)
         assert MCPErrorEnvelope.model_validate(self.payload(denied)).error.code == "FORBIDDEN"
+
+    async def test_compute_properties_conformer_is_deterministic_and_structured(
+        self, mcp_server, issue_token, open_client
+    ) -> None:
+        args = {
+            "smiles": ["CCO", "c1ccccc1", "not-a-smiles"],
+            "properties": ["molecular_weight"],
+            "include_conformer": True,
+        }
+        async with open_client(mcp_server.base_url, issue_token()) as client:
+            first = self.payload(await client.call_tool_mcp("compute_properties", args))
+            second = self.payload(await client.call_tool_mcp("compute_properties", args))
+        assert first == second
+        parsed = ComputePropertiesOutput.model_validate(first)
+        assert parsed.valid_count == 2
+        assert parsed.invalid_count == 1
+        ethanol = parsed.results[0]
+        assert ethanol.conformer is not None
+        assert ethanol.conformer_error is None
+        assert ethanol.conformer.method.startswith("rdkit-etkdg-v3")
+        assert len(ethanol.conformer.atoms) == 9
+        assert all(
+            isinstance(atom.x, float) and isinstance(atom.y, float) and isinstance(atom.z, float)
+            for atom in ethanol.conformer.atoms
+        )
+        assert len(parsed.results[1].conformer.atoms) == 12
+        invalid = parsed.results[2]
+        assert invalid.valid is False
+        assert invalid.error
+        assert invalid.error_code == "invalid_smiles"
+        assert invalid.conformer is None
+        assert invalid.conformer_error is None
+
+    async def test_compute_properties_without_conformer_flag_omits_coordinates(
+        self, mcp_server, issue_token, open_client
+    ) -> None:
+        async with open_client(mcp_server.base_url, issue_token()) as client:
+            result = await client.call_tool_mcp(
+                "compute_properties",
+                {"smiles": ["CCO"], "properties": ["molecular_weight"]},
+            )
+        parsed = ComputePropertiesOutput.model_validate(self.payload(result))
+        assert parsed.results[0].conformer is None
+        assert parsed.results[0].conformer_error is None

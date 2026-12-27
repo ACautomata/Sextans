@@ -18,6 +18,7 @@ from sextans.contracts import (
     RankCandidatesInput,
 )
 
+from properties.adapter.chemistry.rdkit import RdkitConformerGenerator
 from properties.application.properties.model import InvalidPropertyRequest
 from properties.application.properties.publication import (
     InMemoryPublicationRepository,
@@ -32,8 +33,9 @@ logger = logging.getLogger(__name__)
 class PropertiesToolbox:
     """Validate input and delegate all authoritative publication to the domain service."""
 
-    def __init__(self, repository=None) -> None:
+    def __init__(self, repository=None, conformer_generator=None) -> None:
         self._repository = repository or InMemoryPublicationRepository()
+        self._conformer_generator = conformer_generator or RdkitConformerGenerator()
         self._declarations = DomainDeclarations()
 
     @staticmethod
@@ -54,11 +56,22 @@ class PropertiesToolbox:
         )
         return envelope.model_dump(mode="json")
 
-    async def compute_properties(self, smiles: list[str], properties: list[str]) -> dict[str, Any]:
-        """按 SMILES 批量计算分子量、HOMO/LUMO、logP 等确定性物性。"""
+    async def compute_properties(
+        self,
+        smiles: list[str],
+        properties: list[str],
+        include_conformer: bool = False,
+    ) -> dict[str, Any]:
+        """按 SMILES 批量计算分子量、HOMO/LUMO、logP 等确定性物性，可选返回 3D 构象坐标。"""
         try:
-            request = ComputePropertiesInput(smiles=smiles, properties=properties)
-            output = ComputeProperties().execute(request.smiles, request.properties)
+            request = ComputePropertiesInput(
+                smiles=smiles,
+                properties=properties,
+                include_conformer=include_conformer,
+            )
+            output = ComputeProperties(self._conformer_generator).execute(
+                request.smiles, request.properties, request.include_conformer
+            )
         except (ValidationError, InvalidPropertyRequest) as exc:
             return self._error(MCPErrorCode.INVALID_INPUT, self._message_of(exc))
         except Exception:
@@ -173,8 +186,8 @@ class PropertiesToolbox:
 class PropertiesMcpServer:
     """Builds the FastMCP server exposing the stateless molecule-properties tools."""
 
-    def __init__(self, settings: Settings, repository=None) -> None:
-        self._toolbox = PropertiesToolbox(repository)
+    def __init__(self, settings: Settings, repository=None, conformer_generator=None) -> None:
+        self._toolbox = PropertiesToolbox(repository, conformer_generator)
         self._settings = settings
 
     def build(self) -> FastMCP:
@@ -188,7 +201,10 @@ class PropertiesMcpServer:
         mcp.add_middleware(DeclarativeToolResultMiddleware())
         mcp.tool(
             name="compute_properties",
-            description="按 SMILES 批量计算分子量、HOMO/LUMO、logP、TPSA 等确定性物性。",
+            description=(
+                "按 SMILES 批量计算分子量、HOMO/LUMO、logP、TPSA 等确定性物性；"
+                "include_conformer 为 true 时同时返回确定性 3D 构象坐标。"
+            ),
         )(self._toolbox.compute_properties)
         mcp.tool(
             name="publish_ranked_candidates",
