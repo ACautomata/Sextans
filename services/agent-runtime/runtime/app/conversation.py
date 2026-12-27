@@ -93,7 +93,7 @@ class ToolCallPairing:
             calls.append(call)
         if not calls:
             if keep_unanswered_text and MessageText(message.content).value.strip():
-                return ToolCallTurn(head=message)
+                return ToolCallTurn(head=message.model_copy(update={"tool_calls": []}))
             return None
         if calls != list(message.tool_calls):
             message = message.model_copy(update={"tool_calls": calls})
