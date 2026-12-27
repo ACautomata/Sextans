@@ -8,7 +8,7 @@ Upgrades only make backward-compatible database changes (add column / dual write
 switch reads, drop later), so rolling back to the previous image package does not
 require down migrations.
 
-## [Unreleased]
+## [0.2.0] - 2026-12-27
 
 ### Changed
 
@@ -22,7 +22,7 @@ require down migrations.
 
 - 删除客户介绍静态页（`apps/customer-showcase/`）及其 GitHub Pages 发布工作流。
 - 停用 Nightly 工作流：不再定时运行全栈集成、完整 E2E 与离线评测报告任务。
-- 删除 `sextans-evals publish` 子命令与 `just evals-publish` 目标，离线评测不再发布到 GitHub Release。
+- 删除 `sextans-evals publish` 子命令与 `make evals-publish` 目标，离线评测不再发布到 GitHub Release。
 
 > 历史语境：下方 0.1.0 条目记录首版的三阶段会话与交接架构；新研发任务已由统一研发任务主助手取代，历史阶段会话与已确认交接只读保留。
 
