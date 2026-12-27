@@ -80,7 +80,7 @@ class ReplayChatProvider:
         self._counts: dict[str, int] = {}
         self.calls: list[str] = []
 
-    async def complete(self, messages, endpoint):
+    async def complete(self, messages, endpoint, tools=(), tool_choice=None):
         user_text = next(
             (message.content for message in reversed(messages) if message.role == "user"), ""
         )
@@ -97,8 +97,8 @@ class ReplayChatProvider:
             await asyncio.sleep(delay)
         return ChatResponse(content=str(record["model_output"]), model=endpoint.model)
 
-    async def stream(self, messages, endpoint):
-        response = await self.complete(messages, endpoint)
+    async def stream(self, messages, endpoint, tools=(), tool_choice=None):
+        response = await self.complete(messages, endpoint, tools=tools, tool_choice=tool_choice)
         yield ChatChunk(delta=response.content)
 
     async def check_connectivity(self, endpoint) -> None:
