@@ -16,8 +16,10 @@ from langchain_core.messages import (
 )
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
 from pydantic import PrivateAttr
+from runtime.app.llm import LangChainChatModel
 from runtime.app.review.model import REVIEW_CLASSIFIER_MARKER
 from runtime.app.skills.catalog import ToolCatalog
+from sextans.evals.application.protocol import ToolProtocol
 from sextans.llm.provider import ChatMessage, ChatModel
 
 FENCED_JSON_PATTERN = re.compile(r"```(?:json)?\s*(.*?)```", re.DOTALL)
@@ -47,28 +49,55 @@ BUILTIN_TOOLS = (
 class EvalChatModel(BaseChatModel):
     """LangChain chat model for offline evaluation over the shared LLM provider.
 
-    The production adapter negotiates native tool calls; evaluation keeps its own small JSON
-    tool-calling protocol so recorded datasets and replay fixtures stay comparable: the model
-    replies with ``{"tool_calls": [{"name": ..., "args": {...}}], "content": "..."}`` when it
-    wants to call tools, and with plain prose when it is done. Review-classifier and
-    handoff-draft prompts are passed through unchanged because they already ask for their own
-    JSON.
+    With ``ToolProtocol.LEGACY_JSON`` evaluation keeps its own small JSON tool-calling
+    protocol so recorded datasets and replay fixtures stay comparable: the model replies
+    with ``{"tool_calls": [{"name": ..., "args": {...}}], "content": "..."}`` when it wants
+    to call tools, and with plain prose when it is done. Review-classifier and
+    handoff-draft prompts are passed through unchanged because they already ask for their
+    own JSON.
+
+    With ``ToolProtocol.NATIVE`` the model delegates to the production
+    ``LangChainChatModel``: ``bind_tools`` converts and sends the real tool schemas, and
+    native ``tool_calls`` / streamed tool-call chunks are parsed back into LangChain
+    messages exactly as the agent runtime does.
     """
 
     _chat_model: ChatModel = PrivateAttr()
     _catalog: ToolCatalog = PrivateAttr()
+    _protocol: ToolProtocol = PrivateAttr()
+    _native_model: Any = PrivateAttr()
 
-    def __init__(self, chat_model: ChatModel, catalog: ToolCatalog, **kwargs: Any) -> None:
+    def __init__(
+        self,
+        chat_model: ChatModel,
+        catalog: ToolCatalog,
+        *,
+        protocol: ToolProtocol | str = ToolProtocol.LEGACY_JSON,
+        native_model: Any | None = None,
+        **kwargs: Any,
+    ) -> None:
         super().__init__(**kwargs)
         self._chat_model = chat_model
         self._catalog = catalog
+        self._protocol = ToolProtocol.parse(protocol)
+        self._native_model = (
+            native_model if native_model is not None else LangChainChatModel(chat_model)
+        )
 
     @property
     def _llm_type(self) -> str:
         return "sextans-eval"
 
     def bind_tools(self, tools: Any, **kwargs: Any) -> EvalChatModel:
-        return self
+        if self._protocol is not ToolProtocol.NATIVE:
+            return self
+        bound = LangChainChatModel(self._chat_model).bind_tools(tools, **kwargs)
+        return EvalChatModel(
+            self._chat_model,
+            self._catalog,
+            protocol=self._protocol,
+            native_model=bound,
+        )
 
     @staticmethod
     def _text_of(message: BaseMessage) -> str:
@@ -193,6 +222,9 @@ class EvalChatModel(BaseChatModel):
         run_manager: Any = None,
         **kwargs: Any,
     ) -> ChatResult:
+        if self._protocol is ToolProtocol.NATIVE:
+            response = await self._native_model.ainvoke(messages)
+            return ChatResult(generations=[ChatGeneration(message=response)])
         passthrough = self._is_passthrough(messages)
         provider_messages = (
             self._to_provider_messages(messages) if passthrough else self._with_protocol(messages)
@@ -220,6 +252,15 @@ class EvalChatModel(BaseChatModel):
         run_manager: Any = None,
         **kwargs: Any,
     ) -> AsyncIterator[ChatGenerationChunk]:
+        if self._protocol is ToolProtocol.NATIVE:
+            async for chunk in self._native_model.astream(messages):
+                if isinstance(chunk, AIMessageChunk):
+                    yield ChatGenerationChunk(message=chunk)
+                else:
+                    yield ChatGenerationChunk(
+                        message=AIMessageChunk(content=self._text_of(chunk))
+                    )
+            return
         result = await self._agenerate(messages, stop=stop, run_manager=run_manager, **kwargs)
         message = result.generations[0].message
         yield ChatGenerationChunk(

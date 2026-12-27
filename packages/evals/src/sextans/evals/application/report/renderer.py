@@ -19,6 +19,7 @@ class ReportRenderer:
             f"- 模型提供方：{report.provider}",
             f"- 模型：{report.model}",
             f"- 工具模式：{report.tool_mode}",
+            f"- 工具调用协议：{report.tool_protocol}",
             "",
             "## 总览",
             "",

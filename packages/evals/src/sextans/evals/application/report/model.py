@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from sextans.evals.application.metrics.model import CaseScore, ReviewScore
+from sextans.evals.application.protocol import ToolProtocol
 
 
 @dataclass(frozen=True)
@@ -54,6 +55,7 @@ class EvalReport:
     review: ReviewScore
     overall: dict[str, float | None]
     metadata: dict[str, Any] = field(default_factory=dict)
+    tool_protocol: str = ToolProtocol.LEGACY_JSON.value
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -61,6 +63,7 @@ class EvalReport:
             "provider": self.provider,
             "model": self.model,
             "tool_mode": self.tool_mode,
+            "tool_protocol": self.tool_protocol,
             "metadata": self.metadata,
             "overall": self.overall,
             "stages": {stage: summary.to_dict() for stage, summary in self.stages.items()},
