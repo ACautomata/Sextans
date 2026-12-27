@@ -62,7 +62,7 @@ class AgentPromptBuilder:
                     "展示给用户时，或需要为热点笔记、记忆索引、活动时间线、团队看板、"
                     "审核/核验明细生成只读明细界面时，调用该工具生成只读界面描述。",
                     "数据关键内容（查询结果表、对比、图表、文献依据、"
-                    "候选分子、候选配方、实验方案）必须使用 HtmlView 自由视图"
+                    "候选分子、候选配方、实验方案）必须使用自由视图"
                     "并通过 dataRef 读取权威记录：查询记录使用 dataRef 引用 "
                     "query_record:<查询记录编号>，从注入的权威载荷读取数值"
                     "与文献依据（逐项可追溯），不要用受控组件转写查询结果；"
@@ -75,7 +75,7 @@ class AgentPromptBuilder:
                     "- descriptor 的可选 surface 字段指定展示区域："
                     "message（默认，消息流）、hot_note、memory_index、"
                     "activity_timeline、team_board、review_detail、validation_detail。"
-                    "上下文或协作区域的明细界面必须用 HtmlView 的 dataRef 引用对应的"
+                    "上下文或协作区域的明细界面必须用自由视图的 dataRef 引用对应的"
                     "当前任务权威记录（如 hot_note:<任务 id>、"
                     "review_record:<任务 id>、validation_report:<任务 id>）。",
                     "界面程序只用于只读展示，不得替代审核结论、核验状态、团队任务状态、"

@@ -14,6 +14,13 @@ import {
   library as upstreamLibrary,
 } from "@openuidev/intelligent-ui-library";
 import { HtmlViewComponent } from "./free-view/HtmlView";
+import {
+  COMPONENT_DESCRIPTIONS,
+  COMPONENT_GROUP_NAMES,
+  COMPONENT_GROUP_NOTES,
+  FUNCTION_DESCRIPTIONS,
+} from "./localization";
+import { LocalizedCarousel, LocalizedCode } from "./localized-components";
 
 export const LIBRARY_NAME = "@openuidev/intelligent-ui-library";
 export const LIBRARY_VERSION = "0.0.7";
@@ -83,6 +90,7 @@ export const DEFAULT_PROP_OVERRIDES: Record<string, Record<string, unknown>> = {
   TextArea: { placeholder: "请输入" },
   Flashcard: { hint: "点击翻转" },
   Timer: { label: "计时器" },
+  YouTube: { title: "视频" },
 };
 
 type LibraryComponent = (typeof intelligentComponents)[number];
@@ -99,27 +107,83 @@ function withDefaultProps(
   return { ...component, component: Wrapped } as unknown as LibraryComponent;
 }
 
+const LOCALIZED_RENDERERS: Record<
+  string,
+  ComponentRenderer<Record<string, unknown>>
+> = {
+  Code: LocalizedCode as unknown as ComponentRenderer<Record<string, unknown>>,
+  Carousel: LocalizedCarousel as unknown as ComponentRenderer<Record<string, unknown>>,
+};
+
+function localizedDescription(name: string): string {
+  const description = COMPONENT_DESCRIPTIONS[name];
+  if (!description) {
+    throw new Error(`Missing Chinese localization for component ${name}`);
+  }
+  return description;
+}
+
+function localizeGroup(group: (typeof componentGroups)[number]) {
+  const name = COMPONENT_GROUP_NAMES[group.name];
+  if (!name) {
+    throw new Error(`Missing Chinese localization for component group ${group.name}`);
+  }
+  const upstreamNotes = group.notes ?? [];
+  const translated = COMPONENT_GROUP_NOTES[group.name];
+  if (translated === undefined) {
+    throw new Error(`Missing Chinese localization for notes of group ${group.name}`);
+  }
+  if (translated.length !== upstreamNotes.length) {
+    throw new Error(
+      `Chinese localization for notes of group ${group.name} does not match upstream (${translated.length} != ${upstreamNotes.length})`,
+    );
+  }
+  return {
+    ...group,
+    name,
+    ...(group.notes ? { notes: [...translated] } : {}),
+  };
+}
+
 const removedComponents = new Set<string>(REMOVED_COMPONENTS);
 const nonDeterministic = new Set<string>(NON_DETERMINISTIC_FUNCTIONS);
 
 const hardenedComponents = intelligentComponents
   .filter((component) => !removedComponents.has(component.name))
   .map((component) => {
+    const description = localizedDescription(component.name);
     if (component.name === "HtmlView") {
-      return HtmlViewComponent as unknown as LibraryComponent;
+      return {
+        ...(HtmlViewComponent as unknown as LibraryComponent),
+        description,
+      } as LibraryComponent;
     }
+    const renderer = LOCALIZED_RENDERERS[component.name];
+    const localized = {
+      ...component,
+      description,
+      ...(renderer ? { component: renderer } : {}),
+    } as LibraryComponent;
     const defaults = DEFAULT_PROP_OVERRIDES[component.name];
-    return defaults ? withDefaultProps(component, defaults) : component;
+    return defaults ? withDefaultProps(localized, defaults) : localized;
   });
 
-const deterministicFunctions = Object.values(upstreamLibrary.functions ?? {}).filter(
-  (fn) => !nonDeterministic.has(fn.name),
-);
+const localizedComponentGroups = componentGroups.map((group) => localizeGroup(group));
+
+const deterministicFunctions = Object.values(upstreamLibrary.functions ?? {})
+  .filter((fn) => !nonDeterministic.has(fn.name))
+  .map((fn) => {
+    const description = FUNCTION_DESCRIPTIONS[fn.name];
+    if (!description) {
+      throw new Error(`Missing Chinese localization for function ${fn.name}`);
+    }
+    return { ...fn, description };
+  });
 
 /** The adapter library rendered by the web app and used to generate artifacts. */
 export const generativeLibrary = createLibrary({
   root: "Col",
   components: hardenedComponents,
-  componentGroups,
+  componentGroups: localizedComponentGroups,
   functions: deterministicFunctions,
 });

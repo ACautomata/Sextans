@@ -14,6 +14,23 @@ describe("validateProgram", () => {
     expect(result.ok).toBe(true);
   });
 
+  it.each([
+    "A2UI",
+    "Open Generative UI",
+    "CopilotKit",
+    "HtmlView",
+    "Agent",
+    "Skill",
+    "LLM",
+    "MCP",
+    "Loop",
+    "HITL",
+    "Copilot",
+  ])("rejects the banned term %s in visible text", (term) => {
+    const result = validateProgram(`root = Col([Text("前缀 ${term} 后缀")])`);
+    expect(result).toMatchObject({ ok: false, code: "banned_term" });
+  });
+
   it("accepts builtin functions and allowed actions", () => {
     const program =
       'root = Col([summary, button])\nsummary = Text("共 " + @Count([1, 2]) + " 项")\nbutton = Button("继续提问", @ToAssistant("展开第二项"))';

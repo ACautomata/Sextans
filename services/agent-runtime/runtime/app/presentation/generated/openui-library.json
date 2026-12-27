@@ -68,7 +68,7 @@
   ],
   "component_groups": [
     {
-      "name": "Layout",
+      "name": "布局",
       "components": [
         "Col",
         "Row",
@@ -82,7 +82,7 @@
       ]
     },
     {
-      "name": "Text",
+      "name": "文本",
       "components": [
         "Title",
         "Text",
@@ -99,7 +99,7 @@
       ]
     },
     {
-      "name": "Inputs",
+      "name": "输入",
       "components": [
         "Button",
         "IconButton",
@@ -117,7 +117,7 @@
       ]
     },
     {
-      "name": "Media and data",
+      "name": "媒体与数据",
       "components": [
         "Image",
         "Icon",
@@ -127,14 +127,14 @@
       ]
     },
     {
-      "name": "Play",
+      "name": "互动",
       "components": [
         "Flashcard",
         "Celebration"
       ]
     },
     {
-      "name": "Drawing",
+      "name": "绘图",
       "components": [
         "Svg",
         "G",
@@ -267,6 +267,9 @@
     },
     "Timer": {
       "label": "计时器"
+    },
+    "YouTube": {
+      "title": "视频"
     }
   },
   "free_view": {
@@ -342,7 +345,7 @@
     "data_ref_max_chars": 256,
     "data_ref_max_id_chars": 200
   },
-  "prompt_version": "sextans-openui-prompt-2026-12-28.v5",
-  "spec_sha256": "03da50d60821110cc6f755b5d1d2ebc72be464d643d519f1004b94b10a45c37a",
-  "prompt_sha256": "dc857ff8963ef6452e96b5a66f3d9a9552656129c941fcd1866e1ed21e4793ac"
+  "prompt_version": "sextans-openui-prompt-2026-12-28.v6",
+  "spec_sha256": "20468d286161cbce7164296fbd6102b4931527b2546c1ee02fd04f3c6e2e4e92",
+  "prompt_sha256": "472370ad3bf0f277cca06325377280d887b1ce997552c7ecaab6e583572f6c9e"
 }
