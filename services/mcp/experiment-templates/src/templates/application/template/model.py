@@ -9,6 +9,7 @@ from uuid import UUID
 
 from pydantic import ValidationError
 from sextans.contracts import (
+    DURATION_MIN_FLOOR,
     ArtifactCard,
     ArtifactPayloadRules,
     ArtifactType,
@@ -277,7 +278,9 @@ class TemplateBody:
             raise InvalidTemplateBody("模板步骤必须是对象")
         duration = raw.get("duration_min")
         if duration is not None and (
-            isinstance(duration, bool) or not isinstance(duration, int) or duration < 0
+            isinstance(duration, bool)
+            or not isinstance(duration, int)
+            or duration < DURATION_MIN_FLOOR
         ):
             raise InvalidTemplateBody("模板步骤的 duration_min 必须是非负整数")
         return StepSpec(
