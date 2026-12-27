@@ -114,6 +114,15 @@ adapter 施加比上游更严格的 CSP（`free-view/policy.ts`，`buildFreeView
 - **内联数据检测**（`inline-data.ts` / `inline_data.py` 同规则）：确定性拒绝坐标三元组（两组及以上 `[x,y,z]`、高精度三元组、`{x,y,z}` 对象、`Vector3/vec3/set(...)`）、数值数组或对象记录、SMILES 字符串/可见文本、带 ≥2 位小数的可见科学数值；布局 CSS、读取 `window.__SEXTANS_DATA__` 的渲染脚本、普通 DOM 循环与 SVG 路径不误报。后端规则 `FreeViewInlineDataRule`（`rule=interface_free_view, code=FREE_VIEW_INLINE_DATA`）在确定性阶段拒绝。
 - **后端校验**：`FreeViewRule` 检查 `HtmlView` 实参（缺失 `dataRef`、外部 URL、白名单外 URL、非字面量等）；`FreeViewInlineDataRule` 检查字面量 HTML 内联数据；`AuthoritativeDataRule` 在 `recheck` 阶段核验 `DataReference` 存在性（`AUTHORITATIVE_DATA_NOT_FOUND` 等业务拒绝文案）。三个失败码前端 `missing_data_ref`/`free_view_url`/`inline_data` 与后端确定性规则对齐。
 
+## 产物展示迁移（#158）
+
+- **数据关键内容走自由视图 + dataRef**：候选分子、候选配方、实验方案与产物卡片内容的展示由绑定到该产物的生成界面承担。模型用 `HtmlView` 展示产物时，`dataRef` 写 `artifact:<artifact_id>`（产物 id 取自工具结果中的 `artifact_card.artifact_id`）；宿主按当前租户/当前任务注入权威产物记录（`artifact_type/title/summary/payload/status/revision/refs/validation_state/validation_report`，凭据字段剥离），模型只写渲染与交互脚本，不得把数值、结构、配比、工艺参数、步骤、物料清单或文献依据转写进受控组件参数。`artifact.created` 携带的 `validation_state` / `validation` 同步写入前端产物状态，供原生核验展示与自由视图注入使用。
+- **关联映射**：`apps/web/src/generative-ui/artifact-binding.ts` 只从程序里 `HtmlView` 的字面量 `dataRef` 提取 `artifact:<id>`。仅当界面恰好引用当前任务中的一个产物时，才绑定到该产物卡片（多个界面绑定同一产物时最后一条生效）；引用多个产物、引用缺失产物或不引用产物的界面保持独立渲染，不抢占任何产物卡片。绑定只依赖稳定的 artifact id，不按标题、顺序或内容猜测，避免多个 artifact/记录混淆。
+- **原生边界**：产物卡片的外壳、标题、状态徽标、`ArtifactRevision`、`ArtifactValidationReport`（核验通过/失败、规则覆盖与原始报告）、确认/编辑/拒绝按钮、原生编辑表单与实验方案导出按钮始终由原生组件渲染。生成界面仅替换 `ArtifactCardShell` 内的数据关键内容；进入编辑时让位于原生编辑表单，保存后恢复生成界面，确认/编辑/拒绝仍经既有 REST。
+- **降级**：绑定的界面被降级/拒绝、校验不通过、渲染异常，或没有生成界面（旧会话、历史产物）时，卡片内容回退到既有固定组件（`MoleculeCandidatesCard` / `FormulationCandidatesCard` / `ExperimentPlanCard`），不空白、不渲染额外的纯文字降级条；原生控件与核验状态保持不变。刷新/重放从原始运行记录恢复绑定界面，并按当前产物状态重新注入权威数据。
+- **路由提示**：生成提示词（`prompt.ts`，版本 `sextans-openui-prompt-2026-12-28.v4`）与运行时主助手提示（`skills/prompt.py`）要求数据关键内容走自由视图 + `dataRef`，不得用受控组件转写产物数据；运行时呈现分类器提示（`presentation/classifier.py`）同步强调该路由，对以受控组件字面量转写数据关键内容的程序倾向降级。
+- **测试**：Vitest `WorkspaceArtifactDisplay.test.tsx` 覆盖四类产物的生成界面渲染、权威数据注入、原生控件/核验状态保持、降级/非法程序/旧会话回退、多产物关联、编辑与确认流程、刷新档案恢复；`stream-artifacts.test.ts` 覆盖 `artifact.created` 的核验字段；E2E `generated-interface.e2e.ts` 的「产物展示迁移」覆盖渲染与刷新恢复、降级回退与多产物绑定。
+
 ## 安全回归测试
 
 - 单元测试：`apps/web/src/generative-ui/free-view/policy.test.ts`（固定 URL 精确匹配、query/fragment/额外路径/非白名单主机拒绝、CSP 指令、SRI 注入、数据转义注入、高度 clamp）、`HtmlView.test.tsx`（`sandbox="allow-scripts"` 无同源、`referrerpolicy`、中文占位/标题、高度缩放、`event.source` 校验、`dataRef` 归一化）、`validate.test.ts` / `GeneratedInterface.test.tsx`（`missing_data_ref`、`invalid_data_ref`、`free_view_url`、`inline_data`、动作白名单、原生确认发送、只读禁用）、`inline-data.test.ts` / `data.test.ts` / `WorkspaceFreeViewData.test.tsx`（内联数据检测、引用解析与凭据剥离、多引用、跨租户/跨任务/缺失占位、刷新恢复）、`services/agent-runtime/tests/test_generative_interface.py` 与 `test_authoritative_data.py`（后端同规则、权威记录数据库查询、审核门集成）。

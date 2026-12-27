@@ -19,10 +19,6 @@ export interface ArtifactInterfaceBinding {
   standalone: GeneratedInterfaceRecord[];
 }
 
-export function artifactDataRef(artifactId: string): string {
-  return `artifact:${artifactId}`;
-}
-
 interface Token {
   kind: "string" | "ident" | "punct";
   value: string;
@@ -135,7 +131,7 @@ function literalRefs(tokens: Token[]): string[] {
 }
 
 /** Extracts literal dataRef values passed to free-view components in a program. */
-export function freeViewDataRefs(program: string): string[] {
+function freeViewDataRefs(program: string): string[] {
   const tokens = tokenize(program);
   const refs: string[] = [];
   for (let index = 0; index < tokens.length - 1; index += 1) {
@@ -151,7 +147,7 @@ export function freeViewDataRefs(program: string): string[] {
 }
 
 /** Artifact ids referenced by a program's free-view dataRef literals (deduplicated). */
-export function artifactDataRefIds(program: string): string[] {
+function artifactDataRefIds(program: string): string[] {
   const ids: string[] = [];
   for (const ref of freeViewDataRefs(program)) {
     const parsed = parseDataRef(ref);
