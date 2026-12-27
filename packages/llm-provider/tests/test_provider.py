@@ -32,6 +32,7 @@ class TestProvider:
                 "LLM_PROVIDER": "openai_compatible",
                 "MODEL_NAME": "main-model",
                 "AUTO_REVIEW_MODEL": "review-model",
+                "PRESENTATION_REVIEW_MODEL": "presentation-model",
                 "KNOWLEDGE_SEARCH_MODEL": "knowledge-model",
                 "EMBEDDING_MODEL": "embed-model",
             }
@@ -40,6 +41,10 @@ class TestProvider:
 
         assert provider.chat_model(ModelPurpose.AGENT_MAIN).model_name == "main-model"
         assert provider.chat_model(ModelPurpose.AUTO_REVIEW).model_name == "review-model"
+        assert (
+            provider.chat_model(ModelPurpose.PRESENTATION_REVIEW).model_name
+            == "presentation-model"
+        )
         assert provider.chat_model(ModelPurpose.KNOWLEDGE_SEARCH).model_name == "knowledge-model"
         assert provider.embedding_model().model_name == "embed-model"
         assert provider.chat_model().purpose is ModelPurpose.AGENT_MAIN
@@ -77,7 +82,7 @@ class TestProvider:
             await provider.aclose()
 
         error = exc_info.value
-        assert len(error.failures) == 4
+        assert len(error.failures) == 5
         message = str(error)
         for purpose in ModelPurpose:
             assert purpose.value in message
@@ -91,7 +96,7 @@ class TestProvider:
             checks = await provider.check_connectivity()
         finally:
             await provider.aclose()
-        assert len(checks) == 4
+        assert len(checks) == 5
         assert all(not check.ok for check in checks)
         assert all(check.detail for check in checks)
 
