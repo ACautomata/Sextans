@@ -157,7 +157,7 @@ _Avoid_: A2UI、Open Generative UI、CopilotKit
 _Avoid_: 界面配置、组件树
 
 **呈现决策**（Presentation Decision）:
-审核门对一次生成界面的判断：放行、降级或拒绝。
+自动审核对一次生成界面的判断：放行、降级或拒绝。
 _Avoid_: 路由、分类器结果、Jev
 
 **自由视图**（Open-Ended View）:
