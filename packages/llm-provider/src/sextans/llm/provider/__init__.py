@@ -28,6 +28,7 @@ from sextans.llm.provider.messages import (
     EmbeddingResponse,
     TokenUsage,
     ToolCall,
+    ToolCallId,
     ToolChoice,
     ToolSpec,
 )
@@ -87,6 +88,7 @@ __all__ = [
     "ScriptedEmbeddingProvider",
     "TokenUsage",
     "ToolCall",
+    "ToolCallId",
     "ToolChoice",
     "ToolSpec",
 ]
