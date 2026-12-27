@@ -22,9 +22,9 @@ Steps:
   1. verify SHA256SUMS and manifest.json checksums
   2. install the package into --install-dir (or SEXTANS_INSTALL_DIR)
   3. docker load -i images.tar
-  4. create the Compose edge network with a dynamic ip-range that excludes the
-     static WEB_EDGE_IP, start infrastructure, wait for health, start minio-init,
-     then run migrations
+  4. create the Compose edge network with the declared COMPOSE_IP_RANGE that
+     excludes the static WEB_EDGE_IP (validating any reused network), start
+     infrastructure, wait for health, start minio-init, then run migrations
   5. compose up -d --no-build --pull never, then recreate web
   6. wait for all services to become healthy (deploy/offline/healthcheck.py)
 EOF
@@ -93,7 +93,7 @@ if [ -n "${OVERRIDE_ENV}" ] && [ ! -f "${OVERRIDE_ENV}" ]; then
   exit 1
 fi
 # Read-only preflight before anything is installed or started: validates
-# COMPOSE_SUBNET / WEB_EDGE_IP and reports Docker network, daemon address-pool
+# COMPOSE_SUBNET / COMPOSE_IP_RANGE / WEB_EDGE_IP and reports Docker network, address-pool
 # and host route conflicts with instructions for fixing .env.
 PREFLIGHT_ARGS=(--package "${PKG}" --install-dir "${INSTALL_DIR}")
 if [ -n "${OVERRIDE_ENV}" ]; then
@@ -193,8 +193,24 @@ reserve_edge_network() {
     echo "install aborted: malformed web address reservation: ${reservation}" >&2
     exit 1
   fi
+  # Keep Compose interpolation identical to the network/subnet/ip_range used
+  # below, including when an older .env predates COMPOSE_IP_RANGE.
+  export COMPOSE_SUBNET="${subnet}"
+  export COMPOSE_IP_RANGE="${ip_range}"
+  export WEB_EDGE_IP="${address}"
   local network_name="${COMPOSE_PROJECT_NAME}_${network}"
   if [ "$DRY_RUN" -eq 0 ] && docker network inspect "${network_name}" >/dev/null 2>&1; then
+    local existing_ipam=""
+    existing_ipam="$(docker network inspect "${network_name}" --format '{{json .IPAM.Config}}')"
+    if ! PYTHONPATH="${RESERVATION_DEPLOY_DIR}${PYTHONPATH:+:${PYTHONPATH}}" \
+      python3 -m upgrade.network_topology check-network-ipam \
+        --network "${network_name}" \
+        --ipam "${existing_ipam}" \
+        --subnet "${subnet}" \
+        --ip-range "${ip_range}"; then
+      echo "install aborted: existing compose network ${network_name} does not match COMPOSE_SUBNET=${subnet} and COMPOSE_IP_RANGE=${ip_range}; remove it with 'docker network rm ${network_name}' (after stopping containers using it) or align ${DEPLOY_DIR}/.env, then rerun install" >&2
+      exit 1
+    fi
     echo "reusing existing compose network ${network_name} (${subnet}, dynamic range ${ip_range})"
     return 0
   fi
@@ -217,7 +233,7 @@ run env COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME}" SEXTANS_VERSION="${SEXTAN
   "cd '${DEPLOY_DIR}' && docker compose -p \"${COMPOSE_PROJECT_NAME}\" up -d --no-build --pull never --no-deps minio-init"
 # A running PostgreSQL is not proof that its role/schema initialization ran.
 # Empty bind mounts must stop installation before migrations conceal that failure.
-for mounted_file in   /docker-entrypoint-initdb.d/01-schemas.sql   /docker-entrypoint-initdb.d/02-runtime-least-privilege.sql   /etc/pgbackrest/pgbackrest.conf; do
+for mounted_file in   /docker-entrypoint-initdb.d/01-schemas.sql   /docker-entrypoint-initdb.d/03-existing-database-provisioning.sql   /etc/pgbackrest/pgbackrest.conf; do
   run env COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME}" SEXTANS_VERSION="${SEXTANS_VERSION}" bash -c \
     "cd '${DEPLOY_DIR}' && docker compose -p \"${COMPOSE_PROJECT_NAME}\" exec -T postgres test -f '${mounted_file}'"
 done

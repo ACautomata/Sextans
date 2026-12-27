@@ -54,7 +54,8 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
       - pgbackrest-repo:/var/lib/pgbackrest
-      - ./deploy/compose/initdb:/docker-entrypoint-initdb.d:ro
+      - ./deploy/compose/initdb/01-schemas.sql:/docker-entrypoint-initdb.d/01-schemas.sql:ro
+      - ./deploy/compose/initdb/03-existing-database-provisioning.sql:/docker-entrypoint-initdb.d/03-existing-database-provisioning.sql:ro
       - ./deploy/backup/pgbackrest.conf:/etc/pgbackrest/pgbackrest.conf:ro
     ports:
       - "127.0.0.1:${POSTGRES_HOST_PORT:-5432}:5432"
@@ -391,6 +392,8 @@ services:
         condition: service_healthy
       memory:
         condition: service_healthy
+      control-plane:
+        condition: service_healthy
       vllm:
         condition: service_healthy
         required: false
@@ -722,8 +725,6 @@ services:
         condition: service_healthy
       minio-init:
         condition: service_completed_successfully
-      agent-runtime:
-        condition: service_healthy
     ports:
       - "127.0.0.1:${CONTROL_PLANE_HOST_PORT:-8000}:8000"
     logging: *default-logging
@@ -987,6 +988,7 @@ networks:
     ipam:
       config:
         - subnet: ${COMPOSE_SUBNET:-172.28.0.0/24}
+          ip_range: ${COMPOSE_IP_RANGE:-172.28.0.128/25}
   internal:
     internal: true
 

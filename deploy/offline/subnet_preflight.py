@@ -1,10 +1,11 @@
-"""Read-only preflight for the Compose edge network subnet.
+"""Read-only preflight for the Compose edge network subnet and dynamic range.
 
 The bundled reverse proxy and the Compose edge network require a dedicated
-``COMPOSE_SUBNET`` with ``WEB_EDGE_IP`` inside it. Before installation starts any
-container the preflight validates that pair against the deployment ``.env`` and
-probes the host read-only (Docker networks, Docker daemon address pools and the
-host routing table). When a probe cannot run reliably the preflight reports an
+``COMPOSE_SUBNET`` with a dynamic ``COMPOSE_IP_RANGE`` inside it that excludes
+the static ``WEB_EDGE_IP``. Before installation starts any container the
+preflight validates those settings against the deployment ``.env`` and probes
+the host read-only (Docker networks, Docker daemon address pools and the host
+routing table). When a probe cannot run reliably the preflight reports an
 explicit notice instead of guessing or failing on a false positive.
 """
 
@@ -23,6 +24,7 @@ from pathlib import Path
 from typing import Protocol
 
 DEFAULT_COMPOSE_SUBNET = "172.28.0.0/24"
+DEFAULT_COMPOSE_IP_RANGE = "172.28.0.128/25"
 DEFAULT_WEB_EDGE_IP = "172.28.0.2"
 DEFAULT_PROJECT_NAME = "sextans"
 DEFAULT_SUGGESTED_SUBNET = "10.50.0.0/24"
@@ -121,23 +123,31 @@ class DeployEnvironment:
 
 
 class SubnetConfiguration:
-    """Validated COMPOSE_SUBNET and WEB_EDGE_IP pair for the Compose edge network."""
+    """Validated COMPOSE_SUBNET, COMPOSE_IP_RANGE and WEB_EDGE_IP configuration."""
 
     def __init__(
         self,
         subnet: ipaddress.IPv4Network,
+        ip_range: ipaddress.IPv4Network,
         edge_ip: ipaddress.IPv4Address,
         subnet_origin: str,
+        ip_range_origin: str,
         edge_ip_origin: str,
     ) -> None:
         self._subnet = subnet
+        self._ip_range = ip_range
         self._edge_ip = edge_ip
         self._subnet_origin = subnet_origin
+        self._ip_range_origin = ip_range_origin
         self._edge_ip_origin = edge_ip_origin
 
     @property
     def subnet(self) -> ipaddress.IPv4Network:
         return self._subnet
+
+    @property
+    def ip_range(self) -> ipaddress.IPv4Network:
+        return self._ip_range
 
     @property
     def edge_ip(self) -> ipaddress.IPv4Address:
@@ -146,11 +156,42 @@ class SubnetConfiguration:
     @classmethod
     def resolve(cls, environment: DeployEnvironment, remedy_file: Path) -> SubnetConfiguration:
         raw_subnet, subnet_origin = environment.lookup("COMPOSE_SUBNET", DEFAULT_COMPOSE_SUBNET)
+        raw_range, range_origin = environment.lookup(
+            "COMPOSE_IP_RANGE", DEFAULT_COMPOSE_IP_RANGE
+        )
         raw_edge_ip, edge_ip_origin = environment.lookup("WEB_EDGE_IP", DEFAULT_WEB_EDGE_IP)
         suggestion = FreeSubnetFinder(()).find()
         subnet = cls._parse_subnet(raw_subnet, subnet_origin, remedy_file, suggestion)
         edge_ip = cls._parse_edge_ip(raw_edge_ip, edge_ip_origin, subnet, remedy_file, suggestion)
-        return cls(subnet, edge_ip, subnet_origin, edge_ip_origin)
+        ip_range = cls._parse_ip_range(
+            raw_range,
+            range_origin,
+            subnet,
+            edge_ip,
+            edge_ip_origin,
+            remedy_file,
+        )
+        return cls(
+            subnet,
+            ip_range,
+            edge_ip,
+            subnet_origin,
+            range_origin,
+            edge_ip_origin,
+        )
+
+    @classmethod
+    def recommended_range(
+        cls, subnet: ipaddress.IPv4Network, edge_ip: ipaddress.IPv4Address
+    ) -> ipaddress.IPv4Network:
+        try:
+            halves = list(subnet.subnets(new_prefix=subnet.prefixlen + 1))
+        except ValueError:
+            return ipaddress.ip_network(DEFAULT_COMPOSE_IP_RANGE)
+        for half in halves:
+            if edge_ip not in half:
+                return half
+        return ipaddress.ip_network(DEFAULT_COMPOSE_IP_RANGE)
 
     @classmethod
     def _parse_subnet(
@@ -161,6 +202,7 @@ class SubnetConfiguration:
         suggestion: tuple[ipaddress.IPv4Network, ipaddress.IPv4Address],
     ) -> ipaddress.IPv4Network:
         example_subnet, example_edge_ip = suggestion
+        example_range = cls.recommended_range(example_subnet, example_edge_ip)
         try:
             if "/" not in raw_subnet:
                 raise ValueError("missing prefix length")
@@ -170,8 +212,9 @@ class SubnetConfiguration:
         except ValueError as error:
             raise PreflightViolation(
                 f"COMPOSE_SUBNET={raw_subnet} (from {origin}) is not a valid IPv4 CIDR network "
-                f"({error}); set COMPOSE_SUBNET={example_subnet} and "
-                f"WEB_EDGE_IP={example_edge_ip} in {remedy_file}, then rerun install."
+                f"({error}); set COMPOSE_SUBNET={example_subnet}, "
+                f"COMPOSE_IP_RANGE={example_range} and WEB_EDGE_IP={example_edge_ip} in "
+                f"{remedy_file}, then rerun install."
             ) from error
         return parsed
 
@@ -188,6 +231,7 @@ class SubnetConfiguration:
         example_inside = (
             example_edge_ip if example_subnet == subnet else subnet.network_address + 2
         )
+        example_range = cls.recommended_range(subnet, example_inside)
         try:
             parsed = ipaddress.ip_address(raw_edge_ip)
             if not isinstance(parsed, ipaddress.IPv4Address):
@@ -196,13 +240,14 @@ class SubnetConfiguration:
             raise PreflightViolation(
                 f"WEB_EDGE_IP={raw_edge_ip} (from {origin}) is not a valid IPv4 address "
                 f"({error}); set WEB_EDGE_IP={example_inside} inside COMPOSE_SUBNET={subnet} "
-                f"in {remedy_file}, then rerun install."
+                f"and COMPOSE_IP_RANGE={example_range} in {remedy_file}, then rerun install."
             ) from error
         if parsed not in subnet:
             raise PreflightViolation(
                 f"WEB_EDGE_IP={raw_edge_ip} (from {origin}) is outside "
                 f"COMPOSE_SUBNET={subnet}; set WEB_EDGE_IP={example_inside} inside "
-                f"COMPOSE_SUBNET={subnet} in {remedy_file}, then rerun install."
+                f"COMPOSE_SUBNET={subnet} and COMPOSE_IP_RANGE={example_range} in "
+                f"{remedy_file}, then rerun install."
             )
         if parsed in (subnet.network_address, subnet.broadcast_address):
             raise PreflightViolation(
@@ -212,15 +257,55 @@ class SubnetConfiguration:
             )
         return parsed
 
+    @classmethod
+    def _parse_ip_range(
+        cls,
+        raw_range: str,
+        origin: str,
+        subnet: ipaddress.IPv4Network,
+        edge_ip: ipaddress.IPv4Address,
+        edge_ip_origin: str,
+        remedy_file: Path,
+    ) -> ipaddress.IPv4Network:
+        example_range = cls.recommended_range(subnet, edge_ip)
+        try:
+            if "/" not in raw_range:
+                raise ValueError("missing prefix length")
+            parsed = ipaddress.ip_network(raw_range, strict=True)
+            if not isinstance(parsed, ipaddress.IPv4Network):
+                raise ValueError("IPv6 ranges are not supported by the Compose IPv4 IPAM")
+        except ValueError as error:
+            raise PreflightViolation(
+                f"COMPOSE_IP_RANGE={raw_range} (from {origin}) is not a valid IPv4 CIDR "
+                f"network ({error}); set COMPOSE_IP_RANGE={example_range} (inside "
+                f"COMPOSE_SUBNET={subnet} and excluding WEB_EDGE_IP={edge_ip}) in "
+                f"{remedy_file}, then rerun install."
+            ) from error
+        if not parsed.subnet_of(subnet):
+            raise PreflightViolation(
+                f"COMPOSE_IP_RANGE={raw_range} (from {origin}) is outside "
+                f"COMPOSE_SUBNET={subnet}; set COMPOSE_IP_RANGE={example_range} (inside "
+                f"COMPOSE_SUBNET={subnet} and excluding WEB_EDGE_IP={edge_ip}) in "
+                f"{remedy_file}, then rerun install."
+            )
+        if edge_ip in parsed:
+            raise PreflightViolation(
+                f"WEB_EDGE_IP={edge_ip} (from {edge_ip_origin}) is inside "
+                f"COMPOSE_IP_RANGE={raw_range} (from {origin}); set "
+                f"COMPOSE_IP_RANGE={example_range} (inside COMPOSE_SUBNET={subnet} and "
+                f"excluding WEB_EDGE_IP={edge_ip}) in {remedy_file}, then rerun install."
+            )
+        return parsed
 
 @dataclass(frozen=True)
 class DockerNetworkRecord:
-    """One Docker network and its IPv4 subnets, as reported by `docker network inspect`."""
+    """One Docker network and its IPv4 IPAM, as reported by `docker network inspect`."""
 
     name: str
     subnets: tuple[ipaddress.IPv4Network, ...]
     project: str | None
     compose_network: str | None
+    ip_ranges: tuple[ipaddress.IPv4Network, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -352,24 +437,33 @@ class DefaultNetworkInspector:
         ipam = raw.get("IPAM")
         config = ipam.get("Config") if isinstance(ipam, dict) else None
         subnets: list[ipaddress.IPv4Network] = []
+        ip_ranges: list[ipaddress.IPv4Network] = []
         if isinstance(config, list):
             for entry in config:
                 if not isinstance(entry, dict):
                     continue
                 raw_subnet = entry.get("Subnet")
-                if not isinstance(raw_subnet, str) or not raw_subnet:
-                    continue
-                try:
-                    parsed = ipaddress.ip_network(raw_subnet, strict=False)
-                except ValueError:
-                    continue
-                if isinstance(parsed, ipaddress.IPv4Network):
-                    subnets.append(parsed)
+                if isinstance(raw_subnet, str) and raw_subnet:
+                    try:
+                        parsed = ipaddress.ip_network(raw_subnet, strict=False)
+                    except ValueError:
+                        parsed = None
+                    if isinstance(parsed, ipaddress.IPv4Network):
+                        subnets.append(parsed)
+                raw_range = entry.get("IPRange")
+                if isinstance(raw_range, str) and raw_range:
+                    try:
+                        parsed_range = ipaddress.ip_network(raw_range, strict=False)
+                    except ValueError:
+                        parsed_range = None
+                    if isinstance(parsed_range, ipaddress.IPv4Network):
+                        ip_ranges.append(parsed_range)
         return DockerNetworkRecord(
             name=name,
             subnets=tuple(subnets),
             project=project if isinstance(project, str) else None,
             compose_network=compose_network if isinstance(compose_network, str) else None,
+            ip_ranges=tuple(ip_ranges),
         )
 
     def _address_pools(self) -> tuple[tuple[ipaddress.IPv4Network, ...], str | None]:
@@ -589,6 +683,7 @@ class SubnetPreflight:
             passed=True,
             summary=(
                 f"preflight: COMPOSE_SUBNET={configuration.subnet} "
+                f"COMPOSE_IP_RANGE={configuration.ip_range} "
                 f"WEB_EDGE_IP={configuration.edge_ip} is available for the compose edge network"
             ),
             failures=(),
@@ -611,14 +706,15 @@ class SubnetPreflight:
         return FreeSubnetFinder(self._occupied_networks(docker_outcome, route_outcome)).find()
 
     def _is_reusable_edge(
-        self, network: DockerNetworkRecord, subnet: ipaddress.IPv4Network
+        self, network: DockerNetworkRecord, configuration: SubnetConfiguration
     ) -> bool:
         expected_name = f"{self._project_name}_edge"
         return (
             network.name == expected_name
             and network.project == self._project_name
             and network.compose_network == "edge"
-            and network.subnets == (subnet,)
+            and network.subnets == (configuration.subnet,)
+            and network.ip_ranges == (configuration.ip_range,)
         )
 
     def _belongs_to_project(self, network: DockerNetworkRecord) -> bool:
@@ -650,7 +746,7 @@ class SubnetPreflight:
             ]
             if not overlapping and not is_project_edge:
                 continue
-            if is_project_edge and self._is_reusable_edge(network, configuration.subnet):
+            if is_project_edge and self._is_reusable_edge(network, configuration):
                 continue
             shown = (
                 ", ".join(str(entry) for entry in overlapping)
@@ -658,19 +754,29 @@ class SubnetPreflight:
                 else ", ".join(str(entry) for entry in network.subnets)
             )
             if is_project_edge:
+                existing_range = (
+                    ", ".join(str(entry) for entry in network.ip_ranges)
+                    if network.ip_ranges
+                    else "none"
+                )
                 failures.append(
                     f"existing Compose edge network '{network.name}' for project "
-                    f"'{self._project_name}' already uses {shown}, which conflicts with "
-                    f"COMPOSE_SUBNET={configuration.subnet}; align {self._remedy_file} with the "
-                    f"existing network (set COMPOSE_SUBNET and WEB_EDGE_IP inside it), or remove "
-                    f"it with 'docker network rm {network.name}' before reinstalling."
+                    f"'{self._project_name}' already uses subnet {shown} with dynamic ip_range "
+                    f"{existing_range}, which conflicts with COMPOSE_SUBNET="
+                    f"{configuration.subnet} and COMPOSE_IP_RANGE={configuration.ip_range}; "
+                    f"align {self._remedy_file} with the existing network (set COMPOSE_SUBNET, "
+                    "COMPOSE_IP_RANGE and WEB_EDGE_IP inside it), or remove it with "
+                    f"'docker network rm {network.name}' before reinstalling."
                 )
             else:
+                example_range = SubnetConfiguration.recommended_range(
+                    example_subnet, example_edge_ip
+                )
                 failures.append(
                     f"COMPOSE_SUBNET={configuration.subnet} overlaps existing Docker network "
                     f"'{network.name}' ({shown}); edit {self._remedy_file} and set "
-                    f"COMPOSE_SUBNET={example_subnet} and WEB_EDGE_IP={example_edge_ip}, "
-                    "then rerun install."
+                    f"COMPOSE_SUBNET={example_subnet}, COMPOSE_IP_RANGE={example_range} and "
+                    f"WEB_EDGE_IP={example_edge_ip}, then rerun install."
                 )
         return failures
 
@@ -685,11 +791,15 @@ class SubnetPreflight:
         for pool in docker_outcome.address_pools:
             if not pool.overlaps(configuration.subnet):
                 continue
+            example_range = SubnetConfiguration.recommended_range(
+                example_subnet, example_edge_ip
+            )
             failures.append(
                 f"COMPOSE_SUBNET={configuration.subnet} overlaps the Docker daemon default "
                 f"address pool {pool}; edit {self._remedy_file} and set "
-                f"COMPOSE_SUBNET={example_subnet} and WEB_EDGE_IP={example_edge_ip}, or adjust "
-                "default-address-pools in the daemon configuration."
+                f"COMPOSE_SUBNET={example_subnet}, COMPOSE_IP_RANGE={example_range} and "
+                f"WEB_EDGE_IP={example_edge_ip}, or adjust default-address-pools in the daemon "
+                "configuration."
             )
         return failures
 
@@ -710,11 +820,14 @@ class SubnetPreflight:
                 continue
             if not route.overlaps(configuration.subnet):
                 continue
+            example_range = SubnetConfiguration.recommended_range(
+                example_subnet, example_edge_ip
+            )
             failures.append(
                 f"COMPOSE_SUBNET={configuration.subnet} overlaps a host route {route}; edit "
-                f"{self._remedy_file} and set COMPOSE_SUBNET={example_subnet} and "
-                f"WEB_EDGE_IP={example_edge_ip} so the compose edge network does not collide "
-                "with host/VPN routes."
+                f"{self._remedy_file} and set COMPOSE_SUBNET={example_subnet}, "
+                f"COMPOSE_IP_RANGE={example_range} and WEB_EDGE_IP={example_edge_ip} so the "
+                "compose edge network does not collide with host/VPN routes."
             )
         return failures
 

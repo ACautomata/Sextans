@@ -95,7 +95,7 @@ class TestSubnetPreflight:
     def test_valid_free_subnet_passes(self, tmp_path: Path) -> None:
         preflight = self.build_preflight(
             tmp_path,
-            "COMPOSE_SUBNET=10.50.0.0/24\nWEB_EDGE_IP=10.50.0.2\n",
+            "COMPOSE_SUBNET=10.50.0.0/24\nCOMPOSE_IP_RANGE=10.50.0.128/25\nWEB_EDGE_IP=10.50.0.2\n",
             StubDockerInspector(
                 DockerProbeOutcome(
                     networks=(
@@ -118,6 +118,133 @@ class TestSubnetPreflight:
         assert report.passed is True
         assert report.failures == ()
         assert "10.50.0.0/24" in report.summary
+        assert "COMPOSE_IP_RANGE=10.50.0.128/25" in report.summary
+
+    @pytest.mark.parametrize(
+        "range_value",
+        ["not-a-cidr", "10.50.0.128", "10.50.0.128/33", "fd00::/64", "10.50.0.129/25"],
+    )
+    def test_invalid_compose_ip_range_fails_with_env_file_remedy(
+        self, tmp_path: Path, range_value: str
+    ) -> None:
+        preflight = self.build_preflight(
+            tmp_path,
+            "COMPOSE_SUBNET=10.50.0.0/24\n"
+            f"COMPOSE_IP_RANGE={range_value}\n"
+            "WEB_EDGE_IP=10.50.0.2\n",
+            StubDockerInspector(DockerProbeOutcome((), (), ())),
+            StubRouteReader(HostRouteOutcome((), ())),
+        )
+        report = preflight.evaluate()
+        assert report.passed is False
+        joined = "\n".join(report.failures)
+        assert "COMPOSE_IP_RANGE" in joined
+        assert str(tmp_path / ".env") in joined
+        assert "COMPOSE_IP_RANGE=10.50.0.128/25" in joined
+
+    def test_custom_subnet_without_explicit_range_fails_with_exact_remedy(
+        self, tmp_path: Path
+    ) -> None:
+        preflight = self.build_preflight(
+            tmp_path,
+            "COMPOSE_SUBNET=10.50.0.0/24\nWEB_EDGE_IP=10.50.0.2\n",
+            StubDockerInspector(DockerProbeOutcome((), (), ())),
+            StubRouteReader(HostRouteOutcome((), ())),
+        )
+        report = preflight.evaluate()
+        assert report.passed is False
+        joined = "\n".join(report.failures)
+        assert "COMPOSE_IP_RANGE=172.28.0.128/25" in joined
+        assert "outside COMPOSE_SUBNET=10.50.0.0/24" in joined
+        assert "COMPOSE_IP_RANGE=10.50.0.128/25" in joined
+        assert str(tmp_path / ".env") in joined
+
+    def test_ip_range_outside_subnet_fails_with_remedy(self, tmp_path: Path) -> None:
+        preflight = self.build_preflight(
+            tmp_path,
+            "COMPOSE_SUBNET=10.50.0.0/24\n"
+            "COMPOSE_IP_RANGE=10.51.0.128/25\n"
+            "WEB_EDGE_IP=10.50.0.2\n",
+            StubDockerInspector(DockerProbeOutcome((), (), ())),
+            StubRouteReader(HostRouteOutcome((), ())),
+        )
+        report = preflight.evaluate()
+        assert report.passed is False
+        joined = "\n".join(report.failures)
+        assert "COMPOSE_IP_RANGE=10.51.0.128/25" in joined
+        assert "outside COMPOSE_SUBNET=10.50.0.0/24" in joined
+        assert "COMPOSE_IP_RANGE=10.50.0.128/25" in joined
+
+    def test_ip_range_containing_web_edge_ip_fails_with_remedy(self, tmp_path: Path) -> None:
+        preflight = self.build_preflight(
+            tmp_path,
+            "COMPOSE_SUBNET=10.50.0.0/24\n"
+            "COMPOSE_IP_RANGE=10.50.0.0/25\n"
+            "WEB_EDGE_IP=10.50.0.2\n",
+            StubDockerInspector(DockerProbeOutcome((), (), ())),
+            StubRouteReader(HostRouteOutcome((), ())),
+        )
+        report = preflight.evaluate()
+        assert report.passed is False
+        joined = "\n".join(report.failures)
+        assert "WEB_EDGE_IP=10.50.0.2" in joined
+        assert "inside COMPOSE_IP_RANGE=10.50.0.0/25" in joined
+        assert "COMPOSE_IP_RANGE=10.50.0.128/25" in joined
+
+    def test_existing_project_edge_without_ip_range_fails(self, tmp_path: Path) -> None:
+        preflight = self.build_preflight(
+            tmp_path,
+            "COMPOSE_SUBNET=172.28.0.0/24\nWEB_EDGE_IP=172.28.0.2\n",
+            StubDockerInspector(
+                DockerProbeOutcome(
+                    networks=(
+                        DockerNetworkRecord(
+                            "sextans_edge",
+                            (ipaddress.ip_network("172.28.0.0/24"),),
+                            "sextans",
+                            "edge",
+                        ),
+                    ),
+                    address_pools=(),
+                    notices=(),
+                )
+            ),
+            StubRouteReader(HostRouteOutcome((), ())),
+        )
+        report = preflight.evaluate()
+        assert report.passed is False
+        joined = "\n".join(report.failures)
+        assert "ip_range none" in joined
+        assert "COMPOSE_IP_RANGE=172.28.0.128/25" in joined
+        assert "docker network rm sextans_edge" in joined
+
+    def test_existing_project_edge_with_different_ip_range_fails(self, tmp_path: Path) -> None:
+        preflight = self.build_preflight(
+            tmp_path,
+            "COMPOSE_SUBNET=172.28.0.0/24\nWEB_EDGE_IP=172.28.0.2\n",
+            StubDockerInspector(
+                DockerProbeOutcome(
+                    networks=(
+                        DockerNetworkRecord(
+                            "sextans_edge",
+                            (ipaddress.ip_network("172.28.0.0/24"),),
+                            "sextans",
+                            "edge",
+                            ip_ranges=(ipaddress.ip_network("172.28.0.0/25"),),
+                        ),
+                    ),
+                    address_pools=(),
+                    notices=(),
+                )
+            ),
+            StubRouteReader(HostRouteOutcome((), ())),
+        )
+        report = preflight.evaluate()
+        assert report.passed is False
+        joined = "\n".join(report.failures)
+        assert "172.28.0.0/25" in joined
+        assert "COMPOSE_IP_RANGE=172.28.0.128/25" in joined
+        assert "docker network rm sextans_edge" in joined
 
     @pytest.mark.parametrize(
         "subnet",
@@ -140,7 +267,7 @@ class TestSubnetPreflight:
     def test_edge_ip_outside_subnet_fails(self, tmp_path: Path) -> None:
         preflight = self.build_preflight(
             tmp_path,
-            "COMPOSE_SUBNET=10.50.0.0/24\nWEB_EDGE_IP=172.28.0.2\n",
+            "COMPOSE_SUBNET=10.50.0.0/24\nCOMPOSE_IP_RANGE=10.50.0.128/25\nWEB_EDGE_IP=172.28.0.2\n",
             StubDockerInspector(DockerProbeOutcome((), (), ())),
             StubRouteReader(HostRouteOutcome((), ())),
         )
@@ -192,6 +319,7 @@ class TestSubnetPreflight:
                             (ipaddress.ip_network("172.28.0.0/24"),),
                             "sextans",
                             "edge",
+                            ip_ranges=(ipaddress.ip_network("172.28.0.128/25"),),
                         ),
                     ),
                     address_pools=(),
@@ -273,7 +401,7 @@ class TestSubnetPreflight:
     ) -> None:
         preflight = self.build_preflight(
             tmp_path,
-            "COMPOSE_SUBNET=10.50.0.0/24\nWEB_EDGE_IP=10.50.0.2\n",
+            "COMPOSE_SUBNET=10.50.0.0/24\nCOMPOSE_IP_RANGE=10.50.0.128/25\nWEB_EDGE_IP=10.50.0.2\n",
             StubDockerInspector(
                 DockerProbeOutcome(
                     networks=(
@@ -472,6 +600,7 @@ class TestPreflightCommandIgnoreProjectNetworks:
         )
         monkeypatch.setenv("COMPOSE_PROJECT_NAME", "sextans")
         monkeypatch.delenv("COMPOSE_SUBNET", raising=False)
+        monkeypatch.delenv("COMPOSE_IP_RANGE", raising=False)
         monkeypatch.delenv("WEB_EDGE_IP", raising=False)
 
         refused = PreflightCommand(["--install-dir", str(tmp_path)])
@@ -547,6 +676,60 @@ class TestDeployEnvironmentProbeImplementations:
         assert any("host routing table" in notice for notice in outcome.notices)
 
 
+    def test_default_network_inspector_parses_ip_range(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        calls = iter(
+            [
+                subprocess.CompletedProcess(
+                    ["docker", "network", "ls"], 0, "sextans_edge\n", ""
+                ),
+                subprocess.CompletedProcess(
+                    ["docker", "network", "inspect", "sextans_edge"],
+                    0,
+                    json.dumps(
+                        [
+                            {
+                                "Name": "sextans_edge",
+                                "IPAM": {
+                                    "Config": [
+                                        {
+                                            "Subnet": "172.28.0.0/24",
+                                            "IPRange": "172.28.0.128/25",
+                                        }
+                                    ]
+                                },
+                                "Labels": {
+                                    "com.docker.compose.project": "sextans",
+                                    "com.docker.compose.network": "edge",
+                                },
+                            }
+                        ]
+                    ),
+                    "",
+                ),
+                subprocess.CompletedProcess(
+                    ["docker", "info"], 0, json.dumps({"DefaultAddressPools": []}), ""
+                ),
+            ]
+        )
+
+        def fake_run(*args: object, **kwargs: object) -> subprocess.CompletedProcess[str]:
+            return next(calls)
+
+        monkeypatch.setattr("offline.subnet_preflight.subprocess.run", fake_run)
+        outcome = DefaultNetworkInspector().collect()
+        assert outcome.networks == (
+            DockerNetworkRecord(
+                "sextans_edge",
+                (ipaddress.ip_network("172.28.0.0/24"),),
+                "sextans",
+                "edge",
+                ip_ranges=(ipaddress.ip_network("172.28.0.128/25"),),
+            ),
+        )
+
+
 class TestInstallScriptSubnetPreflight:
     def run_installer(
         self,
@@ -606,6 +789,7 @@ class TestInstallScriptSubnetPreflight:
             "COMPOSE_PROJECT_NAME": "sextans",
         }
         env.pop("COMPOSE_SUBNET", None)
+        env.pop("COMPOSE_IP_RANGE", None)
         env.pop("WEB_EDGE_IP", None)
         return subprocess.run(
             [
@@ -627,7 +811,7 @@ class TestInstallScriptSubnetPreflight:
     def test_dry_run_passes_for_free_subnet_without_docker_writes(self, tmp_path: Path) -> None:
         result = self.run_installer(
             tmp_path,
-            dotenv="COMPOSE_SUBNET=10.50.0.0/24\nWEB_EDGE_IP=10.50.0.2\n",
+            dotenv="COMPOSE_SUBNET=10.50.0.0/24\nCOMPOSE_IP_RANGE=10.50.0.128/25\nWEB_EDGE_IP=10.50.0.2\n",
             docker_inspect=json.dumps(
                 [
                     {
