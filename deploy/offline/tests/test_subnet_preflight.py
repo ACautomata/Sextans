@@ -360,7 +360,7 @@ class TestSubnetPreflight:
         assert "docker network rm sextans_edge" in joined
         assert "172.29.0.0/24" in joined
 
-    def test_overlap_with_daemon_address_pool_fails(self, tmp_path: Path) -> None:
+    def test_overlap_with_daemon_address_pool_is_a_notice(self, tmp_path: Path) -> None:
         preflight = self.build_preflight(
             tmp_path,
             "COMPOSE_SUBNET=172.28.0.0/24\nWEB_EDGE_IP=172.28.0.2\n",
@@ -374,11 +374,35 @@ class TestSubnetPreflight:
             StubRouteReader(HostRouteOutcome((), ())),
         )
         report = preflight.evaluate()
-        assert report.passed is False
-        joined = "\n".join(report.failures)
+        assert report.passed is True
+        assert report.failures == ()
+        joined = "\n".join(report.notices)
         assert "address pool" in joined
         assert "172.16.0.0/12" in joined
         assert "COMPOSE_SUBNET=" in joined
+
+    def test_default_compose_subnet_passes_with_stock_docker_address_pools(
+        self, tmp_path: Path
+    ) -> None:
+        preflight = self.build_preflight(
+            tmp_path,
+            "",
+            StubDockerInspector(
+                DockerProbeOutcome(
+                    networks=(),
+                    address_pools=(
+                        ipaddress.ip_network("172.16.0.0/12"),
+                        ipaddress.ip_network("192.168.0.0/16"),
+                    ),
+                    notices=(),
+                )
+            ),
+            StubRouteReader(HostRouteOutcome((), ())),
+        )
+        report = preflight.evaluate()
+        assert report.passed is True
+        assert report.failures == ()
+        assert any("address pool" in notice for notice in report.notices)
 
     def test_overlap_with_host_route_fails_with_fix(self, tmp_path: Path) -> None:
         preflight = self.build_preflight(
@@ -542,7 +566,7 @@ class TestSubnetPreflight:
         assert "other_edge" in joined
         assert "sextans_default" not in joined
 
-    def test_ignore_project_networks_keeps_address_pool_and_host_route_checks(
+    def test_ignore_project_networks_keeps_address_pool_notice_and_host_route_check(
         self, tmp_path: Path
     ) -> None:
         preflight = self.build_preflight(
@@ -563,8 +587,9 @@ class TestSubnetPreflight:
         report = preflight.evaluate()
         assert report.passed is False
         joined = "\n".join(report.failures)
-        assert "address pool" in joined
+        assert "address pool" not in joined
         assert "host route" in joined
+        assert any("address pool" in notice for notice in report.notices)
 
 
 class TestPreflightCommandIgnoreProjectNetworks:
