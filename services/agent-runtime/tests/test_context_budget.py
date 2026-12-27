@@ -995,3 +995,281 @@ class TestContextBudget:
         results = [message.tool_call_id for message in sent if isinstance(message, ToolMessage)]
         assert results == ["call-a"]
         assert "乙" not in str(sent)
+
+
+class TestContextBudgetEstimator:
+    """Heuristic estimates stay at or above a recorded reference tokenizer.
+
+    Reference tokenizer: OpenAI tiktoken 0.14.0, encoding ``o200k_base`` (GPT-4o
+    byte-level BPE). It is a strong large-vocabulary tokenizer, so matching or
+    exceeding its counts keeps the character heuristic conservative rather than
+    systematically low. Each reference count is the recorded result of
+    ``len(tiktoken.get_encoding("o200k_base").encode(sample))``; the runtime does
+    not depend on any vendor tokenizer.
+    """
+
+    def test_estimates_are_not_below_reference_tokenizer(self) -> None:
+        samples = (
+            ("smiles_aspirin", "CC(=O)Oc1ccccc1C(=O)O", 16),
+            ("smiles_ps", "O=S1(=O)CCCO1", 10),
+            ("smiles_ec", "C1COC(=O)O1", 10),
+            (
+                "smiles_amide",
+                "CC1(C)OB(OC1(C)C)c1ccc(cc1)S(=O)(=O)N1CCCC1",
+                29,
+            ),
+            ("smiles_amino", "CC(C)(C)OC(=O)N1CCC(CC1)C(=O)O", 22),
+            (
+                "json_compounds",
+                json.dumps(
+                    {
+                        "ok": True,
+                        "schema_version": "1",
+                        "query": "碳酸乙烯酯",
+                        "items": [
+                            {
+                                "compound_id": f"c{index}",
+                                "name": "碳酸乙烯酯",
+                                "smiles": "C1COC(=O)O1",
+                                "properties": {
+                                    "homo_ev": -7.123,
+                                    "lumo_ev": -1.456,
+                                    "logp": 2.345,
+                                    "tpsa": 43.21,
+                                    "mw": 88.06,
+                                    "hbd": 0,
+                                    "hba": 3,
+                                },
+                            }
+                            for index in range(5)
+                        ],
+                        "total": 5,
+                    },
+                    ensure_ascii=False,
+                ),
+                540,
+            ),
+            (
+                "json_truncated",
+                json.dumps(
+                    {
+                        "ok": True,
+                        "truncated": True,
+                        "tool": "search_compounds",
+                        "original_chars": 12345,
+                        "preview": (
+                            '{"ok": true, "items": [{"compound_id": "c0", '
+                            '"name": "碳酸乙烯酯"'
+                        ),
+                    },
+                    ensure_ascii=False,
+                ),
+                61,
+            ),
+            (
+                "prop_table_md",
+                "| compound_id | smiles | mw | homo_ev | lumo_ev | logp | tpsa |\n"
+                "| --- | --- | --- | --- | --- | --- | --- |\n"
+                "| c0 | CCO | 46.07 | -7.120 | -1.350 | -0.31 | 20.23 |\n"
+                "| c1 | C1COC(=O)O1 | 88.06 | -7.432 | -1.213 | 0.12 | 43.21 |\n"
+                "| c2 | CC(=O)Oc1ccccc1C(=O)O | 180.16 | -7.890 | -1.102 | 1.19 | 63.60 |\n",
+                155,
+            ),
+            (
+                "prop_table_csv",
+                "compound_id,smiles,mw,homo_ev,lumo_ev,logp,tpsa\n"
+                "c0,CCO,46.07,-7.120,-1.350,-0.31,20.23\n"
+                "c1,C1COC(=O)O1,88.06,-7.432,-1.213,0.12,43.21\n",
+                79,
+            ),
+            (
+                "numeric_dense",
+                "homo_ev=-7.123, lumo_ev=-1.456, logp=2.345, tpsa=43.21, "
+                "mw=118.13, hbd=1, hba=3",
+                46,
+            ),
+            (
+                "toolcall_search",
+                '{"name": "search_compounds", "args": {"query": "碳酸乙烯酯", "top_k": 3}, '
+                '"id": "call-1"}',
+                39,
+            ),
+            (
+                "toolcall_props",
+                '{"name": "compute_properties", "args": {"smiles": ["CCO", "CC(=O)O"], '
+                '"properties": ["homo_ev", "lumo_ev"]}, "id": "call-7"}',
+                48,
+            ),
+            (
+                "cjk",
+                "找适合高镍三元电解液的成膜添加剂，并比较候选分子的氧化稳定性与离子电导率。",
+                33,
+            ),
+            (
+                "english",
+                "Find film-forming additives suitable for high-nickel ternary electrolyte "
+                "and compare oxidative stability.",
+                19,
+            ),
+        )
+        budget = ContextBudget()
+        ratios = []
+        for name, text, reference in samples:
+            estimate = budget.estimate_text(text)
+            ratios.append(estimate / reference)
+            assert estimate >= reference, f"{name}: estimated {estimate} < reference {reference}"
+        assert sum(ratios) / len(ratios) > 1.0
+
+    def test_tool_call_serialization_is_estimated_conservatively(self) -> None:
+        calls = [
+            (
+                [
+                    {
+                        "name": "search_compounds",
+                        "args": {"query": "碳酸乙烯酯", "top_k": 3},
+                        "id": "call-1",
+                    }
+                ],
+                41,
+            ),
+            (
+                [
+                    {
+                        "name": "compute_properties",
+                        "args": {
+                            "smiles": ["CCO", "CC(=O)O"],
+                            "properties": ["homo_ev", "lumo_ev"],
+                        },
+                        "id": "call-7",
+                    }
+                ],
+                50,
+            ),
+        ]
+        budget = ContextBudget()
+        for tool_calls, reference in calls:
+            message = AIMessage(content="", tool_calls=tool_calls)
+            assert budget.estimate_message(message) >= reference
+            serialized = json.dumps(tool_calls, ensure_ascii=False, default=str)
+            assert budget.estimate_text(serialized) >= reference
+
+    def test_cjk_characters_keep_one_token_per_character(self) -> None:
+        budget = ContextBudget()
+        assert budget.estimate_text("碳酸乙烯酯" * 20) == 100
+        assert budget.estimate_text("") == 0
+
+    def test_estimate_is_stable_and_non_decreasing(self) -> None:
+        budget = ContextBudget()
+        text = "| c0 | CCO | 46.07 | -7.120 |\n| c1 | C1COC(=O)O1 | 88.06 | -7.432 |"
+        assert budget.estimate_text(text) == budget.estimate_text(text)
+        assert budget.estimate_text(text * 2) >= budget.estimate_text(text) * 2 - 1
+
+
+class TestContextBudgetConfiguration:
+    def make_settings(self, environ: dict[str, str] | None = None) -> Settings:
+        base = {
+            "INTERNAL_JWT_SECRET": "injected-secret",
+            "ALLOW_DEV_DEFAULTS": "true",
+            "LLM_PROVIDER": "scripted",
+        }
+        return Settings.from_env({**base, **(environ or {})})
+
+    def test_default_config_reserves_at_least_twenty_percent_for_output(self) -> None:
+        settings = self.make_settings()
+        assert settings.context_window_tokens == 32000
+        assert settings.llm_max_output_tokens == 8000
+        assert settings.context_max_tokens == 24000
+        assert settings.llm_max_output_tokens >= settings.context_window_tokens * 0.2
+        assert (
+            settings.context_max_tokens + settings.llm_max_output_tokens
+            == settings.context_window_tokens
+        )
+        budget = ContextBudget()
+        assert budget.window_tokens == 32000
+        assert budget.output_reserve_tokens == 8000
+        assert budget.max_tokens == 24000
+
+    def test_window_input_and_output_reservation_are_configured_separately(self) -> None:
+        settings = self.make_settings(
+            {
+                "CONTEXT_WINDOW_TOKENS": "64000",
+                "LLM_MAX_OUTPUT_TOKENS": "16000",
+                "CONTEXT_MAX_TOKENS": "48000",
+            }
+        )
+        assert settings.context_window_tokens == 64000
+        assert settings.llm_max_output_tokens == 16000
+        assert settings.context_max_tokens == 48000
+        budget = ContextBudget(
+            max_tokens=settings.context_max_tokens,
+            window_tokens=settings.context_window_tokens,
+            output_reserve_tokens=settings.llm_max_output_tokens,
+        )
+        assert budget.window_tokens == 64000
+        assert budget.output_reserve_tokens == 16000
+        assert budget.max_tokens == 48000
+
+    def test_unset_input_budget_is_derived_from_window_minus_output_reservation(self) -> None:
+        settings = self.make_settings(
+            {"CONTEXT_WINDOW_TOKENS": "64000", "LLM_MAX_OUTPUT_TOKENS": "12000"}
+        )
+        assert settings.context_max_tokens == 52000
+
+    @pytest.mark.parametrize(
+        ("environ", "expected"),
+        [
+            ({"CONTEXT_WINDOW_TOKENS": "0"}, "CONTEXT_WINDOW_TOKENS"),
+            ({"CONTEXT_WINDOW_TOKENS": "-1"}, "CONTEXT_WINDOW_TOKENS"),
+            ({"LLM_MAX_OUTPUT_TOKENS": "0"}, "LLM_MAX_OUTPUT_TOKENS"),
+            ({"LLM_MAX_OUTPUT_TOKENS": "-1"}, "LLM_MAX_OUTPUT_TOKENS"),
+            ({"CONTEXT_MAX_TOKENS": "0"}, "CONTEXT_MAX_TOKENS"),
+            ({"CONTEXT_MAX_TOKENS": "-100"}, "CONTEXT_MAX_TOKENS"),
+            (
+                {
+                    "CONTEXT_WINDOW_TOKENS": "32000",
+                    "LLM_MAX_OUTPUT_TOKENS": "8000",
+                    "CONTEXT_MAX_TOKENS": "25000",
+                },
+                "CONTEXT_WINDOW_TOKENS",
+            ),
+            (
+                {"CONTEXT_WINDOW_TOKENS": "4096", "LLM_MAX_OUTPUT_TOKENS": "8000"},
+                "CONTEXT_WINDOW_TOKENS",
+            ),
+            ({"CONTEXT_WINDOW_TOKENS": "abc"}, "CONTEXT_WINDOW_TOKENS"),
+            ({"CONTEXT_MAX_TOKENS": "abc"}, "CONTEXT_MAX_TOKENS"),
+            ({"LLM_MAX_OUTPUT_TOKENS": "abc"}, "LLM_MAX_OUTPUT_TOKENS"),
+            ({"TOOL_OUTPUT_MAX_CHARS": "0"}, "TOOL_OUTPUT_MAX_CHARS"),
+        ],
+    )
+    def test_invalid_budget_settings_fail_fast(
+        self, environ: dict[str, str], expected: str
+    ) -> None:
+        with pytest.raises((ValueError, RuntimeError)) as exc_info:
+            self.make_settings(environ)
+        assert expected in str(exc_info.value)
+
+    @pytest.mark.parametrize(
+        "kwargs",
+        [
+            {"max_tokens": 0},
+            {"max_tokens": -1},
+            {"window_tokens": 0},
+            {"window_tokens": -1},
+            {"output_reserve_tokens": 0},
+            {"window_tokens": 1000, "max_tokens": 900, "output_reserve_tokens": 200},
+            {"window_tokens": 32000, "max_tokens": 24000, "output_reserve_tokens": 0},
+            {"tool_output_max_chars": 0},
+        ],
+    )
+    def test_invalid_context_budget_construction_fails_fast(
+        self, kwargs: dict[str, Any]
+    ) -> None:
+        with pytest.raises(ValueError):
+            ContextBudget(**kwargs)
+
+    def test_max_tokens_only_construction_stays_compatible(self) -> None:
+        budget = ContextBudget(max_tokens=1000, tool_output_max_chars=400)
+        assert budget.max_tokens == 1000
+        assert budget.window_tokens == 1000 + budget.output_reserve_tokens
+        assert budget.tool_output_max_chars == 400

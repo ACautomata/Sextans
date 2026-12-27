@@ -8,8 +8,14 @@ from typing import Any
 
 from langchain_core.messages import AIMessage, AnyMessage, SystemMessage, ToolMessage
 
-DEFAULT_MAX_TOKENS = 32000
+DEFAULT_CONTEXT_WINDOW_TOKENS = 32000
+DEFAULT_LLM_MAX_OUTPUT_TOKENS = 8000
+DEFAULT_MAX_TOKENS = DEFAULT_CONTEXT_WINDOW_TOKENS - DEFAULT_LLM_MAX_OUTPUT_TOKENS
 DEFAULT_TOOL_OUTPUT_MAX_CHARS = 12000
+
+
+class ContextBudgetConfigError(ValueError):
+    """Raised when the context window, input budget or output reservation is invalid."""
 
 
 @dataclass(frozen=True)
@@ -25,25 +31,111 @@ class ContextWindow:
 class ContextBudget:
     """Bounds the prompt sent to the LLM without depending on a model tokenizer.
 
-    Token usage is estimated per character: CJK characters count as one token and other
-    characters as a quarter token, plus a small per-message overhead. The budget trims
-    oldest conversation blocks first, keeps tool call/result pairs together, and
-    truncates oversized tool outputs.
+    ``max_tokens`` (``CONTEXT_MAX_TOKENS``) is the input budget for one LLM call.
+    ``window_tokens`` (``CONTEXT_WINDOW_TOKENS``) is the model's total context
+    window, and ``output_reserve_tokens`` (``LLM_MAX_OUTPUT_TOKENS``) is the
+    generation reservation sent to the LLM request. The input budget and output
+    reservation must fit inside the total window; the default 32k configuration
+    keeps 25% (8000 tokens) for output and estimation error. When
+    ``window_tokens`` is omitted, it is inferred as ``max_tokens +
+    output_reserve_tokens`` so single-argument callers stay compatible.
+
+    Token usage is a conservative heuristic, not an exact tokenizer: CJK and
+    other wide characters count as one token each; whitespace counts as a quarter
+    token; ASCII letter runs count as ``ceil(length / divisor)`` with divisors
+    3.5 for lowercase prose, 2.3 for runs containing uppercase (SMILES, constants)
+    and 1.5 for mixed-case encoded runs; digit runs count as ``ceil(length /
+    1.5)``; JSON structural punctuation (``{ } [ ] " : ,``) counts as half a
+    token each, and other punctuation or symbols count as one token each. This
+    keeps structured content (SMILES, JSON, numeric property tables, serialized
+    tool calls) at or above a strong reference tokenizer (OpenAI ``o200k_base``).
+    The budget trims oldest conversation blocks first, keeps tool call/result
+    pairs together, and truncates oversized tool outputs.
     """
 
     _MESSAGE_OVERHEAD_TOKENS = 4
     _PREVIEW_MARKER = "…（已截断）"
+    _LOWERCASE_LETTER_DIVISOR = 3.5
+    _UPPERCASE_LETTER_DIVISOR = 2.3
+    _MIXED_CASE_LETTER_DIVISOR = 1.5
+    _DIGIT_DIVISOR = 1.5
+    _WHITESPACE_TOKENS = 0.25
+    _SYMBOL_TOKENS = 1.0
+    _JSON_STRUCTURAL_TOKENS = 0.5
+    _JSON_STRUCTURAL_SYMBOLS = frozenset('{}[]":,')
 
     def __init__(
         self,
         max_tokens: int = DEFAULT_MAX_TOKENS,
         tool_output_max_chars: int = DEFAULT_TOOL_OUTPUT_MAX_CHARS,
+        *,
+        window_tokens: int | None = None,
+        output_reserve_tokens: int | None = None,
     ) -> None:
-        self._max_tokens = max(1, int(max_tokens))
-        self._tool_output_max_chars = max(1, int(tool_output_max_chars))
+        input_budget = self._positive("CONTEXT_MAX_TOKENS", max_tokens)
+        reserve = self._positive(
+            "LLM_MAX_OUTPUT_TOKENS",
+            DEFAULT_LLM_MAX_OUTPUT_TOKENS
+            if output_reserve_tokens is None
+            else output_reserve_tokens,
+        )
+        window = (
+            input_budget + reserve
+            if window_tokens is None
+            else self._positive("CONTEXT_WINDOW_TOKENS", window_tokens)
+        )
+        self.check_limits(
+            window_tokens=window,
+            max_tokens=input_budget,
+            output_reserve_tokens=reserve,
+        )
+        self._window_tokens = window
+        self._max_tokens = input_budget
+        self._output_reserve_tokens = reserve
+        self._tool_output_max_chars = self._positive(
+            "TOOL_OUTPUT_MAX_CHARS", tool_output_max_chars
+        )
+
+    @classmethod
+    def check_limits(
+        cls, *, window_tokens: int, max_tokens: int, output_reserve_tokens: int
+    ) -> None:
+        window = cls._positive("CONTEXT_WINDOW_TOKENS", window_tokens)
+        input_budget = cls._positive("CONTEXT_MAX_TOKENS", max_tokens)
+        reserve = cls._positive("LLM_MAX_OUTPUT_TOKENS", output_reserve_tokens)
+        if input_budget + reserve > window:
+            raise ContextBudgetConfigError(
+                "CONTEXT_MAX_TOKENS + LLM_MAX_OUTPUT_TOKENS "
+                f"({input_budget} + {reserve} = {input_budget + reserve}) must not "
+                f"exceed CONTEXT_WINDOW_TOKENS ({window})"
+            )
+
+    @staticmethod
+    def _positive(name: str, value: int) -> int:
+        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            raise ContextBudgetConfigError(
+                f"{name} must be a positive integer, got {value!r}"
+            )
+        return value
 
     @property
     def max_tokens(self) -> int:
+        """Input prompt budget (``CONTEXT_MAX_TOKENS``), excluding the output reservation."""
+        return self._max_tokens
+
+    @property
+    def window_tokens(self) -> int:
+        """Total model context window (``CONTEXT_WINDOW_TOKENS``)."""
+        return self._window_tokens
+
+    @property
+    def output_reserve_tokens(self) -> int:
+        """Output tokens reserved from the window (``LLM_MAX_OUTPUT_TOKENS``)."""
+        return self._output_reserve_tokens
+
+    @property
+    def input_budget_tokens(self) -> int:
+        """Explicit alias for :attr:`max_tokens`."""
         return self._max_tokens
 
     @property
@@ -54,9 +146,47 @@ class ContextBudget:
         if not text:
             return 0
         units = 0.0
-        for char in text:
-            units += 1.0 if self._is_wide_char(ord(char)) else 0.25
+        index = 0
+        length = len(text)
+        while index < length:
+            char = text[index]
+            code = ord(char)
+            if self._is_wide_char(code):
+                units += 1.0
+                index += 1
+            elif code < 0x80 and char.isalpha():
+                end = index + 1
+                while end < length and ord(text[end]) < 0x80 and text[end].isalpha():
+                    end += 1
+                units += math.ceil((end - index) / self._letter_divisor(text[index:end]))
+                index = end
+            elif code < 0x80 and char.isdigit():
+                end = index + 1
+                while end < length and ord(text[end]) < 0x80 and text[end].isdigit():
+                    end += 1
+                units += math.ceil((end - index) / self._DIGIT_DIVISOR)
+                index = end
+            elif code < 0x80 and char.isspace():
+                units += self._WHITESPACE_TOKENS
+                index += 1
+            elif char in self._JSON_STRUCTURAL_SYMBOLS:
+                units += self._JSON_STRUCTURAL_TOKENS
+                index += 1
+            else:
+                units += self._SYMBOL_TOKENS
+                index += 1
         return max(1, math.ceil(units))
+
+    def _letter_divisor(self, run: str) -> float:
+        if not any(char.isupper() for char in run):
+            return self._LOWERCASE_LETTER_DIVISOR
+        upper_after_lower = any(
+            run[position].isupper() and run[position - 1].islower()
+            for position in range(1, len(run))
+        )
+        if upper_after_lower:
+            return self._MIXED_CASE_LETTER_DIVISOR
+        return self._UPPERCASE_LETTER_DIVISOR
 
     def estimate_message(self, message: AnyMessage) -> int:
         tokens = self._MESSAGE_OVERHEAD_TOKENS + self.estimate_text(

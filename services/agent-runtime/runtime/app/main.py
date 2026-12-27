@@ -552,6 +552,8 @@ class RuntimeApplication:
             context_budget = ContextBudget(
                 max_tokens=self._settings.context_max_tokens,
                 tool_output_max_chars=self._settings.tool_output_max_chars,
+                window_tokens=self._settings.context_window_tokens,
+                output_reserve_tokens=self._settings.llm_max_output_tokens,
             )
             execution = ExecutionStack(
                 llm=llm,

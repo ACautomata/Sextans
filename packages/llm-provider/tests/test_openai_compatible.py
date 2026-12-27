@@ -666,3 +666,30 @@ class TestOpenaiCompatible:
         ]
         assert all(call.id for call in calls)
         assert calls[0].id != calls[1].id
+
+    @pytest.mark.parametrize("stream", [False, True], ids=["complete", "stream"])
+    async def test_openai_chat_provider_sends_configured_max_tokens(
+        self, openai_server: ScriptedOpenAIServer, stream: bool
+    ) -> None:
+        endpoint = ModelEndpoint(
+            purpose=ModelPurpose.AGENT_MAIN,
+            base_url=openai_server.base_url,
+            model="Qwen/Qwen2.5-72B-Instruct",
+            max_output_tokens=2048,
+        )
+        provider = OpenAICompatibleChatProvider()
+        try:
+            if stream:
+                chunks = [
+                    chunk
+                    async for chunk in provider.stream(
+                        [ChatMessage(role="user", content="你好")], endpoint
+                    )
+                ]
+                assert chunks
+            else:
+                await provider.complete([ChatMessage(role="user", content="你好")], endpoint)
+        finally:
+            await provider.aclose()
+
+        assert openai_server.requests[-1].body["max_tokens"] == 2048

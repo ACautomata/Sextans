@@ -302,6 +302,45 @@ class TestComposeConfigConsistency:
         ):
             assert phrase in readme, f"deploy/README.md missing: {phrase}"
 
+    def test_context_budget_documentation_matches_compose_and_env_defaults(self) -> None:
+        services = yaml.safe_load(COMPOSE_PATH.read_text(encoding="utf-8"))["services"]
+        env = services["agent-runtime"]["environment"]
+        assert env["CONTEXT_WINDOW_TOKENS"] == "${CONTEXT_WINDOW_TOKENS:-32000}"
+        assert env["LLM_MAX_OUTPUT_TOKENS"] == "${LLM_MAX_OUTPUT_TOKENS:-8000}"
+        assert env["CONTEXT_MAX_TOKENS"] == "${CONTEXT_MAX_TOKENS:-24000}"
+        assert env["TOOL_OUTPUT_MAX_CHARS"] == "${TOOL_OUTPUT_MAX_CHARS:-12000}"
+        for name in ("knowledge", "knowledge-ingest"):
+            assert (
+                services[name]["environment"]["LLM_MAX_OUTPUT_TOKENS"]
+                == "${LLM_MAX_OUTPUT_TOKENS:-8000}"
+            ), name
+
+        example = (ROOT / ".env.example").read_text(encoding="utf-8")
+        for expected in (
+            "CONTEXT_WINDOW_TOKENS=32000",
+            "LLM_MAX_OUTPUT_TOKENS=8000",
+            "CONTEXT_MAX_TOKENS=24000",
+            "TOOL_OUTPUT_MAX_CHARS=12000",
+            "o200k_base",
+            "128k",
+        ):
+            assert expected in example, expected
+
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        for expected in (
+            "CONTEXT_WINDOW_TOKENS",
+            "LLM_MAX_OUTPUT_TOKENS",
+            "CONTEXT_MAX_TOKENS",
+            "CONTEXT_MAX_TOKENS + LLM_MAX_OUTPUT_TOKENS <= CONTEXT_WINDOW_TOKENS",
+            "o200k_base",
+            "128k",
+            "32000 / 8000 / 24000",
+        ):
+            assert expected in readme, expected
+
+        provider_readme = (ROOT / "packages/llm-provider/README.md").read_text(encoding="utf-8")
+        assert "LLM_MAX_OUTPUT_TOKENS" in provider_readme
+        assert "max_tokens" in provider_readme
     def test_every_control_plane_settings_env_var_is_injected_by_compose(self) -> None:
         services = yaml.safe_load(COMPOSE_PATH.read_text(encoding="utf-8"))["services"]
         reconciler = ControlPlaneEnvironmentReconciler(services)

@@ -8,6 +8,7 @@ import httpx
 import pytest
 from langgraph.checkpoint.memory import InMemorySaver
 from runtime.app.config import Settings
+from runtime.app.context import ContextBudget
 from runtime.app.graph import ReActGraph
 from runtime.app.llm import LangChainChatModel
 from runtime.app.main import RuntimeApplication
@@ -191,3 +192,72 @@ class TestLlmProviderRuntime:
         assert "agent_main" in message
         assert "embedding" in message
         assert "http://127.0.0.1:1/v1" in message
+
+
+class TestLlmOutputReservation:
+    async def test_llm_request_matches_context_budget_output_reservation(self) -> None:
+        seen: list[dict[str, Any]] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(json.loads(request.content))
+            lines = [
+                "data: "
+                + json.dumps(
+                    {"choices": [{"index": 0, "delta": {"content": "好"}, "finish_reason": None}]}
+                )
+                + "\n\n",
+                "data: "
+                + json.dumps({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]})
+                + "\n\n",
+                "data: [DONE]\n\n",
+            ]
+            return httpx.Response(
+                200, text="".join(lines), headers={"Content-Type": "text/event-stream"}
+            )
+
+        settings = Settings.from_env(
+            {
+                "INTERNAL_JWT_SECRET": "secret",
+                "LLM_PROVIDER": "openai_compatible",
+                "VLLM_BASE_URL": "http://vllm:8000",
+                "MODEL_NAME": "main-model",
+                "CONTEXT_WINDOW_TOKENS": "32000",
+                "LLM_MAX_OUTPUT_TOKENS": "4096",
+                "CONTEXT_MAX_TOKENS": "27904",
+            }
+        )
+        budget = ContextBudget(
+            max_tokens=settings.context_max_tokens,
+            tool_output_max_chars=settings.tool_output_max_chars,
+            window_tokens=settings.context_window_tokens,
+            output_reserve_tokens=settings.llm_max_output_tokens,
+        )
+        provider = LLMProvider(
+            settings.llm,
+            OpenAICompatibleChatProvider(transport=httpx.MockTransport(handler)),
+            ScriptedEmbeddingProvider(),
+        )
+        try:
+            model = LangChainChatModel(provider.chat_model(ModelPurpose.AGENT_MAIN))
+            graph = ReActGraph(
+                model, checkpointer=InMemorySaver(), context_budget=budget
+            ).compile()
+            writer = FakeEventWriter()
+            request = RuntimeRunRequest(
+                session_id=uuid4(),
+                tenant_id=uuid4(),
+                user_id=uuid4(),
+                stage="molecule",
+                message=RuntimeMessage(
+                    id=uuid4(), seq=1, content=[{"type": "text", "text": "你好"}]
+                ),
+                request_id="req-output-reserve",
+            )
+            await RunOrchestrator(graph, writer).run(request, "run-output-reserve")
+        finally:
+            await provider.aclose()
+
+        assert seen[0]["max_tokens"] == 4096
+        assert budget.output_reserve_tokens == 4096
+        assert budget.max_tokens == 27904
+        assert budget.window_tokens == 32000
