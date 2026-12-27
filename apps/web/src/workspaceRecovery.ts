@@ -1,6 +1,6 @@
 import type { ApiClient, Message, Session, SSEEvent } from "@sextans/api-client";
 import { collectCapabilities } from "./domain";
-import { isNewerCursor, messageText, seedTeamBoardActivities, syncSessionState, type StreamState } from "./stream";
+import { cursorOf, isNewerCursor, messageText, seedTeamBoardActivities, syncSessionState, type StreamState } from "./stream";
 
 // CONNECTING sources keep the browser's retry + Last-Event-ID behavior.
 // Browsers can instead enter CLOSED on an HTTP error, including a 5xx.
@@ -11,13 +11,16 @@ const RETRY_MS = 3_000;
 export function watchSession(
   api: ApiClient,
   session: Session,
-  onEvent: (event: SSEEvent, isCurrent: () => boolean) => void,
+  onEvent: (event: SSEEvent, isCurrent: () => boolean, coveredByHistory: boolean) => void,
   refresh: (isCurrent: () => boolean, connected: boolean) => Promise<Session | null>,
   notice: (message: string | null) => void,
 ) {
   let active: EventSource | null = null;
-  let after = session.last_event_id ??
-    (session.run_state && session.run_state !== "idle" ? "0-0" : null);
+  // "$" would lose the first operation if the source drops before its first frame.
+  let after = session.last_event_id ?? "0-0";
+  // The database cursor only covers main assistant messages. Advancing the
+  // EventSource cursor with it would skip teammate, tool and memory events.
+  let messageThrough = session.last_event_id ?? null;
   let interrupted = false;
   let timer: number | undefined;
   let revision = 0;
@@ -32,8 +35,8 @@ export function watchSession(
     }
     const restored = await refresh(current, connected);
     if (!current()) return;
-    if (restored?.last_event_id && isNewerCursor(restored.last_event_id, after)) {
-      after = restored.last_event_id;
+    if (restored?.last_event_id && isNewerCursor(restored.last_event_id, messageThrough)) {
+      messageThrough = restored.last_event_id;
     }
     if (!connected) return;
     if (restored) {
@@ -47,11 +50,12 @@ export function watchSession(
   function connect() {
     const source = api.openEventStream(session.id, (event) => {
       if (!current() || event.session_id !== session.id) return;
-      if (event.cursor) {
-        if (!isNewerCursor(event.cursor, after)) return;
-        after = event.cursor;
+      const cursor = cursorOf(event);
+      if (cursor) {
+        if (!isNewerCursor(cursor, after)) return;
+        after = cursor;
       }
-      onEvent(event, current);
+      onEvent(event, current, !!cursor && !isNewerCursor(cursor, messageThrough));
     }, after);
     const current = () => source === active;
     active = source;
@@ -123,12 +127,13 @@ function reconcileMessages(current: Message[], persisted: Message[]): Message[] 
   const lastSeq = persisted.at(-1)?.seq ?? 0;
   const events = new Set(persisted.map((item) => item.event_id));
   const local = current.filter((item) => {
+    if (item.event_id && events.has(item.event_id)) return false;
     if (item.id.startsWith("temp-")) {
       return !persisted.some((m) =>
-        m.seq === item.seq && m.role === "user" && messageText(m) === messageText(item),
+        !m.event_id?.startsWith(`user:${item.session_id}:`) && m.seq === item.seq &&
+        m.role === "user" && messageText(m) === messageText(item),
       );
     }
-    if (item.event_id && events.has(item.event_id)) return false;
     return item.id.startsWith("stream-") || item.seq > lastSeq;
   });
   return [...persisted, ...local];
@@ -146,6 +151,18 @@ export function hydrateStream(
   const streamingRun = current.collaboration.streamingRunId;
   const streaming = next.runState === "running" &&
     (!session.active_run_id || !streamingRun || session.active_run_id === streamingRun);
+  const { teammateStreaming, teammateRunIds } = current.collaboration;
+  const runActors = { ...current.collaboration.runActors };
+  const partialReplies: Record<string, string> = {};
+  const activeRuns: Record<string, string> = {};
+  for (const actor of data.teammates ?? []) {
+    if (actor.run_id) runActors[actor.run_id] = { actorKind: "teammate", actorId: actor.actor_id };
+    if (actor.status !== "executing") continue;
+    const previous = teammateRunIds[actor.actor_id];
+    if (actor.run_id) activeRuns[actor.actor_id] = actor.run_id;
+    if (previous && actor.run_id !== previous) continue;
+    if (teammateStreaming[actor.actor_id]) partialReplies[actor.actor_id] = teammateStreaming[actor.actor_id];
+  }
   const snapshot: StreamState = {
     ...next,
     messages,
@@ -157,6 +174,9 @@ export function hydrateStream(
     collaboration: {
       ...current.collaboration,
       streamingRunId: streaming ? current.collaboration.streamingRunId : null,
+      runActors,
+      teammateStreaming: data.teammates ? partialReplies : teammateStreaming,
+      teammateRunIds: data.teammates ? activeRuns : teammateRunIds,
     },
   };
   return data.board ? seedTeamBoardActivities(snapshot, data.board) : snapshot;

@@ -130,6 +130,7 @@ export function Workspace({
   const confirmationReadRef = useRef<{ target?: string; dirty: boolean } | null>(null);
   const reviewModeRevisionRef = useRef<Record<string, number>>({});
   const interruptKeysRef = useRef(new Map<string, { fingerprint: string; key: string }>());
+  const retryDraftRef = useRef<{ sessionId: string; text: string; key: string } | null>(null);
 
   const activeSession = sessions.find((session) => session.id === activeId) ?? null;
   const writeAccess = sessionWriteAccess(activeSession, user);
@@ -242,12 +243,13 @@ export function Workspace({
       sourceRef.current = watchSession(
         api,
         session,
-        (event, isCurrent) => {
+        (event, isCurrent, coveredByHistory) => {
           ++projectionRevision;
           const mainStateChanged = event.data.actor_kind !== "teammate" && [
             "session.status", "run.completed", "operation.waiting", "operation.completed", "error",
           ].includes(event.type);
-          if (mainStateChanged || event.type === "interrupt.requested" || event.type === "interrupt.resolved") {
+          const confirmationChanged = event.type === "interrupt.requested" || event.type === "interrupt.resolved";
+          if (!coveredByHistory && (mainStateChanged || confirmationChanged)) {
             const read = confirmationReadRef.current;
             // A decision on this very gate supersedes the in-flight snapshot.
             // Other actors and run transitions only invalidate its contents.
@@ -257,11 +259,11 @@ export function Workspace({
               ++syncRevisionRef.current;
             }
           }
-          if (event.type === "interrupt.resolved" && typeof event.data.interrupt_id === "string") {
+          if (!coveredByHistory && event.type === "interrupt.resolved" && typeof event.data.interrupt_id === "string") {
             interruptKeysRef.current.delete(confirmationScope(sessionId, event.data.interrupt_id));
           }
           setConnectionNotice(null);
-          setStream((current) => applyStreamEvent(current, event));
+          setStream((current) => applyStreamEvent(current, event, coveredByHistory));
           if (event.type === "team.board.updated") {
             const message = event.data.message as TeamMessage | undefined;
             setTeamBoard((current) => ({
@@ -280,7 +282,7 @@ export function Workspace({
               if (isCurrent() && request === teammateRevision) setTeammates(list);
             }).catch(() => undefined);
           }
-          if (event.type === "session.status") {
+          if (!coveredByHistory && event.type === "session.status") {
             const status = String(event.data.status ?? "");
             if (status === "initializing_failed") {
               setSessions((current) =>
@@ -614,10 +616,14 @@ export function Workspace({
     const seq = selectionSeqRef.current;
     setSending(true);
     setError(null);
-    const tempId = `temp-${Date.now()}`;
-    const idempotencyKey = newIdempotencyKey();
+    // Capacity errors and lost responses can both follow a committed Inbox write.
+    const retry = retryDraftRef.current;
+    const idempotencyKey = retry?.sessionId === activeId && retry.text === text ? retry.key : newIdempotencyKey();
+    retryDraftRef.current = { sessionId: activeId, text, key: idempotencyKey };
+    const tempId = `temp-${idempotencyKey}`;
     const optimistic: Message = {
       id: tempId,
+      event_id: `user:${activeId}:${idempotencyKey}`,
       session_id: activeId,
       seq: (stream.messages[stream.messages.length - 1]?.seq ?? 0) + 1,
       role: "user",
@@ -626,11 +632,14 @@ export function Workspace({
       skill_activations: [],
       created_at: new Date().toISOString(),
     };
-    setStream((current) => ({ ...current, messages: [...current.messages, optimistic] }));
+    setStream((current) => current.messages.some((item) => item.event_id === optimistic.event_id)
+      ? current
+      : { ...current, messages: [...current.messages, optimistic] });
     setInput("");
     try {
       const { message } = await api.sendMessage(activeId, text, idempotencyKey);
       if (seq !== selectionSeqRef.current) return;
+      retryDraftRef.current = null;
       setStream((current) => ({
         ...current,
         messages: [
@@ -844,7 +853,10 @@ export function Workspace({
               />
               <Composer
                 value={input}
-                onChange={setInput}
+                onChange={(value) => {
+                  retryDraftRef.current = null;
+                  setInput(value);
+                }}
                 onSubmit={sendMessage}
                 onStop={stopRun}
                 disabled={composerDisabled}
