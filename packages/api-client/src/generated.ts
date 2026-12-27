@@ -231,6 +231,7 @@ export interface components {
     };
     "ErrorResponse": {
       code: components["schemas"]["CodeEnum"];
+      details?: Record<string, unknown> | null;
       message: string;
       request_id?: string | null;
     };
