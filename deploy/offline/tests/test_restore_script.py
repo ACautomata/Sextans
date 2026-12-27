@@ -86,7 +86,22 @@ class TestRestoreScript:
             "  exit 0\n"
             "fi\n"
             'if [[ "$cmd" == *"pgbackrest"* && "$cmd" == *" restore"* ]]; then\n'
-            '  if [ -f "${STUB_STATE}/fail-restore" ]; then exit 1; fi\n'
+            '  if [ -f "${STUB_STATE}/fail-restore" ]; then\n'
+            '    touch "${STUB_STATE}/restore-failed"\n'
+            '    if [ -n "${STUB_REMOVE_SNAPSHOT:-}" ]; then rm -f "${STUB_REMOVE_SNAPSHOT}"; fi\n'
+            "    exit 1\n"
+            "  fi\n"
+            "  exit 0\n"
+            "fi\n"
+            'if [[ "$cmd" == *"--entrypoint tar postgres -czf -"* ]]; then\n'
+            '  if [ -f "${STUB_STATE}/fail-pgdata-snapshot" ]; then exit 1; fi\n'
+            "  printf 'stub-pgdata-archive\\n'\n"
+            "  exit 0\n"
+            "fi\n"
+            'if [[ "$cmd" == *"--entrypoint tar postgres -tzf -"* ]]; then\n'
+            '  if [ -f "${STUB_STATE}/fail-pgdata-verify" ]; then exit 1; fi\n'
+            '  if [ -f "${STUB_STATE}/fail-rollback-verify" ] \\\n'
+            '    && [ -f "${STUB_STATE}/restore-failed" ]; then exit 1; fi\n'
             "  exit 0\n"
             "fi\n"
             'if [[ "$cmd" == *"config --images"* ]]; then\n'
@@ -202,9 +217,22 @@ class TestRestoreScript:
         assert " stop postgres" in stopped
         assert " stop redis" in stopped
 
-        snapshot_index = self.find_index(calls, "-czf /snapshot/pgdata.tar.gz")
+        snapshot_index = self.find_index(
+            calls, "--entrypoint tar postgres -czf - -C /var/lib/postgresql/data ."
+        )
+        snapshot_call = calls[snapshot_index]
+        assert "--user postgres" in snapshot_call
+        assert " -T " in f" {snapshot_call} "
+        assert ":/snapshot" not in snapshot_call
+        verify_index = self.find_index(calls, "--entrypoint tar postgres -tzf -")
         restore_index = self.find_index(calls, " --type=")
-        assert first_stop < snapshot_index < restore_index
+        assert first_stop < snapshot_index < verify_index < restore_index
+        archives = list((root / "restore-snapshots").glob("*/pgdata.tar.gz"))
+        assert len(archives) == 1
+        assert archives[0].read_text(encoding="utf-8") == "stub-pgdata-archive\n"
+        assert archives[0].stat().st_mode & 0o777 == 0o600
+        assert archives[0].parent.stat().st_mode & 0o777 == 0o700
+        assert not list((root / "restore-snapshots").glob("*/*.partial"))
         restore_call = calls[restore_index]
         assert "--user postgres" in restore_call
         assert "--type=time" in restore_call
@@ -248,10 +276,23 @@ class TestRestoreScript:
         assert result.returncode != 0
         assert "rolling back" in result.stderr
         calls = self.docker_calls(log)
-        snapshot_index = self.find_index(calls, "-czf /snapshot/pgdata.tar.gz")
+        snapshot_index = self.find_index(
+            calls, "--entrypoint tar postgres -czf - -C /var/lib/postgresql/data ."
+        )
         restore_index = self.find_index(calls, " --type=")
-        rollback_pgdata_index = self.find_index(calls, "tar -xzf /snapshot/pgdata.tar.gz")
+        rollback_extract = "tar -xzf - -C /var/lib/postgresql/data"
+        rollback_pgdata_index = self.find_index(calls, rollback_extract)
         assert snapshot_index < restore_index < rollback_pgdata_index
+        verify_indices = [
+            index
+            for index, call in enumerate(calls)
+            if "--entrypoint tar postgres -tzf -" in call
+        ]
+        assert len(verify_indices) >= 2, "snapshot and rollback must verify the archive"
+        rollback_verify_index = verify_indices[-1]
+        assert snapshot_index < verify_indices[0] < restore_index
+        assert restore_index < rollback_verify_index < rollback_pgdata_index
+        assert "find /var/lib/postgresql/data" in calls[rollback_pgdata_index]
         redis_restore_calls = [
             call for call in calls if "tar -xzf /snapshot/redis.tar.gz -C /data" in call
         ]
@@ -278,7 +319,7 @@ class TestRestoreScript:
         assert "did not become ready" in result.stderr
         calls = self.docker_calls(log)
         assert any("pg_isready" in call for call in calls)
-        assert any("tar -xzf /snapshot/pgdata.tar.gz" in call for call in calls)
+        assert any("tar -xzf - -C /var/lib/postgresql/data" in call for call in calls)
         assert any("up -d --no-build" in call for call in calls)
         assert not any("redis-cli FLUSHALL" in call for call in calls)
 
@@ -294,7 +335,7 @@ class TestRestoreScript:
         assert "redis did not become ready" in result.stderr
         calls = self.docker_calls(log)
         assert any("redis-cli ping" in call for call in calls)
-        assert any("tar -xzf /snapshot/pgdata.tar.gz" in call for call in calls)
+        assert any("tar -xzf - -C /var/lib/postgresql/data" in call for call in calls)
         assert not any("redis-cli FLUSHALL" in call for call in calls)
 
     def test_restore_uses_installed_offline_image_version(self, tmp_path) -> None:
@@ -317,7 +358,7 @@ class TestRestoreScript:
         assert "application startup failed after restore" in result.stderr
         calls = self.docker_calls(log)
         startup = self.find_index(calls, " up -d")
-        rollback_pgdata = self.find_index(calls, "tar -xzf /snapshot/pgdata.tar.gz")
+        rollback_pgdata = self.find_index(calls, "tar -xzf - -C /var/lib/postgresql/data")
         assert startup < rollback_pgdata
         assert any(" up -d " in call for call in calls[rollback_pgdata:])
 
@@ -334,3 +375,122 @@ class TestRestoreScript:
         assert "--type=immediate" in restore
         assert "--target-action=promote" in restore
         assert "--type=default" not in restore
+
+    def test_dry_run_prints_pgdata_snapshot_redirect_and_verification_order(
+        self, tmp_path
+    ) -> None:
+        root, log, _state, env = self.make_sandbox(tmp_path)
+        result = self.run_restore(
+            root,
+            env,
+            "--dry-run",
+            "--target-time",
+            "2026-12-19 08:30:00+00",
+        )
+        assert result.returncode == 0, result.stderr
+        assert self.docker_calls(log) == []
+        output = result.stdout
+        assert "install -d -m 0700" in output
+        snapshot = output.index("--entrypoint tar postgres -czf - -C /var/lib/postgresql/data .")
+        assert "pgdata.tar.gz.partial" in output[snapshot:]
+        verify = output.index("--entrypoint tar postgres -tzf - < ")
+        move = output.index("mv ", verify)
+        restore = output.index("--type=time")
+        assert snapshot < verify < move < restore
+        assert "--user postgres" in output[snapshot:verify]
+        assert "pgdata.tar.gz.partial" in output[move:restore]
+
+    def test_snapshot_failure_leaves_no_partial_archive_and_restarts_stack(
+        self, tmp_path
+    ) -> None:
+        root, log, state, env = self.make_sandbox(tmp_path)
+        (state / "fail-pgdata-snapshot").write_text("fail\n", encoding="utf-8")
+        result = self.run_restore(root, env)
+        assert result.returncode != 0
+        assert "pgdata snapshot failed" in result.stderr
+        snapshot_root = root / "restore-snapshots"
+        assert not list(snapshot_root.glob("*/pgdata.tar.gz"))
+        assert not list(snapshot_root.glob("*/*.partial"))
+        calls = self.docker_calls(log)
+        assert any(" up -d --no-build" in call for call in calls)
+        assert not any(" --type=" in call for call in calls)
+
+    def test_snapshot_verification_failure_discards_archive_and_restarts_stack(
+        self, tmp_path
+    ) -> None:
+        root, log, state, env = self.make_sandbox(tmp_path)
+        (state / "fail-pgdata-verify").write_text("fail\n", encoding="utf-8")
+        result = self.run_restore(root, env)
+        assert result.returncode != 0
+        assert "pgdata snapshot" in result.stderr
+        assert "verification failed" in result.stderr
+        snapshot_root = root / "restore-snapshots"
+        assert not list(snapshot_root.glob("*/pgdata.tar.gz"))
+        assert not list(snapshot_root.glob("*/*.partial"))
+        calls = self.docker_calls(log)
+        assert any(" up -d --no-build" in call for call in calls)
+        assert not any(" --type=" in call for call in calls)
+
+    def test_rollback_verifies_corrupt_snapshot_before_deleting_pgdata(
+        self, tmp_path
+    ) -> None:
+        root, log, state, env = self.make_sandbox(tmp_path)
+        (state / "fail-restore").write_text("fail\n", encoding="utf-8")
+        (state / "fail-rollback-verify").write_text("fail\n", encoding="utf-8")
+        result = self.run_restore(root, env)
+        assert result.returncode != 0
+        assert "rolling back" in result.stderr
+        assert "failed readability verification" in result.stderr
+        assert "pgdata" in result.stderr
+        calls = self.docker_calls(log)
+        restore_index = self.find_index(calls, " --type=")
+        assert not any("find /var/lib/postgresql/data" in call for call in calls), (
+            "rollback must not delete pgdata before the archive is verified"
+        )
+        assert not any("tar -xzf - -C /var/lib/postgresql/data" in call for call in calls)
+        assert not any(" up -d" in call for call in calls[restore_index:])
+        diagnostics = list(
+            (root / "restore-snapshots/restore-diagnostics").glob("*/context.txt")
+        )
+        assert diagnostics, "rollback failure must preserve diagnostics"
+
+    def test_rollback_aborts_without_deleting_when_snapshot_is_missing(
+        self, tmp_path
+    ) -> None:
+        root, log, state, env = self.make_sandbox(tmp_path)
+        (state / "fail-restore").write_text("fail\n", encoding="utf-8")
+        snapshot_dir = tmp_path / "explicit-snapshot"
+        archive = snapshot_dir / "pgdata.tar.gz"
+        result = self.run_restore(
+            root,
+            env,
+            extra_env={
+                "SNAPSHOT_DIR": str(snapshot_dir),
+                "STUB_REMOVE_SNAPSHOT": str(archive),
+            },
+        )
+        assert result.returncode != 0
+        assert "missing or unreadable" in result.stderr
+        assert "pgdata" in result.stderr
+        calls = self.docker_calls(log)
+        verify_indices = [
+            index
+            for index, call in enumerate(calls)
+            if "--entrypoint tar postgres -tzf -" in call
+        ]
+        restore_index = self.find_index(calls, " --type=")
+        assert all(index < restore_index for index in verify_indices)
+        assert not any("find /var/lib/postgresql/data" in call for call in calls)
+        assert not any("tar -xzf - -C /var/lib/postgresql/data" in call for call in calls)
+
+    def test_restore_tightens_snapshot_directory_permissions(self, tmp_path) -> None:
+        root, _log, _state, env = self.make_sandbox(tmp_path)
+        snapshot_dir = tmp_path / "shared-snapshot"
+        snapshot_dir.mkdir(mode=0o755)
+        snapshot_dir.chmod(0o755)
+        result = self.run_restore(root, env, extra_env={"SNAPSHOT_DIR": str(snapshot_dir)})
+        assert result.returncode == 0, result.stderr
+        assert snapshot_dir.stat().st_mode & 0o777 == 0o700
+        archive = snapshot_dir / "pgdata.tar.gz"
+        assert archive.exists()
+        assert archive.stat().st_mode & 0o777 == 0o600
