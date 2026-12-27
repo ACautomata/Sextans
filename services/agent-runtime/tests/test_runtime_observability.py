@@ -64,12 +64,20 @@ class FakeChatProvider:
         self.usage = TokenUsage(prompt_tokens=11, completion_tokens=7)
 
     async def stream(
-        self, messages: Sequence[ChatMessage], endpoint: ModelEndpoint
+        self,
+        messages: Sequence[ChatMessage],
+        endpoint: ModelEndpoint,
+        tools=(),
+        tool_choice=None,
     ) -> AsyncIterator[ChatChunk]:
         yield ChatChunk(delta="hi", finish_reason="stop", usage=self.usage)
 
     async def complete(
-        self, messages: Sequence[ChatMessage], endpoint: ModelEndpoint
+        self,
+        messages: Sequence[ChatMessage],
+        endpoint: ModelEndpoint,
+        tools=(),
+        tool_choice=None,
     ) -> ChatResponse:
         return ChatResponse(content="hi", model=endpoint.model, usage=self.usage)
 

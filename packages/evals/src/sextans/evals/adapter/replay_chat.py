@@ -9,7 +9,14 @@ from typing import Any
 
 from sextans.evals.adapter.dataset_files import JsonlDatasetStore
 from sextans.evals.application.dataset.model import EvalCase, ReviewSample
-from sextans.llm.provider import ChatChunk, ChatMessage, ChatResponse, ModelEndpoint
+from sextans.llm.provider import (
+    ChatChunk,
+    ChatMessage,
+    ChatResponse,
+    ModelEndpoint,
+    ToolChoice,
+    ToolSpec,
+)
 
 REVIEW_MARKER = "REVIEW_CLASSIFIER_V1"
 HANDOFF_MARKER = "交接文档草稿"
@@ -65,13 +72,21 @@ class ReplayChatProvider:
         return cls(cases, review.samples)
 
     async def stream(
-        self, messages: Sequence[ChatMessage], endpoint: ModelEndpoint
+        self,
+        messages: Sequence[ChatMessage],
+        endpoint: ModelEndpoint,
+        tools: Sequence[ToolSpec] = (),
+        tool_choice: ToolChoice | None = None,
     ) -> AsyncIterator[ChatChunk]:
-        response = await self.complete(messages, endpoint)
+        response = await self.complete(messages, endpoint, tools=tools, tool_choice=tool_choice)
         yield ChatChunk(delta=response.content, finish_reason="stop")
 
     async def complete(
-        self, messages: Sequence[ChatMessage], endpoint: ModelEndpoint
+        self,
+        messages: Sequence[ChatMessage],
+        endpoint: ModelEndpoint,
+        tools: Sequence[ToolSpec] = (),
+        tool_choice: ToolChoice | None = None,
     ) -> ChatResponse:
         system = "\n".join(item.content for item in messages if item.role == "system")
         if REVIEW_MARKER in system:
