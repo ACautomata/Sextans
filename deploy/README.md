@@ -59,6 +59,7 @@ CSRF_TRUSTED_ORIGINS=https://sextans.example.com
 
 - nginx 以 `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;` 追加自己看到的对端地址（`X-Real-IP` 为 `$remote_addr`），不再把客户端自带的 `X-Forwarded-For` 当作可信来源。
 - compose 在固定子网的 `edge` 网络上为 nginx 指定静态地址 `WEB_EDGE_IP`（默认 `172.28.0.2`），控制面的默认信任值由它推导为 `/32`，避免 Docker 动态分配地址变化导致信任失效或被迫放宽整段网段。非 compose（独立进程）部署时控制面的 `TRUSTED_PROXY_CIDRS` 默认为空，即只使用 `REMOTE_ADDR`、不信任任何转发头；请显式填写实际 nginx 地址的 `/32` 或最小 CIDR。
+- 升级与回滚时的网络拓扑重建：本版本把固定子网从 `default` 网络移到 `edge` 并为 `web` 指定静态地址 `WEB_EDGE_IP`。`upgrade.sh` 与 `rollback.sh` 会比较已安装与目标 `docker-compose.yml` 的网络拓扑（网络、IPAM 子网、服务网络归属与静态 `ipv4_address`）；检测到变化时，在同步部署定义后按旧定义执行 `docker compose down --remove-orphans`（保留命名数据卷，会有短暂停服），再按新拓扑重建网络、启动基础设施并继续迁移或重启，详见「升级与回滚」。
 - 控制面只信任 `TRUSTED_PROXY_CIDRS` 中的代理：`REMOTE_ADDR` 不在其中时直接返回 `REMOTE_ADDR` 并忽略所有转发头（直接访问 `control-plane` 的 `127.0.0.1:8000` 或业务容器直连都走这条路径）。
 - `REMOTE_ADDR` 是可信代理时，控制面从右向左逐跳验证 `X-Forwarded-For`：只有仍在名单中的代理才继续向左，第一个不可信地址即客户端；左侧客户端伪造的跳不会被采纳；遇到无法解析的跳时失败闭合，停在最后一个可信代理。`X-Forwarded-For` 为空时才回退到 `X-Real-IP`。
 - 登录限流键与审计 IP 复用同一次解析结果（登录同时按客户端 IP 与用户名限流）。
@@ -309,22 +310,24 @@ sudo ./deploy/backup/restore.sh --target-time "2026-12-19 08:30:00+00"
 
 `upgrade.sh` 步骤：
 
-1. 校验目标版本大于当前 `VERSION` 且包内 `CHANGELOG.md` 有对应条目，校验离线包 manifest；任一步失败都不会改动安装目录、`.env` 或运行中的服务。
+1. 校验目标版本大于当前 `VERSION` 且包内 `CHANGELOG.md` 有对应条目，校验离线包 manifest。manifest 校验通过后，若安装目录存在 `.env` 且目标包含 `docker-compose.yml`，先运行 `deploy/upgrade/network_topology.py compare` 比较安装目录与目标 compose 的网络拓扑：用安装目录 `.env` 与当前 shell 环境解析 `COMPOSE_SUBNET` / `WEB_EDGE_IP`，只投影顶层网络（`internal` 与 IPAM `subnet`）和每个服务的网络归属与静态 `ipv4_address`（没有 `networks` 的服务按 compose 语义归入 `default`）。读取或解析失败（退出码 2）会直接失败闭合中止；检测到拓扑变化时、仍在备份与加载镜像之前，再用 `subnet_preflight.py --ignore-project-networks` 只读校验目标 `COMPOSE_SUBNET`/`WEB_EDGE_IP`（忽略本项目将被重建的网络，其他网络、address pool 与宿主机路由仍按安装预检规则检查）。任一步失败都不会改动安装目录、`.env` 或运行中的服务。
 2. 全量备份（`deploy/backup/backup.sh --type full`）。
 3. `docker load -i images.tar` 加载新镜像。
 4. 在迁移与重启前，把已校验包中的部署定义同步到安装目录：`docker-compose.yml`、`deploy/`（nginx、initdb、pgBackRest 配置、entrypoint 等 bind mount 文件）、`VERSION`、`CHANGELOG.md`、`README.md`、`.env.example`。同步先写入安装目录内的临时目录并逐个校验 SHA256，再原子替换；旧部署定义保存在 `<install-dir>/.sextans-previous-deploy/`。`.env` 不会被包覆盖，生产值保持不变，只按现有规则更新 `SEXTANS_VERSION`；安装目录缺少 `.env` 时拒绝继续，避免回退到开发默认值。
-5. 之后所有步骤（initdb SQL、数据库迁移、健康检查、operations preflight、冒烟）都使用同步后的 compose 与部署文件：控制面 `python manage.py migrate`（default + session），随后各 MCP 服务 `alembic upgrade head`（compound-library、molecule-properties、knowledge、formulation-rules、experiment-templates、memory）。
-6. 按依赖顺序滚动重启应用服务（MCP → agent-runtime → control-plane → worker → web；基础设施保持运行）。
-7. 等待全部服务健康（`deploy/offline/healthcheck.py`）。
-8. 冒烟验证（`deploy/upgrade/smoke.sh`：web `/healthz` `/readyz` `/`、控制面 `/metrics`）。
+5. 若上一步前检测到 compose 网络拓扑变化：用同步保存的旧定义 `<install-dir>/.sextans-previous-deploy/docker-compose.yml` 执行 `docker compose -p "$COMPOSE_PROJECT_NAME" -f ... down --remove-orphans`（不带 `-v`，命名数据卷保留；现有容器会停止，带来一次短暂停服），随后用新 compose 执行 `up -d --no-build --pull never --no-deps postgres redis minio-permissions minio web`，让 `web` 与基础设施同批启动以在动态地址分配前预留其静态 `WEB_EDGE_IP`（`--no-deps` 下须显式列出 `minio-permissions`；`minio-init` 不放入该批，避免在 `minio` 健康前启动），再运行 `deploy/offline/healthcheck.py --services postgres,redis,minio` 等待基础设施健康，之后单独执行 `up -d --no-build --pull never --no-deps minio-init`。拓扑无变化时跳过本步，原有流程完全不变。
+6. 之后所有步骤（initdb SQL、数据库迁移、健康检查、operations preflight、冒烟）都使用同步后的 compose 与部署文件：控制面 `python manage.py migrate`（default + session），随后各 MCP 服务 `alembic upgrade head`（compound-library、molecule-properties、knowledge、formulation-rules、experiment-templates、memory）。
+7. 按依赖顺序滚动重启应用服务（MCP → agent-runtime → control-plane → worker → web；基础设施保持运行）。若拓扑变化，滚动重启结束后再执行 `up -d --no-build --pull never --no-deps --force-recreate web`：`web` 在上一步的基础设施批次中早于 `control-plane` 启动，nginx 在启动时解析 `control-plane` 上游；重建后才会在控制面恢复后重新解析并正常代理 `/healthz`、`/readyz` 与 `/api/`。
+8. 等待全部服务健康（`deploy/offline/healthcheck.py`）。
+9. 冒烟验证（`deploy/upgrade/smoke.sh`：web `/healthz` `/readyz` `/`、控制面 `/metrics`）。
 
 失败与恢复：
 
 - manifest/校验失败、`.env` 缺失或复制/替换失败时脚本以非零退出并打印 `package verification failed` 或 `deploy sync failed`，已安装的部署定义、`.env` 与运行中服务保持原样（同步失败会回滚已移动的文件，不留下半套配置）。
 - 同步成功后若迁移、服务启动、健康检查或冒烟失败，脚本明确报告 deployment definitions 已被替换为目标版本；安装目录保持目标版本的全套定义（不会静默混用新旧 compose），并给出恢复路径：重跑 `upgrade.sh`、用上一版离线包运行 `rollback.sh`，或需要回退数据时使用 `deploy/backup/restore.sh --target-time <ISO8601>`。旧部署定义仍保存在 `<install-dir>/.sextans-previous-deploy/`。
+- 若拓扑变化并已执行 `down --remove-orphans`，同一恢复提示会说明现有容器已被停止且命名数据卷保留（没有 `-v`）；重跑 `upgrade.sh` 或回滚都会重新创建网络并启动服务，已写入的数据仍在命名卷中。
 - 升级完成后 `SEXTANS_VERSION=<新版本>` 已自动写入 `<install-dir>/.env`，无需手工修改；后续 `docker compose` 命令在安装目录执行并显式设置 `COMPOSE_PROJECT_NAME`。
 
-`rollback.sh --package <上一版离线包>` 先校验包 manifest，加载上一版镜像，并在重启前把该包的 `docker-compose.yml`、`deploy/` 与版本元数据同步回安装目录，同时把 `.env` 中的 `SEXTANS_VERSION` 改回上一版：镜像与部署配置始终属于同一匹配版本，不会把新版本 compose、nginx/initdb/pgBackRest 配置留给旧镜像。脚本按逆序重启应用服务、做健康检查与冒烟验证，不执行 down migration，也不修改数据卷。回滚中途失败时同样给出恢复路径，并把回滚前（较新版本）的定义保存在 `<install-dir>/.sextans-previous-deploy/`。若新版本迁移不兼容、数据需要回退，使用 `deploy/backup/restore.sh --target-time ...` 做 PITR。首版不做蓝绿/灰度。
+`rollback.sh --package <上一版离线包>` 先校验包 manifest；与升级相同，若安装目录存在 `.env` 且回滚包包含 `docker-compose.yml`，会先比较已安装与回滚包的网络拓扑（读取/解析失败直接中止），拓扑变化时用 `subnet_preflight.py --ignore-project-networks` 做只读子网预检。回滚包是尚未包含这些脚本的旧版本时，`network_topology.py` 与 `subnet_preflight.py` 从安装目录（升级后同步的新版本部署树）解析。随后加载上一版镜像，并在重启前把该包的 `docker-compose.yml`、`deploy/` 与版本元数据同步回安装目录，同时把 `.env` 中的 `SEXTANS_VERSION` 改回上一版：镜像与部署配置始终属于同一匹配版本，不会把新版本 compose、nginx/initdb/pgBackRest 配置留给旧镜像。若检测到拓扑变化，同步成功后按旧定义执行 `down --remove-orphans`（不带 `-v`，命名数据卷保留），再用回滚包 compose 执行 `up -d --no-build --pull never --no-deps postgres redis minio-permissions minio web`（同样让 `web` 同批启动以预留静态 `WEB_EDGE_IP`，`minio-init` 在基础设施健康后单独启动）并等待基础设施健康；随后按逆序重启应用服务，并在拓扑变化时于重启结束后执行 `--force-recreate web`（让 nginx 重新解析控制面上游），再做健康检查与冒烟验证，不执行 down migration，也不修改数据卷。回滚中途失败时同样给出恢复路径（拓扑重建后还会说明容器已被停止、数据卷保留），并把回滚前（较新版本）的定义保存在 `<install-dir>/.sextans-previous-deploy/`。若新版本迁移不兼容、数据需要回退，使用 `deploy/backup/restore.sh --target-time ...` 做 PITR。首版不做蓝绿/灰度。
 
 从尚未包含部署定义同步的旧版本升级时（安装目录中的旧 `upgrade.sh` 不会读取新包 compose），先校验新包并把新包中的升级脚本一次性更新到安装目录，再按上面的方式执行升级；此后升级与回滚自动同步，无需重复：
 
@@ -337,6 +340,8 @@ for script in upgrade.sh rollback.sh; do
 done
 install -m 644 "${PKG_DIR}/deploy/upgrade/deployment_sync.py" \
   "<install-dir>/deploy/upgrade/deployment_sync.py"
+install -m 644 "${PKG_DIR}/deploy/upgrade/network_topology.py" \
+  "<install-dir>/deploy/upgrade/network_topology.py"
 cd "<install-dir>" && ./deploy/upgrade/upgrade.sh --package /path/to/sextans-offline-<version>.tar.gz
 ```
 

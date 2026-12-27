@@ -6,97 +6,59 @@
 
 ## 最近一次记录
 
-- 日期：2026-12-27（UTC 13:18–13:23）
-- 环境：本地 Docker 29.5.2（Docker Compose v2），隔离 Compose 项目 `sextans89drill2712`（独立容器、网络、卷、子网 `10.231.89.0/24` 与 11 个 loopback 端口），不触碰共享 `sextans` 项目。
-- 版本：从 `0.2.0` 升级到 `0.3.0`，再回滚到 `0.2.0`。
-- 结论：**通过**。升级后新 compose 环境变量与 bind mount 文件均生效，`.env` 仅 `SEXTANS_VERSION` 变化；回滚后镜像、compose 与 bind mount 文件恢复为 `0.2.0` 匹配版本，升级后新增数据仍在。
+- 日期：2026-12-28（UTC 2026-12-27 16:14–17:05）
+- 环境：Docker 29.5.2 / Docker Compose v5.5.1；隔离 Compose 项目 `sextans81drilltopo`（独立容器、网络、卷、子网 `10.231.90.0/24`、loopback 端口 63330–63339），不触碰共享 `sextans` 项目。
+- 版本：`0.3.1`（旧拓扑：`default` 带固定 IPAM 子网、`edge` 动态、`web` 动态地址、控制面默认信任整段 `COMPOSE_SUBNET`）→ 升级到 `0.3.2`（新拓扑：`edge` 带固定 IPAM 子网、`web` 静态 `WEB_EDGE_IP`、控制面默认 `TRUSTED_PROXY_CIDRS=<WEB_EDGE_IP>/32`）→ 回滚到 `0.3.1`。
+- 结论：**通过**。拓扑检测、子网预检、按旧定义 `down --remove-orphans` 重建网络（保留命名卷）、升级与回滚后的镜像/拓扑恢复、`.env` 仅 `SEXTANS_VERSION` 变化且回滚后字节级恢复、升级后标记数据在回滚后保留，以及健康检查与冒烟均通过。
+- 证据目录：`/tmp/sextans-issue-81/drill-topology-evidence/`（临时证据，未入库）：`initial.env`（0600）、`install-0.3.1.log`、`baseline-0.3.1.txt`、`baseline-0.3.1.env`、`bootstrap.txt`、`upgrade.log`、`after-upgrade-0.3.2.txt`、`env-diff-after-upgrade.txt`、`marker-after-upgrade.txt`、`rollback.log`、`after-rollback-0.3.1.txt`、`marker-after-rollback.txt`、`upgrade-web-edge-ip-10.231.90.2-collision.log`。
 
 ### 演练包构造（如实说明）
 
-为隔离“部署定义同步”这一待验证行为，两个离线包使用同一批由本分支构建的应用镜像（构建后分别打 `:0.3.0` 与 `:0.2.0` 标签），差异仅在部署定义：
+- `0.3.1` 包：由 `git archive origin/develop`（提交 `71b8114`，`VERSION=0.3.1`）按旧 `build_package.sh` 打包，镜像取自本机已有 `sextans-*:0.3.1`。
+- `0.3.2` 包：`docker-compose.yml`、`deploy/`、`README.md`、`.env.example`、`VERSION` 与 `CHANGELOG.md` 取自本分支工作树；包副本中的 `## [Unreleased]` 标题改为 `## [0.3.2] - 2026-12-27`（仅用于通过 `check-changelog`，工作树 `CHANGELOG.md` 未改）。为保证不重建镜像，把已有 `sextans-*:0.3.1` 临时打标签为 `:0.3.2` 并写入 `images.tar`；演练结束后删除这些临时标签与镜像，已有 `:0.2.0`/`:0.3.0`/`:0.3.1` 与第三方镜像未删除。manifest 校验通过（`verified 73 files for sextans-offline 0.3.2`）。
+- 因应用镜像内容与 0.3.1 相同，数据库迁移与 alembic 均为 no-op；本演练验证的是拓扑检测、预检、网络重建、卷与数据保留、`.env` 保护、镜像切换、健康检查与冒烟，不验证镜像内应用代码差异。
 
-- `0.2.0` 包：由上一版安装脚本（不含部署定义同步）构建；`docker-compose.yml` 的 `control-plane.environment` 不含 `TRUSTED_PROXY_CIDRS`；`deploy/operations/preflight.py`（bind mount 到 operations 服务）带旧版本内容标记。
-- `0.3.0` 包：由本分支 `build_package.sh` 构建；compose 含 `TRUSTED_PROXY_CIDRS: ${TRUSTED_PROXY_CIDRS:-${COMPOSE_SUBNET:-172.28.0.0/24}}`；`deploy/operations/preflight.py` 为当前版本内容。
+### 环境与基线
 
-由于应用镜像内容相同，升级中的数据库迁移与 alembic 均为 no-op；本演练验证的是 compose、`.env`、bind mount 文件、备份、健康检查、冒烟与回滚边界，不验证镜像内应用代码差异。
+- 安装目录 `.env` 由 0.3.1 包 `.env.example` 加 `initial.env` 覆盖项生成（权限 0600）：`COMPOSE_PROJECT_NAME=sextans81drilltopo`、`COMPOSE_SUBNET=10.231.90.0/24`、`WEB_EDGE_IP=10.231.90.250`、未设置 `TRUSTED_PROXY_CIDRS`、`DJANGO_DEBUG=false`、`ALLOW_DEV_DEFAULTS=false`、`SEED_DEMO=false`、真实密钥与 loopback 端口 63330–63339。
+- 0.3.1 安装后基线（`baseline-0.3.1.txt`）：
+  - `VERSION=0.3.1`；旧 compose SHA256 `c0b5e26df2094410c75b28b7c71a00c432737b2528db6acec4e5439884b74ff5`（`default` 带固定 IPAM、`internal`、`edge` 无 IPAM；`web` 为 `networks: [edge]`）。
+  - 实际网络只有 `<project>_edge`（动态 `172.19.0.0/16`）与 `<project>_internal`（`172.18.0.0/16`）；旧 compose 声明的 `default` 未被实际创建。
+  - `web` 镜像 `sextans-web:0.3.1`，动态地址 `172.19.0.15`，`IPAMConfig` 为空；`control-plane` 环境 `TRUSTED_PROXY_CIDRS=10.231.90.0/24`（旧 compose 默认整段 `COMPOSE_SUBNET`）。
+  - `install/.env` SHA256 `ee0f00c2d8d959b7b34450919f0e384af1637eb886976910fb60b53e6995356c`（保存为 `baseline-0.3.1.env`）；`web /healthz`、`control-plane /readyz` 均为 200。
+
+### 关键发现与本分支修正（如实说明）
+
+1. 使用建议的 `WEB_EDGE_IP=10.231.90.2` 首次升级时，`web` 启动报 `Address already in use`：`edge` 网络重建后，Docker 动态分配把最低空闲地址 `.2` 先分给了 `redis`，之后请求静态 `.2` 的 `web` 无法挂载（证据 `upgrade-web-edge-ip-10.231.90.2-collision.log`）。隔离最小实验确认这是新拓扑默认值 `WEB_EDGE_IP=.2` 与 Docker 动态地址分配顺序的冲突，也会影响全新安装与默认 `.2` 配置；本分支未修改上游 compose 拓扑与默认值，演练改用同一子网内的合法高位地址 `WEB_EDGE_IP=10.231.90.250`（避开动态分配起点，仍验证默认推导 `TRUSTED_PROXY_CIDRS=<WEB_EDGE_IP>/32`）。建议后续单独修复默认静态地址或为 `edge` 网络限定动态 `ip_range`。
+2. 修正拓扑重建顺序（`upgrade.sh` / `rollback.sh`）：用 `--no-deps` 同批启动 `postgres redis minio-permissions minio web`，确保 `web` 在动态地址分配前预留静态地址；基础设施健康后单独启动 `minio-init`；拓扑变化时在滚动重启结束后执行 `--force-recreate web`，因为 `web` 提前启动时 nginx 已解析 `control-plane` 上游（首次演练中 `/healthz`、`/readyz` 返回 502，重建后恢复 200 且冒烟通过）。脚本测试已覆盖这些顺序。
 
 ### 执行步骤与结果
 
-1. **安装 0.2.0 生产式配置**
+1. **旧版本引导**：0.3.1 安装目录的旧 `upgrade.sh`/`rollback.sh` 不含 `deployment_sync`/`network_topology`，且安装目录无 `subnet_preflight.py`（`bootstrap.txt`）；按手册先把新包的 `upgrade.sh`、`rollback.sh`、`deployment_sync.py`、`network_topology.py` 更新到安装目录（哈希与 0.3.2 包一致）。
 
-   安装前在安装目录准备好 `.env`（`DJANGO_DEBUG=false`、`ALLOW_DEV_DEFAULTS=false`、真实 `DJANGO_SECRET_KEY` / `INTERNAL_JWT_SECRET`、已替换的 PostgreSQL 与 MinIO 凭据、`SEED_DEMO=false`，并设置隔离端口、`COMPOSE_SUBNET`、`TRUSTED_PROXY_CIDRS=10.231.89.0/24`，文件权限 `0600`），再执行：
+2. **真实升级**（`upgrade.log`）：退出码 0。输出 `compose network topology changed: network 'default' removed; network 'edge' ipam subnet added: 10.231.90.0/24; service 'web' ipv4_address on network 'edge' changed from none to 10.231.90.250`；预检通过（`COMPOSE_SUBNET=10.231.90.0/24 WEB_EDGE_IP=10.231.90.250 is available for the compose edge network`）；加载镜像后按旧定义 `down --remove-orphans`（无 `-v`）停止并移除旧容器与旧网络，按新定义创建 `edge=10.231.90.0/24` 与 `internal` 并同批启动基础设施与 `web`；`minio-init` 在基础设施健康后单独启动；迁移 no-op；滚动重启结束后 `--force-recreate web`；最终 `all services healthy`、operations preflight `ok`、`smoke verification passed`、`upgraded 0.3.1 -> 0.3.2`。
 
-   ```bash
-   COMPOSE_PROJECT_NAME=sextans89drill2712 ./deploy/offline/install.sh \
-     --package sextans-offline-0.2.0.tar.gz --install-dir <install> --timeout 600
-   ```
+3. **升级后验证**（`after-upgrade-0.3.2.txt`、`env-diff-after-upgrade.txt`）：
+   - `VERSION=0.3.2`；`install/docker-compose.yml` SHA256 `08f2164200603e1876efb7450558ff9dc6267a2ad3edfdd953b07187acc67e67` 与 0.3.2 包一致；`.sextans-previous-deploy` 保存 0.3.1 compose（`c0b5e26d…b74ff5`）。
+   - 网络：`<project>_edge` 子网 `10.231.90.0/24`，`<project>_internal` 存在，`<project>_default` 不存在。
+   - `web` 镜像 `sextans-web:0.3.2`，edge 地址与 `IPAMConfig.IPv4Address` 均为 `10.231.90.250`；`control-plane` 环境 `TRUSTED_PROXY_CIDRS=10.231.90.250/32`（`.env` 未设置该键，证明默认推导生效）。
+   - 运行中的 `sextans-*` 镜像均为 `:0.3.2`；命名卷 `pgdata`/`redisdata`/`miniodata`/`pgbackrest-repo` 全部保留。
+   - `.env` 与基线相比仅 `SEXTANS_VERSION: 0.3.1 -> 0.3.2` 一行变化。
+   - 在 `sextans` 数据库创建 `drill_topology_marker` 并插入 `1 | issue-81-topology-upgrade-2026-12-28`（`marker-after-upgrade.txt`）。
+   - `web /healthz`、`/readyz`、`/` 均 200，控制面 `/metrics` 可读取 `sextans_build_info`。
 
-   结果：退出码 0，全部服务 healthy，operations preflight 返回 `{"status": "ok", ...}`。
+4. **真实回滚**（`rollback.log`）：退出码 0。输出 `compose network topology changed: network 'default' added; network 'edge' ipam subnet removed: 10.231.90.0/24; service 'web' ipv4_address on network 'edge' changed from 10.231.90.250 to none`；预检通过；加载 0.3.1 镜像并按 0.3.2 旧定义 `down --remove-orphans`；按 0.3.1 compose 同批启动基础设施与 `web`，基础设施健康后启动 `minio-init`，逆序重启后 `--force-recreate web`；`all services healthy`、`smoke verification passed`、`rolled back 0.3.2 -> 0.3.1`。
 
-2. **升级前基线**（`evidence/baseline-0.2.0.txt`）
+5. **回滚后验证**（`after-rollback-0.3.1.txt`、`marker-after-rollback.txt`）：
+   - `VERSION=0.3.1`；`install/docker-compose.yml` SHA256 回到 `c0b5e26df2094410c75b28b7c71a00c432737b2528db6acec4e5439884b74ff5`（与基线一致）；`.sextans-previous-deploy` 保存 0.3.2 compose（`08f21642…7e67`）。
+   - 网络恢复为旧拓扑实际形态：`<project>_edge` 动态子网 `172.18.0.0/16`，`<project>_internal` `172.19.0.0/16`，`<project>_default` 不存在；`web` 无静态 `IPAMConfig`，动态地址 `172.18.0.4`。
+   - `control-plane` 与全部运行中 `sextans-*` 镜像回到 `:0.3.1`；`control-plane` 环境 `TRUSTED_PROXY_CIDRS=10.231.90.0/24`（旧默认）。
+   - `install/.env` SHA256 与基线完全一致（`ee0f00c2d8d959b7b34450919f0e384af1637eb886976910fb60b53e6995356c`，字节级相同）。
+   - `drill_topology_marker` 中 `1 | issue-81-topology-upgrade-2026-12-28` 仍在；`web /healthz`、`/readyz`、`/` 均 200。
 
-   - `VERSION=0.2.0`
-   - `install/docker-compose.yml` 中 `TRUSTED_PROXY_CIDRS` 行数为 0
-   - control-plane 容器镜像 `sextans-control-plane:0.2.0`，容器环境变量 `TRUSTED_PROXY_CIDRS` 为 `ABSENT`
-   - operations-exporter 容器内 `/workspace/preflight.py` SHA256 与宿主机 `install/deploy/operations/preflight.py` 均为
-     `88fea7402a62d4d1ae474bc5abb7d6e8097f0c19f8471dfebafb72f79d9fa448`
-   - `install/.env` SHA256：`b0699fd4f946f6da6cd37c4038d7268b8a5c56fdba060d23e9b7c98bc9280bf9`
-
-3. **校验新包并一次性更新旧安装目录中的升级脚本**
-
-   `0.2.0` 安装目录中的旧 `upgrade.sh` 不含部署定义同步（`grep -c deployment_sync == 0`）。按 `deploy/README.md`「升级与回滚」的旧版本引导步骤，先校验新包 manifest（`verified 64 files for sextans-offline 0.3.0`），再把新包的 `deploy/upgrade/upgrade.sh`、`rollback.sh`、`deployment_sync.py` 复制到安装目录。
-
-4. **执行真实升级**
-
-   ```bash
-   COMPOSE_PROJECT_NAME=sextans89drill2712 \
-   BASE_URL=http://127.0.0.1:${WEB_HOST_PORT} API_URL=http://127.0.0.1:${CONTROL_PLANE_HOST_PORT} \
-     ./deploy/upgrade/upgrade.sh --package sextans-offline-0.3.0.tar.gz --timeout 600
-   ```
-
-   结果（`evidence/upgrade.log`）：退出码 0；实际执行全量备份 `sealed backup complete (full): <install>/backups/20261227T131850Z-full`；`docker load` 载入 0.3.0 镜像；`synced deployment definitions 0.3.0 into <install> (previous 0.2.0 saved in <install>/.sextans-previous-deploy)`；迁移步骤均使用同步后的 compose；滚动重启后 `all services healthy`、operations preflight `ok`、`smoke verification passed`。
-
-5. **升级后验证**（`evidence/after-upgrade-0.3.0.txt`）
-
-   - `VERSION=0.3.0`；`install/docker-compose.yml` 含 `TRUSTED_PROXY_CIDRS`，SHA256 `c0b5e26df2094410c75b28b7c71a00c432737b2528db6acec4e5439884b74ff5` 与新包完全一致
-   - 宿主机 `install/deploy/operations/preflight.py` 与容器内 `/workspace/preflight.py` 的 SHA256 均为
-     `2d6df63c66c49d607a888a7e0cb4ec1a53d919185afbd7c3df540b4286190e9b`（与新包一致，证明 bind mount 文件随同步与容器重建生效）
-   - control-plane 容器镜像 `sextans-control-plane:0.3.0`，容器环境变量 `TRUSTED_PROXY_CIDRS=10.231.89.0/24`（来自生产 `.env`，证明新 compose 变量透传生效）
-   - `diff initial.env install/.env` 仅有 `SEXTANS_VERSION: 0.2.0 -> 0.3.0` 一行变化，其余生产配置字节级不变
-   - `.sextans-previous-deploy` 保存了 `0.2.0` 的 compose（不含 `TRUSTED_PROXY_CIDRS`）与旧 `preflight.py`
-   - `web /healthz` 返回 200
-
-6. **写入升级后新数据**
-
-   在升级后的 PostgreSQL 中创建 `drill_upgrade_marker` 并插入一行：
-   `1 | written after upgrading to 0.3.0`（`evidence/new-data-after-upgrade.txt`）。
-
-7. **执行真实回滚**
-
-   ```bash
-   ./deploy/upgrade/rollback.sh --package sextans-offline-0.2.0.tar.gz --timeout 600
-   ```
-
-   结果（`evidence/rollback.log`）：退出码 0；manifest 校验通过；`docker load` 载入 0.2.0 镜像；同步 `0.2.0` 部署定义并更新 `.env` 的 `SEXTANS_VERSION=0.2.0`；逆序重启后 `all services healthy`、`smoke verification passed`，输出 `rolled back 0.3.0 -> 0.2.0`。
-
-8. **回滚后验证**（`evidence/after-rollback-0.2.0.txt`）
-
-   - `VERSION=0.2.0`；`install/docker-compose.yml` 不含 `TRUSTED_PROXY_CIDRS`，SHA256 `00f3e138b5e53981de22673f6cdb85ee45fa40129ac880445dee3755235b7725` 与 `0.2.0` 包一致
-   - 宿主机与容器内 `/workspace/preflight.py` SHA256 均回到 `88fea7402a62d4d1ae474bc5abb7d6e8097f0c19f8471dfebafb72f79d9fa448`
-   - control-plane 与 operations-exporter 镜像均为 `:0.2.0`；control-plane 容器环境变量 `TRUSTED_PROXY_CIDRS` 再次为 `ABSENT`（新部署配置未留给旧镜像）
-   - `install/.env` 与演练前 `initial.env` 字节级一致（`cmp` 通过）
-   - `.sextans-previous-deploy` 保存了回滚前的 `0.3.0` 定义（compose 含 `TRUSTED_PROXY_CIDRS`）
-   - `drill_upgrade_marker` 中 `1 | written after upgrading to 0.3.0` 仍存在；`web /healthz` 与 `control-plane /readyz` 均返回 200
-
-9. **清理**
-
-   ```bash
-   docker compose -p sextans89drill2712 -f <install>/docker-compose.yml down -v --remove-orphans
-   ```
-
-   仅删除本次隔离项目的容器、网络与卷；证据日志保存在演练工作目录（未入库）。
+6. **清理**：执行 `docker compose -p sextans81drilltopo -f <install>/docker-compose.yml down -v --remove-orphans` 删除本次隔离项目的容器、网络与卷；删除演练工作目录、临时安装目录和临时 `sextans-*:0.3.2` 标签/镜像；保留已有 `:0.2.0`/`:0.3.0`/`:0.3.1` 与第三方镜像。证据目录保留。
 
 ### 覆盖范围说明
 
-- 真实 Docker 演练覆盖：离线包真实安装、真实全量备份、真实升级（compose 变量透传、bind mount 文件、`.env` 保护、版本元数据）、真实回滚（部署定义与镜像匹配、数据保留）与健康检查/冒烟。
-- 校验失败、复制失败、服务启动失败的明确报错与恢复路径由脚本测试覆盖（`deploy/offline/tests/test_upgrade_deployment_sync.py` 使用 Docker stub 与故障注入），本次未在真实 Docker 中注入这些故障。
+- 真实 Docker 演练覆盖：旧拓扑安装到新拓扑升级（拓扑检测、子网预检、按旧定义重建网络、静态地址与 `TRUSTED_PROXY_CIDRS` 默认推导、`.env` 仅版本变化、命名卷与数据保留、镜像切换、健康检查/冒烟），以及新拓扑回滚到旧拓扑（反向重建、旧拓扑与镜像恢复、数据保留、`.env` 字节级恢复）。
+- 校验失败、预检失败、拓扑比较失败、服务启动失败的明确报错与恢复路径由脚本测试覆盖（`deploy/offline/tests/test_upgrade_deployment_sync.py` 使用 Docker stub 与故障注入），本次未在真实 Docker 中注入这些故障。
