@@ -154,7 +154,8 @@ class EvalCli:
             file=self._stdout,
         )
         for key, value in report.overall.items():
-            print(f"  {key}: {value * 100:.1f}%", file=self._stdout)
+            rendered = "—" if value is None else f"{value * 100:.1f}%"
+            print(f"  {key}: {rendered}", file=self._stdout)
         print(f"报告已写入：{json_path}", file=self._stdout)
         print(f"           {markdown_path}", file=self._stdout)
 
