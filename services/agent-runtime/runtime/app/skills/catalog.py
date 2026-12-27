@@ -3,6 +3,15 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from sextans.contracts import (
+    INTERFACE_KIND,
+    INTERFACE_LIBRARY,
+    INTERFACE_LIBRARY_VERSION,
+    INTERFACE_PROGRAM_MAX_CHARS,
+    INTERFACE_SCHEMA_VERSION,
+    INTERFACE_TOOL_NAME,
+)
+
 
 @dataclass(frozen=True)
 class ToolDefinition:
@@ -22,6 +31,46 @@ class ToolCatalog:
     def default(cls) -> ToolCatalog:
         return cls(
             [
+                ToolDefinition(
+                    name=INTERFACE_TOOL_NAME,
+                    description=(
+                        "生成只读的受控界面描述（OpenUI Lang 程序），把查询结果呈现为结果表格、"
+                        "对比或图表；程序必须遵循系统提示中的界面生成规范"
+                    ),
+                    mcp_server="runtime",
+                    args_schema={
+                        "type": "object",
+                        "properties": {
+                            "descriptor": {
+                                "type": "object",
+                                "properties": {
+                                    "schema_version": {
+                                        "type": "string",
+                                        "const": INTERFACE_SCHEMA_VERSION,
+                                    },
+                                    "kind": {"type": "string", "const": INTERFACE_KIND},
+                                    "library": {
+                                        "type": "string",
+                                        "const": INTERFACE_LIBRARY,
+                                    },
+                                    "library_version": {
+                                        "type": "string",
+                                        "const": INTERFACE_LIBRARY_VERSION,
+                                    },
+                                    "program": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": INTERFACE_PROGRAM_MAX_CHARS,
+                                    },
+                                },
+                                "required": ["program"],
+                                "additionalProperties": False,
+                            }
+                        },
+                        "required": ["descriptor"],
+                        "additionalProperties": False,
+                    },
+                ),
                 ToolDefinition(
                     name="memory_hot_note_read",
                     description="显式读取当前研发任务的 Agent 热点摘要；系统不会自动召回或注入",

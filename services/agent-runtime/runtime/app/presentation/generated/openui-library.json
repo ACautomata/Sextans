@@ -1,0 +1,275 @@
+{
+  "schema_version": "sextans.openui-whitelist.v1",
+  "generator": "apps/web/src/generative-ui/generate-openui.node.ts",
+  "library": "@openuidev/intelligent-ui-library",
+  "library_version": "0.0.7",
+  "react_lang_version": "1.4.2",
+  "lang_core_version": "1.4.2",
+  "interface": {
+    "schema_version": "sextans.interface.v1",
+    "kind": "openui_lang",
+    "program_max_chars": 12000
+  },
+  "root": "Col",
+  "components": [
+    "Badge",
+    "Box",
+    "Button",
+    "Caption",
+    "Card",
+    "Carousel",
+    "Celebration",
+    "Chart",
+    "Checkbox",
+    "Circle",
+    "Code",
+    "Col",
+    "DatePicker",
+    "Divider",
+    "Ellipse",
+    "Flashcard",
+    "Form",
+    "G",
+    "Grid",
+    "Icon",
+    "IconButton",
+    "Image",
+    "Input",
+    "Label",
+    "Line",
+    "Link",
+    "List",
+    "ListItem",
+    "Markdown",
+    "Math",
+    "Path",
+    "Polygon",
+    "Polyline",
+    "Popover",
+    "Pressable",
+    "Quote",
+    "RadioGroup",
+    "Rect",
+    "Row",
+    "SegmentedControl",
+    "Select",
+    "Slider",
+    "Spacer",
+    "Svg",
+    "SvgText",
+    "Table",
+    "Text",
+    "TextArea",
+    "Timer",
+    "Title",
+    "YouTube"
+  ],
+  "component_groups": [
+    {
+      "name": "Layout",
+      "components": [
+        "Col",
+        "Row",
+        "Box",
+        "Grid",
+        "Card",
+        "Carousel",
+        "Popover",
+        "Divider",
+        "Spacer"
+      ]
+    },
+    {
+      "name": "Text",
+      "components": [
+        "Title",
+        "Text",
+        "Caption",
+        "Label",
+        "Badge",
+        "Link",
+        "List",
+        "ListItem",
+        "Markdown",
+        "Quote",
+        "Code",
+        "Math"
+      ]
+    },
+    {
+      "name": "Inputs",
+      "components": [
+        "Button",
+        "IconButton",
+        "Pressable",
+        "Input",
+        "TextArea",
+        "Select",
+        "SegmentedControl",
+        "Slider",
+        "Checkbox",
+        "RadioGroup",
+        "DatePicker",
+        "Timer",
+        "Form"
+      ]
+    },
+    {
+      "name": "Media and data",
+      "components": [
+        "Image",
+        "Icon",
+        "Table",
+        "Chart",
+        "YouTube"
+      ]
+    },
+    {
+      "name": "Play",
+      "components": [
+        "Flashcard",
+        "Celebration"
+      ]
+    },
+    {
+      "name": "Drawing",
+      "components": [
+        "Svg",
+        "G",
+        "Circle",
+        "Ellipse",
+        "Rect",
+        "Line",
+        "Path",
+        "Polyline",
+        "Polygon",
+        "SvgText",
+        "HtmlView"
+      ]
+    }
+  ],
+  "functions": [
+    "AddDays",
+    "AddMonths",
+    "Allocate",
+    "Append",
+    "Between",
+    "Bucket",
+    "Capitalize",
+    "Change",
+    "Chunk",
+    "Clamp",
+    "Concat",
+    "Convert",
+    "Cumulative",
+    "DaysBetween",
+    "Default",
+    "Duration",
+    "Find",
+    "Flatten",
+    "Format",
+    "FormatDate",
+    "GroupBy",
+    "Histogram",
+    "Includes",
+    "IndexOf",
+    "Join",
+    "Lerp",
+    "Lower",
+    "MixColor",
+    "MonthsBetween",
+    "MovingAvg",
+    "Pad",
+    "Payment",
+    "Percent",
+    "Pivot",
+    "Plural",
+    "Pow",
+    "Prepend",
+    "Range",
+    "Remove",
+    "RemoveAt",
+    "Replace",
+    "Reverse",
+    "Slice",
+    "Split",
+    "Sqrt",
+    "StartOf",
+    "Stats",
+    "Take",
+    "Toggle",
+    "Top",
+    "Trim",
+    "Unique",
+    "Update",
+    "Upper"
+  ],
+  "builtin_functions": [
+    "Abs",
+    "Avg",
+    "Ceil",
+    "Count",
+    "Each",
+    "Filter",
+    "First",
+    "Floor",
+    "Last",
+    "Max",
+    "Min",
+    "Round",
+    "Sort",
+    "Sum"
+  ],
+  "allowed_actions": [
+    "Reset",
+    "Set",
+    "ToAssistant"
+  ],
+  "denied_actions": [
+    "OpenUrl",
+    "Run"
+  ],
+  "non_deterministic_functions": [
+    "Now",
+    "Pick",
+    "Random",
+    "Shuffle",
+    "Today"
+  ],
+  "removed_components": [
+    "HtmlView"
+  ],
+  "banned_terms": [
+    "A2UI",
+    "Open Generative UI",
+    "CopilotKit",
+    "HtmlView",
+    "Agent",
+    "Skill",
+    "LLM",
+    "MCP",
+    "Loop",
+    "HITL",
+    "Copilot"
+  ],
+  "localized_defaults": {
+    "Select": {
+      "placeholder": "请选择…"
+    },
+    "Input": {
+      "placeholder": "请输入"
+    },
+    "TextArea": {
+      "placeholder": "请输入"
+    },
+    "Flashcard": {
+      "hint": "点击翻转"
+    },
+    "Timer": {
+      "label": "计时器"
+    }
+  },
+  "prompt_version": "sextans-openui-prompt-2026-12-27.v1",
+  "spec_sha256": "fcc0c53d852ea9d642f2a79b69fc10ea9fdc16b32abadff24d36940fa10c53ff",
+  "prompt_sha256": "cd2598e1281e9438abb6891a65b6c19f583a666fcf2dbb249acc8a6c75cc66a6"
+}

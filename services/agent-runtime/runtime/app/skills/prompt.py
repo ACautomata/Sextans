@@ -3,6 +3,9 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from sextans.contracts import ActorKind
+
+from runtime.app.presentation.library import InterfaceLibrary
 from runtime.app.skills.registry import SkillRegistry
 
 STAGE_NAMES: dict[str, str] = {
@@ -47,6 +50,20 @@ class AgentPromptBuilder:
                 "索引与 SQL 摘要不是核验凭证；不自动建索引、召回或执行笔记 SQL。",
             ]
         )
+        if state.get("stage") is None and not ActorKind.is_teammate(
+            state.get("actor_kind")
+        ):
+            lines.extend(
+                [
+                    "",
+                    "## 生成界面",
+                    "- generate_interface(descriptor)：当查询结果适合用表格、对比或图表展示时，"
+                    "调用该工具生成只读的受控界面描述。",
+                    "界面程序只用于只读展示，不得替代审核结论、核验状态等原生审计状态。",
+                    "",
+                    InterfaceLibrary.default().system_prompt,
+                ]
+            )
         if stage_name:
             lines.insert(1, f"当前历史阶段：{stage_name}。此会话仅供只读查看。")
         else:
