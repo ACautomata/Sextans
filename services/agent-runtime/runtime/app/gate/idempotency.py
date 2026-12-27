@@ -1,16 +1,21 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Protocol
 
 from runtime.app.gate.model import InterruptNotPending
+
+
+class ResumeInProgress(RuntimeError):
+    """A winning receipt is still being archived or registered for launch."""
 
 
 @dataclass(frozen=True)
 class ResumeReservation:
     run_id: str
     acquired: bool
+    attempt_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -20,10 +25,13 @@ class ResumeReceipt:
     actor_id: str = "main"
     fingerprint: str | None = None
     attempt_id: str | None = None
+    reserved_at: float | None = None
 
     def replay(self, interrupt_id: str, fingerprint: str) -> ResumeReservation:
         if self.interrupt_id != interrupt_id or self.fingerprint != fingerprint:
             raise InterruptNotPending(interrupt_id)
+        if self.reserved_at is not None:
+            raise ResumeInProgress(interrupt_id)
         return ResumeReservation(self.run_id, acquired=False)
 
 
@@ -40,7 +48,9 @@ class IdempotencyStore(Protocol):
         self, session_id: str, key: str, receipt: ResumeReceipt
     ) -> ResumeReceipt: ...
 
-    async def discard(self, session_id: str, key: str, actor_id: str = "main") -> None: ...
+    async def launch(self, session_id: str, key: str, actor_id: str, attempt_id: str) -> None: ...
+
+    async def discard(self, session_id: str, key: str, actor_id: str, attempt_id: str) -> None: ...
 
 
 class InMemoryIdempotencyStore:
@@ -87,6 +97,17 @@ class InMemoryIdempotencyStore:
             self._receipts[(session_id, receipt.actor_id, key)] = receipt
             return receipt
 
-    async def discard(self, session_id: str, key: str, actor_id: str = "main") -> None:
+    async def launch(self, session_id: str, key: str, actor_id: str, attempt_id: str) -> None:
         async with self._lock:
-            self._receipts.pop((session_id, actor_id, key), None)
+            identity = (session_id, actor_id, key)
+            receipt = self._receipts.get(identity)
+            if not receipt or receipt.attempt_id != attempt_id or receipt.reserved_at is None:
+                raise ResumeInProgress(key)
+            self._receipts[identity] = replace(receipt, reserved_at=None)
+
+    async def discard(self, session_id: str, key: str, actor_id: str, attempt_id: str) -> None:
+        async with self._lock:
+            identity = (session_id, actor_id, key)
+            receipt = self._receipts.get(identity)
+            if receipt and receipt.attempt_id == attempt_id and receipt.reserved_at is not None:
+                self._receipts.pop(identity)

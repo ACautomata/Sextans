@@ -1,17 +1,21 @@
 import { useEffect, useState } from "react";
 import { ApiError } from "@sextans/api-client";
-import { apiErrorMessage, limitCode, limitMessage } from "../domain";
+import { apiErrorMessage, fallbackErrorMessage, limitCode, limitMessage } from "../domain";
 
 type Notice = string | null | { until: number; seconds: number };
 
-export function requestNotice(error: unknown, fallback: string): Notice {
+export function requestNotice(error: unknown, fallback: string, format = apiErrorMessage): Notice {
   if (error instanceof ApiError && limitCode(error) === "RATE_LIMITED") {
     const seconds = error.retryAfter;
     if (seconds && Number.isFinite(seconds) && seconds > 0) {
       return { until: Date.now() + seconds * 1000, seconds };
     }
   }
-  return apiErrorMessage(error, fallback);
+  return format(error, fallback);
+}
+
+export function fallbackRequestNotice(error: unknown, fallback: string): Notice {
+  return requestNotice(error, fallback, fallbackErrorMessage);
 }
 
 export function useRequestError() {

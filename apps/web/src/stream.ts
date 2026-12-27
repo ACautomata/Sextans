@@ -236,8 +236,15 @@ function activityEntry(
   fields: Pick<ActivityEntry, "kind" | "actorKind" | "actorId" | "title" | "detail">,
   suffix = "",
 ): ActivityEntry {
+  // The runtime emits error, session.status and run.completed for one failure.
+  // Keep background operation failures independent even when their run matches.
+  const runId = asText(event.data.run_id);
+  const runFailure = fields.kind === "failure" && runId &&
+    (event.type === "error" || event.type === "run.completed");
   return {
-    id: activityId(event, suffix),
+    id: runFailure
+      ? `failure:${JSON.stringify([fields.actorKind, fields.actorId, runId])}`
+      : activityId(event, suffix),
     ...fields,
     raw: event.data,
     createdAt: event.created_at,
@@ -897,7 +904,8 @@ function applyStreamEventInner(state: StreamState, event: SSEEvent): StreamState
               actorKind: "teammate",
               actorId: actor.actorId,
               title: "协作者运行失败",
-              detail: asText(errorRecord?.message) || asText(event.data.summary) || "协作者运行未完成",
+              detail: limitMessage(errorRecord?.code) ??
+                (asText(errorRecord?.message) || asText(event.data.summary) || "协作者运行未完成"),
             }),
           );
         }
@@ -942,7 +950,8 @@ function applyStreamEventInner(state: StreamState, event: SSEEvent): StreamState
             actorKind: "main_assistant",
             actorId: actor.actorId,
             title: "运行失败",
-            detail: asText(errorRecord?.message) || asText(event.data.summary) || "运行未完成",
+            detail: limitMessage(errorRecord?.code) ??
+              (asText(errorRecord?.message) || asText(event.data.summary) || "运行未完成"),
           }),
         );
       }

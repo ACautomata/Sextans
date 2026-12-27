@@ -495,8 +495,14 @@ describe("Workspace reconnect, stop and concurrency", () => {
       emit?.(sseEvent("error", {
         run_id: "r1", code: "RUNTIME_CAPACITY_EXCEEDED", message: "too many concurrent runs",
       }, "11-0"));
+      emit?.(sseEvent("session.status", { run_id: "r1", status: "idle" }, "12-0"));
+      emit?.(sseEvent("run.completed", {
+        run_id: "r1", status: "failed",
+        error: { code: "RUNTIME_CAPACITY_EXCEEDED", message: "too many concurrent runs" },
+      }, "13-0"));
     });
     expect(screen.getByRole("alert")).toHaveTextContent("系统繁忙，运行容量已满，请稍后查看任务状态");
+    expect(screen.queryByText("too many concurrent runs")).not.toBeInTheDocument();
   });
 
   it("returns to idle after an error event so the user can resend", async () => {
@@ -661,6 +667,31 @@ describe("Workspace authoritative confirmation recovery", () => {
     reviews: [{ ...gateReview, input: { query: "协作者查询" }, reason: "协作者检索需确认" }],
   };
 
+  it.each(["stop", "confirm", "load"])("counts down after a throttled %s request", async (action) => {
+    const throttled = new ApiError(429, "RATE_LIMITED", "too many requests", 3);
+    const api = fakeApi({
+      getSession: vi.fn().mockResolvedValueOnce(action === "confirm" ? interrupted : { ...rootSession, run_state: "running" })
+        .mockRejectedValue(throttled),
+      listPendingConfirmations: vi.fn().mockResolvedValue(action === "confirm" ? [initialConfirmation] : []),
+      resumeInterrupt: vi.fn().mockRejectedValue(throttled),
+      stopRun: vi.fn().mockRejectedValue(throttled),
+    });
+    render(<Workspace api={api} user={user} onLogout={vi.fn()} />);
+    const button = await screen.findByRole("button", {
+      name: action === "confirm" ? "确认执行" : action === "stop" ? "停止" : /NCM811/,
+    });
+    vi.useFakeTimers();
+    try {
+      await act(async () => { fireEvent.click(button); });
+      act(() => vi.advanceTimersByTime(1000));
+      expect(screen.getByRole("alert")).toHaveTextContent("操作过于频繁，请 2 秒后重试");
+      act(() => vi.advanceTimersByTime(2000));
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("advances only the submitted card, resets its editor and leaves a teammate gate independent", async () => {
     const resumeInterrupt = vi.fn().mockResolvedValue({ run_id: "r2" });
     const api = fakeApi({
@@ -771,6 +802,33 @@ describe("Workspace authoritative confirmation recovery", () => {
     await act(async () => finish(interrupted));
     expect(screen.queryByText("需要您确认")).not.toBeInTheDocument();
     expect(screen.getByPlaceholderText("助手正在处理…")).toBeEnabled();
+  });
+
+  it("rereads a conflicted gate when an unrelated teammate event races its snapshot", async () => {
+    let emit!: (event: SSEEvent) => void;
+    let finish!: (value: Session) => void;
+    const getSession = vi.fn().mockResolvedValueOnce(interrupted)
+      .mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }))
+      .mockResolvedValue({ ...rootSession, run_state: "idle" });
+    const listPendingConfirmations = vi.fn().mockResolvedValueOnce([initialConfirmation])
+      .mockResolvedValueOnce([initialConfirmation]).mockResolvedValue([teammateConfirmation]);
+    const api = fakeApi({
+      getSession, listPendingConfirmations,
+      resumeInterrupt: vi.fn().mockRejectedValue(new ApiError(409, "CONFLICT", "claimed")),
+      openEventStream: vi.fn().mockImplementation((_id, onEvent) => {
+        emit = onEvent;
+        return fakeSource();
+      }),
+    });
+    render(<Workspace api={api} user={user} onLogout={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "拒绝执行" }));
+    await waitFor(() => expect(getSession).toHaveBeenCalledTimes(2));
+    act(() => emit(sseEvent("interrupt.requested", teammateConfirmation, "11-0")));
+    await act(async () => finish(interrupted));
+    expect(getSession).toHaveBeenCalledTimes(3);
+    expect(listPendingConfirmations).toHaveBeenCalledTimes(3);
+    expect(screen.getByText("协作者检索需确认")).toBeInTheDocument();
+    expect(screen.getByPlaceholderText("描述你的研发目标…")).toBeEnabled();
   });
 
   it("restores an interrupted decision after a conflict and preserves the current edit", async () => {

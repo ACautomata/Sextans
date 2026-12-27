@@ -82,7 +82,10 @@ class BlockingOrchestrator:
         self.started.set()
         await self.release.wait()
 
-    async def discard_resume(self, payload: RuntimeResumeRequest) -> None:
+    async def discard_resume(self, payload: RuntimeResumeRequest, attempt_id: str) -> None:
+        return None
+
+    async def launch_resume(self, payload: RuntimeResumeRequest, attempt_id: str) -> None:
         return None
 
     async def report_failure(self, *args: Any, **kwargs: Any) -> None:
@@ -529,6 +532,40 @@ class TestRuntimeHttp:
             assert error.value.status_code == 409
         assert calls == [{"query": "成膜添加剂"}]
         assert events.events == first_events
+
+    async def test_retry_before_registration_is_not_a_successful_resume(self, monkeypatch) -> None:
+        monkeypatch.setenv("ALLOW_DEV_DEFAULTS", "true")
+        application, orchestrator, events, calls = self.build_application()
+        request = self.make_run_request()
+        await orchestrator.run(request, "initial")
+        gate = next(
+            data["interrupt_id"]
+            for _sid, kind, data in events.events
+            if kind == SSEEventType.INTERRUPT_REQUESTED
+        )
+        payload = self.make_resume(request, gate).model_copy(update={"run_id": "reserved"})
+        auth = self.auth_for(request, scope="runtime:resume")
+        registration = BlockingInflightStore()
+        application._runs = RunRegistry(inflight=registration)
+
+        async def submit():
+            return await application.resume_run(
+                str(request.session_id), payload, payload.idempotency_key, auth
+            )
+
+        first = asyncio.create_task(submit())
+        try:
+            await asyncio.wait_for(registration.entered.wait(), timeout=3)
+            with pytest.raises(HTTPException) as pending:
+                await submit()
+            assert pending.value.status_code == 503
+            assert not calls
+        finally:
+            registration.release.set()
+            await first
+            await asyncio.gather(*list(application._runs.tasks))
+        assert (await submit()).run_id == "reserved"
+        assert calls == [{"query": "成膜添加剂"}]
 
     async def test_resume_endpoint_requires_matching_idempotency_header(self, monkeypatch) -> None:
         monkeypatch.setenv("ALLOW_DEV_DEFAULTS", "true")

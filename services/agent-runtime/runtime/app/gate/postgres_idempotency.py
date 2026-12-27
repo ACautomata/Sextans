@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from typing import Any
 from uuid import UUID
 
 from sextans.contracts import ActorKind
 
-from runtime.app.gate.idempotency import ResumeReceipt
+from runtime.app.gate.idempotency import ResumeInProgress, ResumeReceipt
 from runtime.app.operations import Operation, OperationStoreGateway
 
 
@@ -32,6 +33,7 @@ class OperationResumeReceiptStore:
             actor_id=str(output.get("actor_id", "main")),
             fingerprint=output.get("fingerprint"),
             attempt_id=output.get("attempt_id"),
+            reserved_at=output.get("reserved_at") if operation.status == "pending" else None,
         )
 
     async def get(self, session_id: str, key: str, actor_id: str = "main") -> ResumeReceipt | None:
@@ -65,19 +67,26 @@ class OperationResumeReceiptStore:
             if existing is not None:
                 return existing
             operation = Operation(
-                operation_id=self._key(session_id, key, receipt.actor_id),
+                operation_id=(
+                    f"resume:attempt:{receipt.attempt_id}"
+                    if receipt.attempt_id
+                    else self._key(session_id, key, receipt.actor_id)
+                ),
                 session_id=UUID(session_id),
                 tool_call_id=self._key(session_id, key, receipt.actor_id),
                 tool_name="human_confirmation",
                 correlation_id=receipt.interrupt_id,
-                idempotency_key=self._key(session_id, key, receipt.actor_id),
-                status="completed",
+                # The two scoped unique indexes arbitrate both the request key
+                # and the gate, including requests from other runtime processes.
+                idempotency_key=f"resume:gate:{receipt.interrupt_id}",
+                status="pending" if receipt.reserved_at is not None else "completed",
                 output={
                     "run_id": receipt.run_id,
                     "interrupt_id": receipt.interrupt_id,
                     "actor_id": receipt.actor_id,
                     "fingerprint": receipt.fingerprint,
                     "attempt_id": receipt.attempt_id,
+                    "reserved_at": receipt.reserved_at,
                 },
                 run_id=receipt.run_id,
                 actor_kind=(
@@ -90,13 +99,19 @@ class OperationResumeReceiptStore:
             saved = await self._operations.start(operation)
             return self._receipt(saved) or receipt
 
-    async def discard(self, session_id: str, key: str, actor_id: str = "main") -> None:
-        operation = await self._operations.get_by_tool_call_async(
-            self._key(session_id, key, actor_id), session_id=session_id, actor_id=actor_id
-        )
-        if operation is None and actor_id == "main":
-            operation = await self._operations.get_by_tool_call_async(
-                f"resume:{session_id}:{key}", session_id=session_id, actor_id=actor_id
+    async def launch(self, session_id: str, key: str, actor_id: str, attempt_id: str) -> None:
+        operation = await self._operations.get_async(f"resume:attempt:{attempt_id}")
+        if (
+            operation is None
+            or operation.tool_call_id != self._key(session_id, key, actor_id)
+            or operation.status != "pending"
+            or not await self._operations.complete(
+                replace(operation, status="completed"), event_id=operation.operation_id
             )
-        if operation is not None:
+        ):
+            raise ResumeInProgress(key)
+
+    async def discard(self, session_id: str, key: str, actor_id: str, attempt_id: str) -> None:
+        operation = await self._operations.get_async(f"resume:attempt:{attempt_id}")
+        if operation and operation.tool_call_id == self._key(session_id, key, actor_id):
             await self._operations.retire(operation.operation_id)

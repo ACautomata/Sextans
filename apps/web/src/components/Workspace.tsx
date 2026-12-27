@@ -24,7 +24,6 @@ import {
   apiErrorMessage,
   canCreateSession,
   displayTitle,
-  fallbackErrorMessage,
   flattenLineage,
   sessionWriteAccess,
   writeAccessReason,
@@ -47,7 +46,7 @@ import { HandoffPreviewDialog } from "./HandoffPreviewDialog";
 import { LineagePane } from "./LineagePane";
 import { MessageStream } from "./MessageStream";
 import { TopBar } from "./TopBar";
-import { requestNotice, useRequestError } from "./useRequestError";
+import { fallbackRequestNotice, requestNotice, useRequestError } from "./useRequestError";
 
 function newIdempotencyKey(): string {
   if (typeof crypto !== "undefined" && "randomUUID" in crypto) {
@@ -128,6 +127,7 @@ export function Workspace({
   const sourceRef = useRef<ReturnType<typeof watchSession> | null>(null);
   const selectionSeqRef = useRef(0);
   const syncRevisionRef = useRef(0);
+  const confirmationReadRef = useRef<{ target?: string; dirty: boolean } | null>(null);
   const reviewModeRevisionRef = useRef<Record<string, number>>({});
   const interruptKeysRef = useRef(new Map<string, { fingerprint: string; key: string }>());
 
@@ -161,6 +161,7 @@ export function Workspace({
   const selectSession = useCallback(
     async (sessionId: string) => {
       const seq = ++selectionSeqRef.current;
+      confirmationReadRef.current = null;
       closeStream();
       setActiveId(sessionId);
       setSending(false);
@@ -230,9 +231,9 @@ export function Workspace({
         setHandoffs(handoffList ?? null);
         setHandoffContext(context ?? null);
         applySnapshot(session, projections, reviewRevision);
-        if (!projections.messages) setError(fallbackErrorMessage(projections.historyError, "无法加载历史消息"));
+        if (!projections.messages) setError(fallbackRequestNotice(projections.historyError, "无法加载历史消息"));
       } catch (err) {
-        if (selected()) setError(fallbackErrorMessage(err, "无法加载历史消息"));
+        if (selected()) setError(fallbackRequestNotice(err, "无法加载历史消息"));
         return;
       }
 
@@ -247,7 +248,14 @@ export function Workspace({
             "session.status", "run.completed", "operation.waiting", "operation.completed", "error",
           ].includes(event.type);
           if (mainStateChanged || event.type === "interrupt.requested" || event.type === "interrupt.resolved") {
-            ++syncRevisionRef.current;
+            const read = confirmationReadRef.current;
+            // A decision on this very gate supersedes the in-flight snapshot.
+            // Other actors and run transitions only invalidate its contents.
+            if (read && (!read.target || event.data.interrupt_id !== read.target)) {
+              read.dirty = true;
+            } else {
+              ++syncRevisionRef.current;
+            }
           }
           if (event.type === "interrupt.resolved" && typeof event.data.interrupt_id === "string") {
             interruptKeysRef.current.delete(confirmationScope(sessionId, event.data.interrupt_id));
@@ -342,7 +350,7 @@ export function Workspace({
         if (initialId) void selectSession(initialId);
       })
       .catch((err) => {
-        if (initial === selectionSeqRef.current) setError(fallbackErrorMessage(err, "无法加载会话列表"));
+        if (initial === selectionSeqRef.current) setError(fallbackRequestNotice(err, "无法加载会话列表"));
       });
     return () => {
       ++selectionSeqRef.current;
@@ -377,7 +385,7 @@ export function Workspace({
       setSessions((current) => [session, ...current]);
       await selectSession(session.id);
     } catch (err) {
-      setError(fallbackErrorMessage(err, "创建会话失败"));
+      setError(fallbackRequestNotice(err, "创建会话失败"));
     }
   }
 
@@ -393,7 +401,7 @@ export function Workspace({
         current.map((session) => (session.id === updated.id ? updated : session)),
       );
     } catch (err) {
-      setError(fallbackErrorMessage(err, "切换审核模式失败"));
+      setError(fallbackRequestNotice(err, "切换审核模式失败"));
     }
   }
 
@@ -402,30 +410,44 @@ export function Workspace({
     const revision = ++syncRevisionRef.current;
     const reviewRevision = reviewModeRevisionRef.current[sessionId] ?? 0;
     const isCurrent = () => seq === selectionSeqRef.current && revision === syncRevisionRef.current;
+    const read = { target: conflictedId, dirty: false };
+    confirmationReadRef.current = read;
     setResolving(true);
     setError(null);
     try {
-      const [latest, pending] = await Promise.all([
-        api.getSession(sessionId),
-        api.listPendingConfirmations?.(sessionId) ?? [],
-      ]);
-      if (!isCurrent()) return;
-      const reviewChanged = (reviewModeRevisionRef.current[sessionId] ?? 0) !== reviewRevision;
-      setSessions((current) => current.map((item) =>
-        item.id !== sessionId ? item : reviewChanged ? { ...latest, review_mode: item.review_mode } : latest,
-      ));
-      setStream((current) => syncSessionState(current, latest, pending));
-      setConfirmationSyncFailed(false);
-      if (conflictedId) {
-        setError(pending.some((item) => item.interrupt_id === conflictedId)
-          ? "该事项仍需确认，请核对后重试"
-          : "该确认已处理或已失效");
+      // Bound the retries during a busy stream and retain the manual sync action.
+      for (let attempt = 0; attempt < 3; attempt++) {
+        read.dirty = false;
+        const [latest, pending] = await Promise.all([
+          api.getSession(sessionId),
+          api.listPendingConfirmations?.(sessionId) ?? [],
+        ]);
+        if (!isCurrent()) return;
+        if (read.dirty) continue;
+        const reviewChanged = (reviewModeRevisionRef.current[sessionId] ?? 0) !== reviewRevision;
+        setSessions((current) => current.map((item) =>
+          item.id !== sessionId ? item : reviewChanged ? { ...latest, review_mode: item.review_mode } : latest,
+        ));
+        setStream((current) => syncSessionState(current, latest, pending));
+        setConfirmationSyncFailed(false);
+        if (conflictedId) {
+          setError(pending.some((item) => item.interrupt_id === conflictedId)
+            ? "该事项仍需确认，请核对后重试"
+            : "该确认已处理或已失效");
+        }
+        return latest;
       }
-      return latest;
-    } catch {
-      if (isCurrent()) setConfirmationSyncFailed(true);
+      setConfirmationSyncFailed(true);
+    } catch (err) {
+      if (isCurrent()) {
+        setConfirmationSyncFailed(true);
+        if (err instanceof ApiError && err.status === 429) setError(fallbackRequestNotice(err, "确认事项同步失败"));
+      }
     } finally {
-      if (seq === selectionSeqRef.current) setResolving(false);
+      if (confirmationReadRef.current === read) {
+        confirmationReadRef.current = null;
+        if (seq === selectionSeqRef.current) setResolving(false);
+      }
     }
   }
 
@@ -465,7 +487,7 @@ export function Workspace({
         interruptKeysRef.current.delete(scope);
         await refreshConfirmations(activeId, pending.interruptId);
       } else if (isCurrent()) {
-        setError(fallbackErrorMessage(err, "提交确认失败，请重试"));
+        setError(fallbackRequestNotice(err, "提交确认失败，请重试"));
       }
     } finally {
       if (seq === selectionSeqRef.current) setResolving(false);
@@ -492,7 +514,7 @@ export function Workspace({
     } catch (err) {
       // The edit form owns its inline error and preserves the current draft.
       if (action === "edit") throw err;
-      setError(fallbackErrorMessage(err, "产物操作失败，请重试"));
+      setError(fallbackRequestNotice(err, "产物操作失败，请重试"));
       return false;
     } finally {
       setDecidingId(null);
@@ -580,7 +602,7 @@ export function Workspace({
         );
       }
     } catch (err) {
-      if (seq === selectionSeqRef.current) setError(fallbackErrorMessage(err, "停止失败，请重试"));
+      if (seq === selectionSeqRef.current) setError(fallbackRequestNotice(err, "停止失败，请重试"));
     } finally {
       if (seq === selectionSeqRef.current) setStopping(false);
     }
@@ -693,7 +715,7 @@ export function Workspace({
       );
       await selectSession(updated.id);
     } catch (err) {
-      setError(fallbackErrorMessage(err, "重试初始化失败，请稍后再试"));
+      setError(fallbackRequestNotice(err, "重试初始化失败，请稍后再试"));
     } finally {
       setRetrying(false);
     }

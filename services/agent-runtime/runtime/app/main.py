@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Callable, Coroutine
+from collections.abc import Awaitable, Callable, Coroutine
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Any
@@ -43,6 +43,7 @@ from runtime.app.declaration_store import PostgresDeclarationReceiptStore
 from runtime.app.demo import DemoScript
 from runtime.app.events import RedisEventWriter
 from runtime.app.execution import ExecutionStack
+from runtime.app.gate.idempotency import ResumeInProgress
 from runtime.app.gate.model import InterruptNotPending
 from runtime.app.gate.postgres_idempotency import OperationResumeReceiptStore
 from runtime.app.graph import ReActGraph
@@ -724,10 +725,15 @@ class RuntimeApplication:
         coro_factory: Callable[[], Coroutine[Any, Any, None]],
         *,
         teammate: bool = False,
+        before_start: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
         registry = self._run_registries.teammate_runs if teammate else self._run_registries.runs
         try:
-            started = await registry.start(session_id, run_id, coro_factory, tenant_id=tenant_id)
+            started = await registry.start(
+                session_id, run_id, coro_factory, tenant_id=tenant_id, before_start=before_start
+            )
+        except ResumeInProgress as exc:
+            raise HTTPException(status_code=503, detail="resume in progress") from exc
         except RunCapacityExceeded as exc:
             raise HTTPException(status_code=429, detail="too many concurrent runs") from exc
         except RunBusy as exc:
@@ -775,6 +781,8 @@ class RuntimeApplication:
                     )
                 except InterruptNotPending as exc:
                     raise HTTPException(status_code=409, detail="interrupt not pending") from exc
+                except ResumeInProgress as exc:
+                    raise HTTPException(status_code=503, detail="resume in progress") from exc
                 if not accepted.acquired:
                     if accepted.run_id == run_id:
                         return RunAccepted(run_id=accepted.run_id)
@@ -809,10 +817,15 @@ class RuntimeApplication:
                         if payload.resume is not None
                         else ActorKind.is_teammate(payload.actor_kind)
                     ),
+                    before_start=(
+                        (lambda: orchestrator.launch_resume(resume, accepted.attempt_id))
+                        if resume is not None
+                        else None
+                    ),
                 )
-            except HTTPException:
+            except (Exception, asyncio.CancelledError):
                 if resume is not None:
-                    await orchestrator.discard_resume(resume)
+                    await orchestrator.discard_resume(resume, accepted.attempt_id)
                 raise
         return RunAccepted(run_id=run_id)
 
@@ -909,6 +922,8 @@ class RuntimeApplication:
                 )
             except InterruptNotPending as exc:
                 raise HTTPException(status_code=409, detail="interrupt not pending") from exc
+            except ResumeInProgress as exc:
+                raise HTTPException(status_code=503, detail="resume in progress") from exc
             if accepted.acquired:
                 try:
                     await self._launch_run(
@@ -922,9 +937,12 @@ class RuntimeApplication:
                             lambda: orchestrator.execute_resume(payload, run_id),
                         ),
                         teammate=ActorKind.is_teammate(payload.actor_kind),
+                        before_start=lambda: orchestrator.launch_resume(
+                            payload, accepted.attempt_id
+                        ),
                     )
-                except HTTPException:
-                    await orchestrator.discard_resume(payload)
+                except (Exception, asyncio.CancelledError):
+                    await orchestrator.discard_resume(payload, accepted.attempt_id)
                     raise
         return RunAccepted(run_id=accepted.run_id)
 
