@@ -59,6 +59,23 @@ describe("applyStreamEvent", () => {
     expect(state.error).toBe("操作过于频繁，请稍后再试");
   });
 
+  it("localizes standalone completion failures and scopes duplicates to the actor and run", () => {
+    const error = { code: "RUNTIME_CAPACITY_EXCEEDED", message: "too many concurrent runs" };
+    const teammate = { actor_kind: "teammate", actor_id: "teammate:one", run_id: "r1" };
+    let state = applyStreamEvent(emptyStreamState, event("error", { ...teammate, ...error }));
+    state = applyStreamEvent(state, event("session.status", { ...teammate, status: "idle" }, "1-1"));
+    state = applyStreamEvent(state, event("run.completed", { ...teammate, status: "error", error }, "1-2"));
+    state = applyStreamEvent(state, event("run.completed", {
+      actor_kind: "main_assistant", actor_id: "main", run_id: "r1", status: "error", error,
+    }, "1-3"));
+    state = applyStreamEvent(state, event("run.completed", {
+      ...teammate, run_id: "r2", status: "error", error,
+    }, "1-4"));
+    const failures = state.collaboration.activities.filter((item) => item.kind === "failure");
+    expect(failures.map((item) => item.actorId)).toEqual(["teammate:one", "main", "teammate:one"]);
+    expect(failures.every((item) => item.detail === "系统繁忙，运行容量已满，请稍后查看任务状态")).toBe(true);
+  });
+
   it("records review decisions and tool call progress", () => {
     let state = applyStreamEvent(
       emptyStreamState,
