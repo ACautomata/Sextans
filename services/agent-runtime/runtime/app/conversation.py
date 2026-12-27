@@ -69,8 +69,15 @@ class ToolCallPairing:
         if not isinstance(head, AIMessage):
             return ToolCallTurn(head=head, result_indices=tuple(range(len(tail))))
         message = head
+        updates: dict[str, Any] = {}
         if message.invalid_tool_calls:
-            message = message.model_copy(update={"invalid_tool_calls": []})
+            updates["invalid_tool_calls"] = []
+        if "tool_calls" in message.additional_kwargs:
+            additional_kwargs = dict(message.additional_kwargs)
+            additional_kwargs.pop("tool_calls", None)
+            updates["additional_kwargs"] = additional_kwargs
+        if updates:
+            message = message.model_copy(update=updates)
         if not message.tool_calls:
             return ToolCallTurn(head=message, result_indices=tuple(range(len(tail))))
         results: dict[str, int] = {}
@@ -93,10 +100,16 @@ class ToolCallPairing:
             calls.append(call)
         if not calls:
             if keep_unanswered_text and MessageText(message.content).value.strip():
-                return ToolCallTurn(head=message.model_copy(update={"tool_calls": []}))
+                return ToolCallTurn(
+                    head=message.model_copy(
+                        update={"tool_calls": [], "invalid_tool_calls": []}
+                    )
+                )
             return None
         if calls != list(message.tool_calls):
-            message = message.model_copy(update={"tool_calls": calls})
+            message = message.model_copy(
+                update={"tool_calls": calls, "invalid_tool_calls": []}
+            )
         kept = tuple(
             index
             for index, item in enumerate(tail)

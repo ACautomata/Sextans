@@ -344,6 +344,7 @@ class TestUnansweredToolCallDraftContext:
                     "type": "invalid_tool_call",
                 }
             ],
+            additional_kwargs={"tool_calls": [{"id": "call-unanswered-1"}]},
         )
 
     def assert_no_dangling_tool_calls(self, messages: list[BaseMessage]) -> None:
@@ -352,6 +353,7 @@ class TestUnansweredToolCallDraftContext:
             if isinstance(message, AIMessage):
                 assert message.tool_calls == []
                 assert message.invalid_tool_calls == []
+                assert "tool_calls" not in message.additional_kwargs
 
     def test_builder_keeps_unanswered_text_without_tool_calls(self) -> None:
         budget = ContextBudget(max_tokens=4000, tool_output_max_chars=400)
