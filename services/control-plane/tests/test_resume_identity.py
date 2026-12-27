@@ -23,7 +23,14 @@ class TestResumeIdentity:
         task = Session.create(tenant_id=owner.tenant_id, user_id=owner.id, title="确认", now=now)
         repo.add(task)
         repo.claim_run(owner.tenant_id, task.id, now, run_id="original")
-        repo.set_run_state(owner.tenant_id, task.id, "interrupted", now)
+        repo.set_run_state(
+            owner.tenant_id,
+            task.id,
+            "interrupted",
+            now,
+            expected_active_run_id="original",
+            expected_states=("running",),
+        )
         return task
 
     @staticmethod
