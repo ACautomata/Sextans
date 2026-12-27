@@ -15,10 +15,14 @@
 
 ## 适配层文件
 
-- `apps/web/src/generative-ui/library.tsx`：加固后的组件库——移除非确定性函数 `Random/Pick/Shuffle/Now/Today`；#149 移除 `HtmlView`（自由视图在 #152 接入）；通过同 props 包装覆盖可见英文默认文案（`Select`/`Input`/`TextArea`/`Flashcard`/`Timer`）。
-- `apps/web/src/generative-ui/prompt.ts`：中文系统提示词（受控组件模式，静态只读，绑定与 Query/Mutation 关闭）。
-- `apps/web/src/generative-ui/validate.ts`：渲染前的严格校验与降级判定。
-- `apps/web/src/generative-ui/GeneratedInterface.tsx`：`ThemeProvider` + `Renderer` 渲染与纯文本降级（错误边界兜底）。
+- `apps/web/src/generative-ui/library.tsx`：加固后的组件库——移除非确定性函数 `Random/Pick/Shuffle/Now/Today`；以 adapter 覆盖注册 `HtmlView` 自由视图（不剪裁官方库）；通过同 props 包装覆盖可见英文默认文案（`Select`/`Input`/`TextArea`/`Flashcard`/`Timer`）。
+- `apps/web/src/generative-ui/free-view/policy.ts`：adapter 独立维护的自由视图策略——固定库 URL 白名单与 SRI、严格 CSP、URL 预检、数据转义注入、Trusted Types 策略与受保护水槽/高度测量脚本的生成。
+- `apps/web/src/generative-ui/free-view/HtmlView.tsx`：官方 `HtmlView` 的 adapter 覆盖组件（`sandbox="allow-scripts"`、`srcDoc`、`referrerPolicy="no-referrer"`、高度 80–2400 px、中文占位与默认标题、必需 `dataRef`）。
+- `apps/web/src/generative-ui/free-view/data.ts` / `context.ts`：`dataRef` 解析契约（#153 接入权威记录）与宿主桥（数据解析、继续提问）。
+- `apps/web/src/generative-ui/free-view/action.ts`：动作白名单——仅 `continue_conversation`（`@ToAssistant`）被接受，其他动作忽略。
+- `apps/web/src/generative-ui/prompt.ts`：中文系统提示词（静态只读，绑定与 Query/Mutation 关闭，含自由视图路由、固定库 URL、继续提问规则）。
+- `apps/web/src/generative-ui/validate.ts`：渲染前的严格校验与降级判定（含 `HtmlView` 的 `dataRef` 与外部 URL 预检）。
+- `apps/web/src/generative-ui/GeneratedInterface.tsx`：`ThemeProvider` + `Renderer` 渲染与纯文本降级（错误边界兜底）、自由视图宿主上下文、继续提问原生确认输入。
 - `apps/web/src/generative-ui/archive.ts`：从原始运行记录的 `tool.result` 派生界面，用于刷新恢复。
 - `apps/web/src/generative-ui/generate-openui.node.ts`：构建期生成脚本。
 
@@ -28,7 +32,7 @@
 
 - `apps/web/src/generative-ui/generated/openui-spec.json`：静态 spec 与白名单元数据。
 - `apps/web/src/generative-ui/generated/system-prompt.zh.txt`：中文系统提示词。
-- `services/agent-runtime/runtime/app/presentation/generated/openui-library.json`：运行时确定性校验使用的白名单（组件、函数、内建函数、允许/拒绝动作、非确定性函数、禁用词、长度上限与降级软上限 `program_downgrade_chars`）。
+- `services/agent-runtime/runtime/app/presentation/generated/openui-library.json`：运行时确定性校验使用的白名单（组件、函数、内建函数、允许/拒绝动作、非确定性函数、禁用词、长度上限与降级软上限 `program_downgrade_chars`、自由视图策略：组件名、CSP、固定库 URL、命名空间豁免）。
 - `services/agent-runtime/runtime/app/presentation/generated/system-prompt.zh.txt`：运行时注入主助手系统提示词的同一份中文提示词。
 
 `make openui-check` 与 `apps/web/src/generative-ui/generated-artifacts.test.ts` 校验提交产物与适配层一致（含 spec 摘要和提示词摘要）；运行时 `InterfaceLibrary` 还会校验白名单与合同的库名/版本/信封版本及提示词摘要。
@@ -37,7 +41,7 @@
 
 1. 在 `apps/web/package.json` 修改三个 `@openuidev/*` 包与 `zod` 的精确版本，并同步 `apps/web/src/generative-ui/library.tsx` 中的版本常量（`LIBRARY_VERSION`、`REACT_LANG_VERSION`、`LANG_CORE_VERSION`）以及 `packages/contracts/src/sextans/contracts/generative_ui.py` 的 `INTERFACE_LIBRARY_VERSION`。
 2. `OPENUI_TELEMETRY_DISABLED=1 DO_NOT_TRACK=1 pnpm install` 更新锁文件。
-3. 检查上游新增/移除的组件与函数：在 `library.tsx` 更新 `REMOVED_COMPONENTS`、`BUILTIN_FUNCTIONS`、`ALLOWED_ACTIONS`/`DENIED_ACTIONS` 与默认文案覆盖；必要时更新 `prompt.ts`。
+3. 检查上游新增/移除的组件与函数：在 `library.tsx` 更新 `REMOVED_COMPONENTS`、`BUILTIN_FUNCTIONS`、`ALLOWED_ACTIONS`/`DENIED_ACTIONS` 与默认文案覆盖；检查上游 `HtmlView` 的沙箱/高度语义是否变化并同步 `free-view/` 覆盖组件；必要时更新 `prompt.ts`。固定库 URL 与 SRI 只在 `free-view/policy.ts` 维护，不跟随上游白名单变化。
 4. `make openui` 重新生成 spec、白名单与提示词；`make schemas` 重新导出合同快照（若信封版本变更）。
 5. 运行 `pnpm --filter @sextans/web test`（含 spec/提示词漂移与严格解析回归）、`uv run pytest`（合同与运行时校验）与 `make check`，并确认 `pnpm build` 产物不含 `data-openui-devtools-auto-mount`。
 6. 版本变化记入 PR 描述；若仓库内有可靠性样本（`evals/` 或 issue #147 结果），重跑一次确认合法率不回退。
@@ -59,3 +63,52 @@
 - 后端（`services/agent-runtime/runtime/app/presentation/`）做确定性关键词/白名单校验与呈现决策（先确定性规则，再可插拔分类器），并写入审核事件与原始运行记录；它不解析 OpenUI Lang。
 - 前端 `validate.ts` 运行 OpenUI 严格解析：根组件、组件/函数存在性、必填与类型、孤儿语句、`Query`/`Mutation`、非确定性函数、动作白名单与禁用词；失败或 `downgrade` 决策都降级为纯文本，不展示空白或报错页。
 - 新的审查规则应加在 `presentation/rules.py` 与 `validate.ts` 两处并各配测试；新的呈现决策分类器只依赖 `PresentationClassifier` 协议。
+
+## 自由视图（HtmlView 覆盖）
+
+自由视图是对官方 `HtmlView` 的 adapter 覆盖（`library.tsx` 用 `createLibrary` 注入 `HtmlViewComponent`），官方包不修改。它保持官方 iframe 语义：`sandbox="allow-scripts"`（无 `allow-same-origin`，因此源为 opaque，不能读宿主 DOM/Cookie/存储）、`srcDoc`、`referrerPolicy="no-referrer"`、`loading="lazy"`、高度限制 80–2400 px（省略时按内容自适应，初始 360 px，高度消息仅接受来自自身 iframe 的 `event.source`），占位文案为「正在准备自由视图…」，默认标题为「自由视图」。`eval` / `new Function` 由 CSP 无 `'unsafe-eval'` 禁止。
+
+adapter 施加比上游更严格的 CSP（`free-view/policy.ts`，`buildFreeViewCsp`）：
+
+- `default-src 'none'`、`connect-src 'none'`、`frame-src 'none'`、`object-src 'none'`、`form-action 'none'`、`base-uri 'none'`
+- `script-src` / `style-src` 仅 `'unsafe-inline'` 加 adapter 固定库文件**完整 URL** 白名单；无按主机放行、无 Google Fonts、无任意外链图片
+- `img-src data: blob:`、`media-src data: blob:`、`font-src data:`
+- `trusted-types sextans-free-view; require-trusted-types-for 'script'`：只允许 adapter 策略名，策略把外部 URL 水槽限定在固定 URL 白名单内
+
+固定库 URL 白名单（版本与 SRI sha384 固定在 `PINNED_LIBRARY_URLS`）：cdn.jsdelivr.net、unpkg.com 上的 three@0.160.0 `build/three.module.js` 与 3dmol@2.4.2 `build/3Dmol-min.js`；cdnjs.cloudflare.com 上的 three.js 0.160.0 `three.module.min.js` 与 3Dmol 2.4.2 `3Dmol-min.js`；esm.sh 上的 `three@0.160.0` 与 `three@0.160.0/es2022/three.mjs`。3dmol 在 esm.sh 上会拉取未固定的内部模块，因此不在白名单内，3Dmol 请使用其余三个主机。匹配为精确字符串相等：追加 query、fragment、额外路径或大小写/协议变化都会被拒绝。模型 HTML 中字面出现的固定 URL `<script src>` / `<link href>` 会在注入前自动补上 `integrity` 与 `crossorigin="anonymous"`。
+
+渲染前预检（前端 `validate.ts` + 后端 `presentation/rules.py` 的 `FreeViewRule`）扫描每个 `HtmlView` 的 HTML 文本中的所有外部 URL（含 HTML 实体解码；W3C XML 命名空间 URI 作为标识符豁免），逐个要求精确命中固定白名单，否则降级/拒绝：前端错误码 `free_view_url`，后端 `rule=interface_free_view, code=FREE_VIEW_URL_NOT_ALLOWED`。`<meta http-equiv="refresh">` 在注入前被移除。
+
+运行时护栏（`buildFreeViewGuardScript`，在模型 HTML 之前执行）：
+
+- 创建唯一 Trusted Types 策略 `sextans-free-view`，暴露 `window.__SEXTANS_TRUST__`（`createScriptURL` / `createHTML`）；`createScript` 拒绝（不允许 eval）。策略只返回精确命中固定白名单的脚本 URL，`createHTML` 拒绝含白名单外/带 query/fragment URL 的 HTML。
+- 受保护水槽：包装 `setAttribute`、`appendChild`/`insertBefore`/`replaceChild`、`innerHTML`/`outerHTML`/`insertAdjacentHTML`、`document.write`、`textContent`（script/style）、以及 `HTMLScriptElement.src`、`HTMLLinkElement.href`、`HTMLImageElement.src`、`HTMLIFrameElement.src`、`HTMLFormElement.action`、`HTMLObjectElement.data`、`HTMLEmbedElement.src`、`HTMLBaseElement.href` 等属性 setter；`iframe`/`frame`/`object`/`embed`/`base`/`form` 元素、`meta refresh` 及非白名单/追加 query/fragment 的 URL 被拒绝。
+- 阻断 `fetch`、`XMLHttpRequest`、`WebSocket`、`EventSource`、`sendBeacon`、`window.open`，与 CSP 的 `connect-src 'none'` 双保险。
+- 拦截链接点击（非 `#hash` 链接不导航），阻止顶层导航和弹窗（`sandbox` 无 `allow-top-navigation`/`allow-popups`/`allow-forms`/`allow-downloads`）。
+
+**残余风险声明（如实）**：CSP 的源匹配忽略 query string，且同源世界内运行时构造的 URL 无法被完全拦截。上述预检 + Trusted Types + 水槽护栏覆盖了字面 URL、模板拼接经水槽注入脚本/样式/资源、以及 fetch/XHR/frame/form 等路径，但不宣称覆盖所有同源世界旁路（例如脚本直接写 `location` 触发的导航、非水槽 API 的旁路行为）。注入数据仅限用户本就可查看的记录（#153 接入），这是一个纵深防御边界而非完整外联保证。
+
+## 只读交互闸门与「继续提问」
+
+生成界面只读展示。程序中含 `Query(...)` / `Mutation(...)` 会被前后端拒绝（`statement_forbidden` / `INTERFACE_STATEMENT_FORBIDDEN`）；`Renderer` 不传 `toolProvider`，不执行任何前端工具，不注册浏览器端工具提供者；非确定性函数仍被拒绝。
+
+唯一被转发的动作是「继续提问」（`@ToAssistant` → OpenUI `continue_conversation` 动作；`free-view/action.ts` 只接受该类型，`@OpenUrl` 等被校验拒绝，其他运行时动作事件被忽略）。流程：
+
+1. 受控组件：用户点击带 `@ToAssistant("提议文本")` 的按钮，`Renderer.onAction` 的回调只把文本交给 `GeneratedInterface`，不直接发送。
+2. 自由视图：模型只能在用户点击事件处理中调用 `window.__SEXTANS_CONTINUE_ASKING__(文本)`；注入脚本要求 `event.isTrusted` 手势（2 秒窗口）且 `navigator.userActivation` 不为 false，才向宿主 `postMessage({ type: "sextans-free-view-continue-asking", text, token })`。加载、重放、定时器或渲染表达式自动调用因无用户手势被忽略。宿主监听只接受 `event.source === 该 iframe 的 contentWindow` 且 `token` 等于该次挂载随机生成并只存在于注入脚本闭包中的值、文本非空且 ≤ 2000 字符的消息；伪造的直接 `postMessage` 因无 token 被忽略。
+3. 宿主把提议文本显示为界面下方的原生可编辑确认框（`<textarea aria-label="继续提问内容">` + 「发送」/「取消」按钮，`data-continue-asking="prompt"`），不自动发送。用户编辑并点击「发送」后，经 `Workspace` 的 `sendText`（与 `Composer` 共用发送路径、幂等键、错误提示）作为新用户消息发给主助手；只读会话或 `sendContinueAsking` 拒绝时发送按钮禁用。
+4. 自由视图内的输入控件只修改 iframe 本地临时状态，不产生任何写入；确认、编辑、拒绝、导出、取消、交接等写操作仍由原生组件经既有 REST 完成。
+
+## dataRef 契约（#152 预留，#153 接入）
+
+`HtmlView(html, dataRef, height?, title?)` 的 `dataRef` 是必需属性（`string | string[]`，非空、去重、最多 8 项、每项 ≤ 256 字符且不含控制字符）。模型不得在 HTML 中内联任务数据、科学数值、SMILES 或坐标；`#153` 负责权威记录解析、注入内容与内联数据检测。
+
+- 校验失败码：缺失/空 `dataRef` → 前端 `missing_data_ref`、后端 `rule=interface_free_view, code=FREE_VIEW_DATA_REF_MISSING`；外部 URL 不在白名单 → 前端 `free_view_url`、后端 `FREE_VIEW_URL_NOT_ALLOWED`。两者都走既有降级路径（纯文本，不空白、不报错）。
+- 宿主注入：`GeneratedInterface` 通过 `FreeViewContext` 提供 `resolveDataRef(refs: string[]) → { ok, data }`，并在 `srcDoc` 的模型 HTML 之前以 `window.__SEXTANS_DATA__ = <安全转义 JSON>`（转义 `<`、U+2028/U+2029）写入。当前默认 resolver 为 `emptyFreeViewDataResolver`（`{ ok: true, data: null }`）；解析器返回 `ok: false` 时 `HtmlView` 渲染「数据引用暂不可用，无法显示自由视图。」占位，不挂载 iframe。
+- 接入点：`GeneratedInterface` 的 `resolveFreeViewData` prop（`MessageStream` 已透传该 prop，#153 在 `Workspace` 从任务状态提供 resolver）替换默认 resolver 即可；`normalizeDataRef`/`free-view/data.ts` 是参考格式与测试骨架，`#153` 在此基础上加入内容解析、权限与内联数据检测，无需改动 CSP/沙箱/动作闸门。
+- 后端 `FreeViewRule` 解析程序文本里的 `HtmlView(...)` 实参做确定性拒绝；对 HTML 非字面量（变量引用）只检查 `dataRef` 存在性，字面量 HTML 额外扫描外部 URL。
+
+## 安全回归测试
+
+- 单元测试：`apps/web/src/generative-ui/free-view/policy.test.ts`（固定 URL 精确匹配、query/fragment/额外路径/非白名单主机拒绝、CSP 指令、SRI 注入、数据转义注入、高度 clamp）、`HtmlView.test.tsx`（`sandbox="allow-scripts"` 无同源、`referrerpolicy`、中文占位/标题、高度缩放、`event.source` 校验、`dataRef` 归一化）、`validate.test.ts` / `GeneratedInterface.test.tsx`（`missing_data_ref`、`free_view_url`、动作白名单、原生确认发送、只读禁用）、`services/agent-runtime/tests/test_generative_interface.py`（后端同规则）。
+- E2E：`apps/web/e2e/generated-interface.e2e.ts` 的「自由视图与只读交互闸门」覆盖沙箱属性与 CSP、Trusted Types 策略名限制与查询串拒绝、白名单外 CDN 与 wrong-path、追加 query/fragment 的字面量与运行时水槽插入（script/style/innerHTML）、fetch/XHR/frame/form 无请求、输入控件不写入、加载与重放自动发送被忽略、刷新重放重新渲染、缺失 `dataRef` 与字面非法 URL 降级。

@@ -4,9 +4,10 @@
 import "./library";
 import { generateSystemPrompt, type PromptOptions } from "@openuidev/lang-core";
 import { promptOptions as upstreamPromptOptions } from "@openuidev/intelligent-ui-library";
+import { PINNED_LIBRARY_URLS } from "./free-view/policy";
 import { generativeLibrary } from "./library";
 
-export const PROMPT_VERSION = "sextans-openui-prompt-2026-12-27.v1";
+export const PROMPT_VERSION = "sextans-openui-prompt-2026-12-27.v2";
 
 const PREAMBLE =
   "你是 Sextans 研发工作台的中文界面生成助手。你根据本轮给出的权威查询记录，为用户问题生成一段 OpenUI Lang 程序（界面描述）。只输出程序本身，不要输出 Markdown 代码围栏、解释或任何前后缀文字。";
@@ -24,9 +25,17 @@ const COMMON_RULES = [
 ];
 
 const CONTROLLED_ROUTING_RULES = [
-  "数据展示优先使用受控组件：结果表用 Table，对比与图表用 Chart、Card、Row、Col、Text、Title、Badge、List 等受控组件，把本轮查询记录中的数值、名称、SMILES、文献依据逐项准确转写到程序参数中；每个参数必须是字面量字符串或数字，不允许改动数值、单位、精度、标题或文献标识，也不允许把查询记录里没有的值写进程序。",
-  "当前只开放受控组件：不要生成自由视图、内嵌 HTML 或脚本；界面中的所有内容都使用受控组件表达。",
-  "非数据关键的说明、布局与追问建议可以使用受控组件；按钮只用于「继续提问」。",
+  "使用受控组件展示数值时，只能把本轮查询记录中的数值、名称、SMILES、文献依据逐项准确转写到程序参数中；每个参数必须是字面量字符串或数字，不允许改动数值、单位、精度、标题或文献标识，也不允许把查询记录里没有的值写进程序。",
+  "非数据关键的说明、布局与追问建议优先使用受控组件；数据关键展示（查询结果表、对比、图表、文献依据、候选分子与配方、实验方案、3D 分子视图）优先使用 HtmlView 自由视图并通过 dataRef 读取权威记录，或使用原生组件。",
+  "按钮只用于「继续提问」，使用 @ToAssistant(\"……\")。",
+];
+
+const FREE_VIEW_RULES = [
+  "自由视图：HtmlView(html, dataRef, height?, title?)。每个自由视图必须提供 dataRef（当前研发任务中已有的权威记录 id，字符串或字符串数组）；不得在 html 中内联任务数据、科学数值、SMILES 或坐标。宿主会在脚本执行前把权威记录注入 window.__SEXTANS_DATA__，渲染脚本只从该变量读取数据。",
+  `自由视图的 html 只能加载以下固定库 URL（必须逐字一致，不得追加 query、fragment 或额外路径）：${PINNED_LIBRARY_URLS.map((asset) => asset.url).join("、")}。不得出现任何其他外部 URL、图片或字体；运行时加载固定库时用 window.__SEXTANS_TRUST__.createScriptURL("固定 URL") 创建脚本地址。`,
+  "自由视图内禁止 eval、new Function、fetch、XMLHttpRequest、WebSocket、EventSource、iframe、form、window.open；脚本与样式保持内联，交互状态只保存在 iframe 本地。",
+  "自由视图的唯一动作是继续提问：只能在用户点击事件处理中调用 window.__SEXTANS_CONTINUE_ASKING__(提议文本)；不要在加载、定时器、渲染表达式或其他自动流程中调用，也不要直接调用 parent.postMessage。宿主会把提议文本显示为可编辑确认输入，由用户确认后作为新消息发送。",
+  "自由视图的 height 为 80 到 2400 像素，省略时按内容自适应；所有可见文案使用简体中文业务语言。",
 ];
 
 const CONTROLLED_EXAMPLE =
@@ -36,8 +45,14 @@ const CONTROLLED_EXAMPLE =
   "note = Text(\"以下数值来自本轮查询记录。\")\n" +
   "table = Table([\"名称\", \"SMILES\", \"分子量\", \"logP\"], [[\"候选 A\", \"CCO\", 46.07, -0.31], [\"候选 B\", \"CCN\", 45.08, -0.20]])";
 
-// Upstream English rules that conflict with the hardened library:
-// HtmlView is removed for now, non-deterministic functions were removed, and
+const FREE_VIEW_EXAMPLE =
+  "示例（用自由视图展示查询记录；dataRef 指向当前任务中的该记录，脚本只读取注入的 window.__SEXTANS_DATA__）：\n\n" +
+  "root = Col([view])\n" +
+  "view = HtmlView(\"<div id='status'>加载中</div><button id='ask' type='button'>继续提问</button><script>var d = window.__SEXTANS_DATA__; document.getElementById('status').textContent = d && d.title ? d.title : '暂无数据'; document.getElementById('ask').addEventListener('click', function(){ window.__SEXTANS_CONTINUE_ASKING__('请解释这个结果的差异'); });</script>\", \"query_record:q1\", 260, \"分子视图\")";
+
+// Upstream English rules that conflict with the hardened library: upstream
+// HtmlView rules (numeric data prop, game-only advice) are replaced by the
+// adapter's free view rules below; non-deterministic functions are removed and
 // tool-workflow advice does not apply to a read-only display program.
 const UPSTREAM_RULE_FILTER = /HtmlView|Random|Pick|Shuffle|Now|Today|working tool/i;
 
@@ -51,8 +66,13 @@ export function buildPromptOptions(): PromptOptions {
     toolCalls: false,
     builtinFunctions: true,
     preamble: PREAMBLE,
-    additionalRules: [...keptRules, ...COMMON_RULES, ...CONTROLLED_ROUTING_RULES],
-    examples: [CONTROLLED_EXAMPLE],
+    additionalRules: [
+      ...keptRules,
+      ...COMMON_RULES,
+      ...CONTROLLED_ROUTING_RULES,
+      ...FREE_VIEW_RULES,
+    ],
+    examples: [CONTROLLED_EXAMPLE, FREE_VIEW_EXAMPLE],
   };
 }
 

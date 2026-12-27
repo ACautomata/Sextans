@@ -34,6 +34,11 @@ class InterfaceSpec:
     denied_actions: frozenset[str]
     non_deterministic_functions: frozenset[str]
     banned_terms: tuple[str, ...]
+    free_view_component: str
+    free_view_pinned_urls: frozenset[str]
+    free_view_namespace_urls: frozenset[str]
+    free_view_csp: str
+    free_view_policy_name: str
     program_max_chars: int
     program_downgrade_chars: int
     spec_sha256: str
@@ -65,6 +70,9 @@ class InterfaceLibrary:
         metadata = json.loads((self._generated_dir / self.WHITELIST_FILENAME).read_text("utf-8"))
         prompt = (self._generated_dir / self.PROMPT_FILENAME).read_text("utf-8")
         self._verify(metadata, prompt)
+        free_view = metadata["free_view"]
+        if not isinstance(free_view, dict):
+            raise RuntimeError("interface whitelist artifact is missing the free view policy")
         return InterfaceSpec(
             library=str(metadata["library"]),
             library_version=str(metadata["library_version"]),
@@ -80,6 +88,15 @@ class InterfaceLibrary:
                 str(item) for item in metadata["non_deterministic_functions"]
             ),
             banned_terms=tuple(str(item) for item in metadata["banned_terms"]),
+            free_view_component=str(free_view["component"]),
+            free_view_pinned_urls=frozenset(
+                str(item["url"]) for item in free_view["pinned_urls"]
+            ),
+            free_view_namespace_urls=frozenset(
+                str(item) for item in free_view["namespace_urls"]
+            ),
+            free_view_csp=str(free_view["csp"]),
+            free_view_policy_name=str(free_view["policy_name"]),
             program_max_chars=int(metadata["interface"]["program_max_chars"]),
             program_downgrade_chars=int(metadata["interface"]["program_downgrade_chars"]),
             spec_sha256=str(metadata["spec_sha256"]),
@@ -108,6 +125,28 @@ class InterfaceLibrary:
             raise RuntimeError(
                 "interface whitelist downgrade limit does not match the contract"
             )
+        self._verify_free_view(metadata)
         digest = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
         if digest != metadata.get("prompt_sha256"):
             raise RuntimeError("interface system prompt does not match its recorded digest")
+
+    def _verify_free_view(self, metadata: dict[str, object]) -> None:
+        free_view = metadata.get("free_view")
+        components = metadata.get("components")
+        if not isinstance(free_view, dict):
+            raise RuntimeError("interface whitelist artifact is missing the free view policy")
+        component = free_view.get("component")
+        if not isinstance(component, str) or not isinstance(components, list):
+            raise RuntimeError("interface whitelist free view component is invalid")
+        if component not in components:
+            raise RuntimeError("free view component is not in the component whitelist")
+        pinned = free_view.get("pinned_urls")
+        if not isinstance(pinned, list) or not pinned:
+            raise RuntimeError("free view policy has no pinned library URLs")
+        for item in pinned:
+            url = item.get("url") if isinstance(item, dict) else None
+            if not isinstance(url, str) or not url.startswith("https://"):
+                raise RuntimeError("free view pinned library URL is invalid")
+        csp = free_view.get("csp")
+        if not isinstance(csp, str) or "connect-src 'none'" not in csp:
+            raise RuntimeError("free view policy CSP is invalid")

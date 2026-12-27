@@ -1,6 +1,10 @@
 import { Component, useCallback, useMemo, useState, type ReactNode } from "react";
 import { Renderer, type OpenUIError } from "@openuidev/react-lang";
 import { ThemeProvider } from "@openuidev/intelligent-ui-library";
+import { continueAskingFromAction } from "./free-view/action";
+import { FreeViewContext, type FreeViewBridge } from "./free-view/context";
+import { emptyFreeViewDataResolver, type FreeViewDataResolver } from "./free-view/data";
+import { FREE_VIEW_CONTINUE_MAX_CHARS } from "./free-view/policy";
 import { BANNED_TERMS, generativeLibrary } from "./library";
 import type { GeneratedInterfaceRecord } from "./types";
 import { validateInterface } from "./validate";
@@ -57,18 +61,57 @@ class GeneratedInterfaceBoundary extends Component<
   }
 }
 
+export interface GeneratedInterfaceProps {
+  record: GeneratedInterfaceRecord;
+  /** Sends the user-edited continue-asking text as a new user message (Workspace path). */
+  onContinueAsking?: (text: string) => void | boolean | Promise<void | boolean>;
+  /** Resolves authoritative records for free views (issue #153 plugs this in). */
+  resolveFreeViewData?: FreeViewDataResolver;
+}
+
 /**
  * Renders one generated interface with strict validation and plain-text fallback.
- * Only controlled components render here; Query/Mutation and tool providers are
- * never wired. Actions are ignored in this tracer bullet (the only forwarded
- * action will be 继续提问).
+ * Only controlled components and adapter-hardened free views render here;
+ * Query/Mutation, browser tool providers and arbitrary frontend tools are never
+ * wired. The single forwarded action is 继续提问, and only after an explicit user
+ * click, through a visible editable native confirmation input the user sends.
  */
-export function GeneratedInterface({ record }: { record: GeneratedInterfaceRecord }) {
+export function GeneratedInterface({
+  record,
+  onContinueAsking,
+  resolveFreeViewData = emptyFreeViewDataResolver,
+}: GeneratedInterfaceProps) {
   const validation = useMemo(() => validateInterface(record.descriptor), [record.descriptor]);
   const [renderFailed, setRenderFailed] = useState(false);
+  const [proposal, setProposal] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
   const handleErrors = useCallback((errors: OpenUIError[]) => {
     if (errors.some((error) => error.severity !== "warning")) setRenderFailed(true);
   }, []);
+  const requestContinueAsking = useCallback((text: string) => {
+    if (!text.trim()) return;
+    setProposal(text.trim().slice(0, FREE_VIEW_CONTINUE_MAX_CHARS));
+  }, []);
+  const bridge = useMemo<FreeViewBridge>(
+    () => ({ resolveDataRef: resolveFreeViewData, requestContinueAsking }),
+    [resolveFreeViewData, requestContinueAsking],
+  );
+  const handleAction = useCallback((event: unknown) => {
+    const text = continueAskingFromAction(event);
+    if (text) requestContinueAsking(text);
+  }, [requestContinueAsking]);
+  const sendProposal = useCallback(async () => {
+    if (!proposal || !onContinueAsking) return;
+    const text = proposal.trim();
+    if (!text) return;
+    setSending(true);
+    try {
+      const result = await onContinueAsking(text);
+      if (result !== false) setProposal(null);
+    } finally {
+      setSending(false);
+    }
+  }, [onContinueAsking, proposal]);
 
   if (record.decision === "deny") return null;
   const fallbackText =
@@ -100,16 +143,43 @@ export function GeneratedInterface({ record }: { record: GeneratedInterfaceRecor
       aria-label="生成界面"
     >
       <GeneratedInterfaceBoundary fallback={fallback}>
-        <ThemeProvider mode="light">
-          <Renderer
-            response={validation.program}
-            library={generativeLibrary}
-            isStreaming={false}
-            onError={handleErrors}
-            publishObservability={false}
-          />
-        </ThemeProvider>
+        <FreeViewContext.Provider value={bridge}>
+          <ThemeProvider mode="light">
+            <Renderer
+              response={validation.program}
+              library={generativeLibrary}
+              isStreaming={false}
+              onAction={handleAction}
+              onError={handleErrors}
+              publishObservability={false}
+            />
+          </ThemeProvider>
+        </FreeViewContext.Provider>
       </GeneratedInterfaceBoundary>
+      {proposal !== null && (
+        <div className="generated-interface-continue" data-continue-asking="prompt">
+          <label htmlFor={`continue-asking-${record.interfaceId}`}>继续提问内容</label>
+          <textarea
+            id={`continue-asking-${record.interfaceId}`}
+            rows={3}
+            maxLength={FREE_VIEW_CONTINUE_MAX_CHARS}
+            value={proposal}
+            onChange={(event) => setProposal(event.target.value)}
+          />
+          <div className="generated-interface-continue-actions">
+            <button
+              type="button"
+              onClick={() => void sendProposal()}
+              disabled={!onContinueAsking || sending || !proposal.trim()}
+            >
+              发送
+            </button>
+            <button type="button" onClick={() => setProposal(null)} disabled={sending}>
+              取消
+            </button>
+          </div>
+        </div>
+      )}
     </section>
   );
 }

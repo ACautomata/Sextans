@@ -32,6 +32,7 @@ import { hasQueryRecord, QueryRecordCard } from "./QueryRecordCard";
 import { ReviewBar } from "./ReviewBar";
 import { GeneratedInterface } from "../generative-ui/GeneratedInterface";
 import type { GeneratedInterfaceRecord } from "../generative-ui/types";
+import type { FreeViewDataResolver } from "../generative-ui/free-view/data";
 import type { ArtifactDecisionHandler } from "./useArtifactEdit";
 
 export function MessageStream({
@@ -56,6 +57,8 @@ export function MessageStream({
   activities = [],
   teammateStreaming = {},
   interfaces = [],
+  onContinueAsking,
+  resolveFreeViewData,
 }: {
   messages: Message[];
   streamingText: string | null;
@@ -78,6 +81,9 @@ export function MessageStream({
   activities?: ActivityEntry[];
   teammateStreaming?: Record<string, string>;
   interfaces?: GeneratedInterfaceRecord[];
+  onContinueAsking?: (text: string) => void | boolean | Promise<void | boolean>;
+  /** Authoritative record resolver for free views (issue #153 wires it from task state). */
+  resolveFreeViewData?: FreeViewDataResolver;
 }) {
   const empty =
     messages.length === 0 &&
@@ -194,7 +200,12 @@ export function MessageStream({
         </Fragment>
       ))}
       {interfaces.map((record) => (
-        <GeneratedInterface key={record.interfaceId} record={record} />
+        <GeneratedInterface
+          key={record.interfaceId}
+          record={record}
+          onContinueAsking={onContinueAsking}
+          resolveFreeViewData={resolveFreeViewData}
+        />
       ))}
       <ActivityTimeline
         activities={activities}

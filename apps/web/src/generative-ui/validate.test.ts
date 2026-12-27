@@ -16,6 +16,25 @@ describe("validateProgram", () => {
     expect(validateProgram(program).ok).toBe(true);
   });
 
+  it("accepts a free view with a dataRef and pinned library URL", () => {
+    const program =
+      'root = Col([view])\nview = HtmlView("<div id=\\"chart\\"></div><script src=\\"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js\\"></script>", "query_record:q1", 320, "分子视图")';
+    expect(validateProgram(program).ok).toBe(true);
+  });
+
+  it.each([
+    ["missing dataRef", 'root = Col([view])\nview = HtmlView("<p>x</p>")', "missing_data_ref"],
+    ["empty dataRef", 'root = Col([view])\nview = HtmlView("<p>x</p>", "")', "missing_data_ref"],
+    ["empty dataRef array", 'root = Col([view])\nview = HtmlView("<p>x</p>", [])', "missing_data_ref"],
+    ["non-pinned external URL", 'root = Col([view])\nview = HtmlView("<script src=\\"https://evil.example/x.js\\"></script>", "query_record:q1")', "free_view_url"],
+    ["pinned URL with query", 'root = Col([view])\nview = HtmlView("<script src=\\"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js?x=1\\"></script>", "query_record:q1")', "free_view_url"],
+    ["pinned URL with fragment", 'root = Col([view])\nview = HtmlView("<script src=\\"https://unpkg.com/3dmol@2.4.2/build/3Dmol-min.js#frag\\"></script>", "query_record:q1")', "free_view_url"],
+  ])("rejects free view %s", (_label, program, code) => {
+    const result = validateProgram(program);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.code).toBe(code);
+  });
+
   it.each([
     ["unknown component", 'root = Col([UnknownWidget("x")])', "unknown_component"],
     ["missing required argument", "root = Col([Table([])])", "parse_error"],

@@ -4,10 +4,13 @@
 // arguments, statements). Any failure degrades to plain text upstream.
 import {
   createParser,
+  type ElementNode,
   type Library,
   type ParseResult,
 } from "@openuidev/react-lang";
 import type { InterfaceDescriptor } from "@sextans/api-client";
+import { FREE_VIEW_COMPONENT, validateFreeViewHtml } from "./free-view/policy";
+import { normalizeDataRef } from "./free-view/data";
 import {
   ALLOWED_ACTIONS,
   BANNED_TERMS,
@@ -35,7 +38,9 @@ export type InterfaceFailureCode =
   | "parse_error"
   | "no_root"
   | "unresolved"
-  | "orphaned";
+  | "orphaned"
+  | "missing_data_ref"
+  | "free_view_url";
 
 export interface InterfaceValidationFailure {
   ok: false;
@@ -56,6 +61,42 @@ const NON_DETERMINISTIC_CALL = new RegExp(
 
 function fail(code: InterfaceFailureCode, detail: string): InterfaceValidationFailure {
   return { ok: false, code, detail };
+}
+
+function walkElementNodes(node: unknown, visit: (element: ElementNode) => void): void {
+  if (!node || typeof node !== "object") return;
+  if (Array.isArray(node)) {
+    for (const item of node) walkElementNodes(item, visit);
+    return;
+  }
+  const record = node as Record<string, unknown>;
+  if (record.type === "element" && typeof record.typeName === "string") {
+    visit(node as ElementNode);
+  }
+  for (const value of Object.values(record)) {
+    if (value && typeof value === "object") walkElementNodes(value, visit);
+  }
+}
+
+function validateFreeViewElements(root: ElementNode): InterfaceValidationFailure | null {
+  let failure: InterfaceValidationFailure | null = null;
+  walkElementNodes(root, (element) => {
+    if (failure || element.typeName !== FREE_VIEW_COMPONENT) return;
+    if (!normalizeDataRef(element.props.dataRef)) {
+      failure = fail("missing_data_ref", "HtmlView requires a non-empty dataRef");
+      return;
+    }
+    const html = element.props.html;
+    if (typeof html !== "string") return;
+    const htmlCheck = validateFreeViewHtml(html);
+    if (!htmlCheck.ok) {
+      failure = fail(
+        "free_view_url",
+        `HtmlView uses an external URL outside the pinned allowlist: ${htmlCheck.url}`,
+      );
+    }
+  });
+  return failure;
 }
 
 function escapeRegExp(text: string): string {
@@ -221,6 +262,9 @@ export function validateProgram(
   if (errors.some((error) => error.code === "no-root")) {
     return fail("no_root", "program does not define a root component");
   }
+  if (errors.some((error) => error.component === FREE_VIEW_COMPONENT && error.path === "/dataRef")) {
+    return fail("missing_data_ref", "HtmlView requires a non-empty dataRef");
+  }
   if (errors.length > 0) {
     const first = errors[0];
     if (first.code === "unknown-component") {
@@ -243,6 +287,8 @@ export function validateProgram(
   if ((result.queryStatements ?? []).length > 0 || (result.mutationStatements ?? []).length > 0) {
     return fail("statement_forbidden", "program contains Query or Mutation");
   }
+  const freeViewFailure = validateFreeViewElements(result.root);
+  if (freeViewFailure) return freeViewFailure;
   return { ok: true, program, result };
 }
 

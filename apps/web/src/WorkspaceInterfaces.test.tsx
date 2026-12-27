@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   ApiClient,
@@ -221,6 +221,49 @@ describe("Workspace generated interfaces", () => {
     expect(getRawArchive).toHaveBeenCalledWith(task.id);
     // The archive is read on load; no SSE replay frame is required.
     expect(openEventStream).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends continue-asking only after the user edits and confirms the native prompt", async () => {
+    const sentMessage = {
+      id: "m-continue",
+      session_id: task.id,
+      seq: 2,
+      role: "user" as const,
+      content: [{ type: "text" as const, text: "展开第二项并对比" }],
+      artifact_refs: [],
+      skill_activations: [],
+      created_at: "2026-01-01T00:00:00Z",
+    };
+    const sendMessage = vi.fn().mockResolvedValue({ message: sentMessage });
+    const { emit } = await openWorkspace({ sendMessage });
+    const descriptor = {
+      ...DESCRIPTOR,
+      program:
+        'root = Col([button])\nbutton = Button("继续提问", @ToAssistant("展开第二项"))',
+    };
+    await act(async () => {
+      emit(
+        "interface.generated",
+        interfaceEventData({ descriptor }),
+        "12-0",
+      );
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "继续提问" }));
+    const field = await screen.findByLabelText("继续提问内容");
+    expect(field).toHaveValue("展开第二项");
+    expect(sendMessage).not.toHaveBeenCalled();
+    fireEvent.change(field, { target: { value: "展开第二项并对比" } });
+    const prompt = field.closest('[data-continue-asking="prompt"]') as HTMLElement;
+    fireEvent.click(within(prompt).getByRole("button", { name: "发送" }));
+    await waitFor(() =>
+      expect(sendMessage).toHaveBeenCalledWith(
+        task.id,
+        "展开第二项并对比",
+        expect.any(String),
+      ),
+    );
+    expect(await screen.findByText("展开第二项并对比")).toBeVisible();
+    await waitFor(() => expect(screen.queryByLabelText("继续提问内容")).not.toBeInTheDocument());
   });
 
   it("keeps old sessions without generated interface events unchanged", async () => {
