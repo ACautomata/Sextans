@@ -56,7 +56,7 @@ Compose 默认使用开发配置（`DJANGO_DEBUG=true`、`ALLOW_DEV_DEFAULTS=tru
 
 ## LLM 模型配置
 
-`agent-runtime` 与知识库服务共用 `packages/llm-provider` 的模型提供层，支持三种模型协议：OpenAI-compatible（默认，内网 vLLM：`VLLM_BASE_URL`、`MODEL_NAME`，`API_KEY` 可空）、OpenAI Responses（`OPENAI_BASE_URL`、`OPENAI_API_KEY`、`OPENAI_MODEL`）与 Anthropic（`ANTHROPIC_BASE_URL`、`ANTHROPIC_API_KEY`、`ANTHROPIC_MODEL`）。协议可由 `LLM_PROVIDER` 全局选择，或按用途用 `<PURPOSE>_PROVIDER` / `_BASE_URL` / `_API_KEY` / `_MODEL` 分别配置（用途：`AGENT_MAIN`、`AUTO_REVIEW`、`KNOWLEDGE_SEARCH`、`EMBEDDING`）；三种协议的流式文本、工具调用、错误与超时映射一致，embedding 仍走 OpenAI-compatible 的 `/v1/embeddings`。配置可来自环境变量与 `LLM_CONFIG_FILE` 指定的 JSON 文件（环境变量优先），详见 `packages/llm-provider/README.md`。
+`agent-runtime` 与知识库服务共用 `packages/llm-provider` 的模型提供层，支持三种模型协议：OpenAI-compatible（默认，内网 vLLM：`VLLM_BASE_URL`、`MODEL_NAME`，`API_KEY` 可空）、OpenAI Responses（`OPENAI_BASE_URL`、`OPENAI_API_KEY`、`OPENAI_MODEL`）与 Anthropic（`ANTHROPIC_BASE_URL`、`ANTHROPIC_API_KEY`、`ANTHROPIC_MODEL`）。协议可由 `LLM_PROVIDER` 全局选择，或按用途用 `<PURPOSE>_PROVIDER` / `_BASE_URL` / `_API_KEY` / `_MODEL` 分别配置（用途：`AGENT_MAIN`、`AUTO_REVIEW`、`PRESENTATION_REVIEW`、`KNOWLEDGE_SEARCH`、`EMBEDDING`）；三种协议的流式文本、工具调用、错误与超时映射一致，embedding 仍走 OpenAI-compatible 的 `/v1/embeddings`。配置可来自环境变量与 `LLM_CONFIG_FILE` 指定的 JSON 文件（环境变量优先），详见 `packages/llm-provider/README.md`。
 
 开发默认 `LLM_PROVIDER=scripted`（脚本化假模型，无需模型服务）；接入真实 vLLM 时启动可选 profile 并切换 provider，无需改代码：
 

@@ -23,6 +23,7 @@ class TestConfig:
         assert main.model == "Qwen/Qwen2.5-72B-Instruct"
         assert main.api_key is None
         assert settings.endpoint(ModelPurpose.AUTO_REVIEW).model == main.model
+        assert settings.endpoint(ModelPurpose.PRESENTATION_REVIEW).model == main.model
         assert settings.endpoint(ModelPurpose.KNOWLEDGE_SEARCH).model == main.model
         embedding = settings.endpoint(ModelPurpose.EMBEDDING)
         assert embedding.model == "bge-m3"
@@ -54,6 +55,30 @@ class TestConfig:
         assert embedding.base_url == "http://tei:80/v1"
         assert embedding.model == "bge-m3-custom"
         assert embedding.api_key == "secret"
+
+
+    def test_presentation_review_purpose_is_separately_configurable(self) -> None:
+        settings = ProviderSettings.from_env(
+            {
+                "LLM_PROVIDER": "openai_compatible",
+                "VLLM_BASE_URL": "http://vllm:8000/v1",
+                "MODEL_NAME": "main-model",
+                "AGENT_MAIN_MODEL": "main-model",
+                "AUTO_REVIEW_MODEL": "review-model",
+                "PRESENTATION_REVIEW_PROVIDER": "anthropic",
+                "PRESENTATION_REVIEW_BASE_URL": "https://anthropic.example",
+                "PRESENTATION_REVIEW_API_KEY": "presentation-key",
+                "PRESENTATION_REVIEW_MODEL": "claude-presentation",
+            }
+        )
+
+        presentation = settings.endpoint(ModelPurpose.PRESENTATION_REVIEW)
+        assert presentation.provider is ProviderKind.ANTHROPIC
+        assert presentation.base_url == "https://anthropic.example/v1"
+        assert presentation.api_key == "presentation-key"
+        assert presentation.model == "claude-presentation"
+        assert settings.endpoint(ModelPurpose.AGENT_MAIN).provider is ProviderKind.OPENAI_COMPATIBLE
+        assert settings.endpoint(ModelPurpose.AUTO_REVIEW).model == "review-model"
 
     def test_dev_defaults_use_scripted_provider_but_explicit_env_wins(self) -> None:
         dev = ProviderSettings.from_env({"ALLOW_DEV_DEFAULTS": "TRUE"})

@@ -41,7 +41,11 @@ describe("generated OpenUI artifacts", () => {
       functions: string[];
       allowed_actions: string[];
       non_deterministic_functions: string[];
-      interface: { schema_version: string; program_max_chars: number };
+      interface: {
+        schema_version: string;
+        program_max_chars: number;
+        program_downgrade_chars: number;
+      };
     };
     expect(spec.library).toBe("@openuidev/intelligent-ui-library");
     expect(spec.library_version).toBe("0.0.7");
@@ -49,6 +53,7 @@ describe("generated OpenUI artifacts", () => {
     expect(spec.lang_core_version).toBe("1.4.2");
     expect(spec.interface.schema_version).toBe("sextans.interface.v1");
     expect(spec.interface.program_max_chars).toBe(12000);
+    expect(spec.interface.program_downgrade_chars).toBe(8000);
     expect(spec.components).not.toContain("HtmlView");
     expect(spec.functions).not.toContain("Random");
     expect(spec.non_deterministic_functions).toEqual([

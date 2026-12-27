@@ -65,6 +65,7 @@ environment variables or `models.<purpose>` in `LLM_CONFIG_FILE`:
 | --- | --- | --- | --- | --- |
 | agent main model | `AGENT_MAIN_PROVIDER` | `AGENT_MAIN_BASE_URL` | `AGENT_MAIN_API_KEY` | `AGENT_MAIN_MODEL` (protocol model) |
 | auto-review classifier | `AUTO_REVIEW_PROVIDER` | `AUTO_REVIEW_BASE_URL` | `AUTO_REVIEW_API_KEY` | `AUTO_REVIEW_MODEL` (protocol model) |
+| presentation classifier | `PRESENTATION_REVIEW_PROVIDER` | `PRESENTATION_REVIEW_BASE_URL` | `PRESENTATION_REVIEW_API_KEY` | `PRESENTATION_REVIEW_MODEL` (protocol model) |
 | knowledge agentic search | `KNOWLEDGE_SEARCH_PROVIDER` | `KNOWLEDGE_SEARCH_BASE_URL` | `KNOWLEDGE_SEARCH_API_KEY` | `KNOWLEDGE_SEARCH_MODEL` (protocol model) |
 | embedding | `EMBEDDING_PROVIDER` | `EMBEDDING_BASE_URL` | `EMBEDDING_API_KEY` | `EMBEDDING_MODEL` (`bge-m3`) |
 
@@ -100,6 +101,11 @@ Example `LLM_CONFIG_FILE` mixing protocols per purpose:
       "api_key": "sk-...",
       "model": "gpt-5-mini"
     },
+    "presentation_review": {
+      "provider": "openai_compatible",
+      "base_url": "http://vllm:8000/v1",
+      "model": "Qwen/Qwen2.5-32B-Instruct"
+    },
     "knowledge_search": {"model": "Qwen/Qwen2.5-32B-Instruct"},
     "embedding": {"model": "bge-m3", "base_url": "http://tei:80/v1"}
   }
@@ -117,6 +123,7 @@ AGENT_MAIN_MODEL=claude-sonnet-4-5
 AUTO_REVIEW_PROVIDER=openai_responses
 AUTO_REVIEW_API_KEY=sk-...
 AUTO_REVIEW_MODEL=gpt-5-mini
+PRESENTATION_REVIEW_MODEL=Qwen/Qwen2.5-32B-Instruct
 EMBEDDING_BASE_URL=http://tei:80/v1
 ```
 

@@ -96,6 +96,43 @@ describe("GeneratedInterface", () => {
     expect(document.querySelector('[data-generated-interface="openui"]')).toBeNull();
   });
 
+  it.each([
+    "LLM 认为这次展示需要降级",
+    "分类器返回了降级建议",
+    "presentation_classifier downgraded this",
+    "openui 渲染失败",
+  ])("never shows internal or banned wording from a downgrade reason: %s", (reason) => {
+    render(
+      <GeneratedInterface record={record({ decision: "downgrade", reason })} />,
+    );
+
+    expect(screen.getByText(GENERATED_INTERFACE_FALLBACK_TEXT)).toBeVisible();
+    const text = document.body.textContent ?? "";
+    expect(text).not.toContain(reason);
+    expect(text.toLowerCase()).not.toMatch(
+      /\b(agent|skill|llm|mcp|loop|hitl|copilot|a2ui|copilotkit|htmlview)\b/,
+    );
+    expect(text).not.toContain("presentation_classifier");
+  });
+
+  it("never renders internal rule or code fields as visible copy", () => {
+    render(
+      <GeneratedInterface
+        record={record({
+          decision: "downgrade",
+          reason: "展示内容已降级为文字说明",
+          rule: "presentation_classifier",
+          code: "PRESENTATION_DOWNGRADE",
+        })}
+      />,
+    );
+
+    expect(screen.getByText("展示内容已降级为文字说明")).toBeVisible();
+    const text = document.body.textContent ?? "";
+    expect(text).not.toContain("presentation_classifier");
+    expect(text).not.toContain("PRESENTATION_DOWNGRADE");
+  });
+
   it("hides denied interfaces entirely", () => {
     const { container } = render(
       <GeneratedInterface record={record({ decision: "deny", reason: "超出范围" })} />,

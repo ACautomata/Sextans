@@ -70,6 +70,8 @@ class ToolMessageBuilder:
                 },
             },
         }
+        if decision.get("presentation") is not None:
+            payload["presentation"] = decision["presentation"]
         return self.message(decision, payload)
 
     def raw(self, decision: dict[str, Any], payload: Any) -> ToolMessage:
