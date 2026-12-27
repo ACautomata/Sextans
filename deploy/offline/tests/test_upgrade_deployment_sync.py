@@ -826,12 +826,24 @@ class TestUpgradeNetworkTopologyChange:
         assert " -v " not in f" {args_list[down_index]} "
         assert "--volumes" not in args_list[down_index]
 
+        network_create_indices = [
+            i for i, args in enumerate(args_list) if args.startswith("network create ")
+        ]
+        assert len(network_create_indices) == 1
+        network_create_index = network_create_indices[0]
+        assert args_list[network_create_index] == (
+            "network create --driver bridge --subnet 172.28.0.0/24 "
+            "--ip-range 172.28.0.128/25 "
+            "--label com.docker.compose.project=sextans-test "
+            "--label com.docker.compose.network=edge "
+            "sextans-test_edge"
+        )
         infra_up_indices = [
             i
             for i, args in enumerate(args_list)
             if args.endswith(
                 " up -d --no-build --pull never --no-deps "
-                "postgres redis minio-permissions minio web"
+                "postgres redis minio-permissions minio"
             )
         ]
         assert len(infra_up_indices) == 1
@@ -839,7 +851,7 @@ class TestUpgradeNetworkTopologyChange:
         assert args_list[infra_up_index] == (
             f"compose -p sextans-test -f {install}/docker-compose.yml "
             "up -d --no-build --pull never --no-deps "
-            "postgres redis minio-permissions minio web"
+            "postgres redis minio-permissions minio"
         )
         assert "minio-init" not in args_list[infra_up_index]
         minio_init_indices = [
@@ -882,6 +894,7 @@ class TestUpgradeNetworkTopologyChange:
         assert load_indices and load_indices[0] < down_index
         assert (
             down_index
+            < network_create_index
             < infra_up_index
             < ps_indices[0]
             < minio_init_index
@@ -890,8 +903,10 @@ class TestUpgradeNetworkTopologyChange:
         assert provision_indices[0] < migration_indices[0]
         assert migration_indices[-1] < restart_indices[0]
         assert restart_indices[-1] < web_recreate_index < ps_indices[-1]
+        assert not any(args.endswith(" --no-deps web") for args in args_list)
         for index in [
             down_index,
+            network_create_index,
             infra_up_index,
             minio_init_index,
             *provision_indices,
@@ -942,16 +957,28 @@ class TestUpgradeNetworkTopologyChange:
         assert "--ignore-project-networks" in output[preflight_index:]
         sync_index = output.index("sync verified deployment definitions")
         down_index = output.index("down --remove-orphans")
+        network_create_index = output.index(
+            "docker network create --driver bridge --subnet 172.28.0.0/24 "
+            "--ip-range 172.28.0.128/25 "
+            "--label com.docker.compose.project=sextans-test "
+            "--label com.docker.compose.network=edge "
+            "sextans-test_edge"
+        )
         infra_up_index = output.index(
             "up -d --no-build --pull never --no-deps "
-            "postgres redis minio-permissions minio web"
+            "postgres redis minio-permissions minio"
         )
         infra_up_line = next(
             line
             for line in output.splitlines()
-            if "postgres redis minio-permissions minio web" in line
+            if (
+                "up -d --no-build --pull never --no-deps "
+                "postgres redis minio-permissions minio"
+            )
+            in line
         )
         assert "minio-init" not in infra_up_line
+        assert " web" not in infra_up_line
         infra_health_index = output.index("--services postgres,redis,minio")
         minio_init_index = output.index(
             "up -d --no-build --pull never --no-deps minio-init"
@@ -965,6 +992,7 @@ class TestUpgradeNetworkTopologyChange:
         assert (
             sync_index
             < down_index
+            < network_create_index
             < infra_up_index
             < infra_health_index
             < minio_init_index
@@ -974,6 +1002,7 @@ class TestUpgradeNetworkTopologyChange:
             < web_recreate_index
         )
         assert output.rindex("--no-deps operations-exporter") < web_recreate_index
+        assert "--no-deps web" not in output
         down_line = next(
             line
             for line in output.splitlines()
@@ -1143,12 +1172,13 @@ class TestRollbackNetworkTopologyChange:
         assert " -v " not in f" {args_list[down_index]} "
         assert "--volumes" not in args_list[down_index]
 
+        assert not any(args.startswith("network create ") for args in args_list)
         infra_up_indices = [
             i
             for i, args in enumerate(args_list)
             if args.endswith(
                 " up -d --no-build --pull never --no-deps "
-                "postgres redis minio-permissions minio web"
+                "postgres redis minio-permissions minio"
             )
         ]
         assert len(infra_up_indices) == 1
@@ -1156,7 +1186,7 @@ class TestRollbackNetworkTopologyChange:
         assert args_list[infra_up_index] == (
             f"compose -p sextans-test -f {install}/docker-compose.yml "
             "up -d --no-build --pull never --no-deps "
-            "postgres redis minio-permissions minio web"
+            "postgres redis minio-permissions minio"
         )
         assert "minio-init" not in args_list[infra_up_index]
         minio_init_indices = [
@@ -1206,13 +1236,7 @@ class TestRollbackNetworkTopologyChange:
             )
         ]
         assert control_plane_restart_index < web_recreate_index
-        assert restart_args.index(
-            "compose -p sextans-test -f "
-            f"{install}/docker-compose.yml up -d --no-build --pull never --no-deps web"
-        ) < restart_args.index(
-            "compose -p sextans-test -f "
-            f"{install}/docker-compose.yml up -d --no-build --pull never --no-deps control-plane"
-        )
+        assert not any(args.endswith(" --no-deps web") for args in args_list)
         for index in [
             infra_up_index,
             minio_init_index,
@@ -1257,14 +1281,20 @@ class TestRollbackNetworkTopologyChange:
         down_index = output.index("down --remove-orphans")
         infra_up_index = output.index(
             "up -d --no-build --pull never --no-deps "
-            "postgres redis minio-permissions minio web"
+            "postgres redis minio-permissions minio"
         )
         infra_up_line = next(
             line
             for line in output.splitlines()
-            if "postgres redis minio-permissions minio web" in line
+            if (
+                "up -d --no-build --pull never --no-deps "
+                "postgres redis minio-permissions minio"
+            )
+            in line
         )
         assert "minio-init" not in infra_up_line
+        assert " web" not in infra_up_line
+        assert "docker network create" not in output
         infra_health_index = output.index("--services postgres,redis,minio")
         minio_init_index = output.index(
             "up -d --no-build --pull never --no-deps minio-init"
@@ -1283,6 +1313,7 @@ class TestRollbackNetworkTopologyChange:
             < web_recreate_index
         )
         assert output.rindex("--no-deps compound-library") < web_recreate_index
+        assert "--no-deps web" not in output
         down_line = next(
             line
             for line in output.splitlines()

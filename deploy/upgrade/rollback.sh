@@ -18,6 +18,10 @@ ROLLBACK_SYNCED=0
 NETWORK_TOPOLOGY_REBUILT=0
 TOPOLOGY_CHANGED=0
 TOPOLOGY_REASON=""
+EDGE_NETWORK=""
+EDGE_SUBNET=""
+EDGE_IP_RANGE=""
+EDGE_ADDRESS=""
 PREVIOUS_DEPLOY_DIR="${ROOT_DIR}/.sextans-previous-deploy"
 
 ROLLBACK_ORDER=(
@@ -135,6 +139,49 @@ compare_network_topology() {
       --target "${PKG}/docker-compose.yml" \
       --env-file "${ROOT_DIR}/.env"
 }
+
+resolve_edge_reservation() {
+  local status=0 reservation="" network="" subnet="" ip_range="" address=""
+  local module_deploy="${PKG}/deploy"
+  if [ ! -f "${module_deploy}/upgrade/network_topology.py" ]; then
+    module_deploy="${ROOT_DIR}/deploy"
+  fi
+  if [ ! -f "${module_deploy}/upgrade/network_topology.py" ]; then
+    echo "refused: network_topology.py is unavailable in package and install; nothing was changed" >&2
+    exit 1
+  fi
+  reservation="$(PYTHONPATH="${module_deploy}${PYTHONPATH:+:${PYTHONPATH}}" \
+    python3 -m upgrade.network_topology web-address \
+      --compose "${PKG}/docker-compose.yml" \
+      --env-file "${ROOT_DIR}/.env")" || status=$?
+  case "${status}" in
+    0) ;;
+    4) return 0 ;;
+    *)
+      echo "refused: cannot resolve the static web address reservation; nothing was changed" >&2
+      exit 1
+      ;;
+  esac
+  read -r network subnet ip_range address <<< "${reservation}"
+  if [ -z "${network}" ] || [ -z "${subnet}" ] || [ -z "${ip_range}" ] || [ -z "${address}" ]; then
+    echo "refused: malformed web address reservation: ${reservation}; nothing was changed" >&2
+    exit 1
+  fi
+  EDGE_NETWORK="${network}"
+  EDGE_SUBNET="${subnet}"
+  EDGE_IP_RANGE="${ip_range}"
+  EDGE_ADDRESS="${address}"
+}
+create_edge_network() {
+  if [ -z "${EDGE_NETWORK}" ]; then
+    return 0
+  fi
+  local network_name="${COMPOSE_PROJECT_NAME}_${EDGE_NETWORK}"
+  run docker network create --driver bridge --subnet "${EDGE_SUBNET}" --ip-range "${EDGE_IP_RANGE}" \
+    --label "com.docker.compose.project=${COMPOSE_PROJECT_NAME}" \
+    --label "com.docker.compose.network=${EDGE_NETWORK}" \
+    "${network_name}"
+}
 trap finish EXIT
 
 if ! run python3 "${PKG}/deploy/offline/manifest.py" verify --directory "${PKG}"; then
@@ -183,6 +230,7 @@ if [ "${TOPOLOGY_CHANGED}" -eq 1 ]; then
     echo "rollback refused: COMPOSE_SUBNET/WEB_EDGE_IP preflight failed before changing any service; installed deployment definitions, .env and services were not changed" >&2
     exit 1
   fi
+  resolve_edge_reservation
 fi
 
 run docker load -i "${PKG}/images.tar"
@@ -210,23 +258,27 @@ if [ "${TOPOLOGY_CHANGED}" -eq 1 ]; then
   fi
   echo "recreating compose networks for the changed topology: stopping existing containers with 'down --remove-orphans' (previous deployment definitions); named volumes are preserved"
   run docker compose -p "${COMPOSE_PROJECT_NAME}" -f "${PREVIOUS_DEPLOY_DIR}/docker-compose.yml" down --remove-orphans
-  # Start web in the same --no-deps batch as the infrastructure services so
-  # Compose reserves its static WEB_EDGE_IP before any dynamically addressed
-  # container can be assigned that address. minio-init needs a healthy minio,
-  # so it starts only after the infrastructure health check below.
-  run docker compose -p "${COMPOSE_PROJECT_NAME}" -f "${COMPOSE_FILE}" up -d --no-build --pull never --no-deps postgres redis minio-permissions minio web
+  # Docker assigns dynamic container addresses from the lowest free address in
+  # the edge subnet. Pre-create the Compose-owned edge network with an ip-range
+  # that excludes the static WEB_EDGE_IP so every dynamically addressed
+  # container starts outside it and web keeps its static address. minio-init
+  # needs a healthy minio, so it starts after the infrastructure health check.
+  create_edge_network
+  run docker compose -p "${COMPOSE_PROJECT_NAME}" -f "${COMPOSE_FILE}" up -d --no-build --pull never --no-deps postgres redis minio-permissions minio
   run python3 "${ROOT_DIR}/deploy/offline/healthcheck.py" --timeout "${HEALTH_TIMEOUT}" --services postgres,redis,minio
   run docker compose -p "${COMPOSE_PROJECT_NAME}" -f "${COMPOSE_FILE}" up -d --no-build --pull never --no-deps minio-init
 fi
 
 
+# After a topology rebuild, web starts only after control-plane is recreated
+# below so nginx resolves the current control-plane container at startup.
 for service in "${ROLLBACK_ORDER[@]}"; do
+  if [ "${TOPOLOGY_CHANGED}" -eq 1 ] && [ "${service}" = "web" ]; then
+    continue
+  fi
   run docker compose -p "${COMPOSE_PROJECT_NAME}" -f "${COMPOSE_FILE}" up -d --no-build --pull never --no-deps "${service}"
 done
 
-# web is started with the infrastructure batch to reserve its static edge address
-# before dynamic containers attach. Its nginx resolves the control-plane upstream at
-# startup, so recreate it once control-plane is available again.
 if [ "${TOPOLOGY_CHANGED}" -eq 1 ]; then
   run docker compose -p "${COMPOSE_PROJECT_NAME}" -f "${COMPOSE_FILE}" up -d --no-build --pull never --no-deps --force-recreate web
 fi

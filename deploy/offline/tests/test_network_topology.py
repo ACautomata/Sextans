@@ -3,6 +3,8 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
 from pathlib import Path
 
 import pytest
@@ -403,3 +405,80 @@ class TestTopologyCommand:
         assert exit_info.value.code == 2
         captured = capsys.readouterr()
         assert "usage" in captured.err.lower()
+
+
+class TestWebAddressReservation:
+    def run_command(
+        self, tmp_path: Path, compose_text: str, *env_args: str
+    ) -> tuple[int, str, str]:
+        compose = tmp_path / "docker-compose.yml"
+        compose.write_text(compose_text, encoding="utf-8")
+        command = TopologyCommand(
+            ["web-address", "--compose", str(compose), *env_args]
+        )
+        stdout = StringIO()
+        stderr = StringIO()
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            code = command.run()
+        return code, stdout.getvalue(), stderr.getvalue()
+
+    def test_reservation_excludes_default_web_address_from_dynamic_range(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.delenv("COMPOSE_SUBNET", raising=False)
+        monkeypatch.delenv("WEB_EDGE_IP", raising=False)
+        code, output, stderr = self.run_command(tmp_path, UPGRADED_COMPOSE)
+        assert code == 0, stderr
+        assert output == "edge 172.28.0.0/24 172.28.0.128/25 172.28.0.2\n"
+
+    def test_reservation_uses_env_file_subnet_and_address(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.delenv("COMPOSE_SUBNET", raising=False)
+        monkeypatch.delenv("WEB_EDGE_IP", raising=False)
+        env_file = tmp_path / ".env"
+        env_file.write_text(
+            "COMPOSE_SUBNET=10.231.90.0/24\nWEB_EDGE_IP=10.231.90.2\n",
+            encoding="utf-8",
+        )
+        code, output, stderr = self.run_command(
+            tmp_path, UPGRADED_COMPOSE, "--env-file", str(env_file)
+        )
+        assert code == 0, stderr
+        assert output == "edge 10.231.90.0/24 10.231.90.128/25 10.231.90.2\n"
+
+    def test_reservation_selects_lower_range_when_static_address_is_upper(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.delenv("COMPOSE_SUBNET", raising=False)
+        monkeypatch.setenv("WEB_EDGE_IP", "10.231.90.250")
+        env_file = tmp_path / ".env"
+        env_file.write_text("COMPOSE_SUBNET=10.231.90.0/24\n", encoding="utf-8")
+        code, output, stderr = self.run_command(
+            tmp_path, UPGRADED_COMPOSE, "--env-file", str(env_file)
+        )
+        assert code == 0, stderr
+        assert output == "edge 10.231.90.0/24 10.231.90.0/25 10.231.90.250\n"
+
+    def test_reservation_is_not_required_for_legacy_dynamic_web(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.delenv("COMPOSE_SUBNET", raising=False)
+        monkeypatch.delenv("WEB_EDGE_IP", raising=False)
+        code, output, stderr = self.run_command(tmp_path, LEGACY_COMPOSE)
+        assert code == 4
+        assert output == ""
+        assert stderr == ""
+
+    def test_reservation_rejects_address_outside_edge_subnet(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("WEB_EDGE_IP", "10.231.91.2")
+        env_file = tmp_path / ".env"
+        env_file.write_text("COMPOSE_SUBNET=10.231.90.0/24\n", encoding="utf-8")
+        code, output, stderr = self.run_command(
+            tmp_path, UPGRADED_COMPOSE, "--env-file", str(env_file)
+        )
+        assert code == 2
+        assert output == ""
+        assert "web address reservation failed" in stderr

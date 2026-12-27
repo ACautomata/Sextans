@@ -7,14 +7,23 @@ rewiring while containers are attached, so ``upgrade.sh`` and ``rollback.sh``
 compare this projection first and recreate the stack from the previous
 definitions when the topology changed.
 
+It also exposes the static web address reservation used by install.sh and the
+topology rebuild paths: Compose assigns dynamic container addresses from the
+lowest free address in a network, so a statically addressed web container can
+lose its address to an infrastructure container that starts first. The
+reservation subcommand chooses an ip-range that excludes the static address so
+the scripts can create the Compose-owned edge network before starting services.
+
 Only the standard library is used so the module can run from a verified offline
 package or an installed deployment tree via ``python3 -m upgrade.network_topology``.
-Exit codes: 0 = unchanged, 10 = changed, 2 = read/parse failure.
+Comparison exit codes: 0 = unchanged, 10 = changed, 2 = read/parse failure.
+Reservation exit codes: 0 = printed, 4 = no static web address, 2 = failure.
 """
 
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import os
 import re
 import sys
@@ -25,6 +34,8 @@ from pathlib import Path
 TOPOLOGY_UNCHANGED = 0
 TOPOLOGY_CHANGED = 10
 TOPOLOGY_FAILED = 2
+RESERVATION_FOUND = 0
+RESERVATION_NOT_REQUIRED = 4
 
 DOTENV_ASSIGNMENT = re.compile(r"^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$")
 KEY_PATTERN = re.compile(r"^([A-Za-z0-9_.-]+):(?:\s+(.*))?$")
@@ -212,6 +223,97 @@ class NetworkTopology:
 
     networks: tuple[NetworkDefinition, ...]
     services: tuple[ServiceNetworks, ...]
+
+
+@dataclass(frozen=True)
+class WebAddressReservation:
+    """The static web address and a dynamic ip-range that cannot assign it."""
+
+    network: str
+    subnet: str
+    ip_range: str
+    address: str
+
+    def render(self) -> str:
+        return f"{self.network} {self.subnet} {self.ip_range} {self.address}"
+
+    @classmethod
+    def from_topology(cls, topology: NetworkTopology) -> WebAddressReservation | None:
+        web = next(
+            (service for service in topology.services if service.service == "web"), None
+        )
+        if web is None:
+            return None
+        static_memberships = [
+            membership
+            for membership in web.memberships
+            if membership.ipv4_address is not None and membership.ipv4_address != ""
+        ]
+        if not static_memberships:
+            return None
+        if len(static_memberships) > 1:
+            raise TopologyError("web service has more than one static IPv4 address")
+        membership = static_memberships[0]
+        network = next(
+            (item for item in topology.networks if item.name == membership.network), None
+        )
+        if network is None:
+            raise TopologyError(
+                f"web static address references undefined network '{membership.network}'"
+            )
+        try:
+            address = ipaddress.IPv4Address(membership.ipv4_address)
+        except ValueError as error:
+            raise TopologyError(
+                f"invalid web IPv4 address '{membership.ipv4_address}'"
+            ) from error
+        subnet = cls._subnet(network, address)
+        try:
+            halves = list(subnet.subnets(new_prefix=subnet.prefixlen + 1))
+        except ValueError as error:
+            raise TopologyError(
+                f"network '{network.name}' subnet {subnet} cannot be split into a dynamic range"
+            ) from error
+        dynamic = next((half for half in halves if address not in half), None)
+        if dynamic is None:
+            raise TopologyError(
+                f"network '{network.name}' subnet {subnet} cannot exclude web address {address}"
+            )
+        return cls(
+            network=network.name,
+            subnet=str(subnet),
+            ip_range=str(dynamic),
+            address=str(address),
+        )
+
+    @classmethod
+    def _subnet(
+        cls, network: NetworkDefinition, address: ipaddress.IPv4Address
+    ) -> ipaddress.IPv4Network:
+        candidates: list[ipaddress.IPv4Network] = []
+        for text in network.subnets:
+            try:
+                parsed = ipaddress.ip_network(text, strict=False)
+            except ValueError as error:
+                raise TopologyError(
+                    f"invalid subnet {text!r} on network '{network.name}'"
+                ) from error
+            if isinstance(parsed, ipaddress.IPv4Network) and address in parsed:
+                candidates.append(parsed)
+        if not candidates:
+            raise TopologyError(
+                f"web address {address} is not inside any subnet on network '{network.name}'"
+            )
+        if len(candidates) > 1:
+            raise TopologyError(
+                f"web address {address} matches multiple subnets on network '{network.name}'"
+            )
+        subnet = candidates[0]
+        if address in {subnet.network_address, subnet.broadcast_address}:
+            raise TopologyError(
+                f"web address {address} is not a usable host address on network '{network.name}'"
+            )
+        return subnet
 
 
 @dataclass(frozen=True)
@@ -741,14 +843,25 @@ class TopologyCommand:
     def run(self) -> int:
         parser = argparse.ArgumentParser(
             prog="network_topology",
-            description="Compare Compose network topology before upgrade or rollback",
+            description="Compare Compose network topology or reserve the static web address",
         )
         subparsers = parser.add_subparsers(dest="command", required=True)
         compare = subparsers.add_parser("compare", help="compare two docker-compose.yml files")
         compare.add_argument("--installed", required=True)
         compare.add_argument("--target", required=True)
         compare.add_argument("--env-file", action="append", default=[])
+        address = subparsers.add_parser(
+            "web-address",
+            help="print the static web address reservation and dynamic ip-range",
+        )
+        address.add_argument("--compose", required=True)
+        address.add_argument("--env-file", action="append", default=[])
         args = parser.parse_args(self._argv)
+        if args.command == "web-address":
+            return self._run_web_address(args)
+        return self._run_compare(args)
+
+    def _run_compare(self, args: argparse.Namespace) -> int:
         try:
             variables = ComposeVariables.from_sources(
                 [Path(path) for path in args.env_file], os.environ
@@ -767,6 +880,23 @@ class TopologyCommand:
             return TOPOLOGY_UNCHANGED
         print("network topology changed: " + "; ".join(reasons))
         return TOPOLOGY_CHANGED
+
+    def _run_web_address(self, args: argparse.Namespace) -> int:
+        try:
+            variables = ComposeVariables.from_sources(
+                [Path(path) for path in args.env_file], os.environ
+            )
+            topology = ComposeTopologyParser(variables).parse(
+                Path(args.compose).read_text(encoding="utf-8")
+            )
+            reservation = WebAddressReservation.from_topology(topology)
+        except (OSError, UnicodeDecodeError, TopologyError) as error:
+            print(f"web address reservation failed: {error}", file=sys.stderr)
+            return TOPOLOGY_FAILED
+        if reservation is None:
+            return RESERVATION_NOT_REQUIRED
+        print(reservation.render())
+        return RESERVATION_FOUND
 
 
 def main(argv: list[str] | None = None) -> int:
