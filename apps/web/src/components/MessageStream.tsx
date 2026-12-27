@@ -1,4 +1,4 @@
-import { Fragment } from "react";
+import { Fragment, useMemo } from "react";
 import type {
   Artifact,
   ExportFormat,
@@ -29,10 +29,12 @@ import { ExperimentPlanCard } from "./ExperimentPlanCard";
 import { FormulationCandidatesCard } from "./FormulationCandidatesCard";
 import { MoleculeCandidatesCard } from "./MoleculeCandidatesCard";
 import { hasQueryRecord, QueryRecordCard } from "./QueryRecordCard";
+import { GeneratedQueryRecord } from "./GeneratedQueryRecord";
 import { ReviewBar } from "./ReviewBar";
 import { GeneratedInterface } from "../generative-ui/GeneratedInterface";
 import { SurfaceInterface } from "../generative-ui/SurfaceInterface";
 import { descriptorSurface } from "../generative-ui/surface";
+import { bindQueryRecordInterfaces } from "../generative-ui/query-record";
 import type { GeneratedInterfaceRecord } from "../generative-ui/types";
 import type { FreeViewDataResolver } from "../generative-ui/free-view/data";
 import type { ArtifactDecisionHandler } from "./useArtifactEdit";
@@ -89,6 +91,22 @@ export function MessageStream({
   /** Authoritative record resolver for free views (issue #153 wires it from task state). */
   resolveFreeViewData?: FreeViewDataResolver;
 }) {
+  const messageInterfaces = useMemo(
+    () => interfaces.filter((record) => descriptorSurface(record.descriptor) === "message"),
+    [interfaces],
+  );
+  const bindings = useMemo(
+    () => bindQueryRecordInterfaces(messageInterfaces),
+    [messageInterfaces],
+  );
+  const reviewIds = new Set(reviews.filter(hasQueryRecord).map((review) => review.toolCallId));
+  const claimedInterfaces = new Set<string>();
+  for (const [recordId, record] of bindings.byRecord) {
+    if (reviewIds.has(recordId)) claimedInterfaces.add(record.interfaceId);
+  }
+  const standaloneInterfaces = messageInterfaces.filter(
+    (record) => !claimedInterfaces.has(record.interfaceId),
+  );
   const empty =
     messages.length === 0 &&
     streamingText === null &&
@@ -99,7 +117,7 @@ export function MessageStream({
     handoffDocument === null &&
     referencedArtifacts.length === 0 &&
     activities.length === 0 &&
-    interfaces.length === 0 &&
+    messageInterfaces.length === 0 &&
     Object.keys(teammateStreaming).length === 0;
   const referencedTitles = referencedArtifacts.map((artifact) => displayTitle(artifact.title));
   return (
@@ -197,11 +215,33 @@ export function MessageStream({
       {declarations.map((suggestion) => (
         <MemorySuggestionCard key={suggestion.id} suggestion={suggestion} />
       ))}
-      {reviews.map((review) => (
-        <Fragment key={review.toolCallId}>
-          <ReviewBar review={review} />
-          {hasQueryRecord(review) && <QueryRecordCard review={review} />}
-        </Fragment>
+      {reviews.map((review) => {const bound = hasQueryRecord(review)
+          ? bindings.byRecord.get(review.toolCallId)
+          : undefined;
+        return (
+          <Fragment key={review.toolCallId}>
+            <ReviewBar review={review} />
+            {hasQueryRecord(review) &&
+              (bound ? (
+                <GeneratedQueryRecord
+                  review={review}
+                  interfaceRecord={bound}
+                  onContinueAsking={onContinueAsking}
+                  resolveFreeViewData={resolveFreeViewData}
+                />
+              ) : (
+                <QueryRecordCard review={review} />
+              ))}
+          </Fragment>
+        );
+      })}
+      {standaloneInterfaces.map((record) => (
+        <GeneratedInterface
+          key={record.interfaceId}
+          record={record}
+          onContinueAsking={onContinueAsking}
+          resolveFreeViewData={resolveFreeViewData}
+        />
       ))}
       <SurfaceInterface
         surface="review_detail"
@@ -217,16 +257,6 @@ export function MessageStream({
         onContinueAsking={onContinueAsking}
         resolveFreeViewData={resolveFreeViewData}
       />
-      {interfaces
-        .filter((record) => descriptorSurface(record.descriptor) === "message")
-        .map((record) => (
-          <GeneratedInterface
-            key={record.interfaceId}
-            record={record}
-            onContinueAsking={onContinueAsking}
-            resolveFreeViewData={resolveFreeViewData}
-          />
-        ))}
       <ActivityTimeline
         activities={activities}
         teammateStreaming={teammateStreaming}

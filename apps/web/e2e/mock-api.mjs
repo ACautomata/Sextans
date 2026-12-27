@@ -599,6 +599,148 @@ function recordFreeViewQuery(sessionId, toolCallId, output) {
   });
 }
 
+function appendRawArchive(sessionId, recordId, payload) {
+  const records = rawArchiveRecords.get(sessionId) || [];
+  const sequence = records.length + 1;
+  records.push(rawRecord(recordId, sessionId, sequence, "tool.result", payload));
+  rawArchiveRecords.set(sessionId, records);
+  rawArchiveStatuses.set(sessionId, {
+    record_count: records.length, archive: "complete", prompt_trimmed: false, raw_missing: false,
+    last_sequence: sequence, anomaly_count: 0, pending_count: 0, limited_count: 0,
+    object_incomplete: false, historical_limited: false,
+  });
+}
+
+function recordQueryDisplayQuery(sessionId, toolCallId, toolName, mcpServer, input, output) {
+  const base = { tenant_id: "t1", tool_call_id: toolCallId, tool_name: toolName, mcp_server: mcpServer };
+  emit(sessionId, "review.decided", {
+    ...base, input, decision: "allow", reason: "常规查询，符合当前任务范围",
+    rule: "classifier", review_mode: "auto",
+  });
+  emit(sessionId, "tool_call.started", { ...base, input, review_result: "allow" });
+  emit(sessionId, "tool_call.completed", { ...base, status: "success", output,
+    error: null, duration_ms: 6, review_result: "allow" });
+  appendRawArchive(sessionId, `raw-${toolCallId}`, {
+    tool_call_id: toolCallId, tool_name: toolName, status: "success", output,
+  });
+}
+
+async function runQueryRecordDisplayScript(sessionId, runId, mode) {
+  emit(sessionId, "session.status", { tenant_id: "t1", run_id: runId, status: "running" });
+  const interfaceId = `call-${runId}-view`;
+  let queryId;
+  let html;
+  let descriptor;
+  let presentation;
+  if (mode === "degraded") {
+    queryId = "call-query-degrade";
+    recordQueryDisplayQuery(sessionId, queryId, "search_compounds", "compound",
+      { query: "碳酸乙烯酯", top_k: 5 }, {
+        ok: true,
+        schema_version: "1",
+        items: [{
+          compound_id: "c1", name: "碳酸乙烯酯", cas_number: "96-49-1",
+          smiles: "C1COC(=O)O1", molecular_formula: "C3H4O3", molecular_weight: 88.06,
+        }],
+        validation: {
+          status: "failed",
+          scope: { domain: "compound", covered: ["compound.exists"], limitations: ["仅当前编码规则"] },
+          violations: [{ code: "name-mismatch", message: "结构式与名称不一致" }],
+        },
+        summary: "检索「碳酸乙烯酯」共命中 1 个化合物",
+      });
+    html =
+      '<div id="rows"></div><script>' +
+      'var d=window.__SEXTANS_DATA__;var r=d&&d.records&&d.records[0]?d.records[0].data:null;' +
+      'var items=(r&&r.output&&r.output.items)||[];var ul=document.createElement("ul");' +
+      'for(var i=0;i<items.length;i++){var li=document.createElement("li");' +
+      'li.textContent=items[i].name+"｜"+items[i].smiles;ul.appendChild(li);}' +
+      'document.getElementById("rows").appendChild(ul);' +
+      '</script>';
+    presentation = {
+      decision: "downgrade",
+      reason: "本轮展示不适合完整渲染，已降级为原有表格",
+      rule: "presentation_classifier",
+      code: null,
+    };
+  } else {
+    queryId = "call-query-view";
+    recordQueryDisplayQuery(sessionId, queryId, "search_knowledge", "knowledge",
+      { query: "成膜添加剂", top_k: 8 }, {
+        ok: true,
+        schema_version: "1",
+        query: "成膜添加剂",
+        total: 2,
+        passages: [
+          {
+            passage_id: "p1", corpus_id: "c1", source_type: "literature",
+            title: "高镍三元正极电解液成膜添加剂研究进展",
+            authors_or_assignee: "张伟, 李娜", year: 2023,
+            identifier: "10.1000/sextans.2023.001",
+            locator: { page: 3, section: "2 成膜添加剂作用机理" },
+            excerpt: "碳酸亚乙烯酯（VC）在正极表面优先氧化，形成致密的正极电解质界面膜。",
+            score: 0.82,
+          },
+          {
+            passage_id: "p2", corpus_id: "c2", source_type: "patent",
+            title: "一种高镍三元锂电池电解液及添加剂",
+            authors_or_assignee: "宁德时代新能源科技股份有限公司", year: 2022,
+            identifier: "CN114123456A",
+            locator: { section: "实施例 1" },
+            excerpt: "电解液包含质量分数为 1% 的碳酸亚乙烯酯。",
+            score: 0.64,
+          },
+        ],
+        validation: {
+          status: "passed_with_warnings",
+          scope: { domain: "knowledge", covered: ["passage.locator"], limitations: ["仅当前编码规则"] },
+          warnings: [{ code: "locator-partial", message: "第 2 条文献缺少页码，已保留原文位置" }],
+        },
+        summary: "检索「成膜添加剂」共命中 2 条文献依据",
+      });
+    html =
+      '<div id="evidence">加载中</div><script>' +
+      'var d=window.__SEXTANS_DATA__;var r=d&&d.records&&d.records[0]?d.records[0].data:null;' +
+      'var list=(r&&r.output&&r.output.passages)||[];var ul=document.createElement("ul");' +
+      'for(var i=0;i<list.length;i++){var p=list[i];var li=document.createElement("li");' +
+      'var loc=p.locator&&p.locator.page?("第 "+p.locator.page+" 页"):(p.locator&&p.locator.section||"");' +
+      'li.textContent=p.title+"｜"+p.identifier+"｜"+loc+"｜"+p.excerpt;ul.appendChild(li);}' +
+      'document.getElementById("evidence").appendChild(ul);' +
+      '</script>';
+    presentation = {
+      decision: "allow",
+      reason: "界面描述符合受控组件与确定性要求",
+      rule: "presentation_rules",
+      code: null,
+    };
+  }
+  descriptor = {
+    schema_version: "sextans.interface.v1",
+    kind: "openui_lang",
+    library: "@openuidev/intelligent-ui-library",
+    library_version: "0.0.7",
+    program: `root = Col([view])\nview = HtmlView(${JSON.stringify(html)}, "query_record:${queryId}", 300, "查询记录视图")`,
+  };
+  const base = {
+    tenant_id: "t1", tool_call_id: interfaceId, tool_name: "generate_interface",
+    mcp_server: "runtime", input: { descriptor },
+  };
+  const output = { ok: true, interface_id: interfaceId, schema_version: "1", descriptor, presentation };
+  emit(sessionId, "review.decided", { ...base, decision: "allow", reason: presentation.reason,
+    rule: presentation.rule, review_mode: "auto", presentation });
+  emit(sessionId, "tool_call.started", { ...base, review_result: "allow" });
+  emit(sessionId, "tool_call.completed", { ...base, status: "success", output,
+    error: null, duration_ms: 6, review_result: "allow" });
+  appendRawArchive(sessionId, `raw-${interfaceId}`, {
+    tool_call_id: interfaceId, tool_name: "generate_interface", status: "success", output,
+  });
+  emit(sessionId, "interface.generated", { tenant_id: "t1", interface_id: interfaceId,
+    tool_call_id: interfaceId, descriptor, ...presentation });
+  await runSimpleReplyScript(sessionId, runId, mode === "degraded"
+    ? "查询记录展示已降级为原有表格。"
+    : "已根据权威查询记录生成文献依据视图。");
+}
+
 async function runFreeViewScript(sessionId, runId, mode) {
   emit(sessionId, "session.status", { tenant_id: "t1", run_id: runId, status: "running" });
   const toolCallId = `call-${runId}`;
@@ -1546,6 +1688,10 @@ const server = http.createServer(async (req, res) => {
         void runContextSurfaceScript(sessionId, runId, "degraded");
       } else if (text.includes("上下文错配")) {
         void runContextSurfaceScript(sessionId, runId, "mismatch");
+      } else if (text.includes("查询记录展示降级")) {
+        void runQueryRecordDisplayScript(sessionId, runId, "degraded");
+      } else if (text.includes("查询记录展示")) {
+        void runQueryRecordDisplayScript(sessionId, runId, "generated");
       } else if (text.includes("降级界面")) {
         void runInterfaceScript(sessionId, runId, "degraded");
       } else if (text.includes("生成界面")) {

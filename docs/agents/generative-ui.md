@@ -26,6 +26,8 @@
 - `apps/web/src/generative-ui/GeneratedInterface.tsx`：`ThemeProvider` + `Renderer` 渲染与纯文本降级（错误边界兜底）、自由视图宿主上下文、继续提问原生确认输入。
 - `apps/web/src/generative-ui/archive.ts`：从原始运行记录的 `tool.result` 派生界面（含 `surface`，旧记录缺省 `message`），用于刷新恢复。
 - `apps/web/src/generative-ui/surface.ts` / `SurfaceInterface.tsx`：上下文与协作明细区域（`hot_note`、`memory_index`、`activity_timeline`、`team_board`、`review_detail`、`validation_detail`）与权威 `dataRef` 的绑定判定、生成界面渲染及固定展示降级。
+- `apps/web/src/generative-ui/query-record.ts`：查询记录与生成界面的关联映射（按 `HtmlView` 的 `dataRef` 解析 `query_record:<tool_call_id>`、界面可用性判定、绑定与独立渲染分类）。
+- `apps/web/src/components/GeneratedQueryRecord.tsx`：查询记录位置的生成界面/启发式降级选择（生成界面渲染失败回退启发式）。
 - `apps/web/src/generative-ui/generate-openui.node.ts`：构建期生成脚本。
 
 ## 生成产物（已提交）
@@ -130,6 +132,16 @@ adapter 施加比上游更严格的 CSP（`free-view/policy.ts`，`buildFreeView
 - **前端校验失败码**：缺失/空 `dataRef` → `missing_data_ref`；格式错误或未知 `kind` → `invalid_data_ref`；外部 URL 不在白名单 → `free_view_url`；模型 HTML 内联任务数据 → `inline_data`。校验失败走既有界面降级（纯文本，不空白、不报错）；记录解析失败走自由视图占位。
 - **内联数据检测**（`inline-data.ts` / `inline_data.py` 同规则）：确定性拒绝坐标三元组（两组及以上 `[x,y,z]`、高精度三元组、`{x,y,z}` 对象、`Vector3/vec3/set(...)`）、数值数组或对象记录、SMILES 字符串/可见文本、带 ≥2 位小数的可见科学数值；布局 CSS、读取 `window.__SEXTANS_DATA__` 的渲染脚本、普通 DOM 循环与 SVG 路径不误报。后端规则 `FreeViewInlineDataRule`（`rule=interface_free_view, code=FREE_VIEW_INLINE_DATA`）在确定性阶段拒绝。
 - **后端校验**：`FreeViewRule` 检查 `HtmlView` 实参（缺失 `dataRef`、外部 URL、白名单外 URL、非字面量等）；`FreeViewInlineDataRule` 检查字面量 HTML 内联数据；`SurfaceBindingRule` 在 `recheck` 阶段校验明细 surface 的 `dataRef` 绑定（`SURFACE_DATA_REFERENCE_MISMATCH`）；`AuthoritativeDataRule` 在 `recheck` 阶段核验 `DataReference` 存在性（`AUTHORITATIVE_DATA_NOT_FOUND` 等业务拒绝文案）。三个失败码前端 `missing_data_ref`/`free_view_url`/`inline_data` 与后端确定性规则对齐。
+
+## 查询记录展示迁移（#157）
+
+查询记录的结果表、对比、图表与文献依据属于数据关键展示，统一由 `HtmlView` 自由视图通过 `dataRef`（`query_record:<tool_call_id>`）读取权威载荷渲染；不用受控组件把查询结果或文献依据转写为程序字面量。
+
+- **提示词与呈现决策路由**：中文系统提示词（`prompt.ts` 生成产物）与 `LlmPresentationClassifier.SYSTEM_PROMPT` 明确要求查询记录展示使用自由视图 + `dataRef`；文献依据逐项来自权威载荷（`window.__SEXTANS_DATA__` 中该记录的 `output`，如 `passages`/`passage`），保留标题、来源类型、作者/申请人、年份、标识符、原文位置与摘录，可追溯到原文来源且不得补写、改写、替换或合并文献条目；查询记录 `dataRef` 的 `data` 是 `{ tool_call_id, tool_name, service, output }`，`output` 为权威载荷。分类器对用受控组件转写查询记录数据判为降级，对补写/改写/替换/合并文献依据判为拒绝。主助手提示词（`skills/prompt.py`）的 `generate_interface` 工具说明同步该路由。
+- **关联映射**（`apps/web/src/generative-ui/query-record.ts`）：`queryRecordIdsFor` 从校验通过的程序的 `HtmlView` `dataRef` 解析 `query_record` 引用（程序校验失败时按字面引用解析，使失败界面仍在对应记录原位降级）；`bindQueryRecordInterfaces` 把只引用一个查询记录的界面绑定到该记录的工具调用 id，同一记录有多个界面时以后者为准；引用多个查询记录或无查询记录引用的界面保持独立渲染，避免跨记录串扰。`MessageStream` 只把与当前消息流中存在的查询记录匹配的绑定界面收入记录位置，其余界面继续独立渲染（刷新后没有查询记录事件时，归档界面仍从原始运行记录独立恢复并注入权威数据）。
+- **替换与降级**：`GeneratedQueryRecord` 在界面记录决策为 `allow` 且前端严格校验通过时，用生成界面替换 `QueryRecordCard` 的启发式结果表/证据正文（`query-generated` 插槽），记录卡片仍是原生外壳（服务/查询名/状态/耗时、摘要与领域核验结论/问题/范围）；决策为 `downgrade`/拒绝、校验不通过（含 `missing_data_ref`、非法格式、内联任务数据等）、没有界面或渲染期出错时回退到既有启发式 `QueryRecordCard` 并保留 `GenerateInterface` 的降级/拒绝业务文案。没有生成界面事件时行为与旧会话一致。`generate_interface` 自身的工具调用不再渲染为查询记录卡片。
+- **审计关键状态原生保持**：`ReviewBar`（放行/需您确认/拒绝）与 `QueryRecord` 的原生领域核验（通过/带警告通过/未通过/无法判定/未覆盖）始终由原生组件渲染；生成界面只能出现在其下方，不能替换或改写它们。
+- **测试**：`apps/web/src/generative-ui/query-record.test.ts`（引用解析、单/多引用绑定、可用性）、`WorkspaceQueryRecordDisplay.test.tsx`（生成界面替换启发式、原生审核与核验保留、多记录隔离、`generate_interface` 不自成查询记录、文献依据逐项来自注入的权威载荷且模型 HTML 不含证据字面量、降级/非法/内联数据回退、无界面原样、刷新经档案恢复）、`generated-interface.e2e.ts` 的「查询记录展示迁移」；运行时 `test_generative_interface.py` 与 `test_presentation_classifier.py` 校验提示词与分类器路由。
 
 ## 安全回归测试
 
