@@ -11,6 +11,25 @@ function response(status: number, body: unknown, headers: Record<string, string>
   } as unknown as Response;
 }
 
+describe("ApiClient confirmation requests", () => {
+  it("sends the displayed version and the original key with the edited decision", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(response(202, { run_id: "r2" }));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const edits = { "call-1": { query: "新配方" } };
+      await new ApiClient().resumeInterrupt("s1", "gate-1", {
+        action: "edit", expectedVersion: 3, edits,
+      }, "key-1");
+      const [url, request] = fetchMock.mock.calls[0];
+      expect(url).toBe("/api/sessions/s1/interrupts/gate-1/resume");
+      expect(request.headers.get("Idempotency-Key")).toBe("key-1");
+      expect(JSON.parse(request.body)).toEqual({ action: "edit", expected_version: 3, edits });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
 describe("ApiClient rate limit errors", () => {
   it("reads Retry-After into ApiError so the UI can show a retry hint", async () => {
     const fetchMock = vi.fn().mockResolvedValue(

@@ -474,7 +474,7 @@ describe("Workspace reconnect, stop and concurrency", () => {
     expect(screen.getByPlaceholderText("描述你的研发目标…")).toBeEnabled();
   });
 
-  it("clears the pending confirmation and unlocks input when resume returns 409", async () => {
+  it("keeps an interrupted task locked after 409 when the confirmation endpoint is missing", async () => {
     let emit: ((event: SSEEvent) => void) | null = null;
     const api = fakeApi({
       getSession: vi.fn().mockResolvedValue({
@@ -519,7 +519,8 @@ describe("Workspace reconnect, stop and concurrency", () => {
 
     expect(await screen.findByText("该确认已处理或已失效")).toBeInTheDocument();
     expect(screen.queryByText("需要您确认")).not.toBeInTheDocument();
-    expect(screen.getByPlaceholderText("描述你的研发目标…")).toBeEnabled();
+    expect(screen.getByLabelText("研发目标")).toBeDisabled();
+    expect(screen.getByRole("button", { name: "重新同步确认事项" })).toBeEnabled();
   });
 
   it("reuses the same idempotency key when retrying the same confirmation", async () => {
@@ -607,6 +608,200 @@ describe("Workspace authoritative confirmation recovery", () => {
     version: 1,
     reviews: [gateReview],
   };
+  const teammateConfirmation = {
+    ...initialConfirmation,
+    confirmation_id: "conf-teammate",
+    interrupt_id: "gate-teammate",
+    actor_kind: "teammate",
+    actor_id: "teammate:one",
+    run_id: "r-teammate",
+    reviews: [{ ...gateReview, input: { query: "协作者查询" }, reason: "协作者检索需确认" }],
+  };
+
+  it("advances only the submitted card, resets its editor and leaves a teammate gate independent", async () => {
+    const resumeInterrupt = vi.fn().mockResolvedValue({ run_id: "r2" });
+    const api = fakeApi({
+      getSession: vi.fn().mockResolvedValue(interrupted),
+      listPendingConfirmations: vi.fn().mockResolvedValue([initialConfirmation, teammateConfirmation]),
+      resumeInterrupt,
+    });
+    render(<Workspace api={api} user={user} onLogout={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "编辑参数" }));
+    fireEvent.change(screen.getByLabelText("查询参数"), { target: { value: '{"query":"仅主助手"}' } });
+    fireEvent.click(screen.getByRole("button", { name: "提交修改" }));
+    expect(await screen.findByText("协作者检索需确认")).toBeInTheDocument();
+    expect(screen.getByLabelText("研发目标")).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "编辑参数" }));
+    expect(screen.getByLabelText("查询参数")).toHaveValue(JSON.stringify({ query: "协作者查询" }, null, 2));
+    fireEvent.click(screen.getByRole("button", { name: "提交修改" }));
+    await waitFor(() => expect(screen.queryByText("需要您确认")).not.toBeInTheDocument());
+    expect(resumeInterrupt).toHaveBeenNthCalledWith(
+      2, "s1", "gate-teammate", { action: "edit", args: { query: "协作者查询" }, expectedVersion: 1 },
+      expect.any(String),
+    );
+    expect(resumeInterrupt.mock.calls[0][3]).not.toBe(resumeInterrupt.mock.calls[1][3]);
+  });
+
+  it("keeps a newer SSE confirmation when the older HTTP receipt arrives late", async () => {
+    let complete!: (value: { run_id: string }) => void;
+    let emit!: (event: SSEEvent) => void;
+    const api = fakeApi({
+      getSession: vi.fn().mockResolvedValue(interrupted),
+      listPendingConfirmations: vi.fn().mockResolvedValue([initialConfirmation]),
+      resumeInterrupt: vi.fn().mockReturnValue(new Promise((resolve) => { complete = resolve; })),
+      openEventStream: vi.fn().mockImplementation((_id, onEvent) => {
+        emit = onEvent;
+        return fakeSource();
+      }),
+    });
+    render(<Workspace api={api} user={user} onLogout={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "确认执行" }));
+    act(() => {
+      emit(sseEvent("interrupt.resolved", { interrupt_id: "gate-1", action: "confirm" }, "11-0"));
+      emit(sseEvent("interrupt.requested", {
+        run_id: "r2", interrupt_id: "gate-2", reviews: [{ ...gateReview, reason: "下一项待确认" }],
+      }, "12-0"));
+    });
+    await act(async () => complete({ run_id: "r2" }));
+    expect(screen.getByText("下一项待确认")).toBeInTheDocument();
+    expect(screen.getByLabelText("研发目标")).toBeDisabled();
+    expect(screen.getByRole("button", { name: "确认执行" })).toBeEnabled();
+  });
+
+  it("reuses an uncertain request key after switching between two confirmations", async () => {
+    const resumeInterrupt = vi.fn().mockRejectedValue(new TypeError("offline"));
+    const api = fakeApi({
+      getSession: vi.fn().mockImplementation(async (id) => id === "s1" ? interrupted : childSession),
+      listPendingConfirmations: vi.fn().mockImplementation(async (id) =>
+        id === "s1" ? [initialConfirmation] : [teammateConfirmation],
+      ),
+      resumeInterrupt,
+    });
+    render(<Workspace api={api} user={user} onLogout={vi.fn()} />);
+    for (const title of [/高镍三元/, /NCM811/, /高镍三元/]) {
+      fireEvent.click(await screen.findByRole("button", { name: title }));
+      fireEvent.click(await screen.findByRole("button", { name: "确认执行" }));
+      expect(await screen.findByText("提交确认失败，请重试")).toBeInTheDocument();
+    }
+    const [first, other, retry] = resumeInterrupt.mock.calls;
+    expect(retry[3]).toBe(first[3]);
+    expect(other[3]).not.toBe(first[3]);
+  });
+
+  it("reads the current state after 409 even when the decision event arrived first", async () => {
+    let emit!: (event: SSEEvent) => void;
+    let conflict!: (err: ApiError) => void;
+    const api = fakeApi({
+      getSession: vi.fn().mockResolvedValueOnce(interrupted).mockResolvedValue({ ...rootSession, run_state: "idle" }),
+      listPendingConfirmations: vi.fn().mockResolvedValueOnce([initialConfirmation]).mockResolvedValue([]),
+      resumeInterrupt: vi.fn().mockReturnValue(new Promise((_resolve, reject) => { conflict = reject; })),
+      openEventStream: vi.fn().mockImplementation((_id, onEvent) => {
+        emit = onEvent;
+        return fakeSource();
+      }),
+    });
+    render(<Workspace api={api} user={user} onLogout={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "拒绝执行" }));
+    act(() => emit(sseEvent("interrupt.resolved", { interrupt_id: "gate-1", action: "confirm" }, "11-0")));
+    await act(async () => conflict(new ApiError(409, "CONFLICT", "claimed")));
+    expect(screen.getByPlaceholderText("描述你的研发目标…")).toBeEnabled();
+  });
+
+  it("does not replace a live decision from another tab with a slow 409 snapshot", async () => {
+    let emit!: (event: SSEEvent) => void;
+    let finish!: (value: Session) => void;
+    const getSession = vi.fn().mockResolvedValueOnce(interrupted)
+      .mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    const api = fakeApi({
+      getSession,
+      listPendingConfirmations: vi.fn().mockResolvedValue([initialConfirmation]),
+      resumeInterrupt: vi.fn().mockRejectedValue(new ApiError(409, "CONFLICT", "claimed")),
+      openEventStream: vi.fn().mockImplementation((_id, onEvent) => {
+        emit = onEvent;
+        return fakeSource();
+      }),
+    });
+    render(<Workspace api={api} user={user} onLogout={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "拒绝执行" }));
+    await waitFor(() => expect(getSession).toHaveBeenCalledTimes(2));
+    act(() => emit(sseEvent("interrupt.resolved", { interrupt_id: "gate-1", action: "confirm" }, "11-0")));
+    await act(async () => finish(interrupted));
+    expect(screen.queryByText("需要您确认")).not.toBeInTheDocument();
+    expect(screen.getByPlaceholderText("助手正在处理…")).toBeEnabled();
+  });
+
+  it("restores an interrupted decision after a conflict and preserves the current edit", async () => {
+    const api = fakeApi({
+      getSession: vi.fn().mockResolvedValue(interrupted),
+      listPendingConfirmations: vi.fn().mockResolvedValue([initialConfirmation]),
+      resumeInterrupt: vi.fn().mockRejectedValue(new ApiError(409, "CONFLICT", "busy")),
+    });
+    render(<Workspace api={api} user={user} onLogout={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "编辑参数" }));
+    fireEvent.change(screen.getByLabelText("查询参数"), { target: { value: '{"query":"保留修改"}' } });
+    fireEvent.click(screen.getByRole("button", { name: "提交修改" }));
+    expect(await screen.findByText("该事项仍需确认，请核对后重试")).toBeInTheDocument();
+    expect(screen.getByLabelText("查询参数")).toHaveValue('{"query":"保留修改"}');
+    expect(screen.getByLabelText("研发目标")).toBeDisabled();
+    expect(screen.getByRole("button", { name: "提交修改" })).toBeEnabled();
+  });
+
+  it("offers a read-only retry if a 409 refresh fails, then unlocks on authoritative idle", async () => {
+    const resumeInterrupt = vi.fn().mockRejectedValue(new ApiError(409, "CONFLICT", "claimed"));
+    const api = fakeApi({
+      getSession: vi.fn().mockResolvedValueOnce(interrupted).mockResolvedValue({ ...rootSession, run_state: "idle" }),
+      listPendingConfirmations: vi.fn().mockResolvedValueOnce([initialConfirmation])
+        .mockRejectedValueOnce(new TypeError("offline")).mockResolvedValue([]),
+      resumeInterrupt,
+    });
+    render(<Workspace api={api} user={user} onLogout={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "确认执行" }));
+    const retry = await screen.findByRole("button", { name: "重新同步确认事项" });
+    expect(screen.getByRole("button", { name: "确认执行" })).toBeDisabled();
+    expect(screen.getByLabelText("研发目标")).toBeDisabled();
+    fireEvent.click(retry);
+    expect(await screen.findByPlaceholderText("描述你的研发目标…")).toBeEnabled();
+    expect(screen.queryByText("需要您确认")).not.toBeInTheDocument();
+    expect(resumeInterrupt).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores a late 409 without disabling the newly selected session or refreshing the old one", async () => {
+    let conflict!: (err: ApiError) => void;
+    const getSession = vi.fn().mockImplementation(async (id) => id === "s1" ? interrupted : childSession);
+    const api = fakeApi({
+      getSession,
+      listPendingConfirmations: vi.fn().mockImplementation(async (id) =>
+        id === "s1" ? [initialConfirmation] : [teammateConfirmation],
+      ),
+      resumeInterrupt: vi.fn().mockReturnValue(new Promise((_resolve, reject) => { conflict = reject; })),
+    });
+    render(<Workspace api={api} user={user} onLogout={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "确认执行" }));
+    fireEvent.click(screen.getByRole("button", { name: /NCM811/ }));
+    expect(await screen.findByText("协作者检索需确认")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "确认执行" })).toBeEnabled();
+    await act(async () => conflict(new ApiError(409, "CONFLICT", "stale")));
+    expect(screen.getByText("协作者检索需确认")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(getSession).toHaveBeenCalledTimes(2);
+  });
+
+  it("reconciles a successful retry whose original run already finished in another tab", async () => {
+    const resumeInterrupt = vi.fn().mockRejectedValueOnce(new TypeError("offline"))
+      .mockResolvedValue({ run_id: "r2" });
+    const api = fakeApi({
+      getSession: vi.fn().mockResolvedValueOnce(interrupted).mockResolvedValue({ ...rootSession, run_state: "idle" }),
+      listPendingConfirmations: vi.fn().mockResolvedValueOnce([initialConfirmation]).mockResolvedValue([]),
+      resumeInterrupt,
+    });
+    render(<Workspace api={api} user={user} onLogout={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "拒绝执行" }));
+    expect(await screen.findByText("提交确认失败，请重试")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "拒绝执行" }));
+    expect(await screen.findByPlaceholderText("描述你的研发目标…")).toBeEnabled();
+    expect(resumeInterrupt.mock.calls[1][3]).toBe(resumeInterrupt.mock.calls[0][3]);
+    expect(screen.queryByText("需要您确认")).not.toBeInTheDocument();
+  });
 
   it("refetches authoritative session state after a 409 instead of guessing idle", async () => {
     let latestSession: Session = interrupted;
@@ -682,6 +877,8 @@ describe("Workspace authoritative confirmation recovery", () => {
       .fn()
       .mockRejectedValueOnce(new ApiError(502, "UPSTREAM_UNAVAILABLE", "down"))
       .mockRejectedValueOnce(new ApiError(502, "UPSTREAM_UNAVAILABLE", "down"))
+      .mockRejectedValueOnce(new TypeError("offline"))
+      .mockRejectedValueOnce(new TypeError("offline"))
       .mockResolvedValueOnce({ run_id: "r2" });
     const api = fakeApi({
       getSession: vi.fn().mockResolvedValue(interrupted),
@@ -728,5 +925,13 @@ describe("Workspace authoritative confirmation recovery", () => {
       action: "edit",
       args: { query: "改过的查询" },
     });
+    await screen.findByText("提交确认失败，请重试");
+    fireEvent.change(screen.getByLabelText("查询参数"), { target: { value: '{"query":"再次修改"}' } });
+    fireEvent.click(screen.getByRole("button", { name: "提交修改" }));
+    await screen.findByText("提交确认失败，请重试");
+    fireEvent.click(screen.getByRole("button", { name: "取消编辑" }));
+    fireEvent.click(screen.getByRole("button", { name: "拒绝执行" }));
+    await waitFor(() => expect(resumeInterrupt).toHaveBeenCalledTimes(5));
+    expect(new Set(resumeInterrupt.mock.calls.map((call) => call[3])).size).toBe(4);
   });
 });

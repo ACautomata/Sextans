@@ -548,10 +548,11 @@ export class ApiClient {
     },
     idempotencyKey: string,
   ): Promise<{ run_id: string }> {
+    const { expectedVersion, ...decision } = input;
     return this.request(`/api/sessions/${sessionId}/interrupts/${interruptId}/resume`, {
       method: "POST",
       headers: { "Idempotency-Key": idempotencyKey },
-      body: JSON.stringify(input),
+      body: JSON.stringify({ ...decision, expected_version: expectedVersion }),
     });
   }
 

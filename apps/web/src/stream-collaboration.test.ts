@@ -177,19 +177,20 @@ describe("event cursor ordering and version safety", () => {
           tool_call_id: "call-1",
           tool_name: "search_compounds",
           mcp_server: "compound",
-          input: { query: "additive" },
-          reason: "批量检索",
+          input: { query: "旧参数" },
+          reason: "旧原因",
         }],
       }, "evt-duplicate"),
     );
     expect(state.pendingInterrupt?.version).toBe(2);
+    expect(state.pendingInterrupt?.reviews[0].input).toEqual({ query: "additive" });
     expect(state.pendingInterrupts).toHaveLength(1);
   });
 
-  it("clears an interrupted gate when the restored confirmations endpoint returns none", () => {
-    const stale = { ...emptyStreamState, runState: "interrupted" as const };
-    const state = mergePendingConfirmations(stale, []);
-    expect(state.runState).toBe("idle");
+  it("keeps the authoritative interrupted state while the gate projection is empty", () => {
+    const state = mergePendingConfirmations({ ...emptyStreamState, runState: "interrupted" }, []);
+    expect(state.pendingInterrupt).toBeNull();
+    expect(state.runState).toBe("interrupted");
   });
 });
 
