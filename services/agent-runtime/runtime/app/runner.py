@@ -887,14 +887,19 @@ class RunOrchestrator:
             "tool_call_times": [],
             "request_id": event.request_id,
             "handoff_context": handoff_context,
+            "handoff_init_status": "pending",
         }
         if not resume_existing:
             state["messages"] = [HumanMessage(content=event.prompt)]
+        await self._graph.aupdate_state(config, {"handoff_init_status": "pending"})
         completed = await self._execute_turn(
             state, config, session_id, UUID(event.tenant_id), run_id
         )
         if not completed:
             raise HandoffInitializationError("downstream first turn failed")
+        snapshot = await self._graph.aget_state(config)
+        if not snapshot.interrupts and not snapshot.values.get("pending_waits"):
+            await self._graph.aupdate_state(config, {"handoff_init_status": "completed"})
 
     async def _replay_resume(
         self, request: RuntimeResumeRequest, receipt: ResumeReceipt

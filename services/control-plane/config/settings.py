@@ -127,6 +127,15 @@ DATABASES = {
 
 DATABASE_ROUTERS = ["adapter.db.router.ControlPlaneRouter"]
 
+# New hashes use Argon2id (Django default parameters exceed the OWASP minimum);
+# existing PBKDF2-SHA256 hashes remain verifiable so no forced reset is required.
+PASSWORD_HASHERS = [
+    "django.contrib.auth.hashers.Argon2PasswordHasher",
+    "django.contrib.auth.hashers.PBKDF2PasswordHasher",
+    "django.contrib.auth.hashers.PBKDF2SHA1PasswordHasher",
+    "django.contrib.auth.hashers.BCryptSHA256PasswordHasher",
+    "django.contrib.auth.hashers.ScryptPasswordHasher",
+]
 AUTH_PASSWORD_VALIDATORS = []
 LANGUAGE_CODE = "zh-hans"
 TIME_ZONE = "UTC"

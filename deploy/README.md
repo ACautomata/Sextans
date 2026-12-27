@@ -103,7 +103,9 @@ TRUSTED_PROXY_CIDRS=172.28.0.2/32,10.8.0.10/32
   - `POSTGRES_USER` / `POSTGRES_PASSWORD`：数据库超级用户（也通过 `PGBACKREST_PG1_USER` 传给 pgBackRest，`restore.sh` 使用容器内环境探测就绪）。
   - 各业务角色：`CONTROL_PLANE_DB_USER` / `CONTROL_PLANE_DB_PASSWORD`、`AGENT_RUNTIME_DB_USER` / `AGENT_RUNTIME_DB_PASSWORD`、`MCP_COMPOUND_DB_USER` / `MCP_COMPOUND_DB_PASSWORD`、`MCP_KNOWLEDGE_DB_USER` / `MCP_KNOWLEDGE_DB_PASSWORD`、`MCP_FORMULATION_DB_USER` / `MCP_FORMULATION_DB_PASSWORD`、`MCP_TEMPLATES_DB_USER` / `MCP_TEMPLATES_DB_PASSWORD`、`MCP_MEMORY_DB_USER` / `MCP_MEMORY_DB_PASSWORD`，分别注入 `initdb/01-schemas.sql` 的角色创建与各服务的 `DATABASE_URL` / `POSTGRES_*` 环境变量。
   - 这些凭据只在 `pgdata` 卷**首次初始化**时由 `initdb` 写入数据库；对已有数据卷修改 `.env` 不会自动更新角色口令，需要重建卷或手动执行 `ALTER ROLE ... PASSWORD`。
-  - 若业务角色口令包含 `@`、`:`、`/` 等 URL 保留字符，请在 `DATABASE_URL` 中做 URL 编码（如 `@` 写作 `%40`）；`control-plane` 通过独立的 `POSTGRES_PASSWORD` 连接，不受影响。
+  - `.env` 中的 `*_DB_PASSWORD` 是**原始值**，不要预先做 URL 编码：`initdb/01-schemas.sql` 按原始值创建角色，`control-plane` 通过独立的 `POSTGRES_PASSWORD` 按原始值连接（不经过 URL 解析）。
+  - 其他服务（`agent-runtime`、各 MCP 服务与 `knowledge-ingest`）的 `DATABASE_URL` 由 `docker-compose.yml` 把同一原始值直接拼入 `postgresql://用户:口令@postgres:5432/sextans`。因此 compose 部署的业务角色口令请仅使用 URL 非保留字符 `A-Z a-z 0-9 - . _ ~`（示例：`Sextans-Db_2026~acme`），不要使用 `@`、`:`、`/`、`?`、`#`、`%`、`[`、`]` 或空白。在 `.env` 里提前写成 `%40` 之类的编码值无效：`initdb` 会把 `%40` 当字面口令，而 URL 解析得到的却是 `@`，两边不一致。
+  - 如果确实需要含保留字符的口令，请改用不使用 compose 模板拼装 `DATABASE_URL` 的独立部署：`.env`/initdb 与 `control-plane` 的 `POSTGRES_PASSWORD` 保持原始值，仅在**手动编写的完整 `DATABASE_URL`** 中对口令部分做 URL 编码（例如原始值 `p@ss:word` 写作 `DATABASE_URL=postgresql://agent_runtime:p%40ss%3Aword@postgres:5432/sextans`）。运行时解析器会解码该 URL；不要把原始值与编码值混用到同一变量。
 
 ## 健康检查、指标与日志
 
@@ -180,7 +182,26 @@ docker compose -p "$COMPOSE_PROJECT_NAME" exec control-plane python manage.py cr
 ```
 
 - 租户 slug 全局唯一，用户名全局唯一且不区分大小写；重复时命令失败且不会留下半成品记录。
-- 密码可通过 `--password` 传入，或在交互终端中按提示输入并确认；也可通过环境变量 `SEXTANS_ADMIN_PASSWORD` 提供，适用于脚本化部署（例如 `docker compose -p "$COMPOSE_PROJECT_NAME" exec -e SEXTANS_ADMIN_PASSWORD=... control-plane python manage.py create_tenant_admin ...`），避免把密码留在 shell 历史中。
+- 口令策略由身份用例 `CreateTenantAdmin` 统一执行，所有创建路径一致：
+  - 长度至少 15 个 Unicode 码点、最多 1024 个码点；这是单因子本地口令，下限取 NIST SP 800-63B-4 §3.1.1.2 的 15 码点要求（并满足至少允许 64 码点的上限建议）；不要求大小写、数字或符号组合。允许空格与 Unicode，但拒绝空白口令和控制字符。
+  - 口令不得与用户名、租户 slug 或租户名称相同（忽略大小写），并与内置常见/泄露口令基线比较（整条口令、忽略大小写；基线来自 SecLists `Pwdb_top-1000.txt`，MIT）。内置 1000 条只是基线；可设置 `SEXTANS_ADMIN_PASSWORD_BLOCKLIST_FILE` 指向每行一个口令的本地文件，追加更大的本地泄露口令列表（文件不可读时命令失败）。
+  - 存储使用 Django 5.2 内置 Argon2id（Django 默认参数 `m=102400 KiB, t=2, p=8`，高于 OWASP Password Storage Cheat Sheet 的最低参数；每个口令使用独立随机盐）。既有 PBKDF2-SHA256 哈希仍可校验与登录，不强制重置。
+- 口令输入方式与优先级：显式输入选项（`--password-stdin` 或兼容的 `--password`，两者互斥）> `SEXTANS_ADMIN_PASSWORD` > 交互隐藏输入。
+  1. **交互终端（推荐）**：直接运行上面的命令（保留默认 TTY）。命令使用 `getpass` 隐藏回显并再次输入确认；口令不进入 shell 历史、进程参数或环境变量。
+  2. **非交互自动化**：`--password-stdin` 从标准输入读取一行口令（仅去掉行尾换行，不裁剪前后空格），配合 `docker compose exec -T` 从权限受控的文件或密码管理器管道输入。示例（先在宿主机用编辑器或密码管理器把口令写入仅本人可读的文件，不要把口令写进命令行；完成后删除该文件）：
+     ```bash
+     install -m 0600 /dev/null "$HOME/sextans_admin_password"
+     # 写入口令后：
+     docker compose -p "$COMPOSE_PROJECT_NAME" exec -T control-plane \
+       python manage.py create_tenant_admin \
+       --tenant-name "示例电池材料有限公司" --tenant-slug acme --username admin \
+       --email admin@example.com --display-name "管理员" \
+       --password-stdin < "$HOME/sextans_admin_password"
+     ```
+     也可从密码管理器管道输入：`pass show sextans/admin | docker compose -p "$COMPOSE_PROJECT_NAME" exec -T control-plane python manage.py create_tenant_admin ... --password-stdin`。`--password-stdin` 在终端 TTY 下会拒绝执行，避免口令回显。
+  3. **环境变量 `SEXTANS_ADMIN_PASSWORD`**：优先级低于显式选项、高于交互提示，适合由容器编排器的秘密机制注入。注意进程环境对同用户进程可见（Linux `/proc/<pid>/environ`、`ps e` 等）并会继承给子进程；`docker compose exec -e SEXTANS_ADMIN_PASSWORD=...` 会把口令写入 shell 历史并出现在宿主进程参数中，**不能避免 shell 历史**，请勿使用该形式。
+  4. **`--password`**：仅为兼容保留；口令会进入 shell 历史、进程参数与进程列表，不安全，文档示例与自动化均不建议使用。
+- 依据与决策记录（核查日期 2026-12-27）：NIST SP 800-63B-4（2025-07-31，https://doi.org/10.6028/NIST.SP.800-63B-4）、OWASP Authentication Cheat Sheet 与 Password Storage Cheat Sheet；Anthropic 公开的 Claude Code Security/Authentication 文档与 API key 最佳实践；OpenAI 公开的 `Keeping your OpenAI account secure`、`Advanced Account Security`（2026-04-30）与 `openai/skills` 安全基线；SecLists（MIT）。Anthropic 与 OpenAI 均未公开面向第三方的专用口令散列算法，本实现采用 NIST/OWASP 通用基线 + Django Argon2id；仓库 `docs/security/admin-credential-policy.md` 记录了事实、厂商特定方案与本项目建议的区分。
 - 创建完成后即可使用该管理员账号在登录页登录。
 
 ## 备份与恢复
