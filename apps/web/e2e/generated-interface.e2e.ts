@@ -279,8 +279,13 @@ test.describe("自由视图与只读交互闸门", () => {
     await expect(page.locator('[data-free-view="frame"]')).toHaveCount(0);
     await expect(page.getByRole("alert")).toHaveCount(0);
 
-    await send(page, "自由视图缺引用");
+    await send(page, "自由视图查询参数");
     await expect(fallback).toHaveCount(2);
+    await send(page, "自由视图片段");
+    await expect(fallback).toHaveCount(3);
+
+    await send(page, "自由视图缺引用");
+    await expect(fallback).toHaveCount(4);
     await expect(page.locator('[data-free-view="frame"]')).toHaveCount(0);
     expect(externalRequests).toEqual([]);
   });

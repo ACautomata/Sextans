@@ -859,6 +859,10 @@ async function runFreeViewScript(sessionId, runId, mode) {
     html = '<p>缺少引用</p>';
   } else if (mode === "nonpinned") {
     html = '<script src="https://evil.example/from-literal.js"></script><p>非法地址</p>';
+  } else if (mode === "nonpinned-query") {
+    html = '<script src="' + pinned + '?x=1"></script><p>字面量查询参数</p>';
+  } else if (mode === "nonpinned-fragment") {
+    html = '<link rel="stylesheet" href="https://unpkg.com/3dmol@2.4.2/build/3Dmol-min.js#x"><p>字面量片段</p>';
   } else if (mode === "egress") {
     html =
       '<div id="out">running</div><script>' +
@@ -955,7 +959,8 @@ async function runFreeViewScript(sessionId, runId, mode) {
   });
   emit(sessionId, "interface.generated", { tenant_id: "t1", interface_id: toolCallId,
     tool_call_id: toolCallId, descriptor, ...presentation });
-  const text = mode === "missing-ref" || mode === "nonpinned" || mode === "inline"
+  const text = mode === "missing-ref" || mode === "nonpinned" || mode === "nonpinned-query"
+    || mode === "nonpinned-fragment" || mode === "inline"
     || mode === "3d-inline-atoms" || mode === "3d-smiles-geometry"
     ? "已生成界面，但内容不符合受控要求，已降级为文字说明。"
     : "已生成自由视图界面。";
@@ -2019,6 +2024,10 @@ const server = http.createServer(async (req, res) => {
         void runFreeViewScript(sessionId, runId, "inline");
       } else if (text.includes("自由视图非法")) {
         void runFreeViewScript(sessionId, runId, "nonpinned");
+      } else if (text.includes("自由视图查询参数")) {
+        void runFreeViewScript(sessionId, runId, "nonpinned-query");
+      } else if (text.includes("自由视图片段")) {
+        void runFreeViewScript(sessionId, runId, "nonpinned-fragment");
       } else if (text.includes("自由视图外联")) {
         void runFreeViewScript(sessionId, runId, "egress");
       } else if (text.includes("自由视图自动发送")) {
