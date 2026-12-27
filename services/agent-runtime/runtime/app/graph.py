@@ -8,7 +8,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 from langgraph.types import interrupt
 
-from runtime.app.context import ContextBudget
+from runtime.app.context import ContextBudget, ToolResultRetention
 from runtime.app.events import EventWriter, NullEventWriter
 from runtime.app.execution.stack import ExecutionStack
 from runtime.app.operations import OperationStore
@@ -70,6 +70,7 @@ class ReActGraph:
         events: EventWriter | None = None,
         tool_timeout_seconds: float = 10.0,
         context_budget: ContextBudget | None = None,
+        tool_result_retention: ToolResultRetention | None = None,
         operations: OperationStore | None = None,
         archive: Any | None = None,
         declarations: Any | None = None,
@@ -94,6 +95,7 @@ class ReActGraph:
                 declarations=declarations,
                 tool_timeout_seconds=tool_timeout_seconds,
                 context_budget=context_budget,
+                tool_result_retention=tool_result_retention,
             )
         self._execution = execution
 

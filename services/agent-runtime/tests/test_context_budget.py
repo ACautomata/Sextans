@@ -327,7 +327,9 @@ class TestContextBudget:
         assert "截断" in str(tool_messages[0].content)
         assert isinstance(sent[sent.index(tool_messages[0]) - 1], AIMessage)
 
-    async def test_tool_output_longer_than_limit_is_truncated_in_state_and_llm_input(self) -> None:
+    async def test_tool_output_longer_than_limit_is_retained_in_state_and_truncated_for_llm(
+        self,
+    ) -> None:
         model = ToolCallingModel()
         model.seen = []
         huge_payload = {
@@ -353,14 +355,14 @@ class TestContextBudget:
 
         snapshot = await graph.aget_state({"configurable": {"thread_id": str(request.session_id)}})
         tool_message = next(m for m in snapshot.values["messages"] if isinstance(m, ToolMessage))
-        assert len(tool_message.content) <= 600
-        assert "截断" in tool_message.content
-        parsed = json.loads(tool_message.content)
-        assert parsed["truncated"] is True
-        assert parsed["original_chars"] > 600
+        assert json.loads(tool_message.content) == huge_payload
+        assert len(tool_message.content) > 600
         assert len(model.seen[-1]) >= 3
         sent_tool = next(m for m in model.seen[-1] if isinstance(m, ToolMessage))
         assert len(sent_tool.content) <= 600
+        parsed = json.loads(sent_tool.content)
+        assert parsed["truncated"] is True
+        assert parsed["original_chars"] == len(tool_message.content)
 
         completed = next(e for e in writer.events if e[1] == SSEEventType.TOOL_CALL_COMPLETED)
         assert completed[2]["output"] == huge_payload

@@ -38,7 +38,7 @@ from runtime.app.archive.readiness import ArchiveReadinessProbe
 from runtime.app.archive.storage import MinioArchiveObjectStore
 from runtime.app.collaboration import ActorCheckpointGateway, TeammateRunCoordinator
 from runtime.app.config import Settings
-from runtime.app.context import ContextBudget
+from runtime.app.context import ContextBudget, ToolResultRetention
 from runtime.app.declaration_store import PostgresDeclarationReceiptStore
 from runtime.app.demo import DemoScript
 from runtime.app.events import RedisEventWriter
@@ -562,6 +562,10 @@ class RuntimeApplication:
                 window_tokens=self._settings.context_window_tokens,
                 output_reserve_tokens=self._settings.llm_max_output_tokens,
             )
+            tool_result_retention = ToolResultRetention(
+                max_result_chars=self._settings.tool_result_checkpoint_max_chars,
+                max_session_chars=self._settings.tool_result_session_max_chars,
+            )
             handoff_draft_budget = ContextBudget(
                 max_tokens=self._settings.resolved_handoff_draft_max_tokens,
                 tool_output_max_chars=self._settings.tool_output_max_chars,
@@ -579,6 +583,7 @@ class RuntimeApplication:
                 declarations=declarations,
                 archive=archive,
                 context_budget=context_budget,
+                tool_result_retention=tool_result_retention,
             )
             graph = ReActGraph(llm, checkpointer=checkpointer, execution=execution).compile()
         except Exception:
@@ -609,6 +614,7 @@ class RuntimeApplication:
             operations=operations,
             declarations=declarations,
             archive=archive,
+            tool_result_retention=tool_result_retention,
         )
         teammates = TeammateRunCoordinator(orchestrator)
         handoff_runner = HandoffDraftRunner(

@@ -10,10 +10,13 @@ from psycopg.conninfo import make_conninfo
 from sextans.llm.provider import ProviderSettings
 
 from runtime.app.context import (
+    DEFAULT_CHECKPOINT_SESSION_TOOL_RESULT_MAX_CHARS,
+    DEFAULT_CHECKPOINT_TOOL_RESULT_MAX_CHARS,
     DEFAULT_CONTEXT_WINDOW_TOKENS,
     DEFAULT_MAX_TOKENS,
     ContextBudget,
     ContextBudgetConfigError,
+    ToolResultRetention,
 )
 from runtime.app.mcp.client import MAX_MCP_RETRIES, McpCallBudgetConfigError
 
@@ -63,6 +66,8 @@ class Settings:
     context_window_tokens: int = DEFAULT_CONTEXT_WINDOW_TOKENS
     context_max_tokens: int = DEFAULT_MAX_TOKENS
     tool_output_max_chars: int = 12000
+    tool_result_checkpoint_max_chars: int = DEFAULT_CHECKPOINT_TOOL_RESULT_MAX_CHARS
+    tool_result_session_max_chars: int = DEFAULT_CHECKPOINT_SESSION_TOOL_RESULT_MAX_CHARS
     handoff_draft_max_tokens: int | None = None
     minio_endpoint: str = "localhost:9000"
     minio_access_key: str = "minioadmin"
@@ -83,6 +88,10 @@ class Settings:
                 "TOOL_OUTPUT_MAX_CHARS must be a positive integer, got "
                 f"{self.tool_output_max_chars!r}"
             )
+        ToolResultRetention(
+            max_result_chars=self.tool_result_checkpoint_max_chars,
+            max_session_chars=self.tool_result_session_max_chars,
+        )
         draft_budget = (
             self.context_window_tokens - self.llm.max_output_tokens
             if self.handoff_draft_max_tokens is None
@@ -241,6 +250,16 @@ class Settings:
             context_window_tokens=context_window_tokens,
             context_max_tokens=context_max_tokens,
             tool_output_max_chars=cls._int_env(env, "TOOL_OUTPUT_MAX_CHARS", 12000),
+            tool_result_checkpoint_max_chars=cls._int_env(
+                env,
+                "TOOL_RESULT_CHECKPOINT_MAX_CHARS",
+                DEFAULT_CHECKPOINT_TOOL_RESULT_MAX_CHARS,
+            ),
+            tool_result_session_max_chars=cls._int_env(
+                env,
+                "TOOL_RESULT_SESSION_MAX_CHARS",
+                DEFAULT_CHECKPOINT_SESSION_TOOL_RESULT_MAX_CHARS,
+            ),
             handoff_draft_max_tokens=handoff_draft_max_tokens,
             minio_endpoint=env.get("MINIO_ENDPOINT", "localhost:9000"),
             minio_access_key=env.get("MINIO_ACCESS_KEY", "minioadmin"),

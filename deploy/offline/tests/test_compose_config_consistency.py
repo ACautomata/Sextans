@@ -309,6 +309,12 @@ class TestComposeConfigConsistency:
         assert env["LLM_MAX_OUTPUT_TOKENS"] == "${LLM_MAX_OUTPUT_TOKENS:-8000}"
         assert env["CONTEXT_MAX_TOKENS"] == "${CONTEXT_MAX_TOKENS:-24000}"
         assert env["TOOL_OUTPUT_MAX_CHARS"] == "${TOOL_OUTPUT_MAX_CHARS:-12000}"
+        assert env["TOOL_RESULT_CHECKPOINT_MAX_CHARS"] == (
+            "${TOOL_RESULT_CHECKPOINT_MAX_CHARS:-64000}"
+        )
+        assert env["TOOL_RESULT_SESSION_MAX_CHARS"] == (
+            "${TOOL_RESULT_SESSION_MAX_CHARS:-256000}"
+        )
         for name in ("knowledge", "knowledge-ingest"):
             assert (
                 services[name]["environment"]["LLM_MAX_OUTPUT_TOKENS"]
@@ -321,6 +327,10 @@ class TestComposeConfigConsistency:
             "LLM_MAX_OUTPUT_TOKENS=8000",
             "CONTEXT_MAX_TOKENS=24000",
             "TOOL_OUTPUT_MAX_CHARS=12000",
+            "TOOL_RESULT_CHECKPOINT_MAX_CHARS=64000",
+            "TOOL_RESULT_SESSION_MAX_CHARS=256000",
+            "checkpoint_result_limit",
+            "checkpoint_session_limit",
             "o200k_base",
             "128k",
         ):
@@ -332,11 +342,29 @@ class TestComposeConfigConsistency:
             "LLM_MAX_OUTPUT_TOKENS",
             "CONTEXT_MAX_TOKENS",
             "CONTEXT_MAX_TOKENS + LLM_MAX_OUTPUT_TOKENS <= CONTEXT_WINDOW_TOKENS",
+            "TOOL_RESULT_CHECKPOINT_MAX_CHARS",
+            "TOOL_RESULT_SESSION_MAX_CHARS",
+            "checkpoint_result_limit",
+            "checkpoint_session_limit",
+            "ADR-0015",
             "o200k_base",
             "128k",
             "32000 / 8000 / 24000",
         ):
             assert expected in readme, expected
+
+        adr = ROOT / "docs/adr/0015-tool-result-checkpoint-retention.md"
+        assert adr.exists()
+        adr_text = adr.read_text(encoding="utf-8")
+        for expected in (
+            "64000",
+            "256000",
+            "checkpoint_result_limit",
+            "checkpoint_session_limit",
+            "raw_record_id",
+            "TOOL_CALL_COMPLETED",
+        ):
+            assert expected in adr_text, expected
 
         provider_readme = (ROOT / "packages/llm-provider/README.md").read_text(encoding="utf-8")
         assert "LLM_MAX_OUTPUT_TOKENS" in provider_readme
