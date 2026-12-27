@@ -129,6 +129,7 @@ jobs:
           docker run --rm --entrypoint python \
             -e ANTHROPIC_API_KEY -e ANTHROPIC_BASE_URL \
             -v "$PWD/.github/review/quick.py:/quick.py:ro" \
+            -v "$PWD/.github/review/model.py:/model.py:ro" \
             -v "$PWD/REVIEW.md:/REVIEW.md:ro" -v "$PWD/ordo-input:/review:ro" \
             -v "$PWD/ordo-input/quick.json:/review/quick.json" \
             pragent/pr-agent@sha256:94c7134dc1d6addde4e3d62738d6076996e3cf0ef561fc5e15eb72d46667e2dd /quick.py
