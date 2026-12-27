@@ -202,3 +202,17 @@ class TestArtifactPayloadRules:
             ArtifactPayloadRules.records_of("bad", "steps")
         with pytest.raises(ArtifactPayloadError, match="steps entries must be objects"):
             ArtifactPayloadRules.records_of([{"title": "ok"}, "bad"], "steps")
+
+    def test_component_ratio_violations_reuse_shared_ratio_bounds(self) -> None:
+        violations = ArtifactPayloadRules().component_ratio_violations(
+            [
+                {"name": "碳酸乙烯酯", "ratio": 0.3},
+                {"name": "六氟磷酸锂", "ratio": -0.1},
+                {"name": "溶剂", "ratio": "half"},
+            ],
+            artifact_type="formulation_candidates",
+        )
+        assert [(item.path, item.message) for item in violations] == [
+            ("components[1].ratio", "ratio must be >= 0"),
+            ("components[2].ratio", "ratio must be a number"),
+        ]

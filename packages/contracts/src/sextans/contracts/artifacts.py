@@ -216,25 +216,38 @@ class ArtifactPayloadRules:
         for index, candidate in self._records(
             artifact_type, payload.get("candidates"), "candidates", "candidates", violations
         ):
-            candidate_path = f"candidates[{index}]"
-            for component_index, component in self._records(
-                artifact_type,
-                candidate.get("components"),
-                "components",
-                f"{candidate_path}.components",
-                violations,
-            ):
-                ratio = component.get("ratio")
-                if ratio is not None:
-                    self._number(
-                        artifact_type,
-                        violations,
-                        ratio,
-                        "ratio",
-                        f"{candidate_path}.components[{component_index}].ratio",
-                        minimum=RATIO_MIN,
-                        maximum=RATIO_MAX,
-                    )
+            violations.extend(
+                self.component_ratio_violations(
+                    candidate.get("components"),
+                    artifact_type=artifact_type,
+                    path_prefix=f"candidates[{index}].components",
+                )
+            )
+        return violations
+
+    def component_ratio_violations(
+        self,
+        components: Any,
+        *,
+        artifact_type: str = "",
+        path_prefix: str = "components",
+    ) -> list[ArtifactPayloadViolation]:
+        """Validate formulation component ratios with the shared unit-interval range."""
+        violations: list[ArtifactPayloadViolation] = []
+        for index, component in self._records(
+            artifact_type, components, "components", path_prefix, violations
+        ):
+            ratio = component.get("ratio")
+            if ratio is not None:
+                self._number(
+                    artifact_type,
+                    violations,
+                    ratio,
+                    "ratio",
+                    f"{path_prefix}[{index}].ratio",
+                    minimum=RATIO_MIN,
+                    maximum=RATIO_MAX,
+                )
         return violations
 
     def _molecule_candidates_violations(
@@ -245,7 +258,19 @@ class ArtifactPayloadRules:
             artifact_type, payload.get("candidates"), "candidates", "candidates", violations
         ):
             self._check_molecule_candidate(artifact_type, candidate, index, violations)
-        self._check_rank_criteria(artifact_type, payload.get("criteria"), violations)
+        violations.extend(
+            self.rank_criteria_violations(
+                payload.get("criteria"), artifact_type=artifact_type
+            )
+        )
+        return violations
+
+    def rank_criteria_violations(
+        self, criteria: Any, *, artifact_type: str = ""
+    ) -> list[ArtifactPayloadViolation]:
+        """Validate rank criteria weights, ranges and top_k against shared bounds."""
+        violations: list[ArtifactPayloadViolation] = []
+        self._check_rank_criteria(artifact_type, criteria, violations)
         return violations
 
     def _check_molecule_candidate(
