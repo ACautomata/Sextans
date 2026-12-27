@@ -8,6 +8,13 @@ from urllib.parse import unquote, urlparse
 from psycopg.conninfo import make_conninfo
 from sextans.llm.provider import ProviderSettings
 
+from runtime.app.context import (
+    DEFAULT_CONTEXT_WINDOW_TOKENS,
+    DEFAULT_MAX_TOKENS,
+    ContextBudget,
+    ContextBudgetConfigError,
+)
+
 
 @dataclass(frozen=True)
 class Settings:
@@ -50,7 +57,8 @@ class Settings:
     event_stream_maxlen: int = 1000
     event_stream_ttl_seconds: int = 3600
     inflight_reconcile_interval_seconds: float = 30.0
-    context_max_tokens: int = 32000
+    context_window_tokens: int = DEFAULT_CONTEXT_WINDOW_TOKENS
+    context_max_tokens: int = DEFAULT_MAX_TOKENS
     tool_output_max_chars: int = 12000
     minio_endpoint: str = "localhost:9000"
     minio_access_key: str = "minioadmin"
@@ -59,6 +67,22 @@ class Settings:
     raw_archive_bucket: str = "runtime-archive"
     archive_warning_bytes: int = 1024**3
     archive_fail_closed_bytes: int = 2 * 1024**3
+
+    def __post_init__(self) -> None:
+        ContextBudget.check_limits(
+            window_tokens=self.context_window_tokens,
+            max_tokens=self.context_max_tokens,
+            output_reserve_tokens=self.llm.max_output_tokens,
+        )
+        if self.tool_output_max_chars <= 0:
+            raise ContextBudgetConfigError(
+                "TOOL_OUTPUT_MAX_CHARS must be a positive integer, got "
+                f"{self.tool_output_max_chars!r}"
+            )
+
+    @property
+    def llm_max_output_tokens(self) -> int:
+        return self.llm.max_output_tokens
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None) -> Settings:
@@ -75,6 +99,21 @@ class Settings:
             raise RuntimeError(
                 "INTERNAL_JWT_SECRET must not use the dev default unless ALLOW_DEV_DEFAULTS is true"
             )
+        llm = ProviderSettings.from_env(env)
+        context_window_tokens = cls._int_env(
+            env, "CONTEXT_WINDOW_TOKENS", DEFAULT_CONTEXT_WINDOW_TOKENS
+        )
+        raw_context_max_tokens = env.get("CONTEXT_MAX_TOKENS")
+        if raw_context_max_tokens is None or raw_context_max_tokens.strip() == "":
+            derived_budget = context_window_tokens - llm.max_output_tokens
+            if derived_budget <= 0:
+                raise ContextBudgetConfigError(
+                    "CONTEXT_WINDOW_TOKENS must be greater than LLM_MAX_OUTPUT_TOKENS "
+                    f"({context_window_tokens} <= {llm.max_output_tokens})"
+                )
+            context_max_tokens = derived_budget
+        else:
+            context_max_tokens = cls._int_env(env, "CONTEXT_MAX_TOKENS", 0)
         return cls(
             database_url=env.get(
                 "DATABASE_URL",
@@ -82,7 +121,7 @@ class Settings:
             ),
             redis_url=env.get("REDIS_URL", "redis://localhost:6379/0"),
             internal_jwt_secret=secret,
-            llm=ProviderSettings.from_env(env),
+            llm=llm,
             fake_llm_delay_seconds=float(env.get("FAKE_LLM_DELAY_SECONDS", "0.02")),
             review_classifier_enabled=env.get("REVIEW_CLASSIFIER_ENABLED", "true").lower()
             == "true",
@@ -121,8 +160,9 @@ class Settings:
             inflight_reconcile_interval_seconds=float(
                 env.get("INFLIGHT_RECONCILE_INTERVAL_SECONDS", "30")
             ),
-            context_max_tokens=int(env.get("CONTEXT_MAX_TOKENS", "32000")),
-            tool_output_max_chars=int(env.get("TOOL_OUTPUT_MAX_CHARS", "12000")),
+            context_window_tokens=context_window_tokens,
+            context_max_tokens=context_max_tokens,
+            tool_output_max_chars=cls._int_env(env, "TOOL_OUTPUT_MAX_CHARS", 12000),
             minio_endpoint=env.get("MINIO_ENDPOINT", "localhost:9000"),
             minio_access_key=env.get("MINIO_ACCESS_KEY", "minioadmin"),
             minio_secret_key=env.get("MINIO_SECRET_KEY", "minioadmin"),
@@ -131,6 +171,16 @@ class Settings:
             archive_warning_bytes=int(env.get("ARCHIVE_WARNING_BYTES", str(1024**3))),
             archive_fail_closed_bytes=int(env.get("ARCHIVE_FAIL_CLOSED_BYTES", str(2 * 1024**3))),
         )
+
+    @staticmethod
+    def _int_env(env: Mapping[str, str], key: str, default: int) -> int:
+        raw = env.get(key)
+        if raw is None or raw.strip() == "":
+            return default
+        try:
+            return int(raw)
+        except ValueError as exc:
+            raise ContextBudgetConfigError(f"{key}={raw!r} must be an integer") from exc
 
     def conninfo(self, schema: str) -> str:
         parsed = urlparse(self.database_url)
