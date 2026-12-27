@@ -230,7 +230,7 @@ class TestLlmOutputReservation:
             max_tokens=settings.context_max_tokens,
             tool_output_max_chars=settings.tool_output_max_chars,
             window_tokens=settings.context_window_tokens,
-            output_reserve_tokens=settings.llm_max_output_tokens,
+            output_reserve_tokens=settings.llm.max_output_tokens,
         )
         provider = LLMProvider(
             settings.llm,

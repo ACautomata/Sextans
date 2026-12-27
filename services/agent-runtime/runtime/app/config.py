@@ -18,7 +18,7 @@ from runtime.app.context import (
     ContextBudgetConfigError,
     ToolResultRetention,
 )
-from runtime.app.mcp.client import MAX_MCP_RETRIES, McpCallBudgetConfigError
+from runtime.app.mcp.client import McpCallBudgetConfigError, McpServerConfig
 
 
 @dataclass(frozen=True)
@@ -92,46 +92,77 @@ class Settings:
             max_result_chars=self.tool_result_checkpoint_max_chars,
             max_session_chars=self.tool_result_session_max_chars,
         )
-        draft_budget = (
-            self.context_window_tokens - self.llm.max_output_tokens
-            if self.handoff_draft_max_tokens is None
-            else self.handoff_draft_max_tokens
-        )
         ContextBudget.check_limits(
             window_tokens=self.context_window_tokens,
-            max_tokens=draft_budget,
+            max_tokens=self.resolved_handoff_draft_max_tokens,
             output_reserve_tokens=self.llm.max_output_tokens,
             input_name="HANDOFF_DRAFT_MAX_TOKENS",
         )
-        object.__setattr__(self, "handoff_draft_max_tokens", draft_budget)
-
         self._validate_mcp_call_budget()
 
-    def _validate_mcp_call_budget(self) -> None:
-        timeouts = {
-            "MCP_TIMEOUT_SECONDS": self.mcp_timeout_seconds,
-            "MCP_PROPERTIES_TIMEOUT_SECONDS": self.mcp_properties_timeout_seconds,
-            "MCP_KNOWLEDGE_TIMEOUT_SECONDS": self.mcp_knowledge_timeout_seconds,
+    def mcp_server_configs(self) -> tuple[McpServerConfig, ...]:
+        """Per-server MCP client settings; each config owns its own limit checks."""
+        shared = {
+            "max_retries": self.mcp_max_retries,
+            "retry_backoff_seconds": self.mcp_retry_backoff_seconds,
+            "call_budget_seconds": self.mcp_call_budget_seconds,
         }
-        for name, value in timeouts.items():
-            if not math.isfinite(value) or value <= 0:
-                raise McpCallBudgetConfigError(
-                    f"{name} must be a positive finite number, got {value!r}"
-                )
-        if (
-            not math.isfinite(self.mcp_call_budget_seconds)
-            or self.mcp_call_budget_seconds <= 0
-        ):
-            raise McpCallBudgetConfigError(
-                "MCP_CALL_BUDGET_SECONDS must be a positive finite number, got "
-                f"{self.mcp_call_budget_seconds!r}"
-            )
-        largest_timeout = max(timeouts.values())
-        if self.mcp_call_budget_seconds < largest_timeout:
-            raise McpCallBudgetConfigError(
-                "MCP_CALL_BUDGET_SECONDS must be >= every per-server MCP timeout "
-                f"({self.mcp_call_budget_seconds} < {largest_timeout})"
-            )
+        return (
+            McpServerConfig(
+                name="compound",
+                url=self.mcp_compound_url,
+                scope=self.mcp_compound_scope,
+                timeout_seconds=self.mcp_timeout_seconds,
+                **shared,
+            ),
+            McpServerConfig(
+                name="properties",
+                url=self.mcp_properties_url,
+                scope=self.mcp_properties_scope,
+                timeout_seconds=self.mcp_properties_timeout_seconds,
+                **shared,
+            ),
+            McpServerConfig(
+                name="knowledge",
+                url=self.mcp_knowledge_url,
+                scope=self.mcp_knowledge_scope,
+                timeout_seconds=self.mcp_knowledge_timeout_seconds,
+                **shared,
+            ),
+            McpServerConfig(
+                name="formulation",
+                url=self.mcp_formulation_url,
+                scope=self.mcp_formulation_scope,
+                timeout_seconds=self.mcp_timeout_seconds,
+                **shared,
+            ),
+            McpServerConfig(
+                name="collaboration",
+                url=self.mcp_collaboration_url,
+                scope=self.mcp_collaboration_scope,
+                timeout_seconds=self.mcp_timeout_seconds,
+                **shared,
+            ),
+            McpServerConfig(
+                name="templates",
+                url=self.mcp_templates_url,
+                scope=self.mcp_templates_scope,
+                timeout_seconds=self.mcp_timeout_seconds,
+                **shared,
+            ),
+            McpServerConfig(
+                name="memory",
+                url=self.mcp_memory_url,
+                scope=self.mcp_memory_scope,
+                timeout_seconds=self.mcp_timeout_seconds,
+                **shared,
+            ),
+        )
+
+    def _validate_mcp_call_budget(self) -> None:
+        # Each McpServerConfig validates its own timeout, retry, backoff and
+        # timeout<=budget constraints; Settings only checks the cross-item run bound.
+        self.mcp_server_configs()
         if (
             not math.isfinite(self.run_timeout_seconds)
             or self.run_timeout_seconds <= 0
@@ -141,28 +172,12 @@ class Settings:
                 "MCP_CALL_BUDGET_SECONDS must be less than RUN_TIMEOUT_SECONDS "
                 f"({self.mcp_call_budget_seconds} >= {self.run_timeout_seconds})"
             )
-        if not 0 <= self.mcp_max_retries <= MAX_MCP_RETRIES:
-            raise McpCallBudgetConfigError(
-                f"MCP_MAX_RETRIES must be between 0 and {MAX_MCP_RETRIES}, "
-                f"got {self.mcp_max_retries!r}"
-            )
-        if (
-            not math.isfinite(self.mcp_retry_backoff_seconds)
-            or self.mcp_retry_backoff_seconds < 0
-        ):
-            raise McpCallBudgetConfigError(
-                "MCP_RETRY_BACKOFF_SECONDS must be a non-negative finite number, got "
-                f"{self.mcp_retry_backoff_seconds!r}"
-            )
-
-    @property
-    def llm_max_output_tokens(self) -> int:
-        return self.llm.max_output_tokens
 
     @property
     def resolved_handoff_draft_max_tokens(self) -> int:
-        assert self.handoff_draft_max_tokens is not None
-        return self.handoff_draft_max_tokens
+        if self.handoff_draft_max_tokens is not None:
+            return self.handoff_draft_max_tokens
+        return self.context_window_tokens - self.llm.max_output_tokens
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None) -> Settings:

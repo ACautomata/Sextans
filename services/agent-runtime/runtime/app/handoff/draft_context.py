@@ -2,12 +2,12 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import Any
 
 from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, SystemMessage, ToolMessage
 from sextans.contracts import HandoffDraftContextReport
 
 from runtime.app.context import ContextBudget
+from runtime.app.conversation import MessageText, ToolCallPairing
 
 
 @dataclass(frozen=True)
@@ -70,13 +70,13 @@ class HandoffDraftContextBuilder:
 
     _HEAD_SHARE_PERCENT = 35
     _DIGEST_SHARE_PERCENT = 20
-    _MESSAGE_OVERHEAD_TOKENS = 4
     _DIGEST_HEADER = "以下是从较早对话中压缩出的消息摘录，内容可能不完整，仅供交接参考："
     _MIN_DIGEST_LINE_TOKENS = 24
     _MAX_EXCERPT_CHARS = 240
 
     def __init__(self, context_budget: ContextBudget) -> None:
         self._context_budget = context_budget
+        self._pairing = ToolCallPairing()
 
     def build(
         self,
@@ -98,9 +98,11 @@ class HandoffDraftContextBuilder:
         )
         available = max(1, self._context_budget.max_tokens - suffix_tokens)
         reserve = max(1, available // 4)
-        system_prompt = self._fit_system_prompt(system_prompt, available - reserve)
-        system_tokens = self._MESSAGE_OVERHEAD_TOKENS + self._context_budget.estimate_text(
-            system_prompt
+        system_prompt = self._context_budget.fit_system_prompt(
+            system_prompt, available - reserve
+        )
+        system_tokens = self._context_budget.message_overhead_tokens + (
+            self._context_budget.estimate_text(system_prompt)
         )
         context_tokens = max(0, available - system_tokens)
         plan = self._plan(turns, turn_tokens, context_tokens)
@@ -209,8 +211,8 @@ class HandoffDraftContextBuilder:
     ) -> tuple[HumanMessage | None, set[int]]:
         if not middle or token_limit <= 0:
             return None, set()
-        header_tokens = self._MESSAGE_OVERHEAD_TOKENS + self._context_budget.estimate_text(
-            self._DIGEST_HEADER
+        header_tokens = self._context_budget.message_overhead_tokens + (
+            self._context_budget.estimate_text(self._DIGEST_HEADER)
         )
         if header_tokens >= token_limit:
             return None, set()
@@ -233,7 +235,9 @@ class HandoffDraftContextBuilder:
                     remaining -= line_tokens
                     continue
                 if remaining >= self._MIN_DIGEST_LINE_TOKENS:
-                    shortened = self._truncate_text_to_tokens(line, remaining - 1)
+                    shortened = self._context_budget.truncate_text_to_tokens(
+                        line, remaining - 1
+                    )
                     if shortened:
                         lines.append(shortened)
                         summarized.add(entry.position)
@@ -250,7 +254,7 @@ class HandoffDraftContextBuilder:
         structural = 0
         needs: list[int] = []
         for entry in turn.entries:
-            text = self._message_text(entry.message)
+            text = MessageText(entry.message.content).value
             text_tokens = self._context_budget.estimate_text(text)
             structural += (
                 self._context_budget.estimate_message(entry.message) - text_tokens
@@ -265,11 +269,11 @@ class HandoffDraftContextBuilder:
         for index, entry in enumerate(turn.entries):
             need = needs[index]
             allocation = allocations[index]
-            text = self._message_text(entry.message)
+            text = MessageText(entry.message.content).value
             if need <= allocation:
                 rendered.append(entry)
                 continue
-            shortened = self._truncate_text_to_tokens(text, allocation)
+            shortened = self._context_budget.truncate_text_to_tokens(text, allocation)
             rendered.append(
                 HandoffDraftMessage(
                     position=entry.position,
@@ -294,13 +298,13 @@ class HandoffDraftContextBuilder:
         head = turn.entries[0]
         if not isinstance(head.message, AIMessage) or not head.message.tool_calls:
             return HandoffDraftRenderedTurn()
-        text = self._message_text(head.message)
+        text = MessageText(head.message.content).value
         if not text.strip():
             return HandoffDraftRenderedTurn()
-        budget = token_limit - self._MESSAGE_OVERHEAD_TOKENS
+        budget = token_limit - self._context_budget.message_overhead_tokens
         if budget <= 0:
             return HandoffDraftRenderedTurn()
-        shortened = self._truncate_text_to_tokens(text, budget)
+        shortened = self._context_budget.truncate_text_to_tokens(text, budget)
         sanitized = head.message.model_copy(
             update={
                 "content": shortened,
@@ -328,109 +332,34 @@ class HandoffDraftContextBuilder:
         grouped: list[list[HandoffDraftMessage]] = []
         for entry in conversation:
             if isinstance(entry.message, ToolMessage):
-                if grouped and self._accepts_tool_result(grouped[-1], entry.message):
+                if grouped and self._pairing.accepts_tool_result(
+                    grouped[-1][0].message, entry.message
+                ):
                     grouped[-1].append(entry)
                 continue
             grouped.append([entry])
         turns: list[HandoffDraftTurn] = []
         for group in grouped:
-            paired = self._paired_turn(group)
-            if paired is not None:
-                turns.append(paired)
+            turn = self._pairing.pair(
+                [entry.message for entry in group], keep_unanswered_text=True
+            )
+            if turn is None:
+                continue
+            head = HandoffDraftMessage(position=group[0].position, message=turn.head)
+            tail = group[1:]
+            entries = (head, *(tail[index] for index in turn.result_indices))
+            turns.append(HandoffDraftTurn(entries=entries))
         return turns
-
-    def _accepts_tool_result(
-        self, group: Sequence[HandoffDraftMessage], message: ToolMessage
-    ) -> bool:
-        head = group[0].message
-        if not isinstance(head, AIMessage) or not head.tool_calls:
-            return False
-        if not message.tool_call_id:
-            return False
-        return any(call.get("id") == message.tool_call_id for call in head.tool_calls)
-
-    def _paired_turn(
-        self, group: Sequence[HandoffDraftMessage]
-    ) -> HandoffDraftTurn | None:
-        head = group[0]
-        if not isinstance(head.message, AIMessage):
-            return HandoffDraftTurn(entries=tuple(group))
-        message = head.message
-        if message.invalid_tool_calls:
-            message = message.model_copy(update={"invalid_tool_calls": []})
-            head = HandoffDraftMessage(position=head.position, message=message)
-        if not message.tool_calls:
-            return HandoffDraftTurn(entries=(head, *group[1:]))
-        results: dict[str, HandoffDraftMessage] = {}
-        for entry in group[1:]:
-            item = entry.message
-            if (
-                isinstance(item, ToolMessage)
-                and item.tool_call_id
-                and item.tool_call_id not in results
-            ):
-                results[item.tool_call_id] = entry
-        calls: list[dict[str, Any]] = []
-        accepted: set[str] = set()
-        for call in message.tool_calls:
-            call_id = call.get("id")
-            if not isinstance(call_id, str) or not call_id or call_id in accepted:
-                continue
-            if call_id not in results:
-                continue
-            accepted.add(call_id)
-            calls.append(call)
-        if not calls:
-            if not self._message_text(message).strip():
-                return None
-            return HandoffDraftTurn(entries=(head,))
-        if calls != list(message.tool_calls):
-            message = message.model_copy(update={"tool_calls": calls})
-            head = HandoffDraftMessage(position=head.position, message=message)
-        kept = [head]
-        for entry in group[1:]:
-            item = entry.message
-            if (
-                isinstance(item, ToolMessage)
-                and item.tool_call_id in accepted
-                and results.get(item.tool_call_id) is entry
-            ):
-                kept.append(entry)
-        return HandoffDraftTurn(entries=tuple(kept))
 
     def _turn_tokens(self, turn: HandoffDraftTurn) -> int:
         return sum(
             self._context_budget.estimate_message(entry.message) for entry in turn.entries
         )
 
-    def _fit_system_prompt(self, system_prompt: str, limit_tokens: int) -> str:
-        budget = max(1, limit_tokens - self._MESSAGE_OVERHEAD_TOKENS)
-        if self._context_budget.estimate_text(system_prompt) <= budget:
-            return system_prompt
-        return self._truncate_text_to_tokens(system_prompt, budget)
-
-    def _truncate_text_to_tokens(self, text: str, max_tokens: int) -> str:
-        if max_tokens <= 0:
-            return ""
-        if self._context_budget.estimate_text(text) <= max_tokens:
-            return text
-        low = 0
-        high = len(text)
-        best = ""
-        while low <= high:
-            mid = (low + high) // 2
-            candidate = self._context_budget.truncate_text(text, mid)
-            if self._context_budget.estimate_text(candidate) <= max_tokens:
-                best = candidate
-                low = mid + 1
-            else:
-                high = mid - 1
-        return best
-
     def _digest_text(self, message: AnyMessage) -> str:
         if not isinstance(message, (HumanMessage, AIMessage)):
             return ""
-        return " ".join(self._message_text(message).split())
+        return " ".join(MessageText(message.content).value.split())
 
     def _role_label(self, message: AnyMessage) -> str:
         return "用户" if isinstance(message, HumanMessage) else "助手"
@@ -439,14 +368,3 @@ class HandoffDraftContextBuilder:
         if len(text) <= self._MAX_EXCERPT_CHARS:
             return text
         return text[: self._MAX_EXCERPT_CHARS - 1] + "…"
-
-    def _message_text(self, message: AnyMessage) -> str:
-        content = message.content
-        if isinstance(content, str):
-            return content
-        if isinstance(content, list):
-            return "".join(
-                part.get("text", "") if isinstance(part, dict) else str(part)
-                for part in content
-            )
-        return str(content)

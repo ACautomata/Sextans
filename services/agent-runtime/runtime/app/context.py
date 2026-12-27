@@ -8,6 +8,8 @@ from typing import Any
 
 from langchain_core.messages import AIMessage, AnyMessage, SystemMessage, ToolMessage
 
+from runtime.app.conversation import MessageText, ToolCallPairing
+
 DEFAULT_CONTEXT_WINDOW_TOKENS = 32000
 DEFAULT_LLM_MAX_OUTPUT_TOKENS = 8000
 DEFAULT_MAX_TOKENS = DEFAULT_CONTEXT_WINDOW_TOKENS - DEFAULT_LLM_MAX_OUTPUT_TOKENS
@@ -18,6 +20,20 @@ DEFAULT_CHECKPOINT_SESSION_TOOL_RESULT_MAX_CHARS = 256000
 
 class ContextBudgetConfigError(ValueError):
     """Raised when a context, retention or output budget setting is invalid."""
+
+
+@dataclass(frozen=True)
+class BudgetAmount:
+    """A validated positive integer budget or retention setting."""
+
+    name: str
+    value: int
+
+    def __post_init__(self) -> None:
+        if isinstance(self.value, bool) or not isinstance(self.value, int) or self.value <= 0:
+            raise ContextBudgetConfigError(
+                f"{self.name} must be a positive integer, got {self.value!r}"
+            )
 
 
 class ToolOutputPreview:
@@ -164,17 +180,17 @@ class ContextBudget:
         window_tokens: int | None = None,
         output_reserve_tokens: int | None = None,
     ) -> None:
-        input_budget = self._positive("CONTEXT_MAX_TOKENS", max_tokens)
-        reserve = self._positive(
+        input_budget = BudgetAmount("CONTEXT_MAX_TOKENS", max_tokens).value
+        reserve = BudgetAmount(
             "LLM_MAX_OUTPUT_TOKENS",
             DEFAULT_LLM_MAX_OUTPUT_TOKENS
             if output_reserve_tokens is None
             else output_reserve_tokens,
-        )
+        ).value
         window = (
             input_budget + reserve
             if window_tokens is None
-            else self._positive("CONTEXT_WINDOW_TOKENS", window_tokens)
+            else BudgetAmount("CONTEXT_WINDOW_TOKENS", window_tokens).value
         )
         self.check_limits(
             window_tokens=window,
@@ -184,10 +200,11 @@ class ContextBudget:
         self._window_tokens = window
         self._max_tokens = input_budget
         self._output_reserve_tokens = reserve
-        self._tool_output_max_chars = self._positive(
+        self._tool_output_max_chars = BudgetAmount(
             "TOOL_OUTPUT_MAX_CHARS", tool_output_max_chars
-        )
+        ).value
         self._preview = ToolOutputPreview()
+        self._pairing = ToolCallPairing()
 
     @classmethod
     def check_limits(
@@ -198,23 +215,15 @@ class ContextBudget:
         output_reserve_tokens: int,
         input_name: str = "CONTEXT_MAX_TOKENS",
     ) -> None:
-        window = cls._positive("CONTEXT_WINDOW_TOKENS", window_tokens)
-        input_budget = cls._positive(input_name, max_tokens)
-        reserve = cls._positive("LLM_MAX_OUTPUT_TOKENS", output_reserve_tokens)
+        window = BudgetAmount("CONTEXT_WINDOW_TOKENS", window_tokens).value
+        input_budget = BudgetAmount(input_name, max_tokens).value
+        reserve = BudgetAmount("LLM_MAX_OUTPUT_TOKENS", output_reserve_tokens).value
         if input_budget + reserve > window:
             raise ContextBudgetConfigError(
                 f"{input_name} + LLM_MAX_OUTPUT_TOKENS "
                 f"({input_budget} + {reserve} = {input_budget + reserve}) must not "
                 f"exceed CONTEXT_WINDOW_TOKENS ({window})"
             )
-
-    @staticmethod
-    def _positive(name: str, value: int) -> int:
-        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
-            raise ContextBudgetConfigError(
-                f"{name} must be a positive integer, got {value!r}"
-            )
-        return value
 
     @property
     def max_tokens(self) -> int:
@@ -239,6 +248,11 @@ class ContextBudget:
     @property
     def tool_output_max_chars(self) -> int:
         return self._tool_output_max_chars
+
+    @property
+    def message_overhead_tokens(self) -> int:
+        """Per-message structural token overhead used by prompt estimation."""
+        return self._MESSAGE_OVERHEAD_TOKENS
 
     def estimate_text(self, text: str) -> int:
         if not text:
@@ -288,7 +302,7 @@ class ContextBudget:
 
     def estimate_message(self, message: AnyMessage) -> int:
         tokens = self._MESSAGE_OVERHEAD_TOKENS + self.estimate_text(
-            self._message_text(message)
+            MessageText(message.content).value
         )
         if isinstance(message, AIMessage) and message.tool_calls:
             tokens += self.estimate_text(
@@ -324,7 +338,7 @@ class ContextBudget:
         blocks = self._blocks(normalized)
         available = max(1, self._max_tokens - max(0, extra_tokens))
         reserve = max(1, available // 4)
-        system_prompt = self._fit_system_prompt(system_prompt, available - reserve)
+        system_prompt = self.fit_system_prompt(system_prompt, available - reserve)
         system_tokens = self._MESSAGE_OVERHEAD_TOKENS + self.estimate_text(system_prompt)
         remaining = max(0, available - system_tokens)
         selected: list[list[AnyMessage]] = []
@@ -364,17 +378,6 @@ class ContextBudget:
             or 0xFF00 <= code <= 0xFFEF
         )
 
-    def _message_text(self, message: AnyMessage) -> str:
-        content = message.content
-        if isinstance(content, str):
-            return content
-        if isinstance(content, list):
-            return "".join(
-                part.get("text", "") if isinstance(part, dict) else str(part)
-                for part in content
-            )
-        return str(content)
-
     def _normalize(
         self, messages: Sequence[AnyMessage]
     ) -> tuple[list[AnyMessage], int]:
@@ -382,7 +385,7 @@ class ContextBudget:
         truncated = 0
         for message in messages:
             if isinstance(message, ToolMessage):
-                text = self._message_text(message)
+                text = MessageText(message.content).value
                 preview = self._prompt_tool_content(message, text)
                 if preview != text:
                     normalized.append(message.model_copy(update={"content": preview}))
@@ -416,89 +419,31 @@ class ContextBudget:
             if isinstance(message, SystemMessage):
                 continue
             if isinstance(message, ToolMessage):
-                if blocks and self._accepts_tool_result(blocks[-1], message):
+                if blocks and self._pairing.accepts_tool_result(blocks[-1][0], message):
                     blocks[-1].append(message)
                 continue
             blocks.append([message])
         paired: list[list[AnyMessage]] = []
         for block in blocks:
-            complete = self._paired_tool_block(block)
-            if complete is not None:
-                paired.append(complete)
+            turn = self._pairing.pair(block)
+            if turn is None:
+                continue
+            tail = block[1:]
+            paired.append([turn.head, *(tail[index] for index in turn.result_indices)])
         return paired
-
-    @staticmethod
-    def _paired_tool_block(block: list[AnyMessage]) -> list[AnyMessage] | None:
-        head = block[0]
-        if not isinstance(head, AIMessage):
-            return block
-        if not head.tool_calls:
-            sanitized = ContextBudget._with_tool_calls(head, [])
-            return block if sanitized is head else [sanitized]
-        results: dict[str, ToolMessage] = {}
-        for message in block[1:]:
-            if (
-                isinstance(message, ToolMessage)
-                and message.tool_call_id
-                and message.tool_call_id not in results
-            ):
-                results[message.tool_call_id] = message
-        calls: list[dict[str, Any]] = []
-        accepted: set[str] = set()
-        for call in head.tool_calls:
-            call_id = call.get("id")
-            if not isinstance(call_id, str) or not call_id or call_id in accepted:
-                continue
-            if call_id not in results:
-                continue
-            accepted.add(call_id)
-            calls.append(call)
-        if not calls:
-            return None
-        sanitized = ContextBudget._with_tool_calls(head, calls)
-        kept_results = [
-            message
-            for message in block[1:]
-            if isinstance(message, ToolMessage)
-            and message.tool_call_id in accepted
-            and results.get(message.tool_call_id) is message
-        ]
-        return [sanitized, *kept_results]
-
-    @staticmethod
-    def _with_tool_calls(head: AIMessage, calls: list[dict[str, Any]]) -> AIMessage:
-        updates: dict[str, Any] = {}
-        if calls != list(head.tool_calls):
-            updates["tool_calls"] = calls
-        if head.invalid_tool_calls:
-            updates["invalid_tool_calls"] = []
-        if not updates:
-            return head
-        return head.model_copy(update=updates)
-
-    @staticmethod
-    def _accepts_tool_result(
-        block: list[AnyMessage], message: ToolMessage
-    ) -> bool:
-        head = block[0]
-        if not isinstance(head, AIMessage) or not head.tool_calls:
-            return False
-        if not message.tool_call_id:
-            return False
-        return any(
-            call.get("id") == message.tool_call_id for call in head.tool_calls
-        )
 
     def _block_tokens(self, block: Sequence[AnyMessage]) -> int:
         return sum(self.estimate_message(message) for message in block)
 
-    def _fit_system_prompt(self, system_prompt: str, limit_tokens: int) -> str:
+    def fit_system_prompt(self, system_prompt: str, limit_tokens: int) -> str:
+        """Shorten a system prompt so it fits within the given token allowance."""
         budget = max(1, limit_tokens - self._MESSAGE_OVERHEAD_TOKENS)
         if self.estimate_text(system_prompt) <= budget:
             return system_prompt
-        return self._truncate_text_to_tokens(system_prompt, budget)
+        return self.truncate_text_to_tokens(system_prompt, budget)
 
-    def _truncate_text_to_tokens(self, text: str, max_tokens: int) -> str:
+    def truncate_text_to_tokens(self, text: str, max_tokens: int) -> str:
+        """Truncate text at the longest prefix that fits the token allowance."""
         if max_tokens <= 0:
             return ""
         if self.estimate_text(text) <= max_tokens:
@@ -540,8 +485,8 @@ class ContextBudget:
     def _with_truncated_content(
         self, message: AnyMessage, token_budget: int
     ) -> AnyMessage:
-        text = self._message_text(message)
-        shortened = self._truncate_text_to_tokens(text, token_budget)
+        text = MessageText(message.content).value
+        shortened = self.truncate_text_to_tokens(text, token_budget)
         if shortened == text:
             return message
         return message.model_copy(update={"content": shortened})
@@ -569,12 +514,12 @@ class ToolResultRetention:
         max_result_chars: int = DEFAULT_CHECKPOINT_TOOL_RESULT_MAX_CHARS,
         max_session_chars: int = DEFAULT_CHECKPOINT_SESSION_TOOL_RESULT_MAX_CHARS,
     ) -> None:
-        self._max_result_chars = self._positive(
+        self._max_result_chars = BudgetAmount(
             "TOOL_RESULT_CHECKPOINT_MAX_CHARS", max_result_chars
-        )
-        self._max_session_chars = self._positive(
+        ).value
+        self._max_session_chars = BudgetAmount(
             "TOOL_RESULT_SESSION_MAX_CHARS", max_session_chars
-        )
+        ).value
         if self._max_session_chars < self._max_result_chars:
             raise ContextBudgetConfigError(
                 "TOOL_RESULT_SESSION_MAX_CHARS "
@@ -582,14 +527,6 @@ class ToolResultRetention:
                 f"TOOL_RESULT_CHECKPOINT_MAX_CHARS ({self._max_result_chars})"
             )
         self._preview = ToolOutputPreview()
-
-    @staticmethod
-    def _positive(name: str, value: int) -> int:
-        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
-            raise ContextBudgetConfigError(
-                f"{name} must be a positive integer, got {value!r}"
-            )
-        return value
 
     @property
     def max_result_chars(self) -> int:
@@ -640,17 +577,5 @@ class ToolResultRetention:
         total = 0
         for message in messages:
             if isinstance(message, ToolMessage):
-                total += len(self._message_text(message))
+                total += len(MessageText(message.content).value)
         return total
-
-    @staticmethod
-    def _message_text(message: Any) -> str:
-        content = message.content
-        if isinstance(content, str):
-            return content
-        if isinstance(content, list):
-            return "".join(
-                part.get("text", "") if isinstance(part, dict) else str(part)
-                for part in content
-            )
-        return str(content)

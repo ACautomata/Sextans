@@ -92,13 +92,13 @@ class TestRuntimeConfig:
             "ALLOW_DEV_DEFAULTS": "true",
             "LLM_PROVIDER": "scripted",
         }
-        with pytest.raises(McpCallBudgetConfigError, match="MCP_CALL_BUDGET_SECONDS"):
+        with pytest.raises(McpCallBudgetConfigError, match="call_budget_seconds"):
             Settings.from_env({**base, "MCP_CALL_BUDGET_SECONDS": "20"})
         with pytest.raises(McpCallBudgetConfigError, match="RUN_TIMEOUT_SECONDS"):
             Settings.from_env({**base, "MCP_CALL_BUDGET_SECONDS": "300"})
-        with pytest.raises(McpCallBudgetConfigError, match="MCP_MAX_RETRIES"):
+        with pytest.raises(McpCallBudgetConfigError, match="max_retries"):
             Settings.from_env({**base, "MCP_MAX_RETRIES": "11"})
-        with pytest.raises(McpCallBudgetConfigError, match="MCP_TIMEOUT_SECONDS"):
+        with pytest.raises(McpCallBudgetConfigError, match="timeout_seconds"):
             Settings.from_env({**base, "MCP_TIMEOUT_SECONDS": "0"})
 
 class TestHandoffDraftBudgetConfig:
@@ -114,19 +114,21 @@ class TestHandoffDraftBudgetConfig:
 
     def test_draft_budget_defaults_to_window_minus_output_reserve(self) -> None:
         settings = self.make_settings({})
-        assert settings.handoff_draft_max_tokens == 24000
-        assert settings.handoff_draft_max_tokens == (
-            settings.context_window_tokens - settings.llm_max_output_tokens
+        assert settings.handoff_draft_max_tokens is None
+        assert settings.resolved_handoff_draft_max_tokens == 24000
+        assert settings.resolved_handoff_draft_max_tokens == (
+            settings.context_window_tokens - settings.llm.max_output_tokens
         )
 
     def test_draft_budget_stays_wider_than_a_lowered_chat_budget(self) -> None:
         settings = self.make_settings({"CONTEXT_MAX_TOKENS": "8000"})
         assert settings.context_max_tokens == 8000
-        assert settings.handoff_draft_max_tokens == 24000
+        assert settings.resolved_handoff_draft_max_tokens == 24000
 
     def test_draft_budget_is_configurable(self) -> None:
         settings = self.make_settings({"HANDOFF_DRAFT_MAX_TOKENS": "12000"})
         assert settings.handoff_draft_max_tokens == 12000
+        assert settings.resolved_handoff_draft_max_tokens == 12000
 
     @pytest.mark.parametrize(
         ("environ", "expected"),

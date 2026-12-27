@@ -1188,11 +1188,11 @@ class TestContextBudgetConfiguration:
     def test_default_config_reserves_at_least_twenty_percent_for_output(self) -> None:
         settings = self.make_settings()
         assert settings.context_window_tokens == 32000
-        assert settings.llm_max_output_tokens == 8000
+        assert settings.llm.max_output_tokens == 8000
         assert settings.context_max_tokens == 24000
-        assert settings.llm_max_output_tokens >= settings.context_window_tokens * 0.2
+        assert settings.llm.max_output_tokens >= settings.context_window_tokens * 0.2
         assert (
-            settings.context_max_tokens + settings.llm_max_output_tokens
+            settings.context_max_tokens + settings.llm.max_output_tokens
             == settings.context_window_tokens
         )
         budget = ContextBudget()
@@ -1209,12 +1209,12 @@ class TestContextBudgetConfiguration:
             }
         )
         assert settings.context_window_tokens == 64000
-        assert settings.llm_max_output_tokens == 16000
+        assert settings.llm.max_output_tokens == 16000
         assert settings.context_max_tokens == 48000
         budget = ContextBudget(
             max_tokens=settings.context_max_tokens,
             window_tokens=settings.context_window_tokens,
-            output_reserve_tokens=settings.llm_max_output_tokens,
+            output_reserve_tokens=settings.llm.max_output_tokens,
         )
         assert budget.window_tokens == 64000
         assert budget.output_reserve_tokens == 16000
