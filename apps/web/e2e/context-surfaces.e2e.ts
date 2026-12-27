@@ -63,17 +63,24 @@ test.describe("上下文与协作展示迁移", () => {
 
     const timeline = page.getByRole("region", { name: "统一事件流" });
     await expect(timeline.frameLocator('[data-free-view="frame"]').getByText("注入活动:true:true")).toBeVisible();
-    await expect(timeline.getByText("团队任务更新").first()).toBeVisible();
-    await expect(timeline.getByText("团队定向消息").first()).toBeVisible();
-    await expect(timeline.getByText("查看原始依据").first()).toBeVisible();
+    // The generated timeline replaces the native activity cards (not additive).
+    await expect(timeline.getByText("团队任务更新")).toHaveCount(0);
+    await expect(timeline.getByText("团队定向消息")).toHaveCount(0);
+    await expect(timeline.getByText("查看原始依据")).toHaveCount(0);
 
     const team = page.getByRole("region", { name: "协作者团队" });
     await expect(team.frameLocator('[data-free-view="frame"]').getByText(
       "注入看板:上下文任务：核对证据:completed:1",
     )).toBeVisible();
+    // Native task status badge, structural title and adjustment form stay;
+    // native task/message detail is replaced by the generated board.
     await expect(team.getByText("上下文任务：核对证据", { exact: true })).toBeVisible();
     await expect(team.getByText("已完成").first()).toBeVisible();
     await expect(team.getByLabel("请求主助手调整任务")).toBeVisible();
+    await expect(team.getByText("上下文任务详情")).toHaveCount(0);
+    await expect(team.getByText("上下文任务结果")).toHaveCount(0);
+    await expect(team.getByText("上下文定向消息")).toHaveCount(0);
+    await expect(team.locator('[aria-label="团队消息"]')).toHaveCount(0);
 
     const stream = page.getByRole("region", { name: "消息流" });
     await expect(stream.locator('[data-generated-surface="review_detail"]')).toBeVisible();
@@ -84,10 +91,16 @@ test.describe("上下文与协作展示迁移", () => {
     await expect(stream.locator('[data-generated-surface="validation_detail"]').frameLocator(
       '[data-free-view="frame"]',
     ).getByText("注入核验:failed:2")).toBeVisible();
-    // Native audit states remain rendered alongside the generated detail.
+    // Native audit states and deterministic validation conclusions remain rendered.
     await expect(stream.getByText("已放行").first()).toBeVisible();
     await expect(stream.getByText("常规查询，符合当前任务范围").first()).toBeVisible();
     await expect(stream.getByText("领域服务返回成功，领域核验未通过")).toBeVisible();
+    await expect(stream.getByText(/领域核验/).first()).toBeVisible();
+    // Native query/validation detail bodies are replaced (not appended to).
+    await expect(stream.locator('[data-query-record="call-ctx-validate"]')).toHaveCount(0);
+    await expect(stream.getByText("锂盐超量")).toHaveCount(0);
+    await expect(stream.locator(".artifact-validation-issues")).toHaveCount(0);
+    await expect(stream.locator(".query-validation-issues")).toHaveCount(0);
 
     // Regions do not cross-render each other's surfaces.
     await expect(stream.locator('[data-generated-surface="hot_note"]')).toHaveCount(0);
@@ -110,6 +123,8 @@ test.describe("上下文与协作展示迁移", () => {
     await expect(
       team.frameLocator('[data-free-view="frame"]').getByText("注入看板:上下文任务：核对证据:completed:1"),
     ).toBeVisible();
+    await expect(team.getByText("上下文任务详情")).toHaveCount(0);
+    await expect(team.getByText("上下文任务结果")).toHaveCount(0);
     await expect(
       stream.locator('[data-generated-surface="review_detail"]').frameLocator(
         '[data-free-view="frame"]',
@@ -121,6 +136,9 @@ test.describe("上下文与协作展示迁移", () => {
       ).getByText("注入核验:failed:2"),
     ).toBeVisible();
     await expect(stream.getByText("探索记录，不能确认为正式候选")).toBeVisible();
+    // Replacement stays effective for restored validation reports after reload.
+    await expect(stream.locator(".artifact-validation-issues")).toHaveCount(0);
+    await expect(stream.getByText("锂盐超量")).toHaveCount(0);
     await expect(hot.getByText("版本 3")).toBeVisible();
     expect(pageErrors).toEqual([]);
   });
@@ -140,11 +158,26 @@ test.describe("上下文与协作展示迁移", () => {
     await expect(page.locator('[data-generated-interface="openui"]')).toHaveCount(0);
     await expect(page.getByRole("alert")).toHaveCount(0);
 
+    // Other regions without a valid generated interface keep their fixed displays.
+    const timeline = page.getByRole("region", { name: "统一事件流" });
+    await expect(timeline.getByText("团队任务更新")).toBeVisible();
+    await expect(timeline.getByText("查看原始依据").first()).toBeVisible();
+    const team = page.getByRole("region", { name: "协作者团队" });
+    await expect(team.getByText("上下文任务详情")).toBeVisible();
+    await expect(team.getByText("上下文任务结果")).toBeVisible();
+    const stream = page.getByRole("region", { name: "消息流" });
+    await expect(stream.locator('[data-query-record="call-ctx-validate"]')).toBeVisible();
+    await expect(stream.getByText("锂盐超量").first()).toBeVisible();
+    await expect(stream.getByText("已放行").first()).toBeVisible();
+
     await page.reload();
     await expect(hot.getByText("上下文目标：核对含硫添加剂")).toBeVisible();
     await expect(hot.getByText("固定热点：配方相容性")).toBeVisible();
     await expect(hot.locator('[data-generated-surface="hot_note"]')).toHaveCount(0);
     await expect(hot.locator("iframe")).toHaveCount(0);
+    await expect(timeline.getByText("团队任务更新")).toBeVisible();
+    await expect(team.getByText("上下文任务详情")).toBeVisible();
+    await expect(stream.getByText("锂盐超量").first()).toBeVisible();
     expect(pageErrors).toEqual([]);
   });
 

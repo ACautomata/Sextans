@@ -13,6 +13,7 @@ import { FREE_VIEW_COMPONENT, validateFreeViewHtml } from "./free-view/policy";
 import { normalizeDataRef, parseDataRef } from "./free-view/data";
 import { INTERFACE_SURFACES } from "./surface";
 import { detectInlineFreeViewData } from "./free-view/inline-data";
+import { splitProgram, walkElementNodes } from "./program-source";
 import {
   ALLOWED_ACTIONS,
   BANNED_TERMS,
@@ -67,21 +68,6 @@ function fail(code: InterfaceFailureCode, detail: string): InterfaceValidationFa
   return { ok: false, code, detail };
 }
 
-function walkElementNodes(node: unknown, visit: (element: ElementNode) => void): void {
-  if (!node || typeof node !== "object") return;
-  if (Array.isArray(node)) {
-    for (const item of node) walkElementNodes(item, visit);
-    return;
-  }
-  const record = node as Record<string, unknown>;
-  if (record.type === "element" && typeof record.typeName === "string") {
-    visit(node as ElementNode);
-  }
-  for (const value of Object.values(record)) {
-    if (value && typeof value === "object") walkElementNodes(value, visit);
-  }
-}
-
 function validateFreeViewElements(root: ElementNode): {
   failure: InterfaceValidationFailure | null;
   dataRefs: string[];
@@ -92,14 +78,14 @@ function validateFreeViewElements(root: ElementNode): {
     if (failure || element.typeName !== FREE_VIEW_COMPONENT) return;
     const refs = normalizeDataRef(element.props.dataRef);
     if (!refs) {
-      failure = fail("missing_data_ref", "HtmlView requires a non-empty dataRef");
+      failure = fail("missing_data_ref", `${FREE_VIEW_COMPONENT} requires a non-empty dataRef`);
       return;
     }
     for (const ref of refs) {
       if (!parseDataRef(ref)) {
         failure = fail(
           "invalid_data_ref",
-          "HtmlView dataRef must be kind:record-id for a supported record kind",
+          `${FREE_VIEW_COMPONENT} dataRef must be kind:record-id for a supported record kind`,
         );
         return;
       }
@@ -111,7 +97,7 @@ function validateFreeViewElements(root: ElementNode): {
     if (!htmlCheck.ok) {
       failure = fail(
         "free_view_url",
-        `HtmlView uses an external URL outside the pinned allowlist: ${htmlCheck.url}`,
+        `${FREE_VIEW_COMPONENT} uses an external URL outside the pinned allowlist: ${htmlCheck.url}`,
       );
       return;
     }
@@ -119,7 +105,7 @@ function validateFreeViewElements(root: ElementNode): {
     if (inlineData) {
       failure = fail(
         "inline_data",
-        `HtmlView must read task data from window.__SEXTANS_DATA__ instead of inlining it (${inlineData.kind})`,
+        `${FREE_VIEW_COMPONENT} must read task data from window.__SEXTANS_DATA__ instead of inlining it (${inlineData.kind})`,
       );
     }
   });
@@ -138,59 +124,6 @@ function bannedTermPatterns(): Array<{ term: string; pattern: RegExp }> {
       "i",
     ),
   }));
-}
-
-interface ProgramParts {
-  code: string;
-  literals: string[];
-}
-
-function splitProgram(source: string): ProgramParts {
-  const codeParts: string[] = [];
-  const literals: string[] = [];
-  let index = 0;
-  while (index < source.length) {
-    const char = source[index];
-    if (char !== '"') {
-      codeParts.push(char);
-      index += 1;
-      continue;
-    }
-    index += 1;
-    let buffer = "";
-    while (index < source.length) {
-      const current = source[index];
-      if (current === "\\" && index + 1 < source.length) {
-        const escaped = source[index + 1];
-        if (escaped === "n" || escaped === "t" || escaped === "r") {
-          buffer += " ";
-          index += 2;
-        } else if (escaped === "u" && index + 5 < source.length) {
-          const digits = source.slice(index + 2, index + 6);
-          if (/^[0-9a-fA-F]{4}$/.test(digits)) {
-            buffer += String.fromCharCode(Number.parseInt(digits, 16));
-            index += 6;
-          } else {
-            buffer += escaped;
-            index += 2;
-          }
-        } else {
-          buffer += escaped;
-          index += 2;
-        }
-        continue;
-      }
-      if (current === '"') {
-        index += 1;
-        break;
-      }
-      buffer += current;
-      index += 1;
-    }
-    literals.push(buffer);
-    codeParts.push('""');
-  }
-  return { code: codeParts.join(""), literals };
 }
 
 let cachedParser: { library: Library; parser: ReturnType<typeof createParser> } | null = null;
@@ -304,7 +237,7 @@ export function validateProgram(
     return fail("no_root", "program does not define a root component");
   }
   if (errors.some((error) => error.component === FREE_VIEW_COMPONENT && error.path === "/dataRef")) {
-    return fail("missing_data_ref", "HtmlView requires a non-empty dataRef");
+    return fail("missing_data_ref", `${FREE_VIEW_COMPONENT} requires a non-empty dataRef`);
   }
   if (errors.length > 0) {
     const first = errors[0];

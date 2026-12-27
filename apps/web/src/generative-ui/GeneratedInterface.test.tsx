@@ -294,6 +294,28 @@ describe("GeneratedInterface", () => {
     expect(screen.getByRole("button", { name: "发送" })).toBeDisabled();
   });
 
+  it("accepts an @OpenUrl button without navigating or forwarding anything", async () => {
+    const program =
+      'root = Col([button])\nbutton = Button("打开文档", @OpenUrl("https://example.com"))';
+    const onContinueAsking = vi.fn().mockResolvedValue(true);
+    const openSpy = vi.spyOn(window, "open").mockImplementation(() => null);
+    const hrefBefore = window.location.href;
+    render(
+      <GeneratedInterface
+        record={record({ descriptor: descriptorWith(program) })}
+        onContinueAsking={onContinueAsking}
+      />,
+    );
+    const button = await screen.findByRole("button", { name: "打开文档" });
+    fireEvent.click(button);
+    await waitFor(() => expect(button).toBeEnabled());
+    expect(openSpy).not.toHaveBeenCalled();
+    expect(window.location.href).toBe(hrefBefore);
+    expect(onContinueAsking).not.toHaveBeenCalled();
+    expect(screen.queryByLabelText("继续提问内容")).not.toBeInTheDocument();
+    openSpy.mockRestore();
+  });
+
   it("forwards only the continue-asking action and ignores other action types", () => {
     expect(
       continueAskingFromAction({ type: "continue_conversation", humanFriendlyMessage: "继续" }),

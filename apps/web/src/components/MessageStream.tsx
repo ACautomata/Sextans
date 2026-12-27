@@ -31,9 +31,14 @@ import { FormulationCandidatesCard } from "./FormulationCandidatesCard";
 import { MoleculeCandidatesCard } from "./MoleculeCandidatesCard";
 import { hasQueryRecord, QueryRecordCard } from "./QueryRecordCard";
 import { GeneratedQueryRecord } from "./GeneratedQueryRecord";
+import { QueryValidationStatus } from "./message-elements";
+import { DetailReplacementProvider } from "./DetailReplacement";
 import { ReviewBar } from "./ReviewBar";
 import { GeneratedInterface } from "../generative-ui/GeneratedInterface";
-import { SurfaceInterface } from "../generative-ui/SurfaceInterface";
+import {
+  SurfaceInterface,
+  surfaceInterfaceRenderable,
+} from "../generative-ui/SurfaceInterface";
 import { descriptorSurface } from "../generative-ui/surface";
 import { bindQueryRecordInterfaces } from "../generative-ui/query-record";
 import type { GeneratedInterfaceRecord } from "../generative-ui/types";
@@ -127,11 +132,19 @@ export function MessageStream({
     messageInterfaces.length === 0 &&
     Object.keys(teammateStreaming).length === 0;
   const referencedTitles = referencedArtifacts.map((artifact) => displayTitle(artifact.title));
+  const reviewDetailReplaced = surfaceInterfaceRenderable("review_detail", interfaces, sessionId);
+  const validationDetailReplaced = surfaceInterfaceRenderable("validation_detail", interfaces, sessionId);
   const generatedDisplay = (artifact: Artifact): ArtifactGeneratedDisplay | null => {
     const record = interfaceBinding.byArtifactId.get(artifact.id);
     return record ? { record, onContinueAsking, resolveFreeViewData } : null;
   };
   return (
+    <DetailReplacementProvider
+      value={{
+        reviewReplaced: reviewDetailReplaced,
+        validationReplaced: validationDetailReplaced,
+      }}
+    >
     <section className="message-stream" aria-label="消息流">
       {empty && <p className="empty">描述你的研发目标，助手将自动推进并产出结果。</p>}
       {handoffDocument && (
@@ -248,6 +261,10 @@ export function MessageStream({
                   onContinueAsking={onContinueAsking}
                   resolveFreeViewData={resolveFreeViewData}
                 />
+              ) : reviewDetailReplaced ? (
+                <div className="query-validation-native" data-review-detail-replaced="">
+                  <QueryValidationStatus output={review.output} />
+                </div>
               ) : (
                 <QueryRecordCard review={review} />
               ))}
@@ -305,5 +322,6 @@ export function MessageStream({
         </p>
       )}
     </section>
+    </DetailReplacementProvider>
   );
 }

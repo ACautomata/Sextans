@@ -37,6 +37,12 @@ describe("validateProgram", () => {
     expect(validateProgram(program).ok).toBe(true);
   });
 
+  it("accepts @OpenUrl programs but leaves the action to the host to ignore", () => {
+    const program =
+      'root = Col([button])\nbutton = Button("打开文档", @OpenUrl("https://example.com"))';
+    expect(validateProgram(program).ok).toBe(true);
+  });
+
   it("accepts a free view with a dataRef and pinned library URL", () => {
     const program =
       'root = Col([view])\nview = HtmlView("<div id=\\"chart\\"></div><script src=\\"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js\\"></script>", "query_record:q1", 320, "分子视图")';
@@ -104,7 +110,7 @@ describe("validateProgram", () => {
     ["query statement", 'got = Query("search", {})\nroot = Col([Text("x")])', "statement_forbidden"],
     ["mutation statement", 'saved = Mutation("save", {})\nroot = Col([Text("x")])', "statement_forbidden"],
     ["non deterministic function", "root = Col([Text(@Random(1, 2))])", "non_deterministic"],
-    ["disallowed action", 'root = Col([Button("打开", @OpenUrl("https://example.com"))])', "action_forbidden"],
+    ["disallowed action", 'root = Col([Button("运行", @Run("save"))])', "action_forbidden"],
     ["unknown function", "root = Col([Text(@NoSuchFn(1))])", "unknown_function"],
     ["banned term", 'root = Col([Text("本 Agent 的说明")])', "banned_term"],
     ["missing root", 'hello = Col([Text("x")])', "no_root"],

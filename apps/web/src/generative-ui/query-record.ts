@@ -7,27 +7,13 @@
 import type { InterfaceDescriptor } from "@sextans/api-client";
 import { normalizeDataRef, parseDataRef } from "./free-view/data";
 import { FREE_VIEW_COMPONENT } from "./free-view/policy";
+import { splitProgram, walkElementNodes } from "./program-source";
 import type { GeneratedInterfaceRecord } from "./types";
 import { validateInterface } from "./validate";
 
 export interface QueryRecordInterfaceBinding {
   byRecord: Map<string, GeneratedInterfaceRecord>;
   standalone: GeneratedInterfaceRecord[];
-}
-
-function walkElements(node: unknown, visit: (element: Record<string, unknown>) => void): void {
-  if (!node || typeof node !== "object") return;
-  if (Array.isArray(node)) {
-    for (const item of node) walkElements(item, visit);
-    return;
-  }
-  const record = node as Record<string, unknown>;
-  if (record.type === "element" && typeof record.typeName === "string") {
-    visit(record);
-  }
-  for (const value of Object.values(record)) {
-    if (value && typeof value === "object") walkElements(value, visit);
-  }
 }
 
 /**
@@ -45,17 +31,16 @@ export function queryRecordIdsFor(descriptor: InterfaceDescriptor): string[] {
   };
   const validation = validateInterface(descriptor);
   if (validation.ok) {
-    walkElements(validation.result.root, (element) => {
+    walkElementNodes(validation.result.root, (element) => {
       if (element.typeName !== FREE_VIEW_COMPONENT) return;
-      const props = element.props as Record<string, unknown> | undefined;
-      const refs = normalizeDataRef(props?.dataRef);
+      const refs = normalizeDataRef(element.props.dataRef);
       if (!refs) return;
       for (const ref of refs) add(ref);
     });
     return ids;
   }
-  for (const match of descriptor.program.matchAll(/"(query_record:[A-Za-z0-9._:-]+)"/g)) {
-    add(match[1]);
+  for (const literal of splitProgram(descriptor.program).literals) {
+    add(literal);
   }
   return ids;
 }

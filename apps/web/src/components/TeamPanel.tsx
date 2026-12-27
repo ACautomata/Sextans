@@ -1,7 +1,10 @@
 import { useState } from "react";
 import { ApiError, type TeamBoard, type Teammate } from "@sextans/api-client";
 import { actorLabel, apiErrorMessage, displayTitle } from "../domain";
-import { SurfaceInterface } from "../generative-ui/SurfaceInterface";
+import {
+  SurfaceInterface,
+  surfaceInterfaceRenderable,
+} from "../generative-ui/SurfaceInterface";
 import type { FreeViewDataResolver } from "../generative-ui/free-view/data";
 import type { GeneratedInterfaceRecord } from "../generative-ui/types";
 
@@ -101,6 +104,7 @@ export function TeamPanel({
   const hasTasks = board.tasks.length > 0;
   const hasMessages = board.messages.length > 0;
   const canRequestAdjustment = Boolean(onRequestAdjustment && !readOnly);
+  const boardReplaced = surfaceInterfaceRenderable("team_board", interfaces, sessionId);
   if (!hasCollaborators && !hasTasks && !hasMessages && !canRequestAdjustment) return null;
 
   return (
@@ -162,15 +166,19 @@ export function TeamPanel({
                 {task.dependencies.length > 0 && (
                   <span className="ctx-meta">依赖：{task.dependencies.join("、")}</span>
                 )}
-                {task.detail && <span className="ctx-handoff-prompt">{task.detail}</span>}
-                {task.result && <span className="ctx-handoff-prompt">{task.result}</span>}
+                {!boardReplaced && task.detail && (
+                  <span className="ctx-handoff-prompt">{task.detail}</span>
+                )}
+                {!boardReplaced && task.result && (
+                  <span className="ctx-handoff-prompt">{task.result}</span>
+                )}
                 {task.blocked_reason && <span className="error">{task.blocked_reason}</span>}
               </li>
             ))}
           </ul>
         </div>
       )}
-      {hasMessages && (
+      {hasMessages && !boardReplaced && (
         <div aria-label="团队消息">
           <h4 className="ctx-label">定向消息</h4>
           {board.messages.map((message) => (

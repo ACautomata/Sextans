@@ -78,6 +78,7 @@ describe("generated OpenUI artifacts", () => {
       "Today",
     ]);
     expect(spec.allowed_actions).toContain("ToAssistant");
+    expect(spec.allowed_actions).toContain("OpenUrl");
     expect(spec.free_view.component).toBe("HtmlView");
     expect(spec.free_view.min_height).toBe(80);
     expect(spec.free_view.max_height).toBe(2400);
