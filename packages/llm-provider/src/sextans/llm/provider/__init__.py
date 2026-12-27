@@ -1,11 +1,16 @@
 from __future__ import annotations
 
+from sextans.llm.provider.anthropic import AnthropicChatProvider
 from sextans.llm.provider.config import (
     CHAT_PURPOSES,
+    DEFAULT_ANTHROPIC_BASE_URL,
+    DEFAULT_ANTHROPIC_MODEL,
     DEFAULT_BASE_URL,
     DEFAULT_CONNECTIVITY_TIMEOUT_SECONDS,
     DEFAULT_EMBEDDING_MODEL,
     DEFAULT_MODEL_NAME,
+    DEFAULT_OPENAI_RESPONSES_BASE_URL,
+    DEFAULT_OPENAI_RESPONSES_MODEL,
     DEFAULT_SCRIPTED_DELAY_SECONDS,
     DEFAULT_TIMEOUT_SECONDS,
     ModelEndpoint,
@@ -36,6 +41,7 @@ from sextans.llm.provider.openai_compatible import (
     OpenAICompatibleEmbeddingProvider,
     OpenAICompatibleHttpClient,
 )
+from sextans.llm.provider.openai_responses import OpenAIResponsesChatProvider
 from sextans.llm.provider.protocols import ChatProvider, EmbeddingProvider
 from sextans.llm.provider.provider import (
     ChatModel,
@@ -51,13 +57,18 @@ from sextans.llm.provider.scripted import (
 
 __all__ = [
     "CHAT_PURPOSES",
+    "DEFAULT_ANTHROPIC_BASE_URL",
+    "DEFAULT_ANTHROPIC_MODEL",
     "DEFAULT_BASE_URL",
     "DEFAULT_CONNECTIVITY_TIMEOUT_SECONDS",
     "DEFAULT_EMBEDDING_MODEL",
     "DEFAULT_MODEL_NAME",
+    "DEFAULT_OPENAI_RESPONSES_BASE_URL",
+    "DEFAULT_OPENAI_RESPONSES_MODEL",
     "DEFAULT_SCRIPTED_DELAY_SECONDS",
     "DEFAULT_SCRIPTED_REPLY_TEMPLATE",
     "DEFAULT_TIMEOUT_SECONDS",
+    "AnthropicChatProvider",
     "ChatChunk",
     "ChatMessage",
     "ChatModel",
@@ -74,6 +85,7 @@ __all__ = [
     "OpenAICompatibleChatProvider",
     "OpenAICompatibleEmbeddingProvider",
     "OpenAICompatibleHttpClient",
+    "OpenAIResponsesChatProvider",
     "ProviderConfigError",
     "ProviderError",
     "ProviderObservationError",

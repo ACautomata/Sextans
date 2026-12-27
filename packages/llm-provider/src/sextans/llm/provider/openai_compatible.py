@@ -18,6 +18,7 @@ from sextans.llm.provider.messages import (
     ToolSpec,
 )
 from sextans.llm.provider.observed import ObservedCompletion, ObservedInteraction
+from sextans.llm.provider.transport import ModelHttpClient
 
 
 @dataclass(frozen=True)
@@ -66,133 +67,21 @@ class StreamPiece:
     tool_call_fragments: tuple[ToolCallFragment, ...] = ()
 
 
-class OpenAICompatibleHttpClient:
-    """Thin HTTP transport for OpenAI-compatible endpoints, with clear errors."""
-
-    def __init__(self, transport: httpx.AsyncBaseTransport | None = None) -> None:
-        self._client = httpx.AsyncClient(transport=transport)
-
-    def _headers(self, endpoint: ModelEndpoint) -> dict[str, str]:
-        headers = {"Content-Type": "application/json"}
-        if endpoint.api_key:
-            headers["Authorization"] = f"Bearer {endpoint.api_key}"
-        return headers
-
-    def _http_error_message(
-        self, endpoint: ModelEndpoint, url: str, status_code: int, body: str
-    ) -> str:
-        snippet = body.strip().replace("\n", " ")[:300]
-        return (
-            f"LLM endpoint {url} for purpose {endpoint.purpose.value} "
-            f"(model={endpoint.model}) returned HTTP {status_code}: {snippet}"
-        )
-
-    def _network_error_message(self, endpoint: ModelEndpoint, url: str, exc: Exception) -> str:
-        return (
-            f"LLM endpoint {url} for purpose {endpoint.purpose.value} "
-            f"(model={endpoint.model}) is unreachable: {exc}"
-        )
-
-    async def post_json(
-        self,
-        endpoint: ModelEndpoint,
-        url: str,
-        payload: dict[str, Any],
-        timeout_seconds: float,
-    ) -> dict[str, Any]:
-        try:
-            response = await self._client.post(
-                url,
-                json=payload,
-                headers=self._headers(endpoint),
-                timeout=timeout_seconds,
-            )
-        except httpx.HTTPError as exc:
-            raise ProviderUnavailableError(self._network_error_message(endpoint, url, exc)) from exc
-        if response.status_code >= 400:
-            raise ProviderUnavailableError(
-                self._http_error_message(endpoint, url, response.status_code, response.text)
-            )
-        try:
-            data = response.json()
-        except ValueError as exc:
-            raise ProviderResponseError(
-                f"LLM endpoint {url} for purpose {endpoint.purpose.value} "
-                f"(model={endpoint.model}) returned a non-JSON body"
-            ) from exc
-        if not isinstance(data, dict):
-            raise ProviderResponseError(
-                f"LLM endpoint {url} for purpose {endpoint.purpose.value} "
-                f"(model={endpoint.model}) returned an unexpected JSON payload"
-            )
-        return data
-
-    async def get_json(
-        self,
-        endpoint: ModelEndpoint,
-        url: str,
-        timeout_seconds: float,
-    ) -> dict[str, Any]:
-        try:
-            response = await self._client.get(
-                url,
-                headers=self._headers(endpoint),
-                timeout=timeout_seconds,
-            )
-        except httpx.HTTPError as exc:
-            raise ProviderUnavailableError(self._network_error_message(endpoint, url, exc)) from exc
-        if response.status_code >= 400:
-            raise ProviderUnavailableError(
-                self._http_error_message(endpoint, url, response.status_code, response.text)
-            )
-        try:
-            data = response.json()
-        except ValueError as exc:
-            raise ProviderResponseError(
-                f"LLM endpoint {url} for purpose {endpoint.purpose.value} "
-                f"(model={endpoint.model}) returned a non-JSON body"
-            ) from exc
-        if not isinstance(data, dict):
-            raise ProviderResponseError(
-                f"LLM endpoint {url} for purpose {endpoint.purpose.value} "
-                f"(model={endpoint.model}) returned an unexpected JSON payload"
-            )
-        return data
-
-    async def stream_sse(
-        self,
-        endpoint: ModelEndpoint,
-        url: str,
-        payload: dict[str, Any],
-        timeout_seconds: float,
-    ) -> AsyncIterator[str]:
-        try:
-            async with self._client.stream(
-                "POST",
-                url,
-                json=payload,
-                headers=self._headers(endpoint),
-                timeout=timeout_seconds,
-            ) as response:
-                if response.status_code >= 400:
-                    body = (await response.aread()).decode("utf-8", errors="replace")
-                    raise ProviderUnavailableError(
-                        self._http_error_message(endpoint, url, response.status_code, body)
-                    )
-                async for line in response.aiter_lines():
-                    yield line
-        except httpx.HTTPError as exc:
-            raise ProviderUnavailableError(self._network_error_message(endpoint, url, exc)) from exc
-
-    async def aclose(self) -> None:
-        await self._client.aclose()
+OpenAICompatibleHttpClient = ModelHttpClient
 
 
 class OpenAICompatibleChatProvider:
     """Chat completions over the OpenAI-compatible HTTP API (vLLM, etc.)."""
 
     def __init__(self, transport: httpx.AsyncBaseTransport | None = None) -> None:
-        self._http = OpenAICompatibleHttpClient(transport)
+        self._http = ModelHttpClient(transport)
+
+    @staticmethod
+    def _headers(endpoint: ModelEndpoint) -> dict[str, str]:
+        headers = {"Content-Type": "application/json"}
+        if endpoint.api_key:
+            headers["Authorization"] = f"Bearer {endpoint.api_key}"
+        return headers
 
     @staticmethod
     def _message_payloads(messages: Sequence[ChatMessage]) -> list[dict[str, Any]]:
@@ -355,7 +244,7 @@ class OpenAICompatibleChatProvider:
         pending: dict[int, ToolCallAccumulator] = {}
         try:
             async for line in self._http.stream_sse(
-                endpoint, url, payload, endpoint.timeout_seconds
+                endpoint, url, payload, endpoint.timeout_seconds, self._headers(endpoint)
             ):
                 stripped = line.strip()
                 if not stripped or stripped.startswith(":") or not stripped.startswith("data:"):
@@ -423,7 +312,9 @@ class OpenAICompatibleChatProvider:
             payload["tools"] = self._tools_payload(tools)
         observations = [ObservedInteraction.create("request", payload, model=endpoint.model)]
         try:
-            data = await self._http.post_json(endpoint, url, payload, endpoint.timeout_seconds)
+            data = await self._http.post_json(
+                endpoint, url, payload, endpoint.timeout_seconds, self._headers(endpoint)
+            )
             observations.append(ObservedInteraction.create("response", data, model=endpoint.model))
             choices = data.get("choices")
             if not isinstance(choices, list) or not choices:
@@ -472,7 +363,7 @@ class OpenAICompatibleChatProvider:
     async def check_connectivity(self, endpoint: ModelEndpoint) -> None:
         url = endpoint.url("/models")
         timeout = min(endpoint.timeout_seconds, endpoint.connectivity_timeout_seconds)
-        data = await self._http.get_json(endpoint, url, timeout)
+        data = await self._http.get_json(endpoint, url, timeout, self._headers(endpoint))
         served = data.get("data")
         if isinstance(served, list):
             model_ids = [
@@ -493,7 +384,14 @@ class OpenAICompatibleEmbeddingProvider:
     """Embeddings over the OpenAI-compatible `/v1/embeddings` API."""
 
     def __init__(self, transport: httpx.AsyncBaseTransport | None = None) -> None:
-        self._http = OpenAICompatibleHttpClient(transport)
+        self._http = ModelHttpClient(transport)
+
+    @staticmethod
+    def _headers(endpoint: ModelEndpoint) -> dict[str, str]:
+        headers = {"Content-Type": "application/json"}
+        if endpoint.api_key:
+            headers["Authorization"] = f"Bearer {endpoint.api_key}"
+        return headers
 
     async def _embed(
         self,
@@ -505,7 +403,9 @@ class OpenAICompatibleEmbeddingProvider:
             return EmbeddingResponse(vectors=(), model=endpoint.model)
         url = endpoint.url("/embeddings")
         payload = {"model": endpoint.model, "input": list(texts)}
-        data = await self._http.post_json(endpoint, url, payload, timeout_seconds)
+        data = await self._http.post_json(
+            endpoint, url, payload, timeout_seconds, self._headers(endpoint)
+        )
         items = data.get("data")
         if not isinstance(items, list):
             raise ProviderResponseError(

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import httpx
 import pytest
 from fake_openai_server import ScriptedOpenAIServer
 from sextans.llm.provider import (
@@ -417,3 +418,35 @@ class TestOpenaiCompatible:
         assert anonymous.to_tool_call(1) == ToolCall(
             id="call-2", name="list_templates", arguments="{}"
         )
+
+    async def test_openai_chat_provider_maps_timeouts_and_malformed_stream_events(self) -> None:
+        def timeout(request: httpx.Request) -> httpx.Response:
+            raise httpx.ReadTimeout("read timed out", request=request)
+
+        timed_out = OpenAICompatibleChatProvider(transport=httpx.MockTransport(timeout))
+        try:
+            with pytest.raises(ProviderUnavailableError, match="unreachable"):
+                await timed_out.complete(
+                    [ChatMessage(role="user", content="你好")],
+                    self.chat_endpoint("https://vllm.example/v1"),
+                )
+        finally:
+            await timed_out.aclose()
+
+        def malformed_stream(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                text="data: not-json\n\n",
+                headers={"Content-Type": "text/event-stream"},
+            )
+
+        bad_stream = OpenAICompatibleChatProvider(transport=httpx.MockTransport(malformed_stream))
+        try:
+            with pytest.raises(ProviderResponseError, match="malformed stream chunk"):
+                async for _ in bad_stream.stream(
+                    [ChatMessage(role="user", content="你好")],
+                    self.chat_endpoint("https://vllm.example/v1"),
+                ):
+                    pass
+        finally:
+            await bad_stream.aclose()
