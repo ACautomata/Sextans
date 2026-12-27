@@ -579,10 +579,26 @@ class TestHandoffRuntime:
         assert finished.values["messages"][-1].content == "异步结果已返回"
         assert finished.values["handoff_context"]["handoff_id"] == event.handoff_id
         event_count = len(events.events)
+        completed_count = len(
+            [e for e in events.events if e[1] == SSEEventType.RUN_COMPLETED]
+        )
+        message_count = len(
+            [e for e in events.events if e[1] == SSEEventType.MESSAGE_COMPLETED]
+        )
 
         assert await consumer.handle_event("evt-after-wake", event.model_dump_json()) is False
-        assert len(events.events) == event_count
         assert (await graph.aget_state(config)).values["handoff_init_status"] == "completed"
+        # The declined duplicate emits only a terminal idle status; no new turn runs.
+        after = events.events[event_count:]
+        assert [kind for _sid, kind, _data in after] == [SSEEventType.SESSION_STATUS]
+        assert after[0][2]["status"] == "idle"
+        assert after[0][2]["run_id"]
+        assert len([e for e in events.events if e[1] == SSEEventType.RUN_COMPLETED]) == (
+            completed_count
+        )
+        assert len([e for e in events.events if e[1] == SSEEventType.MESSAGE_COMPLETED]) == (
+            message_count
+        )
 
     async def test_successful_handoff_is_not_reinitialized_by_a_new_event_id(self) -> None:
         calls = {"count": 0}
@@ -609,6 +625,37 @@ class TestHandoffRuntime:
             if kind == SSEEventType.RUN_COMPLETED
         ]
         assert len(completed) == 1
+
+    async def test_declined_retry_of_completed_handoff_emits_terminal_idle_status(
+        self,
+    ) -> None:
+        calls = {"count": 0}
+
+        def respond(_messages: list[BaseMessage]) -> str:
+            calls["count"] += 1
+            return "首轮回复"
+
+        graph = ReActGraph(
+            ScriptedChatModel(responder=respond), checkpointer=InMemorySaver()
+        ).compile()
+        events = FakeEventWriter()
+        consumer = HandoffConsumer(
+            RuntimeHandoffInitializer(graph, RunOrchestrator(graph, events)), events
+        )
+        event = self.make_event()
+
+        assert await consumer.handle_event("evt-1", event.model_dump_json()) is True
+        assert await consumer.handle_event("evt-retry", event.model_dump_json()) is False
+        assert calls["count"] == 1
+        statuses = [
+            data
+            for _sid, kind, data in events.events
+            if kind == SSEEventType.SESSION_STATUS
+        ]
+        assert [data["status"] for data in statuses] == ["running", "idle", "idle"]
+        assert statuses[-1]["run_id"] != statuses[0]["run_id"]
+        assert len([e for e in events.events if e[1] == SSEEventType.RUN_COMPLETED]) == 1
+        assert len([e for e in events.events if e[1] == SSEEventType.MESSAGE_COMPLETED]) == 1
 
     async def test_existing_handoff_thread_with_final_ai_reply_is_not_reinitialized(
         self,
@@ -641,6 +688,12 @@ class TestHandoffRuntime:
 
         assert await consumer.handle_event("evt-legacy", event.model_dump_json()) is False
         assert calls["count"] == 0
+        statuses = [
+            data
+            for _sid, kind, data in events.events
+            if kind == SSEEventType.SESSION_STATUS
+        ]
+        assert [data["status"] for data in statuses] == ["idle"]
 
     async def test_handoff_consumer_polls_acks_and_dedupes_by_event_id(self) -> None:
         events = FakeEventWriter()

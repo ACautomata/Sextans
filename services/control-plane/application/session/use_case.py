@@ -375,7 +375,7 @@ class RecordSessionStatus:
         run are ignored; an idle session with no active run ignores them as well.
         Only a writable session still ``initializing`` may adopt its first run id.
         ``initializing_failed`` is emitted after the failed first handoff turn has ended,
-        so it applies to an idle session regardless of its run id.
+        so it applies only when the event names the run that last owned the session.
         Local updates without a run id compare the same observed owner and state.
         A missing session, stale event or lost race returns None.
         """
@@ -388,7 +388,7 @@ class RecordSessionStatus:
             session.require_writable()
         now = datetime.now(UTC)
         if run_state == "initializing_failed":
-            if not session.accepts_initialization_failure():
+            if not session.accepts_initialization_failure(run_id):
                 return None
             return self._sessions.set_status(tenant_id, session_id, "initializing_failed", now)
         if not self._matches_active_run(session, run_id):

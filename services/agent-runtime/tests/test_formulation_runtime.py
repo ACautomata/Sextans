@@ -560,8 +560,22 @@ class TestFormulationRuntime:
         assert SSEEventType.MESSAGE_COMPLETED in [e[1] for e in writer.events]
 
         event_count = len(writer.events)
+        completed_before = len(completed)
+        messages_before = len(
+            [e for e in writer.events if e[1] == SSEEventType.MESSAGE_COMPLETED]
+        )
         assert await consumer.handle_event("evt-formulation-dup", event.model_dump_json()) is False
-        assert len(writer.events) == event_count
+        # The declined duplicate emits only a terminal idle status; no turn reruns.
+        after = writer.events[event_count:]
+        assert [kind for _sid, kind, _data in after] == [SSEEventType.SESSION_STATUS]
+        assert after[0][2]["status"] == "idle"
+        assert after[0][2]["run_id"]
+        assert len([e for e in writer.events if e[1] == SSEEventType.TOOL_CALL_COMPLETED]) == (
+            completed_before
+        )
+        assert len([e for e in writer.events if e[1] == SSEEventType.MESSAGE_COMPLETED]) == (
+            messages_before
+        )
 
     async def test_handoff_draft_falls_back_to_formulation_stage_capabilities(self) -> None:
         model = DraftModel()

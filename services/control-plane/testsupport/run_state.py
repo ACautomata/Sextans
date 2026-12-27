@@ -52,6 +52,7 @@ class InMemoryRunState:
             run_state=run_state,
             status="active" if activate else session.status,
             active_run_id=active,
+            last_run_id=run_id if run_id is not None else session.last_run_id,
             run_claimed_at=max(session.run_claimed_at or now, now)
             if run_state == "running"
             else None,
