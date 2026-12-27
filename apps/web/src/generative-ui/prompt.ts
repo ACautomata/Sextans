@@ -40,6 +40,40 @@ const FREE_VIEW_RULES = [
   "自由视图的 height 为 80 到 2400 像素，省略时按内容自适应；所有可见文案使用简体中文业务语言。",
 ];
 
+const FREE_VIEW_3D_RULES = [
+  "3D 分子视图：使用 HtmlView 自由视图，dataRef 必须指向包含权威构象的分子查询记录（query_record:<tool_call_id>，来自设置了 include_conformer=true 的 compute_properties 调用）。宿主注入的 window.__SEXTANS_DATA__ 中，该记录 data.output.results[*].conformer 提供 method、seed、units（angstrom）、atoms（element、x、y、z）与 bonds（a、b、order、aromatic）；这是唯一坐标来源，固定种子与版本由后端给出，不得改写或自行生成。",
+  "3D 视图脚本只能从 window.__SEXTANS_DATA__ 读取上述 conformer 并用固定库 URL 的 3Dmol.js 或 three.js 绘制；不得在 html 或脚本中写入任何坐标数字、坐标数组、x/y/z 坐标对象、原子坐标表、Float32Array 几何缓冲或 SMILES 字面量，也不得在页面内由结构文本（例如 $3Dmol.addModel(结构文本, \"smi\") 或浏览器端化学工具）生成几何；禁止仅作示意的近似几何或手写原子位置。",
+  "当前记录没有 conformer 或带 conformer_error 时，脚本必须显示中文文字或表格说明（例如 conformer_error.message 或“暂无可用的权威构象数据”），不得空白、报错或改用示意几何；数据引用不可用时由宿主显示不可用占位。",
+];
+
+export const FREE_VIEW_3D_EXAMPLE_HTML =
+  "<div id='viewer' style='width:100%;height:320px'></div>" +
+  "<p id='status'>正在读取构象数据…</p>" +
+  "<script src='https://unpkg.com/3dmol@2.4.2/build/3Dmol-min.js'></script>" +
+  "<script>var data=window.__SEXTANS_DATA__||{records:[]};var record=data.records[0];" +
+  "var output=record&&record.data?record.data.output:null;" +
+  "var item=output&&output.results?output.results[0]:null;var conformer=item&&item.conformer;" +
+  "var statusNode=document.getElementById('status');" +
+  "if(!conformer||!conformer.atoms||!conformer.atoms.length){" +
+  "statusNode.textContent=(item&&item.conformer_error?item.conformer_error.message:'')" +
+  "||'该分子暂无可用的权威构象数据';" +
+  "}else{statusNode.textContent=item.molecular_formula+'：'+conformer.atoms.length" +
+  "+' 个原子，'+conformer.bonds.length+' 个键（权威构象，种子 '+conformer.seed+'）';" +
+  "if(typeof $3Dmol!=='undefined'){" +
+  "var atoms=conformer.atoms.map(function(a){return {elem:a.element,x:a.x,y:a.y,z:a.z};});" +
+  "var bonds=conformer.bonds.map(function(b){return {a:b.a,b:b.b,order:b.order};});" +
+  "var viewer=$3Dmol.createViewer('viewer',{backgroundColor:'white'});" +
+  "viewer.addModel(JSON.stringify({atoms:atoms,bonds:bonds}),'json');" +
+  "viewer.setStyle({stick:{radius:0.14}});viewer.zoomTo();viewer.render();}}</script>";
+
+export const FREE_VIEW_3D_EXAMPLE_PROGRAM =
+  "root = Col([view])\n" +
+  `view = HtmlView(${JSON.stringify(FREE_VIEW_3D_EXAMPLE_HTML)}, "query_record:call-3d", 420, "3D 分子视图")`;
+
+const FREE_VIEW_3D_EXAMPLE =
+  "示例（3D 分子视图：dataRef 指向包含权威构象的分子查询记录，脚本只读取 window.__SEXTANS_DATA__ 的 conformer，不写坐标或 SMILES）：\n\n" +
+  FREE_VIEW_3D_EXAMPLE_PROGRAM;
+
 const CONTROLLED_EXAMPLE =
   "示例（非数据关键的说明与追问建议；查询结果数据只能放在自由视图中）：\n\n" +
   "root = Col([title, note, question])\n" +
@@ -73,8 +107,9 @@ export function buildPromptOptions(): PromptOptions {
       ...COMMON_RULES,
       ...DISPLAY_ROUTING_RULES,
       ...FREE_VIEW_RULES,
+      ...FREE_VIEW_3D_RULES,
     ],
-    examples: [CONTROLLED_EXAMPLE, FREE_VIEW_EXAMPLE],
+    examples: [CONTROLLED_EXAMPLE, FREE_VIEW_EXAMPLE, FREE_VIEW_3D_EXAMPLE],
   };
 }
 

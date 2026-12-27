@@ -35,7 +35,9 @@ class ToolCatalog:
                     name=INTERFACE_TOOL_NAME,
                     description=(
                         "生成只读的受控界面描述（OpenUI Lang 程序），把查询结果呈现为结果表格、"
-                        "对比或图表；程序必须遵循系统提示中的界面生成规范"
+                        "对比、图表或 3D 分子视图；3D 分子视图使用自由视图并通过 dataRef 引用"
+                        "含权威构象的分子查询记录（调用 compute_properties 时设置 "
+                        "include_conformer=true）；程序必须遵循系统提示中的界面生成规范"
                     ),
                     mcp_server="runtime",
                     args_schema={
@@ -374,7 +376,8 @@ class ToolCatalog:
                     name="compute_properties",
                     description=(
                         "计算给定 SMILES 列表的分子物性（如分子量、HOMO/LUMO 等），"
-                        "需要 3D 分子视图时设置 include_conformer 获取确定性构象坐标"
+                        "需要 3D 分子视图时必须设置 include_conformer=true 获取确定性构象坐标，"
+                        "3D 展示只读取该查询记录中的权威坐标"
                     ),
                     mcp_server="properties",
                     args_schema={

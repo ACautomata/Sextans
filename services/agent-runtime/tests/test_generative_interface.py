@@ -714,6 +714,12 @@ class TestInterfaceScopeAndWiring:
         schema = catalog.schema_for(INTERFACE_TOOL_NAME)
         assert schema is not None
         assert catalog.mcp_server_for(INTERFACE_TOOL_NAME) == "runtime"
+        description = catalog.get(INTERFACE_TOOL_NAME).description
+        assert "3D" in description
+        assert "构象" in description
+        properties_description = catalog.get("compute_properties").description
+        assert "3D" in properties_description
+        assert "include_conformer" in properties_description
         assert schema["required"] == ["descriptor"]
         assert schema["additionalProperties"] is False
         descriptor_schema = schema["properties"]["descriptor"]
@@ -730,6 +736,8 @@ class TestInterfaceScopeAndWiring:
         assert "generate_interface" in prompt
         assert "界面描述" in prompt
         assert "Table(" in prompt
+        assert "3D 分子视图" in prompt
+        assert "include_conformer" in prompt
         teammate_prompt = AgentPromptBuilder(SkillRegistry.default()).build(
             {
                 "stage": None,
@@ -783,3 +791,13 @@ class TestInterfaceScopeAndWiring:
         assert "ToAssistant" in library.allowed_actions
         assert "OpenUrl" in library.denied_actions
         assert "界面描述" in library.system_prompt
+        assert "3D 分子视图" in library.system_prompt
+        assert "include_conformer" in library.system_prompt
+        assert "conformer" in library.system_prompt
+        assert "window.__SEXTANS_DATA__" in library.system_prompt
+        assert "https://cdn.jsdelivr.net/npm/3dmol@2.4.2/build/3Dmol-min.js" in (
+            library.system_prompt
+        )
+        assert "不得在 html 或脚本中写入任何坐标" in library.system_prompt
+        assert "不得在页面内由结构文本" in library.system_prompt
+        assert "暂无可用的权威构象数据" in library.system_prompt

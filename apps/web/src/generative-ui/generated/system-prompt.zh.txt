@@ -86,7 +86,7 @@ Path(d: string, fill?: Color, stroke?: Color, strokeWidth?: number, opacity?: nu
 Polyline(points: string, fill?: Color, stroke?: Color, strokeWidth?: number, opacity?: number) — points like "0,0 10,5 20,0".
 Polygon(points: string, fill?: Color, stroke?: Color, strokeWidth?: number, opacity?: number) — Closed shape; points like "0,0 10,5 20,0". fill defaults to the text color; with only a stroke it stays unfilled.
 SvgText(text: string, x: number, y: number, size?: number, fill?: Color, anchor?: "start" | "middle" | "end", weight?: "normal" | "medium" | "semibold") — A text label at x, y; anchor sets which end sits on x.
-HtmlView(html: string, dataRef: string | string[], height?: number, title?: string) — 自由视图：在沙箱 iframe 中运行 HTML/CSS/JS 展示权威数据。必须通过 dataRef 引用当前研发任务中已有的权威记录，格式为 kind:record-id，kind 只能是 query_record、artifact、hot_note、team_board，可传字符串或字符串数组（最多 8 个）；数据由宿主注入 window.__SEXTANS_DATA__ = { refs, records: [{ ref, kind, id, data }] }，不得在 html 中内联任务数据、科学数值、SMILES 或坐标。html 中只能出现白名单固定库 URL（见提示词），不得出现其他外部 URL、query 或 fragment；运行时用 window.__SEXTANS_TRUST__.createScriptURL(固定URL) 加载库，禁止 eval、fetch、XHR、WebSocket、iframe、form。唯一动作是继续提问：只能在用户点击处理中调用 window.__SEXTANS_CONTINUE_ASKING__(提议文本)，不要直接 postMessage。height 为 80 到 2400 像素，省略则自适应。
+HtmlView(html: string, dataRef: string | string[], height?: number, title?: string) — 自由视图：在沙箱 iframe 中运行 HTML/CSS/JS 展示权威数据。必须通过 dataRef 引用当前研发任务中已有的权威记录，格式为 kind:record-id，kind 只能是 query_record、artifact、hot_note、team_board，可传字符串或字符串数组（最多 8 个）；数据由宿主注入 window.__SEXTANS_DATA__ = { refs, records: [{ ref, kind, id, data }] }，不得在 html 中内联任务数据、科学数值、SMILES 或坐标。html 中只能出现白名单固定库 URL（见提示词），不得出现其他外部 URL、query 或 fragment；运行时用 window.__SEXTANS_TRUST__.createScriptURL(固定URL) 加载库，禁止 eval、fetch、XHR、WebSocket、iframe、form。唯一动作是继续提问：只能在用户点击处理中调用 window.__SEXTANS_CONTINUE_ASKING__(提议文本)，不要直接 postMessage。height 为 80 到 2400 像素，省略则自适应。展示 3D 分子时必须通过 dataRef 引用包含权威构象的分子查询记录（来自设置了 include_conformer=true 的物性计算），渲染脚本只从 window.__SEXTANS_DATA__ 的 data.output.results[*].conformer 读取 atoms/bonds 坐标；不得内联坐标数字、原子坐标表、Float32Array 几何缓冲或 SMILES 字面量，不得在页面内由结构文本生成几何或使用示意性近似几何；构象缺失或带 conformer_error 时显示中文文字或表格说明。
 
 ### Types
 Node = any
@@ -220,6 +220,11 @@ question = Button("继续提问", @ToAssistant("请对比前两项的分子量�
 root = Col([view])
 view = HtmlView("<div id='out'>加载中</div><button id='ask' type='button'>继续提问</button><script>var d=window.__SEXTANS_DATA__;var r=d&&d.records&&d.records[0]?d.records[0].data:null;var rows=(r&&r.output&&r.output.items)||[];var html='<table><tr><th>名称</th><th>SMILES</th></tr>';for(var i=0;i<rows.length;i++){html+='<tr><td>'+rows[i].name+'</td><td>'+rows[i].smiles+'</td></tr>';}html+='</table>';document.getElementById('out').innerHTML=html;document.getElementById('ask').addEventListener('click',function(){window.__SEXTANS_CONTINUE_ASKING__('请对比前两项');});</script>", "query_record:q1", 260, "查询结果视图")
 
+示例（3D 分子视图：dataRef 指向包含权威构象的分子查询记录，脚本只读取 window.__SEXTANS_DATA__ 的 conformer，不写坐标或 SMILES）：
+
+root = Col([view])
+view = HtmlView("<div id='viewer' style='width:100%;height:320px'></div><p id='status'>正在读取构象数据…</p><script src='https://unpkg.com/3dmol@2.4.2/build/3Dmol-min.js'></script><script>var data=window.__SEXTANS_DATA__||{records:[]};var record=data.records[0];var output=record&&record.data?record.data.output:null;var item=output&&output.results?output.results[0]:null;var conformer=item&&item.conformer;var statusNode=document.getElementById('status');if(!conformer||!conformer.atoms||!conformer.atoms.length){statusNode.textContent=(item&&item.conformer_error?item.conformer_error.message:'')||'该分子暂无可用的权威构象数据';}else{statusNode.textContent=item.molecular_formula+'：'+conformer.atoms.length+' 个原子，'+conformer.bonds.length+' 个键（权威构象，种子 '+conformer.seed+'）';if(typeof $3Dmol!=='undefined'){var atoms=conformer.atoms.map(function(a){return {elem:a.element,x:a.x,y:a.y,z:a.z};});var bonds=conformer.bonds.map(function(b){return {a:b.a,b:b.b,order:b.order};});var viewer=$3Dmol.createViewer('viewer',{backgroundColor:'white'});viewer.addModel(JSON.stringify({atoms:atoms,bonds:bonds}),'json');viewer.setStyle({stick:{radius:0.14}});viewer.zoomTo();viewer.render();}}</script>", "query_record:call-3d", 420, "3D 分子视图")
+
 ## Important Rules
 - Choose components that best represent the content (tables for comparisons, charts for trends, forms for input, etc.)
 
@@ -264,3 +269,6 @@ Before finishing, walk your output and verify:
 - 自由视图内禁止 eval、new Function、fetch、XMLHttpRequest、WebSocket、EventSource、iframe、form、window.open；脚本与样式保持内联，交互状态只保存在 iframe 本地。
 - 自由视图的唯一动作是继续提问：只能在用户点击事件处理中调用 window.__SEXTANS_CONTINUE_ASKING__(提议文本)；不要在加载、定时器、渲染表达式或其他自动流程中调用，也不要直接调用 parent.postMessage。宿主会把提议文本显示为可编辑确认输入，由用户确认后作为新消息发送。
 - 自由视图的 height 为 80 到 2400 像素，省略时按内容自适应；所有可见文案使用简体中文业务语言。
+- 3D 分子视图：使用 HtmlView 自由视图，dataRef 必须指向包含权威构象的分子查询记录（query_record:<tool_call_id>，来自设置了 include_conformer=true 的 compute_properties 调用）。宿主注入的 window.__SEXTANS_DATA__ 中，该记录 data.output.results[*].conformer 提供 method、seed、units（angstrom）、atoms（element、x、y、z）与 bonds（a、b、order、aromatic）；这是唯一坐标来源，固定种子与版本由后端给出，不得改写或自行生成。
+- 3D 视图脚本只能从 window.__SEXTANS_DATA__ 读取上述 conformer 并用固定库 URL 的 3Dmol.js 或 three.js 绘制；不得在 html 或脚本中写入任何坐标数字、坐标数组、x/y/z 坐标对象、原子坐标表、Float32Array 几何缓冲或 SMILES 字面量，也不得在页面内由结构文本（例如 $3Dmol.addModel(结构文本, "smi") 或浏览器端化学工具）生成几何；禁止仅作示意的近似几何或手写原子位置。
+- 当前记录没有 conformer 或带 conformer_error 时，脚本必须显示中文文字或表格说明（例如 conformer_error.message 或“暂无可用的权威构象数据”），不得空白、报错或改用示意几何；数据引用不可用时由宿主显示不可用占位。

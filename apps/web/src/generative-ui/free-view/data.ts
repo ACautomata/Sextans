@@ -207,6 +207,22 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /**
+ * Archived tool results keep the MCP transport envelope (data + declarations)
+ * while live tool_call.completed events carry the unwrapped business payload.
+ * Unwrap so a replayed free view reads the same output shape as the live one.
+ */
+function queryRecordOutput(output: unknown): unknown {
+  if (
+    isRecord(output) &&
+    output.schema_version === "mcp.tool-result.v1" &&
+    "data" in output
+  ) {
+    return output.data;
+  }
+  return output;
+}
+
+/**
  * Builds the host resolver that reads only the current tenant/task's
  * authoritative records from existing workbench state. Any missing, malformed,
  * cross-task or unauthorized reference fails the whole resolution.
@@ -243,7 +259,7 @@ export function createFreeViewDataResolver(
         tool_call_id: recordId,
         tool_name: typeof payload.tool_name === "string" ? payload.tool_name : "",
         service: "",
-        output: sanitizeFreeViewData(payload.output),
+        output: sanitizeFreeViewData(queryRecordOutput(payload.output)),
       };
     }
     return null;
