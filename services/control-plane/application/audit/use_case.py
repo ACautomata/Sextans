@@ -2,7 +2,9 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid5
+
+from sextans.common import Uuid7
 
 from application.audit.model import (
     AuditAction,
@@ -45,9 +47,15 @@ class AuditRecorder:
         detail: dict[str, Any] | None = None,
         context: AuditContext | None = None,
         now: datetime | None = None,
+        event_id: str | None = None,
     ) -> AuditEntry:
         ctx = context or self._context
+        # The event's UUID namespace keeps actions distinct even for opaque string IDs.
+        entry_id = (
+            Uuid7.new() if event_id is None else uuid5(uuid5(tenant_id, event_id), action)
+        )
         return AuditEntry(
+            id=entry_id,
             tenant_id=tenant_id,
             actor_id=actor_id,
             action=action.value if isinstance(action, AuditAction) else str(action),
@@ -76,6 +84,7 @@ class AuditRecorder:
         detail: dict[str, Any] | None = None,
         context: AuditContext | None = None,
         now: datetime | None = None,
+        event_id: str | None = None,
     ) -> AuditEntry:
         entry = self.build_entry(
             tenant_id=tenant_id,
@@ -87,6 +96,7 @@ class AuditRecorder:
             detail=detail,
             context=context,
             now=now,
+            event_id=event_id,
         )
         self.append(entry)
         return entry

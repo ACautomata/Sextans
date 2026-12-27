@@ -51,6 +51,17 @@ CONTROL_PLANE_SERVICES = (
 
 
 class TestComposeConfigConsistency:
+    def test_control_plane_shares_the_runtime_timeout_and_lease_defaults(self) -> None:
+        services = yaml.safe_load(COMPOSE_PATH.read_text(encoding="utf-8"))["services"]
+        example = (ROOT / ".env.example").read_text(encoding="utf-8").splitlines()
+        assert "SESSION_RUN_LEASE_SECONDS=600" in example
+        assert "RUN_TIMEOUT_SECONDS=300" in example
+        timeout = services["agent-runtime"]["environment"]["RUN_TIMEOUT_SECONDS"]
+        for name in CONTROL_PLANE_SERVICES:
+            env = services[name]["environment"]
+            assert env["RUN_TIMEOUT_SECONDS"] == timeout, name
+            assert env["SESSION_RUN_LEASE_SECONDS"] == "${SESSION_RUN_LEASE_SECONDS:-600}", name
+
     def test_control_plane_receives_oidc_settings_from_env(self) -> None:
         services = yaml.safe_load(COMPOSE_PATH.read_text(encoding="utf-8"))["services"]
         env = services["control-plane"]["environment"]

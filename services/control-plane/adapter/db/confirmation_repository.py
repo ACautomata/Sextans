@@ -60,6 +60,7 @@ class DjangoConfirmationRepository:
             confirmation = self._domain(row)
             if confirmation.authorize(request) is not None:
                 return confirmation, confirmation.resume_run_id or "", True
+            events = DjangoEventRepository()
             teammate = None
             if ActorKind.is_teammate(row.actor_kind):
                 teammate = (
@@ -76,6 +77,14 @@ class DjangoConfirmationRepository:
                 )
                 if teammate is None:
                     raise ConfirmationConflict("confirmation is no longer pending")
+            else:
+                task = (
+                    Session.objects.using("session")
+                    .select_for_update()
+                    .get(id=row.session_id, tenant_id=row.tenant_id)
+                )
+                if task.kind != "research_task" or events.interrupted_owner(task) != row.run_id:
+                    raise ConfirmationConflict("confirmation no longer owns the interrupted run")
             run_id = str(Uuid7.new())
             if teammate is not None:
                 # The decision reserves the actor before its Outbox is delivered.
@@ -145,14 +154,18 @@ class DjangoConfirmationRepository:
                     **self._domain(row).payload(request),
                 },
             )
-            events = DjangoEventRepository()
             events.receive(event)
             receipt = (
                 events.dispatch_confirmation(row.session_id, run_id, event)
                 if ActorKind.is_teammate(row.actor_kind)
                 else events.dispatch(row.session_id, run_id)
             )
-            if receipt.request is None:
+            if (
+                receipt.request is None
+                or receipt.request.resume is None
+                or receipt.request.resume.interrupt_id != interrupt_id
+                or receipt.request.resume.idempotency_key != request.decision.idempotency_key
+            ):
                 raise ConfirmationConflict("interrupt is not dispatchable")
             return self._domain(row), run_id, DispatchResult(run_id=run_id, started=True, queued=0)
 
@@ -195,27 +208,34 @@ class DjangoConfirmationRepository:
                 )
                 if teammate is None or teammate.status in {"cancelled", "failed", "completed"}:
                     return
-                teammate.status = "waiting"
-                teammate.updated_at = datetime.now(UTC)
-                teammate.save(using="session", update_fields=["status", "updated_at"])
-            _, created = ReviewConfirmation.objects.using("session").get_or_create(
+            user_id = data.get("user_id") or (teammate.user_id if teammate else task.user_id)
+            binding = {
+                "tenant_id": UUID(str(data["tenant_id"])),
+                "session_id": task.id,
+                "user_id": UUID(str(user_id)),
+                "actor_kind": data.get("actor_kind", "main_assistant"),
+                "actor_id": data.get("actor_id", "main"),
+                "run_id": data["run_id"],
+                "reviews": data.get("reviews", []),
+            }
+            confirmation, created = ReviewConfirmation.objects.using("session").get_or_create(
                 interrupt_id=data["interrupt_id"],
                 defaults={
                     "id": Uuid7.new(),
-                    "tenant_id": data["tenant_id"],
-                    "session_id": event.session_id,
-                    "user_id": data.get("user_id")
-                    or (teammate.user_id if teammate else task.user_id),
-                    "actor_kind": data.get("actor_kind", "main_assistant"),
-                    "actor_id": data.get("actor_id", "main"),
-                    "run_id": data["run_id"],
-                    "reviews": data.get("reviews", []),
+                    **binding,
                     "created_at": datetime.now(UTC),
                     "updated_at": datetime.now(UTC),
                 },
             )
             if not created:
-                raise ConfirmationConflict("interrupt identity was already used")
+                # A crash before the audit append must not prevent replay or reopen the gate.
+                if any(getattr(confirmation, key) != value for key, value in binding.items()):
+                    raise ConfirmationConflict("interrupt identity was already used")
+                return
+            if teammate is not None:
+                teammate.status = "waiting"
+                teammate.updated_at = datetime.now(UTC)
+                teammate.save(using="session", update_fields=["status", "updated_at"])
 
     def record_resolved(self, event: Any) -> None:
         data = event.data
