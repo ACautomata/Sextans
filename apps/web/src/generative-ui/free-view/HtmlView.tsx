@@ -35,7 +35,7 @@ export const HtmlViewSchema = z.object({
 });
 
 export const HTML_VIEW_DESCRIPTION =
-  "自由视图：在沙箱 iframe 中运行 HTML/CSS/JS 展示权威数据。必须通过 dataRef 引用当前研发任务中已有的权威记录，格式为 kind:record-id，kind 只能是 query_record、artifact、hot_note、team_board，可传字符串或字符串数组（最多 8 个）；数据由宿主注入 window.__SEXTANS_DATA__ = { refs, records: [{ ref, kind, id, data }] }，不得在 html 中内联任务数据、科学数值、SMILES 或坐标。html 中只能出现白名单固定库 URL（见提示词），不得出现其他外部 URL、query 或 fragment；运行时用 window.__SEXTANS_TRUST__.createScriptURL(固定URL) 加载库，禁止 eval、fetch、XHR、WebSocket、iframe、form。唯一动作是继续提问：只能在用户点击处理中调用 window.__SEXTANS_CONTINUE_ASKING__(提议文本)，不要直接 postMessage。height 为 80 到 2400 像素，省略则自适应。";
+  "自由视图：在沙箱 iframe 中运行 HTML/CSS/JS 展示权威数据。必须通过 dataRef 引用当前研发任务中已有的权威记录，格式为 kind:record-id，kind 只能是 query_record、artifact、hot_note、team_board、memory_index、activity_timeline、review_record、validation_report，可传字符串或字符串数组（最多 8 个）；数据由宿主注入 window.__SEXTANS_DATA__ = { refs, records: [{ ref, kind, id, data }] }，不得在 html 中内联任务数据、科学数值、SMILES 或坐标。html 中只能出现白名单固定库 URL（见提示词），不得出现其他外部 URL、query 或 fragment；运行时用 window.__SEXTANS_TRUST__.createScriptURL(固定URL) 加载库，禁止 eval、fetch、XHR、WebSocket、iframe、form。唯一动作是继续提问：只能在用户点击处理中调用 window.__SEXTANS_CONTINUE_ASKING__(提议文本)，不要直接 postMessage。height 为 80 到 2400 像素，省略则自适应。";
 
 export interface HardenedHtmlViewProps {
   html: string;

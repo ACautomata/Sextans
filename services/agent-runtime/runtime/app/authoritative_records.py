@@ -7,7 +7,16 @@ from psycopg_pool import AsyncConnectionPool
 
 from runtime.app.presentation.model import DataReference, PresentationContext
 
-TASK_SCOPED_KINDS = frozenset({"hot_note", "team_board"})
+TASK_SCOPED_KINDS = frozenset(
+    {
+        "hot_note",
+        "team_board",
+        "memory_index",
+        "activity_timeline",
+        "review_record",
+        "validation_report",
+    }
+)
 
 
 class PostgresAuthoritativeRecordQuery:
@@ -34,6 +43,21 @@ class PostgresAuthoritativeRecordQuery:
             "WHERE tenant_id = %s AND session_id = %s LIMIT 1"
         ),
         "team_board": "SELECT 1 FROM session WHERE tenant_id = %s AND id = %s LIMIT 1",
+        "memory_index": (
+            "SELECT 1 FROM mcp_memory.memory_index_revision "
+            "WHERE tenant_id = %s AND session_id = %s LIMIT 1"
+        ),
+        "activity_timeline": "SELECT 1 FROM session WHERE tenant_id = %s AND id = %s LIMIT 1",
+        "review_record": (
+            "SELECT 1 FROM tool_call WHERE tenant_id = %s AND session_id = %s "
+            "AND review_result IS NOT NULL LIMIT 1"
+        ),
+        "validation_report": (
+            "SELECT 1 FROM artifact WHERE tenant_id = %s AND session_id = %s "
+            "UNION ALL "
+            "SELECT 1 FROM tool_call WHERE tenant_id = %s AND session_id = %s "
+            "AND status = 'success' AND output ? 'validation' LIMIT 1"
+        ),
     }
 
     def __init__(self, pool: AsyncConnectionPool) -> None:
@@ -75,4 +99,6 @@ class PostgresAuthoritativeRecordQuery:
             return None
         if referenced_task != session_id:
             return None
+        if reference.kind == "validation_report":
+            return (tenant_id, session_id, tenant_id, session_id)
         return (tenant_id, session_id)

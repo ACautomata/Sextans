@@ -37,6 +37,10 @@
           "minLength": 1,
           "title": "Schema Version",
           "type": "string"
+        },
+        "surface": {
+          "$ref": "#/$defs/InterfaceSurface",
+          "default": "message"
         }
       },
       "required": [
@@ -44,6 +48,20 @@
       ],
       "title": "InterfaceDescriptor",
       "type": "object"
+    },
+    "InterfaceSurface": {
+      "description": "Where a generated interface is displayed; non-message surfaces show details only.",
+      "enum": [
+        "message",
+        "hot_note",
+        "memory_index",
+        "activity_timeline",
+        "team_board",
+        "review_detail",
+        "validation_detail"
+      ],
+      "title": "InterfaceSurface",
+      "type": "string"
     },
     "PresentationDecision": {
       "enum": [

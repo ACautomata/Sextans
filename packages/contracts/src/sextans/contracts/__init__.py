@@ -64,6 +64,7 @@ from sextans.contracts.generative_ui import (
     GenerateInterfaceOutput,
     InterfaceDescriptor,
     InterfaceGeneratedData,
+    InterfaceSurface,
     PresentationDecision,
     PresentationRecord,
 )
@@ -749,6 +750,7 @@ __all__ = [
     "GenerateInterfaceInput",
     "GenerateInterfaceOutput",
     "InterfaceDescriptor",
+    "InterfaceSurface",
     "InterfaceGeneratedData",
     "PresentationDecision",
     "PresentationRecord",

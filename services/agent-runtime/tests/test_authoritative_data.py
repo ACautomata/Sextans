@@ -25,6 +25,7 @@ from runtime.app.presentation.rules import (
     AuthoritativeDataRule,
     DeterministicPresentationRules,
     FreeViewInlineDataRule,
+    SurfaceBindingRule,
 )
 from sextans.contracts import (
     INTERFACE_KIND,
@@ -74,6 +75,10 @@ class TestDataReferenceFormat:
             ),
             ("hot_note:s1", "hot_note", "s1"),
             ("team_board:s1", "team_board", "s1"),
+            ("memory_index:s1", "memory_index", "s1"),
+            ("activity_timeline:s1", "activity_timeline", "s1"),
+            ("review_record:s1", "review_record", "s1"),
+            ("validation_report:s1", "validation_report", "s1"),
             ("query_record:call-with_colon:part", "query_record", "call-with_colon:part"),
         ],
     )
@@ -247,6 +252,67 @@ class TestAuthoritativeDataRuleWithExtractor:
         assert outcome.code == "AUTHORITATIVE_DATA_NOT_FOUND"
 
 
+class TestSurfaceBindingRule:
+    def context(self, session_id: str = "s1") -> PresentationContext:
+        return PresentationContext(tenant_id="t1", user_id="u1", session_id=session_id)
+
+    def descriptor(self, program: str, surface: str) -> InterfaceDescriptor:
+        return InterfaceDescriptor.model_validate(
+            {**ProgramFixtures().descriptor(program), "surface": surface}
+        )
+
+    def free_view(self, ref: str) -> str:
+        return (
+            "root = Col([view])\n"
+            f'view = HtmlView("<div id=\'out\'></div>", "{ref}")'
+        )
+
+    async def test_surface_reference_must_match_the_current_task(self) -> None:
+        rule = SurfaceBindingRule()
+        matching = self.descriptor(self.free_view("hot_note:s1"), "hot_note")
+        assert await rule.check(matching, self.context()) is None
+
+        other_task = self.descriptor(self.free_view("hot_note:s2"), "hot_note")
+        violation = await rule.check(other_task, self.context())
+        assert violation is not None
+        assert violation.rule == "interface_surface"
+        assert violation.code == "SURFACE_DATA_REFERENCE_MISMATCH"
+        assert violation.decision is PresentationDecision.DENY
+
+    async def test_cross_surface_reference_is_denied(self) -> None:
+        rule = SurfaceBindingRule()
+        wrong_kind = self.descriptor(self.free_view("team_board:s1"), "hot_note")
+        assert await rule.check(wrong_kind, self.context()) is not None
+        controlled = self.descriptor('root = Col([Text("热点")])', "team_board")
+        assert await rule.check(controlled, self.context()) is not None
+
+    async def test_message_surface_is_not_bound_to_a_record_kind(self) -> None:
+        rule = SurfaceBindingRule()
+        message = self.descriptor('root = Col([Text("说明")])', "message")
+        assert await rule.check(message, self.context()) is None
+
+    async def test_gate_rejects_unbound_surface_before_classifier(self) -> None:
+        gate = PresentationGate(
+            classifier=RecordingClassifier(
+                PresentationOutcome(decision=PresentationDecision.ALLOW, reason="放行")
+            ),
+            data_rule=AuthoritativeDataRule(
+                FreeViewDataReferenceExtractor(InterfaceLibrary.default()),
+                FakeRecordQuery({"hot_note:s1", "team_board:s1"}),
+            ),
+        )
+        program = self.free_view("team_board:s1")
+        _descriptor, outcome = await gate.review(
+            {"descriptor": {**ProgramFixtures().descriptor(program), "surface": "hot_note"}},
+            self.context(),
+        )
+        assert outcome.decision is PresentationDecision.DENY
+        assert outcome.rule == "interface_surface"
+        assert outcome.code == "SURFACE_DATA_REFERENCE_MISMATCH"
+        assert "引用" in outcome.reason
+        assert "team_board" not in outcome.reason
+
+
 class TestInlineFreeViewDataRule:
     @pytest.mark.parametrize(
         "html",
@@ -350,6 +416,8 @@ class ResearchTaskDatabase:
             input={"query": "乙烯酯"},
             output={"ok": True, "items": [{"name": "碳酸乙烯酯"}]},
             status="success",
+            review_result="allow",
+            review_reason="常规查询",
             created_at=now,
         )
         ToolCall.objects.using("session").create(
@@ -373,9 +441,38 @@ class ResearchTaskDatabase:
             summary="已排序",
             payload={"candidates": []},
             status="pending_review",
+            validation_state="verified",
+            validation_report={"status": "passed", "scope": {"covered": ["valence"]}},
             created_at=now,
         )
         self._insert_hot_note(now)
+        self._insert_memory_index(now)
+
+    def _insert_memory_index(self, now: Any) -> None:
+        with connections["session"].cursor() as cursor:
+            cursor.execute(
+                "INSERT INTO mcp_memory.memory_index_revision "
+                "(index_id, tenant_id, session_id, version, idempotency_key, reason, summary, "
+                "tags, record_refs, content_sha256, user_id, actor_id, actor_kind, actor_role, "
+                "created_at) VALUES (%s, %s, %s, 1, %s, %s, %s, %s::jsonb, %s::jsonb, %s, %s, "
+                "%s, %s, %s, %s)",
+                [
+                    uuid.uuid4(),
+                    self.tenant_id,
+                    self.session_id,
+                    f"key-{self.session_id}",
+                    "保存确定性核验",
+                    "主助手摘要",
+                    '["validation"]',
+                    "[]",
+                    "b" * 64,
+                    self.user_id,
+                    "main",
+                    "main_assistant",
+                    "member",
+                    now,
+                ],
+            )
 
     def _insert_hot_note(self, now: Any) -> None:
         revision_id = uuid.uuid4()
@@ -414,7 +511,8 @@ class ResearchTaskDatabase:
     def cleanup(self) -> None:
         with connections["session"].cursor() as cursor:
             cursor.execute(
-                "TRUNCATE mcp_memory.hot_note_current, mcp_memory.hot_note_revision"
+                "TRUNCATE mcp_memory.hot_note_current, mcp_memory.hot_note_revision, "
+                "mcp_memory.memory_index_revision CASCADE"
             )
         Artifact.objects.using("session").filter(id=self.artifact_id).delete()
         ToolCall.objects.using("session").filter(session_id=self.session_id).delete()
@@ -454,6 +552,10 @@ class TestPostgresAuthoritativeRecordQuery:
             assert await exists(f"artifact:{own_artifact}") is True
             assert await exists(f"hot_note:{session_id}") is True
             assert await exists(f"team_board:{session_id}") is True
+            assert await exists(f"memory_index:{session_id}") is True
+            assert await exists(f"activity_timeline:{session_id}") is True
+            assert await exists(f"review_record:{session_id}") is True
+            assert await exists(f"validation_report:{session_id}") is True
 
             assert await exists("query_record:missing") is False
             assert await exists(f"artifact:{other['artifact_id']}") is False
@@ -461,6 +563,11 @@ class TestPostgresAuthoritativeRecordQuery:
             assert await exists(f"hot_note:{other['session_id']}") is False
             assert await exists("hot_note:not-a-uuid") is False
             assert await exists("team_board:missing") is False
+            assert await exists(f"memory_index:{other['session_id']}") is False
+            assert await exists("memory_index:not-a-uuid") is False
+            assert await exists("activity_timeline:missing") is False
+            assert await exists("review_record:missing") is False
+            assert await exists("validation_report:missing") is False
 
             other_context = PresentationContext(
                 tenant_id=str(tenant_id),
@@ -471,6 +578,14 @@ class TestPostgresAuthoritativeRecordQuery:
             assert await exists(f"artifact:{own_artifact}", other_context) is False
             assert await exists(f"query_record:{own['tool_call_id']}", other_context) is False
             assert await exists(f"query_record:{other['tool_call_id']}", other_context) is True
+            assert await exists(f"memory_index:{other['session_id']}", other_context) is True
+            assert await exists(f"memory_index:{session_id}", other_context) is False
+            assert await exists(f"activity_timeline:{other['session_id']}", other_context) is True
+            assert await exists(f"activity_timeline:{session_id}", other_context) is False
+            assert await exists(f"review_record:{other['session_id']}", other_context) is True
+            assert await exists(f"review_record:{session_id}", other_context) is False
+            assert await exists(f"validation_report:{other['session_id']}", other_context) is True
+            assert await exists(f"validation_report:{session_id}", other_context) is False
 
             cross_tenant = PresentationContext(
                 tenant_id=str(uuid.uuid4()), user_id=str(user_id), session_id=str(session_id)
@@ -479,6 +594,10 @@ class TestPostgresAuthoritativeRecordQuery:
             assert await exists(f"artifact:{own_artifact}", cross_tenant) is False
             assert await exists(f"hot_note:{session_id}", cross_tenant) is False
             assert await exists(f"team_board:{session_id}", cross_tenant) is False
+            assert await exists(f"memory_index:{session_id}", cross_tenant) is False
+            assert await exists(f"activity_timeline:{session_id}", cross_tenant) is False
+            assert await exists(f"review_record:{session_id}", cross_tenant) is False
+            assert await exists(f"validation_report:{session_id}", cross_tenant) is False
 
             invalid_context = PresentationContext(
                 tenant_id="not-a-uuid", user_id=str(user_id), session_id=str(session_id)

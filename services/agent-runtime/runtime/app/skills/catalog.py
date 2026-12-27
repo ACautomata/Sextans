@@ -10,6 +10,7 @@ from sextans.contracts import (
     INTERFACE_PROGRAM_MAX_CHARS,
     INTERFACE_SCHEMA_VERSION,
     INTERFACE_TOOL_NAME,
+    InterfaceSurface,
 )
 
 
@@ -35,7 +36,8 @@ class ToolCatalog:
                     name=INTERFACE_TOOL_NAME,
                     description=(
                         "生成只读的受控界面描述（OpenUI Lang 程序），把查询结果呈现为结果表格、"
-                        "对比或图表；程序必须遵循系统提示中的界面生成规范"
+                        "对比或图表，或用 surface 为热点笔记、记忆索引、活动时间线、团队看板、"
+                        "审核与核验明细生成只读明细界面；程序必须遵循系统提示中的界面生成规范"
                     ),
                     mcp_server="runtime",
                     args_schema={
@@ -61,6 +63,10 @@ class ToolCatalog:
                                         "type": "string",
                                         "minLength": 1,
                                         "maxLength": INTERFACE_PROGRAM_MAX_CHARS,
+                                    },
+                                    "surface": {
+                                        "type": "string",
+                                        "enum": [surface.value for surface in InterfaceSurface],
                                     },
                                 },
                                 "required": ["program"],

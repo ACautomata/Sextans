@@ -58,8 +58,16 @@ class AgentPromptBuilder:
                     "",
                     "## 生成界面",
                     "- generate_interface(descriptor)：当查询结果适合用表格、对比或图表展示时，"
+                    "或需要为热点笔记、记忆索引、活动时间线、团队看板、审核/核验明细生成只读明细界面时，"
                     "调用该工具生成只读的受控界面描述。",
-                    "界面程序只用于只读展示，不得替代审核结论、核验状态等原生审计状态。",
+                    "- descriptor 的可选 surface 字段指定展示区域："
+                    "message（默认，消息流）、hot_note、memory_index、"
+                    "activity_timeline、team_board、review_detail、validation_detail。",
+                    "上下文或协作区域的明细界面必须用 HtmlView 的 dataRef 引用对应的当前任务"
+                    "权威记录（如 hot_note:<任务 id>、review_record:<任务 id>、"
+                    "validation_report:<任务 id>）。",
+                    "界面程序只用于只读展示明细，不得替代审核结论、核验状态、"
+                    "团队任务状态等原生审计状态。",
                     "",
                     InterfaceLibrary.default().system_prompt,
                 ]

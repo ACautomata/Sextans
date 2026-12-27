@@ -89,6 +89,10 @@ describe("generated OpenUI artifacts", () => {
       "artifact",
       "hot_note",
       "team_board",
+      "memory_index",
+      "activity_timeline",
+      "review_record",
+      "validation_report",
     ]);
     expect(spec.free_view.data_ref_max_items).toBe(8);
     expect(spec.free_view.data_ref_max_chars).toBe(256);

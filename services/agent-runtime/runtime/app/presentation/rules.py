@@ -3,8 +3,13 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 
-from sextans.contracts import InterfaceDescriptor, PresentationDecision
+from sextans.contracts import (
+    InterfaceDescriptor,
+    InterfaceSurface,
+    PresentationDecision,
+)
 
+from runtime.app.presentation.data_refs import FreeViewDataReferenceExtractor
 from runtime.app.presentation.inline_data import FreeViewInlineDataDetector
 from runtime.app.presentation.library import InterfaceSpec
 from runtime.app.presentation.model import (
@@ -322,6 +327,44 @@ class AuthoritativeDataRule:
                     message="界面引用的数据不存在于当前研发任务",
                 )
         return None
+
+
+SURFACE_REFERENCE_KINDS: dict[str, str] = {
+    InterfaceSurface.HOT_NOTE.value: "hot_note",
+    InterfaceSurface.MEMORY_INDEX.value: "memory_index",
+    InterfaceSurface.ACTIVITY_TIMELINE.value: "activity_timeline",
+    InterfaceSurface.TEAM_BOARD.value: "team_board",
+    InterfaceSurface.REVIEW_DETAIL.value: "review_record",
+    InterfaceSurface.VALIDATION_DETAIL.value: "validation_report",
+}
+
+
+class SurfaceBindingRule:
+    """A detail-interface surface must reference its authoritative task record."""
+
+    def __init__(self, extractor: DataReferenceExtractor | None = None) -> None:
+        self._extractor = extractor or FreeViewDataReferenceExtractor()
+
+    async def check(
+        self, descriptor: InterfaceDescriptor, context: PresentationContext
+    ) -> PresentationViolation | None:
+        raw_surface = descriptor.surface
+        surface = raw_surface.value if hasattr(raw_surface, "value") else str(raw_surface)
+        kind = SURFACE_REFERENCE_KINDS.get(surface)
+        if kind is None:
+            return None
+        for reference in self._extractor.extract(descriptor):
+            if (
+                reference.is_valid
+                and reference.kind == kind
+                and reference.record_id == context.session_id
+            ):
+                return None
+        return PresentationViolation(
+            rule="interface_surface",
+            code="SURFACE_DATA_REFERENCE_MISMATCH",
+            message="界面缺少对应当前研发任务权威记录的引用",
+        )
 
 
 class DeterministicPresentationRules:

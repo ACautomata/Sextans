@@ -24,7 +24,8 @@
 - `apps/web/src/generative-ui/prompt.ts`：中文系统提示词（静态只读，绑定与 Query/Mutation 关闭，含自由视图路由、固定库 URL、继续提问规则）。
 - `apps/web/src/generative-ui/validate.ts`：渲染前的严格校验与降级判定（含 `HtmlView` 的 `dataRef` 格式（`missing_data_ref` / `invalid_data_ref`）、外部 URL（`free_view_url`）与内联任务数据（`inline_data`）预检）。
 - `apps/web/src/generative-ui/GeneratedInterface.tsx`：`ThemeProvider` + `Renderer` 渲染与纯文本降级（错误边界兜底）、自由视图宿主上下文、继续提问原生确认输入。
-- `apps/web/src/generative-ui/archive.ts`：从原始运行记录的 `tool.result` 派生界面，用于刷新恢复。
+- `apps/web/src/generative-ui/archive.ts`：从原始运行记录的 `tool.result` 派生界面（含 `surface`，旧记录缺省 `message`），用于刷新恢复。
+- `apps/web/src/generative-ui/surface.ts` / `SurfaceInterface.tsx`：上下文与协作明细区域（`hot_note`、`memory_index`、`activity_timeline`、`team_board`、`review_detail`、`validation_detail`）与权威 `dataRef` 的绑定判定、生成界面渲染及固定展示降级。
 - `apps/web/src/generative-ui/generate-openui.node.ts`：构建期生成脚本。
 
 ## 生成产物（已提交）
@@ -51,7 +52,7 @@
 
 `generate_interface` 工具调用与其它工具一样进入 `ReviewCoordinator.auto_review`，由 `PresentationGate` 给出 `allow` / `downgrade` / `deny`：
 
-- **确定性规则先执行**（`presentation/rules.py`）：信封版本与参数 schema（`GenerateInterfaceInput`）、`Query`/`Mutation` 拒绝、受控组件非确定性函数拒绝、构建期白名单内的组件/函数/动作、禁用词、根组件、程序长度上限（超过 12000 字符拒绝；超过 8000 字符且未超上限降级为文字说明），以及权威数据引用检查（含自由视图内联任务数据拒绝）。确定性规则给出 `deny` 或 `downgrade` 时不再调用分类器。
+- **确定性规则先执行**（`presentation/rules.py`）：信封版本与参数 schema（`GenerateInterfaceInput`）、`Query`/`Mutation` 拒绝、受控组件非确定性函数拒绝、构建期白名单内的组件/函数/动作、禁用词、根组件、程序长度上限（超过 12000 字符拒绝；超过 8000 字符且未超上限降级为文字说明），以及权威数据引用检查（含自由视图内联任务数据拒绝）。确定性规则给出 `deny` 或 `downgrade` 时不再调用分类器。`recheck` 在确定性规则之后、权威数据规则之前执行 `SurfaceBindingRule`（`rule=interface_surface, code=SURFACE_DATA_REFERENCE_MISMATCH`）：非 `message` 的 `surface` 必须有 `HtmlView` 引用与 surface 对应 kind 且 record-id 等于当前任务 id 的 `dataRef`（`hot_note→hot_note`、`memory_index→memory_index`、`activity_timeline→activity_timeline`、`team_board→team_board`、`review_detail→review_record`、`validation_detail→validation_report`），否则确定性拒绝。
 - **权威数据引用端口**：`PresentationGate(data_rule=AuthoritativeDataRule(extractor, records))` 是可注入接缝。`FreeViewDataReferenceExtractor` 从程序里 `HtmlView(..., dataRef)` 的字面量/字符串数组字面量提取 `DataReference(kind, record_id)`，非字面量、缺失、空、超过 8 项或格式错误产生无效引用标记；`AuthoritativeRecordQuery.exists(reference, context)` 按当前租户/当前会话（`PresentationContext.tenant_id` 与 `session_id`）查控制面权威记录。`main.py` 的 lifespan 注入 `AuthoritativeDataRule(FreeViewDataReferenceExtractor(interface_library), PostgresAuthoritativeRecordQuery(archive_pool))`。缺失、格式错误、未找到或越权都在分类器之前确定性拒绝，业务文案不泄露内部细节（归档记录里保留 `presentation.code` 审计码）。
 - **可插拔分类器**：`PresentationClassifier` 协议只要求 `async classify(descriptor, context) -> PresentationOutcome`。`LlmPresentationClassifier` 使用 `ModelPurpose.PRESENTATION_REVIEW`（`PRESENTATION_REVIEW_*` 配置，与主助手/自动审核分别可配），中文提示词、只输出 JSON `{decision, reason}`。`ScriptedPresentationClassifier` 用于脚本模式与测试。超时（`PRESENTATION_CLASSIFIER_TIMEOUT_SECONDS`，默认 15 秒）、调用异常、输出不可解析或非法决策都降级为 `downgrade`（`CLASSIFIER_TIMEOUT` / `CLASSIFIER_UNAVAILABLE` / `CLASSIFIER_UNPARSEABLE`），不渲染界面。`PRESENTATION_CLASSIFIER_ENABLED=false` 时只走确定性规则。
 - **业务文案与审计分离**：`PresentationOutcome.reason` 是面向业务人员的文案；`rule`、`code`、`source`（`rules` / `classifier` / `classifier_unavailable`）、`classifier`（模型名）是内部审计字段。`PresentationReasonGuard` 会把含禁用词或内部标识（如 `classifier`、`分类器`、`openui`、`presentation_classifier`）的理由替换为该决策的默认业务文案；前端 `GeneratedInterface.tsx` 的 `businessReason` 再做一次防御。界面只渲染 `reason`，`rule`/`code` 不得出现在可见文案中。
@@ -100,19 +101,35 @@ adapter 施加比上游更严格的 CSP（`free-view/policy.ts`，`buildFreeView
 3. 宿主把提议文本显示为界面下方的原生可编辑确认框（`<textarea aria-label="继续提问内容">` + 「发送」/「取消」按钮，`data-continue-asking="prompt"`），不自动发送。用户编辑并点击「发送」后，经 `Workspace` 的 `sendText`（与 `Composer` 共用发送路径、幂等键、错误提示）作为新用户消息发给主助手；只读会话或 `sendContinueAsking` 拒绝时发送按钮禁用。
 4. 自由视图内的输入控件只修改 iframe 本地临时状态，不产生任何写入；确认、编辑、拒绝、导出、取消、交接等写操作仍由原生组件经既有 REST 完成。
 
+## 上下文与协作明细 surface（#159）
+
+`InterfaceDescriptor` 新增可选字段 `surface`（`InterfaceSurface` 合同枚举，缺省 `message`，旧归档缺省按 `message` 处理；`packages/contracts` 的 `InterfaceDescriptor` 与 `packages/api-client` 同步，`make schemas` 维护快照）：
+
+- 可选值：`message`（消息流，默认）、`hot_note`（热点笔记）、`memory_index`（语义记忆索引）、`activity_timeline`（活动时间线）、`team_board`（团队看板）、`review_detail`（审核明细）、`validation_detail`（核验明细）。
+- **区域绑定**：非 `message` surface 的界面必须通过 `HtmlView` 的 `dataRef` 引用当前任务对应 kind 的权威记录（`hot_note→hot_note:<session_id>`、`memory_index→memory_index:<session_id>`、`activity_timeline→activity_timeline:<session_id>`、`team_board→team_board:<session_id>`、`review_detail→review_record:<session_id>`、`validation_detail→validation_report:<session_id>`）。后端 `SurfaceBindingRule` 在呈现决策阶段确定性拒绝不匹配的界面；前端 `surfaceBindingMatched` 在渲染前再次校验，绑定不匹配时降级为固定展示。
+- **原生边界**：生成界面只展示明细内容，不能替代或改写原生状态——热点笔记版本/作者/修订元数据与原始事实链接、记忆索引的原始事实链接、审核结论（放行/需您确认/拒绝，`ReviewBar`）、查询与领域核验结论（`QueryRecordCard` / `ArtifactValidationReport`）、团队任务状态徽标与调整表单、活动时间线卡片（含失败 `role="alert"` 与原始依据详情）、原始档案诊断、人工确认卡片与交接对话框，以及工作台外壳/顶栏/任务树/输入框/订阅状态始终由宿主原生组件渲染。`MessageStream` 只渲染 `surface === "message"` 的界面到消息流；明细 surface 不会出现在消息流，各区域互不串扰。
+- **接入位置**：`ContextPanel` 在「热点笔记」「语义记忆索引」区域用 `SurfaceInterface` 渲染可用的明细界面（渲染时替换该区域的固定详情正文，保留元数据与原始事实链接；否则保留固定详情并附降级提示），并把 surface props 传给 `TeamPanel`；`TeamPanel` 在「协作者团队」内渲染 `team_board` 明细并始终保留原生队友/任务看板/调整表单；`ActivityTimeline` 在「统一事件流」顶部渲染 `activity_timeline` 明细并始终保留原生时间线卡片；`MessageStream` 在审核区域后渲染 `review_detail` 与 `validation_detail` 明细，原生审核条、查询核验卡与产物核验报告始终保留。
+- **降级**：无界面记录（旧会话）、`decision === "deny"`（不渲染界面，固定展示照常）、`downgrade`（固定展示 + `businessReason` 文案）、前端严格校验失败（未知组件/参数错误/内联数据/非法引用等，固定展示 + 通用降级文案）、或 `dataRef` 绑定不匹配（固定展示 + 通用降级文案）都不空白、不报错、不产生 `role="alert"`，且没有 iframe。降级文案位于 `[data-generated-surface="<surface>"][data-surface-state="fallback"]`；生成界面位于 `[data-generated-surface="<surface>"][data-surface-state="openui"]`。
+- **关联与恢复**：`surface` 随 `interface.generated` 事件和归档的 `tool.result.output.descriptor` 保存；刷新或重放时 `interfacesFromArchive` 恢复带 `surface` 的界面记录，权威数据经既有 REST 投影（热点笔记、记忆索引、团队看板、产物、原始档案）与 SSE 事件重建，原生产物核验状态等审计状态继续由原生组件展示。
+- **测试**：`WorkspaceContextSurfaces.test.tsx` 覆盖六个区域渲染、权威数据注入与凭据剥离、原生元数据/状态/失败警报保留、降级/非法程序/错误 kind/跨任务绑定、旧会话、区域隔离与归档恢复；`SurfaceInterface` 的判定逻辑在 `surface.test.ts`，`validate`/`archive`/`stream-interfaces` 覆盖 `surface` 校验与旧记录默认；`services/agent-runtime/tests/test_authoritative_data.py` 覆盖新 kind 的 Postgres 查询/跨任务/跨租户与 `SurfaceBindingRule`，`test_generative_interface.py` 覆盖工具 schema `surface` 枚举与明细 surface 的呈现决策；`apps/web/e2e/context-surfaces.e2e.ts` 在浏览器中验证六个区域、降级/错配与刷新恢复。
+
 ## dataRef 契约与权威数据注入（#153）
 
 `HtmlView(html, dataRef, height?, title?)` 的 `dataRef` 是必需属性（`string | string[]`，非空、去重、最多 8 项、每项 ≤ 256 字符且不含控制字符）。
 
-- **引用格式**：`<kind>:<record-id>`，`kind` 仅允许 `query_record`、`artifact`、`hot_note`、`team_board`。`record-id` 以字母或数字开头，只含 `[A-Za-z0-9._:-]`，长度 ≤ 200。前端常量在 `free-view/data.ts`，后端常量在 `presentation/data_ref_format.py`，两者通过生成的白名单 `free_view.data_ref_*` 校验一致。
+- **引用格式**：`<kind>:<record-id>`，`kind` 仅允许 `query_record`、`artifact`、`hot_note`、`team_board`、`memory_index`、`activity_timeline`、`review_record`、`validation_report`。`record-id` 以字母或数字开头，只含 `[A-Za-z0-9._:-]`，长度 ≤ 200。前端常量在 `free-view/data.ts`，后端常量在 `presentation/data_ref_format.py`，两者通过生成的白名单 `free_view.data_ref_*` 校验一致。
   - `query_record:<tool_call_id>`：当前会话中状态为 `success` 的查询（工具调用）记录，注入 `{ tool_call_id, tool_name, service, output }`。
   - `artifact:<artifact_uuid>`：当前租户、当前会话的产物，注入 `{ id, artifact_type, title, summary, payload, status, revision, refs, validation_state, validation_report }`（不暴露 `object_key` 与租户字段）。
   - `hot_note:<session_id>`（record-id 等于当前会话 id）：注入当前热点笔记 `{ session_id, version, revision_id, content, content_sha256, created_at }`。
   - `team_board:<session_id>`（record-id 等于当前会话 id）：注入 `{ tasks, messages }`。
-- **宿主注入**：`Workspace` 通过 `createFreeViewDataResolver` 从当前任务状态（`stream.reviews` 的成功工具记录、原始档案 `tool.result` 作为刷新回退、`stream.artifacts`、`stream.hotNote`、`teamBoard`）构造 resolver 并传给 `MessageStream → GeneratedInterface`。解析结果固定为 `{ refs: string[], records: [{ ref, kind, id, data }] }`，在 `srcDoc` 的模型 HTML 与模型脚本之前以 `window.__SEXTANS_DATA__ = <安全转义 JSON>`（转义 `<`、U+2028/U+2029）写入。任一引用缺失、格式错误、跨任务、租户不符、空或当前无任务/租户时整次解析失败，`HtmlView` 渲染「数据引用暂不可用，无法显示自由视图。」占位且不挂载 iframe；`GeneratedInterface` 默认 resolver 同样是失败关闭（`unavailableFreeViewDataResolver`）。凭据形字段（authorization/cookie/token/secret/credential/password/api_key/private_key 及 `_secret` 等后缀）在注入前递归剥离。
+  - `memory_index:<session_id>`（#159）：当前租户、当前会话的记忆索引，注入 `{ session_id, indexes: [{ index_id, version, reason, summary, tags, record_refs, content_sha256, actor_kind, actor_id, created_at }] }`（不暴露 `user_id`、`idempotency_key`、`tenant_id`）。
+  - `activity_timeline:<session_id>`（#159）：当前会话的活动时间线条目，注入 `{ session_id, entries: [{ id, kind, actor_kind, actor_id, title, detail, created_at }] }`（不注入卡片原始依据 `raw`）。
+  - `review_record:<session_id>`（#159）：当前会话的审核记录，合并原始档案 `review.decided` / `tool.result` 与流中的实时审核记录，注入 `{ session_id, reviews: [{ tool_call_id, tool_name, service, decision, reason, rule, review_mode, status, input, output, error, duration_ms }] }`（凭据剥离后输出）。
+  - `validation_report:<session_id>`（#159）：当前会话的核验明细，注入 `{ session_id, artifacts: [{ id, artifact_type, title, validation_state, validation_report, status, revision }], query_records: [{ tool_call_id, tool_name, service, validation }] }`；`artifacts` 来自当前租户/当前会话产物投影，`query_records` 来自状态为 `success` 且 `output.validation` 存在的工具记录（原始档案 `tool.result` 作为刷新回退）。
+- **宿主注入**：`Workspace` 通过 `createFreeViewDataResolver` 从当前任务状态（`stream.reviews` 的成功工具记录、原始档案 `tool.result` 作为刷新回退、`stream.artifacts`、`stream.hotNote`、`teamBoard`、`stream.memoryIndexes`、`stream.collaboration.activities`）构造 resolver 并传给 `MessageStream → GeneratedInterface` 及上下文/协作区域的 `SurfaceInterface`。解析结果固定为 `{ refs: string[], records: [{ ref, kind, id, data }] }`，在 `srcDoc` 的模型 HTML 与模型脚本之前以 `window.__SEXTANS_DATA__ = <安全转义 JSON>`（转义 `<`、U+2028/U+2029）写入。任一引用缺失、格式错误、跨任务、租户不符、空或当前无任务/租户时整次解析失败，`HtmlView` 渲染「数据引用暂不可用，无法显示自由视图。」占位且不挂载 iframe；`GeneratedInterface` 默认 resolver 同样是失败关闭（`unavailableFreeViewDataResolver`）。凭据形字段（authorization/cookie/token/secret/credential/password/api_key/private_key 及 `_secret` 等后缀）在注入前递归剥离。
 - **前端校验失败码**：缺失/空 `dataRef` → `missing_data_ref`；格式错误或未知 `kind` → `invalid_data_ref`；外部 URL 不在白名单 → `free_view_url`；模型 HTML 内联任务数据 → `inline_data`。校验失败走既有界面降级（纯文本，不空白、不报错）；记录解析失败走自由视图占位。
 - **内联数据检测**（`inline-data.ts` / `inline_data.py` 同规则）：确定性拒绝坐标三元组（两组及以上 `[x,y,z]`、高精度三元组、`{x,y,z}` 对象、`Vector3/vec3/set(...)`）、数值数组或对象记录、SMILES 字符串/可见文本、带 ≥2 位小数的可见科学数值；布局 CSS、读取 `window.__SEXTANS_DATA__` 的渲染脚本、普通 DOM 循环与 SVG 路径不误报。后端规则 `FreeViewInlineDataRule`（`rule=interface_free_view, code=FREE_VIEW_INLINE_DATA`）在确定性阶段拒绝。
-- **后端校验**：`FreeViewRule` 检查 `HtmlView` 实参（缺失 `dataRef`、外部 URL、白名单外 URL、非字面量等）；`FreeViewInlineDataRule` 检查字面量 HTML 内联数据；`AuthoritativeDataRule` 在 `recheck` 阶段核验 `DataReference` 存在性（`AUTHORITATIVE_DATA_NOT_FOUND` 等业务拒绝文案）。三个失败码前端 `missing_data_ref`/`free_view_url`/`inline_data` 与后端确定性规则对齐。
+- **后端校验**：`FreeViewRule` 检查 `HtmlView` 实参（缺失 `dataRef`、外部 URL、白名单外 URL、非字面量等）；`FreeViewInlineDataRule` 检查字面量 HTML 内联数据；`SurfaceBindingRule` 在 `recheck` 阶段校验明细 surface 的 `dataRef` 绑定（`SURFACE_DATA_REFERENCE_MISMATCH`）；`AuthoritativeDataRule` 在 `recheck` 阶段核验 `DataReference` 存在性（`AUTHORITATIVE_DATA_NOT_FOUND` 等业务拒绝文案）。三个失败码前端 `missing_data_ref`/`free_view_url`/`inline_data` 与后端确定性规则对齐。
 
 ## 安全回归测试
 

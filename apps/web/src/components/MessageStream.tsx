@@ -31,6 +31,8 @@ import { MoleculeCandidatesCard } from "./MoleculeCandidatesCard";
 import { hasQueryRecord, QueryRecordCard } from "./QueryRecordCard";
 import { ReviewBar } from "./ReviewBar";
 import { GeneratedInterface } from "../generative-ui/GeneratedInterface";
+import { SurfaceInterface } from "../generative-ui/SurfaceInterface";
+import { descriptorSurface } from "../generative-ui/surface";
 import type { GeneratedInterfaceRecord } from "../generative-ui/types";
 import type { FreeViewDataResolver } from "../generative-ui/free-view/data";
 import type { ArtifactDecisionHandler } from "./useArtifactEdit";
@@ -57,6 +59,7 @@ export function MessageStream({
   activities = [],
   teammateStreaming = {},
   interfaces = [],
+  sessionId = null,
   onContinueAsking,
   resolveFreeViewData,
 }: {
@@ -81,6 +84,7 @@ export function MessageStream({
   activities?: ActivityEntry[];
   teammateStreaming?: Record<string, string>;
   interfaces?: GeneratedInterfaceRecord[];
+  sessionId?: string | null;
   onContinueAsking?: (text: string) => void | boolean | Promise<void | boolean>;
   /** Authoritative record resolver for free views (issue #153 wires it from task state). */
   resolveFreeViewData?: FreeViewDataResolver;
@@ -199,17 +203,37 @@ export function MessageStream({
           {hasQueryRecord(review) && <QueryRecordCard review={review} />}
         </Fragment>
       ))}
-      {interfaces.map((record) => (
-        <GeneratedInterface
-          key={record.interfaceId}
-          record={record}
-          onContinueAsking={onContinueAsking}
-          resolveFreeViewData={resolveFreeViewData}
-        />
-      ))}
+      <SurfaceInterface
+        surface="review_detail"
+        interfaces={interfaces}
+        sessionId={sessionId}
+        onContinueAsking={onContinueAsking}
+        resolveFreeViewData={resolveFreeViewData}
+      />
+      <SurfaceInterface
+        surface="validation_detail"
+        interfaces={interfaces}
+        sessionId={sessionId}
+        onContinueAsking={onContinueAsking}
+        resolveFreeViewData={resolveFreeViewData}
+      />
+      {interfaces
+        .filter((record) => descriptorSurface(record.descriptor) === "message")
+        .map((record) => (
+          <GeneratedInterface
+            key={record.interfaceId}
+            record={record}
+            onContinueAsking={onContinueAsking}
+            resolveFreeViewData={resolveFreeViewData}
+          />
+        ))}
       <ActivityTimeline
         activities={activities}
         teammateStreaming={teammateStreaming}
+        interfaces={interfaces}
+        sessionId={sessionId}
+        onContinueAsking={onContinueAsking}
+        resolveFreeViewData={resolveFreeViewData}
       />
       {pendingInterrupt && (
         <p className="operation-state" role="status">等待您确认后继续。</p>

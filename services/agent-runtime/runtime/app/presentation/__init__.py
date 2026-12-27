@@ -25,6 +25,7 @@ from runtime.app.presentation.rules import (
     AuthoritativeDataRule,
     DeterministicPresentationRules,
     FreeViewInlineDataRule,
+    SurfaceBindingRule,
 )
 from runtime.app.presentation.tool import GenerateInterfaceTool
 
@@ -51,4 +52,5 @@ __all__ = [
     "PresentationRule",
     "PresentationViolation",
     "ScriptedPresentationClassifier",
+    "SurfaceBindingRule",
 ]

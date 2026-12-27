@@ -716,6 +716,195 @@ async function runFreeViewScript(sessionId, runId, mode) {
   await runSimpleReplyScript(sessionId, runId, text);
 }
 
+
+function pushArchiveRecord(sessionId, record) {
+  const records = rawArchiveRecords.get(sessionId) || [];
+  records.push(record);
+  rawArchiveRecords.set(sessionId, records);
+  rawArchiveStatuses.set(sessionId, {
+    record_count: records.length, archive: "complete", prompt_trimmed: false, raw_missing: false,
+    last_sequence: record.sequence, anomaly_count: 0, pending_count: 0, limited_count: 0,
+    object_incomplete: false, historical_limited: false,
+  });
+}
+
+function contextSurfaceDescriptor(surface, refKind, sessionId, expression) {
+  const html =
+    '<div id="out">等待</div><script>' +
+    'var d=window.__SEXTANS_DATA__;var r=d.records[0].data;' +
+    'document.getElementById("out").textContent=' + expression + ';' +
+    '</script>';
+  return {
+    schema_version: "sextans.interface.v1",
+    kind: "openui_lang",
+    library: "@openuidev/intelligent-ui-library",
+    library_version: "0.0.7",
+    surface,
+    program:
+      'root = Col([view])\n' +
+      'view = HtmlView(' + JSON.stringify(html) + ', ' +
+      JSON.stringify(`${refKind}:${sessionId}`) + ', 160, "明细视图")',
+  };
+}
+
+function emitContextSurface(sessionId, surface, refKind, expression) {
+  const descriptor = contextSurfaceDescriptor(surface, refKind, sessionId, expression);
+  const toolCallId = `call-ctx-${surface}`;
+  const presentation = {
+    decision: "allow",
+    reason: "界面描述符合受控组件与确定性要求",
+    rule: "presentation_rules",
+    code: null,
+  };
+  const base = {
+    tenant_id: "t1", tool_call_id: toolCallId, tool_name: "generate_interface",
+    mcp_server: "runtime", input: { descriptor },
+  };
+  const output = { ok: true, interface_id: toolCallId, schema_version: "1", descriptor, presentation };
+  emit(sessionId, "review.decided", { ...base, decision: "allow", reason: presentation.reason,
+    rule: presentation.rule, review_mode: "auto", presentation });
+  emit(sessionId, "tool_call.started", { ...base, review_result: "allow" });
+  emit(sessionId, "tool_call.completed", { ...base, status: "success", output,
+    error: null, duration_ms: 5, review_result: "allow" });
+  const records = rawArchiveRecords.get(sessionId) || [];
+  pushArchiveRecord(sessionId, rawRecord(`raw-${toolCallId}`, sessionId, records.length + 1,
+    "tool.result", {
+      tool_call_id: toolCallId, tool_name: "generate_interface", status: "success", output,
+    }));
+  emit(sessionId, "interface.generated", { tenant_id: "t1", interface_id: toolCallId,
+    tool_call_id: toolCallId, descriptor, ...presentation });
+}
+
+function seedContextProjections(sessionId) {
+  const created = now();
+  const note = {
+    schema_version: "1", revision_id: "rev-context-3", tenant_id: "t1", session_id: sessionId,
+    version: 3,
+    content: {
+      goal: "上下文目标：核对含硫添加剂",
+      hotspots: ["固定热点：配方相容性"],
+      hypotheses: ["上下文假设"],
+      unresolved_questions: ["上下文未决"],
+      retrieval_manual: "上下文检索手册",
+      source_refs: ["raw-ctx-1"],
+    },
+    content_sha256: "h".repeat(64), previous_sha256: null, author_id: "u1",
+    created_at: created, provenance: "agent_summary",
+  };
+  hotNotes.set(sessionId, { schema_version: "1", ok: true, session_id: sessionId, version: 3, note });
+  emit(sessionId, "memory.hot_note.updated", { version: 3, note, provenance: "agent_summary" });
+  const index = {
+    schema_version: "1", index_id: "idx-ctx", tenant_id: "t1", session_id: sessionId,
+    version: 2, idempotency_key: "ctx-secret-key", reason: "上下文记忆原因",
+    summary: "上下文记忆摘要", tags: ["validation"],
+    record_refs: [{ record_id: "raw-ctx-1", kind: "domain.validation.completed", sequence: 1,
+      sha256: "a".repeat(64), role: "member" }],
+    content_sha256: "c".repeat(64), user_id: "u1", actor_id: "main",
+    actor_kind: "main_assistant", actor_role: "member", created_at: created,
+    provenance: "agent_summary",
+  };
+  memoryIndexes.set(sessionId, [index]);
+  emit(sessionId, "memory.index.created", { version: 2, index, provenance: "agent_summary" });
+  const teamTask = {
+    id: "ctx-task-1", research_task_id: sessionId, parent_task_id: null,
+    title: "上下文任务：核对证据", detail: "上下文任务详情", creator_actor_id: "main",
+    assignee_actor_id: "teammate:tm1", status: "completed", dependencies: [],
+    result: "上下文任务结果", blocked_reason: null, error: null, record_refs: [], version: 1,
+    created_at: created, updated_at: created,
+  };
+  const teamMessage = {
+    id: "ctx-msg-1", research_task_id: sessionId, task_id: teamTask.id,
+    sender_actor_id: "teammate:tm1", recipient_actor_id: "main", content: "上下文定向消息",
+    causal_id: null, correlation_id: teamTask.id, record_refs: [], created_at: created,
+  };
+  teamBoards.set(sessionId, { tasks: [teamTask], messages: [teamMessage] });
+  emit(sessionId, "team.board.updated", { task: teamTask, task_id: teamTask.id,
+    tool_call_id: "call-ctx-task", tool_name: "create_team_task", sequence: 1 });
+  emit(sessionId, "team.board.updated", { message: teamMessage, message_id: teamMessage.id,
+    tool_call_id: "call-ctx-message", tool_name: "receive_team_message", sequence: 2 });
+  const validation = {
+    status: "failed",
+    scope: { domain: "配方与工艺参数", covered: ["ratio.sum"], limitations: [] },
+    violations: [{ code: "hard_constraint_failed", kind: "violation", message: "锂盐超量", details: {} }],
+    indeterminate: [], warnings: [], findings: [],
+  };
+  const artifact = {
+    id: "art-ctx", tenant_id: "t1", session_id: sessionId,
+    artifact_type: "molecule_candidates", title: "上下文候选", summary: "上下文产物摘要",
+    payload: { candidates: [{ molecule_id: "M-001", name: "候选 A", smiles: "CCO", rank: 1,
+      properties: {}, rationale: "成膜" }] },
+    object_key: "objects/art-ctx", status: "pending_review", created_at: created,
+    updated_at: null, refs: [], revision: 1, supersedes_artifact_id: null,
+    validation_state: "failed", validation_report: validation,
+  };
+  artifacts.set(sessionId, [...(artifacts.get(sessionId) || []).filter((item) => item.id !== artifact.id), artifact]);
+  emit(sessionId, "artifact.created", { schema_version: "1.0", tenant_id: "t1",
+    artifact_id: artifact.id, artifact_type: artifact.artifact_type, title: artifact.title,
+    summary: artifact.summary, payload: artifact.payload, refs: [], revision: 1,
+    supersedes_artifact_id: null, tool_call_id: "call-ctx-artifact" });
+  const base = {
+    tenant_id: "t1", tool_call_id: "call-ctx-validate",
+    tool_name: "validate_and_publish_formulation", mcp_server: "formulation",
+    input: { formula: "上下文配方" },
+  };
+  emit(sessionId, "review.decided", { ...base, decision: "allow",
+    reason: "常规查询，符合当前任务范围", rule: "classifier", review_mode: "auto" });
+  emit(sessionId, "tool_call.started", { ...base, review_result: "allow" });
+  emit(sessionId, "tool_call.completed", { ...base, status: "success",
+    output: { ok: true, formula: "上下文配方", validation }, error: null, duration_ms: 8,
+    review_result: "allow" });
+  const records = rawArchiveRecords.get(sessionId) || [];
+  pushArchiveRecord(sessionId, rawRecord("raw-ctx-1", sessionId, records.length + 1,
+    "domain.validation.completed", { status: "failed", validation }));
+  const reviewSeq = (rawArchiveRecords.get(sessionId) || []).length + 1;
+  pushArchiveRecord(sessionId, rawRecord("raw-ctx-review", sessionId, reviewSeq,
+    "review.decided", {
+      tool_call_id: base.tool_call_id, tool_name: base.tool_name, mcp_server: base.mcp_server,
+      input: base.input, decision: "allow", reason: "常规查询，符合当前任务范围",
+      rule: "classifier", review_mode: "auto",
+    }));
+  const toolSeq = (rawArchiveRecords.get(sessionId) || []).length + 1;
+  pushArchiveRecord(sessionId, rawRecord("raw-ctx-tool", sessionId, toolSeq, "tool.result", {
+    tool_call_id: base.tool_call_id, tool_name: base.tool_name, status: "success",
+    output: { ok: true, formula: "上下文配方", validation }, duration_ms: 8,
+  }));
+}
+
+async function runContextSurfaceScript(sessionId, runId, mode) {
+  emit(sessionId, "session.status", { tenant_id: "t1", run_id: runId, status: "running" });
+  seedContextProjections(sessionId);
+  if (mode === "all") {
+    emitContextSurface(sessionId, "hot_note", "hot_note",
+      '"注入热点:" + r.content.goal + ":" + r.version');
+    emitContextSurface(sessionId, "memory_index", "memory_index",
+      '"注入记忆:" + r.indexes[0].summary + ":" + r.indexes[0].version');
+    emitContextSurface(sessionId, "activity_timeline", "activity_timeline",
+      '"注入活动:" + r.entries.some(function(e){return e.title==="团队任务更新"}) + ":" + r.entries.some(function(e){return e.title==="团队定向消息"})');
+    emitContextSurface(sessionId, "team_board", "team_board",
+      '"注入看板:" + r.tasks[0].title + ":" + r.tasks[0].status + ":" + r.messages.length');
+    emitContextSurface(sessionId, "review_detail", "review_record",
+      '"注入审核:" + r.reviews[0].tool_call_id + ":" + r.reviews[0].decision');
+    emitContextSurface(sessionId, "validation_detail", "validation_report",
+      '"注入核验:" + r.query_records[0].validation.status + ":" + r.artifacts.length');
+  } else if (mode === "degraded") {
+    const descriptor = contextSurfaceDescriptor("hot_note", "hot_note", sessionId,
+      '"不应出现"');
+    descriptor.program = 'root = Col([widget])\nwidget = UnknownWidget("非法明细")';
+    emit(sessionId, "interface.generated", { tenant_id: "t1",
+      interface_id: "call-ctx-degraded", tool_call_id: "call-ctx-degraded", descriptor,
+      decision: "allow", reason: "界面描述符合受控组件与确定性要求",
+      rule: "presentation_rules", code: null });
+  } else if (mode === "mismatch") {
+    const descriptor = contextSurfaceDescriptor("hot_note", "team_board", sessionId,
+      '"不应出现"');
+    emit(sessionId, "interface.generated", { tenant_id: "t1",
+      interface_id: "call-ctx-mismatch", tool_call_id: "call-ctx-mismatch", descriptor,
+      decision: "allow", reason: "界面描述符合受控组件与确定性要求",
+      rule: "presentation_rules", code: null });
+  }
+  await runSimpleReplyScript(sessionId, runId, "已生成上下文与协作明细界面。");
+}
+
 async function runSimpleReplyScript(sessionId, runId, text) {
   emit(sessionId, "session.status", { tenant_id: "t1", run_id: runId, status: "running" });
   await delay(40);
@@ -1351,6 +1540,12 @@ const server = http.createServer(async (req, res) => {
         text.includes("篡改") ? "tampered" : null;
       if (validationMode) {
         void runValidationScript(sessionId, runId, validationMode);
+      } else if (text.includes("上下文展示")) {
+        void runContextSurfaceScript(sessionId, runId, "all");
+      } else if (text.includes("上下文降级")) {
+        void runContextSurfaceScript(sessionId, runId, "degraded");
+      } else if (text.includes("上下文错配")) {
+        void runContextSurfaceScript(sessionId, runId, "mismatch");
       } else if (text.includes("降级界面")) {
         void runInterfaceScript(sessionId, runId, "degraded");
       } else if (text.includes("生成界面")) {
