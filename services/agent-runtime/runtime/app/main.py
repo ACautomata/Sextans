@@ -55,6 +55,7 @@ from runtime.app.handoff.draft import (
     HandoffDraftRunner,
     HandoffDraftUnavailable,
 )
+from runtime.app.interface_library import InterfaceLibrary
 from runtime.app.llm import LangChainChatModel, ScriptedToolModel
 from runtime.app.mcp import McpServerConfig, McpToolClient, McpToolRegistry
 from runtime.app.metrics import RuntimeMetrics
@@ -66,17 +67,14 @@ from runtime.app.operation_events import (
 from runtime.app.operations.repository import OperationStore
 from runtime.app.postgres_operations import PostgresOperationStore
 from runtime.app.presentation import (
-    AuthoritativeDataRule,
-    FreeViewDataReferenceExtractor,
     GenerateInterfaceTool,
-    InterfaceLibrary,
     PresentationClassifier,
-    PresentationGate,
 )
 from runtime.app.presentation.classifier import (
     LlmPresentationClassifier,
     ScriptedPresentationClassifier,
 )
+from runtime.app.presentation_runtime import PresentationGateFactory
 from runtime.app.review.classifier import LlmReviewClassifier, ScriptedReviewClassifier
 from runtime.app.review.policy import ReviewPolicy
 from runtime.app.review.rules import DeterministicReviewRules
@@ -578,14 +576,13 @@ class RuntimeApplication:
                 max_tokens=self._settings.context_max_tokens,
                 tool_output_max_chars=self._settings.tool_output_max_chars,
             )
-            interface_library = InterfaceLibrary.default()
-            presentation = PresentationGate(
-                spec=interface_library,
+            interface_spec = InterfaceLibrary.default()
+            gate_factory = PresentationGateFactory(interface_spec)
+            presentation = gate_factory.build(
                 classifier=self._build_presentation_classifier(),
-                classifier_timeout_seconds=self._settings.presentation_classifier_timeout_seconds,
-                data_rule=AuthoritativeDataRule(
-                    FreeViewDataReferenceExtractor(interface_library),
-                    PostgresAuthoritativeRecordQuery(archive_pool),
+                timeout_seconds=(self._settings.presentation_classifier_timeout_seconds),
+                data_rule=gate_factory.authoritative_data_rule(
+                    PostgresAuthoritativeRecordQuery(archive_pool)
                 ),
             )
             execution = ExecutionStack(
@@ -600,6 +597,7 @@ class RuntimeApplication:
                 archive=archive,
                 context_budget=context_budget,
                 presentation=presentation,
+                interface_prompt=interface_spec.system_prompt,
             )
             graph = ReActGraph(llm, checkpointer=checkpointer, execution=execution).compile()
         except Exception:

@@ -12,6 +12,7 @@ import {
 } from "../domain";
 import { ArtifactCardShell } from "./ArtifactCardShell";
 
+import { useDetailReplacement } from "./DetailReplacement";
 export interface EvidenceItem {
   title: string;
   source: string | string[];
@@ -138,6 +139,52 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/** Deterministic query validation status stays native even when details are generated. */
+export function QueryValidationStatus({ output }: { output: unknown }) {
+  const { validationReplaced } = useDetailReplacement();
+  const validation = isRecord(output) ? output.validation : undefined;
+  const outcome = queryOutcomeLabel(output);
+  const validationDetails = validationView(validation);
+  const scopeText = validationScopeText(validation);
+  if (!outcome && !validationDetails && !scopeText) return null;
+  return (
+    <>
+      {outcome && <div className="query-validation-outcome">{outcome}</div>}
+      {validationDetails?.uncovered && (
+        <div className="query-uncovered" role="status">
+          规则未覆盖，不能视为通过
+        </div>
+      )}
+      {validationDetails && validationDetails.covered.length > 0 && (
+        <div className="query-scope-note">核验结果仅适用于当前已编码规则范围</div>
+      )}
+      {!validationReplaced && validationDetails && (
+        validationDetails.violations.length > 0 ||
+        validationDetails.warnings.length > 0 ||
+        validationDetails.indeterminate.length > 0
+      ) && (
+        <ul className="query-validation-issues">
+          {validationDetails.violations.map((message, index) => (
+            <li className="issue-violation" key={`violation-${index}`}>未通过：{message}</li>
+          ))}
+          {validationDetails.warnings.map((message, index) => (
+            <li className="issue-warning" key={`warning-${index}`}>提示：{message}</li>
+          ))}
+          {validationDetails.indeterminate.map((message, index) => (
+            <li className="issue-indeterminate" key={`indeterminate-${index}`}>无法判定：{message}</li>
+          ))}
+        </ul>
+      )}
+      {!validationReplaced && scopeText && (
+        <details className="query-validation-scope">
+          <summary>核验范围与依据</summary>
+          <pre>{scopeText}</pre>
+        </details>
+      )}
+    </>
+  );
+}
+
 export function QueryRecord({
   service,
   query,
@@ -153,13 +200,11 @@ export function QueryRecord({
   recordId,
 }: QueryRecordProps) {
   const [open, setOpen] = useState(defaultOpen);
+  const { reviewReplaced } = useDetailReplacement();
   const hasBody =
     !generated &&
+    !reviewReplaced &&
     (params !== undefined || output !== undefined || (evidence && evidence.length > 0) || table);
-  const validation = isRecord(output) ? output.validation : undefined;
-  const outcome = queryOutcomeLabel(output);
-  const validationDetails = validationView(validation);
-  const scopeText = validationScopeText(validation);
   return (
     <article
       className="msg msg-query"
@@ -182,39 +227,8 @@ export function QueryRecord({
           <span className={`query-status ${status}`}>{QUERY_STATUS_LABELS[status]}</span>
           {duration && <span className="query-duration">{duration}</span>}
         </button>
-        {outcome && <div className="query-validation-outcome">{outcome}</div>}
-        {validationDetails?.uncovered && (
-          <div className="query-uncovered" role="status">
-            规则未覆盖，不能视为通过
-          </div>
-        )}
-        {validationDetails && validationDetails.covered.length > 0 && (
-          <div className="query-scope-note">核验结果仅适用于当前已编码规则范围</div>
-        )}
-        {validationDetails && (
-          validationDetails.violations.length > 0 ||
-          validationDetails.warnings.length > 0 ||
-          validationDetails.indeterminate.length > 0
-        ) && (
-          <ul className="query-validation-issues">
-            {validationDetails.violations.map((message, index) => (
-              <li className="issue-violation" key={`violation-${index}`}>未通过：{message}</li>
-            ))}
-            {validationDetails.warnings.map((message, index) => (
-              <li className="issue-warning" key={`warning-${index}`}>提示：{message}</li>
-            ))}
-            {validationDetails.indeterminate.map((message, index) => (
-              <li className="issue-indeterminate" key={`indeterminate-${index}`}>无法判定：{message}</li>
-            ))}
-          </ul>
-        )}
-        {scopeText && (
-          <details className="query-validation-scope">
-            <summary>核验范围与依据</summary>
-            <pre>{scopeText}</pre>
-          </details>
-        )}
-        {summary && <p className="query-summary">{summary}</p>}
+        <QueryValidationStatus output={output} />
+        {!reviewReplaced && summary && <p className="query-summary">{summary}</p>}
         {generated && <div className="query-generated">{generated}</div>}
         {open && hasBody && (
           <div className="query-body">

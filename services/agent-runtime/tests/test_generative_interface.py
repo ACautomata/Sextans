@@ -15,15 +15,16 @@ from runtime.app.context import ContextBudget
 from runtime.app.events import RedisEventWriter
 from runtime.app.gate.idempotency import InMemoryIdempotencyStore
 from runtime.app.graph import ReActGraph
+from runtime.app.interface_library import InterfaceLibrary
 from runtime.app.llm import ScriptedToolModel
 from runtime.app.presentation import (
     GenerateInterfaceTool,
-    InterfaceLibrary,
     PresentationContext,
     PresentationGate,
     PresentationOutcome,
 )
 from runtime.app.presentation.model import TermMatcher
+from runtime.app.presentation_runtime import PresentationGateFactory
 from runtime.app.review.policy import ReviewPolicy
 from runtime.app.review.rules import DeterministicReviewRules
 from runtime.app.runner import RunOrchestrator
@@ -102,6 +103,11 @@ class RecordingClassifier:
 
 
 class PresentationGraphHarness:
+    def context(self, session_id: str = "session-1") -> PresentationContext:
+        return PresentationContext(
+            tenant_id="tenant-1", user_id="user-1", session_id=session_id
+        )
+
     def make_request(
         self,
         *,
@@ -152,7 +158,7 @@ class PresentationGraphHarness:
         policy = ReviewPolicy(rules)
         events = FakeEventWriter()
         archive = InMemoryArchiveRecorder()
-        resolved_gate = gate or PresentationGate(classifier=classifier)
+        resolved_gate = gate or PresentationGateFactory.default().build(classifier=classifier)
         graph = ReActGraph(
             model,
             tools={INTERFACE_TOOL_NAME: GenerateInterfaceTool()},
@@ -273,7 +279,7 @@ class TestDeterministicPresentationRules:
                 "NON_DETERMINISTIC_FUNCTION",
             ),
             (
-                'root = Col([Button("打开", @OpenUrl("https://example.com"))])',
+                'root = Col([Button("运行", @Run("save"))])',
                 "interface_actions",
                 "ACTION_NOT_ALLOWED",
             ),
@@ -422,15 +428,17 @@ class TestDeterministicPresentationRules:
 
 
 class TestFreeViewPolicy:
-    def test_free_view_with_data_ref_and_pinned_urls_passes_deterministic_rules(self) -> None:
-        gate = PresentationGate()
+    async def test_free_view_with_data_ref_and_pinned_urls_passes_deterministic_rules(self) -> None:
+        gate = PresentationGateFactory.default().build()
         program = (
             "root = Col([view])\n"
             'view = HtmlView("<script src=\\"'
             + PINNED_THREE_URL
             + '\\"></script>", "query_record:q1", 240, "分子视图")'
         )
-        descriptor, outcome = gate.evaluate({"descriptor": interface_descriptor(program)})
+        descriptor, outcome = await gate.evaluate(
+            {"descriptor": interface_descriptor(program)}, PresentationGraphHarness().context()
+        )
         assert outcome is None
         assert descriptor is not None
         assert "HtmlView" in gate.spec.components
@@ -439,14 +447,16 @@ class TestFreeViewPolicy:
         assert "connect-src 'none'" in gate.spec.free_view_csp
         assert gate.spec.free_view_policy_name == "sextans-free-view"
 
-    def test_free_view_accepts_data_ref_array_and_w3c_namespaces(self) -> None:
-        gate = PresentationGate()
+    async def test_free_view_accepts_data_ref_array_and_w3c_namespaces(self) -> None:
+        gate = PresentationGateFactory.default().build()
         program = (
             "root = Col([view])\n"
             'view = HtmlView("<svg xmlns=\\"http://www.w3.org/2000/svg\\"></svg>", '
             '["query_record:q1", "artifact:a1"])'
         )
-        descriptor, outcome = gate.evaluate({"descriptor": interface_descriptor(program)})
+        descriptor, outcome = await gate.evaluate(
+            {"descriptor": interface_descriptor(program)}, PresentationGraphHarness().context()
+        )
         assert outcome is None
         assert descriptor is not None
 
@@ -744,9 +754,9 @@ class TestInterfaceScopeAndWiring:
         assert "surface" not in descriptor_schema["required"]
 
     def test_main_assistant_prompt_includes_interface_generation_instructions(self) -> None:
-        prompt = AgentPromptBuilder(SkillRegistry.default()).build(
-            {"stage": None, "active_skills": []}
-        )
+        prompt = AgentPromptBuilder(
+            SkillRegistry.default(), InterfaceLibrary.default().system_prompt
+        ).build({"stage": None, "active_skills": []})
         assert "generate_interface" in prompt
         assert "界面描述" in prompt
         assert "Table(" in prompt
@@ -754,13 +764,17 @@ class TestInterfaceScopeAndWiring:
         assert "产物" in prompt
         assert "3D 分子视图" in prompt
         assert "include_conformer" in prompt
+        assert "不要等待用户明确要求" in prompt
+        assert "主动调用" in prompt
         assert "hot_note" in prompt
         assert "memory_index" in prompt
         assert "activity_timeline" in prompt
         assert "review_record" in prompt
         assert "validation_report" in prompt
         assert "surface" in prompt
-        teammate_prompt = AgentPromptBuilder(SkillRegistry.default()).build(
+        teammate_prompt = AgentPromptBuilder(
+            SkillRegistry.default(), InterfaceLibrary.default().system_prompt
+        ).build(
             {
                 "stage": None,
                 "active_skills": [],
@@ -771,9 +785,9 @@ class TestInterfaceScopeAndWiring:
         assert "generate_interface" not in teammate_prompt
 
     def test_main_assistant_prompt_routes_query_record_display_to_free_view_data_ref(self) -> None:
-        prompt = AgentPromptBuilder(SkillRegistry.default()).build(
-            {"stage": None, "active_skills": []}
-        )
+        prompt = AgentPromptBuilder(
+            SkillRegistry.default(), InterfaceLibrary.default().system_prompt
+        ).build({"stage": None, "active_skills": []})
         assert "query_record:" in prompt
         assert "dataRef" in prompt
         assert "结果表" in prompt
@@ -811,10 +825,13 @@ class TestInterfaceScopeAndWiring:
         assert "Avg" in library.builtin_functions
         assert "Count" in library.builtin_functions
         assert "ToAssistant" in library.allowed_actions
-        assert "OpenUrl" in library.denied_actions
+        assert "OpenUrl" in library.allowed_actions
+        assert "Run" in library.denied_actions
         assert "界面描述" in library.system_prompt
         assert "3D 分子视图" in library.system_prompt
         assert "include_conformer" in library.system_prompt
+        assert "不要等待用户明确要求" in library.system_prompt
+        assert "主动生成" in library.system_prompt
         assert "conformer" in library.system_prompt
         assert "window.__SEXTANS_DATA__" in library.system_prompt
         assert "https://cdn.jsdelivr.net/npm/3dmol@2.4.2/build/3Dmol-min.js" in (
@@ -823,6 +840,15 @@ class TestInterfaceScopeAndWiring:
         assert "不得在 html 或脚本中写入任何坐标" in library.system_prompt
         assert "不得在页面内由结构文本" in library.system_prompt
         assert "暂无可用的权威构象数据" in library.system_prompt
+
+    async def test_open_url_action_is_accepted_and_left_ignored_by_the_host(self) -> None:
+        gate = PresentationGateFactory.default().build()
+        program = 'root = Col([Button("打开文档", @OpenUrl("https://example.com"))])'
+        descriptor, outcome = await gate.evaluate(
+            {"descriptor": interface_descriptor(program)}, PresentationGraphHarness().context()
+        )
+        assert outcome is None
+        assert descriptor is not None
 
     async def test_detail_surface_interface_is_allowed_when_bound_to_current_task_record(
         self,
@@ -934,10 +960,12 @@ EXPECTED_BUILTIN_FUNCTIONS = (
 
 class TestTerminologyLocalizationAndVersionPinning:
     @pytest.mark.parametrize("term", EXPECTED_BANNED_TERMS)
-    def test_each_banned_term_is_rejected_in_visible_literals(self, term: str) -> None:
-        gate = PresentationGate()
+    async def test_each_banned_term_is_rejected_in_visible_literals(self, term: str) -> None:
+        gate = PresentationGateFactory.default().build()
         program = f'root = Col([Text("前缀 {term} 后缀")])'
-        descriptor, outcome = gate.evaluate({"descriptor": interface_descriptor(program)})
+        descriptor, outcome = await gate.evaluate(
+            {"descriptor": interface_descriptor(program)}, PresentationGraphHarness().context()
+        )
         assert descriptor is not None
         assert outcome is not None
         assert outcome.decision is PresentationDecision.DENY

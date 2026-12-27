@@ -1,5 +1,8 @@
 import type { ActivityEntry, ActivityKind } from "../stream";
-import { SurfaceInterface } from "../generative-ui/SurfaceInterface";
+import {
+  SurfaceInterface,
+  surfaceInterfaceRenderable,
+} from "../generative-ui/SurfaceInterface";
 import type { FreeViewDataResolver } from "../generative-ui/free-view/data";
 import type { GeneratedInterfaceRecord } from "../generative-ui/types";
 
@@ -62,6 +65,12 @@ export function ActivityTimeline({
 }) {
   const streaming = Object.entries(teammateStreaming);
   if (activities.length === 0 && streaming.length === 0) return null;
+  const replaced = surfaceInterfaceRenderable("activity_timeline", interfaces, sessionId);
+  // A validated timeline interface replaces the native activity list, while
+  // native failure alerts stay visible as audit-critical error states.
+  const nativeActivities = replaced
+    ? activities.filter((entry) => entry.kind === "failure")
+    : activities;
   return (
     <section className="activity-timeline" aria-label="统一事件流">
       <h3 className="section-label">团队与过程动态</h3>
@@ -72,7 +81,7 @@ export function ActivityTimeline({
         onContinueAsking={onContinueAsking}
         resolveFreeViewData={resolveFreeViewData}
       />
-      {activities.map((entry) => (
+      {nativeActivities.map((entry) => (
         <ActivityCard key={entry.id} entry={entry} />
       ))}
       {streaming.map(([actorId, text]) => (

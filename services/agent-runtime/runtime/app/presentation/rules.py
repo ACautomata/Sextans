@@ -9,14 +9,13 @@ from sextans.contracts import (
     PresentationDecision,
 )
 
-from runtime.app.presentation.data_refs import FreeViewDataReferenceExtractor
 from runtime.app.presentation.inline_data import FreeViewInlineDataDetector
 from runtime.app.presentation.library import InterfaceSpec
 from runtime.app.presentation.model import (
     AuthoritativeRecordQuery,
     DataReferenceExtractor,
-    PresentationContext,
     PresentationRule,
+    PresentationRuleContext,
     PresentationViolation,
     TermMatcher,
 )
@@ -31,11 +30,12 @@ ROOT_ASSIGNMENT = re.compile(r"(?m)^\s*root\s*=")
 class InterfaceEnvelopeRule:
     """Descriptor envelope must carry the supported schema, kind, library and version."""
 
-    def check(
+    async def check(
         self,
         descriptor: InterfaceDescriptor,
-        spec: InterfaceSpec,
+        context: PresentationRuleContext,
     ) -> PresentationViolation | None:
+        spec = context.spec
         if (
             descriptor.schema_version != spec.interface_schema_version
             or descriptor.kind != spec.interface_kind
@@ -53,10 +53,10 @@ class InterfaceEnvelopeRule:
 class ReadOnlyStatementRule:
     """Generated interfaces are read-only: Query/Mutation statements are rejected."""
 
-    def check(
+    async def check(
         self,
         descriptor: InterfaceDescriptor,
-        spec: InterfaceSpec,
+        context: PresentationRuleContext,
     ) -> PresentationViolation | None:
         if FORBIDDEN_STATEMENT.search(ProgramText(descriptor.program).code):
             return PresentationViolation(
@@ -70,11 +70,12 @@ class ReadOnlyStatementRule:
 class NonDeterministicFunctionRule:
     """Controlled components reject random and clock functions for deterministic replay."""
 
-    def check(
+    async def check(
         self,
         descriptor: InterfaceDescriptor,
-        spec: InterfaceSpec,
+        context: PresentationRuleContext,
     ) -> PresentationViolation | None:
+        spec = context.spec
         if not spec.non_deterministic_functions:
             return None
         names = "|".join(sorted(spec.non_deterministic_functions))
@@ -91,11 +92,12 @@ class NonDeterministicFunctionRule:
 class SymbolWhitelistRule:
     """Every @function/@action and every component call must be in the build-time whitelist."""
 
-    def check(
+    async def check(
         self,
         descriptor: InterfaceDescriptor,
-        spec: InterfaceSpec,
+        context: PresentationRuleContext,
     ) -> PresentationViolation | None:
+        spec = context.spec
         program = ProgramText(descriptor.program)
         for match in AT_SYMBOL.finditer(program.code):
             name = match.group(1)
@@ -135,11 +137,12 @@ class FreeViewRule:
     def __init__(self) -> None:
         self._calls = ProgramCalls()
 
-    def check(
+    async def check(
         self,
         descriptor: InterfaceDescriptor,
-        spec: InterfaceSpec,
+        context: PresentationRuleContext,
     ) -> PresentationViolation | None:
+        spec = context.spec
         for arguments in self._calls.calls(descriptor.program, spec.free_view_component):
             if not self._has_data_ref(arguments):
                 return PresentationViolation(
@@ -232,11 +235,12 @@ class FreeViewInlineDataRule:
         self._calls = ProgramCalls()
         self._detector = FreeViewInlineDataDetector()
 
-    def check(
+    async def check(
         self,
         descriptor: InterfaceDescriptor,
-        spec: InterfaceSpec,
+        context: PresentationRuleContext,
     ) -> PresentationViolation | None:
+        spec = context.spec
         for arguments in self._calls.calls(descriptor.program, spec.free_view_component):
             if not arguments:
                 continue
@@ -256,11 +260,12 @@ class FreeViewInlineDataRule:
 class BannedTermRule:
     """Visible interface text must not expose internal or banned terminology."""
 
-    def check(
+    async def check(
         self,
         descriptor: InterfaceDescriptor,
-        spec: InterfaceSpec,
+        context: PresentationRuleContext,
     ) -> PresentationViolation | None:
+        spec = context.spec
         literals = ProgramText(descriptor.program).literals
         for term in spec.banned_terms:
             if any(TermMatcher(term).matches(literal) for literal in literals):
@@ -275,10 +280,10 @@ class BannedTermRule:
 class RootComponentRule:
     """A program must define the root component that the renderer mounts."""
 
-    def check(
+    async def check(
         self,
         descriptor: InterfaceDescriptor,
-        spec: InterfaceSpec,
+        context: PresentationRuleContext,
     ) -> PresentationViolation | None:
         if ROOT_ASSIGNMENT.search(ProgramText(descriptor.program).code) is None:
             return PresentationViolation(
@@ -292,11 +297,12 @@ class RootComponentRule:
 class ProgramDowngradeRule:
     """A long but valid program is downgraded to keep rendering reliable."""
 
-    def check(
+    async def check(
         self,
         descriptor: InterfaceDescriptor,
-        spec: InterfaceSpec,
+        context: PresentationRuleContext,
     ) -> PresentationViolation | None:
+        spec = context.spec
         if spec.program_downgrade_chars < len(descriptor.program) <= spec.program_max_chars:
             return PresentationViolation(
                 rule="interface_size",
@@ -319,8 +325,9 @@ class AuthoritativeDataRule:
         self._records = records
 
     async def check(
-        self, descriptor: InterfaceDescriptor, context: PresentationContext
+        self, descriptor: InterfaceDescriptor, context: PresentationRuleContext
     ) -> PresentationViolation | None:
+        caller = context.presentation
         for reference in self._extractor.extract(descriptor):
             if not reference.is_valid:
                 return PresentationViolation(
@@ -334,7 +341,7 @@ class AuthoritativeDataRule:
                     code="AUTHORITATIVE_DATA_UNAVAILABLE",
                     message="暂无法核实界面引用的数据是否属于当前研发任务",
                 )
-            if not await self._records.exists(reference, context):
+            if not await self._records.exists(reference, caller):
                 return PresentationViolation(
                     rule="authoritative_data",
                     code="AUTHORITATIVE_DATA_NOT_FOUND",
@@ -356,12 +363,13 @@ SURFACE_REFERENCE_KINDS: dict[str, str] = {
 class SurfaceBindingRule:
     """A detail-interface surface must reference its authoritative task record."""
 
-    def __init__(self, extractor: DataReferenceExtractor | None = None) -> None:
-        self._extractor = extractor or FreeViewDataReferenceExtractor()
+    def __init__(self, extractor: DataReferenceExtractor) -> None:
+        self._extractor = extractor
 
     async def check(
-        self, descriptor: InterfaceDescriptor, context: PresentationContext
+        self, descriptor: InterfaceDescriptor, context: PresentationRuleContext
     ) -> PresentationViolation | None:
+        caller = context.presentation
         raw_surface = descriptor.surface
         surface = raw_surface.value if hasattr(raw_surface, "value") else str(raw_surface)
         kind = SURFACE_REFERENCE_KINDS.get(surface)
@@ -371,7 +379,7 @@ class SurfaceBindingRule:
             if (
                 reference.is_valid
                 and reference.kind == kind
-                and reference.record_id == context.session_id
+                and reference.record_id == caller.session_id
             ):
                 return None
         return PresentationViolation(
@@ -384,33 +392,19 @@ class SurfaceBindingRule:
 class DeterministicPresentationRules:
     """Runs the deterministic presentation rules in order and returns the first violation."""
 
-    def __init__(
-        self, spec: InterfaceSpec, rules: Sequence[PresentationRule] | None = None
-    ) -> None:
+    def __init__(self, spec: InterfaceSpec, rules: Sequence[PresentationRule]) -> None:
         self._spec = spec
-        self._rules = (
-            tuple(rules)
-            if rules is not None
-            else (
-                InterfaceEnvelopeRule(),
-                ReadOnlyStatementRule(),
-                NonDeterministicFunctionRule(),
-                SymbolWhitelistRule(),
-                FreeViewRule(),
-                FreeViewInlineDataRule(),
-                BannedTermRule(),
-                RootComponentRule(),
-                ProgramDowngradeRule(),
-            )
-        )
+        self._rules = tuple(rules)
 
     @property
     def spec(self) -> InterfaceSpec:
         return self._spec
 
-    def first_violation(self, descriptor: InterfaceDescriptor) -> PresentationViolation | None:
+    async def first_violation(
+        self, descriptor: InterfaceDescriptor, context: PresentationRuleContext
+    ) -> PresentationViolation | None:
         for rule in self._rules:
-            violation = rule.check(descriptor, self._spec)
+            violation = await rule.check(descriptor, context)
             if violation is not None:
                 return violation
         return None

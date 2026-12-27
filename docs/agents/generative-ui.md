@@ -23,17 +23,20 @@ Devtools：`apps/web/src/generative-ui/devtools-guard.ts` 在导入 `@openuidev/
 
 ## 适配层文件
 
-- `apps/web/src/generative-ui/library.tsx`：加固后的组件库——移除非确定性函数 `Random/Pick/Shuffle/Now/Today`；以 adapter 覆盖注册 `HtmlView` 自由视图（不剪裁官方库）；替换全部组件/分组/函数/notes 的中文描述与函数说明；通过同 props 包装覆盖可见英文默认文案（`Select`/`Input`/`TextArea`/`Flashcard`/`Timer`/`YouTube`）并接入 `Code`/`Carousel` 的本地化渲染器。
+- `apps/web/src/generative-ui/library.tsx`：加固后的组件库——移除非确定性函数 `Random/Pick/Shuffle/Now/Today`；以 adapter 覆盖注册 `HtmlView` 自由视图（不剪裁官方库）；替换全部组件/分组/函数/notes 的中文描述与函数说明；通过同 props 包装覆盖可见英文默认文案（`Select`/`Input`/`TextArea`/`Flashcard`/`Timer`/`YouTube`）；接入 `Code`/`Carousel` 与 `Input`/`DatePicker`/`Timer`/`Popover` 的本地化渲染器，并覆盖 `FormatDate`/`Format` 的中文输出。
 - `apps/web/src/generative-ui/localization.ts`：官方库 52 个组件、6 个组件分组及 notes、54 个确定性函数、14 个内置函数的中文描述/规则文案；适配层在缺失任何条目时直接抛错，避免上游升级后静默回退英文。
 - `apps/web/src/generative-ui/localized-components.tsx`：官方 `Code` 与 `Carousel` 的本地化覆盖渲染器（中文默认语言/复制按钮与状态、中文上一项/下一项与区域标签），保留官方组件 schema 与 props 契约。
+- `apps/web/src/generative-ui/localized-controls.tsx`：官方 `Input` / `DatePicker`（含日历）/ `Timer` / `Popover` 的 adapter 覆盖渲染器，使用 `@openuidev/react-lang` 公开 hooks 与原生控件实现中文占位、中文数字校验「请输入数字」、中文日历（月份/星期/年月选择/上个月/下个月）、中文日期格式与范围约束错误、中文规则错误、中文倒计时按钮（开始/暂停/继续/重置）以及未命名触发器的「查看详情」无障碍标签；保留上游组件 schema 与 props 契约。
+- `apps/web/src/generative-ui/localized-functions.ts`：`FormatDate` 与 `Format` 的 adapter 函数实现覆盖（`zh-CN` 日期/时间/数字/紧凑格式输出，如 `2026年10月9日`、`120万`），只替换函数实现，不修改上游包与 schema。
+- `apps/web/src/generative-ui/program-source.ts`：程序源码与解析树的共享扫描工具（`splitProgram`、`walkElementNodes`、`freeViewLiteralDataRefs`，自由视图组件名统一取自 `FREE_VIEW_COMPONENT`），供 `validate.ts`、`query-record.ts`、`artifact-binding.ts` 复用，避免重复 tokenizer/遍历并保留非法程序的字面量 `dataRef` 降级绑定。
 - `apps/web/src/generative-ui/build-guard.ts` / `verify-build.node.ts`：生产构建的纯扫描规则与 Node 校验脚本（devtools 引导泄漏、入口文件与最大 chunk 报告）。
 - `apps/web/src/generative-ui/free-view/policy.ts`：adapter 独立维护的自由视图策略——固定库 URL 白名单与 SRI、严格 CSP、URL 预检、数据转义注入、Trusted Types 策略与受保护水槽/高度测量脚本的生成。
 - `apps/web/src/generative-ui/free-view/HtmlView.tsx`：官方 `HtmlView` 的 adapter 覆盖组件（`sandbox="allow-scripts"`、`srcDoc`、`referrerPolicy="no-referrer"`、高度 80–2400 px、中文占位与默认标题、必需 `dataRef`）。
 - `apps/web/src/generative-ui/free-view/data.ts` / `context.ts`：`dataRef` 格式（`kind:record-id`）、权威记录解析器 `createFreeViewDataResolver`（仅当前租户/当前研发任务，失败即整体不可用，凭据字段剥离）与宿主桥（数据解析、继续提问）。
 - `apps/web/src/generative-ui/free-view/inline-data.ts`：内联任务数据检测器（与运行时 `presentation/inline_data.py` 同规则镜像）。
-- `apps/web/src/generative-ui/free-view/action.ts`：动作白名单——仅 `continue_conversation`（`@ToAssistant`）被接受，其他动作忽略。
-- `apps/web/src/generative-ui/prompt.ts`：中文系统提示词（静态只读，绑定与 Query/Mutation 关闭，含自由视图路由、固定库 URL、继续提问规则）。
-- `apps/web/src/generative-ui/validate.ts`：渲染前的严格校验与降级判定（含 `HtmlView` 的 `dataRef` 格式（`missing_data_ref` / `invalid_data_ref`）、外部 URL（`free_view_url`）与内联任务数据（`inline_data`）预检）。
+- `apps/web/src/generative-ui/free-view/action.ts`：动作转发白名单——仅 `continue_conversation`（`@ToAssistant`）被接受并转为原生继续提问确认；其他动作（含 `open_url`）不导航、不弹窗、不转发。
+- `apps/web/src/generative-ui/prompt.ts`：中文系统提示词（静态只读，绑定与 Query/Mutation 关闭，含数据关键展示自由视图路由及优先级说明、固定库 URL、继续提问规则、`@OpenUrl` 校验接受但宿主忽略说明、主动 3D 分子视图指引与中文日期/数字格式说明）。
+- `apps/web/src/generative-ui/validate.ts`：渲染前的严格校验与降级判定（含 `HtmlView` 的 `dataRef` 格式（`missing_data_ref` / `invalid_data_ref`）、外部 URL（`free_view_url`）与内联任务数据（`inline_data`）预检；`@OpenUrl` 被接受，`@Run` 仍为 `action_forbidden`）。
 - `apps/web/src/generative-ui/GeneratedInterface.tsx`：`ThemeProvider` + `Renderer` 渲染与纯文本降级（错误边界兜底）、自由视图宿主上下文、继续提问原生确认输入。
 - `apps/web/src/generative-ui/archive.ts`：从原始运行记录的 `tool.result` 派生界面（含 `surface`，旧记录缺省 `message`），用于刷新恢复。
 - `apps/web/src/generative-ui/surface.ts` / `SurfaceInterface.tsx`：上下文与协作明细区域（`hot_note`、`memory_index`、`activity_timeline`、`team_board`、`review_detail`、`validation_detail`）与权威 `dataRef` 的绑定判定、生成界面渲染及固定展示降级。
@@ -50,14 +53,14 @@ Devtools：`apps/web/src/generative-ui/devtools-guard.ts` 在导入 `@openuidev/
 - `services/agent-runtime/runtime/app/presentation/generated/openui-library.json`：运行时确定性校验使用的白名单（组件、函数、内建函数、允许/拒绝动作、非确定性函数、禁用词、长度上限与降级软上限 `program_downgrade_chars`、自由视图策略：组件名、CSP、固定库 URL、命名空间豁免、`data_ref_kinds` / 长度与数量上限）。
 - `services/agent-runtime/runtime/app/presentation/generated/system-prompt.zh.txt`：运行时注入主助手系统提示词的同一份中文提示词。
 
-当前提示词版本为 `sextans-openui-prompt-2026-12-28.v6`（`apps/web/src/generative-ui/prompt.ts` 的 `PROMPT_VERSION`）。`make openui-check` 与 `apps/web/src/generative-ui/generated-artifacts.test.ts` 校验提交产物与适配层一致（含 spec 摘要和提示词摘要）；运行时 `InterfaceLibrary` 还会校验白名单与合同的库名/版本/信封版本及提示词摘要。`make openui-build-check` 额外构建生产包并验证 devtools 已被排除。
+当前提示词版本为 `sextans-openui-prompt-2026-12-28.v7`（`apps/web/src/generative-ui/prompt.ts` 的 `PROMPT_VERSION`）。`make openui-check` 与 `apps/web/src/generative-ui/generated-artifacts.test.ts` 校验提交产物与适配层一致（含 spec 摘要和提示词摘要）；运行时 `InterfaceLibrary` 还会校验白名单与合同的库名/版本/信封版本及提示词摘要。`make openui-build-check` 额外构建生产包并验证 devtools 已被排除。
 
 ## 升级 OpenUI 的流程
 
 1. 用 `--save-exact` 修改 `apps/web/package.json`；至少同步以下四处版本：`@openuidev/react-lang`、`@openuidev/intelligent-ui-library`、`@openuidev/lang-core`、`zod` 的精确版本 → `apps/web/src/generative-ui/library.tsx` 的 `LIBRARY_VERSION`/`REACT_LANG_VERSION`/`LANG_CORE_VERSION` → `packages/contracts/src/sextans/contracts/generative_ui.py` 的 `INTERFACE_LIBRARY_VERSION`。任何一处漏改都会被 `version-pinning.test.ts` 与后端版本测试拦截。
 2. 运行 `OPENUI_TELEMETRY_DISABLED=1 DO_NOT_TRACK=1 pnpm install` 更新 `pnpm-lock.yaml`；确认锁文件 importer specifier 为不带 `^`/`~` 的精确版本，且 `pnpm.onlyBuiltDependencies` 仍为空。
-3. 核对上游变更：新增/移除的组件、函数、组件分组、notes、默认文案与可见英文文案。更新 `localization.ts`（适配层在描述/分组/notes/函数缺失时会抛错）与 `library.tsx` 的 `REMOVED_COMPONENTS`、`BUILTIN_FUNCTIONS`、`ALLOWED_ACTIONS`/`DENIED_ACTIONS`、`DEFAULT_PROP_OVERRIDES`；如有新的可见英文文案，在 `localized-components.tsx` 或默认 props 覆盖并扩展 `localization.test.tsx`，确实无法安全覆盖的更新「术语与本地化」下的已知未覆盖清单与原因。
-4. `prompt.ts` 的 `localizeUpstreamPrompt` 对上游英文段落的替换带存在性断言（缺少 `## Syntax Rules`、`## Component Signatures`、`## Built-in Functions`、`## Action — Button Behavior`、`## Hoisting & Streaming`、`## Important Rules`、`## Final Verification` 或任一内置函数行会直接抛错）；按上游变化同步中文规则、内置函数描述与 `PROMPT_VERSION`（当前 `sextans-openui-prompt-2026-12-28.v6`）。固定库 URL 与 SRI 只在 `free-view/policy.ts` 维护，不跟随上游白名单变化；检查上游 `HtmlView` 的沙箱/高度语义，必要时同步 `free-view/` 覆盖组件。
+3. 核对上游变更：新增/移除的组件、函数、组件分组、notes、默认文案与可见英文文案。更新 `localization.ts`（适配层在描述/分组/notes/函数缺失时会抛错）与 `library.tsx` 的 `REMOVED_COMPONENTS`、`BUILTIN_FUNCTIONS`、`ALLOWED_ACTIONS`/`DENIED_ACTIONS`、`DEFAULT_PROP_OVERRIDES`；如有新的可见英文文案，在 `localized-components.tsx`、`localized-controls.tsx`、`localized-functions.ts` 或默认 props 覆盖并扩展 `localization.test.tsx`，确实无法安全覆盖的更新「术语与本地化」下的已知未覆盖清单与原因。
+4. `prompt.ts` 的 `localizeUpstreamPrompt` 对上游英文段落的替换带存在性断言（缺少 `## Syntax Rules`、`## Component Signatures`、`## Built-in Functions`、`## Action — Button Behavior`、`## Hoisting & Streaming`、`## Important Rules`、`## Final Verification` 或任一内置函数行会直接抛错）；按上游变化同步中文规则、内置函数描述与 `PROMPT_VERSION`（当前 `sextans-openui-prompt-2026-12-28.v7`）。固定库 URL 与 SRI 只在 `free-view/policy.ts` 维护，不跟随上游白名单变化；检查上游 `HtmlView` 的沙箱/高度语义，必要时同步 `free-view/` 覆盖组件。
 5. 运行 `make openui` 重新生成 spec、白名单与提示词；若信封/合同变更再运行 `make schemas` 更新快照。
 6. 依次运行 `make openui-check`、`pnpm --filter @sextans/web test`（含 spec/提示词漂移、术语、本地化、版本绑定、严格解析回归）、`uv run pytest`（运行时加载与提示词/禁用词/版本校验）、`make check`、`make openui-build-check` / `make openui-build-verify`（产物构建 + devtools 扫描 + chunk 大小）与 `make e2e`。PR 中记录版本变化、`prompt_version`、主要 chunk 大小与任何新增未覆盖文案/残余风险。
 7. 若仓库内有可靠性样本（`evals/` 或 issue #147 结果），重跑一次确认合法率不回退。
@@ -66,8 +69,9 @@ Devtools：`apps/web/src/generative-ui/devtools-guard.ts` 在导入 `@openuidev/
 
 `generate_interface` 工具调用与其它工具一样进入 `ReviewCoordinator.auto_review`，由 `PresentationGate` 给出 `allow` / `downgrade` / `deny`：
 
-- **确定性规则先执行**（`presentation/rules.py`）：信封版本与参数 schema（`GenerateInterfaceInput`）、`Query`/`Mutation` 拒绝、受控组件非确定性函数拒绝、构建期白名单内的组件/函数/动作、禁用词、根组件、程序长度上限（超过 12000 字符拒绝；超过 8000 字符且未超上限降级为文字说明），以及权威数据引用检查（含自由视图内联任务数据拒绝）。确定性规则给出 `deny` 或 `downgrade` 时不再调用分类器。`recheck` 在确定性规则之后、权威数据规则之前执行 `SurfaceBindingRule`（`rule=interface_surface, code=SURFACE_DATA_REFERENCE_MISMATCH`）：非 `message` 的 `surface` 必须有 `HtmlView` 引用与 surface 对应 kind 且 record-id 等于当前任务 id 的 `dataRef`（`hot_note→hot_note`、`memory_index→memory_index`、`activity_timeline→activity_timeline`、`team_board→team_board`、`review_detail→review_record`、`validation_detail→validation_report`），否则确定性拒绝。
-- **权威数据引用端口**：`PresentationGate(data_rule=AuthoritativeDataRule(extractor, records))` 是可注入接缝。`FreeViewDataReferenceExtractor` 从程序里 `HtmlView(..., dataRef)` 的字面量/字符串数组字面量提取 `DataReference(kind, record_id)`，非字面量、缺失、空、超过 8 项或格式错误产生无效引用标记；`AuthoritativeRecordQuery.exists(reference, context)` 按当前租户/当前会话（`PresentationContext.tenant_id` 与 `session_id`）查控制面权威记录。`main.py` 的 lifespan 注入 `AuthoritativeDataRule(FreeViewDataReferenceExtractor(interface_library), PostgresAuthoritativeRecordQuery(archive_pool))`。缺失、格式错误、未找到或越权都在分类器之前确定性拒绝，业务文案不泄露内部细节（归档记录里保留 `presentation.code` 审计码）。
+- **确定性规则先执行**（`presentation/rules.py`）：信封版本与参数 schema（`GenerateInterfaceInput`）、`Query`/`Mutation` 拒绝、受控组件非确定性函数拒绝、构建期白名单内的组件/函数/动作（`@OpenUrl` 在白名单内被接受，`@Run` 被拒绝）、禁用词、根组件、程序长度上限（超过 12000 字符拒绝；超过 8000 字符且未超上限降级为文字说明），以及权威数据引用检查（含自由视图内联任务数据拒绝）。确定性规则给出 `deny` 或 `downgrade` 时不再调用分类器。`recheck` 在确定性规则之后、权威数据规则之前执行 `SurfaceBindingRule`（`rule=interface_surface, code=SURFACE_DATA_REFERENCE_MISMATCH`）：非 `message` 的 `surface` 必须有 `HtmlView` 引用与 surface 对应 kind 且 record-id 等于当前任务 id 的 `dataRef`（`hot_note→hot_note`、`memory_index→memory_index`、`activity_timeline→activity_timeline`、`team_board→team_board`、`review_detail→review_record`、`validation_detail→validation_report`），否则确定性拒绝。所有规则统一实现异步 `PresentationRule.check(descriptor, PresentationRuleContext)` 协议，由 `PresentationRuleSet` 组合。
+- **接口依赖与组合根**：`PresentationGate` 只依赖 `InterfaceSpec`、`PresentationRuleSet`、`PresentationReasonPolicy` 与可选的 `PresentationClassifier` 协议，不读盘、不构造具体规则；`ReviewCoordinator` / `ExecutionStack` / `ReActGraph` 依赖 `PresentationReviewer` 协议。具体实现 `InterfaceLibrary`（文件加载/JSON 解析）与 `PresentationGateFactory` 位于外层 `interface_library.py` / `presentation_runtime.py`，由 `main.py` 组合根注入；`InterfacePresentationReview` 承担 `generate_interface` 的呈现门特判与统一 `PresentationContext`（含 `actor_id`）。
+- **权威数据引用端口**：`PresentationGateFactory.build(data_rule=..., classifier=...)` 是可注入接缝。`FreeViewDataReferenceExtractor` 从程序里 `HtmlView(..., dataRef)` 的字面量/字符串数组字面量提取 `DataReference(kind, record_id)`，非字面量、缺失、空、超过 8 项或格式错误产生无效引用标记；`AuthoritativeRecordQuery.exists(reference, context)` 按当前租户/当前会话（`PresentationContext.tenant_id` 与 `session_id`）查控制面权威记录。`main.py` 的 lifespan 通过工厂注入 `AuthoritativeDataRule(FreeViewDataReferenceExtractor(interface_library), PostgresAuthoritativeRecordQuery(archive_pool))`。缺失、格式错误、未找到或越权都在分类器之前确定性拒绝，业务文案不泄露内部细节（归档记录里保留 `presentation.code` 审计码）。
 - **可插拔分类器**：`PresentationClassifier` 协议只要求 `async classify(descriptor, context) -> PresentationOutcome`。`LlmPresentationClassifier` 使用 `ModelPurpose.PRESENTATION_REVIEW`（`PRESENTATION_REVIEW_*` 配置，与主助手/自动审核分别可配），中文提示词、只输出 JSON `{decision, reason}`。`ScriptedPresentationClassifier` 用于脚本模式与测试。超时（`PRESENTATION_CLASSIFIER_TIMEOUT_SECONDS`，默认 15 秒）、调用异常、输出不可解析或非法决策都降级为 `downgrade`（`CLASSIFIER_TIMEOUT` / `CLASSIFIER_UNAVAILABLE` / `CLASSIFIER_UNPARSEABLE`），不渲染界面。`PRESENTATION_CLASSIFIER_ENABLED=false` 时只走确定性规则。
 - **业务文案与审计分离**：`PresentationOutcome.reason` 是面向业务人员的文案；`rule`、`code`、`source`（`rules` / `classifier` / `classifier_unavailable`）、`classifier`（模型名）是内部审计字段。`PresentationReasonGuard` 会把含禁用词或内部标识（如 `classifier`、`分类器`、`openui`、`presentation_classifier`）的理由替换为该决策的默认业务文案；前端 `GeneratedInterface.tsx` 的 `businessReason` 再做一次防御。界面只渲染 `reason`，`rule`/`code` 不得出现在可见文案中。
 - **拒绝**：`review.decided` 事件与原始运行记录给出 `deny` 与理由；不执行工具、不产生 `interface.generated`；主助手的工具消息（`ToolMessageBuilder.denied`）返回结构化原因（`decision: deny`、`reason`、`error.details.rule/review_code`、`presentation`），模型可据此改写或说明。
@@ -77,7 +81,7 @@ Devtools：`apps/web/src/generative-ui/devtools-guard.ts` 在导入 `@openuidev/
 ## 提示词与校验分工
 
 - 后端（`services/agent-runtime/runtime/app/presentation/`）做确定性关键词/白名单校验与呈现决策（先确定性规则，再可插拔分类器），并写入审核事件与原始运行记录；它不解析 OpenUI Lang。
-- 前端 `validate.ts` 运行 OpenUI 严格解析：根组件、组件/函数存在性、必填与类型、孤儿语句、`Query`/`Mutation`、非确定性函数、动作白名单与禁用词；失败或 `downgrade` 决策都降级为纯文本，不展示空白或报错页。
+- 前端 `validate.ts` 运行 OpenUI 严格解析：根组件、组件/函数存在性、必填与类型、孤儿语句、`Query`/`Mutation`、非确定性函数、动作白名单与禁用词；`@OpenUrl` 属于允许的语法步骤但不被宿主执行、导航或转发，`@Run` 等未允许动作判为 `action_forbidden`；失败或 `downgrade` 决策都降级为纯文本，不展示空白或报错页。
 - 新的审查规则应加在 `presentation/rules.py` 与 `validate.ts` 两处并各配测试；新的呈现决策分类器只依赖 `PresentationClassifier` 协议。
 
 ## 术语与本地化
@@ -111,23 +115,23 @@ Devtools：`apps/web/src/generative-ui/devtools-guard.ts` 在导入 `@openuidev/
 | --- | --- |
 | `HtmlView`（自由视图） | 中文占位「正在准备自由视图…」、默认标题「自由视图」、不可用/缺数据提示 |
 | `Select` | 默认占位 `请选择…` |
-| `Input` / `TextArea` | 默认占位 `请输入` |
+| `Input` / `TextArea` | 默认占位 `请输入`；`Input` 数值不可读校验 `请输入数字`，字段规则错误（必填、邮箱、网址、数字、min/max、长度、pattern）译为中文 |
 | `Flashcard` | 默认提示 `点击翻转` |
-| `Timer` | 默认 label 与 `aria-label` 为 `计时器` |
+| `DatePicker` / `Calendar` | 默认占位 `选择日期`、日期显示 `2026年10月9日`、月份 `一月`…`十二月`、星期 `一`…`日`、年月选择标签 `选择月份`/`选择年份`、翻月按钮 `上个月`/`下个月`、范围约束错误 `请选择 … 或更晚/更早的日期` 与 `“…”不是有效日期` |
+| `Timer` | 默认 label 与 `aria-label` 为 `计时器`；按钮文案 `开始` / `暂停` / `继续` / `重置` |
+| `Popover` | 未命名触发器的 `aria-label` 为 `查看详情` |
+| `FormatDate` / `Format` | `zh-CN` 日期/时间输出（`2026年10月9日`、`10月9日`、`2026年10月9日 星期五`、`周五`、`09:30` 等）与数字输出（千分位、`120万`、中文货币格式） |
 | `YouTube` | 默认 iframe title `视频` |
 | `Code` | 默认语言 `代码`；复制按钮文案与 `aria-label`：`复制` / `复制代码`、`已复制` / `已复制`、`复制失败` / `复制失败` |
 | `Carousel` | 上一项/下一项按钮 `aria-label` 为 `上一项` / `下一项`，轨道区域标签 `可横向滚动内容` |
 
 ### 已知未覆盖的官方英文文案及原因
 
-以下文案来自官方包的内部实现，导出的 props/公共组件无法注入替换；不剪裁、不修改官方源码，故如实列出：
+以下文案来自官方包的内部实现或函数语义，导出的 props/公共组件无法在不 fork 的前提下完全注入替换；不剪裁、不修改官方源码，故如实列出：
 
-- **`Timer` 内部按钮 `Start` / `Pause` / `Resume` / `Reset`**：上游 Timer 组件本身未导出，且 `TimerBinding` 依赖 intelligent-ui-library 内部未导出的 `controls` hooks（字段命名、状态绑定、隐藏恢复）；在 adapter 重写倒计时状态机会改变确定性/表单语义，因此只覆盖了 label/`aria-label`，内部按钮保持上游英文。
-- **`DatePicker` / `Calendar`**：`react-components` 的日期选择内部文案（`Select a date`、`Select a month`、`Invalid Month`、月份/星期英文与 `react-day-picker` 默认 locale）及校验错误（`Choose <date> or later`、`<x> is not a date`，使用 `toLocaleDateString("en-US")`）位于内部实现，未通过 public props 暴露 locale/文案注入点。
-- **`Input` 数值校验错误 `Enter a number`**：由上游内部字段校验生成，组件 props 只接收 `rules`，不能替换错误文案；`Form` 的表单校验消息同理（lang-core `validate` 支持 customValidators，但 intelligent-ui-library 的 Form 绑定未暴露注入点）。
-- **`Popover` 未命名触发器的 `aria-label="Show details"`**：内部默认无障碍标签，仅在触发器未提供可访问名称时出现；模型应提供触发器文案/标签。
+- **其他输入控件（`Select` / `TextArea` / `Checkbox` / `RadioGroup` / `Slider` / `SegmentedControl` / `Form` 等）的表单 rules 错误消息**：这些控件仍由上游私有 `controls` hooks 渲染校验错误，消息来自 `lang-core` 的英文校验器，未通过公共 props 暴露注入点；adapter 已重写 `Input` 与 `DatePicker` 并汉化其规则错误。提示词只建议在临时状态表单中使用简单输入规则；若后续需要完全覆盖，可在 adapter 继续重写对应控件并复用 `localized-controls.tsx` 的公开 hooks 实现。
 - **内部字段回退名**（`Select`/`Input`/`Text`/`Choice`/`Date`/`Form`）：仅作为表单字段 key 使用；正常渲染有中文 label 或默认 placeholder 时不作为可见文案出现。
-- **格式化函数的 `en-US` 输出**：`@FormatDate`（如 `Oct 9, 2026` / `Friday, October 9, 2026`）、`@Plural`（英文复数词尾）、`@Duration`（`1h 20m`）及 `@Format` 的货币/紧凑格式保持上游输出；提示词已中文标注 `FormatDate` 输出为英文格式、中文可见文案不要使用，`@Format` 数字千分位/小数位与中文习惯一致。这是函数语义的一部分，不在组件文案层替换。
+- **剩余函数的语言相关输出**：`@Plural` 的英文复数词尾（`guest/guests`）与 `@Duration` 的单位缩写（`1h 20m` / `4m 05s`）保持上游输出；`@FormatDate` 与 `@Format` 已由 `localized-functions.ts` 覆盖为中文格式。提示词已说明日期/数字可用中文格式输出，并避免依赖英文复数/时长文案。
 
 新增上游英文文案时优先用 adapter 覆盖并补 `localization.test.tsx`；确实只能依赖内部实现时更新本清单与原因。
 
@@ -166,24 +170,29 @@ adapter 施加比上游更严格的 CSP（`free-view/policy.ts`，`buildFreeView
 
 生成界面只读展示。程序中含 `Query(...)` / `Mutation(...)` 会被前后端拒绝（`statement_forbidden` / `INTERFACE_STATEMENT_FORBIDDEN`）；`Renderer` 不传 `toolProvider`，不执行任何前端工具，不注册浏览器端工具提供者；非确定性函数仍被拒绝。
 
-唯一被转发的动作是「继续提问」（`@ToAssistant` → OpenUI `continue_conversation` 动作；`free-view/action.ts` 只接受该类型，`@OpenUrl` 等被校验拒绝，其他运行时动作事件被忽略）。流程：
+唯一被转发的动作是「继续提问」（`@ToAssistant` → OpenUI `continue_conversation` 动作；`free-view/action.ts` 只接受该类型）。`@OpenUrl` 按规范「其他动作忽略」处理：前后端白名单接受该动作（不判非法），但宿主渲染层从不执行、导航、弹窗、打开链接或转发它，也不会产生副作用或原生确认框；`@Run` 等写操作仍被前后端校验拒绝，其他运行时动作事件被忽略。流程：
 
 1. 受控组件：用户点击带 `@ToAssistant("提议文本")` 的按钮，`Renderer.onAction` 的回调只把文本交给 `GeneratedInterface`，不直接发送。
 2. 自由视图：模型只能在用户点击事件处理中调用 `window.__SEXTANS_CONTINUE_ASKING__(文本)`；注入脚本要求 `event.isTrusted` 手势（2 秒窗口）且 `navigator.userActivation` 不为 false，才向宿主 `postMessage({ type: "sextans-free-view-continue-asking", text, token })`。加载、重放、定时器或渲染表达式自动调用因无用户手势被忽略。宿主监听只接受 `event.source === 该 iframe 的 contentWindow` 且 `token` 等于该次挂载随机生成并只存在于注入脚本闭包中的值、文本非空且 ≤ 2000 字符的消息；伪造的直接 `postMessage` 因无 token 被忽略。
 3. 宿主把提议文本显示为界面下方的原生可编辑确认框（`<textarea aria-label="继续提问内容">` + 「发送」/「取消」按钮，`data-continue-asking="prompt"`），不自动发送。用户编辑并点击「发送」后，经 `Workspace` 的 `sendText`（与 `Composer` 共用发送路径、幂等键、错误提示）作为新用户消息发给主助手；只读会话或 `sendContinueAsking` 拒绝时发送按钮禁用。
 4. 自由视图内的输入控件只修改 iframe 本地临时状态，不产生任何写入；确认、编辑、拒绝、导出、取消、交接等写操作仍由原生组件经既有 REST 完成。
 
+## 3D 分子视图的主动呈现（User Story 5）
+
+主助手提示（`skills/prompt.py` 的生成界面段）、分子筛查技能（`molecule_screening/SKILL.md` 第 3 步）、`ToolCatalog` 的 `generate_interface` / `compute_properties` 描述以及生成的中文系统提示词（`prompt.ts` 的 `FREE_VIEW_3D_RULES`）都明确要求：当用户讨论分子结构、候选分子含结构信息（如 SMILES），或查询已返回/可获取权威构象时，主助手应主动判断并在适合时调用 `generate_interface` 生成 3D 分子自由视图，不要等待用户明确要求；若当前查询记录尚无权威构象，先调用 `compute_properties` 并设置 `include_conformer=true`，再以 `dataRef: query_record:<tool_call_id>` 引用该查询记录读取 `conformer` 坐标。坐标仍只能来自注入的权威构象，不得内联、补写或由结构文本推导；无构象或 `conformer_error` 时界面说明原因。测试见 `test_generative_interface.py` 对主助手提示词/提示词产物/工具描述的断言与 `generated-interface.e2e.ts` 的 3D 示例回归。
+
 ## 上下文与协作明细 surface（#159）
 
 `InterfaceDescriptor` 新增可选字段 `surface`（`InterfaceSurface` 合同枚举，缺省 `message`，旧归档缺省按 `message` 处理；`packages/contracts` 的 `InterfaceDescriptor` 与 `packages/api-client` 同步，`make schemas` 维护快照）：
 
 - 可选值：`message`（消息流，默认）、`hot_note`（热点笔记）、`memory_index`（语义记忆索引）、`activity_timeline`（活动时间线）、`team_board`（团队看板）、`review_detail`（审核明细）、`validation_detail`（核验明细）。
+- **保留 `surface` 字段的理由与规范边界**：规范基线的界面描述信封列出的字段是种类/库版本/版本号/程序文本；#159 为上下文与协作明细迁移新增可选 `surface` 字段（缺省 `message`，旧归档兼容），属于对既有信封的向后兼容扩展。已评估是否能仅从 `dataRef` kind 推导区域：不能——同一个 `dataRef` kind（例如 `hot_note:<session_id>`）既可能用于消息流中的说明/摘要界面，也可能用于热点笔记区域的明细界面；隔离测试要求 `surface: "message"` 且引用 `hot_note:s1` 的界面留在消息流、`surface: "hot_note"` 的界面只进入热点笔记区域，且同一任务可有多个区域的明细界面互不串扰。因此保留该字段作为路由与隔离契约，不承载业务数据内容。
 - **区域绑定**：非 `message` surface 的界面必须通过 `HtmlView` 的 `dataRef` 引用当前任务对应 kind 的权威记录（`hot_note→hot_note:<session_id>`、`memory_index→memory_index:<session_id>`、`activity_timeline→activity_timeline:<session_id>`、`team_board→team_board:<session_id>`、`review_detail→review_record:<session_id>`、`validation_detail→validation_report:<session_id>`）。后端 `SurfaceBindingRule` 在呈现决策阶段确定性拒绝不匹配的界面；前端 `surfaceBindingMatched` 在渲染前再次校验，绑定不匹配时降级为固定展示。
-- **原生边界**：生成界面只展示明细内容，不能替代或改写原生状态——热点笔记版本/作者/修订元数据与原始事实链接、记忆索引的原始事实链接、审核结论（放行/需您确认/拒绝，`ReviewBar`）、查询与领域核验结论（`QueryRecordCard` / `ArtifactValidationReport`）、团队任务状态徽标与调整表单、活动时间线卡片（含失败 `role="alert"` 与原始依据详情）、原始档案诊断、人工确认卡片与交接对话框，以及工作台外壳/顶栏/任务树/输入框/订阅状态始终由宿主原生组件渲染。`MessageStream` 只渲染 `surface === "message"` 的界面到消息流；明细 surface 不会出现在消息流，各区域互不串扰。
-- **接入位置**：`ContextPanel` 在「热点笔记」「语义记忆索引」区域用 `SurfaceInterface` 渲染可用的明细界面（渲染时替换该区域的固定详情正文，保留元数据与原始事实链接；否则保留固定详情并附降级提示），并把 surface props 传给 `TeamPanel`；`TeamPanel` 在「协作者团队」内渲染 `team_board` 明细并始终保留原生队友/任务看板/调整表单；`ActivityTimeline` 在「统一事件流」顶部渲染 `activity_timeline` 明细并始终保留原生时间线卡片；`MessageStream` 在审核区域后渲染 `review_detail` 与 `validation_detail` 明细，原生审核条、查询核验卡与产物核验报告始终保留。
-- **降级**：无界面记录（旧会话）、`decision === "deny"`（不渲染界面，固定展示照常）、`downgrade`（固定展示 + `businessReason` 文案）、前端严格校验失败（未知组件/参数错误/内联数据/非法引用等，固定展示 + 通用降级文案）、或 `dataRef` 绑定不匹配（固定展示 + 通用降级文案）都不空白、不报错、不产生 `role="alert"`，且没有 iframe。降级文案位于 `[data-generated-surface="<surface>"][data-surface-state="fallback"]`；生成界面位于 `[data-generated-surface="<surface>"][data-surface-state="openui"]`。
+- **原生边界**：生成界面只展示明细内容，不能替代或改写原生审计状态——热点笔记版本/作者/修订元数据与原始事实链接、记忆索引的原始事实链接、审核结论（放行/需您确认/拒绝，`ReviewBar`）、查询与领域核验的确定性结论（`QueryValidationStatus` 的通过/带警告通过/未通过/无法判定/未覆盖/范围提示与 `ArtifactValidationReport` 的 `领域核验` 状态、规则未覆盖与覆盖范围声明）、团队任务状态徽标/协作者状态/取消与调整表单、活动时间线中的失败 `role="alert"`、原始档案诊断、人工确认卡片与交接对话框，以及工作台外壳/顶栏/任务树/输入框/订阅状态始终由宿主原生组件渲染。`MessageStream` 只渲染 `surface === "message"` 的界面到消息流；明细 surface 不会出现在消息流，各区域互不串扰。
+- **接入位置与真正替换**：`ContextPanel` 在「热点笔记」「语义记忆索引」区域用 `SurfaceInterface` 渲染可用的明细界面（替换该区域的固定详情正文，保留元数据与原始事实链接；否则保留固定详情并附降级提示），并把 surface props 传给 `TeamPanel`；`TeamPanel` 在 `team_board` 可用时用生成界面替换原生任务详情/结果与定向消息，同时保留任务标题、状态徽标、依赖/负责人结构信息、队友状态/取消/原始事实链接与调整表单；`ActivityTimeline` 在 `activity_timeline` 可用时用生成界面替换非失败的原生时间线卡片与原始依据详情，同时保留失败活动卡片（`role="alert"`）与协作者流式回复；`MessageStream` 通过 `DetailReplacementContext` 让 `review_detail` 与 `validation_detail` 可用时真正替换原生明细正文——`review_detail` 隐藏原生 `QueryRecordCard` 的查询摘要与启发式正文，但保留每条 `ReviewBar` 与 `QueryValidationStatus` 确定性核验状态（已绑定的查询记录生成界面仍优先原位展示）；`validation_detail` 隐藏 `QueryRecord` 的违规/警告/范围明细与 `ArtifactValidationReport` 的问题列表/范围文本/原始报告详情，同时保留全部原生确定性核验状态结论。生成界面每个 surface 只渲染一次，不以追加块的形式与原生明细并存。
+- **降级**：无界面记录（旧会话）、`decision === "deny"`（不渲染界面，固定展示照常）、`downgrade`（固定展示 + `businessReason` 文案）、前端严格校验失败（未知组件/参数错误/内联数据/非法引用等，固定展示 + 通用降级文案）、或 `dataRef` 绑定不匹配（固定展示 + 通用降级文案）都不空白、不报错、不产生 `role="alert"`，且没有 iframe；此时所有被替换的原生明细（活动卡片、任务/消息详情、查询记录详情、核验问题列表与产物核验详情）恢复显示。降级文案位于 `[data-generated-surface="<surface>"][data-surface-state="fallback"]`；生成界面位于 `[data-generated-surface="<surface>"][data-surface-state="openui"]`。
 - **关联与恢复**：`surface` 随 `interface.generated` 事件和归档的 `tool.result.output.descriptor` 保存；刷新或重放时 `interfacesFromArchive` 恢复带 `surface` 的界面记录，权威数据经既有 REST 投影（热点笔记、记忆索引、团队看板、产物、原始档案）与 SSE 事件重建，原生产物核验状态等审计状态继续由原生组件展示。
-- **测试**：`WorkspaceContextSurfaces.test.tsx` 覆盖六个区域渲染、权威数据注入与凭据剥离、原生元数据/状态/失败警报保留、降级/非法程序/错误 kind/跨任务绑定、旧会话、区域隔离与归档恢复；`SurfaceInterface` 的判定逻辑在 `surface.test.ts`，`validate`/`archive`/`stream-interfaces` 覆盖 `surface` 校验与旧记录默认；`services/agent-runtime/tests/test_authoritative_data.py` 覆盖新 kind 的 Postgres 查询/跨任务/跨租户与 `SurfaceBindingRule`，`test_generative_interface.py` 覆盖工具 schema `surface` 枚举与明细 surface 的呈现决策；`apps/web/e2e/context-surfaces.e2e.ts` 在浏览器中验证六个区域、降级/错配与刷新恢复。
+- **测试**：`WorkspaceContextSurfaces.test.tsx` 覆盖六个区域渲染、权威数据注入与凭据剥离、真正的替换（原生明细隐藏而生成明细显示）、原生元数据/确定性状态/失败警报/调整表单保留、降级时原生明细恢复、非法程序/错误 kind/跨任务绑定、旧会话、区域隔离与归档恢复；`SurfaceInterface` 的判定逻辑在 `surface.test.ts`，`validate`/`archive`/`stream-interfaces` 覆盖 `surface` 校验与旧记录默认；`services/agent-runtime/tests/test_authoritative_data.py` 覆盖新 kind 的 Postgres 查询/跨任务/跨租户与 `SurfaceBindingRule`，`test_generative_interface.py` 覆盖工具 schema `surface` 枚举、明细 surface 呈现决策与 `@OpenUrl` 接受但忽略；`apps/web/e2e/context-surfaces.e2e.ts` 在浏览器中验证六个区域替换、原生状态保留、降级/错配与刷新恢复。
 
 ## dataRef 契约与权威数据注入（#153）
 
@@ -207,9 +216,10 @@ adapter 施加比上游更严格的 CSP（`free-view/policy.ts`，`buildFreeView
 
 - **数据关键内容走自由视图 + dataRef**：候选分子、候选配方、实验方案与产物卡片内容的展示由绑定到该产物的生成界面承担。模型用 `HtmlView` 展示产物时，`dataRef` 写 `artifact:<artifact_id>`（产物 id 取自工具结果中的 `artifact_card.artifact_id`）；宿主按当前租户/当前任务注入权威产物记录（`artifact_type/title/summary/payload/status/revision/refs/validation_state/validation_report`，凭据字段剥离），模型只写渲染与交互脚本，不得把数值、结构、配比、工艺参数、步骤、物料清单或文献依据转写进受控组件参数。`artifact.created` 携带的 `validation_state` / `validation` 同步写入前端产物状态，供原生核验展示与自由视图注入使用。
 - **关联映射**：`apps/web/src/generative-ui/artifact-binding.ts` 只从程序里 `HtmlView` 的字面量 `dataRef` 提取 `artifact:<id>`。仅当界面恰好引用当前任务中的一个产物时，才绑定到该产物卡片（多个界面绑定同一产物时最后一条生效）；引用多个产物、引用缺失产物或不引用产物的界面保持独立渲染，不抢占任何产物卡片。绑定只依赖稳定的 artifact id，不按标题、顺序或内容猜测，避免多个 artifact/记录混淆。
-- **原生边界**：产物卡片的外壳、标题、状态徽标、`ArtifactRevision`、`ArtifactValidationReport`（核验通过/失败、规则覆盖与原始报告）、确认/编辑/拒绝按钮、原生编辑表单与实验方案导出按钮始终由原生组件渲染。生成界面仅替换 `ArtifactCardShell` 内的数据关键内容；进入编辑时让位于原生编辑表单，保存后恢复生成界面，确认/编辑/拒绝仍经既有 REST。
+- **原生边界**：产物卡片的外壳、标题、状态徽标、`ArtifactRevision`、`ArtifactValidationReport` 的确定性核验状态（`领域核验` 通过/失败/无法判定/未核验、探索记录提示、规则未覆盖与覆盖范围声明）、确认/编辑/拒绝按钮、原生编辑表单与实验方案导出按钮始终由原生组件渲染。生成界面仅替换 `ArtifactCardShell` 内的数据关键内容；`validation_detail` 明细界面可用时 `ArtifactValidationReport` 的明细正文（问题列表、范围文本、原始报告）由生成界面替换而状态保留；进入编辑时让位于原生编辑表单，保存后恢复生成界面，确认/编辑/拒绝仍经既有 REST。
+- **核验状态同步字段**：`artifact.created` 事件携带的 `validation_state` / `validation_report`（`stream.ts` 的 `applyArtifactCreated`）用于在事件到达时立即保持原生核验状态与自由视图注入数据一致（不必等待额外 REST 刷新），属于 #157/#158 审计状态与数据权威要求，不改变控制面作为权威写入者。
 - **降级**：绑定的界面被降级/拒绝、校验不通过、渲染异常，或没有生成界面（旧会话、历史产物）时，卡片内容回退到既有固定组件（`MoleculeCandidatesCard` / `FormulationCandidatesCard` / `ExperimentPlanCard`），不空白、不渲染额外的纯文字降级条；原生控件与核验状态保持不变。刷新/重放从原始运行记录恢复绑定界面，并按当前产物状态重新注入权威数据。
-- **路由提示**：生成提示词（`prompt.ts`，版本 `sextans-openui-prompt-2026-12-28.v6`）与运行时主助手提示（`skills/prompt.py`）要求数据关键内容走自由视图 + `dataRef`，不得用受控组件转写产物数据；运行时呈现分类器提示（`presentation/classifier.py`）同步强调该路由，对以受控组件字面量转写数据关键内容的程序倾向降级。
+- **路由提示**：生成提示词（`prompt.ts`，版本 `sextans-openui-prompt-2026-12-28.v7`）与运行时主助手提示（`skills/prompt.py`）要求数据关键内容走自由视图 + `dataRef`，不得用受控组件转写产物数据；运行时呈现分类器提示（`presentation/classifier.py`）同步强调该路由，对以受控组件字面量转写数据关键内容的程序倾向降级。
 - **测试**：Vitest `WorkspaceArtifactDisplay.test.tsx` 覆盖四类产物的生成界面渲染、权威数据注入、原生控件/核验状态保持、降级/非法程序/旧会话回退、多产物关联、编辑与确认流程、刷新档案恢复；`stream-artifacts.test.ts` 覆盖 `artifact.created` 的核验字段；E2E `generated-interface.e2e.ts` 的「产物展示迁移」覆盖渲染与刷新恢复、降级回退与多产物绑定。
 
 ## 查询记录展示迁移（#157）
@@ -219,8 +229,15 @@ adapter 施加比上游更严格的 CSP（`free-view/policy.ts`，`buildFreeView
 - **提示词与呈现决策路由**：中文系统提示词（`prompt.ts` 生成产物）与 `LlmPresentationClassifier.SYSTEM_PROMPT` 明确要求查询记录展示使用自由视图 + `dataRef`；文献依据逐项来自权威载荷（`window.__SEXTANS_DATA__` 中该记录的 `output`，如 `passages`/`passage`），保留标题、来源类型、作者/申请人、年份、标识符、原文位置与摘录，可追溯到原文来源且不得补写、改写、替换或合并文献条目；查询记录 `dataRef` 的 `data` 是 `{ tool_call_id, tool_name, service, output }`，`output` 为权威载荷。分类器对用受控组件转写查询记录数据判为降级，对补写/改写/替换/合并文献依据判为拒绝。主助手提示词（`skills/prompt.py`）的 `generate_interface` 工具说明同步该路由。
 - **关联映射**（`apps/web/src/generative-ui/query-record.ts`）：`queryRecordIdsFor` 从校验通过的程序的 `HtmlView` `dataRef` 解析 `query_record` 引用（程序校验失败时按字面引用解析，使失败界面仍在对应记录原位降级）；`bindQueryRecordInterfaces` 把只引用一个查询记录的界面绑定到该记录的工具调用 id，同一记录有多个界面时以后者为准；引用多个查询记录或无查询记录引用的界面保持独立渲染，避免跨记录串扰。`MessageStream` 只把与当前消息流中存在的查询记录匹配的绑定界面收入记录位置，其余界面继续独立渲染（刷新后没有查询记录事件时，归档界面仍从原始运行记录独立恢复并注入权威数据）。
 - **替换与降级**：`GeneratedQueryRecord` 在界面记录决策为 `allow` 且前端严格校验通过时，用生成界面替换 `QueryRecordCard` 的启发式结果表/证据正文（`query-generated` 插槽），记录卡片仍是原生外壳（服务/查询名/状态/耗时、摘要与领域核验结论/问题/范围）；决策为 `downgrade`/拒绝、校验不通过（含 `missing_data_ref`、非法格式、内联任务数据等）、没有界面或渲染期出错时回退到既有启发式 `QueryRecordCard` 并保留 `GenerateInterface` 的降级/拒绝业务文案。没有生成界面事件时行为与旧会话一致。`generate_interface` 自身的工具调用不再渲染为查询记录卡片。
-- **审计关键状态原生保持**：`ReviewBar`（放行/需您确认/拒绝）与 `QueryRecord` 的原生领域核验（通过/带警告通过/未通过/无法判定/未覆盖）始终由原生组件渲染；生成界面只能出现在其下方，不能替换或改写它们。
+- **审计关键状态原生保持**：`ReviewBar`（放行/需您确认/拒绝）与 `QueryRecord` 的原生领域核验（通过/带警告通过/未通过/无法判定/未覆盖、范围提示）始终由原生组件渲染；`review_detail` / `validation_detail` 明细界面可用时只替换原生查询/核验明细正文，确定性核验状态与审核结论仍由原生组件显示，不能被生成界面替换或改写。
+- **显示路由取舍（#146 US19 与 ADR-0012 / #157）**：User Story 19 期望「简单表格/图表优先受控组件，3D 或复杂交互才用自由视图」，而 develop 上已生效的 ADR-0012 与后续 #157 决策要求查询记录结果表、对比、图表、文献依据等数据关键展示必须走自由视图 + `dataRef`、不得把数值/结构/文献转写进受控组件字面量。本实现保留更具体且更晚的 ADR-0012/#157 路由，同时在提示词 `DISPLAY_ROUTING_RULES` 首条明确该优先级：非数据关键的标题、说明、布局与追问建议仍优先受控组件，数据关键展示按 ADR-0012/#157 使用自由视图。该取舍已同步到中文系统提示词与呈现分类器，避免前后端提示矛盾。
 - **测试**：`apps/web/src/generative-ui/query-record.test.ts`（引用解析、单/多引用绑定、可用性）、`WorkspaceQueryRecordDisplay.test.tsx`（生成界面替换启发式、原生审核与核验保留、多记录隔离、`generate_interface` 不自成查询记录、文献依据逐项来自注入的权威载荷且模型 HTML 不含证据字面量、降级/非法/内联数据回退、无界面原样、刷新经档案恢复）、`generated-interface.e2e.ts` 的「查询记录展示迁移」；运行时 `test_generative_interface.py` 与 `test_presentation_classifier.py` 校验提示词与分类器路由。
+
+## 合同扩展的范围说明
+
+- **`surface` 字段**：见「上下文与协作明细 surface（#159）」的保留理由；它是路由与隔离契约，缺省值保持向后兼容，不承载业务数据。
+- **`error_code="invalid_smiles"`**（`molecule-properties` / `packages/contracts` 的物性查询结果）：为 #155 提供可结构化审计与展示的非法 SMILES 错误码（查询结果中对应条目返回 `error_code`，不静默丢弃），属于既有领域查询错误契约的明确化，保留并记录理由。
+- **`artifact.created` 的 `validation_state` / `validation_report`**：如「产物展示迁移（#158）」所述，用于原生核验状态与自由视图注入的即时一致性，保留并记录理由。
 
 ## 安全回归测试
 

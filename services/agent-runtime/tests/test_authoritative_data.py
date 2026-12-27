@@ -13,20 +13,20 @@ from django.db import connections
 from psycopg_pool import AsyncConnectionPool
 from runtime.app.authoritative_records import PostgresAuthoritativeRecordQuery
 from runtime.app.config import Settings
-from runtime.app.presentation import PresentationGate
+from runtime.app.interface_library import InterfaceLibrary
 from runtime.app.presentation.data_refs import DataReferences, FreeViewDataReferenceExtractor
-from runtime.app.presentation.library import InterfaceLibrary
 from runtime.app.presentation.model import (
     DataReference,
     PresentationContext,
     PresentationOutcome,
+    PresentationRuleContext,
 )
 from runtime.app.presentation.rules import (
     AuthoritativeDataRule,
-    DeterministicPresentationRules,
     FreeViewInlineDataRule,
     SurfaceBindingRule,
 )
+from runtime.app.presentation_runtime import PresentationGateFactory
 from sextans.contracts import (
     INTERFACE_KIND,
     INTERFACE_LIBRARY,
@@ -61,6 +61,22 @@ class ProgramFixtures:
             "root = Col([view])\n"
             f"view = HtmlView({json.dumps(html)}, {data_ref})"
         )
+
+    def rule_context(
+        self, presentation: PresentationContext | None = None
+    ) -> PresentationRuleContext:
+        return PresentationRuleContext(
+            spec=InterfaceLibrary.default(),
+            presentation=presentation
+            or PresentationContext(tenant_id="t1", user_id="u1", session_id="s1"),
+        )
+
+    async def first_violation(self, descriptor: InterfaceDescriptor) -> PresentationOutcome | None:
+        gate = PresentationGateFactory.default().build()
+        _, outcome = await gate.evaluate(
+            {"descriptor": descriptor.model_dump(mode="json")}, self.rule_context().presentation
+        )
+        return outcome
 
 
 class TestDataReferenceFormat:
@@ -198,7 +214,7 @@ class TestAuthoritativeDataRuleWithExtractor:
         return PresentationContext(tenant_id="t1", user_id="u1", session_id="s1")
 
     async def review(self, program: str, known: set[str]) -> Any:
-        gate = PresentationGate(
+        gate = PresentationGateFactory.default().build(
             data_rule=AuthoritativeDataRule(
                 FreeViewDataReferenceExtractor(InterfaceLibrary.default()),
                 FakeRecordQuery(known),
@@ -314,32 +330,40 @@ class TestSurfaceBindingRule:
             f'view = HtmlView("<div id=\'out\'></div>", "{ref}")'
         )
 
+    def rule(self) -> SurfaceBindingRule:
+        return SurfaceBindingRule(FreeViewDataReferenceExtractor(InterfaceLibrary.default()))
+
+    def rule_context(self) -> PresentationRuleContext:
+        return PresentationRuleContext(
+            spec=InterfaceLibrary.default(), presentation=self.context()
+        )
+
     async def test_surface_reference_must_match_the_current_task(self) -> None:
-        rule = SurfaceBindingRule()
+        rule = self.rule()
         matching = self.descriptor(self.free_view("hot_note:s1"), "hot_note")
-        assert await rule.check(matching, self.context()) is None
+        assert await rule.check(matching, self.rule_context()) is None
 
         other_task = self.descriptor(self.free_view("hot_note:s2"), "hot_note")
-        violation = await rule.check(other_task, self.context())
+        violation = await rule.check(other_task, self.rule_context())
         assert violation is not None
         assert violation.rule == "interface_surface"
         assert violation.code == "SURFACE_DATA_REFERENCE_MISMATCH"
         assert violation.decision is PresentationDecision.DENY
 
     async def test_cross_surface_reference_is_denied(self) -> None:
-        rule = SurfaceBindingRule()
+        rule = self.rule()
         wrong_kind = self.descriptor(self.free_view("team_board:s1"), "hot_note")
-        assert await rule.check(wrong_kind, self.context()) is not None
+        assert await rule.check(wrong_kind, self.rule_context()) is not None
         controlled = self.descriptor('root = Col([Text("热点")])', "team_board")
-        assert await rule.check(controlled, self.context()) is not None
+        assert await rule.check(controlled, self.rule_context()) is not None
 
     async def test_message_surface_is_not_bound_to_a_record_kind(self) -> None:
-        rule = SurfaceBindingRule()
+        rule = self.rule()
         message = self.descriptor('root = Col([Text("说明")])', "message")
-        assert await rule.check(message, self.context()) is None
+        assert await rule.check(message, self.rule_context()) is None
 
     async def test_gate_rejects_unbound_surface_before_classifier(self) -> None:
-        gate = PresentationGate(
+        gate = PresentationGateFactory.default().build(
             classifier=RecordingClassifier(
                 PresentationOutcome(decision=PresentationDecision.ALLOW, reason="放行")
             ),
@@ -411,10 +435,13 @@ class TestInlineFreeViewDataRule:
             ("<table><tr><td>-6.812</td></tr></table>", SCIENTIFIC_MESSAGE),
         ],
     )
-    def test_flags_inline_task_data_with_business_reason(self, html: str, message: str) -> None:
+    async def test_flags_inline_task_data_with_business_reason(
+        self, html: str, message: str
+    ) -> None:
         program = ProgramFixtures().free_view(html)
-        violation = FreeViewInlineDataRule().check(
-            ProgramFixtures().descriptor_model(program), InterfaceLibrary.default()
+        violation = await FreeViewInlineDataRule().check(
+            ProgramFixtures().descriptor_model(program),
+            ProgramFixtures().rule_context(),
         )
         assert violation is not None
         assert violation.rule == "interface_free_view"
@@ -445,38 +472,40 @@ class TestInlineFreeViewDataRule:
             THREE_MODULE_CONFORMER_HTML,
         ],
     )
-    def test_allows_rendering_scripts_and_styles(self, html: str) -> None:
+    async def test_allows_rendering_scripts_and_styles(self, html: str) -> None:
         program = ProgramFixtures().free_view(html)
-        violation = FreeViewInlineDataRule().check(
-            ProgramFixtures().descriptor_model(program), InterfaceLibrary.default()
+        violation = await FreeViewInlineDataRule().check(
+            ProgramFixtures().descriptor_model(program),
+            ProgramFixtures().rule_context(),
         )
         assert violation is None
 
-    def test_3d_conformer_free_view_passes_deterministic_rules_and_keeps_data_ref(self) -> None:
+    async def test_3d_conformer_free_view_passes_deterministic_rules_and_keeps_data_ref(
+        self,
+    ) -> None:
         program = ProgramFixtures().free_view(THREE_D_CONFORMER_HTML)
         descriptor = ProgramFixtures().descriptor_model(program)
-        violation = DeterministicPresentationRules(InterfaceLibrary.default()).first_violation(
-            descriptor
-        )
+        violation = await ProgramFixtures().first_violation(descriptor)
         assert violation is None
         references = FreeViewDataReferenceExtractor(InterfaceLibrary.default()).extract(descriptor)
         assert [(ref.kind, ref.record_id) for ref in references] == [
             ("query_record", "call-1")
         ]
 
-    def test_rule_is_part_of_default_deterministic_rules(self) -> None:
+    async def test_rule_is_part_of_default_deterministic_rules(self) -> None:
         program = ProgramFixtures().free_view('<script>var s="CCO";</script>')
-        violation = DeterministicPresentationRules(InterfaceLibrary.default()).first_violation(
+        violation = await ProgramFixtures().first_violation(
             ProgramFixtures().descriptor_model(program)
         )
         assert violation is not None
         assert violation.code == "FREE_VIEW_INLINE_DATA"
 
-    def test_escaped_script_strings_are_detected(self) -> None:
+    async def test_escaped_script_strings_are_detected(self) -> None:
         html = '<script>var smiles = "C1=CC=CC=C1";</script>'
         program = ProgramFixtures().free_view(html, '"artifact:a1"')
-        violation = FreeViewInlineDataRule().check(
-            ProgramFixtures().descriptor_model(program), InterfaceLibrary.default()
+        violation = await FreeViewInlineDataRule().check(
+            ProgramFixtures().descriptor_model(program),
+            ProgramFixtures().rule_context(),
         )
         assert violation is not None
         assert violation.code == "FREE_VIEW_INLINE_DATA"
@@ -750,7 +779,7 @@ class TestPresentationGateGraphIntegration:
             "root = Col([view])\n"
             'view = HtmlView("<div id=\'out\'></div>", "query_record:call-1")'
         )
-        gate = PresentationGate(
+        gate = PresentationGateFactory.default().build(
             classifier=RecordingClassifier(
                 PresentationOutcome(decision=PresentationDecision.ALLOW, reason="放行")
             ),
@@ -780,7 +809,7 @@ class TestPresentationGateGraphIntegration:
         classifier = RecordingClassifier(
             PresentationOutcome(decision=PresentationDecision.ALLOW, reason="放行")
         )
-        gate = PresentationGate(
+        gate = PresentationGateFactory.default().build(
             classifier=classifier,
             data_rule=AuthoritativeDataRule(
                 FreeViewDataReferenceExtractor(InterfaceLibrary.default()),
@@ -830,7 +859,7 @@ class TestPresentationGateGraphIntegration:
             "root = Col([view])\n"
             f"view = HtmlView({json.dumps(html)}, 'query_record:call-1')"
         )
-        gate = PresentationGate(
+        gate = PresentationGateFactory.default().build(
             classifier=RecordingClassifier(
                 PresentationOutcome(decision=PresentationDecision.ALLOW, reason="放行")
             ),

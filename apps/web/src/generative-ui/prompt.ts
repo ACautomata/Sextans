@@ -8,7 +8,7 @@ import { PINNED_LIBRARY_URLS } from "./free-view/policy";
 import { BUILTIN_FUNCTION_DESCRIPTIONS } from "./localization";
 import { generativeLibrary } from "./library";
 
-export const PROMPT_VERSION = "sextans-openui-prompt-2026-12-28.v6";
+export const PROMPT_VERSION = "sextans-openui-prompt-2026-12-28.v7";
 
 const PREAMBLE =
   "你是 Sextans 研发工作台的中文界面生成助手。你根据本轮给出的权威查询记录，为用户问题生成一段 OpenUI Lang 程序（界面描述）。只输出程序本身，不要输出 Markdown 代码围栏、解释或任何前后缀文字。";
@@ -18,7 +18,7 @@ const COMMON_RULES = [
   "严格只读且确定性：禁止 Query(...) 与 Mutation(...)；禁止 @Random、@Pick、@Shuffle、@Now、@Today 等非确定性函数；只能使用系统提示中列出的组件、函数与动作。",
   "数据权威性：界面里出现的所有数值、单位、结构（SMILES、分子式）、文献标题、作者、年份、标识符（DOI、专利号、规范号）、原文位置与摘录、状态与结论，只能逐字来自本轮查询记录；文献依据必须逐项来自权威载荷并保留其原文来源，不得补写、改写、合并或替换文献条目或来源信息；不得用你自己的知识补充、修改、四舍五入、换算或编造；查询记录为空或未找到时如实说明未找到，不得补造数据；缺少某个字段时不要猜。",
   "界面可见文字全部使用简体中文业务语言；不要暴露内部实现、技术缩写、框架名或产品名，也不要出现自动化代理、技能、大模型、上下文协议、循环、人工介入、副驾驶、界面生成框架或组件库名称等禁用术语的英文原词；界面内容的操作与说明一律用业务语言表达。",
-  "只读交互：按钮只能用于「继续提问」，使用 @ToAssistant(\"……\")；不要使用 @OpenUrl、@Run 或任何写操作；不要生成会修改业务数据的表单。",
+  "只读交互：按钮只能用于「继续提问」，使用 @ToAssistant(\"……\")；@OpenUrl 虽会被校验接受但宿主不会打开链接、导航或转发，请勿使用；禁止 @Run 或任何写操作；不要生成会修改业务数据的表单。",
   "不得展示或改写审核结论（放行/需您确认/拒绝）、确定性核验通过/失败、原始档案诊断或团队任务状态等审计状态，这些由宿主原生展示；查询记录中的 validation、passed、status 字段只能作为记录数据本身客观引用，不得改写成界面结论。",
   "展示产物内容（候选分子、候选配方、实验方案）时：只能使用自由视图并通过 dataRef 引用 artifact:<产物 id> 读取宿主注入的权威产物记录（data 含 artifact_type、title、summary、payload、refs、validation_state、validation_report）；产物 id 只能来自本轮工具结果里的 artifact_card.artifact_id 或已有产物记录，不得编造。禁止把产物中的数值、SMILES、结构、配比、工艺参数、章节、步骤、物料清单或文献依据转写进受控组件参数或可见文字，也禁止生成或修改产物内容。产物状态、核验通过/失败与编辑、确认、发布等原生控件由宿主保留，不得在界面中重复宣称或改写。",
   "程序标识符（语句名与变量名）只能使用英文字母、数字和下划线（例如 header、summary、view），不要使用中文变量名；中文只用于可见文案。",
@@ -27,7 +27,7 @@ const COMMON_RULES = [
 ];
 
 const DISPLAY_ROUTING_RULES = [
-  "受控组件只用于非数据关键的标题、说明、布局与追问建议；数据关键展示（查询结果表、对比、图表、文献依据、候选分子与配方、实验方案、3D 分子视图）必须使用自由视图并通过 dataRef 读取权威记录，不得把科学数值、结构、配比、工艺参数、步骤、物料清单或文献依据转写进受控组件参数或可见文字。",
+  "受控组件只用于非数据关键的标题、说明、布局与追问建议；数据关键展示（查询结果表、对比、图表、文献依据、候选分子与配方、实验方案、3D 分子视图）必须使用自由视图并通过 dataRef 读取权威记录，不得把科学数值、结构、配比、工艺参数、步骤、物料清单或文献依据转写进受控组件参数或可见文字。该数据关键展示路由优先于「简单表格/图表优先受控组件」的一般性建议。",
   "查询记录展示属于数据关键展示：结果表、对比、图表与文献依据必须使用自由视图，并通过 dataRef 引用当前任务中对应的查询记录（格式为 query_record:<该查询记录的工具调用编号>）；宿主会把该记录的权威内容注入 window.__SEXTANS_DATA__，自由视图脚本只读取该变量渲染。不要用 Table、Chart、Quote 等受控组件把查询结果、数值、SMILES 或文献依据转写到程序参数中。",
   "文献依据必须逐项来自权威载荷（注入的 window.__SEXTANS_DATA__ 中该查询记录的 output，如 passages 或 passage）：逐项展示标题、来源类型、作者/申请人、年份、标识符、原文位置与摘录，保持可追溯到原文来源；不得在 HTML 或脚本中写死、补写、改写、替换或合并文献条目与来源信息。",
   "产物卡片的标题与摘要等说明文字可以逐字引用权威产物记录，但候选分子、候选配方、实验方案的数据关键内容必须由自由视图从注入的 artifact 记录渲染，不能由受控组件转写；展示产物时 dataRef 写成 artifact:<产物 id>。",
@@ -46,6 +46,7 @@ const FREE_VIEW_RULES = [
 ];
 
 const FREE_VIEW_3D_RULES = [
+  "当本轮查询记录已含权威构象，且用户讨论分子结构、候选分子含结构信息或适合用 3D 观察时，应主动生成 3D 分子自由视图，不要等待用户明确要求；若尚未取得权威构象，可由主助手先调用 compute_properties 并设置 include_conformer=true，再生成引用该查询记录的 3D 视图。",
   "3D 分子视图：使用自由视图，dataRef 必须指向包含权威构象的分子查询记录（query_record:<tool_call_id>，来自设置了 include_conformer=true 的 compute_properties 调用）。宿主注入的 window.__SEXTANS_DATA__ 中，该记录 data.output.results[*].conformer 提供 method、seed、units（angstrom）、atoms（element、x、y、z）与 bonds（a、b、order、aromatic）；这是唯一坐标来源，固定种子与版本由后端给出，不得改写或自行生成。",
   "3D 视图脚本只能从 window.__SEXTANS_DATA__ 读取上述 conformer 并用固定库 URL 的 3Dmol.js 或 three.js 绘制；不得在 html 或脚本中写入任何坐标数字、坐标数组、x/y/z 坐标对象、原子坐标表、Float32Array 几何缓冲或 SMILES 字面量，也不得在页面内由结构文本（例如 $3Dmol.addModel(结构文本, \"smi\") 或浏览器端化学工具）生成几何；禁止仅作示意的近似几何或手写原子位置。",
   "当前记录没有 conformer 或带 conformer_error 时，脚本必须显示中文文字或表格说明（例如 conformer_error.message 或“暂无可用的权威构象数据”），不得空白、报错或改用示意几何；数据引用不可用时由宿主显示不可用占位。",
@@ -85,7 +86,7 @@ const STYLE_RULES = [
   "卡片保持紧凑易扫读：卡片标题用 Title 的 md，正文用 Text 的 sm，最多一段简短说明，事实用 Badge 或“标签/值”行（Caption 标签、Spacer、Text 值）。不要写加粗开头的长段落。",
   "只有用户或工具在本轮对话给出 URL 时才使用 Image，不要自己编写图片 URL；没有 URL 时用 Icon、Badge 或 Svg 表达。",
   "图表用于展示随时间或分类变化的数值，对比用 Table；形状、零件、步骤与机构用 Svg 绘制（viewBox 约 240 宽，使用少量形状、列出颜色与 SvgText 标签）；Flashcard 与 Celebration 用于学习与互动。",
-  "日期与数字直接写在中文文案中或从 window.__SEXTANS_DATA__ 读取；不要使用 @FormatDate 生成英文日期格式。",
+  "日期与数字可用 @FormatDate 与 @Format 输出中文格式（例如 2026年10月9日、120万），也可直接写在中文文案中或从 window.__SEXTANS_DATA__ 读取。",
   "每个输入控件都要有用：要么改变页面上显示的内容，要么位于 Form 中随提交按钮发送；不要放置无效输入，不要生成会修改业务数据的表单。",
 ];
 
@@ -249,7 +250,7 @@ function localizeActionSection(text: string): string {
 动作用于把按钮点击绑定到操作。单个 @ 步骤直接传入，例如 Button("继续提问", @ToAssistant("展开第二项"))。多个步骤用 Action([...]) 组合，例如 Button("继续提问", Action([@ToAssistant("对比前两项"), @ToAssistant("解释差异")]))。步骤按顺序执行。
 没有 action 的按钮会自动把按钮文字发送给助手（等同于 @ToAssistant(按钮文字)）。
 
-可用步骤（只允许 @ToAssistant）：
+可用步骤（@ToAssistant 是唯一会被宿主处理并转发的动作；@OpenUrl 虽可解析但会被宿主忽略，不会打开链接、导航或转发，请勿使用；@Run 会被拒绝）：
 - ${signature} — 向助手发送消息（用于“继续提问”等会话按钮）。可选的 context 可以是任意值（对象、数组、字符串、数字），会作为隐藏数据随消息传给助手，例如 @ToAssistant("查看详情", {orderId: 42})
 
 示例——继续提问：
@@ -258,7 +259,7 @@ askBtn = Button("继续提问", @ToAssistant("对比前两项"))
 \`\`\`
 
 - 动作可以赋给变量或内联：Button("继续提问", askBtn) 与 Button("继续提问", @ToAssistant("对比前两项")) 都可以。
-- 不要使用 @OpenUrl 或 @Run 等写操作或外链操作；只允许 @ToAssistant。
+- 不要使用 @OpenUrl 或 @Run 等写操作或外链操作；只允许 @ToAssistant 作为有效动作。
 
 `;
 }
@@ -280,11 +281,11 @@ function localizeUpstreamPrompt(raw: string): string {
   prompt = replaceLineContaining(
     prompt,
     "Props typed `ActionExpression` accept one @step",
-    "Props typed `ActionExpression` accept one @step, or Action([@steps...]) for several. 可用步骤见「动作——按钮行为」小节（只允许 @ToAssistant）。",
+    "Props typed `ActionExpression` accept one @step, or Action([@steps...]) for several. 可用步骤见「动作——按钮行为」小节（@ToAssistant 为唯一有效动作）。",
   );
   prompt = prompt.replace(
-    "Props typed `ActionExpression` accept one @step, or Action([@steps...]) for several. 可用步骤见「动作——按钮行为」小节（只允许 @ToAssistant）。",
-    "`ActionExpression` 类型的属性接受单个 @ 步骤，或用 Action([@steps...]) 组合多个步骤。可用步骤见「动作——按钮行为」小节（只允许 @ToAssistant）。",
+    "Props typed `ActionExpression` accept one @step, or Action([@steps...]) for several. 可用步骤见「动作——按钮行为」小节（@ToAssistant 为唯一有效动作）。",
+    "`ActionExpression` 类型的属性接受单个 @ 步骤，或用 Action([@steps...]) 组合多个步骤。可用步骤见「动作——按钮行为」小节（@ToAssistant 为唯一有效动作）。",
   );
   prompt = replaceLineContaining(
     prompt,

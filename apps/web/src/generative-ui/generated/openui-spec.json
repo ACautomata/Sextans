@@ -223,12 +223,12 @@
     "Sum"
   ],
   "allowed_actions": [
+    "OpenUrl",
     "Reset",
     "Set",
     "ToAssistant"
   ],
   "denied_actions": [
-    "OpenUrl",
     "Run"
   ],
   "non_deterministic_functions": [
@@ -345,9 +345,9 @@
     "data_ref_max_chars": 256,
     "data_ref_max_id_chars": 200
   },
-  "prompt_version": "sextans-openui-prompt-2026-12-28.v6",
-  "spec_sha256": "20468d286161cbce7164296fbd6102b4931527b2546c1ee02fd04f3c6e2e4e92",
-  "prompt_sha256": "472370ad3bf0f277cca06325377280d887b1ce997552c7ecaab6e583572f6c9e",
+  "prompt_version": "sextans-openui-prompt-2026-12-28.v7",
+  "spec_sha256": "595e20131ba1673b55c0bafd57ac1e872e9cafe61f49e9cfc1448a9b8dc5f1b7",
+  "prompt_sha256": "d9fc310329186d23d0c247c257a2ba4f5d71997d89dd33afb238b36153ac8456",
   "spec": {
     "root": "Col",
     "components": {
@@ -756,7 +756,7 @@
       },
       "Format": {
         "signature": "Format(value: number, kind?: \"number\" | \"currency\" | \"percent\" | \"compact\", decimals?: number, currency?: string) → string",
-        "description": "数字转文本：\"number\" 12,345.6，\"currency\" $12,345.68（currency 是如 \"EUR\" 的代码），\"percent\" 45 -> 45%，\"compact\" 1.2M（带币种时为 $1.2M）"
+        "description": "数字转文本（中文区域格式）：\"number\" 12,345.6，\"currency\" US$12,345.68（currency 是如 \"EUR\" 的代码），\"percent\" 45 -> 45%，\"compact\" 1.2万（带币种时如 US$1.2万）"
       },
       "Join": {
         "signature": "Join(list: any[], sep?: string, field?: string) → string",
@@ -808,7 +808,7 @@
       },
       "FormatDate": {
         "signature": "FormatDate(date: string | number, style?: \"date\" | \"short\" | \"long\" | \"weekday\" | \"month\" | \"time\" | \"datetime\" | \"iso\") → string",
-        "description": "日期转文本（输出为英文格式）：\"date\" Oct 9, 2026（默认），\"short\" Oct 9，\"long\" Friday, October 9, 2026，\"weekday\" Fri，\"month\" Oct 2026，\"time\" 9:30 PM，\"datetime\"，\"iso\" 2026-10-09；日期可为 \"YYYY-MM-DD\"、ISO 或时间戳，\"time\" 与 \"datetime\" 需要时间戳或 ISO 日期时间。中文可见文案不要使用这些英文格式。"
+        "description": "日期转文本（输出为中文格式）：\"date\" 2026年10月9日（默认），\"short\" 10月9日，\"long\" 2026年10月9日 星期五，\"weekday\" 周五，\"month\" 2026年10月，\"time\" 09:30，\"datetime\" 2026年10月9日 09:30，\"iso\" 2026-10-09；日期可为 \"YYYY-MM-DD\"、ISO 或时间戳，\"time\" 与 \"datetime\" 需要时间戳或 ISO 日期时间。"
       },
       "AddDays": {
         "signature": "AddDays(date: string | number, days: number) → string",
@@ -3451,7 +3451,7 @@
           }
         },
         "Format": {
-          "description": "数字转文本：\"number\" 12,345.6，\"currency\" $12,345.68（currency 是如 \"EUR\" 的代码），\"percent\" 45 -> 45%，\"compact\" 1.2M（带币种时为 $1.2M）",
+          "description": "数字转文本（中文区域格式）：\"number\" 12,345.6，\"currency\" US$12,345.68（currency 是如 \"EUR\" 的代码），\"percent\" 45 -> 45%，\"compact\" 1.2万（带币种时如 US$1.2万）",
           "params": {
             "type": "object",
             "properties": {
@@ -3750,7 +3750,7 @@
           }
         },
         "FormatDate": {
-          "description": "日期转文本（输出为英文格式）：\"date\" Oct 9, 2026（默认），\"short\" Oct 9，\"long\" Friday, October 9, 2026，\"weekday\" Fri，\"month\" Oct 2026，\"time\" 9:30 PM，\"datetime\"，\"iso\" 2026-10-09；日期可为 \"YYYY-MM-DD\"、ISO 或时间戳，\"time\" 与 \"datetime\" 需要时间戳或 ISO 日期时间。中文可见文案不要使用这些英文格式。",
+          "description": "日期转文本（输出为中文格式）：\"date\" 2026年10月9日（默认），\"short\" 10月9日，\"long\" 2026年10月9日 星期五，\"weekday\" 周五，\"month\" 2026年10月，\"time\" 09:30，\"datetime\" 2026年10月9日 09:30，\"iso\" 2026-10-09；日期可为 \"YYYY-MM-DD\"、ISO 或时间戳，\"time\" 与 \"datetime\" 需要时间戳或 ISO 日期时间。",
           "params": {
             "type": "object",
             "properties": {

@@ -12,18 +12,15 @@ from sextans.contracts import (
     PresentationDecision,
 )
 
-from runtime.app.presentation.library import InterfaceLibrary, InterfaceSpec
+from runtime.app.presentation.library import InterfaceSpec
 from runtime.app.presentation.model import (
     PresentationClassifier,
     PresentationContext,
     PresentationOutcome,
+    PresentationReasonPolicy,
+    PresentationRuleContext,
+    PresentationRuleSet,
     PresentationViolation,
-)
-from runtime.app.presentation.reason import PresentationReasonGuard
-from runtime.app.presentation.rules import (
-    AuthoritativeDataRule,
-    DeterministicPresentationRules,
-    SurfaceBindingRule,
 )
 
 logger = logging.getLogger(__name__)
@@ -32,32 +29,31 @@ logger = logging.getLogger(__name__)
 class PresentationGate:
     """Deterministic presentation rules followed by an optional pluggable classifier.
 
-    Deterministic rules always run first and deny invalid envelopes, oversized
-    programs, forbidden statements, non-deterministic functions, symbols outside
-    the build-time whitelist, banned terminology and missing roots without calling
-    the classifier. The classifier (issue #150) can allow, downgrade or deny.
+    Every dependency (spec, ordered rule set, reason policy and classifier) is
+    injected by the composition root; the gate performs no I/O and constructs no
+    concrete adapters. Deterministic rules always run first and deny invalid
+    envelopes, oversized programs, forbidden statements, non-deterministic
+    functions, symbols outside the build-time whitelist, banned terminology,
+    missing roots, unbound detail surfaces and missing authoritative records
+    without calling the classifier. The classifier can allow, downgrade or deny.
     """
 
     def __init__(
         self,
-        spec: InterfaceSpec | None = None,
-        classifier: PresentationClassifier | None = None,
-        rules: DeterministicPresentationRules | None = None,
         *,
-        data_rule: AuthoritativeDataRule | None = None,
+        spec: InterfaceSpec,
+        rules: PresentationRuleSet,
+        reason_policy: PresentationReasonPolicy,
+        context_rules: PresentationRuleSet | None = None,
+        classifier: PresentationClassifier | None = None,
         classifier_timeout_seconds: float = 15.0,
     ) -> None:
-        self._spec = spec or InterfaceLibrary.default()
-        self._rules = rules or DeterministicPresentationRules(self._spec)
+        self._spec = spec
+        self._rules = rules
+        self._context_rules = context_rules
+        self._reason_policy = reason_policy
         self._classifier = classifier
-        self._data_rule = data_rule
-        self._surface_rule = SurfaceBindingRule()
         self._classifier_timeout_seconds = classifier_timeout_seconds
-        self._reason_guard = PresentationReasonGuard(self._spec.banned_terms)
-
-    @classmethod
-    def default(cls) -> PresentationGate:
-        return cls()
 
     @property
     def spec(self) -> InterfaceSpec:
@@ -73,8 +69,10 @@ class PresentationGate:
             )
         )
 
-    def evaluate(self, args: Any) -> tuple[InterfaceDescriptor | None, PresentationOutcome | None]:
-        """Returns (descriptor, None) when rules pass; (descriptor|None, deny) otherwise."""
+    async def evaluate(
+        self, args: Any, context: PresentationContext
+    ) -> tuple[InterfaceDescriptor | None, PresentationOutcome | None]:
+        """Returns (descriptor, None) when rules pass; (descriptor|None, denial) otherwise."""
         raw_descriptor = args.get("descriptor") if isinstance(args, dict) else None
         if isinstance(raw_descriptor, dict):
             program = raw_descriptor.get("program")
@@ -95,7 +93,9 @@ class PresentationGate:
         except ValidationError:
             return None, self._invalid_envelope()
         descriptor = validated.descriptor
-        violation = self._rules.first_violation(descriptor)
+        violation = await self._rules.first_violation(
+            descriptor, PresentationRuleContext(spec=self._spec, presentation=context)
+        )
         if violation is not None:
             return descriptor, self._outcome_from_violation(violation)
         return descriptor, None
@@ -114,19 +114,16 @@ class PresentationGate:
     async def recheck(
         self, args: Any, context: PresentationContext
     ) -> tuple[InterfaceDescriptor | None, PresentationOutcome | None]:
-        """Runs deterministic rules and authoritative-data checks without the classifier."""
+        """Runs deterministic rules and context checks without the classifier."""
 
-        descriptor, deterministic = self.evaluate(args)
-        if deterministic is not None:
+        descriptor, deterministic = await self.evaluate(args, context)
+        if deterministic is not None or descriptor is None or self._context_rules is None:
             return descriptor, deterministic
-        if descriptor is not None:
-            surface_violation = await self._surface_rule.check(descriptor, context)
-            if surface_violation is not None:
-                return descriptor, self._outcome_from_violation(surface_violation)
-        if descriptor is not None and self._data_rule is not None:
-            violation = await self._data_rule.check(descriptor, context)
-            if violation is not None:
-                return descriptor, self._outcome_from_violation(violation)
+        violation = await self._context_rules.first_violation(
+            descriptor, PresentationRuleContext(spec=self._spec, presentation=context)
+        )
+        if violation is not None:
+            return descriptor, self._outcome_from_violation(violation)
         return descriptor, None
 
     async def review(
@@ -187,7 +184,7 @@ class PresentationGate:
             PresentationDecision.DENY,
         ):
             decision = PresentationDecision.DOWNGRADE
-        reason = verdict.reason or PresentationReasonGuard.default_reason(decision)
+        reason = verdict.reason or self._reason_policy.default_reason(decision)
         return self._finalize(
             PresentationOutcome(
                 decision=decision,
@@ -200,7 +197,7 @@ class PresentationGate:
         )
 
     def _finalize(self, outcome: PresentationOutcome) -> PresentationOutcome:
-        reason = self._reason_guard.sanitize(outcome.reason, outcome.decision)
+        reason = self._reason_policy.sanitize(outcome.reason, outcome.decision)
         if reason == outcome.reason:
             return outcome
         return replace(outcome, reason=reason)

@@ -445,7 +445,7 @@ describe("Workspace context and collaboration surfaces", () => {
     expect(container.querySelector("iframe")).toBeNull();
   });
 
-  it("renders the activity timeline surface and keeps native timeline cards and failure alerts", async () => {
+  it("replaces native timeline cards with the activity timeline surface while keeping native failure alerts", async () => {
     const { emit, container } = await openWorkspace({
       getTeamBoard: vi.fn().mockResolvedValue(board),
     });
@@ -466,8 +466,11 @@ describe("Workspace context and collaboration surfaces", () => {
       }), "34-1");
     });
     expect(await within(timeline).findByText("活动时间线生成界面")).toBeVisible();
-    // Native timeline cards, failure alerts and raw evidence remain.
-    expect(within(timeline).getByText("团队任务更新")).toBeVisible();
+    // The generated timeline replaces native activity cards (not additive)...
+    expect(within(timeline).queryByText("团队任务更新")).not.toBeInTheDocument();
+    expect(timeline.querySelectorAll(".activity-card")).toHaveLength(1);
+    expect(timeline.querySelector(".activity-card")).toHaveClass("activity-failure");
+    // ...while native failure alerts remain visible.
     expect(within(timeline).getByText("核验服务超时")).toBeVisible();
     expect(within(timeline).getByText("核验服务超时")).toHaveAttribute("role", "alert");
     const injected = injectedData(container);
@@ -479,7 +482,7 @@ describe("Workspace context and collaboration surfaces", () => {
     expect(JSON.stringify(entries)).not.toContain('"raw"');
   });
 
-  it("renders the team board surface while keeping native task status badges and adjustment form", async () => {
+  it("replaces native team board detail with the generated surface while keeping native status badges and adjustment form", async () => {
     const { emit, container } = await openWorkspace({
       getTeamBoard: vi.fn().mockResolvedValue(board),
     });
@@ -494,11 +497,15 @@ describe("Workspace context and collaboration surfaces", () => {
       }), "35-0");
     });
     expect(await within(team).findByText("团队看板生成界面")).toBeVisible();
-    // Native task status badge, task list and adjustment form stay native.
+    // The generated board replaces native task/message detail (not additive)...
     expect(within(team).getByText("核对证据")).toBeVisible();
     expect(within(team).getByText("已完成")).toBeVisible();
-    expect(within(team).getByText("含硫添加剂更稳定")).toBeVisible();
+    expect(within(team).queryByText("含硫添加剂更稳定")).not.toBeInTheDocument();
+    expect(within(team).queryByText("核对成膜添加剂独立证据")).not.toBeInTheDocument();
+    expect(within(team).queryByLabelText("团队消息")).not.toBeInTheDocument();
+    // ...while native task status badge, structural controls and adjustment form stay native.
     expect(within(team).getByLabelText("请求主助手调整任务")).toBeVisible();
+    expect(within(team).getByLabelText("调整目标")).toBeVisible();
     const injected = injectedData(container);
     expect(injected.refs).toEqual(["team_board:s1"]);
     expect(injected.records[0]).toMatchObject({
@@ -508,7 +515,7 @@ describe("Workspace context and collaboration surfaces", () => {
     });
   });
 
-  it("renders the review detail surface while keeping the native review conclusion", async () => {
+  it("replaces native query detail with the review detail surface while keeping native review conclusions and validation status", async () => {
     const { emit, container } = await openWorkspace();
     await act(async () => {
       emitReview(emit, {
@@ -516,7 +523,16 @@ describe("Workspace context and collaboration surfaces", () => {
         toolName: "search_compounds",
         server: "compound",
         input: { query: "碳酸乙烯酯", top_k: 5 },
-        output: { ok: true, summary: "固定查询摘要", items: [{ compound_id: "c1", name: "碳酸乙烯酯" }] },
+        output: {
+          ok: true,
+          summary: "固定查询摘要",
+          items: [{ compound_id: "c1", name: "碳酸乙烯酯" }],
+          validation: {
+            status: "failed",
+            scope: { covered: ["compound.exists"] },
+            violations: [{ code: "v1", message: "查询结构异常" }],
+          },
+        },
         base: 36,
       });
       emit("interface.generated", interfaceEventData("review_detail", "review_record:s1", {
@@ -526,10 +542,14 @@ describe("Workspace context and collaboration surfaces", () => {
       }), "36-3");
     });
     expect(await screen.findByText("审核明细生成界面")).toBeVisible();
+    // Native review conclusion and deterministic validation status remain.
     expect(screen.getByText("自动审核")).toBeVisible();
     expect(screen.getByText("已放行")).toBeVisible();
-    expect(screen.getByText("化合物检索")).toBeVisible();
-    expect(screen.getByText("固定查询摘要")).toBeVisible();
+    expect(screen.getByText("领域服务返回成功，领域核验未通过")).toBeVisible();
+    // The generated review detail replaces native query record detail (not additive).
+    expect(screen.queryByText("固定查询摘要")).not.toBeInTheDocument();
+    expect(screen.queryByText("化合物检索")).not.toBeInTheDocument();
+    expect(container.querySelector('[data-query-record="call-q"]')).toBeNull();
     const injected = injectedData(container);
     expect(injected.refs).toEqual(["review_record:s1"]);
     expect(injected.records[0]).toMatchObject({
@@ -553,7 +573,7 @@ describe("Workspace context and collaboration surfaces", () => {
     });
   });
 
-  it("renders the validation detail surface while keeping native validation conclusions", async () => {
+  it("replaces native validation details with the validation detail surface while keeping native validation conclusions", async () => {
     const { emit, container } = await openWorkspace({
       listArtifacts: vi.fn().mockResolvedValue([artifact]),
     });
@@ -582,10 +602,14 @@ describe("Workspace context and collaboration surfaces", () => {
       }), "37-3");
     });
     expect(await screen.findByText("核验明细生成界面")).toBeVisible();
-    // Native validation conclusions from both query records and artifacts remain.
+    // Native deterministic conclusions from both query records and artifacts remain.
     expect(screen.getByText("领域服务返回成功，领域核验未通过")).toBeVisible();
-    expect(screen.getAllByText(/锂盐超量/).length).toBeGreaterThan(0);
     expect(screen.getByText("探索记录，不能确认为正式候选")).toBeVisible();
+    expect(screen.getAllByText(/领域核验/).length).toBeGreaterThan(0);
+    // Native detail bodies are replaced by the generated validation detail (not additive).
+    expect(screen.queryByText(/锂盐超量/)).not.toBeInTheDocument();
+    expect(container.querySelector(".query-validation-issues")).toBeNull();
+    expect(container.querySelector(".artifact-validation-issues")).toBeNull();
     const injected = injectedData(container);
     expect(injected.refs).toEqual(["validation_report:s1"]);
     const data = injected.records[0].data as {
@@ -770,5 +794,76 @@ describe("Workspace context and collaboration surfaces", () => {
     expect(screen.getByText("固定未决问题")).toBeVisible();
     expect(screen.getByText("固定手册")).toBeInTheDocument();
     expect(screen.queryByText(GENERATED_INTERFACE_FALLBACK_TEXT)).not.toBeInTheDocument();
+  });
+
+  it("keeps fixed detail displays for activity, team, review and validation when interfaces are downgraded", async () => {
+    const { emit, container } = await openWorkspace({
+      getTeamBoard: vi.fn().mockResolvedValue(board),
+      listArtifacts: vi.fn().mockResolvedValue([artifact]),
+    });
+    const timeline = await screen.findByRole("region", { name: "统一事件流" });
+    const team = screen.getByRole("region", { name: "协作者团队" });
+    expect(within(timeline).getByText("团队任务更新")).toBeVisible();
+    expect(within(team).getByText("含硫添加剂更稳定")).toBeVisible();
+
+    await act(async () => {
+      emitReview(emit, {
+        callId: "call-q",
+        toolName: "search_compounds",
+        server: "compound",
+        input: { query: "碳酸乙烯酯" },
+        output: {
+          ok: true,
+          summary: "固定查询摘要",
+          items: [{ compound_id: "c1", name: "碳酸乙烯酯" }],
+          validation: {
+            status: "failed",
+            scope: { covered: ["compound.exists"] },
+            violations: [{ code: "v1", message: "查询结构异常" }],
+          },
+        },
+        base: 41,
+      });
+      emit("interface.generated", interfaceEventData("activity_timeline", "activity_timeline:s1", {
+        interface_id: "iface-activity-down",
+        decision: "downgrade",
+        reason: "活动时间线本轮降级为固定展示",
+        descriptor: surfaceDescriptor("activity_timeline", "activity_timeline:s1", "不应出现的活动界面"),
+      }), "41-3");
+      emit("interface.generated", interfaceEventData("team_board", "team_board:s1", {
+        interface_id: "iface-board-down",
+        decision: "downgrade",
+        reason: "团队看板本轮降级为固定展示",
+        descriptor: surfaceDescriptor("team_board", "team_board:s1", "不应出现的看板界面"),
+      }), "41-4");
+      emit("interface.generated", interfaceEventData("review_detail", "review_record:s1", {
+        interface_id: "iface-review-down",
+        decision: "downgrade",
+        reason: "审核明细本轮降级为固定展示",
+        descriptor: surfaceDescriptor("review_detail", "review_record:s1", "不应出现的审核界面"),
+      }), "41-5");
+      emit("interface.generated", interfaceEventData("validation_detail", "validation_report:s1", {
+        interface_id: "iface-validation-down",
+        decision: "downgrade",
+        reason: "核验明细本轮降级为固定展示",
+        descriptor: surfaceDescriptor("validation_detail", "validation_report:s1", "不应出现的核验界面"),
+      }), "41-6");
+    });
+
+    expect(await screen.findByText("活动时间线本轮降级为固定展示")).toBeVisible();
+    expect(screen.getByText("团队看板本轮降级为固定展示")).toBeVisible();
+    expect(screen.getByText("审核明细本轮降级为固定展示")).toBeVisible();
+    expect(screen.getByText("核验明细本轮降级为固定展示")).toBeVisible();
+    // Native detail displays return when generated detail is downgraded.
+    expect(within(timeline).getByText("团队任务更新")).toBeVisible();
+    expect(within(team).getByText("含硫添加剂更稳定")).toBeVisible();
+    expect(screen.getByText("固定查询摘要")).toBeVisible();
+    expect(screen.getAllByText(/查询结构异常/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/锂盐超量/).length).toBeGreaterThan(0);
+    expect(screen.queryByText("不应出现的活动界面")).not.toBeInTheDocument();
+    expect(screen.queryByText("不应出现的看板界面")).not.toBeInTheDocument();
+    expect(screen.queryByText("不应出现的审核界面")).not.toBeInTheDocument();
+    expect(screen.queryByText("不应出现的核验界面")).not.toBeInTheDocument();
+    expect(container.querySelector('[data-generated-interface="openui"]')).toBeNull();
   });
 });

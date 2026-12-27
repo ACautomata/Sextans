@@ -9,6 +9,7 @@ from runtime.app.presentation import (
     PresentationOutcome,
 )
 from runtime.app.presentation.rules import AuthoritativeDataRule
+from runtime.app.presentation_runtime import PresentationGateFactory
 from sextans.contracts import (
     INTERFACE_KIND,
     INTERFACE_LIBRARY,
@@ -83,7 +84,8 @@ class TestAuthoritativeDataRule:
         extractor = FakeReferenceExtractor(references)
         records = FakeAuthoritativeRecords(known) if known is not None else None
         rule = AuthoritativeDataRule(extractor, records)
-        return PresentationGate(classifier=classifier, data_rule=rule), records
+        gate = PresentationGateFactory.default().build(classifier=classifier, data_rule=rule)
+        return gate, records
 
     async def test_reference_present_in_task_authoritative_records_allows(self) -> None:
         reference = DataReference(kind="query", record_id="q-1")

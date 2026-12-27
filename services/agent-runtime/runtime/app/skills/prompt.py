@@ -5,7 +5,6 @@ from typing import Any
 
 from sextans.contracts import ActorKind
 
-from runtime.app.presentation.library import InterfaceLibrary
 from runtime.app.skills.registry import SkillRegistry
 
 STAGE_NAMES: dict[str, str] = {
@@ -18,8 +17,9 @@ STAGE_NAMES: dict[str, str] = {
 class AgentPromptBuilder:
     """Assembles the stage system prompt with progressive skill disclosure."""
 
-    def __init__(self, skills: SkillRegistry) -> None:
+    def __init__(self, skills: SkillRegistry, interface_prompt: str = "") -> None:
         self._skills = skills
+        self._interface_prompt = interface_prompt
 
     def build(self, state: dict[str, Any]) -> str:
         stage = state.get("stage")
@@ -69,9 +69,12 @@ class AgentPromptBuilder:
                     "展示产物时 dataRef 指向具体产物记录 artifact:<产物 id>"
                     "（产物 id 取自工具结果中的 artifact_card.artifact_id），"
                     "不得把产物中的科学数值、结构、配比或文献依据转写进受控组件参数；"
-                    "需要 3D 分子视图时先调用 compute_properties 并设置 "
-                    "include_conformer=true，再通过 dataRef 引用该查询记录读取"
-                    "权威构象坐标，不要自行生成坐标或由结构文本推导几何。",
+                    "当用户讨论分子结构、候选分子含结构信息（如 SMILES），或查询已返回权威构象、"
+                    "或物性查询可获取构象时，应主动判断是否适合提供 3D 分子视图：适合时主动调用 "
+                    "generate_interface 生成自由视图，不要等待用户明确要求；若当前查询记录还没有"
+                    "权威构象，先调用 compute_properties 并设置 include_conformer=true，再通过 "
+                    "dataRef 引用该查询记录读取权威构象坐标，"
+                    "不得自行生成坐标或由结构文本推导几何。",
                     "- descriptor 的可选 surface 字段指定展示区域："
                     "message（默认，消息流）、hot_note、memory_index、"
                     "activity_timeline、team_board、review_detail、validation_detail。"
@@ -80,8 +83,11 @@ class AgentPromptBuilder:
                     "review_record:<任务 id>、validation_report:<任务 id>）。",
                     "界面程序只用于只读展示，不得替代审核结论、核验状态、团队任务状态、"
                     "产物编辑/确认/发布等原生控件与状态。",
-                    "",
-                    InterfaceLibrary.default().system_prompt,
+                    *(
+                        ["", self._interface_prompt]
+                        if self._interface_prompt
+                        else []
+                    ),
                 ]
             )
         if stage_name:

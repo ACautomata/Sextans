@@ -6,6 +6,8 @@ from typing import Any, Protocol
 
 from sextans.contracts import InterfaceDescriptor, PresentationDecision
 
+from runtime.app.presentation.library import InterfaceSpec
+
 PRESENTATION_CLASSIFIER_MARKER = "PRESENTATION_CLASSIFIER_V1"
 
 
@@ -111,10 +113,50 @@ class AuthoritativeRecordQuery(Protocol):
     ) -> bool: ...
 
 
-class PresentationRule(Protocol):
-    """One deterministic rule checked against the interface descriptor envelope."""
+@dataclass(frozen=True)
+class PresentationRuleContext:
+    """Spec and caller identity available to every deterministic presentation rule."""
 
-    def check(self, descriptor: InterfaceDescriptor, spec: Any) -> PresentationViolation | None: ...
+    spec: InterfaceSpec
+    presentation: PresentationContext
+
+
+class PresentationRule(Protocol):
+    """One deterministic presentation rule checked with the active spec and caller."""
+
+    async def check(
+        self, descriptor: InterfaceDescriptor, context: PresentationRuleContext
+    ) -> PresentationViolation | None: ...
+
+
+class PresentationRuleSet(Protocol):
+    """Ordered deterministic rules returning the first violation, if any."""
+
+    async def first_violation(
+        self, descriptor: InterfaceDescriptor, context: PresentationRuleContext
+    ) -> PresentationViolation | None: ...
+
+
+class PresentationReasonPolicy(Protocol):
+    """Keeps user-facing presentation copy in business language."""
+
+    def default_reason(self, decision: PresentationDecision) -> str: ...
+
+    def sanitize(self, reason: str, decision: PresentationDecision) -> str: ...
+
+
+class PresentationReviewer(Protocol):
+    """Presentation review port used by the review coordinator and execution stack."""
+
+    async def review(
+        self, args: Any, context: PresentationContext
+    ) -> tuple[InterfaceDescriptor | None, PresentationOutcome]: ...
+
+    async def recheck(
+        self, args: Any, context: PresentationContext
+    ) -> tuple[InterfaceDescriptor | None, PresentationOutcome | None]: ...
+
+    def deterministic_allow(self) -> PresentationOutcome: ...
 
 
 class PresentationClassifier(Protocol):

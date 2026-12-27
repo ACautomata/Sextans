@@ -14,6 +14,7 @@ import {
   library as upstreamLibrary,
 } from "@openuidev/intelligent-ui-library";
 import { HtmlViewComponent } from "./free-view/HtmlView";
+import { FREE_VIEW_COMPONENT } from "./free-view/policy";
 import {
   COMPONENT_DESCRIPTIONS,
   COMPONENT_GROUP_NAMES,
@@ -21,6 +22,13 @@ import {
   FUNCTION_DESCRIPTIONS,
 } from "./localization";
 import { LocalizedCarousel, LocalizedCode } from "./localized-components";
+import {
+  LocalizedDatePicker,
+  LocalizedInput,
+  LocalizedPopover,
+  LocalizedTimer,
+} from "./localized-controls";
+import { LOCALIZED_FUNCTION_IMPLEMENTATIONS } from "./localized-functions";
 
 export const LIBRARY_NAME = "@openuidev/intelligent-ui-library";
 export const LIBRARY_VERSION = "0.0.7";
@@ -64,9 +72,13 @@ export const BUILTIN_FUNCTIONS = [
   "Each",
 ] as const;
 
-/** Built-in action steps the adapter allows; ToAssistant is the only forwarded one. */
-export const ALLOWED_ACTIONS = ["ToAssistant", "Set", "Reset"] as const;
-export const DENIED_ACTIONS = ["OpenUrl", "Run"] as const;
+/**
+ * Built-in action steps the adapter accepts. ToAssistant is the only one the
+ * host forwards (as continue-asking after confirmation); OpenUrl, Set and
+ * Reset are accepted by validation but never navigate or mutate anything.
+ */
+export const ALLOWED_ACTIONS = ["ToAssistant", "Set", "Reset", "OpenUrl"] as const;
+export const DENIED_ACTIONS = ["Run"] as const;
 
 /** Visible-language terms forbidden in generated interface programs. */
 export const BANNED_TERMS = [
@@ -113,6 +125,10 @@ const LOCALIZED_RENDERERS: Record<
 > = {
   Code: LocalizedCode as unknown as ComponentRenderer<Record<string, unknown>>,
   Carousel: LocalizedCarousel as unknown as ComponentRenderer<Record<string, unknown>>,
+  Input: LocalizedInput as unknown as ComponentRenderer<Record<string, unknown>>,
+  DatePicker: LocalizedDatePicker as unknown as ComponentRenderer<Record<string, unknown>>,
+  Timer: LocalizedTimer as unknown as ComponentRenderer<Record<string, unknown>>,
+  Popover: LocalizedPopover as unknown as ComponentRenderer<Record<string, unknown>>,
 };
 
 function localizedDescription(name: string): string {
@@ -152,7 +168,7 @@ const hardenedComponents = intelligentComponents
   .filter((component) => !removedComponents.has(component.name))
   .map((component) => {
     const description = localizedDescription(component.name);
-    if (component.name === "HtmlView") {
+    if (component.name === FREE_VIEW_COMPONENT) {
       return {
         ...(HtmlViewComponent as unknown as LibraryComponent),
         description,
@@ -177,7 +193,8 @@ const deterministicFunctions = Object.values(upstreamLibrary.functions ?? {})
     if (!description) {
       throw new Error(`Missing Chinese localization for function ${fn.name}`);
     }
-    return { ...fn, description };
+    const implementation = LOCALIZED_FUNCTION_IMPLEMENTATIONS[fn.name];
+    return implementation ? { ...fn, description, fn: implementation } : { ...fn, description };
   });
 
 /** The adapter library rendered by the web app and used to generate artifacts. */

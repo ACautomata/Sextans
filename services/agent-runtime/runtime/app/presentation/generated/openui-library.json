@@ -223,12 +223,12 @@
     "Sum"
   ],
   "allowed_actions": [
+    "OpenUrl",
     "Reset",
     "Set",
     "ToAssistant"
   ],
   "denied_actions": [
-    "OpenUrl",
     "Run"
   ],
   "non_deterministic_functions": [
@@ -345,7 +345,7 @@
     "data_ref_max_chars": 256,
     "data_ref_max_id_chars": 200
   },
-  "prompt_version": "sextans-openui-prompt-2026-12-28.v6",
-  "spec_sha256": "20468d286161cbce7164296fbd6102b4931527b2546c1ee02fd04f3c6e2e4e92",
-  "prompt_sha256": "472370ad3bf0f277cca06325377280d887b1ce997552c7ecaab6e583572f6c9e"
+  "prompt_version": "sextans-openui-prompt-2026-12-28.v7",
+  "spec_sha256": "595e20131ba1673b55c0bafd57ac1e872e9cafe61f49e9cfc1448a9b8dc5f1b7",
+  "prompt_sha256": "d9fc310329186d23d0c247c257a2ba4f5d71997d89dd33afb238b36153ac8456"
 }

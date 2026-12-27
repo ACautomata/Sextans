@@ -6,18 +6,18 @@ from typing import Any
 
 import pytest
 from runtime.app.config import Settings
+from runtime.app.interface_library import InterfaceLibrary
 from runtime.app.llm import ScriptedChatModel
 from runtime.app.main import RuntimeApplication
 from runtime.app.presentation import (
-    InterfaceLibrary,
     PresentationContext,
-    PresentationGate,
     PresentationOutcome,
 )
 from runtime.app.presentation.classifier import (
     LlmPresentationClassifier,
     ScriptedPresentationClassifier,
 )
+from runtime.app.presentation_runtime import PresentationGateFactory
 from sextans.contracts import (
     INTERFACE_KIND,
     INTERFACE_LIBRARY,
@@ -177,7 +177,7 @@ class TestPresentationGateClassifierHandling:
                     '{"decision": "downgrade", "reason": "' + reason + '"}'
                 )
             )
-            gate = PresentationGate(classifier=classifier)
+            gate = PresentationGateFactory.default().build(classifier=classifier)
 
             _descriptor, outcome = await gate.review(self.args(), context())
 
@@ -190,8 +190,8 @@ class TestPresentationGateClassifierHandling:
             assert "presentation_classifier" not in outcome.reason
 
     async def test_classifier_timeout_degrades_to_business_downgrade(self) -> None:
-        gate = PresentationGate(
-            classifier=SlowClassifier(delay=0.2), classifier_timeout_seconds=0.01
+        gate = PresentationGateFactory.default().build(
+            classifier=SlowClassifier(delay=0.2), timeout_seconds=0.01
         )
 
         _descriptor, outcome = await gate.review(self.args(), context())
@@ -202,7 +202,7 @@ class TestPresentationGateClassifierHandling:
         assert outcome.reason
 
     async def test_classifier_exception_degrades_and_records_audit_source(self) -> None:
-        gate = PresentationGate(classifier=FailingClassifier())
+        gate = PresentationGateFactory.default().build(classifier=FailingClassifier())
 
         _descriptor, outcome = await gate.review(self.args(), context())
 
@@ -222,7 +222,7 @@ class TestPresentationGateClassifierHandling:
                     decision=decision, reason="脚本化呈现决策", rule="presentation_classifier"
                 )
             )
-            gate = PresentationGate(classifier=classifier)
+            gate = PresentationGateFactory.default().build(classifier=classifier)
 
             _descriptor, outcome = await gate.review(self.args(), context())
 
