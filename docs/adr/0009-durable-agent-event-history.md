@@ -28,6 +28,8 @@ Three agent-operated memory layers sit above the archive. Versioned hot notes ho
 
 ## Considered Options
 
+- Identifying tool calls by their position in a model response: the position is useful only for collecting fragments within that response. Preserve provider IDs. When one is missing, assign a fresh ID once per completed call and carry it through the assistant message, tool result, lifecycle events and recovery. Keep the provider's original wire response intact, including any missing fields. Never derive a new ID while replaying an identified call.
+
 - Treating checkpoints, Redis events or truncated model messages as the original trajectory: rejected because checkpoints are optimization state, Redis has retention limits, and prompt-sized tool results lose information needed for later retrieval and audit.
 - Pure event sourcing for all current state: rejected as an unnecessary migration. Durable events coexist with transactional current-state projections.
 - A global transaction spanning multiple MCP calls: rejected because external calls cannot be atomically rolled back. Local transactions and explicit compensation provide truthful failure semantics.

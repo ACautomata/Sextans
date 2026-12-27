@@ -15,3 +15,7 @@ The control plane is a Django modular monolith and the sole writer of business d
 - `Session.id` is the LangGraph `thread_id` (1:1); checkpoints live in `runtime_checkpoint`, business tables in `identity`/`session`.
 - Runtime emits events to Redis Streams (`session:{id}:events`); the control plane is the authority that turns them into `Message`/`ToolCall`/`Artifact` rows and replays them for SSE `Last-Event-ID`.
 - Two Python deployables plus the MCP servers share one PostgreSQL instance and one Redis, each with its own schema and DB role.
+
+## Compatibility of the run claim migration
+
+Control-plane migration `session_db.0013_session_run_claimed_at` adds a nullable column and copies `updated_at` into empty claims on running sessions. Its reverse data step intentionally does nothing. Django then reverses `AddField` by dropping the column. Clearing every claim in the data step would also overwrite claims written after deployment, with no way to distinguish them from the backfill. Keep the applied migration and its reverse path intact. Coordinate a schema rollback with stopping writers, as dropping the column loses those timestamps.
