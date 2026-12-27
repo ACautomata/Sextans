@@ -189,16 +189,13 @@ uv run sextans-evals run --provider replay --tools replay --output-dir evals/rep
 # 对接真实 MCP 服务（全栈已启动时）
 uv run sextans-evals run --provider env --tools mcp --output-dir evals/reports
 
-# 将报告作为 GitHub Release 资产上传（gh CLI，需 GH_TOKEN）
-uv run sextans-evals publish --report-dir evals/reports --tag evals-20261219
 ```
 
-报告输出 `evals/reports/eval-report.json` 与 `eval-report.md`。按实验日志规则，评测报告**不入 git**（`.gitignore` 已忽略 `evals/reports/`），只作为 CI artifact 与 GitHub Release 资产归档。首版只做报告与基线跟踪，不做 PR 硬门禁。
+报告输出 `evals/reports/eval-report.json` 与 `eval-report.md`。按实验日志规则，评测报告**不入 git**（`.gitignore` 已忽略 `evals/reports/`），只作为 CI artifact 归档。首版只做报告与基线跟踪，不做 PR 硬门禁。
 
 ### CI 分层与门禁
 
 - **PR 门禁**（`.github/workflows/ci.yml`）：`changes` 作业用路径过滤只运行受影响的服务 —— `python-lint`（ruff）、`contracts`（契约测试 + JSON Schema 快照）、`control-plane-api`（控制面 API 测试，Postgres + Redis service containers）、`agent-runtime`、`mcp-services`、`evals`（评测集校验 + 评测框架 + CI 配置测试）、`coverage`（核心模块覆盖率最低线 70%，配置见根 `pyproject.toml` 的 `[tool.coverage.*]`）、`web`（eslint、tsc、Vitest 组件测试、构建）、`e2e-smoke`（Playwright 冒烟子集 `@smoke`）。
-- **nightly / 手动触发**（`.github/workflows/nightly.yml`）：`full-stack-integration`（`docker compose up -d --build --wait` 后跑完整集成测试）、`e2e-full`（全部 Playwright E2E）、`evals`（评测集跑分 → 上传 artifact → 按计划或手动勾选发布到 GitHub Release）。
 - 覆盖率最低线：`uv run pytest -q --cov --cov-fail-under=70`，覆盖核心模块（agent-runtime、control-plane application、contracts、llm-provider、evals、各 MCP application 层）。
 
 ### Playwright E2E
@@ -211,4 +208,4 @@ pnpm e2e:smoke                           # PR 门禁冒烟子集（@smoke）
 pnpm e2e                                 # 完整 E2E
 ```
 
-`make evals`、`make evals-validate`、`make evals-publish TAG=<tag>`、`make coverage`、`make e2e`、`make e2e-smoke` 提供等价快捷命令；全部任务见 `make help`。
+`make evals`、`make evals-validate`、`make coverage`、`make e2e`、`make e2e-smoke` 提供等价快捷命令；全部任务见 `make help`。

@@ -225,7 +225,7 @@ __marimo__/
 # Node
 node_modules/
 
-# Evaluation reports: CI artifacts / GitHub Release assets, never committed to git
+# Evaluation reports: never committed to git
 evals/reports/
 eval-reports/
 

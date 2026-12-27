@@ -6,7 +6,7 @@ from sextans.evals.application.report.model import EvalReport
 
 
 class ReportRenderer:
-    """Renders an EvalReport as JSON and Markdown for CI artifacts and GitHub Releases."""
+    """Renders an EvalReport as JSON and Markdown."""
 
     def to_json(self, report: EvalReport) -> str:
         return json.dumps(report.to_dict(), ensure_ascii=False, indent=2) + "\n"

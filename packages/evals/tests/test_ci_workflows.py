@@ -11,7 +11,6 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parents[3]
 WORKFLOWS = REPO_ROOT / ".github" / "workflows"
 CI_WORKFLOW = WORKFLOWS / "ci.yml"
-NIGHTLY_WORKFLOW = WORKFLOWS / "nightly.yml"
 CLAUDE_WORKFLOW = WORKFLOWS / "claude.yml"
 COMMIT_SHA_ACTION_REF = re.compile(r"^[^@\s]+@[0-9a-f]{40}$")
 
@@ -125,45 +124,6 @@ class TestCiWorkflows:
         assert "needs.changes.outputs.python" in str(coverage.get("if", ""))
         assert "uv run pytest" in self.job_runs(coverage)
 
-    def test_nightly_workflow_runs_full_stack_full_e2e_and_evals(self) -> None:
-        workflow = self.load_workflow(NIGHTLY_WORKFLOW)
-        workflow_triggers = self.triggers(workflow)
-        assert "schedule" in workflow_triggers
-        assert "workflow_dispatch" in workflow_triggers
-        jobs = workflow["jobs"]
-        assert {"full-stack-integration", "e2e-full", "evals"}.issubset(jobs)
-
-        integration_run = self.job_runs(jobs["full-stack-integration"])
-        assert "docker compose up" in integration_run
-        assert "uv run pytest" in integration_run
-        assert "docker compose down" in integration_run
-
-        e2e_run = self.job_runs(jobs["e2e-full"])
-        assert "playwright install" in e2e_run
-        assert "pnpm e2e" in e2e_run
-
-        eval_job = jobs["evals"]
-        eval_run = self.job_runs(eval_job)
-        assert "sextans-evals run" in eval_run
-        assert "sextans-evals publish" in eval_run
-        uses = [str(step.get("uses", "")) for step in eval_job["steps"]]
-        assert any(item.startswith("actions/upload-artifact") for item in uses)
-        upload_steps = [
-            step
-            for step in eval_job["steps"]
-            if str(step.get("uses", "")).startswith("actions/upload-artifact")
-        ]
-        assert "evals/reports/" in str(upload_steps[0].get("with", {}).get("path", ""))
-
-    def test_nightly_publish_tag_is_unique_per_run(self) -> None:
-        workflow = self.load_workflow(NIGHTLY_WORKFLOW)
-        eval_run = self.job_runs(workflow["jobs"]["evals"])
-        tag_lines = [
-            line.strip() for line in eval_run.splitlines() if line.strip().startswith("TAG=")
-        ]
-        assert len(tag_lines) == 1
-        assert "GITHUB_RUN_ID" in tag_lines[0] or "GITHUB_RUN_ATTEMPT" in tag_lines[0]
-
     def test_coverage_config_enforces_core_module_minimum(self) -> None:
         pyproject = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
         assert "[tool.coverage.run]" in pyproject
@@ -217,7 +177,6 @@ class TestCiWorkflows:
         for recipe in (
             "evals:",
             "evals-validate:",
-            "evals-publish",
             "coverage:",
             "e2e:",
             "e2e-smoke:",
@@ -225,7 +184,6 @@ class TestCiWorkflows:
             assert recipe in makefile
         readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
         assert "sextans-evals run" in readme
-        assert "sextans-evals publish" in readme
         assert "pnpm e2e:smoke" in readme
         assert "evals/reports/" in readme
 
