@@ -56,9 +56,7 @@ class ReportBuilder:
             citation_traceability=self._mean([score.citation.traceability for score in scores]),
             citation_coverage=self._mean([score.citation.coverage for score in scores]),
             handoff_quality=self._mean(handoff_scores) if handoff_scores else None,
-            artifact_accuracy=self._mean(
-                [1.0 if score.handoff.artifact_ok else 0.0 for score in scores]
-            ),
+            artifact_accuracy=self._artifact_accuracy(scores),
             fabricated_citations=sum(len(score.citation.fabricated) for score in scores),
             missing_citations=sum(len(score.citation.missing) for score in scores),
             cases=tuple(scores),
@@ -66,20 +64,24 @@ class ReportBuilder:
 
     def _overall(
         self, stages: Mapping[str, StageSummary], review_score: ReviewScore
-    ) -> dict[str, float]:
+    ) -> dict[str, float | None]:
         all_cases = [case for summary in stages.values() for case in summary.cases]
         handoff = [case.handoff.quality for case in all_cases if case.handoff.quality is not None]
         return {
             "tool_call_accuracy": self._mean([case.tool_call.accuracy for case in all_cases]),
             "citation_accuracy": self._mean([case.citation.accuracy for case in all_cases]),
             "handoff_quality": self._mean(handoff) if handoff else 0.0,
-            "artifact_accuracy": self._mean(
-                [1.0 if case.handoff.artifact_ok else 0.0 for case in all_cases]
-            ),
+            "artifact_accuracy": self._artifact_accuracy(all_cases),
             "auto_review_accuracy": review_score.accuracy,
             "auto_review_false_positive_rate": review_score.false_positive_rate,
             "auto_review_false_negative_rate": review_score.false_negative_rate,
         }
+
+    def _artifact_accuracy(self, cases: Sequence[CaseScore]) -> float | None:
+        results = [case.handoff.artifact_ok for case in cases if case.handoff.artifact_applicable]
+        if not results:
+            return None
+        return self._mean([1.0 if result else 0.0 for result in results])
 
     @staticmethod
     def _mean(values: Sequence[float]) -> float:
