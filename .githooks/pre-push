@@ -1,0 +1,6 @@
+#!/bin/sh
+# Check pushed branch names, reject manual deletion of protected/short-lived branches,
+# and check commits/base for the current topic branch. Protected branches are enforced by GitHub rulesets.
+set -eu
+repo_root=$(git rev-parse --show-toplevel)
+make -s --no-print-directory -C "$repo_root" hook-pre-push || exit 1

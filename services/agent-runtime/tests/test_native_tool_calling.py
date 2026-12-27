@@ -9,12 +9,12 @@ from uuid import uuid4
 import httpx
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.checkpoint.memory import InMemorySaver
-from runtime_app.graph import ReActGraph
-from runtime_app.llm import LangChainChatModel
-from runtime_app.runner import RunOrchestrator
-from runtime_app.skills.catalog import ToolCatalog
-from sextans_contracts import RuntimeMessage, RuntimeRunRequest, SSEEventType
-from sextans_llm_provider import (
+from runtime.app.graph import ReActGraph
+from runtime.app.llm import LangChainChatModel
+from runtime.app.runner import RunOrchestrator
+from runtime.app.skills.catalog import ToolCatalog
+from sextans.contracts import RuntimeMessage, RuntimeRunRequest, SSEEventType
+from sextans.llm.provider import (
     LLMProvider,
     ModelPurpose,
     OpenAICompatibleChatProvider,
@@ -32,18 +32,6 @@ class FakeEventWriter:
         return str(len(self.events))
 
 
-def make_request() -> RuntimeRunRequest:
-    return RuntimeRunRequest(
-        session_id=uuid4(),
-        tenant_id=uuid4(),
-        user_id=uuid4(),
-        stage="molecule",
-        message=RuntimeMessage(
-            id=uuid4(), seq=1, content=[{"type": "text", "text": "找碳酸乙烯酯添加剂"}]
-        ),
-        request_id="req-tool-1",
-        active_skills=["molecule_screening"],
-    )
 
 
 class ToolLoopOpenAIServer:
@@ -171,188 +159,207 @@ class ToolLoopHandler(BaseHTTPRequestHandler):
         self._send(200, self._json_reply(tool_turn), "application/json")
 
 
-async def test_openai_compatible_provider_tool_loop_reaches_tools_node_and_returns_result() -> None:
-    server = ToolLoopOpenAIServer().start()
-    invoked: list[dict[str, Any]] = []
-    writer = FakeEventWriter()
-    try:
+class TestNativeToolCalling:
+    def make_request(self) -> RuntimeRunRequest:
+        return RuntimeRunRequest(
+            session_id=uuid4(),
+            tenant_id=uuid4(),
+            user_id=uuid4(),
+            stage="molecule",
+            message=RuntimeMessage(
+                id=uuid4(), seq=1, content=[{"type": "text", "text": "找碳酸乙烯酯添加剂"}]
+            ),
+            request_id="req-tool-1",
+            active_skills=["molecule_screening"],
+        )
+
+    async def test_openai_compatible_provider_tool_loop_reaches_tools_node_and_returns_result(
+        self,
+    ) -> None:
+        server = ToolLoopOpenAIServer().start()
+        invoked: list[dict[str, Any]] = []
+        writer = FakeEventWriter()
+        try:
+            settings = ProviderSettings.from_env(
+                {
+                    "LLM_PROVIDER": "openai_compatible",
+                    "VLLM_BASE_URL": server.base_url,
+                    "MODEL_NAME": "main-model",
+                }
+            )
+            provider = LLMProvider.from_settings(settings)
+
+            def search(args: dict[str, Any]) -> dict[str, Any]:
+                invoked.append(args)
+                return {
+                    "ok": True,
+                    "query": args["query"],
+                    "items": [{"compound_id": "c1", "name": "碳酸乙烯酯"}],
+                }
+
+            try:
+                model = LangChainChatModel(provider.chat_model(ModelPurpose.AGENT_MAIN))
+                graph = ReActGraph(
+                    model,
+                    tools={"search_compounds": search},
+                    checkpointer=InMemorySaver(),
+                    events=writer,
+                ).compile()
+                request = self.make_request()
+                await RunOrchestrator(graph, writer).run(request, "run-tool-1")
+            finally:
+                await provider.aclose()
+        finally:
+            server.stop()
+
+        assert invoked == [{"query": "碳酸乙烯酯", "top_k": 2}]
+        assert len(server.requests) == 2
+        assert server.requests[0]["stream"] is True
+
+        first_tools = server.requests[0]["tools"]
+        by_name = {tool["function"]["name"]: tool["function"] for tool in first_tools}
+        assert by_name["search_compounds"]["parameters"] == ToolCatalog.default().schema_for(
+            "search_compounds"
+        )
+        assert {"activate_skill", "deactivate_skill"} <= set(by_name)
+
+        started = next(e for e in writer.events if e[1] == SSEEventType.TOOL_CALL_STARTED)
+        assert started[2]["tool_call_id"] == "call-1"
+        assert started[2]["tool_name"] == "search_compounds"
+        assert started[2]["input"] == {"query": "碳酸乙烯酯", "top_k": 2}
+        completed = next(e for e in writer.events if e[1] == SSEEventType.TOOL_CALL_COMPLETED)
+        assert completed[2]["status"] == "success"
+        assert completed[2]["output"]["items"][0]["compound_id"] == "c1"
+        assert completed[2]["review_result"] == "allow"
+        final = next(e for e in writer.events if e[1] == SSEEventType.MESSAGE_COMPLETED)
+        assert final[2]["content"][0]["text"] == "已检索完成"
+        deltas = "".join(
+            e[2]["delta"] for e in writer.events if e[1] == SSEEventType.MESSAGE_DELTA
+        )
+        assert deltas == "已检索完成"
+
+        second_messages = server.requests[1]["messages"]
+        assert [m["role"] for m in second_messages] == ["system", "user", "assistant", "tool"]
+        assert second_messages[2]["tool_calls"] == [
+            {
+                "id": "call-1",
+                "type": "function",
+                "function": {
+                    "name": "search_compounds",
+                    "arguments": '{"query": "碳酸乙烯酯", "top_k": 2}',
+                },
+            }
+        ]
+        tool_message = second_messages[3]
+        assert tool_message["tool_call_id"] == "call-1"
+        assert tool_message["name"] == "search_compounds"
+        assert json.loads(tool_message["content"])["ok"] is True
+
+        snapshot = await graph.aget_state(
+            {"configurable": {"thread_id": str(request.session_id)}}
+        )
+        assert [m.type for m in snapshot.values["messages"]] == ["human", "ai", "tool", "ai"]
+
+    async def test_langchain_chat_model_maps_tool_calls_and_tool_messages_both_ways(self) -> None:
+        seen: list[dict[str, Any]] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(json.loads(request.content))
+            return httpx.Response(
+                200,
+                json={
+                    "model": "main-model",
+                    "choices": [
+                        {
+                            "index": 0,
+                            "message": {
+                                "role": "assistant",
+                                "content": None,
+                                "tool_calls": [
+                                    {
+                                        "id": "call-9",
+                                        "type": "function",
+                                        "function": {
+                                            "name": "get_compound",
+                                            "arguments": '{"compound_id": "c-42"}',
+                                        },
+                                    }
+                                ],
+                            },
+                            "finish_reason": "tool_calls",
+                        }
+                    ],
+                    "usage": {"prompt_tokens": 4, "completion_tokens": 2},
+                },
+            )
+
         settings = ProviderSettings.from_env(
             {
                 "LLM_PROVIDER": "openai_compatible",
-                "VLLM_BASE_URL": server.base_url,
+                "VLLM_BASE_URL": "http://vllm:8000",
                 "MODEL_NAME": "main-model",
             }
         )
-        provider = LLMProvider.from_settings(settings)
-
-        def search(args: dict[str, Any]) -> dict[str, Any]:
-            invoked.append(args)
-            return {
-                "ok": True,
-                "query": args["query"],
-                "items": [{"compound_id": "c1", "name": "碳酸乙烯酯"}],
-            }
-
+        provider = LLMProvider(
+            settings,
+            OpenAICompatibleChatProvider(transport=httpx.MockTransport(handler)),
+            ScriptedEmbeddingProvider(),
+        )
         try:
             model = LangChainChatModel(provider.chat_model(ModelPurpose.AGENT_MAIN))
-            graph = ReActGraph(
-                model,
-                tools={"search_compounds": search},
-                checkpointer=InMemorySaver(),
-                events=writer,
-            ).compile()
-            request = make_request()
-            await RunOrchestrator(graph, writer).run(request, "run-tool-1")
+            response = await model.ainvoke(
+                [
+                    HumanMessage(content="查询 c-42"),
+                    AIMessage(
+                        content="",
+                        tool_calls=[
+                            {
+                                "name": "search_compounds",
+                                "args": {"query": "碳酸乙烯酯"},
+                                "id": "call-1",
+                            }
+                        ],
+                    ),
+                    ToolMessage(
+                        content='{"ok": true}',
+                        tool_call_id="call-1",
+                        name="search_compounds",
+                    ),
+                ]
+            )
         finally:
             await provider.aclose()
-    finally:
-        server.stop()
 
-    assert invoked == [{"query": "碳酸乙烯酯", "top_k": 2}]
-    assert len(server.requests) == 2
-    assert server.requests[0]["stream"] is True
-
-    first_tools = server.requests[0]["tools"]
-    by_name = {tool["function"]["name"]: tool["function"] for tool in first_tools}
-    assert by_name["search_compounds"]["parameters"] == ToolCatalog.default().schema_for(
-        "search_compounds"
-    )
-    assert {"activate_skill", "deactivate_skill"} <= set(by_name)
-
-    started = next(e for e in writer.events if e[1] == SSEEventType.TOOL_CALL_STARTED)
-    assert started[2]["tool_call_id"] == "call-1"
-    assert started[2]["tool_name"] == "search_compounds"
-    assert started[2]["input"] == {"query": "碳酸乙烯酯", "top_k": 2}
-    completed = next(e for e in writer.events if e[1] == SSEEventType.TOOL_CALL_COMPLETED)
-    assert completed[2]["status"] == "success"
-    assert completed[2]["output"]["items"][0]["compound_id"] == "c1"
-    assert completed[2]["review_result"] == "allow"
-    final = next(e for e in writer.events if e[1] == SSEEventType.MESSAGE_COMPLETED)
-    assert final[2]["content"][0]["text"] == "已检索完成"
-    deltas = "".join(
-        e[2]["delta"] for e in writer.events if e[1] == SSEEventType.MESSAGE_DELTA
-    )
-    assert deltas == "已检索完成"
-
-    second_messages = server.requests[1]["messages"]
-    assert [m["role"] for m in second_messages] == ["system", "user", "assistant", "tool"]
-    assert second_messages[2]["tool_calls"] == [
-        {
-            "id": "call-1",
-            "type": "function",
-            "function": {
-                "name": "search_compounds",
-                "arguments": '{"query": "碳酸乙烯酯", "top_k": 2}',
-            },
-        }
-    ]
-    tool_message = second_messages[3]
-    assert tool_message["tool_call_id"] == "call-1"
-    assert tool_message["name"] == "search_compounds"
-    assert json.loads(tool_message["content"])["ok"] is True
-
-    snapshot = await graph.aget_state(
-        {"configurable": {"thread_id": str(request.session_id)}}
-    )
-    assert [m.type for m in snapshot.values["messages"]] == ["human", "ai", "tool", "ai"]
-
-
-async def test_langchain_chat_model_maps_tool_calls_and_tool_messages_both_ways() -> None:
-    seen: list[dict[str, Any]] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen.append(json.loads(request.content))
-        return httpx.Response(
-            200,
-            json={
-                "model": "main-model",
-                "choices": [
+        assert response.content == ""
+        assert response.tool_calls == [
+            {
+                "name": "get_compound",
+                "args": {"compound_id": "c-42"},
+                "id": "call-9",
+                "type": "tool_call",
+            }
+        ]
+        assert "tools" not in seen[0]
+        assert seen[0]["messages"] == [
+            {"role": "user", "content": "查询 c-42"},
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
                     {
-                        "index": 0,
-                        "message": {
-                            "role": "assistant",
-                            "content": None,
-                            "tool_calls": [
-                                {
-                                    "id": "call-9",
-                                    "type": "function",
-                                    "function": {
-                                        "name": "get_compound",
-                                        "arguments": '{"compound_id": "c-42"}',
-                                    },
-                                }
-                            ],
+                        "id": "call-1",
+                        "type": "function",
+                        "function": {
+                            "name": "search_compounds",
+                            "arguments": '{"query": "碳酸乙烯酯"}',
                         },
-                        "finish_reason": "tool_calls",
                     }
                 ],
-                "usage": {"prompt_tokens": 4, "completion_tokens": 2},
             },
-        )
-
-    settings = ProviderSettings.from_env(
-        {
-            "LLM_PROVIDER": "openai_compatible",
-            "VLLM_BASE_URL": "http://vllm:8000",
-            "MODEL_NAME": "main-model",
-        }
-    )
-    provider = LLMProvider(
-        settings,
-        OpenAICompatibleChatProvider(transport=httpx.MockTransport(handler)),
-        ScriptedEmbeddingProvider(),
-    )
-    try:
-        model = LangChainChatModel(provider.chat_model(ModelPurpose.AGENT_MAIN))
-        response = await model.ainvoke(
-            [
-                HumanMessage(content="查询 c-42"),
-                AIMessage(
-                    content="",
-                    tool_calls=[
-                        {
-                            "name": "search_compounds",
-                            "args": {"query": "碳酸乙烯酯"},
-                            "id": "call-1",
-                        }
-                    ],
-                ),
-                ToolMessage(content='{"ok": true}', tool_call_id="call-1", name="search_compounds"),
-            ]
-        )
-    finally:
-        await provider.aclose()
-
-    assert response.content == ""
-    assert response.tool_calls == [
-        {
-            "name": "get_compound",
-            "args": {"compound_id": "c-42"},
-            "id": "call-9",
-            "type": "tool_call",
-        }
-    ]
-    assert "tools" not in seen[0]
-    assert seen[0]["messages"] == [
-        {"role": "user", "content": "查询 c-42"},
-        {
-            "role": "assistant",
-            "content": "",
-            "tool_calls": [
-                {
-                    "id": "call-1",
-                    "type": "function",
-                    "function": {
-                        "name": "search_compounds",
-                        "arguments": '{"query": "碳酸乙烯酯"}',
-                    },
-                }
-            ],
-        },
-        {
-            "role": "tool",
-            "content": '{"ok": true}',
-            "name": "search_compounds",
-            "tool_call_id": "call-1",
-        },
-    ]
+            {
+                "role": "tool",
+                "content": '{"ok": true}',
+                "name": "search_compounds",
+                "tool_call_id": "call-1",
+            },
+        ]

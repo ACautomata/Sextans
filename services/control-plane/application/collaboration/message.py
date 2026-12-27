@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from uuid import NAMESPACE_URL, uuid5
 
-from sextans_contracts import SendTeamMessageInput
+from sextans.contracts import SendTeamMessageInput
 
 
 @dataclass(frozen=True)

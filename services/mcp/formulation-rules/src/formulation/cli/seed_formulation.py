@@ -5,7 +5,7 @@ import asyncio
 from pathlib import Path
 from uuid import UUID
 
-from sextans_common import DatabaseUrl
+from sextans.common import DatabaseUrl
 
 from formulation.adapter.db.postgres import PostgresFormulationRepository
 from formulation.application.formulation.seed import InvalidSeedData, SeedFormulation

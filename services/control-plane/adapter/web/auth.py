@@ -8,11 +8,10 @@ from rest_framework.request import Request
 SAFE_METHODS = ("GET", "HEAD", "OPTIONS", "TRACE")
 
 
-class CsrfEnforcer:
+class CsrfProtectionPolicy:
     """Applies Django's CSRF check to DRF views (which are csrf_exempt by default)."""
 
-    @staticmethod
-    def enforce(request: Request | object) -> None:
+    def enforce(self, request: Request | object) -> None:
         django_request = getattr(request, "_request", request)
         if django_request.method in SAFE_METHODS:
             return
@@ -23,6 +22,9 @@ class CsrfEnforcer:
         reason = check.process_view(django_request, None, (), {})
         if reason:
             raise PermissionDenied(f"CSRF Failed: {reason}")
+
+
+CsrfEnforcer = CsrfProtectionPolicy()
 
 
 class DomainSessionAuthentication(BaseAuthentication):

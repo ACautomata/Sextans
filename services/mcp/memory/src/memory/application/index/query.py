@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Protocol
 from uuid import UUID
 
-from sextans_contracts.memory import MemoryIndexQueryInput, MemoryIndexQueryOutput
+from sextans.contracts.memory import MemoryIndexQueryInput, MemoryIndexQueryOutput
 
 from memory.application.hotnote.model import ActorIdentity, HotNoteNotFound
 from memory.application.hotnote.repository import TaskAccessRepository

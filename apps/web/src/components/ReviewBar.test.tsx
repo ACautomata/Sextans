@@ -21,7 +21,8 @@ function makeReview(overrides: Partial<ReviewRecord> = {}): ReviewRecord {
 describe("ReviewBar", () => {
   it("renders allow decision in domain language", () => {
     render(<ReviewBar review={makeReview()} />);
-    expect(screen.getByText("自动审核 · 已放行")).toBeTruthy();
+    expect(screen.getByText("自动审核")).toBeTruthy();
+    expect(screen.getByText("已放行")).toBeTruthy();
     expect(screen.getByText("化合物库检索")).toBeTruthy();
     expect(screen.getByText("常规查询，符合当前任务范围")).toBeTruthy();
   });
@@ -30,9 +31,11 @@ describe("ReviewBar", () => {
     const { rerender } = render(
       <ReviewBar review={makeReview({ decision: "escalate", reason: "批量检索需您确认" })} />,
     );
-    expect(screen.getByText("自动审核 · 需您确认")).toBeTruthy();
+    expect(screen.getByText("自动审核")).toBeTruthy();
+    expect(screen.getByText("需您确认")).toBeTruthy();
     rerender(<ReviewBar review={makeReview({ decision: "deny", reason: "超出当前任务范围" })} />);
-    expect(screen.getByText("自动审核 · 已拒绝")).toBeTruthy();
+    expect(screen.getByText("自动审核")).toBeTruthy();
+    expect(screen.getByText("已拒绝")).toBeTruthy();
     expect(screen.getByText("超出当前任务范围")).toBeTruthy();
   });
 

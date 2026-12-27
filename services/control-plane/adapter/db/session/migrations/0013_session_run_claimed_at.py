@@ -1,15 +1,17 @@
 from django.db import migrations, models
 
 
-def backfill_claimed_at(apps, schema_editor):
-    Session = apps.get_model("session_db", "Session")
-    Session.objects.using(schema_editor.connection.alias).filter(
-        run_state="running", run_claimed_at__isnull=True
-    ).update(run_claimed_at=models.F("updated_at"))
+class RunClaimedAtBackfill:
+    """Backfills run_claimed_at for already-running sessions."""
 
+    def backfill(self, apps, schema_editor):
+        Session = apps.get_model("session_db", "Session")
+        Session.objects.using(schema_editor.connection.alias).filter(
+            run_state="running", run_claimed_at__isnull=True
+        ).update(run_claimed_at=models.F("updated_at"))
 
-def clear_claimed_at(apps, schema_editor):
-    pass
+    def clear(self, apps, schema_editor):
+        pass
 
 
 class Migration(migrations.Migration):
@@ -24,5 +26,8 @@ class Migration(migrations.Migration):
             name="run_claimed_at",
             field=models.DateTimeField(blank=True, null=True),
         ),
-        migrations.RunPython(backfill_claimed_at, clear_claimed_at),
+        migrations.RunPython(
+            RunClaimedAtBackfill().backfill,
+            RunClaimedAtBackfill().clear,
+        ),
     ]

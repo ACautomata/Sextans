@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from django.db import models
 from django.db.models.functions import Lower
-from sextans_common import Uuid7
+from sextans.common import Uuid7
 
 
 class Tenant(models.Model):

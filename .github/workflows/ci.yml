@@ -38,11 +38,10 @@ jobs:
               - 'packages/**'
               - 'services/**'
               - 'evals/**'
-              - 'scripts/**'
               - 'deploy/**'
               - 'docker-compose.yml'
               - '.env.example'
-              - 'justfile'
+              - 'Makefile'
             contracts:
               - 'packages/contracts/**'
               - 'packages/common/**'
@@ -81,7 +80,6 @@ jobs:
             api_client:
               - 'services/control-plane/**'
               - 'packages/api-client/**'
-              - 'scripts/generate_api_client.py'
               - 'pyproject.toml'
               - 'uv.lock'
             web:
@@ -291,7 +289,7 @@ jobs:
         with:
           enable-cache: true
       - run: uv sync --frozen --all-packages
-      - run: uv run python scripts/generate_api_client.py --check
+      - run: uv run python packages/api-client/generator.py --check
 
   web:
     name: Web lint, typecheck, component tests & build

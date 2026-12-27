@@ -1,10 +1,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from uuid import UUID
 
-from sextans_common import Uuid7
+from sextans.common import Uuid7
 
 ROLES = ("admin", "member", "viewer")
 MAX_FAILED_LOGINS = 5
@@ -122,8 +122,6 @@ class User:
         )
 
     def record_login_failure(self, now: datetime) -> User:
-        from datetime import timedelta
-
         count = self.failed_login_count + 1
         locked_until = (
             now + timedelta(minutes=LOCKOUT_MINUTES) if count >= MAX_FAILED_LOGINS else None

@@ -4,7 +4,7 @@ from collections.abc import Callable, Mapping
 from typing import Any
 
 from django.db import connections
-from sextans_common import HealthEndpoint, HealthProbe, ServiceMetrics
+from sextans.common import HealthEndpoint, HealthProbe, ServiceMetrics
 
 
 class WorkerHealthEndpoint:

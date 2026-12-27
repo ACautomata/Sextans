@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Protocol
 from uuid import UUID
 
-from sextans_contracts.memory import MemoryIndexRevision
+from sextans.contracts.memory import MemoryIndexRevision
 
 
 class MemoryIndexReadRepository(Protocol):

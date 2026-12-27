@@ -7,7 +7,7 @@ from typing import Any
 from uuid import UUID
 
 from pydantic import ValidationError
-from sextans_contracts import (
+from sextans.contracts import (
     CompoundFilters,
     CompoundRecord,
     MCPErrorCode,
@@ -136,6 +136,11 @@ class CompoundSearchCriteria:
     filters: CompoundFilters | None
     top_k: int
 
+    def __post_init__(self) -> None:
+        if not self.query.strip():
+            raise InvalidCompoundQuery("检索关键词不能为空")
+        self._validate_ranges(self.filters)
+
     @classmethod
     def from_request(cls, query: Any, filters: Any, top_k: Any) -> CompoundSearchCriteria:
         payload: dict[str, Any] = {"query": query, "top_k": top_k}
@@ -145,11 +150,7 @@ class CompoundSearchCriteria:
             parsed = SearchCompoundsInput.model_validate(payload)
         except ValidationError as exc:
             raise InvalidCompoundQuery(cls._describe(exc)) from exc
-        stripped = parsed.query.strip()
-        if not stripped:
-            raise InvalidCompoundQuery("检索关键词不能为空")
-        cls._validate_ranges(parsed.filters)
-        return cls(query=stripped, filters=parsed.filters, top_k=parsed.top_k)
+        return cls(query=parsed.query.strip(), filters=parsed.filters, top_k=parsed.top_k)
 
     @staticmethod
     def _describe(exc: ValidationError) -> str:

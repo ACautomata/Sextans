@@ -2,8 +2,8 @@ from __future__ import annotations
 
 from django.contrib.postgres.fields import ArrayField
 from django.db import models
-from sextans_common import Uuid7
-from sextans_contracts import SCHEMA_VERSION
+from sextans.common import Uuid7
+from sextans.contracts import SCHEMA_VERSION
 
 
 class Session(models.Model):

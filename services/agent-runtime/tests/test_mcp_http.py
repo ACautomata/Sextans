@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import socket
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -9,9 +10,23 @@ from uuid import UUID
 
 import pytest
 import uvicorn
-from runtime_app.mcp.client import McpServerConfig, McpToolClient
-from runtime_app.tools import ToolContext
-from sextans_contracts import CompoundFilters
+from compound.config import Settings as CompoundSettings
+from compound.main import CompoundLibraryApplication
+from knowledge.application.knowledge.model import (
+    Chunk,
+    Corpus,
+    Document,
+    Locator,
+    RetrievedChunk,
+)
+from knowledge.config import RetrievalSettings, ServerSettings
+from knowledge.config import Settings as KnowledgeSettings
+from knowledge.main import KnowledgeApplication
+from runtime.app.main import RuntimeApplication
+from runtime.app.mcp.client import McpServerConfig, McpToolClient
+from runtime.app.skills.catalog import ToolCatalog
+from runtime.app.tools import ToolContext
+from sextans.contracts import CompoundFilters, CompoundRecord, CorpusVisibility, SourceType
 
 SECRET = "test-internal-jwt-secret-for-runtime-mcp"
 TENANT_A = "0190f000-0000-7000-8000-0000000000a1"
@@ -38,8 +53,6 @@ class FakeCompound:
         return True
 
     def to_record(self):
-        from sextans_contracts import CompoundRecord
-
         return CompoundRecord(
             compound_id=str(self.id),
             name=self.name,
@@ -114,107 +127,20 @@ class LiveServer:
             await self._task
 
 
-@pytest.fixture
-async def compound_server() -> AsyncIterator[LiveServer]:
-    from compound.config import Settings
-    from compound.main import CompoundLibraryApplication
-
-    settings = Settings(
-        database_url="postgresql://unused:unused@localhost:5432/unused",
-        internal_jwt_secret=SECRET,
-        required_scope="mcp:compound",
-    )
-    application = CompoundLibraryApplication(settings, repository=InMemoryCompoundRepository())
-    server = LiveServer(application.app)
-    await server.start()
-    yield server
-    await server.stop()
 
 
-def make_client(url: str, *, max_retries: int = 0, timeout_seconds: float = 5.0) -> McpToolClient:
-    server = McpServerConfig(
-        name="compound",
-        url=url,
-        scope="mcp:compound",
-        timeout_seconds=timeout_seconds,
-        max_retries=max_retries,
-        retry_backoff_seconds=0.0,
-    )
-    return McpToolClient(server, SECRET)
 
 
-def context(tenant_id: str = TENANT_A) -> ToolContext:
-    return ToolContext(
-        tenant_id=tenant_id,
-        user_id="0190f000-0000-7000-8000-0000000000b1",
-        session_id="0190f000-0000-7000-8000-0000000000d1",
-        request_id="req-http",
-        tool_call_id="call-http",
-    )
 
 
-async def test_runtime_client_discovers_and_calls_real_compound_mcp_over_http(
-    compound_server: LiveServer,
-) -> None:
-    client = make_client(f"{compound_server.base_url}/mcp")
-    tools = await client.list_tools()
-    assert {"search_compounds", "get_compound", "import_compounds"} <= {
-        tool.name for tool in tools
-    }
-
-    payload = await client.call_tool("search_compounds", {"query": "丙烷"}, context())
-    assert payload["ok"] is True
-    assert payload["items"][0]["name"] == "1,3-丙烷磺酸内酯"
-    assert payload["items"][0]["cas_number"] == "1120-71-4"
-
-    other_tenant = await client.call_tool("search_compounds", {"query": "丙烷"}, context(TENANT_B))
-    assert other_tenant["ok"] is True
-    assert other_tenant["items"] == []
-
-    missing = await client.call_tool(
-        "get_compound", {"compound_id": "0190f000-0000-7000-8000-00000000ffff"}, context()
-    )
-    assert missing["ok"] is False
-    assert missing["error"]["code"] == "NOT_FOUND"
 
 
-async def test_runtime_client_reports_upstream_unavailable_when_server_is_down() -> None:
-    import socket
-
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        closed_port = probe.getsockname()[1]
-    client = make_client(
-        f"http://127.0.0.1:{closed_port}/mcp", max_retries=0, timeout_seconds=3.0
-    )
-    payload = await client.call_tool("search_compounds", {"query": "丙烷"}, context())
-    assert payload["ok"] is False
-    assert payload["error"]["code"] in {"TIMEOUT", "UPSTREAM_UNAVAILABLE"}
-    assert payload["error"]["retryable"] is True
 
 
-def test_runtime_application_builds_compound_mcp_registry_from_settings(monkeypatch) -> None:
-    from runtime_app.main import RuntimeApplication
-    from runtime_app.skills.catalog import ToolCatalog
-
-    monkeypatch.setenv("MCP_COMPOUND_URL", "http://compound-library:8002/mcp")
-    monkeypatch.setenv("MCP_KNOWLEDGE_URL", "http://knowledge:8003/mcp")
-    application = RuntimeApplication()
-    registry = application.build_mcp_registry(ToolCatalog.default())
-    assert {"compound", "properties", "knowledge"} <= set(registry.server_names)
 
 
 class InMemoryKnowledgeRepository:
     def __init__(self) -> None:
-        from knowledge.application.knowledge.model import (
-            Chunk,
-            Corpus,
-            Document,
-            Locator,
-            RetrievedChunk,
-        )
-        from sextans_contracts import CorpusVisibility, SourceType
-
         self.corpus = Corpus(
             id=UUID("0190f000-0000-7000-8000-0000000000e1"),
             tenant_id=UUID(TENANT_A),
@@ -294,67 +220,148 @@ class ConstantEmbedder:
         return [tuple([1.0] + [0.0] * 1023) for _ in texts]
 
 
-@pytest.fixture
-async def knowledge_server() -> AsyncIterator[LiveServer]:
-    from knowledge.config import RetrievalSettings, ServerSettings, Settings
-    from knowledge.main import KnowledgeApplication
+class TestMcpHttp:
+    @pytest.fixture
+    async def compound_server(self) -> AsyncIterator[LiveServer]:
+        settings = CompoundSettings(
+            database_url="postgresql://unused:unused@localhost:5432/unused",
+            internal_jwt_secret=SECRET,
+            required_scope="mcp:compound",
+        )
+        application = CompoundLibraryApplication(settings, repository=InMemoryCompoundRepository())
+        server = LiveServer(application.app)
+        await server.start()
+        yield server
+        await server.stop()
 
-    settings = Settings(
-        database_url="postgresql://unused:unused@localhost:5432/unused",
-        internal_jwt_secret=SECRET,
-        llm=Settings.from_env().llm,
-        server=ServerSettings(required_scope="mcp:knowledge"),
-        retrieval=RetrievalSettings(fallback_enabled=False),
-    )
-    application = KnowledgeApplication(
-        settings,
-        repository=InMemoryKnowledgeRepository(),
-        embedder=ConstantEmbedder(),
-        rewriter=None,
-    )
-    server = LiveServer(application.app)
-    await server.start()
-    yield server
-    await server.stop()
+    def make_client(
+        self, url: str, *, max_retries: int = 0, timeout_seconds: float = 5.0
+    ) -> McpToolClient:
+        server = McpServerConfig(
+            name="compound",
+            url=url,
+            scope="mcp:compound",
+            timeout_seconds=timeout_seconds,
+            max_retries=max_retries,
+            retry_backoff_seconds=0.0,
+        )
+        return McpToolClient(server, SECRET)
 
+    def context(self, tenant_id: str = TENANT_A) -> ToolContext:
+        return ToolContext(
+            tenant_id=tenant_id,
+            user_id="0190f000-0000-7000-8000-0000000000b1",
+            session_id="0190f000-0000-7000-8000-0000000000d1",
+            request_id="req-http",
+            tool_call_id="call-http",
+        )
 
-async def test_runtime_client_discovers_and_calls_real_knowledge_mcp_with_role_claim(
-    knowledge_server: LiveServer,
-) -> None:
-    client = McpToolClient(
-        McpServerConfig(
-            name="knowledge",
-            url=f"{knowledge_server.base_url}/mcp",
-            scope="mcp:knowledge",
-            timeout_seconds=5.0,
-            max_retries=0,
-        ),
-        SECRET,
-    )
-    tools = await client.list_tools()
-    assert {"list_corpora", "search_knowledge", "fetch_passage"} <= {tool.name for tool in tools}
+    async def test_runtime_client_discovers_and_calls_real_compound_mcp_over_http(self, 
+        compound_server: LiveServer,
+    ) -> None:
+        client = self.make_client(f"{compound_server.base_url}/mcp")
+        tools = await client.list_tools()
+        assert {"search_compounds", "get_compound", "import_compounds"} <= {
+            tool.name for tool in tools
+        }
 
-    admin = ToolContext(
-        tenant_id=TENANT_A,
-        user_id="0190f000-0000-7000-8000-0000000000b1",
-        session_id="0190f000-0000-7000-8000-0000000000d1",
-        request_id="req-knowledge",
-        tool_call_id="call-knowledge",
-        role="admin",
-    )
-    allowed = await client.call_tool("search_knowledge", {"query": "成膜添加剂"}, admin)
-    assert allowed["ok"] is True
-    assert allowed["passages"][0]["identifier"] == "SOP-EL-001"
-    assert allowed["passages"][0]["locator"]["section"] == "3.2 成膜添加剂"
+        payload = await client.call_tool("search_compounds", {"query": "丙烷"}, self.context())
+        assert payload["ok"] is True
+        assert payload["items"][0]["name"] == "1,3-丙烷磺酸内酯"
+        assert payload["items"][0]["cas_number"] == "1120-71-4"
 
-    member = ToolContext(
-        tenant_id=TENANT_A,
-        user_id="0190f000-0000-7000-8000-0000000000b2",
-        session_id="0190f000-0000-7000-8000-0000000000d1",
-        request_id="req-knowledge",
-        tool_call_id="call-knowledge",
-        role="member",
-    )
-    denied = await client.call_tool("search_knowledge", {"query": "成膜添加剂"}, member)
-    assert denied["ok"] is True
-    assert denied["passages"] == []
+        other_tenant = await client.call_tool(
+            "search_compounds", {"query": "丙烷"}, self.context(TENANT_B)
+        )
+        assert other_tenant["ok"] is True
+        assert other_tenant["items"] == []
+
+        missing = await client.call_tool(
+            "get_compound", {"compound_id": "0190f000-0000-7000-8000-00000000ffff"}, self.context()
+        )
+        assert missing["ok"] is False
+        assert missing["error"]["code"] == "NOT_FOUND"
+
+    async def test_runtime_client_reports_upstream_unavailable_when_server_is_down(self) -> None:
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            closed_port = probe.getsockname()[1]
+        client = self.make_client(
+            f"http://127.0.0.1:{closed_port}/mcp", max_retries=0, timeout_seconds=3.0
+        )
+        payload = await client.call_tool("search_compounds", {"query": "丙烷"}, self.context())
+        assert payload["ok"] is False
+        assert payload["error"]["code"] in {"TIMEOUT", "UPSTREAM_UNAVAILABLE"}
+        assert payload["error"]["retryable"] is True
+
+    def test_agent_runtime_application_builds_compound_mcp_registry_from_settings(
+        self, monkeypatch
+    ) -> None:
+        monkeypatch.setenv("MCP_COMPOUND_URL", "http://compound-library:8002/mcp")
+        monkeypatch.setenv("MCP_KNOWLEDGE_URL", "http://knowledge:8003/mcp")
+        application = RuntimeApplication()
+        registry = application.build_mcp_registry(ToolCatalog.default())
+        assert {"compound", "properties", "knowledge"} <= set(registry.server_names)
+
+    @pytest.fixture
+    async def knowledge_server(self) -> AsyncIterator[LiveServer]:
+        settings = KnowledgeSettings(
+            database_url="postgresql://unused:unused@localhost:5432/unused",
+            internal_jwt_secret=SECRET,
+            llm=KnowledgeSettings.from_env().llm,
+            server=ServerSettings(required_scope="mcp:knowledge"),
+            retrieval=RetrievalSettings(fallback_enabled=False),
+        )
+        application = KnowledgeApplication(
+            settings,
+            repository=InMemoryKnowledgeRepository(),
+            embedder=ConstantEmbedder(),
+            rewriter=None,
+        )
+        server = LiveServer(application.app)
+        await server.start()
+        yield server
+        await server.stop()
+
+    async def test_runtime_client_discovers_and_calls_real_knowledge_mcp_with_role_claim(self, 
+        knowledge_server: LiveServer,
+    ) -> None:
+        client = McpToolClient(
+            McpServerConfig(
+                name="knowledge",
+                url=f"{knowledge_server.base_url}/mcp",
+                scope="mcp:knowledge",
+                timeout_seconds=5.0,
+                max_retries=0,
+            ),
+            SECRET,
+        )
+        tools = await client.list_tools()
+        assert {"list_corpora", "search_knowledge", "fetch_passage"} <= {
+            tool.name for tool in tools
+        }
+
+        admin = ToolContext(
+            tenant_id=TENANT_A,
+            user_id="0190f000-0000-7000-8000-0000000000b1",
+            session_id="0190f000-0000-7000-8000-0000000000d1",
+            request_id="req-knowledge",
+            tool_call_id="call-knowledge",
+            role="admin",
+        )
+        allowed = await client.call_tool("search_knowledge", {"query": "成膜添加剂"}, admin)
+        assert allowed["ok"] is True
+        assert allowed["passages"][0]["identifier"] == "SOP-EL-001"
+        assert allowed["passages"][0]["locator"]["section"] == "3.2 成膜添加剂"
+
+        member = ToolContext(
+            tenant_id=TENANT_A,
+            user_id="0190f000-0000-7000-8000-0000000000b2",
+            session_id="0190f000-0000-7000-8000-0000000000d1",
+            request_id="req-knowledge",
+            tool_call_id="call-knowledge",
+            role="member",
+        )
+        denied = await client.call_tool("search_knowledge", {"query": "成膜添加剂"}, member)
+        assert denied["ok"] is True
+        assert denied["passages"] == []

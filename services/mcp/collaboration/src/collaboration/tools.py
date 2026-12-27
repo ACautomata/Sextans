@@ -3,10 +3,10 @@ from __future__ import annotations
 from typing import Any
 
 from fastmcp.server.dependencies import get_access_token
-from sextans_contracts import MCPErrorCode
+from sextans.contracts import MCPErrorCode
 
 
-class CollaborationBoardTools:
+class CollaborationBoardAdapter:
     """Thin public MCP adapter; authorization and state transitions live in the control plane."""
 
     def __init__(self, gateway, errors) -> None:

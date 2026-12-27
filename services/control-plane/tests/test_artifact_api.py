@@ -18,184 +18,6 @@ from django.contrib.auth.hashers import make_password
 from django.test import Client
 from testsupport.historical_stage_fixture import HistoricalStageFixture
 
-
-def create_tenant() -> TenantRow:
-    return TenantRow.objects.using("default").create(
-        name="演示租户", slug=f"demo-{uuid4().hex[:8]}"
-    )
-
-
-def create_user(role: str = "member", tenant: TenantRow | None = None) -> UserRow:
-    tenant = tenant or create_tenant()
-    return UserRow.objects.using("default").create(
-        tenant=tenant,
-        username=f"user-{uuid4().hex[:8]}",
-        role=role,
-        email=f"{uuid4().hex[:6]}@example.com",
-        password_hash=make_password("demo1234"),
-    )
-
-
-def login_client(client: Client, user: UserRow) -> None:
-    session = client.session
-    session["user_id"] = str(user.id)
-    session.save()
-
-
-def create_session_row(user: UserRow, status: str = "active", *, legacy: bool = True) -> Session:
-    session = Session(
-        id=uuid4(), tenant_id=user.tenant_id, user_id=user.id,
-        stage="molecule" if legacy else None,
-        kind="legacy_stage" if legacy else "research_task",
-        title="会话", status=status, depth=0,
-        created_at=datetime.now(UTC), updated_at=datetime.now(UTC),
-    )
-    if status != "active":
-        session = Session(**{**session.__dict__, "status": status})
-    DjangoSessionRepository().add(session)
-    return session
-
-
-def seed_artifact(session: Session) -> Artifact:
-
-    return RecordArtifact(DjangoArtifactRepository()).execute(
-        tenant_id=session.tenant_id,
-        session_id=session.id,
-        artifact_id=uuid4(),
-        artifact_type="molecule_candidates",
-        title="候选分子（2 个）",
-        summary="已按 2 个候选分子排序",
-        payload={
-            "candidates": [
-                {
-                    "molecule_id": "M-002",
-                    "name": "碳酸乙烯酯",
-                    "rank": 1,
-                    "rationale": "HOMO 能级 -7.1",
-                },
-            ],
-            "criteria": {"weights": {"homo_ev": -1.0}, "ranges": {}, "top_k": 10},
-        },
-    )
-
-
-def patch_json(client: Client, url: str, payload: dict):
-    return client.patch(url, data=json.dumps(payload), content_type="application/json")
-
-
-@pytest.mark.django_db(databases=["default", "session"])
-def test_list_artifacts_returns_session_artifacts_for_owner_and_viewer() -> None:
-    tenant = create_tenant()
-    member = create_user("member", tenant)
-    viewer = create_user("viewer", tenant)
-    session = create_session_row(member)
-    artifact = HistoricalStageFixture(session).artifact(
-        session, title="候选分子（2 个）", summary="已按 2 个候选分子排序",
-        payload={"candidates": [{"molecule_id": "M-002", "name": "碳酸乙烯酯"}]},
-    )
-
-    client = Client()
-    login_client(client, member)
-    response = client.get(f"/api/sessions/{session.id}/artifacts")
-    assert response.status_code == 200
-    items = response.json()["artifacts"]
-    assert len(items) == 1
-    assert items[0]["id"] == str(artifact.id)
-    assert items[0]["artifact_type"] == "molecule_candidates"
-    assert items[0]["title"] == "候选分子（2 个）"
-    assert items[0]["summary"] == "已按 2 个候选分子排序"
-    assert items[0]["payload"]["candidates"][0]["molecule_id"] == "M-002"
-    assert items[0]["status"] == "pending_review"
-    assert items[0]["session_id"] == str(session.id)
-
-    viewer_client = Client()
-    login_client(viewer_client, viewer)
-    viewer_response = viewer_client.get(f"/api/sessions/{session.id}/artifacts")
-    assert viewer_response.status_code == 200
-    assert [item["id"] for item in viewer_response.json()["artifacts"]] == [str(artifact.id)]
-
-
-@pytest.mark.django_db(databases=["default", "session"])
-def test_confirm_edit_and_reject_artifact_persist_decision_and_audit() -> None:
-    tenant = create_tenant()
-    member = create_user("member", tenant)
-    session = create_session_row(member, legacy=False)
-    artifact = seed_artifact(session)
-    client = Client()
-    login_client(client, member)
-    url = f"/api/sessions/{session.id}/artifacts/{artifact.id}"
-
-    confirmed = patch_json(client, url, {"action": "confirm"})
-    assert confirmed.status_code == 200
-    assert confirmed.json()["artifact"]["status"] == "approved"
-    row = ArtifactRow.objects.using("session").get(id=artifact.id)
-    assert row.status == "approved"
-    assert row.updated_at is not None
-
-    edited_payload = {
-        "candidates": [
-            {
-                "molecule_id": "M-001",
-                "name": "1,3-丙烷磺酸内酯",
-                "rank": 1,
-                "rationale": "人工调整",
-            },
-        ],
-        "criteria": {"weights": {"homo_ev": -1.0}, "ranges": {}, "top_k": 10},
-    }
-    edited = patch_json(client, url, {"action": "edit", "payload": edited_payload})
-    assert edited.status_code == 200
-    assert edited.json()["artifact"]["status"] == "pending_review"
-    assert edited.json()["artifact"]["payload"] == edited_payload
-    row.refresh_from_db(using="session")
-    assert row.payload["candidates"][0]["molecule_id"] == "M-002"
-    revision_id = edited.json()["artifact"]["id"]
-    row = ArtifactRow.objects.using("session").get(id=revision_id)
-    assert row.payload["candidates"][0]["molecule_id"] == "M-001"
-
-    rejected = patch_json(
-        client, f"/api/sessions/{session.id}/artifacts/{revision_id}", {"action": "reject"}
-    )
-    assert rejected.status_code == 200
-    assert rejected.json()["artifact"]["status"] == "rejected"
-    row.refresh_from_db(using="session")
-    assert row.status == "rejected"
-
-    actions = list(
-        AuditLogRow.objects.using("session")
-        .filter(resource_id__in=[artifact.id, revision_id])
-        .order_by("created_at")
-        .values_list("action", flat=True)
-    )
-    assert actions == ["artifact.confirmed", "artifact.edited", "artifact.rejected"]
-
-
-@pytest.mark.django_db(databases=["default", "session"])
-def test_artifact_decision_validates_action_payload_and_ownership() -> None:
-    tenant = create_tenant()
-    member = create_user("member", tenant)
-    other = create_user("member", tenant)
-    viewer = create_user("viewer", tenant)
-    session = create_session_row(member, legacy=False)
-    artifact = seed_artifact(session)
-    url = f"/api/sessions/{session.id}/artifacts/{artifact.id}"
-
-    client = Client()
-    login_client(client, member)
-    assert patch_json(client, url, {"action": "edit"}).status_code == 400
-    assert patch_json(client, url, {"action": "approve"}).status_code == 400
-    missing = f"/api/sessions/{session.id}/artifacts/{uuid4()}"
-    assert patch_json(client, missing, {"action": "confirm"}).status_code == 404
-
-    other_client = Client()
-    login_client(other_client, other)
-    assert patch_json(other_client, url, {"action": "confirm"}).status_code == 403
-
-    viewer_client = Client()
-    login_client(viewer_client, viewer)
-    assert patch_json(viewer_client, url, {"action": "confirm"}).status_code == 403
-
-
 PLAN_PAYLOAD = {
     "template_id": "electrolyte_preparation",
     "template_name": "电解液配制实验方案",
@@ -219,89 +41,257 @@ PLAN_PAYLOAD = {
 }
 
 
-def seed_plan_artifact(session: Session, payload: dict | None = None) -> Artifact:
-    return RecordArtifact(DjangoArtifactRepository()).execute(
-        tenant_id=session.tenant_id,
-        session_id=session.id,
-        artifact_id=uuid4(),
-        artifact_type="experiment_plan",
-        title="实验方案：高镍三元电解液候选配方 A",
-        summary="实验方案摘要",
-        payload=json.loads(json.dumps(PLAN_PAYLOAD if payload is None else payload)),
-    )
+class TestArtifactApi:
+    def create_tenant(self) -> TenantRow:
+        return TenantRow.objects.using("default").create(
+            name="演示租户", slug=f"demo-{uuid4().hex[:8]}"
+        )
 
+    def create_user(self, role: str = "member", tenant: TenantRow | None = None) -> UserRow:
+        tenant = tenant or self.create_tenant()
+        return UserRow.objects.using("default").create(
+            tenant=tenant,
+            username=f"user-{uuid4().hex[:8]}",
+            role=role,
+            email=f"{uuid4().hex[:6]}@example.com",
+            password_hash=make_password("demo1234"),
+        )
 
-@pytest.mark.django_db(databases=["default", "session"])
-def test_edit_and_confirm_reject_negative_or_out_of_range_numbers() -> None:
-    tenant = create_tenant()
-    member = create_user("member", tenant)
-    session = create_session_row(member, legacy=False)
-    artifact = seed_plan_artifact(session)
-    client = Client()
-    login_client(client, member)
-    url = f"/api/sessions/{session.id}/artifacts/{artifact.id}"
+    def login_client(self, client: Client, user: UserRow) -> None:
+        session = client.session
+        session["user_id"] = str(user.id)
+        session.save()
 
-    def edited(mutate) -> int:
-        payload = json.loads(json.dumps(PLAN_PAYLOAD))
-        mutate(payload)
-        return patch_json(client, url, {"action": "edit", "payload": payload}).status_code
+    def create_session_row(
+        self, user: UserRow, status: str = "active", *, legacy: bool = True
+    ) -> Session:
+        session = Session(
+            id=uuid4(), tenant_id=user.tenant_id, user_id=user.id,
+            stage="molecule" if legacy else None,
+            kind="legacy_stage" if legacy else "research_task",
+            title="会话", status=status, depth=0,
+            created_at=datetime.now(UTC), updated_at=datetime.now(UTC),
+        )
+        if status != "active":
+            session = Session(**{**session.__dict__, "status": status})
+        DjangoSessionRepository().add(session)
+        return session
 
-    assert edited(lambda p: p["steps"][0].__setitem__("duration_min", -5)) == 400
-    assert edited(lambda p: p["steps"][0].__setitem__("duration_min", "slow")) == 400
-    assert edited(lambda p: p["bill_of_materials"][0].__setitem__("ratio", -0.1)) == 400
-    assert edited(lambda p: p["bill_of_materials"][0].__setitem__("ratio", 1.2)) == 400
-    assert edited(lambda p: p["bill_of_materials"][0].__setitem__("amount", -1)) == 400
-    row = ArtifactRow.objects.using("session").get(id=artifact.id)
-    assert row.status == "pending_review"
-    assert row.payload["steps"][0]["duration_min"] == 30
+    def seed_artifact(self, session: Session) -> Artifact:
+        return RecordArtifact(DjangoArtifactRepository()).execute(
+            tenant_id=session.tenant_id,
+            session_id=session.id,
+            artifact_id=uuid4(),
+            artifact_type="molecule_candidates",
+            title="候选分子（2 个）",
+            summary="已按 2 个候选分子排序",
+            payload={
+                "candidates": [
+                    {
+                        "molecule_id": "M-002",
+                        "name": "碳酸乙烯酯",
+                        "rank": 1,
+                        "rationale": "HOMO 能级 -7.1",
+                    },
+                ],
+                "criteria": {"weights": {"homo_ev": -1.0}, "ranges": {}, "top_k": 10},
+            },
+        )
 
-    bad_stored = seed_plan_artifact(
-        session,
-        {
-            **PLAN_PAYLOAD,
-            "bill_of_materials": [
-                {"name": "碳酸乙烯酯", "ratio": -0.2, "amount": 30, "unit": "g"}
+    def patch_json(self, client: Client, url: str, payload: dict):
+        return client.patch(url, data=json.dumps(payload), content_type="application/json")
+
+    @pytest.mark.django_db(databases=["default", "session"])
+    def test_list_artifacts_returns_session_artifacts_for_owner_and_viewer(self) -> None:
+        tenant = self.create_tenant()
+        member = self.create_user("member", tenant)
+        viewer = self.create_user("viewer", tenant)
+        session = self.create_session_row(member)
+        artifact = HistoricalStageFixture(session).artifact(
+            session, title="候选分子（2 个）", summary="已按 2 个候选分子排序",
+            payload={"candidates": [{"molecule_id": "M-002", "name": "碳酸乙烯酯"}]},
+        )
+
+        client = Client()
+        self.login_client(client, member)
+        response = client.get(f"/api/sessions/{session.id}/artifacts")
+        assert response.status_code == 200
+        items = response.json()["artifacts"]
+        assert len(items) == 1
+        assert items[0]["id"] == str(artifact.id)
+        assert items[0]["artifact_type"] == "molecule_candidates"
+        assert items[0]["title"] == "候选分子（2 个）"
+        assert items[0]["summary"] == "已按 2 个候选分子排序"
+        assert items[0]["payload"]["candidates"][0]["molecule_id"] == "M-002"
+        assert items[0]["status"] == "pending_review"
+        assert items[0]["session_id"] == str(session.id)
+
+        viewer_client = Client()
+        self.login_client(viewer_client, viewer)
+        viewer_response = viewer_client.get(f"/api/sessions/{session.id}/artifacts")
+        assert viewer_response.status_code == 200
+        assert [item["id"] for item in viewer_response.json()["artifacts"]] == [str(artifact.id)]
+
+    @pytest.mark.django_db(databases=["default", "session"])
+    def test_confirm_edit_and_reject_artifact_persist_decision_and_audit(self) -> None:
+        tenant = self.create_tenant()
+        member = self.create_user("member", tenant)
+        session = self.create_session_row(member, legacy=False)
+        artifact = self.seed_artifact(session)
+        client = Client()
+        self.login_client(client, member)
+        url = f"/api/sessions/{session.id}/artifacts/{artifact.id}"
+
+        confirmed = self.patch_json(client, url, {"action": "confirm"})
+        assert confirmed.status_code == 200
+        assert confirmed.json()["artifact"]["status"] == "approved"
+        row = ArtifactRow.objects.using("session").get(id=artifact.id)
+        assert row.status == "approved"
+        assert row.updated_at is not None
+
+        edited_payload = {
+            "candidates": [
+                {
+                    "molecule_id": "M-001",
+                    "name": "1,3-丙烷磺酸内酯",
+                    "rank": 1,
+                    "rationale": "人工调整",
+                },
             ],
-        },
-    )
-    blocked = patch_json(
-        client,
-        f"/api/sessions/{session.id}/artifacts/{bad_stored.id}",
-        {"action": "confirm"},
-    )
-    assert blocked.status_code == 400
-    assert blocked.json()["code"] == "INVALID_INPUT"
+            "criteria": {"weights": {"homo_ev": -1.0}, "ranges": {}, "top_k": 10},
+        }
+        edited = self.patch_json(client, url, {"action": "edit", "payload": edited_payload})
+        assert edited.status_code == 200
+        assert edited.json()["artifact"]["status"] == "pending_review"
+        assert edited.json()["artifact"]["payload"] == edited_payload
+        row.refresh_from_db(using="session")
+        assert row.payload["candidates"][0]["molecule_id"] == "M-002"
+        revision_id = edited.json()["artifact"]["id"]
+        row = ArtifactRow.objects.using("session").get(id=revision_id)
+        assert row.payload["candidates"][0]["molecule_id"] == "M-001"
 
-    accepted = patch_json(
-        client,
-        url,
-        {
-            "action": "edit",
-            "payload": {
+        rejected = self.patch_json(
+            client, f"/api/sessions/{session.id}/artifacts/{revision_id}", {"action": "reject"}
+        )
+        assert rejected.status_code == 200
+        assert rejected.json()["artifact"]["status"] == "rejected"
+        row.refresh_from_db(using="session")
+        assert row.status == "rejected"
+
+        actions = list(
+            AuditLogRow.objects.using("session")
+            .filter(resource_id__in=[artifact.id, revision_id])
+            .order_by("created_at")
+            .values_list("action", flat=True)
+        )
+        assert actions == ["artifact.confirmed", "artifact.edited", "artifact.rejected"]
+
+    @pytest.mark.django_db(databases=["default", "session"])
+    def test_artifact_decision_validates_action_payload_and_ownership(self) -> None:
+        tenant = self.create_tenant()
+        member = self.create_user("member", tenant)
+        other = self.create_user("member", tenant)
+        viewer = self.create_user("viewer", tenant)
+        session = self.create_session_row(member, legacy=False)
+        artifact = self.seed_artifact(session)
+        url = f"/api/sessions/{session.id}/artifacts/{artifact.id}"
+
+        client = Client()
+        self.login_client(client, member)
+        assert self.patch_json(client, url, {"action": "edit"}).status_code == 400
+        assert self.patch_json(client, url, {"action": "approve"}).status_code == 400
+        missing = f"/api/sessions/{session.id}/artifacts/{uuid4()}"
+        assert self.patch_json(client, missing, {"action": "confirm"}).status_code == 404
+
+        other_client = Client()
+        self.login_client(other_client, other)
+        assert self.patch_json(other_client, url, {"action": "confirm"}).status_code == 403
+
+        viewer_client = Client()
+        self.login_client(viewer_client, viewer)
+        assert self.patch_json(viewer_client, url, {"action": "confirm"}).status_code == 403
+
+    def seed_plan_artifact(self, session: Session, payload: dict | None = None) -> Artifact:
+        return RecordArtifact(DjangoArtifactRepository()).execute(
+            tenant_id=session.tenant_id,
+            session_id=session.id,
+            artifact_id=uuid4(),
+            artifact_type="experiment_plan",
+            title="实验方案：高镍三元电解液候选配方 A",
+            summary="实验方案摘要",
+            payload=json.loads(json.dumps(PLAN_PAYLOAD if payload is None else payload)),
+        )
+
+    @pytest.mark.django_db(databases=["default", "session"])
+    def test_edit_and_confirm_reject_negative_or_out_of_range_numbers(self) -> None:
+        tenant = self.create_tenant()
+        member = self.create_user("member", tenant)
+        session = self.create_session_row(member, legacy=False)
+        artifact = self.seed_plan_artifact(session)
+        client = Client()
+        self.login_client(client, member)
+        url = f"/api/sessions/{session.id}/artifacts/{artifact.id}"
+
+        def edited(mutate) -> int:
+            payload = json.loads(json.dumps(PLAN_PAYLOAD))
+            mutate(payload)
+            return self.patch_json(client, url, {"action": "edit", "payload": payload}).status_code
+
+        assert edited(lambda p: p["steps"][0].__setitem__("duration_min", -5)) == 400
+        assert edited(lambda p: p["steps"][0].__setitem__("duration_min", "slow")) == 400
+        assert edited(lambda p: p["bill_of_materials"][0].__setitem__("ratio", -0.1)) == 400
+        assert edited(lambda p: p["bill_of_materials"][0].__setitem__("ratio", 1.2)) == 400
+        assert edited(lambda p: p["bill_of_materials"][0].__setitem__("amount", -1)) == 400
+        row = ArtifactRow.objects.using("session").get(id=artifact.id)
+        assert row.status == "pending_review"
+        assert row.payload["steps"][0]["duration_min"] == 30
+
+        bad_stored = self.seed_plan_artifact(
+            session,
+            {
                 **PLAN_PAYLOAD,
-                "steps": [{**PLAN_PAYLOAD["steps"][0], "duration_min": 0}],
                 "bill_of_materials": [
-                    {**PLAN_PAYLOAD["bill_of_materials"][0], "ratio": 0, "amount": 0}
+                    {"name": "碳酸乙烯酯", "ratio": -0.2, "amount": 30, "unit": "g"}
                 ],
             },
-        },
-    )
-    assert accepted.status_code == 200
-    assert accepted.json()["artifact"]["status"] == "pending_review"
+        )
+        blocked = self.patch_json(
+            client,
+            f"/api/sessions/{session.id}/artifacts/{bad_stored.id}",
+            {"action": "confirm"},
+        )
+        assert blocked.status_code == 400
+        assert blocked.json()["code"] == "INVALID_INPUT"
 
+        accepted = self.patch_json(
+            client,
+            url,
+            {
+                "action": "edit",
+                "payload": {
+                    **PLAN_PAYLOAD,
+                    "steps": [{**PLAN_PAYLOAD["steps"][0], "duration_min": 0}],
+                    "bill_of_materials": [
+                        {**PLAN_PAYLOAD["bill_of_materials"][0], "ratio": 0, "amount": 0}
+                    ],
+                },
+            },
+        )
+        assert accepted.status_code == 200
+        assert accepted.json()["artifact"]["status"] == "pending_review"
 
-@pytest.mark.django_db(databases=["default", "session"])
-def test_artifact_decision_rejected_on_archived_session() -> None:
-    tenant = create_tenant()
-    member = create_user("member", tenant)
-    session = create_session_row(member, status="archived", legacy=False)
-    artifact = seed_artifact(session)
-    client = Client()
-    login_client(client, member)
-    response = patch_json(
-        client,
-        f"/api/sessions/{session.id}/artifacts/{artifact.id}",
-        {"action": "confirm"},
-    )
-    assert response.status_code == 409
-    assert response.json()["code"] == "CONFLICT"
+    @pytest.mark.django_db(databases=["default", "session"])
+    def test_artifact_decision_rejected_on_archived_session(self) -> None:
+        tenant = self.create_tenant()
+        member = self.create_user("member", tenant)
+        session = self.create_session_row(member, status="archived", legacy=False)
+        artifact = self.seed_artifact(session)
+        client = Client()
+        self.login_client(client, member)
+        response = self.patch_json(
+            client,
+            f"/api/sessions/{session.id}/artifacts/{artifact.id}",
+            {"action": "confirm"},
+        )
+        assert response.status_code == 409
+        assert response.json()["code"] == "CONFLICT"

@@ -3,22 +3,25 @@ import type { ReviewRecord } from "../stream";
 import { toolLabel } from "../toolNames";
 
 const DECISION_LABELS: Record<string, string> = {
-  allow: "自动审核 · 已放行",
-  escalate: "自动审核 · 需您确认",
-  deny: "自动审核 · 已拒绝",
+  allow: "已放行",
+  escalate: "需您确认",
+  deny: "已拒绝",
 };
 
 export function ReviewBar({ review }: { review: ReviewRecord }) {
   const [expanded, setExpanded] = useState(false);
   return (
     <section className={`review-bar ${review.decision}`}>
-      <span className="review-tag">{DECISION_LABELS[review.decision] ?? "自动审核"}</span>
+      <span className="review-tag">
+        <span>自动审核</span>
+        <span>{DECISION_LABELS[review.decision] ?? "需您确认"}</span>
+      </span>
       <div className="review-body">
         <div className="review-head">
           <strong>{toolLabel(review.toolName)}</strong>
           <span>{review.reason}</span>
         </div>
-        <button type="button" className="link" onClick={() => setExpanded((value) => !value)}>
+        <button type="button" className="link-btn" onClick={() => setExpanded((value) => !value)}>
           {expanded ? "收起参数" : "查看参数"}
         </button>
         {expanded && (

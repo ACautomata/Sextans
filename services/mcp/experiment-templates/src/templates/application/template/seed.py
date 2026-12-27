@@ -28,11 +28,10 @@ class SeedOutput:
     summary: str
 
 
-class TemplateSeedLoader:
+class TemplateDirectoryLoader:
     """Loads versioned YAML template files shipped with the service."""
 
-    @classmethod
-    def load(cls, directory: Path, tenant_id: UUID) -> list[ExperimentTemplate]:
+    def load(self, directory: Path, tenant_id: UUID) -> list[ExperimentTemplate]:
         if not directory.is_dir():
             raise InvalidSeedData(f"模板目录不存在：{directory}")
         files = sorted(directory.rglob("*.yaml")) + sorted(directory.rglob("*.yml"))
@@ -42,7 +41,7 @@ class TemplateSeedLoader:
         templates: list[ExperimentTemplate] = []
         seen: set[tuple[str, int]] = set()
         for path in files:
-            template = cls._load_file(path, tenant_id, now)
+            template = self._load_file(path, tenant_id, now)
             key = (template.name, template.version)
             if key in seen:
                 raise InvalidSeedData(f"模板版本重复：{template.name} v{template.version}")
@@ -50,8 +49,7 @@ class TemplateSeedLoader:
             templates.append(template)
         return templates
 
-    @classmethod
-    def _load_file(cls, path: Path, tenant_id: UUID, now: datetime) -> ExperimentTemplate:
+    def _load_file(self, path: Path, tenant_id: UUID, now: datetime) -> ExperimentTemplate:
         try:
             raw = yaml.safe_load(path.read_text(encoding="utf-8"))
         except (OSError, yaml.YAMLError) as exc:
@@ -86,6 +84,9 @@ class TemplateSeedLoader:
             active=active,
             created_at=now,
         )
+
+
+TemplateSeedLoader = TemplateDirectoryLoader()
 
 
 class SeedTemplates:

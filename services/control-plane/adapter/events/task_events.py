@@ -6,7 +6,7 @@ from typing import Any
 import redis
 from application.events.model import EventInput
 from django.conf import settings
-from sextans_contracts import ActorKind, EventActor, SSEEvent, SSEEventType
+from sextans.contracts import ActorKind, EventActor, SSEEvent, SSEEventType
 
 from adapter.db.collaboration_repository import TeammateEventProjection
 from adapter.db.event_repository import DjangoEventRepository

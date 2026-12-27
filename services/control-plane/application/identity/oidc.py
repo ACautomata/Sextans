@@ -78,20 +78,21 @@ class PkceChallenge:
     method: str = "S256"
 
 
-class Pkce:
+class PkceChallengeGenerator:
     """PKCE S256 challenge generation (RFC 7636)."""
 
-    @staticmethod
-    def generate() -> PkceChallenge:
+    def generate(self) -> PkceChallenge:
         verifier = secrets.token_urlsafe(64)
         digest = hashlib.sha256(verifier.encode("ascii")).digest()
         challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
         return PkceChallenge(verifier=verifier, challenge=challenge)
 
-    @staticmethod
-    def challenge_for(verifier: str) -> str:
+    def challenge_for(self, verifier: str) -> str:
         digest = hashlib.sha256(verifier.encode("ascii")).digest()
         return base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+
+
+Pkce = PkceChallengeGenerator()
 
 
 @dataclass(frozen=True)

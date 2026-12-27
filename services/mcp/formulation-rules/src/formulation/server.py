@@ -6,9 +6,9 @@ from uuid import UUID
 
 from fastmcp import FastMCP
 from fastmcp.server.dependencies import get_access_token
-from sextans_common.mcp_auth import InternalJwtVerifier
-from sextans_common.mcp_declarations import DeclarativeToolResultMiddleware
-from sextans_contracts import DomainDeclarationFactory, MCPError, MCPErrorCode, MCPErrorEnvelope
+from sextans.common.mcp_auth import InternalJwtVerifier
+from sextans.common.mcp_declarations import DeclarativeToolResultMiddleware
+from sextans.contracts import DomainDeclarations, MCPError, MCPErrorCode, MCPErrorEnvelope
 
 from formulation.application.formulation.model import (
     InvalidFormulationQuery,
@@ -35,6 +35,7 @@ class FormulationToolbox:
 
     def __init__(self, repository: FormulationRepository) -> None:
         self._repository = repository
+        self._declarations = DomainDeclarations()
 
     @staticmethod
     def _claims() -> dict[str, Any]:
@@ -94,7 +95,7 @@ class FormulationToolbox:
             return self._error(
                 MCPErrorCode.UPSTREAM_UNAVAILABLE, "配方规则库暂不可用，请稍后重试", retryable=True
             )
-        return DomainDeclarationFactory.validation(output.model_dump(mode="json")).model_dump(
+        return self._declarations.validation(output.model_dump(mode="json")).model_dump(
             mode="json"
         )
 
@@ -131,7 +132,7 @@ class FormulationToolbox:
             return self._error(
                 MCPErrorCode.UPSTREAM_UNAVAILABLE, "配方规则库暂不可用", retryable=True
             )
-        return DomainDeclarationFactory.validation(output.model_dump(mode="json")).model_dump(
+        return self._declarations.validation(output.model_dump(mode="json")).model_dump(
             mode="json"
         )
 

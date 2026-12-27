@@ -8,7 +8,7 @@ Upgrades only make backward-compatible database changes (add column / dual write
 switch reads, drop later), so rolling back to the previous image package does not
 require down migrations.
 
-## [Unreleased]
+## [0.2.0] - 2026-12-27
 
 ### Changed
 
@@ -16,6 +16,13 @@ require down migrations.
 - 持久事件与记忆：统一事件信封与任务内顺序、因果、关联；原始运行档案追加保存并 fail-closed；热点笔记、记忆索引与受限只读 SQL 由 Agent 显式维护，不自动召回或全量语义索引。
 - 异步协作者、团队任务看板、直接消息与人工确认使用统一事件与幂等语义；确定性领域校验与核验并发布按 ADR-0011 执行。
 - 离线部署、备份恢复与运维验收覆盖全量轨迹、热点、索引、团队状态和哈希一致性；最终验收报告作为未入库验收产物单独归档，不发布在仓库中。
+- 前端工作台界面清理：统一状态与操作文案为中文明确动作，移除装饰性样式与重复元数据，抽取共享产物卡组件，展示层归一标题分隔符。
+
+### Removed
+
+- 删除客户介绍静态页（`apps/customer-showcase/`）及其 GitHub Pages 发布工作流。
+- 停用 Nightly 工作流：不再定时运行全栈集成、完整 E2E 与离线评测报告任务。
+- 删除 `sextans-evals publish` 子命令与 `make evals-publish` 目标，离线评测不再发布到 GitHub Release。
 
 > 历史语境：下方 0.1.0 条目记录首版的三阶段会话与交接架构；新研发任务已由统一研发任务主助手取代，历史阶段会话与已确认交接只读保留。
 

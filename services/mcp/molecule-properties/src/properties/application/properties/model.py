@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from sextans_contracts.properties import SUPPORTED_PROPERTIES
+from sextans.contracts.properties import SUPPORTED_PROPERTIES
 
 ATOMIC_WEIGHTS: dict[str, float] = {
     "H": 1.008,

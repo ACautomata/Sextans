@@ -11,14 +11,14 @@ dependencies = [
 ]
 
 [project.scripts]
-sextans-evals = "sextans_evals.adapter.cli:main"
+sextans-evals = "sextans.evals.adapter.cli:main"
 
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/sextans_evals"]
+packages = ["src/sextans"]
 
 [tool.uv.sources]
 sextans-contracts = { workspace = true }

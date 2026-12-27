@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from sextans_common import RawArchiveSerializer, RedactingFilter
+from sextans.common import RawArchiveSerializer, RedactingFilter
 
 
 @dataclass(frozen=True)
@@ -29,6 +29,12 @@ class RawArchiveDraft:
     references: tuple[UUID, ...] = ()
     actor_id: str = "main"
 
+    def __post_init__(self) -> None:
+        if not self.run_id or not self.kind:
+            raise ValueError("archive run and kind are required")
+        if self.source not in {"raw_runtime", "historical_checkpoint", "historical_message"}:
+            raise ValueError("archive source is not declared")
+
     @classmethod
     def create(
         cls,
@@ -50,10 +56,6 @@ class RawArchiveDraft:
     ) -> RawArchiveDraft:
         clean = RedactingFilter.redact_value(payload)
         serialized = RawArchiveSerializer.serialize(clean)
-        if not run_id or not kind:
-            raise ValueError("archive run and kind are required")
-        if source not in {"raw_runtime", "historical_checkpoint", "historical_message"}:
-            raise ValueError("archive source is not declared")
         return cls(
             tenant_id=tenant_id,
             user_id=user_id,

@@ -5,7 +5,7 @@ import os
 import uuid
 
 from django.core.management.base import BaseCommand, CommandError
-from sextans_contracts import SCHEMA_VERSION, SSEEvent, SSEEventType
+from sextans.contracts import SCHEMA_VERSION, SSEEvent, SSEEventType
 
 from adapter.db.session.models import TaskEvent
 from adapter.events.consumer import EventConsumer

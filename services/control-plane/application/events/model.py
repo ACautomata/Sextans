@@ -5,8 +5,8 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from sextans_common import Uuid7
-from sextans_contracts import EventActor, EventEnvelope
+from sextans.common import Uuid7
+from sextans.contracts import EventActor, EventEnvelope
 
 
 @dataclass(frozen=True)
@@ -28,9 +28,8 @@ class ReceivedEvent:
     duplicate: bool = False
 
 
-class EventReceiptFactory:
-    @staticmethod
-    def envelope(source: EventInput, sequence: int) -> EventEnvelope:
+class EventEnvelopeFactory:
+    def envelope(self, source: EventInput, sequence: int) -> EventEnvelope:
         return EventEnvelope(
             event_id=source.event_id,
             research_task_id=source.research_task_id,
@@ -42,6 +41,9 @@ class EventReceiptFactory:
             type=source.type,
             payload=source.payload,
         )
+
+
+EventReceiptFactory = EventEnvelopeFactory()
 
 
 @dataclass(frozen=True)
@@ -57,7 +59,7 @@ class DispatchResult:
     queued: int
 
 
-class MainRunPolicy:
+class MainRunSchedulingPolicy:
     """One task owns one active main run; waiting does not hold a run lease."""
 
     MAIN_RUN_TRIGGERS = frozenset(
@@ -92,19 +94,16 @@ class MainRunPolicy:
         "team.task.cancelled",
     )
 
-    @classmethod
-    def can_start(cls, run_state: str) -> bool:
+    def can_start(self, run_state: str) -> bool:
         return run_state in {"idle", "waiting", "interrupted", "cancelled"}
 
-    @classmethod
-    def priority(cls, event_type: str) -> int:
+    def priority(self, event_type: str) -> int:
         try:
-            return cls.PRIORITY.index(event_type)
+            return self.PRIORITY.index(event_type)
         except ValueError:
-            return len(cls.PRIORITY)
+            return len(self.PRIORITY)
 
-    @classmethod
-    def matching_wait(cls, pending: list[dict[str, Any]], event: EventEnvelope) -> bool:
+    def matching_wait(self, pending: list[dict[str, Any]], event: EventEnvelope) -> bool:
         if event.type not in {
             "mcp.operation.completed",
             "mcp.operation.failed",
@@ -115,3 +114,6 @@ class MainRunPolicy:
             return False
         operation_id = event.payload.get("operation_id")
         return any(item.get("operation_id") == operation_id for item in pending)
+
+
+MainRunPolicy = MainRunSchedulingPolicy()

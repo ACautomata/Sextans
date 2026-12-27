@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from sextans_common import Uuid7
+from sextans.common import Uuid7
 
 STAGES = ("molecule", "formulation", "material")
 SESSION_KINDS = ("research_task", "legacy_stage")

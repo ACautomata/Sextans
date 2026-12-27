@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+import hashlib
+import json
+from dataclasses import replace
 from uuid import UUID, uuid4
 
 from memory.application.hotnote.model import TaskAccess
+from memory.application.index.model import RawRecordReference
 
 
 class InMemoryTaskAccess:
@@ -65,11 +69,6 @@ class InMemoryRawReferences:
         self.rows = {}
 
     def add(self, *, kind: str, payload: dict, complete: bool = True):
-        import hashlib
-        import json
-
-        from memory.application.index.model import RawRecordReference
-
         tenant_id, session_id, owner_id = self._scope
         record_id = uuid4()
         record = RawRecordReference(
@@ -89,8 +88,6 @@ class InMemoryRawReferences:
         return record
 
     def mark_incomplete(self, record_id: UUID) -> None:
-        from dataclasses import replace
-
         self.rows[record_id] = replace(self.rows[record_id], complete=False)
 
     async def load(self, record_id: UUID):

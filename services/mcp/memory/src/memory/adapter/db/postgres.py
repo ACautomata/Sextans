@@ -6,7 +6,7 @@ from uuid import UUID
 
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
-from sextans_contracts.memory import DeclarativeMemoryEvent, HotNoteRevision
+from sextans.contracts.memory import DeclarativeMemoryEvent, HotNoteRevision
 
 from memory.application.hotnote.model import ActorIdentity, TaskAccess
 

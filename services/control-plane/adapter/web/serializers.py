@@ -9,11 +9,10 @@ from application.identity.model import User
 from application.session.model import Message, Session
 
 
-class ApiSerializer:
+class ApiPayloadSerializer:
     """Converts domain models into the JSON payloads served by the API."""
 
-    @staticmethod
-    def user(user: User) -> dict:
+    def user(self, user: User) -> dict:
         return {
             "id": str(user.id),
             "tenant_id": str(user.tenant_id),
@@ -22,8 +21,7 @@ class ApiSerializer:
             "role": user.role,
         }
 
-    @staticmethod
-    def session(session: Session) -> dict:
+    def session(self, session: Session) -> dict:
         return {
             "id": str(session.id),
             "tenant_id": str(session.tenant_id),
@@ -51,8 +49,7 @@ class ApiSerializer:
             ),
         }
 
-    @staticmethod
-    def raw_archive_record(record: RawArchiveRecord) -> dict:
+    def raw_archive_record(self, record: RawArchiveRecord) -> dict:
         return {
             "id": str(record.id),
             "tenant_id": str(record.tenant_id),
@@ -77,8 +74,7 @@ class ApiSerializer:
             "created_at": record.created_at.isoformat(),
         }
 
-    @staticmethod
-    def raw_archive_status(status: RawArchiveStatus) -> dict:
+    def raw_archive_status(self, status: RawArchiveStatus) -> dict:
         return {
             "record_count": status.record_count,
             "archive": status.archive,
@@ -92,8 +88,7 @@ class ApiSerializer:
             "historical_limited": status.historical_limited,
         }
 
-    @staticmethod
-    def raw_archive_anomaly(anomaly: RawArchiveAnomaly) -> dict:
+    def raw_archive_anomaly(self, anomaly: RawArchiveAnomaly) -> dict:
         return {
             "kind": anomaly.kind,
             "object_key": anomaly.object_key,
@@ -101,8 +96,7 @@ class ApiSerializer:
             "detail": anomaly.detail,
         }
 
-    @staticmethod
-    def message(message: Message) -> dict:
+    def message(self, message: Message) -> dict:
         return {
             "id": str(message.id),
             "session_id": str(message.session_id),
@@ -116,8 +110,7 @@ class ApiSerializer:
             "created_at": message.created_at.isoformat(),
         }
 
-    @staticmethod
-    def artifact(artifact: Artifact) -> dict:
+    def artifact(self, artifact: Artifact) -> dict:
         return {
             "id": str(artifact.id),
             "tenant_id": str(artifact.tenant_id),
@@ -139,8 +132,7 @@ class ApiSerializer:
             ),
         }
 
-    @staticmethod
-    def artifact_export(export: ArtifactExport) -> dict:
+    def artifact_export(self, export: ArtifactExport) -> dict:
         return {
             "artifact_id": str(export.artifact_id),
             "format": export.format.value,
@@ -150,8 +142,7 @@ class ApiSerializer:
             "size": export.size,
         }
 
-    @staticmethod
-    def handoff(document: HandoffDocument) -> dict:
+    def handoff(self, document: HandoffDocument) -> dict:
         return {
             "id": str(document.id),
             "handoff_id": str(document.id),
@@ -174,10 +165,9 @@ class ApiSerializer:
             "idempotency_key": document.idempotency_key,
         }
 
-    @staticmethod
-    def lineage(sessions: list[Session]) -> list[dict]:
+    def lineage(self, sessions: list[Session]) -> list[dict]:
         nodes: dict[str, dict] = {
-            str(session.id): {**ApiSerializer.session(session), "children": []}
+            str(session.id): {**self.session(session), "children": []}
             for session in sessions
         }
         roots: list[dict] = []
@@ -192,8 +182,7 @@ class ApiSerializer:
                 roots.append(node)
         return roots
 
-    @staticmethod
-    def audit_entry(entry: AuditEntry) -> dict:
+    def audit_entry(self, entry: AuditEntry) -> dict:
         return {
             "id": str(entry.id),
             "tenant_id": str(entry.tenant_id),
@@ -208,3 +197,6 @@ class ApiSerializer:
             "detail": entry.detail,
             "created_at": entry.created_at.isoformat(),
         }
+
+
+ApiSerializer = ApiPayloadSerializer()

@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from typing import Protocol
 from uuid import UUID
 
-from sextans_contracts import ArtifactCard, ValidationReport
+from sextans.contracts import ArtifactCard, ValidationReport
 
 from application.artifact.model import InvalidArtifactInput
 

@@ -5,7 +5,7 @@ from typing import Any
 from uuid import UUID
 
 from django.db import connections
-from sextans_contracts.memory import HotNoteRevision
+from sextans.contracts.memory import HotNoteRevision
 
 
 class DjangoHotNoteReadRepository:

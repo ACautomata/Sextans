@@ -7,7 +7,7 @@ from datetime import datetime
 from typing import Any, Protocol
 from uuid import UUID
 
-from sextans_contracts import ActorKind
+from sextans.contracts import ActorKind
 
 from application.events.model import DispatchResult
 from application.session.model import InterruptNotPending

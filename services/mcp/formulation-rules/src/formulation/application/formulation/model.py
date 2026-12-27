@@ -8,7 +8,7 @@ from typing import Any
 from uuid import UUID
 
 from pydantic import ValidationError
-from sextans_contracts import (
+from sextans.contracts import (
     ArtifactCard,
     ArtifactType,
     FindSimilarFormulationsInput,
@@ -293,28 +293,27 @@ class IncompatiblePairRule(RuleExpression):
         return RuleOutcome(True, "未同时检出不相容组分")
 
 
-class RuleExpressionFactory:
+class RuleExpressionParser:
     """Parses stored rule expression JSON into a deterministic evaluator."""
 
-    @classmethod
-    def parse(cls, raw: Any) -> RuleExpression:
+    def parse(self, raw: Any) -> RuleExpression:
         if not isinstance(raw, Mapping):
             raise InvalidRuleExpression("规则表达式必须是对象")
         kind = raw.get("type")
         if kind == "ratio_sum":
-            minimum = cls._number(raw, "min")
-            maximum = cls._number(raw, "max")
+            minimum = self._number(raw, "min")
+            maximum = self._number(raw, "max")
             if minimum > maximum:
                 raise InvalidRuleExpression("ratio_sum 的 min 不能大于 max")
             return RatioSumRule(minimum, maximum)
         if kind == "component_limit":
             return ComponentLimitRule(
                 ComponentSelector.from_expression(raw.get("selector")),
-                cls._non_negative(raw, "max"),
+                self._non_negative(raw, "max"),
             )
         if kind == "component_ratio":
-            minimum = cls._optional_number(raw, "min") or 0.0
-            maximum = cls._non_negative(raw, "max")
+            minimum = self._optional_number(raw, "min") or 0.0
+            maximum = self._non_negative(raw, "max")
             if minimum > maximum:
                 raise InvalidRuleExpression("component_ratio 的 min 不能大于 max")
             return ComponentRatioRule(
@@ -323,8 +322,8 @@ class RuleExpressionFactory:
         if kind == "component_presence":
             if raw.get("min_count") is None and raw.get("max_count") is None:
                 raise InvalidRuleExpression("component_presence 需要 min_count 或 max_count")
-            minimum = cls._count(raw, "min_count", default=0)
-            maximum = cls._optional_count(raw, "max_count")
+            minimum = self._count(raw, "min_count", default=0)
+            maximum = self._optional_count(raw, "max_count")
             if maximum is not None and minimum > maximum:
                 raise InvalidRuleExpression("min_count 不能大于 max_count")
             return ComponentPresenceRule(
@@ -333,14 +332,14 @@ class RuleExpressionFactory:
         if kind == "forbidden_component":
             return ForbiddenComponentRule(ComponentSelector.from_expression(raw.get("selector")))
         if kind == "process_param_range":
-            minimum = cls._optional_number(raw, "min")
-            maximum = cls._optional_number(raw, "max")
+            minimum = self._optional_number(raw, "min")
+            maximum = self._optional_number(raw, "max")
             if minimum is None and maximum is None:
                 raise InvalidRuleExpression("process_param_range 需要 min 或 max")
             if minimum is not None and maximum is not None and minimum > maximum:
                 raise InvalidRuleExpression("process_param_range 的 min 不能大于 max")
             return ProcessParamRangeRule(
-                cls._param(raw), minimum, maximum, bool(raw.get("required", False))
+                self._param(raw), minimum, maximum, bool(raw.get("required", False))
             )
         if kind == "incompatible_pair":
             return IncompatiblePairRule(
@@ -349,45 +348,42 @@ class RuleExpressionFactory:
             )
         raise InvalidRuleExpression(f"未知的规则类型：{kind}")
 
-    @staticmethod
-    def _number(raw: Mapping[str, Any], key: str) -> float:
+    def _number(self, raw: Mapping[str, Any], key: str) -> float:
         value = raw.get(key)
         if isinstance(value, bool) or not isinstance(value, int | float):
             raise InvalidRuleExpression(f"规则字段 {key} 必须是数值")
         return float(value)
 
-    @staticmethod
-    def _optional_number(raw: Mapping[str, Any], key: str) -> float | None:
+    def _optional_number(self, raw: Mapping[str, Any], key: str) -> float | None:
         if raw.get(key) is None:
             return None
-        return RuleExpressionFactory._number(raw, key)
+        return self._number(raw, key)
 
-    @staticmethod
-    def _non_negative(raw: Mapping[str, Any], key: str) -> float:
-        value = RuleExpressionFactory._number(raw, key)
+    def _non_negative(self, raw: Mapping[str, Any], key: str) -> float:
+        value = self._number(raw, key)
         if value < 0:
             raise InvalidRuleExpression(f"规则字段 {key} 不能为负数")
         return value
 
-    @staticmethod
-    def _count(raw: Mapping[str, Any], key: str, default: int) -> int:
+    def _count(self, raw: Mapping[str, Any], key: str, default: int) -> int:
         value = raw.get(key, default)
         if isinstance(value, bool) or not isinstance(value, int) or value < 0:
             raise InvalidRuleExpression(f"规则字段 {key} 必须是非负整数")
         return value
 
-    @staticmethod
-    def _optional_count(raw: Mapping[str, Any], key: str) -> int | None:
+    def _optional_count(self, raw: Mapping[str, Any], key: str) -> int | None:
         if raw.get(key) is None:
             return None
-        return RuleExpressionFactory._count(raw, key, 0)
+        return self._count(raw, key, 0)
 
-    @staticmethod
-    def _param(raw: Mapping[str, Any]) -> str:
+    def _param(self, raw: Mapping[str, Any]) -> str:
         value = raw.get("param")
         if not isinstance(value, str) or not value.strip():
             raise InvalidRuleExpression("规则字段 param 必须是非空字符串")
         return value.strip()
+
+
+RuleExpressionFactory = RuleExpressionParser()
 
 
 @dataclass(frozen=True)
@@ -493,6 +489,10 @@ class ValidateFormulationRequest:
     process_params: dict[str, Any]
     name: str | None
 
+    def __post_init__(self) -> None:
+        if self.name is not None and not self.name.strip():
+            raise InvalidFormulationQuery("配方名称不能为空")
+
     @classmethod
     def from_request(
         cls, components: Any, process_params: Any = None, name: Any = None
@@ -507,8 +507,6 @@ class ValidateFormulationRequest:
         except ValidationError as exc:
             raise InvalidFormulationQuery(cls._describe(exc)) from exc
         stripped_name = parsed.name.strip() if parsed.name is not None else None
-        if parsed.name is not None and not stripped_name:
-            raise InvalidFormulationQuery("配方名称不能为空")
         return cls(
             components=tuple(parsed.components),
             process_params=dict(parsed.process_params),

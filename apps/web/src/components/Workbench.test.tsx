@@ -76,7 +76,7 @@ describe("TopBar", () => {
         onToggleReviewMode={onToggleReviewMode}
       />,
     );
-    fireEvent.click(screen.getByRole("button", { name: "自动模式" }));
+    fireEvent.click(screen.getByRole("button", { name: "切换为手动审核" }));
     expect(onToggleReviewMode).toHaveBeenCalledOnce();
 
     rerender(
@@ -86,7 +86,7 @@ describe("TopBar", () => {
         onToggleReviewMode={onToggleReviewMode}
       />,
     );
-    expect(screen.getByRole("button", { name: "自动模式" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "切换为手动审核" })).toBeDisabled();
   });
 
   it("shows the username when no display name is set", () => {
@@ -204,7 +204,7 @@ describe("ContextPanel", () => {
     expect(within(pane).getByText("产物")).toBeInTheDocument();
     expect(within(pane).getByText("产物 1")).toBeInTheDocument();
     expect(within(pane).getByText("交接记录")).toBeInTheDocument();
-    expect(within(pane).getByText("→ 下游会话「NCM811 电解液配方筛查（PS 路线）」")).toBeInTheDocument();
+    expect(within(pane).getByText("下游会话「NCM811 电解液配方筛查（PS 路线）」")).toBeInTheDocument();
   });
 
   it("shows empty states when there is no data", () => {
@@ -226,7 +226,7 @@ describe("Composer run controls", () => {
     render(<Composer value="" onChange={vi.fn()} onSubmit={vi.fn()} onStop={onStop} running />);
     expect(screen.getByPlaceholderText("助手正在处理…")).toBeDisabled();
     expect(screen.getByRole("button", { name: "发送" })).toBeDisabled();
-    expect(screen.getByText("助手处理中 · 可随时停止")).toBeInTheDocument();
+    expect(screen.queryByText(/助手处理中 · 可随时停止/)).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "停止" }));
     expect(onStop).toHaveBeenCalledOnce();
   });
@@ -264,8 +264,8 @@ describe("raw archive status", () => {
         anomaly_count: 0,
       }),
     ).toEqual({
-      prompt: "Prompt 已裁剪，完整原始记录仍保留",
-      archive: "原始档案完整 · 8 条",
+      prompt: "上下文已裁剪，完整原始记录仍保留",
+      archive: "原始档案完整（8 条）",
       tone: "complete",
     });
     expect(
@@ -299,7 +299,7 @@ describe("archive status rendering", () => {
         }}
       />,
     );
-    expect(screen.getByText("Prompt 已裁剪，但部分原始档案缺失")).toBeInTheDocument();
+    expect(screen.getByText("上下文已裁剪，但部分原始档案缺失")).toBeInTheDocument();
     expect(screen.getByText("原始档案缺失或尚未完成")).toBeInTheDocument();
     expect(screen.queryByText("完整原始记录仍保留")).not.toBeInTheDocument();
   });

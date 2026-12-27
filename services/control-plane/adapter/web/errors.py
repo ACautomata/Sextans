@@ -38,21 +38,23 @@ from rest_framework import status
 from rest_framework.exceptions import APIException
 from rest_framework.response import Response
 from rest_framework.views import exception_handler
-from sextans_contracts import ErrorCode
+from sextans.contracts import ErrorCode
 
 from adapter.runtime.client import RuntimeUnavailable
 
 logger = logging.getLogger(__name__)
 
 
-class ApiErrorResponse:
-    @staticmethod
-    def build(code: ErrorCode, message: str, http_status: int, request=None) -> Response:
+class ApiErrorEnvelopeWriter:
+    def build(self, code: ErrorCode, message: str, http_status: int, request=None) -> Response:
         request_id = getattr(request, "request_id", None) if request is not None else None
         return Response(
             {"code": code.value, "message": message, "request_id": request_id},
             status=http_status,
         )
+
+
+ApiErrorResponse = ApiErrorEnvelopeWriter()
 
 
 class ApiExceptionHandler:

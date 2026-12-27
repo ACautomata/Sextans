@@ -11,6 +11,7 @@ import time
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Protocol
@@ -258,11 +259,10 @@ class OperationsPreflight:
         }
 
 
-class OperationsMetrics:
+class PreflightMetricsRenderer:
     """Metadata-only Prometheus exposition from the same authoritative preflight."""
 
-    @staticmethod
-    def render(report: dict[str, object]) -> str:
+    def render(self, report: dict[str, object]) -> str:
         checks = report.get("checks", {})
         counts = report.get("counts", {})
         capacity = report.get("capacity", {})
@@ -288,6 +288,31 @@ class OperationsMetrics:
         return "\n".join(lines) + "\n"
 
 
+OperationsMetrics = PreflightMetricsRenderer()
+
+
+class PreflightMetricsHandler(BaseHTTPRequestHandler):
+    """Serves exported preflight metrics and health checks over HTTP."""
+
+    def __init__(self, exporter: OperationsExporter, *args, **kwargs) -> None:
+        self._exporter = exporter
+        super().__init__(*args, **kwargs)
+
+    def do_GET(self) -> None:
+        if self.path not in {"/metrics", "/healthz"}:
+            self.send_error(404)
+            return
+        data = self._exporter.render().encode() if self.path == "/metrics" else b"ok\n"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain; version=0.0.4")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, format: str, *args: object) -> None:
+        return
+
+
 class OperationsExporter:
     """Continuously expose preflight counters, never raw task or memory content."""
 
@@ -309,23 +334,6 @@ class OperationsExporter:
             return self._metrics
 
     def serve(self, port: int, interval: float) -> None:
-        exporter = self
-
-        class Handler(BaseHTTPRequestHandler):
-            def do_GET(self) -> None:
-                if self.path not in {"/metrics", "/healthz"}:
-                    self.send_error(404)
-                    return
-                data = exporter.render().encode() if self.path == "/metrics" else b"ok\n"
-                self.send_response(200)
-                self.send_header("Content-Type", "text/plain; version=0.0.4")
-                self.send_header("Content-Length", str(len(data)))
-                self.end_headers()
-                self.wfile.write(data)
-
-            def log_message(self, format: str, *args: object) -> None:
-                return
-
         def sampling() -> None:
             while True:
                 self.sample()
@@ -333,7 +341,9 @@ class OperationsExporter:
 
         self.sample()
         threading.Thread(target=sampling, daemon=True).start()
-        ThreadingHTTPServer(("0.0.0.0", port), Handler).serve_forever()
+        ThreadingHTTPServer(
+            ("0.0.0.0", port), partial(PreflightMetricsHandler, self)
+        ).serve_forever()
 
 
 class PreflightCommand:

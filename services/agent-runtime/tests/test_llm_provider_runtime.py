@@ -7,13 +7,13 @@ from uuid import uuid4
 import httpx
 import pytest
 from langgraph.checkpoint.memory import InMemorySaver
-from runtime_app.config import Settings
-from runtime_app.graph import ReActGraph
-from runtime_app.llm import LangChainChatModel
-from runtime_app.main import RuntimeApplication
-from runtime_app.runner import RunOrchestrator
-from sextans_contracts import RuntimeMessage, RuntimeRunRequest, SSEEventType
-from sextans_llm_provider import (
+from runtime.app.config import Settings
+from runtime.app.graph import ReActGraph
+from runtime.app.llm import LangChainChatModel
+from runtime.app.main import RuntimeApplication
+from runtime.app.runner import RunOrchestrator
+from sextans.contracts import RuntimeMessage, RuntimeRunRequest, SSEEventType
+from sextans.llm.provider import (
     LLMProvider,
     ModelPurpose,
     OpenAICompatibleChatProvider,
@@ -33,176 +33,161 @@ class FakeEventWriter:
         return str(len(self.events))
 
 
-def make_request(text: str = "找适合高镍三元电解液的成膜添加剂") -> RuntimeRunRequest:
-    return RuntimeRunRequest(
-        session_id=uuid4(),
-        tenant_id=uuid4(),
-        user_id=uuid4(),
-        stage="molecule",
-        message=RuntimeMessage(
-            id=uuid4(), seq=1, content=[{"type": "text", "text": text}]
-        ),
-        request_id="req-1",
-    )
+class TestLlmProviderRuntime:
+    def make_request(self, text: str = "找适合高镍三元电解液的成膜添加剂") -> RuntimeRunRequest:
+        return RuntimeRunRequest(
+            session_id=uuid4(),
+            tenant_id=uuid4(),
+            user_id=uuid4(),
+            stage="molecule",
+            message=RuntimeMessage(id=uuid4(), seq=1, content=[{"type": "text", "text": text}]),
+            request_id="req-1",
+        )
 
+    def sse_body(self, chunks: list[str]) -> str:
+        lines = [
+            "data: "
+            + json.dumps(
+                {"choices": [{"index": 0, "delta": {"content": piece}, "finish_reason": None}]}
+            )
+            + "\n\n"
+            for piece in chunks
+        ]
+        lines.append(
+            "data: "
+            + json.dumps({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]})
+            + "\n\n"
+        )
+        lines.append("data: [DONE]\n\n")
+        return "".join(lines)
 
-def sse_body(chunks: list[str]) -> str:
-    lines = [
-        "data: "
-        + json.dumps(
+    async def test_langchain_adapter_streams_scripted_provider_through_graph(self) -> None:
+        settings = ProviderSettings.from_env(
+            {"ALLOW_DEV_DEFAULTS": "true", "FAKE_LLM_DELAY_SECONDS": "0"}
+        )
+        provider = LLMProvider.from_settings(settings)
+        try:
+            model = LangChainChatModel(provider.chat_model(ModelPurpose.AGENT_MAIN))
+            graph = ReActGraph(model, checkpointer=InMemorySaver()).compile()
+            writer = FakeEventWriter()
+            await RunOrchestrator(graph, writer).run(self.make_request("测试消息"), "run-1")
+        finally:
+            await provider.aclose()
+
+        completed = next(e for e in writer.events if e[1] == SSEEventType.MESSAGE_COMPLETED)
+        assert "测试消息" in completed[2]["content"][0]["text"]
+        deltas = "".join(e[2]["delta"] for e in writer.events if e[1] == SSEEventType.MESSAGE_DELTA)
+        assert deltas == completed[2]["content"][0]["text"]
+
+    async def test_langchain_adapter_streams_openai_compatible_provider_through_graph(self) -> None:
+        seen: list[dict[str, Any]] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append({"url": str(request.url), "body": json.loads(request.content)})
+            return httpx.Response(
+                200,
+                text=self.sse_body(["真实", "模型", "回复"]),
+                headers={"Content-Type": "text/event-stream"},
+            )
+
+        settings = ProviderSettings.from_env(
             {
-                "choices": [
-                    {"index": 0, "delta": {"content": piece}, "finish_reason": None}
-                ]
+                "LLM_PROVIDER": "openai_compatible",
+                "VLLM_BASE_URL": "http://vllm:8000",
+                "MODEL_NAME": "main-model",
             }
         )
-        + "\n\n"
-        for piece in chunks
-    ]
-    lines.append(
-        "data: "
-        + json.dumps({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]})
-        + "\n\n"
-    )
-    lines.append("data: [DONE]\n\n")
-    return "".join(lines)
-
-
-async def test_langchain_adapter_streams_scripted_provider_through_graph() -> None:
-    settings = ProviderSettings.from_env(
-        {"ALLOW_DEV_DEFAULTS": "true", "FAKE_LLM_DELAY_SECONDS": "0"}
-    )
-    provider = LLMProvider.from_settings(settings)
-    try:
-        model = LangChainChatModel(provider.chat_model(ModelPurpose.AGENT_MAIN))
-        graph = ReActGraph(model, checkpointer=InMemorySaver()).compile()
-        writer = FakeEventWriter()
-        await RunOrchestrator(graph, writer).run(make_request("测试消息"), "run-1")
-    finally:
-        await provider.aclose()
-
-    completed = next(e for e in writer.events if e[1] == SSEEventType.MESSAGE_COMPLETED)
-    assert "测试消息" in completed[2]["content"][0]["text"]
-    deltas = "".join(
-        e[2]["delta"] for e in writer.events if e[1] == SSEEventType.MESSAGE_DELTA
-    )
-    assert deltas == completed[2]["content"][0]["text"]
-
-
-async def test_langchain_adapter_streams_openai_compatible_provider_through_graph() -> None:
-    seen: list[dict[str, Any]] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen.append({"url": str(request.url), "body": json.loads(request.content)})
-        return httpx.Response(
-            200,
-            text=sse_body(["真实", "模型", "回复"]),
-            headers={"Content-Type": "text/event-stream"},
+        provider = LLMProvider(
+            settings,
+            OpenAICompatibleChatProvider(transport=httpx.MockTransport(handler)),
+            ScriptedEmbeddingProvider(),
         )
+        try:
+            model = LangChainChatModel(provider.chat_model(ModelPurpose.AGENT_MAIN))
+            graph = ReActGraph(model, checkpointer=InMemorySaver()).compile()
+            writer = FakeEventWriter()
+            await RunOrchestrator(graph, writer).run(self.make_request("你好"), "run-2")
+        finally:
+            await provider.aclose()
 
-    settings = ProviderSettings.from_env(
-        {
-            "LLM_PROVIDER": "openai_compatible",
-            "VLLM_BASE_URL": "http://vllm:8000",
-            "MODEL_NAME": "main-model",
-        }
-    )
-    provider = LLMProvider(
-        settings,
-        OpenAICompatibleChatProvider(transport=httpx.MockTransport(handler)),
-        ScriptedEmbeddingProvider(),
-    )
-    try:
-        model = LangChainChatModel(provider.chat_model(ModelPurpose.AGENT_MAIN))
-        graph = ReActGraph(model, checkpointer=InMemorySaver()).compile()
-        writer = FakeEventWriter()
-        await RunOrchestrator(graph, writer).run(make_request("你好"), "run-2")
-    finally:
-        await provider.aclose()
+        completed = next(e for e in writer.events if e[1] == SSEEventType.MESSAGE_COMPLETED)
+        assert completed[2]["content"][0]["text"] == "真实模型回复"
+        assert seen[0]["url"] == "http://vllm:8000/v1/chat/completions"
+        assert seen[0]["body"]["model"] == "main-model"
+        messages = seen[0]["body"]["messages"]
+        assert messages[0]["role"] == "system"
+        assert "分子筛查" in messages[0]["content"]
+        assert messages[1:] == [{"role": "user", "content": "你好"}]
 
-    completed = next(e for e in writer.events if e[1] == SSEEventType.MESSAGE_COMPLETED)
-    assert completed[2]["content"][0]["text"] == "真实模型回复"
-    assert seen[0]["url"] == "http://vllm:8000/v1/chat/completions"
-    assert seen[0]["body"]["model"] == "main-model"
-    messages = seen[0]["body"]["messages"]
-    assert messages[0]["role"] == "system"
-    assert "分子筛查" in messages[0]["content"]
-    assert messages[1:] == [{"role": "user", "content": "你好"}]
+    def test_settings_load_llm_provider_from_env(self) -> None:
+        settings = Settings.from_env(
+            {
+                "INTERNAL_JWT_SECRET": "secret",
+                "LLM_PROVIDER": "openai_compatible",
+                "VLLM_BASE_URL": "http://vllm:8000",
+                "MODEL_NAME": "main-model",
+                "AUTO_REVIEW_MODEL": "review-model",
+                "EMBEDDING_MODEL": "bge-m3",
+            }
+        )
+        assert settings.llm.provider is ProviderKind.OPENAI_COMPATIBLE
+        assert settings.llm.endpoint(ModelPurpose.AGENT_MAIN).model == "main-model"
+        assert settings.llm.endpoint(ModelPurpose.AUTO_REVIEW).model == "review-model"
+        assert settings.llm.endpoint(ModelPurpose.EMBEDDING).model == "bge-m3"
 
+    def test_settings_dev_defaults_use_scripted_provider(self) -> None:
+        settings = Settings.from_env(
+            {"INTERNAL_JWT_SECRET": "secret", "ALLOW_DEV_DEFAULTS": "true"}
+        )
+        assert settings.llm.provider is ProviderKind.SCRIPTED
 
-def test_settings_load_llm_provider_from_env() -> None:
-    settings = Settings.from_env(
-        {
-            "INTERNAL_JWT_SECRET": "secret",
-            "LLM_PROVIDER": "openai_compatible",
-            "VLLM_BASE_URL": "http://vllm:8000",
-            "MODEL_NAME": "main-model",
-            "AUTO_REVIEW_MODEL": "review-model",
-            "EMBEDDING_MODEL": "bge-m3",
-        }
-    )
-    assert settings.llm.provider is ProviderKind.OPENAI_COMPATIBLE
-    assert settings.llm.endpoint(ModelPurpose.AGENT_MAIN).model == "main-model"
-    assert settings.llm.endpoint(ModelPurpose.AUTO_REVIEW).model == "review-model"
-    assert settings.llm.endpoint(ModelPurpose.EMBEDDING).model == "bge-m3"
+    async def test_readyz_reports_llm_and_embedding_checks(self) -> None:
+        settings = Settings.from_env(
+            {"INTERNAL_JWT_SECRET": "secret", "ALLOW_DEV_DEFAULTS": "true"}
+        )
+        runtime = RuntimeApplication(settings=settings)
+        try:
+            response = await runtime.readyz()
+        finally:
+            await runtime.aclose_llm()
+        payload = json.loads(response.body)
+        assert payload["checks"]["llm"] == "ok"
+        assert payload["checks"]["embedding"] == "ok"
 
+    async def test_readyz_reports_llm_error_when_endpoint_unreachable(self) -> None:
+        settings = Settings.from_env(
+            {
+                "INTERNAL_JWT_SECRET": "secret",
+                "LLM_PROVIDER": "openai_compatible",
+                "VLLM_BASE_URL": "http://127.0.0.1:1/v1",
+                "LLM_CONNECTIVITY_TIMEOUT_SECONDS": "1",
+            }
+        )
+        runtime = RuntimeApplication(settings=settings)
+        try:
+            response = await runtime.readyz()
+        finally:
+            await runtime.aclose_llm()
+        payload = json.loads(response.body)
+        assert payload["checks"]["llm"] == "error"
+        assert payload["checks"]["embedding"] == "error"
 
-def test_settings_dev_defaults_use_scripted_provider() -> None:
-    settings = Settings.from_env(
-        {"INTERNAL_JWT_SECRET": "secret", "ALLOW_DEV_DEFAULTS": "true"}
-    )
-    assert settings.llm.provider is ProviderKind.SCRIPTED
-
-
-async def test_readyz_reports_llm_and_embedding_checks() -> None:
-    settings = Settings.from_env(
-        {"INTERNAL_JWT_SECRET": "secret", "ALLOW_DEV_DEFAULTS": "true"}
-    )
-    runtime = RuntimeApplication(settings=settings)
-    try:
-        response = await runtime.readyz()
-    finally:
-        await runtime.aclose_llm()
-    payload = json.loads(response.body)
-    assert payload["checks"]["llm"] == "ok"
-    assert payload["checks"]["embedding"] == "ok"
-
-
-async def test_readyz_reports_llm_error_when_endpoint_unreachable() -> None:
-    settings = Settings.from_env(
-        {
-            "INTERNAL_JWT_SECRET": "secret",
-            "LLM_PROVIDER": "openai_compatible",
-            "VLLM_BASE_URL": "http://127.0.0.1:1/v1",
-            "LLM_CONNECTIVITY_TIMEOUT_SECONDS": "1",
-        }
-    )
-    runtime = RuntimeApplication(settings=settings)
-    try:
-        response = await runtime.readyz()
-    finally:
-        await runtime.aclose_llm()
-    payload = json.loads(response.body)
-    assert payload["checks"]["llm"] == "error"
-    assert payload["checks"]["embedding"] == "error"
-
-
-async def test_validate_llm_startup_raises_clear_error_for_unreachable_endpoint() -> None:
-    settings = Settings.from_env(
-        {
-            "INTERNAL_JWT_SECRET": "secret",
-            "LLM_PROVIDER": "openai_compatible",
-            "VLLM_BASE_URL": "http://127.0.0.1:1/v1",
-            "LLM_CONNECTIVITY_TIMEOUT_SECONDS": "1",
-        }
-    )
-    runtime = RuntimeApplication(settings=settings)
-    try:
-        with pytest.raises(ProviderStartupError) as exc_info:
-            await runtime.validate_llm_startup()
-    finally:
-        await runtime.aclose_llm()
-    message = str(exc_info.value)
-    assert "agent_main" in message
-    assert "embedding" in message
-    assert "http://127.0.0.1:1/v1" in message
+    async def test_validate_llm_startup_raises_clear_error_for_unreachable_endpoint(self) -> None:
+        settings = Settings.from_env(
+            {
+                "INTERNAL_JWT_SECRET": "secret",
+                "LLM_PROVIDER": "openai_compatible",
+                "VLLM_BASE_URL": "http://127.0.0.1:1/v1",
+                "LLM_CONNECTIVITY_TIMEOUT_SECONDS": "1",
+            }
+        )
+        runtime = RuntimeApplication(settings=settings)
+        try:
+            with pytest.raises(ProviderStartupError) as exc_info:
+                await runtime.validate_llm_startup()
+        finally:
+            await runtime.aclose_llm()
+        message = str(exc_info.value)
+        assert "agent_main" in message
+        assert "embedding" in message
+        assert "http://127.0.0.1:1/v1" in message

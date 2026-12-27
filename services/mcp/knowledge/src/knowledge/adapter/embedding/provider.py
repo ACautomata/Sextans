@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from sextans_llm_provider import EmbeddingModel
+from sextans.llm.provider import EmbeddingModel
 
 
 class ProviderEmbedder:

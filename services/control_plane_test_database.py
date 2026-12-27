@@ -11,11 +11,10 @@ from django.core.management import call_command
 from django.db import connections
 
 
-class ControlPlaneTestDatabase:
+class ControlPlaneTestDatabasePreparer:
     """Explicit, unique PostgreSQL test database for runtime/API integration tests."""
 
-    @staticmethod
-    def prepare(*, include_memory: bool = False) -> None:
+    def prepare(self, *, include_memory: bool = False) -> None:
         connections.close_all()
         db = settings.DATABASES["default"]
         name = settings.DATABASES["default"]["TEST"]["NAME"]
@@ -33,10 +32,9 @@ class ControlPlaneTestDatabase:
         call_command("migrate", database="default", verbosity=0, interactive=False)
         call_command("migrate", database="session", verbosity=0, interactive=False)
         if include_memory:
-            ControlPlaneTestDatabase.prepare_memory()
+            self.prepare_memory()
 
-    @staticmethod
-    def prepare_memory() -> None:
+    def prepare_memory(self) -> None:
         db = settings.DATABASES["default"]
         env = dict(os.environ)
         env["MEMORY_DATABASE_URL"] = (
@@ -82,3 +80,6 @@ class ControlPlaneTestDatabase:
             conn.execute("GRANT USAGE ON SCHEMA mcp_memory TO mcp_memory_read")
             conn.execute("GRANT SELECT ON mcp_memory.memory_index_scoped TO mcp_memory_read")
             conn.execute("GRANT mcp_memory_read TO mcp_memory_test WITH INHERIT FALSE")
+
+
+ControlPlaneTestDatabase = ControlPlaneTestDatabasePreparer()

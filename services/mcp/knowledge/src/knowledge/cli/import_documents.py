@@ -4,9 +4,9 @@ import argparse
 import asyncio
 from uuid import UUID
 
-from sextans_common import DatabaseUrl
-from sextans_contracts import CorpusVisibility, SourceType
-from sextans_llm_provider import LLMProvider, ModelPurpose
+from sextans.common import DatabaseUrl
+from sextans.contracts import CorpusVisibility, SourceType
+from sextans.llm.provider import LLMProvider, ModelPurpose
 
 from knowledge.adapter.db.postgres import PostgresKnowledgeRepository
 from knowledge.adapter.embedding.provider import ProviderEmbedder

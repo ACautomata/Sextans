@@ -6,8 +6,8 @@ from datetime import UTC, datetime
 import redis
 from django.conf import settings
 from django.db import connections
-from sextans_common import SessionEventStream
-from sextans_contracts import SSEEvent, SSEEventType
+from sextans.common import SessionEventStream
+from sextans.contracts import SSEEvent, SSEEventType
 
 
 class TeamEventStream:
@@ -37,8 +37,10 @@ class TeamEventStream:
         return count
 
 
-class TeamStreamPublisher:
-    @staticmethod
-    def on_commit(envelope) -> None:
+class TeamStreamCommitPublisher:
+    def on_commit(self, envelope) -> None:
         connection = connections["session"]
         connection.on_commit(lambda: TeamEventStream().publish(envelope))
+
+
+TeamStreamPublisher = TeamStreamCommitPublisher()

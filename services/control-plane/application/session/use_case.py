@@ -5,8 +5,8 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
-from sextans_common import Uuid7
-from sextans_contracts import (
+from sextans.common import Uuid7
+from sextans.contracts import (
     InterruptAction,
     InterruptResponse,
     ReviewMode,

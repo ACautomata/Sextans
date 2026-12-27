@@ -8,7 +8,7 @@ from typing import Any
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 from pydantic import ValidationError
-from sextans_contracts import FormulationComponentInput, RuleSeverity
+from sextans.contracts import FormulationComponentInput, RuleSeverity
 
 from formulation.application.formulation.model import (
     Formulation,
@@ -33,12 +33,11 @@ class SeedOutput:
     summary: str
 
 
-class SeedDataLoader:
+class SeedFileLoader:
     """Loads and validates bundled formulation rules and historical formulations."""
 
-    @classmethod
-    def load_rules(cls, path: Path, tenant_id: UUID) -> list[FormulationRule]:
-        entries = cls._read_json_list(path)
+    def load_rules(self, path: Path, tenant_id: UUID) -> list[FormulationRule]:
+        entries = self._read_json_list(path)
         now = datetime.now(UTC)
         rules: list[FormulationRule] = []
         seen: set[str] = set()
@@ -83,9 +82,8 @@ class SeedDataLoader:
             )
         return rules
 
-    @classmethod
-    def load_formulations(cls, path: Path, tenant_id: UUID) -> list[Formulation]:
-        entries = cls._read_json_list(path)
+    def load_formulations(self, path: Path, tenant_id: UUID) -> list[Formulation]:
+        entries = self._read_json_list(path)
         now = datetime.now(UTC)
         formulations: list[Formulation] = []
         seen: set[str] = set()
@@ -130,8 +128,7 @@ class SeedDataLoader:
             )
         return formulations
 
-    @staticmethod
-    def _read_json_list(path: Path) -> list[Any]:
+    def _read_json_list(self, path: Path) -> list[Any]:
         if not path.is_file():
             raise InvalidSeedData(f"种子文件不存在：{path}")
         try:
@@ -141,6 +138,9 @@ class SeedDataLoader:
         if not isinstance(data, list):
             raise InvalidSeedData(f"种子文件 {path} 的顶层必须是列表")
         return data
+
+
+SeedDataLoader = SeedFileLoader()
 
 
 class SeedFormulation:

@@ -11,6 +11,11 @@ import pytest
 import uvicorn
 from alembic import command
 from alembic.config import Config
+from fastmcp import Client
+from fastmcp.client.transports import StreamableHttpTransport
+from knowledge.adapter.db.postgres import PostgresKnowledgeRepository
+from knowledge.config import RetrievalSettings, ServerSettings, Settings
+from knowledge.main import KnowledgeApplication
 from knowledge_support import (
     ADMIN_DSN,
     TENANT_A,
@@ -23,6 +28,7 @@ from knowledge_support import (
     ScriptedRewriter,
     ScriptedTokenEmbedder,
 )
+from sextans.common import InternalToken
 
 os.environ.setdefault("INTERNAL_JWT_SECRET", "test-internal-jwt-secret")
 os.environ.setdefault("ALLOW_DEV_DEFAULTS", "true")
@@ -59,31 +65,6 @@ class DatabaseHarness:
             )
 
 
-@pytest.fixture(scope="session")
-def database_url() -> Iterator[str]:
-    harness = DatabaseHarness()
-    harness.create()
-    yield TEST_DATABASE_URL
-    harness.drop()
-
-
-@pytest.fixture
-def clean_database(database_url: str) -> Iterator[None]:
-    harness = DatabaseHarness()
-    harness.truncate()
-    yield
-    harness.truncate()
-
-
-@pytest.fixture
-async def repository(database_url: str, clean_database: None) -> AsyncIterator:
-    from knowledge.adapter.db.postgres import PostgresKnowledgeRepository
-
-    repo = await PostgresKnowledgeRepository.connect(TEST_CONNINFO)
-    yield repo
-    await repo.close()
-
-
 class LiveServer:
     """Runs a Starlette app on an ephemeral localhost port for real HTTP protocol tests."""
 
@@ -115,103 +96,125 @@ class LiveServer:
             await self._task
 
 
-@pytest.fixture
-def embedder() -> ScriptedTokenEmbedder:
-    return ScriptedTokenEmbedder()
+class KnowledgeTestFixtures:
+    """Pytest fixtures and protocol helpers shared by the knowledge MCP tests."""
 
+    @pytest.fixture(scope="session")
+    @classmethod
+    def database_url(cls) -> Iterator[str]:
+        harness = DatabaseHarness()
+        harness.create()
+        yield TEST_DATABASE_URL
+        harness.drop()
 
-@pytest.fixture
-async def mcp_server(repository, embedder) -> AsyncIterator[LiveServer]:
-    from knowledge.config import RetrievalSettings, ServerSettings, Settings
-    from knowledge.main import KnowledgeApplication
+    @pytest.fixture
+    def clean_database(self, database_url: str) -> Iterator[None]:
+        harness = DatabaseHarness()
+        harness.truncate()
+        yield
+        harness.truncate()
 
-    settings = Settings(
-        database_url=TEST_DATABASE_URL,
-        internal_jwt_secret=TEST_JWT_SECRET,
-        llm=Settings.from_env().llm,
-        server=ServerSettings(required_scope="mcp:knowledge"),
-        retrieval=RetrievalSettings(fallback_enabled=False),
-    )
-    application = KnowledgeApplication(
-        settings, repository=repository, embedder=embedder, rewriter=ScriptedRewriter([])
-    )
-    server = LiveServer(application.app)
-    await server.start()
-    yield server
-    await server.stop()
+    @pytest.fixture
+    async def repository(self, database_url: str, clean_database: None) -> AsyncIterator:
+        repo = await PostgresKnowledgeRepository.connect(TEST_CONNINFO)
+        yield repo
+        await repo.close()
 
+    @pytest.fixture
+    def embedder(self) -> ScriptedTokenEmbedder:
+        return ScriptedTokenEmbedder()
 
-@pytest.fixture
-def make_mcp_server(repository, embedder):
-    @asynccontextmanager
-    async def _make(*, rewriter=None, retrieval=None, llm_provider=None):
-        from knowledge.config import RetrievalSettings, ServerSettings, Settings
-        from knowledge.main import KnowledgeApplication
-
+    @pytest.fixture
+    async def mcp_server(self, repository, embedder) -> AsyncIterator[LiveServer]:
         settings = Settings(
             database_url=TEST_DATABASE_URL,
             internal_jwt_secret=TEST_JWT_SECRET,
             llm=Settings.from_env().llm,
             server=ServerSettings(required_scope="mcp:knowledge"),
-            retrieval=retrieval or RetrievalSettings(),
+            retrieval=RetrievalSettings(fallback_enabled=False),
         )
         application = KnowledgeApplication(
             settings,
             repository=repository,
             embedder=embedder,
-            rewriter=rewriter,
-            llm_provider=llm_provider,
+            rewriter=ScriptedRewriter([]),
         )
         server = LiveServer(application.app)
         await server.start()
-        try:
-            yield server
-        finally:
-            await server.stop()
+        yield server
+        await server.stop()
 
-    return _make
+    @pytest.fixture
+    def make_mcp_server(self, repository, embedder):
+        @asynccontextmanager
+        async def _make(*, rewriter=None, retrieval=None, llm_provider=None):
+            settings = Settings(
+                database_url=TEST_DATABASE_URL,
+                internal_jwt_secret=TEST_JWT_SECRET,
+                llm=Settings.from_env().llm,
+                server=ServerSettings(required_scope="mcp:knowledge"),
+                retrieval=retrieval or RetrievalSettings(),
+            )
+            application = KnowledgeApplication(
+                settings,
+                repository=repository,
+                embedder=embedder,
+                rewriter=rewriter,
+                llm_provider=llm_provider,
+            )
+            server = LiveServer(application.app)
+            await server.start()
+            try:
+                yield server
+            finally:
+                await server.stop()
+
+        return _make
+
+    @asynccontextmanager
+    async def _open_client(self, base_url: str, token: str | None):
+        headers = {"Authorization": f"Bearer {token}"} if token else {}
+        transport = StreamableHttpTransport(f"{base_url}/mcp", headers=headers)
+        async with Client(transport) as client:
+            yield client
+
+    def _issue_token(
+        self,
+        tenant_id=TENANT_A,
+        *,
+        role: str | None = "member",
+        scope: str = "mcp:knowledge",
+        secret: str = TEST_JWT_SECRET,
+        ttl_seconds: int = 60,
+    ) -> str:
+        return InternalToken.issue(
+            secret=secret,
+            tenant_id=str(tenant_id),
+            user_id=str(USER_ID),
+            request_id="req-test",
+            scope=scope,
+            ttl_seconds=ttl_seconds,
+            role=role,
+        )
+
+    @pytest.fixture
+    def issue_token(self):
+        return self._issue_token
+
+    @pytest.fixture
+    def open_client(self):
+        return self._open_client
 
 
-@asynccontextmanager
-async def _open_client(base_url: str, token: str | None):
-    from fastmcp import Client
-    from fastmcp.client.transports import StreamableHttpTransport
-
-    headers = {"Authorization": f"Bearer {token}"} if token else {}
-    transport = StreamableHttpTransport(f"{base_url}/mcp", headers=headers)
-    async with Client(transport) as client:
-        yield client
-
-
-def _issue_token(
-    tenant_id=TENANT_A,
-    *,
-    role: str | None = "member",
-    scope: str = "mcp:knowledge",
-    secret: str = TEST_JWT_SECRET,
-    ttl_seconds: int = 60,
-) -> str:
-    from sextans_common import InternalToken
-
-    return InternalToken.issue(
-        secret=secret,
-        tenant_id=str(tenant_id),
-        user_id=str(USER_ID),
-        request_id="req-test",
-        scope=scope,
-        ttl_seconds=ttl_seconds,
-        role=role,
-    )
-
-
-@pytest.fixture
-def issue_token():
-    return _issue_token
-
-
-@pytest.fixture
-def open_client():
-    return _open_client
+_fixtures = KnowledgeTestFixtures()
+database_url = _fixtures.database_url
+clean_database = _fixtures.clean_database
+repository = _fixtures.repository
+embedder = _fixtures.embedder
+mcp_server = _fixtures.mcp_server
+make_mcp_server = _fixtures.make_mcp_server
+issue_token = _fixtures.issue_token
+open_client = _fixtures.open_client
 
 
 __all__ = ["TENANT_A", "TENANT_B", "ScriptedRewriter", "ScriptedTokenEmbedder"]

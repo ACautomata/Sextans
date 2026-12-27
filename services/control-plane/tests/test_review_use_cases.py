@@ -24,23 +24,13 @@ from application.session.use_case import (
     SendMessage,
     SetReviewMode,
 )
-from sextans_contracts import (
+from sextans.contracts import (
     InterruptAction,
     RuntimeResumeRequest,
     RuntimeRunRequest,
 )
 
 NOW = datetime(2026, 1, 1, tzinfo=UTC)
-
-
-def make_user(role: str = "member", tenant_id: UUID | None = None) -> User:
-    return User(
-        id=uuid4(),
-        tenant_id=tenant_id or uuid4(),
-        username="demo",
-        role=role,
-        password_hash="hash",
-    )
 
 
 class InMemorySessions:
@@ -176,7 +166,6 @@ class InMemorySessions:
         )
         self.sessions[session_id] = updated
         return updated
-
 
     def restore_interrupted(
         self,
@@ -391,223 +380,225 @@ class FakeRuntime:
         return "run-2"
 
 
-def test_new_session_defaults_to_auto_review_mode() -> None:
-    repo = InMemorySessions()
-    session = CreateSession(repo).execute(make_user())
-    assert session.review_mode == "auto"
+class TestReviewUseCases:
+    def make_user(self, role: str = "member", tenant_id: UUID | None = None) -> User:
+        return User(
+            id=uuid4(),
+            tenant_id=tenant_id or uuid4(),
+            username="demo",
+            role=role,
+            password_hash="hash",
+        )
 
+    def test_new_session_defaults_to_auto_review_mode(self) -> None:
+        repo = InMemorySessions()
+        session = CreateSession(repo).execute(self.make_user())
+        assert session.review_mode == "auto"
 
-def test_set_review_mode_toggles_and_persists() -> None:
-    repo = InMemorySessions()
-    user = make_user()
-    session = CreateSession(repo).execute(user)
-    updated = SetReviewMode(repo).execute(user, session.id, "manual")
-    assert updated.review_mode == "manual"
-    assert repo.get(user.tenant_id, session.id).review_mode == "manual"
-    back = SetReviewMode(repo).execute(user, session.id, "auto")
-    assert back.review_mode == "auto"
+    def test_set_review_mode_toggles_and_persists(self) -> None:
+        repo = InMemorySessions()
+        user = self.make_user()
+        session = CreateSession(repo).execute(user)
+        updated = SetReviewMode(repo).execute(user, session.id, "manual")
+        assert updated.review_mode == "manual"
+        assert repo.get(user.tenant_id, session.id).review_mode == "manual"
+        back = SetReviewMode(repo).execute(user, session.id, "auto")
+        assert back.review_mode == "auto"
 
+    def test_set_review_mode_validates_mode_role_and_status(self) -> None:
+        repo = InMemorySessions()
+        owner = self.make_user()
+        session = CreateSession(repo).execute(owner)
+        with pytest.raises(InvalidSessionInput):
+            SetReviewMode(repo).execute(owner, session.id, "turbo")
+        viewer = self.make_user(role="viewer", tenant_id=owner.tenant_id)
+        with pytest.raises(SessionForbidden):
+            SetReviewMode(repo).execute(viewer, session.id, "manual")
+        repo.sessions[session.id] = Session(**{**session.__dict__, "status": "archived"})
+        with pytest.raises(SessionNotWritable):
+            SetReviewMode(repo).execute(owner, session.id, "manual")
 
-def test_set_review_mode_validates_mode_role_and_status() -> None:
-    repo = InMemorySessions()
-    owner = make_user()
-    session = CreateSession(repo).execute(owner)
-    with pytest.raises(InvalidSessionInput):
-        SetReviewMode(repo).execute(owner, session.id, "turbo")
-    viewer = make_user(role="viewer", tenant_id=owner.tenant_id)
-    with pytest.raises(SessionForbidden):
-        SetReviewMode(repo).execute(viewer, session.id, "manual")
-    repo.sessions[session.id] = Session(**{**session.__dict__, "status": "archived"})
-    with pytest.raises(SessionNotWritable):
-        SetReviewMode(repo).execute(owner, session.id, "manual")
+    def test_send_message_forwards_review_mode_to_runtime(self) -> None:
+        repo = InMemorySessions()
+        runtime = FakeRuntime()
+        user = self.make_user()
+        session = CreateSession(repo).execute(user)
+        SetReviewMode(repo).execute(user, session.id, "manual")
+        SendMessage(repo, runtime).execute(user, session.id, "hi", "req-1")
+        assert runtime.requests[0].review_mode.value == "manual"
 
+    def test_resume_interrupt_forwards_idempotency_key_and_response(self) -> None:
+        repo = InMemorySessions()
+        runtime = FakeRuntime()
+        user = self.make_user()
+        session = CreateSession(repo).execute(user)
+        repo.sessions[session.id] = Session(**{**session.__dict__, "run_state": "interrupted"})
+        run_id = ResumeInterrupt(repo, runtime).execute(
+            user,
+            session.id,
+            "gate-1",
+            action="edit",
+            args={"top_k": 3},
+            idempotency_key="idem-1",
+            request_id="req-2",
+        )
+        assert run_id == "run-2"
+        request, key = runtime.resumes[0]
+        assert key == "idem-1"
+        assert request.interrupt_id == "gate-1"
+        assert request.idempotency_key == "idem-1"
+        assert request.response.action == InterruptAction.EDIT
+        assert request.response.args == {"top_k": 3}
+        assert request.tenant_id == user.tenant_id
+        assert request.user_id == user.id
 
-def test_send_message_forwards_review_mode_to_runtime() -> None:
-    repo = InMemorySessions()
-    runtime = FakeRuntime()
-    user = make_user()
-    session = CreateSession(repo).execute(user)
-    SetReviewMode(repo).execute(user, session.id, "manual")
-    SendMessage(repo, runtime).execute(user, session.id, "hi", "req-1")
-    assert runtime.requests[0].review_mode.value == "manual"
+    def test_resume_interrupt_validates_input_role_and_status(self) -> None:
+        repo = InMemorySessions()
+        runtime = FakeRuntime()
+        owner = self.make_user()
+        session = CreateSession(repo).execute(owner)
+        use_case = ResumeInterrupt(repo, runtime)
 
+        with pytest.raises(InvalidSessionInput):
+            use_case.execute(owner, session.id, "gate-1", "confirm", None, "", "req")
+        with pytest.raises(InvalidSessionInput):
+            use_case.execute(owner, session.id, "gate-1", "approve", None, "idem", "req")
+        with pytest.raises(InvalidSessionInput):
+            use_case.execute(owner, session.id, "gate-1", "edit", None, "idem", "req")
+        viewer = self.make_user(role="viewer", tenant_id=owner.tenant_id)
+        with pytest.raises(SessionForbidden):
+            use_case.execute(viewer, session.id, "gate-1", "confirm", None, "idem", "req")
+        repo.sessions[session.id] = Session(**{**session.__dict__, "status": "archived"})
+        with pytest.raises(SessionNotWritable):
+            use_case.execute(owner, session.id, "gate-1", "confirm", None, "idem", "req")
 
-def test_resume_interrupt_forwards_idempotency_key_and_response() -> None:
-    repo = InMemorySessions()
-    runtime = FakeRuntime()
-    user = make_user()
-    session = CreateSession(repo).execute(user)
-    repo.sessions[session.id] = Session(**{**session.__dict__, "run_state": "interrupted"})
-    run_id = ResumeInterrupt(repo, runtime).execute(
-        user,
-        session.id,
-        "gate-1",
-        action="edit",
-        args={"top_k": 3},
-        idempotency_key="idem-1",
-        request_id="req-2",
+    @pytest.mark.parametrize(
+        ("action", "args", "expected_outcome"),
+        [
+            ("confirm", None, "success"),
+            ("edit", {"top_k": 3}, "success"),
+            ("reject", None, "denied"),
+        ],
     )
-    assert run_id == "run-2"
-    request, key = runtime.resumes[0]
-    assert key == "idem-1"
-    assert request.interrupt_id == "gate-1"
-    assert request.idempotency_key == "idem-1"
-    assert request.response.action == InterruptAction.EDIT
-    assert request.response.args == {"top_k": 3}
-    assert request.tenant_id == user.tenant_id
-    assert request.user_id == user.id
+    def test_resume_interrupt_audits_human_decision_with_actor(
+        self,
+        action: str, args: dict | None, expected_outcome: str
+    ) -> None:
+        repo = InMemorySessions()
+        runtime = FakeRuntime()
+        user = self.make_user()
+        session = CreateSession(repo).execute(user)
+        repo.sessions[session.id] = Session(**{**session.__dict__, "run_state": "interrupted"})
+        audit = FakeAudit()
 
-
-def test_resume_interrupt_validates_input_role_and_status() -> None:
-    repo = InMemorySessions()
-    runtime = FakeRuntime()
-    owner = make_user()
-    session = CreateSession(repo).execute(owner)
-    use_case = ResumeInterrupt(repo, runtime)
-
-    with pytest.raises(InvalidSessionInput):
-        use_case.execute(owner, session.id, "gate-1", "confirm", None, "", "req")
-    with pytest.raises(InvalidSessionInput):
-        use_case.execute(owner, session.id, "gate-1", "approve", None, "idem", "req")
-    with pytest.raises(InvalidSessionInput):
-        use_case.execute(owner, session.id, "gate-1", "edit", None, "idem", "req")
-    viewer = make_user(role="viewer", tenant_id=owner.tenant_id)
-    with pytest.raises(SessionForbidden):
-        use_case.execute(viewer, session.id, "gate-1", "confirm", None, "idem", "req")
-    repo.sessions[session.id] = Session(**{**session.__dict__, "status": "archived"})
-    with pytest.raises(SessionNotWritable):
-        use_case.execute(owner, session.id, "gate-1", "confirm", None, "idem", "req")
-
-
-@pytest.mark.parametrize(
-    ("action", "args", "expected_outcome"),
-    [
-        ("confirm", None, "success"),
-        ("edit", {"top_k": 3}, "success"),
-        ("reject", None, "denied"),
-    ],
-)
-def test_resume_interrupt_audits_human_decision_with_actor(
-    action: str, args: dict | None, expected_outcome: str
-) -> None:
-    repo = InMemorySessions()
-    runtime = FakeRuntime()
-    user = make_user()
-    session = CreateSession(repo).execute(user)
-    repo.sessions[session.id] = Session(**{**session.__dict__, "run_state": "interrupted"})
-    audit = FakeAudit()
-
-    ResumeInterrupt(repo, runtime, audit=audit).execute(
-        user,
-        session.id,
-        "gate-1",
-        action=action,
-        args=args,
-        idempotency_key="idem-1",
-        request_id="req-2",
-    )
-
-    assert len(audit.entries) == 1
-    entry = audit.entries[0]
-    assert entry["tenant_id"] == user.tenant_id
-    assert entry["actor_id"] == user.id
-    assert entry["action"] == "review.decided"
-    assert entry["outcome"] == expected_outcome
-    assert entry["resource_type"] == "session"
-    assert entry["resource_id"] == session.id
-    assert entry["detail"] == {"interrupt_id": "gate-1", "action": action}
-
-
-def test_resume_interrupt_does_not_audit_when_runtime_resume_fails() -> None:
-    repo = InMemorySessions()
-    runtime = FakeRuntime()
-
-    def fail_resume(_request, _key):
-        raise RuntimeError("down")
-
-    runtime.resume = fail_resume
-    user = make_user()
-    session = CreateSession(repo).execute(user)
-    repo.sessions[session.id] = Session(**{**session.__dict__, "run_state": "interrupted"})
-    audit = FakeAudit()
-
-    with pytest.raises(RuntimeError):
         ResumeInterrupt(repo, runtime, audit=audit).execute(
-            user, session.id, "gate-1", "confirm", None, "idem-1", "req-2"
+            user,
+            session.id,
+            "gate-1",
+            action=action,
+            args=args,
+            idempotency_key="idem-1",
+            request_id="req-2",
         )
-    assert audit.entries == []
 
+        assert len(audit.entries) == 1
+        entry = audit.entries[0]
+        assert entry["tenant_id"] == user.tenant_id
+        assert entry["actor_id"] == user.id
+        assert entry["action"] == "review.decided"
+        assert entry["outcome"] == expected_outcome
+        assert entry["resource_type"] == "session"
+        assert entry["resource_id"] == session.id
+        assert entry["detail"] == {"interrupt_id": "gate-1", "action": action}
 
-def test_record_tool_call_use_case_upserts_review_and_completion() -> None:
-    repo = InMemorySessions()
-    user = make_user()
-    session = CreateSession(repo).execute(user)
-    use_case = RecordToolCall(repo)
-    reviewed = use_case.review_decided(
-        tenant_id=user.tenant_id,
-        session_id=session.id,
-        tool_call_id="call-1",
-        tool_name="search_compounds",
-        mcp_server="compound",
-        input={"query": "x"},
-        decision="escalate",
-        reason="需您确认",
-        now=NOW,
-    )
-    assert reviewed.review_result == "escalate"
-    started = use_case.started(
-        tenant_id=user.tenant_id,
-        session_id=session.id,
-        tool_call_id="call-1",
-        tool_name="search_compounds",
-        mcp_server="compound",
-        input={"query": "x", "top_k": 3},
-        review_result="escalate",
-        now=NOW,
-    )
-    assert started.id == reviewed.id
-    assert started.input == {"query": "x", "top_k": 3}
-    completed = use_case.completed(
-        tenant_id=user.tenant_id,
-        session_id=session.id,
-        tool_call_id="call-1",
-        tool_name="search_compounds",
-        status="success",
-        output={"ok": True},
-        error=None,
-        duration_ms=12,
-        review_result="escalate",
-        now=NOW,
-    )
-    assert completed.id == reviewed.id
-    assert completed.status == "success"
-    assert completed.output == {"ok": True}
-    assert completed.duration_ms == 12
+    def test_resume_interrupt_does_not_audit_when_runtime_resume_fails(self) -> None:
+        repo = InMemorySessions()
+        runtime = FakeRuntime()
 
+        def fail_resume(_request, _key):
+            raise RuntimeError("down")
 
-def test_tool_call_rejects_unknown_status_and_review_result() -> None:
-    with pytest.raises(InvalidSessionInput):
-        ToolCall(
-            id=uuid4(),
-            tenant_id=uuid4(),
-            session_id=uuid4(),
-            tool_call_id="c1",
-            mcp_server="compound",
+        runtime.resume = fail_resume
+        user = self.make_user()
+        session = CreateSession(repo).execute(user)
+        repo.sessions[session.id] = Session(**{**session.__dict__, "run_state": "interrupted"})
+        audit = FakeAudit()
+
+        with pytest.raises(RuntimeError):
+            ResumeInterrupt(repo, runtime, audit=audit).execute(
+                user, session.id, "gate-1", "confirm", None, "idem-1", "req-2"
+            )
+        assert audit.entries == []
+
+    def test_record_tool_call_use_case_upserts_review_and_completion(self) -> None:
+        repo = InMemorySessions()
+        user = self.make_user()
+        session = CreateSession(repo).execute(user)
+        use_case = RecordToolCall(repo)
+        reviewed = use_case.review_decided(
+            tenant_id=user.tenant_id,
+            session_id=session.id,
+            tool_call_id="call-1",
             tool_name="search_compounds",
-            input={},
-            status="running",
-            created_at=NOW,
-        )
-    with pytest.raises(InvalidSessionInput):
-        ToolCall(
-            id=uuid4(),
-            tenant_id=uuid4(),
-            session_id=uuid4(),
-            tool_call_id="c1",
             mcp_server="compound",
-            tool_name="search_compounds",
-            input={},
-            status="pending",
-            created_at=NOW,
-            review_result="maybe",
+            input={"query": "x"},
+            decision="escalate",
+            reason="需您确认",
+            now=NOW,
         )
+        assert reviewed.review_result == "escalate"
+        started = use_case.started(
+            tenant_id=user.tenant_id,
+            session_id=session.id,
+            tool_call_id="call-1",
+            tool_name="search_compounds",
+            mcp_server="compound",
+            input={"query": "x", "top_k": 3},
+            review_result="escalate",
+            now=NOW,
+        )
+        assert started.id == reviewed.id
+        assert started.input == {"query": "x", "top_k": 3}
+        completed = use_case.completed(
+            tenant_id=user.tenant_id,
+            session_id=session.id,
+            tool_call_id="call-1",
+            tool_name="search_compounds",
+            status="success",
+            output={"ok": True},
+            error=None,
+            duration_ms=12,
+            review_result="escalate",
+            now=NOW,
+        )
+        assert completed.id == reviewed.id
+        assert completed.status == "success"
+        assert completed.output == {"ok": True}
+        assert completed.duration_ms == 12
+
+    def test_tool_call_rejects_unknown_status_and_review_result(self) -> None:
+        with pytest.raises(InvalidSessionInput):
+            ToolCall(
+                id=uuid4(),
+                tenant_id=uuid4(),
+                session_id=uuid4(),
+                tool_call_id="c1",
+                mcp_server="compound",
+                tool_name="search_compounds",
+                input={},
+                status="running",
+                created_at=NOW,
+            )
+        with pytest.raises(InvalidSessionInput):
+            ToolCall(
+                id=uuid4(),
+                tenant_id=uuid4(),
+                session_id=uuid4(),
+                tool_call_id="c1",
+                mcp_server="compound",
+                tool_name="search_compounds",
+                input={},
+                status="pending",
+                created_at=NOW,
+                review_result="maybe",
+            )

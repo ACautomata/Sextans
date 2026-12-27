@@ -4,7 +4,7 @@ import os
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from sextans_common import DatabaseUrl
+from sextans.common import DatabaseUrl
 
 
 @dataclass(frozen=True)

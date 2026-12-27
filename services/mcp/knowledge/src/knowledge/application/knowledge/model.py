@@ -7,7 +7,7 @@ from typing import Any
 from uuid import UUID
 
 from pydantic import ValidationError
-from sextans_contracts import (
+from sextans.contracts import (
     CorpusRecord,
     CorpusVisibility,
     EvidenceCard,
@@ -359,6 +359,11 @@ class SearchCriteria:
     source_types: tuple[SourceType, ...] | None
     filters: KnowledgeFilters | None
     top_k: int
+
+    def __post_init__(self) -> None:
+        if not self.query.strip():
+            raise InvalidKnowledgeQuery("检索问题不能为空")
+        self._validate_filters(self.filters)
 
     @classmethod
     def from_request(

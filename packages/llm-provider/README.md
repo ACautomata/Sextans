@@ -7,8 +7,8 @@ Shared LLM provider abstraction for `agent-runtime` and the knowledge MCP (agent
 `packages/common` is deliberately thin (internal JWT, UUIDv7, event-stream key convention, log redaction).
 The provider layer is cross-cutting infrastructure shared by two deployables, owns its own `httpx`
 dependency, and must stay free of LangChain and vendor SDKs, so it lives in its own workspace package
-`packages/llm-provider` (`sextans_llm_provider`). `agent-runtime` adapts it to LangChain with
-`runtime_app.llm.LangChainChatModel`; the knowledge MCP can call `LLMProvider.chat_model(...)` and
+`packages/llm-provider` (`sextans.llm.provider`). `agent-runtime` adapts it to LangChain with
+`runtime.app.llm.LangChainChatModel`; the knowledge MCP can call `LLMProvider.chat_model(...)` and
 `LLMProvider.embedding_model()` directly.
 
 ## Interface

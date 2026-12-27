@@ -5,7 +5,7 @@ from datetime import datetime
 from typing import Any, Protocol
 from uuid import UUID
 
-from sextans_common import Uuid7
+from sextans.common import Uuid7
 
 from compound.application.compound.model import Compound
 

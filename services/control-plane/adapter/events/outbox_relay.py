@@ -11,7 +11,7 @@ import redis
 from application.handoff.model import OutboxEvent
 from django.conf import settings
 from django.db import close_old_connections
-from sextans_common import ServiceMetrics
+from sextans.common import ServiceMetrics
 
 from adapter.db.handoff_repository import DjangoOutboxRepository
 

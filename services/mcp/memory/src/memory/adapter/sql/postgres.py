@@ -4,7 +4,7 @@ import json
 from uuid import UUID
 
 from psycopg import sql as pg_sql
-from sextans_contracts.memory import MemoryIndexQueryOutput
+from sextans.contracts.memory import MemoryIndexQueryOutput
 
 from memory.adapter.db.postgres import PostgresHotNoteRepository
 from memory.adapter.sql.postgres_policy import PostgresSelectPolicy

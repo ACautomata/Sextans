@@ -5,8 +5,8 @@ from collections.abc import Callable
 from contextlib import asynccontextmanager
 from typing import Any
 
-from sextans_common import LoggingSetup, RequestIdMiddleware, ServiceMetrics
-from sextans_llm_provider import LLMProvider, ModelPurpose
+from sextans.common import LoggingSetup, RequestIdMiddleware, ServiceMetrics
+from sextans.llm.provider import LLMProvider, ModelPurpose
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.requests import Request

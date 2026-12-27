@@ -78,9 +78,8 @@ _DB_CONN_MAX_AGE = int(os.environ.get("DB_CONN_MAX_AGE", "60"))
 _TEST_DB_NAME = os.environ.get("POSTGRES_TEST_DB", f"test_sextans_cp_{os.getpid()}")
 
 
-class DatabaseConfig:
-    @staticmethod
-    def postgres(schema: str, *, mirror: str | None = None) -> dict:
+class DatabaseSettingsBuilder:
+    def postgres(self, schema: str, *, mirror: str | None = None) -> dict:
         test = {"MIRROR": mirror} if mirror else {"NAME": _TEST_DB_NAME}
         return {
             "ENGINE": "django.db.backends.postgresql",
@@ -95,14 +94,16 @@ class DatabaseConfig:
         }
 
 
-class ProxySSLConfig:
+DatabaseConfig = DatabaseSettingsBuilder()
+
+
+class ProxySslHeaderPolicy:
     """Parses the SECURE_PROXY_SSL_HEADER env ("Header-Name:value") into Django's setting."""
 
     ENV_VAR = "SECURE_PROXY_SSL_HEADER"
 
-    @staticmethod
-    def from_env(environ: Mapping[str, str]) -> tuple[str, str] | None:
-        raw = environ.get(ProxySSLConfig.ENV_VAR, "").strip()
+    def from_env(self, environ: Mapping[str, str]) -> tuple[str, str] | None:
+        raw = environ.get(self.ENV_VAR, "").strip()
         if not raw:
             return None
         header, separator, expected = raw.partition(":")
@@ -112,6 +113,9 @@ class ProxySSLConfig:
         if not name.startswith("HTTP_"):
             name = f"HTTP_{name}"
         return (name, expected.strip())
+
+
+ProxySSLConfig = ProxySslHeaderPolicy()
 
 
 DATABASES = {
@@ -285,12 +289,11 @@ MINIO_RAW_ARCHIVE_BUCKET = os.environ.get("MINIO_RAW_ARCHIVE_BUCKET", "runtime-a
 MINIO_SECURE = os.environ.get("MINIO_SECURE", "false").lower() == "true"
 
 
-class RateLimitConfig:
+class RateLimitThresholdParser:
     """Parses a "<limit>,<window_seconds>" env var into a rate-limit threshold pair."""
 
-    @staticmethod
     def from_env(
-        environ: Mapping[str, str], name: str, default: tuple[int, int]
+        self, environ: Mapping[str, str], name: str, default: tuple[int, int]
     ) -> tuple[int, int]:
         raw = environ.get(name, "").strip()
         if not raw:
@@ -308,6 +311,9 @@ class RateLimitConfig:
         if limit < 1 or window_seconds < 1:
             raise RuntimeError(f"{name} limit and window_seconds must be positive integers")
         return (limit, window_seconds)
+
+
+RateLimitConfig = RateLimitThresholdParser()
 
 
 # Rate limits: (max requests, window seconds). Login is keyed per client IP
@@ -347,10 +353,10 @@ OIDC_HTTP_TIMEOUT = float(os.environ.get("OIDC_HTTP_TIMEOUT", "5"))
 LOGGING = {
     "version": 1,
     "disable_existing_loggers": False,
-    "filters": {"redact": {"()": "sextans_common.RedactingFilter"}},
+    "filters": {"redact": {"()": "sextans.common.RedactingFilter"}},
     "formatters": {
         "json": {
-            "()": "sextans_common.JsonLogFormatter",
+            "()": "sextans.common.JsonLogFormatter",
             "service": os.environ.get("SERVICE_NAME", "control-plane"),
         }
     },

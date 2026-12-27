@@ -1,7 +1,7 @@
 # Generated manually for ticket #29 (handoff documents and transactional outbox).
 
 import django.contrib.postgres.fields
-import sextans_common
+import sextans.common
 from django.db import migrations, models
 
 
@@ -18,7 +18,7 @@ class Migration(migrations.Migration):
                 (
                     "id",
                     models.UUIDField(
-                        default=sextans_common.Uuid7.new,
+                        default=sextans.common.Uuid7.new,
                         editable=False,
                         primary_key=True,
                         serialize=False,
@@ -99,7 +99,7 @@ class Migration(migrations.Migration):
                 (
                     "id",
                     models.UUIDField(
-                        default=sextans_common.Uuid7.new,
+                        default=sextans.common.Uuid7.new,
                         editable=False,
                         primary_key=True,
                         serialize=False,

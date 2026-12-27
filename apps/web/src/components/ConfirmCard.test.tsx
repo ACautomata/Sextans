@@ -24,7 +24,7 @@ function makeInterrupt() {
 describe("ConfirmCard", () => {
   it("renders the review gate in domain language", () => {
     render(<ConfirmCard interrupt={makeInterrupt()} onResolve={vi.fn()} />);
-    expect(screen.getByText("自动审核 · 需您确认")).toBeTruthy();
+    expect(screen.getByText("需要您确认")).toBeTruthy();
     expect(screen.getByText("物性数据库计算")).toBeTruthy();
     expect(
       screen.getByText("批量计算大量分子的物性，超出常规查询范围，需您确认"),
@@ -34,9 +34,9 @@ describe("ConfirmCard", () => {
   it("calls onResolve with confirm and reject", () => {
     const onResolve = vi.fn();
     render(<ConfirmCard interrupt={makeInterrupt()} onResolve={onResolve} />);
-    fireEvent.click(screen.getByText("确认"));
+    fireEvent.click(screen.getByText("确认执行"));
     expect(onResolve).toHaveBeenCalledWith("confirm", { expectedVersion: 1 });
-    fireEvent.click(screen.getByText("拒绝"));
+    fireEvent.click(screen.getByText("拒绝执行"));
     expect(onResolve).toHaveBeenCalledWith("reject", { expectedVersion: 1 });
   });
 

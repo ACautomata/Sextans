@@ -1,6 +1,7 @@
 import type { Session, User } from "@sextans/api-client";
 import {
   canHandoff,
+  displayTitle,
   handoffTargetLabel,
   sessionKindLabel,
   sessionWriteAccess,
@@ -36,15 +37,14 @@ export function HandoffButton({
     );
   }
   return (
-    <button
-      type="button"
-      className="btn btn-accent handoff-btn"
-      title={`交接至${target}`}
-      onClick={onHandoff}
-    >
-      交接 → {target}
+    <button type="button" className="btn handoff-btn" onClick={onHandoff}>
+      交接至{target}
     </button>
   );
+}
+
+function toggleReviewLabel(session: Session): string {
+  return session.review_mode === "manual" ? "切换为自动审核" : "切换为手动审核";
 }
 
 export function TopBar({
@@ -68,20 +68,22 @@ export function TopBar({
     <header className="topbar">
       <span className="wordmark">
         <span className="wordmark-name">LISHEN</span>
-        <span className="wordmark-mark" aria-hidden="true">
-          ▼
-        </span>
         <span className="wordmark-sub">电池化工智能工作台</span>
       </span>
       <div className="topbar-center">
-        <span className="stage-badge" data-stage={session?.stage ?? "none"}>
+        <span className="stage-badge">
           {session
             ? session.kind === "research_task"
               ? sessionKindLabel(session)
-              : `${sessionKindLabel(session)} · ${stageLabel(session.stage)}`
+              : (
+                <>
+                  {sessionKindLabel(session)}
+                  <span>{stageLabel(session.stage)}</span>
+                </>
+              )
             : "未选择会话"}
         </span>
-        <h1 className="topbar-title">{session?.title ?? "新会话"}</h1>
+        <h1 className="topbar-title">{displayTitle(session?.title ?? "新会话")}</h1>
       </div>
       <div className="topbar-right">
         {session && onToggleReviewMode && (
@@ -90,9 +92,9 @@ export function TopBar({
             className="btn review-mode-btn"
             onClick={onToggleReviewMode}
             disabled={!access.canWrite}
-            title={access.canWrite ? "切换自动审核模式" : readOnlyReason}
+            title={access.canWrite ? toggleReviewLabel(session) : readOnlyReason}
           >
-            {session.review_mode === "manual" ? "手动模式" : "自动模式"}
+            {toggleReviewLabel(session)}
           </button>
         )}
         <HandoffButton session={session} onHandoff={onHandoff} />

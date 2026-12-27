@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from sextans_contracts.memory import HotNoteHistoryOutput, HotNoteReadOutput
+from sextans.contracts.memory import HotNoteHistoryOutput, HotNoteReadOutput
 
 from application.hotnote.repository import HotNoteReadRepository
 from application.identity.model import User

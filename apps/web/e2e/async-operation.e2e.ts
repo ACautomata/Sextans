@@ -20,14 +20,14 @@ test.describe("异步 MCP 操作", () => {
   test("操作中、等待、补充输入、恢复、完成与断线重放", async ({ page }) => {
     await loginAndSend(page, "执行异步物性核验");
     await expect(page.getByText("操作已提交，等待完成")).toBeVisible();
-    await expect(page.getByText("等待异步操作完成；您可以继续输入，结果到达后会自动恢复。")).toBeVisible();
+    await expect(page.getByText("等待异步操作完成，可继续输入。")).toBeVisible();
     const composer = page.getByPlaceholder("描述你的研发目标…");
     await expect(composer).toBeEnabled();
     await composer.fill("异步等待期间补充纯度约束");
     await page.getByRole("button", { name: "发送" }).click();
     await expect(page.getByText("异步等待期间补充纯度约束").last()).toBeVisible();
     await page.reload();
-    await expect(page.getByText("等待异步操作完成；您可以继续输入，结果到达后会自动恢复。")).toBeVisible();
+    await expect(page.getByText("等待异步操作完成，可继续输入。")).toBeVisible();
     await expect(page.getByText("确定性异步核验已完成，计算结果为 42。")).toBeVisible();
     await expect(page.getByText("操作已完成，正在恢复助手")).toHaveCount(1);
     await expect(page.getByText("等待您确认后继续。")).toHaveCount(0);

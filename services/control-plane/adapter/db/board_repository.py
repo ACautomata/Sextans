@@ -12,8 +12,8 @@ from application.collaboration.model import (
 from application.events.model import EventInput
 from application.events.use_case import ReceiveEvent
 from django.db import transaction
-from sextans_common import Uuid7
-from sextans_contracts import (
+from sextans.common import Uuid7
+from sextans.contracts import (
     ActorKind,
     CreateTeamTaskInput,
     TeamTaskView,

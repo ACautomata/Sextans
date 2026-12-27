@@ -4,7 +4,7 @@ import argparse
 import asyncio
 from uuid import UUID
 
-from sextans_common import DatabaseUrl
+from sextans.common import DatabaseUrl
 
 from compound.adapter.db.postgres import PostgresCompoundRepository
 from compound.adapter.importers.source import FileCompoundReader

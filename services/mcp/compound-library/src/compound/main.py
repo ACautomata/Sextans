@@ -4,7 +4,7 @@ import os
 from contextlib import asynccontextmanager
 from typing import Any
 
-from sextans_common import LoggingSetup, RequestIdMiddleware, ServiceMetrics
+from sextans.common import LoggingSetup, RequestIdMiddleware, ServiceMetrics
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.requests import Request

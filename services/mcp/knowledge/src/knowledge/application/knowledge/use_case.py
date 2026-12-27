@@ -5,8 +5,8 @@ from datetime import UTC, datetime
 from uuid import UUID
 
 from pydantic import ValidationError
-from sextans_common import Uuid7
-from sextans_contracts import (
+from sextans.common import Uuid7
+from sextans.contracts import (
     FetchPassageInput,
     FetchPassageOutput,
     ListCorporaOutput,

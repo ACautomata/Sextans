@@ -159,15 +159,14 @@ test.describe("统一研发工作台 #125", () => {
     await expect(team.getByText("已完成").first()).toBeVisible();
     await expect(team.getByText("创建者：主助手").first()).toBeVisible();
     await expect(team.getByText("负责：teammate:tm1").first()).toBeVisible();
-    await expect(team.getByText(/teammate:tm1 → main：独立结论已写入共享任务/)).toBeVisible();
-    await expect(team.getByText(/看板由团队协作者维护/)).toBeVisible();
+    await expect(team.getByText(/teammate:tm1 发给 主助手：独立结论已写入共享任务/)).toBeVisible();
 
     await expect(page.getByRole("region", { name: "热点笔记" }).getByText("版本 2")).toBeVisible();
     await expect(
-      page.getByRole("region", { name: "热点笔记" }).getByRole("link", { name: "原始事实依据 #1" }),
+      page.getByRole("region", { name: "热点笔记" }).getByRole("link", { name: "原始事实 #1" }),
     ).toHaveAttribute("href", "/api/sessions/s1/raw-records/r1");
     const memory = page.getByRole("region", { name: "语义记忆索引" });
-    await expect(memory.getByText("SQL 索引 · 版本 1")).toBeVisible();
+    await expect(memory.getByText("版本 1")).toBeVisible();
     await expect(memory.getByRole("link", { name: "原始事实 #1" })).toHaveAttribute(
       "href",
       "/api/sessions/s1/raw-records/r1",
@@ -190,9 +189,9 @@ test.describe("统一研发工作台 #125", () => {
     await page.reload();
     await expect(page.getByText("团队已返回独立结论，已更新热点笔记与语义索引。")).toBeVisible();
     await expect(page.getByRole("region", { name: "热点笔记" }).getByText("版本 2")).toBeVisible();
-    await expect(page.getByRole("region", { name: "语义记忆索引" }).getByText("SQL 索引 · 版本 1")).toBeVisible();
+    await expect(page.getByRole("region", { name: "语义记忆索引" }).getByText("版本 1")).toBeVisible();
     const archive = page.getByRole("region", { name: "原始档案状态" });
-    await expect(archive.getByText("原始档案完整 · 3 条")).toBeVisible();
+    await expect(archive.getByText("原始档案完整（3 条）")).toBeVisible();
     await archive.getByText("原始事实记录（3 条）").click();
     await expect(archive.getByText(/domain\.validation\.completed/)).toBeVisible();
     await expect(page.locator(".activity-card", { hasText: "团队任务更新" }).first()).toBeVisible();
@@ -201,14 +200,14 @@ test.describe("统一研发工作台 #125", () => {
   test("团队人工确认可跨刷新恢复，并在多标签页间同步解除", async ({ context, page }) => {
     await login(page);
     await send(page, "团队确认批量检索");
-    await expect(page.locator(".confirm-card").getByText("自动审核 · 需您确认")).toBeVisible();
-    await expect(page.locator(".confirm-card").getByText(/协作者 teammate:tm1 ·/)).toBeVisible();
+    await expect(page.locator(".confirm-card").getByText("需要您确认")).toBeVisible();
+    await expect(page.locator(".confirm-card").getByText(/来自协作者 teammate:tm1/)).toBeVisible();
     await expect(page.getByPlaceholder("等待您确认后继续…")).toBeDisabled();
 
     await page.reload();
     const restoredCard = page.locator(".confirm-card");
     await expect(restoredCard).toBeVisible();
-    await expect(restoredCard.getByText(/协作者 teammate:tm1 ·/)).toBeVisible();
+    await expect(restoredCard.getByText(/来自协作者 teammate:tm1/)).toBeVisible();
     await expect(page.getByPlaceholder("等待您确认后继续…")).toBeDisabled();
 
     const second = await context.newPage();
@@ -228,11 +227,11 @@ test.describe("统一研发工作台 #125", () => {
     await login(page);
     await send(page, "执行异步物性核验");
     await expect(page.getByText("等待异步操作完成；您可以输入，结果到达后会自动恢复。")).toHaveCount(0);
-    await expect(page.getByText("等待异步操作完成；您可以继续输入，结果到达后会自动恢复。")).toBeVisible();
+    await expect(page.getByText("等待异步操作完成，可继续输入。")).toBeVisible();
     await expect(page.getByText(/等待操作：#operation-/).first()).toBeVisible();
     await page.getByRole("button", { name: "取消等待" }).click();
     await expect(page.getByText("已取消等待", { exact: true })).toBeVisible();
-    await expect(page.getByText("等待异步操作完成；您可以继续输入，结果到达后会自动恢复。")).toHaveCount(0);
+    await expect(page.getByText("等待异步操作完成，可继续输入。")).toHaveCount(0);
     await expect(page.getByLabel("研发目标")).toBeEnabled();
     await page.waitForTimeout(1100);
     await expect(page.getByText("确定性异步核验已完成，计算结果为 42。")).toHaveCount(0);
@@ -300,16 +299,16 @@ test.describe("统一研发工作台 #125", () => {
     const research = lineage.getByRole("region", { name: "研发任务与会话" });
     const historical = lineage.getByRole("region", { name: "历史阶段会话（只读）" });
     await expect(research.getByText("高镍三元电解液添加剂筛查")).toBeVisible();
-    await expect(historical.getByText("历史高镍三元电解液添加剂筛查 · 配方筛查")).toBeVisible();
+    await expect(historical.getByText("历史高镍三元电解液添加剂筛查：配方筛查")).toBeVisible();
     await historical
-      .getByRole("button", { name: /历史高镍三元电解液添加剂筛查 · 配方筛查/ })
+      .getByRole("button", { name: /历史高镍三元电解液添加剂筛查：配方筛查/ })
       .click();
     await expect(
-      page.getByRole("heading", { name: "历史高镍三元电解液添加剂筛查 · 配方筛查" }),
+      page.getByRole("heading", { name: "历史高镍三元电解液添加剂筛查：配方筛查" }),
     ).toBeVisible();
-    await expect(page.getByText("交接文档 · 来自「历史高镍三元电解液添加剂筛查」")).toBeVisible();
+    await expect(page.getByText("来自「历史高镍三元电解液添加剂筛查」的交接文档")).toBeVisible();
     await expect(page.getByText("已根据交接文档开始配方筛查。")).toBeVisible();
-    await expect(page.getByText("来自上级会话 · 只读").first()).toBeVisible();
+    await expect(page.getByText("来自上级会话，只读").first()).toBeVisible();
     await expect(
       page.getByPlaceholder("历史阶段会话只读，可浏览消息、脉络、交接与产物"),
     ).toBeDisabled();

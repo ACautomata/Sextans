@@ -1,5 +1,5 @@
 import django.contrib.postgres.fields
-import sextans_common
+import sextans.common
 from django.db import migrations, models
 
 APPEND_ONLY_SQL = """
@@ -78,7 +78,7 @@ class Migration(migrations.Migration):
         migrations.CreateModel(
             name="RawArchiveRecord",
             fields=[
-                ("id", models.UUIDField(default=sextans_common.Uuid7.new, editable=False, primary_key=True, serialize=False)),
+                ("id", models.UUIDField(default=sextans.common.Uuid7.new, editable=False, primary_key=True, serialize=False)),
                 ("tenant_id", models.UUIDField()), ("user_id", models.UUIDField()),
                 ("session_id", models.UUIDField()), ("run_id", models.TextField()),
                 ("sequence", models.BigIntegerField()),

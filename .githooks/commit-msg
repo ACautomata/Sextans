@@ -1,0 +1,5 @@
+#!/bin/sh
+# Enforce Conventional Commits on every commit message.
+set -eu
+repo_root=$(git rev-parse --show-toplevel)
+MSG="$1" make -s --no-print-directory -C "$repo_root" hook-commit-msg || exit 1

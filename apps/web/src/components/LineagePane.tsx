@@ -1,8 +1,7 @@
 import type { Session } from "@sextans/api-client";
 import {
-  STAGE_COLORS,
   buildLineage,
-  sessionKindLabel,
+  displayTitle,
   sessionStatusLabel,
   stageLabel,
   type LineageNode,
@@ -53,22 +52,15 @@ function LineageBranch({
               style={{ paddingLeft: `${8 + depth * 14}px` }}
               onClick={() => onSelect(session.id)}
             >
-              <span
-                className="lineage-dot"
-                style={{ background: (session.stage ? STAGE_COLORS[session.stage] : undefined) ?? "var(--blue)" }}
-                aria-hidden="true"
-              />
+              <span className="lineage-dot" aria-hidden="true" />
               <span className="lineage-text">
-                <span className="lineage-title">{session.title ?? "新会话"}</span>
+                <span className="lineage-title">{displayTitle(session.title ?? "新会话")}</span>
                 <span className="lineage-meta">
-                  {session.kind === "research_task"
-                    ? sessionKindLabel(session)
-                    : `${sessionKindLabel(session)} · ${stageLabel(session.stage)}`}
-                  {" · "}
-                  {sessionStatusLabel(session.status)}
-                  {(session.read_only || session.kind === "legacy_stage") && session.status === "active"
-                    ? " · 只读"
-                    : ""}
+                  {session.stage && <span>{stageLabel(session.stage)}</span>}
+                  <span>{sessionStatusLabel(session.status)}</span>
+                  {(session.read_only || session.kind === "legacy_stage") && session.status === "active" && (
+                    <span>只读</span>
+                  )}
                 </span>
                 {relation && <span className="lineage-relation">{relation}</span>}
                 {children.length > 1 && <span className="lineage-relation">分叉</span>}
@@ -111,7 +103,6 @@ export function LineagePane({
           </button>
         )}
       </div>
-      {!canCreate && <p className="ctx-meta">查看者只读，可浏览任务与证据</p>}
       <section aria-label="研发任务与会话">
         <h3 className="ctx-label">研发任务</h3>
         {researchRoots.length === 0 ? (
@@ -127,7 +118,6 @@ export function LineagePane({
         </section>
       )}
       <div className="pane-foot">
-        <p>研发任务持续对话 · 历史阶段会话只读</p>
         <button type="button" className="link-btn" onClick={onLogout}>
           退出登录
         </button>

@@ -11,8 +11,8 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from sextans_common import Uuid7
-from sextans_contracts import CorpusVisibility, SourceType
+from sextans.common import Uuid7
+from sextans.contracts import CorpusVisibility, SourceType
 
 from knowledge.application.knowledge.chunker import Chunker
 from knowledge.application.knowledge.embedding import TextEmbedder

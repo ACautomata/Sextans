@@ -26,9 +26,8 @@ describe("TeamPanel collaboration observation", () => {
   it("shows board state and directed messages without offering task ownership", () => {
     render(<TeamPanel teammates={[teammate]} board={board} onCancel={vi.fn()} readOnly />);
     expect(screen.getByText("依赖调查")).toBeInTheDocument();
-    expect(screen.getByText("blocked · v3")).toBeInTheDocument();
     expect(screen.getByText("前置失败")).toBeInTheDocument();
-    expect(screen.getByText(/teammate:tm2 → teammate:tm1：直接依据/)).toBeInTheDocument();
+    expect(screen.getByText(/teammate:tm2 发给 teammate:tm1：直接依据/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "取消协作者" })).not.toBeInTheDocument();
     expect(screen.queryByLabelText("请求主助手调整任务")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /领取|推进/ })).not.toBeInTheDocument();
@@ -51,7 +50,6 @@ describe("TeamPanel ownership, adjustment drafts and failures", () => {
     expect(within(panel).getByText(/创建者：主助手/)).toBeInTheDocument();
     expect(within(panel).getByText(/负责：teammate:tm1/)).toBeInTheDocument();
     expect(within(panel).getByText(/依赖：pre/)).toBeInTheDocument();
-    expect(within(panel).getByText(/看板由团队协作者维护/)).toBeInTheDocument();
     expect(within(panel).queryByRole("button", { name: /领取|推进|认领/ })).not.toBeInTheDocument();
   });
 
@@ -82,6 +80,31 @@ describe("TeamPanel ownership, adjustment drafts and failures", () => {
     expect(await screen.findByText(/任务版本已变化/)).toBeInTheDocument();
     expect(screen.getByLabelText("请求主助手调整任务")).toHaveValue("请重新分配");
     expect(adjust).toHaveBeenCalledWith("请重新分配", "board1", 3);
+  });
+
+  it("hides sections without data instead of showing empty states", () => {
+    const { container, rerender } = render(
+      <TeamPanel
+        teammates={[]}
+        board={{ tasks: [], messages: [] }}
+        onCancel={vi.fn()}
+        readOnly
+      />,
+    );
+    expect(container).toBeEmptyDOMElement();
+
+    rerender(
+      <TeamPanel
+        teammates={[teammate]}
+        board={{ tasks: [], messages: [] }}
+        onCancel={vi.fn()}
+        readOnly
+      />,
+    );
+    expect(screen.getByText("调查员甲")).toBeInTheDocument();
+    expect(screen.queryByText("暂无协作者")).not.toBeInTheDocument();
+    expect(screen.queryByText("任务看板")).not.toBeInTheDocument();
+    expect(screen.queryByText("定向消息")).not.toBeInTheDocument();
   });
 
   it("shows a cancellation error without hiding the collaborator", async () => {

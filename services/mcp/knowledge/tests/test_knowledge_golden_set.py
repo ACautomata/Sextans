@@ -12,7 +12,7 @@ from knowledge.application.knowledge.ingest import (
     DocumentMetadata,
     IngestDocument,
 )
-from sextans_contracts import (
+from sextans.contracts import (
     CorpusVisibility,
     SearchKnowledgeOutput,
     SourceType,
@@ -83,74 +83,70 @@ GOLDEN_DOCUMENTS = [
 ]
 
 
-async def seed_golden_corpus(repository, embedder) -> None:
-    ingest = IngestDocument(
-        repository,
-        InMemoryObjectStore(),
-        KnowledgeParserRegistry.create(),
-        Chunker(),
-        embedder,
-    )
-    for filename, corpus, metadata in GOLDEN_DOCUMENTS:
-        await ingest.execute(TENANT_A, corpus, FIXTURES / filename, metadata)
+class TestKnowledgeGoldenSet:
+    async def seed_golden_corpus(self, repository, embedder) -> None:
+        ingest = IngestDocument(
+            repository,
+            InMemoryObjectStore(),
+            KnowledgeParserRegistry.create(),
+            Chunker(),
+            embedder,
+        )
+        for filename, corpus, metadata in GOLDEN_DOCUMENTS:
+            await ingest.execute(TENANT_A, corpus, FIXTURES / filename, metadata)
 
+    def payload(self, result) -> dict:
+        assert result.structured_content is not None, result.content
+        return result.structured_content
 
-def payload(result) -> dict:
-    assert result.structured_content is not None, result.content
-    return result.structured_content
+    async def test_golden_set_recall_and_citation_completeness(
+        self, mcp_server, repository, embedder, issue_token, open_client
+    ) -> None:
+        await self.seed_golden_corpus(repository, embedder)
+        cases = json.loads((FIXTURES / "golden_set.json").read_text(encoding="utf-8"))
+        hits = 0
+        async with open_client(mcp_server.base_url, issue_token(role="member")) as client:
+            for case in cases:
+                result = await client.call_tool_mcp(
+                    "search_knowledge",
+                    {"query": case["query"], "top_k": case["top_k"]},
+                )
+                assert result.is_error is False
+                output = SearchKnowledgeOutput.model_validate(self.payload(result))
+                assert output.ok is True
+                identifiers = [card.identifier for card in output.passages]
+                if case["expected_identifier"] in identifiers:
+                    hits += 1
+                for card in output.passages:
+                    assert card.passage_id
+                    assert card.corpus_id
+                    assert card.title
+                    assert card.excerpt
+                    assert 0.0 <= card.score <= 1.0
+                    assert card.locator.section or card.locator.page or card.locator.sheet
+                assert output.passages, case["query"]
+        recall = hits / len(cases)
+        assert recall == 1.0, f"golden recall@{cases[0]['top_k']} = {recall}"
 
-
-async def test_golden_set_recall_and_citation_completeness(
-    mcp_server, repository, embedder, issue_token, open_client
-) -> None:
-    await seed_golden_corpus(repository, embedder)
-    cases = json.loads((FIXTURES / "golden_set.json").read_text(encoding="utf-8"))
-    hits = 0
-    async with open_client(mcp_server.base_url, issue_token(role="member")) as client:
-        for case in cases:
-            result = await client.call_tool_mcp(
-                "search_knowledge",
-                {"query": case["query"], "top_k": case["top_k"]},
+    async def test_golden_set_citations_trace_back_to_source_location(
+        self, mcp_server, repository, embedder, issue_token, open_client
+    ) -> None:
+        await self.seed_golden_corpus(repository, embedder)
+        async with open_client(mcp_server.base_url, issue_token(role="member")) as client:
+            search = await client.call_tool_mcp(
+                "search_knowledge", {"query": "成膜添加剂 添加量 内部规范", "top_k": 3}
             )
-            assert result.is_error is False
-            output = SearchKnowledgeOutput.model_validate(payload(result))
-            assert output.ok is True
-            identifiers = [card.identifier for card in output.passages]
-            if case["expected_identifier"] in identifiers:
-                hits += 1
-            for card in output.passages:
-                assert card.passage_id
-                assert card.corpus_id
-                assert card.title
-                assert card.excerpt
-                assert 0.0 <= card.score <= 1.0
-                assert card.locator.section or card.locator.page or card.locator.sheet
-            assert output.passages, case["query"]
-    recall = hits / len(cases)
-    assert recall == 1.0, f"golden recall@{cases[0]['top_k']} = {recall}"
+            output = SearchKnowledgeOutput.model_validate(self.payload(search))
+            card = next(card for card in output.passages if card.identifier == "SOP-EL-001")
+            assert card.source_type == SourceType.INTERNAL_REPORT
+            assert card.locator.section == "3.2 成膜添加剂"
+            assert card.authors_or_assignee == "研发中心"
+            assert card.year == 2024
+            assert "3–8 wt%" in card.excerpt
 
-
-async def test_golden_set_citations_trace_back_to_source_location(
-    mcp_server, repository, embedder, issue_token, open_client
-) -> None:
-    await seed_golden_corpus(repository, embedder)
-    async with open_client(mcp_server.base_url, issue_token(role="member")) as client:
-        search = await client.call_tool_mcp(
-            "search_knowledge", {"query": "成膜添加剂 添加量 内部规范", "top_k": 3}
-        )
-        output = SearchKnowledgeOutput.model_validate(payload(search))
-        card = next(card for card in output.passages if card.identifier == "SOP-EL-001")
-        assert card.source_type == SourceType.INTERNAL_REPORT
-        assert card.locator.section == "3.2 成膜添加剂"
-        assert card.authors_or_assignee == "研发中心"
-        assert card.year == 2024
-        assert "3–8 wt%" in card.excerpt
-
-        passage = await client.call_tool_mcp(
-            "fetch_passage", {"passage_id": card.passage_id}
-        )
-        detail = payload(passage)
-        assert detail["ok"] is True
-        assert detail["passage"]["locator"]["section"] == "3.2 成膜添加剂"
-        assert "碳酸亚乙烯酯" in detail["passage"]["content"]
-        assert detail["passage"]["identifier"] == "SOP-EL-001"
+            passage = await client.call_tool_mcp("fetch_passage", {"passage_id": card.passage_id})
+            detail = self.payload(passage)
+            assert detail["ok"] is True
+            assert detail["passage"]["locator"]["section"] == "3.2 成膜添加剂"
+            assert "碳酸亚乙烯酯" in detail["passage"]["content"]
+            assert detail["passage"]["identifier"] == "SOP-EL-001"

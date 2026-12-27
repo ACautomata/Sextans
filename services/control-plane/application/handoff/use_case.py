@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 from typing import Any, Protocol
 from uuid import UUID
 
-from sextans_contracts import (
+from sextans.contracts import (
     HandoffConfirmedEvent,
     HandoffDraft,
     HandoffDraftRequest,

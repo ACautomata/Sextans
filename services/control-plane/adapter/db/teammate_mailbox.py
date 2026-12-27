@@ -1,16 +1,15 @@
 from __future__ import annotations
 
-from sextans_contracts import TeammateRunRequest, TeamMessageView
+from sextans.contracts import TeammateRunRequest, TeamMessageView
 
 from adapter.db.board_repository import DjangoTeamBoardRepository
 from adapter.db.session.models import Teammate, TeamMessage, TeamTask
 
 
-class TeammateMailbox:
+class TeammateMailboxBinder:
     """Binds queued work to the existing serial teammate run; transport stays in the outbox."""
 
-    @staticmethod
-    def bind(row: Teammate, outbox, request: TeammateRunRequest) -> TeammateRunRequest | None:
+    def bind(self, row: Teammate, outbox, request: TeammateRunRequest) -> TeammateRunRequest | None:
         if row.status == "executing":
             return None
         task = None
@@ -84,3 +83,6 @@ class TeammateMailbox:
                 ],
             }
         )
+
+
+TeammateMailbox = TeammateMailboxBinder()

@@ -8,11 +8,10 @@ from knowledge.adapter.parsers.xlsx import XlsxDocumentParser
 from knowledge.application.knowledge.parser import ParserRegistry
 
 
-class KnowledgeParserRegistry:
+class DocumentParserFactory:
     """Composes the built-in document parsers; OCR parsers can be registered later."""
 
-    @staticmethod
-    def create() -> ParserRegistry:
+    def create(self) -> ParserRegistry:
         return ParserRegistry(
             [
                 PdfDocumentParser(),
@@ -22,3 +21,6 @@ class KnowledgeParserRegistry:
                 HtmlDocumentParser(),
             ]
         )
+
+
+KnowledgeParserRegistry = DocumentParserFactory()

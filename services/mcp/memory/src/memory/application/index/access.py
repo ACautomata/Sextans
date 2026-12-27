@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from sextans_contracts import ActorKind
+from sextans.contracts import ActorKind
 
 from memory.application.hotnote.model import ActorIdentity, TaskAccess
 from memory.application.index.model import (

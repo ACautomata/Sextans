@@ -1,3 +1,4 @@
+import { displayTitle } from "../domain";
 import type { ReviewRecord } from "../stream";
 import {
   QueryRecord,
@@ -47,8 +48,8 @@ export function resultTableFor(output: unknown): ResultTable | undefined {
   return undefined;
 }
 
-function locatorText(locator: unknown): string | undefined {
-  if (!isRecord(locator)) return undefined;
+function locatorParts(locator: unknown): string[] {
+  if (!isRecord(locator)) return [];
   const parts: string[] = [];
   if (typeof locator.section === "string" && locator.section) parts.push(locator.section);
   if (typeof locator.sheet === "string" && locator.sheet) {
@@ -68,11 +69,11 @@ function locatorText(locator: unknown): string | undefined {
   if (parts.length === 0 && typeof locator.paragraph === "number") {
     parts.push(`第 ${locator.paragraph} 段`);
   }
-  return parts.length > 0 ? parts.join(" · ") : undefined;
+  return parts;
 }
 
 function evidenceItem(card: Record<string, unknown>): EvidenceItem | undefined {
-  const title = typeof card.title === "string" && card.title ? card.title : "文献片段";
+  const title = displayTitle(typeof card.title === "string" && card.title ? card.title : "文献片段");
   const parts: string[] = [];
   if (typeof card.source_type === "string" && SOURCE_TYPE_LABELS[card.source_type]) {
     parts.push(SOURCE_TYPE_LABELS[card.source_type]);
@@ -82,8 +83,7 @@ function evidenceItem(card: Record<string, unknown>): EvidenceItem | undefined {
   }
   if (typeof card.year === "number") parts.push(String(card.year));
   if (typeof card.identifier === "string" && card.identifier) parts.push(card.identifier);
-  const location = locatorText(card.locator);
-  if (location) parts.push(location);
+  parts.push(...locatorParts(card.locator));
   const snippet =
     typeof card.excerpt === "string" && card.excerpt
       ? card.excerpt
@@ -92,8 +92,7 @@ function evidenceItem(card: Record<string, unknown>): EvidenceItem | undefined {
         : undefined;
   return {
     title,
-    source: parts.join(" · "),
-    score: typeof card.score === "number" ? card.score : undefined,
+    source: parts,
     snippet,
   };
 }

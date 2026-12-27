@@ -11,9 +11,8 @@ import {
 } from "./message-elements";
 
 describe("message stream elements", () => {
-  it("renders a user instruction block with the 用户指令 label", () => {
+  it("renders a user instruction block", () => {
     render(<UserInstructionBlock>找适合高镍三元电解液的成膜添加剂</UserInstructionBlock>);
-    expect(screen.getByText("用户指令")).toBeInTheDocument();
     expect(screen.getByText("找适合高镍三元电解液的成膜添加剂")).toBeInTheDocument();
   });
 
@@ -42,7 +41,6 @@ describe("message stream elements", () => {
           {
             title: "Sulfur-containing additives",
             source: "Journal of Power Sources, 2023",
-            score: 0.87,
             snippet: "PS 在 4.5 V 下优先氧化形成致密 CEI。",
           },
         ]}
@@ -63,7 +61,6 @@ describe("message stream elements", () => {
     expect(screen.getByText("参数")).toBeInTheDocument();
     expect(screen.getByText("文献依据")).toBeInTheDocument();
     expect(screen.getByText("Sulfur-containing additives")).toBeInTheDocument();
-    expect(screen.getByText("0.87")).toBeInTheDocument();
     expect(screen.getByText("结果")).toBeInTheDocument();
     expect(screen.getByText("PS")).toBeInTheDocument();
   });
@@ -72,14 +69,15 @@ describe("message stream elements", () => {
     const { rerender } = render(
       <ReviewBar decision="escalate" reason="本次批量查询涉及 42 个分子，需您确认后继续。" />,
     );
-    expect(screen.getByText("自动审核 · 需您确认")).toBeInTheDocument();
+    expect(screen.getByText("自动审核")).toBeInTheDocument();
+    expect(screen.getByText("需您确认")).toBeInTheDocument();
     expect(screen.getByText("本次批量查询涉及 42 个分子，需您确认后继续。")).toBeInTheDocument();
 
     rerender(<ReviewBar decision="allow" reason="常规查询，自动放行。" />);
-    expect(screen.getByText("自动审核 · 放行")).toBeInTheDocument();
+    expect(screen.getByText("放行")).toBeInTheDocument();
 
     rerender(<ReviewBar decision="deny" reason="超出数据范围。" />);
-    expect(screen.getByText("自动审核 · 拒绝")).toBeInTheDocument();
+    expect(screen.getByText("拒绝")).toBeInTheDocument();
   });
 
   it("renders a pending human confirm card and wires its actions", () => {
@@ -96,9 +94,9 @@ describe("message stream elements", () => {
       />,
     );
     expect(screen.getByText("需要您确认：是否对 42 个候选化合物执行批量物性评估？")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "确认" }));
+    fireEvent.click(screen.getByRole("button", { name: "确认执行" }));
     fireEvent.click(screen.getByRole("button", { name: "编辑参数" }));
-    fireEvent.click(screen.getByRole("button", { name: "拒绝" }));
+    fireEvent.click(screen.getByRole("button", { name: "拒绝执行" }));
     expect(onConfirm).toHaveBeenCalledOnce();
     expect(onEdit).toHaveBeenCalledOnce();
     expect(onReject).toHaveBeenCalledOnce();
@@ -113,8 +111,9 @@ describe("message stream elements", () => {
         resolvedBy="用户 · 12:04"
       />,
     );
-    expect(screen.getByText("已确认 · 用户 · 12:04")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "确认" })).not.toBeInTheDocument();
+    expect(screen.getByText("已确认")).toBeInTheDocument();
+    expect(screen.getByText("用户 · 12:04")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "确认执行" })).not.toBeInTheDocument();
   });
 
   it("renders an artifact card with kind, status and actions", () => {
@@ -124,23 +123,30 @@ describe("message stream elements", () => {
         <p>M-001 PS</p>
       </ArtifactCard>,
     );
-    expect(screen.getByText("产物 · 候选分子")).toBeInTheDocument();
+    expect(screen.getByText("候选分子")).toBeInTheDocument();
     expect(screen.getByText("候选分子（3 个）")).toBeInTheDocument();
     expect(screen.getByText("待确认")).toBeInTheDocument();
     expect(screen.getByText("M-001 PS")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "确认" }));
+    fireEvent.click(screen.getByRole("button", { name: "确认产物" }));
     expect(onConfirm).toHaveBeenCalledOnce();
   });
 
-  it("renders approved and rejected artifact notes", () => {
+  it("shows approved and rejected status without extra notes", () => {
     const { rerender } = render(
       <ArtifactCard kind="formulation_candidates" title="候选配方（3 组）" status="approved" />,
     );
-    expect(screen.getByText("已确认 · 可作为计划与后续产物的依据")).toBeInTheDocument();
+    expect(screen.getByText("已确认")).toBeInTheDocument();
     rerender(
       <ArtifactCard kind="formulation_candidates" title="候选配方（3 组）" status="rejected" />,
     );
-    expect(screen.getByText("已拒绝 · 不会进入下游")).toBeInTheDocument();
+    expect(screen.getByText("已拒绝")).toBeInTheDocument();
+  });
+
+  it("normalizes separator dots in artifact and handoff titles", () => {
+    render(
+      <HandoffDocumentCard fromTitle="高镍三元电解液添加剂筛查 · 配方筛查" summary="已确认交接。" />,
+    );
+    expect(screen.getByText("来自「高镍三元电解液添加剂筛查：配方筛查」的交接文档")).toBeInTheDocument();
   });
 
   it("renders a handoff document card in domain language", () => {
@@ -153,7 +159,7 @@ describe("message stream elements", () => {
       />,
     );
     expect(
-      screen.getByText("交接文档 · 来自「高镍三元电解液添加剂筛查」"),
+      screen.getByText("来自「高镍三元电解液添加剂筛查」的交接文档"),
     ).toBeInTheDocument();
     expect(screen.getByText("基于上级会话确认的 3 个候选分子，进入配方筛查阶段。")).toBeInTheDocument();
     expect(screen.getByText("引用产物：候选分子（3 个）")).toBeInTheDocument();

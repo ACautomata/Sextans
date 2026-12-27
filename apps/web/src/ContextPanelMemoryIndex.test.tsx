@@ -19,7 +19,7 @@ describe("ContextPanel semantic memory indexes", () => {
     }]} />);
     expect(screen.getByText("保存关键确定性核验")).toBeInTheDocument();
     expect(screen.getByText("Agent 摘要，不是发布凭证")).toBeInTheDocument();
-    expect(screen.getByText("SQL 索引 · 版本 2")).toBeInTheDocument();
+    expect(screen.getByText("版本 2")).toBeInTheDocument();
     const link = screen.getByRole("link", { name: "原始事实 #8" });
     expect(link).toHaveAttribute("href", "/api/sessions/s1/raw-records/r1");
     expect(screen.getByText(/domain.validation.completed/)).toBeInTheDocument();

@@ -8,8 +8,8 @@ from application.collaboration.model import CollaborationConflict, Collaboration
 from application.events.model import EventInput
 from application.events.use_case import ReceiveEvent
 from django.db import transaction
-from sextans_common import Uuid7
-from sextans_contracts import ActorKind, SendTeamMessageInput, TeamMessageView
+from sextans.common import Uuid7
+from sextans.contracts import ActorKind, SendTeamMessageInput, TeamMessageView
 
 from adapter.db.archive.models import RawArchiveRecord
 from adapter.db.collaboration_archive import CollaborationArchive

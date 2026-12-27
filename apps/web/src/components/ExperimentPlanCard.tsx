@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { Artifact, ExportFormat } from "@sextans/api-client";
-import { artifactKindLabel, artifactStatusLabel } from "../domain";
+import { ArtifactCardShell } from "./ArtifactCardShell";
 import { ArtifactRevision } from "./ArtifactRevision";
 import { useArtifactEdit, type ArtifactDecideHandler } from "./useArtifactEdit";
 
@@ -147,8 +147,17 @@ export function ExperimentPlanCard({
     steps: [],
     materials: [],
   });
-  const pending = artifact.status === "pending_review" && !readOnly;
   const exportingAny = exporting !== null;
+  const titleEditor = editing ? (
+    <input
+      aria-label="实验方案标题"
+      className="inline-input plan-title-input"
+      value={draft.title}
+      onChange={(event) =>
+        setDraft((current) => ({ ...current, title: event.target.value }))
+      }
+    />
+  ) : undefined;
 
   function startEditing() {
     beginEditing(() => {
@@ -229,31 +238,55 @@ export function ExperimentPlanCard({
   }
 
   const versionLabel =
-    typeof templateVersion === "number" ? `（v${templateVersion}）` : "";
+    typeof templateVersion === "number" ? `（第 ${templateVersion} 版）` : "";
 
   return (
-    <article className="msg msg-artifact">
-      <div className={`artifact-card status-${artifact.status}`}>
-        <ArtifactRevision artifact={artifact} />
-        <header className="artifact-head">
-          <div>
-            <div className="artifact-kicker">产物 · {artifactKindLabel(artifact.artifact_type)}</div>
-            {editing ? (
-              <input
-                aria-label="实验方案标题"
-                className="inline-input plan-title-input"
-                value={draft.title}
-                onChange={(event) =>
-                  setDraft((current) => ({ ...current, title: event.target.value }))
-                }
-              />
-            ) : (
-              <h2 className="artifact-title">{artifact.title}</h2>
-            )}
-          </div>
-          <span className="artifact-status">{artifactStatusLabel(artifact.status)}</span>
-        </header>
-        <div className="artifact-body">
+    <ArtifactCardShell
+      kind={artifact.artifact_type}
+      title={artifact.title}
+      titleEditor={titleEditor}
+      status={artifact.status}
+      busy={busy}
+      editing={editing}
+      saving={saving}
+      readOnly={readOnly}
+      editError={editError}
+      revision={<ArtifactRevision artifact={artifact} />}
+      footer={
+        <>
+          {!readOnly && onExport && (
+            <div className="artifact-actions artifact-export-actions">
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={busy || exportingAny}
+                onClick={() => onExport("docx")}
+              >
+                {exporting === "docx" ? "正在导出…" : "导出 Word"}
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={busy || exportingAny}
+                onClick={() => onExport("pdf")}
+              >
+                {exporting === "pdf" ? "正在导出…" : "导出 PDF"}
+              </button>
+            </div>
+          )}
+          {exportError && (
+            <div className="artifact-note danger" role="alert">
+              {exportError}
+            </div>
+          )}
+        </>
+      }
+      onConfirm={() => onDecide?.("confirm", undefined)}
+      onEdit={startEditing}
+      onReject={() => onDecide?.("reject", undefined)}
+      onSaveEdit={saveEdit}
+      onCancelEdit={cancelEditing}
+    >
           {artifact.summary && <p className="artifact-summary">{artifact.summary}</p>}
           {templateName && (
             <p className="plan-meta">
@@ -452,88 +485,6 @@ export function ExperimentPlanCard({
               </ul>
             </>
           )}
-        </div>
-        {pending && !editing && (
-          <div className="artifact-actions">
-            <button
-              type="button"
-              className="btn btn-primary btn-sm"
-              disabled={busy}
-              onClick={() => onDecide?.("confirm", undefined)}
-            >
-              确认
-            </button>
-            <button type="button" className="btn btn-sm" disabled={busy} onClick={startEditing}>
-              编辑
-            </button>
-            <button
-              type="button"
-              className="btn btn-danger btn-sm"
-              disabled={busy}
-              onClick={() => onDecide?.("reject", undefined)}
-            >
-              拒绝
-            </button>
-          </div>
-        )}
-        {pending && editing && (
-          <div className="artifact-actions">
-            <button
-              type="button"
-              className="btn btn-primary btn-sm"
-              disabled={busy || saving}
-              onClick={saveEdit}
-            >
-              保存
-            </button>
-            <button
-              type="button"
-              className="btn btn-sm"
-              disabled={saving}
-              onClick={cancelEditing}
-            >
-              取消
-            </button>
-          </div>
-        )}
-        {editError && (
-          <div className="artifact-note danger" role="alert">
-            {editError}
-          </div>
-        )}
-        {!readOnly && onExport && (
-          <div className="artifact-actions artifact-export-actions">
-            <button
-              type="button"
-              className="btn btn-sm"
-              disabled={busy || exportingAny}
-              onClick={() => onExport("docx")}
-            >
-              {exporting === "docx" ? "正在导出…" : "导出 Word"}
-            </button>
-            <button
-              type="button"
-              className="btn btn-sm"
-              disabled={busy || exportingAny}
-              onClick={() => onExport("pdf")}
-            >
-              {exporting === "pdf" ? "正在导出…" : "导出 PDF"}
-            </button>
-          </div>
-        )}
-        {exportError && (
-          <div className="artifact-note danger" role="alert">
-            {exportError}
-          </div>
-        )}
-        {readOnly && <div className="artifact-note">来自上级会话 · 只读</div>}
-        {!readOnly && artifact.status === "approved" && (
-          <div className="artifact-note">已确认 · 可作为计划与后续产物的依据</div>
-        )}
-        {artifact.status === "rejected" && (
-          <div className="artifact-note danger">已拒绝 · 不会进入下游</div>
-        )}
-      </div>
-    </article>
+    </ArtifactCardShell>
   );
 }

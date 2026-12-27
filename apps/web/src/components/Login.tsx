@@ -26,7 +26,6 @@ export function Login({ api, onLogin }: { api: ApiClient; onLogin: (user: User) 
     <main className="login-page">
       <form className="login-card" onSubmit={handleSubmit}>
         <h1>电池化工智能工作台</h1>
-        <p className="muted">请使用本地账号登录</p>
         <label>
           账号
           <input

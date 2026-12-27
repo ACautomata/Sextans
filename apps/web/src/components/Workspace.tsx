@@ -26,6 +26,7 @@ import {
   apiErrorMessage,
   canCreateSession,
   collectCapabilities,
+  displayTitle,
   fallbackErrorMessage,
   flattenLineage,
   sessionWriteAccess,
@@ -790,8 +791,10 @@ export function Workspace({
   }
 
   const parentTitle = handoffContext?.handoff
-    ? sessions.find((session) => session.id === handoffContext.handoff?.from_session_id)
-        ?.title ?? "上级会话"
+    ? displayTitle(
+        sessions.find((session) => session.id === handoffContext.handoff?.from_session_id)
+          ?.title ?? "上级会话",
+      )
     : "上级会话";
 
   return (
@@ -848,7 +851,7 @@ export function Workspace({
               )}
               {waiting && (
                 <div className="operation-state" role="status">
-                  <p>等待异步操作完成；您可以继续输入，结果到达后会自动恢复。</p>
+                  <p>等待异步操作完成，可继续输入。</p>
                   {stream.waitingOperationIds.length > 0 && (
                     <p>等待操作：{stream.waitingOperationIds.map((id) => `#${id}`).join("、")}</p>
                   )}

@@ -6,6 +6,7 @@ import type {
   InterruptAction,
   Message,
 } from "@sextans/api-client";
+import { displayTitle } from "../domain";
 import {
   messageText,
   type ActivityEntry,
@@ -85,7 +86,7 @@ export function MessageStream({
     referencedArtifacts.length === 0 &&
     activities.length === 0 &&
     Object.keys(teammateStreaming).length === 0;
-  const referencedTitles = referencedArtifacts.map((artifact) => artifact.title);
+  const referencedTitles = referencedArtifacts.map((artifact) => displayTitle(artifact.title));
   return (
     <section className="message-stream" aria-label="消息流">
       {empty && <p className="empty">描述你的研发目标，助手将自动推进并产出结果。</p>}

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from sextans_contracts import CreateTeamTaskInput, SendTeamMessageInput, UpdateTeamTaskInput
+from sextans.contracts import CreateTeamTaskInput, SendTeamMessageInput, UpdateTeamTaskInput
 
 from application.collaboration.model import (
     CollaborationActor,

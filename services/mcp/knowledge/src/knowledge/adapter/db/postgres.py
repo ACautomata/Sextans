@@ -8,7 +8,7 @@ from uuid import UUID
 
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
-from sextans_contracts import CorpusVisibility, SourceType
+from sextans.contracts import CorpusVisibility, SourceType
 
 from knowledge.application.knowledge.model import (
     Chunk,

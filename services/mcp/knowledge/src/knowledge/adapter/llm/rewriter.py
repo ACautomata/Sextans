@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import re
 
-from sextans_llm_provider import ChatMessage, ChatModel
+from sextans.llm.provider import ChatMessage, ChatModel
 
 JSON_ARRAY = re.compile(r"\[[^\]]*\]", re.DOTALL)
 

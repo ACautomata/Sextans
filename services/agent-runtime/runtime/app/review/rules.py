@@ -1,0 +1,281 @@
+from __future__ import annotations
+
+import re
+from collections.abc import Sequence
+from datetime import timedelta
+from typing import Any, Protocol
+
+from jsonschema import Draft202012Validator
+from jsonschema.exceptions import SchemaError
+from sextans.contracts import ActorKind
+
+from runtime.app.review.model import (
+    ReviewContext,
+    ReviewRequest,
+    RuleEvaluation,
+    RuleViolation,
+)
+from runtime.app.skills.catalog import ToolCatalog
+from runtime.app.skills.registry import SkillRegistry
+
+
+class ReviewRule(Protocol):
+    def check(self, request: ReviewRequest, context: ReviewContext) -> RuleViolation | None: ...
+
+
+class CapabilityWhitelistRule:
+    """Tool must be bound to one of the session's active capabilities."""
+
+    def __init__(self, skills: SkillRegistry) -> None:
+        self._skills = skills
+
+    MEMORY_TOOLS = frozenset(
+        {
+            "memory_hot_note_read",
+            "memory_hot_note_update",
+            "memory_hot_note_history",
+            "memory_index_create",
+            "memory_index_revise",
+            "memory_index_query",
+            "memory_index_ignore",
+            "memory_raw_record_read",
+        }
+    )
+
+    def check(self, request: ReviewRequest, context: ReviewContext) -> RuleViolation | None:
+        if context.allowed_tools is not None:
+            if request.tool_name in {*context.allowed_tools, "suggest_teammate"}:
+                return None
+            return RuleViolation(
+                rule="teammate_tool_scope",
+                code="TOOL_NOT_IN_ASSIGNED_SCOPE",
+                message="该工具不在协作者被授权的子集内",
+            )
+        if (
+            request.tool_name in self.MEMORY_TOOLS
+            or request.tool_name in {"create_teammate", "get_teammate", "suggest_teammate",
+                "create_team_task", "update_team_task", "send_team_message", "list_team_tasks"}
+        ) and ActorKind.is_main_assistant(context.actor_kind):
+            return None
+        if not context.active_skills:
+            return RuleViolation(
+                rule="capability_whitelist",
+                code="NO_ACTIVE_CAPABILITY",
+                message="当前会话尚未启用可执行该查询的能力",
+            )
+        if request.tool_name not in self._skills.tools_for(context.active_skills):
+            return RuleViolation(
+                rule="capability_whitelist",
+                code="TOOL_NOT_IN_ACTIVE_CAPABILITY",
+                message="该查询不在当前已启用能力允许的范围内",
+            )
+        return None
+
+
+class ArgumentSchemaRule:
+    """Arguments must match the tool's declared JSON Schema."""
+
+    def __init__(self, catalog: ToolCatalog) -> None:
+        self._catalog = catalog
+
+    def check(self, request: ReviewRequest, context: ReviewContext) -> RuleViolation | None:
+        schema = self._catalog.schema_for(request.tool_name)
+        if schema is None:
+            return RuleViolation(
+                rule="argument_schema",
+                code="UNKNOWN_TOOL",
+                message="未找到该查询的定义",
+            )
+        try:
+            validator = Draft202012Validator(schema)
+        except SchemaError:
+            return RuleViolation(
+                rule="argument_schema",
+                code="INVALID_TOOL_SCHEMA",
+                message="该查询的参数定义无效",
+            )
+        errors = sorted(validator.iter_errors(request.args), key=lambda e: list(e.path))
+        if not errors:
+            return None
+        first = errors[0]
+        location = ".".join(str(part) for part in first.path) or "参数"
+        return RuleViolation(
+            rule="argument_schema",
+            code="INVALID_ARGUMENTS",
+            message=f"查询参数不符合要求：{location} {first.message}",
+        )
+
+
+class DataScopeRule:
+    """Arguments must stay inside the caller's tenant and data scope."""
+
+    TENANT_KEYS = ("tenant_id", "target_tenant_id", "owner_tenant_id")
+    SCOPE_KEYS = ("data_scope", "scope")
+
+    def check(self, request: ReviewRequest, context: ReviewContext) -> RuleViolation | None:
+        if (
+            request.tool_name in CapabilityWhitelistRule.MEMORY_TOOLS
+            and request.tool_name != "memory_index_ignore"
+        ):
+            supplied_session = request.args.get("session_id")
+            if not supplied_session or str(supplied_session) != context.session_id:
+                return RuleViolation(
+                    rule="data_scope",
+                    code="TASK_SCOPE_VIOLATION",
+                    message="记忆工具只能访问当前研发任务",
+                )
+        tenant_violation = self._scan_tenant(request.args, context.tenant_id)
+        if tenant_violation is not None:
+            return tenant_violation
+        return self._scan_scope(request.args, context)
+
+    def _scan_tenant(self, value: Any, tenant_id: str) -> RuleViolation | None:
+        if isinstance(value, dict):
+            for key, item in value.items():
+                if key in self.TENANT_KEYS and str(item) != tenant_id:
+                    return RuleViolation(
+                        rule="data_scope",
+                        code="TENANT_SCOPE_VIOLATION",
+                        message="该查询试图访问其他租户的数据",
+                    )
+                nested = self._scan_tenant(item, tenant_id)
+                if nested is not None:
+                    return nested
+        elif isinstance(value, list):
+            for item in value:
+                nested = self._scan_tenant(item, tenant_id)
+                if nested is not None:
+                    return nested
+        return None
+
+    def _scan_scope(self, args: dict[str, Any], context: ReviewContext) -> RuleViolation | None:
+        for key in self.SCOPE_KEYS:
+            if key in args and str(args[key]) not in context.allowed_data_scopes:
+                return RuleViolation(
+                    rule="data_scope",
+                    code="DATA_SCOPE_VIOLATION",
+                    message="该查询超出当前数据范围",
+                )
+        if context.allowed_corpus_ids is not None:
+            corpus_ids = args.get("corpus_ids")
+            if isinstance(corpus_ids, list):
+                for corpus_id in corpus_ids:
+                    if str(corpus_id) not in context.allowed_corpus_ids:
+                        return RuleViolation(
+                            rule="data_scope",
+                            code="DATA_SCOPE_VIOLATION",
+                            message="该查询超出当前数据范围",
+                        )
+        return None
+
+
+class SensitiveFieldRule:
+    """Arguments must not carry credentials or secret material."""
+
+    SENSITIVE_KEYS = frozenset(
+        {
+            "password",
+            "passwd",
+            "secret",
+            "token",
+            "api_key",
+            "apikey",
+            "authorization",
+            "cookie",
+            "credential",
+            "credentials",
+            "private_key",
+        }
+    )
+    VALUE_PATTERNS = (
+        re.compile(r"^\s*Bearer\s+\S+", re.IGNORECASE),
+        re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
+    )
+
+    def check(self, request: ReviewRequest, context: ReviewContext) -> RuleViolation | None:
+        if self._contains_sensitive(request.args):
+            return RuleViolation(
+                rule="sensitive_field",
+                code="SENSITIVE_FIELD_DETECTED",
+                message="该查询参数包含敏感信息，已拒绝",
+            )
+        return None
+
+    def _contains_sensitive(self, value: Any) -> bool:
+        if isinstance(value, dict):
+            for key, item in value.items():
+                if str(key).lower() in self.SENSITIVE_KEYS:
+                    return True
+                if self._contains_sensitive(item):
+                    return True
+        elif isinstance(value, list):
+            return any(self._contains_sensitive(item) for item in value)
+        elif isinstance(value, str):
+            return any(pattern.search(value) for pattern in self.VALUE_PATTERNS)
+        return False
+
+
+class CallRateRule:
+    """Sliding-window cap on tool calls per session."""
+
+    def check(self, request: ReviewRequest, context: ReviewContext) -> RuleViolation | None:
+        window_start = context.now - timedelta(seconds=context.window_seconds)
+        recent = [t for t in context.recent_call_times if t > window_start]
+        if len(recent) >= context.max_calls_per_window:
+            return RuleViolation(
+                rule="call_rate",
+                code="RATE_LIMIT_EXCEEDED",
+                message="查询过于频繁，请稍后再试",
+                retryable=True,
+            )
+        return None
+
+
+class TeammateToolBudgetRule:
+    """Caps real side-effecting calls for one independently executing teammate."""
+
+    def check(self, request: ReviewRequest, context: ReviewContext) -> RuleViolation | None:
+        if not ActorKind.is_teammate(context.actor_kind) or context.max_tool_calls is None:
+            return None
+        if len(context.recent_call_times) < context.max_tool_calls:
+            return None
+        return RuleViolation(
+            rule="teammate_tool_budget",
+            code="TOOL_CALL_BUDGET_EXCEEDED",
+            message="协作者已达到本次任务的工具调用预算",
+        )
+
+
+class DeterministicReviewRules:
+    """Runs every deterministic rule and collects all violations."""
+
+    def __init__(self, rules: Sequence[ReviewRule]) -> None:
+        self._rules = tuple(rules)
+
+    @classmethod
+    def default(
+        cls,
+        skills: SkillRegistry,
+        catalog: ToolCatalog,
+        *,
+        max_calls_per_window: int = 30,
+        window_seconds: int = 60,
+    ) -> DeterministicReviewRules:
+        return cls(
+            [
+                TeammateToolBudgetRule(),
+                CapabilityWhitelistRule(skills),
+                ArgumentSchemaRule(catalog),
+                DataScopeRule(),
+                SensitiveFieldRule(),
+                CallRateRule(),
+            ]
+        )
+
+    def evaluate(self, request: ReviewRequest, context: ReviewContext) -> RuleEvaluation:
+        violations: list[RuleViolation] = []
+        for rule in self._rules:
+            violation = rule.check(request, context)
+            if violation is not None:
+                violations.append(violation)
+        return RuleEvaluation(violations=tuple(violations))

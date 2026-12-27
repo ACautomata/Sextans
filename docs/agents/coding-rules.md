@@ -5,6 +5,7 @@ Language-specific coding rules for this repo and the exemptions that apply acros
 ## Python
 
 - Follow the Python rules: no module-level free functions except `main` (and minimal `if __name__ == "__main__":` entry-point glue). Encapsulate business and domain logic in object methods.
+- The Python rules are checked deterministically by `.githooks/lib/lint_python.py` using `python-rules.toml` (`make lint-python`). There are no file-level exceptions: every Python file in the repository must pass. `allowed_bases` only lists third-party framework base classes required by Django, DRF, LangChain, Starlette and the standard library.
 
 ## TypeScript
 

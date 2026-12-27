@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { ApiError, type Message, type Session } from "@sextans/api-client";
 import {
+  actorLabel,
   apiErrorMessage,
   artifactKindLabel,
   fallbackErrorMessage,
@@ -9,6 +10,7 @@ import {
   canHandoff,
   capabilityLabel,
   collectArtifactRefs,
+  displayTitle,
   formatRatio,
   formulationRoleLabel,
   collectCapabilities,
@@ -57,6 +59,16 @@ function message(overrides: Partial<Message>): Message {
 }
 
 describe("domain labels", () => {
+  it("normalizes separator dots in display titles and names main actor", () => {
+    expect(displayTitle("历史高镍三元电解液添加剂筛查 · 配方筛查")).toBe(
+      "历史高镍三元电解液添加剂筛查：配方筛查",
+    );
+    expect(displayTitle("无分隔标题")).toBe("无分隔标题");
+    expect(displayTitle("A · B · C")).toBe("A：B：C");
+    expect(actorLabel("main")).toBe("主助手");
+    expect(actorLabel("teammate:tm1")).toBe("teammate:tm1");
+  });
+
   it("maps stages to Chinese business names", () => {
     expect(stageLabel("molecule")).toBe("分子筛查");
     expect(stageLabel("formulation")).toBe("配方筛查");
@@ -195,13 +207,13 @@ describe("lineage and context data", () => {
 
 describe("deterministic domain validation states", () => {
   it("keeps transport success, validation outcome and human confirmation distinct", () => {
-    expect(queryOutcomeLabel({ ok: true, validation: { status: "passed" } })).toBe("领域服务返回成功 · 领域核验通过");
-    expect(queryOutcomeLabel({ ok: true, validation: { status: "passed_with_warnings" } })).toBe("领域服务返回成功 · 带警告通过");
-    expect(queryOutcomeLabel({ ok: true, validation: { status: "failed" } })).toBe("领域服务返回成功 · 领域核验未通过");
-    expect(queryOutcomeLabel({ ok: true, validation: { status: "indeterminate" } })).toBe("领域服务返回成功 · 无法判定");
+    expect(queryOutcomeLabel({ ok: true, validation: { status: "passed" } })).toBe("领域服务返回成功，领域核验通过");
+    expect(queryOutcomeLabel({ ok: true, validation: { status: "passed_with_warnings" } })).toBe("领域服务返回成功，带警告通过");
+    expect(queryOutcomeLabel({ ok: true, validation: { status: "failed" } })).toBe("领域服务返回成功，领域核验未通过");
+    expect(queryOutcomeLabel({ ok: true, validation: { status: "indeterminate" } })).toBe("领域服务返回成功，无法判定");
     expect(queryOutcomeLabel({ ok: false, error: { code: "FORBIDDEN" } })).toBe("权限拒绝");
-    expect(queryOutcomeLabel({ ok: true, validation: { status: "unverified" } })).toBe("领域服务返回成功 · 未核验");
-    expect(queryOutcomeLabel({ ok: false, error: { code: "DOMAIN_VALIDATION_FAILED" } })).toBe("领域服务返回成功 · 领域核验未通过");
-    expect(queryOutcomeLabel({ ok: false, error: { code: "DOMAIN_INDETERMINATE" } })).toBe("领域服务返回成功 · 无法判定");
+    expect(queryOutcomeLabel({ ok: true, validation: { status: "unverified" } })).toBe("领域服务返回成功，未核验");
+    expect(queryOutcomeLabel({ ok: false, error: { code: "DOMAIN_VALIDATION_FAILED" } })).toBe("领域服务返回成功，领域核验未通过");
+    expect(queryOutcomeLabel({ ok: false, error: { code: "DOMAIN_INDETERMINATE" } })).toBe("领域服务返回成功，无法判定");
   });
 });

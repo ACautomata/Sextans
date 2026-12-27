@@ -28,8 +28,8 @@ from application.session.use_case import (
 from django.conf import settings
 from django.db import close_old_connections
 from pydantic import ValidationError
-from sextans_common import SessionEventStream
-from sextans_contracts import (
+from sextans.common import SessionEventStream
+from sextans.contracts import (
     ActorKind,
     ArtifactCreatedData,
     ErrorEventData,

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from sextans_contracts import (
+from sextans.contracts import (
     FindSimilarFormulationsOutput,
     SimilarFormulationRecord,
     ValidateAndPublishFormulationOutput,

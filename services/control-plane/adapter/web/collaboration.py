@@ -30,8 +30,8 @@ from pydantic import ValidationError
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
-from sextans_common import InternalToken
-from sextans_contracts import (
+from sextans.common import InternalToken
+from sextans.contracts import (
     ActorKind,
     CreateTeammateInput,
     CreateTeamTaskInput,
@@ -57,9 +57,8 @@ from adapter.web.schemas import (
 )
 
 
-class TeammateSerializer:
-    @staticmethod
-    def view(teammate) -> dict[str, Any]:
+class TeammatePresenter:
+    def view(self, teammate) -> dict[str, Any]:
         return {
             "id": str(teammate.identity.id),
             "research_task_id": str(teammate.identity.scope.research_task_id),
@@ -76,6 +75,9 @@ class TeammateSerializer:
             "created_at": teammate.progress.created_at.isoformat(),
             "updated_at": teammate.progress.updated_at.isoformat(),
         }
+
+
+TeammateSerializer = TeammatePresenter()
 
 
 class InternalCollaborationGuard:
@@ -257,10 +259,12 @@ class UserTeammateCancelView(APIView):
         return Response({"teammate": TeammateSerializer.view(teammate)}, status=202)
 
 
-class TeamTaskSerializer:
-    @staticmethod
-    def view(task) -> dict[str, Any]:
+class TeamTaskPresenter:
+    def view(self, task) -> dict[str, Any]:
         return task.view.model_dump(mode="json")
+
+
+TeamTaskSerializer = TeamTaskPresenter()
 
 
 class InternalTeamTaskCollectionView(APIView):
