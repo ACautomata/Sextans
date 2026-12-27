@@ -15,9 +15,9 @@ AUTOFIX = $(PYTHON) .github/review_autofix.py
 .PHONY: help hooks lint lint-git lint-python lint-python-staged lint-app \
 	test test-agent test-app check \
 	hook-pre-commit hook-commit-msg hook-pre-push lint-pull-request \
-	bootstrap bootstrap-dry-run bootstrap-auto \
+	bootstrap bootstrap-dry-run bootstrap-auto auto-mode template-manifest \
 	lifecycle-pr lifecycle-issue lifecycle-deleted-ref lifecycle-sweep \
-	review-prepare review-gate review-publish \
+	review-prepare review-gate review-record review-publish \
 	review-autofix-tool review-autofix-session review-autofix-watch review-autofix-stop \
 	review-watch review-unwatch review-wait review-threads \
 	review-resolve review-dismiss review-restart \
@@ -43,12 +43,15 @@ help:
 	@echo "bootstrap              - reconcile GitHub settings, labels, rulesets, secrets and local hooks"
 	@echo "bootstrap-dry-run      - preview bootstrap actions"
 	@echo "bootstrap-auto         - non-interactive bootstrap (SessionStart)"
+	@echo "auto-mode              - sync auto mode soft-deny rules into ~/.claude/settings.json"
+	@echo "template-manifest      - regenerate .github/template_manifest.json from template-only files"
 	@echo "lifecycle-pr           - close issues and clean branches for merged PR (env: PR)"
 	@echo "lifecycle-issue        - clean branches bound to closed issue (env: ISSUE)"
 	@echo "lifecycle-deleted-ref  - restore a manually deleted short-lived branch if needed (env: REF)"
 	@echo "lifecycle-sweep        - recover branches, close leftover issues and clean up"
 	@echo "review-prepare         - AI review: select scope and handle maintainer commands"
 	@echo "review-gate            - AI review: validate the quick review verdict"
+	@echo "review-record          - AI review: record the deep review result"
 	@echo "review-publish         - AI review: publish the single review summary"
 	@echo "review-autofix-tool    - review autofix: PostToolUse hook (activate watch and listen)"
 	@echo "review-autofix-session - review autofix: SessionStart hook (report active watch)"
@@ -95,7 +98,11 @@ lint-app:
 test: test-agent test-app
 
 test-agent:
-	$(PYTHON) -m unittest discover -s tests
+	@if [ -d tests ]; then \
+		$(PYTHON) -m unittest discover -s tests; \
+	else \
+		echo "no tests/ directory; skipping"; \
+	fi
 
 test-app:
 	uv run pytest
@@ -126,6 +133,12 @@ bootstrap-dry-run:
 bootstrap-auto:
 	$(BOOTSTRAP) --auto
 
+auto-mode:
+	$(BOOTSTRAP) --auto-mode-only
+
+template-manifest:
+	$(BOOTSTRAP) --write-template-manifest
+
 lifecycle-pr:
 	$(LIFECYCLE) --pr "$$PR"
 
@@ -143,6 +156,9 @@ review-prepare:
 
 review-gate:
 	$(REVIEW) gate
+
+review-record:
+	$(REVIEW) record
 
 review-publish:
 	$(REVIEW) publish

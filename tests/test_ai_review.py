@@ -138,6 +138,12 @@ class ReviewEvents(unittest.TestCase):
             ai_review.main()
         return Path("outputs").read_text()
 
+    def publish(self):
+        trusted = Path("trusted-plan.json")
+        trusted.write_bytes(Path("ordo-input/plan.json").read_bytes())
+        with mock.patch.dict(os.environ, TRUSTED_PLAN=str(trusted)):
+            return self.phase("publish")
+
     def result(self, stage, findings, verified=()):
         path = Path("ordo-input")
         context = json.loads((path / "context.json").read_text())
@@ -190,7 +196,7 @@ class ReviewEvents(unittest.TestCase):
             result = self.result("deep", deep, verified)
             os.environ["DEEP_RESULT"] = bad or result
         if stop != "cancel":
-            self.phase("publish")
+            self.publish()
 
     def test_exact_ranges_deep_after_clean_and_one_summary(self):
         first = self.repo.pr["head"]["sha"]
@@ -284,6 +290,12 @@ class ReviewEvents(unittest.TestCase):
         self.assertIn("x" * 500, self.repo.summary)
         self.assertNotIn("x" * 501, self.repo.summary)
 
+    def test_dismiss_id_is_case_insensitive(self):
+        self.event([BLOCKER])
+        self.event(command="/review dismiss f001: lowercase id", serial=105, sender=MAINTAINER)
+        self.assertIn("F001 · blocker · dismissed", self.repo.summary)
+        self.assertEqual(self.repo.labels, set())
+
     def test_pause_then_author_restart_and_ignore_replays(self):
         self.event([BLOCKER])
         self.repo.push("updated", "second")
@@ -319,7 +331,7 @@ class ReviewEvents(unittest.TestCase):
             self.assertEqual(original, self.repo.comments[-1]["body"])
         self.event(stop="cancel")
         self.repo.push("third")
-        self.phase("publish")
+        self.publish()
         self.event(stale=old_head)
         self.assertEqual(original, self.repo.comments[-1]["body"])
         self.event(deep=[BLOCKER])
@@ -382,7 +394,7 @@ class ReviewEvents(unittest.TestCase):
         self.event(command="/review dismiss F001", sender=MAINTAINER)
         Path("delayed").rename("ordo-input")
         os.environ["DEEP_RESULT"] = deep
-        self.phase("publish")
+        self.publish()
         self.assertIn("dismissed", self.repo.summary)
         self.assertIn("Round 1", self.repo.summary)
         self.assertFalse(self.repo.labels)
@@ -413,15 +425,59 @@ class ReviewEvents(unittest.TestCase):
             result = json.loads(os.environ["DEEP_RESULT"])
             os.environ["DEEP_RESULT"] = json.dumps({**result, **change})
             with self.assertRaises(ValueError):
-                self.phase("publish")
+                self.publish()
             self.assertFalse(self.repo.writes)
+
+    def test_publish_reads_recorded_deep_result(self):
+        self.event(deep=[NOTE], stop="cancel")
+        self.phase("record")
+        os.environ["DEEP_RESULT"] = "{}"
+        self.publish()
+        self.assertIn("F001", self.repo.summary)
+        self.assertIn("Round 1 · **clean**", self.repo.summary)
+        self.assertEqual(self.repo.labels, {"pr-agent:clean"})
+
+    def test_publish_accepts_matching_trusted_plan(self):
+        self.event(deep=[NOTE], stop="cancel")
+        trusted = Path("trusted-plan.json")
+        trusted.write_bytes(Path("ordo-input/plan.json").read_bytes())
+        with mock.patch.dict(os.environ, TRUSTED_PLAN=str(trusted)):
+            self.phase("publish")
+        self.assertIn("F001", self.repo.summary)
+        self.assertIn("Round 1 · **clean**", self.repo.summary)
+        self.assertEqual(self.repo.labels, {"pr-agent:clean"})
+        self.assertIn("**PR-Agent**", self.repo.pr["body"])
+
+    def test_publish_requires_trusted_plan(self):
+        self.event(deep=[NOTE], stop="cancel")
+        writes = list(self.repo.writes)
+        env = {key: value for key, value in os.environ.items() if key != "TRUSTED_PLAN"}
+        with mock.patch.dict(os.environ, env, clear=True), self.assertRaises(ValueError):
+            self.phase("publish")
+        self.assertEqual(self.repo.writes, writes)
+
+    def test_publish_rejects_plan_differing_from_trusted_copy(self):
+        self.event(deep=[NOTE], stop="cancel")
+        trusted = Path("trusted-plan.json")
+        trusted.write_bytes(Path("ordo-input/plan.json").read_bytes())
+        plan = json.loads(Path("ordo-input/plan.json").read_text())
+        plan["receipt"] = "tampered"
+        Path("ordo-input/plan.json").write_text(json.dumps(plan))
+        with (
+            mock.patch.dict(os.environ, TRUSTED_PLAN=str(trusted)),
+            mock.patch.object(ai_review.GitHub, "api") as api,
+            self.assertRaises(ValueError),
+        ):
+            self.phase("publish")
+        api.assert_not_called()
+        self.assertEqual(self.repo.writes, [])
 
     def test_generated_description_cannot_add_issue_references_or_mentions(self):
         text = "Closes #77\nFixes https://github.com/owner/ordo/issues/88 @alice -->"
         self.event([dict(NOTE, evidence=text)], stop="cancel")
         path = Path("ordo-input/quick.json")
         path.write_text(json.dumps({**json.loads(path.read_text()), "description": text}))
-        self.phase("publish")
+        self.publish()
         for body in (self.repo.pr["body"], self.repo.summary):
             self.assertNotIn("#77", body)
             self.assertNotIn("https://", body)

@@ -43,11 +43,12 @@
 
 ## AI 检查
 
-需要 Actions secret `ANTHROPIC_API_KEY`；工作流使用默认分支上的脚本与 `REVIEW.md`，只处理本仓库、非草稿、由用户触发的开放 PR，不检出或运行 PR 代码。每轮先 PR-Agent 快审（并更新 PR 描述），无阻塞再由 Claude Code 深审；两者共用一条持续更新的摘要评论。
+需要 Actions secret `ANTHROPIC_API_KEY`；工作流由 `pull_request` 与维护者评论触发，使用默认分支上的脚本与 `REVIEW.md`，只处理本仓库、非草稿、由用户触发的开放 PR，不检出或运行 PR 代码。写权限只授予准备与发布 job，运行模型的审查 job 只有只读 token 且不写 GitHub。每轮先由 PR-Agent 快审，无阻塞再由 Claude Code 深审；两者共用一条持续更新的摘要评论，PR 描述也由发布 job 统一更新。
 
 - 第 1、2 轮审完整 PR；第 3 轮起只审增量（强推后历史不连续时回退完整 PR）。
 - 第 3 轮或之后仍有阻塞问题时暂停（`review:rethink`）；暂停期间推送不触发审查，需作者或有写权限的维护者评论 `/review restart` 开新周期。
-- 有写权限的维护者可评论 `/review dismiss F001: <原因>` 驳回误报（单行原因最长 500 字符，写入摘要）；不带原因的 `/review dismiss F001` 仍兼容。
+- 有写权限的维护者可评论 `/review dismiss F001: <原因>` 驳回误报（单行原因最长 500 字符，写入摘要）；不带原因的 `/review dismiss F001` 仍兼容。命令需使用不带首尾空白的原始正文；`/review restart` 必须完整匹配，`/review dismiss` 的发现 ID 不区分大小写。
+- 并发组只用事件负载中可见的条件筛组（用户发送者、`OWNER`/`MEMBER`/`COLLABORATOR` 关联或 PR 作者重启、精确 `/review restart`、单行且以 `/review dismiss F` 开头的命令）。需要读取 API 实时状态才能排除的情况——实际写权限、PR 仍开放/非草稿/同仓库、重放的 `last_command`、非暂停状态的 `/review restart` 以及目标发现是否存在——仍可能进入同一 PR 组，但 `prepare` 会拒绝且不写 GitHub。
 - 两次审查都明确通过且无遗留阻塞时当前 head 才获得 `pr-agent:clean`。不要编辑或删除机器人摘要评论，其中保存轮次与发现状态。
 - 轮次、发现合并与校验规则见 `REVIEW.md`、`.github/ai_review.py` 与测试。
 
@@ -59,7 +60,7 @@
 
 ## 初始化新仓库
 
-首次 `SessionStart` 自动运行 `make bootstrap-auto`（`.github/bootstrap_repo.py --auto`，幂等）：启用本地 hooks、创建 `develop`、关闭 `delete_branch_on_merge`、补齐标签/rulesets/`ANTHROPIC_API_KEY` secret/Claude 插件。也可手动 `make bootstrap` 或 `make bootstrap-dry-run`。凭证与套餐要求见 `README.md`。
+首次 `SessionStart` 自动运行 `make bootstrap-auto`（`.github/bootstrap_repo.py --auto`，幂等）：启用本地 hooks、创建 `develop`、关闭 `delete_branch_on_merge`、补齐标签/rulesets/`ANTHROPIC_API_KEY` secret/auto mode soft deny 同步/Claude 插件。由模板创建的新仓库还会删除与仓库内模板清单（`.github/template_manifest.json`）完全一致且无额外文件的模板专用 `tests/`、`.env.example`（用户改动或新增文件、浅克隆或提交内容与清单不一致时保留并告警；模板仓库自身跳过）；清单由 `make template-manifest` 在模板仓库中重新生成（非模板仓库会拒绝并告警、清单保持不变），清单同步检查仅在模板仓库中运行；无 `tests/` 时 `make test-agent` 输出提示并跳过。本仓库不是 Ordo 模板仓库，不携带 `.github/template_manifest.json`，自举直接跳过模板专用文件清理且不告警。也可手动 `make bootstrap` 或 `make bootstrap-dry-run`。凭证与套餐要求见 `README.md`。
 
 ## 修改规则
 
