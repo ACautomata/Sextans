@@ -68,6 +68,20 @@ CSRF_TRUSTED_ORIGINS=https://sextans.example.com
   - 这些凭据只在 `pgdata` 卷**首次初始化**时由 `initdb` 写入数据库；对已有数据卷修改 `.env` 不会自动更新角色口令，需要重建卷或手动执行 `ALTER ROLE ... PASSWORD`。
   - 若业务角色口令包含 `@`、`:`、`/` 等 URL 保留字符，请在 `DATABASE_URL` 中做 URL 编码（如 `@` 写作 `%40`）；`control-plane` 通过独立的 `POSTGRES_PASSWORD` 连接，不受影响。
 
+## 生成式界面与 CDN 出站
+
+生成式界面的受控组件完全在本地 `web` 容器静态资源中渲染；只有自由视图（沙箱 iframe）中的模型生成脚本可能加载固定版本的第三方库。自由视图的固定库 URL 与 SRI 固定在 `apps/web/src/generative-ui/free-view/policy.ts`，部署时需注意：
+
+- **客户端浏览器出站**：页面会从用户浏览器访问以下四个 HTTPS 主机（仅用于加载固定库文件，`agent-runtime`/`control-plane`/`web` 容器本身不访问这些 CDN）：
+  - `cdn.jsdelivr.net`：`three@0.160.0/build/three.module.js`、`3dmol@2.4.2/build/3Dmol-min.js`
+  - `unpkg.com`：`three@0.160.0/build/three.module.js`、`3dmol@2.4.2/build/3Dmol-min.js`
+  - `cdnjs.cloudflare.com`：`three.js/0.160.0/three.module.min.js`、`3Dmol/2.4.2/3Dmol-min.js`
+  - `esm.sh`：`three@0.160.0`、`three@0.160.0/es2022/three.mjs`（3Dmol 不在 esm.sh 白名单内）
+- 每个 URL 精确匹配并带 `integrity`（sha384）与 `crossorigin="anonymous"`；追加 query/fragment/额外路径或使用其他 CDN 都会被前后端预检、Trusted Types 与运行时水槽拒绝。
+- **无出站/被代理拦截时**：自由视图中依赖 three.js/3Dmol 的 3D 分子或图表脚本无法加载对应库（iframe 内显示相应缺失/失败状态），受控组件界面、普通 HTML/CSS 自由视图与既有启发式/原生降级展示不受影响；不会回退到其他外部源。需要完全离线的部署必须在 adapter 层把 `free-view` 的固定库替换为本地打包资源并同步更新 `policy.ts` 的白名单/CSP/SRI（当前仓库未包含本地库包，属于 adapter 替换项）。
+- **安装/构建/运行时遥测**：镜像构建在 `apps/web/Dockerfile` 中设置 `OPENUI_TELEMETRY_DISABLED=1 DO_NOT_TRACK=1`，根 `package.json` 的 `pnpm.onlyBuiltDependencies` 为空不运行依赖安装脚本；生产构建不包含 OpenUI devtools 引导（`make openui-build-check` 扫描验证）；不需要为遥测开放任何出站。
+- **残余外联风险（如实）**：自由视图沙箱使用严格 CSP（`connect-src 'none'`、`frame-src 'none'`、`form-action 'none'` 等）、固定 URL 白名单与运行时 Trusted Types/水槽护栏，但 CSP 源匹配忽略 query string，同源世界内的运行时脚本构造 URL 无法完全拦截。因此不宣称“完整外联保证”：自由视图脚本仍可能尝试向固定白名单主机发送带额外数据的请求；注入数据仅限用户本就可查看的当前任务权威记录。详见 `docs/agents/generative-ui.md`「自由视图」与 ADR-0012。
+
 ## 健康检查、指标与日志
 
 - 每个服务暴露：
