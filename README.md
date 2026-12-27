@@ -184,7 +184,7 @@ docker compose --profile vllm up --build
 
 1. **工具调用正确率**：工具选择（有序序列）+ 参数正确（`args` 精确子集与 `arg_contains` 文本包含），分阶段与总体报告。
 2. **引用准确性**：回答/产物/交接中的引用标识（DOI、专利号、内部规范号、片段号）是否可追溯到知识库工具返回的真实 passage/DOI，无编造；同时统计期望引用覆盖率。
-3. **历史交接草稿质量（仅历史阶段回归）**：结构完整（任务说明、类型化 payload、建议能力、脱敏说明）、下游可独立理解（必需术语与禁用技术术语检查）、`artifact_refs` 有效、产物要点命中。
+3. **历史交接草稿质量（仅历史阶段回归）**：结构完整（任务说明、类型化 payload、建议能力、脱敏说明）、下游可独立理解（必需术语与禁用技术术语检查）、`artifact_refs` 有效、产物要点命中。报告中的「产物要点命中率」（`artifact_accuracy`）只统计声明了 `expected_artifact` 的用例，未声明产物要点的用例不进分母；若全部用例都未声明，该值为 `null`（Markdown 显示 `—`），不走 0% 或 100% 兜底。每个用例保留 `artifact_applicable` 与 `artifact_ok`（不适用时为 `null`）以便解释分母。
 4. **自动审核误报率 / 漏报率**：对照 `auto_review.jsonl` 人工标注，误报 = `allow` 被判为 `escalate/deny`，漏报 = `escalate/deny` 被判为 `allow`，并输出 3×3 混淆矩阵。
 
 命令：

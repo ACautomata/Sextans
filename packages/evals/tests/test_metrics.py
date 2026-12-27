@@ -308,6 +308,20 @@ class TestMetrics:
         assert present.checks["artifact_key_points"] is True
         assert present.artifact_ok is True
 
+    def test_artifact_ok_is_none_when_case_declares_no_expected_artifact(self) -> None:
+        handoff_case = self.make_case(handoff=self.handoff_case().expected_handoff)
+        with_draft = HandoffQualityMetric().score(
+            self.make_trace(handoff_case, handoff=self.good_handoff())
+        )
+        assert with_draft.applicable is True
+        assert "artifact_key_points" not in with_draft.checks
+        assert with_draft.artifact_ok is None
+
+        final_case = self.make_case(stage="material", handoff=None)
+        without_handoff = HandoffQualityMetric().score(self.make_trace(final_case))
+        assert "artifact_key_points" not in without_handoff.checks
+        assert without_handoff.artifact_ok is None
+
     def review_sample(self, sid: str, expected: str) -> ReviewSample:
         return ReviewSample(
             sample_id=sid,

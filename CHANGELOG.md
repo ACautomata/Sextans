@@ -46,6 +46,13 @@ require down migrations.
 - 停用 Nightly 工作流：不再定时运行全栈集成、完整 E2E 与离线评测报告任务。
 - 删除 `sextans-evals publish` 子命令与 `make evals-publish` 目标，离线评测不再发布到 GitHub Release。
 
+### Upgrade notes
+
+- 数据库迁移：本版本新增三个向后兼容的加性迁移 `0013_session_run_claimed_at`（新增可空 `run_claimed_at` 并为运行中会话回填）、`0014_handoff_idempotency_scope_to_session`（交接幂等唯一约束改为按租户与会话限定）与 `0015_interrupt_resume`（新增 `interrupt_resume` 表）。`deploy/upgrade/upgrade.sh` 会先用 `deploy/offline/versioning.py` 校验目标版本大于当前版本且本 CHANGELOG 存在对应条目，再对 `default` 与 `session` 数据库执行 `python manage.py migrate`；无需手工 SQL，也不要跳过迁移直接启动新镜像。
+- 部署配置同步：本版本的 `docker-compose.yml` 与 `deploy/` 新增或调整了 `TRUSTED_PROXY_CIDRS`、`COMPOSE_SUBNET`、`RUN_TIMEOUT_SECONDS`、`SESSION_RUN_LEASE_SECONDS`、`RATE_LIMIT_READ`/`RATE_LIMIT_WRITE`、OIDC 透传及 PostgreSQL/MinIO 凭据变量。`upgrade.sh` 仍使用安装目录内的旧部署文件，**不会自动**同步新包中的 `docker-compose.yml` 与 `deploy/`；升级前须人工将新包里的 `docker-compose.yml`、`deploy/` 与 `.env.example` 对照同步到安装目录，并保留现有 `.env` 的生产值（尤其是 `TRUSTED_PROXY_CIDRS`：缺失时控制面会把所有客户端识别为 nginx 地址并共享同一个登录限流桶）。步骤见 [部署与运维手册](deploy/README.md#升级与回滚)。
+- 备份与恢复：`backup.sh` 与 WAL 归档改为以 `postgres` 用户运行 `pgBackRest`；备份每次写入独立时间戳目录并在 `backups/last-backup.txt` 记录最近一次位置，不再复用共享 `latest` 目录。`restore.sh` 在停止任何服务前校验目标时间与 pgBackRest 备份，并把 `pgdata` 与 Redis 快照到 `SNAPSHOT_PARENT/<时间戳>`，失败时从快照回退。升级前先按 [备份与恢复](deploy/README.md#备份与恢复) 执行一次全量备份，并在测试环境按 [恢复演练文档](deploy/backup/restore-drill.md) 验证 PITR；演练与恢复须在安装目录执行并使用一致的 `COMPOSE_PROJECT_NAME` 与 `COMPOSE_FILE`。
+- 人工步骤：本版本不会迁移已有 `pgdata` 卷中 `initdb` 创建的角色口令，也不会把旧版本目录的 `.env` 复制到新的版本目录；需要修改凭据或在版本目录之间迁移配置时请按 [部署与运维手册](deploy/README.md) 手动处理并保留生产配置。
+
 > 历史语境：下方 0.1.0 条目记录首版的三阶段会话与交接架构；新研发任务已由统一研发任务主助手取代，历史阶段会话与已确认交接只读保留。
 
 ## [0.1.0] - 2026-12-19

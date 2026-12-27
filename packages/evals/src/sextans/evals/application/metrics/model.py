@@ -35,8 +35,13 @@ class HandoffScore:
     checks: dict[str, bool] = field(default_factory=dict)
 
     @property
-    def artifact_ok(self) -> bool:
-        return self.checks.get("artifact_key_points", True)
+    def artifact_ok(self) -> bool | None:
+        """Artifact key-point result; ``None`` when the case declares no expected artifact."""
+        return self.checks.get("artifact_key_points")
+
+    @property
+    def artifact_applicable(self) -> bool:
+        return self.artifact_ok is not None
 
 
 @dataclass(frozen=True)
@@ -89,6 +94,7 @@ class CaseScore:
             "missing_citations": list(self.citation.missing),
             "handoff_quality": self.handoff.quality,
             "handoff_checks": dict(self.handoff.checks),
+            "artifact_applicable": self.handoff.artifact_applicable,
             "artifact_ok": self.handoff.artifact_ok,
             "run_error": self.run_error,
             "handoff_error": self.handoff_error,

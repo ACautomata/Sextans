@@ -211,7 +211,7 @@ docker compose -p "$COMPOSE_PROJECT_NAME" exec control-plane python manage.py cr
 
 ## 升级与回滚
 
-版本号遵循语义化版本（`VERSION` 文件），每次发布在 `CHANGELOG.md` 记录条目。迁移通常只做向后兼容变更（先加列/双写、再切换、后删列），因此这类发布的回滚只需切回上一版镜像，无需 down migration；#115 的会话模型切换属于例外，必须遵循下方「统一研发任务升级与回滚」。以下命令在安装目录（默认 `/opt/sextans/<version>`，见「离线交付包」）下执行；安装目录中的 bind mount 目标与 `.env` 会持续保留。
+版本号遵循语义化版本（`VERSION` 文件），每次发布在 [`CHANGELOG.md`](../CHANGELOG.md) 记录条目与升级注意事项（迁移、部署配置同步、备份恢复和人工步骤）。升级前请先阅读目标版本的「Upgrade notes」，并按其中的步骤同步部署配置。迁移通常只做向后兼容变更（先加列/双写、再切换、后删列），因此这类发布的回滚只需切回上一版镜像，无需 down migration；#115 的会话模型切换属于例外，必须遵循下方「统一研发任务升级与回滚」。以下命令在安装目录（默认 `/opt/sextans/<version>`，见「离线交付包」）下执行；安装目录中的 bind mount 目标与 `.env` 会持续保留。
 
 ```bash
 # 升级到新离线包

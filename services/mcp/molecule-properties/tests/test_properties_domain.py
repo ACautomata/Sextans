@@ -37,7 +37,7 @@ class TestPropertiesDomain:
         pyrrole = self.molecule("[nH]1cccc1")
         assert pyrrole.molecular_formula() == "C4H5N"
         assert pyrrole.molecular_weight() == pytest.approx(67.09, abs=0.02)
-        assert pyrrole.tpsa() == pytest.approx(12.03)
+        assert pyrrole.tpsa() == pytest.approx(15.79)
         assert pyrrole.hbd() == 1
 
         secondary_amine = self.molecule("[NH]")
@@ -54,6 +54,23 @@ class TestPropertiesDomain:
         assert methylamine.molecular_formula() == "CH5N"
         assert methylamine.molecular_weight() == pytest.approx(31.06, abs=0.02)
         assert methylamine.tpsa() == pytest.approx(26.02)
+
+    def test_tpsa_aromatic_pyrrole_nh_uses_ertl_contribution(self) -> None:
+        # Ertl, Rohde & Selzer, J. Med. Chem. 2000, 43, 3714-3717, Table 1:
+        # [nH](:*):* = 15.79, [n](:*):* = 12.89, [NH](-*)-* = 12.03,
+        # [NH2](-*)-* = 26.02, N(-*)(-*)-* = 3.24. Cross-checked against
+        # RDKit 2026.9.3 Descriptors.TPSA.
+        cases = {
+            "[nH]1cccc1": 15.79,
+            "c1ccc2[nH]ccc2c1": 15.79,
+            "c1cn[nH]c1": 28.68,
+            "c1ccncc1": 12.89,
+            "CCNC": 12.03,
+            "CCN": 26.02,
+            "CN(C)C": 3.24,
+        }
+        for smiles, expected in cases.items():
+            assert self.molecule(smiles).tpsa() == pytest.approx(expected), smiles
 
     def test_common_electrolyte_ions_are_computable(self) -> None:
         cases = {
