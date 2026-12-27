@@ -14,6 +14,7 @@ from sextans.llm.provider import (
     ChatMessage,
     ChatResponse,
     ModelEndpoint,
+    ToolCall,
     ToolChoice,
     ToolSpec,
 )
@@ -51,10 +52,11 @@ PASSAGE_PATTERN = re.compile(r'"passage_id"\s*:\s*"([^"]+)"')
 class ReplayChatProvider:
     """Deterministic fake chat provider that replays expected eval behaviour.
 
-    It answers the agent's JSON tool-calling protocol from the expected tool sequence of
-    the matching evaluation case, answers the review classifier from the human-labeled
-    samples, and produces a valid handoff draft for handoff prompts. Used by tests and
-    the offline ``--provider replay`` demo mode; never touches the network.
+    It answers the agent's legacy JSON tool-calling protocol from the expected tool
+    sequence of the matching evaluation case, answers the review classifier from the
+    human-labeled samples, and produces a valid handoff draft for handoff prompts. When a
+    native ``tools`` schema is bound it answers with native ``tool_calls`` instead. Used by
+    tests and the offline ``--provider`` replay demo mode; never touches the network.
     """
 
     def __init__(
@@ -79,6 +81,9 @@ class ReplayChatProvider:
         tool_choice: ToolChoice | None = None,
     ) -> AsyncIterator[ChatChunk]:
         response = await self.complete(messages, endpoint, tools=tools, tool_choice=tool_choice)
+        if response.tool_calls:
+            yield ChatChunk(delta="", finish_reason="tool_calls", tool_calls=response.tool_calls)
+            return
         yield ChatChunk(delta=response.content, finish_reason="stop")
 
     async def complete(
@@ -90,12 +95,12 @@ class ReplayChatProvider:
     ) -> ChatResponse:
         system = "\n".join(item.content for item in messages if item.role == "system")
         if REVIEW_MARKER in system:
-            content = self._classify(messages)
-        elif HANDOFF_MARKER in system:
-            content = self._handoff(messages)
-        else:
-            content = self._agent(messages)
-        return ChatResponse(content=content, model=endpoint.model)
+            return ChatResponse(content=self._classify(messages), model=endpoint.model)
+        if HANDOFF_MARKER in system:
+            return ChatResponse(content=self._handoff(messages), model=endpoint.model)
+        if tools:
+            return self._native_agent(messages, endpoint)
+        return ChatResponse(content=self._agent(messages), model=endpoint.model)
 
     async def check_connectivity(self, endpoint: ModelEndpoint) -> None:
         return None
@@ -125,6 +130,9 @@ class ReplayChatProvider:
                 {"tool_calls": [{"name": call.tool, "args": args}], "content": ""},
                 ensure_ascii=False,
             )
+        return self._final_answer(case)
+
+    def _final_answer(self, case: EvalCase) -> str:
         citations = [item.identifier for item in case.expected_citations]
         if citations:
             return (
@@ -132,6 +140,32 @@ class ReplayChatProvider:
                 f"文献依据：{'、'.join(citations)}。"
             )
         return f"已完成「{case.task}」的检索与整理，结论已整理为产物卡片。"
+
+    def _native_agent(
+        self, messages: Sequence[ChatMessage], endpoint: ModelEndpoint
+    ) -> ChatResponse:
+        case = self._find_case(messages)
+        if case is None:
+            return ChatResponse(content="已完成当前任务。", model=endpoint.model)
+        turns = sum(
+            1 for item in messages if item.role == "assistant" and item.tool_calls
+        )
+        expected = case.expected_tool_calls
+        if turns < len(expected):
+            call = expected[turns]
+            args = self._build_args(call.tool, call.args, call.arg_contains, messages, case)
+            return ChatResponse(
+                content="",
+                model=endpoint.model,
+                tool_calls=(
+                    ToolCall(
+                        id=f"call-{turns + 1}",
+                        name=call.tool,
+                        arguments=json.dumps(args, ensure_ascii=False),
+                    ),
+                ),
+            )
+        return ChatResponse(content=self._final_answer(case), model=endpoint.model)
 
     def _build_args(
         self,
@@ -206,7 +240,7 @@ class ReplayChatProvider:
 
     def _previous_passage_id(self, messages: Sequence[ChatMessage]) -> str:
         for item in reversed(messages):
-            if item.role == "user" and "passages" in item.content:
+            if item.role in ("user", "tool") and "passages" in item.content:
                 match = PASSAGE_PATTERN.search(item.content)
                 if match:
                     return match.group(1)

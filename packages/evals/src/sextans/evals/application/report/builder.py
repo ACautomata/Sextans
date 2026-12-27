@@ -4,6 +4,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from sextans.evals.application.metrics.model import CaseScore, ReviewScore
+from sextans.evals.application.protocol import ToolProtocol
 from sextans.evals.application.report.model import EvalReport, StageSummary
 
 
@@ -20,7 +21,10 @@ class ReportBuilder:
         model: str,
         tool_mode: str,
         metadata: dict[str, Any] | None = None,
+        tool_protocol: ToolProtocol | str = ToolProtocol.LEGACY_JSON,
     ) -> EvalReport:
+        protocol = ToolProtocol.parse(tool_protocol).value
+        labels = {**(metadata or {}), "tool_protocol": protocol}
         stages = {
             stage: self._stage_summary(stage, list(scores))
             for stage, scores in stage_scores.items()
@@ -34,7 +38,8 @@ class ReportBuilder:
             stages=stages,
             review=review_score,
             overall=overall,
-            metadata=metadata or {},
+            metadata=labels,
+            tool_protocol=protocol,
         )
 
     def _stage_summary(self, stage: str, scores: list[CaseScore]) -> StageSummary:

@@ -94,23 +94,66 @@ class TestDeployArtifacts:
         assert "try_files $uri /index.html;" in config
         assert "log_format json_escape escape=json" in config
 
-    def test_nginx_overwrites_client_supplied_forwarded_for(self) -> None:
+    def test_nginx_appends_peer_address_to_forwarded_for(self) -> None:
         config = (ROOT / "deploy/compose/nginx/nginx.conf").read_text(encoding="utf-8")
-        assert "proxy_set_header X-Forwarded-For $remote_addr;" in config
-        assert "proxy_add_x_forwarded_for" not in config
+        assert "proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;" in config
+        assert "proxy_set_header X-Forwarded-For $remote_addr;" not in config
         assert "proxy_set_header X-Real-IP $remote_addr;" in config
 
-    def test_compose_control_plane_trusts_only_the_pinned_proxy_network(self) -> None:
+    def test_compose_control_plane_trusts_only_the_static_nginx_address(self) -> None:
         compose = self.load_compose()
         assert (
-            compose["networks"]["default"]["ipam"]["config"][0]["subnet"]
+            compose["networks"]["edge"]["ipam"]["config"][0]["subnet"]
             == "${COMPOSE_SUBNET:-172.28.0.0/24}"
         )
+        web_networks = compose["services"]["web"]["networks"]
+        assert web_networks["edge"]["ipv4_address"] == "${WEB_EDGE_IP:-172.28.0.2}"
         env = compose["services"]["control-plane"]["environment"]
         assert (
             env["TRUSTED_PROXY_CIDRS"]
-            == "${TRUSTED_PROXY_CIDRS:-${COMPOSE_SUBNET:-172.28.0.0/24}}"
+            == "${TRUSTED_PROXY_CIDRS:-${WEB_EDGE_IP:-172.28.0.2}/32}"
         )
+        trusted_default = env["TRUSTED_PROXY_CIDRS"]
+        assert "/24" not in trusted_default
+        assert "COMPOSE_SUBNET" not in trusted_default
+        for service in (
+            "agent-runtime",
+            "compound-library",
+            "molecule-properties",
+            "knowledge",
+            "formulation-rules",
+            "experiment-templates",
+            "memory",
+            "collaboration",
+            "control-plane-celery-worker",
+        ):
+            environment = compose["services"][service].get("environment", {})
+            assert "TRUSTED_PROXY_CIDRS" not in environment, service
+
+    def test_env_example_documents_safe_trusted_proxy_defaults(self) -> None:
+        env_example = (ROOT / ".env.example").read_text(encoding="utf-8")
+        for name in ("COMPOSE_SUBNET", "WEB_EDGE_IP", "TRUSTED_PROXY_CIDRS"):
+            assert name in env_example, name
+        assert "WEB_EDGE_IP=172.28.0.2" in env_example
+        assert "TRUSTED_PROXY_CIDRS=172.28.0.2/32" in env_example
+        assert "TRUSTED_PROXY_CIDRS=172.28.0.0/24" not in env_example
+
+    def test_deploy_readme_documents_proxy_support_matrix(self) -> None:
+        readme = (ROOT / "deploy/README.md").read_text(encoding="utf-8")
+        for phrase in (
+            "支持的代理拓扑",
+            "不在支持矩阵内",
+            "仅内置 nginx",
+            "一层外部可信负载均衡",
+            "$proxy_add_x_forwarded_for",
+            "逐跳",
+            "WEB_EDGE_IP",
+            "::ffff:",
+            "TRUSTED_PROXY_CIDRS",
+        ):
+            assert phrase in readme, f"deploy/README.md missing: {phrase}"
+        assert "默认跟随该子网" not in readme
+        assert "TRUSTED_PROXY_CIDRS` 默认跟随" not in readme
 
     def test_compose_session_run_lease_exceeds_default_run_timeout(self) -> None:
         compose = self.load_compose()
@@ -649,6 +692,16 @@ class TestDeployArtifacts:
         )
         assert "postgres=5432" not in ports_line
         assert "control-plane=8000" not in ports_line
+
+    def test_final_acceptance_script_trusts_only_static_nginx_address(self) -> None:
+        script = (
+            ROOT / "deploy/acceptance/run_final_tree_acceptance.sh"
+        ).read_text(encoding="utf-8")
+        assert 'WEB_EDGE_IP="10.${SUBNET_SECOND}.${SUBNET_THIRD}.2"' in script
+        assert "export WEB_EDGE_IP\n" in script
+        assert 'export TRUSTED_PROXY_CIDRS="${WEB_EDGE_IP}/32"' in script
+        assert "WEB_EDGE_IP=${WEB_EDGE_IP}" in script
+        assert "TRUSTED_PROXY_CIDRS=${COMPOSE_SUBNET}" not in script
 
     def test_final_acceptance_script_refuses_shared_projects(self) -> None:
         for project in ("sextans", "sextans124fresh11"):

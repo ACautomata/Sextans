@@ -11,6 +11,7 @@ from application.identity.model import (
     Tenant,
     User,
 )
+from application.identity.password import PasswordPolicy
 from application.identity.repository import (
     PasswordHasher,
     TenantProvisioningRepository,
@@ -19,8 +20,8 @@ from application.identity.repository import (
 
 # Verified against unknown usernames so their timing matches a real account.
 DUMMY_PASSWORD_HASH = (
-    "pbkdf2_sha256$1000000$CXnXzdNqjpe26TbnJBSYK0$"
-    "fLIZC0xus8sdwVXH6GwDZSlZLjpPJzfzr8qvy/Hd/9w="
+    "argon2$argon2id$v=19$m=102400,t=2,p=8$bGtLcmFaZ2ltRGZmNUlPc0NNWkE0Qg$"
+    "cc0JQnECI43U1IgAtmJrmhMt0p35zKvjGlMA9uEX1S4"
 )
 
 
@@ -97,10 +98,14 @@ class CreateTenantAdmin:
     """Provision an active tenant and its initial admin account."""
 
     def __init__(
-        self, identities: TenantProvisioningRepository, hasher: PasswordHasher
+        self,
+        identities: TenantProvisioningRepository,
+        hasher: PasswordHasher,
+        policy: PasswordPolicy | None = None,
     ) -> None:
         self._identities = identities
         self._hasher = hasher
+        self._policy = policy if policy is not None else PasswordPolicy()
 
     def execute(
         self,
@@ -112,8 +117,6 @@ class CreateTenantAdmin:
         email: str | None = None,
         display_name: str | None = None,
     ) -> tuple[Tenant, User]:
-        if not password.strip():
-            raise InvalidIdentityInput("password is required")
         tenant = Tenant.create(name=tenant_name, slug=tenant_slug)
         user = User.create(
             tenant_id=tenant.id,
@@ -121,6 +124,12 @@ class CreateTenantAdmin:
             role="admin",
             email=email,
             display_name=display_name,
+        )
+        self._policy.validate(
+            password,
+            username=user.username,
+            tenant_slug=tenant.slug,
+            tenant_name=tenant.name,
         )
         if self._identities.find_tenant_by_slug(tenant.slug) is not None:
             raise InvalidIdentityInput(f"tenant slug already exists: {tenant.slug}")

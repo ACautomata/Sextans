@@ -677,7 +677,8 @@ services:
       OIDC_HTTP_TIMEOUT: ${OIDC_HTTP_TIMEOUT:-5}
       SESSION_COOKIE_SECURE: ${SESSION_COOKIE_SECURE:-false}
       SECURE_PROXY_SSL_HEADER: ${SECURE_PROXY_SSL_HEADER:-}
-      TRUSTED_PROXY_CIDRS: ${TRUSTED_PROXY_CIDRS:-${COMPOSE_SUBNET:-172.28.0.0/24}}
+      # Trust only the bundled nginx static address by default; never the compose subnet.
+      TRUSTED_PROXY_CIDRS: ${TRUSTED_PROXY_CIDRS:-${WEB_EDGE_IP:-172.28.0.2}/32}
       MAX_SESSION_TITLE_LENGTH: ${MAX_SESSION_TITLE_LENGTH:-200}
       MAX_MESSAGE_CONTENT_LENGTH: ${MAX_MESSAGE_CONTENT_LENGTH:-10000}
       # Rate limits per authenticated user as "limit,window_seconds" (defaults: read 120/60s, write 10/60s).
@@ -886,7 +887,11 @@ services:
     ports:
       - "127.0.0.1:${WEB_HOST_PORT:-8080}:80"
     logging: *default-logging
-    networks: [edge]
+    networks:
+      edge:
+        # Static address on the pinned edge subnet so TRUSTED_PROXY_CIDRS can pin
+        # this exact /32 instead of trusting every container on the network.
+        ipv4_address: ${WEB_EDGE_IP:-172.28.0.2}
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/"]
       interval: 5s
@@ -965,13 +970,12 @@ services:
       retries: 12
 
 networks:
-  default:
+  edge:
     ipam:
       config:
         - subnet: ${COMPOSE_SUBNET:-172.28.0.0/24}
   internal:
     internal: true
-  edge:
 
 volumes:
   pgdata:
