@@ -23,6 +23,19 @@
     "code": {
       "$ref": "#/$defs/ErrorCode"
     },
+    "details": {
+      "anyOf": [
+        {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Details"
+    },
     "message": {
       "title": "Message",
       "type": "string"

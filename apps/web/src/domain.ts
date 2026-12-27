@@ -52,6 +52,32 @@ export function fallbackErrorMessage(error: unknown, fallback: string): string {
   return rateLimitedErrorMessage(error) ?? fallback;
 }
 
+export interface ArtifactFieldViolation {
+  path: string;
+  message: string;
+}
+
+export function artifactFieldViolation(error: unknown): ArtifactFieldViolation | null {
+  if (!(error instanceof ApiError)) return null;
+  const violations = error.details?.violations;
+  if (!Array.isArray(violations)) return null;
+  for (const candidate of violations) {
+    if (!candidate || typeof candidate !== "object") continue;
+    const record = candidate as Record<string, unknown>;
+    const path = typeof record.path === "string" ? record.path.trim() : "";
+    const message = typeof record.message === "string" ? record.message.trim() : "";
+    if (path || message) return { path, message };
+  }
+  return null;
+}
+
+export function artifactFieldMessage(error: unknown): string | null {
+  const violation = artifactFieldViolation(error);
+  if (!violation) return null;
+  if (violation.path && violation.message) return `${violation.path}：${violation.message}`;
+  return violation.path || violation.message || null;
+}
+
 export const STAGE_ORDER = ["molecule", "formulation", "material"] as const;
 
 export const STAGE_LABELS: Record<string, string> = {
