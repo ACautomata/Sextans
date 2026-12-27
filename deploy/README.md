@@ -127,7 +127,7 @@ sudo ./deploy/offline/install.sh --package sextans-offline-0.1.0.tar.gz
 - `<install-dir>/.env` 是稳定的配置文件：首次安装时从 `.env.example` 生成；重复安装到同一目录时保留已有配置值，只把 `SEXTANS_VERSION` 更新为当前版本。后续的 `docker compose`、备份/恢复与升级脚本请在安装目录下执行（`cd /opt/sextans/<version>`），并显式设置 `COMPOSE_PROJECT_NAME`。演练或多实例部署必须为每个项目配置独立容器、网络、数据卷、端口和子网。
 - **安装到新的版本目录不会自动继承旧 `.env`**。默认安装路径 `/opt/sextans/<version>` 随版本变化；`install.sh` 在新目录只会从包内 `.env.example` 生成开发默认值的 `.env`，旧版本目录的 `.env`、数据卷与数据都不会自动迁移。推荐在旧安装目录中按「升级与回滚」执行 `upgrade.sh` 原地升级；确需切换到新版本目录时，按以下安全步骤迁移配置：
   1. 先在旧目录完成全量备份并停止旧栈写入；确认新目录使用与旧目录相同的 `COMPOSE_PROJECT_NAME` 才会复用同一组数据卷、网络与端口。旧栈未停止前不要在新目录对同一项目启动服务。
-  2. 创建新目录并复制旧生产配置：`install -d -m 750 /opt/sextans/<new>`，`install -m 600 /opt/sextans/<old>/.env /opt/sextans/<new>/.env`。禁止把包内 `.env.example` 直接当作生产 `.env` 使用，也不要关闭 `DJANGO_DEBUG=false`、`ALLOW_DEV_DEFAULTS=false`；保留真实密钥与已替换的 PostgreSQL / MinIO 凭据。
+  2. 创建新目录并复制旧生产配置：`install -d -m 750 /opt/sextans/<new>`，`install -m 600 /opt/sextans/<old>/.env /opt/sextans/<new>/.env`。禁止把包内 `.env.example` 直接当作生产 `.env` 使用，也不要改成 `DJANGO_DEBUG=true` 或 `ALLOW_DEV_DEFAULTS=true`（保持两者为 `false`）；保留真实密钥与已替换的 PostgreSQL / MinIO 凭据。
   3. 对照新包的 `docker-compose.yml` 与 `.env.example` 检查新增配置键（如 `TRUSTED_PROXY_CIDRS`、`COMPOSE_SUBNET`、`RATE_LIMIT_*`），把需要的键和值补进新 `.env`。
   4. 执行 `install.sh --package <新包> --install-dir /opt/sextans/<new>`：安装脚本保留已有 `.env` 值，只更新 `SEXTANS_VERSION`，随后使用新版本的 compose 启动同一项目。
 
@@ -207,6 +207,20 @@ docker compose -p "$COMPOSE_PROJECT_NAME" exec control-plane python manage.py cr
 - 升级完成后 `SEXTANS_VERSION=<新版本>` 已自动写入 `<install-dir>/.env`，无需手工修改；后续 `docker compose` 命令在安装目录执行并显式设置 `COMPOSE_PROJECT_NAME`。
 
 `rollback.sh --package <上一版离线包>` 先校验包 manifest，加载上一版镜像，并在重启前把该包的 `docker-compose.yml`、`deploy/` 与版本元数据同步回安装目录，同时把 `.env` 中的 `SEXTANS_VERSION` 改回上一版：镜像与部署配置始终属于同一匹配版本，不会把新版本 compose、nginx/initdb/pgBackRest 配置留给旧镜像。脚本按逆序重启应用服务、做健康检查与冒烟验证，不执行 down migration，也不修改数据卷。回滚中途失败时同样给出恢复路径，并把回滚前（较新版本）的定义保存在 `<install-dir>/.sextans-previous-deploy/`。若新版本迁移不兼容、数据需要回退，使用 `deploy/backup/restore.sh --target-time ...` 做 PITR。首版不做蓝绿/灰度。
+
+从尚未包含部署定义同步的旧版本升级时（安装目录中的旧 `upgrade.sh` 不会读取新包 compose），先校验新包并把新包中的升级脚本一次性更新到安装目录，再按上面的方式执行升级；此后升级与回滚自动同步，无需重复：
+
+```bash
+tar -xzf sextans-offline-<version>.tar.gz -C /tmp/sextans-package
+PKG_DIR=/tmp/sextans-package/sextans-offline-<version>
+python3 "${PKG_DIR}/deploy/offline/manifest.py" verify --directory "${PKG_DIR}"
+for script in upgrade.sh rollback.sh; do
+  install -m 755 "${PKG_DIR}/deploy/upgrade/${script}" "<install-dir>/deploy/upgrade/${script}"
+done
+install -m 644 "${PKG_DIR}/deploy/upgrade/deployment_sync.py" \
+  "<install-dir>/deploy/upgrade/deployment_sync.py"
+cd "<install-dir>" && ./deploy/upgrade/upgrade.sh --package /path/to/sextans-offline-<version>.tar.gz
+```
 
 真实 Docker 升级与回滚演练步骤及最近一次记录见 [`deploy/upgrade/upgrade-drill.md`](upgrade/upgrade-drill.md)。
 

@@ -407,6 +407,39 @@ class TestUpgradeDeploymentSync:
         assert previous.is_file()
         assert "TRUSTED_PROXY_CIDRS:" not in previous.read_text(encoding="utf-8")
 
+    def test_upgrade_resets_compose_file_to_synced_install_definitions(
+        self, tmp_path: Path
+    ) -> None:
+        fixture = DeploymentFixture(tmp_path)
+        fixture.make_docker_stub()
+        install = fixture.make_install_dir()
+        fixture.write_production_env(install)
+        stale_compose = tmp_path / "stale-compose.yml"
+        stale_compose.write_text(
+            (install / "docker-compose.yml").read_text(encoding="utf-8"), encoding="utf-8"
+        )
+        package = fixture.build_package()
+        new_compose_digest = fixture.compose_digest(package / "docker-compose.yml")
+
+        result = fixture.run_script(
+            install / "deploy/upgrade/upgrade.sh",
+            "--package",
+            str(package),
+            "--skip-backup",
+            "--timeout",
+            "1",
+            env=fixture.env({"COMPOSE_FILE": str(stale_compose)}),
+        )
+        assert result.returncode == 0, result.stderr
+        calls = [
+            call
+            for call in fixture.docker_calls()
+            if "manage.py migrate" in call["args"] or " up -d " in f" {call['args']} "
+        ]
+        assert calls
+        assert {call["compose_hash"] for call in calls} == {new_compose_digest}
+        assert all(str(install / "docker-compose.yml") in call["args"] for call in calls)
+
     def test_upgrade_dry_run_announces_definition_sync_before_migrations(
         self, tmp_path: Path
     ) -> None:
@@ -498,6 +531,33 @@ class TestRollbackDeploymentSync:
             if " down " in f" {call['args']} " or "down -v" in call["args"]
         ]
         assert "rolled back 0.3.0 -> 0.2.0" in result.stdout
+
+    def test_rollback_verification_failure_leaves_install_untouched(
+        self, tmp_path: Path
+    ) -> None:
+        fixture = DeploymentFixture(tmp_path)
+        fixture.make_docker_stub()
+        install = fixture.make_install_dir(version="0.3.0", old_compose=False)
+        env_before = fixture.write_production_env(install, version="0.3.0")
+        new_compose = (install / "docker-compose.yml").read_text(encoding="utf-8")
+        package = fixture.build_package(version="0.2.0", old_release=True)
+        (package / "images.tar").write_bytes(b"tampered images")
+        (package / "VERSION").write_text("0.2.0\n", encoding="utf-8")
+
+        result = fixture.run_script(
+            install / "deploy/upgrade/rollback.sh",
+            "--package",
+            str(package),
+            "--timeout",
+            "1",
+        )
+        assert result.returncode != 0
+        assert "package verification failed" in result.stderr
+        assert "were not changed" in result.stderr
+        assert (install / "docker-compose.yml").read_text(encoding="utf-8") == new_compose
+        assert (install / ".env").read_text(encoding="utf-8") == env_before
+        assert (install / "deploy/operations/preflight.py").is_file()
+        assert fixture.docker_calls() == []
 
     def test_rollback_failure_reports_recovery_after_definitions_were_synced(
         self, tmp_path: Path
