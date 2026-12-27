@@ -451,3 +451,84 @@ test.describe("3D 分子自由视图", () => {
     expect(externalRequests).toEqual([]);
   });
 });
+test.describe("查询记录展示迁移", () => {
+  test.beforeEach(async ({ request }) => {
+    await request.post("http://127.0.0.1:8010/__reset");
+  });
+
+  test("查询记录展示：自由视图按权威载荷渲染文献依据，保留原生审核与核验，刷新恢复", async ({ page }) => {
+    const pageErrors: string[] = [];
+    page.on("pageerror", (error) => pageErrors.push(error.message));
+    await login(page);
+    await send(page, "查询记录展示");
+    await expect(page.getByText("已根据权威查询记录生成文献依据视图。")).toBeVisible();
+
+    const record = page.locator('[data-query-record="call-query-view"]');
+    await expect(record).toHaveCount(1);
+    await expect(record).toHaveAttribute("data-query-record-display", "generated");
+    const iframe = record.locator('[data-free-view="frame"]');
+    await expect(iframe).toHaveCount(1);
+    const srcDoc = (await iframe.getAttribute("srcdoc")) ?? "";
+    expect(srcDoc).toContain('"ref":"query_record:call-query-view"');
+    expect(srcDoc).toContain('"title":"高镍三元正极电解液成膜添加剂研究进展"');
+    expect(srcDoc).toContain('"identifier":"10.1000/sextans.2023.001"');
+    expect(srcDoc).toContain('"identifier":"CN114123456A"');
+    expect(srcDoc.indexOf("window.__SEXTANS_DATA__=")).toBeLessThan(
+      srcDoc.indexOf('id="evidence"'),
+    );
+    const modelHtml = srcDoc.slice(srcDoc.indexOf('<div id="evidence">'));
+    expect(modelHtml).not.toContain("高镍三元正极电解液成膜添加剂研究进展");
+    expect(modelHtml).not.toContain("CN114123456A");
+    expect(modelHtml).not.toContain("碳酸亚乙烯酯（VC）在正极表面优先氧化");
+
+    const frame = page.frameLocator('[data-query-record="call-query-view"] [data-free-view="frame"]');
+    await expect(frame.getByText(/高镍三元正极电解液成膜添加剂研究进展/)).toBeVisible();
+    await expect(frame.getByText(/10\.1000\/sextans\.2023\.001/)).toBeVisible();
+    await expect(frame.getByText(/CN114123456A/)).toBeVisible();
+    await expect(frame.getByText(/第 3 页/)).toBeVisible();
+    await expect(frame.getByText(/实施例 1/)).toBeVisible();
+
+    // Heuristic evidence/table body is replaced; native audit and validation state stay.
+    await expect(record.locator(".evidence-list")).toHaveCount(0);
+    await expect(page.getByText("自动审核").first()).toBeVisible();
+    await expect(page.getByText("已放行").first()).toBeVisible();
+    await expect(record.getByText("领域服务返回成功，带警告通过")).toBeVisible();
+    await expect(record.getByText(/第 2 条文献缺少页码/)).toBeVisible();
+
+    await page.reload();
+    await expect(page.locator('[data-free-view="frame"]')).toHaveCount(1);
+    await expect(
+      page.frameLocator('[data-free-view="frame"]').getByText(/10\.1000\/sextans\.2023\.001/),
+    ).toBeVisible();
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("查询记录展示降级：回退到启发式结果表并保留原生核验，刷新后不空白", async ({ page }) => {
+    const pageErrors: string[] = [];
+    page.on("pageerror", (error) => pageErrors.push(error.message));
+    await login(page);
+    await send(page, "查询记录展示降级");
+    await expect(page.getByText("查询记录展示已降级为原有表格。")).toBeVisible();
+
+    const record = page.locator('[data-query-record="call-query-degrade"]');
+    await expect(record).toHaveCount(1);
+    await expect(record).toHaveAttribute("data-query-record-display", "heuristic");
+    await expect(page.getByText("本轮展示不适合完整渲染，已降级为原有表格").first()).toBeVisible();
+    await expect(page.locator('[data-generated-interface="openui"]')).toHaveCount(0);
+    await expect(page.locator('[data-free-view="frame"]')).toHaveCount(0);
+
+    await record.getByRole("button", { name: /化合物检索/ }).click();
+    await expect(record.getByRole("heading", { name: "结果" })).toBeVisible();
+    await expect(record.getByRole("cell", { name: "碳酸乙烯酯" })).toBeVisible();
+    await expect(record.getByRole("cell", { name: "C1COC(=O)O1" })).toBeVisible();
+    await expect(record.getByText("领域服务返回成功，领域核验未通过")).toBeVisible();
+    await expect(record.getByText(/结构式与名称不一致/).first()).toBeVisible();
+    await expect(page.getByText("已放行").first()).toBeVisible();
+
+    await page.reload();
+    await expect(page.getByText("本轮展示不适合完整渲染，已降级为原有表格").first()).toBeVisible();
+    await expect(page.locator('[data-free-view="frame"]')).toHaveCount(0);
+    await expect(page.getByRole("alert")).toHaveCount(0);
+    expect(pageErrors).toEqual([]);
+  });
+});

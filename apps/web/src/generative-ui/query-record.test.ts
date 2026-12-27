@@ -1,0 +1,90 @@
+import { describe, expect, it } from "vitest";
+import type { InterfaceDescriptor } from "@sextans/api-client";
+import {
+  bindQueryRecordInterfaces,
+  isGeneratedInterfaceUsable,
+  queryRecordIdsFor,
+} from "./query-record";
+import type { GeneratedInterfaceRecord } from "./types";
+
+function descriptor(program: string): InterfaceDescriptor {
+  return {
+    schema_version: "sextans.interface.v1",
+    kind: "openui_lang",
+    library: "@openuidev/intelligent-ui-library",
+    library_version: "0.0.7",
+    program,
+  };
+}
+
+function freeView(program: string, decision: "allow" | "downgrade" | "deny" = "allow") {
+  return {
+    interfaceId: "call-iface",
+    toolCallId: "call-iface",
+    descriptor: descriptor(program),
+    decision,
+    reason: "界面描述符合受控组件与确定性要求",
+  } as GeneratedInterfaceRecord;
+}
+
+const SINGLE = `root = Col([view])\nview = HtmlView("<p>ok</p>", "query_record:call-q1", 200, "视图")`;
+
+describe("query record interface binding", () => {
+  it("extracts query record ids from free view dataRef parameters", () => {
+    expect(queryRecordIdsFor(descriptor(SINGLE))).toEqual(["call-q1"]);
+    const multi = `root = Col([view])\nview = HtmlView("<p>ok</p>", ["query_record:call-q1", "artifact:a1"])`;
+    expect(queryRecordIdsFor(descriptor(multi))).toEqual(["call-q1"]);
+    const duplicated = `root = Col([a, b])\na = HtmlView("<p>a</p>", "query_record:call-q1")\nb = HtmlView("<p>b</p>", "query_record:call-q1")`;
+    expect(queryRecordIdsFor(descriptor(duplicated))).toEqual(["call-q1"]);
+    const other = `root = Col([view])\nview = HtmlView("<p>ok</p>", "hot_note:s1")`;
+    expect(queryRecordIdsFor(descriptor(other))).toEqual([]);
+    const controlled = `root = Col([Table(["名称"], [["候选 A"]])])`;
+    expect(queryRecordIdsFor(descriptor(controlled))).toEqual([]);
+    // Invalid programs still associate on literal query_record references.
+    const invalid = `root = Col([view])\nview = UnknownView("视图", "query_record:call-q1")`;
+    expect(queryRecordIdsFor(descriptor(invalid))).toEqual(["call-q1"]);
+    expect(
+      queryRecordIdsFor(
+        descriptor(`root = Col([view])\nview = HtmlView("<p>x</p>", "query_record:")`),
+      ),
+    ).toEqual([]);
+  });
+
+  it("binds a single-record free view and keeps multi-record interfaces standalone", () => {
+    const single = freeView(SINGLE);
+    const comparison = freeView(
+      `root = Col([view])\nview = HtmlView("<p>ok</p>", ["query_record:call-q1", "query_record:call-q2"])`,
+    );
+    const artifactOnly = freeView(
+      `root = Col([view])\nview = HtmlView("<p>ok</p>", "artifact:art-1")`,
+    );
+    const binding = bindQueryRecordInterfaces([single, comparison, artifactOnly]);
+    expect(binding.byRecord.get("call-q1")?.interfaceId).toBe(single.interfaceId);
+    expect(binding.standalone.map((record) => record)).toEqual([comparison, artifactOnly]);
+  });
+
+  it("lets a later interface for the same query record replace the earlier one", () => {
+    const first = freeView(SINGLE);
+    const second = freeView(SINGLE);
+    second.interfaceId = "call-iface-2";
+    const binding = bindQueryRecordInterfaces([first, second]);
+    expect(binding.byRecord.get("call-q1")?.interfaceId).toBe("call-iface-2");
+    expect(binding.standalone).toEqual([]);
+  });
+
+  it("only treats allowed and structurally valid interfaces as usable", () => {
+    expect(isGeneratedInterfaceUsable(freeView(SINGLE))).toBe(true);
+    expect(isGeneratedInterfaceUsable(freeView(SINGLE, "downgrade"))).toBe(false);
+    expect(isGeneratedInterfaceUsable(freeView(SINGLE, "deny"))).toBe(false);
+    expect(
+      isGeneratedInterfaceUsable(
+        freeView(`root = Col([view])\nview = UnknownView("视图", "query_record:call-q1")`),
+      ),
+    ).toBe(false);
+    expect(
+      isGeneratedInterfaceUsable(
+        freeView(`root = Col([view])\nview = HtmlView("<div>CCO</div>", "query_record:call-q1")`),
+      ),
+    ).toBe(false);
+  });
+});

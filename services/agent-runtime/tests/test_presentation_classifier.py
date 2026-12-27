@@ -129,6 +129,18 @@ class TestLlmPresentationClassifier:
         assert "呈现" in prompt or "展示" in prompt
         assert "allow" in prompt and "downgrade" in prompt and "deny" in prompt
 
+    def test_prompt_routes_data_critical_display_and_evidence_authority(self) -> None:
+        prompt = LlmPresentationClassifier.SYSTEM_PROMPT
+        assert "dataRef" in prompt
+        assert "query_record:" in prompt
+        assert "自由视图" in prompt
+        assert "受控组件" in prompt
+        assert "转写" in prompt
+        assert "文献依据" in prompt
+        assert "权威载荷" in prompt
+        assert "原文来源" in prompt
+        assert "补写" in prompt
+
     async def test_sends_descriptor_program_to_model_with_system_prompt(self) -> None:
         seen: list[list[Any]] = []
 
