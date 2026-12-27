@@ -8,6 +8,7 @@ class ErrorResponseSerializer(serializers.Serializer):
     code = serializers.ChoiceField(choices=[code.value for code in ErrorCode])
     message = serializers.CharField()
     request_id = serializers.CharField(allow_null=True, required=False)
+    details = serializers.DictField(allow_null=True, required=False)
 
 
 class UserSerializer(serializers.Serializer):

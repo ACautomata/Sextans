@@ -89,6 +89,14 @@ if [ -n "${OVERRIDE_ENV}" ] && [ ! -f "${OVERRIDE_ENV}" ]; then
   echo "environment override file not found: ${OVERRIDE_ENV}" >&2
   exit 1
 fi
+# Read-only preflight before anything is installed or started: validates
+# COMPOSE_SUBNET / WEB_EDGE_IP and reports Docker network, daemon address-pool
+# and host route conflicts with instructions for fixing .env.
+PREFLIGHT_ARGS=(--package "${PKG}" --install-dir "${INSTALL_DIR}")
+if [ -n "${OVERRIDE_ENV}" ]; then
+  PREFLIGHT_ARGS+=(--env-file "${OVERRIDE_ENV}")
+fi
+python3 "${SCRIPT_DIR}/subnet_preflight.py" "${PREFLIGHT_ARGS[@]}"
 printf 'Install directory: %s\n' "${INSTALL_DIR}"
 
 cleanup() {

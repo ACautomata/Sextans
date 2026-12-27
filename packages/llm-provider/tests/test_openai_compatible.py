@@ -534,11 +534,138 @@ class TestOpenaiCompatible:
             arguments='{"query": "成膜添加剂"}',
         )
         assert ToolCallAccumulator().to_tool_call(0) is None
+
+    def test_tool_call_accumulator_allocates_one_unique_fallback_id_per_call(self) -> None:
         anonymous = ToolCallAccumulator(arguments="{}")
         anonymous.merge(ToolCallFragment(index=1, name="list_templates", arguments=""))
-        assert anonymous.to_tool_call(1) == ToolCall(
-            id="call-2", name="list_templates", arguments="{}"
-        )
+        first = anonymous.to_tool_call(1)
+        again = anonymous.to_tool_call(1)
+
+        assert first is not None
+        assert first == again
+        assert first.name == "list_templates"
+        assert first.arguments == "{}"
+        assert first.id
+
+        sibling = ToolCallAccumulator(arguments="{}")
+        sibling.merge(ToolCallFragment(index=1, name="list_templates", arguments=""))
+        other = sibling.to_tool_call(1)
+        assert other is not None
+        assert other.id != first.id
+
+    async def test_openai_chat_provider_complete_generates_unique_missing_tool_call_ids(
+        self, openai_server: ScriptedOpenAIServer
+    ) -> None:
+        openai_server.chat_reply = ""
+        openai_server.chat_tool_calls = [
+            {
+                "type": "function",
+                "function": {"name": "search_compounds", "arguments": '{"query": "a"}'},
+            },
+            {
+                "type": "function",
+                "function": {"name": "search_compounds", "arguments": '{"query": "b"}'},
+            },
+        ]
+        provider = OpenAICompatibleChatProvider()
+        try:
+            first = await provider.complete(
+                [ChatMessage(role="user", content="找成膜添加剂")],
+                self.chat_endpoint(openai_server.base_url),
+                tools=SEARCH_TOOLS,
+            )
+            second = await provider.complete(
+                [ChatMessage(role="user", content="再找一次")],
+                self.chat_endpoint(openai_server.base_url),
+                tools=SEARCH_TOOLS,
+            )
+        finally:
+            await provider.aclose()
+
+        calls = (*first.tool_calls, *second.tool_calls)
+        assert [call.arguments for call in calls] == [
+            '{"query": "a"}',
+            '{"query": "b"}',
+            '{"query": "a"}',
+            '{"query": "b"}',
+        ]
+        ids = [call.id for call in calls]
+        assert all(ids)
+        assert len(set(ids)) == len(ids)
+
+    async def test_openai_chat_provider_stream_stabilizes_missing_tool_call_ids(
+        self, openai_server: ScriptedOpenAIServer
+    ) -> None:
+        openai_server.chat_tool_calls = [
+            {
+                "type": "function",
+                "function": {"name": "search_compounds", "arguments": '{"query": "a"}'},
+            }
+        ]
+        provider = OpenAICompatibleChatProvider()
+        try:
+            first_chunks = [
+                chunk
+                async for chunk in provider.stream(
+                    [ChatMessage(role="user", content="找成膜添加剂")],
+                    self.chat_endpoint(openai_server.base_url),
+                    tools=SEARCH_TOOLS,
+                )
+            ]
+            second_chunks = [
+                chunk
+                async for chunk in provider.stream(
+                    [ChatMessage(role="user", content="再找一次")],
+                    self.chat_endpoint(openai_server.base_url),
+                    tools=SEARCH_TOOLS,
+                )
+            ]
+        finally:
+            await provider.aclose()
+
+        first_calls = [call for chunk in first_chunks for call in chunk.tool_calls]
+        second_calls = [call for chunk in second_chunks for call in chunk.tool_calls]
+        assert len(first_calls) == 1
+        assert len(second_calls) == 1
+        assert first_calls[0].arguments == '{"query": "a"}'
+        assert first_calls[0].id
+        assert second_calls[0].id
+        assert first_calls[0].id != second_calls[0].id
+
+    async def test_openai_chat_provider_stream_generates_distinct_ids_for_parallel_calls(
+        self, openai_server: ScriptedOpenAIServer
+    ) -> None:
+        openai_server.chat_tool_calls = [
+            {
+                "type": "function",
+                "function": {"name": "search_compounds", "arguments": '{"query": "a"}'},
+            },
+            {
+                "type": "function",
+                "function": {"name": "get_compound", "arguments": '{"compound_id": "c1"}'},
+            },
+        ]
+        provider = OpenAICompatibleChatProvider()
+        try:
+            chunks = [
+                chunk
+                async for chunk in provider.stream(
+                    [ChatMessage(role="user", content="找化合物")],
+                    self.chat_endpoint(openai_server.base_url),
+                    tools=SEARCH_TOOLS,
+                )
+            ]
+        finally:
+            await provider.aclose()
+
+        calls = [call for chunk in chunks for call in chunk.tool_calls]
+        assert [call.name for call in calls] == ["search_compounds", "get_compound"]
+        assert [call.arguments for call in calls] == [
+            '{"query": "a"}',
+            '{"compound_id": "c1"}',
+        ]
+        assert all(call.id for call in calls)
+        assert calls[0].id != calls[1].id
 
     @pytest.mark.parametrize("stream", [False, True], ids=["complete", "stream"])
     async def test_openai_chat_provider_sends_configured_max_tokens(

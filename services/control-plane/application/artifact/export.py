@@ -8,6 +8,7 @@ from uuid import UUID
 
 from pydantic import ValidationError
 from sextans.contracts import (
+    ArtifactPayloadViolation,
     BillOfMaterialsItem,
     ExperimentPlanPayload,
     ExperimentPlanSection,
@@ -97,9 +98,7 @@ class ExperimentPlanDocument:
                 cls._normalized_payload(artifact, raw)
             )
         except ValidationError as exc:
-            raise InvalidArtifactInput(
-                f"invalid experiment plan payload: {exc.errors()[0]['msg']}"
-            ) from exc
+            raise cls._validation_error("experiment plan payload", exc, "") from exc
         version = cls._int(raw.get("template_version"))
         return cls(
             title=artifact.title,
@@ -169,20 +168,20 @@ class ExperimentPlanDocument:
     def _steps(cls, value: Any) -> list[dict[str, Any]]:
         steps: list[dict[str, Any]] = []
         records = ArtifactPayloadRules.records_of(value, "steps")
-        for index, item in enumerate(records, start=1):
+        for index, item in enumerate(records):
             order = item.get("order")
             try:
                 step = ExperimentStep.model_validate(
                     {
-                        "order": index if order is None else order,
+                        "order": (index + 1) if order is None else order,
                         "title": item.get("title"),
                         "description": item.get("description"),
                         "duration_min": item.get("duration_min"),
                     }
                 )
             except ValidationError as exc:
-                raise InvalidArtifactInput(
-                    f"invalid experiment step {index}: {exc.errors()[0]['msg']}"
+                raise cls._validation_error(
+                    f"experiment step {index + 1}", exc, f"steps[{index}]"
                 ) from exc
             steps.append(step.model_dump())
         return steps
@@ -190,11 +189,13 @@ class ExperimentPlanDocument:
     @classmethod
     def _materials(cls, value: Any) -> list[dict[str, Any]]:
         materials: list[dict[str, Any]] = []
-        for item in ArtifactPayloadRules.records_of(value, "bill_of_materials"):
+        for index, item in enumerate(
+            ArtifactPayloadRules.records_of(value, "bill_of_materials")
+        ):
             try:
                 material = BillOfMaterialsItem.model_validate(
                     {
-                        "name": cls._text(item.get("name")),
+                        "name": item.get("name"),
                         "role": cls._text(item.get("role")),
                         "ratio": cls._number(item.get("ratio")),
                         "amount": cls._number(item.get("amount")),
@@ -202,10 +203,49 @@ class ExperimentPlanDocument:
                         "note": cls._text(item.get("note")),
                     }
                 )
-            except ValidationError:
-                continue
+            except ValidationError as exc:
+                raise cls._validation_error(
+                    f"bill_of_materials item {index + 1}",
+                    exc,
+                    f"bill_of_materials[{index}]",
+                ) from exc
             materials.append(material.model_dump())
         return materials
+
+    @classmethod
+    def _validation_error(
+        cls, label: str, exc: ValidationError, path_prefix: str
+    ) -> InvalidArtifactInput:
+        first = exc.errors()[0]
+        message = str(first.get("msg") or "invalid value")
+        path = cls._location_path(tuple(first.get("loc") or ()), path_prefix)
+        return InvalidArtifactInput(
+            f"invalid {label}: {message}",
+            (
+                ArtifactPayloadViolation(
+                    artifact_type=EXPERIMENT_PLAN_TYPE,
+                    path=path,
+                    rule=str(first.get("type") or "invalid"),
+                    message=message,
+                ),
+            ),
+        )
+
+    @staticmethod
+    def _location_path(location: tuple[object, ...], path_prefix: str) -> str:
+        segments: list[str] = []
+        for part in location:
+            if isinstance(part, int):
+                if segments:
+                    segments[-1] = f"{segments[-1]}[{part}]"
+                else:
+                    segments.append(f"[{part}]")
+            else:
+                segments.append(str(part))
+        suffix = ".".join(segments)
+        if path_prefix and suffix:
+            return f"{path_prefix}.{suffix}"
+        return path_prefix or suffix or "payload"
 
     @classmethod
     def _texts(cls, value: Any) -> list[str]:
