@@ -29,6 +29,7 @@ from application.identity.model import User
 from application.session.access import SessionAccessGuard
 from application.session.model import (
     Session,
+    SessionNotWritable,
 )
 from application.session.repository import SessionRepository
 
@@ -245,11 +246,20 @@ class RetryHandoffInitialization:
         self._access = SessionAccessGuard(sessions, audit)
 
     def execute(self, user: User, session_id: UUID, request_id: str) -> Session:
+        """Re-enqueue a downstream session's first turn from its confirmed handoff.
+
+        Retry only re-enqueues an existing handoff event; it never creates a handoff
+        document or session, so a downstream research task with an incoming handoff may
+        retry. Historical stage sessions stay read-only, an already initialized (active)
+        session is returned unchanged without a new outbox event, and other states are
+        rejected.
+        """
         session = self._access.load(user, session_id)
         self._access.require_write(user, session)
-        if session.kind == "research_task":
-            raise HandoffNotAllowed("handoffs are not available for a research task")
-        session.require_writable()
+        if session.kind == "legacy_stage":
+            session.require_writable()
+        if session.read_only:
+            raise SessionNotWritable(f"session status is {session.status}")
         if session.status == "active":
             return session
         if session.status not in ("initializing_failed", "initializing"):
