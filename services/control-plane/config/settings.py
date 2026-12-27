@@ -179,9 +179,8 @@ class TrustedProxyConfig:
         return f"TrustedProxyConfig({self.cidrs!r})"
 
     def is_trusted_proxy(self, ip: str) -> bool:
-        try:
-            address = ipaddress.ip_address(ip)
-        except ValueError:
+        address = self._parse_ip(ip)
+        if address is None:
             return False
         return any(
             network.version == address.version and address in network for network in self._networks
@@ -193,27 +192,55 @@ class TrustedProxyConfig:
         forwarded_for: str | None = None,
         real_ip: str | None = None,
     ) -> str | None:
+        """Resolve the client IP, trusting XFF/X-Real-IP only from configured proxies.
+
+        Hops are validated right to left: the immediate peer (``remote_addr``) must be a
+        trusted proxy, and each ``X-Forwarded-For`` entry is only skipped while it is
+        itself a trusted proxy. The first untrusted hop is the client; forged entries
+        further left are never adopted. An unparseable hop stops the walk fail-closed at
+        the last trusted proxy. IPv4-mapped IPv6 addresses are folded to IPv4 before any
+        trust or output decision so rate-limit keys and audit IPs are stable.
+        """
         remote = self.normalize_ip(remote_addr)
         if remote is None or not self.is_trusted_proxy(remote):
             return remote
         hops = [hop.strip() for hop in (forwarded_for or "").split(",") if hop.strip()]
         if hops:
-            nearest = self.normalize_ip(hops[-1])
-            if nearest is not None:
-                return nearest
+            return self._resolve_forwarded_chain(remote, hops)
         resolved_real_ip = self.normalize_ip(real_ip)
         if resolved_real_ip is not None:
             return resolved_real_ip
         return remote
 
+    def _resolve_forwarded_chain(self, remote: str, hops: Sequence[str]) -> str:
+        current = remote
+        for raw_hop in reversed(hops):
+            hop = self.normalize_ip(raw_hop)
+            if hop is None:
+                return current
+            if not self.is_trusted_proxy(hop):
+                return hop
+            current = hop
+        return current
+
+    @classmethod
+    def normalize_ip(cls, raw: str | None) -> str | None:
+        address = cls._parse_ip(raw)
+        return None if address is None else str(address)
+
     @staticmethod
-    def normalize_ip(raw: str | None) -> str | None:
+    def _parse_ip(
+        raw: str | None,
+    ) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
         if not raw:
             return None
         try:
-            return str(ipaddress.ip_address(raw.strip()))
+            address = ipaddress.ip_address(raw.strip())
         except ValueError:
             return None
+        if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+            return address.ipv4_mapped
+        return address
 
 
 # Only these peers may supply X-Forwarded-For / X-Real-IP as the client address.
