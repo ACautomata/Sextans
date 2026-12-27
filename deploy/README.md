@@ -160,7 +160,9 @@ sha256sum -c sextans-offline-0.1.0.tar.gz.sha256
 sudo ./deploy/offline/install.sh --package sextans-offline-0.1.0.tar.gz
 ```
 
-安装脚本依次执行：校验 `SHA256SUMS` 与 `manifest.json` → 解压并持久安装到安装目录 → 初始化 `.env` → `docker load -i images.tar` → `docker compose -p "$COMPOSE_PROJECT_NAME" up -d --no-build` → 等待全部服务健康（`deploy/offline/healthcheck.py`）。`--dry-run` 只打印将执行的命令。
+安装脚本依次执行：解压（如需）→ 只读子网预检 → 校验 `SHA256SUMS` 与 `manifest.json` → 持久安装到安装目录 → 初始化 `.env` → `docker load -i images.tar` → `docker compose -p "$COMPOSE_PROJECT_NAME" up -d --no-build` → 等待全部服务健康（`deploy/offline/healthcheck.py`）。`--dry-run` 只打印将执行的命令（预检仍会运行，但只做只读探测）。
+
+- 启动任何容器前会运行 `deploy/offline/subnet_preflight.py`：按 `<install-dir>/.env`（不存在时用包内 `.env.example`）→ `--env-file` 覆盖文件 → 当前 shell 环境的优先级解析 `COMPOSE_SUBNET` / `WEB_EDGE_IP`，校验合法 IPv4 CIDR、`WEB_EDGE_IP` 在子网内且不是网络/广播地址，并只读探测 Docker 已有网络、Docker daemon 默认 address pool 与宿主机路由表。非法配置或可检测冲突会在加载镜像和启动容器前失败，并提示应修改的 `.env` 路径、冲突对象及可用的示例值（如 `COMPOSE_SUBNET=10.50.0.0/24`、`WEB_EDGE_IP=10.50.0.2`）；同一 `COMPOSE_PROJECT_NAME` 已存在且子网一致的 `edge` 网络视为可复用。Docker daemon 不可达或宿主机路由表无法读取时只输出 `preflight notice` 并继续，不会误报冲突。
 
 - 安装目录默认为 `/opt/sextans/<version>`（例如 `/opt/sextans/0.1.0`），可通过 `--install-dir DIR` 或环境变量 `SEXTANS_INSTALL_DIR` 覆盖；需要对该目录有写权限（默认路径通常以 `sudo` 执行）。
 - 包内的 `docker-compose.yml` 与 `deploy/` 保留在安装目录中，compose 的相对 bind mount（`deploy/compose/initdb`、`deploy/backup/pgbackrest.conf`、`deploy/monitoring/*`）在容器重建与宿主机重启后仍然存在，pgBackRest WAL 归档可继续工作。不要删除安装目录。
