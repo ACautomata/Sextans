@@ -60,6 +60,26 @@ async function openWorkspace(overrides: Partial<ApiClient> = {}) {
 beforeEach(() => window.localStorage.clear());
 
 describe("Workspace event stream recovery", () => {
+  it("starts the stream and restores messages without waiting for slow archive reads", async () => {
+    const getRawArchive = vi.fn().mockReturnValue(new Promise(() => {}));
+    const listMessages = vi.fn().mockResolvedValue([]);
+    const { disconnect, reconnect, getSession, openEventStream } = await openWorkspace({
+      getRawArchive, listMessages,
+    });
+    expect(openEventStream).toHaveBeenCalledTimes(1);
+    getSession.mockRejectedValueOnce(new TypeError("offline"));
+    await act(async () => disconnect());
+    getSession.mockResolvedValueOnce({ ...task, run_state: "idle", active_run_id: null });
+    listMessages.mockResolvedValueOnce([{
+      id: "restored", session_id: task.id, seq: 1, role: "assistant",
+      content: [{ type: "text", text: "断线期间的最终结果" }], status: "completed",
+    }]);
+    await act(async () => reconnect());
+    expect(await screen.findByText("断线期间的最终结果")).toBeVisible();
+    expect(screen.getByLabelText("研发目标")).toBeEnabled();
+    expect(getRawArchive).toHaveBeenCalledTimes(2);
+  });
+
   it.each([new TypeError("offline"), new ApiError(503, "UNAVAILABLE", "restart")])(
     "keeps native reconnection and the current draft during %s",
     async (failure) => {

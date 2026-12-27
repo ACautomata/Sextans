@@ -197,6 +197,24 @@ export function Workspace({
       clearProjections();
       const selected = () => seq === selectionSeqRef.current;
       const revision = () => reviewModeRevisionRef.current[sessionId] ?? 0;
+      // Archive verification can take seconds. Do not delay the stream, user
+      // messages or confirmation state while the context panel is loading.
+      let archiveRevision = 0;
+      const refreshArchive = () => {
+        const request = ++archiveRevision;
+        const current = () => selected() && request === archiveRevision;
+        void api.getRawArchive?.(sessionId).then(({ status, records }) => {
+          if (!current()) return;
+          setRawArchiveStatus(status);
+          setRawArchiveRecords(records);
+          setRawArchiveError(null);
+        }).catch(() => {
+          if (current()) setRawArchiveError("原始档案状态暂不可用");
+        });
+        void api.listRawArchiveAnomalies?.(sessionId).then((items) => {
+          if (current()) setRawArchiveAnomalies(items);
+        }).catch(() => undefined);
+      };
       const applySnapshot = (
         session: Session,
         data: Awaited<ReturnType<typeof loadProjections>>,
@@ -208,10 +226,6 @@ export function Workspace({
         ));
         if (data.teammates) setTeammates(data.teammates);
         if (data.board) setTeamBoard(data.board);
-        if (data.archive) setRawArchiveStatus(data.archive);
-        if (data.anomalies) setRawArchiveAnomalies(data.anomalies);
-        if (data.records) setRawArchiveRecords(data.records);
-        if (data.archive !== undefined) setRawArchiveError(data.archive === null ? "原始档案状态暂不可用" : null);
         if (data.hotNote !== undefined) setHotNoteError(data.hotNote === null ? "热点笔记暂不可用" : null);
         if (data.indexes !== undefined) setMemoryIndexError(data.indexes === null ? "语义索引暂不可用" : null);
         setConfirmationSyncFailed(data.pending === null);
@@ -232,6 +246,7 @@ export function Workspace({
         setHandoffs(handoffList ?? null);
         setHandoffContext(context ?? null);
         applySnapshot(session, projections, reviewRevision);
+        refreshArchive();
         if (!projections.messages) setError(fallbackRequestNotice(projections.historyError, "无法加载历史消息"));
       } catch (err) {
         if (selected()) setError(fallbackRequestNotice(err, "无法加载历史消息"));
@@ -326,6 +341,7 @@ export function Workspace({
           const data = await loadProjections(api, sessionId, connected);
           if (!current()) return null;
           applySnapshot(latest, data, reviewRevision);
+          if (connected) refreshArchive();
           return data.messages !== null && data.pending !== null ? latest : null;
         },
         setConnectionNotice,

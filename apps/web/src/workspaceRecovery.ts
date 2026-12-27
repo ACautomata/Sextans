@@ -102,7 +102,6 @@ export async function loadProjections(api: ApiClient, id: string, includeContext
   let historyError: unknown;
   const [
     messages, pending, artifacts, teammates, board, hotNote, indexes,
-    archive, anomalies, records,
   ] = await Promise.all([
     api.listMessages(id).catch((error: unknown) => {
       historyError = error;
@@ -114,11 +113,8 @@ export async function loadProjections(api: ApiClient, id: string, includeContext
     context?.getTeamBoard?.(id).catch(() => null),
     context?.getHotNote?.(id).catch(() => null),
     context?.listMemoryIndexes?.(id).catch(() => null),
-    context?.getRawArchiveStatus?.(id).catch(() => null),
-    context?.listRawArchiveAnomalies?.(id).catch(() => null),
-    context?.listRawArchiveRecords?.(id).catch(() => null),
   ]);
-  return { messages, historyError, pending, artifacts, teammates, board, hotNote, indexes, archive, anomalies, records };
+  return { messages, historyError, pending, artifacts, teammates, board, hotNote, indexes };
 }
 
 function reconcileMessages(current: Message[], persisted: Message[]): Message[] {

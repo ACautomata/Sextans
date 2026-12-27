@@ -322,9 +322,8 @@ describe("Workspace collaborative stream", () => {
       correlation_id: null, causation_id: null, references: [], created_at: task.created_at,
     }];
     const api = fakeApi({
-      getRawArchiveStatus: vi.fn().mockResolvedValue(status),
+      getRawArchive: vi.fn().mockResolvedValue({ status, records }),
       listRawArchiveAnomalies: vi.fn().mockResolvedValue(anomalies),
-      listRawArchiveRecords: vi.fn().mockResolvedValue(records),
     });
     render(<Workspace api={api} user={member} onLogout={vi.fn()} />);
     const context = await screen.findByRole("complementary", { name: "上下文面板" });

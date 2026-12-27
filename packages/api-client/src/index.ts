@@ -377,11 +377,14 @@ export class ApiClient {
     return data.session;
   }
 
-  async getRawArchiveStatus(sessionId: string): Promise<RawArchiveStatus> {
-    const data = await this.request<{ status: RawArchiveStatus }>(
+  getRawArchive(sessionId: string) {
+    return this.request<{ status: RawArchiveStatus; records: RawArchiveRecord[] }>(
       `/api/sessions/${sessionId}/raw-records`,
     );
-    return data.status;
+  }
+
+  async getRawArchiveStatus(sessionId: string): Promise<RawArchiveStatus> {
+    return (await this.getRawArchive(sessionId)).status;
   }
 
   async listRawArchiveAnomalies(sessionId: string): Promise<RawArchiveAnomaly[]> {
@@ -392,10 +395,7 @@ export class ApiClient {
   }
 
   async listRawArchiveRecords(sessionId: string): Promise<RawArchiveRecord[]> {
-    const data = await this.request<{ records: RawArchiveRecord[] }>(
-      `/api/sessions/${sessionId}/raw-records`,
-    );
-    return data.records;
+    return (await this.getRawArchive(sessionId)).records;
   }
 
   async listPendingConfirmations(sessionId: string): Promise<PendingConfirmation[]> {
