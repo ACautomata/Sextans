@@ -13,7 +13,7 @@ from adapter.db.session.models import Session as SessionRow
 from adapter.db.session.models import ToolCall as ToolCallRow
 from adapter.events.consumer import EventConsumer
 from application.artifact.use_case import RecordArtifact
-from application.session.model import HistoricalSessionReadOnly, Session
+from application.session.model import HistoricalSessionReadOnly, Session, SessionBusy
 from django.test import Client
 from sextans.contracts import SSEEvent, SSEEventType
 from testsupport.rbac_fixtures import tenants, users
@@ -53,15 +53,17 @@ class TestResearchTaskApi:
             assert request.session_kind == "research_task"
             assert request.stage is None
 
-            DjangoSessionRepository().release_run(
-                member.tenant_id, UUID(session["id"]), datetime.now(UTC)
+            released = DjangoSessionRepository().release_run(
+                member.tenant_id, UUID(session["id"]), datetime.now(UTC), run_id=request.run_id
             )
+            assert released is not None
             second = client.post(
                 f"/api/sessions/{session['id']}/messages",
                 data=json.dumps({"content": "新增沸点约束，修订上一步计划"}),
                 content_type="application/json",
             )
             assert second.status_code == 202, second.content
+            assert gateway.return_value.start_run.call_count == 2
 
         row = SessionRow.objects.using("session").get(id=session["id"])
         assert row.kind == "research_task"
@@ -88,7 +90,10 @@ class TestResearchTaskApi:
             created_at=datetime.now(UTC),
             updated_at=datetime.now(UTC),
         )
-        DjangoSessionRepository().add(session)
+        repo = DjangoSessionRepository()
+        repo.add(session)
+        with pytest.raises(SessionBusy):
+            repo.claim_run(member.tenant_id, session.id, datetime.now(UTC), run_id="forbidden")
 
         detail = client.get(f"/api/sessions/{session.id}")
         assert detail.status_code == 200

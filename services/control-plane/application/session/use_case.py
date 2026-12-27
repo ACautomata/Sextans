@@ -44,12 +44,7 @@ from application.session.model import (
     SessionNotFound,
     ToolCall,
 )
-from application.session.repository import (
-    ANY_ACTIVE_RUN,
-    AgentRuntimeGateway,
-    EventStreamReader,
-    SessionRepository,
-)
+from application.session.repository import AgentRuntimeGateway, EventStreamReader, SessionRepository
 
 
 class CreateSession:
@@ -374,34 +369,36 @@ class RecordSessionStatus:
         Events that name a run must match ``active_run_id``. During a claim window the
         claim records the new run id up front, so redelivered events from a superseded
         run are ignored; an idle session with no active run ignores them as well.
-        Only a handoff session still ``initializing`` has no active run yet and adopts
-        the run id of its first status event. Events without a run id still apply.
+        Only a writable session still ``initializing`` may adopt its first run id.
+        Local updates without a run id compare the same observed owner and state.
+        A missing session, stale event or lost race returns None.
         """
         if run_state != "initializing_failed" and run_state not in RUN_STATES:
             raise InvalidSessionInput(f"unknown run state: {run_state}")
         session = self._sessions.get(tenant_id, session_id)
-        if session is not None and session.kind == "legacy_stage":
+        if session is None:
+            return None
+        if session.kind == "legacy_stage":
             session.require_writable()
-        if session is not None and not self._matches_active_run(session, run_id):
-            return session
+        if not self._matches_active_run(session, run_id):
+            return None
         now = datetime.now(UTC)
         if run_state == "initializing_failed":
             return self._sessions.set_status(tenant_id, session_id, "initializing_failed", now)
-        if session is not None and session.status == "initializing":
-            self._sessions.set_status(tenant_id, session_id, "active", now)
-        expected_active_run_id: str | None | object = ANY_ACTIVE_RUN
-        expected_states: tuple[str, ...] | None = None
-        if session is not None and run_id is not None:
-            expected_active_run_id = session.active_run_id
-            expected_states = (session.run_state,)
+        # Waiting and human confirmation end this turn. Only a new claim
+        # can resume work, never a redelivered heartbeat of the paused run.
+        if run_state == "running" and session.run_state in ("interrupted", "waiting"):
+            return None
         return self._sessions.set_run_state(
             tenant_id,
             session_id,
             run_state,
             now,
             run_id,
-            expected_active_run_id=expected_active_run_id,
-            expected_states=expected_states,
+            expected_active_run_id=session.active_run_id,
+            expected_states=(session.run_state,),
+            expected_claimed_at=session.run_claimed_at if session.active_run_id is None else None,
+            activate=session.status == "initializing",
         )
 
     @staticmethod
@@ -639,6 +636,7 @@ class ResumeInterrupt:
                 datetime.now(UTC),
                 from_states=("interrupted",),
                 run_id=allocated_run_id,
+                expected_active_run_id=previous_run_id,
             )
         except SessionBusy as exc:
             existing = self._sessions.find_resume(session.tenant_id, session.id, idempotency_key)
