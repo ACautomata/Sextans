@@ -51,9 +51,67 @@ class TestUpgradeChangelog:
         assert any(word in section for word in ("手动", "人工")), (
             "0.2.0 CHANGELOG must state the manual compose/deploy sync step"
         )
-        assert "不会自动" in section, (
-            "0.2.0 CHANGELOG must not claim upgrade.sh automatically syncs deploy files"
+        assert "不会自动" not in section, (
+            "0.2.0 CHANGELOG must not carry the outdated automatic-sync contradiction"
         )
+        assert "自动同步" not in section, (
+            "automatic deployment sync belongs in Unreleased, not the released 0.2.0 section"
+        )
+
+    def test_unreleased_section_documents_automatic_deploy_sync(self) -> None:
+        section = self.section("Unreleased")
+        for token in (
+            "docker-compose.yml",
+            "deploy/",
+            ".env",
+            "SEXTANS_VERSION",
+            "upgrade.sh",
+            "rollback.sh",
+            "deployment_sync.py",
+            ".sextans-previous-deploy/",
+            "manifest.json",
+            "TRUSTED_PROXY_CIDRS",
+        ):
+            assert token in section, f"Unreleased CHANGELOG must document {token}"
+        assert "自动" in section, "Unreleased must state deployment definitions sync automatically"
+        assert "不会自动" not in section, "Unreleased must not contradict automatic sync"
+        assert "一次性更新" in section, (
+            "Unreleased must document the one-time script update for old installations"
+        )
+        assert "Unreleased" not in self.section("0.3.1").replace("`Unreleased`", "")
+
+    def test_unreleased_section_documents_backup_restore_retention(self) -> None:
+        section = self.section("Unreleased")
+        for token in (
+            "pgBackRest",
+            "postgres",
+            "backup.sh",
+            "restore.sh",
+            "SNAPSHOT_PARENT",
+            "SNAPSHOT_MIN_FREE_MB",
+            "SNAPSHOT_RETENTION_COUNT",
+            "SNAPSHOT_RETENTION_DAYS",
+            "prune_snapshots.py",
+            "restore-drill.md",
+        ):
+            assert token in section, f"Unreleased CHANGELOG must document {token}"
+
+    def test_unreleased_changelog_links_resolve(self) -> None:
+        section = self.section("Unreleased")
+        links = [
+            link
+            for link in MARKDOWN_LINK.findall(section)
+            if not link.startswith(("http://", "https://", "#", "mailto:"))
+        ]
+        assert links, "Unreleased CHANGELOG should link to deploy docs"
+        for link in links:
+            target = ROOT / link.split("#", 1)[0]
+            assert target.is_file(), f"CHANGELOG link target does not exist: {link}"
+
+    def test_current_version_section_is_released_and_has_upgrade_note(self) -> None:
+        section = self.section("0.3.1")
+        assert "Upgrade notes" in section
+        assert "无数据库迁移" in section
 
     def test_released_version_documents_backup_restore_and_manual_steps(self) -> None:
         section = self.section("0.2.0")

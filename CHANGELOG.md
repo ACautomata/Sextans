@@ -8,7 +8,21 @@ Upgrades only make backward-compatible database changes (add column / dual write
 switch reads, drop later), so rolling back to the previous image package does not
 require down migrations.
 
+## [Unreleased]
+
+### Upgrade notes
+
+- 数据库迁移：升级脚本在同步部署定义后，先对 `default` 与 `session` 数据库执行控制面 `python manage.py migrate`，再对各 MCP 服务执行 `alembic upgrade head`。`0013`–`0015` 迁移已在 `0.2.0` 发布包中交付，从更早版本升级会按顺序补跑；无需手工 SQL，也不要跳过迁移直接启动新镜像。
+- 部署配置同步：本版本的 `upgrade.sh` 与 `rollback.sh` 会自动把新包（或回滚包）中的 `docker-compose.yml`、`deploy/`、`VERSION`、`CHANGELOG.md`、`README.md` 与 `.env.example` 同步到安装目录：先按包内 `manifest.json` 校验 SHA256，暂存校验通过后再原子替换，旧部署定义保存在 `<install-dir>/.sextans-previous-deploy/`；回滚时镜像与部署配置一并切回匹配版本。`.env` 不会被包覆盖，生产值保持不变，只自动更新 `SEXTANS_VERSION`；安装目录缺少 `.env` 时拒绝继续。`0.2.0` 之后新增或调整的环境变量（如 `HANDOFF_STREAM`、`LOG_LEVEL`、`CONTEXT_WINDOW_TOKENS`、`LLM_MAX_OUTPUT_TOKENS`、`TOOL_RESULT_CHECKPOINT_MAX_CHARS`、`TOOL_RESULT_SESSION_MAX_CHARS`、`HANDOFF_DRAFT_MAX_TOKENS`、`MCP_*` 调用预算与 `SNAPSHOT_RETENTION_*` 等）须对照同步后的 `.env.example` 手工补入现有 `.env`；`TRUSTED_PROXY_CIDRS` 默认只信任内置 nginx 地址，如前置外部 L7 负载均衡需显式加入其 CIDR。步骤见 [部署与运维手册](deploy/README.md#升级与回滚)。
+- 从尚未包含部署定义同步的旧版本首次升级：安装目录中的旧 `upgrade.sh` 与 `rollback.sh` 不会读取新包内的同步逻辑，须先校验新包并把新包中的 `deploy/upgrade/upgrade.sh`、`deploy/upgrade/rollback.sh` 与 `deploy/upgrade/deployment_sync.py` 一次性更新到安装目录，再执行升级；此后升级与回滚自动同步，无需重复（命令见 [部署与运维手册](deploy/README.md#升级与回滚)）。
+- 备份与恢复：`restore.sh` 在停止任何服务前校验目标时间、pgBackRest 备份与快照磁盘空间（`SNAPSHOT_MIN_FREE_MB`，默认 1024），并把 `pgdata` 与 Redis 快照写入 `SNAPSHOT_PARENT/<时间戳>`（目录 `0700`、归档 `0600`，默认 `./restore-snapshots/<时间戳>`）；归档校验通过后才用于回滚，失败时原样保留 `pgdata` 并保留诊断目录。`backup.sh` 与 WAL 归档以 `postgres` 用户运行 `pgBackRest`，备份写入独立时间戳目录并在 `backups/last-backup.txt` 记录最近一次位置。恢复成功后按保留策略清理旧快照：至少保留最近 `SNAPSHOT_RETENTION_COUNT`（默认 3）个或未超过 `SNAPSHOT_RETENTION_DAYS`（默认 30）天的已完成快照，失败、回滚现场与带 `.keep` 标记的快照不自动清理；可用 `deploy/backup/prune_snapshots.py prune --dry-run` 预演。升级前先按 [备份与恢复](deploy/README.md#备份与恢复) 执行一次全量备份，并在测试环境按 [恢复演练文档](deploy/backup/restore-drill.md) 验证 PITR；演练与恢复须在安装目录执行并使用一致的 `COMPOSE_PROJECT_NAME` 与 `COMPOSE_FILE`。
+- 人工步骤：本版本不会迁移已有 `pgdata` 卷中 `initdb` 创建的角色口令，也不会把旧版本目录的 `.env` 复制到新的版本目录；需要修改凭据或在版本目录之间迁移配置时请按 [部署与运维手册](deploy/README.md) 手动处理并保留生产配置。
+
 ## [0.3.1] - 2026-12-27
+
+### Upgrade notes
+
+- 无数据库迁移、部署定义或环境变量变更；从 `0.3.0` 升级无需额外步骤。后续尚未发布的部署配置同步、备份恢复与环境变量调整记录在 `Unreleased` 段。
 
 ### Fixed
 
@@ -49,7 +63,7 @@ require down migrations.
 ### Upgrade notes
 
 - 数据库迁移：本版本新增三个向后兼容的加性迁移 `0013_session_run_claimed_at`（新增可空 `run_claimed_at` 并为运行中会话回填）、`0014_handoff_idempotency_scope_to_session`（交接幂等唯一约束改为按租户与会话限定）与 `0015_interrupt_resume`（新增 `interrupt_resume` 表）。`deploy/upgrade/upgrade.sh` 会先用 `deploy/offline/versioning.py` 校验目标版本大于当前版本且本 CHANGELOG 存在对应条目，再对 `default` 与 `session` 数据库执行 `python manage.py migrate`；无需手工 SQL，也不要跳过迁移直接启动新镜像。
-- 部署配置同步：本版本的 `docker-compose.yml` 与 `deploy/` 新增或调整了 `TRUSTED_PROXY_CIDRS`、`COMPOSE_SUBNET`、`RUN_TIMEOUT_SECONDS`、`SESSION_RUN_LEASE_SECONDS`、`RATE_LIMIT_READ`/`RATE_LIMIT_WRITE`、OIDC 透传及 PostgreSQL/MinIO 凭据变量。`upgrade.sh` 仍使用安装目录内的旧部署文件，**不会自动**同步新包中的 `docker-compose.yml` 与 `deploy/`；升级前须人工将新包里的 `docker-compose.yml`、`deploy/` 与 `.env.example` 对照同步到安装目录，并保留现有 `.env` 的生产值（尤其是 `TRUSTED_PROXY_CIDRS`：缺失时控制面会把所有客户端识别为 nginx 地址并共享同一个登录限流桶）。步骤见 [部署与运维手册](deploy/README.md#升级与回滚)。
+- 部署配置同步：`0.2.0` 的 `docker-compose.yml` 与 `deploy/` 新增或调整了 `TRUSTED_PROXY_CIDRS`、`COMPOSE_SUBNET`、`RUN_TIMEOUT_SECONDS`、`SESSION_RUN_LEASE_SECONDS`、`RATE_LIMIT_READ`/`RATE_LIMIT_WRITE`、OIDC 透传及 PostgreSQL/MinIO 凭据变量。从 `0.1.0` 升级到 `0.2.0` 时，须人工将 `0.2.0` 包里的 `docker-compose.yml`、`deploy/` 与 `.env.example` 对照同步到安装目录，并保留现有 `.env` 的生产值（尤其是 `TRUSTED_PROXY_CIDRS`：缺失时控制面会把所有客户端识别为 nginx 地址并共享同一个登录限流桶）。后续版本的部署定义同步行为见 `Unreleased` 升级说明与 [部署与运维手册](deploy/README.md#升级与回滚)。
 - 备份与恢复：`backup.sh` 与 WAL 归档改为以 `postgres` 用户运行 `pgBackRest`；备份每次写入独立时间戳目录并在 `backups/last-backup.txt` 记录最近一次位置，不再复用共享 `latest` 目录。`restore.sh` 在停止任何服务前校验目标时间与 pgBackRest 备份，并把 `pgdata` 与 Redis 快照到 `SNAPSHOT_PARENT/<时间戳>`，失败时从快照回退。升级前先按 [备份与恢复](deploy/README.md#备份与恢复) 执行一次全量备份，并在测试环境按 [恢复演练文档](deploy/backup/restore-drill.md) 验证 PITR；演练与恢复须在安装目录执行并使用一致的 `COMPOSE_PROJECT_NAME` 与 `COMPOSE_FILE`。
 - 人工步骤：本版本不会迁移已有 `pgdata` 卷中 `initdb` 创建的角色口令，也不会把旧版本目录的 `.env` 复制到新的版本目录；需要修改凭据或在版本目录之间迁移配置时请按 [部署与运维手册](deploy/README.md) 手动处理并保留生产配置。
 
