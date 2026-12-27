@@ -251,6 +251,7 @@ export class ApiError extends Error {
     public code: string,
     message: string,
     public retryAfter: number | null = null,
+    public details: Record<string, unknown> | null = null,
   ) {
     super(message);
   }
@@ -266,11 +267,16 @@ function parseRetryAfter(value: string | null): number | null {
 
 async function responseError(response: Response): Promise<ApiError> {
   const payload: Partial<ApiErrorResponse> | null = await response.json().catch(() => null);
+  const details =
+    payload?.details && typeof payload.details === "object" && !Array.isArray(payload.details)
+      ? payload.details
+      : null;
   return new ApiError(
     response.status,
     typeof payload?.code === "string" ? payload.code : "INTERNAL",
     typeof payload?.message === "string" ? payload.message : response.statusText,
     parseRetryAfter(response.headers.get("Retry-After")),
+    details,
   );
 }
 

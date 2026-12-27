@@ -234,6 +234,25 @@ docker compose -p "$COMPOSE_PROJECT_NAME" exec control-plane python manage.py cr
 
 `restore.sh` 在停止任何服务前先校验目标时间格式与 pgBackRest 备份（`restore_validation.py`）；随后停止全部应用服务（含 `control-plane-celery-worker`）、PostgreSQL 与 Redis，把 `pgdata` 与 Redis 数据快照到 `SNAPSHOT_PARENT/<时间戳>`（默认 `./restore-snapshots/<时间戳>`），执行 manifest 指定的精确 backup label 执行 `pgbackrest --delta restore`，等待 PostgreSQL 就绪（有超时）后清空 Redis 中的过期 Streams/队列状态并恢复 MinIO，再重启全栈并等待健康检查。若恢复失败、PostgreSQL/Redis 未在超时内就绪、MinIO 恢复或健康检查失败，会从快照恢复 `pgdata` 与 Redis 并重启原栈。`backup.sh` 与 WAL 归档均以 `postgres` 用户运行 `pgbackrest`，避免备份仓库目录属主冲突。
 
+### 预恢复快照权限模型与回滚校验
+
+`restore.sh` 的 `pgdata` 预恢复快照不依赖容器内 uid 对宿主目录的写权限，并保证回滚只在归档验证通过后才删除 `pgdata`：
+
+- 快照由宿主侧重定向写入：容器只以 `postgres` 用户读取 `/var/lib/postgresql/data`，把归档流写到 stdout（`docker compose ... run -T --pull never --rm --no-deps --user postgres --entrypoint tar postgres -czf - -C /var/lib/postgresql/data .`），由宿主调用者写入 `SNAPSHOT_DIR/pgdata.tar.gz.partial`。标准 rootful Docker 下宿主目录为调用者所有的 0755 也可成功，不再出现容器 uid（postgres）无法写入宿主目录的失败。
+- `SNAPSHOT_DIR`（默认 `SNAPSHOT_PARENT/<UTC 时间戳>`，即 `./restore-snapshots/<时间戳>`）以 `0700` 创建，已存在的目录会收紧为 `0700`；归档在 `umask 077` 下创建为 `0600`，只有调用者（`sudo` 时为 root）可读写，权限不扩大到无关用户。
+- 快照先写 `.partial`，再以 `--user postgres --entrypoint tar postgres -tzf -` 完整读取校验，通过后才 `mv` 为 `pgdata.tar.gz`；任一步失败都会删除 `.partial`，不留被误认为有效的半成品，脚本重启已停止的原栈并返回非零。
+- 回滚时先检查 `pgdata.tar.gz` 存在且调用者可读，再执行同样的 `tar -tzf -` 可读性校验；通过后才在容器内删除并解包 `pgdata`。解包以 `postgres` 用户执行，`pgdata` 文件属主保持为 PostgreSQL 预期用户，数据库可正常启动。归档缺失或损坏时，回滚在删除 `pgdata` 之前中止并返回非零，`pgdata` 原样保留，诊断信息写入 `SNAPSHOT_PARENT/restore-diagnostics/<时间戳>`。
+
+在标准 rootful Docker 上，`restore.sh` 推荐以 `sudo` 运行（调用用户需能访问 Docker socket）；具备 `docker` 组权限的普通用户也可直接运行，脚本不依赖调用者 uid：
+
+```bash
+sudo ./deploy/backup/restore.sh --target-time "2026-12-19 08:30:00+00"
+# 或 docker 组普通用户：
+./deploy/backup/restore.sh --target-time "2026-12-19 08:30:00+00"
+```
+
+实际验证的权限模型与命令记录（预恢复快照成功、快照损坏时回滚中止、解包后属主与可启动性）见 [`deploy/backup/restore-drill.md`](backup/restore-drill.md) 的「预恢复快照权限模型与真实演练记录」。
+
 恢复演练步骤与验收标准见 [`deploy/backup/restore-drill.md`](backup/restore-drill.md)。不内置异地备份，客户可将 `BACKUP_DIR` 与 `pgbackrest-repo` 同步到指定存储。
 
 最终合并树在独立项目上的离线构建、安装、真实备份恢复、继续消费与真实 E2E 联合验收可执行 `./deploy/acceptance/run_final_tree_acceptance.sh`（`--dry-run` 仅打印隔离计划；默认拒绝共享 `sextans` 项目与共享卷，不自动删除隔离栈）。步骤与清理方式见 [`deploy/backup/restore-drill.md`](backup/restore-drill.md) 的“最终树隔离验收脚本”。
