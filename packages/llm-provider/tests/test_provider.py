@@ -7,6 +7,7 @@ from sextans.llm.provider import (
     LLMProvider,
     ModelPurpose,
     ProviderConfigError,
+    ProviderKind,
     ProviderSettings,
     ProviderStartupError,
 )
@@ -140,3 +141,113 @@ class TestProvider:
         ]
         assert "missing-review-model" in str(exc_info.value)
         assert "not served" in str(exc_info.value)
+
+    async def test_provider_routes_per_purpose_protocols_to_matching_endpoints(
+        self, openai_server: ScriptedOpenAIServer
+    ) -> None:
+        openai_server.models = ["qwen-main", "claude-review", "gpt-knowledge", "bge-m3"]
+        openai_server.chat_reply = "协议路由成功"
+        settings = ProviderSettings.from_env(
+            {
+                "LLM_PROVIDER": "openai_compatible",
+                "VLLM_BASE_URL": openai_server.base_url,
+                "MODEL_NAME": "qwen-main",
+                "EMBEDDING_BASE_URL": openai_server.base_url,
+                "EMBEDDING_MODEL": "bge-m3",
+                "AUTO_REVIEW_PROVIDER": "anthropic",
+                "AUTO_REVIEW_BASE_URL": openai_server.root_url,
+                "AUTO_REVIEW_MODEL": "claude-review",
+                "AUTO_REVIEW_API_KEY": "anthropic-key",
+                "KNOWLEDGE_SEARCH_PROVIDER": "openai_responses",
+                "KNOWLEDGE_SEARCH_BASE_URL": openai_server.root_url,
+                "KNOWLEDGE_SEARCH_MODEL": "gpt-knowledge",
+                "KNOWLEDGE_SEARCH_API_KEY": "responses-key",
+                "LLM_CONNECTIVITY_TIMEOUT_SECONDS": "2",
+            }
+        )
+        assert settings.endpoint(ModelPurpose.AUTO_REVIEW).provider is ProviderKind.ANTHROPIC
+        assert settings.endpoint(ModelPurpose.KNOWLEDGE_SEARCH).provider is (
+            ProviderKind.OPENAI_RESPONSES
+        )
+        provider = LLMProvider.from_settings(settings)
+        try:
+            await provider.validate_startup()
+            main = await provider.chat_model(ModelPurpose.AGENT_MAIN).complete(
+                [ChatMessage(role="user", content="你好")]
+            )
+            review = await provider.chat_model(ModelPurpose.AUTO_REVIEW).complete(
+                [ChatMessage(role="user", content="审核")]
+            )
+            knowledge = await provider.chat_model(ModelPurpose.KNOWLEDGE_SEARCH).complete(
+                [ChatMessage(role="user", content="检索")]
+            )
+            embedding = await provider.embedding_model().embed(["a"])
+        finally:
+            await provider.aclose()
+
+        assert main.content == "协议路由成功"
+        assert review.content == "协议路由成功"
+        assert knowledge.content == "协议路由成功"
+        assert len(embedding.vectors) == 1
+
+        post_paths = [
+            request.path
+            for request in openai_server.requests
+            if request.method == "POST"
+        ]
+        assert post_paths == [
+            "/v1/embeddings",
+            "/v1/chat/completions",
+            "/v1/messages",
+            "/v1/responses",
+            "/v1/embeddings",
+        ]
+        anthropic_request = next(
+            request for request in openai_server.requests if request.path == "/v1/messages"
+        )
+        assert anthropic_request.headers["x-api-key"] == "anthropic-key"
+        assert anthropic_request.headers["anthropic-version"] == "2023-06-01"
+        responses_request = next(
+            request for request in openai_server.requests if request.path == "/v1/responses"
+        )
+        assert responses_request.headers["authorization"] == "Bearer responses-key"
+        assert responses_request.body["input"] == [{"role": "user", "content": "检索"}]
+
+    async def test_global_anthropic_provider_routes_chat_and_keeps_openai_embedding(
+        self, openai_server: ScriptedOpenAIServer
+    ) -> None:
+        openai_server.models = ["claude-main"]
+        openai_server.chat_reply = "anthropic 回复"
+        settings = ProviderSettings.from_env(
+            {
+                "LLM_PROVIDER": "anthropic",
+                "ANTHROPIC_BASE_URL": openai_server.root_url,
+                "ANTHROPIC_API_KEY": "anthropic-key",
+                "ANTHROPIC_MODEL": "claude-main",
+                "VLLM_BASE_URL": openai_server.base_url,
+                "EMBEDDING_BASE_URL": openai_server.base_url,
+                "EMBEDDING_MODEL": "bge-m3",
+                "LLM_CONNECTIVITY_TIMEOUT_SECONDS": "2",
+            }
+        )
+        provider = LLMProvider.from_settings(settings)
+        try:
+            await provider.validate_startup()
+            reply = await provider.chat_model(ModelPurpose.AUTO_REVIEW).complete(
+                [ChatMessage(role="user", content="审核")]
+            )
+            embedding = await provider.embedding_model().embed(["a"])
+        finally:
+            await provider.aclose()
+
+        assert reply.content == "anthropic 回复"
+        assert len(embedding.vectors) == 1
+        post_paths = [
+            request.path for request in openai_server.requests if request.method == "POST"
+        ]
+        assert post_paths == ["/v1/embeddings", "/v1/messages", "/v1/embeddings"]
+        chat_request = next(
+            request for request in openai_server.requests if request.path == "/v1/messages"
+        )
+        assert chat_request.headers["x-api-key"] == "anthropic-key"
+        assert chat_request.body["model"] == "claude-main"
