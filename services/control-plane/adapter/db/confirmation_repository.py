@@ -4,6 +4,8 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
+from application.audit.model import AuditAction, AuditOutcome
+from application.audit.repository import AuditSink
 from application.events.model import EventInput
 from application.session.confirmation import (
     ConfirmationConflict,
@@ -13,6 +15,7 @@ from application.session.confirmation import (
     PendingConfirmation,
 )
 from django.db import IntegrityError, transaction
+from django.db.models import Exists, F, OuterRef, Q, QuerySet
 from sextans.common import Uuid7
 from sextans.contracts import ActorKind, InterruptAction, InterruptResponse
 
@@ -45,6 +48,8 @@ class DjangoConfirmationRepository:
         interrupt_id: str,
         request: ConfirmationRequest,
         now: datetime,
+        *,
+        audit: AuditSink | None = None,
     ) -> PendingConfirmation:
         with transaction.atomic(using="session"):
             row = (
@@ -76,7 +81,7 @@ class DjangoConfirmationRepository:
                 )
                 if teammate is None:
                     raise ConfirmationConflict("confirmation is no longer pending")
-            else:
+            elif ActorKind.is_main_assistant(row.actor_kind):
                 task = (
                     Session.objects.using("session")
                     .select_for_update()
@@ -87,9 +92,11 @@ class DjangoConfirmationRepository:
                 if (
                     task.kind != "research_task"
                     or task.run_state != "interrupted"
-                    or task.active_run_id not in (None, row.run_id)
+                    or not self._pending(task.id).filter(id=row.id).exists()
                 ):
                     raise ConfirmationConflict("confirmation no longer owns the interrupted run")
+            else:
+                raise ConfirmationConflict("invalid confirmation actor")
             run_id = str(Uuid7.new())
             if teammate is not None:
                 # The decision reserves the actor before its Outbox is delivered.
@@ -174,24 +181,55 @@ class DjangoConfirmationRepository:
                 or receipt.request.resume.idempotency_key != request.decision.idempotency_key
             ):
                 raise ConfirmationConflict("interrupt is not dispatchable")
+            if audit is not None:
+                audit.record(
+                    tenant_id=row.tenant_id,
+                    actor_id=request.user_id,
+                    action=AuditAction.REVIEW_DECIDED,
+                    outcome=(
+                        AuditOutcome.DENIED
+                        if response.action == InterruptAction.REJECT
+                        else AuditOutcome.SUCCESS
+                    ),
+                    resource_type="session",
+                    resource_id=row.session_id,
+                    detail={"interrupt_id": interrupt_id, "action": response.action.value},
+                )
             return self._domain(row)
 
-    def find_pending(self, session_id: UUID, actor_id: str) -> PendingConfirmation | None:
-        row = (
-            ReviewConfirmation.objects.using("session")
-            .filter(session_id=session_id, actor_id=actor_id, status="pending")
-            .order_by("-created_at")
-            .first()
+    @staticmethod
+    def _pending(session_id: UUID) -> QuerySet[ReviewConfirmation]:
+        waiting = Teammate.objects.using("session").filter(
+            task_id=session_id,
+            tenant_id=OuterRef("tenant_id"),
+            actor_id=OuterRef("actor_id"),
+            run_id=OuterRef("run_id"),
+            status="waiting",
         )
+        main = Q(
+            actor_kind=ActorKind.MAIN_ASSISTANT,
+            session__kind="research_task",
+            session__run_state="interrupted",
+        )
+        # A completed interrupted turn releases its active lease. Only its latest
+        # main gate can still be actionable. Teammates own independent leases.
+        gates = ReviewConfirmation.objects.using("session").filter(session_id=session_id)
+        latest = gates.filter(actor_kind=ActorKind.MAIN_ASSISTANT).order_by("-created_at", "-id")
+        current = Q(session__active_run_id=F("run_id")) | Q(
+            session__active_run_id__isnull=True, id=latest.values("id")[:1]
+        )
+        return gates.filter(
+            (main & current) | (Q(actor_kind=ActorKind.TEAMMATE) & Exists(waiting)),
+            status="pending",
+            tenant_id=F("session__tenant_id"),
+        )
+
+    def find_pending(self, session_id: UUID, actor_id: str) -> PendingConfirmation | None:
+        row = self._pending(session_id).filter(actor_id=actor_id).order_by("-created_at").first()
         return self._domain(row) if row else None
 
     def list_pending(self, session_id: UUID) -> list[PendingConfirmation]:
-        return [
-            self._domain(row)
-            for row in ReviewConfirmation.objects.using("session")
-            .filter(session_id=session_id, status="pending")
-            .order_by("created_at")
-        ]
+        return [self._domain(row) for row in self._pending(session_id).order_by("created_at", "id")]
 
     def record_requested(self, event: Any) -> None:
         data = event.data

@@ -13,8 +13,6 @@ from application.events.model import (
     ReceivedEvent,
 )
 from application.events.use_case import RuntimeRequestDispatch
-from application.session.model import InterruptNotPending
-from application.session.repository import SessionRepository
 from django.db import transaction
 from django.db.models import Max
 from sextans.common import Uuid7
@@ -22,7 +20,6 @@ from sextans.contracts import (
     ActorKind,
     EventActor,
     EventEnvelope,
-    InterruptResponse,
     OperationWakeup,
     ReviewMode,
     RuntimeMessage,
@@ -33,8 +30,6 @@ from sextans.contracts import (
 from adapter.db.identity.models import User
 from adapter.db.session.models import (
     InboxReceipt,
-    InterruptResume,
-    ReviewConfirmation,
     Session,
     TaskEvent,
     TaskEventOutbox,
@@ -167,62 +162,6 @@ class DjangoEventRepository:
                 },
             )
         return received
-
-    def accept_interrupt(
-        self,
-        sessions: SessionRepository,
-        *,
-        event: EventInput,
-        tenant_id: UUID,
-        user_id: UUID,
-        interrupt_id: str,
-        idempotency_key: str,
-        now: datetime,
-    ) -> DispatchDecision:
-        """Accept a pre-confirmation-table gate without bypassing a persisted gate."""
-        with transaction.atomic(using="session"):
-            task = (
-                Session.objects.using("session").select_for_update().get(id=event.research_task_id)
-            )
-            fingerprint = InterruptResponse.model_validate(event.payload["response"]).fingerprint()
-            existing = sessions.find_resume(tenant_id, task.id, idempotency_key)
-            if existing is not None:
-                existing.replay(interrupt_id, fingerprint)
-                return DispatchDecision(run_id=existing.run_id)
-            if (
-                task.run_state != "interrupted"
-                or task.tenant_id != tenant_id
-                or task.user_id != user_id
-                or task.active_run_id != event.causal_id
-                or InterruptResume.objects.using("session")
-                .filter(session_id=task.id, interrupt_id=interrupt_id)
-                .exists()
-                or ReviewConfirmation.objects.using("session").filter(
-                    session_id=task.id, actor_kind=ActorKind.MAIN_ASSISTANT, status="pending"
-                ).exists()
-            ):
-                raise InterruptNotPending(interrupt_id)
-            run_id = str(Uuid7.new())
-            self.receive(event)
-            sessions.record_resume(
-                tenant_id=tenant_id,
-                session_id=task.id,
-                interrupt_id=interrupt_id,
-                idempotency_key=idempotency_key,
-                fingerprint=fingerprint,
-                run_id=run_id,
-                now=now,
-            )
-            decision = self.dispatch(task.id, run_id)
-            request = decision.request
-            if (
-                request is None
-                or request.resume is None
-                or request.resume.interrupt_id != interrupt_id
-                or request.resume.idempotency_key != idempotency_key
-            ):
-                raise InterruptNotPending(interrupt_id)
-            return decision
 
     def list_pending_task_events(self, limit: int = 50) -> list[ReceivedEvent]:
         rows = (

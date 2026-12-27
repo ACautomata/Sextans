@@ -523,78 +523,40 @@ class ResumeInterrupt:
         response = InterruptResponse(action=interrupt_action, args=args, edits=edits)
         if session.kind == "research_task" and self._events is not None:
             dispatcher = DispatchTaskEvents(self._events, self._runtime)
-            if self._confirmations is not None:
-                decision_request = ConfirmationRequest(
-                    session_id=session.id,
-                    tenant_id=session.tenant_id,
-                    user_id=user.id,
-                    expected_version=expected_version if expected_version is not None else 1,
-                    decision=ConfirmationDecision(
-                        action=interrupt_action.value,
-                        response=response.model_dump(mode="json"),
-                        idempotency_key=idempotency_key,
-                    ),
-                )
-                try:
-                    confirmation = self._confirmations.decide(
-                        interrupt_id, decision_request, datetime.now(UTC)
-                    )
-                except ConfirmationNotFound:
-                    # A versioned decision must wait for the durable gate, even if
-                    # the browser saw its SSE request ahead of the consumer.
-                    if expected_version is not None:
-                        raise
-                else:
-                    if (
-                        confirmation.session_id != session.id
-                        or confirmation.tenant_id != user.tenant_id
-                        or not confirmation.resume_run_id
-                    ):
-                        raise InterruptNotPending(interrupt_id)
-                    return dispatcher.deliver_accepted(confirmation.resume_run_id)
-
-            event_type = (
-                "interrupt.rejected"
-                if interrupt_action == InterruptAction.REJECT
-                else "interrupt.confirmed"
-            )
-            receipt = self._events.accept_interrupt(
-                self._sessions,
-                event=EventInput(
-                    research_task_id=session.id,
-                    actor_kind="user",
-                    actor_id=str(user.id),
-                    type=event_type,
-                    correlation_id=interrupt_id,
-                    event_id=f"interrupt:{session.id}:{idempotency_key}",
-                    causal_id=session.active_run_id,
-                    payload={
-                        "interrupt_id": interrupt_id,
-                        "idempotency_key": idempotency_key,
-                        "response": response.model_dump(mode="json"),
-                    },
-                ),
+            if self._confirmations is None:
+                raise InterruptNotPending(interrupt_id)
+            decision_request = ConfirmationRequest(
+                session_id=session.id,
                 tenant_id=session.tenant_id,
                 user_id=user.id,
-                interrupt_id=interrupt_id,
-                idempotency_key=idempotency_key,
-                now=datetime.now(UTC),
+                expected_version=expected_version if expected_version is not None else 1,
+                decision=ConfirmationDecision(
+                    action=interrupt_action.value,
+                    response=response.model_dump(mode="json"),
+                    idempotency_key=idempotency_key,
+                ),
             )
-            if self._audit is not None and receipt.request is not None:
-                self._audit.record(
-                    tenant_id=user.tenant_id,
-                    actor_id=user.id,
-                    action=AuditAction.REVIEW_DECIDED,
-                    outcome=(
-                        AuditOutcome.DENIED
-                        if interrupt_action == InterruptAction.REJECT
-                        else AuditOutcome.SUCCESS
-                    ),
-                    resource_type="session",
-                    resource_id=session.id,
-                    detail={"interrupt_id": interrupt_id, "action": interrupt_action.value},
+            try:
+                confirmation = self._confirmations.decide(
+                    interrupt_id, decision_request, datetime.now(UTC), audit=self._audit
                 )
-            return dispatcher.deliver_accepted(receipt.run_id)
+            except ConfirmationNotFound:
+                # Status can reach the browser before the durable gate. Only an
+                # already accepted legacy decision can be replayed in its absence.
+                existing = self._sessions.find_resume(
+                    session.tenant_id, session.id, idempotency_key
+                )
+                if existing is None:
+                    raise
+                run_id = existing.replay(interrupt_id, response.fingerprint())
+                return dispatcher.deliver_accepted(run_id)
+            if (
+                confirmation.session_id != session.id
+                or confirmation.tenant_id != user.tenant_id
+                or not confirmation.resume_run_id
+            ):
+                raise InterruptNotPending(interrupt_id)
+            return dispatcher.deliver_accepted(confirmation.resume_run_id)
         existing = self._sessions.find_resume(session.tenant_id, session.id, idempotency_key)
         if existing is not None:
             return existing.replay(interrupt_id, response.fingerprint())

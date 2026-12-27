@@ -7,6 +7,7 @@ from uuid import UUID
 
 from sextans.contracts import ActorKind, InterruptResponse
 
+from application.audit.repository import AuditSink
 from application.session.model import InterruptNotPending
 
 
@@ -96,6 +97,8 @@ class ConfirmationRepository(Protocol):
         interrupt_id: str,
         request: ConfirmationRequest,
         now: datetime,
+        *,
+        audit: AuditSink | None = None,
     ) -> PendingConfirmation: ...
 
     def find_pending(self, session_id: UUID, actor_id: str) -> PendingConfirmation | None: ...

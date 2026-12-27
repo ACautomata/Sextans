@@ -18,6 +18,7 @@ from django.contrib.auth.hashers import make_password
 from django.core.management import call_command
 from django.test import Client
 from sextans.contracts import SSEEvent, SSEEventType
+from testsupport.confirmation_fixtures import confirmations
 
 
 class SpyConsumer:
@@ -256,11 +257,12 @@ class TestConsumerAudit:
         repo.claim_run(member.tenant_id, session.id, now)
         repo.set_active_run(member.tenant_id, session.id, "run-1", now)
         repo.set_run_state(member.tenant_id, session.id, "interrupted", now)
+        confirmations.main(session.id)
         client = Client()
         self.login_client(client, member)
 
         with patch("adapter.web.views.HttpAgentRuntimeGateway") as gateway:
-            gateway.return_value.resume.return_value = "run-2"
+            gateway.return_value.start_run.side_effect = lambda request: request.run_id
             response = client.post(
                 f"/api/sessions/{session.id}/interrupts/gate-1/resume",
                 data=json.dumps({"action": "edit", "args": {"top_k": 3}}),

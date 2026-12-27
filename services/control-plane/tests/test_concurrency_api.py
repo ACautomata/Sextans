@@ -37,6 +37,7 @@ from sextans.contracts import (
     SSEEvent,
     SSEEventType,
 )
+from testsupport.confirmation_fixtures import confirmations
 from testsupport.rbac_fixtures import tenants, users
 
 TENANT_ID = UUID("0190f000-0000-7000-8000-000000000001")
@@ -748,6 +749,7 @@ class TestConcurrencyApi:
         repo.claim_run(member.tenant_id, session.id, datetime.now(UTC))
         repo.set_active_run(member.tenant_id, session.id, "run-1", datetime.now(UTC))
         repo.set_run_state(member.tenant_id, session.id, "interrupted", datetime.now(UTC))
+        confirmations.main(session.id)
         client = Client()
         users.login(client, member)
 
@@ -824,6 +826,7 @@ class TestConcurrencyApi:
         repo.claim_run(member.tenant_id, session.id, now)
         repo.set_active_run(member.tenant_id, session.id, "run-1", now)
         repo.set_run_state(member.tenant_id, session.id, "interrupted", now)
+        confirmations.main(session.id)
         client = Client()
         users.login(client, member)
         url = f"/api/sessions/{session.id}/interrupts/gate-1/resume"
@@ -862,6 +865,7 @@ class TestConcurrencyApi:
         repo.claim_run(member.tenant_id, session.id, now)
         repo.set_active_run(member.tenant_id, session.id, "run-1", now)
         repo.set_run_state(member.tenant_id, session.id, "interrupted", now)
+        confirmations.main(session.id)
         client = Client()
         users.login(client, member)
         url = f"/api/sessions/{session.id}/interrupts/gate-1/resume"

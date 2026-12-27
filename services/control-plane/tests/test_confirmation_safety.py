@@ -322,6 +322,9 @@ class TestConfirmationSafety:
         gate.refresh_from_db(using="session")
         assert gate.status == "pending"
         assert runtime.requests == []
+        repository = DjangoConfirmationRepository()
+        assert repository.list_pending(gate.session_id) == []
+        assert repository.find_pending(gate.session_id, gate.actor_id) is None
 
     @pytest.mark.django_db(databases=["default", "session"])
     def test_teammate_rejection_does_not_claim_main_wait_or_swallow_next_message(
