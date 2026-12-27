@@ -14,6 +14,7 @@ import type {
   ReviewDecisionData,
   ReviewMode,
   RunState,
+  Session,
   SSEEvent,
   TeamBoard,
   ToolCallCompletedData,
@@ -160,6 +161,12 @@ function compareCursor(left: [number, number], right: [number, number]): number 
   return 0;
 }
 
+export function isNewerCursor(value: string, previous: string | null): boolean {
+  const next = parseCursor(value);
+  const last = parseCursor(previous);
+  return !!next && (!last || compareCursor(next, last) > 0);
+}
+
 function cursorOf(event: SSEEvent): string | null {
   if (event.cursor && parseCursor(event.cursor)) return event.cursor;
   return parseCursor(event.id) ? event.id : null;
@@ -193,8 +200,23 @@ function asRecord(value: unknown): Record<string, unknown> | null {
     : null;
 }
 
+// A board entry has different envelope IDs in the snapshot and the SSE feed.
+function boardEntryKey(entry: ActivityEntry): string | null {
+  if (entry.kind === "teammate") {
+    const message = asRecord(entry.raw.message);
+    if (message?.id) return `message:${message.id}`;
+  } else if (entry.kind === "team") {
+    const task = asRecord(entry.raw.task);
+    if (task?.id && task.version) return `task:${task.id}:v${task.version}`;
+  }
+  return null;
+}
+
 function appendActivity(state: StreamState, entry: ActivityEntry): StreamState {
-  if (state.collaboration.activities.some((item) => item.id === entry.id)) return state;
+  const key = boardEntryKey(entry);
+  if (state.collaboration.activities.some((item) =>
+    item.id === entry.id || (key !== null && boardEntryKey(item) === key),
+  )) return state;
   return {
     ...state,
     collaboration: {
@@ -1093,6 +1115,21 @@ export function recordLocalActivity(
     id,
     createdAt: new Date().toISOString(),
   });
+}
+
+export function syncSessionState(
+  state: StreamState,
+  session: Session,
+  pending: PendingConfirmation[] | null,
+): StreamState {
+  const next = {
+    ...state,
+    runState: session.run_state ?? state.runState,
+    waitingOperationIds: (session.waiting_for ?? []).flatMap((item) =>
+      typeof item.operation_id === "string" ? [item.operation_id] : [],
+    ),
+  };
+  return pending === null ? next : mergePendingConfirmations(next, pending);
 }
 
 export function mergePendingConfirmations(
