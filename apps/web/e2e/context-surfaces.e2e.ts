@@ -1,5 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
+const MOCK_API_PORT = process.env.MOCK_API_PORT ?? "8010";
+
 async function login(page: Page) {
   await page.goto("/");
   await page.getByLabel("账号").fill("lin");
@@ -15,7 +17,7 @@ async function send(page: Page, text: string) {
 
 test.describe("上下文与协作展示迁移", () => {
   test.beforeEach(async ({ request }) => {
-    await request.post("http://127.0.0.1:8010/__reset");
+    await request.post(`http://127.0.0.1:${MOCK_API_PORT}/__reset`);
   });
 
   test("旧会话与无生成界面事件时固定展示保持原样", async ({ page }) => {

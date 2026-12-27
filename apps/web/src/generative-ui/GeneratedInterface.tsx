@@ -71,6 +71,15 @@ export interface GeneratedInterfaceProps {
   onContinueAsking?: (text: string) => void | boolean | Promise<void | boolean>;
   /** Resolves authoritative records for free views (issue #153 plugs this in). */
   resolveFreeViewData?: FreeViewDataResolver;
+  /**
+   * Content rendered instead of the plain-text fallback when the interface is
+   * unavailable (downgraded, denied, invalid or failed). Artifact cards pass the
+   * native fixed card body here so a failed display degrades to the existing
+   * component rather than blank or an extra message.
+   */
+  fallback?: ReactNode;
+  /** Drops the outer card chrome when embedded in a native artifact card body. */
+  embedded?: boolean;
   /** Reports a runtime render failure so a host can fall back to its own display. */
   onRenderError?: () => void;
 }
@@ -86,6 +95,8 @@ export function GeneratedInterface({
   record,
   onContinueAsking,
   resolveFreeViewData = unavailableFreeViewDataResolver,
+  fallback,
+  embedded = false,
   onRenderError,
 }: GeneratedInterfaceProps) {
   const validation = useMemo(() => validateInterface(record.descriptor), [record.descriptor]);
@@ -123,36 +134,47 @@ export function GeneratedInterface({
     }
   }, [onContinueAsking, proposal]);
 
-  if (record.decision === "deny") return null;
+  if (record.decision === "deny") {
+    return fallback !== undefined ? <>{fallback}</> : null;
+  }
   const fallbackText =
     record.decision === "downgrade" ? businessReason(record.reason) : GENERATED_INTERFACE_FALLBACK_TEXT;
-  const fallback = (
-    <div className="generated-interface-fallback" data-generated-interface="fallback">
-      <p>{fallbackText}</p>
-    </div>
-  );
+  const fallbackNode =
+    fallback ?? (
+      <div className="generated-interface-fallback" data-generated-interface="fallback">
+        <p>{fallbackText}</p>
+      </div>
+    );
+  const embeddedClass = embedded ? " generated-interface-embedded" : "";
   if (record.decision !== "allow" || !validation.ok || renderFailed) {
+    if (fallback !== undefined) return <>{fallbackNode}</>;
     return (
       <section
-        className="generated-interface"
+        className={`generated-interface${embeddedClass}`}
         data-generated-interface="fallback"
         data-interface-id={record.interfaceId}
         data-interface-decision={record.decision}
         aria-label="生成界面"
       >
-        {fallback}
+        {fallbackNode}
       </section>
     );
   }
   return (
     <section
-      className="generated-interface"
+      className={`generated-interface${embeddedClass}`}
       data-generated-interface="openui"
       data-interface-id={record.interfaceId}
       data-interface-decision="allow"
       aria-label="生成界面"
     >
-      <GeneratedInterfaceBoundary fallback={fallback} onError={onRenderError}>
+      <GeneratedInterfaceBoundary
+        fallback={fallbackNode}
+        onError={() => {
+          setRenderFailed(true);
+          onRenderError?.();
+        }}
+      >
         <FreeViewContext.Provider value={bridge}>
           <ThemeProvider mode="light">
             <Renderer

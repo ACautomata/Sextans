@@ -1,7 +1,9 @@
 import { useState } from "react";
 import type { Artifact } from "@sextans/api-client";
 import { propertyLabel } from "../domain";
+import type { ArtifactGeneratedDisplay } from "../generative-ui/artifact-binding";
 import { ArtifactCardShell } from "./ArtifactCardShell";
+import { ArtifactDisplayBody } from "./ArtifactDisplayBody";
 import { ArtifactRevision } from "./ArtifactRevision";
 import { ArtifactValidationReport } from "./ArtifactValidationReport";
 import { useArtifactEdit, type ArtifactDecideHandler } from "./useArtifactEdit";
@@ -45,11 +47,13 @@ export function MoleculeCandidatesCard({
   onDecide,
   busy = false,
   readOnly = false,
+  generated = null,
 }: {
   artifact: Artifact;
   onDecide?: ArtifactDecideHandler;
   busy?: boolean;
   readOnly?: boolean;
+  generated?: ArtifactGeneratedDisplay | null;
 }) {
   const candidates = candidatesOf(artifact);
   const { editing, saving, editError, beginEditing, cancelEditing, submitEdit } =
@@ -88,6 +92,62 @@ export function MoleculeCandidatesCard({
     );
   }
 
+  const nativeBody = (editing: boolean) => (
+    <>
+      {artifact.summary && <p className="artifact-summary">{artifact.summary}</p>}
+      {candidates.length === 0 ? (
+        <p className="ctx-empty">暂无候选分子</p>
+      ) : null}
+      <table className="result-table molecule-table">
+        <thead>
+          <tr>
+            <th>排名</th>
+            <th>分子编号</th>
+            <th>名称</th>
+            <th>性质</th>
+            <th>排序理由</th>
+          </tr>
+        </thead>
+        <tbody>
+          {candidates.map((candidate, index) => (
+            <tr key={candidate.molecule_id ?? index}>
+              <td>{candidate.rank ?? index + 1}</td>
+              <td>{candidate.molecule_id ?? "—"}</td>
+              <td>
+                {editing ? (
+                  <input
+                    aria-label="名称"
+                    className="inline-input"
+                    value={drafts[index]?.name ?? ""}
+                    onChange={(event) => updateDraft(index, "name", event.target.value)}
+                  />
+                ) : (
+                  candidate.name ?? "—"
+                )}
+              </td>
+              <td>
+                <PropertyList properties={candidate.properties} />
+              </td>
+              <td>
+                {editing ? (
+                  <input
+                    aria-label="排序理由"
+                    className="inline-input"
+                    value={drafts[index]?.rationale ?? ""}
+                    onChange={(event) => updateDraft(index, "rationale", event.target.value)}
+                  />
+                ) : (
+                  candidate.rationale ?? "—"
+                )}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+
+    </>
+  );
+
   return (
     <ArtifactCardShell
       kind={artifact.artifact_type}
@@ -107,56 +167,7 @@ export function MoleculeCandidatesCard({
       onSaveEdit={saveEdit}
       onCancelEdit={cancelEditing}
     >
-          {artifact.summary && <p className="artifact-summary">{artifact.summary}</p>}
-          {candidates.length === 0 ? (
-            <p className="ctx-empty">暂无候选分子</p>
-          ) : null}
-          <table className="result-table molecule-table">
-            <thead>
-              <tr>
-                <th>排名</th>
-                <th>分子编号</th>
-                <th>名称</th>
-                <th>性质</th>
-                <th>排序理由</th>
-              </tr>
-            </thead>
-            <tbody>
-              {candidates.map((candidate, index) => (
-                <tr key={candidate.molecule_id ?? index}>
-                  <td>{candidate.rank ?? index + 1}</td>
-                  <td>{candidate.molecule_id ?? "—"}</td>
-                  <td>
-                    {editing ? (
-                      <input
-                        aria-label="名称"
-                        className="inline-input"
-                        value={drafts[index]?.name ?? ""}
-                        onChange={(event) => updateDraft(index, "name", event.target.value)}
-                      />
-                    ) : (
-                      candidate.name ?? "—"
-                    )}
-                  </td>
-                  <td>
-                    <PropertyList properties={candidate.properties} />
-                  </td>
-                  <td>
-                    {editing ? (
-                      <input
-                        aria-label="排序理由"
-                        className="inline-input"
-                        value={drafts[index]?.rationale ?? ""}
-                        onChange={(event) => updateDraft(index, "rationale", event.target.value)}
-                      />
-                    ) : (
-                      candidate.rationale ?? "—"
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+      <ArtifactDisplayBody display={generated} editing={editing} renderNative={nativeBody} />
     </ArtifactCardShell>
   );
 }

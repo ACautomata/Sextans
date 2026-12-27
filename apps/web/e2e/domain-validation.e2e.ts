@@ -1,5 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
+const MOCK_API_PORT = process.env.MOCK_API_PORT ?? "8010";
+
 async function login(page: Page) {
   await page.goto("/");
   await page.getByLabel("账号").fill("lin");
@@ -14,7 +16,7 @@ async function send(page: Page, text: string) {
 
 test.describe("确定性核验与原子发布", () => {
   test.beforeEach(async ({ request }) => {
-    await request.post("http://127.0.0.1:8010/__reset");
+    await request.post(`http://127.0.0.1:${MOCK_API_PORT}/__reset`);
   });
 
   test("不合法提案 → 修正 → 独立确认 → 重放同一产物，伪造与篡改不发布", async ({ page }) => {

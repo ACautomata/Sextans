@@ -746,6 +746,8 @@ class TestInterfaceScopeAndWiring:
         assert "generate_interface" in prompt
         assert "界面描述" in prompt
         assert "Table(" in prompt
+        assert "artifact:" in prompt
+        assert "产物" in prompt
         assert "3D 分子视图" in prompt
         assert "include_conformer" in prompt
         assert "hot_note" in prompt

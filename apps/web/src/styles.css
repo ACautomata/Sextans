@@ -230,6 +230,13 @@ textarea {
   background: var(--card);
 }
 
+.generated-interface-embedded {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
 .generated-interface-fallback {
   color: var(--muted);
   font-size: 13px;

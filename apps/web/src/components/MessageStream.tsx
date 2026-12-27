@@ -25,6 +25,7 @@ import {
   SystemNote,
   UserInstructionBlock,
 } from "./message-elements";
+import { ArtifactDisplayBody } from "./ArtifactDisplayBody";
 import { ExperimentPlanCard } from "./ExperimentPlanCard";
 import { FormulationCandidatesCard } from "./FormulationCandidatesCard";
 import { MoleculeCandidatesCard } from "./MoleculeCandidatesCard";
@@ -37,6 +38,10 @@ import { descriptorSurface } from "../generative-ui/surface";
 import { bindQueryRecordInterfaces } from "../generative-ui/query-record";
 import type { GeneratedInterfaceRecord } from "../generative-ui/types";
 import type { FreeViewDataResolver } from "../generative-ui/free-view/data";
+import {
+  bindArtifactInterfaces,
+  type ArtifactGeneratedDisplay,
+} from "../generative-ui/artifact-binding";
 import type { ArtifactDecisionHandler } from "./useArtifactEdit";
 
 export function MessageStream({
@@ -104,9 +109,11 @@ export function MessageStream({
   for (const [recordId, record] of bindings.byRecord) {
     if (reviewIds.has(recordId)) claimedInterfaces.add(record.interfaceId);
   }
-  const standaloneInterfaces = messageInterfaces.filter(
+  const artifactCandidates = messageInterfaces.filter(
     (record) => !claimedInterfaces.has(record.interfaceId),
   );
+  const interfaceBinding = bindArtifactInterfaces(artifactCandidates, artifacts);
+  const standaloneInterfaces = interfaceBinding.standalone;
   const empty =
     messages.length === 0 &&
     streamingText === null &&
@@ -120,6 +127,10 @@ export function MessageStream({
     messageInterfaces.length === 0 &&
     Object.keys(teammateStreaming).length === 0;
   const referencedTitles = referencedArtifacts.map((artifact) => displayTitle(artifact.title));
+  const generatedDisplay = (artifact: Artifact): ArtifactGeneratedDisplay | null => {
+    const record = interfaceBinding.byArtifactId.get(artifact.id);
+    return record ? { record, onContinueAsking, resolveFreeViewData } : null;
+  };
   return (
     <section className="message-stream" aria-label="消息流">
       {empty && <p className="empty">描述你的研发目标，助手将自动推进并产出结果。</p>}
@@ -174,6 +185,7 @@ export function MessageStream({
             readOnly={readOnly}
             busy={decidingId === artifact.id}
             onDecide={(action, payload) => onDecideArtifact?.(artifact, action, payload)}
+            generated={generatedDisplay(artifact)}
           />
         ) : artifact.artifact_type === "formulation_candidates" ? (
           <FormulationCandidatesCard
@@ -182,6 +194,7 @@ export function MessageStream({
             readOnly={readOnly}
             busy={decidingId === artifact.id}
             onDecide={(action, payload) => onDecideArtifact?.(artifact, action, payload)}
+            generated={generatedDisplay(artifact)}
           />
         ) : artifact.artifact_type === "experiment_plan" ? (
           <ExperimentPlanCard
@@ -190,6 +203,7 @@ export function MessageStream({
             readOnly={readOnly}
             busy={decidingId === artifact.id}
             onDecide={(action, payload) => onDecideArtifact?.(artifact, action, payload)}
+            generated={generatedDisplay(artifact)}
             onExport={
               onExportArtifact
                 ? (format) => onExportArtifact(artifact, format)
@@ -208,7 +222,11 @@ export function MessageStream({
             status={artifact.status}
             readOnly={readOnly}
           >
-            <p>{artifact.summary}</p>
+            <ArtifactDisplayBody
+              display={generatedDisplay(artifact)}
+              editing={false}
+              renderNative={() => <p>{artifact.summary}</p>}
+            />
           </ArtifactCard>
         ),
       )}

@@ -128,6 +128,10 @@ class TestLlmPresentationClassifier:
             assert term.lower() not in prompt.lower()
         assert "呈现" in prompt or "展示" in prompt
         assert "allow" in prompt and "downgrade" in prompt and "deny" in prompt
+        assert "自由视图" in prompt
+        assert "dataRef" in prompt
+        assert "artifact:" in prompt
+        assert "产物" in prompt
 
     def test_prompt_routes_data_critical_display_and_evidence_authority(self) -> None:
         prompt = LlmPresentationClassifier.SYSTEM_PROMPT

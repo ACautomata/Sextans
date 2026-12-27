@@ -443,6 +443,19 @@ function applyArtifactCreated(state: StreamState, event: SSEEvent): StreamState 
   const artifactId = typeof data.artifact_id === "string" ? data.artifact_id : "";
   if (!artifactId) return state;
   if (state.artifacts.some((item) => item.id === artifactId)) return state;
+  const validationState =
+    data.validation_state === "verified" ||
+    data.validation_state === "failed" ||
+    data.validation_state === "indeterminate" ||
+    data.validation_state === "unverified"
+      ? data.validation_state
+      : undefined;
+  const validationSource =
+    data.validation && typeof data.validation === "object" && !Array.isArray(data.validation)
+      ? data.validation
+      : data.validation_report && typeof data.validation_report === "object" && !Array.isArray(data.validation_report)
+        ? data.validation_report
+        : null;
   const artifact: Artifact = {
     id: artifactId,
     tenant_id: typeof data.tenant_id === "string" ? data.tenant_id : "",
@@ -462,6 +475,8 @@ function applyArtifactCreated(state: StreamState, event: SSEEvent): StreamState 
       typeof data.supersedes_artifact_id === "string" ? data.supersedes_artifact_id : null,
     status: "pending_review",
     created_at: event.created_at,
+    ...(validationState ? { validation_state: validationState } : {}),
+    ...(validationSource ? { validation_report: validationSource as Record<string, unknown> } : {}),
   };
   return { ...state, artifacts: [...state.artifacts, artifact] };
 }
