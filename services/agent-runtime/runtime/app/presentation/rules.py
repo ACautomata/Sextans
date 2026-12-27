@@ -3,10 +3,17 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 
-from sextans.contracts import InterfaceDescriptor
+from sextans.contracts import InterfaceDescriptor, PresentationDecision
 
 from runtime.app.presentation.library import InterfaceSpec
-from runtime.app.presentation.model import PresentationRule, PresentationViolation
+from runtime.app.presentation.model import (
+    AuthoritativeRecordQuery,
+    DataReferenceExtractor,
+    PresentationContext,
+    PresentationRule,
+    PresentationViolation,
+    TermMatcher,
+)
 
 AT_SYMBOL = re.compile(r"@([A-Za-z_][A-Za-z0-9_]*)")
 COMPONENT_CALL = re.compile(r"(?<![A-Za-z0-9_@.$])([A-Z][A-Za-z0-9_]*)\s*\(")
@@ -112,13 +119,12 @@ class NonDeterministicFunctionRule:
             return None
         names = "|".join(sorted(spec.non_deterministic_functions))
         pattern = re.compile(rf"@?({names})\s*\(")
-        match = pattern.search(ProgramText(descriptor.program).code)
-        if match is None:
+        if pattern.search(ProgramText(descriptor.program).code) is None:
             return None
         return PresentationViolation(
             rule="interface_determinism",
             code="NON_DETERMINISTIC_FUNCTION",
-            message=f"界面程序使用了不确定的随机或时间函数：@{match.group(1)}",
+            message="界面程序使用了不确定的随机或时间功能",
         )
 
 
@@ -139,14 +145,14 @@ class SymbolWhitelistRule:
                 return PresentationViolation(
                     rule="interface_actions",
                     code="ACTION_NOT_ALLOWED",
-                    message=f"界面程序使用了不允许的动作：@{name}",
+                    message="界面程序使用了不允许的操作",
                 )
             if name in spec.functions or name in spec.builtin_functions:
                 continue
             return PresentationViolation(
                 rule="interface_whitelist",
                 code="UNKNOWN_FUNCTION",
-                message=f"界面程序使用了不支持的函数或动作：@{name}",
+                message="界面程序使用了不支持的功能",
             )
         for match in COMPONENT_CALL.finditer(program.code):
             name = match.group(1)
@@ -154,7 +160,7 @@ class SymbolWhitelistRule:
                 return PresentationViolation(
                     rule="interface_whitelist",
                     code="UNKNOWN_COMPONENT",
-                    message=f"界面程序使用了不支持的组件：{name}",
+                    message="界面程序使用了不支持的展示组件",
                 )
         return None
 
@@ -169,18 +175,13 @@ class BannedTermRule:
     ) -> PresentationViolation | None:
         literals = ProgramText(descriptor.program).literals
         for term in spec.banned_terms:
-            pattern = self._pattern(term)
-            if any(pattern.search(literal) for literal in literals):
+            if any(TermMatcher(term).matches(literal) for literal in literals):
                 return PresentationViolation(
                     rule="interface_terminology",
                     code="INTERFACE_BANNED_TERM",
-                    message=f"界面程序包含不允许的术语：{term}",
+                    message="界面程序包含不允许的术语，已拒绝",
                 )
         return None
-
-    def _pattern(self, term: str) -> re.Pattern[str]:
-        body = r"\s+".join(re.escape(part) for part in term.split())
-        return re.compile(rf"(?<![A-Za-z0-9_]){body}(?![A-Za-z0-9_])", re.IGNORECASE)
 
 
 class RootComponentRule:
@@ -195,8 +196,62 @@ class RootComponentRule:
             return PresentationViolation(
                 rule="interface_structure",
                 code="MISSING_ROOT",
-                message=f"界面程序缺少根组件：root = {spec.root}([...])",
+                message="界面程序缺少可展示的根组件",
             )
+        return None
+
+
+class ProgramDowngradeRule:
+    """A long but valid program is downgraded to keep rendering reliable."""
+
+    def check(
+        self,
+        descriptor: InterfaceDescriptor,
+        spec: InterfaceSpec,
+    ) -> PresentationViolation | None:
+        if spec.program_downgrade_chars < len(descriptor.program) <= spec.program_max_chars:
+            return PresentationViolation(
+                rule="interface_size",
+                code="INTERFACE_LONG_PROGRAM",
+                message="界面内容较长，已降级为文字说明",
+                decision=PresentationDecision.DOWNGRADE,
+            )
+        return None
+
+
+class AuthoritativeDataRule:
+    """Every referenced authoritative record must exist in the current research task."""
+
+    def __init__(
+        self,
+        extractor: DataReferenceExtractor,
+        records: AuthoritativeRecordQuery | None = None,
+    ) -> None:
+        self._extractor = extractor
+        self._records = records
+
+    async def check(
+        self, descriptor: InterfaceDescriptor, context: PresentationContext
+    ) -> PresentationViolation | None:
+        for reference in self._extractor.extract(descriptor):
+            if not reference.is_valid:
+                return PresentationViolation(
+                    rule="authoritative_data",
+                    code="INVALID_DATA_REFERENCE",
+                    message="界面引用的数据格式无效",
+                )
+            if self._records is None:
+                return PresentationViolation(
+                    rule="authoritative_data",
+                    code="AUTHORITATIVE_DATA_UNAVAILABLE",
+                    message="暂无法核实界面引用的数据是否属于当前研发任务",
+                )
+            if not await self._records.exists(reference, context):
+                return PresentationViolation(
+                    rule="authoritative_data",
+                    code="AUTHORITATIVE_DATA_NOT_FOUND",
+                    message="界面引用的数据不存在于当前研发任务",
+                )
         return None
 
 
@@ -217,6 +272,7 @@ class DeterministicPresentationRules:
                 SymbolWhitelistRule(),
                 BannedTermRule(),
                 RootComponentRule(),
+                ProgramDowngradeRule(),
             )
         )
 

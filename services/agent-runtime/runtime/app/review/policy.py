@@ -39,7 +39,13 @@ class ReviewPolicy:
     def evaluate_rules(self, request: ReviewRequest, context: ReviewContext):
         return self._rules.evaluate(request, context)
 
-    async def review(self, request: ReviewRequest, context: ReviewContext) -> ReviewOutcome:
+    async def review(
+        self,
+        request: ReviewRequest,
+        context: ReviewContext,
+        *,
+        use_classifier: bool = True,
+    ) -> ReviewOutcome:
         evaluation = self._rules.evaluate(request, context)
         if not evaluation.allowed:
             primary = evaluation.primary
@@ -67,7 +73,7 @@ class ReviewPolicy:
                 code="MANUAL_MODE",
                 source="manual_mode",
             )
-        if self._classifier is None:
+        if not use_classifier or self._classifier is None:
             return ReviewOutcome(
                 decision=ReviewDecision.ALLOW,
                 reason="符合当前已启用能力与参数要求",

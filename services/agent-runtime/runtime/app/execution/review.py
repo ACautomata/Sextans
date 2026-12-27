@@ -31,10 +31,20 @@ class ReviewJournal:
         self._trajectory = trajectory
         self._emitter = emitter
 
-    async def record_decision(self, state: dict[str, Any], event: ReviewDecisionData) -> None:
+    async def record_decision(
+        self,
+        state: dict[str, Any],
+        event: ReviewDecisionData,
+        *,
+        code: str | None = None,
+        presentation: dict[str, Any] | None = None,
+    ) -> None:
         payload = event.model_dump(mode="json")
+        audit = {**payload, "code": code}
+        if presentation is not None:
+            audit["presentation"] = presentation
         await self._trajectory.append(
-            state, "review.decided", payload, correlation_id=event.tool_call_id
+            state, "review.decided", audit, correlation_id=event.tool_call_id
         )
         await self._emitter.emit(state, SSEEventType.REVIEW_DECIDED, payload)
 
@@ -129,6 +139,7 @@ class ReviewCoordinator:
             reviewed_calls += 1
             mcp_server = self._catalog.mcp_server_for(request.tool_name)
             presentation: dict[str, Any] | None = None
+            presentation_audit: dict[str, Any] | None = None
             if request.tool_name == INTERFACE_TOOL_NAME:
                 _descriptor, presentation_outcome = await self._presentation.review(
                     request.args,
@@ -140,6 +151,8 @@ class ReviewCoordinator:
                         actor_id=str(state.get("actor_id", "main")),
                     ),
                 )
+                presentation = presentation_outcome.as_dict()
+                presentation_audit = presentation_outcome.audit_dict()
                 if presentation_outcome.denied:
                     decisions.append(
                         {
@@ -153,7 +166,8 @@ class ReviewCoordinator:
                             "rule": presentation_outcome.rule,
                             "code": presentation_outcome.code,
                             "review_mode": context.review_mode,
-                            "presentation": presentation_outcome.as_dict(),
+                            "presentation": presentation,
+                            "presentation_audit": presentation_audit,
                         }
                     )
                     await self._journal.record_decision(
@@ -169,10 +183,15 @@ class ReviewCoordinator:
                             rule=presentation_outcome.rule,
                             review_mode=ReviewMode(context.review_mode),
                         ),
+                        code=presentation_outcome.code,
+                        presentation=presentation_audit,
                     )
                     continue
-                presentation = presentation_outcome.as_dict()
-            outcome = await self._policy.review(request, context)
+            outcome = await self._policy.review(
+                request,
+                context,
+                use_classifier=request.tool_name != INTERFACE_TOOL_NAME,
+            )
             decision_payload: dict[str, Any] = {
                 "tool_call_id": request.tool_call_id,
                 "tool_name": request.tool_name,
@@ -187,6 +206,8 @@ class ReviewCoordinator:
             }
             if presentation is not None:
                 decision_payload["presentation"] = presentation
+            if presentation_audit is not None:
+                decision_payload["presentation_audit"] = presentation_audit
             decisions.append(decision_payload)
             event = ReviewDecisionData(
                 tenant_id=str(state.get("tenant_id", "")),
@@ -199,7 +220,12 @@ class ReviewCoordinator:
                 rule=outcome.rule,
                 review_mode=ReviewMode(context.review_mode),
             )
-            await self._journal.record_decision(state, event)
+            await self._journal.record_decision(
+                state,
+                event,
+                code=outcome.code,
+                presentation=presentation_audit,
+            )
         updates: dict[str, Any] = {
             "pending_review": {"decisions": decisions},
             "tool_call_times": [
@@ -247,7 +273,7 @@ class ReviewCoordinator:
         for decision in decisions:
             if decision["decision"] != ReviewDecision.ESCALATE.value:
                 continue
-            self._apply_gate_response(decision, action, args_override, edits or {}, context)
+            await self._apply_gate_response(decision, action, args_override, edits or {}, context)
         resolved = [
             ReviewDecisionData(
                 tenant_id=str(state.get("tenant_id", "")),
@@ -272,7 +298,7 @@ class ReviewCoordinator:
         )
         return {"pending_review": {"decisions": decisions}, "pending_gate": None}
 
-    def _apply_gate_response(
+    async def _apply_gate_response(
         self,
         decision: dict[str, Any],
         action: str | None,
@@ -285,7 +311,7 @@ class ReviewCoordinator:
             decision["reason"] = "用户已确认"
             decision["rule"] = "human_confirm"
             decision["code"] = None
-            self._apply_presentation_check(decision, recheck_args=False)
+            await self._apply_presentation_check(decision, context, recheck_args=False)
             return
         if action == InterruptAction.REJECT.value:
             decision["decision"] = ReviewDecision.DENY.value
@@ -326,27 +352,38 @@ class ReviewCoordinator:
                 decision["reason"] = "用户已编辑参数并确认"
                 decision["rule"] = "human_edit"
                 decision["code"] = None
-                self._apply_presentation_check(decision, recheck_args=True)
+                await self._apply_presentation_check(decision, context, recheck_args=True)
             return
         decision["decision"] = ReviewDecision.DENY.value
         decision["reason"] = "无法识别的确认响应"
         decision["rule"] = "human_gate"
         decision["code"] = "INVALID_RESPONSE"
 
-    def _apply_presentation_check(
-        self, decision: dict[str, Any], *, recheck_args: bool
+    async def _apply_presentation_check(
+        self, decision: dict[str, Any], context: ReviewContext, *, recheck_args: bool
     ) -> bool:
         """Re-runs deterministic presentation rules after a human gate confirms or edits."""
         if decision["tool_name"] != INTERFACE_TOOL_NAME:
             return True
-        _descriptor, denial = self._presentation.evaluate(decision["args"])
+        _descriptor, denial = await self._presentation.recheck(
+            decision["args"],
+            PresentationContext(
+                tenant_id=context.tenant_id,
+                user_id=context.user_id,
+                session_id=context.session_id,
+                actor_kind=context.actor_kind,
+            ),
+        )
         if denial is not None:
             decision["decision"] = ReviewDecision.DENY.value
             decision["reason"] = denial.reason
             decision["rule"] = denial.rule
             decision["code"] = denial.code
             decision["presentation"] = denial.as_dict()
+            decision["presentation_audit"] = denial.audit_dict()
             return False
         if recheck_args or decision.get("presentation") is None:
-            decision["presentation"] = self._presentation.deterministic_allow().as_dict()
+            allowed = self._presentation.deterministic_allow()
+            decision["presentation"] = allowed.as_dict()
+            decision["presentation_audit"] = allowed.audit_dict()
         return True
