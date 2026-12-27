@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -17,6 +18,7 @@ from runtime.app.context import (
     ContextBudgetConfigError,
     ToolResultRetention,
 )
+from runtime.app.mcp.client import MAX_MCP_RETRIES, McpCallBudgetConfigError
 
 
 @dataclass(frozen=True)
@@ -53,6 +55,7 @@ class Settings:
     mcp_timeout_seconds: float = 10.0
     mcp_max_retries: int = 2
     mcp_retry_backoff_seconds: float = 0.2
+    mcp_call_budget_seconds: float = 40.0
     handoff_consumer_enabled: bool = True
     handoff_consumer_group: str = "agent-runtime"
     handoff_claim_idle_ms: int = 60000
@@ -65,6 +68,7 @@ class Settings:
     tool_output_max_chars: int = 12000
     tool_result_checkpoint_max_chars: int = DEFAULT_CHECKPOINT_TOOL_RESULT_MAX_CHARS
     tool_result_session_max_chars: int = DEFAULT_CHECKPOINT_SESSION_TOOL_RESULT_MAX_CHARS
+    handoff_draft_max_tokens: int | None = None
     minio_endpoint: str = "localhost:9000"
     minio_access_key: str = "minioadmin"
     minio_secret_key: str = "minioadmin"
@@ -88,10 +92,77 @@ class Settings:
             max_result_chars=self.tool_result_checkpoint_max_chars,
             max_session_chars=self.tool_result_session_max_chars,
         )
+        draft_budget = (
+            self.context_window_tokens - self.llm.max_output_tokens
+            if self.handoff_draft_max_tokens is None
+            else self.handoff_draft_max_tokens
+        )
+        ContextBudget.check_limits(
+            window_tokens=self.context_window_tokens,
+            max_tokens=draft_budget,
+            output_reserve_tokens=self.llm.max_output_tokens,
+            input_name="HANDOFF_DRAFT_MAX_TOKENS",
+        )
+        object.__setattr__(self, "handoff_draft_max_tokens", draft_budget)
+
+        self._validate_mcp_call_budget()
+
+    def _validate_mcp_call_budget(self) -> None:
+        timeouts = {
+            "MCP_TIMEOUT_SECONDS": self.mcp_timeout_seconds,
+            "MCP_PROPERTIES_TIMEOUT_SECONDS": self.mcp_properties_timeout_seconds,
+            "MCP_KNOWLEDGE_TIMEOUT_SECONDS": self.mcp_knowledge_timeout_seconds,
+        }
+        for name, value in timeouts.items():
+            if not math.isfinite(value) or value <= 0:
+                raise McpCallBudgetConfigError(
+                    f"{name} must be a positive finite number, got {value!r}"
+                )
+        if (
+            not math.isfinite(self.mcp_call_budget_seconds)
+            or self.mcp_call_budget_seconds <= 0
+        ):
+            raise McpCallBudgetConfigError(
+                "MCP_CALL_BUDGET_SECONDS must be a positive finite number, got "
+                f"{self.mcp_call_budget_seconds!r}"
+            )
+        largest_timeout = max(timeouts.values())
+        if self.mcp_call_budget_seconds < largest_timeout:
+            raise McpCallBudgetConfigError(
+                "MCP_CALL_BUDGET_SECONDS must be >= every per-server MCP timeout "
+                f"({self.mcp_call_budget_seconds} < {largest_timeout})"
+            )
+        if (
+            not math.isfinite(self.run_timeout_seconds)
+            or self.run_timeout_seconds <= 0
+            or self.mcp_call_budget_seconds >= self.run_timeout_seconds
+        ):
+            raise McpCallBudgetConfigError(
+                "MCP_CALL_BUDGET_SECONDS must be less than RUN_TIMEOUT_SECONDS "
+                f"({self.mcp_call_budget_seconds} >= {self.run_timeout_seconds})"
+            )
+        if not 0 <= self.mcp_max_retries <= MAX_MCP_RETRIES:
+            raise McpCallBudgetConfigError(
+                f"MCP_MAX_RETRIES must be between 0 and {MAX_MCP_RETRIES}, "
+                f"got {self.mcp_max_retries!r}"
+            )
+        if (
+            not math.isfinite(self.mcp_retry_backoff_seconds)
+            or self.mcp_retry_backoff_seconds < 0
+        ):
+            raise McpCallBudgetConfigError(
+                "MCP_RETRY_BACKOFF_SECONDS must be a non-negative finite number, got "
+                f"{self.mcp_retry_backoff_seconds!r}"
+            )
 
     @property
     def llm_max_output_tokens(self) -> int:
         return self.llm.max_output_tokens
+
+    @property
+    def resolved_handoff_draft_max_tokens(self) -> int:
+        assert self.handoff_draft_max_tokens is not None
+        return self.handoff_draft_max_tokens
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None) -> Settings:
@@ -123,6 +194,12 @@ class Settings:
             context_max_tokens = derived_budget
         else:
             context_max_tokens = cls._int_env(env, "CONTEXT_MAX_TOKENS", 0)
+        raw_handoff_draft = env.get("HANDOFF_DRAFT_MAX_TOKENS")
+        handoff_draft_max_tokens = (
+            None
+            if raw_handoff_draft is None or raw_handoff_draft.strip() == ""
+            else cls._int_env(env, "HANDOFF_DRAFT_MAX_TOKENS", 0)
+        )
         return cls(
             database_url=env.get(
                 "DATABASE_URL",
@@ -160,6 +237,7 @@ class Settings:
             mcp_timeout_seconds=float(env.get("MCP_TIMEOUT_SECONDS", "10")),
             mcp_max_retries=int(env.get("MCP_MAX_RETRIES", "2")),
             mcp_retry_backoff_seconds=float(env.get("MCP_RETRY_BACKOFF_SECONDS", "0.2")),
+            mcp_call_budget_seconds=float(env.get("MCP_CALL_BUDGET_SECONDS", "40")),
             handoff_consumer_enabled=env.get("HANDOFF_CONSUMER_ENABLED", "true").lower() == "true",
             handoff_consumer_group=env.get("HANDOFF_CONSUMER_GROUP", "agent-runtime"),
             handoff_claim_idle_ms=int(env.get("HANDOFF_CLAIM_IDLE_MS", "60000")),
@@ -182,6 +260,7 @@ class Settings:
                 "TOOL_RESULT_SESSION_MAX_CHARS",
                 DEFAULT_CHECKPOINT_SESSION_TOOL_RESULT_MAX_CHARS,
             ),
+            handoff_draft_max_tokens=handoff_draft_max_tokens,
             minio_endpoint=env.get("MINIO_ENDPOINT", "localhost:9000"),
             minio_access_key=env.get("MINIO_ACCESS_KEY", "minioadmin"),
             minio_secret_key=env.get("MINIO_SECRET_KEY", "minioadmin"),

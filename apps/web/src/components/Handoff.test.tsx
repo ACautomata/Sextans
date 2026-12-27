@@ -118,6 +118,72 @@ describe("HandoffPreviewDialog", () => {
     expect(edits.payload.evidence_refs).toEqual(["P-1"]);
   });
 
+  it("states when the whole conversation was included without information loss", () => {
+    render(
+      <HandoffPreviewDialog
+        draft={{
+          ...draft,
+          context_report: {
+            total_messages: 5,
+            included_messages: 5,
+            summarized_messages: 0,
+            dropped_messages: 0,
+            truncated_messages: 0,
+            max_tokens: 24000,
+          },
+        }}
+        onConfirm={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+    const dialog = screen.getByRole("dialog", { name: "交接文档预览" });
+    expect(
+      within(dialog).getByText("已完整纳入当前会话的全部 5 条消息。"),
+    ).toBeInTheDocument();
+    expect(within(dialog).queryByText(/未提供上下文来源信息/)).not.toBeInTheDocument();
+  });
+
+  it("tells the user when older messages were condensed, dropped or truncated", () => {
+    render(
+      <HandoffPreviewDialog
+        draft={{
+          ...draft,
+          context_report: {
+            total_messages: 42,
+            included_messages: 20,
+            summarized_messages: 18,
+            dropped_messages: 4,
+            truncated_messages: 2,
+            max_tokens: 24000,
+          },
+        }}
+        onConfirm={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+    const dialog = screen.getByRole("dialog", { name: "交接文档预览" });
+    expect(within(dialog).getByText("上下文范围")).toBeInTheDocument();
+    const note = within(dialog).getByText(/草稿可能未包含全部会话细节/);
+    expect(note.textContent).toContain("当前会话共 42 条消息");
+    expect(note.textContent).toContain("已纳入 20 条原文");
+    expect(note.textContent).toContain("18 条较早消息仅以压缩摘录纳入");
+    expect(note.textContent).toContain("4 条消息因长度限制未纳入");
+    expect(note.textContent).toContain("2 条消息内容被截断");
+    expect(note.textContent).not.toContain("完整纳入");
+    expect(within(dialog).queryByText(/已完整纳入/)).not.toBeInTheDocument();
+  });
+
+  it("does not claim full coverage when the draft has no context report", () => {
+    render(
+      <HandoffPreviewDialog draft={draft} onConfirm={vi.fn()} onCancel={vi.fn()} />,
+    );
+    const dialog = screen.getByRole("dialog", { name: "交接文档预览" });
+    expect(
+      within(dialog).getByText(/未提供上下文来源信息，草稿可能未覆盖全部会话内容/),
+    ).toBeInTheDocument();
+    expect(within(dialog).queryByText(/已完整纳入/)).not.toBeInTheDocument();
+  });
+
   it("checks and unchecks formulation components for the material handoff", () => {
     const onConfirm = vi.fn();
     const formulationDraft: HandoffDocument = {

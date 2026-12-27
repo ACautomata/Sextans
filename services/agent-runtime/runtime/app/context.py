@@ -191,14 +191,19 @@ class ContextBudget:
 
     @classmethod
     def check_limits(
-        cls, *, window_tokens: int, max_tokens: int, output_reserve_tokens: int
+        cls,
+        *,
+        window_tokens: int,
+        max_tokens: int,
+        output_reserve_tokens: int,
+        input_name: str = "CONTEXT_MAX_TOKENS",
     ) -> None:
         window = cls._positive("CONTEXT_WINDOW_TOKENS", window_tokens)
-        input_budget = cls._positive("CONTEXT_MAX_TOKENS", max_tokens)
+        input_budget = cls._positive(input_name, max_tokens)
         reserve = cls._positive("LLM_MAX_OUTPUT_TOKENS", output_reserve_tokens)
         if input_budget + reserve > window:
             raise ContextBudgetConfigError(
-                "CONTEXT_MAX_TOKENS + LLM_MAX_OUTPUT_TOKENS "
+                f"{input_name} + LLM_MAX_OUTPUT_TOKENS "
                 f"({input_budget} + {reserve} = {input_budget + reserve}) must not "
                 f"exceed CONTEXT_WINDOW_TOKENS ({window})"
             )

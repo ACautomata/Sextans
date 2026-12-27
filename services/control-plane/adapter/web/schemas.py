@@ -137,6 +137,7 @@ class HandoffSerializer(serializers.Serializer):
     artifact_refs = serializers.ListField(child=serializers.CharField())
     suggested_skills = serializers.ListField(child=serializers.CharField())
     redaction_notes = serializers.ListField(child=serializers.CharField())
+    context_report = serializers.DictField()
     status = serializers.ChoiceField(choices=["draft", "confirmed", "failed"])
     created_by = serializers.CharField(allow_null=True)
     created_at = serializers.DateTimeField()

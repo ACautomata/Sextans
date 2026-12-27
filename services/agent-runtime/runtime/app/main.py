@@ -261,6 +261,7 @@ class RuntimeApplication:
                         timeout_seconds=self._settings.mcp_timeout_seconds,
                         max_retries=self._settings.mcp_max_retries,
                         retry_backoff_seconds=self._settings.mcp_retry_backoff_seconds,
+                        call_budget_seconds=self._settings.mcp_call_budget_seconds,
                     ),
                     self._settings.internal_jwt_secret,
                 )
@@ -275,6 +276,7 @@ class RuntimeApplication:
                         timeout_seconds=self._settings.mcp_properties_timeout_seconds,
                         max_retries=self._settings.mcp_max_retries,
                         retry_backoff_seconds=self._settings.mcp_retry_backoff_seconds,
+                        call_budget_seconds=self._settings.mcp_call_budget_seconds,
                     ),
                     self._settings.internal_jwt_secret,
                 )
@@ -289,6 +291,7 @@ class RuntimeApplication:
                         timeout_seconds=self._settings.mcp_knowledge_timeout_seconds,
                         max_retries=self._settings.mcp_max_retries,
                         retry_backoff_seconds=self._settings.mcp_retry_backoff_seconds,
+                        call_budget_seconds=self._settings.mcp_call_budget_seconds,
                     ),
                     self._settings.internal_jwt_secret,
                 )
@@ -303,6 +306,7 @@ class RuntimeApplication:
                         timeout_seconds=self._settings.mcp_timeout_seconds,
                         max_retries=self._settings.mcp_max_retries,
                         retry_backoff_seconds=self._settings.mcp_retry_backoff_seconds,
+                        call_budget_seconds=self._settings.mcp_call_budget_seconds,
                     ),
                     self._settings.internal_jwt_secret,
                 )
@@ -317,6 +321,7 @@ class RuntimeApplication:
                         timeout_seconds=self._settings.mcp_timeout_seconds,
                         max_retries=self._settings.mcp_max_retries,
                         retry_backoff_seconds=self._settings.mcp_retry_backoff_seconds,
+                        call_budget_seconds=self._settings.mcp_call_budget_seconds,
                     ),
                     self._settings.internal_jwt_secret,
                 )
@@ -331,6 +336,7 @@ class RuntimeApplication:
                         timeout_seconds=self._settings.mcp_timeout_seconds,
                         max_retries=self._settings.mcp_max_retries,
                         retry_backoff_seconds=self._settings.mcp_retry_backoff_seconds,
+                        call_budget_seconds=self._settings.mcp_call_budget_seconds,
                     ),
                     self._settings.internal_jwt_secret,
                 )
@@ -345,6 +351,7 @@ class RuntimeApplication:
                         timeout_seconds=self._settings.mcp_timeout_seconds,
                         max_retries=self._settings.mcp_max_retries,
                         retry_backoff_seconds=self._settings.mcp_retry_backoff_seconds,
+                        call_budget_seconds=self._settings.mcp_call_budget_seconds,
                     ),
                     self._settings.internal_jwt_secret,
                 )
@@ -559,6 +566,12 @@ class RuntimeApplication:
                 max_result_chars=self._settings.tool_result_checkpoint_max_chars,
                 max_session_chars=self._settings.tool_result_session_max_chars,
             )
+            handoff_draft_budget = ContextBudget(
+                max_tokens=self._settings.resolved_handoff_draft_max_tokens,
+                tool_output_max_chars=self._settings.tool_output_max_chars,
+                window_tokens=self._settings.context_window_tokens,
+                output_reserve_tokens=self._settings.llm_max_output_tokens,
+            )
             execution = ExecutionStack(
                 llm=llm,
                 tools=tools,
@@ -606,7 +619,7 @@ class RuntimeApplication:
         teammates = TeammateRunCoordinator(orchestrator)
         handoff_runner = HandoffDraftRunner(
             graph,
-            HandoffDraftGraph(llm, context_budget=context_budget).compile(),
+            HandoffDraftGraph(llm, context_budget=handoff_draft_budget).compile(),
             skills,
         )
         handoff_consumer = HandoffConsumer(

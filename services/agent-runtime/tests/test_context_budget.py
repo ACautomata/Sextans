@@ -415,8 +415,17 @@ class TestContextBudget:
         assert isinstance(sent[-1], HumanMessage)
         assert "请生成交接文档草稿" in str(sent[-1].content)
         text = self.prompt_text(sent)
-        assert "最早的旧问题" not in text
+        # #91: the earliest turn is kept (truncated) instead of silently dropped, and the
+        # omitted middle is condensed into a labelled excerpt digest.
+        assert "最早的旧问题" in text
+        assert "甲" * 500 not in text
         assert "最近的问题" in text
+        budget = ContextBudget(max_tokens=1800, tool_output_max_chars=400)
+        assert sum(budget.estimate_message(message) for message in sent) <= budget.max_tokens
+        report = result["context_report"]
+        assert report["total_messages"] == 3
+        assert report["included_messages"] >= 2
+        assert report["summarized_messages"] + report["dropped_messages"] >= 1
 
     async def test_trimmed_context_window_is_logged_with_counts(self, caplog) -> None:
         recorder = RecordingResponder(reply="新回答")

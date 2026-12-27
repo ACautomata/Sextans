@@ -105,6 +105,15 @@ export interface Artifact {
   validation_report?: Record<string, unknown> | null;
 }
 
+export interface HandoffDraftContextReport {
+  total_messages: number;
+  included_messages: number;
+  summarized_messages: number;
+  dropped_messages: number;
+  truncated_messages: number;
+  max_tokens: number;
+}
+
 export interface HandoffDocument {
   id: string;
   handoff_id: string;
@@ -119,6 +128,7 @@ export interface HandoffDocument {
   artifact_refs: string[];
   suggested_skills: string[];
   redaction_notes: string[];
+  context_report?: Partial<HandoffDraftContextReport> | null;
   status: "draft" | "confirmed" | "failed";
   created_by: string | null;
   created_at: string;
