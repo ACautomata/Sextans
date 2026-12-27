@@ -365,6 +365,15 @@ describe("molecule properties compute output schema", () => {
 describe("generated interface contracts", () => {
   it("validates the versioned interface descriptor envelope", () => {
     expect(interfaceDescriptorValidator(INTERFACE_DESCRIPTOR)).toBe(true);
+    expect(
+      interfaceDescriptorValidator({ ...INTERFACE_DESCRIPTOR, surface: "hot_note" }),
+    ).toBe(true);
+    expect(
+      interfaceDescriptorValidator({ ...INTERFACE_DESCRIPTOR, surface: "activity_timeline" }),
+    ).toBe(true);
+    expect(interfaceDescriptorValidator({ ...INTERFACE_DESCRIPTOR, surface: "sidebar" })).toBe(
+      false,
+    );
     expect(interfaceDescriptorValidator({ ...INTERFACE_DESCRIPTOR, extra: true })).toBe(false);
     expect(interfaceDescriptorValidator({ ...INTERFACE_DESCRIPTOR, program: "" })).toBe(false);
     expect(

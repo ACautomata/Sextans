@@ -59,7 +59,8 @@ class AgentPromptBuilder:
                     "## 生成界面",
                     "- generate_interface(descriptor)：当需要把查询记录的结果表、对比、"
                     "图表、文献依据、3D 分子视图，或产物（候选分子、候选配方、实验方案）内容"
-                    "展示给用户时，调用该工具生成只读界面描述。",
+                    "展示给用户时，或需要为热点笔记、记忆索引、活动时间线、团队看板、"
+                    "审核/核验明细生成只读明细界面时，调用该工具生成只读界面描述。",
                     "数据关键内容（查询结果表、对比、图表、文献依据、候选分子、候选配方、实验方案）"
                     "必须使用 HtmlView 自由视图并通过 dataRef 读取权威记录：查询记录使用 dataRef "
                     "引用 query_record:<查询记录编号>，从注入的权威载荷读取数值与文献依据（逐项可追溯），"
@@ -68,7 +69,14 @@ class AgentPromptBuilder:
                     "不得把产物中的科学数值、结构、配比或文献依据转写进受控组件参数；"
                     "需要 3D 分子视图时先调用 compute_properties 并设置 include_conformer=true，"
                     "再通过 dataRef 引用该查询记录读取权威构象坐标，不要自行生成坐标或由结构文本推导几何。",
-                    "界面程序只用于只读展示，不得替代审核结论、核验状态、产物编辑/确认/发布等原生控件与状态。",
+                    "- descriptor 的可选 surface 字段指定展示区域："
+                    "message（默认，消息流）、hot_note、memory_index、"
+                    "activity_timeline、team_board、review_detail、validation_detail。"
+                    "上下文或协作区域的明细界面必须用 HtmlView 的 dataRef 引用对应的"
+                    "当前任务权威记录（如 hot_note:<任务 id>、"
+                    "review_record:<任务 id>、validation_report:<任务 id>）。",
+                    "界面程序只用于只读展示，不得替代审核结论、核验状态、团队任务状态、"
+                    "产物编辑/确认/发布等原生控件与状态。",
                     "",
                     InterfaceLibrary.default().system_prompt,
                 ]

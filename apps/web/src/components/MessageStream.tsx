@@ -33,6 +33,8 @@ import { hasQueryRecord, QueryRecordCard } from "./QueryRecordCard";
 import { GeneratedQueryRecord } from "./GeneratedQueryRecord";
 import { ReviewBar } from "./ReviewBar";
 import { GeneratedInterface } from "../generative-ui/GeneratedInterface";
+import { SurfaceInterface } from "../generative-ui/SurfaceInterface";
+import { descriptorSurface } from "../generative-ui/surface";
 import { bindQueryRecordInterfaces } from "../generative-ui/query-record";
 import type { GeneratedInterfaceRecord } from "../generative-ui/types";
 import type { FreeViewDataResolver } from "../generative-ui/free-view/data";
@@ -64,6 +66,7 @@ export function MessageStream({
   activities = [],
   teammateStreaming = {},
   interfaces = [],
+  sessionId = null,
   onContinueAsking,
   resolveFreeViewData,
 }: {
@@ -88,17 +91,25 @@ export function MessageStream({
   activities?: ActivityEntry[];
   teammateStreaming?: Record<string, string>;
   interfaces?: GeneratedInterfaceRecord[];
+  sessionId?: string | null;
   onContinueAsking?: (text: string) => void | boolean | Promise<void | boolean>;
   /** Authoritative record resolver for free views (issue #153 wires it from task state). */
   resolveFreeViewData?: FreeViewDataResolver;
 }) {
-  const bindings = useMemo(() => bindQueryRecordInterfaces(interfaces), [interfaces]);
+  const messageInterfaces = useMemo(
+    () => interfaces.filter((record) => descriptorSurface(record.descriptor) === "message"),
+    [interfaces],
+  );
+  const bindings = useMemo(
+    () => bindQueryRecordInterfaces(messageInterfaces),
+    [messageInterfaces],
+  );
   const reviewIds = new Set(reviews.filter(hasQueryRecord).map((review) => review.toolCallId));
   const claimedInterfaces = new Set<string>();
   for (const [recordId, record] of bindings.byRecord) {
     if (reviewIds.has(recordId)) claimedInterfaces.add(record.interfaceId);
   }
-  const artifactCandidates = interfaces.filter(
+  const artifactCandidates = messageInterfaces.filter(
     (record) => !claimedInterfaces.has(record.interfaceId),
   );
   const interfaceBinding = bindArtifactInterfaces(artifactCandidates, artifacts);
@@ -113,7 +124,7 @@ export function MessageStream({
     handoffDocument === null &&
     referencedArtifacts.length === 0 &&
     activities.length === 0 &&
-    interfaces.length === 0 &&
+    messageInterfaces.length === 0 &&
     Object.keys(teammateStreaming).length === 0;
   const referencedTitles = referencedArtifacts.map((artifact) => displayTitle(artifact.title));
   const generatedDisplay = (artifact: Artifact): ArtifactGeneratedDisplay | null => {
@@ -251,9 +262,27 @@ export function MessageStream({
           resolveFreeViewData={resolveFreeViewData}
         />
       ))}
+      <SurfaceInterface
+        surface="review_detail"
+        interfaces={interfaces}
+        sessionId={sessionId}
+        onContinueAsking={onContinueAsking}
+        resolveFreeViewData={resolveFreeViewData}
+      />
+      <SurfaceInterface
+        surface="validation_detail"
+        interfaces={interfaces}
+        sessionId={sessionId}
+        onContinueAsking={onContinueAsking}
+        resolveFreeViewData={resolveFreeViewData}
+      />
       <ActivityTimeline
         activities={activities}
         teammateStreaming={teammateStreaming}
+        interfaces={interfaces}
+        sessionId={sessionId}
+        onContinueAsking={onContinueAsking}
+        resolveFreeViewData={resolveFreeViewData}
       />
       {pendingInterrupt && (
         <p className="operation-state" role="status">等待您确认后继续。</p>

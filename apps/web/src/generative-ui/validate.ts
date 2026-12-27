@@ -8,9 +8,10 @@ import {
   type Library,
   type ParseResult,
 } from "@openuidev/react-lang";
-import type { InterfaceDescriptor } from "@sextans/api-client";
+import type { InterfaceDescriptor, InterfaceSurface } from "@sextans/api-client";
 import { FREE_VIEW_COMPONENT, validateFreeViewHtml } from "./free-view/policy";
 import { normalizeDataRef, parseDataRef } from "./free-view/data";
+import { INTERFACE_SURFACES } from "./surface";
 import { detectInlineFreeViewData } from "./free-view/inline-data";
 import {
   ALLOWED_ACTIONS,
@@ -52,7 +53,7 @@ export interface InterfaceValidationFailure {
 }
 
 export type InterfaceValidation =
-  | { ok: true; program: string; result: ParseResult }
+  | { ok: true; program: string; result: ParseResult; dataRefs: string[] }
   | InterfaceValidationFailure;
 
 const AT_SYMBOL = /@([A-Za-z_][A-Za-z0-9_]*)/g;
@@ -81,8 +82,12 @@ function walkElementNodes(node: unknown, visit: (element: ElementNode) => void):
   }
 }
 
-function validateFreeViewElements(root: ElementNode): InterfaceValidationFailure | null {
+function validateFreeViewElements(root: ElementNode): {
+  failure: InterfaceValidationFailure | null;
+  dataRefs: string[];
+} {
   let failure: InterfaceValidationFailure | null = null;
+  const dataRefs: string[] = [];
   walkElementNodes(root, (element) => {
     if (failure || element.typeName !== FREE_VIEW_COMPONENT) return;
     const refs = normalizeDataRef(element.props.dataRef);
@@ -98,6 +103,7 @@ function validateFreeViewElements(root: ElementNode): InterfaceValidationFailure
         );
         return;
       }
+      if (!dataRefs.includes(ref)) dataRefs.push(ref);
     }
     const html = element.props.html;
     if (typeof html !== "string") return;
@@ -117,7 +123,7 @@ function validateFreeViewElements(root: ElementNode): InterfaceValidationFailure
       );
     }
   });
-  return failure;
+  return { failure, dataRefs };
 }
 
 function escapeRegExp(text: string): string {
@@ -214,6 +220,13 @@ export function validateDescriptor(value: unknown): {
   ) {
     return fail("envelope_invalid", "descriptor fields are missing or not strings");
   }
+  const surface = candidate.surface === undefined ? "message" : candidate.surface;
+  if (
+    typeof surface !== "string" ||
+    !(INTERFACE_SURFACES as readonly string[]).includes(surface)
+  ) {
+    return fail("envelope_invalid", "descriptor surface is not supported");
+  }
   if (
     schema_version !== INTERFACE_SCHEMA_VERSION ||
     kind !== INTERFACE_KIND ||
@@ -230,7 +243,14 @@ export function validateDescriptor(value: unknown): {
   }
   return {
     ok: true,
-    descriptor: { schema_version, kind, library, library_version, program },
+    descriptor: {
+      schema_version,
+      kind,
+      library,
+      library_version,
+      program,
+      surface: surface as InterfaceSurface,
+    },
   };
 }
 
@@ -308,9 +328,9 @@ export function validateProgram(
   if ((result.queryStatements ?? []).length > 0 || (result.mutationStatements ?? []).length > 0) {
     return fail("statement_forbidden", "program contains Query or Mutation");
   }
-  const freeViewFailure = validateFreeViewElements(result.root);
-  if (freeViewFailure) return freeViewFailure;
-  return { ok: true, program, result };
+  const freeView = validateFreeViewElements(result.root);
+  if (freeView.failure) return freeView.failure;
+  return { ok: true, program, result, dataRefs: freeView.dataRefs };
 }
 
 export function validateInterface(

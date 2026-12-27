@@ -36,7 +36,7 @@ const DISPLAY_ROUTING_RULES = [
 ];
 
 const FREE_VIEW_RULES = [
-  "自由视图：HtmlView(html, dataRef, height?, title?)。每个自由视图必须提供 dataRef：引用当前研发任务中已有的权威记录，格式为 kind:record-id，kind 只能是 query_record、artifact、hot_note、team_board（hot_note 与 team_board 的 record-id 是当前任务 id），可传单个字符串或最多 8 个字符串的数组；引用缺失、格式错误、不属于当前任务或权限不符时，自由视图显示为不可用占位。不得在 html 中内联任务数据、科学数值、SMILES 或坐标。宿主会在模型脚本执行前把已校验的权威记录注入 window.__SEXTANS_DATA__ = { refs: [引用...], records: [{ ref, kind, id, data }] }，其中 data 是该记录的权威内容；query_record 的 data 为 { tool_call_id, tool_name, service, output }，output 是该查询记录的权威载荷，结果表、对比、图表与文献依据都必须从该 output 读取；渲染脚本只从该变量读取数据。",
+  "自由视图：HtmlView(html, dataRef, height?, title?)。每个自由视图必须提供 dataRef：引用当前研发任务中已有的权威记录，格式为 kind:record-id，kind 只能是 query_record、artifact、hot_note、team_board、memory_index、activity_timeline、review_record、validation_report（hot_note、team_board、memory_index、activity_timeline、review_record、validation_report 的 record-id 是当前任务 id；query_record 是工具调用 id；artifact 是产物 id），可传单个字符串或最多 8 个字符串的数组；引用缺失、格式错误、不属于当前任务或权限不符时，自由视图显示为不可用占位。不得在 html 中内联任务数据、科学数值、SMILES 或坐标。宿主会在模型脚本执行前把已校验的权威记录注入 window.__SEXTANS_DATA__ = { refs: [引用...], records: [{ ref, kind, id, data }] }，其中 data 是该记录的权威内容；query_record 的 data 为 { tool_call_id, tool_name, service, output }，output 是该查询记录的权威载荷，结果表、对比、图表与文献依据都必须从该 output 读取；渲染脚本只从该变量读取数据。",
   `自由视图的 html 只能加载以下固定库 URL（必须逐字一致，不得追加 query、fragment 或额外路径）：${PINNED_LIBRARY_URLS.map((asset) => asset.url).join("、")}。不得出现任何其他外部 URL、图片或字体；运行时加载固定库时用 window.__SEXTANS_TRUST__.createScriptURL("固定 URL") 创建脚本地址。`,
   "自由视图内禁止 eval、new Function、fetch、XMLHttpRequest、WebSocket、EventSource、iframe、form、window.open；脚本与样式保持内联，交互状态只保存在 iframe 本地。",
   "自由视图的唯一动作是继续提问：只能在用户点击事件处理中调用 window.__SEXTANS_CONTINUE_ASKING__(提议文本)；不要在加载、定时器、渲染表达式或其他自动流程中调用，也不要直接调用 parent.postMessage。宿主会把提议文本显示为可编辑确认输入，由用户确认后作为新消息发送。",
@@ -78,6 +78,13 @@ const FREE_VIEW_3D_EXAMPLE =
   "示例（3D 分子视图：dataRef 指向包含权威构象的分子查询记录，脚本只读取 window.__SEXTANS_DATA__ 的 conformer，不写坐标或 SMILES）：\n\n" +
   FREE_VIEW_3D_EXAMPLE_PROGRAM;
 
+const SURFACE_RULES = [
+  "界面用途由描述符的可选 surface 字段指定：缺省为 message（消息流）；hot_note（热点笔记）、memory_index（语义记忆索引）、activity_timeline（活动时间线）、team_board（团队看板）、review_detail（审核明细）、validation_detail（核验明细）为上下文或协作区域的明细展示。",
+  "使用上下文或协作区域 surface 时，必须用校验过的 HtmlView 通过 dataRef 引用对应的当前任务权威记录：hot_note 用 hot_note:<当前任务 id>，memory_index 用 memory_index:<当前任务 id>，activity_timeline 用 activity_timeline:<当前任务 id>，team_board 用 team_board:<当前任务 id>，review_detail 用 review_record:<当前任务 id>，validation_detail 用 validation_report:<当前任务 id>；缺少、格式错误或引用其他任务时宿主会降级为固定展示。",
+  "上下文与协作区域的生成界面只展示该区域记录的明细内容：hot_note 的 data 为 { session_id, version, revision_id, content }；memory_index 的 data 为 { session_id, indexes: [{ index_id, version, reason, summary, tags, record_refs }] }；activity_timeline 的 data 为 { session_id, entries: [{ id, kind, actor_kind, actor_id, title, detail, created_at }] }；team_board 的 data 为 { tasks, messages }；review_record 的 data 为 { session_id, reviews: [{ tool_call_id, tool_name, service, decision, reason, rule, review_mode, status, input, output, error, duration_ms }] }；validation_report 的 data 为 { session_id, artifacts, query_records: [{ tool_call_id, tool_name, service, validation }] }。",
+  "上下文与协作区域的生成界面不得改写或替代审核结论（放行/需您确认/拒绝）、确定性核验通过/失败、团队任务状态、原始档案诊断等审计状态；这些状态由宿主原生组件展示，界面只能客观展示明细记录内容，不得把核验未通过写成通过或改动任务状态。",
+];
+
 const CONTROLLED_EXAMPLE =
   "示例（非数据关键的说明与追问建议；查询结果数据只能放在自由视图中）：\n\n" +
   "root = Col([title, note, question])\n" +
@@ -118,6 +125,7 @@ export function buildPromptOptions(): PromptOptions {
       ...DISPLAY_ROUTING_RULES,
       ...FREE_VIEW_RULES,
       ...FREE_VIEW_3D_RULES,
+      ...SURFACE_RULES,
     ],
     examples: [CONTROLLED_EXAMPLE, FREE_VIEW_EXAMPLE, ARTIFACT_FREE_VIEW_EXAMPLE, FREE_VIEW_3D_EXAMPLE],
   };

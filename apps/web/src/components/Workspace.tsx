@@ -153,6 +153,8 @@ export function Workspace({
         hotNote: stream.hotNote,
         teamBoard,
         rawArchiveRecords,
+        memoryIndexes: stream.memoryIndexes,
+        activities: stream.collaboration.activities,
       }),
     [
       activeId,
@@ -160,6 +162,8 @@ export function Workspace({
       stream.reviews,
       stream.artifacts,
       stream.hotNote,
+      stream.memoryIndexes,
+      stream.collaboration.activities,
       teamBoard,
       rawArchiveRecords,
     ],
@@ -908,6 +912,7 @@ export function Workspace({
                 activities={stream.collaboration.activities}
                 teammateStreaming={stream.collaboration.teammateStreaming}
                 interfaces={streamInterfaces}
+                sessionId={activeId}
                 onContinueAsking={readOnly ? undefined : sendContinueAsking}
                 resolveFreeViewData={freeViewDataResolver}
               />
@@ -948,6 +953,9 @@ export function Workspace({
           memoryIndexError={memoryIndexError}
           teammates={teammates}
           teamBoard={teamBoard}
+          interfaces={streamInterfaces}
+          resolveFreeViewData={freeViewDataResolver}
+          onContinueAsking={readOnly ? undefined : sendContinueAsking}
           onRequestTeamAdjustment={async (content, taskId, expectedTaskVersion) => {
             if (activeId) {
               await api.requestTeamAdjustment(activeId, content, taskId, expectedTaskVersion);

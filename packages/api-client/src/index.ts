@@ -184,12 +184,22 @@ export interface SSEEvent {
   cursor?: string;
 }
 
+export type InterfaceSurface =
+  | "message"
+  | "hot_note"
+  | "memory_index"
+  | "activity_timeline"
+  | "team_board"
+  | "review_detail"
+  | "validation_detail";
+
 export interface InterfaceDescriptor {
   schema_version: string;
   kind: string;
   library: string;
   library_version: string;
   program: string;
+  surface?: InterfaceSurface;
 }
 
 export type PresentationDecision = "allow" | "downgrade" | "deny";
