@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 from typing import Any
@@ -24,6 +25,7 @@ from sextans.llm.provider import (
     ChatMessage,
     ChatModel,
     ToolCall,
+    ToolCallId,
     ToolChoice,
     ToolSpec,
 )
@@ -184,16 +186,36 @@ class LangChainChatModel(BaseChatModel):
         return tuple(specs)
 
     @staticmethod
-    def _provider_tool_calls(message: AIMessage) -> tuple[ToolCall, ...]:
+    def _fallback_tool_call_id(message: AIMessage, index: int) -> str:
+        anchor = message.id or hashlib.sha256(
+            json.dumps(
+                {
+                    "content": LangChainChatModel._text_of(message),
+                    "calls": message.tool_calls,
+                },
+                ensure_ascii=False,
+                sort_keys=True,
+                default=str,
+            ).encode("utf-8")
+        ).hexdigest()
+        return f"call-{anchor}-{index + 1}"
+
+    @classmethod
+    def _provider_tool_calls(cls, message: AIMessage) -> tuple[ToolCall, ...]:
         calls: list[ToolCall] = []
         for index, call in enumerate(message.tool_calls):
             name = call.get("name")
             if not isinstance(name, str) or not name:
                 continue
             args = call.get("args")
+            provided_id = ToolCallId.parse(call.get("id"))
             calls.append(
                 ToolCall(
-                    id=str(call.get("id") or f"call-{index + 1}"),
+                    id=(
+                        provided_id.value
+                        if provided_id is not None
+                        else cls._fallback_tool_call_id(message, index)
+                    ),
                     name=name,
                     arguments=json.dumps(
                         args if isinstance(args, dict) else {}, ensure_ascii=False
@@ -232,7 +254,7 @@ class LangChainChatModel(BaseChatModel):
     @staticmethod
     def _ai_tool_calls(tool_calls: Sequence[ToolCall]) -> list[dict[str, Any]]:
         calls: list[dict[str, Any]] = []
-        for index, call in enumerate(tool_calls):
+        for call in tool_calls:
             try:
                 parsed = json.loads(call.arguments) if call.arguments.strip() else {}
             except (TypeError, ValueError):
@@ -241,7 +263,7 @@ class LangChainChatModel(BaseChatModel):
                 {
                     "name": call.name,
                     "args": parsed if isinstance(parsed, dict) else {},
-                    "id": call.id or f"call-{index + 1}",
+                    "id": ToolCallId.for_value(call.id).value,
                 }
             )
         return calls
@@ -252,7 +274,7 @@ class LangChainChatModel(BaseChatModel):
             {
                 "name": call.name,
                 "args": call.arguments,
-                "id": call.id,
+                "id": ToolCallId.for_value(call.id).value,
                 "index": index,
                 "type": "tool_call_chunk",
             }
@@ -364,15 +386,29 @@ class ScriptedToolModel(BaseChatModel):
     def bind_tools(self, tools: Sequence[Any], **kwargs: Any) -> ScriptedToolModel:
         return self
 
+    @staticmethod
+    def _with_resolved_tool_call_ids(message: AIMessage) -> AIMessage:
+        if not message.tool_calls:
+            return message
+        if all(ToolCallId.parse(call.get("id")) is not None for call in message.tool_calls):
+            return message
+        resolved = [
+            {**call, "id": ToolCallId.for_value(call.get("id")).value}
+            for call in message.tool_calls
+        ]
+        return message.model_copy(update={"tool_calls": resolved})
+
     def _turn_for(self, messages: list[BaseMessage]) -> AIMessage:
         index = sum(1 for message in messages if isinstance(message, AIMessage))
         if self.turn_builder is not None:
             config = var_child_runnable_config.get() or {}
             session_id = str((config.get("configurable") or {}).get("thread_id", ""))
-            return self.turn_builder(messages, index, session_id)
-        if index < len(self.turns):
-            return self.turns[index]
-        return AIMessage(content="（脚本结束）")
+            message = self.turn_builder(messages, index, session_id)
+        elif index < len(self.turns):
+            message = self.turns[index]
+        else:
+            message = AIMessage(content="（脚本结束）")
+        return self._with_resolved_tool_call_ids(message)
 
     def _chunks(self, text: str) -> list[str]:
         size = self.chunk_size
@@ -400,7 +436,7 @@ class ScriptedToolModel(BaseChatModel):
                 {
                     "name": call["name"],
                     "args": json.dumps(call.get("args") or {}, ensure_ascii=False),
-                    "id": call.get("id") or f"call-{index}",
+                    "id": call["id"],
                     "index": index,
                     "type": "tool_call_chunk",
                 }
