@@ -38,4 +38,5 @@ class AuditSink(Protocol):
         detail: dict[str, Any] | None = None,
         context: AuditContext | None = None,
         now: datetime | None = None,
+        event_id: str | None = None,
     ) -> AuditEntry: ...

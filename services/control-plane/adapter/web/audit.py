@@ -72,6 +72,7 @@ class RequestAudit:
         detail: dict[str, Any] | None = None,
         context: AuditContext | None = None,
         now: datetime | None = None,
+        event_id: str | None = None,
     ) -> AuditEntry:
         entry = self._recorder.build_entry(
             tenant_id=tenant_id,
@@ -83,6 +84,7 @@ class RequestAudit:
             detail=detail,
             context=context,
             now=now,
+            event_id=event_id,
         )
         self._pending.append(entry)
         return entry

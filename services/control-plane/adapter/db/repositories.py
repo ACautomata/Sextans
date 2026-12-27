@@ -599,21 +599,16 @@ class DjangoSessionRepository:
         update_values: dict[str, object],
     ) -> ToolCallRow:
         with transaction.atomic(using="session"):
-            row = (
+            row, created = (
                 ToolCallRow.objects.using("session")
                 .select_for_update()
-                .filter(session_id=session_id, tool_call_id=tool_call_id)
-                .first()
-            )
-            if row is None:
-                row = ToolCallRow.objects.using("session").create(
-                    tenant_id=tenant_id,
+                .get_or_create(
                     session_id=session_id,
                     tool_call_id=tool_call_id,
-                    created_at=now,
-                    **create_values,
+                    defaults={"tenant_id": tenant_id, "created_at": now, **create_values},
                 )
-            elif row.status not in TERMINAL_TOOL_CALL_STATUSES:
+            )
+            if not created and row.status not in TERMINAL_TOOL_CALL_STATUSES:
                 for field, value in update_values.items():
                     setattr(row, field, value)
                 row.save(using="session", update_fields=list(update_values))
@@ -758,7 +753,7 @@ class DjangoAuditRepository:
         )
 
     def append(self, entry: AuditEntry) -> None:
-        AuditLogRow.objects.using("session").create(
+        row = AuditLogRow(
             id=entry.id,
             tenant_id=entry.tenant_id,
             actor_id=entry.actor_id,
@@ -772,6 +767,8 @@ class DjangoAuditRepository:
             detail=entry.detail,
             created_at=entry.created_at,
         )
+        # PostgreSQL ON CONFLICT DO NOTHING preserves the first append on redelivery.
+        AuditLogRow.objects.using("session").bulk_create([row], ignore_conflicts=True)
 
     def list_for_tenant(
         self,

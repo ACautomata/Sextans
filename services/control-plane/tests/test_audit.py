@@ -148,6 +148,26 @@ class TestAudit:
             ListAuditLogs(repo).execute(self.make_user(role="viewer"))
 
     @pytest.mark.django_db(databases=["default", "session"])
+    def test_event_audit_is_scoped_by_tenant_and_action_while_requests_stay_unique(self) -> None:
+        repo = DjangoAuditRepository()
+        recorder = AuditRecorder(repo)
+        for tenant_id in (TENANT_A, TENANT_B):
+            for action in (AuditAction.TOOL_CALL_REVIEWED, AuditAction.TOOL_CALL_COMPLETED):
+                recorder.record(
+                    tenant_id=tenant_id, actor_id=None, action=action, event_id="same-event"
+                )
+            assert sorted(row.action for row in repo.list_for_tenant(tenant_id)) == [
+                "tool_call.completed",
+                "tool_call.reviewed",
+            ]
+
+        request = recorder.with_context(AuditContext(request_id="one-request"))
+        for _ in range(2):
+            request.record(tenant_id=TENANT_A, actor_id=None, action=AuditAction.LOGIN)
+        entries = repo.list_for_tenant(TENANT_A, action="auth.login")
+        assert len({entry.id for entry in entries}) == 2
+
+    @pytest.mark.django_db(databases=["default", "session"])
     def test_audit_log_is_append_only_in_database(self) -> None:
         repo = DjangoAuditRepository()
         entry = AuditRecorder(repo).record(
