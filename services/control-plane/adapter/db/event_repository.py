@@ -647,7 +647,7 @@ class DjangoEventRepository:
 
     def release_run(self, task_id: UUID, run_id: str) -> None:
         with transaction.atomic(using="session"):
-            Session.objects.using("session").filter(
+            released = Session.objects.using("session").filter(
                 id=task_id,
                 active_run_id=run_id,
                 run_state__in={"running", "interrupted", "waiting"},
@@ -656,3 +656,19 @@ class DjangoEventRepository:
                 run_claimed_at=None,
                 updated_at=datetime.now(UTC),
             )
+            # The gate can be projected after its run has released the lease.
+            # Preserve its owner atomically without scheduling another turn.
+            if released and Session.objects.using("session").filter(
+                id=task_id, kind="research_task", run_state="interrupted"
+            ).exists():
+                self.receive_notification(
+                    EventInput(
+                        research_task_id=task_id,
+                        actor_kind=ActorKind.MAIN_ASSISTANT,
+                        actor_id="main",
+                        type="main.interrupt_released",
+                        correlation_id=run_id,
+                        event_id=f"interrupt-release:{task_id}:{run_id}",
+                        causal_id=run_id,
+                    )
+                )

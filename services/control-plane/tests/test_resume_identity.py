@@ -4,11 +4,13 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from threading import Barrier
 from unittest.mock import patch
+from uuid import uuid4
 
 import pytest
 from adapter.db.event_repository import DjangoEventRepository
 from adapter.db.repositories import DjangoSessionRepository
-from adapter.db.session.models import InterruptResume, ReviewConfirmation
+from adapter.db.session.models import InterruptResume, ReviewConfirmation, TaskEventOutbox
+from adapter.db.session.models import Session as SessionRow
 from application.events.model import EventInput
 from application.session.model import Session
 from django.db import connections
@@ -174,6 +176,45 @@ class TestResumeIdentity:
             assert latest["run_state"] == "interrupted"
             response = client.get(f"/api/sessions/{task.id}/confirmations")
             assert response.json()["confirmations"] == []
+
+    @pytest.mark.parametrize("legacy", [True, False])
+    def test_released_owner_takes_precedence_over_a_late_gate_from_an_older_run(self, legacy):
+        owner = users.create("member", tenants.create())
+        task = self.interrupted(owner, "current")
+        if legacy:
+            # Before release notifications, the dispatch Outbox recorded the owner.
+            TaskEventOutbox.objects.using("session").create(
+                id=uuid4(),
+                tenant_id=owner.tenant_id,
+                task_id=task.id,
+                event_type="main.run.requested",
+                idempotency_key="main-run:original",
+                payload={"run_id": "original", "request": {"resume": None}},
+                created_at=datetime.now(UTC),
+                published_at=datetime.now(UTC),
+            )
+            SessionRow.objects.using("session").filter(id=task.id).update(active_run_id=None)
+        else:
+            DjangoEventRepository().release_run(task.id, "original")
+        ReviewConfirmation.objects.using("session").create(
+            tenant_id=owner.tenant_id,
+            session_id=task.id,
+            user_id=owner.id,
+            interrupt_id="late",
+            run_id="previous",
+            created_at=datetime.now(UTC),
+            updated_at=datetime.now(UTC),
+        )
+        client = Client()
+        users.login(client, owner)
+        with patch("adapter.web.views.HttpAgentRuntimeGateway") as gateway:
+            url = f"/api/sessions/{task.id}/confirmations"
+            assert [c["interrupt_id"] for c in client.get(url).json()["confirmations"]] == [
+                "current"
+            ]
+            assert self.decide(client, task, "late", {"action": "confirm"}).status_code == 409
+            assert self.decide(client, task, "current", {"action": "reject"}).status_code == 202
+            assert gateway.return_value.start_run.call_count == 1
 
     def test_cancelled_main_gate_is_not_offered_after_a_conflict(self):
         owner = users.create("member", tenants.create())

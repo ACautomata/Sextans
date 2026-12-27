@@ -15,12 +15,21 @@ from application.session.confirmation import (
     PendingConfirmation,
 )
 from django.db import IntegrityError, transaction
-from django.db.models import Exists, F, OuterRef, Q, QuerySet
+from django.db.models import Exists, F, OuterRef, Q, QuerySet, Subquery
+from django.db.models.fields.json import KT
+from django.db.models.functions import Coalesce
 from sextans.common import Uuid7
 from sextans.contracts import ActorKind, InterruptAction, InterruptResponse
 
 from adapter.db.event_repository import DjangoEventRepository
-from adapter.db.session.models import InterruptResume, ReviewConfirmation, Session, Teammate
+from adapter.db.session.models import (
+    InterruptResume,
+    ReviewConfirmation,
+    Session,
+    TaskEvent,
+    TaskEventOutbox,
+    Teammate,
+)
 
 
 class DjangoConfirmationRepository:
@@ -211,15 +220,29 @@ class DjangoConfirmationRepository:
             session__kind="research_task",
             session__run_state="interrupted",
         )
-        # A completed interrupted turn releases its active lease. Only its latest
-        # main gate can still be actionable. Teammates own independent leases.
-        gates = ReviewConfirmation.objects.using("session").filter(session_id=session_id)
-        latest = gates.filter(actor_kind=ActorKind.MAIN_ASSISTANT).order_by("-created_at", "-id")
-        current = Q(session__active_run_id=F("run_id")) | Q(
-            session__active_run_id__isnull=True, id=latest.values("id")[:1]
+        # The gate's arrival time is not evidence of which run was interrupted.
+        released = (
+            TaskEvent.objects.using("session")
+            .filter(task_id=session_id, event_type="main.interrupt_released")
+            .order_by("-sequence")
+            .values("causal_id")[:1]
         )
+        # Pre-upgrade tasks have no release notification. Teammate resumes use
+        # the same Outbox event type and must not replace the main actor.
+        prior_main = (
+            TaskEventOutbox.objects.using("session")
+            .filter(task_id=session_id, event_type="main.run.requested")
+            .filter(
+                Q(payload__request__resume=None)
+                | Q(payload__request__resume__actor_kind=ActorKind.MAIN_ASSISTANT)
+            )
+            .order_by("-created_at", "-id")
+            .values(owner=KT("payload__run_id"))[:1]
+        )
+        gates = ReviewConfirmation.objects.using("session").filter(session_id=session_id)
+        owner = Coalesce("session__active_run_id", Subquery(released), Subquery(prior_main))
         return gates.filter(
-            (main & current) | (Q(actor_kind=ActorKind.TEAMMATE) & Exists(waiting)),
+            (main & Q(run_id=owner)) | (Q(actor_kind=ActorKind.TEAMMATE) & Exists(waiting)),
             status="pending",
             tenant_id=F("session__tenant_id"),
         )
