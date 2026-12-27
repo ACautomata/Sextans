@@ -28,6 +28,10 @@ describe("generated OpenUI artifacts", () => {
     ).toBe(fresh.promptText);
   });
 
+  it("does not advertise unsupported multi-step Action buttons", () => {
+    expect(buildOpenUiArtifacts().promptText).not.toContain("Action([");
+  });
+
   it("keeps the spec, whitelist and prompt on the pinned versions", () => {
     const fresh = buildOpenUiArtifacts();
     expect(fresh.promptText).toContain("界面描述");

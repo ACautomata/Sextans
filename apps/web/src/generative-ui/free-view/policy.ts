@@ -11,6 +11,7 @@ export const FREE_VIEW_BORDER = 2;
 export const FREE_VIEW_TITLE_DEFAULT = "自由视图";
 export const FREE_VIEW_PLACEHOLDER = "正在准备自由视图…";
 export const FREE_VIEW_POLICY_NAME = "sextans-free-view";
+export const FREE_VIEW_GUARD_SCRIPT_ID = "sextans-free-view-guard";
 export const FREE_VIEW_DATA_GLOBAL = "__SEXTANS_DATA__";
 export const FREE_VIEW_TRUST_GLOBAL = "__SEXTANS_TRUST__";
 export const FREE_VIEW_CONTINUE_HELPER = "__SEXTANS_CONTINUE_ASKING__";
@@ -234,6 +235,7 @@ if(typeof navigator!=="undefined"){if(navigator.sendBeacon)navigator.sendBeacon=
 if(typeof WebSocket!=="undefined"){window.WebSocket=function(){block("network is disabled")}}
 if(typeof EventSource!=="undefined"){window.EventSource=function(){block("network is disabled")}}
 window.open=function(){return null};
+var selfScript=document.currentScript||document.getElementById(${JSON.stringify(FREE_VIEW_GUARD_SCRIPT_ID)});if(selfScript&&selfScript.parentNode){selfScript.parentNode.removeChild(selfScript)}
 })();`;
 }
 
@@ -277,7 +279,7 @@ export function buildFreeViewSrcDoc({
     '<meta name="viewport" content="width=device-width,initial-scale=1">',
     `<style>:root{color-scheme:${scheme}}html,body{margin:0}body{font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}</style>`,
     `<script>window.${FREE_VIEW_DATA_GLOBAL}=${serializeInjectedData(data)};</script>`,
-    `<script>${buildFreeViewGuardScript(token)}</script>`,
+    `<script id="${FREE_VIEW_GUARD_SCRIPT_ID}">${buildFreeViewGuardScript(token)}</script>`,
     `<script>${buildFreeViewReporterScript()}</script>`,
     `<script>${buildFreeViewStayScript()}</script>`,
     sanitizedHtml,

@@ -53,14 +53,14 @@ Devtools：`apps/web/src/generative-ui/devtools-guard.ts` 在导入 `@openuidev/
 - `services/agent-runtime/runtime/app/presentation/generated/openui-library.json`：运行时确定性校验使用的白名单（组件、函数、内建函数、允许/拒绝动作、非确定性函数、禁用词、长度上限与降级软上限 `program_downgrade_chars`、自由视图策略：组件名、CSP、固定库 URL、命名空间豁免、`data_ref_kinds` / 长度与数量上限）。
 - `services/agent-runtime/runtime/app/presentation/generated/system-prompt.zh.txt`：运行时注入主助手系统提示词的同一份中文提示词。
 
-当前提示词版本为 `sextans-openui-prompt-2026-12-28.v7`（`apps/web/src/generative-ui/prompt.ts` 的 `PROMPT_VERSION`）。`make openui-check` 与 `apps/web/src/generative-ui/generated-artifacts.test.ts` 校验提交产物与适配层一致（含 spec 摘要和提示词摘要）；运行时 `InterfaceLibrary` 还会校验白名单与合同的库名/版本/信封版本及提示词摘要。`make openui-build-check` 额外构建生产包并验证 devtools 已被排除。
+当前提示词版本为 `sextans-openui-prompt-2026-12-28.v8`（`apps/web/src/generative-ui/prompt.ts` 的 `PROMPT_VERSION`）。`make openui-check` 与 `apps/web/src/generative-ui/generated-artifacts.test.ts` 校验提交产物与适配层一致（含 spec 摘要和提示词摘要）；运行时 `InterfaceLibrary` 还会校验白名单与合同的库名/版本/信封版本及提示词摘要。`make openui-build-check` 额外构建生产包并验证 devtools 已被排除。
 
 ## 升级 OpenUI 的流程
 
 1. 用 `--save-exact` 修改 `apps/web/package.json`；至少同步以下四处版本：`@openuidev/react-lang`、`@openuidev/intelligent-ui-library`、`@openuidev/lang-core`、`zod` 的精确版本 → `apps/web/src/generative-ui/library.tsx` 的 `LIBRARY_VERSION`/`REACT_LANG_VERSION`/`LANG_CORE_VERSION` → `packages/contracts/src/sextans/contracts/generative_ui.py` 的 `INTERFACE_LIBRARY_VERSION`。任何一处漏改都会被 `version-pinning.test.ts` 与后端版本测试拦截。
 2. 运行 `OPENUI_TELEMETRY_DISABLED=1 DO_NOT_TRACK=1 pnpm install` 更新 `pnpm-lock.yaml`；确认锁文件 importer specifier 为不带 `^`/`~` 的精确版本，且 `pnpm.onlyBuiltDependencies` 仍为空。
 3. 核对上游变更：新增/移除的组件、函数、组件分组、notes、默认文案与可见英文文案。更新 `localization.ts`（适配层在描述/分组/notes/函数缺失时会抛错）与 `library.tsx` 的 `REMOVED_COMPONENTS`、`BUILTIN_FUNCTIONS`、`ALLOWED_ACTIONS`/`DENIED_ACTIONS`、`DEFAULT_PROP_OVERRIDES`；如有新的可见英文文案，在 `localized-components.tsx`、`localized-controls.tsx`、`localized-functions.ts` 或默认 props 覆盖并扩展 `localization.test.tsx`，确实无法安全覆盖的更新「术语与本地化」下的已知未覆盖清单与原因。
-4. `prompt.ts` 的 `localizeUpstreamPrompt` 对上游英文段落的替换带存在性断言（缺少 `## Syntax Rules`、`## Component Signatures`、`## Built-in Functions`、`## Action — Button Behavior`、`## Hoisting & Streaming`、`## Important Rules`、`## Final Verification` 或任一内置函数行会直接抛错）；按上游变化同步中文规则、内置函数描述与 `PROMPT_VERSION`（当前 `sextans-openui-prompt-2026-12-28.v7`）。固定库 URL 与 SRI 只在 `free-view/policy.ts` 维护，不跟随上游白名单变化；检查上游 `HtmlView` 的沙箱/高度语义，必要时同步 `free-view/` 覆盖组件。
+4. `prompt.ts` 的 `localizeUpstreamPrompt` 对上游英文段落的替换带存在性断言（缺少 `## Syntax Rules`、`## Component Signatures`、`## Built-in Functions`、`## Action — Button Behavior`、`## Hoisting & Streaming`、`## Important Rules`、`## Final Verification` 或任一内置函数行会直接抛错）；按上游变化同步中文规则、内置函数描述与 `PROMPT_VERSION`（当前 `sextans-openui-prompt-2026-12-28.v8`）。固定库 URL 与 SRI 只在 `free-view/policy.ts` 维护，不跟随上游白名单变化；检查上游 `HtmlView` 的沙箱/高度语义，必要时同步 `free-view/` 覆盖组件。
 5. 运行 `make openui` 重新生成 spec、白名单与提示词；若信封/合同变更再运行 `make schemas` 更新快照。
 6. 依次运行 `make openui-check`、`pnpm --filter @sextans/web test`（含 spec/提示词漂移、术语、本地化、版本绑定、严格解析回归）、`uv run pytest`（运行时加载与提示词/禁用词/版本校验）、`make check`、`make openui-build-check` / `make openui-build-verify`（产物构建 + devtools 扫描 + chunk 大小）与 `make e2e`。PR 中记录版本变化、`prompt_version`、主要 chunk 大小与任何新增未覆盖文案/残余风险。
 7. 若仓库内有可靠性样本（`evals/` 或 issue #147 结果），重跑一次确认合法率不回退。
@@ -173,7 +173,7 @@ adapter 施加比上游更严格的 CSP（`free-view/policy.ts`，`buildFreeView
 唯一被转发的动作是「继续提问」（`@ToAssistant` → OpenUI `continue_conversation` 动作；`free-view/action.ts` 只接受该类型）。`@OpenUrl` 按规范「其他动作忽略」处理：前后端白名单接受该动作（不判非法），但宿主渲染层从不执行、导航、弹窗、打开链接或转发它，也不会产生副作用或原生确认框；`@Run` 等写操作仍被前后端校验拒绝，其他运行时动作事件被忽略。流程：
 
 1. 受控组件：用户点击带 `@ToAssistant("提议文本")` 的按钮，`Renderer.onAction` 的回调只把文本交给 `GeneratedInterface`，不直接发送。
-2. 自由视图：模型只能在用户点击事件处理中调用 `window.__SEXTANS_CONTINUE_ASKING__(文本)`；注入脚本要求 `event.isTrusted` 手势（2 秒窗口）且 `navigator.userActivation` 不为 false，才向宿主 `postMessage({ type: "sextans-free-view-continue-asking", text, token })`。加载、重放、定时器或渲染表达式自动调用因无用户手势被忽略。宿主监听只接受 `event.source === 该 iframe 的 contentWindow` 且 `token` 等于该次挂载随机生成并只存在于注入脚本闭包中的值、文本非空且 ≤ 2000 字符的消息；伪造的直接 `postMessage` 因无 token 被忽略。
+2. 自由视图：模型只能在用户点击事件处理中调用 `window.__SEXTANS_CONTINUE_ASKING__(文本)`；注入脚本要求 `event.isTrusted` 手势（2 秒窗口）且 `navigator.userActivation` 不为 false，才向宿主 `postMessage({ type: "sextans-free-view-continue-asking", text, token })`。加载、重放、定时器或渲染表达式自动调用因无用户手势被忽略。守卫脚本（`id="sextans-free-view-guard"`）在模型 HTML 之前执行，并在求值后立即移除自己的 `<script>` 节点，因此 `token` 只存在于守卫闭包、不再留在可读 DOM 文本中；宿主监听只接受 `event.source === 该 iframe 的 contentWindow` 且 `token` 等于该次挂载随机生成且仅存在于注入脚本闭包中的值、文本非空且 ≤ 2000 字符的消息；从 DOM 抓取脚本文本或伪造的直接 `postMessage` 因无 token 被忽略。
 3. 宿主把提议文本显示为界面下方的原生可编辑确认框（`<textarea aria-label="继续提问内容">` + 「发送」/「取消」按钮，`data-continue-asking="prompt"`），不自动发送。用户编辑并点击「发送」后，经 `Workspace` 的 `sendText`（与 `Composer` 共用发送路径、幂等键、错误提示）作为新用户消息发给主助手；只读会话或 `sendContinueAsking` 拒绝时发送按钮禁用。
 4. 自由视图内的输入控件只修改 iframe 本地临时状态，不产生任何写入；确认、编辑、拒绝、导出、取消、交接等写操作仍由原生组件经既有 REST 完成。
 
@@ -219,7 +219,7 @@ adapter 施加比上游更严格的 CSP（`free-view/policy.ts`，`buildFreeView
 - **原生边界**：产物卡片的外壳、标题、状态徽标、`ArtifactRevision`、`ArtifactValidationReport` 的确定性核验状态（`领域核验` 通过/失败/无法判定/未核验、探索记录提示、规则未覆盖与覆盖范围声明）、确认/编辑/拒绝按钮、原生编辑表单与实验方案导出按钮始终由原生组件渲染。生成界面仅替换 `ArtifactCardShell` 内的数据关键内容；`validation_detail` 明细界面可用时 `ArtifactValidationReport` 的明细正文（问题列表、范围文本、原始报告）由生成界面替换而状态保留；进入编辑时让位于原生编辑表单，保存后恢复生成界面，确认/编辑/拒绝仍经既有 REST。
 - **核验状态同步字段**：`artifact.created` 事件携带的 `validation_state` / `validation_report`（`stream.ts` 的 `applyArtifactCreated`）用于在事件到达时立即保持原生核验状态与自由视图注入数据一致（不必等待额外 REST 刷新），属于 #157/#158 审计状态与数据权威要求，不改变控制面作为权威写入者。
 - **降级**：绑定的界面被降级/拒绝、校验不通过、渲染异常，或没有生成界面（旧会话、历史产物）时，卡片内容回退到既有固定组件（`MoleculeCandidatesCard` / `FormulationCandidatesCard` / `ExperimentPlanCard`），不空白、不渲染额外的纯文字降级条；原生控件与核验状态保持不变。刷新/重放从原始运行记录恢复绑定界面，并按当前产物状态重新注入权威数据。
-- **路由提示**：生成提示词（`prompt.ts`，版本 `sextans-openui-prompt-2026-12-28.v7`）与运行时主助手提示（`skills/prompt.py`）要求数据关键内容走自由视图 + `dataRef`，不得用受控组件转写产物数据；运行时呈现分类器提示（`presentation/classifier.py`）同步强调该路由，对以受控组件字面量转写数据关键内容的程序倾向降级。
+- **路由提示**：生成提示词（`prompt.ts`，版本 `sextans-openui-prompt-2026-12-28.v8`）与运行时主助手提示（`skills/prompt.py`）要求数据关键内容走自由视图 + `dataRef`，不得用受控组件转写产物数据；运行时呈现分类器提示（`presentation/classifier.py`）同步强调该路由，对以受控组件字面量转写数据关键内容的程序倾向降级。
 - **测试**：Vitest `WorkspaceArtifactDisplay.test.tsx` 覆盖四类产物的生成界面渲染、权威数据注入、原生控件/核验状态保持、降级/非法程序/旧会话回退、多产物关联、编辑与确认流程、刷新档案恢复；`stream-artifacts.test.ts` 覆盖 `artifact.created` 的核验字段；E2E `generated-interface.e2e.ts` 的「产物展示迁移」覆盖渲染与刷新恢复、降级回退与多产物绑定。
 
 ## 查询记录展示迁移（#157）

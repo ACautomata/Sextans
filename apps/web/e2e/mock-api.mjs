@@ -895,8 +895,11 @@ async function runFreeViewScript(sessionId, runId, mode) {
       '<div id="status">init</div><button id="ask" type="button">继续提问</button><script>' +
       'try{window.__SEXTANS_CONTINUE_ASKING__("加载时自动发送")}catch(e){}' +
       'try{parent.postMessage({type:"sextans-free-view-continue-asking",text:"伪造发送",token:"guess"},"*")}catch(e){}' +
+      'var scriptText="";var nodes=document.querySelectorAll("script");for(var i=0;i<nodes.length;i++)scriptText+=nodes[i].textContent||"";' +
+      'var tokenMatch=/var TOKEN=("[^"]*")/.exec(scriptText);' +
+      'try{parent.postMessage({type:"sextans-free-view-continue-asking",text:"抓取令牌伪造发送",token:tokenMatch?JSON.parse(tokenMatch[1]):"missing"},"*")}catch(e){}' +
       'setTimeout(function(){try{window.__SEXTANS_CONTINUE_ASKING__("延时自动发送")}catch(e){}},120);' +
-      'document.getElementById("status").textContent="自动发送已尝试";' +
+      'document.getElementById("status").textContent="自动发送已尝试"+(tokenMatch?":令牌泄露":":无令牌");' +
       'document.getElementById("ask").addEventListener("click",function(){window.__SEXTANS_CONTINUE_ASKING__("请解释这个结果的差异（修订）")});' +
       '</script>';
   } else {

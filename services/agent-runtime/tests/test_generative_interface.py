@@ -41,8 +41,12 @@ from sextans.contracts import (
     INTERFACE_TOOL_NAME,
     ActorKind,
     InterfaceDescriptor,
+    InterruptAction,
+    InterruptResponse,
     PresentationDecision,
+    ReviewMode,
     RuntimeMessage,
+    RuntimeResumeRequest,
     RuntimeRunRequest,
     SSEEventType,
 )
@@ -115,6 +119,7 @@ class PresentationGraphHarness:
         allowed_tools: list[str] | None = None,
         actor_kind: str = "main_assistant",
         actor_id: str = "main",
+        review_mode: ReviewMode = ReviewMode.AUTO,
     ) -> RuntimeRunRequest:
         return RuntimeRunRequest(
             session_id=uuid4(),
@@ -129,6 +134,7 @@ class PresentationGraphHarness:
             allowed_tools=allowed_tools,
             actor_kind=actor_kind,
             actor_id=actor_id,
+            review_mode=review_mode,
         )
 
     def model_for(
@@ -263,6 +269,11 @@ class TestDeterministicPresentationRules:
                 "INTERFACE_BANNED_TERM",
             ),
             ('root = Col([UnknownWidget("x")])', "interface_whitelist", "UNKNOWN_COMPONENT"),
+            (
+                'root = Col([Button("继续提问", Action([@ToAssistant("A"), @ToAssistant("B")]))])',
+                "interface_whitelist",
+                "UNKNOWN_COMPONENT",
+            ),
             (
                 'got = Query("search", {})\nroot = Col([Text("x")])',
                 "interface_read_only",
@@ -425,6 +436,45 @@ class TestDeterministicPresentationRules:
         completed = events.of_type(SSEEventType.TOOL_CALL_COMPLETED)[0]
         assert completed["status"] == "success"
         assert completed["output"]["presentation"]["decision"] == "downgrade"
+
+    async def test_manual_confirm_of_long_program_keeps_downgrade_instead_of_denying(
+        self,
+    ) -> None:
+        harness = PresentationGraphHarness()
+        padding = "甲" * INTERFACE_PROGRAM_DOWNGRADE_CHARS
+        program = 'root = Col([Text("' + padding + '")])'
+        assert INTERFACE_PROGRAM_DOWNGRADE_CHARS < len(program) <= INTERFACE_PROGRAM_MAX_CHARS
+        descriptor = interface_descriptor(program)
+        model = harness.model_for({"descriptor": descriptor})
+        graph, events, orchestrator, _archive = harness.build(model)
+        request = harness.make_request(review_mode=ReviewMode.MANUAL)
+
+        await orchestrator.run(request, "run-manual-long")
+        assert events.of_type(SSEEventType.INTERFACE_GENERATED) == []
+        interrupt = events.of_type(SSEEventType.INTERRUPT_REQUESTED)[0]
+        resume = RuntimeResumeRequest(
+            session_id=request.session_id,
+            tenant_id=request.tenant_id,
+            user_id=request.user_id,
+            interrupt_id=interrupt["interrupt_id"],
+            idempotency_key="idem-manual-long",
+            response=InterruptResponse(action=InterruptAction.CONFIRM),
+            request_id="req-resume",
+        )
+        await orchestrator.resume(resume, "run-manual-long-resume")
+
+        resolved = events.of_type(SSEEventType.INTERRUPT_RESOLVED)[0]
+        assert resolved["decisions"][0]["decision"] == "allow"
+        generated = events.of_type(SSEEventType.INTERFACE_GENERATED)[0]
+        assert generated["decision"] == "downgrade"
+        assert generated["rule"] == "interface_size"
+        assert generated["code"] == "INTERFACE_LONG_PROGRAM"
+        completed = events.of_type(SSEEventType.TOOL_CALL_COMPLETED)[0]
+        assert completed["status"] == "success"
+        assert completed["output"]["presentation"]["decision"] == "downgrade"
+        assert events.types().index(SSEEventType.TOOL_CALL_STARTED) > events.types().index(
+            SSEEventType.INTERRUPT_RESOLVED
+        )
 
 
 class TestFreeViewPolicy:
@@ -1050,6 +1100,7 @@ class TestTerminologyLocalizationAndVersionPinning:
             ).read_text("utf-8")
         )
         prompt = (GENERATED_DIR / "system-prompt.zh.txt").read_text("utf-8")
+        assert "Action([" not in prompt
         web_prompt = (
             REPO_ROOT
             / "apps"

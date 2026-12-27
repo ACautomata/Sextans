@@ -199,7 +199,7 @@ test.describe("自由视图与只读交互闸门", () => {
     await send(page, "自由视图自动发送");
     await expect(page.getByText("已生成自由视图界面。")).toBeVisible();
     const frame = page.frameLocator('[data-free-view="frame"]');
-    await expect(frame.getByText("自动发送已尝试")).toBeVisible();
+    await expect(frame.getByText("自动发送已尝试:无令牌")).toBeVisible();
     await page.waitForTimeout(400);
     await expect(page.locator('[data-continue-asking="prompt"]')).toHaveCount(0);
     await expect(page.locator(".user-instruction-text")).toHaveText(["自由视图自动发送"]);
@@ -208,7 +208,7 @@ test.describe("自由视图与只读交互闸门", () => {
     await page.reload();
     await expect(page.locator('[data-free-view="frame"]')).toHaveCount(1);
     const replayed = page.frameLocator('[data-free-view="frame"]');
-    await expect(replayed.getByText("自动发送已尝试")).toBeVisible();
+    await expect(replayed.getByText("自动发送已尝试:无令牌")).toBeVisible();
     await page.waitForTimeout(400);
     await expect(page.locator('[data-continue-asking="prompt"]')).toHaveCount(0);
     await expect(page.locator(".user-instruction-text")).toHaveText(["自由视图自动发送"]);

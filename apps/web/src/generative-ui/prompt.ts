@@ -8,7 +8,7 @@ import { PINNED_LIBRARY_URLS } from "./free-view/policy";
 import { BUILTIN_FUNCTION_DESCRIPTIONS } from "./localization";
 import { generativeLibrary } from "./library";
 
-export const PROMPT_VERSION = "sextans-openui-prompt-2026-12-28.v7";
+export const PROMPT_VERSION = "sextans-openui-prompt-2026-12-28.v8";
 
 const PREAMBLE =
   "你是 Sextans 研发工作台的中文界面生成助手。你根据本轮给出的权威查询记录，为用户问题生成一段 OpenUI Lang 程序（界面描述）。只输出程序本身，不要输出 Markdown 代码围栏、解释或任何前后缀文字。";
@@ -247,7 +247,7 @@ function localizeActionSection(text: string): string {
   const signature = step[0].slice(2);
   return `## 动作——按钮行为
 
-动作用于把按钮点击绑定到操作。单个 @ 步骤直接传入，例如 Button("继续提问", @ToAssistant("展开第二项"))。多个步骤用 Action([...]) 组合，例如 Button("继续提问", Action([@ToAssistant("对比前两项"), @ToAssistant("解释差异")]))。步骤按顺序执行。
+动作用于把按钮点击绑定到操作。只把单个 @ 步骤直接传入，例如 Button("继续提问", @ToAssistant("展开第二项"))。不支持用 Action 组合多个步骤；每个按钮只绑定一个 @ 步骤。
 没有 action 的按钮会自动把按钮文字发送给助手（等同于 @ToAssistant(按钮文字)）。
 
 可用步骤（@ToAssistant 是唯一会被宿主处理并转发的动作；@OpenUrl 虽可解析但会被宿主忽略，不会打开链接、导航或转发，请勿使用；@Run 会被拒绝）：
@@ -281,11 +281,7 @@ function localizeUpstreamPrompt(raw: string): string {
   prompt = replaceLineContaining(
     prompt,
     "Props typed `ActionExpression` accept one @step",
-    "Props typed `ActionExpression` accept one @step, or Action([@steps...]) for several. 可用步骤见「动作——按钮行为」小节（@ToAssistant 为唯一有效动作）。",
-  );
-  prompt = prompt.replace(
-    "Props typed `ActionExpression` accept one @step, or Action([@steps...]) for several. 可用步骤见「动作——按钮行为」小节（@ToAssistant 为唯一有效动作）。",
-    "`ActionExpression` 类型的属性接受单个 @ 步骤，或用 Action([@steps...]) 组合多个步骤。可用步骤见「动作——按钮行为」小节（@ToAssistant 为唯一有效动作）。",
+    "`ActionExpression` 类型的属性只接受单个 @ 步骤（例如 @ToAssistant(\"……\")）；不支持用 Action 组合多个步骤。可用步骤见「动作——按钮行为」小节（@ToAssistant 为唯一有效动作）。",
   );
   prompt = replaceLineContaining(
     prompt,

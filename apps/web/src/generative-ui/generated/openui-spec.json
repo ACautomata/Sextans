@@ -345,9 +345,9 @@
     "data_ref_max_chars": 256,
     "data_ref_max_id_chars": 200
   },
-  "prompt_version": "sextans-openui-prompt-2026-12-28.v7",
+  "prompt_version": "sextans-openui-prompt-2026-12-28.v8",
   "spec_sha256": "595e20131ba1673b55c0bafd57ac1e872e9cafe61f49e9cfc1448a9b8dc5f1b7",
-  "prompt_sha256": "d9fc310329186d23d0c247c257a2ba4f5d71997d89dd33afb238b36153ac8456",
+  "prompt_sha256": "6493059a31e993cbd6bb939e3eb9d819f4d4ec4231afcf21e566a6f9b79d86fc",
   "spec": {
     "root": "Col",
     "components": {

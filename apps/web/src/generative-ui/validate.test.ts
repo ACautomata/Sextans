@@ -105,6 +105,11 @@ describe("validateProgram", () => {
 
   it.each([
     ["unknown component", 'root = Col([UnknownWidget("x")])', "unknown_component"],
+    [
+      "unsupported Action multi-step button",
+      'root = Col([Button("继续提问", Action([@ToAssistant("A"), @ToAssistant("B")]))])',
+      "unknown_component",
+    ],
     ["missing required argument", "root = Col([Table([])])", "parse_error"],
     ["wrong argument type", 'root = Col([Table("not-columns", [])])', "parse_error"],
     ["query statement", 'got = Query("search", {})\nroot = Col([Text("x")])', "statement_forbidden"],

@@ -44,16 +44,21 @@ class InterfacePresentationReview:
         if not self.applies_to(decision["tool_name"]):
             return
         if self._reviewer is None:
-            denial: PresentationOutcome | None = self._unavailable()
+            outcome: PresentationOutcome | None = self._unavailable()
         else:
-            _descriptor, denial = await self._reviewer.recheck(decision["args"], context)
-        if denial is not None:
+            _descriptor, outcome = await self._reviewer.recheck(decision["args"], context)
+        if outcome is not None and outcome.decision is PresentationDecision.DENY:
             decision["decision"] = ReviewDecision.DENY.value
-            decision["reason"] = denial.reason
-            decision["rule"] = denial.rule
-            decision["code"] = denial.code
-            decision["presentation"] = denial.as_dict()
-            decision["presentation_audit"] = denial.audit_dict()
+            decision["reason"] = outcome.reason
+            decision["rule"] = outcome.rule
+            decision["code"] = outcome.code
+            decision["presentation"] = outcome.as_dict()
+            decision["presentation_audit"] = outcome.audit_dict()
+            return
+        if outcome is not None:
+            decision["decision"] = ReviewDecision.ALLOW.value
+            decision["presentation"] = outcome.as_dict()
+            decision["presentation_audit"] = outcome.audit_dict()
             return
         if recheck_args or decision.get("presentation") is None:
             assert self._reviewer is not None
