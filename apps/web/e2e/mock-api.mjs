@@ -743,7 +743,8 @@ async function runTeamScript(sessionId, runId) {
     task: createdTask, task_id: createdTask.id, tool_call_id: "call-team-1",
     tool_name: "create_team_task", sequence: 1,
   });
-  await delay(80);
+  // Keep the in-progress reply visible across Chromium's assertion polling interval.
+  await delay(650);
   emit(sessionId, "message.completed", {
     run_id: teammateRunId, tenant_id: "t1", actor_kind: "teammate", actor_id: mate.actor_id,
     content: [{ type: "text", text: "协作者结论：含硫添加剂 A 的成膜稳定性更高。" }],

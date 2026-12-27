@@ -527,7 +527,7 @@ test.describe("统一研发工作台 #125 真实多服务 API", () => {
       page.getByPlaceholder("历史阶段会话只读，可浏览消息、脉络、交接与产物"),
     ).toBeDisabled();
     await expect(page.getByRole("button", { name: /交接/ })).toHaveCount(0);
-    await expect(page.getByText("只读", { exact: true })).toBeVisible();
+    await expect(page.getByRole("banner").getByText("只读", { exact: true })).toBeVisible();
 
     await research.getByRole("button").first().click();
     await expect(page.getByRole("heading", { name: "新会话" }).or(page.getByRole("heading", { name: /真实 E2E/ })).first())
@@ -568,7 +568,7 @@ test.describe("统一研发工作台 #125 真实多服务 API", () => {
     await login(page, "viewer", "viewer1234");
     await expect(page.getByRole("button", { name: "新建研发任务" })).toHaveCount(0);
     await expect(page.getByText("查看者", { exact: true })).toBeVisible();
-    await expect(page.getByText("只读", { exact: true })).toBeVisible();
+    await expect(page.getByRole("banner").getByText("只读", { exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: "切换为手动审核" })).toHaveAttribute(
       "title",
       "查看者只读，可浏览任务与证据",

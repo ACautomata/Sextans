@@ -320,7 +320,7 @@ test.describe("统一研发工作台 #125", () => {
     ).toBeDisabled();
     await expect(page.getByRole("button", { name: "新建研发任务" })).toHaveCount(0);
     await expect(page.getByText("查看者", { exact: true })).toBeVisible();
-    await expect(page.getByText("只读", { exact: true })).toBeVisible();
+    await expect(page.getByRole("banner").getByText("只读", { exact: true })).toBeVisible();
     const viewerForbidden = await page.evaluate(async () => {
       const result = await fetch("/api/sessions/s1/messages", {
         method: "POST",
@@ -379,7 +379,7 @@ test.describe("统一研发工作台 #125", () => {
       page.getByPlaceholder("历史阶段会话只读，可浏览消息、脉络、交接与产物"),
     ).toBeDisabled();
     await expect(page.getByRole("button", { name: /交接/ })).toHaveCount(0);
-    await expect(page.getByText("只读", { exact: true })).toBeVisible();
+    await expect(page.getByRole("banner").getByText("只读", { exact: true })).toBeVisible();
   });
 
   test("工作台无障碍语义、键盘操作、对比度与三栏视觉布局", async ({ page }) => {
