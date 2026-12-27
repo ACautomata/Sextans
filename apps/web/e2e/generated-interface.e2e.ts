@@ -77,3 +77,202 @@ test.describe("受控生成式界面", () => {
     await expect(page.locator(".generated-interface")).toHaveCount(0);
   });
 });
+
+test.describe("自由视图与只读交互闸门", () => {
+  test.beforeEach(async ({ request }) => {
+    await request.post("http://127.0.0.1:8010/__reset");
+  });
+
+  test("自由视图：沙箱属性与严格 CSP、原生确认发送继续提问、刷新可重新渲染", async ({ page }) => {
+    const pageErrors: string[] = [];
+    page.on("pageerror", (error) => pageErrors.push(error.message));
+    await login(page);
+    await send(page, "自由视图");
+    await expect(page.getByText("已生成自由视图界面。")).toBeVisible();
+    const ready = page.locator('[data-generated-interface="openui"]');
+    const iframe = ready.locator('[data-free-view="frame"]');
+    await expect(iframe).toHaveCount(1);
+    await expect(iframe).toHaveAttribute("sandbox", "allow-scripts");
+    await expect(iframe).toHaveAttribute("referrerpolicy", "no-referrer");
+    await expect(iframe).toHaveAttribute("title", "分子视图");
+    expect(await iframe.getAttribute("sandbox")).not.toContain("allow-same-origin");
+    await expect(ready.locator('[data-free-view="root"]')).toHaveCSS("height", "260px");
+
+    const frame = page.frameLocator('[data-free-view="frame"]');
+    await expect(frame.getByText("自由视图已加载:无数据")).toBeVisible();
+    await expect(frame.getByText("内嵌说明")).toBeVisible();
+    const csp = await frame
+      .locator('meta[http-equiv="Content-Security-Policy"]')
+      .getAttribute("content");
+    expect(csp).toContain("default-src 'none'");
+    expect(csp).toContain("connect-src 'none'");
+    expect(csp).toContain("frame-src 'none'");
+    expect(csp).toContain("form-action 'none'");
+    expect(csp).toContain("base-uri 'none'");
+    expect(csp).toContain("trusted-types sextans-free-view");
+    expect(csp).toContain("https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js");
+    expect(
+      await frame.locator("body").evaluate(() => {
+        const viewWindow = window as unknown as {
+          __SEXTANS_TRUST__: { createScriptURL: (url: string) => unknown };
+        };
+        return typeof viewWindow.__SEXTANS_TRUST__.createScriptURL;
+      }),
+    ).toBe("function");
+
+    const policyChecks = await frame.locator("body").evaluate(() => {
+      const viewWindow = window as unknown as {
+        __SEXTANS_TRUST__: { createScriptURL: (url: string) => unknown };
+        trustedTypes: {
+          createPolicy: (name: string, rules: { createHTML: (value: string) => string }) => unknown;
+        };
+      };
+      let blockedQuery = false;
+      let allowedPinned = false;
+      let blockedOtherPolicy = false;
+      try {
+        viewWindow.__SEXTANS_TRUST__.createScriptURL(
+          "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js?x=1",
+        );
+      } catch {
+        blockedQuery = true;
+      }
+      try {
+        viewWindow.__SEXTANS_TRUST__.createScriptURL(
+          "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+        );
+        allowedPinned = true;
+      } catch {
+        allowedPinned = false;
+      }
+      try {
+        viewWindow.trustedTypes.createPolicy("attacker", { createHTML: (value) => value });
+      } catch {
+        blockedOtherPolicy = true;
+      }
+      return { blockedQuery, allowedPinned, blockedOtherPolicy };
+    });
+    expect(policyChecks).toEqual({ blockedQuery: true, allowedPinned: true, blockedOtherPolicy: true });
+
+    const writes: string[] = [];
+    page.on("request", (request) => {
+      if (request.method() !== "GET" && request.url().includes("/api/")) {
+        writes.push(`${request.method()} ${request.url()}`);
+      }
+    });
+    await frame.getByPlaceholder("备注").fill("只改本地临时状态");
+    await expect(frame.getByPlaceholder("备注")).toHaveValue("只改本地临时状态");
+    await expect(page.locator(".user-instruction-text")).toHaveCount(1);
+    expect(writes).toEqual([]);
+
+    await frame.getByRole("button", { name: "继续提问" }).click();
+    const prompt = page.locator('[data-continue-asking="prompt"]');
+    await expect(prompt).toBeVisible();
+    const field = prompt.getByLabel("继续提问内容");
+    await expect(field).toHaveValue("请解释这个结果的差异（修订）");
+    await field.fill("请解释这个结果的差异（修订）并给出下一步");
+    await expect(page.getByText("已根据新增约束修订同一研发任务的计划。")).toHaveCount(0);
+    await prompt.getByRole("button", { name: "发送" }).click();
+    await expect(
+      page.locator(".user-instruction-text", { hasText: "请解释这个结果的差异（修订）并给出下一步" }),
+    ).toBeVisible();
+    await expect(page.getByText("已根据新增约束修订同一研发任务的计划。")).toBeVisible();
+    await expect(prompt).toHaveCount(0);
+
+    await page.reload();
+    await expect(page.locator('[data-free-view="frame"]')).toHaveCount(1);
+    await expect(page.frameLocator('[data-free-view="frame"]').getByText("自由视图已加载:无数据")).toBeVisible();
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("自由视图加载与重放的自动发送被忽略，仅用户点击后才能继续提问", async ({ page }) => {
+    await login(page);
+    await send(page, "自由视图自动发送");
+    await expect(page.getByText("已生成自由视图界面。")).toBeVisible();
+    const frame = page.frameLocator('[data-free-view="frame"]');
+    await expect(frame.getByText("自动发送已尝试")).toBeVisible();
+    await page.waitForTimeout(400);
+    await expect(page.locator('[data-continue-asking="prompt"]')).toHaveCount(0);
+    await expect(page.locator(".user-instruction-text")).toHaveText(["自由视图自动发送"]);
+    await expect(page.getByText("已根据新增约束修订同一研发任务的计划。")).toHaveCount(0);
+
+    await page.reload();
+    await expect(page.locator('[data-free-view="frame"]')).toHaveCount(1);
+    const replayed = page.frameLocator('[data-free-view="frame"]');
+    await expect(replayed.getByText("自动发送已尝试")).toBeVisible();
+    await page.waitForTimeout(400);
+    await expect(page.locator('[data-continue-asking="prompt"]')).toHaveCount(0);
+    await expect(page.locator(".user-instruction-text")).toHaveText(["自由视图自动发送"]);
+
+    await replayed.getByRole("button", { name: "继续提问" }).click();
+    const prompt = page.locator('[data-continue-asking="prompt"]');
+    await expect(prompt).toBeVisible();
+    await expect(prompt.getByLabel("继续提问内容")).toHaveValue("请解释这个结果的差异（修订）");
+    await prompt.getByRole("button", { name: "发送" }).click();
+    await expect(
+      page.locator(".user-instruction-text", { hasText: "请解释这个结果的差异（修订）" }),
+    ).toBeVisible();
+  });
+
+  test("自由视图运行时护栏拒绝白名单外与追加 query/fragment 的 URL，且不产生外联请求", async ({ page }) => {
+    const externalRequests: string[] = [];
+    await page.route("**/*", (route) => {
+      const url = route.request().url();
+      if (!url.startsWith("http://127.0.0.1")) {
+        externalRequests.push(url);
+        return route.abort();
+      }
+      return route.continue();
+    });
+    const pageErrors: string[] = [];
+    page.on("pageerror", (error) => pageErrors.push(error.message));
+    await login(page);
+    await send(page, "自由视图外联");
+    await expect(page.getByText("已生成自由视图界面。")).toBeVisible();
+    const frame = page.frameLocator('[data-free-view="frame"]');
+    await expect(frame.locator("#out")).toContainText("script-query=blocked");
+    const text = (await frame.locator("#out").textContent()) ?? "";
+    for (const name of [
+      "xhr",
+      "script-nonpinned",
+      "script-wrong-path",
+      "script-query",
+      "style-query",
+      "innerhtml-script",
+      "img",
+      "frame",
+      "form",
+      "eval",
+    ]) {
+      expect(text, name).toContain(`${name}=blocked`);
+    }
+    await page.waitForTimeout(400);
+    expect(externalRequests).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("自由视图字面量非法地址与缺失 dataRef 降级为纯文本，不产生空白或报错", async ({ page }) => {
+    const externalRequests: string[] = [];
+    await page.route("**/*", (route) => {
+      const url = route.request().url();
+      if (!url.startsWith("http://127.0.0.1")) {
+        externalRequests.push(url);
+        return route.abort();
+      }
+      return route.continue();
+    });
+    await login(page);
+    await send(page, "自由视图非法");
+    const fallback = page.locator('section[data-generated-interface="fallback"]');
+    await expect(fallback).toHaveCount(1);
+    await expect(fallback.first()).toBeVisible();
+    await expect(fallback.first().getByText("此界面暂不可用，已降级为文字说明。")).toBeVisible();
+    await expect(page.locator('[data-free-view="frame"]')).toHaveCount(0);
+    await expect(page.getByRole("alert")).toHaveCount(0);
+
+    await send(page, "自由视图缺引用");
+    await expect(fallback).toHaveCount(2);
+    await expect(page.locator('[data-free-view="frame"]')).toHaveCount(0);
+    expect(externalRequests).toEqual([]);
+  });
+});

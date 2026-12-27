@@ -635,9 +635,9 @@ export function Workspace({
     }
   }
 
-  async function sendMessage() {
-    const text = input.trim();
-    if (!activeId || !text || sending || readOnly || !sessionActive || interrupted) return;
+  async function sendText(rawText: string, clearInput: boolean): Promise<boolean> {
+    const text = rawText.trim();
+    if (!activeId || !text || sending || readOnly || !sessionActive || interrupted) return false;
     const seq = selectionSeqRef.current;
     setSending(true);
     setError(null);
@@ -660,10 +660,10 @@ export function Workspace({
     setStream((current) => current.messages.some((item) => item.event_id === optimistic.event_id)
       ? current
       : { ...current, messages: [...current.messages, optimistic] });
-    setInput("");
+    if (clearInput) setInput("");
     try {
       const { message } = await api.sendMessage(activeId, text, idempotencyKey);
-      if (seq !== selectionSeqRef.current) return;
+      if (seq !== selectionSeqRef.current) return false;
       retryDraftRef.current = null;
       setStream((current) => ({
         ...current,
@@ -672,8 +672,9 @@ export function Workspace({
           message,
         ].sort((a, b) => a.seq - b.seq),
       }));
+      return true;
     } catch (err) {
-      if (seq !== selectionSeqRef.current) return;
+      if (seq !== selectionSeqRef.current) return false;
       const message =
         err instanceof ApiError && err.status === 409
           ? "当前会话正在运行，请等待完成或先停止"
@@ -683,10 +684,19 @@ export function Workspace({
         messages: current.messages.filter((m) => m.id !== tempId),
       }));
       setError(message);
-      setInput((draft) => draft || text);
+      if (clearInput) setInput((draft) => draft || text);
+      return false;
     } finally {
       if (seq === selectionSeqRef.current) setSending(false);
     }
+  }
+
+  async function sendMessage() {
+    await sendText(input, true);
+  }
+
+  async function sendContinueAsking(text: string) {
+    return sendText(text, false);
   }
 
   function openHandoff() {
@@ -876,6 +886,7 @@ export function Workspace({
                 activities={stream.collaboration.activities}
                 teammateStreaming={stream.collaboration.teammateStreaming}
                 interfaces={streamInterfaces}
+                onContinueAsking={readOnly ? undefined : sendContinueAsking}
               />
               <Composer
                 value={input}

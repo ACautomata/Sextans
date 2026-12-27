@@ -31,6 +31,7 @@
     "Form",
     "G",
     "Grid",
+    "HtmlView",
     "Icon",
     "IconButton",
     "Image",
@@ -236,9 +237,7 @@
     "Shuffle",
     "Today"
   ],
-  "removed_components": [
-    "HtmlView"
-  ],
+  "removed_components": [],
   "banned_terms": [
     "A2UI",
     "Open Generative UI",
@@ -269,9 +268,69 @@
       "label": "计时器"
     }
   },
-  "prompt_version": "sextans-openui-prompt-2026-12-27.v1",
-  "spec_sha256": "fcc0c53d852ea9d642f2a79b69fc10ea9fdc16b32abadff24d36940fa10c53ff",
-  "prompt_sha256": "cd2598e1281e9438abb6891a65b6c19f583a666fcf2dbb249acc8a6c75cc66a6",
+  "free_view": {
+    "component": "HtmlView",
+    "min_height": 80,
+    "max_height": 2400,
+    "default_height": 360,
+    "policy_name": "sextans-free-view",
+    "csp": "default-src 'none'; script-src 'unsafe-inline' https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js https://cdn.jsdelivr.net/npm/3dmol@2.4.2/build/3Dmol-min.js https://unpkg.com/three@0.160.0/build/three.module.js https://unpkg.com/3dmol@2.4.2/build/3Dmol-min.js https://cdnjs.cloudflare.com/ajax/libs/three.js/0.160.0/three.module.min.js https://cdnjs.cloudflare.com/ajax/libs/3Dmol/2.4.2/3Dmol-min.js https://esm.sh/three@0.160.0 https://esm.sh/three@0.160.0/es2022/three.mjs; style-src 'unsafe-inline' https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js https://cdn.jsdelivr.net/npm/3dmol@2.4.2/build/3Dmol-min.js https://unpkg.com/three@0.160.0/build/three.module.js https://unpkg.com/3dmol@2.4.2/build/3Dmol-min.js https://cdnjs.cloudflare.com/ajax/libs/three.js/0.160.0/three.module.min.js https://cdnjs.cloudflare.com/ajax/libs/3Dmol/2.4.2/3Dmol-min.js https://esm.sh/three@0.160.0 https://esm.sh/three@0.160.0/es2022/three.mjs; img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'; trusted-types sextans-free-view; require-trusted-types-for 'script'",
+    "pinned_urls": [
+      {
+        "host": "cdn.jsdelivr.net",
+        "url": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+        "integrity": "sha384-61S/Nu32S3E5+n+KpCOTb2eRYps6fVKm+9Gz1QBvSePFthb46f063Aa/qe/lykFZ"
+      },
+      {
+        "host": "cdn.jsdelivr.net",
+        "url": "https://cdn.jsdelivr.net/npm/3dmol@2.4.2/build/3Dmol-min.js",
+        "integrity": "sha384-zxWwO8usW1MzUHquSL3foT+Cw2ndelPQ5bNzHVYdKGiJ0vqvqQ8Y9XeKLmotffmQ"
+      },
+      {
+        "host": "unpkg.com",
+        "url": "https://unpkg.com/three@0.160.0/build/three.module.js",
+        "integrity": "sha384-61S/Nu32S3E5+n+KpCOTb2eRYps6fVKm+9Gz1QBvSePFthb46f063Aa/qe/lykFZ"
+      },
+      {
+        "host": "unpkg.com",
+        "url": "https://unpkg.com/3dmol@2.4.2/build/3Dmol-min.js",
+        "integrity": "sha384-zxWwO8usW1MzUHquSL3foT+Cw2ndelPQ5bNzHVYdKGiJ0vqvqQ8Y9XeKLmotffmQ"
+      },
+      {
+        "host": "cdnjs.cloudflare.com",
+        "url": "https://cdnjs.cloudflare.com/ajax/libs/three.js/0.160.0/three.module.min.js",
+        "integrity": "sha384-8/hf5tabFfIo0BPku31TKUvGIKpWGYaMwNtlSNqNyZzXgZCMd4lnOGWbJElML9dv"
+      },
+      {
+        "host": "cdnjs.cloudflare.com",
+        "url": "https://cdnjs.cloudflare.com/ajax/libs/3Dmol/2.4.2/3Dmol-min.js",
+        "integrity": "sha384-zxWwO8usW1MzUHquSL3foT+Cw2ndelPQ5bNzHVYdKGiJ0vqvqQ8Y9XeKLmotffmQ"
+      },
+      {
+        "host": "esm.sh",
+        "url": "https://esm.sh/three@0.160.0",
+        "integrity": "sha384-1Rw9DFUU63vuZa6BprzfkBksW5qo7p2FIxYMqJLvO3bQYfb5/Gb9kHp868zd3HHk"
+      },
+      {
+        "host": "esm.sh",
+        "url": "https://esm.sh/three@0.160.0/es2022/three.mjs",
+        "integrity": "sha384-7usqjIeM/fPRb7yfsJInnN99KElsdmCRiMmn/EG3AeQ7/H5n6gW1exrZ3hoTQSoS"
+      }
+    ],
+    "namespace_urls": [
+      "http://www.w3.org/2000/svg",
+      "http://www.w3.org/1999/xlink",
+      "http://www.w3.org/1999/xhtml",
+      "http://www.w3.org/1998/Math/MathML",
+      "http://www.w3.org/XML/1998/namespace",
+      "http://www.w3.org/2000/xmlns/"
+    ],
+    "continue_asking_message": "sextans-free-view-continue-asking",
+    "continue_asking_max_chars": 2000
+  },
+  "prompt_version": "sextans-openui-prompt-2026-12-27.v2",
+  "spec_sha256": "582e97082be8b49f83d973279fa56d59dc62231ecdebb46cb59dc875bfa9f963",
+  "prompt_sha256": "21becf69a6176d6082a8884538b35e0799539c73df30950f6704b9f7a7201f1d",
   "spec": {
     "root": "Col",
     "components": {
@@ -478,6 +537,10 @@
       "G": {
         "signature": "G(children: (Circle | Ellipse | Rect | Line | Path | Polyline | Polygon | SvgText)[], transform?: string, opacity?: number)",
         "description": "Group; transform like \"rotate(30 50 50)\" or \"translate(10 0)\"; one with the wrong number of arguments is dropped."
+      },
+      "HtmlView": {
+        "signature": "HtmlView(html: string, dataRef: string | string[], height?: number, title?: string)",
+        "description": "自由视图：在沙箱 iframe 中运行 HTML/CSS/JS 展示权威数据。必须通过 dataRef 引用当前研发任务中已有的权威记录 id（字符串或字符串数组）；数据由宿主注入 window.__SEXTANS_DATA__，不得在 html 中内联任务数据、科学数值、SMILES 或坐标。html 中只能出现白名单固定库 URL（见提示词），不得出现其他外部 URL、query 或 fragment；运行时用 window.__SEXTANS_TRUST__.createScriptURL(固定URL) 加载库，禁止 eval、fetch、XHR、WebSocket、iframe、form。唯一动作是继续提问：只能在用户点击处理中调用 window.__SEXTANS_CONTINUE_ASKING__(提议文本)，不要直接 postMessage。height 为 80 到 2400 像素，省略则自适应。"
       }
     },
     "componentGroups": [
@@ -947,6 +1010,9 @@
         },
         "G": {
           "$ref": "#/$defs/G"
+        },
+        "HtmlView": {
+          "$ref": "#/$defs/HtmlView"
         }
       },
       "required": [
@@ -1000,7 +1066,8 @@
         "Polyline",
         "Polygon",
         "SvgText",
-        "G"
+        "G",
+        "HtmlView"
       ],
       "additionalProperties": false,
       "$defs": {
@@ -2695,6 +2762,42 @@
           ],
           "additionalProperties": false,
           "description": "Group; transform like \"rotate(30 50 50)\" or \"translate(10 0)\"; one with the wrong number of arguments is dropped."
+        },
+        "HtmlView": {
+          "type": "object",
+          "properties": {
+            "html": {
+              "type": "string"
+            },
+            "dataRef": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1
+                },
+                {
+                  "minItems": 1,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              ]
+            },
+            "height": {
+              "type": "number"
+            },
+            "title": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "html",
+            "dataRef"
+          ],
+          "additionalProperties": false,
+          "description": "自由视图：在沙箱 iframe 中运行 HTML/CSS/JS 展示权威数据。必须通过 dataRef 引用当前研发任务中已有的权威记录 id（字符串或字符串数组）；数据由宿主注入 window.__SEXTANS_DATA__，不得在 html 中内联任务数据、科学数值、SMILES 或坐标。html 中只能出现白名单固定库 URL（见提示词），不得出现其他外部 URL、query 或 fragment；运行时用 window.__SEXTANS_TRUST__.createScriptURL(固定URL) 加载库，禁止 eval、fetch、XHR、WebSocket、iframe、form。唯一动作是继续提问：只能在用户点击处理中调用 window.__SEXTANS_CONTINUE_ASKING__(提议文本)，不要直接 postMessage。height 为 80 到 2400 像素，省略则自适应。"
         }
       },
       "functions": {

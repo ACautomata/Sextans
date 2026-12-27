@@ -41,6 +41,9 @@ from sextans.contracts import (
     SSEEventType,
 )
 
+PINNED_THREE_URL = "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js"
+PINNED_3DMOL_UNPKG_URL = "https://unpkg.com/3dmol@2.4.2/build/3Dmol-min.js"
+
 VALID_PROGRAM = (
     "root = Col([title, table])\n"
     'title = Title("候选分子")\n'
@@ -275,6 +278,42 @@ class TestDeterministicPresentationRules:
                 "interface_size",
                 "INTERFACE_TOO_LARGE",
             ),
+            (
+                'root = Col([view])\nview = HtmlView("<p>x</p>")',
+                "interface_free_view",
+                "FREE_VIEW_DATA_REF_MISSING",
+            ),
+            (
+                'root = Col([view])\nview = HtmlView("<p>x</p>", "")',
+                "interface_free_view",
+                "FREE_VIEW_DATA_REF_MISSING",
+            ),
+            (
+                'root = Col([view])\nview = HtmlView("<p>x</p>", [])',
+                "interface_free_view",
+                "FREE_VIEW_DATA_REF_MISSING",
+            ),
+            (
+                'root = Col([view])\nview = HtmlView("<script src=\\"'
+                + "https://evil.example/x.js"
+                + '\\"></script>", "query_record:q1")',
+                "interface_free_view",
+                "FREE_VIEW_URL_NOT_ALLOWED",
+            ),
+            (
+                'root = Col([view])\nview = HtmlView("<script src=\\"'
+                + PINNED_THREE_URL
+                + '?x=1\\"></script>", "query_record:q1")',
+                "interface_free_view",
+                "FREE_VIEW_URL_NOT_ALLOWED",
+            ),
+            (
+                'root = Col([view])\nview = HtmlView("<link rel=\\"stylesheet\\" href=\\"'
+                + PINNED_3DMOL_UNPKG_URL
+                + '#x\\">", "query_record:q1")',
+                "interface_free_view",
+                "FREE_VIEW_URL_NOT_ALLOWED",
+            ),
         ],
     )
     async def test_rule_violation_denies_and_returns_structured_reason(
@@ -348,6 +387,36 @@ class TestDeterministicPresentationRules:
         )
         payload = json.loads(tool_message.content)
         assert payload["error"]["details"]["review_code"] == code
+
+
+class TestFreeViewPolicy:
+    def test_free_view_with_data_ref_and_pinned_urls_passes_deterministic_rules(self) -> None:
+        gate = PresentationGate()
+        program = (
+            "root = Col([view])\n"
+            'view = HtmlView("<script src=\\"'
+            + PINNED_THREE_URL
+            + '\\"></script>", "query_record:q1", 240, "分子视图")'
+        )
+        descriptor, outcome = gate.evaluate({"descriptor": interface_descriptor(program)})
+        assert outcome is None
+        assert descriptor is not None
+        assert "HtmlView" in gate.spec.components
+        assert gate.spec.free_view_component == "HtmlView"
+        assert gate.spec.free_view_pinned_urls
+        assert "connect-src 'none'" in gate.spec.free_view_csp
+        assert gate.spec.free_view_policy_name == "sextans-free-view"
+
+    def test_free_view_accepts_data_ref_array_and_w3c_namespaces(self) -> None:
+        gate = PresentationGate()
+        program = (
+            "root = Col([view])\n"
+            'view = HtmlView("<svg xmlns=\\"http://www.w3.org/2000/svg\\"></svg>", '
+            '["query_record:q1", "artifact:a1"])'
+        )
+        descriptor, outcome = gate.evaluate({"descriptor": interface_descriptor(program)})
+        assert outcome is None
+        assert descriptor is not None
 
 
 class TestPresentationClassifier:
@@ -504,7 +573,13 @@ class TestInterfaceScopeAndWiring:
         assert library.interface_kind == INTERFACE_KIND
         assert library.program_max_chars == INTERFACE_PROGRAM_MAX_CHARS
         assert "Table" in library.components
-        assert "HtmlView" not in library.components
+        assert "HtmlView" in library.components
+        assert library.free_view_component == "HtmlView"
+        assert "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js" in (
+            library.free_view_pinned_urls
+        )
+        assert "connect-src 'none'" in library.free_view_csp
+        assert library.free_view_policy_name == "sextans-free-view"
         assert "Random" not in library.functions
         assert "Concat" in library.functions
         assert "Avg" in library.builtin_functions

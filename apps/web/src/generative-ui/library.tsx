@@ -13,6 +13,7 @@ import {
   intelligentComponents,
   library as upstreamLibrary,
 } from "@openuidev/intelligent-ui-library";
+import { HtmlViewComponent } from "./free-view/HtmlView";
 
 export const LIBRARY_NAME = "@openuidev/intelligent-ui-library";
 export const LIBRARY_VERSION = "0.0.7";
@@ -33,8 +34,8 @@ export const NON_DETERMINISTIC_FUNCTIONS = [
   "Today",
 ] as const;
 
-/** Components removed from the adapter library. HtmlView (free view) is #152. */
-export const REMOVED_COMPONENTS = ["HtmlView"] as const;
+/** Components removed from the adapter library (none; HtmlView is overridden). */
+export const REMOVED_COMPONENTS: readonly string[] = [];
 
 /** Built-in expression functions provided by @openuidev/lang-core. */
 export const BUILTIN_FUNCTIONS = [
@@ -102,6 +103,9 @@ const nonDeterministic = new Set<string>(NON_DETERMINISTIC_FUNCTIONS);
 const hardenedComponents = intelligentComponents
   .filter((component) => !removedComponents.has(component.name))
   .map((component) => {
+    if (component.name === "HtmlView") {
+      return HtmlViewComponent as unknown as LibraryComponent;
+    }
     const defaults = DEFAULT_PROP_OVERRIDES[component.name];
     return defaults ? withDefaultProps(component, defaults) : component;
   });

@@ -21,6 +21,18 @@ import {
   REMOVED_COMPONENTS,
   generativeLibrary,
 } from "./library";
+import {
+  FREE_VIEW_COMPONENT,
+  FREE_VIEW_CONTINUE_MAX_CHARS,
+  FREE_VIEW_CONTINUE_MESSAGE,
+  FREE_VIEW_CSP,
+  FREE_VIEW_DEFAULT_HEIGHT,
+  FREE_VIEW_MAX_HEIGHT,
+  FREE_VIEW_MIN_HEIGHT,
+  FREE_VIEW_NAMESPACE_URLS,
+  FREE_VIEW_POLICY_NAME,
+  PINNED_LIBRARY_URLS,
+} from "./free-view/policy";
 import { PROMPT_VERSION, buildLibrarySystemPrompt } from "./prompt";
 
 export const GENERATOR_PATH = "apps/web/src/generative-ui/generate-openui.node.ts";
@@ -90,6 +102,22 @@ export function buildOpenUiArtifacts(): OpenUiArtifacts {
         Object.fromEntries(Object.entries(props).map(([key, value]) => [key, String(value)])),
       ]),
     ),
+    free_view: {
+      component: FREE_VIEW_COMPONENT,
+      min_height: FREE_VIEW_MIN_HEIGHT,
+      max_height: FREE_VIEW_MAX_HEIGHT,
+      default_height: FREE_VIEW_DEFAULT_HEIGHT,
+      policy_name: FREE_VIEW_POLICY_NAME,
+      csp: FREE_VIEW_CSP,
+      pinned_urls: PINNED_LIBRARY_URLS.map(({ host, url, integrity }) => ({
+        host,
+        url,
+        integrity,
+      })),
+      namespace_urls: [...FREE_VIEW_NAMESPACE_URLS],
+      continue_asking_message: FREE_VIEW_CONTINUE_MESSAGE,
+      continue_asking_max_chars: FREE_VIEW_CONTINUE_MAX_CHARS,
+    },
     prompt_version: PROMPT_VERSION,
     spec_sha256: specSha256,
     prompt_sha256: promptSha256,

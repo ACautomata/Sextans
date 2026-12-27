@@ -1,10 +1,12 @@
-import { render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
 import type { GeneratedInterfaceRecord } from "./types";
 import {
   GENERATED_INTERFACE_FALLBACK_TEXT,
   GeneratedInterface,
 } from "./GeneratedInterface";
+import { continueAskingFromAction } from "./free-view/action";
+import { FREE_VIEW_UNAVAILABLE_TEXT } from "./free-view/HtmlView";
 
 const VALID_PROGRAM =
   'root = Col([title, table])\ntitle = Title("候选分子")\ntable = Table(["名称", "SMILES"], [["候选 A", "CCO"], ["候选 B", "CCN"]])';
@@ -102,4 +104,173 @@ describe("GeneratedInterface", () => {
     );
     expect(container).toBeEmptyDOMElement();
   });
+
+  it("renders a free view iframe with sandbox, strict CSP, injected data and resolver dataRef", async () => {
+    const resolver = vi.fn().mockReturnValue({ ok: true, data: { value: 7 } });
+    const program = freeViewProgram("<div id='root'></div><p>模型内容</p>");
+    const { container } = render(
+      <GeneratedInterface
+        record={record({ descriptor: descriptorWith(program) })}
+        resolveFreeViewData={resolver}
+      />,
+    );
+    const frame = await waitFor(() => {
+      const node = container.querySelector('[data-free-view="frame"]');
+      expect(node).not.toBeNull();
+      return node as HTMLIFrameElement;
+    });
+    expect(resolver).toHaveBeenCalledWith(["query_record:q1"]);
+    expect(frame.getAttribute("sandbox")).toBe("allow-scripts");
+    expect(frame.getAttribute("referrerpolicy")).toBe("no-referrer");
+    expect(frame.getAttribute("title")).toBe("分子视图");
+    const srcDoc = frame.getAttribute("srcdoc") ?? "";
+    expect(srcDoc).toContain("window.__SEXTANS_DATA__={\"value\":7}");
+    expect(srcDoc).toContain("default-src 'none'");
+    expect(srcDoc).toContain("connect-src 'none'");
+    expect(srcDoc).toContain("frame-src 'none'");
+    expect(srcDoc).toContain("form-action 'none'");
+    expect(srcDoc).toContain("trusted-types sextans-free-view");
+    expect(srcDoc).toContain("模型内容");
+  });
+
+  it("degrades a free view to plain text when building the guarded document fails", () => {
+    const circular: Record<string, unknown> = {};
+    circular.self = circular;
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    const program = freeViewProgram("<p>模型内容</p>");
+    const { container } = render(
+      <GeneratedInterface
+        record={record({ descriptor: descriptorWith(program) })}
+        resolveFreeViewData={() => ({ ok: true, data: circular })}
+      />,
+    );
+    expect(screen.getByText(GENERATED_INTERFACE_FALLBACK_TEXT)).toBeVisible();
+    expect(container.querySelector("iframe")).toBeNull();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    consoleError.mockRestore();
+  });
+
+  it("degrades a free view when the data resolver rejects its reference", () => {
+    const program = freeViewProgram("<p>模型内容</p>");
+    const { container } = render(
+      <GeneratedInterface
+        record={record({ descriptor: descriptorWith(program) })}
+        resolveFreeViewData={() => ({ ok: false, data: null })}
+      />,
+    );
+    expect(screen.getByText(FREE_VIEW_UNAVAILABLE_TEXT)).toBeVisible();
+    expect(container.querySelector("iframe")).toBeNull();
+  });
+
+  it.each([
+    ["missing dataRef", 'root = Col([view])\nview = HtmlView("<p>x</p>")'],
+    ["empty dataRef array", 'root = Col([view])\nview = HtmlView("<p>x</p>", [])'],
+    ["non-pinned external URL", 'root = Col([view])\nview = HtmlView("<script src=\\"https://evil.example/x.js\\"></script>", "query_record:q1")'],
+    ["pinned URL with query literal", 'root = Col([view])\nview = HtmlView("<script src=\\"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js?x=1\\"></script>", "query_record:q1")'],
+    ["pinned URL with fragment literal", 'root = Col([view])\nview = HtmlView("<link rel=\\"stylesheet\\" href=\\"https://unpkg.com/3dmol@2.4.2/build/3Dmol-min.js#x\\">", "query_record:q1")'],
+  ])("degrades free view with %s to plain text", (_label, program) => {
+    const { container } = render(
+      <GeneratedInterface record={record({ descriptor: descriptorWith(program) })} />,
+    );
+    expect(screen.getByText(GENERATED_INTERFACE_FALLBACK_TEXT)).toBeVisible();
+    expect(container.querySelector("iframe")).toBeNull();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("turns a controlled @ToAssistant click into an editable native confirmation before sending", async () => {
+    const program =
+      'root = Col([button])\nbutton = Button("继续提问", @ToAssistant("展开第二项"))';
+    const onContinueAsking = vi.fn().mockResolvedValue(true);
+    render(
+      <GeneratedInterface
+        record={record({ descriptor: descriptorWith(program) })}
+        onContinueAsking={onContinueAsking}
+      />,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "继续提问" }));
+    const field = await screen.findByLabelText("继续提问内容");
+    expect(field).toHaveValue("展开第二项");
+    expect(onContinueAsking).not.toHaveBeenCalled();
+    fireEvent.change(field, { target: { value: "展开第二项并对比 logP" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    await waitFor(() =>
+      expect(onContinueAsking).toHaveBeenCalledWith("展开第二项并对比 logP"),
+    );
+    await waitFor(() => expect(screen.queryByLabelText("继续提问内容")).not.toBeInTheDocument());
+  });
+
+  it("accepts a free view continue-asking message only from its own iframe with its token", async () => {
+    const onContinueAsking = vi.fn().mockResolvedValue(true);
+    const program = freeViewProgram("<p>模型内容</p>");
+    const { container } = render(
+      <GeneratedInterface
+        record={record({ descriptor: descriptorWith(program) })}
+        onContinueAsking={onContinueAsking}
+      />,
+    );
+    const frame = await waitFor(() => {
+      const node = container.querySelector('[data-free-view="frame"]');
+      expect(node).not.toBeNull();
+      return node as HTMLIFrameElement;
+    });
+    const srcDoc = frame.getAttribute("srcdoc") ?? "";
+    const tokenMatch = /var TOKEN=("(?:[^"\\]|\\.)*")/.exec(srcDoc);
+    expect(tokenMatch).not.toBeNull();
+    const token = JSON.parse(tokenMatch?.[1] ?? '""') as string;
+    const message = {
+      type: "sextans-free-view-continue-asking",
+      text: "请对比这两个候选",
+      token,
+    };
+    act(() => {
+      window.dispatchEvent(new MessageEvent("message", { source: window, data: message }));
+    });
+    expect(screen.queryByLabelText("继续提问内容")).not.toBeInTheDocument();
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: frame.contentWindow,
+          data: { ...message, token: "wrong-token" },
+        }),
+      );
+    });
+    expect(screen.queryByLabelText("继续提问内容")).not.toBeInTheDocument();
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent("message", { source: frame.contentWindow, data: message }),
+      );
+    });
+    const field = await screen.findByLabelText("继续提问内容");
+    expect(field).toHaveValue("请对比这两个候选");
+    expect(onContinueAsking).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    await waitFor(() => expect(onContinueAsking).toHaveBeenCalledWith("请对比这两个候选"));
+  });
+
+  it("disables sending continue-asking when the host has no send path (read-only)", async () => {
+    const program =
+      'root = Col([button])\nbutton = Button("继续提问", @ToAssistant("展开第二项"))';
+    render(<GeneratedInterface record={record({ descriptor: descriptorWith(program) })} />);
+    fireEvent.click(await screen.findByRole("button", { name: "继续提问" }));
+    expect(await screen.findByLabelText("继续提问内容")).toHaveValue("展开第二项");
+    expect(screen.getByRole("button", { name: "发送" })).toBeDisabled();
+  });
+
+  it("forwards only the continue-asking action and ignores other action types", () => {
+    expect(
+      continueAskingFromAction({ type: "continue_conversation", humanFriendlyMessage: "继续" }),
+    ).toBe("继续");
+    expect(continueAskingFromAction({ type: "open_url", params: { url: "https://x.test" } })).toBeNull();
+    expect(continueAskingFromAction({ type: "custom", params: {} })).toBeNull();
+    expect(continueAskingFromAction({ type: "continue_conversation", humanFriendlyMessage: "  " })).toBeNull();
+    expect(continueAskingFromAction(null)).toBeNull();
+  });
 });
+
+function freeViewProgram(
+  html: string,
+  dataRef: string = '"query_record:q1"',
+  rest: string = '240, "分子视图"',
+): string {
+  return `root = Col([view])\nview = HtmlView(${JSON.stringify(html)}, ${dataRef}, ${rest})`;
+}

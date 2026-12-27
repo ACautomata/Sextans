@@ -40,8 +40,17 @@ describe("generated OpenUI artifacts", () => {
       components: string[];
       functions: string[];
       allowed_actions: string[];
+      removed_components: string[];
       non_deterministic_functions: string[];
       interface: { schema_version: string; program_max_chars: number };
+      free_view: {
+        component: string;
+        min_height: number;
+        max_height: number;
+        policy_name: string;
+        csp: string;
+        pinned_urls: Array<{ host: string; url: string; integrity: string }>;
+      };
     };
     expect(spec.library).toBe("@openuidev/intelligent-ui-library");
     expect(spec.library_version).toBe("0.0.7");
@@ -49,7 +58,8 @@ describe("generated OpenUI artifacts", () => {
     expect(spec.lang_core_version).toBe("1.4.2");
     expect(spec.interface.schema_version).toBe("sextans.interface.v1");
     expect(spec.interface.program_max_chars).toBe(12000);
-    expect(spec.components).not.toContain("HtmlView");
+    expect(spec.components).toContain("HtmlView");
+    expect(spec.removed_components).toEqual([]);
     expect(spec.functions).not.toContain("Random");
     expect(spec.non_deterministic_functions).toEqual([
       "Now",
@@ -59,5 +69,13 @@ describe("generated OpenUI artifacts", () => {
       "Today",
     ]);
     expect(spec.allowed_actions).toContain("ToAssistant");
+    expect(spec.free_view.component).toBe("HtmlView");
+    expect(spec.free_view.min_height).toBe(80);
+    expect(spec.free_view.max_height).toBe(2400);
+    expect(spec.free_view.policy_name).toBe("sextans-free-view");
+    expect(spec.free_view.csp).toContain("connect-src 'none'");
+    expect(spec.free_view.pinned_urls.length).toBeGreaterThanOrEqual(4);
+    expect(fresh.promptText).toContain("dataRef");
+    expect(fresh.promptText).toContain("HtmlView(");
   });
 });
