@@ -43,7 +43,7 @@ function artifact(overrides: Partial<Artifact> = {}): Artifact {
 describe("MoleculeCandidatesCard", () => {
   it("renders molecule ids, names, property table and ranking rationale", () => {
     render(<MoleculeCandidatesCard artifact={artifact()} onDecide={vi.fn()} />);
-    expect(screen.getByText("产物 · 候选分子")).toBeInTheDocument();
+    expect(screen.getByText("候选分子")).toBeInTheDocument();
     expect(screen.getByText("候选分子（2 个）")).toBeInTheDocument();
     expect(screen.getByText("已按 2 个候选分子排序，前列：M-002、M-001")).toBeInTheDocument();
     expect(screen.getByText("M-002")).toBeInTheDocument();
@@ -60,22 +60,22 @@ describe("MoleculeCandidatesCard", () => {
   it("wires confirm and reject actions", () => {
     const onDecide = vi.fn();
     render(<MoleculeCandidatesCard artifact={artifact()} onDecide={onDecide} />);
-    fireEvent.click(screen.getByRole("button", { name: "确认" }));
+    fireEvent.click(screen.getByRole("button", { name: "确认产物" }));
     expect(onDecide).toHaveBeenCalledWith("confirm", undefined);
-    fireEvent.click(screen.getByRole("button", { name: "拒绝" }));
+    fireEvent.click(screen.getByRole("button", { name: "拒绝产物" }));
     expect(onDecide).toHaveBeenCalledWith("reject", undefined);
   });
 
   it("supports editing candidate names and rationales before saving", () => {
     const onDecide = vi.fn();
     render(<MoleculeCandidatesCard artifact={artifact()} onDecide={onDecide} />);
-    fireEvent.click(screen.getByRole("button", { name: "编辑" }));
+    fireEvent.click(screen.getByRole("button", { name: "编辑产物" }));
     const nameInputs = screen.getAllByLabelText("名称");
     expect(nameInputs).toHaveLength(2);
     fireEvent.change(nameInputs[0], { target: { value: "碳酸乙烯酯（优选）" } });
     const rationaleInputs = screen.getAllByLabelText("排序理由");
     fireEvent.change(rationaleInputs[0], { target: { value: "人工确认：成膜性能更佳" } });
-    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    fireEvent.click(screen.getByRole("button", { name: "保存修改" }));
     expect(onDecide).toHaveBeenCalledOnce();
     const [action, payload] = onDecide.mock.calls[0];
     expect(action).toBe("edit");
@@ -94,11 +94,11 @@ describe("MoleculeCandidatesCard", () => {
         }),
     );
     render(<MoleculeCandidatesCard artifact={artifact()} onDecide={onDecide} />);
-    fireEvent.click(screen.getByRole("button", { name: "编辑" }));
+    fireEvent.click(screen.getByRole("button", { name: "编辑产物" }));
     fireEvent.change(screen.getAllByLabelText("名称")[0], {
       target: { value: "碳酸乙烯酯（修订）" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    fireEvent.click(screen.getByRole("button", { name: "保存修改" }));
     expect(screen.getAllByLabelText("名称")[0]).toHaveValue("碳酸乙烯酯（修订）");
 
     await act(async () => settle?.(false));
@@ -107,10 +107,10 @@ describe("MoleculeCandidatesCard", () => {
 
     onDecide.mockImplementation(() => Promise.resolve(true));
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "保存" }));
+      fireEvent.click(screen.getByRole("button", { name: "保存修改" }));
     });
     expect(screen.queryByLabelText("名称")).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "确认" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "确认产物" })).toBeInTheDocument();
   });
 
   it("keeps the draft and allows retry when saving throws", async () => {
@@ -119,43 +119,43 @@ describe("MoleculeCandidatesCard", () => {
       .mockRejectedValueOnce(new Error("network down"))
       .mockResolvedValueOnce(true);
     render(<MoleculeCandidatesCard artifact={artifact()} onDecide={onDecide} />);
-    fireEvent.click(screen.getByRole("button", { name: "编辑" }));
+    fireEvent.click(screen.getByRole("button", { name: "编辑产物" }));
     fireEvent.change(screen.getAllByLabelText("名称")[0], {
       target: { value: "碳酸乙烯酯（修订）" },
     });
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "保存" }));
+      fireEvent.click(screen.getByRole("button", { name: "保存修改" }));
     });
     expect(screen.getByRole("alert")).toHaveTextContent("保存失败，修改已保留，请重试");
     expect(screen.getAllByLabelText("名称")[0]).toHaveValue("碳酸乙烯酯（修订）");
 
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "保存" }));
+      fireEvent.click(screen.getByRole("button", { name: "保存修改" }));
     });
     expect(onDecide).toHaveBeenCalledTimes(2);
     expect(screen.queryByLabelText("名称")).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "确认" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "确认产物" })).toBeInTheDocument();
   });
 
   it("cancels editing without calling onDecide", () => {
     const onDecide = vi.fn();
     render(<MoleculeCandidatesCard artifact={artifact()} onDecide={onDecide} />);
-    fireEvent.click(screen.getByRole("button", { name: "编辑" }));
-    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    fireEvent.click(screen.getByRole("button", { name: "编辑产物" }));
+    fireEvent.click(screen.getByRole("button", { name: "取消编辑" }));
     expect(onDecide).not.toHaveBeenCalled();
-    expect(screen.getByRole("button", { name: "确认" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "确认产物" })).toBeInTheDocument();
   });
 
   it("hides actions and shows resolved notes for approved and rejected artifacts", () => {
     const { rerender } = render(
       <MoleculeCandidatesCard artifact={artifact({ status: "approved" })} onDecide={vi.fn()} />,
     );
-    expect(screen.getByText("已确认 · 可作为计划与后续产物的依据")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "确认" })).not.toBeInTheDocument();
+    expect(screen.getByText("已确认")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "确认产物" })).not.toBeInTheDocument();
     rerender(
       <MoleculeCandidatesCard artifact={artifact({ status: "rejected" })} onDecide={vi.fn()} />,
     );
-    expect(screen.getByText("已拒绝 · 不会进入下游")).toBeInTheDocument();
+    expect(screen.getByText("已拒绝")).toBeInTheDocument();
   });
 
   it("renders an empty state when the payload has no candidates", () => {
@@ -188,7 +188,7 @@ describe("MoleculeCandidatesCard validation", () => {
       />,
     );
     expect(screen.getByText("无法判定")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "确认" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "确认产物" })).not.toBeInTheDocument();
     fireEvent.click(screen.getByText("查看完整原始核验报告"));
     expect(screen.getByText(/property_indeterminate/)).toBeInTheDocument();
   });

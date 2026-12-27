@@ -55,7 +55,7 @@ describe("HandoffDialog", () => {
       />,
     );
     const dialog = screen.getByRole("dialog", { name: "交接说明" });
-    expect(within(dialog).getByText("交接 → 配方筛查")).toBeInTheDocument();
+    expect(within(dialog).getByText("交接至配方筛查")).toBeInTheDocument();
     fireEvent.change(within(dialog).getByLabelText("交接说明（可选）"), {
       target: { value: "优先考虑成本" },
     });
@@ -81,7 +81,7 @@ describe("HandoffPreviewDialog", () => {
     expect(within(dialog).getByText("候选分子（2 个）")).toBeInTheDocument();
     expect(within(dialog).getByText("文献检索")).toBeInTheDocument();
     expect(
-      within(dialog).getByText(/仅可见本交接文档与引用产物，看不到当前会话的聊天记录/),
+      within(dialog).getByText(/仅可见交接文档与引用产物/),
     ).toBeInTheDocument();
     const prompt = within(dialog).getByLabelText("任务说明") as HTMLTextAreaElement;
     expect(prompt.value).toBe("基于候选分子筛选配方。");

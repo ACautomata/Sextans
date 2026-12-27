@@ -117,9 +117,9 @@ describe("validation presentation", () => {
   it("never presents a pass over uncovered rules as fully validated", () => {
     expect(queryOutcomeLabel({
       ok: true, validation: { status: "passed", scope: { ...scope, covered: [] } },
-    })).toBe("领域服务返回成功 · 领域核验通过 · 规则未覆盖");
+    })).toBe("领域服务返回成功，领域核验通过，规则未覆盖");
     expect(queryOutcomeLabel({
       ok: true, validation: { status: "passed", scope },
-    })).toBe("领域服务返回成功 · 领域核验通过");
+    })).toBe("领域服务返回成功，领域核验通过");
   });
 });

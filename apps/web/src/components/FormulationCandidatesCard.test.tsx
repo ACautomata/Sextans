@@ -112,7 +112,7 @@ function failingArtifact(): Artifact {
 describe("FormulationCandidatesCard", () => {
   it("renders composition, ratios, process params and rule validation report", () => {
     render(<FormulationCandidatesCard artifact={artifact()} onDecide={vi.fn()} />);
-    expect(screen.getByText("产物 · 候选配方")).toBeInTheDocument();
+    expect(screen.getByText("候选配方")).toBeInTheDocument();
     expect(screen.getByText("候选配方：高镍三元电解液候选配方 A")).toBeInTheDocument();
     expect(
       screen.getByText("高镍三元电解液候选配方 A 通过 3 条规则校验，含 1 条提示"),
@@ -135,7 +135,7 @@ describe("FormulationCandidatesCard", () => {
     expect(screen.getByText("水分（ppm）")).toBeInTheDocument();
     expect(screen.getByText("12")).toBeInTheDocument();
     expect(screen.getByText("规则校验报告")).toBeInTheDocument();
-    expect(screen.getByText("通过 · 共校验 3 条规则，含 1 条提示")).toBeInTheDocument();
+    expect(screen.getByText("通过，共校验 3 条规则，含 1 条提示")).toBeInTheDocument();
     expect(screen.getByText("配方各组分配比之和应为 1")).toBeInTheDocument();
     expect(screen.getByText("功能添加剂总配比不超过 0.10")).toBeInTheDocument();
     expect(screen.getByText("溶剂总配比不低于 0.60")).toBeInTheDocument();
@@ -150,7 +150,7 @@ describe("FormulationCandidatesCard", () => {
 
   it("renders a failed validation report with hard constraint failures", () => {
     render(<FormulationCandidatesCard artifact={failingArtifact()} onDecide={vi.fn()} />);
-    expect(screen.getByText("未通过 · 1 条硬约束未满足")).toBeInTheDocument();
+    expect(screen.getByText("未通过，1 条硬约束未满足")).toBeInTheDocument();
     expect(screen.getByText("法规")).toBeInTheDocument();
     expect(screen.getByText("不得使用法规禁用物质")).toBeInTheDocument();
     expect(screen.getByText("检出禁用物质：全氟辛酸")).toBeInTheDocument();
@@ -159,16 +159,16 @@ describe("FormulationCandidatesCard", () => {
   it("wires confirm and reject actions", () => {
     const onDecide = vi.fn();
     render(<FormulationCandidatesCard artifact={artifact()} onDecide={onDecide} />);
-    fireEvent.click(screen.getByRole("button", { name: "确认" }));
+    fireEvent.click(screen.getByRole("button", { name: "确认产物" }));
     expect(onDecide).toHaveBeenCalledWith("confirm", undefined);
-    fireEvent.click(screen.getByRole("button", { name: "拒绝" }));
+    fireEvent.click(screen.getByRole("button", { name: "拒绝产物" }));
     expect(onDecide).toHaveBeenCalledWith("reject", undefined);
   });
 
   it("supports editing candidate name, component ratios and process params", () => {
     const onDecide = vi.fn();
     render(<FormulationCandidatesCard artifact={artifact()} onDecide={onDecide} />);
-    fireEvent.click(screen.getByRole("button", { name: "编辑" }));
+    fireEvent.click(screen.getByRole("button", { name: "编辑产物" }));
     fireEvent.change(screen.getByLabelText("候选配方名称"), {
       target: { value: "高镍三元电解液候选配方 A（优选）" },
     });
@@ -178,7 +178,7 @@ describe("FormulationCandidatesCard", () => {
     fireEvent.change(screen.getByLabelText("工艺参数 温度（℃）"), {
       target: { value: "40" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    fireEvent.click(screen.getByRole("button", { name: "保存修改" }));
     expect(onDecide).toHaveBeenCalledOnce();
     const [action, payload] = onDecide.mock.calls[0];
     expect(action).toBe("edit");
@@ -200,11 +200,11 @@ describe("FormulationCandidatesCard", () => {
         }),
     );
     render(<FormulationCandidatesCard artifact={artifact()} onDecide={onDecide} />);
-    fireEvent.click(screen.getByRole("button", { name: "编辑" }));
+    fireEvent.click(screen.getByRole("button", { name: "编辑产物" }));
     fireEvent.change(screen.getByLabelText("候选配方名称"), {
       target: { value: "修订配方" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    fireEvent.click(screen.getByRole("button", { name: "保存修改" }));
     expect(screen.getByLabelText("候选配方名称")).toHaveValue("修订配方");
 
     await act(async () => settle?.(false));
@@ -213,28 +213,28 @@ describe("FormulationCandidatesCard", () => {
 
     const retrying = onDecide.mockImplementation(() => Promise.resolve(true));
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "保存" }));
+      fireEvent.click(screen.getByRole("button", { name: "保存修改" }));
     });
     expect(retrying).toHaveBeenCalled();
     expect(screen.queryByLabelText("候选配方名称")).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "确认" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "确认产物" })).toBeInTheDocument();
   });
 
   it("rejects component ratios outside the 0 to 1 range", async () => {
     const onDecide = vi.fn().mockResolvedValue(true);
     render(<FormulationCandidatesCard artifact={artifact()} onDecide={onDecide} />);
-    fireEvent.click(screen.getByRole("button", { name: "编辑" }));
+    fireEvent.click(screen.getByRole("button", { name: "编辑产物" }));
     const ratio = screen.getAllByLabelText("配比")[0];
     fireEvent.change(ratio, { target: { value: "-0.2" } });
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "保存" }));
+      fireEvent.click(screen.getByRole("button", { name: "保存修改" }));
     });
     expect(screen.getByRole("alert")).toHaveTextContent("配比");
     expect(onDecide).not.toHaveBeenCalled();
 
     fireEvent.change(screen.getAllByLabelText("配比")[0], { target: { value: "1.5" } });
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "保存" }));
+      fireEvent.click(screen.getByRole("button", { name: "保存修改" }));
     });
     expect(screen.getByRole("alert")).toHaveTextContent("配比");
     expect(onDecide).not.toHaveBeenCalled();
@@ -243,27 +243,27 @@ describe("FormulationCandidatesCard", () => {
   it("cancels editing without calling onDecide", () => {
     const onDecide = vi.fn();
     render(<FormulationCandidatesCard artifact={artifact()} onDecide={onDecide} />);
-    fireEvent.click(screen.getByRole("button", { name: "编辑" }));
-    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    fireEvent.click(screen.getByRole("button", { name: "编辑产物" }));
+    fireEvent.click(screen.getByRole("button", { name: "取消编辑" }));
     expect(onDecide).not.toHaveBeenCalled();
-    expect(screen.getByRole("button", { name: "确认" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "确认产物" })).toBeInTheDocument();
   });
 
   it("hides actions and shows resolved notes for approved, rejected and read-only artifacts", () => {
     const { rerender } = render(
       <FormulationCandidatesCard artifact={artifact({ status: "approved" })} onDecide={vi.fn()} />,
     );
-    expect(screen.getByText("已确认 · 可作为计划与后续产物的依据")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "确认" })).not.toBeInTheDocument();
+    expect(screen.getByText("已确认")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "确认产物" })).not.toBeInTheDocument();
     rerender(
       <FormulationCandidatesCard artifact={artifact({ status: "rejected" })} onDecide={vi.fn()} />,
     );
-    expect(screen.getByText("已拒绝 · 不会进入下游")).toBeInTheDocument();
+    expect(screen.getByText("已拒绝")).toBeInTheDocument();
     rerender(
       <FormulationCandidatesCard artifact={artifact()} onDecide={vi.fn()} readOnly />,
     );
-    expect(screen.getByText("来自上级会话 · 只读")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "确认" })).not.toBeInTheDocument();
+    expect(screen.getByText("来自上级会话，只读")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "确认产物" })).not.toBeInTheDocument();
   });
 
   it("renders an empty state when the payload has no candidates", () => {
@@ -290,7 +290,7 @@ describe("MessageStream formulation candidates", () => {
       />,
     );
     expect(screen.getByText("候选配方：高镍三元电解液候选配方 A")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "确认" }));
+    fireEvent.click(screen.getByRole("button", { name: "确认产物" }));
     expect(onDecideArtifact).toHaveBeenCalledWith(
       expect.objectContaining({ id: "art-form-1" }),
       "confirm",
@@ -307,9 +307,9 @@ describe("MessageStream formulation candidates", () => {
         referencedArtifacts={[artifact({ status: "approved" })]}
       />,
     );
-    const card = screen.getByText("来自上级会话 · 只读");
+    const card = screen.getByText("来自上级会话，只读");
     expect(card).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "确认" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "确认产物" })).not.toBeInTheDocument();
     const table = screen.getByRole("table");
     expect(within(table).getByText("碳酸乙烯酯")).toBeInTheDocument();
   });

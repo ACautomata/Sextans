@@ -117,7 +117,6 @@ describe("Workspace workbench", () => {
     expect(within(lineage).getByText("下游会话")).toBeInTheDocument();
 
     // Message stream
-    expect(within(center).getByText("用户指令")).toBeInTheDocument();
     expect(within(center).getByText("找适合高镍三元电解液的成膜添加剂")).toBeInTheDocument();
     expect(within(center).getByText("我先检索文献与专利。")).toBeInTheDocument();
 
@@ -126,7 +125,7 @@ describe("Workspace workbench", () => {
     expect(within(context).getByText("文献检索")).toBeInTheDocument();
     expect(within(context).getByText("产物 1")).toBeInTheDocument();
     expect(
-      within(context).getByText("→ 下游会话「NCM811 电解液配方筛查（PS 路线）」"),
+      within(context).getByText("下游会话「NCM811 电解液配方筛查（PS 路线）」"),
     ).toBeInTheDocument();
 
     // Composer
@@ -413,7 +412,7 @@ describe("Workspace reconnect, stop and concurrency", () => {
         ),
       );
     });
-    expect(await screen.findByText("自动审核 · 需您确认")).toBeInTheDocument();
+    expect(await screen.findByText("需要您确认")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "停止" })).not.toBeInTheDocument();
   });
 
@@ -516,10 +515,10 @@ describe("Workspace reconnect, stop and concurrency", () => {
         ),
       );
     });
-    fireEvent.click(await screen.findByRole("button", { name: "确认" }));
+    fireEvent.click(await screen.findByRole("button", { name: "确认执行" }));
 
     expect(await screen.findByText("该确认已处理或已失效")).toBeInTheDocument();
-    expect(screen.queryByText("自动审核 · 需您确认")).not.toBeInTheDocument();
+    expect(screen.queryByText("需要您确认")).not.toBeInTheDocument();
     expect(screen.getByPlaceholderText("描述你的研发目标…")).toBeEnabled();
   });
 
@@ -566,10 +565,10 @@ describe("Workspace reconnect, stop and concurrency", () => {
         ),
       );
     });
-    fireEvent.click(await screen.findByRole("button", { name: "确认" }));
+    fireEvent.click(await screen.findByRole("button", { name: "确认执行" }));
     expect(await screen.findByText("提交确认失败，请重试")).toBeInTheDocument();
 
-    fireEvent.click(await screen.findByRole("button", { name: "确认" }));
+    fireEvent.click(await screen.findByRole("button", { name: "确认执行" }));
     await waitFor(() => expect(resumeInterrupt).toHaveBeenCalledTimes(2));
     const firstKey = resumeInterrupt.mock.calls[0]?.[3];
     const secondKey = resumeInterrupt.mock.calls[1]?.[3];
@@ -624,16 +623,16 @@ describe("Workspace authoritative confirmation recovery", () => {
         .mockRejectedValue(new ApiError(409, "CONFLICT", "interrupt not pending")),
     } as Partial<ApiClient>);
     render(<Workspace api={api} user={user} onLogout={vi.fn()} />);
-    expect(await screen.findByText("自动审核 · 需您确认")).toBeInTheDocument();
+    expect(await screen.findByText("需要您确认")).toBeInTheDocument();
     expect(screen.getByPlaceholderText("等待您确认后继续…")).toBeDisabled();
     latestSession = running;
     latestPending = [];
-    fireEvent.click(screen.getByRole("button", { name: "确认" }));
+    fireEvent.click(screen.getByRole("button", { name: "确认执行" }));
 
     expect(await screen.findByText("该确认已处理或已失效")).toBeInTheDocument();
     await waitFor(() => expect(getSession).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(listPendingConfirmations).toHaveBeenCalledTimes(2));
-    expect(screen.queryByText("自动审核 · 需您确认")).not.toBeInTheDocument();
+    expect(screen.queryByText("需要您确认")).not.toBeInTheDocument();
     expect(screen.getByPlaceholderText("助手正在处理…")).toBeInTheDocument();
     expect(screen.queryByPlaceholderText("描述你的研发目标…")).not.toBeInTheDocument();
   });
@@ -652,7 +651,7 @@ describe("Workspace authoritative confirmation recovery", () => {
         .mockRejectedValue(new ApiError(409, "CONFLICT", "interrupt version changed")),
     } as Partial<ApiClient>);
     render(<Workspace api={api} user={user} onLogout={vi.fn()} />);
-    expect(await screen.findByText("自动审核 · 需您确认")).toBeInTheDocument();
+    expect(await screen.findByText("需要您确认")).toBeInTheDocument();
     latestPending = [
       {
         confirmation_id: "conf-next",
@@ -670,7 +669,7 @@ describe("Workspace authoritative confirmation recovery", () => {
         ],
       },
     ];
-    fireEvent.click(screen.getByRole("button", { name: "确认" }));
+    fireEvent.click(screen.getByRole("button", { name: "确认执行" }));
 
     expect(await screen.findByText("新版确认仍需您决定")).toBeInTheDocument();
     expect(await screen.findByText("该确认已处理或已失效")).toBeInTheDocument();
@@ -708,9 +707,9 @@ describe("Workspace authoritative confirmation recovery", () => {
         ),
       );
     });
-    fireEvent.click(await screen.findByRole("button", { name: "确认" }));
+    fireEvent.click(await screen.findByRole("button", { name: "确认执行" }));
     expect(await screen.findByText("提交确认失败，请重试")).toBeInTheDocument();
-    fireEvent.click(await screen.findByRole("button", { name: "确认" }));
+    fireEvent.click(await screen.findByRole("button", { name: "确认执行" }));
     await waitFor(() => expect(resumeInterrupt).toHaveBeenCalledTimes(2));
     const retryKey = resumeInterrupt.mock.calls[1]?.[3];
     expect(retryKey).toBe(resumeInterrupt.mock.calls[0]?.[3]);

@@ -22,7 +22,7 @@ AUTOFIX = $(PYTHON) .github/review_autofix.py
 	review-watch review-unwatch review-wait review-threads \
 	review-resolve review-dismiss review-restart \
 	up down logs coverage migrate schemas api-client api-client-check \
-	evals-validate evals evals-publish e2e e2e-smoke
+	evals-validate evals e2e e2e-smoke
 
 help:
 	@echo "help                   - list available tasks"
@@ -71,7 +71,6 @@ help:
 	@echo "api-client-check       - verify packages/api-client generated client is up to date"
 	@echo "evals-validate         - validate eval datasets schema and counts"
 	@echo "evals                  - validate datasets and run offline evaluation (PROVIDER=$(PROVIDER))"
-	@echo "evals-publish          - upload eval reports to GitHub Release (TAG required)"
 	@echo "e2e                    - full Playwright E2E suite (mock control-plane API)"
 	@echo "e2e-smoke              - Playwright smoke E2E subset"
 
@@ -210,9 +209,6 @@ evals-validate:
 
 evals: evals-validate
 	uv run sextans-evals run --provider $(PROVIDER) --tools replay --output-dir evals/reports
-
-evals-publish:
-	uv run sextans-evals publish --report-dir evals/reports --tag $(TAG)
 
 e2e:
 	pnpm e2e

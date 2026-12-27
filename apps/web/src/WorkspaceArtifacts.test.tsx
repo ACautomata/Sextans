@@ -107,11 +107,11 @@ describe("Workspace artifacts and active capabilities", () => {
     expect(within(center).getByText("碳酸乙烯酯")).toBeInTheDocument();
     expect(within(center).getByText("HOMO -7.1")).toBeInTheDocument();
 
-    fireEvent.click(within(center).getByRole("button", { name: "确认" }));
+    fireEvent.click(within(center).getByRole("button", { name: "确认产物" }));
     await waitFor(() =>
       expect(api.decideArtifact).toHaveBeenCalledWith("s1", "art-1", "confirm", undefined),
     );
-    expect(await within(center).findByText("已确认 · 可作为计划与后续产物的依据")).toBeInTheDocument();
+    expect(await within(center).findByText("已确认")).toBeInTheDocument();
     const context = screen.getByRole("complementary", { name: "上下文面板" });
     expect(within(context).getByText("候选分子（1 个）")).toBeInTheDocument();
     expect(within(context).getByText("已确认")).toBeInTheDocument();
@@ -169,8 +169,8 @@ describe("Workspace artifacts and active capabilities", () => {
     const context = screen.getByRole("complementary", { name: "上下文面板" });
     expect(within(context).getByText("分子筛查")).toBeInTheDocument();
     expect(within(context).getByText("配方筛查")).toBeInTheDocument();
-    expect(within(center).getByText(/版本 2 · 替代版本 art-1 · 1 条依据/)).toBeInTheDocument();
-    expect(within(center).getByText(/替代版本 art-1 · 1 条依据/)).toBeInTheDocument();
+    expect(within(center).getByText("版本 2")).toBeInTheDocument();
+    expect(within(center).getByText("替代版本 art-1")).toBeInTheDocument();
   });
 
   it("disables artifact actions and the review-mode toggle in a read-only handed-off session", async () => {
@@ -183,11 +183,11 @@ describe("Workspace artifacts and active capabilities", () => {
     render(<Workspace api={api} user={user} onLogout={vi.fn()} />);
     const center = screen.getByRole("main");
     expect(await within(center).findByText("候选分子（1 个）")).toBeInTheDocument();
-    expect(within(center).getByText("来自上级会话 · 只读")).toBeInTheDocument();
-    expect(within(center).queryByRole("button", { name: "确认" })).not.toBeInTheDocument();
-    expect(within(center).queryByRole("button", { name: "编辑" })).not.toBeInTheDocument();
-    expect(within(center).queryByRole("button", { name: "拒绝" })).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "自动模式" })).toBeDisabled();
+    expect(within(center).getByText("来自上级会话，只读")).toBeInTheDocument();
+    expect(within(center).queryByRole("button", { name: "确认产物" })).not.toBeInTheDocument();
+    expect(within(center).queryByRole("button", { name: "编辑产物" })).not.toBeInTheDocument();
+    expect(within(center).queryByRole("button", { name: "拒绝产物" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "切换为手动审核" })).toBeDisabled();
   });
 
   it("keeps the edited draft and shows an error when the PATCH fails", async () => {
@@ -200,11 +200,11 @@ describe("Workspace artifacts and active capabilities", () => {
     render(<Workspace api={api} user={user} onLogout={vi.fn()} />);
     const center = screen.getByRole("main");
     await within(center).findByText("候选分子（1 个）");
-    fireEvent.click(within(center).getByRole("button", { name: "编辑" }));
+    fireEvent.click(within(center).getByRole("button", { name: "编辑产物" }));
     fireEvent.change(within(center).getByLabelText("名称"), {
       target: { value: "碳酸乙烯酯（待保存）" },
     });
-    fireEvent.click(within(center).getByRole("button", { name: "保存" }));
+    fireEvent.click(within(center).getByRole("button", { name: "保存修改" }));
     expect(
       await within(center).findByText("保存失败，修改已保留，请重试"),
     ).toBeInTheDocument();
@@ -256,17 +256,17 @@ describe("Workspace artifacts and active capabilities", () => {
     render(<Workspace api={api} user={user} onLogout={vi.fn()} />);
     const center = screen.getByRole("main");
     expect(await within(center).findByText("实验方案：旧标题")).toBeInTheDocument();
-    fireEvent.click(within(center).getByRole("button", { name: "编辑" }));
+    fireEvent.click(within(center).getByRole("button", { name: "编辑产物" }));
     fireEvent.change(within(center).getByLabelText("实验方案标题"), {
       target: { value: "实验方案：新标题" },
     });
-    fireEvent.click(within(center).getByRole("button", { name: "保存" }));
+    fireEvent.click(within(center).getByRole("button", { name: "保存修改" }));
     expect(
       await within(center).findByRole("heading", { name: "实验方案：新标题" }),
     ).toBeInTheDocument();
     expect(within(center).queryByLabelText("实验方案标题")).not.toBeInTheDocument();
-    expect(within(center).getByText(/版本 2 · 替代版本 art-plan-1 · 1 条依据/)).toBeInTheDocument();
-    expect(within(center).getByText(/替代版本 art-plan-1 · 1 条依据/)).toBeInTheDocument();
+    expect(within(center).getByText("版本 2")).toBeInTheDocument();
+    expect(within(center).getByText("替代版本 art-plan-1")).toBeInTheDocument();
     expect(decideArtifact.mock.calls[0][3].title).toBe("实验方案：新标题");
   });
 
@@ -275,9 +275,9 @@ describe("Workspace artifacts and active capabilities", () => {
     render(<Workspace api={api} user={user} onLogout={vi.fn()} />);
     const center = screen.getByRole("main");
     await within(center).findByText("候选分子（1 个）");
-    fireEvent.click(within(center).getByRole("button", { name: "编辑" }));
+    fireEvent.click(within(center).getByRole("button", { name: "编辑产物" }));
     fireEvent.change(within(center).getByLabelText("名称"), { target: { value: "碳酸乙烯酯（优选）" } });
-    fireEvent.click(within(center).getByRole("button", { name: "保存" }));
+    fireEvent.click(within(center).getByRole("button", { name: "保存修改" }));
     await waitFor(() => expect(api.decideArtifact).toHaveBeenCalledOnce());
     const [, , action, payload] = (api.decideArtifact as ReturnType<typeof vi.fn>).mock.calls[0];
     expect(action).toBe("edit");

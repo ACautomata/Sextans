@@ -47,7 +47,8 @@ describe("ContextPanel archive diagnostics", () => {
     expect(screen.getAllByText(/对象不完整/).length).toBeGreaterThan(0);
     expect(screen.getByText("待完成对象 1 项")).toBeInTheDocument();
     expect(screen.getByText("对象异常 1 项")).toBeInTheDocument();
-    expect(screen.getByText(/缺失记录 · raw\/missing.json/)).toBeInTheDocument();
+    expect(screen.getByText("缺失记录")).toBeInTheDocument();
+    expect(screen.getByText("raw/missing.json")).toBeInTheDocument();
     expect(screen.getByText(/原始事实记录（1 条）/)).toBeInTheDocument();
     expect(screen.getByText(/domain\.validation\.completed/)).toBeInTheDocument();
 
@@ -110,8 +111,7 @@ describe("ContextPanel provenance and ownership", () => {
     expect(screen.getByText("版本 2")).toBeInTheDocument();
     expect(screen.getByText(/作者：main/)).toBeInTheDocument();
     expect(screen.getByText(/修订 rev-2/)).toBeInTheDocument();
-    expect(screen.getByText(/主助手摘要 · 仅笔记/)).toBeInTheDocument();
-    const link = screen.getByRole("link", { name: "原始事实依据 #1" });
+    const link = screen.getByRole("link", { name: "原始事实 #1" });
     expect(link).toHaveAttribute("href", "/api/sessions/s1/raw-records/r1");
   });
 

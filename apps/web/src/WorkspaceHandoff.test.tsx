@@ -163,22 +163,22 @@ describe("Workspace historical handoff browsing", () => {
     const lineage = screen.getByRole("complementary", { name: "会话脉络" });
     fireEvent.click(
       within(lineage).getByRole("button", {
-        name: /高镍三元电解液添加剂筛查 · 配方筛查/,
+        name: /高镍三元电解液添加剂筛查：配方筛查/,
       }),
     );
 
     expect(
-      await screen.findByRole("heading", { name: "高镍三元电解液添加剂筛查 · 配方筛查" }),
+      await screen.findByRole("heading", { name: "高镍三元电解液添加剂筛查：配方筛查" }),
     ).toBeInTheDocument();
     expect(await screen.findByText("已根据交接文档开始配方筛查。")).toBeInTheDocument();
     const main = screen.getByRole("main");
     expect(
-      within(main).getByText("交接文档 · 来自「高镍三元电解液添加剂筛查」"),
+      within(main).getByText("来自「高镍三元电解液添加剂筛查」的交接文档"),
     ).toBeInTheDocument();
     expect(within(main).getByText("基于候选分子筛选配方。")).toBeInTheDocument();
-    expect(screen.getByText("来自上级会话 · 只读")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "拒绝" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "编辑" })).not.toBeInTheDocument();
+    expect(screen.getByText("来自上级会话，只读")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "拒绝产物" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "编辑产物" })).not.toBeInTheDocument();
     expect(screen.getByPlaceholderText("历史阶段会话只读，可浏览消息、脉络、交接与产物")).toBeDisabled();
     const context = screen.getByRole("complementary", { name: "上下文面板" });
     expect(
@@ -203,7 +203,7 @@ describe("Workspace historical handoff browsing", () => {
       await screen.findByText("下游会话初始化失败，交接文档已保留。"),
     ).toBeInTheDocument();
     expect(
-      within(screen.getByRole("main")).getByText("交接文档 · 来自「上级会话」"),
+      within(screen.getByRole("main")).getByText("来自「上级会话」的交接文档"),
     ).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "重试初始化" })).not.toBeInTheDocument();
     expect(api.retryHandoffInitialization).not.toHaveBeenCalled();
@@ -245,7 +245,7 @@ describe("LineagePane forks and read-only", () => {
     );
     const pane = screen.getByRole("complementary", { name: "会话脉络" });
     expect(within(pane).getByText("分叉")).toBeInTheDocument();
-    expect(within(pane).getByText(/· 只读/)).toBeInTheDocument();
+    expect(within(pane).getByText("只读")).toBeInTheDocument();
     expect(within(pane).getByText(/已归档/)).toBeInTheDocument();
   });
 });

@@ -19,7 +19,6 @@ describe("ContextPanel hot note", () => {
       },
     }} />);
     expect(screen.getByText("热点笔记")).toBeInTheDocument();
-    expect(screen.getByText("主助手摘要，不是原始事实")).toBeInTheDocument();
     expect(screen.getByText("版本 3")).toBeInTheDocument();
     expect(screen.getByText("验证低温配方")).toBeInTheDocument();
     expect(screen.getByText("盐浓度？")).toBeInTheDocument();

@@ -1,8 +1,8 @@
 import { useState, type ReactNode } from "react";
+import type { ArtifactStatus } from "@sextans/api-client";
 import {
-  artifactKindLabel,
-  artifactStatusLabel,
   capabilityLabel,
+  displayTitle,
   queryLabel,
   reviewDecisionLabel,
   serviceLabel,
@@ -10,11 +10,11 @@ import {
   validationScopeText,
   validationView,
 } from "../domain";
+import { ArtifactCardShell } from "./ArtifactCardShell";
 
 export interface EvidenceItem {
   title: string;
-  source: string;
-  score?: number;
+  source: string | string[];
   snippet?: string;
 }
 
@@ -35,7 +35,6 @@ export function UserInstructionBlock({ children }: { children: ReactNode }) {
   return (
     <article className="msg msg-user">
       <div className="user-instruction">
-        <span className="msg-kicker">用户指令</span>
         <div className="user-instruction-text">{children}</div>
       </div>
     </article>
@@ -80,12 +79,13 @@ export function EvidenceList({ evidence }: { evidence: EvidenceItem[] }) {
     <div className="evidence-list">
       {evidence.map((item, index) => (
         <div className="evidence-item" key={`${item.title}-${index}`}>
-          {typeof item.score === "number" && (
-            <span className="evidence-score">{item.score.toFixed(2)}</span>
-          )}
           <div className="evidence-body">
             <div className="evidence-title">{item.title}</div>
-            <div className="evidence-source">{item.source}</div>
+            <div className="evidence-source">
+              {Array.isArray(item.source)
+                ? item.source.map((part, partIndex) => <span key={partIndex}>{part}</span>)
+                : item.source}
+            </div>
             {item.snippet && <div className="evidence-snippet">{item.snippet}</div>}
           </div>
         </div>
@@ -151,11 +151,6 @@ export function QueryRecord({
   const validation = isRecord(output) ? output.validation : undefined;
   const outcome = queryOutcomeLabel(output);
   const validationDetails = validationView(validation);
-  const callState = isRecord(output)
-    ? output.ok === false
-      ? "领域服务调用未成功"
-      : "领域服务调用成功"
-    : null;
   const scopeText = validationScopeText(validation);
   return (
     <article className="msg msg-query">
@@ -175,11 +170,10 @@ export function QueryRecord({
           <span className={`query-status ${status}`}>{QUERY_STATUS_LABELS[status]}</span>
           {duration && <span className="query-duration">{duration}</span>}
         </button>
-        {callState && <div className="query-call-state">{callState}</div>}
         {outcome && <div className="query-validation-outcome">{outcome}</div>}
         {validationDetails?.uncovered && (
           <div className="query-uncovered" role="status">
-            规则未覆盖：无已编码覆盖，不能视为通过
+            规则未覆盖，不能视为通过
           </div>
         )}
         {validationDetails && validationDetails.covered.length > 0 && (
@@ -246,7 +240,10 @@ export function ReviewBar({
   return (
     <article className="msg msg-review">
       <div className={`review-bar ${decision}`} role="status">
-        <span className="review-tag">自动审核 · {reviewDecisionLabel(decision)}</span>
+        <span className="review-tag">
+          <span>自动审核</span>
+          <span>{reviewDecisionLabel(decision)}</span>
+        </span>
         <span className="review-reason">{reason}</span>
       </div>
     </article>
@@ -282,18 +279,19 @@ export function HumanConfirmCard({
         {pending ? (
           <div className="confirm-actions">
             <button type="button" className="btn btn-primary btn-sm" onClick={onConfirm}>
-              确认
+              确认执行
             </button>
             <button type="button" className="btn btn-sm" onClick={onEdit}>
               编辑参数
             </button>
             <button type="button" className="btn btn-danger btn-sm" onClick={onReject}>
-              拒绝
+              拒绝执行
             </button>
           </div>
         ) : (
-          <div className="confirm-resolved">
-            {resolvedBy ? `${resolvedLabel} · ${resolvedBy}` : resolvedLabel}
+          <div className="confirm-resolved ctx-inline">
+            <span>{resolvedLabel}</span>
+            {resolvedBy && <span>{resolvedBy}</span>}
           </div>
         )}
       </div>
@@ -304,7 +302,7 @@ export function HumanConfirmCard({
 export interface ArtifactCardProps {
   kind: string;
   title: string;
-  status?: "pending_review" | "approved" | "rejected";
+  status?: ArtifactStatus;
   children?: ReactNode;
   onConfirm?: () => void;
   onEdit?: () => void;
@@ -322,40 +320,18 @@ export function ArtifactCard({
   onReject,
   readOnly = false,
 }: ArtifactCardProps) {
-  const pending = status === "pending_review" && !readOnly;
   return (
-    <article className="msg msg-artifact">
-      <div className={`artifact-card status-${status}`}>
-        <header className="artifact-head">
-          <div>
-            <div className="artifact-kicker">产物 · {artifactKindLabel(kind)}</div>
-            <h2 className="artifact-title">{title}</h2>
-          </div>
-          <span className="artifact-status">{artifactStatusLabel(status)}</span>
-        </header>
-        {children && <div className="artifact-body">{children}</div>}
-        {pending && (
-          <div className="artifact-actions">
-            <button type="button" className="btn btn-primary btn-sm" onClick={onConfirm}>
-              确认
-            </button>
-            <button type="button" className="btn btn-sm" onClick={onEdit}>
-              编辑
-            </button>
-            <button type="button" className="btn btn-danger btn-sm" onClick={onReject}>
-              拒绝
-            </button>
-          </div>
-        )}
-        {readOnly && <div className="artifact-note">来自上级会话 · 只读</div>}
-        {!readOnly && status === "approved" && (
-          <div className="artifact-note">已确认 · 可作为计划与后续产物的依据</div>
-        )}
-        {!readOnly && status === "rejected" && (
-          <div className="artifact-note danger">已拒绝 · 不会进入下游</div>
-        )}
-      </div>
-    </article>
+    <ArtifactCardShell
+      kind={kind}
+      title={title}
+      status={status}
+      readOnly={readOnly}
+      onConfirm={onConfirm}
+      onEdit={onEdit}
+      onReject={onReject}
+    >
+      {children}
+    </ArtifactCardShell>
   );
 }
 
@@ -375,15 +351,15 @@ export function HandoffDocumentCard({
   return (
     <article className="msg msg-handoff">
       <div className="handoff-card">
-        <div className="handoff-kicker">交接文档 · 来自「{fromTitle}」</div>
+        <div className="handoff-kicker">来自「{displayTitle(fromTitle)}」的交接文档</div>
         <p className="handoff-summary">{summary}</p>
         {(artifactRefs.length > 0 || suggestedCapabilities.length > 0) && (
           <div className="handoff-meta">
             {artifactRefs.length > 0 && (
-              <span className="chip">引用产物：{artifactRefs.join("、")}</span>
+              <span className="chip">引用产物：{artifactRefs.map(displayTitle).join("、")}</span>
             )}
             {suggestedCapabilities.map((capability) => (
-              <span className="chip chip-capability" key={capability}>
+              <span className="chip" key={capability}>
                 {capabilityLabel(capability)}
               </span>
             ))}

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { ApiError, type TeamBoard, type Teammate } from "@sextans/api-client";
-import { apiErrorMessage } from "../domain";
+import { actorLabel, apiErrorMessage, displayTitle } from "../domain";
 
 const statusLabels: Record<Teammate["status"], string> = {
   created: "已创建",
@@ -20,10 +20,6 @@ const TASK_STATUS_LABELS: Record<string, string> = {
   failed: "失败",
   cancelled: "已取消",
 };
-
-function ownerLabel(actorId: string): string {
-  return actorId === "main" ? "主助手" : actorId;
-}
 
 export function TeamPanel({
   teammates,
@@ -90,59 +86,61 @@ export function TeamPanel({
     }
   }
 
+  const hasCollaborators = teammates.length > 0;
+  const hasTasks = board.tasks.length > 0;
+  const hasMessages = board.messages.length > 0;
+  const canRequestAdjustment = Boolean(onRequestAdjustment && !readOnly);
+  if (!hasCollaborators && !hasTasks && !hasMessages && !canRequestAdjustment) return null;
+
   return (
     <section className="ctx-block" aria-label="协作者团队">
       <h3 className="ctx-label">协作者团队</h3>
-      {teammates.length === 0 ? (
-        <p className="ctx-empty">暂无协作者</p>
-      ) : (
-        <ul className="ctx-list">
-          {teammates.map((teammate) => (
-            <li className="ctx-item" key={teammate.id}>
-              <span>{teammate.name}</span>
-              <span className="ctx-meta">{statusLabels[teammate.status]}</span>
-              <span className="ctx-meta">协作者 {teammate.actor_id}</span>
-              <span className="ctx-handoff-prompt">{teammate.task}</span>
-              {teammate.result && <span className="ctx-handoff-prompt">{teammate.result}</span>}
-              {teammate.error != null && (
-                <details>
-                  <summary>查看协作者失败详情</summary>
-                  <pre>{JSON.stringify(teammate.error, null, 2)}</pre>
-                </details>
-              )}
-              {teammate.raw_record_refs.map((ref) => (
-                <a key={ref} href={`/api/sessions/${teammate.research_task_id}/raw-records/${ref}`}>
-                  原始事实
-                </a>
-              ))}
-              {["created", "executing", "waiting"].includes(teammate.status) && !readOnly && (
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  aria-label="取消协作者"
-                  disabled={busyId === teammate.id}
-                  onClick={() => void cancel(teammate)}
-                >
-                  {busyId === teammate.id ? "取消中…" : "取消"}
-                </button>
-              )}
-            </li>
-          ))}
-        </ul>
+      {hasCollaborators && (
+        <>
+          <ul className="ctx-list">
+            {teammates.map((teammate) => (
+              <li className="ctx-item" key={teammate.id}>
+                <span>{teammate.name}</span>
+                <span className="ctx-meta">{statusLabels[teammate.status]}</span>
+                <span className="ctx-handoff-prompt">{teammate.task}</span>
+                {teammate.result && <span className="ctx-handoff-prompt">{teammate.result}</span>}
+                {teammate.error != null && (
+                  <details>
+                    <summary>查看协作者失败详情</summary>
+                    <pre>{JSON.stringify(teammate.error, null, 2)}</pre>
+                  </details>
+                )}
+                {teammate.raw_record_refs.map((ref) => (
+                  <a key={ref} href={`/api/sessions/${teammate.research_task_id}/raw-records/${ref}`}>
+                    原始事实
+                  </a>
+                ))}
+                {["created", "executing", "waiting"].includes(teammate.status) && !readOnly && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={busyId === teammate.id}
+                    onClick={() => void cancel(teammate)}
+                  >
+                    {busyId === teammate.id ? "取消中…" : "取消协作者"}
+                  </button>
+                )}
+              </li>
+            ))}
+          </ul>
+          {cancelError && <p className="error" role="alert">{cancelError}</p>}
+        </>
       )}
-      {cancelError && <p className="error" role="alert">{cancelError}</p>}
-      <div aria-label="团队任务看板">
-        <h4 className="ctx-label">任务看板</h4>
-        <p className="ctx-meta">看板由团队协作者维护，人类只读观察，可取消协作者或请求主助手调整。</p>
-        {board.tasks.length === 0 ? <p className="ctx-empty">暂无共享任务</p> : (
+      {hasTasks && (
+        <div aria-label="团队任务看板">
+          <h4 className="ctx-label">任务看板</h4>
           <ul className="ctx-list">
             {board.tasks.map((task) => (
               <li className="ctx-item" key={task.id}>
-                <span>{task.title}</span>
+                <span>{displayTitle(task.title)}</span>
                 <span className="ctx-meta">{TASK_STATUS_LABELS[task.status] ?? task.status}</span>
-                <span className="ctx-meta">{task.status} · v{task.version}</span>
-                <span className="ctx-meta">创建者：{ownerLabel(task.creator_actor_id)}</span>
-                <span className="ctx-meta">负责：{task.assignee_actor_id}</span>
+                <span className="ctx-meta">创建者：{actorLabel(task.creator_actor_id)}</span>
+                <span className="ctx-meta">负责：{actorLabel(task.assignee_actor_id)}</span>
                 {task.dependencies.length > 0 && (
                   <span className="ctx-meta">依赖：{task.dependencies.join("、")}</span>
                 )}
@@ -152,14 +150,18 @@ export function TeamPanel({
               </li>
             ))}
           </ul>
-        )}
-      </div>
-      <div aria-label="团队消息">
-        <h4 className="ctx-label">定向消息</h4>
-        {board.messages.length === 0 ? <p className="ctx-empty">暂无协作消息</p> : board.messages.map((message) => (
-          <p className="ctx-handoff-prompt" key={message.id}>{message.sender_actor_id} → {message.recipient_actor_id}：{message.content}</p>
-        ))}
-      </div>
+        </div>
+      )}
+      {hasMessages && (
+        <div aria-label="团队消息">
+          <h4 className="ctx-label">定向消息</h4>
+          {board.messages.map((message) => (
+            <p className="ctx-handoff-prompt" key={message.id}>
+              {actorLabel(message.sender_actor_id)} 发给 {actorLabel(message.recipient_actor_id)}：{message.content}
+            </p>
+          ))}
+        </div>
+      )}
       {onRequestAdjustment && !readOnly && (
         <form onSubmit={async (event) => {
           event.preventDefault();
@@ -175,7 +177,7 @@ export function TeamPanel({
             <option value="">全部任务（不指定）</option>
             {board.tasks.map((task) => (
               <option key={task.id} value={task.id}>
-                {task.title} · {TASK_STATUS_LABELS[task.status] ?? task.status} · v{task.version}
+                {displayTitle(task.title)}（{TASK_STATUS_LABELS[task.status] ?? task.status}）
               </option>
             ))}
           </select>

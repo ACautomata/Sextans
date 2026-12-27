@@ -191,19 +191,21 @@ describe("QueryRecordCard knowledge evidence", () => {
 
     expect(screen.getByText("文献依据")).toBeInTheDocument();
     expect(screen.getByText("高镍三元正极电解液成膜添加剂研究进展")).toBeInTheDocument();
-    expect(
-      screen.getByText(
-        "文献 · 张伟, 李娜 · 2023 · 10.1000/sextans.2023.001 · 2 成膜添加剂作用机理 · 第 3 页",
-      ),
-    ).toBeInTheDocument();
+    expect(screen.getByText("文献")).toBeInTheDocument();
+    expect(screen.getByText("张伟, 李娜")).toBeInTheDocument();
+    expect(screen.getByText("2023")).toBeInTheDocument();
+    expect(screen.getByText("10.1000/sextans.2023.001")).toBeInTheDocument();
+    expect(screen.getByText("2 成膜添加剂作用机理")).toBeInTheDocument();
+    expect(screen.getByText("第 3 页")).toBeInTheDocument();
     expect(
       screen.getByText("碳酸亚乙烯酯（VC）在正极表面优先氧化，形成致密的正极电解质界面膜。"),
     ).toBeInTheDocument();
-    expect(screen.getByText("0.82")).toBeInTheDocument();
     expect(screen.getByText("一种高镍三元锂电池电解液及添加剂")).toBeInTheDocument();
-    expect(
-      screen.getByText("专利 · 宁德时代新能源科技股份有限公司 · 2022 · CN114123456A · 实施例 1"),
-    ).toBeInTheDocument();
+    expect(screen.getByText("专利")).toBeInTheDocument();
+    expect(screen.getByText("宁德时代新能源科技股份有限公司")).toBeInTheDocument();
+    expect(screen.getByText("2022")).toBeInTheDocument();
+    expect(screen.getByText("CN114123456A")).toBeInTheDocument();
+    expect(screen.getByText("实施例 1")).toBeInTheDocument();
     expect(screen.queryByText("结果")).not.toBeInTheDocument();
   });
 
@@ -238,9 +240,11 @@ describe("QueryRecordCard knowledge evidence", () => {
     fireEvent.click(screen.getByRole("button", { expanded: false }));
     expect(screen.getByText("文献依据")).toBeInTheDocument();
     expect(screen.getByText("电解液配方内部规范")).toBeInTheDocument();
-    expect(
-      screen.getByText("内部报告 · 研发中心 · 2024 · SOP-EL-001 · 3.2 成膜添加剂"),
-    ).toBeInTheDocument();
+    expect(screen.getByText("内部报告")).toBeInTheDocument();
+    expect(screen.getByText("研发中心")).toBeInTheDocument();
+    expect(screen.getByText("2024")).toBeInTheDocument();
+    expect(screen.getByText("SOP-EL-001")).toBeInTheDocument();
+    expect(screen.getByText("3.2 成膜添加剂")).toBeInTheDocument();
   });
 
   it("returns no evidence for failed or empty knowledge results", () => {
@@ -263,7 +267,7 @@ describe("MessageStream query records", () => {
       <MessageStream messages={[]} streamingText={null} error={null} reviews={[makeReview()]} />,
     );
     expect(screen.getByText("化合物库")).toBeInTheDocument();
-    expect(screen.getByText("自动审核 · 已放行")).toBeInTheDocument();
+    expect(screen.getByText("已放行")).toBeInTheDocument();
     const toggle = screen
       .getAllByRole("button", { expanded: false })
       .find((button) => button.textContent?.includes("化合物检索"));
@@ -282,7 +286,7 @@ describe("MessageStream query records", () => {
         reviews={[makeReview({ status: "error", decision: "deny", output: undefined })]}
       />,
     );
-    expect(screen.getByText("自动审核 · 已拒绝")).toBeInTheDocument();
+    expect(screen.getByText("已拒绝")).toBeInTheDocument();
     expect(screen.queryByText("化合物检索")).not.toBeInTheDocument();
   });
 

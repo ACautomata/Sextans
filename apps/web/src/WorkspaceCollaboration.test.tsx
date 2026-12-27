@@ -129,9 +129,9 @@ describe("Workspace confirmation recovery", () => {
     });
     render(<Workspace api={api} user={member} onLogout={vi.fn()} />);
     expect(await screen.findByPlaceholderText("等待您确认后继续…")).toBeDisabled();
-    expect(await screen.findByText("自动审核 · 需您确认")).toBeInTheDocument();
-    expect(screen.getByText(/协作者 teammate:tm1 ·/)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "确认" }));
+    expect(await screen.findByText("需要您确认")).toBeInTheDocument();
+    expect(screen.getByText("来自协作者 teammate:tm1")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "确认执行" }));
     await waitFor(() =>
       expect(resumeInterrupt).toHaveBeenCalledWith(
         "s1",
@@ -161,7 +161,7 @@ describe("Workspace cancellation and disconnect recovery", () => {
     const stopRun = vi.fn().mockResolvedValue({ cancelled: false });
     const api = fakeApi({ getSession: vi.fn().mockResolvedValue(waiting), stopRun });
     render(<Workspace api={api} user={member} onLogout={vi.fn()} />);
-    expect(await screen.findByText("等待异步操作完成；您可以继续输入，结果到达后会自动恢复。")).toBeVisible();
+    expect(await screen.findByText("等待异步操作完成，可继续输入。")).toBeVisible();
     expect(screen.getByText(/等待操作：#op-wait/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "取消等待" }));
     await waitFor(() => expect(stopRun).toHaveBeenCalledWith("s1"));
@@ -169,7 +169,7 @@ describe("Workspace cancellation and disconnect recovery", () => {
       expect(screen.getByPlaceholderText("描述你的研发目标…")).toBeEnabled(),
     );
     expect(screen.getByText("已取消等待")).toBeInTheDocument();
-    expect(screen.queryByText("等待异步操作完成；您可以继续输入，结果到达后会自动恢复。")).not.toBeInTheDocument();
+    expect(screen.queryByText("等待异步操作完成，可继续输入。")).not.toBeInTheDocument();
   });
 
   it("refreshes persisted messages and pending gates when the stream errors", async () => {
@@ -299,7 +299,8 @@ describe("Workspace collaborative stream", () => {
     render(<Workspace api={api} user={member} onLogout={vi.fn()} />);
     const context = await screen.findByRole("complementary", { name: "上下文面板" });
     expect(await within(context).findByText("待完成对象 1 项")).toBeInTheDocument();
-    expect(within(context).getByText(/缺失记录 · raw\/missing.json/)).toBeInTheDocument();
+    expect(within(context).getByText("缺失记录")).toBeInTheDocument();
+    expect(within(context).getByText("raw/missing.json")).toBeInTheDocument();
     expect(within(context).getByText(/原始事实记录（1 条）/)).toBeInTheDocument();
     expect(within(context).getByText(/domain\.validation\.completed/)).toBeInTheDocument();
   });
@@ -354,16 +355,16 @@ describe("Workspace review mode updates", () => {
       setReviewMode,
     });
     render(<Workspace api={api} user={member} onLogout={vi.fn()} />);
-    const toggle = await screen.findByRole("button", { name: "自动模式" });
+    const toggle = await screen.findByRole("button", { name: "切换为手动审核" });
     fireEvent.click(toggle);
     await waitFor(() =>
       expect(setReviewMode).toHaveBeenCalledWith("s1", "manual"),
     );
-    await screen.findByRole("button", { name: "手动模式" });
+    await screen.findByRole("button", { name: "切换为自动审核" });
     await act(async () => {
       resolveSession?.(task);
     });
-    expect(screen.getByRole("button", { name: "手动模式" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "切换为自动审核" })).toBeVisible();
   });
 });
 

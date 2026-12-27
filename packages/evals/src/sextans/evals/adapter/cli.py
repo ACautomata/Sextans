@@ -16,7 +16,6 @@ from runtime.app.skills.registry import SkillRegistry
 from sextans.evals.adapter.dataset_files import JsonlDatasetStore
 from sextans.evals.adapter.mcp_tools import McpToolProvider
 from sextans.evals.adapter.provider import PROVIDER_CHOICES, EvalModelFactory
-from sextans.evals.adapter.release import ReleasePublisher
 from sextans.evals.adapter.replay_tools import ReplayToolSet
 from sextans.evals.adapter.report_writer import ReportWriter
 from sextans.evals.application.dataset.loader import DatasetValidationError
@@ -34,7 +33,7 @@ TOOL_CHOICES = ("replay", "mcp")
 
 
 class EvalCli:
-    """Command line entry point for validating datasets, running evals and publishing reports."""
+    """Command line entry point for validating datasets and running evals."""
 
     def __init__(self, stdout: TextIO | None = None, stderr: TextIO | None = None) -> None:
         self._stdout = stdout or sys.stdout
@@ -48,8 +47,6 @@ class EvalCli:
                 return self._validate(args)
             if args.command == "run":
                 return asyncio.run(self._run(args))
-            if args.command == "publish":
-                return self._publish(args)
         except (DatasetValidationError, FileNotFoundError, ValueError, RuntimeError) as exc:
             print(f"错误：{exc}", file=self._stderr)
             return 1
@@ -59,7 +56,7 @@ class EvalCli:
     def _parser(self) -> argparse.ArgumentParser:
         parser = argparse.ArgumentParser(
             prog="sextans-evals",
-            description="Sextans 离线评测：三阶段评测集、自动审核人工标注对照、报告输出与发布。",
+            description="Sextans 离线评测：三阶段评测集、自动审核人工标注对照、报告输出。",
         )
         sub = parser.add_subparsers(dest="command", required=True)
 
@@ -88,13 +85,6 @@ class EvalCli:
             help="逗号分隔的阶段子集（molecule,formulation,material），默认全部",
         )
         run.add_argument("--tag", default="", help="写入报告 metadata 的标签")
-
-        publish = sub.add_parser("publish", help="将报告作为 GitHub Release 资产上传（gh CLI）")
-        publish.add_argument("--report-dir", type=Path, default=DEFAULT_REPORT_DIR)
-        publish.add_argument("--tag", required=True)
-        publish.add_argument("--repo", default=None)
-        publish.add_argument("--title", default=None)
-        publish.add_argument("--notes", default=None)
         return parser
 
     def _validate(self, args: argparse.Namespace) -> int:
@@ -157,22 +147,6 @@ class EvalCli:
         if unknown:
             raise ValueError(f"unknown stage(s): {', '.join(unknown)}")
         return {stage: datasets[stage] for stage in requested}
-
-    def _publish(self, args: argparse.Namespace) -> int:
-        result = ReleasePublisher().publish(
-            args.report_dir,
-            args.tag,
-            repo=args.repo,
-            title=args.title,
-            notes=args.notes,
-        )
-        for command in result.commands:
-            print("$ " + " ".join(command), file=self._stdout)
-        print(
-            f"已发布到 Release {result.tag}：{', '.join(result.assets)}",
-            file=self._stdout,
-        )
-        return 0
 
     def _print_summary(self, report: EvalReport, json_path: Path, markdown_path: Path) -> None:
         print(

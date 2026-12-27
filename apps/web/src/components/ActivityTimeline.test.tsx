@@ -10,7 +10,7 @@ function activity(overrides: Partial<ActivityEntry>): ActivityEntry {
     actorKind: "main_assistant",
     actorId: "main",
     title: "团队任务更新",
-    detail: "调查添加剂 · ready · v2 · 负责 teammate:tm1",
+    detail: "调查添加剂：待开始，第 2 版，负责 teammate:tm1",
     raw: { task: { id: "task-1", title: "调查添加剂" } },
     createdAt: "2026-01-01T00:00:00Z",
     ...overrides,
@@ -39,7 +39,7 @@ describe("ActivityTimeline", () => {
     );
     const timeline = screen.getByRole("region", { name: "统一事件流" });
     expect(within(timeline).getByText("团队任务更新")).toBeInTheDocument();
-    expect(within(timeline).getByText("调查添加剂 · ready · v2 · 负责 teammate:tm1")).toBeInTheDocument();
+    expect(within(timeline).getByText("调查添加剂：待开始，第 2 版，负责 teammate:tm1")).toBeInTheDocument();
     expect(within(timeline).getByText("协作者回复")).toBeInTheDocument();
     expect(within(timeline).getAllByText(/发现候选 A 更稳定/).length).toBeGreaterThan(0);
     expect(within(timeline).getByText(/协作者 teammate:tm1/)).toBeInTheDocument();

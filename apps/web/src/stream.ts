@@ -19,7 +19,7 @@ import type {
   ToolCallCompletedData,
   ToolCallStartedData,
 } from "@sextans/api-client";
-import { RATE_LIMITED_MESSAGE } from "./domain";
+import { RATE_LIMITED_MESSAGE, actorLabel, displayTitle } from "./domain";
 import { mcpServerForTool } from "./toolNames";
 
 export interface ReviewRecord {
@@ -466,7 +466,7 @@ function applyHotNoteUpdated(state: StreamState, event: SSEEvent): StreamState {
       actorKind: "main_assistant",
       actorId: "main",
       title: "热点笔记已更新",
-      detail: `版本 ${version} · 主助手摘要`,
+      detail: `版本 ${version}，主助手摘要`,
     }),
   );
 }
@@ -494,7 +494,7 @@ function applyMemoryIndexUpdated(state: StreamState, event: SSEEvent): StreamSta
         actorKind: "main_assistant",
         actorId: "main",
         title: event.type === "memory.index.created" ? "语义记忆索引已创建" : "语义记忆索引已更新",
-        detail: `${index.reason} · 版本 ${index.version} · SQL 索引只引用原始事实`,
+        detail: `${index.reason}，版本 ${index.version}，仅引用原始事实`,
       },
       index.index_id,
     ),
@@ -555,6 +555,32 @@ function applyMemoryDecision(state: StreamState, event: SSEEvent): StreamState {
   );
 }
 
+const TEAMMATE_STATUS_TEXT: Record<string, string> = {
+  created: "已创建",
+  executing: "执行中",
+  waiting: "等待中",
+  completed: "已完成",
+  failed: "失败",
+  cancelled: "已取消",
+};
+
+const TASK_STATUS_TEXT: Record<string, string> = {
+  pending: "待执行",
+  ready: "待开始",
+  blocked: "受阻",
+  executing: "执行中",
+  completed: "已完成",
+  failed: "失败",
+  cancelled: "已取消",
+};
+
+function teamTaskDetail(title: string, status: string, version: number, assignee: string): string {
+  const details = [TASK_STATUS_TEXT[status] ?? status];
+  if (version > 0) details.push(`第 ${version} 版`);
+  if (assignee) details.push(`负责 ${assignee}`);
+  return `${displayTitle(title)}：${details.join("，")}`;
+}
+
 function teamBoardActivity(state: StreamState, event: SSEEvent): StreamState {
   const message = asRecord(event.data.message);
   if (message) {
@@ -568,7 +594,7 @@ function teamBoardActivity(state: StreamState, event: SSEEvent): StreamState {
         actorKind: sender.startsWith("teammate:") ? "teammate" : "main_assistant",
         actorId: sender,
         title: "团队定向消息",
-        detail: `${sender} → ${recipient}：${content}`,
+        detail: `${actorLabel(sender)} 发给 ${actorLabel(recipient)}：${content}`,
       }),
     );
   }
@@ -586,7 +612,7 @@ function teamBoardActivity(state: StreamState, event: SSEEvent): StreamState {
         actorKind: creator.startsWith("teammate:") ? "teammate" : "main_assistant",
         actorId: creator,
         title: "团队任务更新",
-        detail: `${title} · ${status} · v${version}${assignee ? ` · 负责 ${assignee}` : ""}`,
+        detail: teamTaskDetail(title, status, version, assignee),
       }),
     );
   }
@@ -803,7 +829,7 @@ function applyStreamEventInner(state: StreamState, event: SSEEvent): StreamState
             actorKind: "teammate",
             actorId: actor.actorId,
             title: "协作者状态更新",
-            detail: `${actor.actorId} · ${status}`,
+            detail: TEAMMATE_STATUS_TEXT[status] ?? status,
           }),
         );
       }
@@ -932,7 +958,7 @@ function applyStreamEventInner(state: StreamState, event: SSEEvent): StreamState
           actorKind,
           actorId,
           title: "等待人工确认",
-          detail: `${actorKind === "teammate" ? `协作者 ${actorId}` : "主助手"} · ${tools.join("、") || "需要确认后继续"}`,
+          detail: `${actorKind === "teammate" ? `协作者 ${actorId}` : "主助手"}请求确认${tools.length > 0 ? `：${tools.join("、")}` : ""}`,
         }),
       );
     }
@@ -946,7 +972,7 @@ function applyStreamEventInner(state: StreamState, event: SSEEvent): StreamState
           actorKind: "user",
           actorId: "user",
           title: "人工确认已处理",
-          detail: `处理方式：${data.action}`,
+          detail: `处理方式：${data.action === "confirm" ? "确认执行" : data.action === "reject" ? "拒绝执行" : data.action === "edit" ? "修改参数" : data.action}`,
         }),
       );
     }
@@ -1034,7 +1060,7 @@ export function seedTeamBoardActivities(state: StreamState, board: TeamBoard): S
       actorKind: creator.startsWith("teammate:") ? "teammate" : "main_assistant",
       actorId: creator,
       title: "团队任务更新",
-      detail: `${task.title} · ${task.status} · v${task.version}${task.assignee_actor_id ? ` · 负责 ${task.assignee_actor_id}` : ""}`,
+      detail: teamTaskDetail(task.title, task.status, task.version, task.assignee_actor_id),
       raw: { task } as Record<string, unknown>,
       createdAt: task.updated_at,
     });
@@ -1047,7 +1073,7 @@ export function seedTeamBoardActivities(state: StreamState, board: TeamBoard): S
       actorKind: sender.startsWith("teammate:") ? "teammate" : "main_assistant",
       actorId: sender,
       title: "团队定向消息",
-      detail: `${sender} → ${message.recipient_actor_id || "unknown"}：${message.content}`,
+      detail: `${actorLabel(sender)} 发给 ${actorLabel(message.recipient_actor_id || "unknown")}：${message.content}`,
       raw: { message } as Record<string, unknown>,
       createdAt: message.created_at,
     });
