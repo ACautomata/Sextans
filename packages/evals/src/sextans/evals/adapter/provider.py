@@ -9,6 +9,7 @@ from runtime.app.skills.catalog import ToolCatalog
 from sextans.evals.adapter.chat_model import EvalChatModel
 from sextans.evals.adapter.dataset_files import JsonlDatasetStore
 from sextans.evals.adapter.replay_chat import ReplayChatProvider
+from sextans.evals.application.protocol import ToolProtocol
 from sextans.llm.provider import (
     ChatModel,
     LLMProvider,
@@ -48,30 +49,35 @@ class EvalModelFactory:
         self._catalog = catalog or ToolCatalog.default()
         self._datasets_dir = datasets_dir
 
-    def build(self, provider_kind: str) -> EvalModelBundle:
+    def build(
+        self,
+        provider_kind: str,
+        protocol: ToolProtocol | str = ToolProtocol.LEGACY_JSON,
+    ) -> EvalModelBundle:
+        resolved = ToolProtocol.parse(protocol)
         if provider_kind == "env":
-            return self._env_bundle()
+            return self._env_bundle(resolved)
         if provider_kind == "replay":
-            return self._replay_bundle()
+            return self._replay_bundle(resolved)
         if provider_kind == "scripted":
-            return self._scripted_bundle()
+            return self._scripted_bundle(resolved)
         raise ValueError(
             f"unknown provider {provider_kind!r}; expected one of {', '.join(PROVIDER_CHOICES)}"
         )
 
-    def _env_bundle(self) -> EvalModelBundle:
+    def _env_bundle(self, protocol: ToolProtocol) -> EvalModelBundle:
         provider = LLMProvider.from_env()
         main_chat = provider.chat_model(ModelPurpose.AGENT_MAIN)
         review_chat = provider.chat_model(ModelPurpose.AUTO_REVIEW)
         return EvalModelBundle(
-            main=EvalChatModel(main_chat, self._catalog),
-            review=EvalChatModel(review_chat, self._catalog),
+            main=EvalChatModel(main_chat, self._catalog, protocol=protocol),
+            review=EvalChatModel(review_chat, self._catalog, protocol=protocol),
             provider_label=provider.settings.provider.value,
             model_label=f"{main_chat.model_name} / {review_chat.model_name}",
             closer=provider.aclose,
         )
 
-    def _replay_bundle(self) -> EvalModelBundle:
+    def _replay_bundle(self, protocol: ToolProtocol) -> EvalModelBundle:
         datasets_dir = self._datasets_dir or JsonlDatasetStore.default().directory
         datasets, review = JsonlDatasetStore(datasets_dir).load_all()
         cases = [case for dataset in datasets.values() for case in dataset.cases]
@@ -93,13 +99,13 @@ class EvalModelFactory:
             ),
         )
         return EvalModelBundle(
-            main=EvalChatModel(main_chat, self._catalog),
-            review=EvalChatModel(review_chat, self._catalog),
+            main=EvalChatModel(main_chat, self._catalog, protocol=protocol),
+            review=EvalChatModel(review_chat, self._catalog, protocol=protocol),
             provider_label="replay",
             model_label=REPLAY_MODEL_NAME,
         )
 
-    def _scripted_bundle(self) -> EvalModelBundle:
+    def _scripted_bundle(self, protocol: ToolProtocol) -> EvalModelBundle:
         settings = ProviderSettings.from_env(
             {
                 "ALLOW_DEV_DEFAULTS": "true",
@@ -111,8 +117,8 @@ class EvalModelFactory:
         main_chat = provider.chat_model(ModelPurpose.AGENT_MAIN)
         review_chat = provider.chat_model(ModelPurpose.AUTO_REVIEW)
         return EvalModelBundle(
-            main=EvalChatModel(main_chat, self._catalog),
-            review=EvalChatModel(review_chat, self._catalog),
+            main=EvalChatModel(main_chat, self._catalog, protocol=protocol),
+            review=EvalChatModel(review_chat, self._catalog, protocol=protocol),
             provider_label="scripted",
             model_label=main_chat.model_name,
             closer=provider.aclose,

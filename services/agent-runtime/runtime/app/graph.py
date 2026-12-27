@@ -36,6 +36,7 @@ class AgentState(TypedDict, total=False):
     run_id: str
     role: str
     handoff_context: dict[str, Any] | None
+    handoff_init_status: str | None
     pending_waits: list[dict[str, Any]]
     actor_kind: str
     actor_id: str

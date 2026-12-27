@@ -187,6 +187,21 @@ class TestCiWorkflows:
         assert "pnpm e2e:smoke" in readme
         assert "evals/reports/" in readme
 
+    def test_makefile_and_readme_document_native_protocol_comparison(self) -> None:
+        makefile = (REPO_ROOT / "Makefile").read_text(encoding="utf-8")
+        for recipe in ("evals-native:", "evals-legacy:", "evals-compare:"):
+            assert recipe in makefile
+        default_recipe = makefile.split("evals:", 1)[1].split("\n\n", 1)[0]
+        assert "--protocol legacy_json" in default_recipe
+        assert "--protocol native" in default_recipe
+        assert "evals/reports/native" in makefile
+        readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+        assert "--protocol native" in readme
+        assert "tool_protocol" in readme
+        assert "make evals-compare" in readme
+        assert "evals/reports/native" in readme
+        assert "Nightly" in readme
+
     def test_claude_workflow_pins_actions_to_commit_sha(self) -> None:
         workflow = self.load_workflow(CLAUDE_WORKFLOW)
         uses = [

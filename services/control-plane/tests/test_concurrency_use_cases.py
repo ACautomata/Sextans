@@ -828,6 +828,54 @@ class TestConcurrencyUseCases:
         assert repo.sessions[session.id].run_state == "idle"
         assert repo.sessions[session.id].active_run_id is None
 
+    def test_handoff_initialization_failure_after_idle_marks_session_failed(self) -> None:
+        repo = InMemorySessions()
+        user = self.make_user()
+        session = CreateSession(repo).execute(user)
+        repo.sessions[session.id] = replace(
+            session,
+            status="initializing",
+            handoff_id=uuid4(),
+        )
+        status = RecordSessionStatus(repo)
+        status.execute(user.tenant_id, session.id, "running", run_id="run-init")
+        assert repo.sessions[session.id].status == "active"
+        assert repo.sessions[session.id].active_run_id == "run-init"
+        status.execute(user.tenant_id, session.id, "idle", run_id="run-init")
+        assert repo.sessions[session.id].run_state == "idle"
+        assert repo.sessions[session.id].active_run_id is None
+
+        failed = status.execute(
+            user.tenant_id, session.id, "initializing_failed", run_id="run-other"
+        )
+        assert failed is not None
+        assert failed.status == "initializing_failed"
+        assert failed.run_state == "idle"
+        assert repo.sessions[session.id].active_run_id is None
+
+    def test_handoff_initialization_failure_cannot_overwrite_a_running_turn(self) -> None:
+        repo = InMemorySessions()
+        user = self.make_user()
+        session = CreateSession(repo).execute(user)
+        repo.sessions[session.id] = replace(
+            session,
+            status="initializing",
+            handoff_id=uuid4(),
+        )
+        status = RecordSessionStatus(repo)
+        status.execute(user.tenant_id, session.id, "running", run_id="run-init")
+
+        assert (
+            status.execute(
+                user.tenant_id, session.id, "initializing_failed", run_id="run-old"
+            )
+            is None
+        )
+        current = repo.sessions[session.id]
+        assert current.status == "active"
+        assert current.run_state == "running"
+        assert current.active_run_id == "run-init"
+
     def test_stop_run_false_race_does_not_cancel_newer_run(self) -> None:
         repo = InMemorySessions()
         user = self.make_user()

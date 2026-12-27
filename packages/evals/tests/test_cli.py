@@ -45,6 +45,8 @@ class TestCli:
         assert "tool_call_accuracy: 100.0%" in stdout
         report = json.loads((tmp_path / "eval-report.json").read_text(encoding="utf-8"))
         assert report["provider"] == "replay"
+        assert report["tool_protocol"] == "legacy_json"
+        assert report["metadata"]["tool_protocol"] == "legacy_json"
         assert report["metadata"]["tag"] == "ci-test"
         assert set(report["stages"]) == {"molecule", "formulation", "material"}
         assert report["overall"]["tool_call_accuracy"] == 1.0
@@ -60,6 +62,33 @@ class TestCli:
         assert report["review"]["sample_count"] == 31
         markdown = (tmp_path / "eval-report.md").read_text(encoding="utf-8")
         assert "自动审核误报率" in markdown
+
+    def test_cli_run_with_replay_provider_supports_native_protocol(self, tmp_path: Path) -> None:
+        code, stdout, stderr = self.run_cli(
+            "run",
+            "--provider",
+            "replay",
+            "--protocol",
+            "native",
+            "--tools",
+            "replay",
+            "--datasets-dir",
+            str(DATASETS),
+            "--replay-dir",
+            str(REPLAY),
+            "--output-dir",
+            str(tmp_path),
+        )
+        assert code == 0, stderr
+        assert "protocol=native" in stdout
+        report = json.loads((tmp_path / "eval-report.json").read_text(encoding="utf-8"))
+        assert report["tool_protocol"] == "native"
+        assert report["metadata"]["tool_protocol"] == "native"
+        assert report["overall"]["tool_call_accuracy"] == 1.0
+        assert report["overall"]["citation_accuracy"] == 1.0
+        assert report["overall"]["artifact_accuracy"] == 1.0
+        markdown = (tmp_path / "eval-report.md").read_text(encoding="utf-8")
+        assert "- 工具调用协议：native" in markdown
 
     def test_cli_run_can_select_stage_subset(self, tmp_path: Path) -> None:
         code, _stdout, stderr = self.run_cli(

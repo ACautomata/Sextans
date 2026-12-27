@@ -219,6 +219,14 @@ class Session:
         if self.status != "active" or self.read_only:
             raise SessionNotWritable(f"session status is {self.status}")
 
+    def accepts_initialization_failure(self) -> bool:
+        """Handoff first-turn failure arrives after its run ended, outside the run owner."""
+        if self.status not in ("initializing", "initializing_failed", "active"):
+            return False
+        return self.run_state in ("idle", "cancelled", "archive_failed") and (
+            self.active_run_id is None
+        )
+
     @property
     def accepts_messages(self) -> bool:
         return self.status == "active" and self.kind == "research_task" and not self.read_only
