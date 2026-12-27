@@ -114,16 +114,76 @@ validate_restore() {
     --target-time "${TARGET_TIME}" --backup-label "${PG_BACKUP_LABEL}"
 }
 
+prepare_snapshot_dir() {
+  if [ "$DRY_RUN" -eq 1 ]; then
+    printf '[dry-run] install -d -m 0700 %s\n' "${SNAPSHOT_DIR}"
+    return 0
+  fi
+  if ! ( umask 077; mkdir -p "${SNAPSHOT_DIR}" ); then
+    echo "failed to create snapshot directory ${SNAPSHOT_DIR}" >&2
+    return 1
+  fi
+  if ! chmod 0700 "${SNAPSHOT_DIR}"; then
+    echo "failed to restrict snapshot directory permissions ${SNAPSHOT_DIR}" >&2
+    return 1
+  fi
+}
+
+verify_pgdata_snapshot() {
+  local archive="$1"
+  [ -s "${archive}" ] || return 1
+  compose run -T --pull never --rm --no-deps --user postgres \
+    --entrypoint tar postgres -tzf - < "${archive}" > /dev/null
+}
+
+# The host caller owns the archive: the container only reads pgdata as postgres
+# and streams the archive to stdout, so snapshotting does not depend on the
+# container uid being able to write the host snapshot directory.
 snapshot_pgdata() {
-  run compose run --pull never --rm --no-deps --user postgres \
-    -v "${SNAPSHOT_DIR}:/snapshot" --entrypoint tar postgres \
-    -czf /snapshot/pgdata.tar.gz -C /var/lib/postgresql/data .
+  local archive="${SNAPSHOT_DIR}/pgdata.tar.gz"
+  local partial="${archive}.partial"
+  if [ "$DRY_RUN" -eq 1 ]; then
+    printf '[dry-run] docker compose -p %s -f %s run -T --pull never --rm --no-deps --user postgres --entrypoint tar postgres -czf - -C /var/lib/postgresql/data . > %s\n' \
+      "${COMPOSE_PROJECT_NAME}" "${COMPOSE_FILE}" "${partial}"
+    printf '[dry-run] docker compose -p %s -f %s run -T --pull never --rm --no-deps --user postgres --entrypoint tar postgres -tzf - < %s > /dev/null\n' \
+      "${COMPOSE_PROJECT_NAME}" "${COMPOSE_FILE}" "${partial}"
+    printf '[dry-run] mv -f %s %s\n' "${partial}" "${archive}"
+    return 0
+  fi
+  rm -f "${partial}"
+  if ! ( umask 077; compose run -T --pull never --rm --no-deps --user postgres \
+    --entrypoint tar postgres -czf - -C /var/lib/postgresql/data . > "${partial}" ); then
+    rm -f "${partial}"
+    echo "pgdata snapshot failed: could not archive /var/lib/postgresql/data to ${archive}" >&2
+    return 1
+  fi
+  if ! verify_pgdata_snapshot "${partial}"; then
+    rm -f "${partial}"
+    echo "pgdata snapshot failed: archive verification failed for ${archive}" >&2
+    return 1
+  fi
+  mv -f "${partial}" "${archive}"
 }
 
 restore_pgdata_snapshot() {
-  run compose run --pull never --rm --no-deps --user postgres \
-    -v "${SNAPSHOT_DIR}:/snapshot:ro" --entrypoint sh postgres -c \
-    "find /var/lib/postgresql/data -mindepth 1 -maxdepth 1 -exec rm -rf {} + && tar -xzf /snapshot/pgdata.tar.gz -C /var/lib/postgresql/data"
+  local archive="${SNAPSHOT_DIR}/pgdata.tar.gz"
+  if [ "$DRY_RUN" -eq 1 ]; then
+    printf '[dry-run] docker compose -p %s -f %s run -T --pull never --rm --no-deps --user postgres --entrypoint tar postgres -tzf - < %s > /dev/null\n' \
+      "${COMPOSE_PROJECT_NAME}" "${COMPOSE_FILE}" "${archive}"
+    printf '[dry-run] docker compose -p %s -f %s run -T --pull never --rm --no-deps --user postgres --entrypoint sh postgres -c "find /var/lib/postgresql/data -mindepth 1 -maxdepth 1 -exec rm -rf {} + && tar -xzf - -C /var/lib/postgresql/data" < %s\n' \
+      "${COMPOSE_PROJECT_NAME}" "${COMPOSE_FILE}" "${archive}"
+    return 0
+  fi
+  if [ ! -r "${archive}" ]; then
+    echo "cannot restore pgdata snapshot: missing or unreadable archive ${archive}" >&2
+    return 1
+  fi
+  if ! verify_pgdata_snapshot "${archive}"; then
+    echo "cannot restore pgdata snapshot: archive failed readability verification ${archive}" >&2
+    return 1
+  fi
+  compose run -T --pull never --rm --no-deps --user postgres --entrypoint sh postgres -c \
+    "find /var/lib/postgresql/data -mindepth 1 -maxdepth 1 -exec rm -rf {} + && tar -xzf - -C /var/lib/postgresql/data" < "${archive}"
 }
 
 snapshot_redis() {
@@ -184,7 +244,10 @@ rollback_restore() {
   run compose stop "${APP_SERVICES[@]}" || true
   run compose stop postgres || true
   run compose stop redis || true
-  restore_pgdata_snapshot
+  if ! restore_pgdata_snapshot; then
+    echo "rollback aborted: pgdata snapshot ${SNAPSHOT_DIR}/pgdata.tar.gz could not be restored; see error above" >&2
+    exit 1
+  fi
   restore_redis_snapshot
   run compose up -d --no-build --pull never
   exit 1
@@ -198,7 +261,11 @@ run compose stop "${APP_SERVICES[@]}"
 run compose stop postgres
 run compose stop redis
 
-run mkdir -p "${SNAPSHOT_DIR}/redis"
+if ! prepare_snapshot_dir; then
+  echo "failed to prepare snapshot directory ${SNAPSHOT_DIR}; restarting the stopped stack" >&2
+  run compose up -d --no-build --pull never
+  exit 1
+fi
 if ! snapshot_pgdata; then
   echo "failed to snapshot pgdata; restarting the stopped stack" >&2
   run compose up -d --no-build --pull never
