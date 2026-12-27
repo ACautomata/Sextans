@@ -222,7 +222,7 @@ class ContextBudget:
         if not isinstance(head, AIMessage):
             return block
         if not head.tool_calls:
-            sanitized = ContextBudget._without_invalid_tool_calls(head)
+            sanitized = ContextBudget._with_tool_calls(head, [])
             return block if sanitized is head else [sanitized]
         results: dict[str, ToolMessage] = {}
         for message in block[1:]:
@@ -264,12 +264,6 @@ class ContextBudget:
         if not updates:
             return head
         return head.model_copy(update=updates)
-
-    @staticmethod
-    def _without_invalid_tool_calls(head: AIMessage) -> AIMessage:
-        if not head.invalid_tool_calls:
-            return head
-        return head.model_copy(update={"invalid_tool_calls": []})
 
     @staticmethod
     def _accepts_tool_result(

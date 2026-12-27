@@ -24,6 +24,7 @@ from sextans.llm.provider import (
     ChatMessage,
     ChatModel,
     ToolCall,
+    ToolChoice,
     ToolSpec,
 )
 from sextans.llm.provider.provider import ProviderObservationError
@@ -140,7 +141,18 @@ class LangChainChatModel(BaseChatModel):
         tool_choice: str | None = None,
         **kwargs: Any,
     ) -> Any:
-        return self.bind(tools=[convert_to_openai_tool(tool) for tool in tools], **kwargs)
+        raw_tools = [convert_to_openai_tool(tool) for tool in tools]
+        choice = self._tool_choice_for(tool_choice, self._tool_specs(raw_tools))
+        bound_kwargs = dict(kwargs)
+        if choice is not None:
+            bound_kwargs["tool_choice"] = choice
+        return self.bind(tools=raw_tools, **bound_kwargs)
+
+    @staticmethod
+    def _tool_choice_for(raw: Any, tools: tuple[ToolSpec, ...]) -> ToolChoice | None:
+        if raw is None:
+            return None
+        return ToolChoice.from_value(raw).validate_for(tools)
 
     @staticmethod
     def _tool_specs(raw_tools: Any) -> tuple[ToolSpec, ...]:
@@ -269,10 +281,13 @@ class LangChainChatModel(BaseChatModel):
         run_manager: Any = None,
         **kwargs: Any,
     ) -> ChatResult:
+        tools = self._tool_specs(kwargs.get("tools"))
+        choice = self._tool_choice_for(kwargs.get("tool_choice"), tools)
         try:
             response, observations = await self._chat_model.complete_observed(
                 self._to_provider_messages(messages),
-                tools=self._tool_specs(kwargs.get("tools")),
+                tools=tools,
+                tool_choice=choice,
             )
             self._observed_interactions.extend(observations)
         except ProviderObservationError as exc:
@@ -309,9 +324,12 @@ class LangChainChatModel(BaseChatModel):
         **kwargs: Any,
     ) -> AsyncIterator[ChatGenerationChunk]:
         usage = None
+        tools = self._tool_specs(kwargs.get("tools"))
+        choice = self._tool_choice_for(kwargs.get("tool_choice"), tools)
         async for event in self._chat_model.stream_observed(
             self._to_provider_messages(messages),
-            tools=self._tool_specs(kwargs.get("tools")),
+            tools=tools,
+            tool_choice=choice,
         ):
             if not isinstance(event, ChatChunk):
                 self._record_observation(event)
