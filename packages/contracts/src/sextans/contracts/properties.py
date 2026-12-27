@@ -3,7 +3,12 @@ from __future__ import annotations
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
-from sextans.contracts.artifacts import ArtifactCard
+from sextans.contracts.artifacts import (
+    CANDIDATE_RANK_MIN,
+    TOP_K_MAX,
+    TOP_K_MIN,
+    ArtifactCard,
+)
 from sextans.contracts.mcp import NumericRange
 from sextans.contracts.validation import ValidationReport
 from sextans.contracts.version import SCHEMA_VERSION
@@ -64,7 +69,7 @@ class RankCriteria(BaseModel):
 
     weights: dict[str, float] = Field(min_length=1)
     ranges: dict[str, NumericRange] = Field(default_factory=dict)
-    top_k: int = Field(default=10, ge=1, le=100)
+    top_k: int = Field(default=10, ge=TOP_K_MIN, le=TOP_K_MAX)
 
 
 class RankCandidatesInput(BaseModel):
@@ -84,7 +89,7 @@ class PropertySource(BaseModel):
 
 
 class RankedCandidate(BaseModel):
-    rank: int
+    rank: int = Field(ge=CANDIDATE_RANK_MIN)
     molecule_id: str
     name: str | None = None
     smiles: str | None = None
