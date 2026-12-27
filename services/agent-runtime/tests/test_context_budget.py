@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from typing import Any
 from uuid import uuid4
 
+import pytest
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import (
     AIMessage,
@@ -20,10 +22,20 @@ from runtime.app.config import Settings
 from runtime.app.context import ContextBudget
 from runtime.app.graph import ReActGraph
 from runtime.app.handoff.draft import HandoffDraftGraph
-from runtime.app.llm import ScriptedChatModel
+from runtime.app.llm import ScriptedChatModel, ScriptedToolModel
+from runtime.app.review.classifier import ScriptedReviewClassifier
+from runtime.app.review.model import ClassifierVerdict
+from runtime.app.review.policy import ReviewPolicy
+from runtime.app.review.rules import DeterministicReviewRules
 from runtime.app.runner import RunOrchestrator
 from runtime.app.skills.catalog import ToolCatalog
-from sextans.contracts import RuntimeMessage, RuntimeRunRequest, SSEEventType
+from runtime.app.skills.registry import SkillRegistry
+from sextans.contracts import (
+    ReviewDecision,
+    RuntimeMessage,
+    RuntimeRunRequest,
+    SSEEventType,
+)
 
 
 class FakeEventWriter:
@@ -518,6 +530,148 @@ class TestContextBudget:
         assert not any(isinstance(message, ToolMessage) for message in window.messages)
         assert [message.content for message in window.messages] == ["开始", "继续"]
 
+    def test_complete_tool_call_block_is_preserved_unchanged(self) -> None:
+        budget = ContextBudget(max_tokens=10000, tool_output_max_chars=400)
+        assistant = AIMessage(
+            content="",
+            tool_calls=[
+                {"name": "search_compounds", "args": {"query": "甲"}, "id": "call-a"},
+                {"name": "search_compounds", "args": {"query": "乙"}, "id": "call-b"},
+            ],
+        )
+        result_a = ToolMessage(
+            content='{"ok": true, "result": "甲结果"}',
+            tool_call_id="call-a",
+            name="search_compounds",
+        )
+        result_b = ToolMessage(
+            content='{"ok": true, "result": "乙结果"}',
+            tool_call_id="call-b",
+            name="search_compounds",
+        )
+        messages = [
+            HumanMessage(content="并行工具调用"),
+            assistant,
+            result_b,
+            result_a,
+            HumanMessage(content="继续"),
+        ]
+
+        window = budget.fit("系统提示", messages)
+
+        assert window.messages == messages
+        assert window.messages[2].tool_call_id == "call-b"
+        assert window.messages[3].tool_call_id == "call-a"
+
+    def test_partial_tool_block_drops_invalid_and_unpaired_calls(self) -> None:
+        budget = ContextBudget(max_tokens=10000, tool_output_max_chars=400)
+        messages = [
+            HumanMessage(content="并行工具调用"),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"name": "search_compounds", "args": {"query": "甲"}, "id": "call-a"},
+                    {"name": "search_compounds", "args": {"query": "乙"}, "id": "call-b"},
+                ],
+                invalid_tool_calls=[
+                    {
+                        "name": "search_compounds",
+                        "args": "{bad",
+                        "id": "call-bad",
+                        "error": "bad json",
+                    }
+                ],
+            ),
+            ToolMessage(
+                content='{"ok": true, "result": "甲结果"}',
+                tool_call_id="call-a",
+                name="search_compounds",
+            ),
+            HumanMessage(content="继续"),
+        ]
+
+        window = budget.fit("系统提示", messages)
+
+        sent_ai = next(message for message in window.messages if isinstance(message, AIMessage))
+        assert [call["id"] for call in sent_ai.tool_calls] == ["call-a"]
+        assert sent_ai.invalid_tool_calls == []
+
+    def test_invalid_tool_calls_without_results_are_not_sent(self) -> None:
+        budget = ContextBudget(max_tokens=10000, tool_output_max_chars=400)
+        messages = [
+            HumanMessage(content="开始"),
+            AIMessage(
+                content="",
+                invalid_tool_calls=[
+                    {
+                        "name": "search_compounds",
+                        "args": "{bad",
+                        "id": "call-bad",
+                        "error": "bad json",
+                    }
+                ],
+            ),
+            HumanMessage(content="继续"),
+        ]
+
+        window = budget.fit("系统提示", messages)
+
+        sent_ai = next(message for message in window.messages if isinstance(message, AIMessage))
+        assert sent_ai.invalid_tool_calls == []
+
+    def test_duplicate_tool_call_id_is_paired_once(self) -> None:
+        budget = ContextBudget(max_tokens=10000, tool_output_max_chars=400)
+        messages = [
+            HumanMessage(content="开始"),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"name": "search_compounds", "args": {"query": "甲"}, "id": "call-a"},
+                    {"name": "search_compounds", "args": {"query": "乙"}, "id": "call-a"},
+                ],
+            ),
+            ToolMessage(
+                content='{"ok": true, "result": "甲结果"}',
+                tool_call_id="call-a",
+                name="search_compounds",
+            ),
+            HumanMessage(content="继续"),
+        ]
+
+        window = budget.fit("系统提示", messages)
+
+        sent = window.messages
+        call_ids = [
+            call["id"]
+            for message in sent
+            if isinstance(message, AIMessage)
+            for call in message.tool_calls
+        ]
+        assert call_ids == ["call-a"]
+        assert [message.tool_call_id for message in sent if isinstance(message, ToolMessage)] == [
+            "call-a"
+        ]
+
+    def test_empty_tool_call_id_block_is_not_sent(self) -> None:
+        budget = ContextBudget(max_tokens=10000, tool_output_max_chars=400)
+        messages = [
+            HumanMessage(content="开始"),
+            AIMessage(
+                content="",
+                tool_calls=[{"name": "search_compounds", "args": {"query": "甲"}, "id": ""}],
+            ),
+            ToolMessage(
+                content='{"ok": true, "result": "甲结果"}',
+                tool_call_id="",
+                name="search_compounds",
+            ),
+            HumanMessage(content="继续"),
+        ]
+
+        window = budget.fit("系统提示", messages)
+
+        assert [message.type for message in window.messages] == ["human", "human"]
+
     async def test_interrupted_checkpoint_orphan_tool_call_is_not_sent_to_model(self) -> None:
         recorder = RecordingResponder(reply="已恢复")
         model = ScriptedChatModel(responder=recorder)
@@ -562,3 +716,282 @@ class TestContextBudget:
         assert any(
             isinstance(message, HumanMessage) and message.content == "开始" for message in sent
         )
+
+    def assert_tool_call_pairing(self, messages: list[BaseMessage]) -> None:
+        for index, message in enumerate(messages):
+            if isinstance(message, AIMessage):
+                assert message.invalid_tool_calls == []
+            if isinstance(message, AIMessage) and message.tool_calls:
+                call_ids = [call["id"] for call in message.tool_calls]
+                assert all(call_ids)
+                assert len(call_ids) == len(set(call_ids))
+                results: list[ToolMessage] = []
+                cursor = index + 1
+                while cursor < len(messages) and isinstance(messages[cursor], ToolMessage):
+                    results.append(messages[cursor])
+                    cursor += 1
+                assert [result.tool_call_id for result in results] == call_ids
+                assert len(results) == len(call_ids)
+            if isinstance(message, ToolMessage):
+                cursor = index - 1
+                while cursor >= 0 and isinstance(messages[cursor], ToolMessage):
+                    cursor -= 1
+                assert cursor >= 0
+                owner = messages[cursor]
+                assert isinstance(owner, AIMessage)
+                assert message.tool_call_id in {
+                    call["id"] for call in owner.tool_calls
+                }
+
+    def test_budget_trimming_preserves_tool_call_pairing(self) -> None:
+        messages: list[BaseMessage] = [
+            HumanMessage(content="旧问题：" + ("甲" * 80)),
+            AIMessage(
+                content="",
+                tool_calls=[{"name": "search_compounds", "args": {"query": "旧"}, "id": "call-1"}],
+            ),
+            ToolMessage(
+                content='{"ok": true, "result": "旧结果"}',
+                tool_call_id="call-1",
+                name="search_compounds",
+            ),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"name": "search_compounds", "args": {"query": "孤儿"}, "id": "call-orphan"}
+                ],
+            ),
+            HumanMessage(content="中间问题"),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"name": "search_compounds", "args": {"query": "甲"}, "id": "call-a"},
+                    {"name": "search_compounds", "args": {"query": "乙"}, "id": "call-b"},
+                ],
+            ),
+            ToolMessage(
+                content='{"ok": true, "result": "甲结果"}',
+                tool_call_id="call-a",
+                name="search_compounds",
+            ),
+            HumanMessage(content="新问题：" + ("乙" * 20)),
+        ]
+
+        for max_tokens in (40, 80, 120, 200, 400, 800, 2000, 10000):
+            window = ContextBudget(
+                max_tokens=max_tokens, tool_output_max_chars=200
+            ).fit("系统提示", messages)
+
+            self.assert_tool_call_pairing(window.messages)
+            assert window.messages[-1].type == "human"
+            sent_text = str(window.messages)
+            assert "孤儿" not in sent_text
+            assert "call-b" not in sent_text
+            assert "乙结果" not in sent_text
+
+    async def test_cancelled_run_orphan_tool_call_is_not_sent_on_next_message(self) -> None:
+        writer = FakeEventWriter()
+        seen: list[list[BaseMessage]] = []
+        turns = 0
+
+        def build_turn(messages, _index, _session_id):
+            nonlocal turns
+            turns += 1
+            seen.append(list(messages))
+            if turns == 1:
+                return AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "search_compounds",
+                            "args": {"query": "取消前的调用"},
+                            "id": "call-cancelled",
+                        }
+                    ],
+                )
+            return AIMessage(content="已恢复")
+
+        tool_started = asyncio.Event()
+
+        async def blocking_search(_args: dict[str, Any]) -> dict[str, Any]:
+            tool_started.set()
+            await asyncio.sleep(30)
+            return {"ok": True}
+
+        scripted = ScriptedToolModel(turn_builder=build_turn)
+        graph = ReActGraph(
+            scripted,
+            tools={"search_compounds": blocking_search},
+            checkpointer=InMemorySaver(),
+            events=writer,
+            context_budget=ContextBudget(max_tokens=10000, tool_output_max_chars=400),
+        ).compile()
+        orchestrator = RunOrchestrator(graph, writer)
+        session_id = uuid4()
+        task = asyncio.create_task(
+            orchestrator.run(self.make_request("开始查询", session_id=session_id), "run-cancel")
+        )
+        await asyncio.wait_for(tool_started.wait(), timeout=2)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        config = {"configurable": {"thread_id": str(session_id)}}
+        snapshot = await graph.aget_state(config)
+        saved = snapshot.values["messages"]
+        assert any(isinstance(message, AIMessage) and message.tool_calls for message in saved)
+        assert not any(isinstance(message, ToolMessage) for message in saved)
+
+        await orchestrator.run(
+            self.make_request("取消后继续", session_id=session_id), "run-cancel-followup"
+        )
+
+        sent = seen[-1]
+        self.assert_tool_call_pairing(sent)
+        assert not any(
+            isinstance(message, AIMessage) and message.tool_calls for message in sent
+        )
+        assert not any(isinstance(message, ToolMessage) for message in sent)
+        assert "取消前的调用" not in str(sent)
+        assert any(
+            isinstance(message, HumanMessage) and message.content == "取消后继续"
+            for message in sent
+        )
+        assert any(
+            isinstance(message, HumanMessage) and message.content == "开始查询"
+            for message in sent
+        )
+        resaved = (await graph.aget_state(config)).values["messages"]
+        assert any(isinstance(message, AIMessage) and message.tool_calls for message in resaved)
+
+    async def test_stopped_interrupted_session_orphan_tool_call_is_not_sent_to_model(
+        self,
+    ) -> None:
+        writer = FakeEventWriter()
+        seen: list[list[BaseMessage]] = []
+        turns = 0
+        executed: list[dict[str, Any]] = []
+
+        def build_turn(messages, _index, _session_id):
+            nonlocal turns
+            turns += 1
+            seen.append(list(messages))
+            if turns == 1:
+                return AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "search_compounds",
+                            "args": {"query": "等待确认的调用"},
+                            "id": "call-gated",
+                        }
+                    ],
+                )
+            return AIMessage(content="已恢复")
+
+        def search(args: dict[str, Any]) -> dict[str, Any]:
+            executed.append(args)
+            return {"ok": True}
+
+        skills = SkillRegistry.default()
+        catalog = ToolCatalog.default()
+        classifier = ScriptedReviewClassifier(
+            {"search_compounds": ClassifierVerdict(ReviewDecision.ESCALATE, "需人工确认")}
+        )
+        policy = ReviewPolicy(DeterministicReviewRules.default(skills, catalog), classifier)
+        graph = ReActGraph(
+            ScriptedToolModel(turn_builder=build_turn),
+            tools={"search_compounds": search},
+            checkpointer=InMemorySaver(),
+            policy=policy,
+            skills=skills,
+            catalog=catalog,
+            events=writer,
+            context_budget=ContextBudget(max_tokens=10000, tool_output_max_chars=400),
+        ).compile()
+        orchestrator = RunOrchestrator(graph, writer)
+        session_id = uuid4()
+        await orchestrator.run(
+            self.make_request("开始查询", session_id=session_id), "run-gate"
+        )
+        config = {"configurable": {"thread_id": str(session_id)}}
+        snapshot = await graph.aget_state(config)
+        assert snapshot.interrupts
+        saved = snapshot.values["messages"]
+        assert any(isinstance(message, AIMessage) and message.tool_calls for message in saved)
+        assert not any(isinstance(message, ToolMessage) for message in saved)
+        assert executed == []
+
+        await orchestrator.run(
+            self.make_request("停止后继续", session_id=session_id), "run-after-stop"
+        )
+
+        sent = seen[-1]
+        self.assert_tool_call_pairing(sent)
+        assert not any(
+            isinstance(message, AIMessage) and message.tool_calls for message in sent
+        )
+        assert not any(isinstance(message, ToolMessage) for message in sent)
+        assert "等待确认的调用" not in str(sent)
+        assert any(
+            isinstance(message, HumanMessage) and message.content == "停止后继续"
+            for message in sent
+        )
+        assert executed == []
+
+    async def test_partially_completed_tool_call_block_sends_only_paired_call(self) -> None:
+        recorder = RecordingResponder(reply="已继续")
+        model = ScriptedChatModel(responder=recorder)
+        graph = ReActGraph(
+            model,
+            catalog=ToolCatalog([]),
+            checkpointer=InMemorySaver(),
+            context_budget=ContextBudget(max_tokens=10000, tool_output_max_chars=400),
+        ).compile()
+        await graph.ainvoke(
+            {
+                "messages": [
+                    HumanMessage(content="并行执行两个查询"),
+                    AIMessage(
+                        content="",
+                        tool_calls=[
+                            {
+                                "name": "search_compounds",
+                                "args": {"query": "甲"},
+                                "id": "call-a",
+                            },
+                            {
+                                "name": "search_compounds",
+                                "args": {"query": "乙"},
+                                "id": "call-b",
+                            },
+                        ],
+                    ),
+                    ToolMessage(
+                        content='{"ok": true, "result": "甲结果"}',
+                        tool_call_id="call-a",
+                        name="search_compounds",
+                    ),
+                ],
+                "stage": None,
+                "session_kind": "research_task",
+                "active_skills": [],
+                "available_skills": [],
+                "session_id": str(uuid4()),
+                "tenant_id": str(uuid4()),
+                "user_id": str(uuid4()),
+                "run_id": "run-partial-checkpoint",
+                "artifacts": [],
+                "review_mode": "auto",
+                "tool_call_times": [],
+            },
+            config={"configurable": {"thread_id": str(uuid4())}},
+        )
+
+        sent = recorder.seen[0]
+        self.assert_tool_call_pairing(sent)
+        assistant = next(message for message in sent if isinstance(message, AIMessage))
+        assert [call["id"] for call in assistant.tool_calls] == ["call-a"]
+        results = [message.tool_call_id for message in sent if isinstance(message, ToolMessage)]
+        assert results == ["call-a"]
+        assert "乙" not in str(sent)
