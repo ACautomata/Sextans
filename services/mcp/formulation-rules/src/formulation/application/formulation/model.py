@@ -44,6 +44,24 @@ class InvalidRuleExpression(ValueError):
     """Raised when a stored rule expression cannot be interpreted deterministically."""
 
 
+class ComponentRatioPolicy:
+    """Rejects formulation component ratios outside the shared contract interval."""
+
+    def require(self, components: Any) -> None:
+        violations = ArtifactPayloadRules().component_ratio_violations(
+            components, artifact_type=ArtifactType.FORMULATION_CANDIDATES.value
+        )
+        if violations:
+            raise InvalidFormulationQuery(
+                violations[0].message,
+                details={
+                    "violations": [
+                        violation.model_dump(mode="json") for violation in violations
+                    ]
+                },
+            )
+
+
 @dataclass(frozen=True)
 class RuleOutcome:
     passed: bool
@@ -499,7 +517,7 @@ class ValidateFormulationRequest:
     def from_request(
         cls, components: Any, process_params: Any = None, name: Any = None
     ) -> ValidateFormulationRequest:
-        cls._reject_ratio_violations(components)
+        ComponentRatioPolicy().require(components)
         payload: dict[str, Any] = {"components": components}
         if process_params is not None:
             payload["process_params"] = process_params
@@ -515,21 +533,6 @@ class ValidateFormulationRequest:
             process_params=dict(parsed.process_params),
             name=stripped_name,
         )
-
-    @staticmethod
-    def _reject_ratio_violations(components: Any) -> None:
-        violations = ArtifactPayloadRules().component_ratio_violations(
-            components, artifact_type=ArtifactType.FORMULATION_CANDIDATES.value
-        )
-        if violations:
-            raise InvalidFormulationQuery(
-                violations[0].message,
-                details={
-                    "violations": [
-                        violation.model_dump(mode="json") for violation in violations
-                    ]
-                },
-            )
 
     @staticmethod
     def _describe(exc: ValidationError) -> str:
@@ -548,7 +551,7 @@ class FormulationSpec:
     @classmethod
     def from_request(cls, spec: Any) -> FormulationSpec:
         if isinstance(spec, Mapping):
-            ValidateFormulationRequest._reject_ratio_violations(spec.get("components"))
+            ComponentRatioPolicy().require(spec.get("components"))
         try:
             parsed = FindSimilarFormulationsInput.model_validate({"spec": spec})
         except ValidationError as exc:

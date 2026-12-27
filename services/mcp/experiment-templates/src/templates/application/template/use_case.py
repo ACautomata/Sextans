@@ -2,12 +2,7 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from sextans.contracts import (
-    ArtifactPayloadRules,
-    ArtifactType,
-    ListTemplatesOutput,
-    RenderExperimentPlanOutput,
-)
+from sextans.contracts import ListTemplatesOutput, RenderExperimentPlanOutput
 
 from templates.application.template.model import (
     ExperimentTemplate,
@@ -54,7 +49,6 @@ class RenderExperimentPlan:
             raise TemplateNotFound(request.ref.label())
         payload = template.render(request.params)
         card = template.to_artifact_card(payload)
-        ArtifactPayloadRules().validate(ArtifactType.EXPERIMENT_PLAN.value, card.payload)
         return RenderExperimentPlanOutput(
             template_id=template.name,
             template_name=payload.template_name,

@@ -1,7 +1,17 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Any
 
+from pydantic import ValidationError
+from sextans.contracts import (
+    ArtifactPayloadError,
+    ArtifactPayloadRules,
+    ArtifactType,
+    RankCandidate,
+    RankCandidatesInput,
+    RankCriteria,
+)
 from sextans.contracts.properties import SUPPORTED_PROPERTIES
 
 ATOMIC_WEIGHTS: dict[str, float] = {
@@ -136,6 +146,37 @@ class InvalidSmiles(ValueError):
 
 class InvalidPropertyRequest(ValueError):
     """Raised when a property computation request is malformed."""
+
+
+class RankRequest:
+    """Validated rank_candidates or publish_ranked_candidates input."""
+
+    def __init__(self, candidates: Any, criteria: Any) -> None:
+        violations = ArtifactPayloadRules().rank_criteria_violations(
+            criteria, artifact_type=ArtifactType.MOLECULE_CANDIDATES.value
+        )
+        if violations:
+            raise ArtifactPayloadError(violations)
+        try:
+            parsed = RankCandidatesInput(candidates=candidates, criteria=criteria)
+        except ValidationError as exc:
+            raise InvalidPropertyRequest(self._describe(exc)) from exc
+        self._candidates = list(parsed.candidates)
+        self._criteria = parsed.criteria
+
+    @property
+    def candidates(self) -> list[RankCandidate]:
+        return list(self._candidates)
+
+    @property
+    def criteria(self) -> RankCriteria:
+        return self._criteria
+
+    @staticmethod
+    def _describe(exc: ValidationError) -> str:
+        first = exc.errors()[0]
+        location = ".".join(str(part) for part in first.get("loc", ())) or "参数"
+        return f"查询参数不符合要求：{location} {first.get('msg', '')}".strip()
 
 
 @dataclass(frozen=True)
