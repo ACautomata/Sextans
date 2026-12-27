@@ -7,6 +7,7 @@ from typing import Any, Protocol
 from uuid import UUID
 
 from pydantic import ValidationError
+from sextans.contracts import ArtifactPayloadRules as SharedArtifactPayloadRules
 from sextans.contracts import (
     ArtifactPayloadViolation,
     BillOfMaterialsItem,
@@ -151,7 +152,7 @@ class ExperimentPlanDocument:
     @classmethod
     def _sections(cls, value: Any) -> list[dict[str, Any]]:
         sections: list[dict[str, Any]] = []
-        for item in ArtifactPayloadRules.object_items(value):
+        for item in SharedArtifactPayloadRules.object_items(value):
             try:
                 section = ExperimentPlanSection.model_validate(
                     {

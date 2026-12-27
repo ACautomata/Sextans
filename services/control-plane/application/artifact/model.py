@@ -81,11 +81,6 @@ class ArtifactPayloadRules:
         except ArtifactPayloadError as exc:
             raise InvalidArtifactInput(str(exc), exc.violations) from exc
 
-    @staticmethod
-    def object_items(value: Any) -> list[dict[str, Any]]:
-        """Keep only object entries from a display-only list, tolerating malformed input."""
-        return ContractArtifactPayloadRules.object_items(value)
-
 
 class StorageUnavailable(ArtifactError):
     """Raised when the artifact object store cannot be reached or fails."""
