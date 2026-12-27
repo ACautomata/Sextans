@@ -66,9 +66,6 @@ class MainRunSchedulingPolicy:
         {
             "user.message.received",
             "collaboration.message.received",
-            "run.cancel_requested",
-            "interrupt.rejected",
-            "interrupt.confirmed",
             "mcp.operation.completed",
             "mcp.operation.failed",
             "teammate.completed",
@@ -96,6 +93,9 @@ class MainRunSchedulingPolicy:
 
     def can_start(self, run_state: str) -> bool:
         return run_state in {"idle", "waiting", "interrupted", "cancelled"}
+
+    def lease_expired(self, claimed_at: datetime, now: datetime, lease_seconds: int) -> bool:
+        return (now - claimed_at).total_seconds() > lease_seconds
 
     def priority(self, event_type: str) -> int:
         try:

@@ -129,7 +129,7 @@ class SessionEventProjector:
         self,
         *,
         record: RecordAssistantMessage,
-        audit: AuditRecorder,
+        audit: AuditSink,
         tool_calls: RecordToolCall,
         status: RecordSessionStatus,
         artifacts: RecordArtifact,
@@ -162,14 +162,20 @@ class SessionEventProjector:
     def session_status(self, event: SSEEvent) -> None:
         data = SessionStatusData.model_validate(event.data)
         self._status.execute(
-            UUID(data.tenant_id), UUID(event.session_id), data.status.value, data.run_id
+            UUID(data.tenant_id),
+            UUID(event.session_id),
+            data.status.value,
+            data.run_id,
+            occurred_at=event.created_at,
         )
 
     def error(self, event: SSEEvent) -> None:
         data = ErrorEventData.model_validate(event.data)
         tenant_id = UUID(data.tenant_id)
         self._status.execute(tenant_id, UUID(event.session_id), "idle", data.run_id)
+        # A superseded run's failure remains an audit fact even when its idle is stale.
         self._audit.record(
+            event_id=event.id,
             tenant_id=tenant_id,
             actor_id=None,
             action=AuditAction.RUN_FAILED,
@@ -194,6 +200,7 @@ class SessionEventProjector:
             now=datetime.now(UTC),
         )
         self._audit.record(
+            event_id=event.id,
             tenant_id=tenant_id,
             actor_id=None,
             action=AuditAction.TOOL_CALL_REVIEWED,
@@ -244,6 +251,7 @@ class SessionEventProjector:
             now=datetime.now(UTC),
         )
         self._audit.record(
+            event_id=event.id,
             tenant_id=tenant_id,
             actor_id=None,
             action=AuditAction.TOOL_CALL_COMPLETED,
@@ -267,6 +275,7 @@ class SessionEventProjector:
         self._confirmations.record_requested(event)
         data = InterruptRequestedData.model_validate(event.data)
         self._audit.record(
+            event_id=event.id,
             tenant_id=UUID(data.tenant_id),
             actor_id=None,
             action=AuditAction.REVIEW_INTERRUPT_REQUESTED,
@@ -290,6 +299,7 @@ class SessionEventProjector:
         self._confirmations.record_resolved(event)
         data = InterruptResolvedData.model_validate(event.data)
         self._audit.record(
+            event_id=event.id,
             tenant_id=UUID(data.tenant_id),
             actor_id=None,
             action=AuditAction.REVIEW_INTERRUPT_RESOLVED,
@@ -352,6 +362,7 @@ class SessionEventProjector:
             ),
         )
         self._audit.record(
+            event_id=event.id,
             tenant_id=tenant_id,
             actor_id=None,
             action=AuditAction.ARTIFACT_CREATED,
@@ -383,6 +394,7 @@ class SessionEventProjector:
             else AuditAction.SKILL_DEACTIVATED
         )
         self._audit.record(
+            event_id=event.id,
             tenant_id=tenant_id,
             actor_id=None,
             action=action,

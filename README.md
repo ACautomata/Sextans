@@ -49,7 +49,8 @@ Compose 默认使用开发配置（`DJANGO_DEBUG=true`、`ALLOW_DEV_DEFAULTS=tru
 ## 超时配置
 
 - 单次 LLM 请求：`LLM_TIMEOUT_SECONDS`（默认 60s，单次 HTTP 请求超时，可由各用途 `<PURPOSE>_TIMEOUT_SECONDS` 覆盖）。
-- 整轮 run：`RUN_TIMEOUT_SECONDS`（默认 300s，`agent-runtime` 一轮 ReAct 的总预算，覆盖其中的多轮 LLM 调用与全部工具调用）；超时后发出 `error(TIMEOUT)` 事件并回到 idle。
+- `RUN_TIMEOUT_SECONDS` 是 `agent-runtime` 一轮 ReAct 的总预算，覆盖多轮 LLM 调用和全部工具调用，默认 300 秒，可设为有限正数。超时后发出 `error(TIMEOUT)` 事件并回到 idle。
+- `SESSION_RUN_LEASE_SECONDS` 是控制面的运行租约，默认 600 秒，取正整数。控制面启动时要求 `SESSION_RUN_LEASE_SECONDS > RUN_TIMEOUT_SECONDS > 0`。Compose 把同一份整轮超时传给运行时与所有控制面进程。调大超时时请同步检查租约，为启动调度和状态事件投递预留时间，默认余量为 300 秒。
 - 上下文预算：`CONTEXT_MAX_TOKENS`（默认 32000，单次 LLM 调用的输入 token 上限，按字符启发式估算）；超出时保留系统提示与最近的消息块并丢弃更早历史，工具调用与结果成对保留，单个超大工具输出按预算截断。`TOOL_OUTPUT_MAX_CHARS`（默认 12000）限制单个工具输出进入对话内容的最大字符数，超出部分替换为截断摘要，完整输出仍随 `TOOL_CALL_COMPLETED` 事件发送。历史阶段交接草稿与阶段评测工具仍复用该预算，仅用于历史兼容与回归，不用于新研发任务。
 - 工具调用：MCP 工具的超时与重试预算由对应 MCP server 的配置决定（`MCP_TIMEOUT_SECONDS` 默认 10s、`MCP_PROPERTIES_TIMEOUT_SECONDS` 默认 30s、`MCP_KNOWLEDGE_TIMEOUT_SECONDS` 默认 35s），按最大重试次数与退避自动放宽整次调用的预算，不再被固定的 10s 截断。`MCP_KNOWLEDGE_TIMEOUT_SECONDS` 需大于 `KNOWLEDGE_FALLBACK_BUDGET_SECONDS`（默认 30s），以免真实模型下的兜底检索被客户端提前取消。
 
@@ -158,7 +159,7 @@ docker compose --profile vllm up --build
 
 ## 工程流程与 AI 检查
 
-仓库采用 Git Flow + Conventional Commits（规则见 `gitflow.toml`，流程见 `docs/agents/git-flow.md`）。所有任务统一通过根目录 `Makefile` 运行（`make help`），本地 git hooks 由 `make hooks` 启用；PR 的 AI 审查（PR-Agent + Claude Code 深审）与 review autofix 见 `docs/agents/git-flow.md`，首次会话会通过 `make bootstrap-auto` 幂等补齐 `develop` 分支、rulesets、标签与 hooks。
+仓库采用 Git Flow + Conventional Commits（规则见 `gitflow.toml`，流程见 `docs/agents/git-flow.md`）。所有任务统一通过根目录 `Makefile` 运行（`make help`），本地 git hooks 由 `make hooks` 启用；PR 的 AI 审查（PR-Agent + Claude Code 深审）与 review autofix 见 `docs/agents/git-flow.md`，首次会话会通过 `make bootstrap-auto` 幂等补齐 `develop` 分支、rulesets、标签、hooks 与 auto mode soft deny。`~/.claude/rules/` 中无法确定性化的判断性规则写在 `auto-mode.toml`，由 `make auto-mode` 或 `make bootstrap-auto` 合并进用户级 `~/.claude/settings.json`，详见 `docs/agents/auto-mode.md`。
 
 ## 评测与 CI 分层
 

@@ -631,15 +631,15 @@ class GitHubGatewayTest(unittest.TestCase):
         api.assert_called_once_with("issues/7/comments", "POST", body="/review restart")
         runs = {
             "workflow_runs": [
-                {"name": "AI review", "event": "pull_request_target", "status": "completed"},
+                {"name": "AI review", "event": "pull_request", "status": "completed"},
                 {"name": "AI review", "event": "issue_comment", "status": "completed"},
-                {"name": "git-flow lint", "event": "pull_request_target", "status": "completed"},
+                {"name": "git-flow lint", "event": "pull_request", "status": "completed"},
             ]
         }
         with mock.patch.object(github, "api", return_value=runs) as api:
             filtered = github.runs(HEADS[0])
         self.assertEqual(
-            [{"name": "AI review", "event": "pull_request_target", "status": "completed"}], filtered
+            [{"name": "AI review", "event": "pull_request", "status": "completed"}], filtered
         )
         api.assert_called_once_with(f"actions/runs?head_sha={HEADS[0]}&per_page=50")
         failed = subprocess.CompletedProcess(["gh"], 0, '{"errors": [{"message": "nope"}]}', "")

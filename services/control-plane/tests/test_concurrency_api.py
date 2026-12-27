@@ -268,6 +268,25 @@ class TestConcurrencyApi:
         assert entry.detail["run_id"] == "run-1"
 
     @pytest.mark.django_db(databases=["default", "session"])
+    def test_stop_retry_after_transport_error_targets_same_run_and_audits_once(self) -> None:
+        member = users.create("member", tenants.create())
+        session = self.create_session_row(member)
+        sessions = DjangoSessionRepository()
+        owner = sessions.claim_run(member.tenant_id, session.id, datetime.now(UTC), run_id="run-1")
+        client = Client()
+        users.login(client, member)
+        url = f"/api/sessions/{session.id}/stop"
+        with patch("adapter.web.views.HttpAgentRuntimeGateway") as gateway:
+            cancel = gateway.return_value.cancel
+            cancel.side_effect = [RuntimeUnavailable("down"), True, True]
+            assert client.post(url, HTTP_X_REQUEST_ID="stop").status_code == 502
+            assert sessions.get(member.tenant_id, session.id) == owner
+            assert client.post(url, HTTP_X_REQUEST_ID="stop").json()["cancelled"] is True
+            assert client.post(url, HTTP_X_REQUEST_ID="stop").status_code == 202
+            assert all(call.args[0].run_id == "run-1" for call in cancel.call_args_list)
+        assert AuditLogRow.objects.using("session").filter(action="run.stopped").count() == 1
+
+    @pytest.mark.django_db(databases=["default", "session"])
     def test_stop_endpoint_requires_write_permission(self) -> None:
         tenant = tenants.create()
         owner = users.create("member", tenant)
@@ -615,7 +634,12 @@ class TestConcurrencyApi:
             )
 
         refreshed = repo.set_run_state(
-            member.tenant_id, session.id, "running", now + timedelta(seconds=10)
+            member.tenant_id,
+            session.id,
+            "running",
+            now + timedelta(seconds=10),
+            expected_active_run_id=None,
+            expected_states=("running",),
         )
         assert refreshed is not None
         assert refreshed.run_claimed_at == now + timedelta(seconds=10)
@@ -630,6 +654,31 @@ class TestConcurrencyApi:
         assert reclaimed.run_state == "running"
         assert reclaimed.active_run_id is None
         assert reclaimed.run_claimed_at == now
+
+    @pytest.mark.django_db(databases=["default", "session"])
+    def test_replayed_or_delayed_heartbeat_cannot_change_a_newer_lease(self) -> None:
+        member = users.create("member", tenants.create())
+        session = self.create_session_row(member)
+        repo = DjangoSessionRepository()
+        claimed = datetime.now(UTC) - timedelta(minutes=1)
+        repo.claim_run(member.tenant_id, session.id, claimed, run_id="run")
+        consumer = EventConsumer()
+        heartbeat = self.make_event(
+            SSEEventType.SESSION_STATUS,
+            {"tenant_id": str(member.tenant_id), "run_id": "run", "status": "running"},
+            session_id=session.id,
+        ).model_copy(update={"created_at": claimed + timedelta(seconds=20)})
+        consumer.handle_event(heartbeat)
+        assert repo.get(member.tenant_id, session.id).run_claimed_at == heartbeat.created_at
+        consumer.handle_event(heartbeat)
+        consumer.handle_event(
+            heartbeat.model_copy(update={"id": "late", "created_at": claimed})
+        )
+        assert repo.get(member.tenant_id, session.id).run_claimed_at == heartbeat.created_at
+        consumer.handle_event(
+            heartbeat.model_copy(update={"id": "ahead", "created_at": claimed + timedelta(days=1)})
+        )
+        assert repo.get(member.tenant_id, session.id).run_claimed_at <= datetime.now(UTC)
 
     @pytest.mark.django_db(databases=["default", "session"])
     def test_stale_running_session_queues_input_until_lease_recovery(self) -> None:
@@ -681,13 +730,15 @@ class TestConcurrencyApi:
         assert row.active_run_id == "run-live"
 
     @pytest.mark.django_db(databases=["default", "session"])
+    @override_settings(SESSION_RUN_LEASE_SECONDS=400)
     def test_stop_endpoint_releases_run_when_runtime_lost_inflight_run(self) -> None:
         tenant = tenants.create()
         member = users.create("member", tenant)
         session = self.create_session_row(member)
         repo = DjangoSessionRepository()
-        repo.claim_run(member.tenant_id, session.id, datetime.now(UTC))
-        repo.set_active_run(member.tenant_id, session.id, "run-1", datetime.now(UTC))
+        expired = datetime.now(UTC) - timedelta(seconds=401)
+        repo.claim_run(member.tenant_id, session.id, expired)
+        repo.set_active_run(member.tenant_id, session.id, "run-1", expired)
         client = Client()
         users.login(client, member)
 
@@ -717,7 +768,7 @@ class TestConcurrencyApi:
         repo = DjangoSessionRepository()
         repo.claim_run(member.tenant_id, session.id, datetime.now(UTC))
         repo.set_active_run(member.tenant_id, session.id, "run-1", datetime.now(UTC))
-        repo.set_run_state(member.tenant_id, session.id, "interrupted", datetime.now(UTC))
+        RecordSessionStatus(repo).execute(member.tenant_id, session.id, "interrupted", "run-1")
         client = Client()
         users.login(client, member)
 
@@ -748,13 +799,13 @@ class TestConcurrencyApi:
         repo = DjangoSessionRepository()
         repo.claim_run(member.tenant_id, session.id, datetime.now(UTC))
         repo.set_active_run(member.tenant_id, session.id, "run-1", datetime.now(UTC))
-        repo.set_run_state(member.tenant_id, session.id, "interrupted", datetime.now(UTC))
+        RecordSessionStatus(repo).execute(member.tenant_id, session.id, "interrupted", "run-1")
         confirmations.main(session.id)
         client = Client()
         users.login(client, member)
 
         def fast_fail(request) -> str:
-            repo.set_run_state(member.tenant_id, session.id, "idle", datetime.now(UTC))
+            RecordSessionStatus(repo).execute(member.tenant_id, session.id, "idle", request.run_id)
             return request.run_id
 
         with patch("adapter.web.views.HttpAgentRuntimeGateway") as gateway:
@@ -780,7 +831,7 @@ class TestConcurrencyApi:
         now = datetime.now(UTC)
         repo.claim_run(member.tenant_id, session.id, now)
         repo.set_active_run(member.tenant_id, session.id, "run-1", now)
-        repo.set_run_state(member.tenant_id, session.id, "interrupted", now)
+        RecordSessionStatus(repo).execute(member.tenant_id, session.id, "interrupted", "run-1")
         user = User(
             id=member.id,
             tenant_id=member.tenant_id,
@@ -825,7 +876,7 @@ class TestConcurrencyApi:
         now = datetime.now(UTC)
         repo.claim_run(member.tenant_id, session.id, now)
         repo.set_active_run(member.tenant_id, session.id, "run-1", now)
-        repo.set_run_state(member.tenant_id, session.id, "interrupted", now)
+        RecordSessionStatus(repo).execute(member.tenant_id, session.id, "interrupted", "run-1")
         confirmations.main(session.id)
         client = Client()
         users.login(client, member)
@@ -864,7 +915,7 @@ class TestConcurrencyApi:
         now = datetime.now(UTC)
         repo.claim_run(member.tenant_id, session.id, now)
         repo.set_active_run(member.tenant_id, session.id, "run-1", now)
-        repo.set_run_state(member.tenant_id, session.id, "interrupted", now)
+        RecordSessionStatus(repo).execute(member.tenant_id, session.id, "interrupted", "run-1")
         confirmations.main(session.id)
         client = Client()
         users.login(client, member)
@@ -1001,23 +1052,29 @@ class TestConcurrencyApi:
         assert row.active_run_id is None
 
     @pytest.mark.django_db(databases=["default", "session"])
-    def test_stop_endpoint_does_not_clobber_newer_run_when_runtime_reports_false(self) -> None:
+    @pytest.mark.parametrize(
+        "owner,missing_lease", [("run-2", False), ("run-1", False), ("run-1", True)]
+    )
+    @override_settings(SESSION_RUN_LEASE_SECONDS=600)
+    def test_stop_endpoint_cannot_release_new_owner_or_refreshed_lease(
+        self, owner, missing_lease
+    ) -> None:
         tenant = tenants.create()
         member = users.create("member", tenant)
         session = self.create_session_row(member)
         repo = DjangoSessionRepository()
         now = datetime.now(UTC)
-        repo.claim_run(member.tenant_id, session.id, now)
-        repo.set_active_run(member.tenant_id, session.id, "run-1", now)
+        repo.claim_run(member.tenant_id, session.id, now - timedelta(hours=1), run_id="run-1")
+        if missing_lease:
+            SessionRow.objects.using("session").filter(id=session.id).update(run_claimed_at=None)
         client = Client()
         users.login(client, member)
 
         def replace_with_newer(_request) -> bool:
             SessionRow.objects.using("session").filter(id=session.id).update(
                 run_state="running",
-                active_run_id="run-2",
+                active_run_id=owner,
                 run_claimed_at=now,
-                updated_at=now,
             )
             return False
 
@@ -1028,8 +1085,96 @@ class TestConcurrencyApi:
         assert response.json()["cancelled"] is False
         row = SessionRow.objects.using("session").get(id=session.id)
         assert row.run_state == "running"
-        assert row.active_run_id == "run-2"
+        assert row.active_run_id == owner
+        assert row.run_claimed_at == now
         assert AuditLogRow.objects.using("session").filter(action="run.stopped").count() == 0
+
+    @pytest.mark.django_db(databases=["default", "session"])
+    def test_idless_initialization_applies_only_to_the_observed_unclaimed_session(self) -> None:
+        member = users.create("member", tenants.create())
+        session = self.create_session_row(member, status="initializing")
+        repo = DjangoSessionRepository()
+        status = RecordSessionStatus(repo)
+        initialized = status.execute(member.tenant_id, session.id, "idle", run_id=None)
+        assert initialized.status == "active"
+        assert initialized.run_state == "idle"
+        assert initialized.active_run_id is None
+
+        claimed = repo.claim_run(member.tenant_id, session.id, datetime.now(UTC), run_id="new")
+        with patch.object(repo, "get", return_value=session):
+            assert status.execute(member.tenant_id, session.id, "idle") is None
+        assert repo.get(member.tenant_id, session.id) == claimed
+
+    @pytest.mark.django_db(transaction=True, databases=["default", "session"])
+    @pytest.mark.parametrize("event_run_id", ["run-old", None])
+    def test_idle_after_read_cannot_release_a_reclaimed_run(self, event_run_id) -> None:
+        member = users.create("member", tenants.create())
+        session = self.create_session_row(member)
+        repo = DjangoSessionRepository()
+        now = datetime.now(UTC)
+        repo.claim_run(member.tenant_id, session.id, now - timedelta(hours=1), run_id="run-old")
+        read = repo.get
+
+        def reclaim() -> Session:
+            try:
+                return DjangoSessionRepository().claim_run(
+                    member.tenant_id,
+                    session.id,
+                    now,
+                    stale_before=now - timedelta(minutes=10),
+                    run_id="run-new",
+                )
+            finally:
+                connections.close_all()
+
+        def read_before_reclaim(tenant_id, session_id):
+            observed = read(tenant_id, session_id)
+            assert observed.active_run_id == "run-old"
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                assert pool.submit(reclaim).result(timeout=10).active_run_id == "run-new"
+            return observed
+
+        with patch.object(repo, "get", side_effect=read_before_reclaim):
+            applied = RecordSessionStatus(repo).execute(
+                member.tenant_id, session.id, "idle", run_id=event_run_id
+            )
+        assert applied is None
+        current = repo.get(member.tenant_id, session.id)
+        assert current.run_state == "running"
+        assert current.active_run_id == "run-new"
+        assert current.run_claimed_at == now
+
+    @pytest.mark.django_db(databases=["default", "session"])
+    @pytest.mark.parametrize("previous_owner", ["run-old", None])
+    def test_cleanup_and_late_activation_only_change_the_run_the_caller_owned(
+        self, previous_owner
+    ) -> None:
+        member = users.create("member", tenants.create())
+        session = self.create_session_row(member)
+        repo = DjangoSessionRepository()
+        now = datetime.now(UTC)
+        old = repo.claim_run(
+            member.tenant_id, session.id, now - timedelta(hours=1), run_id=previous_owner
+        )
+        claimed = repo.claim_run(
+            member.tenant_id,
+            session.id,
+            now,
+            stale_before=now - timedelta(minutes=10),
+            run_id="run-new",
+        )
+        assert (
+            repo.release_run(member.tenant_id, session.id, now, run_id=old.active_run_id) is None
+        )
+        assert (
+            repo.restore_interrupted(
+                member.tenant_id, session.id, "prior-gate", now, expected_run_id=old.active_run_id
+            )
+            is None
+        )
+        # An activation without a preallocated id can only bind an anonymous claim.
+        assert repo.set_active_run(member.tenant_id, session.id, "run-late", now) is None
+        assert repo.get(member.tenant_id, session.id) == claimed
 
     @pytest.mark.django_db(databases=["default", "session"])
     def test_conditional_run_updates_ignore_stale_owner_and_leave_newer_run(self) -> None:
@@ -1087,13 +1232,14 @@ class TestConcurrencyApi:
         assert row.active_run_id is None
 
     @pytest.mark.django_db(databases=["default", "session"])
-    def test_cancelled_run_pending_outbox_is_retired_without_delivery(self) -> None:
+    @pytest.mark.parametrize("state", ["cancelled", "idle", "waiting", "interrupted"])
+    def test_obsolete_run_pending_outbox_is_retired_without_delivery(self, state) -> None:
         tenant = tenants.create()
         member = users.create("member", tenant)
         session = self.create_session_row(member)
         now = datetime.now(UTC)
         SessionRow.objects.using("session").filter(id=session.id).update(
-            run_state="cancelled", active_run_id=None, run_claimed_at=None, updated_at=now
+            run_state=state, active_run_id=None, run_claimed_at=None, updated_at=now
         )
         request = RuntimeRunRequest(
             session_id=session.id,

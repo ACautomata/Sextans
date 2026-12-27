@@ -104,6 +104,7 @@ class TestRateLimit:
         assert other_ip.status_code == 401
 
     @pytest.mark.django_db(databases=["default", "session"])
+    @override_settings(RATE_LIMIT_WRITE=(10, 60))
     def test_write_rate_limit_is_ten_per_minute_per_user(self, redis_client) -> None:
         user = self.create_user(role="member")
         client = Client()
@@ -126,6 +127,7 @@ class TestRateLimit:
         assert blocked.json()["code"] == "RATE_LIMITED"
 
     @pytest.mark.django_db(databases=["default", "session"])
+    @override_settings(RATE_LIMIT_READ=(120, 60))
     def test_read_rate_limit_is_120_per_minute_per_user(self, redis_client) -> None:
         user = self.create_user(role="member")
         client = Client()
@@ -197,6 +199,7 @@ class TestRateLimit:
         assert other.status_code == 401
 
     @pytest.mark.django_db(databases=["default", "session"])
+    @override_settings(TRUSTED_PROXY_CONFIG=TrustedProxyConfig())
     def test_forged_forwarded_for_does_not_bypass_login_rate_limit(self, redis_client) -> None:
         client = Client()
         payload = json.dumps({"username": "nobody", "password": "wrong"})

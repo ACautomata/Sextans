@@ -14,11 +14,10 @@ from application.session.model import (
     SessionBusy,
     ToolCall,
 )
-from application.session.repository import ANY_ACTIVE_RUN
 from django.contrib.auth.hashers import check_password, make_password
 from django.db import IntegrityError, connections, transaction
 from django.db.models import Max, Q
-from django.db.models.functions import Lower
+from django.db.models.functions import Greatest, Lower
 from sextans.contracts import InterruptResponse
 
 from adapter.db.identity.models import Tenant as TenantRow
@@ -341,12 +340,14 @@ class DjangoSessionRepository:
         from_states: tuple[str, ...] = ("idle",),
         stale_before: datetime | None = None,
         run_id: str | None = None,
+        *,
+        expected_active_run_id: str | None = None,
     ) -> Session:
         with transaction.atomic(using="session"):
             sessions = SessionRow.objects.using("session").filter(
-                tenant_id=tenant_id, id=session_id
+                tenant_id=tenant_id, id=session_id, kind="research_task"
             )
-            claimable = Q(run_state__in=from_states)
+            claimable = Q(run_state__in=from_states, active_run_id=expected_active_run_id)
             if stale_before is not None:
                 claimable |= Q(run_state="running") & (
                     Q(run_claimed_at__isnull=True) | Q(run_claimed_at__lt=stale_before)
@@ -364,6 +365,38 @@ class DjangoSessionRepository:
                 raise SessionBusy(row.run_state)
         return self._session_from_row(row)
 
+    def _update_run(
+        self,
+        tenant_id: UUID,
+        session_id: UUID,
+        *,
+        expected_active_run_id: str | None,
+        expected_states: tuple[str, ...],
+        expected_claimed_at: datetime | None = None,
+        expected_updated_at: datetime | None = None,
+        activate: bool = False,
+        **updates: object,
+    ) -> Session | None:
+        """Compare the observed owner and state in the write, returning only that write."""
+        sessions = SessionRow.objects.using("session").filter(
+            tenant_id=tenant_id, id=session_id, kind="research_task"
+        )
+        owned = sessions.filter(active_run_id=expected_active_run_id, run_state__in=expected_states)
+        # A fallback row timestamp also pins the observed lease to NULL.
+        if expected_claimed_at is not None or expected_updated_at is not None:
+            owned = owned.filter(run_claimed_at=expected_claimed_at)
+        if expected_updated_at is not None:
+            owned = owned.filter(updated_at=expected_updated_at)
+        if activate:
+            owned = owned.filter(status="initializing")
+            updates["status"] = "active"
+        # Keep the UPDATE row lock through the read so a later claim cannot
+        # appear as the result of this write. A conflict never reads back.
+        with transaction.atomic(using="session"):
+            if not owned.update(**updates):
+                return None
+            return self._session_from_row(sessions.get())
+
     def set_active_run(
         self,
         tenant_id: UUID,
@@ -371,19 +404,17 @@ class DjangoSessionRepository:
         run_id: str,
         now: datetime,
         *,
-        expected_active_run_id: str | None | object = ANY_ACTIVE_RUN,
+        expected_active_run_id: str | None = None,
     ) -> Session | None:
-        sessions = SessionRow.objects.using("session").filter(
-            tenant_id=tenant_id, id=session_id, run_state="running"
+        return self._update_run(
+            tenant_id,
+            session_id,
+            expected_active_run_id=expected_active_run_id,
+            expected_states=("running",),
+            active_run_id=run_id,
+            run_claimed_at=Greatest("run_claimed_at", now),
+            updated_at=Greatest("updated_at", now),
         )
-        conditional = expected_active_run_id is not ANY_ACTIVE_RUN
-        if conditional:
-            sessions = sessions.filter(active_run_id=expected_active_run_id)
-        updated = sessions.update(active_run_id=run_id, run_claimed_at=now, updated_at=now)
-        if conditional and not updated:
-            return None
-        row = SessionRow.objects.using("session").get(tenant_id=tenant_id, id=session_id)
-        return self._session_from_row(row)
 
     def release_run(
         self,
@@ -391,18 +422,20 @@ class DjangoSessionRepository:
         session_id: UUID,
         now: datetime,
         *,
-        run_id: str | None = None,
+        run_id: str | None,
     ) -> Session | None:
-        sessions = SessionRow.objects.using("session").filter(tenant_id=tenant_id, id=session_id)
-        if run_id is not None:
-            sessions = sessions.filter(active_run_id=run_id, run_state="running")
-        updated = sessions.update(
-            run_state="idle", active_run_id=None, run_claimed_at=None, updated_at=now
-        )
-        if run_id is not None and not updated:
+        if run_id is None:
             return None
-        row = SessionRow.objects.using("session").get(tenant_id=tenant_id, id=session_id)
-        return self._session_from_row(row)
+        return self._update_run(
+            tenant_id,
+            session_id,
+            expected_active_run_id=run_id,
+            expected_states=("running",),
+            run_state="idle",
+            active_run_id=None,
+            run_claimed_at=None,
+            updated_at=now,
+        )
 
     def set_run_state(
         self,
@@ -412,14 +445,16 @@ class DjangoSessionRepository:
         now: datetime,
         run_id: str | None = None,
         *,
-        expected_active_run_id: str | None | object = ANY_ACTIVE_RUN,
-        expected_states: tuple[str, ...] | None = None,
+        expected_active_run_id: str | None,
+        expected_states: tuple[str, ...],
         expected_claimed_at: datetime | None = None,
+        expected_updated_at: datetime | None = None,
+        activate: bool = False,
     ) -> Session | None:
         updates: dict = {
             "run_state": run_state,
-            "run_claimed_at": now if run_state == "running" else None,
-            "updated_at": now,
+            "run_claimed_at": Greatest("run_claimed_at", now) if run_state == "running" else None,
+            "updated_at": Greatest("updated_at", now),
         }
         if run_state in {"idle", "cancelled", "archive_failed"}:
             updates["active_run_id"] = None
@@ -427,21 +462,16 @@ class DjangoSessionRepository:
             updates["waiting_for"] = []
         elif run_id is not None:
             updates["active_run_id"] = run_id
-        sessions = SessionRow.objects.using("session").filter(tenant_id=tenant_id, id=session_id)
-        conditional = expected_active_run_id is not ANY_ACTIVE_RUN or bool(
-            expected_states
-        ) or expected_claimed_at is not None
-        if expected_active_run_id is not ANY_ACTIVE_RUN:
-            sessions = sessions.filter(active_run_id=expected_active_run_id)
-        if expected_states:
-            sessions = sessions.filter(run_state__in=expected_states)
-        if expected_claimed_at is not None:
-            sessions = sessions.filter(run_claimed_at=expected_claimed_at)
-        updated = sessions.update(**updates)
-        if conditional and not updated:
-            return None
-        row = SessionRow.objects.using("session").filter(tenant_id=tenant_id, id=session_id).first()
-        return self._session_from_row(row) if row else None
+        return self._update_run(
+            tenant_id,
+            session_id,
+            expected_active_run_id=expected_active_run_id,
+            expected_states=expected_states,
+            expected_claimed_at=expected_claimed_at,
+            expected_updated_at=expected_updated_at,
+            activate=activate,
+            **updates,
+        )
 
     def restore_interrupted(
         self,
@@ -450,23 +480,20 @@ class DjangoSessionRepository:
         active_run_id: str | None,
         now: datetime,
         *,
-        expected_run_id: str | None = None,
+        expected_run_id: str | None,
     ) -> Session | None:
-        sessions = SessionRow.objects.using("session").filter(
-            tenant_id=tenant_id, id=session_id
-        )
-        if expected_run_id is not None:
-            sessions = sessions.filter(active_run_id=expected_run_id, run_state="running")
-        updated = sessions.update(
+        if expected_run_id is None:
+            return None
+        return self._update_run(
+            tenant_id,
+            session_id,
+            expected_active_run_id=expected_run_id,
+            expected_states=("running",),
             run_state="interrupted",
             active_run_id=active_run_id,
             run_claimed_at=None,
             updated_at=now,
         )
-        if expected_run_id is not None and not updated:
-            return None
-        row = SessionRow.objects.using("session").get(tenant_id=tenant_id, id=session_id)
-        return self._session_from_row(row)
 
     def find_resume(
         self, tenant_id: UUID, session_id: UUID, idempotency_key: str
@@ -622,21 +649,16 @@ class DjangoSessionRepository:
         update_values: dict[str, object],
     ) -> ToolCallRow:
         with transaction.atomic(using="session"):
-            row = (
+            row, created = (
                 ToolCallRow.objects.using("session")
                 .select_for_update()
-                .filter(session_id=session_id, tool_call_id=tool_call_id)
-                .first()
-            )
-            if row is None:
-                row = ToolCallRow.objects.using("session").create(
-                    tenant_id=tenant_id,
+                .get_or_create(
                     session_id=session_id,
                     tool_call_id=tool_call_id,
-                    created_at=now,
-                    **create_values,
+                    defaults={"tenant_id": tenant_id, "created_at": now, **create_values},
                 )
-            elif row.status not in TERMINAL_TOOL_CALL_STATUSES:
+            )
+            if not created and row.status not in TERMINAL_TOOL_CALL_STATUSES:
                 for field, value in update_values.items():
                     setattr(row, field, value)
                 row.save(using="session", update_fields=list(update_values))
@@ -672,16 +694,9 @@ class DjangoSessionRepository:
                 "status": status_value,
                 "error": error,
             },
-            update_values={
-                "tenant_id": tenant_id,
-                "tool_name": tool_name,
-                "mcp_server": mcp_server,
-                "input": input,
-                "review_result": decision,
-                "review_reason": reason,
-                "status": status_value,
-                "error": error,
-            },
+            # A pending row may already describe execution with human-edited
+            # arguments. Only the review reason is absent from tool_call.started.
+            update_values={"review_reason": reason},
         )
         return self._tool_call_from_row(row)
 
@@ -781,7 +796,7 @@ class DjangoAuditRepository:
         )
 
     def append(self, entry: AuditEntry) -> None:
-        AuditLogRow.objects.using("session").create(
+        row = AuditLogRow(
             id=entry.id,
             tenant_id=entry.tenant_id,
             actor_id=entry.actor_id,
@@ -795,6 +810,8 @@ class DjangoAuditRepository:
             detail=entry.detail,
             created_at=entry.created_at,
         )
+        # PostgreSQL ON CONFLICT DO NOTHING preserves the first append on redelivery.
+        AuditLogRow.objects.using("session").bulk_create([row], ignore_conflicts=True)
 
     def list_for_tenant(
         self,

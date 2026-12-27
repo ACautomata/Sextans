@@ -59,44 +59,77 @@ class Report:
 
     @staticmethod
     def check_finding(item: dict) -> None:
-        if (
-            not isinstance(item, dict)
-            or item.keys() != FIELDS.keys()
-            or any(
-                not isinstance(item[k], str) or not item[k].strip()
-                for k in FIELDS
-                if k not in ("line", "also")
+        if not isinstance(item, dict):
+            raise ValueError("Invalid review finding: expected an object")
+        if item.keys() != FIELDS.keys():
+            missing = sorted(FIELDS.keys() - item.keys())
+            extra = [key for key in item if key not in FIELDS]
+            raise ValueError(
+                f"Invalid review finding: expected fields {list(FIELDS)}, "
+                f"missing {missing}, unexpected {extra!r}"
             )
-            or any(not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", item[k]) for k in KEY)
-            or item["severity"] not in ("blocker", "suggestion")
-            or type(item["line"]) is not int
-            or item["line"] < 1
-            or not isinstance(item["also"], list)
-            or any(not isinstance(x, str) or not x.strip() for x in item["also"])
+        for key in FIELDS:
+            if key in ("line", "also"):
+                continue
+            value = item[key]
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(
+                    f"Invalid review finding: {key} must be a non-empty string, got {value!r}"
+                )
+        for key in KEY:
+            if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", item[key]):
+                raise ValueError(
+                    f"Invalid review finding: {key} must be kebab-case, got {item[key]!r}"
+                )
+        if item["severity"] not in ("blocker", "suggestion"):
+            raise ValueError(
+                "Invalid review finding: severity must be 'blocker' or 'suggestion', "
+                f"got {item['severity']!r}"
+            )
+        if type(item["line"]) is not int or item["line"] < 1:
+            raise ValueError(
+                f"Invalid review finding: line must be a positive integer, got {item['line']!r}"
+            )
+        if not isinstance(item["also"], list) or any(
+            not isinstance(x, str) or not x.strip() for x in item["also"]
         ):
-            raise ValueError("Invalid review finding")
+            raise ValueError(
+                "Invalid review finding: also must be an array of non-empty strings, "
+                f"got {item['also']!r}"
+            )
 
     def validate(self, receipt: str) -> None:
-        if (
-            self.receipt != receipt
-            or not isinstance(self.description, str)
-            or not self.description.strip()
-            or not isinstance(self.findings, list)
-            or not isinstance(self.verified, list)
-        ):
-            raise ValueError("Incomplete review")
-        for item in self.findings:
-            self.check_finding(item)
-        for proof in self.verified:
+        if self.receipt != receipt:
+            raise ValueError(
+                f"Incomplete review: receipt does not match the plan's, got {self.receipt!r}"
+            )
+        if not isinstance(self.description, str) or not self.description.strip():
+            raise ValueError("Incomplete review: description must be a non-empty string")
+        if not isinstance(self.findings, list):
+            raise ValueError("Incomplete review: findings must be an array")
+        if not isinstance(self.verified, list):
+            raise ValueError("Incomplete review: verified must be an array")
+        for index, item in enumerate(self.findings):
+            try:
+                self.check_finding(item)
+            except ValueError as error:
+                raise ValueError(f"findings[{index}]: {error}") from error
+        for index, proof in enumerate(self.verified):
             if (
                 not isinstance(proof, dict)
                 or proof.keys() != PROOF.keys()
                 or any(not isinstance(x, str) or not x.strip() for x in proof.values())
             ):
-                raise ValueError("Invalid verification")
+                raise ValueError(
+                    f"verified[{index}] must be an object with non-empty string fields "
+                    f"{list(PROOF)}, got {proof!r}"
+                )
         blocked = any(item["severity"] == "blocker" for item in self.findings)
-        if self.verdict != ("blocked" if blocked else "clear"):
-            raise ValueError("Inconsistent review verdict")
+        expected = "blocked" if blocked else "clear"
+        if self.verdict != expected:
+            raise ValueError(
+                f"Inconsistent review verdict: expected {expected!r}, got {self.verdict!r}"
+            )
 
 
 @dataclass
