@@ -98,6 +98,7 @@ export interface RunActor {
 export interface StreamCollaborationState {
   activities: ActivityEntry[];
   teammateStreaming: Record<string, string>;
+  teammateRunIds: Record<string, string>;
   runActors: Record<string, RunActor>;
   lastEventCursor: string | null;
   lastEventType: string | null;
@@ -141,6 +142,7 @@ export const emptyStreamState: StreamState = {
   collaboration: {
     activities: [],
     teammateStreaming: {},
+    teammateRunIds: {},
     runActors: {},
     lastEventCursor: null,
     lastEventType: null,
@@ -167,7 +169,7 @@ export function isNewerCursor(value: string, previous: string | null): boolean {
   return !!next && (!last || compareCursor(next, last) > 0);
 }
 
-function cursorOf(event: SSEEvent): string | null {
+export function cursorOf(event: SSEEvent): string | null {
   if (event.cursor && parseCursor(event.cursor)) return event.cursor;
   return parseCursor(event.id) ? event.id : null;
 }
@@ -660,7 +662,28 @@ function teamBoardActivity(state: StreamState, event: SSEEvent): StreamState {
   );
 }
 
-function applyStreamEventInner(state: StreamState, event: SSEEvent): StreamState {
+function endTeammateReply(state: StreamState, actorId: string, runId: string | null): StreamState {
+  const active = state.collaboration.teammateRunIds[actorId];
+  if (active && runId && runId !== active) return state;
+  const teammateStreaming = { ...state.collaboration.teammateStreaming };
+  const teammateRunIds = { ...state.collaboration.teammateRunIds };
+  delete teammateStreaming[actorId];
+  delete teammateRunIds[actorId];
+  return { ...state, collaboration: { ...state.collaboration, teammateStreaming, teammateRunIds } };
+}
+
+function applyStreamEventInner(state: StreamState, event: SSEEvent, coveredByHistory: boolean): StreamState {
+  // Replayed frames may still supply activities and tool outcomes that have
+  // no representation in message history. Preserve the newer session snapshot.
+  if (coveredByHistory) {
+    if (event.type === "interrupt.requested" || event.type === "interrupt.resolved") return state;
+    if (["session.status", "run.completed", "error", "message.delta", "message.completed"].includes(event.type)) {
+      const runId = asText(event.data.run_id);
+      const actor = actorFor(event.data, state.collaboration, runId);
+      if (actor.actorKind === "main_assistant") return state;
+      if (event.type === "message.delta" && state.collaboration.teammateRunIds[actor.actorId] !== runId) return state;
+    }
+  }
   switch (event.type) {
     case "message.delta": {
       const delta = typeof event.data.delta === "string" ? event.data.delta : "";
@@ -668,14 +691,15 @@ function applyStreamEventInner(state: StreamState, event: SSEEvent): StreamState
       const actor = actorFor(event.data, state.collaboration, runId);
       if (actor.actorKind === "teammate") {
         if (!delta) return state;
+        const { teammateRunIds, teammateStreaming } = state.collaboration;
+        const previous = teammateRunIds[actor.actorId];
+        const prefix = previous && runId && runId !== previous ? "" : teammateStreaming[actor.actorId] ?? "";
         return {
           ...state,
           collaboration: {
             ...state.collaboration,
-            teammateStreaming: {
-              ...state.collaboration.teammateStreaming,
-              [actor.actorId]: (state.collaboration.teammateStreaming[actor.actorId] ?? "") + delta,
-            },
+            teammateStreaming: { ...teammateStreaming, [actor.actorId]: prefix + delta },
+            teammateRunIds: runId ? { ...teammateRunIds, [actor.actorId]: runId } : teammateRunIds,
           },
         };
       }
@@ -698,14 +722,8 @@ function applyStreamEventInner(state: StreamState, event: SSEEvent): StreamState
       const status = event.data.status === "cancelled" ? "cancelled" : "completed";
       const text = blocks.map((block) => block?.text ?? "").join("");
       if (actor.actorKind === "teammate") {
-        const teammateStreaming = { ...state.collaboration.teammateStreaming };
-        delete teammateStreaming[actor.actorId];
-        let next: StreamState = {
-          ...state,
-          collaboration: { ...state.collaboration, teammateStreaming },
-        };
-        next = appendActivity(
-          next,
+        return appendActivity(
+          endTeammateReply(state, actor.actorId, runId),
           activityEntry(event, {
             kind: "teammate",
             actorKind: "teammate",
@@ -714,7 +732,6 @@ function applyStreamEventInner(state: StreamState, event: SSEEvent): StreamState
             detail: text || "（无文本内容）",
           }),
         );
-        return next;
       }
       if (state.messages.some((item) => item.event_id === event.id)) {
         return {
@@ -774,7 +791,7 @@ function applyStreamEventInner(state: StreamState, event: SSEEvent): StreamState
         : [];
       const runId = asText(event.data.run_id) || null;
       const actor = actorFor(event.data, state.collaboration, runId);
-      const next: StreamState = actor.actorKind === "teammate"
+      const next: StreamState = coveredByHistory || actor.actorKind === "teammate"
         ? state
         : { ...state, runState: "waiting", waitingOperationIds: ids };
       return appendActivity(
@@ -802,8 +819,9 @@ function applyStreamEventInner(state: StreamState, event: SSEEvent): StreamState
         reviewMode: "auto" as const, status: failed ? "error" as const : "success" as const,
         output: data.output, error: data.error ?? undefined,
       };
-      const waitingOperationIds = state.waitingOperationIds.filter((id) => id !== operationId);
-      const runState = state.runState === "interrupted" ||
+      const waitingOperationIds = coveredByHistory
+        ? state.waitingOperationIds : state.waitingOperationIds.filter((id) => id !== operationId);
+      const runState = coveredByHistory || state.runState === "interrupted" ||
         actorFor(data, state.collaboration, asText(data.run_id)).actorKind === "teammate"
         ? state.runState
         : waitingOperationIds.length > 0
@@ -888,6 +906,7 @@ function applyStreamEventInner(state: StreamState, event: SSEEvent): StreamState
       let next = withRunActor(state, runId, actor, explicit);
       const status = asText(event.data.status);
       if (actor.actorKind === "teammate") {
+        next = endTeammateReply(next, actor.actorId, runId);
         const errorRecord = asRecord(event.data.error);
         if (status === "failed" || status === "error" || errorRecord) {
           return appendActivity(
@@ -1030,10 +1049,8 @@ function applyStreamEventInner(state: StreamState, event: SSEEvent): StreamState
       const runId = asText(event.data.run_id) || null;
       const actor = actorFor(event.data, state.collaboration, runId);
       if (actor.actorKind === "teammate") {
-        const teammateStreaming = { ...state.collaboration.teammateStreaming };
-        delete teammateStreaming[actor.actorId];
         return appendActivity(
-          { ...state, collaboration: { ...state.collaboration, teammateStreaming } },
+          endTeammateReply(state, actor.actorId, runId),
           activityEntry(event, {
             kind: "failure",
             actorKind: "teammate",
@@ -1065,7 +1082,7 @@ function applyStreamEventInner(state: StreamState, event: SSEEvent): StreamState
   }
 }
 
-export function applyStreamEvent(state: StreamState, event: SSEEvent): StreamState {
+export function applyStreamEvent(state: StreamState, event: SSEEvent, coveredByHistory = false): StreamState {
   const cursor = cursorOf(event);
   const parsed = parseCursor(cursor);
   const lastParsed = parseCursor(state.collaboration.lastEventCursor);
@@ -1074,7 +1091,7 @@ export function applyStreamEvent(state: StreamState, event: SSEEvent): StreamSta
     if (order < 0) return state;
     if (order === 0 && state.collaboration.lastEventType === event.type) return state;
   }
-  const next = applyStreamEventInner(state, event);
+  const next = applyStreamEventInner(state, event, coveredByHistory);
   if (next.runState !== "interrupted" && next.pendingInterrupts.some((item) => item.actorKind === "main_assistant")) {
     return withCursor({ ...next, runState: "interrupted" }, event, cursor);
   }

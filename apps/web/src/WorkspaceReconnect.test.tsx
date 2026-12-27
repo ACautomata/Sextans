@@ -43,7 +43,7 @@ async function openWorkspace(overrides: Partial<ApiClient> = {}) {
     ...overrides,
   } as unknown as ApiClient;
   const view = render(<Workspace api={api} user={user} onLogout={vi.fn()} />);
-  await screen.findByPlaceholderText("助手正在处理…");
+  await waitFor(() => expect(openEventStream).toHaveBeenCalled());
   const source = openEventStream.mock.results[0].value as EventSource;
   const emit = (type: SSEEvent["type"], data: SSEEvent["data"], cursor: string) =>
     openEventStream.mock.calls[0][1]({
@@ -224,6 +224,58 @@ describe("Workspace event stream recovery", () => {
     expect(screen.getByPlaceholderText("描述你的研发目标…")).toBeEnabled();
   });
 
+  it("replays missed activity before a persisted assistant message without regressing the main run", async () => {
+    const listMessages = vi.fn().mockResolvedValue([]);
+    const { disconnect, reconnect, getSession, emit } = await openWorkspace({ listMessages });
+    const content = [{ type: "text", text: "主助手的最终回复" }];
+    getSession.mockResolvedValue({ ...task, run_state: "idle", active_run_id: null, last_event_id: "19-0" });
+    listMessages.mockResolvedValue([{
+      id: "persisted", session_id: task.id, seq: 1, role: "assistant", event_id: "event-19-0",
+      content, created_at: task.created_at, artifact_refs: [], skill_activations: [],
+    }]);
+    await act(async () => disconnect());
+    await act(async () => reconnect());
+    act(() => {
+      emit("session.status", {
+        actor_kind: "teammate", actor_id: "teammate:one", run_id: "mate", status: "executing",
+      }, "11-0");
+      emit("message.completed", { run_id: "mate", content: [{ type: "text", text: "独立检索完成" }] }, "12-0");
+      emit("memory.index.suggested", {
+        suggestion_id: "sugg", event_id: "suggestion", summary: "恢复记忆建议",
+      }, "13-0");
+      emit("tool_call.completed", {
+        tool_call_id: "call", tool_name: "search_compounds", review_result: "allow", status: "success",
+      }, "14-0");
+      emit("session.status", { status: "running" }, "15-0");
+      emit("operation.waiting", { operation_ids: ["old"] }, "16-0");
+      emit("interrupt.requested", { interrupt_id: "old", run_id: "run", reviews: [] }, "17-0");
+      emit("message.delta", { delta: "旧的片段" }, "18-0");
+      emit("message.completed", { run_id: "run", content }, "19-0");
+    });
+    expect(screen.getByText("独立检索完成")).toBeVisible();
+    expect(screen.getByText("协作者回复")).toBeVisible();
+    expect(screen.getByText("发现可保存的记忆依据")).toBeVisible();
+    expect(screen.getByText("已放行")).toBeVisible();
+    expect(screen.getAllByText("主助手的最终回复")).toHaveLength(1);
+    expect(screen.queryByText(/旧的片段|需要您确认/)).toBeNull();
+    expect(screen.getByPlaceholderText("描述你的研发目标…")).toBeEnabled();
+  });
+
+  it("reopens a terminated SSE connection from the delivered frame rather than the message history", async () => {
+    const { source, openEventStream, disconnect, emit, getSession } = await openWorkspace();
+    vi.useFakeTimers();
+    try {
+      act(() => emit("message.delta", { delta: "已收到" }, "11-0"));
+      Object.assign(source, { readyState: 2 });
+      getSession.mockResolvedValueOnce({ ...task, last_event_id: "19-0" });
+      await act(async () => disconnect());
+      await act(async () => vi.advanceTimersByTimeAsync(5_000));
+      expect(openEventStream).toHaveBeenLastCalledWith(task.id, expect.any(Function), "11-0");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("does not roll back new frames when a reconnect snapshot settles late", async () => {
     const listMessages = vi.fn().mockResolvedValue([]);
     const { disconnect, reconnect, getSession, emit } = await openWorkspace({ listMessages });
@@ -277,6 +329,90 @@ describe("Workspace event stream recovery", () => {
     expect(screen.getAllByText("先到达的消息")).toHaveLength(1);
     await act(async () => acknowledge(receipt));
     expect(screen.getAllByText("先到达的消息")).toHaveLength(1);
+  });
+
+  it("matches optimistic messages by request identity across concurrent tabs, even when sequence changes", async () => {
+    const sendMessage = vi.fn().mockReturnValue(new Promise(() => {}));
+    const listMessages = vi.fn().mockResolvedValue([]);
+    const { disconnect, reconnect } = await openWorkspace({ sendMessage, listMessages });
+    const prompt = "相同指令";
+    fireEvent.change(screen.getByLabelText("研发目标"), { target: { value: prompt } });
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    const remote = {
+      id: "remote", session_id: task.id, seq: 1, role: "user", event_id: "user:s1:other",
+      content: [{ type: "text", text: prompt }], artifact_refs: [], skill_activations: [], created_at: task.created_at,
+    };
+    listMessages.mockResolvedValueOnce([remote]);
+    await act(async () => disconnect());
+    expect(screen.getAllByText(prompt)).toHaveLength(2);
+    const local = { ...remote, id: "local", seq: 2, event_id: `user:s1:${sendMessage.mock.calls[0][2]}` };
+    listMessages.mockResolvedValueOnce([remote, local]);
+    await act(async () => reconnect());
+    expect(screen.getAllByText(prompt)).toHaveLength(2);
+  });
+
+  it.each([new TypeError("lost response"), new ApiError(429, "RUNTIME_CAPACITY_EXCEEDED", "busy")])(
+    "retries an unacknowledged draft with its original key and permits a new identical prompt after %s",
+    async (failure) => {
+      const sendMessage = vi.fn().mockRejectedValueOnce(failure);
+      const listMessages = vi.fn().mockResolvedValue([]);
+      const { disconnect } = await openWorkspace({ sendMessage, listMessages });
+      const input = screen.getByLabelText("研发目标");
+      const submit = () => fireEvent.click(screen.getByRole("button", { name: "发送" }));
+      const prompt = "重复核验";
+      fireEvent.change(input, { target: { value: prompt } });
+      await act(async () => { submit(); });
+      expect(input).toHaveValue(prompt);
+      const key = sendMessage.mock.calls[0][2];
+      const message = {
+        id: "original", session_id: task.id, seq: 1, role: "user", event_id: `user:s1:${key}`,
+        content: [{ type: "text", text: prompt }], artifact_refs: [], skill_activations: [], created_at: task.created_at,
+      };
+      listMessages.mockResolvedValueOnce([message]);
+      await act(async () => disconnect());
+      let finish!: () => void;
+      sendMessage.mockReturnValueOnce(new Promise((done) => { finish = () => done({ message, run_id: "run" }); }));
+      submit();
+      expect(sendMessage).toHaveBeenLastCalledWith(task.id, prompt, key);
+      expect(screen.getAllByText(prompt)).toHaveLength(1);
+      await act(async () => finish());
+      fireEvent.change(input, { target: { value: prompt } });
+      sendMessage.mockReturnValueOnce(new Promise(() => {}));
+      submit();
+      expect(sendMessage.mock.calls[2][2]).not.toBe(key);
+      expect(screen.getAllByText(prompt)).toHaveLength(2);
+    },
+  );
+
+  it("keeps only partial teammate replies from runs still executing in the reconnect snapshot", async () => {
+    const listTeammates = vi.fn().mockResolvedValue([]);
+    const { emit, disconnect, reconnect } = await openWorkspace({ listTeammates });
+    const actors = ["done", "new", "active"].map((id) => ({
+      id, name: id, actor_kind: "teammate", actor_id: `teammate:${id}`, run_id: id, status: "executing",
+      tools: [], raw_record_refs: [], context_refs: [],
+    }));
+    await act(async () => {
+      actors.forEach((actor, i) => emit("message.delta", { ...actor, delta: `正在检索-${actor.id}` }, `${11 + i}-0`));
+    });
+    await act(async () => disconnect());
+    expect(screen.getAllByText(/正在检索-/)).toHaveLength(3);
+    listTeammates.mockResolvedValue([
+      { ...actors[0], status: "completed" }, { ...actors[1], run_id: "later" }, actors[2],
+    ]);
+    await act(async () => reconnect());
+    expect(screen.queryByText(/正在检索-(done|new)/)).toBeNull();
+    expect(screen.getByText("正在检索-active")).toBeVisible();
+    act(() => {
+      emit("message.completed", { run_id: "active", content: [{ type: "text", text: "检索完成" }] }, "14-0");
+    });
+    expect(screen.queryByText("正在检索-active")).toBeNull();
+    expect(screen.getByText("协作者回复")).toBeVisible();
+  });
+
+  it("keeps the first operation replayable when the stream drops before its first frame", async () => {
+    const getSession = vi.fn().mockResolvedValue({ ...task, last_event_id: null, active_run_id: null, run_state: "idle" });
+    const { openEventStream } = await openWorkspace({ getSession });
+    expect(openEventStream).toHaveBeenCalledWith(task.id, expect.any(Function), "0-0");
   });
 
   it("keeps a new session draft when an old message fails", async () => {
