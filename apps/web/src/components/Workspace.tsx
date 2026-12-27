@@ -38,7 +38,9 @@ import {
   emptyStreamState,
   mergePendingConfirmations,
   recordLocalActivity,
+  removePendingInterrupt,
   seedTeamBoardActivities,
+  syncSessionState,
   type ConfirmationResolution,
   type StreamState,
 } from "../stream";
@@ -69,15 +71,15 @@ function stableConfirmationValue(value: unknown): unknown {
   return value;
 }
 
+function confirmationScope(sessionId: string, interruptId: string): string {
+  return JSON.stringify([sessionId, interruptId]);
+}
+
 function confirmationKeyFingerprint(
-  sessionId: string,
-  interruptId: string,
   action: InterruptAction,
   resolution?: ConfirmationResolution,
 ): string {
   return JSON.stringify({
-    sessionId,
-    interruptId,
     action,
     resolution: stableConfirmationValue(resolution ?? null),
   });
@@ -98,6 +100,7 @@ export function Workspace({
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
   const [resolving, setResolving] = useState(false);
+  const [confirmationSyncFailed, setConfirmationSyncFailed] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [decidingId, setDecidingId] = useState<string | null>(null);
   const [exporting, setExporting] = useState<{
@@ -127,8 +130,9 @@ export function Workspace({
   const [retrying, setRetrying] = useState(false);
   const sourceRef = useRef<EventSource | null>(null);
   const selectionSeqRef = useRef(0);
+  const syncRevisionRef = useRef(0);
   const reviewModeRevisionRef = useRef<Record<string, number>>({});
-  const interruptKeyRef = useRef<{ fingerprint: string; key: string } | null>(null);
+  const interruptKeysRef = useRef(new Map<string, { fingerprint: string; key: string }>());
 
   const activeSession = sessions.find((session) => session.id === activeId) ?? null;
   const writeAccess = sessionWriteAccess(activeSession, user);
@@ -139,6 +143,9 @@ export function Workspace({
   const canCreate = canCreateSession(user);
   const running = stream.runState === "running";
   const interrupted = stream.runState === "interrupted";
+  const missingConfirmation = interrupted && !stream.pendingInterrupts.some(
+    (item) => item.actorKind === "main_assistant",
+  );
   const waiting = stream.runState === "waiting";
 
   const closeStream = useCallback(() => {
@@ -160,6 +167,8 @@ export function Workspace({
       const reviewRevision = reviewModeRevisionRef.current[sessionId] ?? 0;
       closeStream();
       setActiveId(sessionId);
+      setResolving(false);
+      setConfirmationSyncFailed(false);
       try {
         window.localStorage.setItem(`sextans.active-session.${user.id}`, sessionId);
       } catch {
@@ -312,6 +321,12 @@ export function Workspace({
       const source = api.openEventStream(
         sessionId,
         (event) => {
+          if (event.type === "interrupt.requested" || event.type === "interrupt.resolved") {
+            ++syncRevisionRef.current;
+          }
+          if (event.type === "interrupt.resolved" && typeof event.data.interrupt_id === "string") {
+            interruptKeysRef.current.delete(confirmationScope(sessionId, event.data.interrupt_id));
+          }
           setConnectionNotice(null);
           setStream((current) => applyStreamEvent(current, event));
           if (event.type === "team.board.updated") {
@@ -485,19 +500,49 @@ export function Workspace({
     }
   }
 
+  async function refreshConfirmations(sessionId: string, conflictedId?: string) {
+    const seq = selectionSeqRef.current;
+    const revision = ++syncRevisionRef.current;
+    const reviewRevision = reviewModeRevisionRef.current[sessionId] ?? 0;
+    const isCurrent = () => seq === selectionSeqRef.current && revision === syncRevisionRef.current;
+    setResolving(true);
+    setError(null);
+    try {
+      const [latest, pending] = await Promise.all([
+        api.getSession(sessionId),
+        api.listPendingConfirmations?.(sessionId) ?? [],
+      ]);
+      if (!isCurrent()) return;
+      const reviewChanged = (reviewModeRevisionRef.current[sessionId] ?? 0) !== reviewRevision;
+      setSessions((current) => current.map((item) =>
+        item.id !== sessionId ? item : reviewChanged ? { ...latest, review_mode: item.review_mode } : latest,
+      ));
+      setStream((current) => syncSessionState(current, latest, pending));
+      setConfirmationSyncFailed(false);
+      if (conflictedId) {
+        setError(pending.some((item) => item.interrupt_id === conflictedId)
+          ? "该事项仍需确认，请核对后重试"
+          : "该确认已处理或已失效");
+      }
+    } catch {
+      if (isCurrent()) setConfirmationSyncFailed(true);
+    } finally {
+      if (seq === selectionSeqRef.current) setResolving(false);
+    }
+  }
+
   async function resolveInterrupt(action: InterruptAction, resolution?: ConfirmationResolution) {
     const pending = stream.pendingInterrupt;
-    if (!activeId || !pending || resolving || readOnly) return;
-    const fingerprint = confirmationKeyFingerprint(
-      activeId,
-      pending.interruptId,
-      action,
-      resolution,
-    );
-    const cached = interruptKeyRef.current;
-    const idempotencyKey =
-      cached && cached.fingerprint === fingerprint ? cached.key : newIdempotencyKey();
-    interruptKeyRef.current = { fingerprint, key: idempotencyKey };
+    if (!activeId || !pending || resolving || confirmationSyncFailed || readOnly) return;
+    const seq = selectionSeqRef.current;
+    const scope = confirmationScope(activeId, pending.interruptId);
+    const fingerprint = confirmationKeyFingerprint(action, resolution);
+    const cached = interruptKeysRef.current.get(scope);
+    const retryKey = cached?.fingerprint === fingerprint ? cached.key : null;
+    const idempotencyKey = retryKey ?? newIdempotencyKey();
+    interruptKeysRef.current.set(scope, { fingerprint, key: idempotencyKey });
+    const isCurrent = () => seq === selectionSeqRef.current &&
+      interruptKeysRef.current.get(scope)?.key === idempotencyKey;
     setResolving(true);
     setError(null);
     try {
@@ -507,58 +552,25 @@ export function Workspace({
         { action, ...resolution },
         idempotencyKey,
       );
-      interruptKeyRef.current = null;
-      setStream((current) => ({ ...current, pendingInterrupt: null }));
+      if (!isCurrent()) return;
+      interruptKeysRef.current.delete(scope);
+      if (retryKey) {
+        // The receipt identifies the original run, which may have finished already.
+        await refreshConfirmations(activeId);
+        return;
+      }
+      ++syncRevisionRef.current;
+      setStream((current) => removePendingInterrupt(current, pending.interruptId, pending.version));
     } catch (err) {
+      if (seq !== selectionSeqRef.current) return;
       if (err instanceof ApiError && err.status === 409) {
-        const seqAtStart = selectionSeqRef.current;
-        const hasPendingEndpoint = typeof api.listPendingConfirmations === "function";
-        try {
-          const [latest, pendingConfirmations] = await Promise.all([
-            api.getSession(activeId),
-            hasPendingEndpoint
-              ? api.listPendingConfirmations(activeId).catch(
-                  () => null as PendingConfirmation[] | null,
-                )
-              : Promise.resolve(null as PendingConfirmation[] | null),
-          ]);
-          if (seqAtStart !== selectionSeqRef.current) return;
-          setSessions((current) =>
-            current.map((item) => (item.id === latest.id ? latest : item)),
-          );
-          const waitingOperationIds = (latest.waiting_for ?? []).flatMap((item) =>
-            typeof item.operation_id === "string" ? [item.operation_id] : [],
-          );
-          setStream((current) => {
-            const next: StreamState = {
-              ...current,
-              runState: latest.run_state ?? "idle",
-              waitingOperationIds,
-            };
-            if (pendingConfirmations !== null) {
-              return mergePendingConfirmations(next, pendingConfirmations);
-            }
-            return {
-              ...next,
-              pendingInterrupt: null,
-              pendingInterrupts: [],
-              runState:
-                !hasPendingEndpoint && next.runState === "interrupted"
-                  ? "idle"
-                  : next.runState,
-            };
-          });
-          interruptKeyRef.current = null;
-          setError("该确认已处理或已失效");
-        } catch {
-          if (seqAtStart !== selectionSeqRef.current) return;
-          setError("确认状态同步失败，请刷新后重试");
-        }
-      } else {
+        interruptKeysRef.current.delete(scope);
+        await refreshConfirmations(activeId, pending.interruptId);
+      } else if (isCurrent()) {
         setError(fallbackErrorMessage(err, "提交确认失败，请重试"));
       }
     } finally {
-      setResolving(false);
+      if (seq === selectionSeqRef.current) setResolving(false);
     }
   }
 
@@ -866,6 +878,19 @@ export function Workspace({
                   )}
                 </div>
               )}
+              {(confirmationSyncFailed || missingConfirmation) && (
+                <div className="operation-state" role="status">
+                  {confirmationSyncFailed ? "确认事项同步失败。" : "正在等待主助手的确认事项。"}
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={resolving}
+                    onClick={() => void refreshConfirmations(activeId)}
+                  >
+                    重新同步确认事项
+                  </button>
+                </div>
+              )}
               <MessageStream
                 messages={stream.messages}
                 streamingText={stream.streamingText}
@@ -874,7 +899,7 @@ export function Workspace({
                 declarations={stream.declarations}
                 pendingInterrupt={stream.pendingInterrupt}
                 onResolveInterrupt={resolveInterrupt}
-                resolving={resolving}
+                resolving={resolving || confirmationSyncFailed}
                 artifacts={stream.artifacts}
                 onDecideArtifact={decideArtifact}
                 decidingId={decidingId}

@@ -142,14 +142,20 @@ describe("Workspace confirmation recovery", () => {
     );
   });
 
-  it("does not leave the composer locked when no durable confirmation is pending", async () => {
+  it("lets the owner reload missing confirmations without unlocking an interrupted task", async () => {
     const api = fakeApi({
       getSession: vi.fn().mockResolvedValue(interrupted),
-      listPendingConfirmations: vi.fn().mockResolvedValue([]),
+      listPendingConfirmations: vi.fn().mockResolvedValueOnce([]).mockResolvedValue([{
+        ...confirmation, actor_kind: "main_assistant", actor_id: "main",
+      }]),
     });
     render(<Workspace api={api} user={member} onLogout={vi.fn()} />);
-    const input = await screen.findByPlaceholderText("描述你的研发目标…");
-    expect(input).toBeEnabled();
+    const retry = await screen.findByRole("button", { name: "重新同步确认事项" });
+    expect(screen.getByLabelText("研发目标")).toBeDisabled();
+    fireEvent.click(retry);
+    expect(await screen.findByRole("button", { name: "确认执行" })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "重新同步确认事项" })).not.toBeInTheDocument();
+    expect(screen.getByLabelText("研发目标")).toBeDisabled();
   });
 });
 

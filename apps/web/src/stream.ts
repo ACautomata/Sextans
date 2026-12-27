@@ -14,6 +14,7 @@ import type {
   ReviewDecisionData,
   ReviewMode,
   RunState,
+  Session,
   SSEEvent,
   TeamBoard,
   ToolCallCompletedData,
@@ -339,6 +340,18 @@ function applyToolCallCompleted(state: StreamState, data: ToolCallCompletedData)
   return { ...state, reviews: upsertReview(state.reviews, next) };
 }
 
+function withPendingInterrupts(state: StreamState, pendingInterrupts: PendingInterrupt[]): StreamState {
+  // A teammate waits independently. Only a main gate can block the main conversation.
+  return {
+    ...state,
+    pendingInterrupt: pendingInterrupts[0] ?? null,
+    pendingInterrupts,
+    runState: pendingInterrupts.some((item) => item.actorKind === "main_assistant")
+      ? "interrupted"
+      : state.runState,
+  };
+}
+
 function applyInterruptRequested(state: StreamState, data: InterruptRequestedData): StreamState {
   const incoming: PendingInterrupt = {
     interruptId: data.interrupt_id,
@@ -353,23 +366,27 @@ function applyInterruptRequested(state: StreamState, data: InterruptRequestedDat
   const existing = state.pendingInterrupts.find(
     (item) => item.interruptId === incoming.interruptId,
   );
-  const interrupt: PendingInterrupt = existing
-    ? {
-        ...incoming,
-        version: Math.max(existing.version ?? 1, incoming.version ?? 1),
-      }
-    : incoming;
+  if (existing && (existing.version ?? 1) >= (incoming.version ?? 1)) return state;
   const pendingInterrupts = existing
     ? state.pendingInterrupts.map((item) =>
-        item.interruptId === interrupt.interruptId ? interrupt : item,
+        item.interruptId === incoming.interruptId ? incoming : item,
       )
-    : [...state.pendingInterrupts, interrupt];
-  return {
-    ...state,
-    runState: "interrupted",
-    pendingInterrupt: pendingInterrupts[0] ?? null,
-    pendingInterrupts,
-  };
+    : [...state.pendingInterrupts, incoming];
+  return withPendingInterrupts(state, pendingInterrupts);
+}
+
+export function removePendingInterrupt(
+  state: StreamState,
+  interruptId: string,
+  expectedVersion?: number,
+): StreamState {
+  const target = state.pendingInterrupts.find((item) => item.interruptId === interruptId);
+  if (!target || (expectedVersion !== undefined && expectedVersion !== target.version)) return state;
+  const resumed = target.actorKind === "main_assistant" && state.runState === "interrupted";
+  return withPendingInterrupts(
+    resumed ? { ...state, runState: "running" } : state,
+    state.pendingInterrupts.filter((item) => item !== target),
+  );
 }
 
 function applyInterruptResolved(state: StreamState, data: InterruptResolvedData): StreamState {
@@ -380,15 +397,9 @@ function applyInterruptResolved(state: StreamState, data: InterruptResolvedData)
       status: decision.decision === "deny" ? "error" : "reviewed",
     });
   }
-  const pendingInterrupts = state.pendingInterrupts.filter(
-    (item) => item.interruptId !== data.interrupt_id,
-  );
   return {
-    ...state,
+    ...removePendingInterrupt(state, data.interrupt_id),
     reviews,
-    pendingInterrupt: pendingInterrupts[0] ?? null,
-    pendingInterrupts,
-    runState: pendingInterrupts.length > 0 ? "interrupted" : "running",
     lastResolvedInterrupt: { interruptId: data.interrupt_id, action: data.action },
   };
 }
@@ -771,8 +782,9 @@ function applyStreamEventInner(state: StreamState, event: SSEEvent): StreamState
         output: data.output, error: data.error ?? undefined,
       };
       const waitingOperationIds = state.waitingOperationIds.filter((id) => id !== operationId);
-      const runState = state.pendingInterrupts.length > 0
-        ? "interrupted"
+      const runState = state.runState === "interrupted" ||
+        actorFor(data, state.collaboration, asText(data.run_id)).actorKind === "teammate"
+        ? state.runState
         : waitingOperationIds.length > 0
           ? "waiting"
           : "running";
@@ -892,7 +904,7 @@ function applyStreamEventInner(state: StreamState, event: SSEEvent): StreamState
           }),
         );
       }
-      const runState = next.pendingInterrupts.length > 0
+      const runState = status === "interrupted" || next.runState === "interrupted"
         ? "interrupted"
         : status === "waiting"
           ? "waiting"
@@ -1047,6 +1059,9 @@ export function applyStreamEvent(state: StreamState, event: SSEEvent): StreamSta
     if (order === 0 && state.collaboration.lastEventType === event.type) return state;
   }
   const next = applyStreamEventInner(state, event);
+  if (next.runState !== "interrupted" && next.pendingInterrupts.some((item) => item.actorKind === "main_assistant")) {
+    return withCursor({ ...next, runState: "interrupted" }, event, cursor);
+  }
   return withCursor(next, event, cursor);
 }
 
@@ -1095,6 +1110,21 @@ export function recordLocalActivity(
   });
 }
 
+export function syncSessionState(
+  state: StreamState,
+  session: Session,
+  pending: PendingConfirmation[] | null,
+): StreamState {
+  const next = {
+    ...state,
+    runState: session.run_state ?? state.runState,
+    waitingOperationIds: (session.waiting_for ?? []).flatMap((item) =>
+      typeof item.operation_id === "string" ? [item.operation_id] : [],
+    ),
+  };
+  return pending === null ? next : mergePendingConfirmations(next, pending);
+}
+
 export function mergePendingConfirmations(
   state: StreamState,
   confirmations: PendingConfirmation[],
@@ -1113,17 +1143,8 @@ export function mergePendingConfirmations(
       version: confirmation.version,
     };
   });
-  const runState = pendingInterrupts.length > 0
-    ? "interrupted"
-    : state.runState === "interrupted"
-      ? "idle"
-      : state.runState;
-  return {
-    ...state,
-    pendingInterrupt: pendingInterrupts[0] ?? null,
-    pendingInterrupts,
-    runState,
-  };
+  // An empty projection is not evidence that an interrupted main run has resumed.
+  return withPendingInterrupts(state, pendingInterrupts);
 }
 
 export function messageText(message: Message): string {
