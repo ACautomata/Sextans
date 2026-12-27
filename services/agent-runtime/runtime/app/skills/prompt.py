@@ -61,14 +61,17 @@ class AgentPromptBuilder:
                     "图表、文献依据、3D 分子视图，或产物（候选分子、候选配方、实验方案）内容"
                     "展示给用户时，或需要为热点笔记、记忆索引、活动时间线、团队看板、"
                     "审核/核验明细生成只读明细界面时，调用该工具生成只读界面描述。",
-                    "数据关键内容（查询结果表、对比、图表、文献依据、候选分子、候选配方、实验方案）"
-                    "必须使用 HtmlView 自由视图并通过 dataRef 读取权威记录：查询记录使用 dataRef "
-                    "引用 query_record:<查询记录编号>，从注入的权威载荷读取数值与文献依据（逐项可追溯），"
-                    "不要用受控组件转写查询结果；展示产物时 dataRef 指向具体产物记录 artifact:<产物 id>"
+                    "数据关键内容（查询结果表、对比、图表、文献依据、"
+                    "候选分子、候选配方、实验方案）必须使用 HtmlView 自由视图"
+                    "并通过 dataRef 读取权威记录：查询记录使用 dataRef 引用 "
+                    "query_record:<查询记录编号>，从注入的权威载荷读取数值"
+                    "与文献依据（逐项可追溯），不要用受控组件转写查询结果；"
+                    "展示产物时 dataRef 指向具体产物记录 artifact:<产物 id>"
                     "（产物 id 取自工具结果中的 artifact_card.artifact_id），"
                     "不得把产物中的科学数值、结构、配比或文献依据转写进受控组件参数；"
-                    "需要 3D 分子视图时先调用 compute_properties 并设置 include_conformer=true，"
-                    "再通过 dataRef 引用该查询记录读取权威构象坐标，不要自行生成坐标或由结构文本推导几何。",
+                    "需要 3D 分子视图时先调用 compute_properties 并设置 "
+                    "include_conformer=true，再通过 dataRef 引用该查询记录读取"
+                    "权威构象坐标，不要自行生成坐标或由结构文本推导几何。",
                     "- descriptor 的可选 surface 字段指定展示区域："
                     "message（默认，消息流）、hot_note、memory_index、"
                     "activity_timeline、team_board、review_detail、validation_detail。"
