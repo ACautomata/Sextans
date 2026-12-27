@@ -47,13 +47,17 @@ export function businessReason(reason: string): string {
 }
 
 class GeneratedInterfaceBoundary extends Component<
-  { fallback: ReactNode; children: ReactNode },
+  { fallback: ReactNode; onError?: () => void; children: ReactNode },
   { failed: boolean }
 > {
   state = { failed: false };
 
   static getDerivedStateFromError() {
     return { failed: true };
+  }
+
+  componentDidCatch() {
+    this.props.onError?.();
   }
 
   render() {
@@ -67,6 +71,8 @@ export interface GeneratedInterfaceProps {
   onContinueAsking?: (text: string) => void | boolean | Promise<void | boolean>;
   /** Resolves authoritative records for free views (issue #153 plugs this in). */
   resolveFreeViewData?: FreeViewDataResolver;
+  /** Reports a runtime render failure so a host can fall back to its own display. */
+  onRenderError?: () => void;
 }
 
 /**
@@ -80,14 +86,18 @@ export function GeneratedInterface({
   record,
   onContinueAsking,
   resolveFreeViewData = unavailableFreeViewDataResolver,
+  onRenderError,
 }: GeneratedInterfaceProps) {
   const validation = useMemo(() => validateInterface(record.descriptor), [record.descriptor]);
   const [renderFailed, setRenderFailed] = useState(false);
   const [proposal, setProposal] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const handleErrors = useCallback((errors: OpenUIError[]) => {
-    if (errors.some((error) => error.severity !== "warning")) setRenderFailed(true);
-  }, []);
+    if (errors.some((error) => error.severity !== "warning")) {
+      setRenderFailed(true);
+      onRenderError?.();
+    }
+  }, [onRenderError]);
   const requestContinueAsking = useCallback((text: string) => {
     if (!text.trim()) return;
     setProposal(text.trim().slice(0, FREE_VIEW_CONTINUE_MAX_CHARS));
@@ -142,7 +152,7 @@ export function GeneratedInterface({
       data-interface-decision="allow"
       aria-label="生成界面"
     >
-      <GeneratedInterfaceBoundary fallback={fallback}>
+      <GeneratedInterfaceBoundary fallback={fallback} onError={onRenderError}>
         <FreeViewContext.Provider value={bridge}>
           <ThemeProvider mode="light">
             <Renderer
