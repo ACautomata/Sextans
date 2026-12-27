@@ -5,8 +5,11 @@ The bundled reverse proxy and the Compose edge network require a dedicated
 the static ``WEB_EDGE_IP``. Before installation starts any container the
 preflight validates those settings against the deployment ``.env`` and probes
 the host read-only (Docker networks, Docker daemon address pools and the host
-routing table). When a probe cannot run reliably the preflight reports an
-explicit notice instead of guessing or failing on a false positive.
+routing table). Overlap with broad daemon default address pools is reported as
+a notice because explicit Compose subnets remain usable, while conflicts with
+existing Docker networks or host routes fail closed. When a probe cannot run
+reliably the preflight reports an explicit notice instead of guessing or failing
+on a false positive.
 """
 
 from __future__ import annotations
@@ -668,7 +671,9 @@ class SubnetPreflight:
         notices = docker_outcome.notices + route_outcome.notices
         suggestion = self._suggestion(docker_outcome, route_outcome)
         failures = self._network_conflicts(configuration, docker_outcome, suggestion)
-        failures.extend(self._address_pool_conflicts(configuration, docker_outcome, suggestion))
+        address_pool_notices = self._address_pool_notices(
+            configuration, docker_outcome, suggestion
+        )
         failures.extend(
             self._host_route_conflicts(configuration, docker_outcome, route_outcome, suggestion)
         )
@@ -677,7 +682,7 @@ class SubnetPreflight:
                 passed=False,
                 summary=f"preflight failed: COMPOSE_SUBNET={configuration.subnet} is not usable",
                 failures=tuple(failures),
-                notices=notices,
+                notices=notices + tuple(address_pool_notices),
             )
         return PreflightReport(
             passed=True,
@@ -687,7 +692,7 @@ class SubnetPreflight:
                 f"WEB_EDGE_IP={configuration.edge_ip} is available for the compose edge network"
             ),
             failures=(),
-            notices=notices,
+            notices=notices + tuple(address_pool_notices),
         )
 
     def _occupied_networks(
@@ -780,13 +785,13 @@ class SubnetPreflight:
                 )
         return failures
 
-    def _address_pool_conflicts(
+    def _address_pool_notices(
         self,
         configuration: SubnetConfiguration,
         docker_outcome: DockerProbeOutcome,
         suggestion: tuple[ipaddress.IPv4Network, ipaddress.IPv4Address],
     ) -> list[str]:
-        failures: list[str] = []
+        notices: list[str] = []
         example_subnet, example_edge_ip = suggestion
         for pool in docker_outcome.address_pools:
             if not pool.overlaps(configuration.subnet):
@@ -794,14 +799,15 @@ class SubnetPreflight:
             example_range = SubnetConfiguration.recommended_range(
                 example_subnet, example_edge_ip
             )
-            failures.append(
+            notices.append(
                 f"COMPOSE_SUBNET={configuration.subnet} overlaps the Docker daemon default "
-                f"address pool {pool}; edit {self._remedy_file} and set "
-                f"COMPOSE_SUBNET={example_subnet}, COMPOSE_IP_RANGE={example_range} and "
-                f"WEB_EDGE_IP={example_edge_ip}, or adjust default-address-pools in the daemon "
-                "configuration."
+                f"address pool {pool}; an explicit compose subnet is allowed, but Docker may "
+                "allocate this range to networks without an explicit subnet. If that happens, "
+                f"edit {self._remedy_file} and set COMPOSE_SUBNET={example_subnet}, "
+                f"COMPOSE_IP_RANGE={example_range} and WEB_EDGE_IP={example_edge_ip}, or adjust "
+                "default-address-pools in the daemon configuration."
             )
-        return failures
+        return notices
 
     def _host_route_conflicts(
         self,

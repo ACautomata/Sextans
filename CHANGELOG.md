@@ -8,7 +8,27 @@ Upgrades only make backward-compatible database changes (add column / dual write
 switch reads, drop later), so rolling back to the previous image package does not
 require down migrations.
 
-## [Unreleased]
+## [0.3.2] - 2026-12-28
+
+### Added
+
+- 交接初始化失败后的重试归属与恢复：`Session.last_run_id` 归属校验（迁移 `0028_session_last_run_id`），拒绝重试时发出终态 idle 状态事件，避免会话卡在 `initializing`（#83）。
+- 上下文窗口与输入预算拆分、输出预留与保守 token 估算（#88）；交接草稿预算、保留早期结论与 `context_report`（#91）。
+- 工具结果在 checkpoint 中完整保存并按上限在构造 prompt 时截断（#105）；MCP 调用整调用截止时间与重放安全重试分类（#107）。
+- 恢复快照保留与清理策略 `SNAPSHOT_RETENTION_*`、`.keep` 与 `prune_snapshots.py`（#103）。
+- 共享产物数值范围约束与结构化校验错误、不静默丢失的确认/导出错误提示（#100、#102）。
+- 管理员口令策略、Argon2id 与安全凭据输入文档（#104）；评测原生 tool calling 路径对照与 `artifact_accuracy` 适用性语义（#98、#99）。
+- 安装前 compose 子网/动态范围预检（`subnet_preflight.py`）与 `network_topology.py` 拓扑检测/网络重建（#89、#106）。
+
+### Fixed
+
+- 修复 handoff 首轮失败后无法重试、重复投递初始失败事件误降级已重试会话的问题（#83）。
+- 修复上下文裁剪遗留孤儿 tool-call 块、缺失工具调用 ID 回退不唯一、`tool_choice` 未透传与 runtime 等价分支冗余（#90、#92、#110）。
+- 修复恢复快照权限兼容、删除前校验与 PITR 演练问题（#87）。
+- 修复可信代理链信任边界与 `X-Forwarded-For` 处理（#96）；修正芳香吡咯型 `[nH]` TPSA 贡献值（#101）。
+- 修复离线升级/回滚未同步部署定义、compose 网络拓扑升级冲突与直接 `docker compose up` 静态地址冲突，补齐跨 schema 授权迁移与回滚兼容（#89）。
+- 固定 CI action 版本并补齐升级 CHANGELOG（#108）。
+- 修复默认 `COMPOSE_SUBNET=172.28.0.0/24` 落在标准 Docker daemon 默认地址池时预检误报失败的问题：与 daemon 默认 address pool 的重叠改为 `preflight notice`，仅已有 Docker 网络与宿主路由冲突才失败闭合。
 
 ### Upgrade notes
 
@@ -24,7 +44,7 @@ require down migrations.
 
 ### Upgrade notes
 
-- 无数据库迁移、部署定义或环境变量变更；从 `0.3.0` 升级无需额外步骤。后续尚未发布的部署配置同步、备份恢复与环境变量调整记录在 `Unreleased` 段。
+- 无数据库迁移、部署定义或环境变量变更；从 `0.3.0` 升级无需额外步骤。后续已发布的部署配置同步、备份恢复与环境变量调整记录在 `0.3.2` 的 Upgrade notes 段。
 
 ### Fixed
 
@@ -65,7 +85,7 @@ require down migrations.
 ### Upgrade notes
 
 - 数据库迁移：本版本新增三个向后兼容的加性迁移 `0013_session_run_claimed_at`（新增可空 `run_claimed_at` 并为运行中会话回填）、`0014_handoff_idempotency_scope_to_session`（交接幂等唯一约束改为按租户与会话限定）与 `0015_interrupt_resume`（新增 `interrupt_resume` 表）。`deploy/upgrade/upgrade.sh` 会先用 `deploy/offline/versioning.py` 校验目标版本大于当前版本且本 CHANGELOG 存在对应条目，再对 `default` 与 `session` 数据库执行 `python manage.py migrate`；无需手工 SQL，也不要跳过迁移直接启动新镜像。
-- 部署配置同步：`0.2.0` 的 `docker-compose.yml` 与 `deploy/` 新增或调整了 `TRUSTED_PROXY_CIDRS`、`COMPOSE_SUBNET`、`RUN_TIMEOUT_SECONDS`、`SESSION_RUN_LEASE_SECONDS`、`RATE_LIMIT_READ`/`RATE_LIMIT_WRITE`、OIDC 透传及 PostgreSQL/MinIO 凭据变量。从 `0.1.0` 升级到 `0.2.0` 时，须人工将 `0.2.0` 包里的 `docker-compose.yml`、`deploy/` 与 `.env.example` 对照同步到安装目录，并保留现有 `.env` 的生产值（尤其是 `TRUSTED_PROXY_CIDRS`：缺失时控制面会把所有客户端识别为 nginx 地址并共享同一个登录限流桶）。后续版本的部署定义同步行为见 `Unreleased` 升级说明与 [部署与运维手册](deploy/README.md#升级与回滚)。
+- 部署配置同步：`0.2.0` 的 `docker-compose.yml` 与 `deploy/` 新增或调整了 `TRUSTED_PROXY_CIDRS`、`COMPOSE_SUBNET`、`RUN_TIMEOUT_SECONDS`、`SESSION_RUN_LEASE_SECONDS`、`RATE_LIMIT_READ`/`RATE_LIMIT_WRITE`、OIDC 透传及 PostgreSQL/MinIO 凭据变量。从 `0.1.0` 升级到 `0.2.0` 时，须人工将 `0.2.0` 包里的 `docker-compose.yml`、`deploy/` 与 `.env.example` 对照同步到安装目录，并保留现有 `.env` 的生产值（尤其是 `TRUSTED_PROXY_CIDRS`：缺失时控制面会把所有客户端识别为 nginx 地址并共享同一个登录限流桶）。后续版本的部署定义同步行为见 `0.3.2` 升级说明与 [部署与运维手册](deploy/README.md#升级与回滚)。
 - 备份与恢复：`backup.sh` 与 WAL 归档改为以 `postgres` 用户运行 `pgBackRest`；备份每次写入独立时间戳目录并在 `backups/last-backup.txt` 记录最近一次位置，不再复用共享 `latest` 目录。`restore.sh` 在停止任何服务前校验目标时间与 pgBackRest 备份，并把 `pgdata` 与 Redis 快照到 `SNAPSHOT_PARENT/<时间戳>`，失败时从快照回退。升级前先按 [备份与恢复](deploy/README.md#备份与恢复) 执行一次全量备份，并在测试环境按 [恢复演练文档](deploy/backup/restore-drill.md) 验证 PITR；演练与恢复须在安装目录执行并使用一致的 `COMPOSE_PROJECT_NAME` 与 `COMPOSE_FILE`。
 - 人工步骤：本版本不会迁移已有 `pgdata` 卷中 `initdb` 创建的角色口令，也不会把旧版本目录的 `.env` 复制到新的版本目录；需要修改凭据或在版本目录之间迁移配置时请按 [部署与运维手册](deploy/README.md) 手动处理并保留生产配置。
 

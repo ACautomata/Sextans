@@ -58,8 +58,8 @@ class TestUpgradeChangelog:
             "automatic deployment sync belongs in Unreleased, not the released 0.2.0 section"
         )
 
-    def test_unreleased_section_documents_automatic_deploy_sync(self) -> None:
-        section = self.section("Unreleased")
+    def test_release_section_documents_automatic_deploy_sync(self) -> None:
+        section = self.section("0.3.2")
         for token in (
             "docker-compose.yml",
             "deploy/",
@@ -73,16 +73,17 @@ class TestUpgradeChangelog:
             "manifest.json",
             "TRUSTED_PROXY_CIDRS",
         ):
-            assert token in section, f"Unreleased CHANGELOG must document {token}"
-        assert "自动" in section, "Unreleased must state deployment definitions sync automatically"
-        assert "不会自动" not in section, "Unreleased must not contradict automatic sync"
+            assert token in section, f"0.3.2 CHANGELOG must document {token}"
+        assert "自动" in section, "0.3.2 must state deployment definitions sync automatically"
+        assert "不会自动" not in section, "0.3.2 must not contradict automatic sync"
         assert "一次性更新" in section, (
-            "Unreleased must document the one-time script update for old installations"
+            "0.3.2 must document the one-time script update for old installations"
         )
         assert "Unreleased" not in self.section("0.3.1").replace("`Unreleased`", "")
+        assert "Unreleased" not in self.section("0.3.2").replace("`Unreleased`", "")
 
-    def test_unreleased_section_documents_network_topology_rebuild(self) -> None:
-        section = self.section("Unreleased")
+    def test_release_section_documents_network_topology_rebuild(self) -> None:
+        section = self.section("0.3.2")
         for token in (
             "network_topology.py",
             "WEB_EDGE_IP",
@@ -97,13 +98,13 @@ class TestUpgradeChangelog:
             "edge",
             "default",
         ):
-            assert token in section, f"Unreleased CHANGELOG must document {token}"
+            assert token in section, f"0.3.2 CHANGELOG must document {token}"
         assert "deploy/upgrade/network_topology.py" in section, (
-            "Unreleased must list network_topology.py in the one-time script update"
+            "0.3.2 must list network_topology.py in the one-time script update"
         )
 
-    def test_unreleased_section_documents_backup_restore_retention(self) -> None:
-        section = self.section("Unreleased")
+    def test_release_section_documents_backup_restore_retention(self) -> None:
+        section = self.section("0.3.2")
         for token in (
             "pgBackRest",
             "postgres",
@@ -116,24 +117,27 @@ class TestUpgradeChangelog:
             "prune_snapshots.py",
             "restore-drill.md",
         ):
-            assert token in section, f"Unreleased CHANGELOG must document {token}"
+            assert token in section, f"0.3.2 CHANGELOG must document {token}"
 
-    def test_unreleased_changelog_links_resolve(self) -> None:
-        section = self.section("Unreleased")
+    def test_release_changelog_links_resolve(self) -> None:
+        section = self.section("0.3.2")
         links = [
             link
             for link in MARKDOWN_LINK.findall(section)
             if not link.startswith(("http://", "https://", "#", "mailto:"))
         ]
-        assert links, "Unreleased CHANGELOG should link to deploy docs"
+        assert links, "0.3.2 CHANGELOG should link to deploy docs"
         for link in links:
             target = ROOT / link.split("#", 1)[0]
             assert target.is_file(), f"CHANGELOG link target does not exist: {link}"
 
     def test_current_version_section_is_released_and_has_upgrade_note(self) -> None:
-        section = self.section("0.3.1")
+        section = self.section("0.3.2")
         assert "Upgrade notes" in section
-        assert "无数据库迁移" in section
+        assert "数据库迁移" in section
+        previous = self.section("0.3.1")
+        assert "Upgrade notes" in previous
+        assert "无数据库迁移" in previous
 
     def test_released_version_documents_backup_restore_and_manual_steps(self) -> None:
         section = self.section("0.2.0")
