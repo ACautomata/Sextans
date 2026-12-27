@@ -566,6 +566,8 @@ test.describe("统一研发工作台 #125 真实多服务 API", () => {
 
     await logout(page);
     await login(page, "viewer", "viewer1234");
+    // The default selection can be a legacy session with its own read-only reason.
+    await selectTask(page, "新会话");
     await expect(page.getByRole("button", { name: "新建研发任务" })).toHaveCount(0);
     await expect(page.getByText("查看者", { exact: true })).toBeVisible();
     await expect(page.getByRole("banner").getByText("只读", { exact: true })).toBeVisible();
