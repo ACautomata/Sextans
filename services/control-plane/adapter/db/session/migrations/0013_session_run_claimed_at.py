@@ -2,16 +2,19 @@ from django.db import migrations, models
 
 
 class RunClaimedAtBackfill:
-    """Backfills run_claimed_at for already-running sessions."""
+    """Backfills run_claimed_at for already-running sessions.
+
+    Reversing this migration is intentionally a no-op: this migration only fills the
+    nullable column it adds in the same migration, and reversing AddField then drops that
+    column. Clearing values during a reverse step would discard claims written later by
+    newer application versions, so the reverse operation leaves rows untouched.
+    """
 
     def backfill(self, apps, schema_editor):
         Session = apps.get_model("session_db", "Session")
         Session.objects.using(schema_editor.connection.alias).filter(
             run_state="running", run_claimed_at__isnull=True
         ).update(run_claimed_at=models.F("updated_at"))
-
-    def clear(self, apps, schema_editor):
-        pass
 
 
 class Migration(migrations.Migration):
@@ -28,6 +31,6 @@ class Migration(migrations.Migration):
         ),
         migrations.RunPython(
             RunClaimedAtBackfill().backfill,
-            RunClaimedAtBackfill().clear,
+            migrations.RunPython.noop,
         ),
     ]
