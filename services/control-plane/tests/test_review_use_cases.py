@@ -84,6 +84,7 @@ class InMemorySessions:
                 **session.__dict__,
                 "run_state": "running",
                 "active_run_id": run_id,
+                "last_run_id": run_id if run_id is not None else session.last_run_id,
                 "run_claimed_at": now,
                 "updated_at": now,
             }
@@ -123,6 +124,16 @@ class InMemorySessions:
         updated = Session(
             **{**session.__dict__, "run_state": "idle", "active_run_id": None, "updated_at": now}
         )
+        self.sessions[session_id] = updated
+        return updated
+
+    def reopen_handoff_initialization(
+        self, tenant_id: UUID, session_id: UUID, now: datetime
+    ) -> Session | None:
+        session = self.sessions.get(session_id)
+        if session is None or session.tenant_id != tenant_id:
+            return None
+        updated = replace(session, status="initializing", last_run_id=None, updated_at=now)
         self.sessions[session_id] = updated
         return updated
 

@@ -77,6 +77,16 @@ class InMemorySessions:
         self.sessions[session_id] = updated
         return updated
 
+    def reopen_handoff_initialization(
+        self, tenant_id: UUID, session_id: UUID, now: datetime
+    ) -> Session | None:
+        session = self.sessions.get(session_id)
+        if session is None or session.tenant_id != tenant_id:
+            return None
+        updated = replace(session, status="initializing", last_run_id=None, updated_at=now)
+        self.sessions[session_id] = updated
+        return updated
+
     def claim_run(
         self,
         tenant_id: UUID,
@@ -103,6 +113,7 @@ class InMemorySessions:
             session,
             run_state="running",
             active_run_id=run_id,
+            last_run_id=run_id if run_id is not None else session.last_run_id,
             run_claimed_at=now,
             updated_at=now,
         )
@@ -811,10 +822,12 @@ class TestConcurrencyUseCases:
         claimed = repo.claim_run(user.tenant_id, session.id, NOW, run_id="run-preallocated")
         assert claimed.run_state == "running"
         assert claimed.active_run_id == "run-preallocated"
+        assert claimed.last_run_id == "run-preallocated"
         RecordSessionStatus(repo).execute(
             user.tenant_id, session.id, "idle", run_id="run-preallocated"
         )
         assert repo.sessions[session.id].run_state == "idle"
+        assert repo.sessions[session.id].last_run_id == "run-preallocated"
 
     def test_initializing_legacy_session_does_not_adopt_a_late_run_status(self) -> None:
 
@@ -845,13 +858,86 @@ class TestConcurrencyUseCases:
         assert repo.sessions[session.id].run_state == "idle"
         assert repo.sessions[session.id].active_run_id is None
 
-        failed = status.execute(
+        # A failure attributed to another run does not own the session's last run.
+        ignored = status.execute(
             user.tenant_id, session.id, "initializing_failed", run_id="run-other"
+        )
+        assert ignored is None
+        assert repo.sessions[session.id].status == "active"
+
+        failed = status.execute(
+            user.tenant_id, session.id, "initializing_failed", run_id="run-init"
         )
         assert failed is not None
         assert failed.status == "initializing_failed"
         assert failed.run_state == "idle"
         assert repo.sessions[session.id].active_run_id is None
+
+        # Redelivery of the same failure while it still owns the session stays idempotent.
+        duplicate = status.execute(
+            user.tenant_id, session.id, "initializing_failed", run_id="run-init"
+        )
+        assert duplicate is not None
+        assert duplicate.status == "initializing_failed"
+
+    def test_redelivered_handoff_failure_cannot_demote_a_retried_session(self) -> None:
+        repo = InMemorySessions()
+        user = self.make_user()
+        session = CreateSession(repo).execute(user)
+        repo.sessions[session.id] = replace(
+            session,
+            status="initializing",
+            handoff_id=uuid4(),
+        )
+        status = RecordSessionStatus(repo)
+        status.execute(user.tenant_id, session.id, "running", run_id="run-init")
+        status.execute(user.tenant_id, session.id, "idle", run_id="run-init")
+        failed = status.execute(
+            user.tenant_id, session.id, "initializing_failed", run_id="run-init"
+        )
+        assert failed is not None
+        assert failed.status == "initializing_failed"
+
+        reopened = repo.reopen_handoff_initialization(user.tenant_id, session.id, NOW)
+        assert reopened is not None
+        assert reopened.status == "initializing"
+        assert reopened.last_run_id is None
+
+        # Crash-redelivery while the retry is still queued must leave it initializing.
+        assert (
+            status.execute(
+                user.tenant_id, session.id, "initializing_failed", run_id="run-init"
+            )
+            is None
+        )
+        assert repo.sessions[session.id].status == "initializing"
+
+        # The retry run starts; the old failure must not demote it.
+        status.execute(user.tenant_id, session.id, "running", run_id="run-retry")
+        assert repo.sessions[session.id].active_run_id == "run-retry"
+        assert (
+            status.execute(
+                user.tenant_id, session.id, "initializing_failed", run_id="run-init"
+            )
+            is None
+        )
+        current = repo.sessions[session.id]
+        assert current.status == "active"
+        assert current.run_state == "running"
+
+        # The retry completes; redelivery must leave the active session untouched.
+        status.execute(user.tenant_id, session.id, "idle", run_id="run-retry")
+        assert (
+            status.execute(
+                user.tenant_id, session.id, "initializing_failed", run_id="run-init"
+            )
+            is None
+        )
+        current = repo.sessions[session.id]
+        assert current.status == "active"
+        assert current.run_state == "idle"
+        assert current.active_run_id is None
+        assert current.last_run_id == "run-retry"
 
     def test_handoff_initialization_failure_cannot_overwrite_a_running_turn(self) -> None:
         repo = InMemorySessions()

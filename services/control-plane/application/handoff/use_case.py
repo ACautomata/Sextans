@@ -259,8 +259,8 @@ class RetryHandoffInitialization:
         if handoff is None or not handoff.is_confirmed:
             raise HandoffNotFound(str(session_id))
         now = datetime.now(UTC)
-        updated = self._sessions.set_status(
-            session.tenant_id, session.id, "initializing", now
+        updated = self._sessions.reopen_handoff_initialization(
+            session.tenant_id, session.id, now
         )
         event_payload = HandoffConfirmedEvent(
             handoff_id=str(handoff.id),
