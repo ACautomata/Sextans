@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import replace
 from typing import Any
 from uuid import UUID
 
@@ -50,6 +51,7 @@ class ArchiveCapture:
         *,
         correlation_id: str | None = None,
         references: Sequence[UUID] = (),
+        record_id: UUID | None = None,
     ) -> ArchiveAppendResult | None:
         if self._recorder is None:
             return None
@@ -60,6 +62,8 @@ class ArchiveCapture:
             correlation_id=correlation_id or str(state.get("request_id", "")),
             references=tuple(references),
         )
+        if record_id is not None:
+            draft = replace(draft, id=record_id)
         for attempt in range(self._max_retries + 1):
             try:
                 result = await self._recorder.append(draft)

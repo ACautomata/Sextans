@@ -1247,6 +1247,24 @@ class TestAsyncOperations:
                     "SELECT COUNT(*) FROM mcp_operation WHERE tool_name = 'human_confirmation'"
                 )
                 assert await cursor.fetchone() == {"count": 3}
+            reserved = replace(
+                receipt,
+                interrupt_id="gate-reserved",
+                attempt_id=str(uuid4()),
+                reserved_at=1.0,
+            )
+            assert await store.put_if_absent(session_id, "reserved", reserved) == reserved
+            assert await restarted.get(session_id, "reserved", "teammate:a") == reserved
+            await restarted.discard(session_id, "reserved", "teammate:a", reserved.attempt_id)
+            retry = replace(reserved, attempt_id=str(uuid4()))
+            assert await restarted.put_if_absent(session_id, "reserved", retry) == retry
+            await store.discard(session_id, "reserved", "teammate:a", reserved.attempt_id)
+            assert await store.get(session_id, "reserved", "teammate:a") == retry
+            await restarted.launch(session_id, "reserved", "teammate:a", retry.attempt_id)
+            await store.discard(session_id, "reserved", "teammate:a", retry.attempt_id)
+            assert await store.get(session_id, "reserved", "teammate:a") == replace(
+                retry, reserved_at=None
+            )
             actor_a = Operation(
                 operation_id="actor-a-operation",
                 session_id=UUID(session_id),
