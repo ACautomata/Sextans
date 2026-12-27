@@ -4,21 +4,28 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "vite",
-    "build": "tsc --noEmit && vite build",
-    "preview": "vite preview",
+    "dev": "OPENUI_TELEMETRY_DISABLED=1 DO_NOT_TRACK=1 vite",
+    "build": "OPENUI_TELEMETRY_DISABLED=1 DO_NOT_TRACK=1 tsc --noEmit && OPENUI_TELEMETRY_DISABLED=1 DO_NOT_TRACK=1 vite build",
+    "preview": "OPENUI_TELEMETRY_DISABLED=1 DO_NOT_TRACK=1 vite preview",
     "lint": "eslint .",
-    "test": "vitest run",
-    "typecheck": "tsc --noEmit",
-    "e2e": "playwright test",
-    "e2e:smoke": "playwright test --grep @smoke",
+    "test": "OPENUI_TELEMETRY_DISABLED=1 DO_NOT_TRACK=1 vitest run",
+    "typecheck": "OPENUI_TELEMETRY_DISABLED=1 DO_NOT_TRACK=1 tsc --noEmit",
+    "e2e": "OPENUI_TELEMETRY_DISABLED=1 DO_NOT_TRACK=1 playwright test",
+    "e2e:smoke": "OPENUI_TELEMETRY_DISABLED=1 DO_NOT_TRACK=1 playwright test --grep @smoke",
     "e2e:install": "playwright install chromium",
-    "e2e:real": "playwright test --config playwright.real.config.ts"
+    "e2e:real": "OPENUI_TELEMETRY_DISABLED=1 DO_NOT_TRACK=1 playwright test --config playwright.real.config.ts",
+    "generate:openui": "OPENUI_TELEMETRY_DISABLED=1 DO_NOT_TRACK=1 node --experimental-strip-types src/generative-ui/generate-openui.node.ts",
+    "generate:openui:check": "OPENUI_TELEMETRY_DISABLED=1 DO_NOT_TRACK=1 node --experimental-strip-types src/generative-ui/generate-openui.node.ts --check",
+    "verify:openui-build": "OPENUI_TELEMETRY_DISABLED=1 DO_NOT_TRACK=1 node --experimental-strip-types src/generative-ui/verify-build.node.ts"
   },
   "dependencies": {
+    "@openuidev/intelligent-ui-library": "0.0.7",
+    "@openuidev/lang-core": "1.4.2",
+    "@openuidev/react-lang": "1.4.2",
     "@sextans/api-client": "workspace:*",
     "react": "^19.0.0",
-    "react-dom": "^19.0.0"
+    "react-dom": "^19.0.0",
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@eslint/js": "^9.17.0",

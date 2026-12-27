@@ -3,6 +3,16 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from sextans.contracts import (
+    INTERFACE_KIND,
+    INTERFACE_LIBRARY,
+    INTERFACE_LIBRARY_VERSION,
+    INTERFACE_PROGRAM_MAX_CHARS,
+    INTERFACE_SCHEMA_VERSION,
+    INTERFACE_TOOL_NAME,
+    InterfaceSurface,
+)
+
 
 @dataclass(frozen=True)
 class ToolDefinition:
@@ -23,6 +33,55 @@ class ToolCatalog:
     def default(cls) -> ToolCatalog:
         return cls(
             [
+                ToolDefinition(
+                    name=INTERFACE_TOOL_NAME,
+                    description=(
+                        "生成只读的受控界面描述（OpenUI Lang 程序），把查询结果呈现为结果表格、"
+                        "对比、图表或 3D 分子视图，或用 surface 为热点笔记、记忆索引、活动时间线、"
+                        "团队看板、审核与核验明细生成只读明细界面；3D 分子视图使用自由视图并通过 "
+                        "dataRef 引用含权威构象的分子查询记录（调用 compute_properties 时设置 "
+                        "include_conformer=true）；当分子/化合物查询具有权威构象或用户讨论分子结构时，"
+                        "应主动生成 3D 分子自由视图，不要等待用户明确要求；"
+                        "程序必须遵循系统提示中的界面生成规范"
+                    ),
+                    mcp_server="runtime",
+                    args_schema={
+                        "type": "object",
+                        "properties": {
+                            "descriptor": {
+                                "type": "object",
+                                "properties": {
+                                    "schema_version": {
+                                        "type": "string",
+                                        "const": INTERFACE_SCHEMA_VERSION,
+                                    },
+                                    "kind": {"type": "string", "const": INTERFACE_KIND},
+                                    "library": {
+                                        "type": "string",
+                                        "const": INTERFACE_LIBRARY,
+                                    },
+                                    "library_version": {
+                                        "type": "string",
+                                        "const": INTERFACE_LIBRARY_VERSION,
+                                    },
+                                    "program": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": INTERFACE_PROGRAM_MAX_CHARS,
+                                    },
+                                    "surface": {
+                                        "type": "string",
+                                        "enum": [surface.value for surface in InterfaceSurface],
+                                    },
+                                },
+                                "required": ["program"],
+                                "additionalProperties": False,
+                            }
+                        },
+                        "required": ["descriptor"],
+                        "additionalProperties": False,
+                    },
+                ),
                 ToolDefinition(
                     name="memory_hot_note_read",
                     description="显式读取当前研发任务的 Agent 热点摘要；系统不会自动召回或注入",
@@ -331,7 +390,12 @@ class ToolCatalog:
                 ),
                 ToolDefinition(
                     name="compute_properties",
-                    description="计算给定 SMILES 列表的分子物性（如分子量、HOMO/LUMO 等）",
+                    description=(
+                        "计算给定 SMILES 列表的分子物性（如分子量、HOMO/LUMO 等），"
+                        "需要 3D 分子视图或准备主动为分子结构讨论生成 3D 视图时必须设置 "
+                        "include_conformer=true 获取确定性构象坐标，"
+                        "3D 展示只读取该查询记录中的权威坐标"
+                    ),
                     mcp_server="properties",
                     args_schema={
                         "type": "object",
@@ -346,6 +410,14 @@ class ToolCatalog:
                                 "type": "array",
                                 "items": {"type": "string"},
                                 "minItems": 1,
+                            },
+                            "include_conformer": {
+                                "type": "boolean",
+                                "default": False,
+                                "description": (
+                                    "是否同时返回确定性 3D 构象坐标"
+                                    "（3D 展示或主动提供 3D 视图时设为 true）"
+                                ),
                             },
                         },
                         "required": ["smiles", "properties"],

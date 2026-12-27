@@ -29,6 +29,8 @@ class Settings:
     llm: ProviderSettings
     fake_llm_delay_seconds: float = 0.02
     review_classifier_enabled: bool = True
+    presentation_classifier_enabled: bool = True
+    presentation_classifier_timeout_seconds: float = 15.0
     review_call_rate_limit: int = 30
     review_call_rate_window_seconds: int = 60
     fake_llm_script: str = ""
@@ -226,6 +228,13 @@ class Settings:
             fake_llm_delay_seconds=float(env.get("FAKE_LLM_DELAY_SECONDS", "0.02")),
             review_classifier_enabled=env.get("REVIEW_CLASSIFIER_ENABLED", "true").lower()
             == "true",
+            presentation_classifier_enabled=env.get(
+                "PRESENTATION_CLASSIFIER_ENABLED", "true"
+            ).lower()
+            == "true",
+            presentation_classifier_timeout_seconds=float(
+                env.get("PRESENTATION_CLASSIFIER_TIMEOUT_SECONDS", "15")
+            ),
             review_call_rate_limit=int(env.get("REVIEW_CALL_RATE_LIMIT", "30")),
             review_call_rate_window_seconds=int(env.get("REVIEW_CALL_RATE_WINDOW_SECONDS", "60")),
             fake_llm_script=env.get("FAKE_LLM_SCRIPT", ""),

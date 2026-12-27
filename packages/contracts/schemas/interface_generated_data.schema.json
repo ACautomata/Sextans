@@ -1,0 +1,129 @@
+{
+  "$defs": {
+    "InterfaceDescriptor": {
+      "additionalProperties": false,
+      "description": "One generated interface program wrapped in a versioned envelope.",
+      "properties": {
+        "kind": {
+          "default": "openui_lang",
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Kind",
+          "type": "string"
+        },
+        "library": {
+          "default": "@openuidev/intelligent-ui-library",
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Library",
+          "type": "string"
+        },
+        "library_version": {
+          "default": "0.0.7",
+          "maxLength": 32,
+          "minLength": 1,
+          "title": "Library Version",
+          "type": "string"
+        },
+        "program": {
+          "maxLength": 12000,
+          "minLength": 1,
+          "title": "Program",
+          "type": "string"
+        },
+        "schema_version": {
+          "default": "sextans.interface.v1",
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "surface": {
+          "$ref": "#/$defs/InterfaceSurface",
+          "default": "message"
+        }
+      },
+      "required": [
+        "program"
+      ],
+      "title": "InterfaceDescriptor",
+      "type": "object"
+    },
+    "InterfaceSurface": {
+      "description": "Where a generated interface is displayed; non-message surfaces show details only.",
+      "enum": [
+        "message",
+        "hot_note",
+        "memory_index",
+        "activity_timeline",
+        "team_board",
+        "review_detail",
+        "validation_detail"
+      ],
+      "title": "InterfaceSurface",
+      "type": "string"
+    },
+    "PresentationDecision": {
+      "enum": [
+        "allow",
+        "downgrade",
+        "deny"
+      ],
+      "title": "PresentationDecision",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Payload of the ``interface.generated`` SSE event.",
+  "properties": {
+    "code": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Code"
+    },
+    "decision": {
+      "$ref": "#/$defs/PresentationDecision",
+      "default": "allow"
+    },
+    "descriptor": {
+      "$ref": "#/$defs/InterfaceDescriptor"
+    },
+    "interface_id": {
+      "title": "Interface Id",
+      "type": "string"
+    },
+    "reason": {
+      "default": "",
+      "title": "Reason",
+      "type": "string"
+    },
+    "rule": {
+      "default": "",
+      "title": "Rule",
+      "type": "string"
+    },
+    "tenant_id": {
+      "title": "Tenant Id",
+      "type": "string"
+    },
+    "tool_call_id": {
+      "title": "Tool Call Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "tenant_id",
+    "interface_id",
+    "tool_call_id",
+    "descriptor"
+  ],
+  "title": "InterfaceGeneratedData",
+  "type": "object"
+}

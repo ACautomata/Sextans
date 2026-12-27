@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import pytest
+from properties.adapter.chemistry.rdkit import RdkitConformerGenerator
+from properties.application.properties.conformer import ConformerUnavailable
 from properties.application.properties.model import (
     InvalidPropertyRequest,
     InvalidSmiles,
@@ -10,6 +12,11 @@ from properties.application.properties.model import (
 from properties.application.properties.ranking import CandidateRanker
 from properties.application.properties.use_case import ComputeProperties, RankCandidates
 from sextans.contracts import ArtifactPayloadError, RankCandidate, RankCriteria
+
+
+class FailingConformerGenerator:
+    def generate(self, smiles: str):
+        raise ConformerUnavailable("embedding_failed", "无法生成分子构象")
 
 
 class TestPropertiesDomain:
@@ -154,6 +161,8 @@ class TestPropertiesDomain:
         }
         assert output.results[1].valid is False
         assert output.results[1].error
+        assert output.results[1].error_code == "invalid_smiles"
+        assert output.results[1].conformer is None
         assert output.results[2].valid is True
         assert "2" in output.summary
 
@@ -264,6 +273,62 @@ class TestPropertiesDomain:
         assert output.validation.input_hash
         assert output.artifact_card is None
 
+    def test_conformer_generation_is_deterministic_for_representative_molecules(self) -> None:
+        smiles_list = ["CCO", "c1ccccc1", "C1COC(=O)O1", "O=S1(=O)CCCO1"]
+        first = ComputeProperties(RdkitConformerGenerator()).execute(
+            smiles_list, ["molecular_weight"], include_conformer=True
+        )
+        second = ComputeProperties(RdkitConformerGenerator()).execute(
+            smiles_list, ["molecular_weight"], include_conformer=True
+        )
+        assert first.model_dump() == second.model_dump()
+        atoms_by_smiles = {}
+        for item in first.results:
+            assert item.valid is True
+            assert item.conformer is not None
+            assert item.conformer_error is None
+            assert item.conformer.units == "angstrom"
+            assert item.conformer.atoms
+            atoms_by_smiles[item.smiles] = item.conformer
+            atom_count = len(item.conformer.atoms)
+            coordinates = set()
+            for atom in item.conformer.atoms:
+                coordinates.add((atom.x, atom.y, atom.z))
+                for coordinate in (atom.x, atom.y, atom.z):
+                    assert coordinate == pytest.approx(round(coordinate, 4))
+            assert len(coordinates) > 1
+            for bond in item.conformer.bonds:
+                assert 0 <= bond.a < atom_count
+                assert 0 <= bond.b < atom_count
+                assert bond.a != bond.b
+        assert len(atoms_by_smiles["CCO"].atoms) == 9
+        assert len(atoms_by_smiles["CCO"].bonds) == 8
+        assert len(atoms_by_smiles["c1ccccc1"].atoms) == 12
+        assert len(atoms_by_smiles["c1ccccc1"].bonds) == 12
+
+    def test_conformer_is_omitted_unless_requested(self) -> None:
+        output = ComputeProperties(RdkitConformerGenerator()).execute(
+            ["CCO"], ["molecular_weight"]
+        )
+        assert output.results[0].conformer is None
+        assert output.results[0].conformer_error is None
+
+    def test_conformer_failure_is_reported_structured_without_invalidating_properties(self) -> None:
+        failed = ComputeProperties(FailingConformerGenerator()).execute(
+            ["CCO"], ["molecular_weight"], include_conformer=True
+        )
+        assert failed.results[0].valid is True
+        assert failed.results[0].molecular_formula == "C2H6O"
+        assert failed.results[0].conformer is None
+        assert failed.results[0].conformer_error is not None
+        assert failed.results[0].conformer_error.code == "embedding_failed"
+        unavailable = ComputeProperties().execute(
+            ["CCO"], ["molecular_weight"], include_conformer=True
+        )
+        assert unavailable.results[0].valid is True
+        assert unavailable.results[0].conformer is None
+        assert unavailable.results[0].conformer_error is not None
+        assert unavailable.results[0].conformer_error.code == "generator_unavailable"
 
 class TestRankRequest:
     """Domain validation shared by rank_candidates and publish_ranked_candidates."""

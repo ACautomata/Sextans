@@ -1,6 +1,8 @@
 import { useState } from "react";
 import type { Artifact, ExportFormat } from "@sextans/api-client";
+import type { ArtifactGeneratedDisplay } from "../generative-ui/artifact-binding";
 import { ArtifactCardShell } from "./ArtifactCardShell";
+import { ArtifactDisplayBody } from "./ArtifactDisplayBody";
 import { ArtifactRevision } from "./ArtifactRevision";
 import { useArtifactEdit, type ArtifactDecideHandler } from "./useArtifactEdit";
 
@@ -120,6 +122,7 @@ export function ExperimentPlanCard({
   exporting = null,
   exportError = null,
   readOnly = false,
+  generated = null,
 }: {
   artifact: Artifact;
   onDecide?: ArtifactDecideHandler;
@@ -128,6 +131,7 @@ export function ExperimentPlanCard({
   exporting?: ExportFormat | null;
   exportError?: string | null;
   readOnly?: boolean;
+  generated?: ArtifactGeneratedDisplay | null;
 }) {
   const payload = artifact.payload;
   const sections = recordsOf<ExperimentPlanSectionEntry>(payload.sections);
@@ -240,6 +244,210 @@ export function ExperimentPlanCard({
   const versionLabel =
     typeof templateVersion === "number" ? `（第 ${templateVersion} 版）` : "";
 
+  const nativeBody = (editing: boolean) => (
+    <>
+      {artifact.summary && <p className="artifact-summary">{artifact.summary}</p>}
+      {templateName && (
+        <p className="plan-meta">
+          模板：{templateName}
+          {versionLabel}
+        </p>
+      )}
+      {objective && <p className="plan-objective">实验目的：{objective}</p>}
+      <h3 className="section-label">章节</h3>
+      {sections.length === 0 ? (
+        <p className="ctx-empty">暂无章节</p>
+      ) : (
+        <div className="plan-sections">
+          {sections.map((section, index) => (
+            <section className="plan-section" key={index}>
+              {editing ? (
+                <>
+                  <input
+                    aria-label={`章节标题 ${index + 1}`}
+                    className="inline-input"
+                    value={draft.sections[index]?.title ?? ""}
+                    onChange={(event) => updateSection(index, "title", event.target.value)}
+                  />
+                  <textarea
+                    aria-label={`章节内容 ${index + 1}`}
+                    className="inline-input plan-textarea"
+                    rows={3}
+                    value={draft.sections[index]?.content ?? ""}
+                    onChange={(event) => updateSection(index, "content", event.target.value)}
+                  />
+                </>
+              ) : (
+                <>
+                  <h4 className="plan-section-title">{section.title ?? "章节"}</h4>
+                  {textOf(section.content)
+                    .split("\n")
+                    .map((line, lineIndex) => (
+                      <p className="plan-section-line" key={lineIndex}>
+                        {line}
+                      </p>
+                    ))}
+                </>
+              )}
+            </section>
+          ))}
+        </div>
+      )}
+      <h3 className="section-label">实验步骤</h3>
+      {steps.length === 0 ? (
+        <p className="ctx-empty">暂无实验步骤</p>
+      ) : (
+        <ol className="plan-steps">
+          {steps.map((step, index) => (
+            <li className="plan-step" key={index}>
+              {editing ? (
+                <>
+                  <input
+                    aria-label={`步骤标题 ${index + 1}`}
+                    className="inline-input"
+                    value={draft.steps[index]?.title ?? ""}
+                    onChange={(event) => updateStep(index, "title", event.target.value)}
+                  />
+                  <textarea
+                    aria-label={`步骤说明 ${index + 1}`}
+                    className="inline-input plan-textarea"
+                    rows={2}
+                    value={draft.steps[index]?.description ?? ""}
+                    onChange={(event) => updateStep(index, "description", event.target.value)}
+                  />
+                  <input
+                    aria-label={`步骤耗时 ${index + 1}`}
+                    type="number"
+                    min="0"
+                    className="inline-input plan-duration-input"
+                    value={draft.steps[index]?.duration ?? ""}
+                    onChange={(event) => updateStep(index, "duration", event.target.value)}
+                  />
+                </>
+              ) : (
+                <>
+                  <div className="plan-step-title">
+                    {step.order ?? index + 1}. {step.title ?? "步骤"}
+                    {typeof step.duration_min === "number" && (
+                      <span className="plan-step-duration">
+                        预计耗时：{step.duration_min} 分钟
+                      </span>
+                    )}
+                  </div>
+                  {step.description && (
+                    <p className="plan-step-description">{step.description}</p>
+                  )}
+                </>
+              )}
+            </li>
+          ))}
+        </ol>
+      )}
+      <h3 className="section-label">物料清单</h3>
+      {materials.length === 0 ? (
+        <p className="ctx-empty">暂无物料清单</p>
+      ) : (
+        <table className="result-table plan-bom-table">
+          <thead>
+            <tr>
+              <th>物料</th>
+              <th>角色</th>
+              <th>配比</th>
+              <th>用量</th>
+              <th>单位</th>
+              <th>备注</th>
+            </tr>
+          </thead>
+          <tbody>
+            {materials.map((material, index) => (
+              <tr key={`${material.name ?? "material"}-${index}`}>
+                <td>
+                  {editing ? (
+                    <input
+                      aria-label={`物料名称 ${index + 1}`}
+                      className="inline-input"
+                      value={draft.materials[index]?.name ?? ""}
+                      onChange={(event) => updateMaterial(index, "name", event.target.value)}
+                    />
+                  ) : (
+                    material.name ?? "—"
+                  )}
+                </td>
+                <td>
+                  {editing ? (
+                    <input
+                      aria-label={`物料角色 ${index + 1}`}
+                      className="inline-input"
+                      value={draft.materials[index]?.role ?? ""}
+                      onChange={(event) => updateMaterial(index, "role", event.target.value)}
+                    />
+                  ) : (
+                    material.role || "—"
+                  )}
+                </td>
+                <td>
+                  {editing ? (
+                    <input
+                      aria-label={`物料配比 ${index + 1}`}
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      max="1"
+                      className="inline-input ratio-input"
+                      value={draft.materials[index]?.ratio ?? ""}
+                      onChange={(event) => updateMaterial(index, "ratio", event.target.value)}
+                    />
+                  ) : (
+                    formatRatio(material.ratio)
+                  )}
+                </td>
+                <td>
+                  {editing ? (
+                    <input
+                      aria-label={`物料用量 ${index + 1}`}
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      className="inline-input"
+                      value={draft.materials[index]?.amount ?? ""}
+                      onChange={(event) => updateMaterial(index, "amount", event.target.value)}
+                    />
+                  ) : (
+                    formatAmount(material.amount)
+                  )}
+                </td>
+                <td>
+                  {editing ? (
+                    <input
+                      aria-label={`物料单位 ${index + 1}`}
+                      className="inline-input"
+                      value={draft.materials[index]?.unit ?? ""}
+                      onChange={(event) => updateMaterial(index, "unit", event.target.value)}
+                    />
+                  ) : (
+                    material.unit || "g"
+                  )}
+                </td>
+                <td>{material.note || "—"}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      {evidenceRefs.length > 0 && (
+        <>
+          <h3 className="section-label">文献依据</h3>
+          <ul className="plan-evidence">
+            {evidenceRefs.map((ref) => (
+              <li key={ref}>{ref}</li>
+            ))}
+          </ul>
+        </>
+      )}
+
+    </>
+  );
+
   return (
     <ArtifactCardShell
       kind={artifact.artifact_type}
@@ -287,204 +495,7 @@ export function ExperimentPlanCard({
       onSaveEdit={saveEdit}
       onCancelEdit={cancelEditing}
     >
-          {artifact.summary && <p className="artifact-summary">{artifact.summary}</p>}
-          {templateName && (
-            <p className="plan-meta">
-              模板：{templateName}
-              {versionLabel}
-            </p>
-          )}
-          {objective && <p className="plan-objective">实验目的：{objective}</p>}
-          <h3 className="section-label">章节</h3>
-          {sections.length === 0 ? (
-            <p className="ctx-empty">暂无章节</p>
-          ) : (
-            <div className="plan-sections">
-              {sections.map((section, index) => (
-                <section className="plan-section" key={index}>
-                  {editing ? (
-                    <>
-                      <input
-                        aria-label={`章节标题 ${index + 1}`}
-                        className="inline-input"
-                        value={draft.sections[index]?.title ?? ""}
-                        onChange={(event) => updateSection(index, "title", event.target.value)}
-                      />
-                      <textarea
-                        aria-label={`章节内容 ${index + 1}`}
-                        className="inline-input plan-textarea"
-                        rows={3}
-                        value={draft.sections[index]?.content ?? ""}
-                        onChange={(event) => updateSection(index, "content", event.target.value)}
-                      />
-                    </>
-                  ) : (
-                    <>
-                      <h4 className="plan-section-title">{section.title ?? "章节"}</h4>
-                      {textOf(section.content)
-                        .split("\n")
-                        .map((line, lineIndex) => (
-                          <p className="plan-section-line" key={lineIndex}>
-                            {line}
-                          </p>
-                        ))}
-                    </>
-                  )}
-                </section>
-              ))}
-            </div>
-          )}
-          <h3 className="section-label">实验步骤</h3>
-          {steps.length === 0 ? (
-            <p className="ctx-empty">暂无实验步骤</p>
-          ) : (
-            <ol className="plan-steps">
-              {steps.map((step, index) => (
-                <li className="plan-step" key={index}>
-                  {editing ? (
-                    <>
-                      <input
-                        aria-label={`步骤标题 ${index + 1}`}
-                        className="inline-input"
-                        value={draft.steps[index]?.title ?? ""}
-                        onChange={(event) => updateStep(index, "title", event.target.value)}
-                      />
-                      <textarea
-                        aria-label={`步骤说明 ${index + 1}`}
-                        className="inline-input plan-textarea"
-                        rows={2}
-                        value={draft.steps[index]?.description ?? ""}
-                        onChange={(event) => updateStep(index, "description", event.target.value)}
-                      />
-                      <input
-                        aria-label={`步骤耗时 ${index + 1}`}
-                        type="number"
-                        min="0"
-                        className="inline-input plan-duration-input"
-                        value={draft.steps[index]?.duration ?? ""}
-                        onChange={(event) => updateStep(index, "duration", event.target.value)}
-                      />
-                    </>
-                  ) : (
-                    <>
-                      <div className="plan-step-title">
-                        {step.order ?? index + 1}. {step.title ?? "步骤"}
-                        {typeof step.duration_min === "number" && (
-                          <span className="plan-step-duration">
-                            预计耗时：{step.duration_min} 分钟
-                          </span>
-                        )}
-                      </div>
-                      {step.description && (
-                        <p className="plan-step-description">{step.description}</p>
-                      )}
-                    </>
-                  )}
-                </li>
-              ))}
-            </ol>
-          )}
-          <h3 className="section-label">物料清单</h3>
-          {materials.length === 0 ? (
-            <p className="ctx-empty">暂无物料清单</p>
-          ) : (
-            <table className="result-table plan-bom-table">
-              <thead>
-                <tr>
-                  <th>物料</th>
-                  <th>角色</th>
-                  <th>配比</th>
-                  <th>用量</th>
-                  <th>单位</th>
-                  <th>备注</th>
-                </tr>
-              </thead>
-              <tbody>
-                {materials.map((material, index) => (
-                  <tr key={`${material.name ?? "material"}-${index}`}>
-                    <td>
-                      {editing ? (
-                        <input
-                          aria-label={`物料名称 ${index + 1}`}
-                          className="inline-input"
-                          value={draft.materials[index]?.name ?? ""}
-                          onChange={(event) => updateMaterial(index, "name", event.target.value)}
-                        />
-                      ) : (
-                        material.name ?? "—"
-                      )}
-                    </td>
-                    <td>
-                      {editing ? (
-                        <input
-                          aria-label={`物料角色 ${index + 1}`}
-                          className="inline-input"
-                          value={draft.materials[index]?.role ?? ""}
-                          onChange={(event) => updateMaterial(index, "role", event.target.value)}
-                        />
-                      ) : (
-                        material.role || "—"
-                      )}
-                    </td>
-                    <td>
-                      {editing ? (
-                        <input
-                          aria-label={`物料配比 ${index + 1}`}
-                          type="number"
-                          step="0.01"
-                          min="0"
-                          max="1"
-                          className="inline-input ratio-input"
-                          value={draft.materials[index]?.ratio ?? ""}
-                          onChange={(event) => updateMaterial(index, "ratio", event.target.value)}
-                        />
-                      ) : (
-                        formatRatio(material.ratio)
-                      )}
-                    </td>
-                    <td>
-                      {editing ? (
-                        <input
-                          aria-label={`物料用量 ${index + 1}`}
-                          type="number"
-                          step="0.01"
-                          min="0"
-                          className="inline-input"
-                          value={draft.materials[index]?.amount ?? ""}
-                          onChange={(event) => updateMaterial(index, "amount", event.target.value)}
-                        />
-                      ) : (
-                        formatAmount(material.amount)
-                      )}
-                    </td>
-                    <td>
-                      {editing ? (
-                        <input
-                          aria-label={`物料单位 ${index + 1}`}
-                          className="inline-input"
-                          value={draft.materials[index]?.unit ?? ""}
-                          onChange={(event) => updateMaterial(index, "unit", event.target.value)}
-                        />
-                      ) : (
-                        material.unit || "g"
-                      )}
-                    </td>
-                    <td>{material.note || "—"}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-          {evidenceRefs.length > 0 && (
-            <>
-              <h3 className="section-label">文献依据</h3>
-              <ul className="plan-evidence">
-                {evidenceRefs.map((ref) => (
-                  <li key={ref}>{ref}</li>
-                ))}
-              </ul>
-            </>
-          )}
+      <ArtifactDisplayBody display={generated} editing={editing} renderNative={nativeBody} />
     </ArtifactCardShell>
   );
 }

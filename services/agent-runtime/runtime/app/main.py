@@ -30,12 +30,13 @@ from sextans.contracts import (
     TeammateCancelRequest,
     TeammateRunRequest,
 )
-from sextans.llm.provider import LLMProvider, ModelPurpose
+from sextans.llm.provider import LLMProvider, ModelPurpose, ProviderKind
 
 from runtime.app.archive.capacity import ArchiveCapacityPolicy
 from runtime.app.archive.postgres import PostgresArchiveRecorder
 from runtime.app.archive.readiness import ArchiveReadinessProbe
 from runtime.app.archive.storage import MinioArchiveObjectStore
+from runtime.app.authoritative_records import PostgresAuthoritativeRecordQuery
 from runtime.app.collaboration import ActorCheckpointGateway, TeammateRunCoordinator
 from runtime.app.config import Settings
 from runtime.app.context import ContextBudget, ToolResultRetention
@@ -54,6 +55,7 @@ from runtime.app.handoff.draft import (
     HandoffDraftRunner,
     HandoffDraftUnavailable,
 )
+from runtime.app.interface_library import InterfaceLibrary
 from runtime.app.llm import LangChainChatModel, ScriptedToolModel
 from runtime.app.mcp import McpToolClient, McpToolRegistry
 from runtime.app.metrics import RuntimeMetrics
@@ -64,6 +66,15 @@ from runtime.app.operation_events import (
 )
 from runtime.app.operations.repository import OperationStore
 from runtime.app.postgres_operations import PostgresOperationStore
+from runtime.app.presentation import (
+    GenerateInterfaceTool,
+    PresentationClassifier,
+)
+from runtime.app.presentation.classifier import (
+    LlmPresentationClassifier,
+    ScriptedPresentationClassifier,
+)
+from runtime.app.presentation_runtime import PresentationGateFactory
 from runtime.app.review.classifier import LlmReviewClassifier, ScriptedReviewClassifier
 from runtime.app.review.policy import ReviewPolicy
 from runtime.app.review.rules import DeterministicReviewRules
@@ -230,6 +241,17 @@ class RuntimeApplication:
     @_teammate_runs.setter
     def _teammate_runs(self, value: RunRegistry) -> None:
         self._run_registries.teammate_runs = value
+
+    def _build_presentation_classifier(self) -> PresentationClassifier | None:
+        if not self._settings.presentation_classifier_enabled:
+            return None
+        turns = DemoScript.turns_for(self._settings.fake_llm_script)
+        if turns is not None or self._settings.llm.provider is ProviderKind.SCRIPTED:
+            return ScriptedPresentationClassifier()
+        provider = self._ensure_llm_provider()
+        return LlmPresentationClassifier(
+            LangChainChatModel(provider.chat_model(ModelPurpose.PRESENTATION_REVIEW))
+        )
 
     def _build_llm_and_classifier(self) -> tuple[Any, Any]:
         turns = DemoScript.turns_for(self._settings.fake_llm_script)
@@ -437,6 +459,7 @@ class RuntimeApplication:
             tools = {
                 **DemoScript.tools_for(script),
                 **mcp_registry.invokers(),
+                "generate_interface": GenerateInterfaceTool(),
                 **({"compute_properties": demo_operation} if script == "async_demo" else {}),
                 # The delivery drill exercises one deterministic async operation so
                 # backup/restore acceptance covers a delivered actor-operation lease.
@@ -471,6 +494,15 @@ class RuntimeApplication:
                 window_tokens=self._settings.context_window_tokens,
                 output_reserve_tokens=self._settings.llm.max_output_tokens,
             )
+            interface_spec = InterfaceLibrary.default()
+            gate_factory = PresentationGateFactory(interface_spec)
+            presentation = gate_factory.build(
+                classifier=self._build_presentation_classifier(),
+                timeout_seconds=(self._settings.presentation_classifier_timeout_seconds),
+                data_rule=gate_factory.authoritative_data_rule(
+                    PostgresAuthoritativeRecordQuery(archive_pool)
+                ),
+            )
             execution = ExecutionStack(
                 llm=llm,
                 tools=tools,
@@ -482,6 +514,8 @@ class RuntimeApplication:
                 declarations=declarations,
                 archive=archive,
                 context_budget=context_budget,
+                presentation=presentation,
+                interface_prompt=interface_spec.system_prompt,
                 tool_result_retention=tool_result_retention,
             )
             graph = ReActGraph(llm, checkpointer=checkpointer, execution=execution).compile()

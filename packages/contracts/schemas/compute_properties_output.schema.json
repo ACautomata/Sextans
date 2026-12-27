@@ -1,7 +1,166 @@
 {
   "$defs": {
+    "ConformerAtom": {
+      "additionalProperties": false,
+      "description": "One atom with deterministic 3D coordinates in angstrom.",
+      "properties": {
+        "element": {
+          "maxLength": 3,
+          "minLength": 1,
+          "title": "Element",
+          "type": "string"
+        },
+        "x": {
+          "title": "X",
+          "type": "number"
+        },
+        "y": {
+          "title": "Y",
+          "type": "number"
+        },
+        "z": {
+          "title": "Z",
+          "type": "number"
+        }
+      },
+      "required": [
+        "element",
+        "x",
+        "y",
+        "z"
+      ],
+      "title": "ConformerAtom",
+      "type": "object"
+    },
+    "ConformerBond": {
+      "additionalProperties": false,
+      "description": "Bond connectivity referencing indices in the conformer atom list.",
+      "properties": {
+        "a": {
+          "minimum": 0,
+          "title": "A",
+          "type": "integer"
+        },
+        "aromatic": {
+          "default": false,
+          "title": "Aromatic",
+          "type": "boolean"
+        },
+        "b": {
+          "minimum": 0,
+          "title": "B",
+          "type": "integer"
+        },
+        "order": {
+          "exclusiveMinimum": 0,
+          "maximum": 3,
+          "title": "Order",
+          "type": "number"
+        }
+      },
+      "required": [
+        "a",
+        "b",
+        "order"
+      ],
+      "title": "ConformerBond",
+      "type": "object"
+    },
+    "ConformerError": {
+      "additionalProperties": false,
+      "description": "Structured reason why conformer generation did not produce coordinates.",
+      "properties": {
+        "code": {
+          "enum": [
+            "invalid_structure",
+            "embedding_failed",
+            "generator_unavailable"
+          ],
+          "title": "Code",
+          "type": "string"
+        },
+        "message": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Message",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "title": "ConformerError",
+      "type": "object"
+    },
+    "MoleculeConformer": {
+      "additionalProperties": false,
+      "description": "Deterministic 3D conformer with explicit hydrogens and rounded coordinates.",
+      "properties": {
+        "atoms": {
+          "items": {
+            "$ref": "#/$defs/ConformerAtom"
+          },
+          "minItems": 1,
+          "title": "Atoms",
+          "type": "array"
+        },
+        "bonds": {
+          "items": {
+            "$ref": "#/$defs/ConformerBond"
+          },
+          "title": "Bonds",
+          "type": "array"
+        },
+        "method": {
+          "maxLength": 100,
+          "minLength": 1,
+          "title": "Method",
+          "type": "string"
+        },
+        "seed": {
+          "title": "Seed",
+          "type": "integer"
+        },
+        "units": {
+          "const": "angstrom",
+          "default": "angstrom",
+          "title": "Units",
+          "type": "string"
+        }
+      },
+      "required": [
+        "method",
+        "seed",
+        "atoms"
+      ],
+      "title": "MoleculeConformer",
+      "type": "object"
+    },
     "MoleculeProperties": {
       "properties": {
+        "conformer": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MoleculeConformer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "conformer_error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ConformerError"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "error": {
           "anyOf": [
             {
@@ -13,6 +172,19 @@
           ],
           "default": null,
           "title": "Error"
+        },
+        "error_code": {
+          "anyOf": [
+            {
+              "const": "invalid_smiles",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Error Code"
         },
         "molecular_formula": {
           "anyOf": [

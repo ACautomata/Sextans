@@ -11,10 +11,16 @@ from typing import Any
 from uuid import UUID
 
 from langchain_core.messages import ToolMessage
+from pydantic import ValidationError
 from sextans.contracts import (
+    INTERFACE_TOOL_NAME,
     ActorKind,
     ArtifactValidationState,
+    InterfaceDescriptor,
+    InterfaceGeneratedData,
     OperationAcceptedData,
+    PresentationDecision,
+    PresentationRecord,
     ReviewDecision,
     SSEEventType,
     ToolCallCompletedData,
@@ -74,6 +80,8 @@ class ToolMessageBuilder:
                 },
             },
         }
+        if decision.get("presentation") is not None:
+            payload["presentation"] = decision["presentation"]
         return self.message(decision, payload, session_used_chars=session_used_chars)
 
     def raw(self, decision: dict[str, Any], payload: Any) -> ToolMessage:
@@ -186,6 +194,12 @@ class ToolCallRunner:
                     if isinstance(error, dict) and error.get("code") == "TIMEOUT"
                     else ToolCallStatus.ERROR
                 )
+            if (
+                status == ToolCallStatus.SUCCESS
+                and decision.get("presentation") is not None
+                and isinstance(payload, dict)
+            ):
+                payload = {**payload, "presentation": decision["presentation"]}
         except TimeoutError:
             status = ToolCallStatus.TIMEOUT
             error = {
@@ -701,12 +715,51 @@ class ToolCompletionReporter:
                             "provenance": "agent_summary",
                         },
                     )
+        if (
+            decision["tool_name"] == INTERFACE_TOOL_NAME
+            and execution.status == ToolCallStatus.SUCCESS
+            and isinstance(execution.payload, dict)
+            and execution.payload.get("ok") is True
+        ):
+            await self._emit_interface_generated(state, decision, execution.payload)
         if execution.artifact_event is not None:
             await self._emitter.emit(
                 state,
                 SSEEventType.ARTIFACT_CREATED,
                 execution.artifact_event.model_dump(mode="json"),
             )
+
+    async def _emit_interface_generated(
+        self, state: dict[str, Any], decision: dict[str, Any], payload: dict[str, Any]
+    ) -> None:
+        """Emits interface.generated only after the tool call fully completed and was archived."""
+        try:
+            descriptor = InterfaceDescriptor.model_validate(payload.get("descriptor"))
+            presentation = PresentationRecord.model_validate(payload.get("presentation"))
+        except ValidationError:
+            logger.warning(
+                "skipping interface.generated for malformed payload",
+                extra={
+                    "tool_call_id": decision["tool_call_id"],
+                    "session_id": str(state.get("session_id", "")),
+                },
+            )
+            return
+        if presentation.decision is PresentationDecision.DENY:
+            return
+        data = InterfaceGeneratedData(
+            tenant_id=str(state.get("tenant_id", "")),
+            interface_id=str(payload.get("interface_id") or decision["tool_call_id"]),
+            tool_call_id=str(decision["tool_call_id"]),
+            descriptor=descriptor,
+            decision=presentation.decision,
+            reason=presentation.reason,
+            rule=presentation.rule,
+            code=presentation.code,
+        )
+        await self._emitter.emit(
+            state, SSEEventType.INTERFACE_GENERATED, data.model_dump(mode="json")
+        )
 
 
 class ToolExecutionCoordinator:

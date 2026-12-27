@@ -1,6 +1,12 @@
 import { useState } from "react";
 import { ApiError, type TeamBoard, type Teammate } from "@sextans/api-client";
 import { actorLabel, apiErrorMessage, displayTitle } from "../domain";
+import {
+  SurfaceInterface,
+  useSurfaceReplacement,
+} from "../generative-ui/SurfaceInterface";
+import type { FreeViewDataResolver } from "../generative-ui/free-view/data";
+import type { GeneratedInterfaceRecord } from "../generative-ui/types";
 
 const statusLabels: Record<Teammate["status"], string> = {
   created: "已创建",
@@ -24,12 +30,20 @@ const TASK_STATUS_LABELS: Record<string, string> = {
 export function TeamPanel({
   teammates,
   board = { tasks: [], messages: [] },
+  interfaces = [],
+  sessionId = null,
+  resolveFreeViewData,
+  onContinueAsking,
   onCancel,
   onRequestAdjustment,
   readOnly = false,
 }: {
   teammates: Teammate[];
   board?: TeamBoard;
+  interfaces?: readonly GeneratedInterfaceRecord[];
+  sessionId?: string | null;
+  resolveFreeViewData?: FreeViewDataResolver;
+  onContinueAsking?: (text: string) => void | boolean | Promise<void | boolean>;
   onCancel: (teammate: Teammate) => Promise<void>;
   onRequestAdjustment?: (
     content: string,
@@ -44,6 +58,7 @@ export function TeamPanel({
   const [adjustError, setAdjustError] = useState<string | null>(null);
   const [selectedTaskId, setSelectedTaskId] = useState("");
   const [adjusting, setAdjusting] = useState(false);
+  const boardSurface = useSurfaceReplacement("team_board", interfaces, sessionId);
 
   async function cancel(teammate: Teammate) {
     setBusyId(teammate.id);
@@ -90,11 +105,22 @@ export function TeamPanel({
   const hasTasks = board.tasks.length > 0;
   const hasMessages = board.messages.length > 0;
   const canRequestAdjustment = Boolean(onRequestAdjustment && !readOnly);
+  const boardReplaced = boardSurface.replaced;
   if (!hasCollaborators && !hasTasks && !hasMessages && !canRequestAdjustment) return null;
 
   return (
     <section className="ctx-block" aria-label="协作者团队">
       <h3 className="ctx-label">协作者团队</h3>
+      {!boardSurface.renderFailed && (
+        <SurfaceInterface
+          surface="team_board"
+          interfaces={interfaces}
+          sessionId={sessionId}
+          onContinueAsking={onContinueAsking}
+          resolveFreeViewData={resolveFreeViewData}
+          onRenderError={boardSurface.onRenderError}
+        />
+      )}
       {hasCollaborators && (
         <>
           <ul className="ctx-list">
@@ -144,15 +170,19 @@ export function TeamPanel({
                 {task.dependencies.length > 0 && (
                   <span className="ctx-meta">依赖：{task.dependencies.join("、")}</span>
                 )}
-                {task.detail && <span className="ctx-handoff-prompt">{task.detail}</span>}
-                {task.result && <span className="ctx-handoff-prompt">{task.result}</span>}
+                {!boardReplaced && task.detail && (
+                  <span className="ctx-handoff-prompt">{task.detail}</span>
+                )}
+                {!boardReplaced && task.result && (
+                  <span className="ctx-handoff-prompt">{task.result}</span>
+                )}
                 {task.blocked_reason && <span className="error">{task.blocked_reason}</span>}
               </li>
             ))}
           </ul>
         </div>
       )}
-      {hasMessages && (
+      {hasMessages && !boardReplaced && (
         <div aria-label="团队消息">
           <h4 className="ctx-label">定向消息</h4>
           {board.messages.map((message) => (

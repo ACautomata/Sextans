@@ -67,6 +67,22 @@ from sextans.contracts.formulation import (
     ValidateFormulationOutput,
     ValidationFinding,
 )
+from sextans.contracts.generative_ui import (
+    INTERFACE_KIND,
+    INTERFACE_LIBRARY,
+    INTERFACE_LIBRARY_VERSION,
+    INTERFACE_PROGRAM_DOWNGRADE_CHARS,
+    INTERFACE_PROGRAM_MAX_CHARS,
+    INTERFACE_SCHEMA_VERSION,
+    INTERFACE_TOOL_NAME,
+    GenerateInterfaceInput,
+    GenerateInterfaceOutput,
+    InterfaceDescriptor,
+    InterfaceGeneratedData,
+    InterfaceSurface,
+    PresentationDecision,
+    PresentationRecord,
+)
 from sextans.contracts.handoff import (
     MAX_HANDOFF_DEPTH,
     STAGE_ORDER,
@@ -136,7 +152,11 @@ from sextans.contracts.properties import (
     SUPPORTED_PROPERTIES,
     ComputePropertiesInput,
     ComputePropertiesOutput,
+    ConformerAtom,
+    ConformerBond,
+    ConformerError,
     ExcludedCandidate,
+    MoleculeConformer,
     MoleculeProperties,
     PropertySource,
     RankCandidate,
@@ -213,6 +233,7 @@ class SSEEventType(StrEnum):
     OPERATION_WAITING = "operation.waiting"
     OPERATION_COMPLETED = "operation.completed"
     TEAM_BOARD_UPDATED = "team.board.updated"
+    INTERFACE_GENERATED = "interface.generated"
 
 
 class ReviewDecision(StrEnum):
@@ -560,6 +581,13 @@ class ContractSchemaExporter:
                 RenderExperimentPlanOutput.model_json_schema()
             ),
             "experiment_plan_payload.schema.json": (ExperimentPlanPayload.model_json_schema()),
+            "interface_descriptor.schema.json": InterfaceDescriptor.model_json_schema(),
+            "presentation_record.schema.json": PresentationRecord.model_json_schema(),
+            "generate_interface_input.schema.json": GenerateInterfaceInput.model_json_schema(),
+            "generate_interface_output.schema.json": GenerateInterfaceOutput.model_json_schema(),
+            "interface_generated_data.schema.json": (
+                InterfaceGeneratedData.model_json_schema()
+            ),
         }
 
 
@@ -629,7 +657,11 @@ __all__ = [
     "TOP_K_MIN",
     "ComputePropertiesInput",
     "ComputePropertiesOutput",
+    "ConformerAtom",
+    "ConformerBond",
+    "ConformerError",
     "ExcludedCandidate",
+    "MoleculeConformer",
     "MoleculeProperties",
     "RankCandidate",
     "RankCandidatesInput",
@@ -737,4 +769,18 @@ __all__ = [
     "RenderExperimentPlanOutput",
     "TemplateParameter",
     "TemplateSummary",
+    "INTERFACE_KIND",
+    "INTERFACE_LIBRARY",
+    "INTERFACE_LIBRARY_VERSION",
+    "INTERFACE_PROGRAM_DOWNGRADE_CHARS",
+    "INTERFACE_PROGRAM_MAX_CHARS",
+    "INTERFACE_SCHEMA_VERSION",
+    "INTERFACE_TOOL_NAME",
+    "GenerateInterfaceInput",
+    "GenerateInterfaceOutput",
+    "InterfaceDescriptor",
+    "InterfaceSurface",
+    "InterfaceGeneratedData",
+    "PresentationDecision",
+    "PresentationRecord",
 ]

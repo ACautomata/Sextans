@@ -12,6 +12,10 @@ The five canonical triage roles map to the default label strings (`needs-triage`
 
 Single-context layout: `GLOSSARY.md` at the repo root and ADRs under `docs/adr/`. See `docs/agents/domain.md`.
 
+### Generative UI
+
+OpenUI adapter, pinned versions, generated spec/prompt artifacts and the upgrade flow live in `docs/agents/generative-ui.md`.
+
 ## Coding rules
 
 Language-specific coding rules (including the TypeScript exemption from the standalone-function rule) live in `docs/agents/coding-rules.md`.

@@ -31,6 +31,50 @@ class ComputePropertiesInput(BaseModel):
 
     smiles: list[str] = Field(min_length=1, max_length=200)
     properties: list[str] = Field(min_length=1, max_length=20)
+    include_conformer: bool = False
+
+
+class ConformerAtom(BaseModel):
+    """One atom with deterministic 3D coordinates in angstrom."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    element: str = Field(min_length=1, max_length=3)
+    x: float
+    y: float
+    z: float
+
+
+class ConformerBond(BaseModel):
+    """Bond connectivity referencing indices in the conformer atom list."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    a: int = Field(ge=0)
+    b: int = Field(ge=0)
+    order: float = Field(gt=0, le=3)
+    aromatic: bool = False
+
+
+class MoleculeConformer(BaseModel):
+    """Deterministic 3D conformer with explicit hydrogens and rounded coordinates."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    method: str = Field(min_length=1, max_length=100)
+    seed: int
+    units: Literal["angstrom"] = "angstrom"
+    atoms: list[ConformerAtom] = Field(min_length=1)
+    bonds: list[ConformerBond] = Field(default_factory=list)
+
+
+class ConformerError(BaseModel):
+    """Structured reason why conformer generation did not produce coordinates."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    code: Literal["invalid_structure", "embedding_failed", "generator_unavailable"]
+    message: str = Field(min_length=1, max_length=500)
 
 
 class MoleculeProperties(BaseModel):
@@ -39,7 +83,10 @@ class MoleculeProperties(BaseModel):
     molecular_formula: str | None = None
     molecular_weight: float | None = None
     properties: dict[str, float] = Field(default_factory=dict)
+    conformer: MoleculeConformer | None = None
+    conformer_error: ConformerError | None = None
     error: str | None = None
+    error_code: Literal["invalid_smiles"] | None = None
 
 
 class ComputePropertiesOutput(BaseModel):
@@ -125,7 +172,11 @@ __all__ = [
     "SUPPORTED_PROPERTIES",
     "ComputePropertiesInput",
     "ComputePropertiesOutput",
+    "ConformerAtom",
+    "ConformerBond",
+    "ConformerError",
     "ExcludedCandidate",
+    "MoleculeConformer",
     "MoleculeProperties",
     "RankCandidate",
     "RankCandidatesInput",

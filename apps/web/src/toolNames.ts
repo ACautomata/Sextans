@@ -10,6 +10,7 @@ const TOOL_LABELS: Record<string, string> = {
   find_similar_formulations: "相似配方检索",
   list_templates: "实验模板列表",
   render_experiment_plan: "实验方案渲染",
+  generate_interface: "生成界面",
 };
 
 export function toolLabel(toolName: string): string {
@@ -29,6 +30,7 @@ const TOOL_SERVERS: Record<string, string> = {
   fetch_passage: "knowledge",
   list_templates: "templates",
   render_experiment_plan: "templates",
+  generate_interface: "runtime",
 };
 
 export function mcpServerForTool(toolName: string): string {

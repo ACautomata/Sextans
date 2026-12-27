@@ -21,7 +21,9 @@ AUTOFIX = $(PYTHON) .github/review_autofix.py
 	review-autofix-tool review-autofix-session review-autofix-watch review-autofix-stop \
 	review-watch review-unwatch review-wait review-threads \
 	review-resolve review-dismiss review-restart \
-	up down logs coverage migrate schemas api-client api-client-check \
+	up down logs coverage migrate schemas \
+	openui openui-check openui-build-check openui-build-verify \
+	api-client api-client-check \
 	evals-validate evals evals-native evals-legacy evals-compare e2e e2e-smoke
 
 help:
@@ -70,6 +72,10 @@ help:
 	@echo "coverage               - pytest with core-module coverage gate (>= 70%)"
 	@echo "migrate                - make Django migrations"
 	@echo "schemas                - export contracts JSON Schema snapshots"
+	@echo "openui                 - regenerate OpenUI spec, runtime whitelist and Chinese prompt"
+	@echo "openui-check           - verify generated OpenUI artifacts are up to date"
+	@echo "openui-build-check     - build the web app and verify production excludes devtools"
+	@echo "openui-build-verify    - verify an existing web build excludes devtools"
 	@echo "api-client             - regenerate packages/api-client from control-plane OpenAPI"
 	@echo "api-client-check       - verify packages/api-client generated client is up to date"
 	@echo "evals-validate         - validate eval datasets schema and counts"
@@ -216,6 +222,19 @@ migrate:
 
 schemas:
 	uv run python -m sextans.contracts.schema_snapshots
+
+openui:
+	OPENUI_TELEMETRY_DISABLED=1 DO_NOT_TRACK=1 pnpm --filter @sextans/web generate:openui
+
+openui-check:
+	OPENUI_TELEMETRY_DISABLED=1 DO_NOT_TRACK=1 pnpm --filter @sextans/web generate:openui:check
+
+openui-build-check:
+	OPENUI_TELEMETRY_DISABLED=1 DO_NOT_TRACK=1 pnpm --filter @sextans/web build
+	OPENUI_TELEMETRY_DISABLED=1 DO_NOT_TRACK=1 pnpm --filter @sextans/web verify:openui-build
+
+openui-build-verify:
+	OPENUI_TELEMETRY_DISABLED=1 DO_NOT_TRACK=1 pnpm --filter @sextans/web verify:openui-build
 
 api-client:
 	uv run python packages/api-client/generator.py
