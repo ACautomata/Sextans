@@ -550,12 +550,14 @@ class SubnetPreflight:
         route_reader: HostRouteReader,
         project_name: str,
         remedy_file: Path,
+        ignore_project_networks: bool = False,
     ) -> None:
         self._environment = environment
         self._inspector = inspector
         self._route_reader = route_reader
         self._project_name = project_name
         self._remedy_file = remedy_file
+        self._ignore_project_networks = ignore_project_networks
 
     def evaluate(self) -> PreflightReport:
         try:
@@ -619,6 +621,15 @@ class SubnetPreflight:
             and network.subnets == (subnet,)
         )
 
+    def _belongs_to_project(self, network: DockerNetworkRecord) -> bool:
+        if network.project == self._project_name:
+            return True
+        return network.name in {
+            f"{self._project_name}_edge",
+            f"{self._project_name}_default",
+            f"{self._project_name}_internal",
+        }
+
     def _network_conflicts(
         self,
         configuration: SubnetConfiguration,
@@ -629,6 +640,8 @@ class SubnetPreflight:
         example_subnet, example_edge_ip = suggestion
         expected_name = f"{self._project_name}_edge"
         for network in docker_outcome.networks:
+            if self._ignore_project_networks and self._belongs_to_project(network):
+                continue
             is_project_edge = network.name == expected_name or (
                 network.project == self._project_name and network.compose_network == "edge"
             )
@@ -719,6 +732,14 @@ class PreflightCommand:
         parser.add_argument("--package", default="")
         parser.add_argument("--install-dir", default="")
         parser.add_argument("--env-file", action="append", default=[])
+        parser.add_argument(
+            "--ignore-project-networks",
+            action="store_true",
+            help=(
+                "ignore Docker networks owned by COMPOSE_PROJECT_NAME (upgrade/rollback "
+                "recreates the project networks from the target compose file)"
+            ),
+        )
         args = parser.parse_args(self._argv)
         install_dir = Path(args.install_dir) if args.install_dir else Path.cwd()
         package = Path(args.package) if args.package else None
@@ -733,6 +754,7 @@ class PreflightCommand:
             DefaultRouteReader(),
             project_name,
             install_dir / ".env",
+            ignore_project_networks=args.ignore_project_networks,
         ).evaluate()
         for notice in report.notices:
             print(f"preflight notice: {notice}", file=sys.stderr)

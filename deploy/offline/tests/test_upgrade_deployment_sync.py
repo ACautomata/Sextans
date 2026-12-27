@@ -16,6 +16,53 @@ ROOT = Path(__file__).resolve().parents[3]
 IGNORE = shutil.ignore_patterns("__pycache__", "*.pyc", "._*")
 RESTART_CONTROL_PLANE = "up -d --no-build --pull never --no-deps control-plane"
 
+NEW_NETWORKS_BLOCK = (
+    "networks:\n"
+    "  edge:\n"
+    "    ipam:\n"
+    "      config:\n"
+    "        - subnet: ${COMPOSE_SUBNET:-172.28.0.0/24}\n"
+    "  internal:\n"
+    "    internal: true\n"
+)
+LEGACY_NETWORKS_BLOCK = (
+    "networks:\n"
+    "  default:\n"
+    "    ipam:\n"
+    "      config:\n"
+    "        - subnet: ${COMPOSE_SUBNET:-172.28.0.0/24}\n"
+    "  internal:\n"
+    "    internal: true\n"
+    "  edge:\n"
+)
+NEW_WEB_NETWORKS = (
+    "    networks:\n"
+    "      edge:\n"
+    "        # Static address on the pinned edge subnet so TRUSTED_PROXY_CIDRS can pin\n"
+    "        # this exact /32 instead of trusting every container on the network.\n"
+    "        ipv4_address: ${WEB_EDGE_IP:-172.28.0.2}\n"
+)
+LEGACY_WEB_NETWORKS = "    networks: [edge]\n"
+APP_SERVICES = (
+    "compound-library",
+    "molecule-properties",
+    "knowledge",
+    "formulation-rules",
+    "experiment-templates",
+    "memory",
+    "control-plane",
+    "collaboration",
+    "agent-runtime",
+    "control-plane-consumer",
+    "control-plane-outbox-relay",
+    "control-plane-celery-beat",
+    "control-plane-celery-worker",
+    "knowledge-ingest",
+    "web",
+    "operations-exporter",
+)
+APP_RESTART_SUFFIXES = tuple(f" --no-deps {service}" for service in APP_SERVICES)
+
 
 class DeploymentFixture:
     """Builds an installed Sextans tree and a newer offline package for script tests."""
@@ -24,9 +71,32 @@ class DeploymentFixture:
         self._root = root
         self._bin_dir = root / "bin"
         self._docker_log = root / "docker.log"
+        self._fixture_dir = root / "docker-fixtures"
 
-    def make_docker_stub(self, fail_marker: str = "") -> Path:
+    def apply_legacy_topology(self, compose: str) -> str:
+        if NEW_NETWORKS_BLOCK not in compose or NEW_WEB_NETWORKS not in compose:
+            raise AssertionError("compose topology anchors not found in docker-compose.yml")
+        return compose.replace(NEW_NETWORKS_BLOCK, LEGACY_NETWORKS_BLOCK, 1).replace(
+            NEW_WEB_NETWORKS, LEGACY_WEB_NETWORKS, 1
+        )
+
+    def make_docker_stub(
+        self,
+        fail_marker: str = "",
+        networks: list[dict[str, object]] | None = None,
+    ) -> Path:
         self._bin_dir.mkdir(parents=True, exist_ok=True)
+        self._fixture_dir.mkdir(parents=True, exist_ok=True)
+        network_payload = networks or []
+        names = [str(entry["Name"]) for entry in network_payload]
+        networks_file = self._fixture_dir / "networks.txt"
+        networks_file.write_text(
+            "\n".join(names) + ("\n" if names else ""), encoding="utf-8"
+        )
+        inspect_file = self._fixture_dir / "inspect.json"
+        inspect_file.write_text(json.dumps(network_payload), encoding="utf-8")
+        info_file = self._fixture_dir / "info.json"
+        info_file.write_text(json.dumps({"DefaultAddressPools": []}), encoding="utf-8")
         docker = self._bin_dir / "docker"
         services = [
             "operations-exporter",
@@ -75,6 +145,20 @@ class DeploymentFixture:
             )
         lines.extend(
             [
+                'case "$1 $2" in',
+                '  "network ls")',
+                f"    cat '{networks_file}'",
+                "    exit 0",
+                "    ;;",
+                '  "network inspect")',
+                f"    cat '{inspect_file}'",
+                "    exit 0",
+                "    ;;",
+                "esac",
+                'if [[ "$1" == "info" ]]; then',
+                f"  cat '{info_file}'",
+                "  exit 0",
+                "fi",
                 'if [[ " $* " == *" ps "* ]]; then',
                 f"  printf '%s\\n' '{health}'",
                 "fi",
@@ -90,10 +174,25 @@ class DeploymentFixture:
             encoding="utf-8",
         )
         curl.chmod(0o755)
+        ip_command = self._bin_dir / "ip"
+        ip_command.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+        ip_command.chmod(0o755)
+        netstat = self._bin_dir / "netstat"
+        netstat.write_text(
+            "#!/usr/bin/env bash\n"
+            "printf 'Routing tables\\n\\nInternet:\\n"
+            "Destination Gateway Flags Netif\\n'\n",
+            encoding="utf-8",
+        )
+        netstat.chmod(0o755)
         return self._docker_log
 
     def make_install_dir(
-        self, name: str = "install", version: str = "0.2.0", old_compose: bool = True
+        self,
+        name: str = "install",
+        version: str = "0.2.0",
+        old_compose: bool = True,
+        legacy_topology: bool = False,
     ) -> Path:
         install = self._root / name
         install.mkdir(parents=True)
@@ -102,6 +201,8 @@ class DeploymentFixture:
         (install / "VERSION").write_text(f"{version}\n", encoding="utf-8")
         shutil.copytree(ROOT / "deploy", install / "deploy", ignore=IGNORE)
         compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+        if legacy_topology:
+            compose = self.apply_legacy_topology(compose)
         if old_compose:
             compose = "\n".join(
                 line
@@ -127,7 +228,11 @@ class DeploymentFixture:
         return content
 
     def build_package(
-        self, name: str = "package", version: str = "0.3.0", old_release: bool = False
+        self,
+        name: str = "package",
+        version: str = "0.3.0",
+        old_release: bool = False,
+        legacy_topology: bool = False,
     ) -> Path:
         package = self._root / f"sextans-offline-{version}"
         package.mkdir(parents=True)
@@ -136,13 +241,23 @@ class DeploymentFixture:
         (package / "VERSION").write_text(f"{version}\n", encoding="utf-8")
         shutil.copy2(ROOT / "docker-compose.yml", package / "docker-compose.yml")
         shutil.copytree(ROOT / "deploy", package / "deploy", ignore=IGNORE)
+        compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+        if legacy_topology:
+            compose = self.apply_legacy_topology(compose)
         if old_release:
-            compose = (package / "docker-compose.yml").read_text(encoding="utf-8")
             compose = "\n".join(
                 line for line in compose.splitlines() if "TRUSTED_PROXY_CIDRS:" not in line
             )
-            (package / "docker-compose.yml").write_text(compose + "\n", encoding="utf-8")
-            (package / "deploy/operations/preflight.py").unlink()
+            for removable in (
+                "deploy/operations/preflight.py",
+                "deploy/offline/subnet_preflight.py",
+                "deploy/upgrade/network_topology.py",
+                "deploy/upgrade/deployment_sync.py",
+            ):
+                target = package / removable
+                if target.exists():
+                    target.unlink()
+        (package / "docker-compose.yml").write_text(compose + "\n", encoding="utf-8")
         (package / "images.tar").write_bytes(b"offline images")
         manifest = PackageManifest.generate(version=version, images=[], directory=package)
         manifest.write(package / "manifest.json")
@@ -173,6 +288,9 @@ class DeploymentFixture:
 
     def compose_digest(self, path: Path) -> str:
         return hashlib.sha256(path.read_bytes()).hexdigest()
+
+    def compose_calls(self) -> list[dict[str, str]]:
+        return [call for call in self.docker_calls() if call["args"].startswith("compose ")]
 
     def docker_calls(self) -> list[dict[str, str]]:
         if not self._docker_log.exists():
@@ -648,3 +766,562 @@ class TestDeploymentSyncTransaction:
         assert "SEXTANS_VERSION=0.3.0" in installed_env
         assert "ALLOW_DEV_DEFAULTS=true" not in installed_env
         assert "9.9.9" not in installed_env
+
+
+class TestUpgradeNetworkTopologyChange:
+    def test_upgrade_recreates_networks_when_compose_topology_changes(
+        self, tmp_path: Path
+    ) -> None:
+        fixture = DeploymentFixture(tmp_path)
+        fixture.make_docker_stub(
+            networks=[
+                {
+                    "Name": "sextans-test_default",
+                    "IPAM": {"Config": [{"Subnet": "172.28.0.0/24"}]},
+                    "Labels": {
+                        "com.docker.compose.project": "sextans-test",
+                        "com.docker.compose.network": "default",
+                    },
+                },
+                {
+                    "Name": "sextans-test_edge",
+                    "IPAM": {"Config": [{"Subnet": "172.29.0.0/24"}]},
+                    "Labels": {
+                        "com.docker.compose.project": "sextans-test",
+                        "com.docker.compose.network": "edge",
+                    },
+                },
+            ]
+        )
+        install = fixture.make_install_dir(legacy_topology=True)
+        fixture.write_production_env(install)
+        legacy_compose = (install / "docker-compose.yml").read_text(encoding="utf-8")
+        package = fixture.build_package()
+        new_compose_digest = fixture.compose_digest(package / "docker-compose.yml")
+
+        result = fixture.run_script(
+            install / "deploy/upgrade/upgrade.sh",
+            "--package",
+            str(package),
+            "--skip-backup",
+            "--timeout",
+            "1",
+        )
+        assert result.returncode == 0, result.stderr
+        assert "compose network topology changed:" in result.stdout
+        assert "network 'default' removed" in result.stdout
+        assert "172.28.0.0/24" in result.stdout
+        assert "down --remove-orphans" in result.stdout
+        assert "named volumes are preserved" in result.stdout
+
+        calls = fixture.docker_calls()
+        args_list = [call["args"] for call in calls]
+        down_indices = [i for i, args in enumerate(args_list) if " down " in f" {args} "]
+        assert len(down_indices) == 1
+        down_index = down_indices[0]
+        assert args_list[down_index] == (
+            f"compose -p sextans-test -f "
+            f"{install}/.sextans-previous-deploy/docker-compose.yml down --remove-orphans"
+        )
+        assert " -v " not in f" {args_list[down_index]} "
+        assert "--volumes" not in args_list[down_index]
+
+        infra_up_indices = [
+            i
+            for i, args in enumerate(args_list)
+            if args.endswith(
+                " up -d --no-build --pull never --no-deps "
+                "postgres redis minio-permissions minio web"
+            )
+        ]
+        assert len(infra_up_indices) == 1
+        infra_up_index = infra_up_indices[0]
+        assert args_list[infra_up_index] == (
+            f"compose -p sextans-test -f {install}/docker-compose.yml "
+            "up -d --no-build --pull never --no-deps "
+            "postgres redis minio-permissions minio web"
+        )
+        assert "minio-init" not in args_list[infra_up_index]
+        minio_init_indices = [
+            i
+            for i, args in enumerate(args_list)
+            if args.endswith(" up -d --no-build --pull never --no-deps minio-init")
+        ]
+        assert len(minio_init_indices) == 1
+        minio_init_index = minio_init_indices[0]
+        assert args_list[minio_init_index] == (
+            f"compose -p sextans-test -f {install}/docker-compose.yml "
+            "up -d --no-build --pull never --no-deps minio-init"
+        )
+
+        provision_indices = [
+            i for i, args in enumerate(args_list) if "exec -T postgres sh -c" in args
+        ]
+        migration_indices = [
+            i for i, args in enumerate(args_list) if "manage.py migrate" in args
+        ]
+        restart_indices = [
+            i
+            for i, args in enumerate(args_list)
+            if args.endswith(APP_RESTART_SUFFIXES)
+        ]
+        web_recreate_indices = [
+            i
+            for i, args in enumerate(args_list)
+            if args.endswith(" up -d --no-build --pull never --no-deps --force-recreate web")
+        ]
+        assert len(web_recreate_indices) == 1
+        web_recreate_index = web_recreate_indices[0]
+        assert args_list[web_recreate_index] == (
+            f"compose -p sextans-test -f {install}/docker-compose.yml "
+            "up -d --no-build --pull never --no-deps --force-recreate web"
+        )
+        ps_indices = [i for i, args in enumerate(args_list) if " ps --format json" in args]
+        load_indices = [i for i, args in enumerate(args_list) if args.startswith("load -i ")]
+        assert provision_indices and migration_indices and restart_indices
+        assert load_indices and load_indices[0] < down_index
+        assert (
+            down_index
+            < infra_up_index
+            < ps_indices[0]
+            < minio_init_index
+            < provision_indices[0]
+        )
+        assert provision_indices[0] < migration_indices[0]
+        assert migration_indices[-1] < restart_indices[0]
+        assert restart_indices[-1] < web_recreate_index < ps_indices[-1]
+        for index in [
+            down_index,
+            infra_up_index,
+            minio_init_index,
+            *provision_indices,
+            *migration_indices,
+            *restart_indices,
+            web_recreate_index,
+        ]:
+            assert calls[index]["compose_hash"] == new_compose_digest
+        preflight_indices = [
+            i
+            for i, args in enumerate(args_list)
+            if args.startswith("network ls") or args.startswith("network inspect")
+        ]
+        assert preflight_indices and preflight_indices[0] < load_indices[0]
+
+        installed_compose = (install / "docker-compose.yml").read_text(encoding="utf-8")
+        assert installed_compose == (package / "docker-compose.yml").read_text(encoding="utf-8")
+        assert "ipv4_address: ${WEB_EDGE_IP:-172.28.0.2}" in installed_compose
+        previous_compose = (
+            install / ".sextans-previous-deploy/docker-compose.yml"
+        ).read_text(encoding="utf-8")
+        assert previous_compose == legacy_compose
+        assert "  default:" in previous_compose
+        assert (install / "VERSION").read_text(encoding="utf-8").strip() == "0.3.0"
+
+    def test_upgrade_dry_run_plans_topology_rebuild_between_sync_and_migrations(
+        self, tmp_path: Path
+    ) -> None:
+        fixture = DeploymentFixture(tmp_path)
+        fixture.make_docker_stub()
+        install = fixture.make_install_dir(legacy_topology=True)
+        fixture.write_production_env(install)
+        package = fixture.build_package()
+
+        result = fixture.run_script(
+            install / "deploy/upgrade/upgrade.sh",
+            "--dry-run",
+            "--package",
+            str(package),
+            "--timeout",
+            "1",
+        )
+        assert result.returncode == 0, result.stderr
+        output = result.stdout
+        assert "compose network topology changed:" in output
+        assert "[dry-run]" in output
+        preflight_index = output.index("subnet_preflight.py")
+        assert "--ignore-project-networks" in output[preflight_index:]
+        sync_index = output.index("sync verified deployment definitions")
+        down_index = output.index("down --remove-orphans")
+        infra_up_index = output.index(
+            "up -d --no-build --pull never --no-deps "
+            "postgres redis minio-permissions minio web"
+        )
+        infra_up_line = next(
+            line
+            for line in output.splitlines()
+            if "postgres redis minio-permissions minio web" in line
+        )
+        assert "minio-init" not in infra_up_line
+        infra_health_index = output.index("--services postgres,redis,minio")
+        minio_init_index = output.index(
+            "up -d --no-build --pull never --no-deps minio-init"
+        )
+        provision_index = output.index("03-existing-database-provisioning.sql")
+        migrate_index = output.index("manage.py migrate")
+        restart_index = output.index(
+            "up -d --no-build --pull never --no-deps compound-library"
+        )
+        web_recreate_index = output.index("--no-deps --force-recreate web")
+        assert (
+            sync_index
+            < down_index
+            < infra_up_index
+            < infra_health_index
+            < minio_init_index
+            < provision_index
+            < migrate_index
+            < restart_index
+            < web_recreate_index
+        )
+        assert output.rindex("--no-deps operations-exporter") < web_recreate_index
+        down_line = next(
+            line
+            for line in output.splitlines()
+            if line.startswith("[dry-run] ") and "down --remove-orphans" in line
+        )
+        assert down_line.startswith("[dry-run] ")
+        assert f"{install}/.sextans-previous-deploy/docker-compose.yml" in down_line
+        assert " -v " not in f" {down_line} "
+        assert "--volumes" not in down_line
+        assert fixture.docker_calls() == []
+
+    def test_upgrade_topology_compare_failure_aborts_before_any_change(
+        self, tmp_path: Path
+    ) -> None:
+        fixture = DeploymentFixture(tmp_path)
+        fixture.make_docker_stub()
+        install = fixture.make_install_dir(legacy_topology=True)
+        env_before = fixture.write_production_env(install)
+        old_compose = (install / "docker-compose.yml").read_text(encoding="utf-8")
+        package = fixture.build_package()
+        (package / "docker-compose.yml").write_text(
+            "services:\n  web:\n    image: sextans-web:0.3.0\n", encoding="utf-8"
+        )
+        manifest = PackageManifest.generate(version="0.3.0", images=[], directory=package)
+        manifest.write(package / "manifest.json")
+        manifest.write_checksums(package / "SHA256SUMS")
+
+        result = fixture.run_script(
+            install / "deploy/upgrade/upgrade.sh",
+            "--package",
+            str(package),
+            "--skip-backup",
+            "--timeout",
+            "1",
+        )
+        assert result.returncode != 0
+        assert "network topology comparison failed" in result.stderr
+        assert "nothing was changed" in result.stderr
+        assert (install / "docker-compose.yml").read_text(encoding="utf-8") == old_compose
+        assert (install / ".env").read_text(encoding="utf-8") == env_before
+        assert (install / "VERSION").read_text(encoding="utf-8").strip() == "0.2.0"
+        assert not (install / ".sextans-previous-deploy").exists()
+        assert fixture.docker_calls() == []
+
+    def test_upgrade_topology_change_preflight_failure_aborts_before_stopping_services(
+        self, tmp_path: Path
+    ) -> None:
+        fixture = DeploymentFixture(tmp_path)
+        fixture.make_docker_stub(
+            networks=[
+                {
+                    "Name": "corp-vpn",
+                    "IPAM": {"Config": [{"Subnet": "172.28.0.0/16"}]},
+                    "Labels": None,
+                },
+                {
+                    "Name": "sextans-test_default",
+                    "IPAM": {"Config": [{"Subnet": "172.28.0.0/24"}]},
+                    "Labels": {
+                        "com.docker.compose.project": "sextans-test",
+                        "com.docker.compose.network": "default",
+                    },
+                },
+            ]
+        )
+        install = fixture.make_install_dir(legacy_topology=True)
+        env_before = fixture.write_production_env(install)
+        old_compose = (install / "docker-compose.yml").read_text(encoding="utf-8")
+        package = fixture.build_package()
+
+        result = fixture.run_script(
+            install / "deploy/upgrade/upgrade.sh",
+            "--package",
+            str(package),
+            "--skip-backup",
+            "--timeout",
+            "1",
+        )
+        assert result.returncode != 0
+        assert "preflight failed" in result.stderr
+        assert "corp-vpn" in result.stderr
+        assert "were not changed" in result.stderr
+        args_list = [call["args"] for call in fixture.docker_calls()]
+        assert not [args for args in args_list if " down " in f" {args} "]
+        assert not [args for args in args_list if " up -d " in f" {args} "]
+        assert not [args for args in args_list if args.startswith("load -i ")]
+        assert any(args.startswith("network inspect") for args in args_list)
+        assert (install / "docker-compose.yml").read_text(encoding="utf-8") == old_compose
+        assert (install / ".env").read_text(encoding="utf-8") == env_before
+        assert (install / "VERSION").read_text(encoding="utf-8").strip() == "0.2.0"
+        assert not (install / ".sextans-previous-deploy").exists()
+
+    def test_topology_rebuild_failure_reports_volume_preserving_recovery(
+        self, tmp_path: Path
+    ) -> None:
+        fixture = DeploymentFixture(tmp_path)
+        fixture.make_docker_stub(fail_marker=RESTART_CONTROL_PLANE)
+        install = fixture.make_install_dir(legacy_topology=True)
+        fixture.write_production_env(install)
+        package = fixture.build_package()
+
+        result = fixture.run_script(
+            install / "deploy/upgrade/upgrade.sh",
+            "--package",
+            str(package),
+            "--skip-backup",
+            "--timeout",
+            "1",
+        )
+        assert result.returncode != 0
+        assert "upgrade failed after deployment definitions were replaced with 0.3.0" in (
+            result.stderr
+        )
+        assert "down --remove-orphans" in result.stderr
+        assert "Named data volumes were preserved" in result.stderr
+        assert "re-run the upgrade" in result.stderr
+        assert "rollback.sh --package" in result.stderr
+
+
+class TestRollbackNetworkTopologyChange:
+    def test_rollback_recreates_networks_when_compose_topology_changes(
+        self, tmp_path: Path
+    ) -> None:
+        fixture = DeploymentFixture(tmp_path)
+        fixture.make_docker_stub(
+            networks=[
+                {
+                    "Name": "sextans-test_edge",
+                    "IPAM": {"Config": [{"Subnet": "172.28.0.0/24"}]},
+                    "Labels": {
+                        "com.docker.compose.project": "sextans-test",
+                        "com.docker.compose.network": "edge",
+                    },
+                },
+            ]
+        )
+        install = fixture.make_install_dir(version="0.3.0", old_compose=False)
+        fixture.write_production_env(install, version="0.3.0")
+        modern_compose = (install / "docker-compose.yml").read_text(encoding="utf-8")
+        package = fixture.build_package(
+            version="0.2.0", old_release=True, legacy_topology=True
+        )
+        old_compose_digest = fixture.compose_digest(package / "docker-compose.yml")
+
+        result = fixture.run_script(
+            install / "deploy/upgrade/rollback.sh",
+            "--package",
+            str(package),
+            "--timeout",
+            "1",
+        )
+        assert result.returncode == 0, result.stderr
+        assert "compose network topology changed:" in result.stdout
+        assert "network 'default' added" in result.stdout
+        assert "down --remove-orphans" in result.stdout
+        assert "rolled back 0.3.0 -> 0.2.0" in result.stdout
+
+        calls = fixture.docker_calls()
+        args_list = [call["args"] for call in calls]
+        down_indices = [i for i, args in enumerate(args_list) if " down " in f" {args} "]
+        assert len(down_indices) == 1
+        down_index = down_indices[0]
+        assert args_list[down_index] == (
+            f"compose -p sextans-test -f "
+            f"{install}/.sextans-previous-deploy/docker-compose.yml down --remove-orphans"
+        )
+        assert " -v " not in f" {args_list[down_index]} "
+        assert "--volumes" not in args_list[down_index]
+
+        infra_up_indices = [
+            i
+            for i, args in enumerate(args_list)
+            if args.endswith(
+                " up -d --no-build --pull never --no-deps "
+                "postgres redis minio-permissions minio web"
+            )
+        ]
+        assert len(infra_up_indices) == 1
+        infra_up_index = infra_up_indices[0]
+        assert args_list[infra_up_index] == (
+            f"compose -p sextans-test -f {install}/docker-compose.yml "
+            "up -d --no-build --pull never --no-deps "
+            "postgres redis minio-permissions minio web"
+        )
+        assert "minio-init" not in args_list[infra_up_index]
+        minio_init_indices = [
+            i
+            for i, args in enumerate(args_list)
+            if args.endswith(" up -d --no-build --pull never --no-deps minio-init")
+        ]
+        assert len(minio_init_indices) == 1
+        minio_init_index = minio_init_indices[0]
+        assert args_list[minio_init_index] == (
+            f"compose -p sextans-test -f {install}/docker-compose.yml "
+            "up -d --no-build --pull never --no-deps minio-init"
+        )
+        ps_indices = [i for i, args in enumerate(args_list) if " ps --format json" in args]
+        restart_indices = [
+            i
+            for i, args in enumerate(args_list)
+            if args.endswith(APP_RESTART_SUFFIXES)
+        ]
+        web_recreate_indices = [
+            i
+            for i, args in enumerate(args_list)
+            if args.endswith(" up -d --no-build --pull never --no-deps --force-recreate web")
+        ]
+        assert len(web_recreate_indices) == 1
+        web_recreate_index = web_recreate_indices[0]
+        assert args_list[web_recreate_index] == (
+            f"compose -p sextans-test -f {install}/docker-compose.yml "
+            "up -d --no-build --pull never --no-deps --force-recreate web"
+        )
+        load_indices = [i for i, args in enumerate(args_list) if args.startswith("load -i ")]
+        assert load_indices and load_indices[0] < down_index
+        assert (
+            down_index
+            < infra_up_index
+            < ps_indices[0]
+            < minio_init_index
+            < restart_indices[0]
+        )
+        assert restart_indices[-1] < web_recreate_index < ps_indices[-1]
+        restart_args = [args_list[i] for i in restart_indices]
+        control_plane_restart_index = restart_indices[
+            restart_args.index(
+                "compose -p sextans-test -f "
+                f"{install}/docker-compose.yml up -d --no-build --pull never --no-deps "
+                "control-plane"
+            )
+        ]
+        assert control_plane_restart_index < web_recreate_index
+        assert restart_args.index(
+            "compose -p sextans-test -f "
+            f"{install}/docker-compose.yml up -d --no-build --pull never --no-deps web"
+        ) < restart_args.index(
+            "compose -p sextans-test -f "
+            f"{install}/docker-compose.yml up -d --no-build --pull never --no-deps control-plane"
+        )
+        for index in [
+            infra_up_index,
+            minio_init_index,
+            *restart_indices,
+            web_recreate_index,
+        ]:
+            assert calls[index]["compose_hash"] == old_compose_digest
+
+        installed = (install / "docker-compose.yml").read_text(encoding="utf-8")
+        assert installed == (package / "docker-compose.yml").read_text(encoding="utf-8")
+        assert "  default:" in installed
+        previous = (
+            install / ".sextans-previous-deploy/docker-compose.yml"
+        ).read_text(encoding="utf-8")
+        assert previous == modern_compose
+        assert "ipv4_address: ${WEB_EDGE_IP:-172.28.0.2}" in previous
+        assert (install / "VERSION").read_text(encoding="utf-8").strip() == "0.2.0"
+
+    def test_rollback_dry_run_plans_topology_rebuild_between_sync_and_restarts(
+        self, tmp_path: Path
+    ) -> None:
+        fixture = DeploymentFixture(tmp_path)
+        fixture.make_docker_stub()
+        install = fixture.make_install_dir(version="0.3.0", old_compose=False)
+        fixture.write_production_env(install, version="0.3.0")
+        package = fixture.build_package(
+            version="0.2.0", old_release=True, legacy_topology=True
+        )
+
+        result = fixture.run_script(
+            install / "deploy/upgrade/rollback.sh",
+            "--dry-run",
+            "--package",
+            str(package),
+            "--timeout",
+            "1",
+        )
+        assert result.returncode == 0, result.stderr
+        output = result.stdout
+        assert "compose network topology changed:" in output
+        sync_index = output.index("sync verified deployment definitions")
+        down_index = output.index("down --remove-orphans")
+        infra_up_index = output.index(
+            "up -d --no-build --pull never --no-deps "
+            "postgres redis minio-permissions minio web"
+        )
+        infra_up_line = next(
+            line
+            for line in output.splitlines()
+            if "postgres redis minio-permissions minio web" in line
+        )
+        assert "minio-init" not in infra_up_line
+        infra_health_index = output.index("--services postgres,redis,minio")
+        minio_init_index = output.index(
+            "up -d --no-build --pull never --no-deps minio-init"
+        )
+        restart_index = output.index(
+            "up -d --no-build --pull never --no-deps operations-exporter"
+        )
+        web_recreate_index = output.index("--no-deps --force-recreate web")
+        assert (
+            sync_index
+            < down_index
+            < infra_up_index
+            < infra_health_index
+            < minio_init_index
+            < restart_index
+            < web_recreate_index
+        )
+        assert output.rindex("--no-deps compound-library") < web_recreate_index
+        down_line = next(
+            line
+            for line in output.splitlines()
+            if line.startswith("[dry-run] ") and "down --remove-orphans" in line
+        )
+        assert down_line.startswith("[dry-run] ")
+        assert f"{install}/.sextans-previous-deploy/docker-compose.yml" in down_line
+        assert fixture.docker_calls() == []
+
+    def test_rollback_topology_compare_failure_leaves_install_untouched(
+        self, tmp_path: Path
+    ) -> None:
+        fixture = DeploymentFixture(tmp_path)
+        fixture.make_docker_stub()
+        install = fixture.make_install_dir(version="0.3.0", old_compose=False)
+        env_before = fixture.write_production_env(install, version="0.3.0")
+        compose_before = (install / "docker-compose.yml").read_text(encoding="utf-8")
+        package = fixture.build_package(
+            version="0.2.0", old_release=True, legacy_topology=True
+        )
+        (package / "docker-compose.yml").write_text(
+            "networks: [broken\n", encoding="utf-8"
+        )
+        manifest = PackageManifest.generate(version="0.2.0", images=[], directory=package)
+        manifest.write(package / "manifest.json")
+        manifest.write_checksums(package / "SHA256SUMS")
+
+        result = fixture.run_script(
+            install / "deploy/upgrade/rollback.sh",
+            "--package",
+            str(package),
+            "--timeout",
+            "1",
+        )
+        assert result.returncode != 0
+        assert "network topology comparison failed" in result.stderr
+        assert "nothing was changed" in result.stderr
+        assert (install / "docker-compose.yml").read_text(encoding="utf-8") == compose_before
+        assert (install / ".env").read_text(encoding="utf-8") == env_before
+        assert (install / "VERSION").read_text(encoding="utf-8").strip() == "0.3.0"
+        assert not (install / ".sextans-previous-deploy").exists()
+        assert fixture.docker_calls() == []
