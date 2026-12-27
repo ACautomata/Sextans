@@ -597,7 +597,7 @@ class TestConfirmationE2e:
                 gate = await sync_to_async(
                     ReviewConfirmation.objects.using("session").get, thread_sensitive=True
                 )(id=gate.id)
-                if gate.status == "resolved":
+                if gate.status == "resolved" and len(compound_repository.search_calls) == 1:
                     break
                 await asyncio.sleep(0.05)
             assert gate.status == "resolved"

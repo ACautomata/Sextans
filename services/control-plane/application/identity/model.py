@@ -24,7 +24,9 @@ class InvalidIdentityInput(IdentityError):
 
 
 class AccountLocked(IdentityError):
-    pass
+    def __init__(self, message: str, *, locked_until: datetime | None = None) -> None:
+        super().__init__(message)
+        self.locked_until = locked_until
 
 
 @dataclass(frozen=True)

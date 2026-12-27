@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
-from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
@@ -15,12 +14,11 @@ from application.events.model import (
     ReceivedEvent,
 )
 from application.events.use_case import RuntimeRequestDispatch
-from application.session.model import InterruptNotPending, ResumeRecord
 from application.session.model import Session as DomainSession
-from application.session.repository import SessionRepository
 from django.conf import settings
 from django.db import transaction
-from django.db.models import Exists, Max
+from django.db.models import Exists, Max, Q
+from django.db.models.fields.json import KT
 from django.db.models.functions import Greatest
 from sextans.common import Uuid7
 from sextans.contracts import (
@@ -37,7 +35,6 @@ from sextans.contracts import (
 from adapter.db.identity.models import User
 from adapter.db.session.models import (
     InboxReceipt,
-    ReviewConfirmation,
     Session,
     TaskEvent,
     TaskEventOutbox,
@@ -189,75 +186,28 @@ class DjangoEventRepository:
             return None
         if task.active_run_id is not None:
             return task.active_run_id
-        return (
+        released = (
             TaskEvent.objects.using("session")
             .filter(task_id=task.id, event_type="main.interrupt_released")
             .order_by("-sequence")
             .values_list("causal_id", flat=True)
             .first()
         )
-
-    def accept_interrupt(
-        self,
-        sessions: SessionRepository,
-        *,
-        event: EventInput,
-        tenant_id: UUID,
-        user_id: UUID,
-        interrupt_id: str,
-        idempotency_key: str,
-        now: datetime,
-        observed_at: datetime,
-    ) -> ResumeRecord:
-        """Commit the decision, receipt and Outbox before runtime delivery."""
-        with transaction.atomic(using="session"):
-            task = (
-                Session.objects.using("session").select_for_update().get(id=event.research_task_id)
+        if released is not None:
+            return released
+        # Pre-upgrade tasks have no release notification. Teammate resumes use
+        # the same Outbox event type and must not replace the main actor.
+        return (
+            TaskEventOutbox.objects.using("session")
+            .filter(task_id=task.id, event_type="main.run.requested")
+            .filter(
+                Q(payload__request__resume=None)
+                | Q(payload__request__resume__actor_kind=ActorKind.MAIN_ASSISTANT)
             )
-            existing = sessions.find_resume(tenant_id, task.id, idempotency_key)
-            if existing is not None and existing.interrupt_id == interrupt_id:
-                return existing
-            owner = self.interrupted_owner(task)
-            if event.causal_id is None and task.active_run_id is None:
-                if task.updated_at != observed_at:
-                    raise InterruptNotPending(interrupt_id)
-                event = replace(event, causal_id=owner)
-            pending = ReviewConfirmation.objects.using("session").filter(
-                session_id=task.id,
-                tenant_id=tenant_id,
-                status="pending",
-                actor_kind=ActorKind.MAIN_ASSISTANT,
-            )
-            if owner is not None:
-                pending = pending.filter(run_id=owner)
-            if (
-                existing is not None
-                or task.run_state != "interrupted"
-                or owner != event.causal_id
-                or event.payload.get("run_id", owner) != owner
-                # The compatibility path must never bypass an authoritative gate.
-                or pending.exists()
-            ):
-                raise InterruptNotPending(interrupt_id)
-            run_id = str(Uuid7.new())
-            self.receive(event)
-            sessions.record_resume(
-                tenant_id=tenant_id,
-                session_id=task.id,
-                interrupt_id=interrupt_id,
-                idempotency_key=idempotency_key,
-                run_id=run_id,
-                now=now,
-            )
-            request = self.dispatch(task.id, run_id).request
-            if (
-                request is None
-                or request.resume is None
-                or request.resume.interrupt_id != interrupt_id
-                or request.resume.idempotency_key != idempotency_key
-            ):
-                raise InterruptNotPending(interrupt_id)
-            return ResumeRecord(interrupt_id=interrupt_id, run_id=run_id)
+            .order_by("-created_at", "-id")
+            .values_list(KT("payload__run_id"), flat=True)
+            .first()
+        )
 
     def list_pending_task_events(self, limit: int = 50) -> list[ReceivedEvent]:
         rows = (
@@ -807,8 +757,10 @@ class DjangoEventRepository:
                 run_claimed_at=None,
                 updated_at=datetime.now(UTC),
             )
+            # The gate can be projected after its run has released the lease.
+            # Preserve its owner atomically without scheduling another turn.
             if released and Session.objects.using("session").filter(
-                id=task_id, run_state="interrupted"
+                id=task_id, kind="research_task", run_state="interrupted"
             ).exists():
                 self.receive_notification(
                     EventInput(

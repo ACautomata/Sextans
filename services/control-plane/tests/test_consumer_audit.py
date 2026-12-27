@@ -24,6 +24,7 @@ from django.core.management import call_command
 from django.db import connections
 from django.test import Client
 from sextans.contracts import SSEEvent, SSEEventType
+from testsupport.confirmation_fixtures import confirmations
 
 
 class SpyConsumer:
@@ -205,6 +206,17 @@ class TestConsumerAudit:
     def test_replay_after_confirmation_commit_recovers_audit_and_rejects_rebinding(self) -> None:
         tenant = self.create_tenant()
         session = self.create_session(self.create_user("member", tenant))
+        sessions = DjangoSessionRepository()
+        now = datetime.now(UTC)
+        sessions.claim_run(tenant.id, session.id, now, run_id="original")
+        sessions.set_run_state(
+            tenant.id,
+            session.id,
+            "interrupted",
+            now,
+            expected_active_run_id="original",
+            expected_states=("running",),
+        )
         data = {"run_id": "original", "interrupt_id": "gate-1", "reviews": []}
         event = self.make_event(session, SSEEventType.INTERRUPT_REQUESTED, data, "requested")
         gates = DjangoConfirmationRepository()
@@ -437,11 +449,12 @@ class TestConsumerAudit:
             expected_active_run_id="run-1",
             expected_states=("running",),
         )
+        confirmations.main(session.id)
         client = Client()
         self.login_client(client, member)
 
         with patch("adapter.web.views.HttpAgentRuntimeGateway") as gateway:
-            gateway.return_value.resume.return_value = "run-2"
+            gateway.return_value.start_run.side_effect = lambda request: request.run_id
             response = client.post(
                 f"/api/sessions/{session.id}/interrupts/gate-1/resume",
                 data=json.dumps({"action": "edit", "args": {"top_k": 3}}),

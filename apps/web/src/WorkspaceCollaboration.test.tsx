@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import { ApiError } from "@sextans/api-client";
 import type {
   ApiClient,
   Message,
@@ -142,24 +143,42 @@ describe("Workspace confirmation recovery", () => {
     );
   });
 
-  it("does not leave the composer locked when no durable confirmation is pending", async () => {
+  it("lets the owner reload missing confirmations without unlocking an interrupted task", async () => {
     const api = fakeApi({
       getSession: vi.fn().mockResolvedValue(interrupted),
-      listPendingConfirmations: vi.fn().mockResolvedValue([]),
+      listPendingConfirmations: vi.fn().mockResolvedValueOnce([]).mockResolvedValue([{
+        ...confirmation, actor_kind: "main_assistant", actor_id: "main",
+      }]),
     });
     render(<Workspace api={api} user={member} onLogout={vi.fn()} />);
-    const input = await screen.findByPlaceholderText("描述你的研发目标…");
-    expect(input).toBeEnabled();
+    const retry = await screen.findByRole("button", { name: "重新同步确认事项" });
+    expect(screen.getByLabelText("研发目标")).toBeDisabled();
+    fireEvent.click(retry);
+    expect(await screen.findByRole("button", { name: "确认执行" })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "重新同步确认事项" })).not.toBeInTheDocument();
+    expect(screen.getByLabelText("研发目标")).toBeDisabled();
   });
 });
 
 describe("Workspace cancellation and disconnect recovery", () => {
+  it("keeps the active run when a stop request has not been acknowledged yet", async () => {
+    const running: Session = { ...task, run_state: "running", active_run_id: "starting" };
+    const getSession = vi.fn().mockResolvedValue(running);
+    const api = fakeApi({ getSession, stopRun: vi.fn().mockResolvedValue({ cancelled: false }) });
+    render(<Workspace api={api} user={member} onLogout={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "停止" }));
+    expect(await screen.findByRole("button", { name: "停止" })).toBeEnabled();
+    expect(screen.queryByText("已取消等待")).not.toBeInTheDocument();
+  });
+
   it("cancels a waiting run when the runtime has no in-flight task and unlocks input", async () => {
     const waiting: Session = {
       ...task, run_state: "waiting", waiting_for: [{ operation_id: "op-wait" }],
     };
     const stopRun = vi.fn().mockResolvedValue({ cancelled: false });
-    const api = fakeApi({ getSession: vi.fn().mockResolvedValue(waiting), stopRun });
+    const getSession = vi.fn().mockResolvedValueOnce(waiting)
+      .mockResolvedValue({ ...task, run_state: "cancelled" });
+    const api = fakeApi({ getSession, stopRun });
     render(<Workspace api={api} user={member} onLogout={vi.fn()} />);
     expect(await screen.findByText("等待异步操作完成，可继续输入。")).toBeVisible();
     expect(screen.getByText(/等待操作：#op-wait/)).toBeInTheDocument();
@@ -168,7 +187,7 @@ describe("Workspace cancellation and disconnect recovery", () => {
     await waitFor(() =>
       expect(screen.getByPlaceholderText("描述你的研发目标…")).toBeEnabled(),
     );
-    expect(screen.getByText("已取消等待")).toBeInTheDocument();
+    expect(await screen.findByText("已取消等待")).toBeInTheDocument();
     expect(screen.queryByText("等待异步操作完成，可继续输入。")).not.toBeInTheDocument();
   });
 
@@ -255,11 +274,22 @@ describe("Workspace collaborative stream", () => {
     expect(screen.getByPlaceholderText("助手正在处理…")).toBeInTheDocument();
   });
 
+  it("shows the retry time for a throttled cancellation only in the team panel", async () => {
+    const api = fakeApi({
+      cancelTeammate: vi.fn().mockRejectedValue(new ApiError(429, "RATE_LIMITED", "too many requests", 8)),
+    });
+    render(<Workspace api={api} user={member} onLogout={vi.fn()} />);
+    const team = await screen.findByRole("region", { name: "协作者团队" });
+    fireEvent.click(await within(team).findByRole("button", { name: "取消协作者" }));
+    expect(await within(team).findByRole("alert")).toHaveTextContent("请 8 秒后重试");
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+  });
+
   it("forwards team task versions and keeps cancellation failures visible", async () => {
     const requestTeamAdjustment = vi.fn().mockResolvedValue(undefined);
     const cancelTeammate = vi
       .fn()
-      .mockRejectedValue(new (await import("@sextans/api-client")).ApiError(409, "CONFLICT", "finished"));
+      .mockRejectedValue(new ApiError(409, "CONFLICT", "finished"));
     const api = fakeApi({ requestTeamAdjustment, cancelTeammate });
     render(<Workspace api={api} user={member} onLogout={vi.fn()} />);
     const team = await screen.findByRole("region", { name: "协作者团队" });
@@ -292,9 +322,8 @@ describe("Workspace collaborative stream", () => {
       correlation_id: null, causation_id: null, references: [], created_at: task.created_at,
     }];
     const api = fakeApi({
-      getRawArchiveStatus: vi.fn().mockResolvedValue(status),
+      getRawArchive: vi.fn().mockResolvedValue({ status, records }),
       listRawArchiveAnomalies: vi.fn().mockResolvedValue(anomalies),
-      listRawArchiveRecords: vi.fn().mockResolvedValue(records),
     });
     render(<Workspace api={api} user={member} onLogout={vi.fn()} />);
     const context = await screen.findByRole("complementary", { name: "上下文面板" });

@@ -7,6 +7,7 @@ from application.audit.model import AuditEntry
 from application.identity.model import InvalidIdentityInput, Tenant, User
 from application.session.model import (
     TERMINAL_TOOL_CALL_STATUSES,
+    InterruptNotPending,
     Message,
     ResumeRecord,
     Session,
@@ -17,6 +18,7 @@ from django.contrib.auth.hashers import check_password, make_password
 from django.db import IntegrityError, connections, transaction
 from django.db.models import Max, Q
 from django.db.models.functions import Greatest, Lower
+from sextans.contracts import InterruptResponse
 
 from adapter.db.identity.models import Tenant as TenantRow
 from adapter.db.identity.models import User as UserRow
@@ -26,6 +28,7 @@ from adapter.db.session.models import HandoffDocument as HandoffDocumentRow
 from adapter.db.session.models import InterruptResume as InterruptResumeRow
 from adapter.db.session.models import Message as MessageRow
 from adapter.db.session.models import Session as SessionRow
+from adapter.db.session.models import TaskEvent
 from adapter.db.session.models import ToolCall as ToolCallRow
 
 
@@ -506,7 +509,25 @@ class DjangoSessionRepository:
         )
         if row is None:
             return None
-        return ResumeRecord(interrupt_id=row.interrupt_id, run_id=row.run_id)
+        fingerprint = row.fingerprint
+        if fingerprint is None:
+            # Older event-backed receipts still have an immutable decision. Without
+            # proof of the original content a key cannot safely authorize a replay.
+            response = (
+                TaskEvent.objects.using("session")
+                .filter(
+                    task_id=session_id,
+                    tenant_id=tenant_id,
+                    event_id=f"interrupt:{idempotency_key}",
+                    correlation_id=row.interrupt_id,
+                    event_type__in=("interrupt.confirmed", "interrupt.rejected"),
+                )
+                .values_list("payload__response", flat=True)
+                .first()
+            )
+            if response is not None:
+                fingerprint = InterruptResponse.model_validate(response).fingerprint()
+        return ResumeRecord(row.interrupt_id, row.run_id, fingerprint)
 
     def record_resume(
         self,
@@ -515,6 +536,7 @@ class DjangoSessionRepository:
         session_id: UUID,
         interrupt_id: str,
         idempotency_key: str,
+        fingerprint: str,
         run_id: str,
         now: datetime,
     ) -> None:
@@ -525,11 +547,12 @@ class DjangoSessionRepository:
                     session_id=session_id,
                     interrupt_id=interrupt_id,
                     idempotency_key=idempotency_key,
+                    fingerprint=fingerprint,
                     run_id=run_id,
                     created_at=now,
                 )
-        except IntegrityError:
-            return
+        except IntegrityError as exc:
+            raise InterruptNotPending("idempotency key was already used") from exc
 
     def append_message(
         self,

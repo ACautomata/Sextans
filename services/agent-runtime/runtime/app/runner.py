@@ -3,9 +3,10 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from dataclasses import dataclass, replace
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid5
 
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.types import Command
@@ -15,6 +16,7 @@ from sextans.contracts import (
     ErrorCode,
     HandoffConfirmedEvent,
     InterruptRequestedData,
+    InterruptResponse,
     MessageCompletedData,
     MessageStatus,
     OperationCompletedData,
@@ -38,6 +40,7 @@ from runtime.app.gate.idempotency import (
     IdempotencyStore,
     InMemoryIdempotencyStore,
     ResumeReceipt,
+    ResumeReservation,
 )
 from runtime.app.gate.model import InterruptNotPending
 from runtime.app.graph import AgentState
@@ -62,6 +65,8 @@ class StreamedReply:
 
 class RunOrchestrator:
     """Runs one turn of the ReAct graph and emits runtime events to Redis Streams."""
+
+    _RESERVATION_TTL_SECONDS = 60
 
     def __init__(
         self,
@@ -891,24 +896,75 @@ class RunOrchestrator:
         if not completed:
             raise HandoffInitializationError("downstream first turn failed")
 
+    async def _replay_resume(
+        self, request: RuntimeResumeRequest, receipt: ResumeReceipt
+    ) -> ResumeReservation:
+        if receipt.interrupt_id != request.interrupt_id or receipt.actor_id != request.actor_id:
+            raise InterruptNotPending(request.interrupt_id)
+        if receipt.fingerprint is None:
+            # A pre-upgrade receipt alone proves neither the submitted response
+            # nor launch. Require the verified decision and its later resolution.
+            decision = None
+            for record in await self._archive.list_records(request.session_id):
+                if (
+                    record.actor.tenant_id != str(request.tenant_id)
+                    or record.actor.session_id != str(request.session_id)
+                    or record.actor.id != request.actor_id
+                    or record.actor.kind != request.actor_kind
+                    or record.integrity != "complete"
+                    or not isinstance(record.payload, dict)
+                    or record.payload.get("interrupt_id") != request.interrupt_id
+                ):
+                    continue
+                if (
+                    record.kind in {"interrupt.confirmed", "interrupt.rejected"}
+                    and record.payload.get("resume_run_id") == receipt.run_id
+                    and record.payload.get("idempotency_key") == request.idempotency_key
+                ):
+                    try:
+                        decision = InterruptResponse.model_validate(record.payload.get("response"))
+                    except ValueError as exc:
+                        raise InterruptNotPending(request.interrupt_id) from exc
+                if (
+                    decision is not None
+                    and record.kind == "interrupt.resolved"
+                    and record.payload.get("action") == decision.action.value
+                ):
+                    receipt = replace(receipt, fingerprint=decision.fingerprint())
+                    break
+        return receipt.replay(request.interrupt_id, request.response.fingerprint())
+
     async def begin_resume(
         self, request: RuntimeResumeRequest, run_id: str, *, actor_is_cancelled: bool = False
-    ) -> str:
-        """Reserve a resume for an interrupt; returns the run id that owns it."""
+    ) -> ResumeReservation:
+        """Distinguish the winning delivery from a retry with the same preallocated run."""
         session_id = request.session_id
         if actor_is_cancelled:
             raise InterruptNotPending(request.interrupt_id)
         session_key = str(session_id)
+        fingerprint = request.response.fingerprint()
         existing = await self._idempotency.get(
             session_key, request.idempotency_key, request.actor_id
         )
+        if (
+            existing is not None
+            and existing.attempt_id
+            and existing.reserved_at is not None
+            and time.time() - existing.reserved_at >= self._RESERVATION_TTL_SECONDS
+            and existing.interrupt_id == request.interrupt_id
+            and existing.fingerprint == fingerprint
+            and existing.run_id == run_id
+        ):
+            # Only a pending attempt is reclaimable. A concurrent launch wins
+            # atomically against discard, and an expired owner cannot launch later.
+            await self.discard_resume(request, existing.attempt_id)
+            existing = None
+        if existing is None:
+            existing = await self._idempotency.get_by_interrupt(
+                session_key, request.interrupt_id, request.actor_id
+            )
         if existing is not None:
-            return existing.run_id
-        existing = await self._idempotency.get_by_interrupt(
-            session_key, request.interrupt_id, request.actor_id
-        )
-        if existing is not None:
-            return existing.run_id
+            return await self._replay_resume(request, existing)
         config = self._resume_config(request)
         snapshot = await self._graph.aget_state(config)
         if not snapshot.interrupts:
@@ -916,24 +972,42 @@ class RunOrchestrator:
         value = snapshot.interrupts[0].value or {}
         if value.get("interrupt_id") != request.interrupt_id:
             raise InterruptNotPending(request.interrupt_id)
+        attempt_id = str(Uuid7.new())
         receipt = await self._idempotency.put_if_absent(
             session_key,
             request.idempotency_key,
             ResumeReceipt(
-                run_id=run_id, interrupt_id=request.interrupt_id, actor_id=request.actor_id
+                run_id=run_id,
+                interrupt_id=request.interrupt_id,
+                actor_id=request.actor_id,
+                fingerprint=fingerprint,
+                attempt_id=attempt_id,
+                reserved_at=time.time(),
             ),
         )
-        if receipt.run_id == run_id and request.confirmation is not None:
+        if receipt.attempt_id != attempt_id:
+            return await self._replay_resume(request, receipt)
+        try:
+            await self._archive_resume(request, run_id, snapshot.values)
+        except (Exception, asyncio.CancelledError):
+            await self.discard_resume(request, attempt_id)
+            raise
+        return ResumeReservation(receipt.run_id, acquired=True, attempt_id=attempt_id)
+
+    async def _archive_resume(
+        self, request: RuntimeResumeRequest, run_id: str, values: dict[str, Any]
+    ) -> None:
+        if request.confirmation is not None:
             confirmation = request.confirmation
             event_type = (
                 "interrupt.rejected"
                 if request.response.action.value == "reject"
                 else "interrupt.confirmed"
             )
-            archive_state = dict(snapshot.values)
+            archive_state = dict(values)
             archive_state.update(
                 {
-                    "session_id": str(session_id),
+                    "session_id": str(request.session_id),
                     "tenant_id": str(request.tenant_id),
                     "user_id": str(confirmation.decided_by),
                     "run_id": run_id,
@@ -960,12 +1034,19 @@ class RunOrchestrator:
                     "tool_call_ids": confirmation.tool_call_ids,
                 },
                 correlation_id=request.interrupt_id,
+                record_id=uuid5(
+                    request.session_id, f"confirmation:{confirmation.confirmation_id}:{run_id}"
+                ),
             )
-        return receipt.run_id
 
-    async def discard_resume(self, request: RuntimeResumeRequest) -> None:
+    async def launch_resume(self, request: RuntimeResumeRequest, attempt_id: str) -> None:
+        await self._idempotency.launch(
+            str(request.session_id), request.idempotency_key, request.actor_id, attempt_id
+        )
+
+    async def discard_resume(self, request: RuntimeResumeRequest, attempt_id: str) -> None:
         await self._idempotency.discard(
-            str(request.session_id), request.idempotency_key, request.actor_id
+            str(request.session_id), request.idempotency_key, request.actor_id, attempt_id
         )
 
     async def execute_resume(self, request: RuntimeResumeRequest, run_id: str) -> None:
@@ -982,16 +1063,14 @@ class RunOrchestrator:
             run_id,
         )
         if not completed:
-            await self._idempotency.discard(
-                str(session_id), request.idempotency_key, request.actor_id
-            )
             await self.finish_ignored(
                 session_id, request.tenant_id, run_id, self._request_actor(request)
             )
 
     async def resume(self, request: RuntimeResumeRequest, run_id: str) -> str:
         accepted = await self.begin_resume(request, run_id)
-        if accepted != run_id:
-            return accepted
+        if not accepted.acquired:
+            return accepted.run_id
+        await self.launch_resume(request, accepted.attempt_id)
         await self.execute_resume(request, run_id)
         return run_id

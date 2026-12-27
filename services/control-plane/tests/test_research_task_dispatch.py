@@ -10,6 +10,7 @@ from uuid import uuid4
 
 import pytest
 from adapter.db.collaboration_repository import DjangoTeammateRepository
+from adapter.db.confirmation_repository import DjangoConfirmationRepository
 from adapter.db.event_repository import DjangoEventRepository
 from adapter.db.identity.models import Tenant as TenantRow
 from adapter.db.identity.models import User as UserRow
@@ -34,6 +35,7 @@ from sextans.contracts import (
     SSEEvent,
     SSEEventType,
 )
+from testsupport.confirmation_fixtures import confirmations
 
 
 class RecordingRuntime:
@@ -643,8 +645,12 @@ class TestResearchTaskDispatch:
         Session.objects.using("session").filter(id=task_id).update(
             run_state="interrupted", active_run_id="gated-run"
         )
+        confirmations.main(task_id)
         if released:
             events.release_run(task_id, "gated-run")
+        resume = ResumeInterrupt(
+            sessions, runtime, events=events, confirmations=DjangoConfirmationRepository()
+        )
         ReceiveEvent(events).execute(
             EventInput(
                 research_task_id=task_id,
@@ -659,7 +665,7 @@ class TestResearchTaskDispatch:
         DispatchTaskEvents(events, runtime).execute(task_id)
         assert runtime.requests == []
 
-        run_id = ResumeInterrupt(sessions, runtime, events=events).execute(
+        run_id = resume.execute(
             user,
             task_id,
             "gate-1",
@@ -675,7 +681,7 @@ class TestResearchTaskDispatch:
         late = InboxReceipt.objects.using("session").get(event_id="gated-completion")
         assert late.status == "received"
         with pytest.raises(InterruptNotPending):
-            ResumeInterrupt(sessions, runtime, events=events).execute(
+            resume.execute(
                 user,
                 task_id,
                 "gate-1",
@@ -694,10 +700,14 @@ class TestResearchTaskDispatch:
         Session.objects.using("session").filter(id=task_id).update(
             run_state="interrupted", active_run_id="gated-run"
         )
+        confirmations.main(task_id)
+        resume = ResumeInterrupt(
+            sessions, runtime, events=events, confirmations=DjangoConfirmationRepository()
+        )
         original_start = runtime.start_run
         runtime.start_run = lambda request: (_ for _ in ()).throw(RuntimeError("transport down"))
         with pytest.raises(RuntimeError, match="transport down"):
-            ResumeInterrupt(sessions, runtime, events=events).execute(
+            resume.execute(
                 user, task_id, "gate-1", "confirm", None, "human-retry", "request-human"
             )
         task = Session.objects.using("session").get(id=task_id)
@@ -705,12 +715,14 @@ class TestResearchTaskDispatch:
         assert failed_run is not None
         assert events.outbox_for_run(failed_run).published_at is None
         assert (
-            InboxReceipt.objects.using("session").get(event_id="interrupt:human-retry").status
+            InboxReceipt.objects.using("session")
+            .get(event_id=f"interrupt:{task_id}:human-retry")
+            .status
             == "processed"
         )
 
         runtime.start_run = original_start
-        replay = ResumeInterrupt(sessions, runtime, events=events).execute(
+        replay = resume.execute(
             user,
             task_id,
             "gate-1",
@@ -736,7 +748,7 @@ class TestResearchTaskDispatch:
             )
         )
         assert (
-            ResumeInterrupt(sessions, runtime, events=events).execute(
+            resume.execute(
                 user, task_id, "gate-1", "confirm", None, "human-retry", "retry-after-idle"
             )
             == replay

@@ -220,6 +220,7 @@ export interface components {
     "CancelledEnvelope": {
       cancelled: boolean;
     };
+    "CodeEnum": "INVALID_INPUT" | "NOT_FOUND" | "DATA_MISSING" | "TIMEOUT" | "UPSTREAM_UNAVAILABLE" | "RATE_LIMITED" | "ACCOUNT_LOCKED" | "RUNTIME_CAPACITY_EXCEEDED" | "UNAUTHENTICATED" | "FORBIDDEN" | "CONFLICT" | "INTERNAL";
     "ContentBlock": {
       text: string;
       type: string;
@@ -229,7 +230,7 @@ export interface components {
       title?: string | null;
     };
     "ErrorResponse": {
-      code: string;
+      code: components["schemas"]["CodeEnum"];
       message: string;
       request_id?: string | null;
     };
@@ -656,7 +657,12 @@ export interface operations {
   };
   "api_auth_oidc_callback_retrieve": {
     responses: {
-      200: {};
+      302: {};
+      429: {
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
     };
   };
   "api_auth_oidc_login_retrieve": {
@@ -952,6 +958,11 @@ export interface operations {
           "application/json": components["schemas"]["RunIdEnvelope"];
         };
       };
+      429: {
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
     };
   };
   "api_sessions_lineage_retrieve": {
@@ -994,6 +1005,11 @@ export interface operations {
       202: {
         content: {
           "application/json": components["schemas"]["MessageEnvelope"];
+        };
+      };
+      429: {
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
         };
       };
     };
@@ -1154,6 +1170,11 @@ export interface operations {
       202: {
         content: {
           "application/json": components["schemas"]["CancelledEnvelope"];
+        };
+      };
+      429: {
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
         };
       };
     };

@@ -53,12 +53,10 @@ class DispatchTaskEvents:
         self.deliver_request(request)
         self._events.mark_run_published(run_id)
 
-    def deliver(self, run_id: str, decision: DispatchResult) -> DispatchResult:
-        """Deliver a request whose state and Outbox row were claimed atomically."""
-        if not decision.started:
-            return decision
+    def deliver_accepted(self, run_id: str) -> str:
+        """Only retry this receipt's Outbox, never claim newer mailbox work."""
         self._deliver_once(run_id)
-        return decision
+        return run_id
 
     def execute(self, task_id: UUID, run_id: str | None = None) -> DispatchResult:
         if run_id is not None:

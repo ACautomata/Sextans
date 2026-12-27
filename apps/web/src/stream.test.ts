@@ -59,6 +59,23 @@ describe("applyStreamEvent", () => {
     expect(state.error).toBe("操作过于频繁，请稍后再试");
   });
 
+  it("localizes standalone completion failures and scopes duplicates to the actor and run", () => {
+    const error = { code: "RUNTIME_CAPACITY_EXCEEDED", message: "too many concurrent runs" };
+    const teammate = { actor_kind: "teammate", actor_id: "teammate:one", run_id: "r1" };
+    let state = applyStreamEvent(emptyStreamState, event("error", { ...teammate, ...error }));
+    state = applyStreamEvent(state, event("session.status", { ...teammate, status: "idle" }, "1-1"));
+    state = applyStreamEvent(state, event("run.completed", { ...teammate, status: "error", error }, "1-2"));
+    state = applyStreamEvent(state, event("run.completed", {
+      actor_kind: "main_assistant", actor_id: "main", run_id: "r1", status: "error", error,
+    }, "1-3"));
+    state = applyStreamEvent(state, event("run.completed", {
+      ...teammate, run_id: "r2", status: "error", error,
+    }, "1-4"));
+    const failures = state.collaboration.activities.filter((item) => item.kind === "failure");
+    expect(failures.map((item) => item.actorId)).toEqual(["teammate:one", "main", "teammate:one"]);
+    expect(failures.every((item) => item.detail === "系统繁忙，运行容量已满，请稍后查看任务状态")).toBe(true);
+  });
+
   it("records review decisions and tool call progress", () => {
     let state = applyStreamEvent(
       emptyStreamState,
@@ -309,6 +326,31 @@ describe("memory-index replay", () => {
 });
 
 describe("parallel collaborator gates", () => {
+  it("does not claim or release the main run for a teammate decision", () => {
+    const waiting = { ...emptyStreamState, runState: "waiting" as const, waitingOperationIds: ["op1"] };
+    let state = applyStreamEvent(waiting, event("interrupt.requested", {
+      run_id: "mate-run", interrupt_id: "gate-a", actor_kind: "teammate", actor_id: "teammate:a",
+    }, "1-1"));
+    expect(state.runState).toBe("waiting");
+    state = applyStreamEvent(state, event("interrupt.resolved", {
+      interrupt_id: "gate-a", action: "reject",
+    }, "1-2"));
+    expect(state.runState).toBe("waiting");
+    expect(state.pendingInterrupts).toHaveLength(0);
+    expect(state.waitingOperationIds).toEqual(["op1"]);
+  });
+
+  it("cannot unlock a pending main confirmation via unrelated completion or status", () => {
+    let state = applyStreamEvent(emptyStreamState, event("interrupt.requested", {
+      run_id: "main-run", interrupt_id: "gate-main", actor_kind: "main_assistant",
+    }, "1-1"));
+    state = applyStreamEvent(state, event("session.status", { run_id: "older-run", status: "idle" }, "1-2"));
+    expect(state.runState).toBe("interrupted");
+    state = applyStreamEvent(state, event("error", { run_id: "older-run" }, "1-3"));
+    expect(state.runState).toBe("interrupted");
+    expect(state.pendingInterrupt?.interruptId).toBe("gate-main");
+  });
+
   it("keeps a teammate confirmation while another actor completes", () => {
     const pending = {
       tenant_id: "t1", run_id: "run-a", interrupt_id: "gate-a",
@@ -321,7 +363,7 @@ describe("parallel collaborator gates", () => {
     }, "1-2"));
     expect(state.pendingInterrupt?.actorId).toBe("teammate:a");
     expect(state.pendingInterrupts).toHaveLength(1);
-    expect(state.runState).toBe("interrupted");
+    expect(state.runState).toBe("idle");
     state = applyStreamEvent(state, event("interrupt.requested", {
       ...pending, run_id: "run-main", interrupt_id: "gate-main",
       actor_kind: "main_assistant", actor_id: "main",
@@ -332,6 +374,7 @@ describe("parallel collaborator gates", () => {
     }, "1-4"));
     expect(state.pendingInterrupt?.interruptId).toBe("gate-main");
     expect(state.pendingInterrupts).toHaveLength(1);
+    expect(state.runState).toBe("interrupted");
   });
 });
 

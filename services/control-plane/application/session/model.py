@@ -68,6 +68,10 @@ class SessionBusy(SessionError):
 class RuntimeRateLimited(SessionError):
     """Raised when the agent runtime rejects a request due to capacity limits."""
 
+    def __init__(self, message: str, *, retry_after: str | None = None) -> None:
+        super().__init__(message)
+        self.retry_after = retry_after
+
 
 @dataclass(frozen=True)
 class ResumeRecord:
@@ -75,6 +79,12 @@ class ResumeRecord:
 
     interrupt_id: str
     run_id: str
+    fingerprint: str | None
+
+    def replay(self, interrupt_id: str, fingerprint: str) -> str:
+        if self.interrupt_id != interrupt_id or self.fingerprint != fingerprint:
+            raise InterruptNotPending("idempotency key belongs to another confirmation request")
+        return self.run_id
 
 
 @dataclass(frozen=True)

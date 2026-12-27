@@ -150,6 +150,20 @@ describe("domain labels", () => {
       "停止失败",
     );
   });
+
+  it.each([
+    ["RATE_LIMITED", "account temporarily locked", "登录失败次数过多，账号已暂时锁定，请稍后再试"],
+    ["RATE_LIMITED", "too many concurrent runs", "系统繁忙，运行容量已满，请稍后查看任务状态"],
+    ["INTERNAL", "teammate capacity reached", "系统繁忙，运行容量已满，请稍后查看任务状态"],
+    ["INTERNAL", "Too Many Requests", "操作过于频繁，请稍后再试"],
+    ["", "proxy error", "暂时无法处理请求，请稍后再试"],
+    ["UNKNOWN", "服务暂不可用，请联系管理员", "服务暂不可用，请联系管理员"],
+    ["RUNTIME_CAPACITY_EXCEEDED", "too many requests", "系统繁忙，运行容量已满，请稍后查看任务状态"],
+  ])("retains meaningful 429 feedback from %s / %s", (code, message, expected) => {
+    const failure = new ApiError(429, code, message);
+    expect(apiErrorMessage(failure, "发送失败")).toBe(expected);
+    expect(fallbackErrorMessage(failure, "停止失败")).toBe(expected);
+  });
 });
 
 describe("handoff rules", () => {

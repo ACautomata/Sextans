@@ -190,12 +190,13 @@ describe("Workspace artifacts and active capabilities", () => {
     expect(screen.getByRole("button", { name: "切换为手动审核" })).toBeDisabled();
   });
 
-  it("keeps the edited draft and shows an error when the PATCH fails", async () => {
+  it.each([
+    [new ApiError(400, "INVALID_INPUT", "ratio must be <= 1"), "保存失败，修改已保留，请重试"],
+    [new ApiError(429, "RATE_LIMITED", "too many requests", 12), "操作过于频繁，请 12 秒后重试"],
+  ] as const)("keeps the edited draft and shows one error on %s", async (error, expected) => {
     const api = fakeApi({
       listArtifacts: vi.fn().mockResolvedValue([artifact]),
-      decideArtifact: vi
-        .fn()
-        .mockRejectedValue(new ApiError(400, "INVALID_INPUT", "ratio must be <= 1")),
+      decideArtifact: vi.fn().mockRejectedValue(error),
     });
     render(<Workspace api={api} user={user} onLogout={vi.fn()} />);
     const center = screen.getByRole("main");
@@ -205,9 +206,8 @@ describe("Workspace artifacts and active capabilities", () => {
       target: { value: "碳酸乙烯酯（待保存）" },
     });
     fireEvent.click(within(center).getByRole("button", { name: "保存修改" }));
-    expect(
-      await within(center).findByText("保存失败，修改已保留，请重试"),
-    ).toBeInTheDocument();
+    expect(await within(center).findByText(expected)).toBeInTheDocument();
+    expect(within(center).getAllByRole("alert")).toHaveLength(1);
     expect(within(center).getByLabelText("名称")).toHaveValue("碳酸乙烯酯（待保存）");
   });
 

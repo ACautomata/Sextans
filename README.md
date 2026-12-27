@@ -34,6 +34,18 @@ pnpm lint && pnpm test
 
 Compose 默认使用开发配置（`DJANGO_DEBUG=true`、`ALLOW_DEV_DEFAULTS=true`、`SEED_DEMO=true`），可直接 `docker compose up`。需要覆盖时，将仓库根目录的 `.env.example` 复制为 `.env`。非开发部署请设置 `DJANGO_DEBUG=false`、`ALLOW_DEV_DEFAULTS=false` 并提供真实的 `DJANGO_SECRET_KEY` 与 `INTERNAL_JWT_SECRET`，否则服务会拒绝启动；同时关闭 `SEED_DEMO`，避免创建演示账号。关闭 `SEED_DEMO` 后，可用 `docker compose exec control-plane python manage.py create_tenant_admin ...` 初始化租户与管理员账号，参数与示例见 [`deploy/README.md`](deploy/README.md#初始化租户与管理员账号)。
 
+## 工作台 HTTP 429 响应
+
+客户端按响应体的 `code` 区分原因。若响应带有 `Retry-After`，客户端可按秒数或 HTTP 日期提示等候时间。
+
+| 错误码 | 含义与处理方式 |
+| --- | --- |
+| `RATE_LIMITED` | 请求过于频繁，等待限流窗口结束后重试。 |
+| `ACCOUNT_LOCKED` | OIDC 验证身份后发现账号因多次登录失败而暂时锁定。已知解锁时间时，响应头给出剩余秒数。 |
+| `RUNTIME_CAPACITY_EXCEEDED` | 系统运行容量已满。消息或人工决定可能已排队，请先查看任务状态，避免重复提交。 |
+
+本地账号密码登录继续用统一的 401 响应保护账号状态。连接旧版服务时，工作台兼容旧的限流错误码和无错误码的 429 响应。
+
 ## 超时配置
 
 - 单次 LLM 请求：`LLM_TIMEOUT_SECONDS`（默认 60s，单次 HTTP 请求超时，可由各用途 `<PURPOSE>_TIMEOUT_SECONDS` 覆盖）。

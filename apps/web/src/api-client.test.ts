@@ -11,6 +11,25 @@ function response(status: number, body: unknown, headers: Record<string, string>
   } as unknown as Response;
 }
 
+describe("ApiClient confirmation requests", () => {
+  it("sends the displayed version and the original key with the edited decision", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(response(202, { run_id: "r2" }));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const edits = { "call-1": { query: "新配方" } };
+      await new ApiClient().resumeInterrupt("s1", "gate-1", {
+        action: "edit", expectedVersion: 3, edits,
+      }, "key-1");
+      const [url, request] = fetchMock.mock.calls[0];
+      expect(url).toBe("/api/sessions/s1/interrupts/gate-1/resume");
+      expect(request.headers.get("Idempotency-Key")).toBe("key-1");
+      expect(JSON.parse(request.body)).toEqual({ action: "edit", expected_version: 3, edits });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
 describe("ApiClient rate limit errors", () => {
   it("reads Retry-After into ApiError so the UI can show a retry hint", async () => {
     const fetchMock = vi.fn().mockResolvedValue(
@@ -34,11 +53,41 @@ describe("ApiClient rate limit errors", () => {
     }
   });
 
-  it("leaves retryAfter null when the response has no valid Retry-After", async () => {
+  it.each([
+    ["ACCOUNT_LOCKED", "account temporarily locked"],
+    ["RUNTIME_CAPACITY_EXCEEDED", "too many concurrent runs"],
+  ])("preserves %s and a Retry-After date", async (code, message) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-01-01T00:00:00.400Z"));
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(
+      response(429, { code, message }, { "Retry-After": "Thu, 01 Jan 2026 00:00:10 GMT" }),
+    ));
+    try {
+      await expect(new ApiClient().getSession("s1")).rejects.toMatchObject({
+        status: 429, code, message, retryAfter: 10,
+      });
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("retains status and retry seconds on a legacy 429 without an error envelope", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response(429, null, { "Retry-After": "8" })));
+    try {
+      await expect(new ApiClient().getSession("s1")).rejects.toMatchObject({
+        status: 429, code: "INTERNAL", retryAfter: 8,
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each(["", "12oops", "-1", "0", "3.5"])("ignores invalid Retry-After %s", async (value) => {
     vi.stubGlobal(
       "fetch",
       vi.fn().mockResolvedValue(
-        response(429, { code: "RATE_LIMITED", message: "too many requests" }),
+        response(429, { code: "RATE_LIMITED", message: "too many requests" }, { "Retry-After": value }),
       ),
     );
     try {

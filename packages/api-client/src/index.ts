@@ -258,8 +258,20 @@ export class ApiError extends Error {
 
 function parseRetryAfter(value: string | null): number | null {
   if (!value) return null;
-  const seconds = Number.parseInt(value, 10);
-  return Number.isFinite(seconds) && seconds > 0 ? seconds : null;
+  const seconds = /^\d+$/.test(value)
+    ? Number(value)
+    : value.endsWith(" GMT") ? Math.ceil((Date.parse(value) - Date.now()) / 1000) : NaN;
+  return Number.isSafeInteger(seconds) && seconds > 0 ? seconds : null;
+}
+
+async function responseError(response: Response): Promise<ApiError> {
+  const payload: Partial<ApiErrorResponse> | null = await response.json().catch(() => null);
+  return new ApiError(
+    response.status,
+    typeof payload?.code === "string" ? payload.code : "INTERNAL",
+    typeof payload?.message === "string" ? payload.message : response.statusText,
+    parseRetryAfter(response.headers.get("Retry-After")),
+  );
 }
 
 function readCookie(name: string): string | null {
@@ -284,17 +296,8 @@ export class ApiClient {
       credentials: "include",
     });
     if (response.status === 204) return undefined as T;
-    const payload = (await response.json().catch(() => ({}))) as Partial<ApiErrorResponse> &
-      Record<string, unknown>;
-    if (!response.ok) {
-      throw new ApiError(
-        response.status,
-        payload.code ?? "INTERNAL",
-        payload.message ?? response.statusText,
-        parseRetryAfter(response.headers.get("Retry-After")),
-      );
-    }
-    return payload as T;
+    if (!response.ok) throw await responseError(response);
+    return response.json().catch(() => ({})) as Promise<T>;
   }
 
   async me(): Promise<User | null> {
@@ -374,11 +377,14 @@ export class ApiClient {
     return data.session;
   }
 
-  async getRawArchiveStatus(sessionId: string): Promise<RawArchiveStatus> {
-    const data = await this.request<{ status: RawArchiveStatus }>(
+  getRawArchive(sessionId: string) {
+    return this.request<{ status: RawArchiveStatus; records: RawArchiveRecord[] }>(
       `/api/sessions/${sessionId}/raw-records`,
     );
-    return data.status;
+  }
+
+  async getRawArchiveStatus(sessionId: string): Promise<RawArchiveStatus> {
+    return (await this.getRawArchive(sessionId)).status;
   }
 
   async listRawArchiveAnomalies(sessionId: string): Promise<RawArchiveAnomaly[]> {
@@ -389,10 +395,7 @@ export class ApiClient {
   }
 
   async listRawArchiveRecords(sessionId: string): Promise<RawArchiveRecord[]> {
-    const data = await this.request<{ records: RawArchiveRecord[] }>(
-      `/api/sessions/${sessionId}/raw-records`,
-    );
-    return data.records;
+    return (await this.getRawArchive(sessionId)).records;
   }
 
   async listPendingConfirmations(sessionId: string): Promise<PendingConfirmation[]> {
@@ -500,15 +503,7 @@ export class ApiClient {
       `${this.baseUrl}/api/sessions/${sessionId}/artifacts/${artifactId}/export/${format}`,
       { credentials: "include" },
     );
-    if (!response.ok) {
-      const payload = await response.json().catch(() => ({}));
-      throw new ApiError(
-        response.status,
-        payload.code ?? "INTERNAL",
-        payload.message ?? response.statusText,
-        parseRetryAfter(response.headers.get("Retry-After")),
-      );
-    }
+    if (!response.ok) throw await responseError(response);
     const disposition = response.headers.get("Content-Disposition") ?? "";
     const match = disposition.match(/filename="?([^";]+)"?/);
     const filename = match ? match[1] : `experiment-plan-${artifactId}.${format}`;
@@ -548,10 +543,11 @@ export class ApiClient {
     },
     idempotencyKey: string,
   ): Promise<{ run_id: string }> {
+    const { expectedVersion, ...decision } = input;
     return this.request(`/api/sessions/${sessionId}/interrupts/${interruptId}/resume`, {
       method: "POST",
       headers: { "Idempotency-Key": idempotencyKey },
-      body: JSON.stringify(input),
+      body: JSON.stringify({ ...decision, expected_version: expectedVersion }),
     });
   }
 

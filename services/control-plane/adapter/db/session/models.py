@@ -308,6 +308,7 @@ class InterruptResume(models.Model):
     session = models.ForeignKey(Session, on_delete=models.CASCADE, db_column="session_id")
     interrupt_id = models.TextField()
     idempotency_key = models.TextField()
+    fingerprint = models.CharField(max_length=64, null=True)
     run_id = models.TextField()
     created_at = models.DateTimeField()
 

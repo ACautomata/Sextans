@@ -1,19 +1,44 @@
 import { ApiError, type Artifact, type HandoffDocument, type LineageTreeNode, type Message, type RawArchiveStatus, type Session, type User } from "@sextans/api-client";
 
-export const RATE_LIMITED_MESSAGE = "操作过于频繁，请稍后再试";
+function retryHint(retryAfter: number | null, action = "重试"): string {
+  return retryAfter && Number.isFinite(retryAfter) && retryAfter > 0
+    ? `请 ${Math.ceil(retryAfter)} 秒后${action}`
+    : action === "重试" ? "请稍后再试" : `请稍后${action}`;
+}
 
-export function rateLimitedMessage(retryAfter?: number | null): string {
-  if (typeof retryAfter === "number" && Number.isFinite(retryAfter) && retryAfter > 0) {
-    return `操作过于频繁，请 ${Math.ceil(retryAfter)} 秒后重试`;
+export function limitMessage(code: unknown, retryAfter: number | null = null): string | null {
+  if (code === "ACCOUNT_LOCKED") {
+    return `登录失败次数过多，账号已暂时锁定，${retryHint(retryAfter)}`;
   }
-  return RATE_LIMITED_MESSAGE;
+  if (code === "RUNTIME_CAPACITY_EXCEEDED") {
+    return `系统繁忙，运行容量已满，${retryHint(retryAfter, "查看任务状态")}`;
+  }
+  if (code === "RATE_LIMITED") return `操作过于频繁，${retryHint(retryAfter)}`;
+  return null;
+}
+
+export function limitCode({ status, code, message }: ApiError): string {
+  // Older control planes used RATE_LIMITED for all three cases.
+  if (status === 429 && (!code || code === "INTERNAL" || code === "RATE_LIMITED")) {
+    switch (message.trim().toLowerCase()) {
+      case "account temporarily locked":
+        return "ACCOUNT_LOCKED";
+      case "too many concurrent runs":
+      case "teammate capacity reached":
+        return "RUNTIME_CAPACITY_EXCEEDED";
+      case "too many requests":
+        return "RATE_LIMITED";
+    }
+  }
+  return code;
 }
 
 export function rateLimitedErrorMessage(error: unknown): string | null {
-  if (error instanceof ApiError && (error.status === 429 || error.code === "RATE_LIMITED")) {
-    return rateLimitedMessage(error.retryAfter);
-  }
-  return null;
+  if (!(error instanceof ApiError)) return null;
+  const { status, message, retryAfter } = error;
+  const hint = limitMessage(limitCode(error), retryAfter);
+  if (hint || status !== 429) return hint;
+  return /\p{Script=Han}/u.test(message) ? message : `暂时无法处理请求，${retryHint(retryAfter)}`;
 }
 
 export function apiErrorMessage(error: unknown, fallback: string): string {

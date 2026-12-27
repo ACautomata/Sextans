@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 from rest_framework import serializers
+from sextans.contracts import ErrorCode
 
 
 class ErrorResponseSerializer(serializers.Serializer):
-    code = serializers.CharField()
+    code = serializers.ChoiceField(choices=[code.value for code in ErrorCode])
     message = serializers.CharField()
     request_id = serializers.CharField(allow_null=True, required=False)
 
