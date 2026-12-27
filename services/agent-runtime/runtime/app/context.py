@@ -219,18 +219,57 @@ class ContextBudget:
     @staticmethod
     def _paired_tool_block(block: list[AnyMessage]) -> list[AnyMessage] | None:
         head = block[0]
-        if not isinstance(head, AIMessage) or not head.tool_calls:
+        if not isinstance(head, AIMessage):
             return block
+        if not head.tool_calls:
+            sanitized = ContextBudget._without_invalid_tool_calls(head)
+            return block if sanitized is head else [sanitized]
         results: dict[str, ToolMessage] = {}
         for message in block[1:]:
-            if isinstance(message, ToolMessage) and message.tool_call_id not in results:
+            if (
+                isinstance(message, ToolMessage)
+                and message.tool_call_id
+                and message.tool_call_id not in results
+            ):
                 results[message.tool_call_id] = message
-        calls = [call for call in head.tool_calls if call.get("id") in results]
+        calls: list[dict[str, Any]] = []
+        accepted: set[str] = set()
+        for call in head.tool_calls:
+            call_id = call.get("id")
+            if not isinstance(call_id, str) or not call_id or call_id in accepted:
+                continue
+            if call_id not in results:
+                continue
+            accepted.add(call_id)
+            calls.append(call)
         if not calls:
             return None
-        if len(calls) != len(head.tool_calls):
-            head = head.model_copy(update={"tool_calls": calls})
-        return [head, *(results[call["id"]] for call in calls)]
+        sanitized = ContextBudget._with_tool_calls(head, calls)
+        kept_results = [
+            message
+            for message in block[1:]
+            if isinstance(message, ToolMessage)
+            and message.tool_call_id in accepted
+            and results.get(message.tool_call_id) is message
+        ]
+        return [sanitized, *kept_results]
+
+    @staticmethod
+    def _with_tool_calls(head: AIMessage, calls: list[dict[str, Any]]) -> AIMessage:
+        updates: dict[str, Any] = {}
+        if calls != list(head.tool_calls):
+            updates["tool_calls"] = calls
+        if head.invalid_tool_calls:
+            updates["invalid_tool_calls"] = []
+        if not updates:
+            return head
+        return head.model_copy(update=updates)
+
+    @staticmethod
+    def _without_invalid_tool_calls(head: AIMessage) -> AIMessage:
+        if not head.invalid_tool_calls:
+            return head
+        return head.model_copy(update={"invalid_tool_calls": []})
 
     @staticmethod
     def _accepts_tool_result(
@@ -239,7 +278,11 @@ class ContextBudget:
         head = block[0]
         if not isinstance(head, AIMessage) or not head.tool_calls:
             return False
-        return message.tool_call_id in {call.get("id") for call in head.tool_calls}
+        if not message.tool_call_id:
+            return False
+        return any(
+            call.get("id") == message.tool_call_id for call in head.tool_calls
+        )
 
     def _block_tokens(self, block: Sequence[AnyMessage]) -> int:
         return sum(self.estimate_message(message) for message in block)
