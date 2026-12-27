@@ -8,6 +8,20 @@ Upgrades only make backward-compatible database changes (add column / dual write
 switch reads, drop later), so rolling back to the previous image package does not
 require down migrations.
 
+## [0.3.0] - 2026-12-27
+
+### Added
+
+- 整合 Ordo Agentic Git Flow 模板 v0.4.0：新增 `auto-mode.toml`、`docs/agents/auto-mode.md` 与 `make auto-mode`，把无法由确定性 lint 判定的判断性规则同步为 Claude Code auto mode 的 `autoMode.soft_deny`；`make bootstrap` / `make bootstrap-auto` 一并幂等合并（只追加缺失条目，不删除既有条目）。
+- 新增 `make template-manifest` 与模板专用文件清理：模板仓库可按 `.github/template_manifest.json` 重新生成清单并清理与清单完全一致的模板专用 `tests/`、`.env.example`；Sextans 非模板仓库不携带该清单，清理步骤静默跳过且不告警，清单同步检查仅在模板仓库运行。
+- 新增 `make review-record` 与 `/review restart`、`/review dismiss` 的维护者命令处理；AI review 工作流拆分为 `prepare`、`review`、`publish` 三个 job，运行模型的审查 job 使用只读 token 且不写 GitHub，写入与发布由受信任脚本统一执行并校验 `TRUSTED_PLAN`。
+
+### Changed
+
+- AI review 工作流改用 `pull_request` 触发，新增按事件负载筛选的并发组：用户发送者、`OWNER`/`MEMBER`/`COLLABORATOR` 关联或 PR 作者重启、精确 `/review restart`、单行 `/review dismiss F...` 进入 PR 组，其余事件进入独立并发组不取消或排队到 PR 组。
+- AI review 规则同步：`/review dismiss` 的发现 ID 不区分大小写，`/review restart` 需完整匹配，`record`/`deep_result` 结果记录与校验更新（`ai_review.py`、`.github/workflows/ai-review.yml`、`.github/workflows/git-flow-lint.yml`）。
+- `make test-agent` 在无 `tests/` 目录时输出提示并跳过；`bootstrap_repo.py`、`Makefile` 以三方合并方式保留 Sextans 定制，并同步更新 `AGENTS.md`、`README.md`、`docs/agents/git-flow.md` 与治理测试。
+
 ## [0.2.0] - 2026-12-27
 
 ### Changed

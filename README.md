@@ -146,7 +146,7 @@ docker compose --profile vllm up --build
 
 ## 工程流程与 AI 检查
 
-仓库采用 Git Flow + Conventional Commits（规则见 `gitflow.toml`，流程见 `docs/agents/git-flow.md`）。所有任务统一通过根目录 `Makefile` 运行（`make help`），本地 git hooks 由 `make hooks` 启用；PR 的 AI 审查（PR-Agent + Claude Code 深审）与 review autofix 见 `docs/agents/git-flow.md`，首次会话会通过 `make bootstrap-auto` 幂等补齐 `develop` 分支、rulesets、标签与 hooks。
+仓库采用 Git Flow + Conventional Commits（规则见 `gitflow.toml`，流程见 `docs/agents/git-flow.md`）。所有任务统一通过根目录 `Makefile` 运行（`make help`），本地 git hooks 由 `make hooks` 启用；PR 的 AI 审查（PR-Agent + Claude Code 深审）与 review autofix 见 `docs/agents/git-flow.md`，首次会话会通过 `make bootstrap-auto` 幂等补齐 `develop` 分支、rulesets、标签、hooks 与 auto mode soft deny。`~/.claude/rules/` 中无法确定性化的判断性规则写在 `auto-mode.toml`，由 `make auto-mode` 或 `make bootstrap-auto` 合并进用户级 `~/.claude/settings.json`，详见 `docs/agents/auto-mode.md`。
 
 ## 评测与 CI 分层
 

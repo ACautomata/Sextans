@@ -13,6 +13,7 @@ DIRECT_PYTHON = re.compile(
     r"(?<![\w-])(?:python3?|bash|sh)\s+[^\n]*?(?:\.github|\.githooks)/[^\s'\"]+\.py"
 )
 HOOK_COMMAND = re.compile(r"bash \"\$CLAUDE_PROJECT_DIR/([^\"]+\.sh)\"")
+IGNORED_DIRS = frozenset({".git", ".claude", "node_modules", ".venv", "venv", ".next"})
 
 
 class RepoLayoutTest(unittest.TestCase):
@@ -20,7 +21,7 @@ class RepoLayoutTest(unittest.TestCase):
         errors: list[str] = []
         for path in root.rglob("scripts"):
             relative = path.relative_to(root)
-            if path.is_dir() and ".git" not in relative.parts and ".claude" not in relative.parts:
+            if path.is_dir() and not any(part in IGNORED_DIRS for part in relative.parts):
                 errors.append(f"scripts/ directory is forbidden: {relative}")
         hooks = [path for path in sorted((root / ".githooks").glob("*")) if path.is_file()]
         hooks += sorted((root / ".claude" / "hooks").glob("*.sh"))
