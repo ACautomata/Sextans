@@ -8,6 +8,9 @@ export COMPOSE_FILE
 export COMPOSE_ENV_FILES="${COMPOSE_ENV_FILES:-$(dirname "${COMPOSE_FILE}")/.env}"
 BACKUP_DIR="${BACKUP_DIR:-${ROOT_DIR}/backups}"
 SNAPSHOT_PARENT="${SNAPSHOT_PARENT:-${ROOT_DIR}/restore-snapshots}"
+SNAPSHOT_RETENTION_COUNT="${SNAPSHOT_RETENTION_COUNT:-3}"
+SNAPSHOT_RETENTION_DAYS="${SNAPSHOT_RETENTION_DAYS:-30}"
+SNAPSHOT_MIN_FREE_MB="${SNAPSHOT_MIN_FREE_MB:-1024}"
 TARGET_TIME=""
 DRY_RUN=0
 VERIFY_REPORT=""
@@ -54,6 +57,12 @@ or the latest backup otherwise), clears stale Redis streams, restores MinIO
 buckets from BACKUP_DIR/minio, restarts the stack and waits for health checks.
 If the restore fails or PostgreSQL does not become ready before the timeout,
 the pgdata and Redis snapshots are restored and the previous stack is started.
+On success, snapshots beyond the retention policy are pruned inside
+SNAPSHOT_PARENT: keep the newest SNAPSHOT_RETENTION_COUNT (default 3) and
+snapshots younger than SNAPSHOT_RETENTION_DAYS (default 30) days. Failed or
+rolled-back snapshots are kept and marked with .keep; snapshots being written,
+incomplete or marked with .keep are never removed. Preflight requires at least
+SNAPSHOT_MIN_FREE_MB (default 1024) MB free for the snapshot.
 See deploy/backup/restore-drill.md for the drill procedure.
 EOF
 }
@@ -117,6 +126,7 @@ validate_restore() {
 prepare_snapshot_dir() {
   if [ "$DRY_RUN" -eq 1 ]; then
     printf '[dry-run] install -d -m 0700 %s\n' "${SNAPSHOT_DIR}"
+    printf '[dry-run] mark %s/.in-progress\n' "${SNAPSHOT_DIR}"
     return 0
   fi
   if ! ( umask 077; mkdir -p "${SNAPSHOT_DIR}" ); then
@@ -126,6 +136,104 @@ prepare_snapshot_dir() {
   if ! chmod 0700 "${SNAPSHOT_DIR}"; then
     echo "failed to restrict snapshot directory permissions ${SNAPSHOT_DIR}" >&2
     return 1
+  fi
+  if ! ( umask 077; : > "${SNAPSHOT_DIR}/.in-progress" ); then
+    echo "failed to mark snapshot directory in progress ${SNAPSHOT_DIR}" >&2
+    return 1
+  fi
+}
+
+validate_snapshot_settings() {
+  local name value
+  for name in SNAPSHOT_RETENTION_COUNT SNAPSHOT_RETENTION_DAYS SNAPSHOT_MIN_FREE_MB; do
+    value="${!name}"
+    case "${value}" in
+      ''|*[!0-9]*)
+        echo "invalid ${name}: ${value} (expected a non-negative integer)" >&2
+        return 1
+        ;;
+    esac
+  done
+  if [ -z "${SNAPSHOT_PARENT//[[:space:]]/}" ] || [ "${SNAPSHOT_PARENT}" = "/" ]; then
+    echo "invalid SNAPSHOT_PARENT: ${SNAPSHOT_PARENT} (must not be empty or the filesystem root)" >&2
+    return 1
+  fi
+  if [ "${SNAPSHOT_DIR}" = "/" ]; then
+    echo "invalid SNAPSHOT_DIR: ${SNAPSHOT_DIR} (must not be the filesystem root)" >&2
+    return 1
+  fi
+}
+
+nearest_existing_snapshot_path() {
+  local probe="${SNAPSHOT_DIR:-${SNAPSHOT_PARENT}}"
+  while [ -n "${probe}" ] && [ "${probe}" != "/" ] && [ ! -e "${probe}" ]; do
+    probe="$(dirname "${probe}")"
+  done
+  if [ -z "${probe}" ]; then
+    probe="/"
+  fi
+  printf '%s' "${probe}"
+}
+
+check_snapshot_disk_space() {
+  local probe available_kb required_kb
+  probe="$(nearest_existing_snapshot_path)"
+  if [ "$DRY_RUN" -eq 1 ]; then
+    printf '[dry-run] check snapshot disk space at %s: require at least %s MB free\n' \
+      "${probe}" "${SNAPSHOT_MIN_FREE_MB}"
+    return 0
+  fi
+  if ! available_kb="$(df -Pk "${probe}" 2>/dev/null | awk 'NR==2 {print $4}')"; then
+    echo "warning: could not determine free disk space for snapshots at ${probe}" >&2
+    return 0
+  fi
+  case "${available_kb}" in
+    ''|*[!0-9]*)
+      echo "warning: could not determine free disk space for snapshots at ${probe}" >&2
+      return 0
+      ;;
+  esac
+  required_kb=$((SNAPSHOT_MIN_FREE_MB * 1024))
+  if [ "${available_kb}" -lt "${required_kb}" ]; then
+    echo "insufficient disk space for restore snapshot: $((available_kb / 1024)) MB available at ${probe}, need at least ${SNAPSHOT_MIN_FREE_MB} MB; free disk space or lower SNAPSHOT_MIN_FREE_MB" >&2
+    return 1
+  fi
+  return 0
+}
+
+mark_snapshot_keep() {
+  local reason="$1"
+  if [ "$DRY_RUN" -eq 1 ]; then
+    printf '[dry-run] write %s/.keep (%s)\n' "${SNAPSHOT_DIR}" "${reason}"
+    return 0
+  fi
+  if [ -d "${SNAPSHOT_DIR}" ]; then
+    if ! ( umask 077; printf '%s\n' "${reason}" > "${SNAPSHOT_DIR}/.keep" ); then
+      echo "warning: failed to mark snapshot ${SNAPSHOT_DIR} as kept" >&2
+    fi
+  fi
+}
+
+clear_snapshot_write_marker() {
+  if [ "$DRY_RUN" -eq 1 ]; then
+    printf '[dry-run] rm -f %s/.in-progress\n' "${SNAPSHOT_DIR}"
+    return 0
+  fi
+  rm -f "${SNAPSHOT_DIR}/.in-progress"
+}
+
+prune_snapshots() {
+  if [ "$DRY_RUN" -eq 1 ]; then
+    printf '[dry-run] python3 %s/deploy/backup/prune_snapshots.py prune --snapshot-parent %s --keep-dir %s --retention-count %s --retention-days %s --dry-run\n' \
+      "${ROOT_DIR}" "${SNAPSHOT_PARENT}" "${SNAPSHOT_DIR}" "${SNAPSHOT_RETENTION_COUNT}" "${SNAPSHOT_RETENTION_DAYS}"
+    return 0
+  fi
+  if ! python3 "${ROOT_DIR}/deploy/backup/prune_snapshots.py" prune \
+    --snapshot-parent "${SNAPSHOT_PARENT}" \
+    --keep-dir "${SNAPSHOT_DIR}" \
+    --retention-count "${SNAPSHOT_RETENTION_COUNT}" \
+    --retention-days "${SNAPSHOT_RETENTION_DAYS}"; then
+    echo "warning: snapshot retention cleanup failed; restore itself succeeded" >&2
   fi
 }
 
@@ -239,6 +347,8 @@ preserve_diagnostics() {
 }
 
 rollback_restore() {
+  mark_snapshot_keep "rollback: $1"
+  clear_snapshot_write_marker
   preserve_diagnostics
   echo "$1; rolling back to pre-restore snapshot ${SNAPSHOT_DIR}" >&2
   run compose stop "${APP_SERVICES[@]}" || true
@@ -253,9 +363,15 @@ rollback_restore() {
   exit 1
 }
 
-# Preflight: both the target time and the available backups are checked while
-# the stack is still running so a bad request never stops services.
+# Preflight: retention settings, target time, available backups and snapshot disk
+# space are checked while the stack is still running so a bad request never stops services.
+if ! validate_snapshot_settings; then
+  exit 2
+fi
 validate_restore
+if ! check_snapshot_disk_space; then
+  exit 1
+fi
 
 run compose stop "${APP_SERVICES[@]}"
 run compose stop postgres
@@ -267,15 +383,20 @@ if ! prepare_snapshot_dir; then
   exit 1
 fi
 if ! snapshot_pgdata; then
+  mark_snapshot_keep "pgdata snapshot failed"
+  clear_snapshot_write_marker
   echo "failed to snapshot pgdata; restarting the stopped stack" >&2
   run compose up -d --no-build --pull never
   exit 1
 fi
 if ! snapshot_redis; then
+  mark_snapshot_keep "redis snapshot failed"
+  clear_snapshot_write_marker
   echo "failed to snapshot redis; restarting the stopped stack" >&2
   run compose up -d --no-build --pull never
   exit 1
 fi
+clear_snapshot_write_marker
 
 if [ -n "${TARGET_TIME}" ]; then
   if ! run compose run --pull never --rm --no-deps --user postgres \
@@ -358,4 +479,5 @@ if [ -n "${VERIFY_TASK_ID}" ]; then
   fi
 fi
 
+prune_snapshots
 echo "restore complete; container health is not a substitute for public recovery verification"

@@ -9,6 +9,7 @@
 - 已部署的 Sextans 栈健康检查通过。所有命令显式指定 `COMPOSE_PROJECT_NAME` 与 `COMPOSE_FILE`；演练项目必须使用独立容器、网络、数据卷和端口，不能指向共享 PostgreSQL/Redis。
 - 命令在安装目录（默认 `/opt/sextans/<version>`）下执行；离线包装机安装见 `deploy/README.md`。
 - `pgbackrest-repo` volume 可写；`BACKUP_DIR`（默认 `./backups`）可写。
+- 快照预检要求 `SNAPSHOT_DIR` 所在文件系统至少有 `SNAPSHOT_MIN_FREE_MB`（默认 1024）MB 可用；保留策略由 `SNAPSHOT_RETENTION_COUNT`（默认 3）与 `SNAPSHOT_RETENTION_DAYS`（默认 30）控制。恢复快照不是长期备份，长期保留由 pgBackRest 策略与 `BACKUP_DIR` 封存备份负责。
 - `restore.sh` 在标准 rootful Docker 上推荐以 `sudo` 运行（调用用户需能访问 Docker socket；具备 `docker` 组权限的用户也可直接运行）；预恢复快照由宿主调用者写入 `SNAPSHOT_DIR`（默认 `./restore-snapshots/<时间戳>`，以 `0700` 创建），不依赖容器内 postgres uid 对宿主目录的写权限。详见下文「预恢复快照权限模型与真实演练记录」。
 - 演练前记录基线数据：至少一个演示账号、一个会话与一条消息（`SEED_DEMO=true` 时可用 `demo` / `demo1234` 登录创建）。
 
@@ -45,6 +46,7 @@
 ```
 
 脚本会先校验目标时间与 pgBackRest 备份（不通过则不会停止任何服务），随后停止全部应用服务（含 `control-plane-celery-worker`）、PostgreSQL 与 Redis，将 `pgdata`（宿主侧重定向写 `.partial` → `tar -tzf -` 校验 → 改名为 `pgdata.tar.gz`）与 Redis 数据快照到 `SNAPSHOT_PARENT/<时间戳>`（默认 `./restore-snapshots/<时间戳>`），调用 `pgbackrest --delta --type=time --target=<T_target> --target-action=promote restore` 恢复，等待 PostgreSQL 就绪（超时视为失败），清空 Redis 中的旧 Streams/队列状态，恢复 MinIO bucket，重启 PostgreSQL 与全部应用服务，并等待健康检查通过。若恢复失败或超时，脚本会从快照回退 `pgdata` 与 Redis 并重启原栈。
+成功恢复并完成校验后，脚本按 `SNAPSHOT_RETENTION_COUNT`（默认 3）与 `SNAPSHOT_RETENTION_DAYS`（默认 30）清理 `SNAPSHOT_PARENT` 中的旧快照（保留最近 N 个或 D 天内的快照，当前快照不删）；失败/回滚路径不裁剪快照，当前快照写入 `.keep` 保留回滚与诊断现场。
 
 ### 5. 验证
 
@@ -57,6 +59,18 @@
 ### 6. 清理与记录
 
 - 演练结束后可重新执行一次全量备份：`./deploy/backup/backup.sh --type full`。
+- 恢复快照不是长期备份；长期保留仍由 pgBackRest 策略与 `BACKUP_DIR` 封存备份负责。查看保留结果或手工清理：
+
+  ```bash
+  # 预览将要删除 / 保留的快照（不删除文件）
+  python3 ./deploy/backup/prune_snapshots.py prune --snapshot-parent ./restore-snapshots --dry-run
+  # 按默认策略清理（去掉 --dry-run）
+  python3 ./deploy/backup/prune_snapshots.py prune --snapshot-parent ./restore-snapshots
+  # 回滚/失败或手工标记的快照带 .keep，确认无需保留后手工删除整目录
+  rm -rf ./restore-snapshots/<时间戳>
+  ```
+
+- `restore-diagnostics/` 不会被自动清理；确认无需排查后手工删除 `./restore-snapshots/restore-diagnostics/<时间戳>`。
 - 在运维记录中登记：演练日期、备份时间点、`T_target`、RTO、验证结果与发现的问题。
 
 ## 故障排查
@@ -71,6 +85,9 @@
 | 快照步骤报 `pgdata snapshot failed` | 确认 `SNAPSHOT_DIR` 及其父目录对调用者（`sudo` 时为 root）可写；脚本会删除 `.partial` 并重启原栈，不会保留半成品 |
 | 回滚报 `cannot restore pgdata snapshot: ...` / `rollback aborted` | 预恢复快照 `SNAPSHOT_DIR/pgdata.tar.gz` 缺失或无法通过 `tar -tzf -` 校验；回滚会在删除任何 `pgdata` 文件前中止并保留原数据，查看 `SNAPSHOT_PARENT/restore-diagnostics/<时间戳>` 后人工恢复 |
 | 需要恢复到最新备份而非指定时间 | 不传 `--target-time`，执行 `./deploy/backup/restore.sh` |
+| 预检报 `insufficient disk space for restore snapshot` | 释放 `SNAPSHOT_DIR` 所在文件系统空间，或按实际环境调低 `SNAPSHOT_MIN_FREE_MB`；此时尚未停止任何服务 |
+| 报 `invalid SNAPSHOT_RETENTION_COUNT` / `SNAPSHOT_RETENTION_DAYS` / `SNAPSHOT_MIN_FREE_MB` | 这些配置必须是非负整数；按需调整后重试，非法值不会停止服务 |
+| 成功恢复后提示 `snapshot retention cleanup failed` / 需要清理旧快照 | 恢复本身已成功；检查 `SNAPSHOT_PARENT` 权限与路径后用 `prune_snapshots.py prune --dry-run` 预览并清理，带 `.keep` 或 `.in-progress`/`.partial` 的快照不会被删除 |
 
 ## 预恢复快照权限模型与真实演练记录
 

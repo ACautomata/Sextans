@@ -230,7 +230,7 @@ docker compose -p "$COMPOSE_PROJECT_NAME" exec control-plane python manage.py cr
 ./deploy/backup/restore.sh --target-time "2026-12-19 08:30:00+00"
 ```
 
-`restore.sh` 在停止任何服务前先校验目标时间格式与 pgBackRest 备份（`restore_validation.py`）；随后停止全部应用服务（含 `control-plane-celery-worker`）、PostgreSQL 与 Redis，把 `pgdata` 与 Redis 数据快照到 `SNAPSHOT_PARENT/<时间戳>`（默认 `./restore-snapshots/<时间戳>`），执行 manifest 指定的精确 backup label 执行 `pgbackrest --delta restore`，等待 PostgreSQL 就绪（有超时）后清空 Redis 中的过期 Streams/队列状态并恢复 MinIO，再重启全栈并等待健康检查。若恢复失败、PostgreSQL/Redis 未在超时内就绪、MinIO 恢复或健康检查失败，会从快照恢复 `pgdata` 与 Redis 并重启原栈。`backup.sh` 与 WAL 归档均以 `postgres` 用户运行 `pgbackrest`，避免备份仓库目录属主冲突。
+`restore.sh` 在停止任何服务前先校验目标时间格式与 pgBackRest 备份（`restore_validation.py`）；随后停止全部应用服务（含 `control-plane-celery-worker`）、PostgreSQL 与 Redis，把 `pgdata` 与 Redis 数据快照到 `SNAPSHOT_PARENT/<时间戳>`（默认 `./restore-snapshots/<时间戳>`），执行 manifest 指定的精确 backup label 执行 `pgbackrest --delta restore`，等待 PostgreSQL 就绪（有超时）后清空 Redis 中的过期 Streams/队列状态并恢复 MinIO，再重启全栈并等待健康检查。成功完成校验后会按保留策略清理旧快照；若恢复失败、PostgreSQL/Redis 未在超时内就绪、MinIO 恢复或健康检查失败，会从快照恢复 `pgdata` 与 Redis 并重启原栈，且不自动裁剪快照（见“预恢复快照保留与清理”）。`backup.sh` 与 WAL 归档均以 `postgres` 用户运行 `pgbackrest`，避免备份仓库目录属主冲突。
 
 ### 预恢复快照权限模型与回滚校验
 
@@ -240,6 +240,43 @@ docker compose -p "$COMPOSE_PROJECT_NAME" exec control-plane python manage.py cr
 - `SNAPSHOT_DIR`（默认 `SNAPSHOT_PARENT/<UTC 时间戳>`，即 `./restore-snapshots/<时间戳>`）以 `0700` 创建，已存在的目录会收紧为 `0700`；归档在 `umask 077` 下创建为 `0600`，只有调用者（`sudo` 时为 root）可读写，权限不扩大到无关用户。
 - 快照先写 `.partial`，再以 `--user postgres --entrypoint tar postgres -tzf -` 完整读取校验，通过后才 `mv` 为 `pgdata.tar.gz`；任一步失败都会删除 `.partial`，不留被误认为有效的半成品，脚本重启已停止的原栈并返回非零。
 - 回滚时先检查 `pgdata.tar.gz` 存在且调用者可读，再执行同样的 `tar -tzf -` 可读性校验；通过后才在容器内删除并解包 `pgdata`。解包以 `postgres` 用户执行，`pgdata` 文件属主保持为 PostgreSQL 预期用户，数据库可正常启动。归档缺失或损坏时，回滚在删除 `pgdata` 之前中止并返回非零，`pgdata` 原样保留，诊断信息写入 `SNAPSHOT_PARENT/restore-diagnostics/<时间戳>`。
+
+### 预恢复快照保留与清理
+
+恢复快照用于恢复失败时的回滚和短期审计，**不是长期备份**；长期保留仍由 pgBackRest 策略（`repo1-retention-full=30`，见 `deploy/backup/pgbackrest.conf`）与 `BACKUP_DIR` 下的封存备份负责。自动清理仅以 `SNAPSHOT_PARENT`（默认 `./restore-snapshots`）为快照根目录，不会越过该目录删除其他文件。
+
+配置（`restore.sh` 与 `prune_snapshots.py` 从环境变量读取，默认值如下）：
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `SNAPSHOT_PARENT` | `<安装目录>/restore-snapshots` | 快照根目录，也是保留与清理的唯一边界；`SNAPSHOT_DIR` 默认 `SNAPSHOT_PARENT/<UTC 时间戳>` |
+| `SNAPSHOT_RETENTION_COUNT` | `3` | 至少保留最近若干个已完成的预恢复快照 |
+| `SNAPSHOT_RETENTION_DAYS` | `30` | 保留未超过该天数的已完成快照 |
+| `SNAPSHOT_MIN_FREE_MB` | `1024` | 快照预检要求 `SNAPSHOT_DIR` 所在文件系统至少剩余的空间（MB） |
+
+- 保留规则（保守）：已完成快照若属于最近 `SNAPSHOT_RETENTION_COUNT` 个，**或**创建时间未超过 `SNAPSHOT_RETENTION_DAYS` 天，则保留；只有既不在最近 N 个内、又早于 D 天的快照才会被自动清理。三个数值都按非负整数解析，非法值会在停止任何服务前报错退出。
+- 清理时机：
+  - **恢复成功**：在健康检查（以及可选的公开恢复校验）通过后执行 `prune_snapshots.py prune`，并把本次 `SNAPSHOT_DIR` 作为 `--keep-dir` 保护，当前快照和仍保留的快照不会被删除。
+  - **恢复失败 / 回滚**：不执行保留裁剪；回滚正在使用的当前快照会写入 `.keep` 标记并保留诊断目录 `SNAPSHOT_PARENT/restore-diagnostics/<时间戳>`，避免后续自动清理删除回滚与诊断现场。
+  - **快照写入失败**：`pgdata`/Redis 快照失败时删除本次 `.partial`，保留失败现场目录并写入 `.keep`；不会自动清理该现场。
+  - **正在写入 / 不完整**：带 `.partial`、`.in-progress` 或 `.lock` 的目录、缺少非空 `pgdata.tar.gz` 的目录、非 `YYYYMMDDTHHMMSSZ` 命名的条目和符号链接一律跳过。
+  - 手工标记保留：`touch ./restore-snapshots/<时间戳>/.keep`，标记过的快照不会被自动清理（包括成功恢复后的裁剪）。
+- 清理路径安全边界：只删除 `SNAPSHOT_PARENT` 的直接子目录中名称严格匹配 UTC 时间戳 `YYYYMMDDTHHMMSSZ` 的快照目录；符号链接不跟随，非目录、无效时间戳或时间戳命名的符号链接跳过。空的 `SNAPSHOT_PARENT`、空白路径、文件系统根 `/` 或非目录路径会直接报错拒绝，不会扩大删除范围。`SNAPSHOT_DIR` 建议保持在 `SNAPSHOT_PARENT` 下；若显式指到其他目录，本次恢复会以 `--keep-dir` 保护它，但不会纳入 `SNAPSHOT_PARENT` 的保留计数与自动清理。
+- 磁盘需求：预检在停止服务前要求 `SNAPSHOT_DIR` 所在文件系统至少有 `SNAPSHOT_MIN_FREE_MB` MB 可用，不足时输出 `insufficient disk space for restore snapshot` 并以非零退出（不会停止服务）。实际占用约为每份快照的 `pgdata.tar.gz` + `redis.tar.gz` 大小，按保留数量预留；建议同时为临时文件、日志与 pgBackRest 仓库留出额外空间。
+- 手工清理：
+
+  ```bash
+  # 预览将删除 / 保留哪些快照（不删除任何文件）
+  python3 ./deploy/backup/prune_snapshots.py prune --snapshot-parent ./restore-snapshots --dry-run
+  # 按默认策略或自定义数量/期限清理
+  python3 ./deploy/backup/prune_snapshots.py prune --snapshot-parent ./restore-snapshots \
+    --retention-count 3 --retention-days 30
+  # 人工确认后删除指定快照（只删快照根目录下的时间戳目录）与旧诊断目录
+  rm -rf ./restore-snapshots/<时间戳>
+  rm -rf ./restore-snapshots/restore-diagnostics/<时间戳>
+  ```
+
+  清理命令会打印 `removed snapshot ...` / `kept snapshot ...` 与汇总；手工清理前先用 `--dry-run` 或 `ls ./restore-snapshots` 核对路径，不要对 `SNAPSHOT_PARENT` 以外的路径执行删除。恢复前也可用 `--dry-run` 查看即将执行的清理命令：`./deploy/backup/restore.sh --dry-run ...` 会打印 `prune_snapshots.py prune ... --dry-run` 行。
 
 在标准 rootful Docker 上，`restore.sh` 推荐以 `sudo` 运行（调用用户需能访问 Docker socket）；具备 `docker` 组权限的普通用户也可直接运行，脚本不依赖调用者 uid：
 
