@@ -8,6 +8,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from runtime.app.context import ContextBudget
 from runtime.app.graph import ReActGraph
 from runtime.app.handoff.draft import HandoffDraftGraph, HandoffDraftRunner
+from runtime.app.handoff.draft_context import HandoffDraftContextBuilder
 from runtime.app.llm import ScriptedChatModel
 from runtime.app.skills.registry import SkillRegistry
 
@@ -320,3 +321,81 @@ class TestHandoffDraftRunnerContextReport:
         )
         assert "ZETA-91" not in draft.model_dump_json()
         assert "RECENT-88" not in draft.model_dump_json()
+
+
+class TestUnansweredToolCallDraftContext:
+    def unanswered_tool_call_turn(self) -> AIMessage:
+        return AIMessage(
+            content="我先调用工具计算物性。",
+            tool_calls=[
+                {
+                    "name": "compute_properties",
+                    "args": {"smiles": ["CCO"]},
+                    "id": "call-unanswered-1",
+                    "type": "tool_call",
+                }
+            ],
+            invalid_tool_calls=[
+                {
+                    "name": "compute_properties",
+                    "args": "{not-json",
+                    "id": "call-invalid-1",
+                    "error": "bad args",
+                    "type": "invalid_tool_call",
+                }
+            ],
+        )
+
+    def assert_no_dangling_tool_calls(self, messages: list[BaseMessage]) -> None:
+        assert [message for message in messages if isinstance(message, ToolMessage)] == []
+        for message in messages:
+            if isinstance(message, AIMessage):
+                assert message.tool_calls == []
+                assert message.invalid_tool_calls == []
+
+    def test_builder_keeps_unanswered_text_without_tool_calls(self) -> None:
+        budget = ContextBudget(max_tokens=4000, tool_output_max_chars=400)
+        builder = HandoffDraftContextBuilder(budget)
+        messages: list[BaseMessage] = [
+            HumanMessage(content="请计算候选分子的物性。"),
+            self.unanswered_tool_call_turn(),
+        ]
+
+        context = builder.build("你是交接草稿助手。", messages)
+
+        self.assert_no_dangling_tool_calls(context.messages)
+        kept = next(
+            message
+            for message in context.messages
+            if isinstance(message, AIMessage) and "我先调用工具计算物性。" in str(message.content)
+        )
+        assert kept.tool_calls == []
+        assert kept.invalid_tool_calls == []
+
+    async def test_rendered_draft_messages_drop_orphan_tool_calls(self) -> None:
+        recorder = DraftReplyRecorder()
+        budget = ContextBudget(max_tokens=4000, tool_output_max_chars=400)
+        graph = HandoffDraftGraph(
+            ScriptedChatModel(responder=recorder), context_budget=budget
+        ).compile()
+        messages: list[BaseMessage] = [
+            HumanMessage(content="请计算候选分子的物性。"),
+            self.unanswered_tool_call_turn(),
+        ]
+
+        await graph.ainvoke(
+            {
+                "messages": messages,
+                "stage": "molecule",
+                "active_skills": ["molecule_screening"],
+                "artifacts": [],
+                "instruction": "",
+            }
+        )
+
+        sent = recorder.seen[0]
+        self.assert_no_dangling_tool_calls(sent)
+        assert any(
+            isinstance(message, AIMessage) and "我先调用工具计算物性。" in str(message.content)
+            for message in sent
+        )
