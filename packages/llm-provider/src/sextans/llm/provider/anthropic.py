@@ -1,12 +1,15 @@
 from __future__ import annotations
 
-import json
 from collections.abc import AsyncIterator, Sequence
+from functools import partial
 from typing import Any
 
 import httpx
+from sextans.llm.provider.completion import ModelCompletionClient
 from sextans.llm.provider.config import ModelEndpoint
-from sextans.llm.provider.errors import ProviderResponseError, ProviderUnavailableError
+from sextans.llm.provider.connectivity import ModelConnectivityProbe
+from sextans.llm.provider.errors import ProviderResponseError
+from sextans.llm.provider.headers import AnthropicAuthHeaders
 from sextans.llm.provider.messages import (
     ChatChunk,
     ChatMessage,
@@ -16,8 +19,14 @@ from sextans.llm.provider.messages import (
     ToolSpec,
 )
 from sextans.llm.provider.observed import ObservedCompletion, ObservedInteraction
-from sextans.llm.provider.openai_compatible import ToolCallAccumulator
+from sextans.llm.provider.sse import JsonEventDecoder, SseEventStream
+from sextans.llm.provider.tool_calls import (
+    ToolCallAccumulator,
+    ToolCallArguments,
+    ToolCallAssembly,
+)
 from sextans.llm.provider.transport import ModelHttpClient
+from sextans.llm.provider.usage import TokenUsageFields
 
 ANTHROPIC_VERSION = "2023-06-01"
 ANTHROPIC_DEFAULT_MAX_TOKENS = 4096
@@ -28,28 +37,15 @@ class AnthropicChatProvider:
 
     def __init__(self, transport: httpx.AsyncBaseTransport | None = None) -> None:
         self._http = ModelHttpClient(transport)
+        self._completion = ModelCompletionClient(self._http)
+        self._probe = ModelConnectivityProbe(self._http)
+        self._usage = TokenUsageFields("input_tokens", "output_tokens")
+        self._auth = AnthropicAuthHeaders(ANTHROPIC_VERSION)
+        self._tool_arguments = ToolCallArguments()
+        self._assembly = ToolCallAssembly()
 
-    @staticmethod
-    def _headers(endpoint: ModelEndpoint) -> dict[str, str]:
-        headers = {
-            "Content-Type": "application/json",
-            "anthropic-version": ANTHROPIC_VERSION,
-        }
-        if endpoint.api_key:
-            headers["x-api-key"] = endpoint.api_key
-        return headers
-
-    @staticmethod
-    def _tool_input(arguments: str) -> dict[str, Any]:
-        try:
-            parsed = json.loads(arguments) if arguments.strip() else {}
-        except json.JSONDecodeError:
-            return {}
-        return parsed if isinstance(parsed, dict) else {}
-
-    @classmethod
     def _messages_payload(
-        cls, messages: Sequence[ChatMessage]
+        self, messages: Sequence[ChatMessage]
     ) -> tuple[list[dict[str, Any]], str | None]:
         systems: list[str] = []
         converted: list[dict[str, Any]] = []
@@ -68,7 +64,7 @@ class AnthropicChatProvider:
                             "type": "tool_use",
                             "id": call.id,
                             "name": call.name,
-                            "input": cls._tool_input(call.arguments),
+                            "input": self._tool_arguments.mapping(call.arguments),
                         }
                     )
                 if blocks:
@@ -93,17 +89,7 @@ class AnthropicChatProvider:
         joined = "\n\n".join(systems)
         return converted, joined or None
 
-    @staticmethod
-    def _usage(raw: Any) -> TokenUsage | None:
-        if not isinstance(raw, dict):
-            return None
-        return TokenUsage(
-            prompt_tokens=raw.get("input_tokens"),
-            completion_tokens=raw.get("output_tokens"),
-        )
-
-    @staticmethod
-    def _parse_content(content: list[Any]) -> tuple[str, tuple[ToolCall, ...]]:
+    def _parse_content(self, content: list[Any]) -> tuple[str, tuple[ToolCall, ...]]:
         texts: list[str] = []
         calls: list[ToolCall] = []
         for index, block in enumerate(content):
@@ -120,7 +106,7 @@ class AnthropicChatProvider:
                 call_id = block.get("id") or f"call-{index + 1}"
                 raw_input = block.get("input")
                 arguments = (
-                    json.dumps(raw_input, ensure_ascii=False)
+                    self._tool_arguments.text(raw_input)
                     if isinstance(raw_input, dict)
                     else "{}"
                 )
@@ -137,17 +123,6 @@ class AnthropicChatProvider:
             }
             for tool in tools
         ]
-
-    @staticmethod
-    def _assemble_tool_calls(
-        pending: dict[int, ToolCallAccumulator],
-    ) -> tuple[ToolCall, ...]:
-        calls: list[ToolCall] = []
-        for index in sorted(pending):
-            call = pending[index].to_tool_call(index)
-            if call is not None:
-                calls.append(call)
-        return tuple(calls)
 
     @staticmethod
     def _finish_reason(stop_reason: str | None) -> str | None:
@@ -169,6 +144,27 @@ class AnthropicChatProvider:
             return None
         return TokenUsage(prompt_tokens=input_tokens, completion_tokens=output_tokens)
 
+    def _payload(
+        self,
+        messages: Sequence[ChatMessage],
+        endpoint: ModelEndpoint,
+        tools: Sequence[ToolSpec],
+        *,
+        stream: bool,
+    ) -> dict[str, Any]:
+        anthropic_messages, system = self._messages_payload(messages)
+        payload: dict[str, Any] = {
+            "model": endpoint.model,
+            "max_tokens": ANTHROPIC_DEFAULT_MAX_TOKENS,
+            "messages": anthropic_messages,
+            "stream": stream,
+        }
+        if system is not None:
+            payload["system"] = system
+        if tools:
+            payload["tools"] = self._tools_payload(tools)
+        return payload
+
     async def observed_stream(
         self,
         messages: Sequence[ChatMessage],
@@ -176,45 +172,22 @@ class AnthropicChatProvider:
         tools: Sequence[ToolSpec] = (),
     ) -> AsyncIterator[ObservedInteraction | ChatChunk]:
         url = endpoint.url("/messages")
-        anthropic_messages, system = self._messages_payload(messages)
-        payload: dict[str, Any] = {
-            "model": endpoint.model,
-            "max_tokens": ANTHROPIC_DEFAULT_MAX_TOKENS,
-            "messages": anthropic_messages,
-            "stream": True,
-        }
-        if system is not None:
-            payload["system"] = system
-        if tools:
-            payload["tools"] = self._tools_payload(tools)
+        payload = self._payload(messages, endpoint, tools, stream=True)
         yield ObservedInteraction.create("request", payload, model=endpoint.model)
         input_tokens: int | None = None
         output_tokens: int | None = None
         finish_reason: str | None = None
         pending: dict[int, ToolCallAccumulator] = {}
+        decoder = JsonEventDecoder(endpoint, "stream event")
+        stream = SseEventStream(
+            self._http, endpoint, url, payload, self._auth.headers(endpoint)
+        )
         try:
-            async for line in self._http.stream_sse(
-                endpoint, url, payload, endpoint.timeout_seconds, self._headers(endpoint)
-            ):
-                stripped = line.strip()
-                if not stripped or stripped.startswith(":") or not stripped.startswith("data:"):
-                    continue
-                data = stripped[len("data:") :].strip()
-                if data == "[DONE]":
-                    break
-                try:
-                    raw_event = json.loads(data)
-                except json.JSONDecodeError as exc:
-                    raise ProviderResponseError(
-                        f"LLM endpoint for purpose {endpoint.purpose.value} "
-                        f"(model={endpoint.model}) sent a malformed stream event: {data[:200]}"
-                    ) from exc
-                if not isinstance(raw_event, dict):
-                    raise ProviderResponseError(
-                        f"LLM endpoint for purpose {endpoint.purpose.value} "
-                        f"(model={endpoint.model}) sent an unexpected stream event"
-                    )
-                yield ObservedInteraction.create("response", raw_event, model=endpoint.model)
+            async for data in stream.data():
+                raw_event = decoder.decode(data)
+                yield ObservedInteraction.create(
+                    "response", raw_event, model=endpoint.model
+                )
                 event_type = raw_event.get("type")
                 if event_type == "message_start":
                     message_payload = raw_event.get("message")
@@ -244,10 +217,10 @@ class AnthropicChatProvider:
                         if isinstance(text, str) and text:
                             yield ChatChunk(delta=text)
                     elif isinstance(delta, dict) and delta.get("type") == "input_json_delta":
-                        partial = delta.get("partial_json")
+                        partial_text = delta.get("partial_json")
                         slot = pending.get(index) if isinstance(index, int) else None
-                        if slot is not None and isinstance(partial, str):
-                            slot.arguments += partial
+                        if slot is not None and isinstance(partial_text, str):
+                            slot.arguments += partial_text
                 elif event_type == "message_delta":
                     delta = raw_event.get("delta")
                     if isinstance(delta, dict) and isinstance(delta.get("stop_reason"), str):
@@ -260,7 +233,7 @@ class AnthropicChatProvider:
                         delta="",
                         finish_reason=finish_reason,
                         usage=self._token_usage(input_tokens, output_tokens),
-                        tool_calls=self._assemble_tool_calls(pending),
+                        tool_calls=self._assembly.by_index(pending),
                     )
                     pending.clear()
                 elif event_type == "error":
@@ -283,18 +256,33 @@ class AnthropicChatProvider:
                 delta="",
                 finish_reason=finish_reason,
                 usage=self._token_usage(input_tokens, output_tokens),
-                tool_calls=self._assemble_tool_calls(pending),
+                tool_calls=self._assembly.by_index(pending),
             )
 
-    async def stream(
+    def stream(
         self,
         messages: Sequence[ChatMessage],
         endpoint: ModelEndpoint,
         tools: Sequence[ToolSpec] = (),
     ) -> AsyncIterator[ChatChunk]:
-        async for observation in self.observed_stream(messages, endpoint, tools):
-            if isinstance(observation, ChatChunk):
-                yield observation
+        return self._completion.chunks(self.observed_stream(messages, endpoint, tools))
+
+    def _parse_completion(
+        self, data: dict[str, Any], *, endpoint: ModelEndpoint, url: str
+    ) -> ChatResponse:
+        content = data.get("content")
+        if not isinstance(content, list):
+            raise ProviderResponseError(
+                f"LLM endpoint {url} for purpose {endpoint.purpose.value} "
+                f"(model={endpoint.model}) returned no content"
+            )
+        text, tool_calls = self._parse_content(content)
+        return ChatResponse(
+            content=text,
+            model=data.get("model") or endpoint.model,
+            usage=self._usage.read(data.get("usage")),
+            tool_calls=tool_calls,
+        )
 
     async def observed_complete(
         self,
@@ -303,44 +291,14 @@ class AnthropicChatProvider:
         tools: Sequence[ToolSpec] = (),
     ) -> ObservedCompletion:
         url = endpoint.url("/messages")
-        anthropic_messages, system = self._messages_payload(messages)
-        payload: dict[str, Any] = {
-            "model": endpoint.model,
-            "max_tokens": ANTHROPIC_DEFAULT_MAX_TOKENS,
-            "messages": anthropic_messages,
-            "stream": False,
-        }
-        if system is not None:
-            payload["system"] = system
-        if tools:
-            payload["tools"] = self._tools_payload(tools)
-        observations = [ObservedInteraction.create("request", payload, model=endpoint.model)]
-        try:
-            data = await self._http.post_json(
-                endpoint, url, payload, endpoint.timeout_seconds, self._headers(endpoint)
-            )
-            observations.append(ObservedInteraction.create("response", data, model=endpoint.model))
-            content = data.get("content")
-            if not isinstance(content, list):
-                raise ProviderResponseError(
-                    f"LLM endpoint {url} for purpose {endpoint.purpose.value} "
-                    f"(model={endpoint.model}) returned no content"
-                )
-            text, tool_calls = self._parse_content(content)
-            response = ChatResponse(
-                content=text,
-                model=data.get("model") or endpoint.model,
-                usage=self._usage(data.get("usage")),
-                tool_calls=tool_calls,
-            )
-        except Exception as exc:
-            observations.append(
-                ObservedInteraction.create(
-                    "error", {"type": type(exc).__name__, "message": str(exc)}, model=endpoint.model
-                )
-            )
-            return ObservedCompletion(None, tuple(observations), exc)
-        return ObservedCompletion(response, tuple(observations))
+        payload = self._payload(messages, endpoint, tools, stream=False)
+        return await self._completion.observed(
+            endpoint,
+            url,
+            payload,
+            self._auth.headers(endpoint),
+            partial(self._parse_completion, endpoint=endpoint, url=url),
+        )
 
     async def complete(
         self,
@@ -348,27 +306,18 @@ class AnthropicChatProvider:
         endpoint: ModelEndpoint,
         tools: Sequence[ToolSpec] = (),
     ) -> ChatResponse:
-        result = await self.observed_complete(messages, endpoint, tools)
-        if result.error is not None:
-            raise result.error
-        assert result.response is not None
-        return result.response
+        url = endpoint.url("/messages")
+        payload = self._payload(messages, endpoint, tools, stream=False)
+        return await self._completion.complete(
+            endpoint,
+            url,
+            payload,
+            self._auth.headers(endpoint),
+            partial(self._parse_completion, endpoint=endpoint, url=url),
+        )
 
     async def check_connectivity(self, endpoint: ModelEndpoint) -> None:
-        url = endpoint.url("/models")
-        timeout = min(endpoint.timeout_seconds, endpoint.connectivity_timeout_seconds)
-        data = await self._http.get_json(endpoint, url, timeout, self._headers(endpoint))
-        served = data.get("data")
-        if isinstance(served, list):
-            model_ids = [
-                item.get("id") for item in served if isinstance(item, dict) and item.get("id")
-            ]
-            if endpoint.model not in model_ids:
-                available = ", ".join(str(model_id) for model_id in model_ids) or "none"
-                raise ProviderUnavailableError(
-                    f"LLM endpoint {url} for purpose {endpoint.purpose.value} is reachable "
-                    f"but model {endpoint.model!r} is not served (available: {available})"
-                )
+        await self._probe.check(endpoint, self._auth.headers(endpoint))
 
     async def aclose(self) -> None:
         await self._http.aclose()

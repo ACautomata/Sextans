@@ -26,6 +26,8 @@ dependency, and must stay free of LangChain and vendor SDKs, so it lives in its 
   purpose to the protocol configured for it, runs startup connectivity validation
   (`validate_startup`) and readiness checks (`check_connectivity`).
 
+Shared protocol support lives in `sse.py` (SSE frame iteration and JSON event decoding), `tool_calls.py` (tool-call fragment accumulation and argument conversion), `completion.py` (observed non-streaming completion flow and stream filtering), `headers.py` (bearer and Anthropic auth headers), `usage.py` (token usage fields), and `connectivity.py` (model listing probe). `OpenAICompatibleHttpClient` remains a public compatibility alias for `ModelHttpClient`.
+
 All network protocols share `ModelHttpClient`: per-request timeouts (`LLM_TIMEOUT_SECONDS`, overridable
 per purpose with `<PURPOSE>_TIMEOUT_SECONDS`), network/timeout/HTTP >= 400 failures map to
 `ProviderUnavailableError`, and malformed JSON/SSE payloads map to `ProviderResponseError`. Streaming

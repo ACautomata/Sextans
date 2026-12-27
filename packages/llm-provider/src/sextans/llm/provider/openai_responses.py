@@ -1,23 +1,31 @@
 from __future__ import annotations
 
-import json
 from collections.abc import AsyncIterator, Sequence
+from functools import partial
 from typing import Any
 
 import httpx
+from sextans.llm.provider.completion import ModelCompletionClient
 from sextans.llm.provider.config import ModelEndpoint
-from sextans.llm.provider.errors import ProviderResponseError, ProviderUnavailableError
+from sextans.llm.provider.connectivity import ModelConnectivityProbe
+from sextans.llm.provider.errors import ProviderResponseError
+from sextans.llm.provider.headers import BearerAuthHeaders
 from sextans.llm.provider.messages import (
     ChatChunk,
     ChatMessage,
     ChatResponse,
-    TokenUsage,
     ToolCall,
     ToolSpec,
 )
 from sextans.llm.provider.observed import ObservedCompletion, ObservedInteraction
-from sextans.llm.provider.openai_compatible import ToolCallAccumulator
+from sextans.llm.provider.sse import JsonEventDecoder, SseEventStream
+from sextans.llm.provider.tool_calls import (
+    ToolCallAccumulator,
+    ToolCallArguments,
+    ToolCallAssembly,
+)
 from sextans.llm.provider.transport import ModelHttpClient
+from sextans.llm.provider.usage import TokenUsageFields
 
 
 class OpenAIResponsesChatProvider:
@@ -25,26 +33,15 @@ class OpenAIResponsesChatProvider:
 
     def __init__(self, transport: httpx.AsyncBaseTransport | None = None) -> None:
         self._http = ModelHttpClient(transport)
+        self._completion = ModelCompletionClient(self._http)
+        self._probe = ModelConnectivityProbe(self._http)
+        self._usage = TokenUsageFields("input_tokens", "output_tokens")
+        self._auth = BearerAuthHeaders()
+        self._tool_arguments = ToolCallArguments()
+        self._assembly = ToolCallAssembly()
 
-    @staticmethod
-    def _headers(endpoint: ModelEndpoint) -> dict[str, str]:
-        headers = {"Content-Type": "application/json"}
-        if endpoint.api_key:
-            headers["Authorization"] = f"Bearer {endpoint.api_key}"
-        return headers
-
-    @staticmethod
-    def _usage(raw: Any) -> TokenUsage | None:
-        if not isinstance(raw, dict):
-            return None
-        return TokenUsage(
-            prompt_tokens=raw.get("input_tokens"),
-            completion_tokens=raw.get("output_tokens"),
-        )
-
-    @staticmethod
     def _input_and_instructions(
-        messages: Sequence[ChatMessage],
+        self, messages: Sequence[ChatMessage]
     ) -> tuple[list[dict[str, Any]], str | None]:
         instructions: list[str] = []
         items: list[dict[str, Any]] = []
@@ -100,14 +97,6 @@ class OpenAIResponsesChatProvider:
             return f"index:{output_index}"
         return ""
 
-    @staticmethod
-    def _arguments_text(arguments: Any) -> str:
-        if isinstance(arguments, dict):
-            return json.dumps(arguments, ensure_ascii=False)
-        if isinstance(arguments, str):
-            return arguments
-        return ""
-
     def _register_tool_slot(
         self,
         pending: dict[str, ToolCallAccumulator],
@@ -129,7 +118,7 @@ class OpenAIResponsesChatProvider:
         name = item.get("name")
         if isinstance(name, str) and name and not slot.name:
             slot.name = name
-        arguments = self._arguments_text(item.get("arguments"))
+        arguments = self._tool_arguments.text(item.get("arguments"))
         if arguments and not slot.arguments:
             slot.arguments = arguments
         return slot
@@ -149,17 +138,6 @@ class OpenAIResponsesChatProvider:
             slot = ToolCallAccumulator()
             pending[key] = slot
         return slot
-
-    @staticmethod
-    def _assemble_tool_calls(
-        pending: dict[str, ToolCallAccumulator],
-    ) -> tuple[ToolCall, ...]:
-        calls: list[ToolCall] = []
-        for index, slot in enumerate(pending.values()):
-            call = slot.to_tool_call(index)
-            if call is not None:
-                calls.append(call)
-        return tuple(calls)
 
     def _parse_output(self, output: Any) -> tuple[str, tuple[ToolCall, ...]]:
         if not isinstance(output, list):
@@ -187,7 +165,7 @@ class OpenAIResponsesChatProvider:
                     ToolCall(
                         id=str(call_id),
                         name=name,
-                        arguments=self._arguments_text(item.get("arguments")) or "{}",
+                        arguments=self._tool_arguments.text(item.get("arguments")) or "{}",
                     )
                 )
         return "".join(texts), tuple(calls)
@@ -209,6 +187,26 @@ class OpenAIResponsesChatProvider:
             f"(model={endpoint.model}) reported a stream error: {detail or 'unknown error'}"
         )
 
+    def _payload(
+        self,
+        messages: Sequence[ChatMessage],
+        endpoint: ModelEndpoint,
+        tools: Sequence[ToolSpec],
+        *,
+        stream: bool,
+    ) -> dict[str, Any]:
+        items, instructions = self._input_and_instructions(messages)
+        payload: dict[str, Any] = {
+            "model": endpoint.model,
+            "input": items,
+            "stream": stream,
+        }
+        if instructions is not None:
+            payload["instructions"] = instructions
+        if tools:
+            payload["tools"] = self._tools_payload(tools)
+        return payload
+
     async def observed_stream(
         self,
         messages: Sequence[ChatMessage],
@@ -216,41 +214,19 @@ class OpenAIResponsesChatProvider:
         tools: Sequence[ToolSpec] = (),
     ) -> AsyncIterator[ObservedInteraction | ChatChunk]:
         url = endpoint.url("/responses")
-        items, instructions = self._input_and_instructions(messages)
-        payload: dict[str, Any] = {
-            "model": endpoint.model,
-            "input": items,
-            "stream": True,
-        }
-        if instructions is not None:
-            payload["instructions"] = instructions
-        if tools:
-            payload["tools"] = self._tools_payload(tools)
+        payload = self._payload(messages, endpoint, tools, stream=True)
         yield ObservedInteraction.create("request", payload, model=endpoint.model)
         pending: dict[str, ToolCallAccumulator] = {}
+        decoder = JsonEventDecoder(endpoint, "stream event")
+        stream = SseEventStream(
+            self._http, endpoint, url, payload, self._auth.headers(endpoint)
+        )
         try:
-            async for line in self._http.stream_sse(
-                endpoint, url, payload, endpoint.timeout_seconds, self._headers(endpoint)
-            ):
-                stripped = line.strip()
-                if not stripped or stripped.startswith(":") or not stripped.startswith("data:"):
-                    continue
-                data = stripped[len("data:") :].strip()
-                if data == "[DONE]":
-                    break
-                try:
-                    raw_event = json.loads(data)
-                except json.JSONDecodeError as exc:
-                    raise ProviderResponseError(
-                        f"LLM endpoint for purpose {endpoint.purpose.value} "
-                        f"(model={endpoint.model}) sent a malformed stream event: {data[:200]}"
-                    ) from exc
-                if not isinstance(raw_event, dict):
-                    raise ProviderResponseError(
-                        f"LLM endpoint for purpose {endpoint.purpose.value} "
-                        f"(model={endpoint.model}) sent an unexpected stream event"
-                    )
-                yield ObservedInteraction.create("response", raw_event, model=endpoint.model)
+            async for data in stream.data():
+                raw_event = decoder.decode(data)
+                yield ObservedInteraction.create(
+                    "response", raw_event, model=endpoint.model
+                )
                 event_type = raw_event.get("type")
                 if event_type == "response.output_text.delta":
                     delta = raw_event.get("delta")
@@ -272,8 +248,10 @@ class OpenAIResponsesChatProvider:
                         slot.arguments = arguments
                 elif event_type in ("response.completed", "response.incomplete"):
                     response_payload = raw_event.get("response")
-                    response_dict = response_payload if isinstance(response_payload, dict) else {}
-                    calls = self._assemble_tool_calls(pending)
+                    response_dict = (
+                        response_payload if isinstance(response_payload, dict) else {}
+                    )
+                    calls = self._assembly.in_order(pending)
                     if not calls:
                         _, output_calls = self._parse_output(response_dict.get("output"))
                         calls = output_calls
@@ -284,7 +262,7 @@ class OpenAIResponsesChatProvider:
                     yield ChatChunk(
                         delta="",
                         finish_reason=finish_reason,
-                        usage=self._usage(response_dict.get("usage")),
+                        usage=self._usage.read(response_dict.get("usage")),
                         tool_calls=calls,
                     )
                     pending.clear()
@@ -298,17 +276,32 @@ class OpenAIResponsesChatProvider:
             )
             raise
         if pending:
-            yield ChatChunk(delta="", tool_calls=self._assemble_tool_calls(pending))
+            yield ChatChunk(delta="", tool_calls=self._assembly.in_order(pending))
 
-    async def stream(
+    def stream(
         self,
         messages: Sequence[ChatMessage],
         endpoint: ModelEndpoint,
         tools: Sequence[ToolSpec] = (),
     ) -> AsyncIterator[ChatChunk]:
-        async for observation in self.observed_stream(messages, endpoint, tools):
-            if isinstance(observation, ChatChunk):
-                yield observation
+        return self._completion.chunks(self.observed_stream(messages, endpoint, tools))
+
+    def _parse_completion(
+        self, data: dict[str, Any], *, endpoint: ModelEndpoint, url: str
+    ) -> ChatResponse:
+        output = data.get("output")
+        if not isinstance(output, list):
+            raise ProviderResponseError(
+                f"LLM endpoint {url} for purpose {endpoint.purpose.value} "
+                f"(model={endpoint.model}) returned no output"
+            )
+        content, tool_calls = self._parse_output(output)
+        return ChatResponse(
+            content=content,
+            model=data.get("model") or endpoint.model,
+            usage=self._usage.read(data.get("usage")),
+            tool_calls=tool_calls,
+        )
 
     async def observed_complete(
         self,
@@ -317,43 +310,14 @@ class OpenAIResponsesChatProvider:
         tools: Sequence[ToolSpec] = (),
     ) -> ObservedCompletion:
         url = endpoint.url("/responses")
-        items, instructions = self._input_and_instructions(messages)
-        payload: dict[str, Any] = {
-            "model": endpoint.model,
-            "input": items,
-            "stream": False,
-        }
-        if instructions is not None:
-            payload["instructions"] = instructions
-        if tools:
-            payload["tools"] = self._tools_payload(tools)
-        observations = [ObservedInteraction.create("request", payload, model=endpoint.model)]
-        try:
-            data = await self._http.post_json(
-                endpoint, url, payload, endpoint.timeout_seconds, self._headers(endpoint)
-            )
-            observations.append(ObservedInteraction.create("response", data, model=endpoint.model))
-            output = data.get("output")
-            if not isinstance(output, list):
-                raise ProviderResponseError(
-                    f"LLM endpoint {url} for purpose {endpoint.purpose.value} "
-                    f"(model={endpoint.model}) returned no output"
-                )
-            content, tool_calls = self._parse_output(output)
-            response = ChatResponse(
-                content=content,
-                model=data.get("model") or endpoint.model,
-                usage=self._usage(data.get("usage")),
-                tool_calls=tool_calls,
-            )
-        except Exception as exc:
-            observations.append(
-                ObservedInteraction.create(
-                    "error", {"type": type(exc).__name__, "message": str(exc)}, model=endpoint.model
-                )
-            )
-            return ObservedCompletion(None, tuple(observations), exc)
-        return ObservedCompletion(response, tuple(observations))
+        payload = self._payload(messages, endpoint, tools, stream=False)
+        return await self._completion.observed(
+            endpoint,
+            url,
+            payload,
+            self._auth.headers(endpoint),
+            partial(self._parse_completion, endpoint=endpoint, url=url),
+        )
 
     async def complete(
         self,
@@ -361,29 +325,18 @@ class OpenAIResponsesChatProvider:
         endpoint: ModelEndpoint,
         tools: Sequence[ToolSpec] = (),
     ) -> ChatResponse:
-        result = await self.observed_complete(messages, endpoint, tools)
-        if result.error is not None:
-            raise result.error
-        assert result.response is not None
-        return result.response
+        url = endpoint.url("/responses")
+        payload = self._payload(messages, endpoint, tools, stream=False)
+        return await self._completion.complete(
+            endpoint,
+            url,
+            payload,
+            self._auth.headers(endpoint),
+            partial(self._parse_completion, endpoint=endpoint, url=url),
+        )
 
     async def check_connectivity(self, endpoint: ModelEndpoint) -> None:
-        url = endpoint.url("/models")
-        timeout = min(endpoint.timeout_seconds, endpoint.connectivity_timeout_seconds)
-        data = await self._http.get_json(
-            endpoint, url, timeout, self._headers(endpoint)
-        )
-        served = data.get("data")
-        if isinstance(served, list):
-            model_ids = [
-                item.get("id") for item in served if isinstance(item, dict) and item.get("id")
-            ]
-            if endpoint.model not in model_ids:
-                available = ", ".join(str(model_id) for model_id in model_ids) or "none"
-                raise ProviderUnavailableError(
-                    f"LLM endpoint {url} for purpose {endpoint.purpose.value} is reachable "
-                    f"but model {endpoint.model!r} is not served (available: {available})"
-                )
+        await self._probe.check(endpoint, self._auth.headers(endpoint))
 
     async def aclose(self) -> None:
         await self._http.aclose()

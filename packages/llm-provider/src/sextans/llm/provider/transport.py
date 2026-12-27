@@ -37,16 +37,18 @@ class ModelHttpClient:
             f"(model={endpoint.model}) {detail}"
         )
 
-    async def post_json(
+    async def _json_request(
         self,
+        method: str,
         endpoint: ModelEndpoint,
         url: str,
-        payload: dict[str, Any],
         timeout_seconds: float,
         headers: Mapping[str, str],
+        payload: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         try:
-            response = await self._client.post(
+            response = await self._client.request(
+                method,
                 url,
                 json=payload,
                 headers=dict(headers),
@@ -70,6 +72,16 @@ class ModelHttpClient:
             )
         return data
 
+    async def post_json(
+        self,
+        endpoint: ModelEndpoint,
+        url: str,
+        payload: dict[str, Any],
+        timeout_seconds: float,
+        headers: Mapping[str, str],
+    ) -> dict[str, Any]:
+        return await self._json_request("POST", endpoint, url, timeout_seconds, headers, payload)
+
     async def get_json(
         self,
         endpoint: ModelEndpoint,
@@ -77,29 +89,7 @@ class ModelHttpClient:
         timeout_seconds: float,
         headers: Mapping[str, str],
     ) -> dict[str, Any]:
-        try:
-            response = await self._client.get(
-                url,
-                headers=dict(headers),
-                timeout=timeout_seconds,
-            )
-        except httpx.HTTPError as exc:
-            raise ProviderUnavailableError(self._network_error_message(endpoint, url, exc)) from exc
-        if response.status_code >= 400:
-            raise ProviderUnavailableError(
-                self._http_error_message(endpoint, url, response.status_code, response.text)
-            )
-        try:
-            data = response.json()
-        except ValueError as exc:
-            raise ProviderResponseError(
-                self._response_error_message(endpoint, url, "returned a non-JSON body")
-            ) from exc
-        if not isinstance(data, dict):
-            raise ProviderResponseError(
-                self._response_error_message(endpoint, url, "returned an unexpected JSON payload")
-            )
-        return data
+        return await self._json_request("GET", endpoint, url, timeout_seconds, headers)
 
     async def stream_sse(
         self,
