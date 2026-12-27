@@ -451,6 +451,7 @@ class ErrorResponse(BaseModel):
     code: ErrorCode
     message: str
     request_id: str | None = None
+    details: dict[str, Any] | None = None
 
 
 class ContractSchemaExporter:

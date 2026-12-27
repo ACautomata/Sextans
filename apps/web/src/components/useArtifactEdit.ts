@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { Artifact, ArtifactAction } from "@sextans/api-client";
-import { fallbackErrorMessage } from "../domain";
+import { artifactFieldMessage, fallbackErrorMessage } from "../domain";
 
 export type ArtifactDecideHandler = (
   action: ArtifactAction,
@@ -62,7 +62,8 @@ export function useArtifactEdit(onDecide?: ArtifactDecideHandler): ArtifactEditS
       }
       setEditing(false);
     } catch (error) {
-      setEditError(fallbackErrorMessage(error, SAVE_FAILED_MESSAGE));
+      const field = artifactFieldMessage(error);
+      setEditError(field ? `保存失败，修改已保留（${field}）` : fallbackErrorMessage(error, SAVE_FAILED_MESSAGE));
     } finally {
       setSaving(false);
     }

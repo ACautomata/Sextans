@@ -8,6 +8,7 @@ from uuid import UUID
 from sextans.common import Uuid7
 from sextans.contracts import (
     ArtifactPayloadError,
+    ArtifactPayloadViolation,
     ArtifactValidationState,
     ValidationReport,
 )
@@ -32,7 +33,20 @@ class ArtifactNotFound(ArtifactError):
 
 
 class InvalidArtifactInput(ArtifactError):
-    pass
+    """Rejected artifact input; ``violations`` carry field-level payload errors."""
+
+    def __init__(
+        self,
+        message: str,
+        violations: tuple[ArtifactPayloadViolation, ...] = (),
+    ) -> None:
+        super().__init__(message)
+        self.violations = tuple(violations)
+
+    def details(self) -> dict[str, Any] | None:
+        if not self.violations:
+            return None
+        return ArtifactPayloadError(list(self.violations)).details()
 
 
 class UnsupportedArtifactType(ArtifactError):
@@ -57,7 +71,7 @@ class ArtifactPayloadRules:
         try:
             self._rules.validate(artifact_type, payload)
         except ArtifactPayloadError as exc:
-            raise InvalidArtifactInput(str(exc)) from exc
+            raise InvalidArtifactInput(str(exc), exc.violations) from exc
 
     @staticmethod
     def records_of(value: Any, field: str) -> list[dict[str, Any]]:
@@ -65,7 +79,7 @@ class ArtifactPayloadRules:
         try:
             return ContractArtifactPayloadRules.records_of(value, field)
         except ArtifactPayloadError as exc:
-            raise InvalidArtifactInput(str(exc)) from exc
+            raise InvalidArtifactInput(str(exc), exc.violations) from exc
 
     @staticmethod
     def object_items(value: Any) -> list[dict[str, Any]]:
@@ -174,7 +188,17 @@ class Artifact:
             rules.validate(self.artifact_type, self.payload)
             return replace(self, status="approved", updated_at=now)
         if not isinstance(payload, dict):
-            raise InvalidArtifactInput("editing an artifact requires a payload object")
+            raise InvalidArtifactInput(
+                "editing an artifact requires a payload object",
+                (
+                    ArtifactPayloadViolation(
+                        artifact_type=self.artifact_type,
+                        path="payload",
+                        rule="type",
+                        message="artifact payload must be an object",
+                    ),
+                ),
+            )
         rules.validate(self.artifact_type, payload)
         title, normalized = self._edited_title(payload)
         return replace(
@@ -194,8 +218,30 @@ class Artifact:
             return self.title, payload
         raw_title = payload["title"]
         if not isinstance(raw_title, str):
-            raise InvalidArtifactInput("artifact title must be a string")
+            message = "artifact title must be a string"
+            raise InvalidArtifactInput(
+                message,
+                (
+                    ArtifactPayloadViolation(
+                        artifact_type=self.artifact_type,
+                        path="title",
+                        rule="type",
+                        message=message,
+                    ),
+                ),
+            )
         title = raw_title.strip()
         if not title:
-            raise InvalidArtifactInput("artifact title is required")
+            message = "artifact title is required"
+            raise InvalidArtifactInput(
+                message,
+                (
+                    ArtifactPayloadViolation(
+                        artifact_type=self.artifact_type,
+                        path="title",
+                        rule="required",
+                        message=message,
+                    ),
+                ),
+            )
         return title, {**payload, "title": title}
