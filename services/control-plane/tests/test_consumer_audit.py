@@ -255,7 +255,14 @@ class TestConsumerAudit:
         now = datetime.now(UTC)
         repo.claim_run(member.tenant_id, session.id, now)
         repo.set_active_run(member.tenant_id, session.id, "run-1", now)
-        repo.set_run_state(member.tenant_id, session.id, "interrupted", now)
+        repo.set_run_state(
+            member.tenant_id,
+            session.id,
+            "interrupted",
+            now,
+            expected_active_run_id="run-1",
+            expected_states=("running",),
+        )
         client = Client()
         self.login_client(client, member)
 
