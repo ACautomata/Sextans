@@ -181,6 +181,108 @@ class TestRawArchive:
         assert len(stored_result.content) > 12000
         assert len(result.payload_text) > 12000
 
+    async def test_conformer_payload_is_archived_in_full_before_prompt_truncation(self) -> None:
+        atoms = [
+            {
+                "element": "C",
+                "x": round(index * 1.2345, 4),
+                "y": round(index * 0.4321, 4),
+                "z": round(index * 0.1234, 4),
+            }
+            for index in range(400)
+        ]
+        conformer_payload = {
+            "schema_version": "1",
+            "ok": True,
+            "results": [
+                {
+                    "smiles": "C" * 400,
+                    "valid": True,
+                    "molecular_formula": "C400",
+                    "molecular_weight": 4804.4,
+                    "properties": {"molecular_weight": 4804.4},
+                    "conformer": {
+                        "method": "rdkit-etkdg-v3-mmff94",
+                        "seed": 98859589,
+                        "units": "angstrom",
+                        "atoms": atoms,
+                        "bonds": [],
+                    },
+                    "conformer_error": None,
+                    "error": None,
+                    "error_code": None,
+                }
+            ],
+            "valid_count": 1,
+            "invalid_count": 0,
+            "summary": "共计算 1 个分子，成功 1 个，无效 0 个",
+        }
+        model = ScriptedToolModel(
+            turns=[
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "compute_properties",
+                            "args": {
+                                "smiles": ["C"],
+                                "properties": ["molecular_weight"],
+                                "include_conformer": True,
+                            },
+                            "id": "call-conformer",
+                        }
+                    ],
+                ),
+                AIMessage(content="已读取"),
+            ]
+        )
+        repository = DjangoRawArchiveRepository()
+        archive = DjangoArchiveRecorder(repository)
+        writer = FakeEventWriter()
+        graph = ReActGraph(
+            model,
+            tools={"compute_properties": lambda args: conformer_payload},
+            checkpointer=InMemorySaver(),
+            events=writer,
+            archive=archive,
+            context_budget=ContextBudget(max_tokens=80000, tool_output_max_chars=12000),
+        ).compile()
+        request = self.make_request()
+
+        await RunOrchestrator(graph, writer, archive=archive).run(
+            request, "run-archive-conformer"
+        )
+
+        records = await asyncio.to_thread(
+            repository.list_for_session, request.tenant_id, request.session_id
+        )
+        result = next(record for record in records if record.kind == "tool.result")
+        assert result.payload["output"] == conformer_payload
+        archived_output = json.loads(result.payload_text)["output"]
+        assert archived_output["results"][0]["conformer"]["atoms"] == atoms
+        assert result.sha256 == hashlib.sha256(result.payload_text.encode("utf-8")).hexdigest()
+        assert result.integrity == "complete"
+        assert len(result.payload_text) > 12000
+
+        snapshot = await graph.aget_state(
+            {"configurable": {"thread_id": str(request.session_id)}}
+        )
+        stored_result = next(
+            message for message in snapshot.values["messages"] if isinstance(message, ToolMessage)
+        )
+        stored_output = json.loads(stored_result.content)
+        assert stored_output["results"][0]["conformer"]["atoms"] == atoms
+        assert len(stored_result.content) > 12000
+
+        other_tenant = await asyncio.to_thread(
+            repository.list_for_session, uuid4(), request.session_id
+        )
+        assert other_tenant == []
+        other_session = await asyncio.to_thread(
+            repository.list_for_session, request.tenant_id, uuid4()
+        )
+        assert other_session == []
+
     async def test_archive_outage_after_a_model_tool_call_prevents_side_effects(self) -> None:
 
         invoked: list[dict[str, Any]] = []

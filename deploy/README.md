@@ -103,6 +103,7 @@ TRUSTED_PROXY_CIDRS=172.28.0.2/32,10.8.0.10/32
 
 - **OIDC**：`OIDC_ISSUER`、`OIDC_CLIENT_ID`、`OIDC_CLIENT_SECRET`、`OIDC_REDIRECT_URI`、`OIDC_SCOPES`、`OIDC_PROVIDER_NAME`、`OIDC_POST_LOGIN_REDIRECT`、`OIDC_HTTP_TIMEOUT` 透传给 `control-plane`；全部留空时禁用 OIDC，仅使用本地账号。
 - **MinIO**：`MINIO_ACCESS_KEY` / `MINIO_SECRET_KEY` 同时用于 `minio` 根用户、`minio-init` bucket 初始化、`minio-mirror` / `minio-restore` 备份镜像，以及 `control-plane`、`knowledge`、`knowledge-ingest` 的读写。非开发部署请替换默认的 `minioadmin`（用户名至少 3 字符、密码至少 8 字符）。
+- **LLM 模型协议**：`LLM_PROVIDER` 选择默认协议（`scripted` / `openai_compatible` / `openai_responses` / `anthropic`）；对应协议凭据与端点使用 `API_KEY`（OpenAI-compatible）、`OPENAI_API_KEY` / `OPENAI_BASE_URL` / `OPENAI_MODEL`（Responses）或 `ANTHROPIC_API_KEY` / `ANTHROPIC_BASE_URL` / `ANTHROPIC_MODEL`（Anthropic），并可按用途用 `<PURPOSE>_PROVIDER` / `_BASE_URL` / `_API_KEY` / `_MODEL` 覆盖。默认部署仍为自托管 OpenAI-compatible 端点；选择 Responses / Anthropic 属于显式启用，需要配置密钥并完成出网评估。
 - **PostgreSQL**：
   - `POSTGRES_USER` / `POSTGRES_PASSWORD`：数据库超级用户（也通过 `PGBACKREST_PG1_USER` 传给 pgBackRest，`restore.sh` 使用容器内环境探测就绪）。
   - 各业务角色：`CONTROL_PLANE_DB_USER` / `CONTROL_PLANE_DB_PASSWORD`、`AGENT_RUNTIME_DB_USER` / `AGENT_RUNTIME_DB_PASSWORD`、`MCP_COMPOUND_DB_USER` / `MCP_COMPOUND_DB_PASSWORD`、`MCP_KNOWLEDGE_DB_USER` / `MCP_KNOWLEDGE_DB_PASSWORD`、`MCP_FORMULATION_DB_USER` / `MCP_FORMULATION_DB_PASSWORD`、`MCP_TEMPLATES_DB_USER` / `MCP_TEMPLATES_DB_PASSWORD`、`MCP_MEMORY_DB_USER` / `MCP_MEMORY_DB_PASSWORD`，分别注入 `initdb/01-schemas.sql` 的角色创建与各服务的 `DATABASE_URL` / `POSTGRES_*` 环境变量。
@@ -110,6 +111,20 @@ TRUSTED_PROXY_CIDRS=172.28.0.2/32,10.8.0.10/32
   - `.env` 中的 `*_DB_PASSWORD` 是**原始值**，不要预先做 URL 编码：`initdb/01-schemas.sql` 按原始值创建角色，`control-plane` 通过独立的 `POSTGRES_PASSWORD` 按原始值连接（不经过 URL 解析）。
   - 其他服务（`agent-runtime`、各 MCP 服务与 `knowledge-ingest`）的 `DATABASE_URL` 由 `docker-compose.yml` 把同一原始值直接拼入 `postgresql://用户:口令@postgres:5432/sextans`。因此 compose 部署的业务角色口令请仅使用 URL 非保留字符 `A-Z a-z 0-9 - . _ ~`（示例：`Sextans-Db_2026~acme`），不要使用 `@`、`:`、`/`、`?`、`#`、`%`、`[`、`]` 或空白。在 `.env` 里提前写成 `%40` 之类的编码值无效：`initdb` 会把 `%40` 当字面口令，而 URL 解析得到的却是 `@`，两边不一致。
   - 如果确实需要含保留字符的口令，请改用不使用 compose 模板拼装 `DATABASE_URL` 的独立部署：`.env`/initdb 与 `control-plane` 的 `POSTGRES_PASSWORD` 保持原始值，仅在**手动编写的完整 `DATABASE_URL`** 中对口令部分做 URL 编码（例如原始值 `p@ss:word` 写作 `DATABASE_URL=postgresql://agent_runtime:p%40ss%3Aword@postgres:5432/sextans`）。运行时解析器会解码该 URL；不要把原始值与编码值混用到同一变量。
+
+## 生成式界面与 CDN 出站
+
+生成式界面的受控组件完全在本地 `web` 容器静态资源中渲染；只有自由视图（沙箱 iframe）中的模型生成脚本可能加载固定版本的第三方库。自由视图的固定库 URL 与 SRI 固定在 `apps/web/src/generative-ui/free-view/policy.ts`，部署时需注意：
+
+- **客户端浏览器出站**：页面会从用户浏览器访问以下四个 HTTPS 主机（仅用于加载固定库文件，`agent-runtime`/`control-plane`/`web` 容器本身不访问这些 CDN）：
+  - `cdn.jsdelivr.net`：`three@0.160.0/build/three.module.js`、`3dmol@2.4.2/build/3Dmol-min.js`
+  - `unpkg.com`：`three@0.160.0/build/three.module.js`、`3dmol@2.4.2/build/3Dmol-min.js`
+  - `cdnjs.cloudflare.com`：`three.js/0.160.0/three.module.min.js`、`3Dmol/2.4.2/3Dmol-min.js`
+  - `esm.sh`：`three@0.160.0`、`three@0.160.0/es2022/three.mjs`（3Dmol 不在 esm.sh 白名单内）
+- 每个 URL 精确匹配；字面出现的固定 URL `<script src>` / `<link href>` 标签会在注入前自动加上 `integrity`（sha384）与 `crossorigin="anonymous"`，而内联 ES module `import ... from "<固定 URL>"` 的模块抓取不带 SRI，仅由精确 URL 的 CSP `script-src` 白名单约束；追加 query/fragment/额外路径或使用其他 CDN 都会被前后端预检、Trusted Types 与运行时水槽拒绝。
+- **无出站/被代理拦截时**：自由视图中依赖 three.js/3Dmol 的 3D 分子或图表脚本无法加载对应库（iframe 内显示相应缺失/失败状态），受控组件界面、普通 HTML/CSS 自由视图与既有启发式/原生降级展示不受影响；不会回退到其他外部源。需要完全离线的部署必须在 adapter 层把 `free-view` 的固定库替换为本地打包资源并同步更新 `policy.ts` 的白名单/CSP/SRI（当前仓库未包含本地库包，属于 adapter 替换项）。
+- **安装/构建/运行时遥测**：镜像构建在 `apps/web/Dockerfile` 中设置 `OPENUI_TELEMETRY_DISABLED=1 DO_NOT_TRACK=1`，根 `package.json` 的 `pnpm.onlyBuiltDependencies` 为空不运行依赖安装脚本；生产构建不包含 OpenUI devtools 引导（`make openui-build-check` 扫描验证）；不需要为遥测开放任何出站。
+- **残余外联风险（如实）**：自由视图沙箱使用严格 CSP（`connect-src 'none'`、`frame-src 'none'`、`form-action 'none'` 等）、固定 URL 白名单与运行时 Trusted Types/水槽护栏，但 CSP 源匹配忽略 query string，同源世界内的运行时脚本构造 URL 无法完全拦截。因此不宣称“完整外联保证”：自由视图脚本仍可能尝试向固定白名单主机发送带额外数据的请求；注入数据仅限用户本就可查看的当前任务权威记录。详见 `docs/agents/generative-ui.md`「自由视图」与 ADR-0012。
 
 ## 健康检查、指标与日志
 

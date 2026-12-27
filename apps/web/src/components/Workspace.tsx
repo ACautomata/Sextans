@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ApiClient,
   ApiError,
@@ -40,6 +40,8 @@ import {
   type StreamState,
 } from "../stream";
 import { hydrateStream, loadProjections, watchSession } from "../workspaceRecovery";
+import { interfacesFromArchive, mergeInterfaces } from "../generative-ui/archive";
+import { createFreeViewDataResolver } from "../generative-ui/free-view/data";
 import { Composer } from "./Composer";
 import { ContextPanel } from "./ContextPanel";
 import { HandoffDialog } from "./HandoffDialog";
@@ -133,7 +135,40 @@ export function Workspace({
   const interruptKeysRef = useRef(new Map<string, { fingerprint: string; key: string }>());
   const retryDraftRef = useRef<{ sessionId: string; text: string; key: string } | null>(null);
 
+  const archivedInterfaces = useMemo(
+    () => interfacesFromArchive(rawArchiveRecords),
+    [rawArchiveRecords],
+  );
+  const streamInterfaces = useMemo(
+    () => mergeInterfaces(stream.interfaces, archivedInterfaces),
+    [stream.interfaces, archivedInterfaces],
+  );
   const activeSession = sessions.find((session) => session.id === activeId) ?? null;
+  const freeViewDataResolver = useMemo(
+    () =>
+      createFreeViewDataResolver({
+        sessionId: activeId,
+        tenantId: activeSession?.tenant_id ?? null,
+        reviews: stream.reviews,
+        artifacts: stream.artifacts,
+        hotNote: stream.hotNote,
+        teamBoard,
+        rawArchiveRecords,
+        memoryIndexes: stream.memoryIndexes,
+        activities: stream.collaboration.activities,
+      }),
+    [
+      activeId,
+      activeSession?.tenant_id,
+      stream.reviews,
+      stream.artifacts,
+      stream.hotNote,
+      stream.memoryIndexes,
+      stream.collaboration.activities,
+      teamBoard,
+      rawArchiveRecords,
+    ],
+  );
   const writeAccess = sessionWriteAccess(activeSession, user);
   const readOnly = !writeAccess.canWrite;
   const sessionActive = activeSession?.status === "active";
@@ -628,9 +663,9 @@ export function Workspace({
     }
   }
 
-  async function sendMessage() {
-    const text = input.trim();
-    if (!activeId || !text || sending || readOnly || !sessionActive || interrupted) return;
+  async function sendText(rawText: string, clearInput: boolean): Promise<boolean> {
+    const text = rawText.trim();
+    if (!activeId || !text || sending || readOnly || !sessionActive || interrupted) return false;
     const seq = selectionSeqRef.current;
     setSending(true);
     setError(null);
@@ -653,10 +688,10 @@ export function Workspace({
     setStream((current) => current.messages.some((item) => item.event_id === optimistic.event_id)
       ? current
       : { ...current, messages: [...current.messages, optimistic] });
-    setInput("");
+    if (clearInput) setInput("");
     try {
       const { message } = await api.sendMessage(activeId, text, idempotencyKey);
-      if (seq !== selectionSeqRef.current) return;
+      if (seq !== selectionSeqRef.current) return false;
       retryDraftRef.current = null;
       setStream((current) => ({
         ...current,
@@ -665,8 +700,9 @@ export function Workspace({
           message,
         ].sort((a, b) => a.seq - b.seq),
       }));
+      return true;
     } catch (err) {
-      if (seq !== selectionSeqRef.current) return;
+      if (seq !== selectionSeqRef.current) return false;
       const message =
         err instanceof ApiError && err.status === 409
           ? "当前会话正在运行，请等待完成或先停止"
@@ -676,10 +712,19 @@ export function Workspace({
         messages: current.messages.filter((m) => m.id !== tempId),
       }));
       setError(message);
-      setInput((draft) => draft || text);
+      if (clearInput) setInput((draft) => draft || text);
+      return false;
     } finally {
       if (seq === selectionSeqRef.current) setSending(false);
     }
+  }
+
+  async function sendMessage() {
+    await sendText(input, true);
+  }
+
+  async function sendContinueAsking(text: string) {
+    return sendText(text, false);
   }
 
   function openHandoff() {
@@ -868,6 +913,10 @@ export function Workspace({
                 readOnly={readOnly}
                 activities={stream.collaboration.activities}
                 teammateStreaming={stream.collaboration.teammateStreaming}
+                interfaces={streamInterfaces}
+                sessionId={activeId}
+                onContinueAsking={readOnly ? undefined : sendContinueAsking}
+                resolveFreeViewData={freeViewDataResolver}
               />
               <Composer
                 value={input}
@@ -906,6 +955,9 @@ export function Workspace({
           memoryIndexError={memoryIndexError}
           teammates={teammates}
           teamBoard={teamBoard}
+          interfaces={streamInterfaces}
+          resolveFreeViewData={freeViewDataResolver}
+          onContinueAsking={readOnly ? undefined : sendContinueAsking}
           onRequestTeamAdjustment={async (content, taskId, expectedTaskVersion) => {
             if (activeId) {
               await api.requestTeamAdjustment(activeId, content, taskId, expectedTaskVersion);

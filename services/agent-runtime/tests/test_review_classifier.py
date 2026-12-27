@@ -125,6 +125,15 @@ class TestReviewClassifier:
         assert outcome.code == "INVALID_ARGUMENTS"
         assert classifier.calls == []
 
+    async def test_policy_skips_classifier_when_requested(self) -> None:
+        classifier = RecordingClassifier()
+        outcome = await self.make_policy(classifier).review(
+            self.make_request(), self.make_context(), use_classifier=False
+        )
+        assert outcome.decision == "allow"
+        assert outcome.rule == "deterministic_rules"
+        assert classifier.calls == []
+
     async def test_policy_manual_mode_escalates_after_rules_pass(self) -> None:
         classifier = RecordingClassifier()
         policy = self.make_policy(classifier)

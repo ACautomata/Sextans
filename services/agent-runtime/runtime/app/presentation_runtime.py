@@ -1,0 +1,81 @@
+from __future__ import annotations
+
+from runtime.app.interface_library import InterfaceLibrary
+from runtime.app.presentation import (
+    AuthoritativeDataRule,
+    AuthoritativeRecordQuery,
+    BannedTermRule,
+    DeterministicPresentationRules,
+    FreeViewDataReferenceExtractor,
+    FreeViewInlineDataRule,
+    FreeViewRule,
+    InterfaceEnvelopeRule,
+    InterfaceSpec,
+    NonDeterministicFunctionRule,
+    PresentationClassifier,
+    PresentationGate,
+    PresentationReasonGuard,
+    PresentationRule,
+    ProgramDowngradeRule,
+    ReadOnlyStatementRule,
+    RootComponentRule,
+    SurfaceBindingRule,
+    SymbolWhitelistRule,
+)
+
+
+class PresentationGateFactory:
+    """Composition-root factory wiring the presentation gate from a loaded spec.
+
+    The inner presentation package holds no file I/O and constructs no concrete
+    adapters; this outer factory supplies the whitelist, the ordered rule sets,
+    the business-copy guard and the optional classifier.
+    """
+
+    def __init__(self, spec: InterfaceSpec) -> None:
+        self._spec = spec
+        self._extractor = FreeViewDataReferenceExtractor(spec)
+        self._descriptor_rules: tuple[PresentationRule, ...] = (
+            InterfaceEnvelopeRule(),
+            ReadOnlyStatementRule(),
+            NonDeterministicFunctionRule(),
+            SymbolWhitelistRule(),
+            FreeViewRule(),
+            FreeViewInlineDataRule(),
+            BannedTermRule(),
+            RootComponentRule(),
+            ProgramDowngradeRule(),
+        )
+
+    @classmethod
+    def default(cls) -> PresentationGateFactory:
+        return cls(InterfaceLibrary.default())
+
+    def build(
+        self,
+        *,
+        classifier: PresentationClassifier | None = None,
+        data_rule: PresentationRule | None = None,
+        surface_rule: PresentationRule | None = None,
+        timeout_seconds: float = 15.0,
+    ) -> PresentationGate:
+        context_rules: list[PresentationRule] = [
+            surface_rule or SurfaceBindingRule(self._extractor)
+        ]
+        if data_rule is not None:
+            context_rules.append(data_rule)
+        return PresentationGate(
+            spec=self._spec,
+            rules=DeterministicPresentationRules(self._spec, self._descriptor_rules),
+            context_rules=DeterministicPresentationRules(self._spec, context_rules),
+            reason_policy=PresentationReasonGuard(self._spec.banned_terms),
+            classifier=classifier,
+            classifier_timeout_seconds=timeout_seconds,
+        )
+
+    def authoritative_data_rule(
+        self, records: AuthoritativeRecordQuery
+    ) -> AuthoritativeDataRule:
+        return AuthoritativeDataRule(
+            FreeViewDataReferenceExtractor(self._spec), records
+        )

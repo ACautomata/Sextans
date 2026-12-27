@@ -118,6 +118,12 @@ class ScriptedOpenAIHandler(BaseHTTPRequestHandler):
         if self.path == "/v1/embeddings":
             self._handle_embeddings(body)
             return
+        if self.path == "/v1/responses":
+            self._handle_responses(body)
+            return
+        if self.path == "/v1/messages":
+            self._handle_messages(body)
+            return
         self._send_json(404, {"error": {"message": "not found"}})
 
     def _fragments(self, text: str) -> list[str]:
@@ -204,6 +210,39 @@ class ScriptedOpenAIHandler(BaseHTTPRequestHandler):
                     }
                 ],
                 "usage": {"prompt_tokens": 3, "completion_tokens": 2},
+            },
+        )
+
+    def _handle_responses(self, body: dict[str, Any]) -> None:
+        self._send_json(
+            200,
+            {
+                "id": "resp-1",
+                "object": "response",
+                "model": body["model"],
+                "status": "completed",
+                "output": [
+                    {
+                        "type": "message",
+                        "role": "assistant",
+                        "content": [{"type": "output_text", "text": self.state.chat_reply}],
+                    }
+                ],
+                "usage": {"input_tokens": 3, "output_tokens": 2},
+            },
+        )
+
+    def _handle_messages(self, body: dict[str, Any]) -> None:
+        self._send_json(
+            200,
+            {
+                "id": "msg-1",
+                "type": "message",
+                "role": "assistant",
+                "model": body["model"],
+                "content": [{"type": "text", "text": self.state.chat_reply}],
+                "stop_reason": "end_turn",
+                "usage": {"input_tokens": 3, "output_tokens": 2},
             },
         )
 

@@ -32,6 +32,21 @@ const formulationMaterialValidator = validatorFor(
 const formulationCandidatesValidator = validatorFor(
   "formulation_candidates_payload.schema.json",
 );
+const computePropertiesOutputValidator = validatorFor(
+  "compute_properties_output.schema.json",
+);
+const interfaceDescriptorValidator = validatorFor("interface_descriptor.schema.json");
+const interfaceGeneratedValidator = validatorFor("interface_generated_data.schema.json");
+const generateInterfaceInputValidator = validatorFor("generate_interface_input.schema.json");
+const generateInterfaceOutputValidator = validatorFor("generate_interface_output.schema.json");
+
+const INTERFACE_DESCRIPTOR = {
+  schema_version: "sextans.interface.v1",
+  kind: "openui_lang",
+  library: "@openuidev/intelligent-ui-library",
+  library_version: "0.0.7",
+  program: 'root = Col([Text("查询结果")])',
+};
 
 function sseEvent(type: string, data: Record<string, unknown>) {
   return {
@@ -205,6 +220,16 @@ describe("SSE event envelope JSON Schema", () => {
       message: "该服务暂不可用",
     }),
     sseEvent("run.completed", { run_id: "run-1", status: "completed" }),
+    sseEvent("interface.generated", {
+      tenant_id: "0190f000-0000-7000-8000-000000000001",
+      interface_id: "call-1",
+      tool_call_id: "call-1",
+      descriptor: INTERFACE_DESCRIPTOR,
+      decision: "allow",
+      reason: "界面描述符合受控组件与确定性要求",
+      rule: "presentation_rules",
+      code: null,
+    }),
   ];
 
   it.each(events.map((event) => [event.type, event] as const))(
@@ -272,5 +297,136 @@ describe("artifact payload JSON Schemas", () => {
         formulation: { components: [{ name: "A", ratio: 0.5 }] },
       }),
     ).toBe(true);
+  });
+});
+
+describe("molecule properties compute output schema", () => {
+  const output = {
+    schema_version: "1",
+    ok: true,
+    results: [
+      {
+        smiles: "CCO",
+        valid: true,
+        molecular_formula: "C2H6O",
+        molecular_weight: 46.07,
+        properties: { molecular_weight: 46.07 },
+        conformer: {
+          method: "rdkit-etkdg-v3-mmff94",
+          seed: 98859589,
+          units: "angstrom",
+          atoms: [
+            { element: "C", x: -0.8595, y: 0.0479, z: -0.277 },
+            { element: "O", x: 0.4357, y: 0.2314, z: 0.4864 },
+          ],
+          bonds: [{ a: 0, b: 1, order: 1.0, aromatic: false }],
+        },
+        conformer_error: null,
+        error: null,
+        error_code: null,
+      },
+      {
+        smiles: "not-a-smiles",
+        valid: false,
+        molecular_formula: null,
+        molecular_weight: null,
+        properties: {},
+        conformer: null,
+        conformer_error: null,
+        error: "无法识别的字符：n",
+        error_code: "invalid_smiles",
+      },
+    ],
+    valid_count: 1,
+    invalid_count: 1,
+    summary: "共计算 2 个分子，成功 1 个，无效 1 个",
+  };
+
+  it("accepts conformer coordinates and structured invalid-SMILES errors", () => {
+    expect(computePropertiesOutputValidator(output)).toBe(true);
+  });
+
+  it("rejects malformed conformer atoms and unknown error codes", () => {
+    expect(
+      computePropertiesOutputValidator({
+        ...output,
+        results: [{ ...output.results[0], conformer: { method: "x", seed: 1, atoms: [] } }],
+      }),
+    ).toBe(false);
+    expect(
+      computePropertiesOutputValidator({
+        ...output,
+        results: [{ ...output.results[1], error_code: "unknown" }],
+      }),
+    ).toBe(false);
+  });
+});
+
+describe("generated interface contracts", () => {
+  it("validates the versioned interface descriptor envelope", () => {
+    expect(interfaceDescriptorValidator(INTERFACE_DESCRIPTOR)).toBe(true);
+    expect(
+      interfaceDescriptorValidator({ ...INTERFACE_DESCRIPTOR, surface: "hot_note" }),
+    ).toBe(true);
+    expect(
+      interfaceDescriptorValidator({ ...INTERFACE_DESCRIPTOR, surface: "activity_timeline" }),
+    ).toBe(true);
+    expect(interfaceDescriptorValidator({ ...INTERFACE_DESCRIPTOR, surface: "sidebar" })).toBe(
+      false,
+    );
+    expect(interfaceDescriptorValidator({ ...INTERFACE_DESCRIPTOR, extra: true })).toBe(false);
+    expect(interfaceDescriptorValidator({ ...INTERFACE_DESCRIPTOR, program: "" })).toBe(false);
+    expect(
+      interfaceDescriptorValidator({ ...INTERFACE_DESCRIPTOR, program: "x".repeat(12001) }),
+    ).toBe(false);
+    expect(
+      interfaceDescriptorValidator({ ...INTERFACE_DESCRIPTOR, schema_version: "v9" }),
+    ).toBe(true);
+    expect(interfaceDescriptorValidator({ kind: "openui_lang" })).toBe(false);
+  });
+
+  it("validates interface.generated data and the tool input/output envelope", () => {
+    const eventData = {
+      tenant_id: "0190f000-0000-7000-8000-000000000001",
+      interface_id: "call-1",
+      tool_call_id: "call-1",
+      descriptor: INTERFACE_DESCRIPTOR,
+      decision: "downgrade",
+      reason: "已降级为文字说明",
+      rule: "presentation_classifier",
+      code: null,
+    };
+    expect(interfaceGeneratedValidator(eventData)).toBe(true);
+    expect(
+      interfaceGeneratedValidator({ ...eventData, decision: "blocked" }),
+    ).toBe(false);
+    expect(
+      interfaceGeneratedValidator({ ...eventData, descriptor: undefined }),
+    ).toBe(false);
+
+    expect(
+      generateInterfaceInputValidator({ descriptor: INTERFACE_DESCRIPTOR }),
+    ).toBe(true);
+    expect(generateInterfaceInputValidator({ descriptor: INTERFACE_DESCRIPTOR, extra: 1 })).toBe(
+      false,
+    );
+    expect(generateInterfaceInputValidator({})).toBe(false);
+
+    const output = {
+      ok: true,
+      interface_id: "call-1",
+      schema_version: "1",
+      descriptor: INTERFACE_DESCRIPTOR,
+      presentation: {
+        decision: "allow",
+        reason: "界面描述符合受控组件与确定性要求",
+        rule: "presentation_rules",
+        code: null,
+      },
+    };
+    expect(generateInterfaceOutputValidator(output)).toBe(true);
+    expect(
+      generateInterfaceOutputValidator({ ...output, presentation: { decision: "skip" } }),
+    ).toBe(false);
   });
 });

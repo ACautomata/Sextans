@@ -16,6 +16,10 @@ from sextans.contracts import (
     RankedCandidate,
 )
 
+from properties.application.properties.conformer import (
+    ConformerCalculator,
+    ConformerGenerator,
+)
 from properties.application.properties.model import (
     InvalidPropertyRequest,
     InvalidSmiles,
@@ -29,7 +33,15 @@ from properties.application.properties.validation import MoleculeValidation
 class ComputeProperties:
     """Stateless use case: compute deterministic properties for a batch of SMILES."""
 
-    def execute(self, smiles: list[str], properties: list[str]) -> ComputePropertiesOutput:
+    def __init__(self, conformer_generator: ConformerGenerator | None = None) -> None:
+        self._conformer = ConformerCalculator(conformer_generator)
+
+    def execute(
+        self,
+        smiles: list[str],
+        properties: list[str],
+        include_conformer: bool = False,
+    ) -> ComputePropertiesOutput:
         if not smiles:
             raise InvalidPropertyRequest("smiles 不能为空")
         if len(smiles) > 200:
@@ -48,9 +60,17 @@ class ComputeProperties:
                 molecule = Molecule.parse(item)
             except InvalidSmiles as exc:
                 invalid_count += 1
-                results.append(MoleculeProperties(smiles=item, valid=False, error=str(exc)))
+                results.append(
+                    MoleculeProperties(
+                        smiles=item,
+                        valid=False,
+                        error=str(exc),
+                        error_code="invalid_smiles",
+                    )
+                )
                 continue
             valid_count += 1
+            conformer = self._conformer.calculate(item, requested=include_conformer)
             results.append(
                 MoleculeProperties(
                     smiles=item,
@@ -58,6 +78,8 @@ class ComputeProperties:
                     molecular_formula=molecule.molecular_formula(),
                     molecular_weight=molecule.molecular_weight(),
                     properties=molecule.properties(requested),
+                    conformer=conformer.conformer,
+                    conformer_error=conformer.error,
                 )
             )
         summary = f"共计算 {len(smiles)} 个分子，成功 {valid_count} 个，无效 {invalid_count} 个"

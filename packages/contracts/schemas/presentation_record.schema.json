@@ -1,0 +1,45 @@
+{
+  "$defs": {
+    "PresentationDecision": {
+      "enum": [
+        "allow",
+        "downgrade",
+        "deny"
+      ],
+      "title": "PresentationDecision",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "One presentation decision written to audit records and event payloads.",
+  "properties": {
+    "code": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Code"
+    },
+    "decision": {
+      "$ref": "#/$defs/PresentationDecision",
+      "default": "allow"
+    },
+    "reason": {
+      "default": "",
+      "title": "Reason",
+      "type": "string"
+    },
+    "rule": {
+      "default": "",
+      "title": "Rule",
+      "type": "string"
+    }
+  },
+  "title": "PresentationRecord",
+  "type": "object"
+}

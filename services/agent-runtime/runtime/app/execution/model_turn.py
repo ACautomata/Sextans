@@ -28,8 +28,9 @@ class PromptComposer:
         catalog: ToolCatalog,
         skill_tools: SkillActivationCommands,
         context_budget: ContextBudget,
+        interface_prompt: str = "",
     ) -> None:
-        self._prompt = AgentPromptBuilder(skills)
+        self._prompt = AgentPromptBuilder(skills, interface_prompt)
         self._catalog = catalog
         self._skill_tools = skill_tools
         self._context = context_budget
