@@ -75,13 +75,19 @@ class TemplateCleanupEnvironment:
             json.dumps(dict(sorted(manifest.items())), indent=2) + "\n", encoding="utf-8"
         )
 
+    def git_env(self) -> dict[str, str]:
+        env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_CONFIG_")}
+        env["GIT_CONFIG_GLOBAL"] = os.devnull
+        env["GIT_CONFIG_NOSYSTEM"] = "1"
+        return env
+
     def git(self, *args: str) -> subprocess.CompletedProcess[str]:
         completed = run(
             ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", *args],
             cwd=self.root,
             text=True,
             capture_output=True,
-            env={**os.environ, "GIT_CONFIG_NOSYSTEM": "1"},
+            env=self.git_env(),
         )
         assert completed.returncode == 0, completed.stderr
         return completed
@@ -328,6 +334,7 @@ class TemplateCleanupTest(unittest.TestCase):
             ],
             text=True,
             capture_output=True,
+            env=self.environment.git_env(),
         )
         self.assertEqual(0, cloned.returncode, cloned.stderr)
         shallow = run(
@@ -335,6 +342,7 @@ class TemplateCleanupTest(unittest.TestCase):
             cwd=clone_root,
             text=True,
             capture_output=True,
+            env=self.environment.git_env(),
         )
         self.assertEqual("true", shallow.stdout.strip())
         with mock.patch.object(bootstrap_repo, "ROOT", clone_root):
@@ -346,6 +354,45 @@ class TemplateCleanupTest(unittest.TestCase):
         self.assertTrue(any("shallow" in warning for warning in bootstrapper.warnings))
         self.assertTrue(any("kept tests" in warning for warning in bootstrapper.warnings))
         self.assertNotIn("template_cleanup", bootstrapper.done)
+
+    def test_developer_global_git_config_does_not_break_git_fixtures(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            config_root = base / "config"
+            hooks = config_root / "hooks"
+            hooks.mkdir(parents=True)
+            hook = hooks / "pre-commit"
+            hook.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+            hook.chmod(0o755)
+            global_config = config_root / "gitconfig"
+            global_config.write_text(
+                "[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = /bin/false\n"
+                f"[core]\n\thooksPath = {hooks}\n",
+                encoding="utf-8",
+            )
+            root = base / "repo"
+            environment = TemplateCleanupEnvironment(root)
+            with mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": str(global_config)}):
+                environment.populate()
+                cloned = run(
+                    [
+                        "git",
+                        "clone",
+                        "--quiet",
+                        "--depth",
+                        "1",
+                        f"file://{root}",
+                        str(base / "clone"),
+                    ],
+                    text=True,
+                    capture_output=True,
+                    env=environment.git_env(),
+                )
+                self.assertEqual(0, cloned.returncode, cloned.stderr)
+                with mock.patch.object(bootstrap_repo, "ROOT", root):
+                    bootstrapper, _ = self.run_cleanup(is_template="false")
+            self.assertEqual([], environment.remaining())
+            self.assertEqual([], bootstrapper.warnings)
 
     def test_squashed_root_with_user_tests_keeps_all_paths_with_warning(self) -> None:
         squashed_root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -428,6 +475,23 @@ class TemplateCleanupTest(unittest.TestCase):
             },
             data,
         )
+
+    def test_write_template_manifest_dry_run_via_cli_keeps_manifest_bytes(self) -> None:
+        manifest_path = self.environment.root / ".github" / "template_manifest.json"
+        original = manifest_path.read_bytes()
+        (self.environment.root / "tests" / "test_sample.py").write_text(
+            "changed\n", encoding="utf-8"
+        )
+        completed = subprocess.CompletedProcess(["gh"], 0, "true\n", "")
+        output = io.StringIO()
+        with (
+            mock.patch.object(bootstrap_repo.Bootstrapper, "gh", return_value=completed),
+            redirect_stdout(output),
+        ):
+            exit_code = bootstrap_repo.main(["--write-template-manifest", "--dry-run"])
+        self.assertEqual(0, exit_code)
+        self.assertEqual(original, manifest_path.read_bytes())
+        self.assertIn("would write template manifest (2 files)", output.getvalue())
 
     def test_write_template_manifest_refuses_outside_template_repository(self) -> None:
         manifest_path = self.environment.root / ".github" / "template_manifest.json"

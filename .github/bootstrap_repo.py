@@ -342,6 +342,12 @@ class Bootstrapper:
             return self.report()
         manifest = self.collect_template_manifest()
         path = ROOT / TEMPLATE_MANIFEST_RELATIVE
+        if self.dry_run:
+            self.actions.append(
+                f"would write template manifest ({len(manifest)} files) to "
+                f"{TEMPLATE_MANIFEST_RELATIVE.as_posix()}"
+            )
+            return self.report()
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
         self.actions.append(
@@ -892,7 +898,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.hooks_only:
         return Bootstrapper(auto=True, dry_run=args.dry_run).enable_hooks()
     if args.write_template_manifest:
-        return Bootstrapper(auto=True).write_template_manifest()
+        return Bootstrapper(auto=True, dry_run=args.dry_run).write_template_manifest()
     return Bootstrapper(auto=args.auto, dry_run=args.dry_run).execute()
 
 
