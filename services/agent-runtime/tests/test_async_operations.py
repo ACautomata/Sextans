@@ -1170,6 +1170,40 @@ class TestAsyncOperations:
             == receipt
         )
 
+    @pytest.mark.parametrize("scoped", [True, False])
+    async def test_main_resume_key_prefix_is_not_a_legacy_alias(self, scoped) -> None:
+        operations = InMemoryOperationStore()
+        store = OperationResumeReceiptStore(operations)
+        session = str(uuid4())
+        first = ResumeReceipt("run-a", "gate-a")
+        second = ResumeReceipt("run-b", "gate-b")
+        assert await store.put_if_absent(session, "k", first) == first
+        assert await store.put_if_absent(session, "main:k", second) == second
+        assert await store.get(session, "k") == first
+        assert await store.get(session, "main:k") == second
+
+        # Both legacy formats can have this same storage key.
+        legacy = f"resume:{session}:main:old"
+        original, unused = ("old", "main:old") if scoped else ("main:old", "old")
+        output = {"run_id": "legacy-run", "interrupt_id": "legacy-gate"}
+        if scoped:
+            output["actor_id"] = "main"
+        await operations.start(
+            Operation(
+                operation_id=legacy,
+                session_id=UUID(session),
+                tool_call_id=legacy,
+                tool_name="human_confirmation",
+                correlation_id="legacy-gate",
+                idempotency_key=legacy,
+                status="completed",
+                output=output,
+            )
+        )
+        third = ResumeReceipt("run-c", "gate-c")
+        assert await store.put_if_absent(session, unused, third) == third
+        assert await store.get(session, original) == ResumeReceipt("legacy-run", "legacy-gate")
+
     async def test_memory_resume_receipts_do_not_reject_different_actors(self) -> None:
 
         store = InMemoryIdempotencyStore()
