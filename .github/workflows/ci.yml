@@ -86,9 +86,11 @@ jobs:
               - 'apps/web/**'
               - 'packages/api-client/**'
               - 'packages/contracts/schemas/**'
+              - 'services/agent-runtime/runtime/app/presentation/generated/**'
               - 'package.json'
               - 'pnpm-lock.yaml'
               - 'pnpm-workspace.yaml'
+              - 'Makefile'
 
   python-lint:
     name: Python lint (ruff)
@@ -307,10 +309,12 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - run: make openui-check
       - run: pnpm lint
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm build
+      - run: make openui-build-verify
 
   e2e-smoke:
     name: Playwright smoke E2E
