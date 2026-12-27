@@ -9,6 +9,7 @@ from sextans.llm.provider.messages import (
     ChatMessage,
     ChatResponse,
     EmbeddingResponse,
+    ToolChoice,
     ToolSpec,
 )
 
@@ -21,6 +22,7 @@ class ChatProvider(Protocol):
         messages: Sequence[ChatMessage],
         endpoint: ModelEndpoint,
         tools: Sequence[ToolSpec] = (),
+        tool_choice: ToolChoice | None = None,
     ) -> AsyncIterator[ChatChunk]: ...
 
     async def complete(
@@ -28,6 +30,7 @@ class ChatProvider(Protocol):
         messages: Sequence[ChatMessage],
         endpoint: ModelEndpoint,
         tools: Sequence[ToolSpec] = (),
+        tool_choice: ToolChoice | None = None,
     ) -> ChatResponse: ...
 
     async def check_connectivity(self, endpoint: ModelEndpoint) -> None: ...

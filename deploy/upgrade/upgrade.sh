@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Upgrades a running Sextans deployment from an offline package:
-# verify version/changelog -> backup -> load images -> migrate in dependency order
-# -> rolling restart -> health checks -> smoke verification.
+# verify version/changelog/manifest -> backup -> load images -> sync deployment
+# definitions -> migrate in dependency order -> rolling restart -> health checks
+# -> smoke verification.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -13,6 +14,8 @@ PACKAGE=""
 DRY_RUN=0
 SKIP_BACKUP=0
 HEALTH_TIMEOUT="${HEALTH_TIMEOUT:-300}"
+DEPLOY_SYNCED=0
+PREVIOUS_DEPLOY_DIR="${ROOT_DIR}/.sextans-previous-deploy"
 
 MCP_MIGRATION_SERVICES=(compound-library molecule-properties knowledge formulation-rules experiment-templates memory)
 ROLLING_ORDER=(
@@ -38,6 +41,9 @@ usage() {
   cat <<'EOF'
 Usage: upgrade.sh --package <dir|sextans-offline-x.y.z.tar.gz> [--dry-run] [--skip-backup]
 
+After verifying the package, the package's docker-compose.yml, deploy/ tree and
+version metadata are synchronized into this install directory before migrations
+and restarts; .env keeps production values and only SEXTANS_VERSION is updated.
 Migrations are expected to be backward compatible (add column / dual write /
 switch / drop later), so rollback only needs the previous image package unless
 data must be restored from a backup (see deploy/backup/restore.sh).
@@ -87,25 +93,65 @@ else
   exit 1
 fi
 
-cleanup() {
-  if [ -n "${WORK_DIR}" ] && [ -d "${WORK_DIR}" ]; then
-    rm -rf "${WORK_DIR}"
-  fi
-}
-trap cleanup EXIT
-
 CURRENT_VERSION="$(tr -d '[:space:]' < "${ROOT_DIR}/VERSION")"
 TARGET_VERSION="$(tr -d '[:space:]' < "${PKG}/VERSION")"
 
-run python3 "${ROOT_DIR}/deploy/offline/versioning.py" compare "${CURRENT_VERSION}" "${TARGET_VERSION}"
-run python3 "${ROOT_DIR}/deploy/offline/versioning.py" check-changelog "${TARGET_VERSION}" "${PKG}/CHANGELOG.md"
-run python3 "${PKG}/deploy/offline/manifest.py" verify --directory "${PKG}"
+finish() {
+  status=$?
+  if [ -n "${WORK_DIR}" ] && [ -d "${WORK_DIR}" ]; then
+    rm -rf "${WORK_DIR}" || true
+  fi
+  if [ "${status}" -ne 0 ] && [ "${DEPLOY_SYNCED}" -eq 1 ]; then
+    cat >&2 <<EOF
+upgrade failed after deployment definitions were replaced with ${TARGET_VERSION}.
+Installed docker-compose.yml and deploy/ now match ${TARGET_VERSION}; images, migrations or service restarts are incomplete or unhealthy.
+Previous deployment definitions (${CURRENT_VERSION}) are saved in ${PREVIOUS_DEPLOY_DIR}.
+Recovery:
+  1. re-run the upgrade: ${ROOT_DIR}/deploy/upgrade/upgrade.sh --package ${PACKAGE}
+  2. roll back to the previous package: ${ROOT_DIR}/deploy/upgrade/rollback.sh --package <sextans-offline-${CURRENT_VERSION}.tar.gz>
+  3. restore data if needed: ${ROOT_DIR}/deploy/backup/restore.sh --target-time <ISO8601>
+EOF
+  fi
+}
+trap finish EXIT
+
+if ! run python3 "${ROOT_DIR}/deploy/offline/versioning.py" compare "${CURRENT_VERSION}" "${TARGET_VERSION}"; then
+  echo "upgrade refused: target ${TARGET_VERSION} must be greater than installed ${CURRENT_VERSION}; nothing was changed" >&2
+  exit 1
+fi
+if ! run python3 "${ROOT_DIR}/deploy/offline/versioning.py" check-changelog "${TARGET_VERSION}" "${PKG}/CHANGELOG.md"; then
+  echo "upgrade refused: ${PKG}/CHANGELOG.md has no entry for ${TARGET_VERSION}; nothing was changed" >&2
+  exit 1
+fi
+if ! run python3 "${PKG}/deploy/offline/manifest.py" verify --directory "${PKG}"; then
+  echo "package verification failed: ${PACKAGE}; installed deployment definitions, .env and services were not changed" >&2
+  exit 1
+fi
 
 if [ "$SKIP_BACKUP" -eq 0 ]; then
   run "${ROOT_DIR}/deploy/backup/backup.sh" --type full
 fi
 
 run docker load -i "${PKG}/images.tar"
+
+# Only verified package content is synchronized; a failed copy or swap restores
+# the previous deployment definitions before exiting. .env is never copied from
+# the package: production values stay intact and only SEXTANS_VERSION changes.
+if [ "$DRY_RUN" -eq 1 ]; then
+  printf '[dry-run] sync verified deployment definitions from %s into %s (.env preserved; SEXTANS_VERSION=%s)\n' "${PKG}" "${ROOT_DIR}" "${TARGET_VERSION}"
+else
+  if ! PYTHONPATH="${ROOT_DIR}/deploy${PYTHONPATH:+:${PYTHONPATH}}" python3 -m upgrade.deployment_sync --package "${PKG}" --install-dir "${ROOT_DIR}"; then
+    echo "upgrade aborted before migrations: deployment definitions were not changed (${CURRENT_VERSION} remains installed)" >&2
+    exit 1
+  fi
+  DEPLOY_SYNCED=1
+  # Every later step must use the deployment definitions of TARGET_VERSION.
+  COMPOSE_FILE="${ROOT_DIR}/docker-compose.yml"
+  export COMPOSE_FILE
+  COMPOSE_ENV_FILES="${ROOT_DIR}/.env"
+  export COMPOSE_ENV_FILES
+fi
+
 export SEXTANS_VERSION="${TARGET_VERSION}"
 # DB migrations run before application code switches over.
 if [ "$DRY_RUN" -eq 1 ]; then
@@ -113,7 +159,7 @@ if [ "$DRY_RUN" -eq 1 ]; then
 else
   docker compose -p "${COMPOSE_PROJECT_NAME}" -f "${COMPOSE_FILE}" exec -T postgres sh -c \
     'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1' \
-    < "${PKG}/deploy/compose/initdb/03-existing-database-provisioning.sql"
+    < "${ROOT_DIR}/deploy/compose/initdb/03-existing-database-provisioning.sql"
 fi
 run docker compose -p "${COMPOSE_PROJECT_NAME}" -f "${COMPOSE_FILE}" run --pull never --rm --no-deps --entrypoint sh control-plane \
   -c "python manage.py migrate --database=default --noinput && python manage.py migrate --database=session --noinput"
@@ -129,7 +175,7 @@ if [ "$DRY_RUN" -eq 1 ]; then
 else
   docker compose -p "${COMPOSE_PROJECT_NAME}" -f "${COMPOSE_FILE}" exec -T postgres sh -c \
     'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1' \
-    < "${PKG}/deploy/compose/initdb/02-runtime-least-privilege.sql"
+    < "${ROOT_DIR}/deploy/compose/initdb/02-runtime-least-privilege.sql"
 fi
 
 # Rolling restart in dependency order (infrastructure stays up).
@@ -142,4 +188,5 @@ run docker compose -p "${COMPOSE_PROJECT_NAME}" -f "${COMPOSE_FILE}" --profile o
 run "${ROOT_DIR}/deploy/upgrade/smoke.sh"
 
 echo "upgraded ${CURRENT_VERSION} -> ${TARGET_VERSION}"
-echo "persist SEXTANS_VERSION=${TARGET_VERSION} in .env for future compose commands"
+echo "deployment definitions synchronized; SEXTANS_VERSION=${TARGET_VERSION} written to ${ROOT_DIR}/.env"
+echo "previous deployment definitions saved in ${PREVIOUS_DEPLOY_DIR}"

@@ -24,6 +24,7 @@ from sextans.llm.provider import (
     ModelPurpose,
     OpenAICompatibleChatProvider,
     ToolCall,
+    ToolChoice,
     ToolSpec,
 )
 
@@ -102,6 +103,7 @@ class NativeToolFakeProvider:
         messages: Sequence[ChatMessage],
         endpoint: ModelEndpoint,
         tools: Sequence[ToolSpec] = (),
+        tool_choice: ToolChoice | None = None,
     ) -> AsyncIterator[ChatChunk]:
         response = self._reply(messages, endpoint, tools, streamed=True)
         if response.tool_calls:
@@ -114,6 +116,7 @@ class NativeToolFakeProvider:
         messages: Sequence[ChatMessage],
         endpoint: ModelEndpoint,
         tools: Sequence[ToolSpec] = (),
+        tool_choice: ToolChoice | None = None,
     ) -> ChatResponse:
         return self._reply(messages, endpoint, tools, streamed=False)
 
@@ -136,8 +139,11 @@ class LegacyJsonFakeProvider:
         messages: Sequence[ChatMessage],
         endpoint: ModelEndpoint,
         tools: Sequence[ToolSpec] = (),
+        tool_choice: ToolChoice | None = None,
     ) -> AsyncIterator[ChatChunk]:
-        response = await self.complete(messages, endpoint, tools=tools)
+        response = await self.complete(
+            messages, endpoint, tools=tools, tool_choice=tool_choice
+        )
         yield ChatChunk(delta=response.content, finish_reason="stop")
 
     async def complete(
@@ -145,6 +151,7 @@ class LegacyJsonFakeProvider:
         messages: Sequence[ChatMessage],
         endpoint: ModelEndpoint,
         tools: Sequence[ToolSpec] = (),
+        tool_choice: ToolChoice | None = None,
     ) -> ChatResponse:
         self.requests.append(
             CapturedProviderRequest(tuple(messages), tuple(tools), streamed=False)

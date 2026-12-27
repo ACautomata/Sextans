@@ -15,6 +15,7 @@ from sextans.llm.provider import (
     ChatResponse,
     ModelEndpoint,
     ToolCall,
+    ToolChoice,
     ToolSpec,
 )
 
@@ -77,8 +78,9 @@ class ReplayChatProvider:
         messages: Sequence[ChatMessage],
         endpoint: ModelEndpoint,
         tools: Sequence[ToolSpec] = (),
+        tool_choice: ToolChoice | None = None,
     ) -> AsyncIterator[ChatChunk]:
-        response = await self.complete(messages, endpoint, tools=tools)
+        response = await self.complete(messages, endpoint, tools=tools, tool_choice=tool_choice)
         if response.tool_calls:
             yield ChatChunk(delta="", finish_reason="tool_calls", tool_calls=response.tool_calls)
             return
@@ -89,6 +91,7 @@ class ReplayChatProvider:
         messages: Sequence[ChatMessage],
         endpoint: ModelEndpoint,
         tools: Sequence[ToolSpec] = (),
+        tool_choice: ToolChoice | None = None,
     ) -> ChatResponse:
         system = "\n".join(item.content for item in messages if item.role == "system")
         if REVIEW_MARKER in system:

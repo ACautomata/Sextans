@@ -3,13 +3,62 @@ from __future__ import annotations
 import pytest
 from fake_openai_server import ScriptedOpenAIServer
 from sextans.llm.provider import (
+    ChatChunk,
     ChatMessage,
+    ChatModel,
+    ChatResponse,
     LLMProvider,
+    ModelEndpoint,
     ModelPurpose,
     ProviderConfigError,
     ProviderSettings,
     ProviderStartupError,
+    ToolChoice,
+    ToolSpec,
 )
+from sextans.llm.provider.observed import ObservedCompletion
+
+SEARCH_TOOL = ToolSpec(
+    name="search_compounds",
+    description="按关键词检索化合物库",
+    parameters={"type": "object", "properties": {}},
+)
+
+
+class RecordingChatProvider:
+    """Records each provider call made through the bound ChatModel wrapper."""
+
+    def __init__(self) -> None:
+        self.calls: list[dict[str, object]] = []
+
+    def _record(self, method: str, tools, tool_choice) -> None:
+        self.calls.append(
+            {"method": method, "tools": tuple(tools), "tool_choice": tool_choice}
+        )
+
+    async def stream(self, messages, endpoint, tools=(), tool_choice=None):
+        self._record("stream", tools, tool_choice)
+        yield ChatChunk(delta="ok")
+
+    async def complete(self, messages, endpoint, tools=(), tool_choice=None):
+        self._record("complete", tools, tool_choice)
+        return ChatResponse(content="ok", model=endpoint.model)
+
+    async def observed_stream(self, messages, endpoint, tools=(), tool_choice=None):
+        self._record("observed_stream", tools, tool_choice)
+        yield ChatChunk(delta="ok")
+
+    async def observed_complete(self, messages, endpoint, tools=(), tool_choice=None):
+        self._record("observed_complete", tools, tool_choice)
+        return ObservedCompletion(
+            ChatResponse(content="ok", model=endpoint.model), ()
+        )
+
+    async def check_connectivity(self, endpoint) -> None:
+        return None
+
+    async def aclose(self) -> None:
+        return None
 
 
 class TestProvider:
@@ -140,3 +189,106 @@ class TestProvider:
         ]
         assert "missing-review-model" in str(exc_info.value)
         assert "not served" in str(exc_info.value)
+
+class TestChatModelToolChoice:
+    def endpoint(self) -> ModelEndpoint:
+        return ModelEndpoint(
+            purpose=ModelPurpose.AGENT_MAIN,
+            base_url="http://vllm:8000/v1",
+            model="main-model",
+        )
+
+    async def test_complete_forwards_tools_and_tool_choice(self) -> None:
+        provider = RecordingChatProvider()
+        chat = ChatModel(provider, self.endpoint())
+        choice = ToolChoice.from_value("required")
+
+        response = await chat.complete(
+            [ChatMessage(role="user", content="你好")],
+            tools=(SEARCH_TOOL,),
+            tool_choice=choice,
+        )
+
+        assert response.content == "ok"
+        assert provider.calls == [
+            {"method": "complete", "tools": (SEARCH_TOOL,), "tool_choice": choice}
+        ]
+
+    async def test_complete_passes_empty_tools_uniformly(self) -> None:
+        provider = RecordingChatProvider()
+        chat = ChatModel(provider, self.endpoint())
+
+        await chat.complete([ChatMessage(role="user", content="你好")])
+
+        assert provider.calls == [
+            {"method": "complete", "tools": (), "tool_choice": None}
+        ]
+
+    async def test_stream_forwards_tools_and_tool_choice(self) -> None:
+        provider = RecordingChatProvider()
+        chat = ChatModel(provider, self.endpoint())
+        choice = ToolChoice.from_value("search_compounds")
+
+        chunks = [
+            chunk
+            async for chunk in chat.stream(
+                [ChatMessage(role="user", content="你好")],
+                tools=(SEARCH_TOOL,),
+                tool_choice=choice,
+            )
+        ]
+
+        assert [chunk.delta for chunk in chunks] == ["ok"]
+        assert provider.calls == [
+            {"method": "stream", "tools": (SEARCH_TOOL,), "tool_choice": choice}
+        ]
+
+    async def test_stream_passes_empty_tools_uniformly(self) -> None:
+        provider = RecordingChatProvider()
+        chat = ChatModel(provider, self.endpoint())
+
+        chunks = [chunk async for chunk in chat.stream([ChatMessage(role="user", content="你好")])]
+
+        assert [chunk.delta for chunk in chunks] == ["ok"]
+        assert provider.calls == [
+            {"method": "stream", "tools": (), "tool_choice": None}
+        ]
+
+    async def test_observed_paths_forward_tools_and_tool_choice(self) -> None:
+        provider = RecordingChatProvider()
+        chat = ChatModel(provider, self.endpoint())
+        choice = ToolChoice.from_value("auto")
+        messages = [ChatMessage(role="user", content="你好")]
+
+        events = [
+            event
+            async for event in chat.stream_observed(
+                messages, tools=(SEARCH_TOOL,), tool_choice=choice
+            )
+        ]
+        response, interactions = await chat.complete_observed(
+            messages, tools=(SEARCH_TOOL,), tool_choice=choice
+        )
+
+        assert [event.delta for event in events if isinstance(event, ChatChunk)] == ["ok"]
+        assert response.content == "ok"
+        assert interactions == ()
+        assert provider.calls == [
+            {"method": "observed_stream", "tools": (SEARCH_TOOL,), "tool_choice": choice},
+            {"method": "observed_complete", "tools": (SEARCH_TOOL,), "tool_choice": choice},
+        ]
+
+    @pytest.mark.parametrize("choice", ["missing_tool", "auto"])
+    async def test_rejects_invalid_tool_choice_without_calling_provider(
+        self, choice: str
+    ) -> None:
+        provider = RecordingChatProvider()
+        chat = ChatModel(provider, self.endpoint())
+        tools = (SEARCH_TOOL,) if choice == "missing_tool" else ()
+        with pytest.raises(ValueError, match="tool_choice"):
+            await chat.complete(
+                [ChatMessage(role="user", content="你好")],
+                tools=tools,
+                tool_choice=ToolChoice.from_value(choice),
+            )
+        assert provider.calls == []

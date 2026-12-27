@@ -9,6 +9,7 @@
 - 已部署的 Sextans 栈健康检查通过。所有命令显式指定 `COMPOSE_PROJECT_NAME` 与 `COMPOSE_FILE`；演练项目必须使用独立容器、网络、数据卷和端口，不能指向共享 PostgreSQL/Redis。
 - 命令在安装目录（默认 `/opt/sextans/<version>`）下执行；离线包装机安装见 `deploy/README.md`。
 - `pgbackrest-repo` volume 可写；`BACKUP_DIR`（默认 `./backups`）可写。
+- `restore.sh` 在标准 rootful Docker 上推荐以 `sudo` 运行（调用用户需能访问 Docker socket；具备 `docker` 组权限的用户也可直接运行）；预恢复快照由宿主调用者写入 `SNAPSHOT_DIR`（默认 `./restore-snapshots/<时间戳>`，以 `0700` 创建），不依赖容器内 postgres uid 对宿主目录的写权限。详见下文「预恢复快照权限模型与真实演练记录」。
 - 演练前记录基线数据：至少一个演示账号、一个会话与一条消息（`SEED_DEMO=true` 时可用 `demo` / `demo1234` 登录创建）。
 
 ## 演练步骤
@@ -43,7 +44,7 @@
 ./deploy/backup/restore.sh --target-time "<T_target>"
 ```
 
-脚本会先校验目标时间与 pgBackRest 备份（不通过则不会停止任何服务），随后停止全部应用服务（含 `control-plane-celery-worker`）、PostgreSQL 与 Redis，将 `pgdata` 与 Redis 数据快照到 `SNAPSHOT_PARENT/<时间戳>`（默认 `./restore-snapshots/<时间戳>`），调用 `pgbackrest --delta --type=time --target=<T_target> --target-action=promote restore` 恢复，等待 PostgreSQL 就绪（超时视为失败），清空 Redis 中的旧 Streams/队列状态，恢复 MinIO bucket，重启 PostgreSQL 与全部应用服务，并等待健康检查通过。若恢复失败或超时，脚本会从快照回退 `pgdata` 与 Redis 并重启原栈。
+脚本会先校验目标时间与 pgBackRest 备份（不通过则不会停止任何服务），随后停止全部应用服务（含 `control-plane-celery-worker`）、PostgreSQL 与 Redis，将 `pgdata`（宿主侧重定向写 `.partial` → `tar -tzf -` 校验 → 改名为 `pgdata.tar.gz`）与 Redis 数据快照到 `SNAPSHOT_PARENT/<时间戳>`（默认 `./restore-snapshots/<时间戳>`），调用 `pgbackrest --delta --type=time --target=<T_target> --target-action=promote restore` 恢复，等待 PostgreSQL 就绪（超时视为失败），清空 Redis 中的旧 Streams/队列状态，恢复 MinIO bucket，重启 PostgreSQL 与全部应用服务，并等待健康检查通过。若恢复失败或超时，脚本会从快照回退 `pgdata` 与 Redis 并重启原栈。
 
 ### 5. 验证
 
@@ -67,7 +68,74 @@
 | 恢复后 `readyz` 中 `postgres` 为 `error` | 查看 `docker compose -p "$COMPOSE_PROJECT_NAME" -f "$COMPOSE_FILE" logs postgres`，确认数据目录权限与恢复日志 |
 | MinIO 恢复后对象缺失 | 检查 `BACKUP_DIR/minio` 内容与 `docker compose -p "$COMPOSE_PROJECT_NAME" -f "$COMPOSE_FILE" --profile backup run --rm minio-restore` 输出 |
 | 恢复失败或 PostgreSQL 就绪超时 | 脚本已自动从 `SNAPSHOT_PARENT/<时间戳>` 回退 `pgdata` 与 Redis 并重启原栈；查看恢复日志，必要时调大 `PG_READY_TIMEOUT` 后重试 |
+| 快照步骤报 `pgdata snapshot failed` | 确认 `SNAPSHOT_DIR` 及其父目录对调用者（`sudo` 时为 root）可写；脚本会删除 `.partial` 并重启原栈，不会保留半成品 |
+| 回滚报 `cannot restore pgdata snapshot: ...` / `rollback aborted` | 预恢复快照 `SNAPSHOT_DIR/pgdata.tar.gz` 缺失或无法通过 `tar -tzf -` 校验；回滚会在删除任何 `pgdata` 文件前中止并保留原数据，查看 `SNAPSHOT_PARENT/restore-diagnostics/<时间戳>` 后人工恢复 |
 | 需要恢复到最新备份而非指定时间 | 不传 `--target-time`，执行 `./deploy/backup/restore.sh` |
+
+## 预恢复快照权限模型与真实演练记录
+
+### 权限模型
+
+- 预恢复 `pgdata` 快照由宿主调用者写文件：容器只以 `postgres` 用户读取 `/var/lib/postgresql/data` 并把 tar 流写到 stdout（`docker compose ... run -T --pull never --rm --no-deps --user postgres --entrypoint tar postgres -czf - -C /var/lib/postgresql/data .`），宿主重定向到 `SNAPSHOT_DIR/pgdata.tar.gz.partial`。不依赖容器 uid 对宿主目录的写权限。
+- `SNAPSHOT_DIR` 以 `0700` 创建（已有目录会收紧为 `0700`）；`pgdata.tar.gz` 以 `umask 077` 创建为 `0600`，仅调用者（`sudo` 时为 root）可读写。
+- 快照先写 `.partial`，经 `tar -tzf -` 完整校验后才 `mv` 为 `pgdata.tar.gz`；失败会删除 `.partial` 并重启原栈。
+- 回滚先检查归档存在且调用者可读，再 `tar -tzf -` 校验，通过后才以 `postgres` 用户删除并解包 `pgdata`；归档缺失或损坏时在删除前中止，`pgdata` 原样保留，诊断信息保存在 `SNAPSHOT_PARENT/restore-diagnostics/<时间戳>`。
+
+### 真实演练记录（2026-12-27）
+
+环境：Linux 虚拟机（Colima，Ubuntu 24.04.4 LTS，ext4 根文件系统，Docker Engine 29.5.2 rootful，Docker Compose v5.5.1）。演练使用隔离 Compose 项目 `sextans87drill`，源码副本位于 `/opt/sextans-drill`；此前在 macOS 宿主上执行 `sudo` 需要密码，因此在运行 rootful Docker daemon 的 Linux 虚拟机内以 `sudo` 执行，确保宿主目录权限为标准 Linux DAC 语义（非 virtiofs 宽松映射）。
+
+1. 复现旧行为（容器 postgres 写 root 所有的 0755 宿主目录）：
+
+   ```bash
+   sudo install -d -m 0755 /opt/sextans-drill/old-snapshot-probe
+   sudo env COMPOSE_PROJECT_NAME=sextans87drill SEXTANS_VERSION=0.3.1 \
+     docker compose -p sextans87drill -f docker-compose.yml run --pull never --rm --no-deps \
+     --user postgres -v /opt/sextans-drill/old-snapshot-probe:/snapshot --entrypoint tar postgres \
+     -czf /snapshot/pgdata.tar.gz -C /var/lib/postgresql/data .
+   # tar (child): /snapshot/pgdata.tar.gz: Cannot open: Permission denied，退出码 2
+   ```
+
+2. 预恢复快照成功（文档推荐的 `sudo` 调用，目标时间位于备份之后、变更之前）：
+
+   ```bash
+   sudo env COMPOSE_PROJECT_NAME=sextans87drill SEXTANS_VERSION=0.3.1 \
+     ./deploy/backup/restore.sh --target-time "2026-12-27 13:19:22+00" \
+     --backup-dir "$(cat backups/last-backup.txt)"
+   # 退出码 0，最后输出 restore complete / all services healthy
+   ```
+
+   结果：`restore-snapshots/20261227T132012Z` 为 `drwx------ root:root`，`pgdata.tar.gz` 为 `-rw------- root:root`（4551348 bytes，`tar -tzf -` 可完整列出 1584 个条目，无 `.partial` 残留）；`pitr_drill` 表仅保留基线行 `1|baseline-before-backup`，目标时间之后的 `2|after-pitr-target` 已被 PITR 排除；MinIO `artifacts/pitr-drill-baseline.txt` 恢复为 `baseline-object` 且 `verify_restore.py` 校验 `{"status": "verified", "verified_objects": 1}`；`/var/lib/postgresql/data` 及 `PG_VERSION`、`base/1` 属主为 `postgres:postgres`（999:999），`pg_isready` 返回 accepting connections，全部服务健康。
+
+3. 普通调用者（具备 `docker` 组权限、非 root）执行同一恢复（`SNAPSHOT_PARENT=/opt/sextans-drill/normal-restore-snapshots`）：
+
+   ```bash
+   COMPOSE_PROJECT_NAME=sextans87drill SEXTANS_VERSION=0.3.1 \
+     SNAPSHOT_PARENT=/opt/sextans-drill/normal-restore-snapshots \
+     ./deploy/backup/restore.sh --target-time "2026-12-27 13:19:22+00" \
+     --backup-dir "$(cat backups/last-backup.txt)"
+   # 退出码 0，restore complete / all services healthy
+   ```
+
+   结果：`normal-restore-snapshots/20261227T132619Z` 为 `drwx------ junran:junran`，`pgdata.tar.gz` 为 `-rw------- junran:junran`；恢复后数据库同样只含基线行。
+
+4. 快照损坏时回滚在删除 `pgdata` 之前中止：在恢复过程中由后台进程截断新快照，并在末尾传入缺失 `--verify-report` 的 `--verify-task-id` 触发回滚：
+
+   ```bash
+   sudo env COMPOSE_PROJECT_NAME=sextans87drill SEXTANS_VERSION=0.3.1 \
+     ./deploy/backup/restore.sh --target-time "2026-12-27 13:19:22+00" \
+     --backup-dir "$(cat backups/last-backup.txt)" --verify-task-id corrupt-snapshot-drill
+   # 退出码 1；stderr：
+   # gzip: stdin: not in gzip format
+   # cannot restore pgdata snapshot: archive failed readability verification .../pgdata.tar.gz
+   # rollback aborted: pgdata snapshot ... could not be restored; see error above
+   ```
+
+   结果：`restore-diagnostics/20261227T132155Z/` 保留 `context.txt`、`compose-ps.txt`、`compose-logs.txt`；回滚未删除 `pgdata`，`docker compose start postgres` 后 PostgreSQL 正常启动且 `pitr_drill` 仍为 `1|baseline-before-backup`。
+
+5. 完整快照的真实回滚解包（损坏快照之后以同一命令、无截断，`--verify-task-id intact-rollback-drill` 触发回滚）：退出码 1（仅因注入的验证参数缺失触发回滚），日志无 `cannot restore pgdata snapshot` 错误；回滚解包后 `/var/lib/postgresql/data`、`PG_VERSION`、`base`、`base/1` 及顶层文件属主均为 `postgres:postgres`（999:999），`pg_isready` 正常、`pitr_drill` 仅含基线行，`deploy/offline/healthcheck.py` 输出 `all services healthy`。
+
+> 遗留（不在 #87 范围）：上述真实环境中 `sudo ./deploy/backup/backup.sh --type full` 的 MinIO mirror 容器（`bitnamilegacy/minio`，uid 1001）无法写入 docker 以 root 0755 自动创建的 `${BACKUP_DIR}/minio`，备份在 `mkdir: cannot create directory '/backup/minio/artifacts': Permission denied` 失败；本次演练以临时 compose 副本给 `minio-mirror` 增加 `user: "0:0"` 完成备份前置条件（`backup manifest verified: 20261227T131914Z-full`），未修改仓库内 `backup.sh`/`docker-compose.yml`。存量 pgBackRest repo 属主迁移同样另行处理。
 
 ## 全量档案、协作记忆与消费者验收（#124）
 
