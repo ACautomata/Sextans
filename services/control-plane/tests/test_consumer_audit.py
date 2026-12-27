@@ -1,21 +1,26 @@
 from __future__ import annotations
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
+from threading import Barrier
 from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
+from adapter.db.confirmation_repository import DjangoConfirmationRepository
 from adapter.db.identity.models import Tenant as TenantRow
 from adapter.db.identity.models import User as UserRow
-from adapter.db.repositories import DjangoSessionRepository
+from adapter.db.repositories import DjangoAuditRepository, DjangoSessionRepository
 from adapter.db.session.management.commands import consume_events
 from adapter.db.session.models import AuditLog as AuditLogRow
 from adapter.events.consumer import EventConsumer
 from application.audit.use_case import AuditRecorder
+from application.session.confirmation import ConfirmationConflict
 from application.session.model import Session
 from django.contrib.auth.hashers import make_password
 from django.core.management import call_command
+from django.db import connections
 from django.test import Client
 from sextans.contracts import SSEEvent, SSEEventType
 
@@ -88,6 +93,90 @@ class TestConsumerAudit:
         )
 
     @pytest.mark.django_db(databases=["default", "session"])
+    def test_late_error_preserves_new_run_and_audits_each_event_once(self) -> None:
+        tenant = self.create_tenant()
+        session = self.create_session(self.create_user("member", tenant))
+        sessions = DjangoSessionRepository()
+        sessions.claim_run(tenant.id, session.id, datetime.now(UTC), run_id="new")
+        error = {"run_id": "old", "code": "TIMEOUT", "message": "回复生成超时"}
+        first = self.make_event(session, SSEEventType.ERROR, error, "failure-1")
+        second = self.make_event(session, SSEEventType.ERROR, error, "failure-2")
+
+        EventConsumer().handle_event(first, "1-0")
+        audit = DjangoAuditRepository()
+        (original,) = audit.list_for_tenant(tenant.id, action="run.failed")
+        assert original.detail == {"run_id": "old", "code": "TIMEOUT"}
+        consumer = EventConsumer()
+        consumer.handle_event(first, "2-0")
+        assert audit.list_for_tenant(tenant.id, action="run.failed") == [original]
+        consumer.handle_event(second, "3-0")
+        assert len(audit.list_for_tenant(tenant.id, action="run.failed")) == 2
+        current = sessions.get(tenant.id, session.id)
+        assert (current.run_state, current.active_run_id) == ("running", "new")
+
+    @pytest.mark.django_db(transaction=True, databases=["default", "session"])
+    def test_concurrent_consumers_can_both_finish_the_same_review(self) -> None:
+        tenant = self.create_tenant()
+        session = self.create_session(self.create_user("member", tenant))
+        event = self.make_event(
+            session,
+            SSEEventType.REVIEW_DECIDED,
+            {
+                "tool_call_id": "call-1",
+                "tool_name": "search_compounds",
+                "mcp_server": "compound",
+                "decision": "allow",
+                "reason": "常规查询",
+                "rule": "classifier",
+                "review_mode": "auto",
+            },
+            "concurrent-review",
+        )
+        barrier = Barrier(2, timeout=10)
+
+        def deliver() -> None:
+            try:
+                consumer = EventConsumer()
+                connections["session"].ensure_connection()
+                barrier.wait()
+                consumer.handle_event(event)
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            deliveries = [pool.submit(deliver) for _ in range(2)]
+            for delivery in deliveries:
+                delivery.result(timeout=15)
+        entries = DjangoAuditRepository().list_for_tenant(tenant.id)
+        assert [entry.action for entry in entries] == ["tool_call.reviewed"]
+        assert entries[0].resource_id is not None
+
+    @pytest.mark.django_db(databases=["default", "session"])
+    def test_replay_after_confirmation_commit_recovers_audit_and_rejects_rebinding(self) -> None:
+        tenant = self.create_tenant()
+        session = self.create_session(self.create_user("member", tenant))
+        data = {"run_id": "original", "interrupt_id": "gate-1", "reviews": []}
+        event = self.make_event(session, SSEEventType.INTERRUPT_REQUESTED, data, "requested")
+        gates = DjangoConfirmationRepository()
+        gates.record_requested(event)  # Consumer died before the audit append.
+        (original,) = gates.list_pending(session.id)
+
+        consumer = EventConsumer()
+        consumer.handle_event(event)
+        with pytest.raises(ConfirmationConflict):
+            consumer.handle_event(
+                self.make_event(
+                    session,
+                    SSEEventType.INTERRUPT_REQUESTED,
+                    {**data, "run_id": "different"},
+                    "different-request",
+                )
+            )
+        assert gates.list_pending(session.id) == [original]
+        entries = DjangoAuditRepository().list_for_tenant(tenant.id)
+        assert [entry.action for entry in entries] == ["review.interrupt_requested"]
+
+    @pytest.mark.django_db(databases=["default", "session"])
     def test_default_consumer_persists_review_and_failure_audit_for_admin_api(self) -> None:
         tenant = self.create_tenant()
         other_tenant = self.create_tenant()
@@ -97,6 +186,11 @@ class TestConsumerAudit:
         session = self.create_session(member)
         artifact_id = uuid4()
         consumer = EventConsumer(group="test-group")
+        replay = EventConsumer(group="test-group")
+
+        def deliver_twice(event: SSEEvent) -> None:
+            consumer.handle_event(event)
+            replay.handle_event(event)
 
         metadata = {
             "tool_call_id": "call-1",
@@ -104,7 +198,7 @@ class TestConsumerAudit:
             "mcp_server": "compound",
             "input": {"query": "成膜添加剂"},
         }
-        consumer.handle_event(
+        deliver_twice(
             self.make_event(
                 session,
                 SSEEventType.REVIEW_DECIDED,
@@ -118,7 +212,7 @@ class TestConsumerAudit:
                 "evt-review",
             )
         )
-        consumer.handle_event(
+        deliver_twice(
             self.make_event(
                 session,
                 SSEEventType.INTERRUPT_REQUESTED,
@@ -135,7 +229,7 @@ class TestConsumerAudit:
                 "evt-interrupt-requested",
             )
         )
-        consumer.handle_event(
+        deliver_twice(
             self.make_event(
                 session,
                 SSEEventType.INTERRUPT_RESOLVED,
@@ -156,7 +250,20 @@ class TestConsumerAudit:
                 "evt-interrupt-resolved",
             )
         )
-        consumer.handle_event(
+        deliver_twice(
+            self.make_event(
+                session,
+                SSEEventType.TOOL_CALL_COMPLETED,
+                {
+                    "tool_call_id": "call-1",
+                    "tool_name": "search_compounds",
+                    "status": "success",
+                    "review_result": "allow",
+                },
+                "evt-completed",
+            )
+        )
+        deliver_twice(
             self.make_event(
                 session,
                 SSEEventType.ARTIFACT_CREATED,
@@ -172,7 +279,19 @@ class TestConsumerAudit:
                 "evt-artifact",
             )
         )
-        consumer.handle_event(
+        for event_type, action in (
+            (SSEEventType.SKILL_ACTIVATED, "activated"),
+            (SSEEventType.SKILL_DEACTIVATED, "deactivated"),
+        ):
+            deliver_twice(
+                self.make_event(
+                    session,
+                    event_type,
+                    {"skill_id": "search", "name": "检索", "action": action},
+                    f"evt-skill-{action}",
+                )
+            )
+        deliver_twice(
             self.make_event(
                 session,
                 SSEEventType.ERROR,
@@ -187,13 +306,18 @@ class TestConsumerAudit:
 
         expected_actions = {
             "tool_call.reviewed",
+            "tool_call.completed",
             "review.interrupt_requested",
             "review.interrupt_resolved",
             "artifact.created",
+            "skill.activated",
+            "skill.deactivated",
             "run.failed",
         }
         rows = list(AuditLogRow.objects.using("session").filter(tenant_id=tenant.id))
         assert expected_actions <= {row.action for row in rows}
+        assert len(rows) == len(expected_actions)
+        assert len(DjangoSessionRepository().list_messages(tenant.id, session.id)) == 2
         by_action = {row.action: row for row in rows}
         assert by_action["run.failed"].outcome == "error"
         assert by_action["run.failed"].resource_type == "session"
