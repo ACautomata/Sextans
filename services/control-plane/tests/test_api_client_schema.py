@@ -31,3 +31,23 @@ class TestApiClientSchema:
         assert '"Session": {' in content
         assert "export interface operations" in content
         assert 'export type ApiSchemas = components["schemas"];' in content
+
+    def test_openapi_describes_retry_hints_and_distinct_429_codes(self) -> None:
+        schema = self.load_generator_module().ControlPlaneSchemaLoader().load()
+        for path, method in (
+            ("/api/auth/login", "post"),
+            ("/api/auth/oidc/callback", "get"),
+            ("/api/sessions/{session_id}/messages", "post"),
+            ("/api/sessions/{session_id}/interrupts/{interrupt_id}/resume", "post"),
+            ("/api/sessions/{session_id}/stop", "post"),
+        ):
+            response = schema["paths"][path][method]["responses"]["429"]
+            assert "Retry-After" in response["headers"]
+            assert response["content"]["application/json"]["schema"] == {
+                "$ref": "#/components/schemas/ErrorResponse"
+            }
+        schemas = schema["components"]["schemas"]
+        code = schemas["ErrorResponse"]["properties"]["code"]
+        if "$ref" in code:
+            code = schemas[code["$ref"].split("/")[-1]]
+        assert {"RATE_LIMITED", "ACCOUNT_LOCKED", "RUNTIME_CAPACITY_EXCEEDED"} <= set(code["enum"])

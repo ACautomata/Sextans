@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import { ApiError } from "@sextans/api-client";
 import type {
   ApiClient,
   Message,
@@ -255,11 +256,22 @@ describe("Workspace collaborative stream", () => {
     expect(screen.getByPlaceholderText("助手正在处理…")).toBeInTheDocument();
   });
 
+  it("shows the retry time for a throttled cancellation only in the team panel", async () => {
+    const api = fakeApi({
+      cancelTeammate: vi.fn().mockRejectedValue(new ApiError(429, "RATE_LIMITED", "too many requests", 8)),
+    });
+    render(<Workspace api={api} user={member} onLogout={vi.fn()} />);
+    const team = await screen.findByRole("region", { name: "协作者团队" });
+    fireEvent.click(await within(team).findByRole("button", { name: "取消协作者" }));
+    expect(await within(team).findByRole("alert")).toHaveTextContent("请 8 秒后重试");
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+  });
+
   it("forwards team task versions and keeps cancellation failures visible", async () => {
     const requestTeamAdjustment = vi.fn().mockResolvedValue(undefined);
     const cancelTeammate = vi
       .fn()
-      .mockRejectedValue(new (await import("@sextans/api-client")).ApiError(409, "CONFLICT", "finished"));
+      .mockRejectedValue(new ApiError(409, "CONFLICT", "finished"));
     const api = fakeApi({ requestTeamAdjustment, cancelTeammate });
     render(<Workspace api={api} user={member} onLogout={vi.fn()} />);
     const team = await screen.findByRole("region", { name: "协作者团队" });

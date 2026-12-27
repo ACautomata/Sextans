@@ -428,19 +428,44 @@ describe("Workspace reconnect, stop and concurrency", () => {
     expect(screen.getByPlaceholderText("描述你的研发目标…")).toHaveValue("再发一条");
   });
 
-  it("shows a Chinese rate limit message when the server returns 429", async () => {
+  it.each([
+    ["RATE_LIMITED", "too many requests", "操作过于频繁，请 15 秒后重试"],
+    ["RUNTIME_CAPACITY_EXCEEDED", "too many concurrent runs", "系统繁忙，运行容量已满，请 15 秒后查看任务状态"],
+  ])("explains %s on 429 without losing the draft", async (code, message, expected) => {
     const api = fakeApi({
-      sendMessage: vi
-        .fn()
-        .mockRejectedValue(new ApiError(429, "RATE_LIMITED", "too many requests", 15)),
+      sendMessage: vi.fn().mockRejectedValue(new ApiError(429, code, message, 15)),
     });
     render(<Workspace api={api} user={user} onLogout={vi.fn()} />);
     const input = await screen.findByPlaceholderText("描述你的研发目标…");
     fireEvent.change(input, { target: { value: "再发一条" } });
     fireEvent.click(screen.getByRole("button", { name: "发送" }));
-    expect(await screen.findByText("操作过于频繁，请 15 秒后重试")).toBeInTheDocument();
-    expect(screen.queryByText(/too many requests/i)).not.toBeInTheDocument();
+    expect(await screen.findByText(expected)).toBeInTheDocument();
+    expect(screen.queryByText(message)).not.toBeInTheDocument();
     expect(screen.getByPlaceholderText("描述你的研发目标…")).toHaveValue("再发一条");
+  });
+
+  it("counts down after a throttled send without overwriting the next error", async () => {
+    const api = fakeApi({
+      sendMessage: vi.fn()
+        .mockRejectedValueOnce(new ApiError(429, "RATE_LIMITED", "too many requests", 8))
+        .mockRejectedValueOnce(new ApiError(429, "RUNTIME_CAPACITY_EXCEEDED", "busy")),
+    });
+    render(<Workspace api={api} user={user} onLogout={vi.fn()} />);
+    const input = await screen.findByPlaceholderText("描述你的研发目标…");
+    const submit = screen.getByRole("button", { name: "发送" });
+    vi.useFakeTimers();
+    try {
+      fireEvent.change(input, { target: { value: "继续" } });
+      await act(async () => { fireEvent.click(submit); });
+      act(() => vi.advanceTimersByTime(1000));
+      expect(screen.getByRole("alert")).toHaveTextContent("操作过于频繁，请 7 秒后重试");
+      await act(async () => { fireEvent.click(submit); });
+      act(() => vi.advanceTimersByTime(8000));
+      expect(screen.getByRole("alert")).toHaveTextContent("系统繁忙，运行容量已满，请稍后查看任务状态");
+      expect(input).toHaveValue("继续");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("shows a Chinese rate limit message when stopping a run is rate limited", async () => {
@@ -454,6 +479,24 @@ describe("Workspace reconnect, stop and concurrency", () => {
     const stop = await screen.findByRole("button", { name: "停止" });
     fireEvent.click(stop);
     expect(await screen.findByText("操作过于频繁，请稍后再试")).toBeInTheDocument();
+  });
+
+  it("announces a capacity failure from the event stream once", async () => {
+    let emit: ((event: SSEEvent) => void) | undefined;
+    const api = fakeApi({
+      openEventStream: vi.fn().mockImplementation((_id, onEvent) => {
+        emit = onEvent;
+        return fakeSource();
+      }),
+    });
+    render(<Workspace api={api} user={user} onLogout={vi.fn()} />);
+    await screen.findByPlaceholderText("描述你的研发目标…");
+    act(() => {
+      emit?.(sseEvent("error", {
+        run_id: "r1", code: "RUNTIME_CAPACITY_EXCEEDED", message: "too many concurrent runs",
+      }, "11-0"));
+    });
+    expect(screen.getByRole("alert")).toHaveTextContent("系统繁忙，运行容量已满，请稍后查看任务状态");
   });
 
   it("returns to idle after an error event so the user can resend", async () => {

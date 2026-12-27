@@ -214,7 +214,7 @@ class CompleteOidcLogin:
             raise InvalidCredentials("invalid account")
         if user.is_locked(now):
             self._record_failure(user, "account_locked")
-            raise AccountLocked("account temporarily locked")
+            raise AccountLocked("account temporarily locked", locked_until=user.locked_until)
         tenant = self._users.find_tenant(user.tenant_id)
         if tenant is None or not tenant.is_active:
             self._record_failure(user, "inactive_tenant")
@@ -222,7 +222,10 @@ class CompleteOidcLogin:
         logged_in = self._users.save_login_success(user, now)
         if logged_in is None:
             self._record_failure(user, "account_locked")
-            raise AccountLocked("account temporarily locked")
+            current = self._users.find_by_id(user.id)
+            raise AccountLocked(
+                "account temporarily locked", locked_until=current.locked_until if current else None
+            )
         if self._audit is not None:
             self._audit.record(
                 tenant_id=logged_in.tenant_id,

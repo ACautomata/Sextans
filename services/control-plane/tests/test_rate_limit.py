@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import json
+from unittest.mock import patch
 from uuid import uuid4
 
+import httpx
 import pytest
 from adapter.db.identity.models import Tenant as TenantRow
 from adapter.db.identity.models import User as UserRow
@@ -52,6 +54,29 @@ class TestRateLimit:
 
         recovered = limiter.hit(rule, "10.0.0.1", now=start + 61)
         assert recovered.allowed is True
+
+    @pytest.mark.django_db(databases=["default", "session"])
+    @pytest.mark.parametrize("retry_after", [None, "12"])
+    def test_runtime_capacity_is_not_a_user_rate_limit(self, retry_after) -> None:
+        client = Client()
+        self.login_client(client, self.create_user())
+        created = client.post("/api/sessions", data="{}", content_type="application/json")
+        session_id = created.json()["session"]["id"]
+        response = httpx.Response(
+            429,
+            json={"detail": "too many concurrent runs"},
+            headers={"Retry-After": retry_after} if retry_after else {},
+        )
+        with patch.object(httpx.Client, "post", return_value=response):
+            result = client.post(
+                f"/api/sessions/{session_id}/messages",
+                data=json.dumps({"content": "继续研发任务"}),
+                content_type="application/json",
+            )
+        assert result.status_code == 429
+        assert result.json()["code"] == "RUNTIME_CAPACITY_EXCEEDED"
+        assert result.get("Retry-After") == retry_after
+        assert result.json()["request_id"]
 
     @pytest.mark.django_db(databases=["default", "session"])
     def test_login_rate_limit_is_five_per_minute_per_ip(self, redis_client) -> None:
