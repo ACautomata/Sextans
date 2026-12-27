@@ -1,0 +1,96 @@
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+from offline.versioning import Changelog, VersionCommand, VersionFile
+
+ROOT = Path(__file__).resolve().parents[3]
+CHANGELOG = ROOT / "CHANGELOG.md"
+DEPLOY_README = ROOT / "deploy/README.md"
+SESSION_MIGRATIONS = ROOT / "services/control-plane/adapter/db/session/migrations"
+MARKDOWN_LINK = re.compile(r"\[[^\]]+\]\(([^)]+)\)")
+
+
+class TestUpgradeChangelog:
+    def section(self, version: str) -> str:
+        text = CHANGELOG.read_text(encoding="utf-8")
+        match = re.search(
+            rf"^## \[{re.escape(version)}\][^\n]*\n(.*?)(?=^## \[|\Z)",
+            text,
+            re.MULTILINE | re.DOTALL,
+        )
+        assert match is not None, f"CHANGELOG missing section for {version}"
+        return match.group(1)
+
+    def test_version_file_and_changelog_are_accepted_by_upgrade_check(self) -> None:
+        version = VersionFile(ROOT / "VERSION").read()
+        assert Changelog(CHANGELOG).has_version(version)
+        assert VersionCommand(["check-changelog", str(version), str(CHANGELOG)]).run() == 0
+
+    def test_released_version_records_additive_migrations_0013_to_0015(self) -> None:
+        section = self.section("0.2.0")
+        for migration in (
+            "0013_session_run_claimed_at",
+            "0014_handoff_idempotency_scope_to_session",
+            "0015_interrupt_resume",
+        ):
+            assert migration in section, f"0.2.0 CHANGELOG must document {migration}"
+            assert (SESSION_MIGRATIONS / f"{migration}.py").is_file()
+        assert "upgrade" in section.lower() or "升级" in section
+
+    def test_released_version_documents_manual_compose_and_env_sync(self) -> None:
+        section = self.section("0.2.0")
+        for token in (
+            "TRUSTED_PROXY_CIDRS",
+            "docker-compose.yml",
+            "deploy/",
+            ".env",
+        ):
+            assert token in section, f"0.2.0 CHANGELOG must document {token}"
+        assert any(word in section for word in ("手动", "人工")), (
+            "0.2.0 CHANGELOG must state the manual compose/deploy sync step"
+        )
+        assert "不会自动" in section, (
+            "0.2.0 CHANGELOG must not claim upgrade.sh automatically syncs deploy files"
+        )
+
+    def test_released_version_documents_backup_restore_and_manual_steps(self) -> None:
+        section = self.section("0.2.0")
+        for token in (
+            "pgBackRest",
+            "postgres",
+            "backup.sh",
+            "restore.sh",
+            "SNAPSHOT_PARENT",
+            "restore-drill.md",
+        ):
+            assert token in section, f"0.2.0 CHANGELOG must document {token}"
+
+    def test_released_version_changelog_links_resolve(self) -> None:
+        section = self.section("0.2.0")
+        links = [
+            link
+            for link in MARKDOWN_LINK.findall(section)
+            if not link.startswith(("http://", "https://", "#", "mailto:"))
+        ]
+        assert links, "0.2.0 CHANGELOG should link to deploy docs"
+        for link in links:
+            target = ROOT / link.split("#", 1)[0]
+            assert target.is_file(), f"CHANGELOG link target does not exist: {link}"
+
+    def test_deploy_readme_local_links_resolve(self) -> None:
+        text = DEPLOY_README.read_text(encoding="utf-8")
+        links = MARKDOWN_LINK.findall(text)
+        for link in links:
+            if link.startswith(("http://", "https://", "#", "mailto:")):
+                continue
+            target = (DEPLOY_README.parent / link.split("#", 1)[0]).resolve()
+            assert target.is_file() or target.is_dir(), f"deploy/README.md broken link: {link}"
+
+    def test_deploy_readme_upgrade_section_links_changelog_notes(self) -> None:
+        text = DEPLOY_README.read_text(encoding="utf-8")
+        assert "../CHANGELOG.md" in text, "deploy/README.md must link to CHANGELOG.md"
+        assert "backup/restore-drill.md" in text
+        assert "升级注意事项" in text
+        assert "deploy/upgrade/upgrade.sh" in text or "./deploy/upgrade/upgrade.sh" in text
