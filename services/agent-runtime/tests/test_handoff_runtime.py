@@ -23,14 +23,17 @@ from runtime.app.handoff.draft import (
     HandoffDraftRunner,
     HandoffDraftUnavailable,
 )
-from runtime.app.llm import ScriptedChatModel
+from runtime.app.llm import ScriptedChatModel, ScriptedToolModel
 from runtime.app.main import RuntimeApplication
+from runtime.app.operations import InMemoryOperationStore
 from runtime.app.runner import RunOrchestrator
+from runtime.app.skills.catalog import ToolCatalog, ToolDefinition
 from runtime.app.skills.registry import SkillRegistry
 from sextans.common import InternalToken
 from sextans.contracts import (
     HandoffConfirmedEvent,
     HandoffDraftRequest,
+    OperationWakeup,
     RuntimeMessage,
     RuntimeRunRequest,
     SSEEventType,
@@ -144,6 +147,16 @@ class RecordingHandoffInitializer:
 
 
 
+
+
+class PendingComputeTool:
+    async def invoke(self, args: dict[str, Any], context: Any) -> dict[str, Any]:
+        return {
+            "ok": True,
+            "pending": True,
+            "operation_id": "operation-1",
+            "correlation_id": "call-async",
+        }
 
 
 class FakeAsyncRedis:
@@ -325,6 +338,7 @@ class TestHandoffRuntime:
         snapshot = await graph.aget_state(config)
         values = snapshot.values
         assert values["handoff_context"]["handoff_id"] == event.handoff_id
+        assert values["handoff_init_status"] == "completed"
         assert values["handoff_context"]["artifact_refs"] == ["art-upstream-1"]
         assert values["active_skills"] == ["formulation_screening"]
         assert values["stage"] == "formulation"
@@ -496,6 +510,79 @@ class TestHandoffRuntime:
         snapshot = await graph.aget_state(config)
         assert snapshot.values["handoff_context"]["handoff_id"] == event.handoff_id
         assert snapshot.values["messages"][-1].content == "重试后的首轮回复"
+
+    async def test_handoff_waiting_first_turn_completes_after_wake_and_blocks_duplicates(
+        self,
+    ) -> None:
+        operations = InMemoryOperationStore()
+        events = FakeEventWriter()
+        graph = ReActGraph(
+            ScriptedToolModel(
+                turns=[
+                    AIMessage(
+                        content="",
+                        tool_calls=[
+                            {"name": "compute_properties", "args": {}, "id": "call-async"}
+                        ],
+                    ),
+                    AIMessage(content="异步结果已返回"),
+                ]
+            ),
+            tools={"compute_properties": PendingComputeTool()},
+            checkpointer=InMemorySaver(),
+            events=events,
+            operations=operations,
+            catalog=ToolCatalog(
+                [ToolDefinition("compute_properties", "properties", {"type": "object"})]
+            ),
+        ).compile()
+        orchestrator = RunOrchestrator(
+            graph, events, operations=operations, skills=SkillRegistry.default()
+        )
+        consumer = HandoffConsumer(RuntimeHandoffInitializer(graph, orchestrator), events)
+        event = self.make_event().model_copy(
+            update={"stage": "molecule", "suggested_skills": ["molecule_screening"]}
+        )
+        config = {"configurable": {"thread_id": event.to_session_id}}
+
+        assert await consumer.handle_event("evt-wait", event.model_dump_json()) is True
+        waiting = await graph.aget_state(config)
+        assert waiting.values["pending_waits"][0]["operation_id"] == "operation-1"
+        assert waiting.values["handoff_init_status"] == "pending"
+        assert await consumer.handle_event("evt-wait-dup", event.model_dump_json()) is False
+        assert (await graph.aget_state(config)).values["handoff_init_status"] == "pending"
+
+        wake = RuntimeRunRequest(
+            session_id=UUID(event.to_session_id),
+            tenant_id=UUID(event.tenant_id),
+            user_id=UUID(event.user_id),
+            stage="molecule",
+            session_kind="legacy_stage",
+            request_id="req-wake-handoff",
+            wakeups=[
+                OperationWakeup(
+                    event_id="completion:operation-1",
+                    operation_id="operation-1",
+                    tool_call_id="call-async",
+                    tool_name="compute_properties",
+                    correlation_id="call-async",
+                    status="completed",
+                    output={"ok": True, "answer": 42},
+                    run_id="run-handoff",
+                )
+            ],
+        )
+        await orchestrator.wake(wake, "wake-handoff")
+
+        finished = await graph.aget_state(config)
+        assert finished.values["handoff_init_status"] == "completed"
+        assert finished.values["messages"][-1].content == "异步结果已返回"
+        assert finished.values["handoff_context"]["handoff_id"] == event.handoff_id
+        event_count = len(events.events)
+
+        assert await consumer.handle_event("evt-after-wake", event.model_dump_json()) is False
+        assert len(events.events) == event_count
+        assert (await graph.aget_state(config)).values["handoff_init_status"] == "completed"
 
     async def test_successful_handoff_is_not_reinitialized_by_a_new_event_id(self) -> None:
         calls = {"count": 0}

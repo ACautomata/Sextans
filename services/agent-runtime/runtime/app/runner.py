@@ -384,7 +384,15 @@ class RunOrchestrator:
             summary=final_text,
             raw_record_refs=refs,
         )
+        await self._complete_handoff_initialization(config, snapshot.values)
         return False
+
+    async def _complete_handoff_initialization(
+        self, config: dict[str, Any], values: dict[str, Any]
+    ) -> None:
+        """Mark a pending handoff first turn completed once a resumed turn ends normally."""
+        if values.get("handoff_context") and values.get("handoff_init_status") == "pending":
+            await self._graph.aupdate_state(config, {"handoff_init_status": "completed"})
 
     async def _emit_error(
         self,
@@ -921,9 +929,6 @@ class RunOrchestrator:
         )
         if not completed:
             raise HandoffInitializationError("downstream first turn failed")
-        snapshot = await self._graph.aget_state(config)
-        if not snapshot.interrupts and not snapshot.values.get("pending_waits"):
-            await self._graph.aupdate_state(config, {"handoff_init_status": "completed"})
 
     async def _replay_resume(
         self, request: RuntimeResumeRequest, receipt: ResumeReceipt
