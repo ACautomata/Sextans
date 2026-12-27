@@ -69,13 +69,27 @@ class TestDeployArtifacts:
         manifest.write_checksums(package / "SHA256SUMS")
         return package
 
-    def make_docker_stub(self, bin_dir: Path) -> Path:
+    def make_docker_stub(self, bin_dir: Path, existing_ipam: str | None = None) -> Path:
         bin_dir.mkdir(parents=True, exist_ok=True)
         log = bin_dir / "docker.log"
+        env_log = bin_dir / "docker-env.log"
         docker = bin_dir / "docker"
+        if existing_ipam is None:
+            inspect_lines = (
+                'if [ "$1" = "network" ] && [ "$2" = "inspect" ]; then exit 1; fi\n'
+            )
+        else:
+            inspect_lines = (
+                'if [ "$1" = "network" ] && [ "$2" = "inspect" ]; then\n'
+                f"  printf '%s\\n' '{existing_ipam}'\n"
+                "  exit 0\n"
+                "fi\n"
+            )
         docker.write_text(
             f"#!/usr/bin/env bash\nprintf '%s|%s\\n' \"$PWD\" \"$*\" >> '{log}'\n"
-            'if [ "$1" = "network" ] && [ "$2" = "inspect" ]; then exit 1; fi\nexit 0\n',
+            f"printf '%s|%s\\n' \"$*\" \"${{COMPOSE_IP_RANGE:-}}\" >> '{env_log}'\n"
+            + inspect_lines
+            + "exit 0\n",
             encoding="utf-8",
         )
         docker.chmod(0o755)
@@ -103,10 +117,9 @@ class TestDeployArtifacts:
 
     def test_compose_control_plane_trusts_only_the_static_nginx_address(self) -> None:
         compose = self.load_compose()
-        assert (
-            compose["networks"]["edge"]["ipam"]["config"][0]["subnet"]
-            == "${COMPOSE_SUBNET:-172.28.0.0/24}"
-        )
+        ipam_config = compose["networks"]["edge"]["ipam"]["config"][0]
+        assert ipam_config["subnet"] == "${COMPOSE_SUBNET:-172.28.0.0/24}"
+        assert ipam_config["ip_range"] == "${COMPOSE_IP_RANGE:-172.28.0.128/25}"
         web_networks = compose["services"]["web"]["networks"]
         assert web_networks["edge"]["ipv4_address"] == "${WEB_EDGE_IP:-172.28.0.2}"
         env = compose["services"]["control-plane"]["environment"]
@@ -133,9 +146,10 @@ class TestDeployArtifacts:
 
     def test_env_example_documents_safe_trusted_proxy_defaults(self) -> None:
         env_example = (ROOT / ".env.example").read_text(encoding="utf-8")
-        for name in ("COMPOSE_SUBNET", "WEB_EDGE_IP", "TRUSTED_PROXY_CIDRS"):
+        for name in ("COMPOSE_SUBNET", "COMPOSE_IP_RANGE", "WEB_EDGE_IP", "TRUSTED_PROXY_CIDRS"):
             assert name in env_example, name
         assert "WEB_EDGE_IP=172.28.0.2" in env_example
+        assert "COMPOSE_IP_RANGE=172.28.0.128/25" in env_example
         assert "TRUSTED_PROXY_CIDRS=172.28.0.2/32" in env_example
         assert "TRUSTED_PROXY_CIDRS=172.28.0.0/24" not in env_example
 
@@ -214,11 +228,12 @@ class TestDeployArtifacts:
         assert control_plane_deps["postgres"]["condition"] == "service_healthy"
         assert control_plane_deps["redis"]["condition"] == "service_healthy"
         assert control_plane_deps["minio-init"]["condition"] == "service_completed_successfully"
-        assert control_plane_deps["agent-runtime"]["condition"] == "service_healthy"
+        assert "agent-runtime" not in control_plane_deps
         runtime_deps = services["agent-runtime"]["depends_on"]
         for dependency in (
             "postgres",
             "redis",
+            "control-plane",
             "compound-library",
             "molecule-properties",
             "knowledge",
@@ -396,6 +411,64 @@ class TestDeployArtifacts:
             < final_health_index
             < operations_index
         )
+
+    def test_install_reuses_matching_existing_edge_network(self, tmp_path: Path) -> None:
+        package = self.build_offline_package(tmp_path / "stage")
+        install_dir = tmp_path / "opt" / "sextans" / "0.1.0"
+        stub_bin = tmp_path / "bin"
+        docker_log = self.make_docker_stub(
+            stub_bin,
+            existing_ipam='[{"Subnet":"172.28.0.0/24","IPRange":"172.28.0.128/25"}]',
+        )
+        env = {**os.environ, "PATH": f"{stub_bin}:{os.environ['PATH']}"}
+        result = self.run_script(
+            ROOT / "deploy/offline/install.sh",
+            "--package",
+            str(package),
+            "--install-dir",
+            str(install_dir),
+            "--skip-health",
+            env=env,
+        )
+        assert result.returncode == 0, result.stderr
+        assert "reusing existing compose network sextans_edge" in result.stdout
+        docker_calls = docker_log.read_text(encoding="utf-8")
+        assert "network inspect sextans_edge --format {{json .IPAM.Config}}" in docker_calls
+        assert "network create " not in docker_calls
+        env_log = (stub_bin / "docker-env.log").read_text(encoding="utf-8")
+        assert "compose -p sextans up -d --no-build" in env_log
+        for line in env_log.splitlines():
+            if line.startswith("compose "):
+                assert line.endswith("|172.28.0.128/25"), line
+
+    def test_install_rejects_existing_edge_network_without_matching_ip_range(
+        self, tmp_path: Path
+    ) -> None:
+        package = self.build_offline_package(tmp_path / "stage")
+        install_dir = tmp_path / "opt" / "sextans" / "0.1.0"
+        stub_bin = tmp_path / "bin"
+        docker_log = self.make_docker_stub(
+            stub_bin,
+            existing_ipam='[{"Subnet":"172.28.0.0/24"}]',
+        )
+        env = {**os.environ, "PATH": f"{stub_bin}:{os.environ['PATH']}"}
+        result = self.run_script(
+            ROOT / "deploy/offline/install.sh",
+            "--package",
+            str(package),
+            "--install-dir",
+            str(install_dir),
+            "--skip-health",
+            env=env,
+        )
+        assert result.returncode != 0
+        assert "existing compose network sextans_edge does not match" in result.stderr
+        assert "docker network rm sextans_edge" in result.stderr
+        assert "COMPOSE_IP_RANGE=172.28.0.128/25" in result.stderr
+        docker_calls = docker_log.read_text(encoding="utf-8")
+        assert "network inspect sextans_edge" in docker_calls
+        assert "network create " not in docker_calls
+        assert "compose -p sextans up -d" not in docker_calls
 
     def test_install_dry_run_targets_persistent_install_dir(self, tmp_path) -> None:
         package = tmp_path / "sextans-offline-0.1.0"

@@ -273,6 +273,32 @@ class TestComposeConfigConsistency:
             assert f"{prefix}_DB_PASSWORD" in sql, prefix
             assert f"CREATE ROLE {default}" not in sql, f"{default} role hardcoded"
 
+    def test_postgres_init_mount_excludes_post_migration_grants(self) -> None:
+        services = yaml.safe_load(COMPOSE_PATH.read_text(encoding="utf-8"))["services"]
+        volumes = services["postgres"]["volumes"]
+        assert any(
+            volume.startswith(
+                "./deploy/compose/initdb/01-schemas.sql:/docker-entrypoint-initdb.d/"
+            )
+            for volume in volumes
+        )
+        assert any(
+            volume.startswith(
+                "./deploy/compose/initdb/03-existing-database-provisioning.sql:"
+                "/docker-entrypoint-initdb.d/"
+            )
+            for volume in volumes
+        )
+        assert not any("02-runtime-least-privilege.sql" in volume for volume in volumes)
+        initialization = (ROOT / "deploy/compose/initdb/01-schemas.sql").read_text(
+            encoding="utf-8"
+        )
+        assert "GRANT SELECT ON identity.user" not in initialization
+        delivery = (
+            ROOT / "deploy/compose/initdb/02-runtime-least-privilege.sql"
+        ).read_text(encoding="utf-8")
+        assert "GRANT SELECT ON identity.user, session.session TO mcp_memory" in delivery
+
     def test_env_example_documents_compose_credentials(self) -> None:
         env_example = (ROOT / ".env.example").read_text(encoding="utf-8")
         assert "POSTGRES_USER=postgres" in env_example

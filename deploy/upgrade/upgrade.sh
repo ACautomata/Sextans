@@ -173,6 +173,11 @@ resolve_edge_reservation() {
   EDGE_SUBNET="${subnet}"
   EDGE_IP_RANGE="${ip_range}"
   EDGE_ADDRESS="${address}"
+  # Compose interpolation must resolve to the same declared/effective range as
+  # the pre-created network, including when an existing .env predates the key.
+  export COMPOSE_SUBNET="${subnet}"
+  export COMPOSE_IP_RANGE="${ip_range}"
+  export WEB_EDGE_IP="${address}"
 }
 create_edge_network() {
   if [ -z "${EDGE_NETWORK}" ]; then
@@ -234,10 +239,10 @@ if [ "${TOPOLOGY_CHANGED}" -eq 1 ]; then
     echo "upgrade refused: subnet_preflight.py is unavailable in package and install; nothing was changed" >&2
     exit 1
   fi
-  # Read-only check of the target COMPOSE_SUBNET/WEB_EDGE_IP; networks owned by
+  # Read-only check of target COMPOSE_SUBNET/COMPOSE_IP_RANGE/WEB_EDGE_IP; networks owned by
   # this COMPOSE_PROJECT_NAME will be recreated, so they are ignored here.
   if ! run python3 "${PREFLIGHT_SCRIPT}" --install-dir "${ROOT_DIR}" --ignore-project-networks; then
-    echo "upgrade refused: COMPOSE_SUBNET/WEB_EDGE_IP preflight failed before changing any service; installed deployment definitions, .env and services were not changed" >&2
+    echo "upgrade refused: COMPOSE_SUBNET/COMPOSE_IP_RANGE/WEB_EDGE_IP preflight failed before changing any service; installed deployment definitions, .env and services were not changed" >&2
     exit 1
   fi
   resolve_edge_reservation

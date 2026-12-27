@@ -71,6 +71,7 @@ GRANT CONNECT ON DATABASE sextans TO :"mcp_memory_user";
 GRANT CREATE ON DATABASE sextans TO :"mcp_memory_user";
 -- Only authoritative identity/task reads cross the memory schema boundary.
 GRANT USAGE ON SCHEMA identity, session TO :"mcp_memory_user";
-GRANT SELECT ON identity.user, session.session TO :"mcp_memory_user";
+-- Table grants are applied after migrations by 02-runtime-least-privilege.sql;
+-- identity.user and session.session do not exist yet during initdb.
 -- Control-plane receives a projection grant after the memory migration creates the table.
 GRANT USAGE ON SCHEMA mcp_memory TO :"control_plane_user";

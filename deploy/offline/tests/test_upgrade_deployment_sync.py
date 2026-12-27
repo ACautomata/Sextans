@@ -22,6 +22,7 @@ NEW_NETWORKS_BLOCK = (
     "    ipam:\n"
     "      config:\n"
     "        - subnet: ${COMPOSE_SUBNET:-172.28.0.0/24}\n"
+    "          ip_range: ${COMPOSE_IP_RANGE:-172.28.0.128/25}\n"
     "  internal:\n"
     "    internal: true\n"
 )
@@ -71,6 +72,7 @@ class DeploymentFixture:
         self._root = root
         self._bin_dir = root / "bin"
         self._docker_log = root / "docker.log"
+        self._docker_env_log = root / "docker-env.log"
         self._fixture_dir = root / "docker-fixtures"
 
     def apply_legacy_topology(self, compose: str) -> str:
@@ -131,8 +133,10 @@ class DeploymentFixture:
             '" "${COMPOSE_FILE}")"',
             "fi",
             f'log="{self._docker_log}"',
+            f'env_log="{self._docker_env_log}"',
             "printf '%s|%s|%s|%s\\n' \"$PWD\" \"${SEXTANS_VERSION:-}\" "
             '\"${compose_hash}\" \"$*\" >> \"$log\"',
+            "printf '%s|%s\\n' \"$*\" \"${COMPOSE_IP_RANGE:-}\" >> \"$env_log\"",
         ]
         if fail_marker:
             lines.extend(
@@ -214,7 +218,9 @@ class DeploymentFixture:
         (install / "docker-compose.yml").write_text(compose + "\n", encoding="utf-8")
         return install
 
-    def write_production_env(self, install: Path, version: str = "0.2.0") -> str:
+    def write_production_env(
+        self, install: Path, version: str = "0.2.0", extra: str = ""
+    ) -> str:
         content = (
             "# production configuration\n"
             "COMPOSE_PROJECT_NAME=sextans-prod\n"
@@ -223,6 +229,7 @@ class DeploymentFixture:
             "ALLOW_DEV_DEFAULTS=false\n"
             "POSTGRES_PASSWORD=prod-db-secret\n"
             "TRUSTED_PROXY_CIDRS=10.9.0.0/16\n"
+            f"{extra}"
         )
         (install / ".env").write_text(content, encoding="utf-8")
         return content
@@ -291,6 +298,15 @@ class DeploymentFixture:
 
     def compose_calls(self) -> list[dict[str, str]]:
         return [call for call in self.docker_calls() if call["args"].startswith("compose ")]
+
+    def docker_env_ranges(self) -> list[dict[str, str]]:
+        if not self._docker_env_log.exists():
+            return []
+        calls = []
+        for line in self._docker_env_log.read_text(encoding="utf-8").splitlines():
+            args, ip_range = line.split("|", 1)
+            calls.append({"args": args, "compose_ip_range": ip_range})
+        return calls
 
     def docker_calls(self) -> list[dict[str, str]]:
         if not self._docker_log.exists():
@@ -931,6 +947,91 @@ class TestUpgradeNetworkTopologyChange:
         assert previous_compose == legacy_compose
         assert "  default:" in previous_compose
         assert (install / "VERSION").read_text(encoding="utf-8").strip() == "0.3.0"
+
+    def test_upgrade_uses_configured_compose_ip_range_and_exports_it(
+        self, tmp_path: Path
+    ) -> None:
+        fixture = DeploymentFixture(tmp_path)
+        fixture.make_docker_stub()
+        install = fixture.make_install_dir(legacy_topology=True)
+        fixture.write_production_env(
+            install,
+            extra=(
+                "COMPOSE_SUBNET=10.231.90.0/24\n"
+                "COMPOSE_IP_RANGE=10.231.90.192/26\n"
+                "WEB_EDGE_IP=10.231.90.2\n"
+            ),
+        )
+        package = fixture.build_package()
+
+        result = fixture.run_script(
+            install / "deploy/upgrade/upgrade.sh",
+            "--package",
+            str(package),
+            "--skip-backup",
+            "--timeout",
+            "1",
+        )
+        assert result.returncode == 0, result.stderr
+        calls = fixture.docker_calls()
+        args_list = [call["args"] for call in calls]
+        network_create_indices = [
+            i for i, args in enumerate(args_list) if args.startswith("network create ")
+        ]
+        assert len(network_create_indices) == 1
+        assert args_list[network_create_indices[0]] == (
+            "network create --driver bridge --subnet 10.231.90.0/24 "
+            "--ip-range 10.231.90.192/26 "
+            "--label com.docker.compose.project=sextans-test "
+            "--label com.docker.compose.network=edge "
+            "sextans-test_edge"
+        )
+        env_ranges = fixture.docker_env_ranges()
+        create_env = [
+            entry
+            for entry in env_ranges
+            if entry["args"].startswith("network create ")
+        ]
+        assert create_env and create_env[0]["compose_ip_range"] == "10.231.90.192/26"
+        compose_env = [
+            entry for entry in env_ranges if entry["args"].startswith("compose ")
+        ]
+        assert compose_env
+        assert all(
+            entry["compose_ip_range"] == "10.231.90.192/26" for entry in compose_env
+        )
+
+    def test_upgrade_refuses_custom_subnet_without_compose_ip_range(
+        self, tmp_path: Path
+    ) -> None:
+        fixture = DeploymentFixture(tmp_path)
+        fixture.make_docker_stub()
+        install = fixture.make_install_dir(legacy_topology=True)
+        fixture.write_production_env(
+            install,
+            extra="COMPOSE_SUBNET=10.231.90.0/24\nWEB_EDGE_IP=10.231.90.2\n",
+        )
+        package = fixture.build_package()
+        compose_before = (install / "docker-compose.yml").read_text(encoding="utf-8")
+        env_before = (install / ".env").read_text(encoding="utf-8")
+
+        result = fixture.run_script(
+            install / "deploy/upgrade/upgrade.sh",
+            "--package",
+            str(package),
+            "--skip-backup",
+            "--timeout",
+            "1",
+        )
+        assert result.returncode != 0
+        assert "COMPOSE_IP_RANGE=10.231.90.128/25" in result.stderr
+        assert "preflight failed" in result.stderr
+        assert "were not changed" in result.stderr
+        assert (install / "docker-compose.yml").read_text(encoding="utf-8") == compose_before
+        assert (install / ".env").read_text(encoding="utf-8") == env_before
+        args_list = [call["args"] for call in fixture.docker_calls()]
+        assert not any(args.startswith("compose ") for args in args_list)
+        assert not any(args.startswith("load -i ") for args in args_list)
 
     def test_upgrade_dry_run_plans_topology_rebuild_between_sync_and_migrations(
         self, tmp_path: Path

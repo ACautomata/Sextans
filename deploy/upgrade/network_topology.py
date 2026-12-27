@@ -7,12 +7,19 @@ rewiring while containers are attached, so ``upgrade.sh`` and ``rollback.sh``
 compare this projection first and recreate the stack from the previous
 definitions when the topology changed.
 
+The projection includes each network's IPAM ``subnet`` and ``ip_range`` entries
+so adding or changing the dynamic range is detected just like a subnet change.
+
 It also exposes the static web address reservation used by install.sh and the
 topology rebuild paths: Compose assigns dynamic container addresses from the
-lowest free address in a network, so a statically addressed web container can
-lose its address to an infrastructure container that starts first. The
-reservation subcommand chooses an ip-range that excludes the static address so
-the scripts can create the Compose-owned edge network before starting services.
+network's declared ``ip_range`` (or the subnet's lowest free address when
+``ip_range`` is omitted), so a statically addressed web container can lose its
+address to an infrastructure container that starts first. The reservation
+subcommand uses the declared/explicit ``COMPOSE_IP_RANGE`` when present or
+otherwise chooses a range excluding the static address, and validates that the
+range is inside the subnet and excludes the web address. ``check-network-ipam``
+validates an existing Docker network's IPAM configuration before install.sh
+reuses it.
 
 Only the standard library is used so the module can run from a verified offline
 package or an installed deployment tree via ``python3 -m upgrade.network_topology``.
@@ -24,6 +31,7 @@ from __future__ import annotations
 
 import argparse
 import ipaddress
+import json
 import os
 import re
 import sys
@@ -191,6 +199,10 @@ class ComposeVariables:
     def _expand_text(self, text: str) -> str:
         return self.expand(text)
 
+    def lookup(self, name: str) -> str | None:
+        value = self._values.get(name)
+        return value if value else None
+
 
 @dataclass(frozen=True)
 class NetworkDefinition:
@@ -199,6 +211,7 @@ class NetworkDefinition:
     name: str
     internal: bool
     subnets: tuple[str, ...]
+    ip_ranges: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -238,7 +251,9 @@ class WebAddressReservation:
         return f"{self.network} {self.subnet} {self.ip_range} {self.address}"
 
     @classmethod
-    def from_topology(cls, topology: NetworkTopology) -> WebAddressReservation | None:
+    def from_topology(
+        cls, topology: NetworkTopology, requested_ip_range: str | None = None
+    ) -> WebAddressReservation | None:
         web = next(
             (service for service in topology.services if service.service == "web"), None
         )
@@ -268,6 +283,64 @@ class WebAddressReservation:
                 f"invalid web IPv4 address '{membership.ipv4_address}'"
             ) from error
         subnet = cls._subnet(network, address)
+        if network.ip_ranges:
+            if len(network.ip_ranges) > 1:
+                raise TopologyError(
+                    f"network '{network.name}' defines more than one ip_range"
+                )
+            dynamic = cls._dynamic_range(network.ip_ranges[0], network.name, subnet, address)
+        elif requested_ip_range:
+            dynamic = cls._dynamic_range(
+                requested_ip_range, network.name, subnet, address
+            )
+        else:
+            dynamic = cls._excluding_range(network, subnet, address)
+        return cls(
+            network=network.name,
+            subnet=str(subnet),
+            ip_range=str(dynamic),
+            address=str(address),
+        )
+
+    @classmethod
+    def _dynamic_range(
+        cls,
+        raw_range: str,
+        network_name: str,
+        subnet: ipaddress.IPv4Network,
+        address: ipaddress.IPv4Address,
+    ) -> ipaddress.IPv4Network:
+        try:
+            if "/" not in raw_range:
+                raise ValueError("missing prefix length")
+            parsed = ipaddress.ip_network(raw_range, strict=True)
+            if not isinstance(parsed, ipaddress.IPv4Network):
+                raise ValueError("IPv6 ranges are not supported by the Compose IPv4 IPAM")
+        except ValueError as error:
+            raise TopologyError(
+                f"COMPOSE_IP_RANGE={raw_range!r} on network '{network_name}' is not a "
+                f"valid IPv4 CIDR network ({error})"
+            ) from error
+        if not parsed.subnet_of(subnet):
+            raise TopologyError(
+                f"COMPOSE_IP_RANGE={raw_range} on network '{network_name}' is outside "
+                f"COMPOSE_SUBNET={subnet}; set COMPOSE_IP_RANGE inside {subnet} and "
+                f"excluding web address {address}"
+            )
+        if address in parsed:
+            raise TopologyError(
+                f"COMPOSE_IP_RANGE={raw_range} on network '{network_name}' contains web "
+                f"address {address}; set COMPOSE_IP_RANGE inside {subnet} and excluding {address}"
+            )
+        return parsed
+
+    @classmethod
+    def _excluding_range(
+        cls,
+        network: NetworkDefinition,
+        subnet: ipaddress.IPv4Network,
+        address: ipaddress.IPv4Address,
+    ) -> ipaddress.IPv4Network:
         try:
             halves = list(subnet.subnets(new_prefix=subnet.prefixlen + 1))
         except ValueError as error:
@@ -279,12 +352,7 @@ class WebAddressReservation:
             raise TopologyError(
                 f"network '{network.name}' subnet {subnet} cannot exclude web address {address}"
             )
-        return cls(
-            network=network.name,
-            subnet=str(subnet),
-            ip_range=str(dynamic),
-            address=str(address),
-        )
+        return dynamic
 
     @classmethod
     def _subnet(
@@ -292,6 +360,8 @@ class WebAddressReservation:
     ) -> ipaddress.IPv4Network:
         candidates: list[ipaddress.IPv4Network] = []
         for text in network.subnets:
+            if not text:
+                continue
             try:
                 parsed = ipaddress.ip_network(text, strict=False)
             except ValueError as error:
@@ -314,7 +384,6 @@ class WebAddressReservation:
                 f"web address {address} is not a usable host address on network '{network.name}'"
             )
         return subnet
-
 
 @dataclass(frozen=True)
 class ComposeLine:
@@ -483,13 +552,14 @@ class ComposeTopologyParser:
             )
         internal = False
         subnets: list[str] = []
+        ip_ranges: list[str] = []
         if entry.value == "" and entry.lines:
             for child in self._block_entries(entry.lines, f"network '{name}'"):
                 if child.name == "internal":
                     internal = self._parse_boolean(child.value, child.number)
                 elif child.name == "ipam":
-                    subnets = self._parse_ipam(child, name)
-        return NetworkDefinition(name, internal, tuple(subnets))
+                    subnets, ip_ranges = self._parse_ipam(child, name)
+        return NetworkDefinition(name, internal, tuple(subnets), tuple(ip_ranges))
 
     def _parse_boolean(self, raw: str, line_number: int) -> bool:
         normalized = self._unquote(raw.strip()).lower()
@@ -499,7 +569,9 @@ class ComposeTopologyParser:
             return False
         raise TopologyError(f"line {line_number}: invalid boolean value '{raw}'")
 
-    def _parse_ipam(self, entry: MappingEntry, network_name: str) -> list[str]:
+    def _parse_ipam(
+        self, entry: MappingEntry, network_name: str
+    ) -> tuple[list[str], list[str]]:
         if entry.value not in EMPTY_VALUES:
             raise TopologyError(
                 f"line {entry.number}: unsupported inline ipam definition for '{network_name}'"
@@ -507,18 +579,21 @@ class ComposeTopologyParser:
         for child in self._block_entries(entry.lines, f"ipam of network '{network_name}'"):
             if child.name == "config":
                 return self._parse_ipam_config(child, network_name)
-        return []
+        return [], []
 
-    def _parse_ipam_config(self, entry: MappingEntry, network_name: str) -> list[str]:
+    def _parse_ipam_config(
+        self, entry: MappingEntry, network_name: str
+    ) -> tuple[list[str], list[str]]:
         if entry.value not in {"", "[]"}:
             raise TopologyError(
                 f"line {entry.number}: unsupported inline ipam config for '{network_name}'"
             )
         lines = list(entry.lines)
         if not lines:
-            return []
+            return [], []
         item_indent = min(line.indent for line in lines)
         subnets: list[str] = []
+        ip_ranges: list[str] = []
         index = 0
         while index < len(lines):
             line = lines[index]
@@ -534,13 +609,17 @@ class ComposeTopologyParser:
                 for key, value in self._inline_mapping(inline, line.number).items():
                     if key == "subnet":
                         subnets.append(self._resolve(value))
+                    elif key == "ip_range":
+                        ip_ranges.append(self._resolve(value))
             for child in self._block_entries(
                 tuple(lines[index + 1 : end]), f"ipam config of network '{network_name}'"
             ):
                 if child.name == "subnet":
                     subnets.append(self._resolve(child.value))
+                elif child.name == "ip_range":
+                    ip_ranges.append(self._resolve(child.value))
             index = end
-        return subnets
+        return subnets, ip_ranges
 
     def _parse_services(self, section: ComposeSection) -> list[ServiceNetworks]:
         services = [
@@ -769,7 +848,21 @@ class TopologyComparison:
                 )
             if before.subnets != after.subnets:
                 reasons.append(self._subnet_reason(name, before.subnets, after.subnets))
+            if before.ip_ranges != after.ip_ranges:
+                reasons.append(self._ip_range_reason(name, before.ip_ranges, after.ip_ranges))
         return reasons
+
+    def _ip_range_reason(
+        self, name: str, before: tuple[str, ...], after: tuple[str, ...]
+    ) -> str:
+        if not before:
+            return f"network '{name}' ip_range added: {', '.join(after)}"
+        if not after:
+            return f"network '{name}' ip_range removed: {', '.join(before)}"
+        return (
+            f"network '{name}' ip_range changed from {', '.join(before)} "
+            f"to {', '.join(after)}"
+        )
 
     def _subnet_reason(
         self, name: str, before: tuple[str, ...], after: tuple[str, ...]
@@ -834,6 +927,76 @@ class TopologyComparison:
         return "true" if value else "false"
 
 
+class NetworkIpamCheck:
+    """Validates an existing Docker network's IPAM against expected compose values."""
+
+    def __init__(
+        self,
+        network: str,
+        ipam_json: str,
+        expected_subnet: str,
+        expected_ip_range: str,
+    ) -> None:
+        self._network = network
+        self._ipam_json = ipam_json
+        self._expected_subnet = expected_subnet
+        self._expected_ip_range = expected_ip_range
+
+    def run(self) -> int:
+        try:
+            expected_subnet = ipaddress.ip_network(self._expected_subnet, strict=False)
+            expected_range = ipaddress.ip_network(self._expected_ip_range, strict=False)
+        except ValueError as error:
+            print(f"network ipam check failed: {error}", file=sys.stderr)
+            return TOPOLOGY_FAILED
+        if not isinstance(expected_subnet, ipaddress.IPv4Network) or not isinstance(
+            expected_range, ipaddress.IPv4Network
+        ):
+            print("network ipam check failed: IPv6 networks are not supported", file=sys.stderr)
+            return TOPOLOGY_FAILED
+        try:
+            payload = json.loads(self._ipam_json)
+        except json.JSONDecodeError as error:
+            print(f"network ipam check failed: {error}", file=sys.stderr)
+            return TOPOLOGY_FAILED
+        actual_subnet, actual_range = self._actual_config(payload)
+        if actual_subnet == expected_subnet and actual_range == expected_range:
+            return 0
+        print(
+            f"existing network '{self._network}' ipam does not match expected "
+            f"COMPOSE_SUBNET={expected_subnet} COMPOSE_IP_RANGE={expected_range}: "
+            f"found subnet={actual_subnet or 'none'} ip_range={actual_range or 'none'}; "
+            f"remove it with 'docker network rm {self._network}' (after stopping containers "
+            "using it) or align COMPOSE_SUBNET/COMPOSE_IP_RANGE with the existing network, "
+            "then rerun install.",
+            file=sys.stderr,
+        )
+        return TOPOLOGY_FAILED
+
+    def _actual_config(
+        self, payload: object
+    ) -> tuple[ipaddress.IPv4Network | None, ipaddress.IPv4Network | None]:
+        if not isinstance(payload, list) or len(payload) != 1:
+            return None, None
+        entry = payload[0]
+        if not isinstance(entry, dict):
+            return None, None
+        raw_subnet = entry.get("Subnet")
+        raw_range = entry.get("IPRange")
+        subnet = self._ipv4_network(raw_subnet)
+        ip_range = self._ipv4_network(raw_range)
+        return subnet, ip_range
+
+    def _ipv4_network(self, value: object) -> ipaddress.IPv4Network | None:
+        if not isinstance(value, str) or not value:
+            return None
+        try:
+            parsed = ipaddress.ip_network(value, strict=False)
+        except ValueError:
+            return None
+        return parsed if isinstance(parsed, ipaddress.IPv4Network) else None
+
+
 class TopologyCommand:
     """CLI comparing the Compose network topology of installed and target files."""
 
@@ -856,9 +1019,21 @@ class TopologyCommand:
         )
         address.add_argument("--compose", required=True)
         address.add_argument("--env-file", action="append", default=[])
+        check_ipam = subparsers.add_parser(
+            "check-network-ipam",
+            help="verify an existing Docker network's subnet and ip_range before reuse",
+        )
+        check_ipam.add_argument("--network", required=True)
+        check_ipam.add_argument("--ipam", required=True)
+        check_ipam.add_argument("--subnet", required=True)
+        check_ipam.add_argument("--ip-range", required=True)
         args = parser.parse_args(self._argv)
         if args.command == "web-address":
             return self._run_web_address(args)
+        if args.command == "check-network-ipam":
+            return NetworkIpamCheck(
+                args.network, args.ipam, args.subnet, args.ip_range
+            ).run()
         return self._run_compare(args)
 
     def _run_compare(self, args: argparse.Namespace) -> int:
@@ -889,7 +1064,9 @@ class TopologyCommand:
             topology = ComposeTopologyParser(variables).parse(
                 Path(args.compose).read_text(encoding="utf-8")
             )
-            reservation = WebAddressReservation.from_topology(topology)
+            reservation = WebAddressReservation.from_topology(
+                topology, variables.lookup("COMPOSE_IP_RANGE")
+            )
         except (OSError, UnicodeDecodeError, TopologyError) as error:
             print(f"web address reservation failed: {error}", file=sys.stderr)
             return TOPOLOGY_FAILED
