@@ -341,6 +341,28 @@ class TestComposeConfigConsistency:
         provider_readme = (ROOT / "packages/llm-provider/README.md").read_text(encoding="utf-8")
         assert "LLM_MAX_OUTPUT_TOKENS" in provider_readme
         assert "max_tokens" in provider_readme
+    def test_mcp_call_budget_documentation_matches_compose_and_env_defaults(self) -> None:
+        services = yaml.safe_load(COMPOSE_PATH.read_text(encoding="utf-8"))["services"]
+        env = services["agent-runtime"]["environment"]
+        assert env["MCP_CALL_BUDGET_SECONDS"] == "${MCP_CALL_BUDGET_SECONDS:-40}"
+        assert env["MCP_KNOWLEDGE_TIMEOUT_SECONDS"] == "${MCP_KNOWLEDGE_TIMEOUT_SECONDS:-35}"
+        assert env["MCP_MAX_RETRIES"] == "${MCP_MAX_RETRIES:-2}"
+
+        example = (ROOT / ".env.example").read_text(encoding="utf-8")
+        assert "MCP_CALL_BUDGET_SECONDS=40" in example
+        assert "MCP_KNOWLEDGE_TIMEOUT_SECONDS=35" in example
+
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        for expected in (
+            "MCP_CALL_BUDGET_SECONDS",
+            "40s",
+            "41s",
+            "17.5s",
+            "30.6s",
+            "RUN_TIMEOUT_SECONDS",
+        ):
+            assert expected in readme, expected
+
     def test_every_control_plane_settings_env_var_is_injected_by_compose(self) -> None:
         services = yaml.safe_load(COMPOSE_PATH.read_text(encoding="utf-8"))["services"]
         reconciler = ControlPlaneEnvironmentReconciler(services)
