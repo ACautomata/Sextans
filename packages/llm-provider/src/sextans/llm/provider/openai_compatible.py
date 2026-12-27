@@ -354,6 +354,7 @@ class OpenAICompatibleChatProvider:
         payload: dict[str, Any] = {
             "model": endpoint.model,
             "messages": self._message_payloads(messages),
+            "max_tokens": endpoint.max_output_tokens,
             "stream": True,
             "stream_options": {"include_usage": True},
         }
@@ -432,6 +433,7 @@ class OpenAICompatibleChatProvider:
         payload: dict[str, Any] = {
             "model": endpoint.model,
             "messages": self._message_payloads(messages),
+            "max_tokens": endpoint.max_output_tokens,
             "stream": False,
         }
         choice = tool_choice.validate_for(tools) if tool_choice is not None else None
