@@ -5,7 +5,7 @@ import os
 import shutil
 import subprocess
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import yaml
@@ -93,6 +93,10 @@ class TestRestoreScript:
             "  fi\n"
             "  exit 0\n"
             "fi\n"
+            'if [[ "$cmd" == *"-czf /snapshot/redis.tar.gz"* ]]; then\n'
+            '  if [ -f "${STUB_STATE}/fail-redis-snapshot" ]; then exit 1; fi\n'
+            "  exit 0\n"
+            "fi\n"
             'if [[ "$cmd" == *"--entrypoint tar postgres -czf -"* ]]; then\n'
             '  if [ -f "${STUB_STATE}/fail-pgdata-snapshot" ]; then exit 1; fi\n'
             "  printf 'stub-pgdata-archive\\n'\n"
@@ -123,6 +127,19 @@ class TestRestoreScript:
             encoding="utf-8",
         )
         stub.chmod(0o755)
+        df_stub = bin_dir / "df"
+        df_stub.write_text(
+            "#!/usr/bin/env bash\n"
+            'if [ -f "${STUB_STATE}/df-available-kb" ]; then\n'
+            '  kb="$(cat "${STUB_STATE}/df-available-kb")"\n'
+            "else\n"
+            "  kb=104857600\n"
+            "fi\n"
+            "printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\\n'\n"
+            'printf \'stub 209715200 0 %s 0%% /stub\\n\' "${kb}"\n',
+            encoding="utf-8",
+        )
+        df_stub.chmod(0o755)
         env = {
             **os.environ,
             "PATH": f"{bin_dir}:{os.environ['PATH']}",
@@ -186,6 +203,42 @@ class TestRestoreScript:
             name
             for name, service in services.items()
             if "profiles" not in service and name not in one_shot and name not in infrastructure
+        )
+
+    def snapshot_name(self, moment: datetime) -> str:
+        return moment.astimezone(UTC).strftime("%Y%m%dT%H%M%SZ")
+
+    def make_snapshot(
+        self,
+        parent: Path,
+        name: str,
+        *,
+        complete: bool = True,
+        keep: bool = False,
+        partial: bool = False,
+        in_progress: bool = False,
+    ) -> Path:
+        directory = parent / name
+        directory.mkdir(parents=True, exist_ok=True)
+        if complete:
+            (directory / "pgdata.tar.gz").write_text("old-archive\n", encoding="utf-8")
+        if keep:
+            (directory / ".keep").write_text("manual\n", encoding="utf-8")
+        if partial:
+            (directory / "pgdata.tar.gz.partial").write_text("partial\n", encoding="utf-8")
+        if in_progress:
+            (directory / ".in-progress").write_text("", encoding="utf-8")
+        return directory
+
+    def new_snapshot_dirs(self, parent: Path, known: set[str]) -> list[Path]:
+        if not parent.exists():
+            return []
+        return sorted(
+            path
+            for path in parent.iterdir()
+            if path.is_dir()
+            and path.name not in known
+            and path.name != "restore-diagnostics"
         )
 
     def test_restore_validates_before_stopping_and_snapshots_before_restoring(
@@ -494,3 +547,273 @@ class TestRestoreScript:
         archive = snapshot_dir / "pgdata.tar.gz"
         assert archive.exists()
         assert archive.stat().st_mode & 0o777 == 0o600
+
+    def test_successful_restore_prunes_expired_snapshots_and_keeps_protected_ones(
+        self, tmp_path
+    ) -> None:
+        root, _log, _state, env = self.make_sandbox(tmp_path)
+        parent = root / "restore-snapshots"
+        old_newest_protected = self.make_snapshot(
+            parent, "20200103T000000Z", keep=True
+        )
+        old_partial = self.make_snapshot(parent, "20200104T000000Z", partial=True)
+        old_in_progress = self.make_snapshot(
+            parent, "20200105T000000Z", in_progress=True
+        )
+        old_incomplete = self.make_snapshot(
+            parent, "20200106T000000Z", complete=False
+        )
+        recent = self.make_snapshot(
+            parent, self.snapshot_name(datetime.now(UTC) - timedelta(days=5))
+        )
+        old_second = self.make_snapshot(parent, "20200102T000000Z")
+        old_first = self.make_snapshot(parent, "20200101T000000Z")
+        known = {
+            path.name
+            for path in (
+                old_newest_protected,
+                old_partial,
+                old_in_progress,
+                old_incomplete,
+                recent,
+                old_second,
+                old_first,
+            )
+        }
+
+        result = self.run_restore(
+            root,
+            env,
+            extra_env={
+                "SNAPSHOT_RETENTION_COUNT": "1",
+                "SNAPSHOT_RETENTION_DAYS": "30",
+            },
+        )
+        assert result.returncode == 0, result.stderr
+        assert not old_first.exists()
+        assert not old_second.exists()
+        for retained in (
+            old_newest_protected,
+            old_partial,
+            old_in_progress,
+            old_incomplete,
+            recent,
+        ):
+            assert retained.exists(), f"retention must keep {retained}"
+        assert str(old_first) in result.stdout
+        assert "removed snapshot" in result.stdout
+        assert result.stdout.index("restore complete") > result.stdout.index("removed snapshot")
+
+        current_dirs = self.new_snapshot_dirs(parent, known)
+        assert len(current_dirs) == 1
+        current = current_dirs[0]
+        assert (current / "pgdata.tar.gz").is_file()
+        assert not (current / ".in-progress").exists()
+        assert not (current / ".keep").exists()
+
+    def test_retention_keeps_recent_snapshots_beyond_the_count(self, tmp_path) -> None:
+        root, _log, _state, env = self.make_sandbox(tmp_path)
+        parent = root / "restore-snapshots"
+        now = datetime.now(UTC)
+        newest = self.make_snapshot(parent, self.snapshot_name(now - timedelta(days=5)))
+        recent = self.make_snapshot(parent, self.snapshot_name(now - timedelta(days=10)))
+        expired = self.make_snapshot(parent, self.snapshot_name(now - timedelta(days=40)))
+
+        result = self.run_restore(
+            root,
+            env,
+            extra_env={
+                "SNAPSHOT_RETENTION_COUNT": "1",
+                "SNAPSHOT_RETENTION_DAYS": "30",
+            },
+        )
+        assert result.returncode == 0, result.stderr
+        assert newest.is_dir()
+        assert recent.is_dir()
+        assert not expired.exists()
+
+    def test_rollback_preserves_current_snapshot_and_does_not_prune_old_snapshots(
+        self, tmp_path
+    ) -> None:
+        root, _log, state, env = self.make_sandbox(tmp_path)
+        parent = root / "restore-snapshots"
+        old = self.make_snapshot(parent, "20200101T000000Z")
+        (state / "fail-restore").write_text("fail\n", encoding="utf-8")
+        result = self.run_restore(
+            root,
+            env,
+            extra_env={
+                "SNAPSHOT_RETENTION_COUNT": "0",
+                "SNAPSHOT_RETENTION_DAYS": "0",
+            },
+        )
+        assert result.returncode != 0
+        assert old.is_dir(), "failed restore must not prune older snapshots"
+        current_dirs = self.new_snapshot_dirs(parent, {old.name})
+        assert len(current_dirs) == 1
+        failed_snapshot = current_dirs[0]
+        assert (failed_snapshot / "pgdata.tar.gz").is_file()
+        assert (failed_snapshot / ".keep").is_file()
+        assert not (failed_snapshot / ".in-progress").exists()
+        assert "removed snapshot" not in result.stdout
+
+        (state / "fail-restore").unlink()
+        second_snapshot = parent / "20300101T000000Z"
+        second = self.run_restore(
+            root,
+            env,
+            extra_env={
+                "SNAPSHOT_RETENTION_COUNT": "0",
+                "SNAPSHOT_RETENTION_DAYS": "0",
+                "SNAPSHOT_DIR": str(second_snapshot),
+            },
+        )
+        assert second.returncode == 0, second.stderr
+        assert not old.exists()
+        assert failed_snapshot.is_dir(), "rollback snapshot marked keep must survive pruning"
+        assert (failed_snapshot / ".keep").is_file()
+        assert second_snapshot.is_dir()
+        assert (second_snapshot / "pgdata.tar.gz").is_file()
+
+    def test_pgdata_snapshot_failure_marks_failed_snapshot_keep_and_skips_prune(
+        self, tmp_path
+    ) -> None:
+        root, _log, state, env = self.make_sandbox(tmp_path)
+        parent = root / "restore-snapshots"
+        old = self.make_snapshot(parent, "20200101T000000Z")
+        (state / "fail-pgdata-snapshot").write_text("fail\n", encoding="utf-8")
+        result = self.run_restore(
+            root,
+            env,
+            extra_env={
+                "SNAPSHOT_RETENTION_COUNT": "0",
+                "SNAPSHOT_RETENTION_DAYS": "0",
+            },
+        )
+        assert result.returncode != 0
+        assert old.is_dir()
+        failed_dirs = self.new_snapshot_dirs(parent, {old.name})
+        assert len(failed_dirs) == 1
+        failed_snapshot = failed_dirs[0]
+        assert (failed_snapshot / ".keep").is_file()
+        assert not (failed_snapshot / ".in-progress").exists()
+        assert not (failed_snapshot / "pgdata.tar.gz").exists()
+        assert not list(failed_snapshot.glob("*.partial"))
+        assert "removed snapshot" not in result.stdout
+
+    def test_redis_snapshot_failure_preserves_scene_and_skips_prune(self, tmp_path) -> None:
+        root, log, state, env = self.make_sandbox(tmp_path)
+        parent = root / "restore-snapshots"
+        old = self.make_snapshot(parent, "20200101T000000Z")
+        (state / "fail-redis-snapshot").write_text("fail\n", encoding="utf-8")
+        result = self.run_restore(
+            root,
+            env,
+            extra_env={
+                "SNAPSHOT_RETENTION_COUNT": "0",
+                "SNAPSHOT_RETENTION_DAYS": "0",
+            },
+        )
+        assert result.returncode != 0
+        assert "failed to snapshot redis" in result.stderr
+        assert old.is_dir()
+        failed_dirs = self.new_snapshot_dirs(parent, {old.name})
+        assert len(failed_dirs) == 1
+        failed_snapshot = failed_dirs[0]
+        assert (failed_snapshot / "pgdata.tar.gz").is_file()
+        assert (failed_snapshot / ".keep").is_file()
+        assert not (failed_snapshot / ".in-progress").exists()
+        assert not any(" --type=" in call for call in self.docker_calls(log))
+        assert "removed snapshot" not in result.stdout
+
+    def test_repeated_restores_prune_previous_snapshots_and_protect_current(
+        self, tmp_path
+    ) -> None:
+        root, _log, _state, env = self.make_sandbox(tmp_path)
+        parent = root / "restore-snapshots"
+        old = self.make_snapshot(parent, "20000101T000000Z")
+        first_snapshot = parent / "20010101T000000Z"
+        second_snapshot = parent / "20010102T000000Z"
+        retention = {
+            "SNAPSHOT_RETENTION_COUNT": "0",
+            "SNAPSHOT_RETENTION_DAYS": "0",
+        }
+        first = self.run_restore(
+            root,
+            env,
+            extra_env={**retention, "SNAPSHOT_DIR": str(first_snapshot)},
+        )
+        assert first.returncode == 0, first.stderr
+        assert not old.exists()
+        assert first_snapshot.is_dir()
+
+        second = self.run_restore(
+            root,
+            env,
+            extra_env={**retention, "SNAPSHOT_DIR": str(second_snapshot)},
+        )
+        assert second.returncode == 0, second.stderr
+        assert not first_snapshot.exists()
+        assert second_snapshot.is_dir()
+        assert (second_snapshot / "pgdata.tar.gz").is_file()
+
+    def test_dry_run_prints_snapshot_retention_cleanup_after_verification(
+        self, tmp_path
+    ) -> None:
+        root, log, _state, env = self.make_sandbox(tmp_path)
+        parent = root / "restore-snapshots"
+        old = self.make_snapshot(parent, "20200101T000000Z")
+        result = self.run_restore(
+            root,
+            env,
+            "--dry-run",
+            "--target-time",
+            "2026-12-19 08:30:00+00",
+            extra_env={
+                "SNAPSHOT_RETENTION_COUNT": "1",
+                "SNAPSHOT_RETENTION_DAYS": "30",
+            },
+        )
+        assert result.returncode == 0, result.stderr
+        assert self.docker_calls(log) == []
+        assert old.is_dir()
+        output = result.stdout
+        assert "prune_snapshots.py prune" in output
+        assert "--snapshot-parent" in output
+        assert "--keep-dir" in output
+        assert "--retention-count 1" in output
+        assert "--retention-days 30" in output
+        assert "check snapshot disk space" in output
+        prune = output.index("prune_snapshots.py prune")
+        assert prune > output.index("healthcheck.py")
+        assert len(self.new_snapshot_dirs(parent, {old.name})) == 0
+
+    def test_restore_reports_insufficient_disk_space_before_stopping(
+        self, tmp_path
+    ) -> None:
+        root, log, state, env = self.make_sandbox(tmp_path)
+        (state / "df-available-kb").write_text("1024\n", encoding="utf-8")
+        result = self.run_restore(root, env)
+        assert result.returncode != 0
+        assert "insufficient disk space for restore snapshot" in result.stderr
+        assert "SNAPSHOT_MIN_FREE_MB" in result.stderr
+        assert "1 MB available" in result.stderr
+        assert not any(" stop " in call for call in self.docker_calls(log))
+        assert not any(" --type=" in call for call in self.docker_calls(log))
+        assert not (root / "restore-snapshots").exists()
+
+    def test_restore_rejects_invalid_snapshot_retention_config_before_stopping(
+        self, tmp_path
+    ) -> None:
+        root, log, _state, env = self.make_sandbox(tmp_path)
+        cases = (
+            ("SNAPSHOT_RETENTION_COUNT", "abc", "SNAPSHOT_RETENTION_COUNT"),
+            ("SNAPSHOT_RETENTION_DAYS", "-1", "SNAPSHOT_RETENTION_DAYS"),
+            ("SNAPSHOT_MIN_FREE_MB", "1.5", "SNAPSHOT_MIN_FREE_MB"),
+            ("SNAPSHOT_PARENT", "/", "SNAPSHOT_PARENT"),
+        )
+        for key, value, label in cases:
+            result = self.run_restore(root, env, extra_env={key: value})
+            assert result.returncode != 0, (key, value)
+            assert f"invalid {label}" in result.stderr, (key, result.stderr)
+            assert not any(" stop " in call for call in self.docker_calls(log)), key
