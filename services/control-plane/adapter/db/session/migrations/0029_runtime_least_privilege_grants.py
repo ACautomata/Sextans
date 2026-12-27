@@ -12,8 +12,15 @@ BEGIN
     END IF;
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'mcp_memory') THEN
         GRANT USAGE ON SCHEMA identity, session TO mcp_memory;
-        GRANT SELECT ON identity.user, session.session TO mcp_memory;
-        GRANT SELECT ON session.raw_archive_record TO mcp_memory;
+        IF to_regclass('identity.user') IS NOT NULL THEN
+            EXECUTE 'GRANT SELECT ON identity.user TO mcp_memory';
+        END IF;
+        IF to_regclass('session.session') IS NOT NULL THEN
+            EXECUTE 'GRANT SELECT ON session.session TO mcp_memory';
+        END IF;
+        IF to_regclass('session.raw_archive_record') IS NOT NULL THEN
+            EXECUTE 'GRANT SELECT ON session.raw_archive_record TO mcp_memory';
+        END IF;
     END IF;
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'mcp_memory_read') THEN
         REVOKE ALL ON session.raw_archive_record FROM mcp_memory_read;

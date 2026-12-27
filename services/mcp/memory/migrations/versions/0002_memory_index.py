@@ -120,17 +120,22 @@ class MemoryIndexMigration:
                         ON mcp_memory.memory_index_revision TO mcp_memory;
                     ALTER TABLE mcp_memory.memory_index_revision OWNER TO mcp_memory;
                     GRANT SELECT ON mcp_memory.memory_index_scoped TO mcp_memory;
-                    -- Raw archive owner grants this read in initdb/upgrade SQL.
+                    -- Raw archive owner grants this read in control-plane migration 0029.
                 END IF;
                 IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'mcp_memory_read') THEN
                     GRANT USAGE ON SCHEMA mcp_memory TO mcp_memory_read;
                     GRANT SELECT ON mcp_memory.memory_index_scoped TO mcp_memory_read;
                     REVOKE ALL ON mcp_memory.memory_index_revision FROM mcp_memory_read;
-                    -- Raw archive owner revokes in initdb/upgrade SQL.
+                    -- Raw archive owner revokes this read in control-plane migration 0029.
                 END IF;
                 IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'control_plane') THEN
                     GRANT USAGE ON SCHEMA mcp_memory TO control_plane;
+                    GRANT SELECT ON mcp_memory.hot_note_current TO control_plane;
+                    GRANT SELECT ON mcp_memory.hot_note_revision TO control_plane;
                     GRANT SELECT ON mcp_memory.memory_index_revision TO control_plane;
+                END IF;
+                IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'agent_runtime') THEN
+                    REVOKE ALL ON SCHEMA mcp_memory FROM agent_runtime;
                 END IF;
             END $$
             """
