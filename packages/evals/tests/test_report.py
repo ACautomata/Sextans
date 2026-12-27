@@ -165,6 +165,43 @@ class TestReport:
         assert "产物要点未命中" not in markdown
         assert "全部用例在工具调用、引用、交接文档与产物要点上均满分。" in markdown
 
+    def test_report_defaults_to_legacy_json_protocol_and_keeps_legacy_fields_readable(
+        self,
+    ) -> None:
+        report = ReportBuilder().build(
+            {"molecule": [self.case_score("molecule-001", "molecule")]},
+            self.review_score(),
+            generated_at="2026-12-19T00:00:00Z",
+            provider="replay",
+            model="replay-model",
+            tool_mode="replay",
+        )
+        data = report.to_dict()
+        assert data["tool_protocol"] == "legacy_json"
+        assert data["metadata"]["tool_protocol"] == "legacy_json"
+        assert data["provider"] == "replay"
+        assert data["overall"]["tool_call_accuracy"] == 1.0
+        markdown = ReportRenderer().to_markdown(report)
+        assert "- 工具调用协议：legacy_json" in markdown
+
+    def test_report_labels_native_protocol_in_json_metadata_and_markdown(self) -> None:
+        report = ReportBuilder().build(
+            {"molecule": [self.case_score("molecule-001", "molecule")]},
+            self.review_score(),
+            generated_at="2026-12-19T00:00:00Z",
+            provider="replay",
+            model="replay-model",
+            tool_mode="replay",
+            metadata={"tag": "native-run"},
+            tool_protocol="native",
+        )
+        data = report.to_dict()
+        assert data["tool_protocol"] == "native"
+        assert data["metadata"]["tool_protocol"] == "native"
+        assert data["metadata"]["tag"] == "native-run"
+        markdown = ReportRenderer().to_markdown(report)
+        assert "- 工具调用协议：native" in markdown
+
     def test_report_writer_writes_json_and_markdown_files(self, tmp_path: Path) -> None:
         report = ReportBuilder().build(
             {"molecule": [self.case_score("molecule-001", "molecule")]},
