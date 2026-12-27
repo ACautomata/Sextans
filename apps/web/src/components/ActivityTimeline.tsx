@@ -1,7 +1,7 @@
 import type { ActivityEntry, ActivityKind } from "../stream";
 import {
   SurfaceInterface,
-  surfaceInterfaceRenderable,
+  useSurfaceReplacement,
 } from "../generative-ui/SurfaceInterface";
 import type { FreeViewDataResolver } from "../generative-ui/free-view/data";
 import type { GeneratedInterfaceRecord } from "../generative-ui/types";
@@ -63,9 +63,14 @@ export function ActivityTimeline({
   resolveFreeViewData?: FreeViewDataResolver;
   onContinueAsking?: (text: string) => void | boolean | Promise<void | boolean>;
 }) {
+  const timelineSurface = useSurfaceReplacement(
+    "activity_timeline",
+    interfaces,
+    sessionId,
+  );
   const streaming = Object.entries(teammateStreaming);
   if (activities.length === 0 && streaming.length === 0) return null;
-  const replaced = surfaceInterfaceRenderable("activity_timeline", interfaces, sessionId);
+  const replaced = timelineSurface.replaced;
   // A validated timeline interface replaces the native activity list, while
   // native failure alerts stay visible as audit-critical error states.
   const nativeActivities = replaced
@@ -74,13 +79,16 @@ export function ActivityTimeline({
   return (
     <section className="activity-timeline" aria-label="统一事件流">
       <h3 className="section-label">团队与过程动态</h3>
-      <SurfaceInterface
-        surface="activity_timeline"
-        interfaces={interfaces}
-        sessionId={sessionId}
-        onContinueAsking={onContinueAsking}
-        resolveFreeViewData={resolveFreeViewData}
-      />
+      {!timelineSurface.renderFailed && (
+        <SurfaceInterface
+          surface="activity_timeline"
+          interfaces={interfaces}
+          sessionId={sessionId}
+          onContinueAsking={onContinueAsking}
+          resolveFreeViewData={resolveFreeViewData}
+          onRenderError={timelineSurface.onRenderError}
+        />
+      )}
       {nativeActivities.map((entry) => (
         <ActivityCard key={entry.id} entry={entry} />
       ))}

@@ -55,6 +55,36 @@ class TestIssue124ArchiveDelivery:
         assert "grant select, insert on session.raw_archive_record" in sql
         assert "grant usage on schema session" in sql
 
+    def test_runtime_role_can_read_authoritative_lookup_tables(self) -> None:
+        def normalized(path: str) -> str:
+            return " ".join((ROOT / path).read_text().split())
+
+        sql = normalized("deploy/compose/initdb/02-runtime-least-privilege.sql")
+        assert (
+            "GRANT SELECT ON session.tool_call, session.artifact, session.session "
+            "TO agent_runtime" in sql
+        )
+        assert "GRANT USAGE ON SCHEMA mcp_memory TO agent_runtime" in sql
+        assert (
+            "GRANT SELECT ON mcp_memory.hot_note_current, mcp_memory.memory_index_revision "
+            "TO agent_runtime" in sql
+        )
+        session_migration = normalized(
+            "services/control-plane/adapter/db/session/migrations/"
+            "0027_authoritative_read_grants.py"
+        )
+        assert (
+            "GRANT SELECT ON session.tool_call, session.artifact, session.session "
+            "TO agent_runtime" in session_migration
+        )
+        memory_migration = normalized(
+            "services/mcp/memory/migrations/versions/0003_authoritative_read_grants.py"
+        )
+        assert (
+            "GRANT SELECT ON mcp_memory.hot_note_current, mcp_memory.memory_index_revision "
+            "TO agent_runtime" in memory_migration
+        )
+
     def test_archive_and_memory_health_are_readiness_checks_not_liveness_only(self) -> None:
         compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text())
         for service, port in (("agent-runtime", 8001), ("memory", 8007)):

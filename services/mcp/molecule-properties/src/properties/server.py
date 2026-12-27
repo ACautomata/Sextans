@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 from uuid import UUID
@@ -69,8 +70,12 @@ class PropertiesToolbox:
                 properties=properties,
                 include_conformer=include_conformer,
             )
-            output = ComputeProperties(self._conformer_generator).execute(
-                request.smiles, request.properties, request.include_conformer
+            compute = ComputeProperties(self._conformer_generator)
+            output = await asyncio.to_thread(
+                compute.execute,
+                request.smiles,
+                request.properties,
+                request.include_conformer,
             )
         except (ValidationError, InvalidPropertyRequest) as exc:
             return self._error(MCPErrorCode.INVALID_INPUT, self._message_of(exc))

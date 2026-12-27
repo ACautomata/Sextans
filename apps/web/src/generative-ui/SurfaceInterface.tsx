@@ -2,6 +2,7 @@
 // surface. The native host component always keeps its authoritative status and
 // raw diagnostics; this component only replaces or supplements the detail body
 // when a validated, correctly bound interface exists for the current task.
+import { useState } from "react";
 import type { InterfaceSurface } from "@sextans/api-client";
 import {
   GENERATED_INTERFACE_FALLBACK_TEXT,
@@ -19,6 +20,7 @@ export interface SurfaceInterfaceProps {
   sessionId?: string | null;
   onContinueAsking?: (text: string) => void | boolean | Promise<void | boolean>;
   resolveFreeViewData?: FreeViewDataResolver;
+  onRenderError?: () => void;
 }
 
 /** Latest interface record targeting this detail surface (message records excluded). */
@@ -47,12 +49,43 @@ export function surfaceInterfaceRenderable(
   return surfaceBindingMatched(surface, validation.dataRefs, sessionId);
 }
 
+export interface SurfaceReplacement {
+  /** True while a validated interface replaces the native detail body. */
+  replaced: boolean;
+  /** True after the current interface failed to render at runtime. */
+  renderFailed: boolean;
+  /** Reports a runtime render failure so the host restores its native detail. */
+  onRenderError: () => void;
+}
+
+/**
+ * Tracks whether a surface's generated interface currently replaces the native
+ * detail. A runtime render failure for that interface flips it back to native.
+ */
+export function useSurfaceReplacement(
+  surface: InterfaceSurface,
+  interfaces: readonly GeneratedInterfaceRecord[] = [],
+  sessionId: string | null = null,
+): SurfaceReplacement {
+  const record = surfaceInterfaceFor(surface, interfaces);
+  const interfaceId = record?.interfaceId ?? null;
+  const [failedInterfaceId, setFailedInterfaceId] = useState<string | null>(null);
+  const renderable = surfaceInterfaceRenderable(surface, interfaces, sessionId);
+  const renderFailed = renderable && interfaceId !== null && failedInterfaceId === interfaceId;
+  return {
+    replaced: renderable && !renderFailed,
+    renderFailed,
+    onRenderError: () => setFailedInterfaceId(interfaceId),
+  };
+}
+
 export function SurfaceInterface({
   surface,
   interfaces = [],
   sessionId = null,
   onContinueAsking,
   resolveFreeViewData,
+  onRenderError,
 }: SurfaceInterfaceProps) {
   const record = surfaceInterfaceFor(surface, interfaces);
   if (!record || record.decision === "deny") return null;
@@ -69,6 +102,7 @@ export function SurfaceInterface({
             record={record}
             onContinueAsking={onContinueAsking}
             resolveFreeViewData={resolveFreeViewData}
+            onRenderError={onRenderError}
           />
         </div>
       );

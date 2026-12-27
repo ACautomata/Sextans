@@ -57,6 +57,17 @@ class FakeAuthoritativeRecords:
         return reference.canonical in self._known
 
 
+class FailingAuthoritativeRecords:
+    def __init__(self) -> None:
+        self.calls: list[tuple[DataReference, PresentationContext]] = []
+
+    async def exists(
+        self, reference: DataReference, context: PresentationContext
+    ) -> bool:
+        self.calls.append((reference, context))
+        raise PermissionError("permission denied for table tool_call")
+
+
 class StubClassifier:
     def __init__(self) -> None:
         self.calls = 0
@@ -126,6 +137,25 @@ class TestAuthoritativeDataRule:
         assert outcome.decision is PresentationDecision.DENY
         assert outcome.rule == "authoritative_data"
         assert outcome.code == "AUTHORITATIVE_DATA_UNAVAILABLE"
+
+    async def test_failing_lookup_degrades_to_unavailable_instead_of_raising(self) -> None:
+        reference = DataReference(kind="query_record", record_id="q-1")
+        extractor = FakeReferenceExtractor((reference,))
+        records = FailingAuthoritativeRecords()
+        classifier = StubClassifier()
+        gate = PresentationGateFactory.default().build(
+            classifier=classifier,
+            data_rule=AuthoritativeDataRule(extractor, records),
+        )
+
+        _descriptor, outcome = await gate.review({"descriptor": descriptor()}, self.context())
+
+        assert outcome.decision is PresentationDecision.DENY
+        assert outcome.rule == "authoritative_data"
+        assert outcome.code == "AUTHORITATIVE_DATA_UNAVAILABLE"
+        assert outcome.reason == "暂无法核实界面引用的数据是否属于当前研发任务"
+        assert len(records.calls) == 1
+        assert classifier.calls == 0
 
     async def test_malformed_reference_is_denied(self) -> None:
         reference = DataReference(kind="query", record_id="  ")

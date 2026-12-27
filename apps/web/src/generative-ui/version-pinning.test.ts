@@ -120,4 +120,16 @@ describe("OpenUI version pinning", () => {
     expect(spec.spec_sha256).toMatch(/^[0-9a-f]{64}$/);
     expect(whitelist.prompt_version).toBe(spec.prompt_version);
   });
+
+  it("documents that SRI covers only literal script and link tags", () => {
+    const files = [
+      repoFile("deploy/README.md"),
+      repoFile("docs/agents/generative-ui.md"),
+    ];
+    for (const text of files) {
+      expect(text).toContain("字面");
+      expect(text).toContain("ES module");
+      expect(text).toMatch(/不带 SRI|无 SRI/);
+    }
+  });
 });

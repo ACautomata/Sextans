@@ -37,7 +37,7 @@ import { ReviewBar } from "./ReviewBar";
 import { GeneratedInterface } from "../generative-ui/GeneratedInterface";
 import {
   SurfaceInterface,
-  surfaceInterfaceRenderable,
+  useSurfaceReplacement,
 } from "../generative-ui/SurfaceInterface";
 import { descriptorSurface } from "../generative-ui/surface";
 import { bindQueryRecordInterfaces } from "../generative-ui/query-record";
@@ -132,8 +132,14 @@ export function MessageStream({
     messageInterfaces.length === 0 &&
     Object.keys(teammateStreaming).length === 0;
   const referencedTitles = referencedArtifacts.map((artifact) => displayTitle(artifact.title));
-  const reviewDetailReplaced = surfaceInterfaceRenderable("review_detail", interfaces, sessionId);
-  const validationDetailReplaced = surfaceInterfaceRenderable("validation_detail", interfaces, sessionId);
+  const reviewDetailSurface = useSurfaceReplacement("review_detail", interfaces, sessionId);
+  const validationDetailSurface = useSurfaceReplacement(
+    "validation_detail",
+    interfaces,
+    sessionId,
+  );
+  const reviewDetailReplaced = reviewDetailSurface.replaced;
+  const validationDetailReplaced = validationDetailSurface.replaced;
   const generatedDisplay = (artifact: Artifact): ArtifactGeneratedDisplay | null => {
     const record = interfaceBinding.byArtifactId.get(artifact.id);
     return record ? { record, onContinueAsking, resolveFreeViewData } : null;
@@ -279,20 +285,26 @@ export function MessageStream({
           resolveFreeViewData={resolveFreeViewData}
         />
       ))}
-      <SurfaceInterface
-        surface="review_detail"
-        interfaces={interfaces}
-        sessionId={sessionId}
-        onContinueAsking={onContinueAsking}
-        resolveFreeViewData={resolveFreeViewData}
-      />
-      <SurfaceInterface
-        surface="validation_detail"
-        interfaces={interfaces}
-        sessionId={sessionId}
-        onContinueAsking={onContinueAsking}
-        resolveFreeViewData={resolveFreeViewData}
-      />
+      {!reviewDetailSurface.renderFailed && (
+        <SurfaceInterface
+          surface="review_detail"
+          interfaces={interfaces}
+          sessionId={sessionId}
+          onContinueAsking={onContinueAsking}
+          resolveFreeViewData={resolveFreeViewData}
+          onRenderError={reviewDetailSurface.onRenderError}
+        />
+      )}
+      {!validationDetailSurface.renderFailed && (
+        <SurfaceInterface
+          surface="validation_detail"
+          interfaces={interfaces}
+          sessionId={sessionId}
+          onContinueAsking={onContinueAsking}
+          resolveFreeViewData={resolveFreeViewData}
+          onRenderError={validationDetailSurface.onRenderError}
+        />
+      )}
       <ActivityTimeline
         activities={activities}
         teammateStreaming={teammateStreaming}

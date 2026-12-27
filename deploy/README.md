@@ -77,7 +77,7 @@ CSRF_TRUSTED_ORIGINS=https://sextans.example.com
   - `unpkg.com`：`three@0.160.0/build/three.module.js`、`3dmol@2.4.2/build/3Dmol-min.js`
   - `cdnjs.cloudflare.com`：`three.js/0.160.0/three.module.min.js`、`3Dmol/2.4.2/3Dmol-min.js`
   - `esm.sh`：`three@0.160.0`、`three@0.160.0/es2022/three.mjs`（3Dmol 不在 esm.sh 白名单内）
-- 每个 URL 精确匹配并带 `integrity`（sha384）与 `crossorigin="anonymous"`；追加 query/fragment/额外路径或使用其他 CDN 都会被前后端预检、Trusted Types 与运行时水槽拒绝。
+- 每个 URL 精确匹配；字面出现的固定 URL `<script src>` / `<link href>` 标签会在注入前自动加上 `integrity`（sha384）与 `crossorigin="anonymous"`，而内联 ES module `import ... from "<固定 URL>"` 的模块抓取不带 SRI，仅由精确 URL 的 CSP `script-src` 白名单约束；追加 query/fragment/额外路径或使用其他 CDN 都会被前后端预检、Trusted Types 与运行时水槽拒绝。
 - **无出站/被代理拦截时**：自由视图中依赖 three.js/3Dmol 的 3D 分子或图表脚本无法加载对应库（iframe 内显示相应缺失/失败状态），受控组件界面、普通 HTML/CSS 自由视图与既有启发式/原生降级展示不受影响；不会回退到其他外部源。需要完全离线的部署必须在 adapter 层把 `free-view` 的固定库替换为本地打包资源并同步更新 `policy.ts` 的白名单/CSP/SRI（当前仓库未包含本地库包，属于 adapter 替换项）。
 - **安装/构建/运行时遥测**：镜像构建在 `apps/web/Dockerfile` 中设置 `OPENUI_TELEMETRY_DISABLED=1 DO_NOT_TRACK=1`，根 `package.json` 的 `pnpm.onlyBuiltDependencies` 为空不运行依赖安装脚本；生产构建不包含 OpenUI devtools 引导（`make openui-build-check` 扫描验证）；不需要为遥测开放任何出站。
 - **残余外联风险（如实）**：自由视图沙箱使用严格 CSP（`connect-src 'none'`、`frame-src 'none'`、`form-action 'none'` 等）、固定 URL 白名单与运行时 Trusted Types/水槽护栏，但 CSP 源匹配忽略 query string，同源世界内的运行时脚本构造 URL 无法完全拦截。因此不宣称“完整外联保证”：自由视图脚本仍可能尝试向固定白名单主机发送带额外数据的请求；注入数据仅限用户本就可查看的当前任务权威记录。详见 `docs/agents/generative-ui.md`「自由视图」与 ADR-0012。

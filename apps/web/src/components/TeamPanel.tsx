@@ -3,7 +3,7 @@ import { ApiError, type TeamBoard, type Teammate } from "@sextans/api-client";
 import { actorLabel, apiErrorMessage, displayTitle } from "../domain";
 import {
   SurfaceInterface,
-  surfaceInterfaceRenderable,
+  useSurfaceReplacement,
 } from "../generative-ui/SurfaceInterface";
 import type { FreeViewDataResolver } from "../generative-ui/free-view/data";
 import type { GeneratedInterfaceRecord } from "../generative-ui/types";
@@ -58,6 +58,7 @@ export function TeamPanel({
   const [adjustError, setAdjustError] = useState<string | null>(null);
   const [selectedTaskId, setSelectedTaskId] = useState("");
   const [adjusting, setAdjusting] = useState(false);
+  const boardSurface = useSurfaceReplacement("team_board", interfaces, sessionId);
 
   async function cancel(teammate: Teammate) {
     setBusyId(teammate.id);
@@ -104,19 +105,22 @@ export function TeamPanel({
   const hasTasks = board.tasks.length > 0;
   const hasMessages = board.messages.length > 0;
   const canRequestAdjustment = Boolean(onRequestAdjustment && !readOnly);
-  const boardReplaced = surfaceInterfaceRenderable("team_board", interfaces, sessionId);
+  const boardReplaced = boardSurface.replaced;
   if (!hasCollaborators && !hasTasks && !hasMessages && !canRequestAdjustment) return null;
 
   return (
     <section className="ctx-block" aria-label="协作者团队">
       <h3 className="ctx-label">协作者团队</h3>
-      <SurfaceInterface
-        surface="team_board"
-        interfaces={interfaces}
-        sessionId={sessionId}
-        onContinueAsking={onContinueAsking}
-        resolveFreeViewData={resolveFreeViewData}
-      />
+      {!boardSurface.renderFailed && (
+        <SurfaceInterface
+          surface="team_board"
+          interfaces={interfaces}
+          sessionId={sessionId}
+          onContinueAsking={onContinueAsking}
+          resolveFreeViewData={resolveFreeViewData}
+          onRenderError={boardSurface.onRenderError}
+        />
+      )}
       {hasCollaborators && (
         <>
           <ul className="ctx-list">

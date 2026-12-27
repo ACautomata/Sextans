@@ -119,5 +119,14 @@ describe("free view pinned library policy", () => {
     expect(html).toContain('integrity="sha384-61S/Nu32S3E5+n+KpCOTb2eRYps6fVKm+9Gz1QBvSePFthb46f063Aa/qe/lykFZ"');
     expect(html).toContain('crossorigin="anonymous"');
   });
+
+  it("leaves ES module imports of pinned URLs without SRI because only literal tags are rewritten", () => {
+    const moduleUrl = "https://esm.sh/three@0.160.0/es2022/three.mjs";
+    expect(isPinnedLibraryUrl(moduleUrl)).toBe(true);
+    const html = `<script type="module">import * as THREE from "${moduleUrl}";</script>`;
+    const rewritten = applyPinnedIntegrity(html);
+    expect(rewritten).toBe(html);
+    expect(rewritten).not.toContain("integrity=");
+  });
 });
 

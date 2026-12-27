@@ -1,11 +1,17 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 from uuid import UUID
 
 import httpx
 import pytest
 from mcp.shared.exceptions import MCPError
+from properties.application.properties.conformer import ConformerUnavailable
+from properties.application.properties.publication import InMemoryPublicationRepository
+from properties.config import Settings
+from properties.main import PropertiesApplication
+from properties.server import PropertiesToolbox
 from sextans.common import InternalToken
 from sextans.contracts import (
     ComputePropertiesOutput,
@@ -27,6 +33,22 @@ CANDIDATES = [
         "properties": {"homo_ev": -7.1, "logp": -0.3},
     },
 ]
+
+
+class BlockingConformerGenerator:
+    """Holds the first conformer call until the test releases it."""
+
+    def __init__(self) -> None:
+        self.started = threading.Event()
+        self.release = threading.Event()
+        self.calls = 0
+
+    def generate(self, smiles: str) -> None:
+        self.calls += 1
+        if self.calls == 1:
+            self.started.set()
+            self.release.wait(timeout=3.0)
+        raise ConformerUnavailable("embedding_failed", "构象生成暂不可用")
 
 
 class TestPropertiesToolHandlers:
@@ -362,6 +384,36 @@ class TestPropertiesToolHandlers:
         assert invalid.error_code == "invalid_smiles"
         assert invalid.conformer is None
         assert invalid.conformer_error is None
+
+    async def test_large_conformer_batch_does_not_block_health_requests(self) -> None:
+        generator = BlockingConformerGenerator()
+        settings = Settings(
+            internal_jwt_secret="test-internal-jwt-secret-for-molecule-properties",
+            required_scope="mcp:properties",
+        )
+        app = PropertiesApplication(
+            settings,
+            repository=InMemoryPublicationRepository(),
+            conformer_generator=generator,
+        ).app
+        toolbox = PropertiesToolbox(conformer_generator=generator)
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            batch = asyncio.create_task(
+                toolbox.compute_properties(["CCO"] * 200, ["molecular_weight"], True)
+            )
+            try:
+                started = await asyncio.to_thread(generator.started.wait, 1.0)
+                assert started is True
+                response = await asyncio.wait_for(client.get("/healthz"), timeout=0.5)
+                assert response.status_code == 200
+                assert response.json() == {"status": "ok"}
+                assert generator.release.is_set() is False
+            finally:
+                generator.release.set()
+            result = await asyncio.wait_for(batch, timeout=5.0)
+        assert result["data"]["ok"] is True
+        assert result["data"]["valid_count"] == 200
 
     async def test_compute_properties_without_conformer_flag_omits_coordinates(
         self, mcp_server, issue_token, open_client

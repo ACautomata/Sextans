@@ -25,7 +25,7 @@ import {
 import { TeamPanel } from "./TeamPanel";
 import {
   SurfaceInterface,
-  surfaceInterfaceRenderable,
+  useSurfaceReplacement,
 } from "../generative-ui/SurfaceInterface";
 import type { FreeViewDataResolver } from "../generative-ui/free-view/data";
 import type { GeneratedInterfaceRecord } from "../generative-ui/types";
@@ -90,6 +90,9 @@ export function ContextPanel({
     ? sessions.filter((candidate) => candidate.parent_session_id === session.id)
     : [];
   const hasHandoffs = parent !== null || children.length > 0;
+  const sessionId = session?.id ?? null;
+  const hotNoteSurface = useSurfaceReplacement("hot_note", interfaces, sessionId);
+  const memoryIndexSurface = useSurfaceReplacement("memory_index", interfaces, sessionId);
   const sessionTitle = (id: string | null | undefined, fallback: string) => {
     if (!id) return fallback;
     return displayTitle(sessions.find((candidate) => candidate.id === id)?.title ?? fallback);
@@ -231,8 +234,6 @@ export function ContextPanel({
         {hotNoteError ? (
           <p className="ctx-empty" role="status">热点笔记暂不可用</p>
         ) : hotNote?.note ? (() => {
-          const sessionId = session?.id ?? null;
-          const generated = surfaceInterfaceRenderable("hot_note", interfaces, sessionId);
           return (
           <div className="ctx-hot-note">
             <p className="ctx-meta ctx-inline">
@@ -240,13 +241,14 @@ export function ContextPanel({
               <span>作者：{hotNote.note.author_id}</span>
               <span>修订 {hotNote.note.revision_id}</span>
             </p>
-            {generated ? (
+            {hotNoteSurface.replaced ? (
               <SurfaceInterface
                 surface="hot_note"
                 interfaces={interfaces}
                 sessionId={sessionId}
                 onContinueAsking={onContinueAsking}
                 resolveFreeViewData={resolveFreeViewData}
+                onRenderError={hotNoteSurface.onRenderError}
               />
             ) : (
               <>
@@ -255,13 +257,16 @@ export function ContextPanel({
                 {hotNote.note.content.hypotheses.length > 0 && <p><strong>假设：</strong>{hotNote.note.content.hypotheses.join("；")}</p>}
                 {hotNote.note.content.unresolved_questions.length > 0 && <p><strong>未决问题：</strong>{hotNote.note.content.unresolved_questions.join("；")}</p>}
                 {hotNote.note.content.retrieval_manual && <details><summary>检索手册</summary><pre>{hotNote.note.content.retrieval_manual}</pre></details>}
-                <SurfaceInterface
-                  surface="hot_note"
-                  interfaces={interfaces}
-                  sessionId={sessionId}
-                  onContinueAsking={onContinueAsking}
-                  resolveFreeViewData={resolveFreeViewData}
-                />
+                {!hotNoteSurface.renderFailed && (
+                  <SurfaceInterface
+                    surface="hot_note"
+                    interfaces={interfaces}
+                    sessionId={sessionId}
+                    onContinueAsking={onContinueAsking}
+                    resolveFreeViewData={resolveFreeViewData}
+                    onRenderError={hotNoteSurface.onRenderError}
+                  />
+                )}
               </>
             )}
             {hotNote.note.content.source_refs.length > 0 ? (
@@ -287,15 +292,15 @@ export function ContextPanel({
         {memoryIndexError ? <p className="ctx-empty" role="status">语义索引暂不可用</p> : memoryIndexes.length === 0 ? (
           <p className="ctx-empty">暂无记忆索引</p>
         ) : (() => {
-          const sessionId = session?.id ?? null;
-          const generated = surfaceInterfaceRenderable("memory_index", interfaces, sessionId);
-          const surface = (
+          const generated = memoryIndexSurface.replaced;
+          const surface = memoryIndexSurface.renderFailed ? null : (
             <SurfaceInterface
               surface="memory_index"
               interfaces={interfaces}
               sessionId={sessionId}
               onContinueAsking={onContinueAsking}
               resolveFreeViewData={resolveFreeViewData}
+              onRenderError={memoryIndexSurface.onRenderError}
             />
           );
           const fixed = (

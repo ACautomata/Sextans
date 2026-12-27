@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import Sequence
 
@@ -25,6 +26,8 @@ AT_SYMBOL = re.compile(r"@([A-Za-z_][A-Za-z0-9_]*)")
 COMPONENT_CALL = re.compile(r"(?<![A-Za-z0-9_@.$])([A-Z][A-Za-z0-9_]*)\s*\(")
 FORBIDDEN_STATEMENT = re.compile(r"\b(?:Query|Mutation)\s*\(")
 ROOT_ASSIGNMENT = re.compile(r"(?m)^\s*root\s*=")
+
+logger = logging.getLogger(__name__)
 
 
 class InterfaceEnvelopeRule:
@@ -341,7 +344,18 @@ class AuthoritativeDataRule:
                     code="AUTHORITATIVE_DATA_UNAVAILABLE",
                     message="暂无法核实界面引用的数据是否属于当前研发任务",
                 )
-            if not await self._records.exists(reference, caller):
+            try:
+                found = await self._records.exists(reference, caller)
+            except Exception:
+                logger.exception(
+                    "authoritative record lookup failed for %s", reference.canonical
+                )
+                return PresentationViolation(
+                    rule="authoritative_data",
+                    code="AUTHORITATIVE_DATA_UNAVAILABLE",
+                    message="暂无法核实界面引用的数据是否属于当前研发任务",
+                )
+            if not found:
                 return PresentationViolation(
                     rule="authoritative_data",
                     code="AUTHORITATIVE_DATA_NOT_FOUND",
