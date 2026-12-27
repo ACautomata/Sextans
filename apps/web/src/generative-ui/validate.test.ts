@@ -4,6 +4,10 @@ import { validateDescriptor, validateInterface, validateProgram } from "./valida
 const VALID_PROGRAM =
   'root = Col([title, table])\ntitle = Title("候选分子")\ntable = Table(["名称", "SMILES"], [["候选 A", "CCO"]])';
 
+function htmlViewProgram(html: string, dataRef: string): string {
+  return `root = Col([view])\nview = HtmlView(${JSON.stringify(html)}, ${JSON.stringify(dataRef)})`;
+}
+
 describe("validateProgram", () => {
   it("accepts a controlled program with Chinese content", () => {
     const result = validateProgram(VALID_PROGRAM);
@@ -22,6 +26,13 @@ describe("validateProgram", () => {
     expect(validateProgram(program).ok).toBe(true);
   });
 
+  it("accepts a free view with multiple data refs reading injected data", () => {
+    const html =
+      "<div id='out'></div><script>var d=window.__SEXTANS_DATA__;document.getElementById('out').textContent=d.records.length;</script>";
+    const program = `root = Col([view])\nview = HtmlView(${JSON.stringify(html)}, ["query_record:q1", "artifact:art-1"], 320, "综合视图")`;
+    expect(validateProgram(program).ok).toBe(true);
+  });
+
   it.each([
     ["missing dataRef", 'root = Col([view])\nview = HtmlView("<p>x</p>")', "missing_data_ref"],
     ["empty dataRef", 'root = Col([view])\nview = HtmlView("<p>x</p>", "")', "missing_data_ref"],
@@ -29,6 +40,12 @@ describe("validateProgram", () => {
     ["non-pinned external URL", 'root = Col([view])\nview = HtmlView("<script src=\\"https://evil.example/x.js\\"></script>", "query_record:q1")', "free_view_url"],
     ["pinned URL with query", 'root = Col([view])\nview = HtmlView("<script src=\\"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js?x=1\\"></script>", "query_record:q1")', "free_view_url"],
     ["pinned URL with fragment", 'root = Col([view])\nview = HtmlView("<script src=\\"https://unpkg.com/3dmol@2.4.2/build/3Dmol-min.js#frag\\"></script>", "query_record:q1")', "free_view_url"],
+    ["malformed dataRef", htmlViewProgram("<p>x</p>", "q1"), "invalid_data_ref"],
+    ["unknown dataRef kind", htmlViewProgram("<p>x</p>", "table:q1"), "invalid_data_ref"],
+    ["inline coordinates", htmlViewProgram("<script>var c=[[1.234,2.345,3.456],[4.567,5.678,6.789]];</script>", "query_record:q1"), "inline_data"],
+    ["inline numeric array", htmlViewProgram("<script>var ys=[1.2, 3.4, 5.6, 7.8];</script>", "query_record:q1"), "inline_data"],
+    ["inline SMILES", htmlViewProgram("<script>var s=\"c1ccccc1\";</script>", "query_record:q1"), "inline_data"],
+    ["inline scientific value", htmlViewProgram("<table><tr><td>-6.812</td></tr></table>", "query_record:q1"), "inline_data"],
   ])("rejects free view %s", (_label, program, code) => {
     const result = validateProgram(program);
     expect(result.ok).toBe(false);

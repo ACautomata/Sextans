@@ -578,10 +578,41 @@ async function runInterfaceScript(sessionId, runId, mode) {
   await runSimpleReplyScript(sessionId, runId, text);
 }
 
+function recordFreeViewQuery(sessionId, toolCallId, output) {
+  const base = {
+    tenant_id: "t1", tool_call_id: toolCallId, tool_name: "search_literature",
+    mcp_server: "literature", input: { query: "候选分子" },
+  };
+  emit(sessionId, "tool_call.started", { ...base, review_result: "allow" });
+  emit(sessionId, "tool_call.completed", { ...base, status: "success", output,
+    error: null, duration_ms: 4, review_result: "allow" });
+  const records = rawArchiveRecords.get(sessionId) || [];
+  const sequence = records.length + 1;
+  records.push(rawRecord(`raw-${toolCallId}`, sessionId, sequence, "tool.result", {
+    tool_call_id: toolCallId, tool_name: "search_literature", status: "success", output,
+  }));
+  rawArchiveRecords.set(sessionId, records);
+  rawArchiveStatuses.set(sessionId, {
+    record_count: records.length, archive: "complete", prompt_trimmed: false, raw_missing: false,
+    last_sequence: sequence, anomaly_count: 0, pending_count: 0, limited_count: 0,
+    object_incomplete: false, historical_limited: false,
+  });
+}
+
 async function runFreeViewScript(sessionId, runId, mode) {
   emit(sessionId, "session.status", { tenant_id: "t1", run_id: runId, status: "running" });
   const toolCallId = `call-${runId}`;
   const pinned = "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js";
+  const queryOutput = {
+    items: [{ name: "候选 A", logP: -0.31 }],
+    token: "sk-should-not-leak",
+  };
+  if (mode === "valid" || mode === "autosend" || mode === "egress" || mode === "multi-ref") {
+    recordFreeViewQuery(sessionId, "q1", queryOutput);
+  }
+  if (mode === "multi-ref") {
+    recordFreeViewQuery(sessionId, "q2", { items: [{ name: "候选 B", logP: -0.52 }] });
+  }
   let html;
   if (mode === "missing-ref") {
     html = '<p>缺少引用</p>';
@@ -605,6 +636,15 @@ async function runFreeViewScript(sessionId, runId, mode) {
       'fetch("https://"+"evil.example/fetch").catch(function(){});' +
       'document.getElementById("out").textContent=out.join(",");' +
       '</script>';
+  } else if (mode === "multi-ref") {
+    html =
+      '<div id="status">等待</div><script>' +
+      'var d=window.__SEXTANS_DATA__;' +
+      'document.getElementById("status").textContent="自由视图已加载:"+d.records.length+":"+d.records.map(function(r){return r.data.output.items[0].name}).join(",");' +
+      '</script>';
+  } else if (mode === "inline") {
+    html =
+      '<div id="status">内联坐标</div><script>var coords=[[1.234,2.345,3.456],[4.567,5.678,6.789]];</script>';
   } else if (mode === "autosend") {
     html =
       '<div id="status">init</div><button id="ask" type="button">继续提问</button><script>' +
@@ -617,12 +657,19 @@ async function runFreeViewScript(sessionId, runId, mode) {
   } else {
     html =
       '<div id="status">等待</div><input id="note" placeholder="备注" /><button id="ask" type="button">继续提问</button><script>' +
-      'document.getElementById("status").textContent="自由视图已加载:"+(window.__SEXTANS_DATA__===null?"无数据":"有数据");' +
+      'var d=window.__SEXTANS_DATA__;var first=d&&d.records&&d.records[0]?d.records[0]:null;' +
+      'document.getElementById("status").textContent="自由视图已加载:"+(first&&first.kind==="query_record"&&first.data.output.items[0].name||"无数据");' +
       'var note=document.createElement("div");note.innerHTML="<span>内嵌说明</span>";document.body.appendChild(note);' +
       'document.getElementById("ask").addEventListener("click",function(){window.__SEXTANS_CONTINUE_ASKING__("请解释这个结果的差异（修订）")});' +
       '</script>';
   }
-  const dataRef = mode === "missing-ref" ? "" : ',"query_record:q1"';
+  const dataRef = mode === "missing-ref"
+    ? ""
+    : mode === "missing-record"
+      ? ',"query_record:missing"'
+      : mode === "multi-ref"
+        ? ',["query_record:q1","query_record:q2"]'
+        : ',"query_record:q1"';
   const htmlArg = JSON.stringify(html);
   const program = mode === "missing-ref"
     ? `root = Col([view])\nview = HtmlView(${htmlArg})`
@@ -663,11 +710,9 @@ async function runFreeViewScript(sessionId, runId, mode) {
   });
   emit(sessionId, "interface.generated", { tenant_id: "t1", interface_id: toolCallId,
     tool_call_id: toolCallId, descriptor, ...presentation });
-  const text = mode === "missing-ref"
+  const text = mode === "missing-ref" || mode === "nonpinned" || mode === "inline"
     ? "已生成界面，但内容不符合受控要求，已降级为文字说明。"
-    : mode === "nonpinned"
-      ? "已生成界面，但内容不符合受控要求，已降级为文字说明。"
-      : "已生成自由视图界面。";
+    : "已生成自由视图界面。";
   await runSimpleReplyScript(sessionId, runId, text);
 }
 
@@ -1312,6 +1357,12 @@ const server = http.createServer(async (req, res) => {
         void runInterfaceScript(sessionId, runId, "valid");
       } else if (text.includes("自由视图缺引用")) {
         void runFreeViewScript(sessionId, runId, "missing-ref");
+      } else if (text.includes("自由视图缺记录")) {
+        void runFreeViewScript(sessionId, runId, "missing-record");
+      } else if (text.includes("自由视图多引用")) {
+        void runFreeViewScript(sessionId, runId, "multi-ref");
+      } else if (text.includes("自由视图内联数据")) {
+        void runFreeViewScript(sessionId, runId, "inline");
       } else if (text.includes("自由视图非法")) {
         void runFreeViewScript(sessionId, runId, "nonpinned");
       } else if (text.includes("自由视图外联")) {

@@ -36,6 +36,7 @@ from runtime.app.archive.capacity import ArchiveCapacityPolicy
 from runtime.app.archive.postgres import PostgresArchiveRecorder
 from runtime.app.archive.readiness import ArchiveReadinessProbe
 from runtime.app.archive.storage import MinioArchiveObjectStore
+from runtime.app.authoritative_records import PostgresAuthoritativeRecordQuery
 from runtime.app.collaboration import ActorCheckpointGateway, TeammateRunCoordinator
 from runtime.app.config import Settings
 from runtime.app.context import ContextBudget
@@ -65,7 +66,10 @@ from runtime.app.operation_events import (
 from runtime.app.operations.repository import OperationStore
 from runtime.app.postgres_operations import PostgresOperationStore
 from runtime.app.presentation import (
+    AuthoritativeDataRule,
+    FreeViewDataReferenceExtractor,
     GenerateInterfaceTool,
+    InterfaceLibrary,
     PresentationClassifier,
     PresentationGate,
 )
@@ -574,9 +578,15 @@ class RuntimeApplication:
                 max_tokens=self._settings.context_max_tokens,
                 tool_output_max_chars=self._settings.tool_output_max_chars,
             )
+            interface_library = InterfaceLibrary.default()
             presentation = PresentationGate(
+                spec=interface_library,
                 classifier=self._build_presentation_classifier(),
                 classifier_timeout_seconds=self._settings.presentation_classifier_timeout_seconds,
+                data_rule=AuthoritativeDataRule(
+                    FreeViewDataReferenceExtractor(interface_library),
+                    PostgresAuthoritativeRecordQuery(archive_pool),
+                ),
             )
             execution = ExecutionStack(
                 llm=llm,

@@ -15,6 +15,13 @@ from sextans.contracts import (
     INTERFACE_SCHEMA_VERSION,
 )
 
+from runtime.app.presentation.data_ref_format import (
+    DATA_REFERENCE_KINDS,
+    DATA_REFERENCE_MAX_CHARS,
+    DATA_REFERENCE_MAX_ID_CHARS,
+    DATA_REFERENCE_MAX_ITEMS,
+)
+
 WHITELIST_SCHEMA_VERSION = "sextans.openui-whitelist.v1"
 
 
@@ -39,6 +46,10 @@ class InterfaceSpec:
     free_view_namespace_urls: frozenset[str]
     free_view_csp: str
     free_view_policy_name: str
+    free_view_data_ref_kinds: frozenset[str]
+    free_view_data_ref_max_items: int
+    free_view_data_ref_max_chars: int
+    free_view_data_ref_max_id_chars: int
     program_max_chars: int
     program_downgrade_chars: int
     spec_sha256: str
@@ -97,6 +108,12 @@ class InterfaceLibrary:
             ),
             free_view_csp=str(free_view["csp"]),
             free_view_policy_name=str(free_view["policy_name"]),
+            free_view_data_ref_kinds=frozenset(
+                str(item) for item in free_view["data_ref_kinds"]
+            ),
+            free_view_data_ref_max_items=int(free_view["data_ref_max_items"]),
+            free_view_data_ref_max_chars=int(free_view["data_ref_max_chars"]),
+            free_view_data_ref_max_id_chars=int(free_view["data_ref_max_id_chars"]),
             program_max_chars=int(metadata["interface"]["program_max_chars"]),
             program_downgrade_chars=int(metadata["interface"]["program_downgrade_chars"]),
             spec_sha256=str(metadata["spec_sha256"]),
@@ -150,3 +167,12 @@ class InterfaceLibrary:
         csp = free_view.get("csp")
         if not isinstance(csp, str) or "connect-src 'none'" not in csp:
             raise RuntimeError("free view policy CSP is invalid")
+        kinds = free_view.get("data_ref_kinds")
+        if not isinstance(kinds, list) or set(kinds) != set(DATA_REFERENCE_KINDS):
+            raise RuntimeError("free view data reference kinds do not match the runtime")
+        if free_view.get("data_ref_max_items") != DATA_REFERENCE_MAX_ITEMS:
+            raise RuntimeError("free view data reference limit does not match the runtime")
+        if free_view.get("data_ref_max_chars") != DATA_REFERENCE_MAX_CHARS:
+            raise RuntimeError("free view data reference length does not match the runtime")
+        if free_view.get("data_ref_max_id_chars") != DATA_REFERENCE_MAX_ID_CHARS:
+            raise RuntimeError("free view data reference id limit does not match the runtime")

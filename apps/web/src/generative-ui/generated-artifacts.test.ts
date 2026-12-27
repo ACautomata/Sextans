@@ -54,6 +54,10 @@ describe("generated OpenUI artifacts", () => {
         policy_name: string;
         csp: string;
         pinned_urls: Array<{ host: string; url: string; integrity: string }>;
+        data_ref_kinds: string[];
+        data_ref_max_items: number;
+        data_ref_max_chars: number;
+        data_ref_max_id_chars: number;
       };
     };
     expect(spec.library).toBe("@openuidev/intelligent-ui-library");
@@ -80,6 +84,15 @@ describe("generated OpenUI artifacts", () => {
     expect(spec.free_view.policy_name).toBe("sextans-free-view");
     expect(spec.free_view.csp).toContain("connect-src 'none'");
     expect(spec.free_view.pinned_urls.length).toBeGreaterThanOrEqual(4);
+    expect(spec.free_view.data_ref_kinds).toEqual([
+      "query_record",
+      "artifact",
+      "hot_note",
+      "team_board",
+    ]);
+    expect(spec.free_view.data_ref_max_items).toBe(8);
+    expect(spec.free_view.data_ref_max_chars).toBe(256);
+    expect(spec.free_view.data_ref_max_id_chars).toBe(200);
     expect(fresh.promptText).toContain("dataRef");
     expect(fresh.promptText).toContain("HtmlView(");
   });

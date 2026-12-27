@@ -243,6 +243,7 @@ describe("GeneratedInterface", () => {
       <GeneratedInterface
         record={record({ descriptor: descriptorWith(program) })}
         onContinueAsking={onContinueAsking}
+        resolveFreeViewData={() => ({ ok: true, data: { refs: ["query_record:q1"], records: [] } })}
       />,
     );
     const frame = await waitFor(() => {
