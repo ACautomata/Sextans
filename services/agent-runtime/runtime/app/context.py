@@ -12,10 +12,102 @@ DEFAULT_CONTEXT_WINDOW_TOKENS = 32000
 DEFAULT_LLM_MAX_OUTPUT_TOKENS = 8000
 DEFAULT_MAX_TOKENS = DEFAULT_CONTEXT_WINDOW_TOKENS - DEFAULT_LLM_MAX_OUTPUT_TOKENS
 DEFAULT_TOOL_OUTPUT_MAX_CHARS = 12000
+DEFAULT_CHECKPOINT_TOOL_RESULT_MAX_CHARS = 64000
+DEFAULT_CHECKPOINT_SESSION_TOOL_RESULT_MAX_CHARS = 256000
 
 
 class ContextBudgetConfigError(ValueError):
-    """Raised when the context window, input budget or output reservation is invalid."""
+    """Raised when a context, retention or output budget setting is invalid."""
+
+
+class ToolOutputPreview:
+    """Renders a bounded JSON preview envelope for an oversized tool result.
+
+    Small payloads serialize unchanged. Oversized payloads become a JSON object with
+    ``ok``, ``truncated``, ``tool``, ``original_chars``, optional pinned metadata and
+    a ``preview`` prefix. An already truncated envelope keeps its ``original_chars``,
+    ``reason``, ``raw_record_id`` and ``preview`` source instead of wrapping itself
+    again, so old truncated checkpoints never look restored.
+    """
+
+    _PREVIEW_MARKER = "…（已截断）"
+    _TEXT_MARKER = "…（内容过长已截断，原长 {length} 字符）"
+
+    def serialize(self, payload: Any) -> str:
+        return json.dumps(payload, ensure_ascii=False, default=str)
+
+    def truncate_text(self, text: str, max_chars: int) -> str:
+        if max_chars <= 0:
+            return ""
+        if len(text) <= max_chars:
+            return text
+        marker = self._TEXT_MARKER.format(length=len(text))
+        if max_chars <= len(marker):
+            return marker[:max_chars]
+        return text[: max_chars - len(marker)] + marker
+
+    def render(
+        self,
+        payload: Any,
+        *,
+        limit: int,
+        tool: str,
+        pinned: dict[str, Any] | None = None,
+        metadata: dict[str, Any] | None = None,
+        allow_metadata_overflow: bool = False,
+    ) -> str:
+        serialized = self.serialize(payload)
+        if len(serialized) <= limit:
+            return serialized
+        payload_dict = payload if isinstance(payload, dict) else None
+        already_truncated = (
+            payload_dict is not None and payload_dict.get("truncated") is True
+        )
+        ok = payload_dict.get("ok", True) if payload_dict is not None else True
+        original_chars = (
+            payload_dict.get("original_chars", len(serialized))
+            if already_truncated and payload_dict is not None
+            else len(serialized)
+        )
+        base: dict[str, Any] = {
+            "ok": ok,
+            "truncated": True,
+            "tool": tool,
+            "original_chars": original_chars,
+        }
+        if already_truncated and payload_dict is not None:
+            for key in ("reason", "raw_record_id"):
+                if key in payload_dict:
+                    base[key] = payload_dict[key]
+        if metadata:
+            base.update(metadata)
+        if pinned:
+            base.update(pinned)
+        prior_preview = (
+            payload_dict.get("preview")
+            if already_truncated and payload_dict is not None
+            else None
+        )
+        source = prior_preview if isinstance(prior_preview, str) else serialized
+        probe = json.dumps({**base, "preview": ""}, ensure_ascii=False, default=str)
+        prefix_len = max(limit - len(probe) - len(self._PREVIEW_MARKER), 0)
+        while True:
+            preview = (
+                source[:prefix_len] + self._PREVIEW_MARKER
+                if prefix_len > 0
+                else self._PREVIEW_MARKER
+            )
+            text = json.dumps(
+                {**base, "preview": preview}, ensure_ascii=False, default=str
+            )
+            if len(text) <= limit:
+                return text
+            if prefix_len == 0:
+                break
+            prefix_len = max(0, prefix_len - (len(text) - limit) - 1)
+        if allow_metadata_overflow:
+            return json.dumps({**base, "preview": ""}, ensure_ascii=False, default=str)
+        return self.truncate_text(serialized, limit)
 
 
 @dataclass(frozen=True)
@@ -50,11 +142,11 @@ class ContextBudget:
     keeps structured content (SMILES, JSON, numeric property tables, serialized
     tool calls) at or above a strong reference tokenizer (OpenAI ``o200k_base``).
     The budget trims oldest conversation blocks first, keeps tool call/result
-    pairs together, and truncates oversized tool outputs.
+    pairs together, and truncates oversized tool outputs in prompt copies only;
+    the checkpoint messages are never modified in place.
     """
 
     _MESSAGE_OVERHEAD_TOKENS = 4
-    _PREVIEW_MARKER = "…（已截断）"
     _LOWERCASE_LETTER_DIVISOR = 3.5
     _UPPERCASE_LETTER_DIVISOR = 2.3
     _MIXED_CASE_LETTER_DIVISOR = 1.5
@@ -95,6 +187,7 @@ class ContextBudget:
         self._tool_output_max_chars = self._positive(
             "TOOL_OUTPUT_MAX_CHARS", tool_output_max_chars
         )
+        self._preview = ToolOutputPreview()
 
     @classmethod
     def check_limits(
@@ -199,14 +292,7 @@ class ContextBudget:
         return tokens
 
     def truncate_text(self, text: str, max_chars: int) -> str:
-        if max_chars <= 0:
-            return ""
-        if len(text) <= max_chars:
-            return text
-        marker = f"…（内容过长已截断，原长 {len(text)} 字符）"
-        if max_chars <= len(marker):
-            return marker[:max_chars]
-        return text[: max_chars - len(marker)] + marker
+        return self._preview.truncate_text(text, max_chars)
 
     def truncate_tool_output(
         self,
@@ -215,34 +301,12 @@ class ContextBudget:
         tool: str,
         pinned: dict[str, Any] | None = None,
     ) -> str:
-        serialized = json.dumps(payload, ensure_ascii=False, default=str)
-        limit = self._tool_output_max_chars
-        if len(serialized) <= limit:
-            return serialized
-        ok = payload.get("ok", True) if isinstance(payload, dict) else True
-        base: dict[str, Any] = {
-            "ok": ok,
-            "truncated": True,
-            "tool": tool,
-            "original_chars": len(serialized),
-        }
-        if pinned:
-            base.update(pinned)
-        probe = json.dumps({**base, "preview": ""}, ensure_ascii=False)
-        prefix_len = max(limit - len(probe) - len(self._PREVIEW_MARKER), 0)
-        while True:
-            preview = (
-                serialized[:prefix_len] + self._PREVIEW_MARKER
-                if prefix_len > 0
-                else self._PREVIEW_MARKER
-            )
-            text = json.dumps({**base, "preview": preview}, ensure_ascii=False)
-            if len(text) <= limit:
-                return text
-            if prefix_len == 0:
-                break
-            prefix_len = max(0, prefix_len - (len(text) - limit) - 1)
-        return self.truncate_text(serialized, limit)
+        return self._preview.render(
+            payload,
+            limit=self._tool_output_max_chars,
+            tool=tool,
+            pinned=pinned,
+        )
 
     def fit(
         self,
@@ -314,20 +378,32 @@ class ContextBudget:
         for message in messages:
             if isinstance(message, ToolMessage):
                 text = self._message_text(message)
-                if len(text) > self._tool_output_max_chars:
-                    normalized.append(
-                        message.model_copy(
-                            update={
-                                "content": self.truncate_text(
-                                    text, self._tool_output_max_chars
-                                )
-                            }
-                        )
-                    )
+                preview = self._prompt_tool_content(message, text)
+                if preview != text:
+                    normalized.append(message.model_copy(update={"content": preview}))
                     truncated += 1
                     continue
             normalized.append(message)
         return normalized, truncated
+
+    def _prompt_tool_content(self, message: ToolMessage, text: str) -> str:
+        if len(text) <= self._tool_output_max_chars:
+            return text
+        try:
+            payload = json.loads(text)
+        except (TypeError, ValueError):
+            return self.truncate_text(text, self._tool_output_max_chars)
+        if not isinstance(payload, dict):
+            return self.truncate_text(text, self._tool_output_max_chars)
+        declarations = payload.get("mcp_declarations")
+        pinned = (
+            {"mcp_declarations": declarations}
+            if isinstance(declarations, list) and declarations
+            else None
+        )
+        payload_tool = payload.get("tool")
+        tool = message.name or (payload_tool if isinstance(payload_tool, str) else "")
+        return self.truncate_tool_output(payload, tool=tool, pinned=pinned)
 
     def _blocks(self, messages: Sequence[AnyMessage]) -> list[list[AnyMessage]]:
         blocks: list[list[AnyMessage]] = []
@@ -464,3 +540,112 @@ class ContextBudget:
         if shortened == text:
             return message
         return message.model_copy(update={"content": shortened})
+
+
+class ToolResultRetention:
+    """Bounds complete tool results kept in conversation checkpoints.
+
+    The raw archive remains the authoritative complete record. While the serialized
+    result fits both ``max_result_chars`` (single result) and ``max_session_chars``
+    (tool content already retained in the session checkpoint), the checkpoint
+    ``ToolMessage`` keeps the complete result so a later prompt built with a larger
+    budget can use more of it. Over either cap, the stored message becomes a bounded
+    JSON preview envelope with ``truncated: true``, ``reason`` and, when known, the
+    raw archive ``raw_record_id``; if no session budget remains, only the envelope
+    metadata is kept. Tool results persisted before this policy already lost their
+    full content in the checkpoint and are never reconstructed from the archive.
+    """
+
+    _RESULT_LIMIT_REASON = "checkpoint_result_limit"
+    _SESSION_LIMIT_REASON = "checkpoint_session_limit"
+
+    def __init__(
+        self,
+        max_result_chars: int = DEFAULT_CHECKPOINT_TOOL_RESULT_MAX_CHARS,
+        max_session_chars: int = DEFAULT_CHECKPOINT_SESSION_TOOL_RESULT_MAX_CHARS,
+    ) -> None:
+        self._max_result_chars = self._positive(
+            "TOOL_RESULT_CHECKPOINT_MAX_CHARS", max_result_chars
+        )
+        self._max_session_chars = self._positive(
+            "TOOL_RESULT_SESSION_MAX_CHARS", max_session_chars
+        )
+        if self._max_session_chars < self._max_result_chars:
+            raise ContextBudgetConfigError(
+                "TOOL_RESULT_SESSION_MAX_CHARS "
+                f"({self._max_session_chars}) must not be less than "
+                f"TOOL_RESULT_CHECKPOINT_MAX_CHARS ({self._max_result_chars})"
+            )
+        self._preview = ToolOutputPreview()
+
+    @staticmethod
+    def _positive(name: str, value: int) -> int:
+        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            raise ContextBudgetConfigError(
+                f"{name} must be a positive integer, got {value!r}"
+            )
+        return value
+
+    @property
+    def max_result_chars(self) -> int:
+        """Per-result cap for a complete tool result stored in a checkpoint."""
+        return self._max_result_chars
+
+    @property
+    def max_session_chars(self) -> int:
+        """Session-wide cap for complete tool results stored in checkpoints."""
+        return self._max_session_chars
+
+    def stored_content(
+        self,
+        payload: Any,
+        *,
+        tool: str,
+        session_used_chars: int = 0,
+        pinned: dict[str, Any] | None = None,
+        raw_record_id: str | None = None,
+    ) -> str:
+        serialized = self._preview.serialize(payload)
+        used = max(0, session_used_chars)
+        remaining = max(0, self._max_session_chars - used)
+        if (
+            len(serialized) <= self._max_result_chars
+            and used + len(serialized) <= self._max_session_chars
+        ):
+            return serialized
+        limit = min(self._max_result_chars, remaining)
+        reason = (
+            self._RESULT_LIMIT_REASON
+            if self._max_result_chars <= remaining
+            else self._SESSION_LIMIT_REASON
+        )
+        metadata: dict[str, Any] = {"reason": reason}
+        if raw_record_id is not None:
+            metadata["raw_record_id"] = str(raw_record_id)
+        return self._preview.render(
+            payload,
+            limit=limit,
+            tool=tool,
+            pinned=pinned,
+            metadata=metadata,
+            allow_metadata_overflow=True,
+        )
+
+    def used_chars(self, messages: Sequence[Any]) -> int:
+        total = 0
+        for message in messages:
+            if isinstance(message, ToolMessage):
+                total += len(self._message_text(message))
+        return total
+
+    @staticmethod
+    def _message_text(message: Any) -> str:
+        content = message.content
+        if isinstance(content, str):
+            return content
+        if isinstance(content, list):
+            return "".join(
+                part.get("text", "") if isinstance(part, dict) else str(part)
+                for part in content
+            )
+        return str(content)

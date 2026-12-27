@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import time
 from dataclasses import dataclass, replace
@@ -34,6 +33,7 @@ from sextans.contracts import (
 from runtime.app.archive.capture import ArchiveCapture
 from runtime.app.archive.model import ArchiveUnavailable
 from runtime.app.archive.repository import ArchiveRecorder
+from runtime.app.context import ToolResultRetention
 from runtime.app.declarations import AsyncDeclarationConverter
 from runtime.app.events import EventActorEnvelope, EventWriter
 from runtime.app.gate.idempotency import (
@@ -78,6 +78,7 @@ class RunOrchestrator:
         operations: OperationStore | None = None,
         archive: ArchiveRecorder | None = None,
         declarations: Any | None = None,
+        tool_result_retention: ToolResultRetention | None = None,
     ) -> None:
         self._graph = graph
         self._events = events
@@ -87,6 +88,32 @@ class RunOrchestrator:
         self._operations = OperationStoreGateway(operations or InMemoryOperationStore())
         self._archive = ArchiveCapture(archive)
         self._declarations = AsyncDeclarationConverter(self._archive, declarations)
+        self._tool_retention = tool_result_retention or ToolResultRetention()
+
+    def _stored_tool_message(
+        self,
+        *,
+        tool_call_id: str,
+        tool_name: str,
+        payload: dict[str, Any],
+        hints: list[dict[str, Any]],
+        session_used_chars: int,
+        status: str,
+    ) -> ToolMessage:
+        stored_payload = {**payload, "mcp_declarations": hints} if hints else payload
+        pinned = {"mcp_declarations": hints} if hints else None
+        content = self._tool_retention.stored_content(
+            stored_payload,
+            tool=tool_name,
+            session_used_chars=session_used_chars,
+            pinned=pinned,
+        )
+        return ToolMessage(
+            content=content,
+            tool_call_id=tool_call_id,
+            name=tool_name,
+            status=status,
+        )
 
     @staticmethod
     def _text_of(content: Any) -> str:
@@ -617,27 +644,26 @@ class RunOrchestrator:
                 await self._events.emit(
                     session_id, event_type, EventActorEnvelope.from_state(snapshot.values, data)
                 )
-        messages = [
-            ToolMessage(
-                content=json.dumps(
-                    {
-                        **(item.output or {"ok": False, "error": item.error}),
-                        **({"mcp_declarations": converted["hints"]} if converted["hints"] else {}),
-                    }
-                    if converted["payload"] is None
-                    else {
-                        **converted["payload"],
-                        **({"mcp_declarations": converted["hints"]} if converted["hints"] else {}),
-                    },
-                    ensure_ascii=False,
-                ),
+        used = self._tool_retention.used_chars(snapshot.values.get("messages", []))
+        messages: list[ToolMessage] = []
+        for item, converted in zip(resolved, declarations, strict=True):
+            if item is None:
+                continue
+            payload = (
+                (item.output or {"ok": False, "error": item.error})
+                if converted["payload"] is None
+                else converted["payload"]
+            )
+            message = self._stored_tool_message(
                 tool_call_id=item.tool_call_id,
-                name=item.tool_name,
+                tool_name=item.tool_name,
+                payload=payload,
+                hints=converted["hints"],
+                session_used_chars=used,
                 status="error" if item.status != "completed" else "success",
             )
-            for item, converted in zip(resolved, declarations, strict=True)
-            if item is not None
-        ]
+            used += len(message.content)
+            messages.append(message)
         wakeup_run_id = f"wakeup-{Uuid7.new()}"
         await self._graph.aupdate_state(
             config,
@@ -762,21 +788,19 @@ class RunOrchestrator:
                     event_type,
                     EventActorEnvelope.from_state(snapshot.values, data),
                 )
-        messages = [
-            ToolMessage(
-                content=json.dumps(
-                    {
-                        **(converted["payload"] or {"ok": False, "error": wakeup.error}),
-                        **({"mcp_declarations": converted["hints"]} if converted["hints"] else {}),
-                    },
-                    ensure_ascii=False,
-                ),
+        used = self._tool_retention.used_chars(snapshot.values.get("messages", []))
+        messages: list[ToolMessage] = []
+        for wakeup, converted in zip(accepted, declarations, strict=True):
+            message = self._stored_tool_message(
                 tool_call_id=wakeup.tool_call_id,
-                name=wakeup.tool_name,
+                tool_name=wakeup.tool_name,
+                payload=converted["payload"] or {"ok": False, "error": wakeup.error},
+                hints=converted["hints"],
+                session_used_chars=used,
                 status="error" if wakeup.status != "completed" else "success",
             )
-            for wakeup, converted in zip(accepted, declarations, strict=True)
-        ]
+            used += len(message.content)
+            messages.append(message)
         if messages:
             await self._graph.aupdate_state(
                 config,
