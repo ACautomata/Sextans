@@ -125,6 +125,11 @@ sudo ./deploy/offline/install.sh --package sextans-offline-0.1.0.tar.gz
 - 安装目录默认为 `/opt/sextans/<version>`（例如 `/opt/sextans/0.1.0`），可通过 `--install-dir DIR` 或环境变量 `SEXTANS_INSTALL_DIR` 覆盖；需要对该目录有写权限（默认路径通常以 `sudo` 执行）。
 - 包内的 `docker-compose.yml` 与 `deploy/` 保留在安装目录中，compose 的相对 bind mount（`deploy/compose/initdb`、`deploy/backup/pgbackrest.conf`、`deploy/monitoring/*`）在容器重建与宿主机重启后仍然存在，pgBackRest WAL 归档可继续工作。不要删除安装目录。
 - `<install-dir>/.env` 是稳定的配置文件：首次安装时从 `.env.example` 生成；重复安装到同一目录时保留已有配置值，只把 `SEXTANS_VERSION` 更新为当前版本。后续的 `docker compose`、备份/恢复与升级脚本请在安装目录下执行（`cd /opt/sextans/<version>`），并显式设置 `COMPOSE_PROJECT_NAME`。演练或多实例部署必须为每个项目配置独立容器、网络、数据卷、端口和子网。
+- **安装到新的版本目录不会自动继承旧 `.env`**。默认安装路径 `/opt/sextans/<version>` 随版本变化；`install.sh` 在新目录只会从包内 `.env.example` 生成开发默认值的 `.env`，旧版本目录的 `.env`、数据卷与数据都不会自动迁移。推荐在旧安装目录中按「升级与回滚」执行 `upgrade.sh` 原地升级；确需切换到新版本目录时，按以下安全步骤迁移配置：
+  1. 先在旧目录完成全量备份并停止旧栈写入；确认新目录使用与旧目录相同的 `COMPOSE_PROJECT_NAME` 才会复用同一组数据卷、网络与端口。旧栈未停止前不要在新目录对同一项目启动服务。
+  2. 创建新目录并复制旧生产配置：`install -d -m 750 /opt/sextans/<new>`，`install -m 600 /opt/sextans/<old>/.env /opt/sextans/<new>/.env`。禁止把包内 `.env.example` 直接当作生产 `.env` 使用，也不要关闭 `DJANGO_DEBUG=false`、`ALLOW_DEV_DEFAULTS=false`；保留真实密钥与已替换的 PostgreSQL / MinIO 凭据。
+  3. 对照新包的 `docker-compose.yml` 与 `.env.example` 检查新增配置键（如 `TRUSTED_PROXY_CIDRS`、`COMPOSE_SUBNET`、`RATE_LIMIT_*`），把需要的键和值补进新 `.env`。
+  4. 执行 `install.sh --package <新包> --install-dir /opt/sextans/<new>`：安装脚本保留已有 `.env` 值，只更新 `SEXTANS_VERSION`，随后使用新版本的 compose 启动同一项目。
 
 非开发部署请在 `<install-dir>/.env` 中设置 `DJANGO_DEBUG=false`、`ALLOW_DEV_DEFAULTS=false`、真实的 `DJANGO_SECRET_KEY`、`INTERNAL_JWT_SECRET`，并关闭 `SEED_DEMO`；同时替换默认的 PostgreSQL 与 MinIO 凭据（见上文「凭据与 .env 配置」）。
 
@@ -186,15 +191,24 @@ docker compose -p "$COMPOSE_PROJECT_NAME" exec control-plane python manage.py cr
 
 `upgrade.sh` 步骤：
 
-1. 校验目标版本大于当前 `VERSION` 且 `CHANGELOG.md` 有对应条目，校验离线包 manifest。
+1. 校验目标版本大于当前 `VERSION` 且包内 `CHANGELOG.md` 有对应条目，校验离线包 manifest；任一步失败都不会改动安装目录、`.env` 或运行中的服务。
 2. 全量备份（`deploy/backup/backup.sh --type full`）。
 3. `docker load -i images.tar` 加载新镜像。
-4. 按依赖顺序执行数据库迁移：控制面 `python manage.py migrate`（default + session），随后各 MCP 服务 `alembic upgrade head`（compound-library、knowledge、formulation-rules、experiment-templates、memory）。
-5. 按依赖顺序滚动重启应用服务（MCP → agent-runtime → control-plane → worker → web；基础设施保持运行）。
-6. 等待全部服务健康（`deploy/offline/healthcheck.py`）。
-7. 冒烟验证（`deploy/upgrade/smoke.sh`：web `/healthz` `/readyz` `/`、控制面 `/metrics`）。
+4. 在迁移与重启前，把已校验包中的部署定义同步到安装目录：`docker-compose.yml`、`deploy/`（nginx、initdb、pgBackRest 配置、entrypoint 等 bind mount 文件）、`VERSION`、`CHANGELOG.md`、`README.md`、`.env.example`。同步先写入安装目录内的临时目录并逐个校验 SHA256，再原子替换；旧部署定义保存在 `<install-dir>/.sextans-previous-deploy/`。`.env` 不会被包覆盖，生产值保持不变，只按现有规则更新 `SEXTANS_VERSION`；安装目录缺少 `.env` 时拒绝继续，避免回退到开发默认值。
+5. 之后所有步骤（initdb SQL、数据库迁移、健康检查、operations preflight、冒烟）都使用同步后的 compose 与部署文件：控制面 `python manage.py migrate`（default + session），随后各 MCP 服务 `alembic upgrade head`（compound-library、molecule-properties、knowledge、formulation-rules、experiment-templates、memory）。
+6. 按依赖顺序滚动重启应用服务（MCP → agent-runtime → control-plane → worker → web；基础设施保持运行）。
+7. 等待全部服务健康（`deploy/offline/healthcheck.py`）。
+8. 冒烟验证（`deploy/upgrade/smoke.sh`：web `/healthz` `/readyz` `/`、控制面 `/metrics`）。
 
-升级后请把 `SEXTANS_VERSION=<新版本>` 写入安装目录下的 `<install-dir>/.env`，保证后续 `docker compose` 命令使用新镜像标签。`rollback.sh` 加载上一版镜像并按逆序重启应用服务、做健康检查与冒烟验证；若数据需要回退，使用 `deploy/backup/restore.sh --target-time ...` 做 PITR。首版不做蓝绿/灰度。
+失败与恢复：
+
+- manifest/校验失败、`.env` 缺失或复制/替换失败时脚本以非零退出并打印 `package verification failed` 或 `deploy sync failed`，已安装的部署定义、`.env` 与运行中服务保持原样（同步失败会回滚已移动的文件，不留下半套配置）。
+- 同步成功后若迁移、服务启动、健康检查或冒烟失败，脚本明确报告 deployment definitions 已被替换为目标版本；安装目录保持目标版本的全套定义（不会静默混用新旧 compose），并给出恢复路径：重跑 `upgrade.sh`、用上一版离线包运行 `rollback.sh`，或需要回退数据时使用 `deploy/backup/restore.sh --target-time <ISO8601>`。旧部署定义仍保存在 `<install-dir>/.sextans-previous-deploy/`。
+- 升级完成后 `SEXTANS_VERSION=<新版本>` 已自动写入 `<install-dir>/.env`，无需手工修改；后续 `docker compose` 命令在安装目录执行并显式设置 `COMPOSE_PROJECT_NAME`。
+
+`rollback.sh --package <上一版离线包>` 先校验包 manifest，加载上一版镜像，并在重启前把该包的 `docker-compose.yml`、`deploy/` 与版本元数据同步回安装目录，同时把 `.env` 中的 `SEXTANS_VERSION` 改回上一版：镜像与部署配置始终属于同一匹配版本，不会把新版本 compose、nginx/initdb/pgBackRest 配置留给旧镜像。脚本按逆序重启应用服务、做健康检查与冒烟验证，不执行 down migration，也不修改数据卷。回滚中途失败时同样给出恢复路径，并把回滚前（较新版本）的定义保存在 `<install-dir>/.sextans-previous-deploy/`。若新版本迁移不兼容、数据需要回退，使用 `deploy/backup/restore.sh --target-time ...` 做 PITR。首版不做蓝绿/灰度。
+
+真实 Docker 升级与回滚演练步骤及最近一次记录见 [`deploy/upgrade/upgrade-drill.md`](upgrade/upgrade-drill.md)。
 
 ## 统一研发任务升级与回滚
 
