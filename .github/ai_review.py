@@ -14,7 +14,9 @@ from pathlib import Path
 from review.github import CLEAN, PAUSE, GitHub, Patch
 from review.model import KEY, Report, Review
 
-DISMISS = re.compile(r"/review dismiss (F[0-9]{3,})(?::\s*(.+))?")
+RESTART = "/review restart"
+DISMISS_PREFIX = "/review dismiss f"
+DISMISS = re.compile(r"/review dismiss (F[^\s:]*)(.*)", re.IGNORECASE)
 MAX_REASON = 500
 
 
@@ -31,9 +33,12 @@ class Workflow:
         if message:
             if event["action"] != "created" or "pull_request" not in event["issue"]:
                 return False
-            command = message["body"].strip()
-            dismiss = DISMISS.fullmatch(command)
-            if command != "/review restart" and dismiss is None:
+            body = message["body"]
+            command = body.lower()
+            restart = command == RESTART
+            dismiss_command = command.startswith(DISMISS_PREFIX) and "\n" not in body
+            dismiss = DISMISS.fullmatch(body) if dismiss_command else None
+            if not restart and not dismiss_command:
                 return False
         elif event["action"] not in ("opened", "ready_for_review", "reopened", "synchronize"):
             return False
@@ -45,7 +50,7 @@ class Workflow:
         ):
             return False
         if message:
-            author_restart = command == "/review restart" and sender["id"] == pr["user"]["id"]
+            author_restart = restart and sender["id"] == pr["user"]["id"]
             if not author_restart and not self.github.maintainer(sender["login"]):
                 return False
 
@@ -67,11 +72,13 @@ class Workflow:
             ):
                 return False
             review.last_command = message["id"]
-            if dismiss:
-                entry = review.findings.get(dismiss.group(1))
+            if dismiss_command:
+                entry = review.findings.get(dismiss.group(1).upper())
                 if entry and entry["status"] in ("open", "regressed"):
                     proof = f"Dismissed by {sender['login']}"
-                    reason = (dismiss.group(2) or "").strip()
+                    reason = dismiss.group(2).strip()
+                    if reason.startswith(":"):
+                        reason = reason[1:].strip()
                     if reason:
                         proof += f": {reason[:MAX_REASON]}"
                     entry.update(status="dismissed", proof=proof)
@@ -126,6 +133,14 @@ class Workflow:
     def read(self, name: str) -> dict:
         return json.loads((self.directory / f"{name}.json").read_text())
 
+    def record(self, deep: str) -> None:
+        self.directory.mkdir(exist_ok=True)
+        (self.directory / "deep.json").write_text(deep)
+
+    def deep_result(self) -> str:
+        recorded = self.directory / "deep.json"
+        return recorded.read_text() if recorded.exists() else os.environ.get("DEEP_RESULT", "")
+
     @staticmethod
     def revision(comment: dict | None) -> list | None:
         if not comment:
@@ -133,9 +148,18 @@ class Workflow:
         # GitHub timestamps only have second resolution.
         return [comment["id"], hashlib.sha256(comment["body"].encode()).hexdigest()]
 
+    def plan(self, *, trusted: bool = False) -> dict:
+        plan = self.read("plan")
+        expected = os.environ.get("TRUSTED_PLAN")
+        if trusted and not expected:
+            raise ValueError("TRUSTED_PLAN is required")
+        if expected and json.loads(Path(expected).read_text()) != plan:
+            raise ValueError("Review plan does not match the trusted plan")
+        return plan
+
     def quick(self) -> Report:
         result = Report(**self.read("quick"))
-        result.validate(self.read("plan")["receipt"])
+        result.validate(self.plan()["receipt"])
         return result
 
     def gate(self) -> bool:
@@ -147,7 +171,7 @@ class Workflow:
         return True
 
     def finish(self, deep: str) -> None:
-        plan = self.read("plan")
+        plan = self.plan(trusted=True)
         reports = [self.quick()]
         if reports[0].verdict == "clear":
             report = Report(**json.loads(deep))
@@ -203,8 +227,11 @@ def main() -> None:
     number = (event.get("pull_request") or event["issue"])["number"]
     workflow = Workflow(GitHub(os.environ["GITHUB_REPOSITORY"], number), Path("ordo-input"))
     phase = sys.argv[1]
+    if phase == "record":
+        workflow.record(os.environ.get("DEEP_RESULT", ""))
+        return
     if phase == "publish":
-        workflow.finish(os.environ.get("DEEP_RESULT", ""))
+        workflow.finish(workflow.deep_result())
         return
     with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
         if phase == "prepare" and workflow.prepare(event):

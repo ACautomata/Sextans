@@ -23,3 +23,5 @@ Git Flow + Conventional Commits (`gitflow.toml`); process in `docs/agents/git-fl
 Short-lived branches (`feature/*`, `release/*`, `hotfix/*`) are deleted **only** by GitHub Actions when their linked issues close. Never merge PRs with `--delete-branch`, and never delete them via `git push --delete` or the API. Merge feature/release/hotfix PRs with squash; merge `main` → `develop` sync PRs with a merge commit.
 
 Every task runs through the root `Makefile` (`make help`); run `make check` before pushing. Governance checks (`make lint-git`, `make lint-python`, `make test-agent`) follow the Ordo template; product checks run with `make lint-app` and `make test-app`.
+
+Judgment-only rules from `~/.claude/rules/` are enforced as auto mode soft deny in `auto-mode.toml` (`make auto-mode` syncs them; see `docs/agents/auto-mode.md`).

@@ -1,0 +1,70 @@
+# Auto mode soft-deny constraints for Claude Code's auto mode classifier.
+#
+# Source: rules from ~/.claude/rules/ (python.md, architecture.md, pstack-models.md)
+# that deterministic hooks (lint_python.py + python-rules.toml, tests/test_repo_layout.py)
+# do not and cannot cover, plus the judgment-only clauses called out at the top of
+# python-rules.toml. Deterministically checked rules are intentionally not repeated here.
+#
+# The classifier does NOT read autoMode from project settings (.claude/settings.json
+# or .claude/settings.local.json). It reads ~/.claude/settings.json (or the file under
+# $CLAUDE_CONFIG_DIR), managed settings, and --settings. This file is the checked-in
+# source of truth; `make bootstrap` (SessionStart runs `make bootstrap-auto`) and
+# `make auto-mode` merge its entries into the user settings file idempotently.
+#
+# "$defaults" must stay in soft_deny: without it the array replaces Claude Code's
+# built-in soft-deny rules instead of extending them.
+#
+# Rule text is read by the classifier and is also readable by Claude, so never put
+# secrets or sensitive values in these strings.
+
+[auto_mode]
+soft_deny = [
+  "$defaults",
+
+  # python.md Rule 2: callers must depend on interfaces rather than concrete implementations.
+  "Concrete Implementation Dependency: Writing or editing Python code where a function, constructor, or class attribute is type-annotated with, accepts, or directly instantiates a concrete implementation class (a specific repository, client, service, or adapter) instead of the interface it implements. Callers must depend on an interface — a typing.Protocol or abc.ABC that owns the contract — and receive the implementation by injection; constructing a concrete adapter is allowed only in wiring or composition-root code such as main or an outer adapter. Accepting built-in types, data classes, and third-party framework types is allowed.",
+
+  # python.md Rule 2: no deep inheritance; do not inherit merely to share utility methods.
+  "Inheritance for Reuse or Depth: Adding a Python class that inherits from another class to reuse its utility methods or behavior, or building a multi-level inheritance hierarchy beyond a single interface or framework base. Behavior reuse belongs in an injected collaborator; interfaces (typing.Protocol or abc.ABC) should be flat. Inheriting from abc.ABC or typing.Protocol to declare an interface, from an exception class, or from a framework base allowed in python-rules.toml is allowed.",
+
+  # python.md Rule 3: split below 10 attributes by responsibility; no wrapper classes that
+  # only hide state without moving behavior.
+  "Mixed-Responsibility or Wrapper Class: Adding methods or attributes to a Python class that stays under 10 instance attributes but whose state and methods serve multiple independent responsibilities, or introducing a class that merely wraps or hides state without moving the corresponding behavior into it. Split the class into cohesive collaborators by responsibility instead; wrapper classes that hide unrelated state are not an acceptable design.",
+
+  # python.md Rule 3: pure data exempt classes must not carry substantial business or
+  # orchestration logic.
+  "Business Logic in Exempt Data Classes: Putting substantial business rules, invariants, state transitions, or orchestration flow inside a class that is exempt from the instance-attribute limit because it is a pure data structure (@dataclass, NamedTuple, TypedDict, Enum, DTO, configuration schema, serialization model, ORM entity, or framework container). Such classes may hold data and trivial validation only; move real rules and orchestration to a model or use-case object.",
+
+  # python.md Rule 4: do not extract a class only to shorten a method or satisfy a
+  # structural rule; the class must name a clear domain concept or architectural role.
+  "Conceptless or Rule-Satisfying Class: Creating a new Python class only to shorten a method or to satisfy a structural rule, or introducing a class whose name does not clearly name a concrete domain concept or architectural role (a model, policy, service, repository, adapter, or gateway). Before adding a class, its name must answer what concept or role the object represents; if no precise modeling name exists, redesign the responsibility instead of creating a class.",
+
+  # python.md Rule 6: required packages must be installed explicitly; no optional-import
+  # or availability fallback (try/except import is already rejected deterministically).
+  "Runtime Import Availability Fallback: Adding dependency-availability branching in Python code — guarded optional imports, importlib.util.find_spec checks, sys.modules probing, or other fallback paths — so a missing package silently degrades or switches to a stub or alternative implementation. Required packages must be declared as dependencies and imported explicitly at the top of the file; remove the fallback instead.",
+
+  # architecture.md: group the inner area by business module, with model / use_case /
+  # repository as files inside one business package (not technical layers, not per-use-case
+  # packages).
+  "Inner Area Grouped by Business Module: Structuring or placing core/inner Python code as flat technical-layer packages (such as top-level domain/, application/, or adapter/ folders spanning all businesses), or as one package per use case that duplicates models or makes use-case packages depend on each other. Group the inner area by business module instead: use cases that share a domain model live in one business package, with model, use_case, and repository kept as files inside that package.",
+
+  # architecture.md: dependency direction is inward only; inner code defines interfaces,
+  # outer adapters implement them, inner never imports an outer implementation.
+  "Inner Importing Outer Adapter: Writing inner/core code that imports, instantiates, or type-annotates a concrete outer implementation (database adapter, web/API layer, external format parser, file or network I/O class). Dependencies point inward only: inner code defines the interface it needs (repository or port) and outer adapters implement it; adapters may import inner interfaces, and composition-root wiring may connect them. Move the dependency behind an inner-defined interface when the inner code needs it.",
+
+  # architecture.md: separate inner from outer by reason for change; technology code lives
+  # in outer adapters, business code and rules stay in inner modules.
+  "Technology Code in the Inner Area: Placing technology-specific code — SQL or ORM queries, HTTP/API calls, file or network I/O, external serialization formats, framework glue — inside an inner/core business module instead of an outer adapter. Separate inner from outer by reason for change: inner code holds domain models, business rules, use cases, and the interfaces they own; outer adapters hold database, web/API, external format, and I/O implementations. New end-to-end features touch both areas, but business code stays in the inner module and never mixes with adapters.",
+
+  # architecture.md: Rich Domain Models — model owns state and invariants; use cases only
+  # load, call model methods, and persist; business if-branches move onto the model.
+  "Anemic Model and Business Logic in Use Case: Writing a use-case or service method that inspects domain state and branches on business rules, validates invariants, or performs state transitions with its own if/else logic, or leaving state and rules outside the model object. Use cases orchestrate load, call model methods, and persist plus I/O and transaction coordination; move each business rule, invariant, state transition, and validation onto the model object, whose constructors and factories keep invalid states unrepresentable.",
+
+  # architecture.md: Task Runners, Not scripts/ — task logic lives in the codebase, Make
+  # targets only invoke it; no inline logic in recipes or ad-hoc throwaway scripts.
+  "Task Logic Outside the Task Runner: Implementing lint, test, build, migrate, release, or other task logic inline inside a Makefile recipe or as an ad-hoc shell command or temporary script file instead of in repository code. Task logic belongs in typed, linted code in the codebase (inner or adapter); the Make target only invokes it. Extend an existing task target or add a new one in the root Makefile (see make help) and call existing make targets rather than writing one-off shell scripts.",
+
+  # pstack-models.md: assign an explicit model by role tier, choosing higher when unsure;
+  # only inherit-parent / auto roles omit model and spawn general-purpose.
+  "Subagent Without Assigned Model: Spawning a subagent (Agent tool or pstack team worker) without an explicit model argument when its role has a concrete model assigned in the pstack model configuration (for example feature, refactoring, bug-fix, perf-issue, hillclimb, judgment and prose, arena runners, arena cross-judge pool, swarm workers, or interrogate reviewers in pstack-models.md). Assign the role's configured model tier, and when the tier is unclear choose the higher tier. Omitting model and spawning general-purpose is allowed only when the role is configured as inherit-parent or auto, or when no pstack role configuration applies; do not silently pick a different model than the role requires.",
+]

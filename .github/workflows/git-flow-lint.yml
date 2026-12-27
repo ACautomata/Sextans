@@ -29,4 +29,6 @@ jobs:
       - name: Lint Python OOP rules
         run: make lint-python
       - name: Run governance unit tests
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: make test-agent
