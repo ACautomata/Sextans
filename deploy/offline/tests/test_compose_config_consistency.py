@@ -1,12 +1,19 @@
 from __future__ import annotations
 
+import ast
+import copy
 import re
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 import yaml
 
 ROOT = Path(__file__).resolve().parents[3]
 COMPOSE_PATH = ROOT / "docker-compose.yml"
+SETTINGS_PATH = ROOT / "services/control-plane/config/settings.py"
+ENV_EXAMPLE_PATH = ROOT / ".env.example"
+ENV_VAR_NAME = re.compile(r"^[A-Z][A-Z0-9_]*$")
 
 OIDC_ENV = {
     "OIDC_ISSUER": "${OIDC_ISSUER:-}",
@@ -48,6 +55,119 @@ CONTROL_PLANE_SERVICES = (
     "control-plane-consumer",
     "control-plane-outbox-relay",
 )
+
+
+@dataclass(frozen=True)
+class SettingsTransportException:
+    """A settings env var intentionally not injected into the control-plane web service."""
+
+    reason: str
+    injected_by: str | None = None
+
+
+# Every exception must be explicit, explained, and verified by
+# test_settings_transport_exceptions_are_explicit_and_current. Keys are exact
+# variable names; wildcard or pattern ignores are not allowed.
+SETTINGS_TRANSPORT_EXCEPTIONS: dict[str, SettingsTransportException] = {
+    "POSTGRES_TEST_DB": SettingsTransportException(
+        "pytest-only test database name; production containers never run tests"
+    ),
+    "CELERY_TASK_ALWAYS_EAGER": SettingsTransportException(
+        "test/development flag; containers always use the real Redis broker"
+    ),
+    "RATE_LIMIT_KEY_PREFIX": SettingsTransportException(
+        "internal Redis key namespace; the compose default 'ratelimit' is intentional"
+    ),
+    "EVENT_CONSUMER_GROUP": SettingsTransportException(
+        "internal consumer group identity; the consumer uses the 'control-plane' default"
+    ),
+    "DB_CONN_MAX_AGE": SettingsTransportException(
+        "web keeps the 60s settings default; background control-plane services pin "
+        "DB_CONN_MAX_AGE=0 for their own process lifetime"
+    ),
+    "CELERY_RESULT_BACKEND": SettingsTransportException(
+        "only Celery worker/beat read the result backend; control-plane falls back to REDIS_URL",
+        injected_by="control-plane-celery-worker",
+    ),
+    "EVENT_CLAIM_IDLE_MS": SettingsTransportException(
+        "consumer-only setting; the control-plane web process never claims events",
+        injected_by="control-plane-consumer",
+    ),
+    "EVENT_MAX_DELIVERIES": SettingsTransportException(
+        "consumer-only dead-letter policy; injected by control-plane-consumer",
+        injected_by="control-plane-consumer",
+    ),
+    "EVENT_DEAD_LETTER_STREAM": SettingsTransportException(
+        "consumer-only dead-letter stream name; injected by control-plane-consumer",
+        injected_by="control-plane-consumer",
+    ),
+}
+
+
+class ControlPlaneEnvironmentReconciler:
+    """Reconciles settings env reads, compose injection and .env.example documentation."""
+
+    def __init__(self, services: Mapping[str, dict]) -> None:
+        self._services = services
+
+    def environment(self, service: str) -> dict[str, str]:
+        environment = self._services[service]["environment"]
+        assert isinstance(environment, dict), service
+        return environment
+
+    @classmethod
+    def load_settings_env_vars(cls, path: Path = SETTINGS_PATH) -> set[str]:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        names: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+                if node.func.attr == "get" and ast.unparse(node.func.value) in {
+                    "environ",
+                    "os.environ",
+                }:
+                    for argument in node.args[:1]:
+                        if cls._is_env_var_name(argument):
+                            names.add(argument.value)
+                if node.func.attr == "from_env":
+                    for argument in node.args:
+                        if cls._is_env_var_name(argument):
+                            names.add(argument.value)
+            if isinstance(node, ast.Assign):
+                for target in node.targets:
+                    if (
+                        isinstance(target, ast.Name)
+                        and target.id == "ENV_VAR"
+                        and cls._is_env_var_name(node.value)
+                    ):
+                        names.add(node.value.value)
+        return names
+
+    @staticmethod
+    def _is_env_var_name(node: ast.AST) -> bool:
+        return (
+            isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and bool(ENV_VAR_NAME.match(node.value))
+        )
+
+    def interpolated_vars(self, service_names: Sequence[str]) -> set[str]:
+        variables: set[str] = set()
+        for name in service_names:
+            for value in self.environment(name).values():
+                variables.update(re.findall(r"\$\{([A-Z][A-Z0-9_]*)", str(value)))
+        return variables
+
+    @staticmethod
+    def documented_env_example_vars(path: Path = ENV_EXAMPLE_PATH) -> set[str]:
+        return set(
+            re.findall(r"^\s*#?\s*([A-Z][A-Z0-9_]*)=", path.read_text(encoding="utf-8"), re.M)
+        )
+
+    def missing_settings_transport(
+        self, exceptions: Mapping[str, SettingsTransportException]
+    ) -> set[str]:
+        required = self.load_settings_env_vars() - set(exceptions)
+        return required - set(self.environment("control-plane"))
 
 
 class TestComposeConfigConsistency:
@@ -181,3 +301,68 @@ class TestComposeConfigConsistency:
             "CONTROL_PLANE_DB_PASSWORD",
         ):
             assert phrase in readme, f"deploy/README.md missing: {phrase}"
+
+    def test_every_control_plane_settings_env_var_is_injected_by_compose(self) -> None:
+        services = yaml.safe_load(COMPOSE_PATH.read_text(encoding="utf-8"))["services"]
+        reconciler = ControlPlaneEnvironmentReconciler(services)
+        missing = reconciler.missing_settings_transport(SETTINGS_TRANSPORT_EXCEPTIONS)
+        assert missing == set(), (
+            f"control-plane compose missing settings env vars: {sorted(missing)}"
+        )
+
+    def test_removing_any_required_control_plane_passthrough_fails_reconciliation(self) -> None:
+        services = yaml.safe_load(COMPOSE_PATH.read_text(encoding="utf-8"))["services"]
+        reconciler = ControlPlaneEnvironmentReconciler(services)
+        required = reconciler.load_settings_env_vars() - set(SETTINGS_TRANSPORT_EXCEPTIONS)
+        assert required
+        for variable in sorted(required):
+            mutated = copy.deepcopy(services)
+            mutated["control-plane"]["environment"].pop(variable)
+            missing = ControlPlaneEnvironmentReconciler(mutated).missing_settings_transport(
+                SETTINGS_TRANSPORT_EXCEPTIONS
+            )
+            assert variable in missing, f"removing {variable} from compose must fail the check"
+
+    def test_settings_transport_exceptions_are_explicit_and_current(self) -> None:
+        services = yaml.safe_load(COMPOSE_PATH.read_text(encoding="utf-8"))["services"]
+        reconciler = ControlPlaneEnvironmentReconciler(services)
+        settings_vars = reconciler.load_settings_env_vars()
+        control_plane_env = reconciler.environment("control-plane")
+        for variable, exception in SETTINGS_TRANSPORT_EXCEPTIONS.items():
+            assert ENV_VAR_NAME.match(variable) and "*" not in variable, variable
+            assert exception.reason.strip(), f"{variable} exception needs a reason"
+            assert variable in settings_vars, f"stale exception not read by settings: {variable}"
+            assert variable not in control_plane_env, (
+                f"{variable} is injected into control-plane; remove the stale exception"
+            )
+            if exception.injected_by is not None:
+                assert exception.injected_by in CONTROL_PLANE_SERVICES, variable
+                injected = reconciler.environment(exception.injected_by)
+                assert variable in injected, f"{variable} missing from {exception.injected_by}"
+
+    def test_control_plane_compose_interpolations_are_documented_in_env_example(self) -> None:
+        services = yaml.safe_load(COMPOSE_PATH.read_text(encoding="utf-8"))["services"]
+        reconciler = ControlPlaneEnvironmentReconciler(services)
+        missing = reconciler.interpolated_vars(CONTROL_PLANE_SERVICES) - (
+            reconciler.documented_env_example_vars()
+        )
+        assert missing == set(), f".env.example missing compose variables: {sorted(missing)}"
+
+    def test_removing_any_env_example_line_fails_documentation_reconciliation(
+        self, tmp_path: Path
+    ) -> None:
+        services = yaml.safe_load(COMPOSE_PATH.read_text(encoding="utf-8"))["services"]
+        reconciler = ControlPlaneEnvironmentReconciler(services)
+        references = reconciler.interpolated_vars(CONTROL_PLANE_SERVICES)
+        original = ENV_EXAMPLE_PATH.read_text(encoding="utf-8")
+        for variable in sorted(references):
+            pattern = re.compile(rf"^\s*#?\s*{re.escape(variable)}=")
+            stripped = "\n".join(
+                line for line in original.splitlines() if not pattern.match(line)
+            )
+            candidate = tmp_path / f"missing-{variable}.env"
+            candidate.write_text(stripped, encoding="utf-8")
+            missing = reconciler.interpolated_vars(CONTROL_PLANE_SERVICES) - (
+                reconciler.documented_env_example_vars(candidate)
+            )
+            assert variable in missing, f"removing {variable} from .env.example must fail"
