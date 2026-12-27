@@ -3,6 +3,40 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
+from uuid import uuid4
+
+
+class ToolCallId:
+    """Identity of one tool call, preserved across provider and runtime conversion.
+
+    Provider-supplied ids are kept verbatim. Missing ids receive a generated fallback that
+    is unique across calls and turns.
+    """
+
+    _FALLBACK_PREFIX = "call-"
+
+    def __init__(self, value: str) -> None:
+        if not value:
+            raise ValueError("tool call id must be a non-empty string")
+        self._value = value
+
+    @property
+    def value(self) -> str:
+        return self._value
+
+    @classmethod
+    def parse(cls, value: object) -> ToolCallId | None:
+        if isinstance(value, str) and value:
+            return cls(value)
+        return None
+
+    @classmethod
+    def for_value(cls, value: object) -> ToolCallId:
+        return cls.parse(value) or cls.generate()
+
+    @classmethod
+    def generate(cls) -> ToolCallId:
+        return cls(f"{cls._FALLBACK_PREFIX}{uuid4().hex}")
 
 
 @dataclass(frozen=True)
