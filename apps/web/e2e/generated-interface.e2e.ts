@@ -97,9 +97,16 @@ test.describe("自由视图与只读交互闸门", () => {
     await expect(iframe).toHaveAttribute("title", "分子视图");
     expect(await iframe.getAttribute("sandbox")).not.toContain("allow-same-origin");
     await expect(ready.locator('[data-free-view="root"]')).toHaveCSS("height", "260px");
+    const srcDoc = (await iframe.getAttribute("srcdoc")) ?? "";
+    expect(srcDoc).toContain('"ref":"query_record:q1"');
+    expect(srcDoc).toContain('"name":"候选 A"');
+    expect(srcDoc).not.toContain("sk-should-not-leak");
+    expect(srcDoc.indexOf("window.__SEXTANS_DATA__=")).toBeLessThan(
+      srcDoc.indexOf('<div id="status">'),
+    );
 
     const frame = page.frameLocator('[data-free-view="frame"]');
-    await expect(frame.getByText("自由视图已加载:无数据")).toBeVisible();
+    await expect(frame.getByText("自由视图已加载:候选 A")).toBeVisible();
     await expect(frame.getByText("内嵌说明")).toBeVisible();
     const csp = await frame
       .locator('meta[http-equiv="Content-Security-Policy"]')
@@ -181,7 +188,7 @@ test.describe("自由视图与只读交互闸门", () => {
 
     await page.reload();
     await expect(page.locator('[data-free-view="frame"]')).toHaveCount(1);
-    await expect(page.frameLocator('[data-free-view="frame"]').getByText("自由视图已加载:无数据")).toBeVisible();
+    await expect(page.frameLocator('[data-free-view="frame"]').getByText("自由视图已加载:候选 A")).toBeVisible();
     expect(pageErrors).toEqual([]);
   });
 
@@ -274,5 +281,50 @@ test.describe("自由视图与只读交互闸门", () => {
     await expect(fallback).toHaveCount(2);
     await expect(page.locator('[data-free-view="frame"]')).toHaveCount(0);
     expect(externalRequests).toEqual([]);
+  });
+
+  test("自由视图多引用注入全部权威记录且刷新后从档案恢复，不泄露凭据", async ({ page }) => {
+    const pageErrors: string[] = [];
+    page.on("pageerror", (error) => pageErrors.push(error.message));
+    await login(page);
+    await send(page, "自由视图多引用");
+    await expect(page.getByText("已生成自由视图界面。")).toBeVisible();
+    const iframe = page.locator('[data-free-view="frame"]');
+    await expect(iframe).toHaveCount(1);
+    const srcDoc = (await iframe.getAttribute("srcdoc")) ?? "";
+    expect(srcDoc).toContain('"refs":["query_record:q1","query_record:q2"]');
+    expect(srcDoc).toContain('"id":"q1"');
+    expect(srcDoc).toContain('"id":"q2"');
+    expect(srcDoc).not.toContain("sk-should-not-leak");
+    const frame = page.frameLocator('[data-free-view="frame"]');
+    await expect(frame.getByText("自由视图已加载:2:候选 A,候选 B")).toBeVisible();
+
+    await page.reload();
+    await expect(page.locator('[data-free-view="frame"]')).toHaveCount(1);
+    await expect(
+      page.frameLocator('[data-free-view="frame"]').getByText("自由视图已加载:2:候选 A,候选 B"),
+    ).toBeVisible();
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("自由视图引用不存在的权威记录时显示占位且不渲染 iframe", async ({ page }) => {
+    await login(page);
+    await send(page, "自由视图缺记录");
+    await expect(page.getByText("已生成自由视图界面。")).toBeVisible();
+    await expect(page.getByText("数据引用暂不可用，无法显示自由视图。")).toBeVisible();
+    await expect(page.locator('[data-free-view="frame"]')).toHaveCount(0);
+    await expect(page.locator("iframe")).toHaveCount(0);
+    await expect(page.getByRole("alert")).toHaveCount(0);
+  });
+
+  test("自由视图内联任务数据降级为纯文本，不渲染 iframe", async ({ page }) => {
+    await login(page);
+    await send(page, "自由视图内联数据");
+    await expect(page.getByText("已生成界面，但内容不符合受控要求，已降级为文字说明。")).toBeVisible();
+    const fallback = page.locator('section[data-generated-interface="fallback"]');
+    await expect(fallback).toHaveCount(1);
+    await expect(fallback.first().getByText("此界面暂不可用，已降级为文字说明。")).toBeVisible();
+    await expect(page.locator('[data-free-view="frame"]')).toHaveCount(0);
+    await expect(page.getByRole("alert")).toHaveCount(0);
   });
 });

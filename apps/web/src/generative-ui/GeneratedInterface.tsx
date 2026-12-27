@@ -3,7 +3,7 @@ import { Renderer, type OpenUIError } from "@openuidev/react-lang";
 import { ThemeProvider } from "@openuidev/intelligent-ui-library";
 import { continueAskingFromAction } from "./free-view/action";
 import { FreeViewContext, type FreeViewBridge } from "./free-view/context";
-import { emptyFreeViewDataResolver, type FreeViewDataResolver } from "./free-view/data";
+import { unavailableFreeViewDataResolver, type FreeViewDataResolver } from "./free-view/data";
 import { FREE_VIEW_CONTINUE_MAX_CHARS } from "./free-view/policy";
 import { BANNED_TERMS, generativeLibrary } from "./library";
 import type { GeneratedInterfaceRecord } from "./types";
@@ -79,7 +79,7 @@ export interface GeneratedInterfaceProps {
 export function GeneratedInterface({
   record,
   onContinueAsking,
-  resolveFreeViewData = emptyFreeViewDataResolver,
+  resolveFreeViewData = unavailableFreeViewDataResolver,
 }: GeneratedInterfaceProps) {
   const validation = useMemo(() => validateInterface(record.descriptor), [record.descriptor]);
   const [renderFailed, setRenderFailed] = useState(false);

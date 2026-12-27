@@ -40,6 +40,7 @@ import {
 } from "../stream";
 import { hydrateStream, loadProjections, watchSession } from "../workspaceRecovery";
 import { interfacesFromArchive, mergeInterfaces } from "../generative-ui/archive";
+import { createFreeViewDataResolver } from "../generative-ui/free-view/data";
 import { Composer } from "./Composer";
 import { ContextPanel } from "./ContextPanel";
 import { HandoffDialog } from "./HandoffDialog";
@@ -142,6 +143,27 @@ export function Workspace({
     [stream.interfaces, archivedInterfaces],
   );
   const activeSession = sessions.find((session) => session.id === activeId) ?? null;
+  const freeViewDataResolver = useMemo(
+    () =>
+      createFreeViewDataResolver({
+        sessionId: activeId,
+        tenantId: activeSession?.tenant_id ?? null,
+        reviews: stream.reviews,
+        artifacts: stream.artifacts,
+        hotNote: stream.hotNote,
+        teamBoard,
+        rawArchiveRecords,
+      }),
+    [
+      activeId,
+      activeSession?.tenant_id,
+      stream.reviews,
+      stream.artifacts,
+      stream.hotNote,
+      teamBoard,
+      rawArchiveRecords,
+    ],
+  );
   const writeAccess = sessionWriteAccess(activeSession, user);
   const readOnly = !writeAccess.canWrite;
   const sessionActive = activeSession?.status === "active";
@@ -887,6 +909,7 @@ export function Workspace({
                 teammateStreaming={stream.collaboration.teammateStreaming}
                 interfaces={streamInterfaces}
                 onContinueAsking={readOnly ? undefined : sendContinueAsking}
+                resolveFreeViewData={freeViewDataResolver}
               />
               <Composer
                 value={input}

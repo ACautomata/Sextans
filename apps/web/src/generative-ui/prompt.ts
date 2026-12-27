@@ -7,7 +7,7 @@ import { promptOptions as upstreamPromptOptions } from "@openuidev/intelligent-u
 import { PINNED_LIBRARY_URLS } from "./free-view/policy";
 import { generativeLibrary } from "./library";
 
-export const PROMPT_VERSION = "sextans-openui-prompt-2026-12-27.v2";
+export const PROMPT_VERSION = "sextans-openui-prompt-2026-12-27.v3";
 
 const PREAMBLE =
   "你是 Sextans 研发工作台的中文界面生成助手。你根据本轮给出的权威查询记录，为用户问题生成一段 OpenUI Lang 程序（界面描述）。只输出程序本身，不要输出 Markdown 代码围栏、解释或任何前后缀文字。";
@@ -31,7 +31,7 @@ const CONTROLLED_ROUTING_RULES = [
 ];
 
 const FREE_VIEW_RULES = [
-  "自由视图：HtmlView(html, dataRef, height?, title?)。每个自由视图必须提供 dataRef（当前研发任务中已有的权威记录 id，字符串或字符串数组）；不得在 html 中内联任务数据、科学数值、SMILES 或坐标。宿主会在脚本执行前把权威记录注入 window.__SEXTANS_DATA__，渲染脚本只从该变量读取数据。",
+  "自由视图：HtmlView(html, dataRef, height?, title?)。每个自由视图必须提供 dataRef：引用当前研发任务中已有的权威记录，格式为 kind:record-id，kind 只能是 query_record、artifact、hot_note、team_board（hot_note 与 team_board 的 record-id 是当前任务 id），可传单个字符串或最多 8 个字符串的数组；引用缺失、格式错误、不属于当前任务或权限不符时，自由视图显示为不可用占位。不得在 html 中内联任务数据、科学数值、SMILES 或坐标。宿主会在模型脚本执行前把已校验的权威记录注入 window.__SEXTANS_DATA__ = { refs: [引用...], records: [{ ref, kind, id, data }] }，其中 data 是该记录的权威内容；渲染脚本只从该变量读取数据。",
   `自由视图的 html 只能加载以下固定库 URL（必须逐字一致，不得追加 query、fragment 或额外路径）：${PINNED_LIBRARY_URLS.map((asset) => asset.url).join("、")}。不得出现任何其他外部 URL、图片或字体；运行时加载固定库时用 window.__SEXTANS_TRUST__.createScriptURL("固定 URL") 创建脚本地址。`,
   "自由视图内禁止 eval、new Function、fetch、XMLHttpRequest、WebSocket、EventSource、iframe、form、window.open；脚本与样式保持内联，交互状态只保存在 iframe 本地。",
   "自由视图的唯一动作是继续提问：只能在用户点击事件处理中调用 window.__SEXTANS_CONTINUE_ASKING__(提议文本)；不要在加载、定时器、渲染表达式或其他自动流程中调用，也不要直接调用 parent.postMessage。宿主会把提议文本显示为可编辑确认输入，由用户确认后作为新消息发送。",
@@ -48,7 +48,7 @@ const CONTROLLED_EXAMPLE =
 const FREE_VIEW_EXAMPLE =
   "示例（用自由视图展示查询记录；dataRef 指向当前任务中的该记录，脚本只读取注入的 window.__SEXTANS_DATA__）：\n\n" +
   "root = Col([view])\n" +
-  "view = HtmlView(\"<div id='status'>加载中</div><button id='ask' type='button'>继续提问</button><script>var d = window.__SEXTANS_DATA__; document.getElementById('status').textContent = d && d.title ? d.title : '暂无数据'; document.getElementById('ask').addEventListener('click', function(){ window.__SEXTANS_CONTINUE_ASKING__('请解释这个结果的差异'); });</script>\", \"query_record:q1\", 260, \"分子视图\")";
+  "view = HtmlView(\"<div id='status'>加载中</div><button id='ask' type='button'>继续提问</button><script>var d = window.__SEXTANS_DATA__; var r = d && d.records && d.records[0] ? d.records[0].data : null; document.getElementById('status').textContent = r && r.output ? JSON.stringify(r.output) : '暂无数据'; document.getElementById('ask').addEventListener('click', function(){ window.__SEXTANS_CONTINUE_ASKING__('请解释这个结果的差异'); });</script>\", \"query_record:q1\", 260, \"分子视图\")";
 
 // Upstream English rules that conflict with the hardened library: upstream
 // HtmlView rules (numeric data prop, game-only advice) are replaced by the

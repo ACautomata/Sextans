@@ -10,7 +10,8 @@ import {
 } from "@openuidev/react-lang";
 import type { InterfaceDescriptor } from "@sextans/api-client";
 import { FREE_VIEW_COMPONENT, validateFreeViewHtml } from "./free-view/policy";
-import { normalizeDataRef } from "./free-view/data";
+import { normalizeDataRef, parseDataRef } from "./free-view/data";
+import { detectInlineFreeViewData } from "./free-view/inline-data";
 import {
   ALLOWED_ACTIONS,
   BANNED_TERMS,
@@ -40,7 +41,9 @@ export type InterfaceFailureCode =
   | "unresolved"
   | "orphaned"
   | "missing_data_ref"
-  | "free_view_url";
+  | "invalid_data_ref"
+  | "free_view_url"
+  | "inline_data";
 
 export interface InterfaceValidationFailure {
   ok: false;
@@ -82,9 +85,19 @@ function validateFreeViewElements(root: ElementNode): InterfaceValidationFailure
   let failure: InterfaceValidationFailure | null = null;
   walkElementNodes(root, (element) => {
     if (failure || element.typeName !== FREE_VIEW_COMPONENT) return;
-    if (!normalizeDataRef(element.props.dataRef)) {
+    const refs = normalizeDataRef(element.props.dataRef);
+    if (!refs) {
       failure = fail("missing_data_ref", "HtmlView requires a non-empty dataRef");
       return;
+    }
+    for (const ref of refs) {
+      if (!parseDataRef(ref)) {
+        failure = fail(
+          "invalid_data_ref",
+          "HtmlView dataRef must be kind:record-id for a supported record kind",
+        );
+        return;
+      }
     }
     const html = element.props.html;
     if (typeof html !== "string") return;
@@ -93,6 +106,14 @@ function validateFreeViewElements(root: ElementNode): InterfaceValidationFailure
       failure = fail(
         "free_view_url",
         `HtmlView uses an external URL outside the pinned allowlist: ${htmlCheck.url}`,
+      );
+      return;
+    }
+    const inlineData = detectInlineFreeViewData(html);
+    if (inlineData) {
+      failure = fail(
+        "inline_data",
+        `HtmlView must read task data from window.__SEXTANS_DATA__ instead of inlining it (${inlineData.kind})`,
       );
     }
   });

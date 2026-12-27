@@ -34,6 +34,12 @@ import {
   FREE_VIEW_POLICY_NAME,
   PINNED_LIBRARY_URLS,
 } from "./free-view/policy";
+import {
+  FREE_VIEW_DATA_REF_KINDS,
+  FREE_VIEW_DATA_REF_MAX,
+  FREE_VIEW_DATA_REF_MAX_CHARS,
+  FREE_VIEW_DATA_REF_MAX_ID_CHARS,
+} from "./free-view/data";
 import { PROMPT_VERSION, buildLibrarySystemPrompt } from "./prompt";
 
 export const GENERATOR_PATH = "apps/web/src/generative-ui/generate-openui.node.ts";
@@ -119,6 +125,10 @@ export function buildOpenUiArtifacts(): OpenUiArtifacts {
       namespace_urls: [...FREE_VIEW_NAMESPACE_URLS],
       continue_asking_message: FREE_VIEW_CONTINUE_MESSAGE,
       continue_asking_max_chars: FREE_VIEW_CONTINUE_MAX_CHARS,
+      data_ref_kinds: [...FREE_VIEW_DATA_REF_KINDS],
+      data_ref_max_items: FREE_VIEW_DATA_REF_MAX,
+      data_ref_max_chars: FREE_VIEW_DATA_REF_MAX_CHARS,
+      data_ref_max_id_chars: FREE_VIEW_DATA_REF_MAX_ID_CHARS,
     },
     prompt_version: PROMPT_VERSION,
     spec_sha256: specSha256,

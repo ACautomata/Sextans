@@ -18,10 +18,11 @@
 - `apps/web/src/generative-ui/library.tsx`：加固后的组件库——移除非确定性函数 `Random/Pick/Shuffle/Now/Today`；以 adapter 覆盖注册 `HtmlView` 自由视图（不剪裁官方库）；通过同 props 包装覆盖可见英文默认文案（`Select`/`Input`/`TextArea`/`Flashcard`/`Timer`）。
 - `apps/web/src/generative-ui/free-view/policy.ts`：adapter 独立维护的自由视图策略——固定库 URL 白名单与 SRI、严格 CSP、URL 预检、数据转义注入、Trusted Types 策略与受保护水槽/高度测量脚本的生成。
 - `apps/web/src/generative-ui/free-view/HtmlView.tsx`：官方 `HtmlView` 的 adapter 覆盖组件（`sandbox="allow-scripts"`、`srcDoc`、`referrerPolicy="no-referrer"`、高度 80–2400 px、中文占位与默认标题、必需 `dataRef`）。
-- `apps/web/src/generative-ui/free-view/data.ts` / `context.ts`：`dataRef` 解析契约（#153 接入权威记录）与宿主桥（数据解析、继续提问）。
+- `apps/web/src/generative-ui/free-view/data.ts` / `context.ts`：`dataRef` 格式（`kind:record-id`）、权威记录解析器 `createFreeViewDataResolver`（仅当前租户/当前研发任务，失败即整体不可用，凭据字段剥离）与宿主桥（数据解析、继续提问）。
+- `apps/web/src/generative-ui/free-view/inline-data.ts`：内联任务数据检测器（与运行时 `presentation/inline_data.py` 同规则镜像）。
 - `apps/web/src/generative-ui/free-view/action.ts`：动作白名单——仅 `continue_conversation`（`@ToAssistant`）被接受，其他动作忽略。
 - `apps/web/src/generative-ui/prompt.ts`：中文系统提示词（静态只读，绑定与 Query/Mutation 关闭，含自由视图路由、固定库 URL、继续提问规则）。
-- `apps/web/src/generative-ui/validate.ts`：渲染前的严格校验与降级判定（含 `HtmlView` 的 `dataRef` 与外部 URL 预检）。
+- `apps/web/src/generative-ui/validate.ts`：渲染前的严格校验与降级判定（含 `HtmlView` 的 `dataRef` 格式（`missing_data_ref` / `invalid_data_ref`）、外部 URL（`free_view_url`）与内联任务数据（`inline_data`）预检）。
 - `apps/web/src/generative-ui/GeneratedInterface.tsx`：`ThemeProvider` + `Renderer` 渲染与纯文本降级（错误边界兜底）、自由视图宿主上下文、继续提问原生确认输入。
 - `apps/web/src/generative-ui/archive.ts`：从原始运行记录的 `tool.result` 派生界面，用于刷新恢复。
 - `apps/web/src/generative-ui/generate-openui.node.ts`：构建期生成脚本。
@@ -32,7 +33,7 @@
 
 - `apps/web/src/generative-ui/generated/openui-spec.json`：静态 spec 与白名单元数据。
 - `apps/web/src/generative-ui/generated/system-prompt.zh.txt`：中文系统提示词。
-- `services/agent-runtime/runtime/app/presentation/generated/openui-library.json`：运行时确定性校验使用的白名单（组件、函数、内建函数、允许/拒绝动作、非确定性函数、禁用词、长度上限与降级软上限 `program_downgrade_chars`、自由视图策略：组件名、CSP、固定库 URL、命名空间豁免）。
+- `services/agent-runtime/runtime/app/presentation/generated/openui-library.json`：运行时确定性校验使用的白名单（组件、函数、内建函数、允许/拒绝动作、非确定性函数、禁用词、长度上限与降级软上限 `program_downgrade_chars`、自由视图策略：组件名、CSP、固定库 URL、命名空间豁免、`data_ref_kinds` / 长度与数量上限）。
 - `services/agent-runtime/runtime/app/presentation/generated/system-prompt.zh.txt`：运行时注入主助手系统提示词的同一份中文提示词。
 
 `make openui-check` 与 `apps/web/src/generative-ui/generated-artifacts.test.ts` 校验提交产物与适配层一致（含 spec 摘要和提示词摘要）；运行时 `InterfaceLibrary` 还会校验白名单与合同的库名/版本/信封版本及提示词摘要。
@@ -50,8 +51,8 @@
 
 `generate_interface` 工具调用与其它工具一样进入 `ReviewCoordinator.auto_review`，由 `PresentationGate` 给出 `allow` / `downgrade` / `deny`：
 
-- **确定性规则先执行**（`presentation/rules.py`）：信封版本与参数 schema（`GenerateInterfaceInput`）、`Query`/`Mutation` 拒绝、受控组件非确定性函数拒绝、构建期白名单内的组件/函数/动作、禁用词、根组件、程序长度上限（超过 12000 字符拒绝；超过 8000 字符且未超上限降级为文字说明），以及权威数据引用检查。确定性规则给出 `deny` 或 `downgrade` 时不再调用分类器。
-- **权威数据引用端口**：`PresentationGate(data_rule=AuthoritativeDataRule(extractor, records))` 是可注入接缝。`DataReferenceExtractor` 从界面描述提取 `DataReference(kind, record_id)`；`AuthoritativeRecordQuery.exists(reference, context)` 按当前租户/研发任务返回引用是否存在。缺失、格式错误或未配置核验端口都拒绝；默认无提取器时规则不生效，待自由视图 `dataRef`（#153）接入时注入实现。
+- **确定性规则先执行**（`presentation/rules.py`）：信封版本与参数 schema（`GenerateInterfaceInput`）、`Query`/`Mutation` 拒绝、受控组件非确定性函数拒绝、构建期白名单内的组件/函数/动作、禁用词、根组件、程序长度上限（超过 12000 字符拒绝；超过 8000 字符且未超上限降级为文字说明），以及权威数据引用检查（含自由视图内联任务数据拒绝）。确定性规则给出 `deny` 或 `downgrade` 时不再调用分类器。
+- **权威数据引用端口**：`PresentationGate(data_rule=AuthoritativeDataRule(extractor, records))` 是可注入接缝。`FreeViewDataReferenceExtractor` 从程序里 `HtmlView(..., dataRef)` 的字面量/字符串数组字面量提取 `DataReference(kind, record_id)`，非字面量、缺失、空、超过 8 项或格式错误产生无效引用标记；`AuthoritativeRecordQuery.exists(reference, context)` 按当前租户/当前会话（`PresentationContext.tenant_id` 与 `session_id`）查控制面权威记录。`main.py` 的 lifespan 注入 `AuthoritativeDataRule(FreeViewDataReferenceExtractor(interface_library), PostgresAuthoritativeRecordQuery(archive_pool))`。缺失、格式错误、未找到或越权都在分类器之前确定性拒绝，业务文案不泄露内部细节（归档记录里保留 `presentation.code` 审计码）。
 - **可插拔分类器**：`PresentationClassifier` 协议只要求 `async classify(descriptor, context) -> PresentationOutcome`。`LlmPresentationClassifier` 使用 `ModelPurpose.PRESENTATION_REVIEW`（`PRESENTATION_REVIEW_*` 配置，与主助手/自动审核分别可配），中文提示词、只输出 JSON `{decision, reason}`。`ScriptedPresentationClassifier` 用于脚本模式与测试。超时（`PRESENTATION_CLASSIFIER_TIMEOUT_SECONDS`，默认 15 秒）、调用异常、输出不可解析或非法决策都降级为 `downgrade`（`CLASSIFIER_TIMEOUT` / `CLASSIFIER_UNAVAILABLE` / `CLASSIFIER_UNPARSEABLE`），不渲染界面。`PRESENTATION_CLASSIFIER_ENABLED=false` 时只走确定性规则。
 - **业务文案与审计分离**：`PresentationOutcome.reason` 是面向业务人员的文案；`rule`、`code`、`source`（`rules` / `classifier` / `classifier_unavailable`）、`classifier`（模型名）是内部审计字段。`PresentationReasonGuard` 会把含禁用词或内部标识（如 `classifier`、`分类器`、`openui`、`presentation_classifier`）的理由替换为该决策的默认业务文案；前端 `GeneratedInterface.tsx` 的 `businessReason` 再做一次防御。界面只渲染 `reason`，`rule`/`code` 不得出现在可见文案中。
 - **拒绝**：`review.decided` 事件与原始运行记录给出 `deny` 与理由；不执行工具、不产生 `interface.generated`；主助手的工具消息（`ToolMessageBuilder.denied`）返回结构化原因（`decision: deny`、`reason`、`error.details.rule/review_code`、`presentation`），模型可据此改写或说明。
@@ -99,16 +100,21 @@ adapter 施加比上游更严格的 CSP（`free-view/policy.ts`，`buildFreeView
 3. 宿主把提议文本显示为界面下方的原生可编辑确认框（`<textarea aria-label="继续提问内容">` + 「发送」/「取消」按钮，`data-continue-asking="prompt"`），不自动发送。用户编辑并点击「发送」后，经 `Workspace` 的 `sendText`（与 `Composer` 共用发送路径、幂等键、错误提示）作为新用户消息发给主助手；只读会话或 `sendContinueAsking` 拒绝时发送按钮禁用。
 4. 自由视图内的输入控件只修改 iframe 本地临时状态，不产生任何写入；确认、编辑、拒绝、导出、取消、交接等写操作仍由原生组件经既有 REST 完成。
 
-## dataRef 契约（#152 预留，#153 接入）
+## dataRef 契约与权威数据注入（#153）
 
-`HtmlView(html, dataRef, height?, title?)` 的 `dataRef` 是必需属性（`string | string[]`，非空、去重、最多 8 项、每项 ≤ 256 字符且不含控制字符）。模型不得在 HTML 中内联任务数据、科学数值、SMILES 或坐标；`#153` 负责权威记录解析、注入内容与内联数据检测。
+`HtmlView(html, dataRef, height?, title?)` 的 `dataRef` 是必需属性（`string | string[]`，非空、去重、最多 8 项、每项 ≤ 256 字符且不含控制字符）。
 
-- 校验失败码：缺失/空 `dataRef` → 前端 `missing_data_ref`、后端 `rule=interface_free_view, code=FREE_VIEW_DATA_REF_MISSING`；外部 URL 不在白名单 → 前端 `free_view_url`、后端 `FREE_VIEW_URL_NOT_ALLOWED`。两者都走既有降级路径（纯文本，不空白、不报错）。
-- 宿主注入：`GeneratedInterface` 通过 `FreeViewContext` 提供 `resolveDataRef(refs: string[]) → { ok, data }`，并在 `srcDoc` 的模型 HTML 之前以 `window.__SEXTANS_DATA__ = <安全转义 JSON>`（转义 `<`、U+2028/U+2029）写入。当前默认 resolver 为 `emptyFreeViewDataResolver`（`{ ok: true, data: null }`）；解析器返回 `ok: false` 时 `HtmlView` 渲染「数据引用暂不可用，无法显示自由视图。」占位，不挂载 iframe。
-- 接入点：`GeneratedInterface` 的 `resolveFreeViewData` prop（`MessageStream` 已透传该 prop，#153 在 `Workspace` 从任务状态提供 resolver）替换默认 resolver 即可；`normalizeDataRef`/`free-view/data.ts` 是参考格式与测试骨架，`#153` 在此基础上加入内容解析、权限与内联数据检测，无需改动 CSP/沙箱/动作闸门。
-- 后端 `FreeViewRule` 解析程序文本里的 `HtmlView(...)` 实参做确定性拒绝；对 HTML 非字面量（变量引用）只检查 `dataRef` 存在性，字面量 HTML 额外扫描外部 URL。
+- **引用格式**：`<kind>:<record-id>`，`kind` 仅允许 `query_record`、`artifact`、`hot_note`、`team_board`。`record-id` 以字母或数字开头，只含 `[A-Za-z0-9._:-]`，长度 ≤ 200。前端常量在 `free-view/data.ts`，后端常量在 `presentation/data_ref_format.py`，两者通过生成的白名单 `free_view.data_ref_*` 校验一致。
+  - `query_record:<tool_call_id>`：当前会话中状态为 `success` 的查询（工具调用）记录，注入 `{ tool_call_id, tool_name, service, output }`。
+  - `artifact:<artifact_uuid>`：当前租户、当前会话的产物，注入 `{ id, artifact_type, title, summary, payload, status, revision, refs, validation_state, validation_report }`（不暴露 `object_key` 与租户字段）。
+  - `hot_note:<session_id>`（record-id 等于当前会话 id）：注入当前热点笔记 `{ session_id, version, revision_id, content, content_sha256, created_at }`。
+  - `team_board:<session_id>`（record-id 等于当前会话 id）：注入 `{ tasks, messages }`。
+- **宿主注入**：`Workspace` 通过 `createFreeViewDataResolver` 从当前任务状态（`stream.reviews` 的成功工具记录、原始档案 `tool.result` 作为刷新回退、`stream.artifacts`、`stream.hotNote`、`teamBoard`）构造 resolver 并传给 `MessageStream → GeneratedInterface`。解析结果固定为 `{ refs: string[], records: [{ ref, kind, id, data }] }`，在 `srcDoc` 的模型 HTML 与模型脚本之前以 `window.__SEXTANS_DATA__ = <安全转义 JSON>`（转义 `<`、U+2028/U+2029）写入。任一引用缺失、格式错误、跨任务、租户不符、空或当前无任务/租户时整次解析失败，`HtmlView` 渲染「数据引用暂不可用，无法显示自由视图。」占位且不挂载 iframe；`GeneratedInterface` 默认 resolver 同样是失败关闭（`unavailableFreeViewDataResolver`）。凭据形字段（authorization/cookie/token/secret/credential/password/api_key/private_key 及 `_secret` 等后缀）在注入前递归剥离。
+- **前端校验失败码**：缺失/空 `dataRef` → `missing_data_ref`；格式错误或未知 `kind` → `invalid_data_ref`；外部 URL 不在白名单 → `free_view_url`；模型 HTML 内联任务数据 → `inline_data`。校验失败走既有界面降级（纯文本，不空白、不报错）；记录解析失败走自由视图占位。
+- **内联数据检测**（`inline-data.ts` / `inline_data.py` 同规则）：确定性拒绝坐标三元组（两组及以上 `[x,y,z]`、高精度三元组、`{x,y,z}` 对象、`Vector3/vec3/set(...)`）、数值数组或对象记录、SMILES 字符串/可见文本、带 ≥2 位小数的可见科学数值；布局 CSS、读取 `window.__SEXTANS_DATA__` 的渲染脚本、普通 DOM 循环与 SVG 路径不误报。后端规则 `FreeViewInlineDataRule`（`rule=interface_free_view, code=FREE_VIEW_INLINE_DATA`）在确定性阶段拒绝。
+- **后端校验**：`FreeViewRule` 检查 `HtmlView` 实参（缺失 `dataRef`、外部 URL、白名单外 URL、非字面量等）；`FreeViewInlineDataRule` 检查字面量 HTML 内联数据；`AuthoritativeDataRule` 在 `recheck` 阶段核验 `DataReference` 存在性（`AUTHORITATIVE_DATA_NOT_FOUND` 等业务拒绝文案）。三个失败码前端 `missing_data_ref`/`free_view_url`/`inline_data` 与后端确定性规则对齐。
 
 ## 安全回归测试
 
-- 单元测试：`apps/web/src/generative-ui/free-view/policy.test.ts`（固定 URL 精确匹配、query/fragment/额外路径/非白名单主机拒绝、CSP 指令、SRI 注入、数据转义注入、高度 clamp）、`HtmlView.test.tsx`（`sandbox="allow-scripts"` 无同源、`referrerpolicy`、中文占位/标题、高度缩放、`event.source` 校验、`dataRef` 归一化）、`validate.test.ts` / `GeneratedInterface.test.tsx`（`missing_data_ref`、`free_view_url`、动作白名单、原生确认发送、只读禁用）、`services/agent-runtime/tests/test_generative_interface.py`（后端同规则）。
-- E2E：`apps/web/e2e/generated-interface.e2e.ts` 的「自由视图与只读交互闸门」覆盖沙箱属性与 CSP、Trusted Types 策略名限制与查询串拒绝、白名单外 CDN 与 wrong-path、追加 query/fragment 的字面量与运行时水槽插入（script/style/innerHTML）、fetch/XHR/frame/form 无请求、输入控件不写入、加载与重放自动发送被忽略、刷新重放重新渲染、缺失 `dataRef` 与字面非法 URL 降级。
+- 单元测试：`apps/web/src/generative-ui/free-view/policy.test.ts`（固定 URL 精确匹配、query/fragment/额外路径/非白名单主机拒绝、CSP 指令、SRI 注入、数据转义注入、高度 clamp）、`HtmlView.test.tsx`（`sandbox="allow-scripts"` 无同源、`referrerpolicy`、中文占位/标题、高度缩放、`event.source` 校验、`dataRef` 归一化）、`validate.test.ts` / `GeneratedInterface.test.tsx`（`missing_data_ref`、`invalid_data_ref`、`free_view_url`、`inline_data`、动作白名单、原生确认发送、只读禁用）、`inline-data.test.ts` / `data.test.ts` / `WorkspaceFreeViewData.test.tsx`（内联数据检测、引用解析与凭据剥离、多引用、跨租户/跨任务/缺失占位、刷新恢复）、`services/agent-runtime/tests/test_generative_interface.py` 与 `test_authoritative_data.py`（后端同规则、权威记录数据库查询、审核门集成）。
+- E2E：`apps/web/e2e/generated-interface.e2e.ts` 的「自由视图与只读交互闸门」覆盖沙箱属性与 CSP、Trusted Types 策略名限制与查询串拒绝、白名单外 CDN 与 wrong-path、追加 query/fragment 的字面量与运行时水槽插入（script/style/innerHTML）、fetch/XHR/frame/form 无请求、输入控件不写入、加载与重放自动发送被忽略、刷新重放重新渲染、缺失 `dataRef` 与字面非法 URL 降级、多引用注入与刷新恢复、缺失权威记录占位、内联任务数据降级、凭据不泄露。

@@ -327,9 +327,18 @@
       "http://www.w3.org/2000/xmlns/"
     ],
     "continue_asking_message": "sextans-free-view-continue-asking",
-    "continue_asking_max_chars": 2000
+    "continue_asking_max_chars": 2000,
+    "data_ref_kinds": [
+      "query_record",
+      "artifact",
+      "hot_note",
+      "team_board"
+    ],
+    "data_ref_max_items": 8,
+    "data_ref_max_chars": 256,
+    "data_ref_max_id_chars": 200
   },
-  "prompt_version": "sextans-openui-prompt-2026-12-27.v2",
-  "spec_sha256": "582e97082be8b49f83d973279fa56d59dc62231ecdebb46cb59dc875bfa9f963",
-  "prompt_sha256": "21becf69a6176d6082a8884538b35e0799539c73df30950f6704b9f7a7201f1d"
+  "prompt_version": "sextans-openui-prompt-2026-12-27.v3",
+  "spec_sha256": "8e76e41d8197a1c68738a1bcaa1d2daf2d61b8b6635fcded71b88d7e375d3440",
+  "prompt_sha256": "6d2ff15f79e15e0ebe96196a53702b4a37d93590645ce17ced75dde0924dde69"
 }
