@@ -100,3 +100,37 @@ describe("ApiClient rate limit errors", () => {
     }
   });
 });
+
+describe("ApiClient error details", () => {
+  it("keeps structured field violations from the error envelope", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(
+      response(400, {
+        code: "INVALID_INPUT",
+        message: "ratio must be <= 1",
+        details: {
+          artifact_type: "experiment_plan",
+          violations: [
+            {
+              artifact_type: "experiment_plan",
+              path: "bill_of_materials[0].ratio",
+              rule: "maximum",
+              message: "ratio must be <= 1",
+            },
+          ],
+        },
+      }),
+    ));
+    try {
+      await expect(new ApiClient().decideArtifact("s1", "a1", "confirm")).rejects.toMatchObject({
+        status: 400,
+        code: "INVALID_INPUT",
+        details: {
+          artifact_type: "experiment_plan",
+          violations: [{ path: "bill_of_materials[0].ratio", message: "ratio must be <= 1" }],
+        },
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});

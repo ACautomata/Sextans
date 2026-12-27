@@ -25,10 +25,10 @@ from sextans.contracts import (
 from runtime.app.archive.evidence import EvidenceClassifier
 from runtime.app.archive.model import ArchiveUnavailable
 from runtime.app.artifacts import ArtifactPublisher
+from runtime.app.context import ToolResultRetention
 from runtime.app.declarations import McpDeclarationPublisher, ToolResultReader
 from runtime.app.execution.emitter import SessionEventEmitter
 from runtime.app.execution.model import ToolExecution
-from runtime.app.execution.model_turn import PromptComposer
 from runtime.app.execution.ports import TrajectoryRecorder
 from runtime.app.memory import MemoryEventTranslator
 from runtime.app.metrics import RuntimeMetrics
@@ -42,12 +42,22 @@ ToolFn = Callable[[dict[str, Any]], Any]
 
 
 class ToolMessageBuilder:
-    """Constructs model-facing tool messages from reviewed decisions and payloads."""
+    """Builds checkpoint tool messages while archive keeps the complete raw result.
 
-    def __init__(self, prompts: PromptComposer) -> None:
-        self._prompts = prompts
+    The stored ``ToolMessage`` keeps the complete result while it fits the
+    checkpoint retention caps; prompt construction later makes the truncated
+    per-budget copy without touching the stored message.
+    """
 
-    def denied(self, decision: dict[str, Any]) -> ToolMessage:
+    def __init__(self, retention: ToolResultRetention) -> None:
+        self._retention = retention
+
+    def session_used_chars(self, state: dict[str, Any]) -> int:
+        return self._retention.used_chars(state.get("messages", []))
+
+    def denied(
+        self, decision: dict[str, Any], *, session_used_chars: int = 0
+    ) -> ToolMessage:
         payload = {
             "ok": False,
             "decision": "deny",
@@ -64,7 +74,7 @@ class ToolMessageBuilder:
                 },
             },
         }
-        return self.message(decision, payload)
+        return self.message(decision, payload, session_used_chars=session_used_chars)
 
     def raw(self, decision: dict[str, Any], payload: Any) -> ToolMessage:
         return ToolMessage(
@@ -78,14 +88,21 @@ class ToolMessageBuilder:
         decision: dict[str, Any],
         payload: Any,
         declarations: list[dict[str, Any]] | None = None,
+        *,
+        session_used_chars: int = 0,
+        raw_record_id: str | None = None,
     ) -> ToolMessage:
         pinned = None
         if declarations:
             payload = {**payload, "mcp_declarations": declarations}
             pinned = {"mcp_declarations": declarations}
         return ToolMessage(
-            content=self._prompts.truncate_tool_output(
-                payload, tool=decision["tool_name"], pinned=pinned
+            content=self._retention.stored_content(
+                payload,
+                tool=decision["tool_name"],
+                session_used_chars=session_used_chars,
+                pinned=pinned,
+                raw_record_id=raw_record_id,
             ),
             tool_call_id=decision["tool_call_id"],
             name=decision["tool_name"],
@@ -255,8 +272,16 @@ class ToolCallJournal:
         self._trajectory = trajectory
         self._messages = messages
 
-    async def record_denied(self, state: dict[str, Any], decision: dict[str, Any]) -> ToolMessage:
-        denied = self._messages.denied(decision)
+    async def record_denied(
+        self,
+        state: dict[str, Any],
+        decision: dict[str, Any],
+        *,
+        session_used_chars: int = 0,
+    ) -> ToolMessage:
+        denied = self._messages.denied(
+            decision, session_used_chars=session_used_chars
+        )
         archived = await self._trajectory.append(
             state,
             "tool.result",
@@ -707,6 +732,7 @@ class ToolExecutionCoordinator:
         decisions = (state.get("pending_review") or {}).get("decisions", [])
         state = dict(state)
         recovered = await self._ledger.recover_terminal_results(state, decisions)
+        session_used = self._messages.session_used_chars(state)
         results: list[ToolMessage | None] = [None] * len(decisions)
         intents: dict[str, UUID] = {}
         active_skills = list(state.get("active_skills", []))
@@ -716,7 +742,11 @@ class ToolExecutionCoordinator:
         available_tools = state.get("available_tools")
         for index, decision in enumerate(decisions):
             if decision["decision"] != ReviewDecision.ALLOW.value:
-                results[index] = await self._journal.record_denied(state, decision)
+                denied = await self._journal.record_denied(
+                    state, decision, session_used_chars=session_used
+                )
+                results[index] = denied
+                session_used += len(denied.content)
                 continue
             intent_id = await self._journal.record_intent(state, decision)
             intents[decision["tool_call_id"]] = intent_id
@@ -742,7 +772,14 @@ class ToolExecutionCoordinator:
                 declarations = await self._reporter.publish_completion(
                     state, decision, execution, archived_result.record_id, intent_id
                 )
-                results[index] = self._messages.message(decision, execution.payload, declarations)
+                results[index] = self._messages.message(
+                    decision,
+                    execution.payload,
+                    declarations,
+                    session_used_chars=session_used,
+                    raw_record_id=str(archived_result.record_id),
+                )
+                session_used += len(results[index].content)
                 continue
             if self._skill_tools.handles(decision["tool_name"]):
                 outcome = self._skill_tools.execute(
@@ -753,10 +790,17 @@ class ToolExecutionCoordinator:
                     available_tools = sorted({*(available_tools or []), *outcome.available_tools})
                 await self._reporter.emit_skill_outcome(state, outcome)
                 raw_message = self._messages.raw(decision, outcome.payload)
-                await self._journal.record_skill_result(
+                recorded_id = await self._journal.record_skill_result(
                     state, decision, outcome.payload, raw_message, intent_id
                 )
-                results[index] = self._messages.message(decision, outcome.payload)
+                skill_result = self._messages.message(
+                    decision,
+                    outcome.payload,
+                    session_used_chars=session_used,
+                    raw_record_id=str(recorded_id),
+                )
+                results[index] = skill_result
+                session_used += len(skill_result.content)
                 continue
             await self._reporter.emit_tool_started(state, decision)
             pending.append((index, decision))
@@ -806,7 +850,14 @@ class ToolExecutionCoordinator:
                     archived_result.record_id,
                     intents[decision["tool_call_id"]],
                 )
-                results[index] = self._messages.message(decision, execution.payload, declarations)
+                results[index] = self._messages.message(
+                    decision,
+                    execution.payload,
+                    declarations,
+                    session_used_chars=session_used,
+                    raw_record_id=str(archived_result.record_id),
+                )
+                session_used += len(results[index].content)
                 if (
                     execution.artifact_id is not None
                     and execution.artifact_event is not None

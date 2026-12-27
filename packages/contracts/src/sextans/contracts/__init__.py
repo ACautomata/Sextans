@@ -8,7 +8,22 @@ from typing import Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, Field
-from sextans.contracts.artifacts import ArtifactCard, ArtifactCreatedData, ArtifactType
+from sextans.contracts.artifacts import (
+    AMOUNT_MIN,
+    CANDIDATE_RANK_MIN,
+    DURATION_MIN_FLOOR,
+    RATIO_MAX,
+    RATIO_MIN,
+    STEP_ORDER_MIN,
+    TOP_K_MAX,
+    TOP_K_MIN,
+    ArtifactCard,
+    ArtifactCreatedData,
+    ArtifactPayloadError,
+    ArtifactPayloadRules,
+    ArtifactPayloadViolation,
+    ArtifactType,
+)
 from sextans.contracts.collaboration import (
     CreateTeammateInput,
     CreateTeammateOutput,
@@ -62,6 +77,7 @@ from sextans.contracts.handoff import (
     HandoffConfirmedEvent,
     HandoffDocument,
     HandoffDraft,
+    HandoffDraftContextReport,
     HandoffDraftOutput,
     HandoffDraftRequest,
     HandoffPayloadValidator,
@@ -436,6 +452,7 @@ class ErrorResponse(BaseModel):
     code: ErrorCode
     message: str
     request_id: str | None = None
+    details: dict[str, Any] | None = None
 
 
 class ContractSchemaExporter:
@@ -598,7 +615,18 @@ __all__ = [
     "TeammateView",
     "ArtifactCard",
     "ArtifactCreatedData",
+    "ArtifactPayloadError",
+    "ArtifactPayloadRules",
+    "ArtifactPayloadViolation",
     "ArtifactType",
+    "AMOUNT_MIN",
+    "CANDIDATE_RANK_MIN",
+    "DURATION_MIN_FLOOR",
+    "RATIO_MAX",
+    "RATIO_MIN",
+    "STEP_ORDER_MIN",
+    "TOP_K_MAX",
+    "TOP_K_MIN",
     "ComputePropertiesInput",
     "ComputePropertiesOutput",
     "ExcludedCandidate",
@@ -631,6 +659,7 @@ __all__ = [
     "HandoffConfirmedEvent",
     "HandoffDocument",
     "HandoffDraft",
+    "HandoffDraftContextReport",
     "HandoffDraftOutput",
     "HandoffDraftRequest",
     "HandoffPayloadValidator",

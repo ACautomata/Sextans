@@ -15,6 +15,8 @@ from sextans.llm.provider.messages import (
     EmbeddingResponse,
     TokenUsage,
     ToolCall,
+    ToolCallId,
+    ToolChoice,
     ToolSpec,
 )
 from sextans.llm.provider.observed import ObservedCompletion, ObservedInteraction
@@ -37,10 +39,12 @@ class ToolCallAccumulator:
     id: str = ""
     name: str = ""
     arguments: str = ""
+    generated_id: str = ""
 
     def merge(self, fragment: ToolCallFragment) -> None:
-        if fragment.id and not self.id:
+        if fragment.id and (not self.id or self.id == self.generated_id):
             self.id = fragment.id
+            self.generated_id = ""
         if fragment.name and not self.name:
             self.name = fragment.name
         if fragment.arguments:
@@ -49,8 +53,11 @@ class ToolCallAccumulator:
     def to_tool_call(self, index: int) -> ToolCall | None:
         if not self.name:
             return None
+        if not self.id:
+            self.generated_id = self.generated_id or ToolCallId.generate().value
+            self.id = self.generated_id
         return ToolCall(
-            id=self.id or f"call-{index + 1}",
+            id=self.id,
             name=self.name,
             arguments=self.arguments or "{}",
         )
@@ -230,6 +237,12 @@ class OpenAICompatibleChatProvider:
         ]
 
     @staticmethod
+    def _tool_choice_payload(choice: ToolChoice) -> str | dict[str, Any]:
+        if choice.mode == "named":
+            return {"type": "function", "function": {"name": choice.name}}
+        return choice.mode
+
+    @staticmethod
     def _usage(payload: dict[str, Any]) -> TokenUsage | None:
         usage = payload.get("usage")
         if not isinstance(usage, dict):
@@ -251,17 +264,16 @@ class OpenAICompatibleChatProvider:
         if not isinstance(raw, list):
             return ()
         calls: list[ToolCall] = []
-        for index, item in enumerate(raw):
+        for item in raw:
             if not isinstance(item, dict):
                 continue
             function = item.get("function") or {}
             name = function.get("name")
             if not isinstance(name, str) or not name:
                 continue
-            call_id = item.get("id")
             calls.append(
                 ToolCall(
-                    id=call_id if isinstance(call_id, str) and call_id else f"call-{index + 1}",
+                    id=ToolCallId.for_value(item.get("id")).value,
                     name=name,
                     arguments=self._arguments_text(function.get("arguments")) or "{}",
                 )
@@ -341,16 +353,21 @@ class OpenAICompatibleChatProvider:
         messages: Sequence[ChatMessage],
         endpoint: ModelEndpoint,
         tools: Sequence[ToolSpec] = (),
+        tool_choice: ToolChoice | None = None,
     ) -> AsyncIterator[ObservedInteraction | ChatChunk]:
         url = endpoint.url("chat/completions")
         payload: dict[str, Any] = {
             "model": endpoint.model,
             "messages": self._message_payloads(messages),
+            "max_tokens": endpoint.max_output_tokens,
             "stream": True,
             "stream_options": {"include_usage": True},
         }
+        choice = tool_choice.validate_for(tools) if tool_choice is not None else None
         if tools:
             payload["tools"] = self._tools_payload(tools)
+        if choice is not None:
+            payload["tool_choice"] = self._tool_choice_payload(choice)
         yield ObservedInteraction.create("request", payload, model=endpoint.model)
         pending: dict[int, ToolCallAccumulator] = {}
         try:
@@ -402,8 +419,11 @@ class OpenAICompatibleChatProvider:
         messages: Sequence[ChatMessage],
         endpoint: ModelEndpoint,
         tools: Sequence[ToolSpec] = (),
+        tool_choice: ToolChoice | None = None,
     ) -> AsyncIterator[ChatChunk]:
-        async for observation in self.observed_stream(messages, endpoint, tools):
+        async for observation in self.observed_stream(
+            messages, endpoint, tools, tool_choice=tool_choice
+        ):
             if isinstance(observation, ChatChunk):
                 yield observation
 
@@ -412,15 +432,20 @@ class OpenAICompatibleChatProvider:
         messages: Sequence[ChatMessage],
         endpoint: ModelEndpoint,
         tools: Sequence[ToolSpec] = (),
+        tool_choice: ToolChoice | None = None,
     ) -> ObservedCompletion:
         url = endpoint.url("/chat/completions")
         payload: dict[str, Any] = {
             "model": endpoint.model,
             "messages": self._message_payloads(messages),
+            "max_tokens": endpoint.max_output_tokens,
             "stream": False,
         }
+        choice = tool_choice.validate_for(tools) if tool_choice is not None else None
         if tools:
             payload["tools"] = self._tools_payload(tools)
+        if choice is not None:
+            payload["tool_choice"] = self._tool_choice_payload(choice)
         observations = [ObservedInteraction.create("request", payload, model=endpoint.model)]
         try:
             data = await self._http.post_json(endpoint, url, payload, endpoint.timeout_seconds)
@@ -462,8 +487,11 @@ class OpenAICompatibleChatProvider:
         messages: Sequence[ChatMessage],
         endpoint: ModelEndpoint,
         tools: Sequence[ToolSpec] = (),
+        tool_choice: ToolChoice | None = None,
     ) -> ChatResponse:
-        result = await self.observed_complete(messages, endpoint, tools)
+        result = await self.observed_complete(
+            messages, endpoint, tools, tool_choice=tool_choice
+        )
         if result.error is not None:
             raise result.error
         assert result.response is not None

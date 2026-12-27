@@ -105,6 +105,15 @@ export interface Artifact {
   validation_report?: Record<string, unknown> | null;
 }
 
+export interface HandoffDraftContextReport {
+  total_messages: number;
+  included_messages: number;
+  summarized_messages: number;
+  dropped_messages: number;
+  truncated_messages: number;
+  max_tokens: number;
+}
+
 export interface HandoffDocument {
   id: string;
   handoff_id: string;
@@ -119,6 +128,7 @@ export interface HandoffDocument {
   artifact_refs: string[];
   suggested_skills: string[];
   redaction_notes: string[];
+  context_report?: Partial<HandoffDraftContextReport> | null;
   status: "draft" | "confirmed" | "failed";
   created_by: string | null;
   created_at: string;
@@ -251,6 +261,7 @@ export class ApiError extends Error {
     public code: string,
     message: string,
     public retryAfter: number | null = null,
+    public details: Record<string, unknown> | null = null,
   ) {
     super(message);
   }
@@ -266,11 +277,16 @@ function parseRetryAfter(value: string | null): number | null {
 
 async function responseError(response: Response): Promise<ApiError> {
   const payload: Partial<ApiErrorResponse> | null = await response.json().catch(() => null);
+  const details =
+    payload?.details && typeof payload.details === "object" && !Array.isArray(payload.details)
+      ? payload.details
+      : null;
   return new ApiError(
     response.status,
     typeof payload?.code === "string" ? payload.code : "INTERNAL",
     typeof payload?.message === "string" ? payload.message : response.statusText,
     parseRetryAfter(response.headers.get("Retry-After")),
+    details,
   );
 }
 

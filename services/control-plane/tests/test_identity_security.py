@@ -14,7 +14,13 @@ from adapter.db.identity.models import User as UserRow
 from adapter.db.repositories import DjangoPasswordHasher, DjangoUserRepository
 from application.identity.model import MAX_FAILED_LOGINS, InvalidCredentials
 from application.identity.use_case import DUMMY_PASSWORD_HASH, AuthenticateUser
-from django.contrib.auth.hashers import check_password, get_hasher, make_password
+from argon2 import extract_parameters
+from django.contrib.auth.hashers import (
+    PBKDF2PasswordHasher,
+    check_password,
+    identify_hasher,
+    make_password,
+)
 from django.db import IntegrityError, connections, transaction
 from django.test import Client
 
@@ -237,13 +243,45 @@ class TestIdentitySecurity:
             )
 
     def test_dummy_password_hash_matches_configured_hasher_work_factor(self) -> None:
-        hasher = get_hasher("default")
-        algorithm, iterations, salt, digest = DUMMY_PASSWORD_HASH.split("$")
-        assert algorithm == hasher.algorithm
-        assert int(iterations) == hasher.iterations
-        assert salt
-        assert digest
+        hasher = identify_hasher(DUMMY_PASSWORD_HASH)
+        default_hasher = identify_hasher(make_password("Valid-passphrase-2026"))
+        assert hasher.algorithm == default_hasher.algorithm
+        assert hasher.must_update(DUMMY_PASSWORD_HASH) is False
         assert check_password("secret", DUMMY_PASSWORD_HASH) is False
+
+    def test_new_password_hashes_use_argon2id_with_owasp_minimum_parameters(self) -> None:
+        encoded = make_password("Valid-passphrase-2026")
+        assert encoded.startswith("argon2$argon2id$")
+        params = extract_parameters(encoded.removeprefix("argon2"))
+        assert params.memory_cost >= 19456
+        assert params.time_cost >= 2
+        assert params.parallelism >= 1
+
+    def test_password_hashes_are_salted_uniquely(self) -> None:
+        first = make_password("Valid-passphrase-2026")
+        second = make_password("Valid-passphrase-2026")
+        assert first != second
+        assert check_password("Valid-passphrase-2026", first)
+        assert check_password("Valid-passphrase-2026", second)
+
+    @pytest.mark.django_db(databases=["default", "session"])
+    def test_legacy_pbkdf2_password_hash_still_authenticates(self) -> None:
+        tenant = self.create_tenant()
+        legacy_hash = PBKDF2PasswordHasher().encode(
+            "Legacy-passphrase-2026", salt="legacysalt123456"
+        )
+        assert legacy_hash.startswith("pbkdf2_sha256$")
+        UserRow.objects.using("default").create(
+            tenant=tenant,
+            username="legacy",
+            role="admin",
+            password_hash=legacy_hash,
+        )
+
+        response = self.post_login(Client(), "legacy", "Legacy-passphrase-2026")
+
+        assert response.status_code == 200
+        assert response.json()["user"]["username"] == "legacy"
 
     @pytest.mark.django_db(databases=["default", "session"])
     def test_unknown_user_and_wrong_password_verify_same_hasher_work_factor(self) -> None:

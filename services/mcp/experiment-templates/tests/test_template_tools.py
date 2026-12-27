@@ -7,6 +7,7 @@ import httpx
 import pytest
 from mcp.shared.exceptions import MCPError
 from sextans.contracts import (
+    ArtifactPayloadRules,
     ExperimentPlanPayload,
     ListTemplatesOutput,
     MCPErrorEnvelope,
@@ -168,6 +169,44 @@ class TestTemplateToolHandlers:
                 assert envelope.error.code == "INVALID_INPUT"
                 assert envelope.error.retryable is False
                 assert envelope.error.message
+
+    async def test_render_experiment_plan_rejects_payload_outside_shared_ranges(
+        self, mcp_server, repository, issue_token, open_client
+    ) -> None:
+        await self.seed(repository)
+        params = {
+            **FORMULATION_PARAMS,
+            "components": [
+                {"name": "碳酸乙烯酯", "role": "solvent", "ratio": 1.5},
+            ],
+        }
+        async with open_client(mcp_server.base_url, issue_token()) as client:
+            result = await client.call_tool_mcp(
+                "render_experiment_plan",
+                {"template_id": "electrolyte_preparation", "params": params},
+            )
+        assert result.is_error is False
+        envelope = MCPErrorEnvelope.model_validate(self.payload(result))
+        assert envelope.ok is False
+        assert envelope.error.code == "INVALID_INPUT"
+        assert envelope.error.retryable is False
+        assert envelope.error.message == "ratio must be <= 1"
+        assert "Traceback" not in envelope.error.message
+        assert envelope.error.details["artifact_type"] == "experiment_plan"
+        assert envelope.error.details["violations"][0]["path"] == "bill_of_materials[0].ratio"
+        assert envelope.error.details["violations"][0]["rule"] == "maximum"
+
+    async def test_render_experiment_plan_output_passes_shared_payload_rules(
+        self, mcp_server, repository, issue_token, open_client
+    ) -> None:
+        await self.seed(repository)
+        async with open_client(mcp_server.base_url, issue_token()) as client:
+            result = await client.call_tool_mcp(
+                "render_experiment_plan",
+                {"template_id": "electrolyte_preparation", "params": FORMULATION_PARAMS},
+            )
+        parsed = RenderExperimentPlanOutput.model_validate(self.payload(result))
+        ArtifactPayloadRules().validate("experiment_plan", parsed.artifact_card.payload)
 
     async def test_tenant_isolation_uses_jwt_tenant(
         self, mcp_server, repository, issue_token, open_client

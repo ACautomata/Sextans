@@ -8,7 +8,7 @@ from uuid import UUID, uuid4
 import pytest
 from fastapi import HTTPException
 from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.messages import AIMessage, BaseMessage, SystemMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from pydantic import Field, PrivateAttr
 from runtime.app.graph import ReActGraph
@@ -23,14 +23,17 @@ from runtime.app.handoff.draft import (
     HandoffDraftRunner,
     HandoffDraftUnavailable,
 )
-from runtime.app.llm import ScriptedChatModel
+from runtime.app.llm import ScriptedChatModel, ScriptedToolModel
 from runtime.app.main import RuntimeApplication
+from runtime.app.operations import InMemoryOperationStore
 from runtime.app.runner import RunOrchestrator
+from runtime.app.skills.catalog import ToolCatalog, ToolDefinition
 from runtime.app.skills.registry import SkillRegistry
 from sextans.common import InternalToken
 from sextans.contracts import (
     HandoffConfirmedEvent,
     HandoffDraftRequest,
+    OperationWakeup,
     RuntimeMessage,
     RuntimeRunRequest,
     SSEEventType,
@@ -107,9 +110,11 @@ class DraftAwareModel(BaseChatModel):
 class FlakyHandoffInitializer:
     def __init__(self) -> None:
         self.attempts = 0
+        self.run_ids: list[str] = []
 
-    async def initialize(self, event: HandoffConfirmedEvent) -> bool:
+    async def initialize(self, event: HandoffConfirmedEvent, run_id: str) -> bool:
         self.attempts += 1
+        self.run_ids.append(run_id)
         if self.attempts == 1:
             raise HandoffInitializationError("boom")
         return True
@@ -118,9 +123,11 @@ class FlakyHandoffInitializer:
 class RecordingHandoffInitializer:
     def __init__(self) -> None:
         self.seen: list[str] = []
+        self.run_ids: list[str] = []
 
-    async def initialize(self, event: HandoffConfirmedEvent) -> bool:
+    async def initialize(self, event: HandoffConfirmedEvent, run_id: str) -> bool:
         self.seen.append(event.handoff_id)
+        self.run_ids.append(run_id)
         return True
 
 
@@ -140,6 +147,16 @@ class RecordingHandoffInitializer:
 
 
 
+
+
+class PendingComputeTool:
+    async def invoke(self, args: dict[str, Any], context: Any) -> dict[str, Any]:
+        return {
+            "ok": True,
+            "pending": True,
+            "operation_id": "operation-1",
+            "correlation_id": "call-async",
+        }
 
 
 class FakeAsyncRedis:
@@ -321,6 +338,7 @@ class TestHandoffRuntime:
         snapshot = await graph.aget_state(config)
         values = snapshot.values
         assert values["handoff_context"]["handoff_id"] == event.handoff_id
+        assert values["handoff_init_status"] == "completed"
         assert values["handoff_context"]["artifact_refs"] == ["art-upstream-1"]
         assert values["active_skills"] == ["formulation_screening"]
         assert values["stage"] == "formulation"
@@ -390,15 +408,292 @@ class TestHandoffRuntime:
         event = self.make_event()
 
         assert await consumer.handle_event("evt-fail", event.model_dump_json()) is False
-        statuses = [
-            data["status"]
+        status_events = [
+            data
             for _sid, kind, data in events.events
             if kind == SSEEventType.SESSION_STATUS
         ]
-        assert statuses == ["initializing_failed"]
+        assert [data["status"] for data in status_events] == ["initializing_failed"]
+        assert status_events[0]["run_id"] == consumer._initializer.run_ids[0]
 
         assert await consumer.handle_event("evt-retry", event.model_dump_json()) is True
         assert consumer._initializer.attempts == 2
+        assert consumer._initializer.run_ids[1] != consumer._initializer.run_ids[0]
+
+    async def test_handoff_failure_emits_failed_run_id_and_retry_runs_first_turn_again(
+        self,
+    ) -> None:
+        calls = {"count": 0}
+
+        def respond(_messages: list[BaseMessage]) -> str:
+            calls["count"] += 1
+            if calls["count"] == 1:
+                raise RuntimeError("provider down")
+            return "已根据交接文档完成首轮。"
+
+        graph = ReActGraph(
+            ScriptedChatModel(responder=respond), checkpointer=InMemorySaver()
+        ).compile()
+        events = FakeEventWriter()
+        orchestrator = RunOrchestrator(graph, events)
+        consumer = HandoffConsumer(RuntimeHandoffInitializer(graph, orchestrator), events)
+        event = self.make_event()
+
+        assert await consumer.handle_event("evt-first", event.model_dump_json()) is False
+        status_events = [
+            data
+            for _sid, kind, data in events.events
+            if kind == SSEEventType.SESSION_STATUS
+        ]
+        assert [data["status"] for data in status_events] == [
+            "running",
+            "idle",
+            "initializing_failed",
+        ]
+        errors = [data for _sid, kind, data in events.events if kind == SSEEventType.ERROR]
+        failed_run_id = status_events[0]["run_id"]
+        assert errors[-1]["run_id"] == failed_run_id
+        assert status_events[1]["run_id"] == failed_run_id
+        assert status_events[2]["run_id"] == failed_run_id
+
+        assert await consumer.handle_event("evt-retry", event.model_dump_json()) is True
+        assert calls["count"] == 2
+        config = {"configurable": {"thread_id": event.to_session_id}}
+        snapshot = await graph.aget_state(config)
+        assert snapshot.values["handoff_context"]["handoff_id"] == event.handoff_id
+        assert [m.type for m in snapshot.values["messages"]] == ["human", "ai"]
+        assert snapshot.values["messages"][-1].content == "已根据交接文档完成首轮。"
+
+        retry_statuses = [
+            data
+            for _sid, kind, data in events.events
+            if kind == SSEEventType.SESSION_STATUS
+        ][3:]
+        assert [data["status"] for data in retry_statuses] == ["running", "idle"]
+        assert retry_statuses[0]["run_id"] != failed_run_id
+
+        assert await consumer.handle_event("evt-duplicate", event.model_dump_json()) is False
+        assert calls["count"] == 2
+        completed = [
+            data
+            for _sid, kind, data in events.events
+            if kind == SSEEventType.RUN_COMPLETED
+        ]
+        assert [data["status"] for data in completed] == ["error", "completed"]
+
+    async def test_retry_reruns_first_turn_when_failed_thread_already_has_ai_message(
+        self,
+    ) -> None:
+        calls = {"count": 0}
+
+        def respond(_messages: list[BaseMessage]) -> str:
+            calls["count"] += 1
+            if calls["count"] == 1:
+                raise RuntimeError("provider down")
+            return "重试后的首轮回复"
+
+        graph = ReActGraph(
+            ScriptedChatModel(responder=respond), checkpointer=InMemorySaver()
+        ).compile()
+        events = FakeEventWriter()
+        consumer = HandoffConsumer(
+            RuntimeHandoffInitializer(graph, RunOrchestrator(graph, events)), events
+        )
+        event = self.make_event()
+        config = {"configurable": {"thread_id": event.to_session_id}}
+
+        assert await consumer.handle_event("evt-fail", event.model_dump_json()) is False
+        await graph.aupdate_state(config, {"messages": [AIMessage(content="中途部分回复")]})
+
+        assert await consumer.handle_event("evt-retry", event.model_dump_json()) is True
+        assert calls["count"] == 2
+        snapshot = await graph.aget_state(config)
+        assert snapshot.values["handoff_context"]["handoff_id"] == event.handoff_id
+        assert snapshot.values["messages"][-1].content == "重试后的首轮回复"
+
+    async def test_handoff_waiting_first_turn_completes_after_wake_and_blocks_duplicates(
+        self,
+    ) -> None:
+        operations = InMemoryOperationStore()
+        events = FakeEventWriter()
+        graph = ReActGraph(
+            ScriptedToolModel(
+                turns=[
+                    AIMessage(
+                        content="",
+                        tool_calls=[
+                            {"name": "compute_properties", "args": {}, "id": "call-async"}
+                        ],
+                    ),
+                    AIMessage(content="异步结果已返回"),
+                ]
+            ),
+            tools={"compute_properties": PendingComputeTool()},
+            checkpointer=InMemorySaver(),
+            events=events,
+            operations=operations,
+            catalog=ToolCatalog(
+                [ToolDefinition("compute_properties", "properties", {"type": "object"})]
+            ),
+        ).compile()
+        orchestrator = RunOrchestrator(
+            graph, events, operations=operations, skills=SkillRegistry.default()
+        )
+        consumer = HandoffConsumer(RuntimeHandoffInitializer(graph, orchestrator), events)
+        event = self.make_event().model_copy(
+            update={"stage": "molecule", "suggested_skills": ["molecule_screening"]}
+        )
+        config = {"configurable": {"thread_id": event.to_session_id}}
+
+        assert await consumer.handle_event("evt-wait", event.model_dump_json()) is True
+        waiting = await graph.aget_state(config)
+        assert waiting.values["pending_waits"][0]["operation_id"] == "operation-1"
+        assert waiting.values["handoff_init_status"] == "pending"
+        assert await consumer.handle_event("evt-wait-dup", event.model_dump_json()) is False
+        assert (await graph.aget_state(config)).values["handoff_init_status"] == "pending"
+
+        wake = RuntimeRunRequest(
+            session_id=UUID(event.to_session_id),
+            tenant_id=UUID(event.tenant_id),
+            user_id=UUID(event.user_id),
+            stage="molecule",
+            session_kind="legacy_stage",
+            request_id="req-wake-handoff",
+            wakeups=[
+                OperationWakeup(
+                    event_id="completion:operation-1",
+                    operation_id="operation-1",
+                    tool_call_id="call-async",
+                    tool_name="compute_properties",
+                    correlation_id="call-async",
+                    status="completed",
+                    output={"ok": True, "answer": 42},
+                    run_id="run-handoff",
+                )
+            ],
+        )
+        await orchestrator.wake(wake, "wake-handoff")
+
+        finished = await graph.aget_state(config)
+        assert finished.values["handoff_init_status"] == "completed"
+        assert finished.values["messages"][-1].content == "异步结果已返回"
+        assert finished.values["handoff_context"]["handoff_id"] == event.handoff_id
+        event_count = len(events.events)
+        completed_count = len(
+            [e for e in events.events if e[1] == SSEEventType.RUN_COMPLETED]
+        )
+        message_count = len(
+            [e for e in events.events if e[1] == SSEEventType.MESSAGE_COMPLETED]
+        )
+
+        assert await consumer.handle_event("evt-after-wake", event.model_dump_json()) is False
+        assert (await graph.aget_state(config)).values["handoff_init_status"] == "completed"
+        # The declined duplicate emits only a terminal idle status; no new turn runs.
+        after = events.events[event_count:]
+        assert [kind for _sid, kind, _data in after] == [SSEEventType.SESSION_STATUS]
+        assert after[0][2]["status"] == "idle"
+        assert after[0][2]["run_id"]
+        assert len([e for e in events.events if e[1] == SSEEventType.RUN_COMPLETED]) == (
+            completed_count
+        )
+        assert len([e for e in events.events if e[1] == SSEEventType.MESSAGE_COMPLETED]) == (
+            message_count
+        )
+
+    async def test_successful_handoff_is_not_reinitialized_by_a_new_event_id(self) -> None:
+        calls = {"count": 0}
+
+        def respond(_messages: list[BaseMessage]) -> str:
+            calls["count"] += 1
+            return "首轮回复"
+
+        graph = ReActGraph(
+            ScriptedChatModel(responder=respond), checkpointer=InMemorySaver()
+        ).compile()
+        events = FakeEventWriter()
+        consumer = HandoffConsumer(
+            RuntimeHandoffInitializer(graph, RunOrchestrator(graph, events)), events
+        )
+        event = self.make_event()
+
+        assert await consumer.handle_event("evt-1", event.model_dump_json()) is True
+        assert await consumer.handle_event("evt-2", event.model_dump_json()) is False
+        assert calls["count"] == 1
+        completed = [
+            data
+            for _sid, kind, data in events.events
+            if kind == SSEEventType.RUN_COMPLETED
+        ]
+        assert len(completed) == 1
+
+    async def test_declined_retry_of_completed_handoff_emits_terminal_idle_status(
+        self,
+    ) -> None:
+        calls = {"count": 0}
+
+        def respond(_messages: list[BaseMessage]) -> str:
+            calls["count"] += 1
+            return "首轮回复"
+
+        graph = ReActGraph(
+            ScriptedChatModel(responder=respond), checkpointer=InMemorySaver()
+        ).compile()
+        events = FakeEventWriter()
+        consumer = HandoffConsumer(
+            RuntimeHandoffInitializer(graph, RunOrchestrator(graph, events)), events
+        )
+        event = self.make_event()
+
+        assert await consumer.handle_event("evt-1", event.model_dump_json()) is True
+        assert await consumer.handle_event("evt-retry", event.model_dump_json()) is False
+        assert calls["count"] == 1
+        statuses = [
+            data
+            for _sid, kind, data in events.events
+            if kind == SSEEventType.SESSION_STATUS
+        ]
+        assert [data["status"] for data in statuses] == ["running", "idle", "idle"]
+        assert statuses[-1]["run_id"] != statuses[0]["run_id"]
+        assert len([e for e in events.events if e[1] == SSEEventType.RUN_COMPLETED]) == 1
+        assert len([e for e in events.events if e[1] == SSEEventType.MESSAGE_COMPLETED]) == 1
+
+    async def test_existing_handoff_thread_with_final_ai_reply_is_not_reinitialized(
+        self,
+    ) -> None:
+        calls = {"count": 0}
+
+        def respond(_messages: list[BaseMessage]) -> str:
+            calls["count"] += 1
+            return "不应被调用"
+
+        graph = ReActGraph(
+            ScriptedChatModel(responder=respond), checkpointer=InMemorySaver()
+        ).compile()
+        events = FakeEventWriter()
+        consumer = HandoffConsumer(
+            RuntimeHandoffInitializer(graph, RunOrchestrator(graph, events)), events
+        )
+        event = self.make_event()
+        config = {"configurable": {"thread_id": event.to_session_id}}
+        await graph.aupdate_state(
+            config,
+            {
+                "handoff_context": {"handoff_id": event.handoff_id},
+                "messages": [
+                    HumanMessage(content=event.prompt),
+                    AIMessage(content="已完成的回复"),
+                ],
+            },
+        )
+
+        assert await consumer.handle_event("evt-legacy", event.model_dump_json()) is False
+        assert calls["count"] == 0
+        statuses = [
+            data
+            for _sid, kind, data in events.events
+            if kind == SSEEventType.SESSION_STATUS
+        ]
+        assert [data["status"] for data in statuses] == ["idle"]
 
     async def test_handoff_consumer_polls_acks_and_dedupes_by_event_id(self) -> None:
         events = FakeEventWriter()

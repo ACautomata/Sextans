@@ -66,6 +66,7 @@ class McpToolProvider:
                         timeout_seconds=timeout,
                         max_retries=settings.mcp_max_retries,
                         retry_backoff_seconds=settings.mcp_retry_backoff_seconds,
+                        call_budget_seconds=settings.mcp_call_budget_seconds,
                     ),
                     settings.internal_jwt_secret,
                 )

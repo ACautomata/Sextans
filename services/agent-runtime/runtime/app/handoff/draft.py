@@ -10,12 +10,14 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from langgraph.graph import END, START, StateGraph
 from sextans.contracts import (
     HandoffDraft,
+    HandoffDraftContextReport,
     HandoffDraftOutput,
     HandoffPayloadValidator,
     StageChain,
 )
 
 from runtime.app.context import ContextBudget
+from runtime.app.handoff.draft_context import HandoffDraftContextBuilder
 from runtime.app.skills.registry import SkillRegistry
 
 STAGE_NAMES: dict[str, str] = {
@@ -42,6 +44,7 @@ class HandoffDraftState(TypedDict, total=False):
     artifacts: list[str]
     instruction: str
     output: dict[str, Any]
+    context_report: dict[str, Any]
 
 
 class HandoffDraftNode:
@@ -54,7 +57,9 @@ class HandoffDraftNode:
         self, llm: BaseChatModel, context_budget: ContextBudget | None = None
     ) -> None:
         self._llm = llm
-        self._context = context_budget or ContextBudget()
+        self._context_builder = HandoffDraftContextBuilder(
+            context_budget or ContextBudget()
+        )
 
     @staticmethod
     def build_system_prompt(state: HandoffDraftState) -> str:
@@ -82,6 +87,8 @@ class HandoffDraftNode:
             "- suggested_skills 从可用能力中选择，使用能力标识。",
             "- redaction_notes 记录被剔除的敏感信息类别（如凭据、个人联系方式）；"
             "不要包含任何凭据或个人敏感信息。",
+            "- 会话内容可能经过压缩摘录或截断：只依据已提供的信息生成草稿，"
+            "不要假设或声称覆盖了未提供的内容。",
         ]
         return "\n".join(lines)
 
@@ -113,9 +120,11 @@ class HandoffDraftNode:
             if instruction
             else "请生成交接文档草稿。"
         )
-        window = self._context.fit(system, [*messages, HumanMessage(content=ask)])
+        context = self._context_builder.build(
+            system, messages, suffix=(HumanMessage(content=ask),)
+        )
         response = await self._llm.ainvoke(
-            [SystemMessage(content=window.system_prompt), *window.messages]
+            [SystemMessage(content=context.system_prompt), *context.messages]
         )
         content = response.content
         if isinstance(content, list):
@@ -126,7 +135,10 @@ class HandoffDraftNode:
         else:
             text = str(content)
         output = self.parse_output(text)
-        return {"output": output.model_dump(mode="json")}
+        return {
+            "output": output.model_dump(mode="json"),
+            "context_report": context.report.model_dump(mode="json"),
+        }
 
 
 class HandoffDraftGraph:
@@ -181,6 +193,9 @@ class HandoffDraftRunner:
             }
         )
         output = HandoffDraftOutput.model_validate(result.get("output") or {})
+        context_report = HandoffDraftContextReport.model_validate(
+            result.get("context_report") or {}
+        )
         try:
             payload = HandoffPayloadValidator.validate(stage, to_stage, output.payload)
         except ValueError as exc:
@@ -198,4 +213,5 @@ class HandoffDraftRunner:
             artifact_refs=artifact_refs,
             suggested_skills=suggested,
             redaction_notes=list(output.redaction_notes),
+            context_report=context_report,
         )

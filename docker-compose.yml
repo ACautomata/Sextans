@@ -9,6 +9,7 @@ x-logging: &default-logging
 x-control-plane-run-timing: &control-plane-run-timing
   SESSION_RUN_LEASE_SECONDS: ${SESSION_RUN_LEASE_SECONDS:-600}
   RUN_TIMEOUT_SECONDS: ${RUN_TIMEOUT_SECONDS:-300}
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
 
 services:
   postgres:
@@ -53,7 +54,8 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
       - pgbackrest-repo:/var/lib/pgbackrest
-      - ./deploy/compose/initdb:/docker-entrypoint-initdb.d:ro
+      - ./deploy/compose/initdb/01-schemas.sql:/docker-entrypoint-initdb.d/01-schemas.sql:ro
+      - ./deploy/compose/initdb/03-existing-database-provisioning.sql:/docker-entrypoint-initdb.d/03-existing-database-provisioning.sql:ro
       - ./deploy/backup/pgbackrest.conf:/etc/pgbackrest/pgbackrest.conf:ro
     ports:
       - "127.0.0.1:${POSTGRES_HOST_PORT:-5432}:5432"
@@ -318,8 +320,13 @@ services:
       CONTROL_PLANE_URL: http://control-plane:8000
       EVENT_STREAM_MAXLEN: ${EVENT_STREAM_MAXLEN:-1000}
       EVENT_STREAM_TTL_SECONDS: ${EVENT_STREAM_TTL_SECONDS:-3600}
-      CONTEXT_MAX_TOKENS: ${CONTEXT_MAX_TOKENS:-32000}
+      CONTEXT_WINDOW_TOKENS: ${CONTEXT_WINDOW_TOKENS:-32000}
+      LLM_MAX_OUTPUT_TOKENS: ${LLM_MAX_OUTPUT_TOKENS:-8000}
+      CONTEXT_MAX_TOKENS: ${CONTEXT_MAX_TOKENS:-24000}
+      HANDOFF_DRAFT_MAX_TOKENS: ${HANDOFF_DRAFT_MAX_TOKENS:-}
       TOOL_OUTPUT_MAX_CHARS: ${TOOL_OUTPUT_MAX_CHARS:-12000}
+      TOOL_RESULT_CHECKPOINT_MAX_CHARS: ${TOOL_RESULT_CHECKPOINT_MAX_CHARS:-64000}
+      TOOL_RESULT_SESSION_MAX_CHARS: ${TOOL_RESULT_SESSION_MAX_CHARS:-256000}
       MINIO_ENDPOINT: ${MINIO_ENDPOINT:-minio:9000}
       MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-minioadmin}
       MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-minioadmin}
@@ -360,6 +367,7 @@ services:
       MCP_MEMORY_SCOPE: ${MCP_MEMORY_SCOPE:-mcp:memory}
       MCP_TIMEOUT_SECONDS: ${MCP_TIMEOUT_SECONDS:-10}
       MCP_MAX_RETRIES: ${MCP_MAX_RETRIES:-2}
+      MCP_CALL_BUDGET_SECONDS: ${MCP_CALL_BUDGET_SECONDS:-40}
       HANDOFF_CONSUMER_ENABLED: ${HANDOFF_CONSUMER_ENABLED:-true}
       HANDOFF_CONSUMER_GROUP: ${HANDOFF_CONSUMER_GROUP:-agent-runtime}
       HANDOFF_CLAIM_IDLE_MS: ${HANDOFF_CLAIM_IDLE_MS:-60000}
@@ -383,6 +391,8 @@ services:
       experiment-templates:
         condition: service_healthy
       memory:
+        condition: service_healthy
+      control-plane:
         condition: service_healthy
       vllm:
         condition: service_healthy
@@ -572,6 +582,7 @@ services:
       API_KEY: ${API_KEY:-}
       KNOWLEDGE_SEARCH_MODEL: ${KNOWLEDGE_SEARCH_MODEL:-}
       LLM_CONFIG_FILE: ${LLM_CONFIG_FILE:-}
+      LLM_MAX_OUTPUT_TOKENS: ${LLM_MAX_OUTPUT_TOKENS:-8000}
       MINIO_ENDPOINT: ${MINIO_ENDPOINT:-minio:9000}
       MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-minioadmin}
       MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-minioadmin}
@@ -624,6 +635,7 @@ services:
       API_KEY: ${API_KEY:-}
       KNOWLEDGE_SEARCH_MODEL: ${KNOWLEDGE_SEARCH_MODEL:-}
       LLM_CONFIG_FILE: ${LLM_CONFIG_FILE:-}
+      LLM_MAX_OUTPUT_TOKENS: ${LLM_MAX_OUTPUT_TOKENS:-8000}
       MINIO_ENDPOINT: ${MINIO_ENDPOINT:-minio:9000}
       MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-minioadmin}
       MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-minioadmin}
@@ -677,7 +689,8 @@ services:
       OIDC_HTTP_TIMEOUT: ${OIDC_HTTP_TIMEOUT:-5}
       SESSION_COOKIE_SECURE: ${SESSION_COOKIE_SECURE:-false}
       SECURE_PROXY_SSL_HEADER: ${SECURE_PROXY_SSL_HEADER:-}
-      TRUSTED_PROXY_CIDRS: ${TRUSTED_PROXY_CIDRS:-${COMPOSE_SUBNET:-172.28.0.0/24}}
+      # Trust only the bundled nginx static address by default; never the compose subnet.
+      TRUSTED_PROXY_CIDRS: ${TRUSTED_PROXY_CIDRS:-${WEB_EDGE_IP:-172.28.0.2}/32}
       MAX_SESSION_TITLE_LENGTH: ${MAX_SESSION_TITLE_LENGTH:-200}
       MAX_MESSAGE_CONTENT_LENGTH: ${MAX_MESSAGE_CONTENT_LENGTH:-10000}
       # Rate limits per authenticated user as "limit,window_seconds" (defaults: read 120/60s, write 10/60s).
@@ -693,6 +706,10 @@ services:
       AGENT_RUNTIME_URL: http://agent-runtime:8001
       INTERNAL_JWT_SECRET: ${INTERNAL_JWT_SECRET:-dev-internal-jwt-secret}
       HANDOFF_STREAM: ${HANDOFF_STREAM:-handoff:events}
+      MCP_PROPERTIES_URL: ${MCP_PROPERTIES_URL:-http://molecule-properties:8003/mcp}
+      MCP_PROPERTIES_SCOPE: ${MCP_PROPERTIES_SCOPE:-mcp:properties}
+      MCP_FORMULATION_URL: ${MCP_FORMULATION_URL:-http://formulation-rules:8005/mcp}
+      MCP_FORMULATION_SCOPE: ${MCP_FORMULATION_SCOPE:-mcp:formulation}
       MINIO_ENDPOINT: ${MINIO_ENDPOINT:-minio:9000}
       MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-minioadmin}
       MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-minioadmin}
@@ -708,8 +725,6 @@ services:
         condition: service_healthy
       minio-init:
         condition: service_completed_successfully
-      agent-runtime:
-        condition: service_healthy
     ports:
       - "127.0.0.1:${CONTROL_PLANE_HOST_PORT:-8000}:8000"
     logging: *default-logging
@@ -886,7 +901,11 @@ services:
     ports:
       - "127.0.0.1:${WEB_HOST_PORT:-8080}:80"
     logging: *default-logging
-    networks: [edge]
+    networks:
+      edge:
+        # Static address on the pinned edge subnet so TRUSTED_PROXY_CIDRS can pin
+        # this exact /32 instead of trusting every container on the network.
+        ipv4_address: ${WEB_EDGE_IP:-172.28.0.2}
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/"]
       interval: 5s
@@ -965,13 +984,13 @@ services:
       retries: 12
 
 networks:
-  default:
+  edge:
     ipam:
       config:
         - subnet: ${COMPOSE_SUBNET:-172.28.0.0/24}
+          ip_range: ${COMPOSE_IP_RANGE:-172.28.0.128/25}
   internal:
     internal: true
-  edge:
 
 volumes:
   pgdata:

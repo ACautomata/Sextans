@@ -11,6 +11,7 @@ from sextans.llm.provider.messages import (
     ChatMessage,
     ChatResponse,
     EmbeddingResponse,
+    ToolChoice,
     ToolSpec,
 )
 
@@ -51,7 +52,10 @@ class ScriptedChatProvider:
         messages: Sequence[ChatMessage],
         endpoint: ModelEndpoint,
         tools: Sequence[ToolSpec] = (),
+        tool_choice: ToolChoice | None = None,
     ) -> AsyncIterator[ChatChunk]:
+        if tool_choice is not None:
+            tool_choice.validate_for(tools)
         for piece in self._chunks(self._reply(messages)):
             if self._delay_seconds > 0:
                 await asyncio.sleep(self._delay_seconds)
@@ -62,7 +66,10 @@ class ScriptedChatProvider:
         messages: Sequence[ChatMessage],
         endpoint: ModelEndpoint,
         tools: Sequence[ToolSpec] = (),
+        tool_choice: ToolChoice | None = None,
     ) -> ChatResponse:
+        if tool_choice is not None:
+            tool_choice.validate_for(tools)
         return ChatResponse(content=self._reply(messages), model=endpoint.model)
 
     async def check_connectivity(self, endpoint: ModelEndpoint) -> None:

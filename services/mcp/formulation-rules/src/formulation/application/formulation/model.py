@@ -10,6 +10,7 @@ from uuid import UUID
 from pydantic import ValidationError
 from sextans.contracts import (
     ArtifactCard,
+    ArtifactPayloadRules,
     ArtifactType,
     FindSimilarFormulationsInput,
     FormulationCandidateRecord,
@@ -32,14 +33,33 @@ NUMERIC_TOLERANCE = 1e-6
 class InvalidFormulationQuery(ValueError):
     """Raised when tool input violates the formulation contract."""
 
-    def __init__(self, message: str) -> None:
+    def __init__(self, message: str, details: dict[str, Any] | None = None) -> None:
         super().__init__(message)
         self.message = message
         self.code = MCPErrorCode.INVALID_INPUT
+        self.details = details or {}
 
 
 class InvalidRuleExpression(ValueError):
     """Raised when a stored rule expression cannot be interpreted deterministically."""
+
+
+class ComponentRatioPolicy:
+    """Rejects formulation component ratios outside the shared contract interval."""
+
+    def require(self, components: Any) -> None:
+        violations = ArtifactPayloadRules().component_ratio_violations(
+            components, artifact_type=ArtifactType.FORMULATION_CANDIDATES.value
+        )
+        if violations:
+            raise InvalidFormulationQuery(
+                violations[0].message,
+                details={
+                    "violations": [
+                        violation.model_dump(mode="json") for violation in violations
+                    ]
+                },
+            )
 
 
 @dataclass(frozen=True)
@@ -497,6 +517,7 @@ class ValidateFormulationRequest:
     def from_request(
         cls, components: Any, process_params: Any = None, name: Any = None
     ) -> ValidateFormulationRequest:
+        ComponentRatioPolicy().require(components)
         payload: dict[str, Any] = {"components": components}
         if process_params is not None:
             payload["process_params"] = process_params
@@ -529,6 +550,8 @@ class FormulationSpec:
 
     @classmethod
     def from_request(cls, spec: Any) -> FormulationSpec:
+        if isinstance(spec, Mapping):
+            ComponentRatioPolicy().require(spec.get("components"))
         try:
             parsed = FindSimilarFormulationsInput.model_validate({"spec": spec})
         except ValidationError as exc:

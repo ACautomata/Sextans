@@ -69,12 +69,27 @@ class TestDeployArtifacts:
         manifest.write_checksums(package / "SHA256SUMS")
         return package
 
-    def make_docker_stub(self, bin_dir: Path) -> Path:
+    def make_docker_stub(self, bin_dir: Path, existing_ipam: str | None = None) -> Path:
         bin_dir.mkdir(parents=True, exist_ok=True)
         log = bin_dir / "docker.log"
+        env_log = bin_dir / "docker-env.log"
         docker = bin_dir / "docker"
+        if existing_ipam is None:
+            inspect_lines = (
+                'if [ "$1" = "network" ] && [ "$2" = "inspect" ]; then exit 1; fi\n'
+            )
+        else:
+            inspect_lines = (
+                'if [ "$1" = "network" ] && [ "$2" = "inspect" ]; then\n'
+                f"  printf '%s\\n' '{existing_ipam}'\n"
+                "  exit 0\n"
+                "fi\n"
+            )
         docker.write_text(
-            f"#!/usr/bin/env bash\nprintf '%s|%s\\n' \"$PWD\" \"$*\" >> '{log}'\nexit 0\n",
+            f"#!/usr/bin/env bash\nprintf '%s|%s\\n' \"$PWD\" \"$*\" >> '{log}'\n"
+            f"printf '%s|%s\\n' \"$*\" \"${{COMPOSE_IP_RANGE:-}}\" >> '{env_log}'\n"
+            + inspect_lines
+            + "exit 0\n",
             encoding="utf-8",
         )
         docker.chmod(0o755)
@@ -94,23 +109,66 @@ class TestDeployArtifacts:
         assert "try_files $uri /index.html;" in config
         assert "log_format json_escape escape=json" in config
 
-    def test_nginx_overwrites_client_supplied_forwarded_for(self) -> None:
+    def test_nginx_appends_peer_address_to_forwarded_for(self) -> None:
         config = (ROOT / "deploy/compose/nginx/nginx.conf").read_text(encoding="utf-8")
-        assert "proxy_set_header X-Forwarded-For $remote_addr;" in config
-        assert "proxy_add_x_forwarded_for" not in config
+        assert "proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;" in config
+        assert "proxy_set_header X-Forwarded-For $remote_addr;" not in config
         assert "proxy_set_header X-Real-IP $remote_addr;" in config
 
-    def test_compose_control_plane_trusts_only_the_pinned_proxy_network(self) -> None:
+    def test_compose_control_plane_trusts_only_the_static_nginx_address(self) -> None:
         compose = self.load_compose()
-        assert (
-            compose["networks"]["default"]["ipam"]["config"][0]["subnet"]
-            == "${COMPOSE_SUBNET:-172.28.0.0/24}"
-        )
+        ipam_config = compose["networks"]["edge"]["ipam"]["config"][0]
+        assert ipam_config["subnet"] == "${COMPOSE_SUBNET:-172.28.0.0/24}"
+        assert ipam_config["ip_range"] == "${COMPOSE_IP_RANGE:-172.28.0.128/25}"
+        web_networks = compose["services"]["web"]["networks"]
+        assert web_networks["edge"]["ipv4_address"] == "${WEB_EDGE_IP:-172.28.0.2}"
         env = compose["services"]["control-plane"]["environment"]
         assert (
             env["TRUSTED_PROXY_CIDRS"]
-            == "${TRUSTED_PROXY_CIDRS:-${COMPOSE_SUBNET:-172.28.0.0/24}}"
+            == "${TRUSTED_PROXY_CIDRS:-${WEB_EDGE_IP:-172.28.0.2}/32}"
         )
+        trusted_default = env["TRUSTED_PROXY_CIDRS"]
+        assert "/24" not in trusted_default
+        assert "COMPOSE_SUBNET" not in trusted_default
+        for service in (
+            "agent-runtime",
+            "compound-library",
+            "molecule-properties",
+            "knowledge",
+            "formulation-rules",
+            "experiment-templates",
+            "memory",
+            "collaboration",
+            "control-plane-celery-worker",
+        ):
+            environment = compose["services"][service].get("environment", {})
+            assert "TRUSTED_PROXY_CIDRS" not in environment, service
+
+    def test_env_example_documents_safe_trusted_proxy_defaults(self) -> None:
+        env_example = (ROOT / ".env.example").read_text(encoding="utf-8")
+        for name in ("COMPOSE_SUBNET", "COMPOSE_IP_RANGE", "WEB_EDGE_IP", "TRUSTED_PROXY_CIDRS"):
+            assert name in env_example, name
+        assert "WEB_EDGE_IP=172.28.0.2" in env_example
+        assert "COMPOSE_IP_RANGE=172.28.0.128/25" in env_example
+        assert "TRUSTED_PROXY_CIDRS=172.28.0.2/32" in env_example
+        assert "TRUSTED_PROXY_CIDRS=172.28.0.0/24" not in env_example
+
+    def test_deploy_readme_documents_proxy_support_matrix(self) -> None:
+        readme = (ROOT / "deploy/README.md").read_text(encoding="utf-8")
+        for phrase in (
+            "支持的代理拓扑",
+            "不在支持矩阵内",
+            "仅内置 nginx",
+            "一层外部可信负载均衡",
+            "$proxy_add_x_forwarded_for",
+            "逐跳",
+            "WEB_EDGE_IP",
+            "::ffff:",
+            "TRUSTED_PROXY_CIDRS",
+        ):
+            assert phrase in readme, f"deploy/README.md missing: {phrase}"
+        assert "默认跟随该子网" not in readme
+        assert "TRUSTED_PROXY_CIDRS` 默认跟随" not in readme
 
     def test_compose_session_run_lease_exceeds_default_run_timeout(self) -> None:
         compose = self.load_compose()
@@ -170,11 +228,12 @@ class TestDeployArtifacts:
         assert control_plane_deps["postgres"]["condition"] == "service_healthy"
         assert control_plane_deps["redis"]["condition"] == "service_healthy"
         assert control_plane_deps["minio-init"]["condition"] == "service_completed_successfully"
-        assert control_plane_deps["agent-runtime"]["condition"] == "service_healthy"
+        assert "agent-runtime" not in control_plane_deps
         runtime_deps = services["agent-runtime"]["depends_on"]
         for dependency in (
             "postgres",
             "redis",
+            "control-plane",
             "compound-library",
             "molecule-properties",
             "knowledge",
@@ -298,6 +357,119 @@ class TestDeployArtifacts:
         assert output.index("stanza-create") < output.index("manage.py migrate")
         assert output.index("healthcheck.py") < output.index("--profile operations")
 
+    def test_install_dry_run_reserves_web_address_and_recreates_web(self, tmp_path) -> None:
+        package = tmp_path / "sextans-offline-0.1.0"
+        package.mkdir()
+        result = self.run_script(
+            ROOT / "deploy/offline/install.sh", "--dry-run", "--package", str(package)
+        )
+        assert result.returncode == 0, result.stderr
+        output = result.stdout
+        load_index = output.index("docker load -i")
+        network_create_index = output.index(
+            "docker network create --driver bridge --subnet 172.28.0.0/24 "
+            "--ip-range 172.28.0.128/25 "
+            "--label com.docker.compose.project=sextans "
+            "--label com.docker.compose.network=edge "
+            "sextans_edge"
+        )
+        infra_up_index = output.index(
+            "up -d --no-build --pull never --no-deps "
+            "postgres redis minio-permissions minio"
+        )
+        infra_up_line = next(
+            line
+            for line in output.splitlines()
+            if (
+                "up -d --no-build --pull never --no-deps "
+                "postgres redis minio-permissions minio"
+            )
+            in line
+        )
+        assert "minio-init" not in infra_up_line
+        assert " web" not in infra_up_line
+        infra_health_index = output.index("--services postgres,redis,minio")
+        minio_init_index = output.index(
+            "up -d --no-build --pull never --no-deps minio-init"
+        )
+        provision_index = output.index("03-existing-database-provisioning.sql")
+        migrate_index = output.index("manage.py migrate")
+        start_all_index = output.index("up -d --no-build --pull never\n")
+        web_recreate_index = output.index("--no-deps --force-recreate web")
+        final_health_index = output.rindex("healthcheck.py --timeout")
+        operations_index = output.index("--profile operations")
+        assert (
+            load_index
+            < network_create_index
+            < infra_up_index
+            < infra_health_index
+            < minio_init_index
+            < provision_index
+            < migrate_index
+            < start_all_index
+            < web_recreate_index
+            < final_health_index
+            < operations_index
+        )
+
+    def test_install_reuses_matching_existing_edge_network(self, tmp_path: Path) -> None:
+        package = self.build_offline_package(tmp_path / "stage")
+        install_dir = tmp_path / "opt" / "sextans" / "0.1.0"
+        stub_bin = tmp_path / "bin"
+        docker_log = self.make_docker_stub(
+            stub_bin,
+            existing_ipam='[{"Subnet":"172.28.0.0/24","IPRange":"172.28.0.128/25"}]',
+        )
+        env = {**os.environ, "PATH": f"{stub_bin}:{os.environ['PATH']}"}
+        result = self.run_script(
+            ROOT / "deploy/offline/install.sh",
+            "--package",
+            str(package),
+            "--install-dir",
+            str(install_dir),
+            "--skip-health",
+            env=env,
+        )
+        assert result.returncode == 0, result.stderr
+        assert "reusing existing compose network sextans_edge" in result.stdout
+        docker_calls = docker_log.read_text(encoding="utf-8")
+        assert "network inspect sextans_edge --format {{json .IPAM.Config}}" in docker_calls
+        assert "network create " not in docker_calls
+        env_log = (stub_bin / "docker-env.log").read_text(encoding="utf-8")
+        assert "compose -p sextans up -d --no-build" in env_log
+        for line in env_log.splitlines():
+            if line.startswith("compose "):
+                assert line.endswith("|172.28.0.128/25"), line
+
+    def test_install_rejects_existing_edge_network_without_matching_ip_range(
+        self, tmp_path: Path
+    ) -> None:
+        package = self.build_offline_package(tmp_path / "stage")
+        install_dir = tmp_path / "opt" / "sextans" / "0.1.0"
+        stub_bin = tmp_path / "bin"
+        docker_log = self.make_docker_stub(
+            stub_bin,
+            existing_ipam='[{"Subnet":"172.28.0.0/24"}]',
+        )
+        env = {**os.environ, "PATH": f"{stub_bin}:{os.environ['PATH']}"}
+        result = self.run_script(
+            ROOT / "deploy/offline/install.sh",
+            "--package",
+            str(package),
+            "--install-dir",
+            str(install_dir),
+            "--skip-health",
+            env=env,
+        )
+        assert result.returncode != 0
+        assert "existing compose network sextans_edge does not match" in result.stderr
+        assert "docker network rm sextans_edge" in result.stderr
+        assert "COMPOSE_IP_RANGE=172.28.0.128/25" in result.stderr
+        docker_calls = docker_log.read_text(encoding="utf-8")
+        assert "network inspect sextans_edge" in docker_calls
+        assert "network create " not in docker_calls
+        assert "compose -p sextans up -d" not in docker_calls
+
     def test_install_dry_run_targets_persistent_install_dir(self, tmp_path) -> None:
         package = tmp_path / "sextans-offline-0.1.0"
         package.mkdir()
@@ -360,6 +532,31 @@ class TestDeployArtifacts:
         assert "DJANGO_SECRET_KEY=change-me" in env_text
         docker_calls = docker_log.read_text(encoding="utf-8")
         assert f"{install_dir}|compose -p sextans up -d --no-build" in docker_calls
+        network_create = (
+            "network create --driver bridge --subnet 172.28.0.0/24 "
+            "--ip-range 172.28.0.128/25 "
+            "--label com.docker.compose.project=sextans "
+            "--label com.docker.compose.network=edge "
+            "sextans_edge"
+        )
+        assert network_create in docker_calls
+        assert docker_calls.index("load -i") < docker_calls.index(network_create)
+        assert docker_calls.index(network_create) < docker_calls.index(
+            "up -d --no-build --pull never --no-deps postgres redis minio-permissions minio"
+        )
+        assert "postgres redis minio-permissions minio web" not in docker_calls
+        assert docker_calls.index(
+            "up -d --no-build --pull never --no-deps postgres redis minio-permissions minio"
+        ) < docker_calls.index("--no-deps minio-init")
+        assert docker_calls.index("--no-deps minio-init") < docker_calls.index(
+            "/docker-entrypoint-initdb.d/01-schemas.sql"
+        )
+        assert docker_calls.index("up -d --no-build --pull never\n") < docker_calls.index(
+            "--no-deps --force-recreate web"
+        )
+        assert docker_calls.index("--no-deps --force-recreate web") < docker_calls.index(
+            "--profile operations"
+        )
         for mount in (
             "/docker-entrypoint-initdb.d/01-schemas.sql",
             "/etc/pgbackrest/pgbackrest.conf",
@@ -649,6 +846,16 @@ class TestDeployArtifacts:
         )
         assert "postgres=5432" not in ports_line
         assert "control-plane=8000" not in ports_line
+
+    def test_final_acceptance_script_trusts_only_static_nginx_address(self) -> None:
+        script = (
+            ROOT / "deploy/acceptance/run_final_tree_acceptance.sh"
+        ).read_text(encoding="utf-8")
+        assert 'WEB_EDGE_IP="10.${SUBNET_SECOND}.${SUBNET_THIRD}.2"' in script
+        assert "export WEB_EDGE_IP\n" in script
+        assert 'export TRUSTED_PROXY_CIDRS="${WEB_EDGE_IP}/32"' in script
+        assert "WEB_EDGE_IP=${WEB_EDGE_IP}" in script
+        assert "TRUSTED_PROXY_CIDRS=${COMPOSE_SUBNET}" not in script
 
     def test_final_acceptance_script_refuses_shared_projects(self) -> None:
         for project in ("sextans", "sextans124fresh11"):

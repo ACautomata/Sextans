@@ -22,8 +22,11 @@ Steps:
   1. verify SHA256SUMS and manifest.json checksums
   2. install the package into --install-dir (or SEXTANS_INSTALL_DIR)
   3. docker load -i images.tar
-  4. compose up -d --no-build --pull never
-  5. wait for all services to become healthy (deploy/offline/healthcheck.py)
+  4. create the Compose edge network with the declared COMPOSE_IP_RANGE that
+     excludes the static WEB_EDGE_IP (validating any reused network), start
+     infrastructure, wait for health, start minio-init, then run migrations
+  5. compose up -d --no-build --pull never, then recreate web
+  6. wait for all services to become healthy (deploy/offline/healthcheck.py)
 EOF
 }
 
@@ -89,6 +92,14 @@ if [ -n "${OVERRIDE_ENV}" ] && [ ! -f "${OVERRIDE_ENV}" ]; then
   echo "environment override file not found: ${OVERRIDE_ENV}" >&2
   exit 1
 fi
+# Read-only preflight before anything is installed or started: validates
+# COMPOSE_SUBNET / COMPOSE_IP_RANGE / WEB_EDGE_IP and reports Docker network, address-pool
+# and host route conflicts with instructions for fixing .env.
+PREFLIGHT_ARGS=(--package "${PKG}" --install-dir "${INSTALL_DIR}")
+if [ -n "${OVERRIDE_ENV}" ]; then
+  PREFLIGHT_ARGS+=(--env-file "${OVERRIDE_ENV}")
+fi
+python3 "${SCRIPT_DIR}/subnet_preflight.py" "${PREFLIGHT_ARGS[@]}"
 printf 'Install directory: %s\n' "${INSTALL_DIR}"
 
 cleanup() {
@@ -138,13 +149,91 @@ fi
 run docker load -i "${DEPLOY_DIR}/images.tar"
 export SEXTANS_VERSION="${VERSION}"
 MCP_MIGRATION_SERVICES=(compound-library molecule-properties knowledge formulation-rules experiment-templates memory)
+# Docker assigns dynamic container addresses from the lowest free address in the
+# edge subnet. Pre-create the Compose-owned edge network with an ip-range that
+# excludes the static WEB_EDGE_IP so every infrastructure and application
+# container gets an address outside it; web keeps the static address when the
+# full stack starts below. Existing networks (reinstall) are reused unchanged.
+RESERVATION_DEPLOY_DIR="${DEPLOY_DIR}/deploy"
+if [ ! -f "${RESERVATION_DEPLOY_DIR}/upgrade/network_topology.py" ]; then
+  RESERVATION_DEPLOY_DIR="${SCRIPT_DIR}/.."
+fi
+RESERVATION_COMPOSE="${DEPLOY_DIR}/docker-compose.yml"
+if [ "$DRY_RUN" -eq 1 ] && [ ! -f "${RESERVATION_COMPOSE}" ]; then
+  if [ -f "${PKG}/docker-compose.yml" ]; then
+    RESERVATION_COMPOSE="${PKG}/docker-compose.yml"
+  else
+    RESERVATION_COMPOSE="${SCRIPT_DIR}/../../docker-compose.yml"
+  fi
+fi
+reserve_edge_network() {
+  local status=0 reservation="" network="" subnet="" ip_range="" address=""
+  local reservation_env_file=""
+  if [ "$DRY_RUN" -eq 1 ]; then
+    reservation_env_file="${OVERRIDE_ENV}"
+  elif [ -f "${DEPLOY_DIR}/.env" ]; then
+    reservation_env_file="${DEPLOY_DIR}/.env"
+  fi
+  local -a reservation_args=(--compose "${RESERVATION_COMPOSE}")
+  if [ -n "${reservation_env_file}" ]; then
+    reservation_args+=(--env-file "${reservation_env_file}")
+  fi
+  reservation="$(PYTHONPATH="${RESERVATION_DEPLOY_DIR}${PYTHONPATH:+:${PYTHONPATH}}" \
+    python3 -m upgrade.network_topology web-address "${reservation_args[@]}")" || status=$?
+  case "${status}" in
+    0) ;;
+    4) return 0 ;;
+    *)
+      echo "install aborted: cannot resolve the static web address reservation; no container was started" >&2
+      exit 1
+      ;;
+  esac
+  read -r network subnet ip_range address <<< "${reservation}"
+  if [ -z "${network}" ] || [ -z "${subnet}" ] || [ -z "${ip_range}" ] || [ -z "${address}" ]; then
+    echo "install aborted: malformed web address reservation: ${reservation}" >&2
+    exit 1
+  fi
+  # Keep Compose interpolation identical to the network/subnet/ip_range used
+  # below, including when an older .env predates COMPOSE_IP_RANGE.
+  export COMPOSE_SUBNET="${subnet}"
+  export COMPOSE_IP_RANGE="${ip_range}"
+  export WEB_EDGE_IP="${address}"
+  local network_name="${COMPOSE_PROJECT_NAME}_${network}"
+  if [ "$DRY_RUN" -eq 0 ] && docker network inspect "${network_name}" >/dev/null 2>&1; then
+    local existing_ipam=""
+    existing_ipam="$(docker network inspect "${network_name}" --format '{{json .IPAM.Config}}')"
+    if ! PYTHONPATH="${RESERVATION_DEPLOY_DIR}${PYTHONPATH:+:${PYTHONPATH}}" \
+      python3 -m upgrade.network_topology check-network-ipam \
+        --network "${network_name}" \
+        --ipam "${existing_ipam}" \
+        --subnet "${subnet}" \
+        --ip-range "${ip_range}"; then
+      echo "install aborted: existing compose network ${network_name} does not match COMPOSE_SUBNET=${subnet} and COMPOSE_IP_RANGE=${ip_range}; remove it with 'docker network rm ${network_name}' (after stopping containers using it) or align ${DEPLOY_DIR}/.env, then rerun install" >&2
+      exit 1
+    fi
+    echo "reusing existing compose network ${network_name} (${subnet}, dynamic range ${ip_range})"
+    return 0
+  fi
+  run docker network create --driver bridge --subnet "${subnet}" --ip-range "${ip_range}" \
+    --label "com.docker.compose.project=${COMPOSE_PROJECT_NAME}" \
+    --label "com.docker.compose.network=${network}" \
+    "${network_name}"
+}
+reserve_edge_network
 # Raw archive tables must exist before memory indexes. Owner grants are applied
 # only after every schema exists, on both empty and already-provisioned hosts.
+# minio-init needs a healthy minio, so it starts after the infrastructure health
+# check below.
 run env COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME}" SEXTANS_VERSION="${SEXTANS_VERSION}" bash -c \
-  "cd '${DEPLOY_DIR}' && docker compose -p \"${COMPOSE_PROJECT_NAME}\" up -d --no-build --pull never postgres redis minio minio-init"
+  "cd '${DEPLOY_DIR}' && docker compose -p \"${COMPOSE_PROJECT_NAME}\" up -d --no-build --pull never --no-deps postgres redis minio-permissions minio"
+if [ "$SKIP_HEALTH" -eq 0 ]; then
+  run env COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME}" SEXTANS_VERSION="${SEXTANS_VERSION}" bash -c "cd '${DEPLOY_DIR}' && python3 deploy/offline/healthcheck.py --timeout '${HEALTH_TIMEOUT}' --services postgres,redis,minio"
+fi
+run env COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME}" SEXTANS_VERSION="${SEXTANS_VERSION}" bash -c \
+  "cd '${DEPLOY_DIR}' && docker compose -p \"${COMPOSE_PROJECT_NAME}\" up -d --no-build --pull never --no-deps minio-init"
 # A running PostgreSQL is not proof that its role/schema initialization ran.
 # Empty bind mounts must stop installation before migrations conceal that failure.
-for mounted_file in   /docker-entrypoint-initdb.d/01-schemas.sql   /docker-entrypoint-initdb.d/02-runtime-least-privilege.sql   /etc/pgbackrest/pgbackrest.conf; do
+for mounted_file in   /docker-entrypoint-initdb.d/01-schemas.sql   /docker-entrypoint-initdb.d/03-existing-database-provisioning.sql   /etc/pgbackrest/pgbackrest.conf; do
   run env COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME}" SEXTANS_VERSION="${SEXTANS_VERSION}" bash -c \
     "cd '${DEPLOY_DIR}' && docker compose -p \"${COMPOSE_PROJECT_NAME}\" exec -T postgres test -f '${mounted_file}'"
 done
@@ -162,6 +251,9 @@ for service in "${MCP_MIGRATION_SERVICES[@]}"; do
 done
 run env COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME}" SEXTANS_VERSION="${SEXTANS_VERSION}" bash -c "cd '${DEPLOY_DIR}' && docker compose -p \"${COMPOSE_PROJECT_NAME}\" exec -T postgres sh -c 'psql -U \"\$POSTGRES_USER\" -d \"\$POSTGRES_DB\" -v ON_ERROR_STOP=1' < '${DEPLOY_DIR}/deploy/compose/initdb/02-runtime-least-privilege.sql'"
 run env COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME}" SEXTANS_VERSION="${SEXTANS_VERSION}" bash -c "cd '${DEPLOY_DIR}' && docker compose -p \"${COMPOSE_PROJECT_NAME}\" up -d --no-build --pull never"
+# nginx resolves its control-plane upstream at startup; recreate web after the
+# full stack is up so it always resolves the current control-plane container.
+run env COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME}" SEXTANS_VERSION="${SEXTANS_VERSION}" bash -c "cd '${DEPLOY_DIR}' && docker compose -p \"${COMPOSE_PROJECT_NAME}\" up -d --no-build --pull never --no-deps --force-recreate web"
 if [ "$SKIP_HEALTH" -eq 0 ]; then
   run env COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME}" SEXTANS_VERSION="${SEXTANS_VERSION}" bash -c "cd '${DEPLOY_DIR}' && python3 deploy/offline/healthcheck.py --timeout '${HEALTH_TIMEOUT}'"
 fi
