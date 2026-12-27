@@ -78,10 +78,11 @@ docker compose --profile vllm up --build
 
 ## 物性数据库（MCP 服务）
 
-`services/mcp/molecule-properties` 以 MCP Streamable HTTP（内部端口 8003，`/mcp`）暴露 `compute_properties(smiles[], properties[])` 与 `rank_candidates(candidates[], criteria)`，使用内部 JWT（scope `mcp:properties`）鉴权。服务无状态、不建表，可水平扩展。
+`services/mcp/molecule-properties` 以 MCP Streamable HTTP（内部端口 8003，`/mcp`）暴露 `compute_properties(smiles[], properties[], include_conformer?)` 与 `rank_candidates(candidates[], criteria)`，使用内部 JWT（scope `mcp:properties`）鉴权。服务无状态、不建表，可水平扩展。
 
-- 确定性计算：内置轻量 SMILES 解析与原子/基团加和模型，计算分子式、分子量、HOMO/LUMO 能级、logP、TPSA、氢键供体/受体数、可旋转键数与重原子数；结果可复现，不依赖外部模型或 RDKit。模型为工程近似（用于候选比较与排序），不替代量子化学计算。
-- `compute_properties`：批量计算，无效 SMILES 在结果中逐条标记 `valid: false` 与原因；不支持的物性名或空输入返回 `INVALID_INPUT` 错误信封。
+- 确定性计算：内置轻量 SMILES 解析与原子/基团加和模型，计算分子式、分子量、HOMO/LUMO 能级、logP、TPSA、氢键供体/受体数、可旋转键数与重原子数；结果可复现，不依赖外部模型。模型为工程近似（用于候选比较与排序），不替代量子化学计算。
+- 确定性 3D 构象：通过 RDKit ETKDGv3（固定随机种子、单线程嵌入、MMFF94/UFF 优化、坐标保留 4 位小数）生成含显式氢原子的原子坐标与键连接；`include_conformer` 默认为 `false`，设为 `true` 时随结果逐条返回 `conformer`（`method`、`seed`、`units: angstrom`、`atoms`、`bonds`）；无法生成构象时返回结构化 `conformer_error` 而不影响物性结果。RDKit 仅由 `adapter/chemistry` 适配层引入，领域层通过 `ConformerGenerator` 端口使用。
+- `compute_properties`：批量计算，无效 SMILES 在结果中逐条标记 `valid: false`、`error` 与 `error_code: invalid_smiles`；不支持的物性名或空输入返回 `INVALID_INPUT` 错误信封。
 - `rank_candidates`：按 `criteria.weights` 加权排序（正权重偏好高值、负权重偏好低值，按候选间 min-max 归一化），支持 `criteria.ranges` 硬过滤与 `top_k`；候选缺少性质时可用其 SMILES 现算。返回排序结果、排序理由与 `artifact_card`（`molecule_candidates` 产物卡片）；无满足条件候选时 `ok: true` 且 `artifact_card` 为空。
 - 契约与 JSON Schema 快照在 `packages/contracts`（`uv run python -m sextans.contracts.schema_snapshots` 更新快照）。
 

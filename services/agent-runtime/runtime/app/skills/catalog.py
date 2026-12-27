@@ -323,7 +323,10 @@ class ToolCatalog:
                 ),
                 ToolDefinition(
                     name="compute_properties",
-                    description="计算给定 SMILES 列表的分子物性（如分子量、HOMO/LUMO 等）",
+                    description=(
+                        "计算给定 SMILES 列表的分子物性（如分子量、HOMO/LUMO 等），"
+                        "需要 3D 分子视图时设置 include_conformer 获取确定性构象坐标"
+                    ),
                     mcp_server="properties",
                     args_schema={
                         "type": "object",
@@ -338,6 +341,13 @@ class ToolCatalog:
                                 "type": "array",
                                 "items": {"type": "string"},
                                 "minItems": 1,
+                            },
+                            "include_conformer": {
+                                "type": "boolean",
+                                "default": False,
+                                "description": (
+                                    "是否同时返回确定性 3D 构象坐标（3D 展示时设为 true）"
+                                ),
                             },
                         },
                         "required": ["smiles", "properties"],

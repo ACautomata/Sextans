@@ -65,6 +65,14 @@ class TestPropertiesRuntime:
         registry = application.build_mcp_registry(ToolCatalog.default())
         assert registry.server_names == ("compound",)
 
+    def test_properties_tool_catalog_exposes_opt_in_conformer_coordinates(self) -> None:
+        schema = ToolCatalog.default().schema_for("compute_properties")
+        assert schema is not None
+        conformer = schema["properties"]["include_conformer"]
+        assert conformer["type"] == "boolean"
+        assert conformer["default"] is False
+        assert "include_conformer" not in schema.get("required", [])
+
     def test_settings_read_properties_and_skills_configuration(self) -> None:
         settings = Settings.from_env(
             {

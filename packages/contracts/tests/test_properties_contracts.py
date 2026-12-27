@@ -11,6 +11,10 @@ from sextans.contracts import (
     ArtifactType,
     ComputePropertiesInput,
     ComputePropertiesOutput,
+    ConformerAtom,
+    ConformerBond,
+    ConformerError,
+    MoleculeConformer,
     MoleculeProperties,
     RankCandidate,
     RankCandidatesInput,
@@ -25,6 +29,14 @@ SCHEMA_DIR = Path(__file__).resolve().parents[1] / "schemas"
 
 
 class TestPropertiesContracts:
+    def test_compute_properties_input_accepts_opt_in_conformer_flag(self) -> None:
+        default = ComputePropertiesInput(smiles=["CCO"], properties=["logp"])
+        assert default.include_conformer is False
+        requested = ComputePropertiesInput(
+            smiles=["CCO"], properties=["logp"], include_conformer=True
+        )
+        assert requested.include_conformer is True
+
     def test_compute_properties_input_validates_bounds(self) -> None:
         parsed = ComputePropertiesInput(
             smiles=["CCO", "c1ccccc1"],
@@ -59,6 +71,58 @@ class TestPropertiesContracts:
         assert dumped["schema_version"] == SCHEMA_VERSION
         assert dumped["results"][0]["properties"]["logp"] == -0.28
         assert dumped["results"][1]["valid"] is False
+
+    def test_compute_properties_output_carries_deterministic_conformer_contract(self) -> None:
+        conformer = MoleculeConformer(
+            method="rdkit-etkdg-v3",
+            seed=12345,
+            atoms=[
+                ConformerAtom(element="C", x=0.0, y=0.0, z=0.0),
+                ConformerAtom(element="O", x=1.4305, y=0.0, z=0.0),
+            ],
+            bonds=[ConformerBond(a=0, b=1, order=1.0, aromatic=False)],
+        )
+        molecule = MoleculeProperties(
+            smiles="CO",
+            valid=True,
+            molecular_formula="CH4O",
+            molecular_weight=32.04,
+            properties={"logp": -0.64},
+            conformer=conformer,
+        )
+        failed = MoleculeProperties(
+            smiles="[Li+]",
+            valid=True,
+            molecular_formula="Li",
+            molecular_weight=6.94,
+            properties={"logp": 0.0},
+            conformer_error=ConformerError(code="embedding_failed", message="无法生成分子构象"),
+        )
+        invalid = MoleculeProperties(
+            smiles="not-a-smiles",
+            valid=False,
+            error="无法解析分子结构",
+            error_code="invalid_smiles",
+        )
+        output = ComputePropertiesOutput(
+            results=[molecule, failed, invalid],
+            valid_count=2,
+            invalid_count=1,
+            summary="共计算 3 个分子，成功 2 个，无效 1 个",
+        )
+        dumped = json.loads(output.model_dump_json())
+        assert dumped["results"][0]["conformer"]["units"] == "angstrom"
+        assert dumped["results"][0]["conformer"]["atoms"][1]["x"] == 1.4305
+        assert dumped["results"][0]["conformer"]["bonds"] == [
+            {"a": 0, "b": 1, "order": 1.0, "aromatic": False}
+        ]
+        assert dumped["results"][1]["conformer"] is None
+        assert dumped["results"][1]["conformer_error"]["code"] == "embedding_failed"
+        assert dumped["results"][2]["error_code"] == "invalid_smiles"
+        with pytest.raises(ValidationError):
+            ConformerError(code="unknown_code", message="x")
+        with pytest.raises(ValidationError):
+            ConformerBond(a=0, b=1, order=0.0)
 
     def test_rank_candidates_input_and_output_contracts(self) -> None:
         request = RankCandidatesInput(

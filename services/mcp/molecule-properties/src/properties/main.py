@@ -22,7 +22,7 @@ LoggingSetup.configure_from_env("molecule-properties")
 class PropertiesApplication:
     """Owns the stateless molecule-properties MCP server and its health routes."""
 
-    def __init__(self, settings: Settings, repository=None) -> None:
+    def __init__(self, settings: Settings, repository=None, conformer_generator=None) -> None:
         self._settings = settings
         self._metrics = ServiceMetrics(
             service=os.environ.get("SERVICE_NAME", "molecule-properties"),
@@ -32,7 +32,7 @@ class PropertiesApplication:
         self._repository = repository or (
             None if self._owns_repository else InMemoryPublicationRepository()
         )
-        self._server = PropertiesMcpServer(settings, self._repository)
+        self._server = PropertiesMcpServer(settings, self._repository, conformer_generator)
         self._mcp = self._server.build()
         self._mcp_app = self._mcp.http_app(path="/mcp")
         self.app = Starlette(
