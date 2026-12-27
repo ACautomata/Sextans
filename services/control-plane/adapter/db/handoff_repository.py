@@ -31,6 +31,7 @@ class DjangoHandoffRepository:
             artifact_refs=[str(ref) for ref in (row.artifact_refs or [])],
             suggested_skills=list(row.suggested_skills or []),
             redaction_notes=list(row.redaction_notes or []),
+            context_report=dict(row.context_report or {}),
             status=row.status,
             created_by=row.created_by,
             created_at=row.created_at,
@@ -53,6 +54,7 @@ class DjangoHandoffRepository:
             artifact_refs=[UUID(ref) for ref in document.artifact_refs],
             suggested_skills=document.suggested_skills,
             redaction_notes=document.redaction_notes,
+            context_report=document.context_report,
             status=document.status,
             created_by=document.created_by,
             created_at=document.created_at,
@@ -191,6 +193,7 @@ class DjangoHandoffRepository:
             row.artifact_refs = [UUID(ref) for ref in handoff.artifact_refs]
             row.suggested_skills = handoff.suggested_skills
             row.redaction_notes = handoff.redaction_notes
+            row.context_report = handoff.context_report
             row.status = handoff.status
             row.to_session_id = handoff.to_session_id
             row.idempotency_key = handoff.idempotency_key
@@ -207,6 +210,7 @@ class DjangoHandoffRepository:
                     "artifact_refs",
                     "suggested_skills",
                     "redaction_notes",
+                    "context_report",
                     "status",
                     "to_session_id",
                     "idempotency_key",
