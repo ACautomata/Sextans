@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from enum import StrEnum
 from typing import Any
 from uuid import UUID
@@ -7,6 +8,15 @@ from uuid import UUID
 from pydantic import BaseModel, Field
 from sextans.contracts.validation import ArtifactValidationState, ValidationReport
 from sextans.contracts.version import SCHEMA_VERSION
+
+RATIO_MIN = 0
+RATIO_MAX = 1
+AMOUNT_MIN = 0
+STEP_ORDER_MIN = 1
+DURATION_MIN_FLOOR = 0
+CANDIDATE_RANK_MIN = 1
+TOP_K_MIN = 1
+TOP_K_MAX = 100
 
 
 class ArtifactType(StrEnum):
@@ -50,4 +60,452 @@ class ArtifactCard(BaseModel):
     validation_state: ArtifactValidationState = ArtifactValidationState.UNVERIFIED
 
 
-__all__ = ["ArtifactCard", "ArtifactCreatedData", "ArtifactType", "ArtifactValidationState"]
+class ArtifactPayloadViolation(BaseModel):
+    """One structured reason an artifact payload violates shared contract rules."""
+
+    artifact_type: str
+    path: str
+    rule: str
+    message: str
+
+
+class ArtifactPayloadError(ValueError):
+    """Raised when an artifact payload violates the shared contract numeric rules."""
+
+    def __init__(self, violations: list[ArtifactPayloadViolation]) -> None:
+        self.violations = tuple(violations)
+        self.artifact_type = self.violations[0].artifact_type if self.violations else ""
+        message = self.violations[0].message if self.violations else "invalid artifact payload"
+        super().__init__(message)
+
+    def details(self) -> dict[str, Any]:
+        return {
+            "artifact_type": self.artifact_type,
+            "violations": [
+                violation.model_dump(mode="json") for violation in self.violations
+            ],
+        }
+
+
+class ArtifactPayloadRules:
+    """Single authoritative rule set for editable artifact payloads.
+
+    Control-plane confirmation/export and MCP artifact producers both call this
+    class so a payload a domain service can generate is also confirmable.
+    """
+
+    def validate(self, artifact_type: str, payload: dict[str, Any]) -> None:
+        violations = self.violations(artifact_type, payload)
+        if violations:
+            raise ArtifactPayloadError(violations)
+
+    def violations(
+        self, artifact_type: str, payload: Any
+    ) -> list[ArtifactPayloadViolation]:
+        if not isinstance(payload, dict):
+            return [
+                self._violation(artifact_type, "", "type", "artifact payload must be an object")
+            ]
+        if artifact_type == ArtifactType.EXPERIMENT_PLAN.value:
+            return self._experiment_plan_violations(artifact_type, payload)
+        if artifact_type == ArtifactType.FORMULATION_CANDIDATES.value:
+            return self._formulation_candidates_violations(artifact_type, payload)
+        if artifact_type == ArtifactType.MOLECULE_CANDIDATES.value:
+            return self._molecule_candidates_violations(artifact_type, payload)
+        return []
+
+    def _experiment_plan_violations(
+        self, artifact_type: str, payload: dict[str, Any]
+    ) -> list[ArtifactPayloadViolation]:
+        violations: list[ArtifactPayloadViolation] = []
+        for index, step in self._records(
+            artifact_type, payload.get("steps"), "steps", "steps", violations
+        ):
+            self._check_step(artifact_type, step, index, violations)
+        for index, material in self._records(
+            artifact_type,
+            payload.get("bill_of_materials"),
+            "bill_of_materials",
+            "bill_of_materials",
+            violations,
+        ):
+            self._check_material(artifact_type, material, index, violations)
+        return violations
+
+    def _check_step(
+        self,
+        artifact_type: str,
+        step: dict[str, Any],
+        index: int,
+        violations: list[ArtifactPayloadViolation],
+    ) -> None:
+        path = f"steps[{index}]"
+        order = step.get("order")
+        if order is not None:
+            self._number(
+                artifact_type,
+                violations,
+                order,
+                "order",
+                f"{path}.order",
+                minimum=STEP_ORDER_MIN,
+                whole=True,
+            )
+        title = step.get("title")
+        if not isinstance(title, str) or not title.strip():
+            violations.append(
+                self._violation(
+                    artifact_type, f"{path}.title", "required", "steps.title is required"
+                )
+            )
+        if not isinstance(step.get("description"), str):
+            violations.append(
+                self._violation(
+                    artifact_type,
+                    f"{path}.description",
+                    "type",
+                    "steps.description must be a string",
+                )
+            )
+        duration = step.get("duration_min")
+        if duration is not None:
+            self._number(
+                artifact_type,
+                violations,
+                duration,
+                "duration_min",
+                f"{path}.duration_min",
+                minimum=DURATION_MIN_FLOOR,
+                whole=True,
+            )
+
+    def _check_material(
+        self,
+        artifact_type: str,
+        material: dict[str, Any],
+        index: int,
+        violations: list[ArtifactPayloadViolation],
+    ) -> None:
+        path = f"bill_of_materials[{index}]"
+        ratio = material.get("ratio")
+        if ratio is not None:
+            self._number(
+                artifact_type,
+                violations,
+                ratio,
+                "ratio",
+                f"{path}.ratio",
+                minimum=RATIO_MIN,
+                maximum=RATIO_MAX,
+            )
+        amount = material.get("amount")
+        if amount is not None:
+            self._number(
+                artifact_type,
+                violations,
+                amount,
+                "amount",
+                f"{path}.amount",
+                minimum=AMOUNT_MIN,
+            )
+
+    def _formulation_candidates_violations(
+        self, artifact_type: str, payload: dict[str, Any]
+    ) -> list[ArtifactPayloadViolation]:
+        violations: list[ArtifactPayloadViolation] = []
+        for index, candidate in self._records(
+            artifact_type, payload.get("candidates"), "candidates", "candidates", violations
+        ):
+            candidate_path = f"candidates[{index}]"
+            for component_index, component in self._records(
+                artifact_type,
+                candidate.get("components"),
+                "components",
+                f"{candidate_path}.components",
+                violations,
+            ):
+                ratio = component.get("ratio")
+                if ratio is not None:
+                    self._number(
+                        artifact_type,
+                        violations,
+                        ratio,
+                        "ratio",
+                        f"{candidate_path}.components[{component_index}].ratio",
+                        minimum=RATIO_MIN,
+                        maximum=RATIO_MAX,
+                    )
+        return violations
+
+    def _molecule_candidates_violations(
+        self, artifact_type: str, payload: dict[str, Any]
+    ) -> list[ArtifactPayloadViolation]:
+        violations: list[ArtifactPayloadViolation] = []
+        for index, candidate in self._records(
+            artifact_type, payload.get("candidates"), "candidates", "candidates", violations
+        ):
+            self._check_molecule_candidate(artifact_type, candidate, index, violations)
+        self._check_rank_criteria(artifact_type, payload.get("criteria"), violations)
+        return violations
+
+    def _check_molecule_candidate(
+        self,
+        artifact_type: str,
+        candidate: dict[str, Any],
+        index: int,
+        violations: list[ArtifactPayloadViolation],
+    ) -> None:
+        path = f"candidates[{index}]"
+        rank = candidate.get("rank")
+        if rank is not None:
+            self._number(
+                artifact_type,
+                violations,
+                rank,
+                "rank",
+                f"{path}.rank",
+                minimum=CANDIDATE_RANK_MIN,
+                whole=True,
+            )
+        score = candidate.get("score")
+        if score is not None:
+            self._number(artifact_type, violations, score, "score", f"{path}.score")
+        properties = candidate.get("properties")
+        if properties is not None:
+            if not isinstance(properties, dict):
+                violations.append(
+                    self._violation(
+                        artifact_type, f"{path}.properties", "type", "properties must be an object"
+                    )
+                )
+            else:
+                for name, value in properties.items():
+                    self._number(
+                        artifact_type,
+                        violations,
+                        value,
+                        f"properties.{name}",
+                        f"{path}.properties.{name}",
+                    )
+
+    def _check_rank_criteria(
+        self,
+        artifact_type: str,
+        criteria: Any,
+        violations: list[ArtifactPayloadViolation],
+    ) -> None:
+        if criteria is None:
+            return
+        if not isinstance(criteria, dict):
+            violations.append(
+                self._violation(artifact_type, "criteria", "type", "criteria must be an object")
+            )
+            return
+        weights = criteria.get("weights")
+        if weights is not None:
+            if not isinstance(weights, dict):
+                violations.append(
+                    self._violation(
+                        artifact_type, "criteria.weights", "type", "weights must be an object"
+                    )
+                )
+            else:
+                for name, weight in weights.items():
+                    self._number(
+                        artifact_type,
+                        violations,
+                        weight,
+                        f"weights.{name}",
+                        f"criteria.weights.{name}",
+                    )
+        top_k = criteria.get("top_k")
+        if top_k is not None:
+            self._number(
+                artifact_type,
+                violations,
+                top_k,
+                "top_k",
+                "criteria.top_k",
+                minimum=TOP_K_MIN,
+                maximum=TOP_K_MAX,
+                whole=True,
+            )
+        ranges = criteria.get("ranges")
+        if ranges is not None:
+            self._check_numeric_ranges(artifact_type, ranges, violations)
+
+    def _check_numeric_ranges(
+        self,
+        artifact_type: str,
+        ranges: Any,
+        violations: list[ArtifactPayloadViolation],
+    ) -> None:
+        if not isinstance(ranges, dict):
+            violations.append(
+                self._violation(
+                    artifact_type, "criteria.ranges", "type", "ranges must be an object"
+                )
+            )
+            return
+        for name, bounds in ranges.items():
+            path = f"criteria.ranges.{name}"
+            if not isinstance(bounds, dict):
+                violations.append(
+                    self._violation(
+                        artifact_type, path, "type", f"ranges.{name} must be an object"
+                    )
+                )
+                continue
+            for bound in ("min", "max"):
+                value = bounds.get(bound)
+                if value is not None:
+                    self._number(
+                        artifact_type,
+                        violations,
+                        value,
+                        f"ranges.{name}.{bound}",
+                        f"{path}.{bound}",
+                    )
+
+    @staticmethod
+    def records_of(value: Any, field: str) -> list[dict[str, Any]]:
+        """Validate that an editable list field is a list of objects and return it."""
+        if value is None:
+            return []
+        if not isinstance(value, list):
+            raise ArtifactPayloadError(
+                [
+                    ArtifactPayloadViolation(
+                        artifact_type="", path=field, rule="type", message=f"{field} must be a list"
+                    )
+                ]
+            )
+        records: list[dict[str, Any]] = []
+        for index, item in enumerate(value):
+            if not isinstance(item, dict):
+                raise ArtifactPayloadError(
+                    [
+                        ArtifactPayloadViolation(
+                            artifact_type="",
+                            path=f"{field}[{index}]",
+                            rule="type",
+                            message=f"{field} entries must be objects",
+                        )
+                    ]
+                )
+            records.append(item)
+        return records
+
+    @staticmethod
+    def object_items(value: Any) -> list[dict[str, Any]]:
+        """Keep only object entries from a display-only list, tolerating malformed input."""
+        if not isinstance(value, list):
+            return []
+        return [item for item in value if isinstance(item, dict)]
+
+    def _records(
+        self,
+        artifact_type: str,
+        value: Any,
+        field: str,
+        path: str,
+        violations: list[ArtifactPayloadViolation],
+    ) -> list[tuple[int, dict[str, Any]]]:
+        if value is None:
+            return []
+        if not isinstance(value, list):
+            violations.append(
+                self._violation(artifact_type, path, "type", f"{field} must be a list")
+            )
+            return []
+        records: list[tuple[int, dict[str, Any]]] = []
+        for index, item in enumerate(value):
+            if not isinstance(item, dict):
+                violations.append(
+                    self._violation(
+                        artifact_type,
+                        f"{path}[{index}]",
+                        "type",
+                        f"{field} entries must be objects",
+                    )
+                )
+                continue
+            records.append((index, item))
+        return records
+
+    def _number(
+        self,
+        artifact_type: str,
+        violations: list[ArtifactPayloadViolation],
+        value: Any,
+        name: str,
+        path: str,
+        *,
+        minimum: float | None = None,
+        maximum: float | None = None,
+        whole: bool = False,
+    ) -> None:
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, int | float)
+            or not math.isfinite(value)
+        ):
+            violations.append(
+                self._violation(artifact_type, path, "number", f"{name} must be a number")
+            )
+            return
+        if whole and float(value) != int(value):
+            violations.append(
+                self._violation(artifact_type, path, "integer", f"{name} must be an integer")
+            )
+            return
+        if minimum is not None and value < minimum:
+            violations.append(
+                self._violation(
+                    artifact_type,
+                    path,
+                    "minimum",
+                    f"{name} must be >= {self._bound(minimum)}",
+                )
+            )
+            return
+        if maximum is not None and value > maximum:
+            violations.append(
+                self._violation(
+                    artifact_type,
+                    path,
+                    "maximum",
+                    f"{name} must be <= {self._bound(maximum)}",
+                )
+            )
+
+    @staticmethod
+    def _bound(value: float) -> str:
+        return str(int(value)) if float(value).is_integer() else str(value)
+
+    @staticmethod
+    def _violation(
+        artifact_type: str, path: str, rule: str, message: str
+    ) -> ArtifactPayloadViolation:
+        return ArtifactPayloadViolation(
+            artifact_type=artifact_type, path=path, rule=rule, message=message
+        )
+
+
+__all__ = [
+    "AMOUNT_MIN",
+    "ArtifactCard",
+    "ArtifactCreatedData",
+    "ArtifactPayloadError",
+    "ArtifactPayloadRules",
+    "ArtifactPayloadViolation",
+    "ArtifactType",
+    "ArtifactValidationState",
+    "CANDIDATE_RANK_MIN",
+    "DURATION_MIN_FLOOR",
+    "RATIO_MAX",
+    "RATIO_MIN",
+    "STEP_ORDER_MIN",
+    "TOP_K_MAX",
+    "TOP_K_MIN",
+]
