@@ -8,6 +8,14 @@ Upgrades only make backward-compatible database changes (add column / dual write
 switch reads, drop later), so rolling back to the previous image package does not
 require down migrations.
 
+## [0.3.1] - 2026-12-27
+
+### Fixed
+
+- AI review 的 PR-Agent 快审输出在写入 `quick.json` 前按 `Report` 结构校验并核对 receipt；校验失败时把具体错误反馈给模型要求返回修正后的完整 JSON，最多重试 3 次，避免非法输出导致 review job 直接失败。
+- `Report` 校验报错文案细化，指明失败的 finding 下标、字段与规则，保持 `ValueError` 异常类型与校验强度不变。
+- AI review 工作流为 PR-Agent 容器挂载 `.github/review/model.py`，并新增 `tests/test_quick_review.py` 覆盖快审重试与错误文案。
+
 ## [0.3.0] - 2026-12-27
 
 ### Added

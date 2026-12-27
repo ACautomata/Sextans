@@ -607,7 +607,7 @@ class TestDeployArtifacts:
 
     def test_version_file_matches_changelog(self) -> None:
         version = VersionFile(ROOT / "VERSION").read()
-        assert version == SemanticVersion.parse("0.3.0")
+        assert version == SemanticVersion.parse("0.3.1")
         assert Changelog(ROOT / "CHANGELOG.md").has_version(version)
 
     def test_deploy_docs_describe_persistent_tarball_install(self) -> None:
