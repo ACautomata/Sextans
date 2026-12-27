@@ -8,7 +8,13 @@ from fastmcp import FastMCP
 from fastmcp.server.dependencies import get_access_token
 from sextans.common.mcp_auth import InternalJwtVerifier
 from sextans.common.mcp_declarations import DeclarativeToolResultMiddleware
-from sextans.contracts import DomainDeclarations, MCPError, MCPErrorCode, MCPErrorEnvelope
+from sextans.contracts import (
+    ArtifactPayloadError,
+    DomainDeclarations,
+    MCPError,
+    MCPErrorCode,
+    MCPErrorEnvelope,
+)
 
 from formulation.application.formulation.model import (
     InvalidFormulationQuery,
@@ -81,7 +87,11 @@ class FormulationToolbox:
             output = await ValidateFormulation(self._repository).execute(
                 tenant_id, components, process_params, name
             )
-        except (InvalidFormulationQuery, MissingTenantIdentity) as exc:
+        except InvalidFormulationQuery as exc:
+            return self._error(MCPErrorCode.INVALID_INPUT, str(exc), details=exc.details)
+        except ArtifactPayloadError as exc:
+            return self._error(MCPErrorCode.INVALID_INPUT, str(exc), details=exc.details())
+        except MissingTenantIdentity as exc:
             return self._error(MCPErrorCode.INVALID_INPUT, str(exc))
         except InvalidRuleExpression as exc:
             logger.exception("validate_formulation hit an invalid rule expression")
@@ -123,7 +133,11 @@ class FormulationToolbox:
                 str(exc),
                 details={"category": "idempotency_conflict"},
             )
-        except (InvalidFormulationQuery, MissingTenantIdentity) as exc:
+        except InvalidFormulationQuery as exc:
+            return self._error(MCPErrorCode.INVALID_INPUT, str(exc), details=exc.details)
+        except ArtifactPayloadError as exc:
+            return self._error(MCPErrorCode.INVALID_INPUT, str(exc), details=exc.details())
+        except MissingTenantIdentity as exc:
             return self._error(MCPErrorCode.INVALID_INPUT, str(exc))
         except InvalidRuleExpression as exc:
             return self._error(MCPErrorCode.DATA_MISSING, str(exc))
@@ -176,7 +190,9 @@ class FormulationToolbox:
         try:
             tenant_id = self._tenant_id()
             output = await FindSimilarFormulations(self._repository).execute(tenant_id, spec)
-        except (InvalidFormulationQuery, MissingTenantIdentity) as exc:
+        except InvalidFormulationQuery as exc:
+            return self._error(MCPErrorCode.INVALID_INPUT, str(exc), details=exc.details)
+        except MissingTenantIdentity as exc:
             return self._error(MCPErrorCode.INVALID_INPUT, str(exc))
         except Exception:
             logger.exception("find_similar_formulations failed")

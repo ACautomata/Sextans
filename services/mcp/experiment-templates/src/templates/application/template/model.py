@@ -10,11 +10,9 @@ from uuid import UUID
 from pydantic import ValidationError
 from sextans.contracts import (
     ArtifactCard,
+    ArtifactPayloadRules,
     ArtifactType,
-    BillOfMaterialsItem,
     ExperimentPlanPayload,
-    ExperimentPlanSection,
-    ExperimentStep,
     MCPErrorCode,
     RenderExperimentPlanInput,
     TemplateParameter,
@@ -352,36 +350,37 @@ class PlanRenderer:
         resolved = self._body.resolve_params(params)
         context = self._context(resolved)
         sections = [
-            ExperimentPlanSection(
-                title=PlaceholderResolver.render(section.title, context),
-                content=PlaceholderResolver.render(section.content, context),
-            )
+            {
+                "title": PlaceholderResolver.render(section.title, context),
+                "content": PlaceholderResolver.render(section.content, context),
+            }
             for section in self._body.sections
         ]
         steps = [
-            ExperimentStep(
-                order=index,
-                title=PlaceholderResolver.render(step.title, context),
-                description=PlaceholderResolver.render(step.description, context),
-                duration_min=step.duration_min,
-            )
+            {
+                "order": index,
+                "title": PlaceholderResolver.render(step.title, context),
+                "description": PlaceholderResolver.render(step.description, context),
+                "duration_min": step.duration_min,
+            }
             for index, step in enumerate(self._body.steps, start=1)
         ]
-        bill = self._bill_of_materials(context)
         formulation_name = ValueFormatter.text(context.get("formulation_name"))
         display_name = formulation_name or self._body.title
-        return ExperimentPlanPayload(
-            template_id=template_id,
-            template_name=self._body.title,
-            template_version=template_version,
-            title=f"实验方案：{display_name}",
-            objective=ValueFormatter.text(resolved.get("objective")),
-            sections=sections,
-            steps=steps,
-            bill_of_materials=bill,
-            params=dict(resolved),
-            evidence_refs=self._evidence_refs(resolved),
-        )
+        draft = {
+            "template_id": template_id,
+            "template_name": self._body.title,
+            "template_version": template_version,
+            "title": f"实验方案：{display_name}",
+            "objective": ValueFormatter.text(resolved.get("objective")),
+            "sections": sections,
+            "steps": steps,
+            "bill_of_materials": self._bill_of_materials(context),
+            "params": dict(resolved),
+            "evidence_refs": self._evidence_refs(resolved),
+        }
+        ArtifactPayloadRules().validate(ArtifactType.EXPERIMENT_PLAN.value, draft)
+        return ExperimentPlanPayload.model_validate(draft)
 
     def _context(self, resolved: Mapping[str, Any]) -> dict[str, Any]:
         context: dict[str, Any] = dict(resolved)
@@ -441,12 +440,12 @@ class PlanRenderer:
             f"{key}：{ValueFormatter.text(value)}" for key, value in process_params.items()
         )
 
-    def _bill_of_materials(self, context: Mapping[str, Any]) -> list[BillOfMaterialsItem]:
+    def _bill_of_materials(self, context: Mapping[str, Any]) -> list[dict[str, Any]]:
         components = self._components(
             context, self._mapping(context.get("formulation"))
         )
         batch_size = ValueFormatter.number(context.get("batch_size_g"))
-        items: list[BillOfMaterialsItem] = []
+        items: list[dict[str, Any]] = []
         for spec in self._body.bill_of_materials:
             if spec.expands_per_component:
                 for component in components:
@@ -478,17 +477,17 @@ class PlanRenderer:
         return context
 
     @staticmethod
-    def _bom_item(spec: BomSpec, context: Mapping[str, Any]) -> BillOfMaterialsItem:
+    def _bom_item(spec: BomSpec, context: Mapping[str, Any]) -> dict[str, Any]:
         rendered_ratio = PlaceholderResolver.render(spec.ratio, context)
         rendered_amount = PlaceholderResolver.render(spec.amount, context)
-        return BillOfMaterialsItem(
-            name=PlaceholderResolver.render(spec.name, context),
-            role=PlaceholderResolver.render(spec.role, context),
-            ratio=ValueFormatter.number(rendered_ratio),
-            amount=ValueFormatter.number(rendered_amount),
-            unit=PlaceholderResolver.render(spec.unit, context) or DEFAULT_UNIT,
-            note=PlaceholderResolver.render(spec.note, context),
-        )
+        return {
+            "name": PlaceholderResolver.render(spec.name, context),
+            "role": PlaceholderResolver.render(spec.role, context),
+            "ratio": ValueFormatter.number(rendered_ratio),
+            "amount": ValueFormatter.number(rendered_amount),
+            "unit": PlaceholderResolver.render(spec.unit, context) or DEFAULT_UNIT,
+            "note": PlaceholderResolver.render(spec.note, context),
+        }
 
     @staticmethod
     def _evidence_refs(resolved: Mapping[str, Any]) -> list[str]:

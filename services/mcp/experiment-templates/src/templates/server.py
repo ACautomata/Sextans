@@ -7,7 +7,12 @@ from uuid import UUID
 from fastmcp import FastMCP
 from fastmcp.server.dependencies import get_access_token
 from sextans.common.mcp_auth import InternalJwtVerifier
-from sextans.contracts import MCPError, MCPErrorCode, MCPErrorEnvelope
+from sextans.contracts import (
+    ArtifactPayloadError,
+    MCPError,
+    MCPErrorCode,
+    MCPErrorEnvelope,
+)
 
 from templates.application.template.model import (
     InvalidTemplateBody,
@@ -88,6 +93,8 @@ class TemplateToolbox:
             output = await RenderExperimentPlan(self._repository).execute(
                 tenant_id, template_id, params
             )
+        except ArtifactPayloadError as exc:
+            return self._error(MCPErrorCode.INVALID_INPUT, str(exc), details=exc.details())
         except (InvalidTemplateQuery, MissingTenantIdentity) as exc:
             return self._error(MCPErrorCode.INVALID_INPUT, str(exc))
         except TemplateNotFound as exc:
