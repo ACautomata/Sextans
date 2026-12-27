@@ -78,6 +78,7 @@ class SessionRepository(Protocol):
         expected_active_run_id: str | None,
         expected_states: tuple[str, ...],
         expected_claimed_at: datetime | None = None,
+        expected_updated_at: datetime | None = None,
         activate: bool = False,
     ) -> Session | None: ...
 

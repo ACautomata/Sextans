@@ -751,6 +751,7 @@ class SessionStopView(APIView):
             HttpAgentRuntimeGateway(),
             audit=RequestAudit.recorder_of(request),
             events=DjangoEventRepository(),
+            run_lease_seconds=settings.SESSION_RUN_LEASE_SECONDS,
         ).execute(request.user, session_id, request.request_id)
         return Response({"cancelled": cancelled}, status=status.HTTP_202_ACCEPTED)
 

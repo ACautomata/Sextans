@@ -14,8 +14,9 @@ from application.events.model import (
 )
 from application.events.use_case import RuntimeRequestDispatch
 from application.session.model import InterruptNotPending, ResumeRecord
+from django.conf import settings
 from django.db import transaction
-from django.db.models import Max
+from django.db.models import Exists, Max
 from sextans.common import Uuid7
 from sextans.contracts import (
     ActorKind,
@@ -55,12 +56,12 @@ class DjangoEventRepository:
 
     def receive(self, event: EventInput) -> ReceivedEvent:
         with transaction.atomic(using="session"):
-            existing = TaskEvent.objects.using("session").filter(event_id=event.event_id).first()
-            if existing is not None:
-                return ReceivedEvent(self._envelope(existing), duplicate=True)
             task = (
                 Session.objects.using("session").select_for_update().get(id=event.research_task_id)
             )
+            existing = TaskEvent.objects.using("session").filter(event_id=event.event_id).first()
+            if existing is not None:
+                return ReceivedEvent(self._envelope(existing), duplicate=True)
             if event.type in {
                 "mcp.operation.completed",
                 "mcp.operation.failed",
@@ -214,16 +215,54 @@ class DjangoEventRepository:
         rows = TaskEvent.objects.using("session").filter(task_id=task_id).order_by("sequence")
         return [self._envelope(row) for row in rows]
 
+    def has_pending_run(self, run_id: str | None) -> bool:
+        return run_id is not None and TaskEventOutbox.objects.using("session").filter(
+            idempotency_key=f"main-run:{run_id}", published_at__isnull=True
+        ).exists()
+
+    def _settle_stops(self, task: Session, receipts: list[InboxReceipt]) -> None:
+        """Recover a stopped, lost run under dispatch's session row lock."""
+        stops = [r for r in receipts if r.event.event_type == "run.cancel_requested"]
+        if not stops:
+            return
+        now = datetime.now(UTC)
+        if task.run_state == "running" and task.active_run_id is not None and any(
+            stop.event.causal_id == task.active_run_id for stop in stops
+        ):
+            # A pending Outbox includes a transport call already in flight.
+            # Leave the receipt pending for the next worker pass in either case.
+            if not MainRunPolicy.lease_expired(
+                task.run_claimed_at or task.updated_at, now, settings.SESSION_RUN_LEASE_SECONDS
+            ) or self.has_pending_run(task.active_run_id):
+                return
+            task.run_state = "cancelled"
+            task.active_run_id = task.run_claimed_at = None
+            task.waiting_for = []
+            task.updated_at = now
+            task.save(
+                using="session",
+                update_fields=[
+                    "run_state", "active_run_id", "run_claimed_at", "waiting_for", "updated_at"
+                ],
+            )
+        # Stop requests are control records, not input for the next turn.
+        InboxReceipt.objects.using("session").filter(
+            event_id__in=[stop.event_id for stop in stops]
+        ).update(status="processed", processed_at=now)
+
     def dispatch(self, task_id: UUID, run_id: str) -> DispatchDecision:
         """Atomically deduplicate, update the run lease and record a run request."""
         with transaction.atomic(using="session"):
             task = Session.objects.using("session").select_for_update().get(id=task_id)
+            if task.kind != "research_task":
+                return DispatchDecision(run_id=run_id)
             receipts = list(
                 InboxReceipt.objects.using("session")
                 .filter(task_id=task_id, status="received")
                 .select_related("event")
                 .order_by("event__sequence")
             )
+            self._settle_stops(task, receipts)
             if not receipts or not MainRunPolicy.can_start(task.run_state):
                 return DispatchDecision(run_id=run_id)
             # Teammate decisions have their own actor-scoped Outbox and resume
@@ -245,16 +284,12 @@ class DjangoEventRepository:
             if not receipts:
                 return DispatchDecision(run_id=run_id)
             pending = list(task.waiting_for or [])
-            if task.run_state == "cancelled":
-                InboxReceipt.objects.using("session").filter(
-                    task_id=task_id, status="received", event__event_type="run.cancel_requested"
-                ).update(status="processed", processed_at=datetime.now(UTC))
-                if not any(
-                    receipt.event.event_type
-                    in {"user.message.received", "collaboration.message.received"}
-                    for receipt in receipts
-                ):
-                    return DispatchDecision(run_id=run_id)
+            if task.run_state == "cancelled" and not any(
+                receipt.event.event_type
+                in {"user.message.received", "collaboration.message.received"}
+                for receipt in receipts
+            ):
+                return DispatchDecision(run_id=run_id)
             selected = self._selected(receipts, task.run_state, pending)
             if not selected:
                 return DispatchDecision(run_id=run_id)
@@ -431,7 +466,6 @@ class DjangoEventRepository:
             in {
                 "user.message.received",
                 "collaboration.message.received",
-                "run.cancel_requested",
                 "interrupt.rejected",
                 "interrupt.confirmed",
             }
@@ -628,13 +662,18 @@ class DjangoEventRepository:
                 return False
             request = self.request_for_outbox(row)
             resume = request.resume
+            owner = None
             if resume is None or not ActorKind.is_teammate(resume.actor_kind):
-                task = Session.objects.using("session").filter(id=row.task_id).first()
-                if (
-                    task is None
-                    or task.run_state == "cancelled"
-                    or (task.active_run_id is not None and task.active_run_id != run_id)
-                ):
+                owner = Session.objects.using("session").filter(
+                    id=row.task_id, kind="research_task", run_state="running", active_run_id=run_id
+                )
+                pending_stop = InboxReceipt.objects.using("session").filter(
+                    task_id=row.task_id,
+                    status="received",
+                    event__event_type="run.cancel_requested",
+                    event__causal_id=run_id,
+                )
+                if not owner.filter(~Exists(pending_stop)).exists():
                     # The run was cancelled or superseded while its Outbox row was
                     # pending. Retire the stale row instead of delivering a late run.
                     TaskEventOutbox.objects.using("session").filter(id=row.id).update(
@@ -642,6 +681,9 @@ class DjangoEventRepository:
                     )
                     return False
             deliver(request)
+            if owner is not None:
+                # Delivery may have waited in the Outbox for longer than a lease.
+                owner.update(run_claimed_at=datetime.now(UTC))
             TaskEventOutbox.objects.using("session").filter(id=row.id).update(
                 published_at=datetime.now(UTC)
             )

@@ -151,6 +151,7 @@ class InMemorySessions:
         expected_active_run_id: str | None,
         expected_states: tuple[str, ...],
         expected_claimed_at: datetime | None = None,
+        expected_updated_at: datetime | None = None,
         activate: bool = False,
     ) -> Session | None:
         session = self.sessions.get(session_id)
@@ -162,7 +163,11 @@ class InMemorySessions:
             return None
         if session.run_state not in expected_states:
             return None
-        if expected_claimed_at is not None and session.run_claimed_at != expected_claimed_at:
+        if (
+            expected_claimed_at is not None or expected_updated_at is not None
+        ) and session.run_claimed_at != expected_claimed_at:
+            return None
+        if expected_updated_at is not None and session.updated_at != expected_updated_at:
             return None
         if run_state in {"idle", "cancelled"}:
             active = None
@@ -578,6 +583,13 @@ class TestConcurrencyUseCases:
         session = CreateSession(repo).execute(user)
         SendMessage(repo, FakeRuntime()).execute(user, session.id, "开始", "req-1")
         restarted = FakeRuntime(cancel_result=False)
+        fresh, cancelled = StopRun(repo, restarted).execute(user, session.id, "req-early")
+        assert not cancelled and fresh.active_run_id == "run-1"
+        with pytest.raises(SessionBusy):
+            SendMessage(repo, restarted).execute(user, session.id, "不能并发启动", "req-busy")
+        repo.sessions[session.id] = replace(
+            fresh, run_claimed_at=datetime.now(UTC) - timedelta(hours=1)
+        )
 
         stopped, cancelled = StopRun(repo, restarted).execute(user, session.id, "req-stop")
         assert cancelled is False

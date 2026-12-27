@@ -19,7 +19,7 @@ from sextans.contracts import (
 
 from application.audit.model import AuditAction, AuditOutcome
 from application.audit.repository import AuditSink
-from application.events.model import EventInput
+from application.events.model import EventInput, MainRunPolicy
 from application.events.use_case import DispatchTaskEvents, ReceiveEvent
 from application.identity.model import User
 from application.session.access import SessionAccessGuard
@@ -695,46 +695,65 @@ class StopRun:
         runtime: AgentRuntimeGateway,
         audit: AuditSink | None = None,
         events: Any | None = None,
+        *,
+        run_lease_seconds: int = DEFAULT_RUN_LEASE_SECONDS,
     ) -> None:
         self._sessions = sessions
         self._runtime = runtime
         self._audit = audit
         self._events = events
+        self._run_lease_seconds = run_lease_seconds
         self._access = SessionAccessGuard(sessions, audit)
 
     def execute(self, user: User, session_id: UUID, request_id: str) -> tuple[Session, bool]:
         session = self._access.load(user, session_id)
         self._access.require_write(user, session)
         session.require_writable()
-        if session.run_state not in ("running", "interrupted", "waiting", "cancelled"):
+        if session.run_state not in ("running", "interrupted", "waiting"):
             return session, False
         now = datetime.now(UTC)
+        event_id = None
         if session.kind == "research_task" and self._events is not None:
-            ReceiveEvent(self._events).execute(
+            event_id = f"cancel:{session.id}:{request_id}"
+            received = ReceiveEvent(self._events).execute(
                 EventInput(
                     research_task_id=session.id,
                     actor_kind="user",
                     actor_id=str(user.id),
                     type="run.cancel_requested",
                     correlation_id=request_id,
-                    event_id=f"cancel:{request_id}",
+                    event_id=event_id,
                     causal_id=session.active_run_id,
                     payload={"run_id": session.active_run_id},
                 )
             )
-        request = RuntimeCancelRequest(
-            session_id=session.id,
-            tenant_id=session.tenant_id,
-            user_id=user.id,
-            run_id=session.active_run_id,
-            request_id=request_id,
-        )
-        cancelled = self._runtime.cancel(request)
+            if received.duplicate and (
+                session.active_run_id is None or received.event.causal_id != session.active_run_id
+            ):
+                return session, False
+        # A missing id is a wildcard in the runtime registry. A wait without
+        # an owner can only be stopped locally, never by targeting the session.
+        cancelled = False
+        if session.active_run_id is not None:
+            cancelled = self._runtime.cancel(
+                RuntimeCancelRequest(
+                    session_id=session.id,
+                    tenant_id=session.tenant_id,
+                    user_id=user.id,
+                    run_id=session.active_run_id,
+                    request_id=request_id,
+                )
+            )
         if not cancelled:
-            # A waiting run has no in-flight task. Both it and a lost runtime lease
-            # become cancelled, never idle with an obsolete pending wakeup. The
-            # transition is conditional on the run identity/state we inspected so
-            # a concurrent newer run or status event is never clobbered.
+            # A negative reply also means the preallocated run may still be
+            # starting. Keep it as owner until a status arrives or its lease expires.
+            if session.run_state == "running" and (
+                not MainRunPolicy.lease_expired(
+                    session.run_claimed_at or session.updated_at, now, self._run_lease_seconds
+                )
+                or self._events is not None and self._events.has_pending_run(session.active_run_id)
+            ):
+                return self._sessions.get(session.tenant_id, session.id) or session, False
             released = self._sessions.set_run_state(
                 session.tenant_id,
                 session.id,
@@ -742,6 +761,8 @@ class StopRun:
                 now,
                 expected_active_run_id=session.active_run_id,
                 expected_states=(session.run_state,),
+                expected_claimed_at=session.run_claimed_at,
+                expected_updated_at=session.updated_at if session.run_claimed_at is None else None,
             )
             if released is None:
                 current = self._sessions.get(session.tenant_id, session.id)
@@ -752,6 +773,7 @@ class StopRun:
                 tenant_id=user.tenant_id,
                 actor_id=user.id,
                 action=AuditAction.RUN_STOPPED,
+                event_id=event_id,
                 resource_type="session",
                 resource_id=session.id,
                 detail={"run_id": session.active_run_id},

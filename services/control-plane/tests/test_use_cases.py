@@ -186,6 +186,7 @@ class InMemorySessions:
         expected_active_run_id: str | None,
         expected_states: tuple[str, ...],
         expected_claimed_at: datetime | None = None,
+        expected_updated_at: datetime | None = None,
         activate: bool = False,
     ) -> Session | None:
         session = self.sessions.get(session_id)
@@ -197,7 +198,11 @@ class InMemorySessions:
             return None
         if session.run_state not in expected_states:
             return None
-        if expected_claimed_at is not None and session.run_claimed_at != expected_claimed_at:
+        if (
+            expected_claimed_at is not None or expected_updated_at is not None
+        ) and session.run_claimed_at != expected_claimed_at:
+            return None
+        if expected_updated_at is not None and session.updated_at != expected_updated_at:
             return None
         if run_state == "idle":
             active = None

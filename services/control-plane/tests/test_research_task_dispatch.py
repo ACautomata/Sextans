@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from threading import Event, Lock
 from unittest.mock import patch
 from uuid import uuid4
@@ -39,10 +39,15 @@ from sextans.contracts import (
 class RecordingRuntime:
     def __init__(self) -> None:
         self.requests: list[RuntimeRunRequest] = []
+        self.cancels: list[str] = []
 
     def start_run(self, request: RuntimeRunRequest) -> str:
         self.requests.append(request)
         return request.run_id or "run-missing"
+
+    def cancel(self, request) -> bool:
+        self.cancels.append(request.run_id)
+        return False
 
 
 class BlockingRuntime:
@@ -88,6 +93,115 @@ make_task = _task_fixtures.make_task
 
 class TestResearchTaskDispatch:
     make_task = _task_fixtures.make_task
+
+    @pytest.mark.django_db(transaction=True, databases=["default", "session"])
+    def test_stop_during_delivery_keeps_owner_until_its_status_arrives(self) -> None:
+        task_id, user = self.make_task()
+        starting = BlockingRuntime()
+        next_runtime = RecordingRuntime()
+        sessions = DjangoSessionRepository()
+        events = DjangoEventRepository()
+
+        def first_request():
+            try:
+                return SendMessage(sessions, starting, events=events).execute(
+                    user, task_id, "开始", "request-1"
+                )
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            first = pool.submit(first_request)
+            try:
+                assert starting.entered.wait(timeout=10)
+                owner = starting.requests[0].run_id
+                _, cancelled = StopRun(sessions, next_runtime, events=events).execute(
+                    user, task_id, "stop"
+                )
+                assert not cancelled and next_runtime.cancels == [owner]
+                _, second = SendMessage(sessions, next_runtime, events=events).execute(
+                    user, task_id, "补充约束", "request-2"
+                )
+                assert second.startswith("queued-")
+                assert next_runtime.requests == []
+                assert sessions.get(user.tenant_id, task_id).active_run_id == owner
+            finally:
+                starting.release.set()
+            assert first.result(timeout=10)[1] == owner
+
+        status = RecordSessionStatus(sessions)
+        assert status.execute(user.tenant_id, task_id, "running", owner).active_run_id == owner
+        assert status.execute(user.tenant_id, task_id, "idle", owner).run_state == "idle"
+        dispatch = DispatchTaskEvents(events, next_runtime)
+        assert dispatch.execute(task_id).started
+        assert len(next_runtime.requests) == 1
+        assert next_runtime.requests[0].message.content[0].text == "补充约束"
+
+    @pytest.mark.django_db(databases=["default", "session"])
+    def test_stop_receipt_cannot_wake_idle_or_cancel_the_next_run(self) -> None:
+        task_id, user = self.make_task()
+        runtime = RecordingRuntime()
+        sessions = DjangoSessionRepository()
+        events = DjangoEventRepository()
+        send = SendMessage(sessions, runtime, events=events)
+        stop = StopRun(sessions, runtime, events=events)
+        _, first = send.execute(user, task_id, "第一条", "first")
+        stop.execute(user, task_id, "stop-1")
+        RecordSessionStatus(sessions).execute(user.tenant_id, task_id, "idle", first)
+
+        assert not DispatchTaskEvents(events, runtime).execute(task_id).started
+        assert task_id not in events.tasks_with_received_events()
+        _, second = send.execute(user, task_id, "第二条", "second")
+        stop.execute(user, task_id, "stop-1")
+        assert runtime.cancels == [first]
+        assert sessions.get(user.tenant_id, task_id).active_run_id == second
+
+    @pytest.mark.django_db(databases=["default", "session"])
+    def test_pending_outbox_cannot_restart_stopped_run_after_runtime_restart(self) -> None:
+        task_id, user = self.make_task()
+        sessions = DjangoSessionRepository()
+        events = DjangoEventRepository()
+        ReceiveEvent(events).execute(
+            EventInput(
+                research_task_id=task_id,
+                actor_kind="user",
+                actor_id=str(user.id),
+                type="user.message.received",
+                correlation_id="first",
+                payload={"content": [{"type": "text", "text": "第一条"}]},
+            )
+        )
+        assert events.dispatch(task_id, "pending").request is not None
+        StopRun(sessions, RecordingRuntime(), events=events).execute(user, task_id, "stop")
+
+        restarted = RecordingRuntime()
+        assert events.publish_pending(restarted) == 0
+        assert not events.list_pending_outbox()
+        assert restarted.requests == []
+        assert sessions.get(user.tenant_id, task_id).active_run_id == "pending"
+
+    @pytest.mark.django_db(databases=["default", "session"])
+    def test_requested_stop_unblocks_queued_input_only_after_lease_expiry(self) -> None:
+        task_id, user = self.make_task()
+        sessions = DjangoSessionRepository()
+        events = DjangoEventRepository()
+        runtime = RecordingRuntime()
+        send = SendMessage(sessions, runtime, events=events)
+        _, first = send.execute(user, task_id, "开始", "first")
+        StopRun(sessions, runtime, events=events).execute(user, task_id, "stop")
+        assert send.execute(user, task_id, "继续", "second")[1].startswith("queued-")
+        assert sessions.get(user.tenant_id, task_id).active_run_id == first
+        assert task_id in events.tasks_with_received_events()
+
+        expired = datetime.now(UTC) - timedelta(seconds=settings.SESSION_RUN_LEASE_SECONDS + 1)
+        Session.objects.using("session").filter(id=task_id).update(run_claimed_at=expired)
+        dispatch = DispatchTaskEvents(events, runtime)
+        recovered = dispatch.execute(task_id)
+        assert recovered.started and recovered.run_id != first
+        assert runtime.requests[-1].message.content[0].text == "继续"
+        assert not dispatch.execute(task_id).started
+        assert len(runtime.requests) == 2
+        assert task_id not in events.tasks_with_received_events()
 
     @pytest.mark.django_db(databases=["default", "session"])
     def test_busy_research_task_accepts_input_without_starting_a_second_main_run(self) -> None:
@@ -154,8 +268,6 @@ class TestResearchTaskDispatch:
     def test_waiting_run_can_be_cancelled_and_late_completion_cannot_resume_it(self) -> None:
         task_id, user = self.make_task()
         runtime = RecordingRuntime()
-        runtime.cancels = []
-        runtime.cancel = lambda request: runtime.cancels.append(request) or False
         events = DjangoEventRepository()
         SendMessage(DjangoSessionRepository(), runtime, events=events).execute(
             user, task_id, "开始", "cancel-user"
@@ -166,12 +278,13 @@ class TestResearchTaskDispatch:
             waiting_for=[{"operation_id": "cancelled-operation"}],
         )
 
-        _session, cancelled = StopRun(DjangoSessionRepository(), runtime).execute(
+        _session, cancelled = StopRun(DjangoSessionRepository(), runtime, events=events).execute(
             user, task_id, "cancel-request"
         )
 
         assert cancelled is False
-        assert len(runtime.cancels) == 1
+        # No owner remains while waiting. A wildcard request could stop a new run.
+        assert runtime.cancels == []
         row = Session.objects.using("session").get(id=task_id)
         assert row.run_state == "cancelled"
         assert row.waiting_for == []
@@ -197,6 +310,28 @@ class TestResearchTaskDispatch:
             InboxReceipt.objects.using("session").get(event_id="late-completion").status
             == "received"
         )
+
+    @pytest.mark.django_db(databases=["default", "session"])
+    def test_old_stop_cannot_clear_replacement_ownerless_wait(self) -> None:
+        task_id, user = self.make_task()
+        sessions = DjangoSessionRepository()
+        events = DjangoEventRepository()
+        runtime = RecordingRuntime()
+        row = Session.objects.using("session").filter(id=task_id)
+        row.update(run_state="waiting", waiting_for=[{"operation_id": "first"}])
+        receive = events.receive
+
+        def new_wait(event):
+            receipt = receive(event)
+            row.update(waiting_for=[{"operation_id": "second"}], updated_at=datetime.now(UTC))
+            return receipt
+
+        with patch.object(events, "receive", side_effect=new_wait):
+            StopRun(sessions, runtime, events=events).execute(user, task_id, "stop")
+        current = sessions.get(user.tenant_id, task_id)
+        assert current.run_state == "waiting"
+        assert current.waiting_for == [{"operation_id": "second"}]
+        assert runtime.cancels == []
 
     @pytest.mark.django_db(databases=["default", "session"])
     def test_waiting_for_unrelated_result_stays_queued_when_user_input_wakes_run(self) -> None:
@@ -709,6 +844,9 @@ class TestResearchTaskDispatch:
     def test_relay_and_api_race_on_one_pending_outbox_row_delivers_once(self) -> None:
         task_id, user = self.make_task()
         run_id = "run-outbox-race"
+        DjangoSessionRepository().claim_run(
+            user.tenant_id, task_id, datetime.now(UTC), run_id=run_id
+        )
         request = RuntimeRunRequest(
             session_id=task_id,
             tenant_id=user.tenant_id,

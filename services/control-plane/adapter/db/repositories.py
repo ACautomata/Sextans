@@ -370,6 +370,7 @@ class DjangoSessionRepository:
         expected_active_run_id: str | None,
         expected_states: tuple[str, ...],
         expected_claimed_at: datetime | None = None,
+        expected_updated_at: datetime | None = None,
         activate: bool = False,
         **updates: object,
     ) -> Session | None:
@@ -378,8 +379,11 @@ class DjangoSessionRepository:
             tenant_id=tenant_id, id=session_id, kind="research_task"
         )
         owned = sessions.filter(active_run_id=expected_active_run_id, run_state__in=expected_states)
-        if expected_claimed_at is not None:
+        # A fallback row timestamp also pins the observed lease to NULL.
+        if expected_claimed_at is not None or expected_updated_at is not None:
             owned = owned.filter(run_claimed_at=expected_claimed_at)
+        if expected_updated_at is not None:
+            owned = owned.filter(updated_at=expected_updated_at)
         if activate:
             owned = owned.filter(status="initializing")
             updates["status"] = "active"
@@ -441,6 +445,7 @@ class DjangoSessionRepository:
         expected_active_run_id: str | None,
         expected_states: tuple[str, ...],
         expected_claimed_at: datetime | None = None,
+        expected_updated_at: datetime | None = None,
         activate: bool = False,
     ) -> Session | None:
         updates: dict = {
@@ -460,6 +465,7 @@ class DjangoSessionRepository:
             expected_active_run_id=expected_active_run_id,
             expected_states=expected_states,
             expected_claimed_at=expected_claimed_at,
+            expected_updated_at=expected_updated_at,
             activate=activate,
             **updates,
         )
