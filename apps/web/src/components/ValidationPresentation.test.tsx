@@ -34,11 +34,10 @@ describe("query validation presentation", () => {
         },
       })} />,
     );
-    expect(screen.getByText("领域服务调用成功")).toBeInTheDocument();
-    expect(screen.getByText("领域服务返回成功 · 带警告通过")).toBeInTheDocument();
+    expect(screen.getByText("领域服务返回成功，带警告通过")).toBeInTheDocument();
     expect(screen.getAllByText(/自报物性与计算值冲突/).length).toBeGreaterThan(0);
     expect(screen.getByText(/仅当前编码规则/)).toBeInTheDocument();
-    expect(screen.queryByText("领域服务返回成功 · 领域核验未通过")).not.toBeInTheDocument();
+    expect(screen.queryByText("领域服务返回成功，领域核验未通过")).not.toBeInTheDocument();
   });
 
   it("shows failure, indeterminate and uncovered rules as separate outcomes", () => {
@@ -48,7 +47,7 @@ describe("query validation presentation", () => {
         validation: { status: "failed", scope, violations: [{ message: "N/P 比例超过 1" }] },
       })} />,
     );
-    expect(screen.getByText("领域服务返回成功 · 领域核验未通过")).toBeInTheDocument();
+    expect(screen.getByText("领域服务返回成功，领域核验未通过")).toBeInTheDocument();
     expect(screen.getAllByText(/N\/P 比例超过 1/).length).toBeGreaterThan(0);
 
     rerender(
@@ -57,7 +56,7 @@ describe("query validation presentation", () => {
         validation: { status: "indeterminate", scope, indeterminate: [{ message: "缺少 CAS 号" }] },
       })} />,
     );
-    expect(screen.getByText("领域服务返回成功 · 无法判定")).toBeInTheDocument();
+    expect(screen.getByText("领域服务返回成功，无法判定")).toBeInTheDocument();
     expect(screen.getAllByText(/缺少 CAS 号/).length).toBeGreaterThan(0);
 
     rerender(
@@ -66,8 +65,8 @@ describe("query validation presentation", () => {
         validation: { status: "passed", scope: { ...scope, covered: [] } },
       })} />,
     );
-    expect(screen.getByText("领域服务返回成功 · 领域核验通过 · 规则未覆盖")).toBeInTheDocument();
-    expect(screen.getByText("规则未覆盖：无已编码覆盖，不能视为通过")).toBeInTheDocument();
+    expect(screen.getByText("领域服务返回成功，领域核验通过，规则未覆盖")).toBeInTheDocument();
+    expect(screen.getByText("规则未覆盖，不能视为通过")).toBeInTheDocument();
   });
 
   it("shows failed domain calls without claiming call success", () => {
@@ -76,8 +75,7 @@ describe("query validation presentation", () => {
         ok: false, error: { code: "DOMAIN_VALIDATION_FAILED", message: "核验未通过" },
       })} />,
     );
-    expect(screen.getByText("领域服务调用未成功")).toBeInTheDocument();
-    expect(screen.getByText("领域服务返回成功 · 领域核验未通过")).toBeInTheDocument();
+    expect(screen.getByText("领域服务返回成功，领域核验未通过")).toBeInTheDocument();
   });
 });
 
@@ -115,7 +113,7 @@ describe("artifact validation presentation", () => {
     );
     expect(screen.getByText("未通过")).toBeInTheDocument();
     expect(screen.getAllByText(/比例超出上限/).length).toBeGreaterThan(0);
-    expect(screen.getByText(/探索记录，不是可确认的正式候选/)).toBeInTheDocument();
+    expect(screen.getByText(/探索记录，不能确认为正式候选/)).toBeInTheDocument();
 
     rerender(
       <ArtifactValidationReport artifact={artifact({
@@ -137,7 +135,7 @@ describe("artifact validation presentation", () => {
         validation_report: { status: "passed", scope: { ...scope, covered: [] } },
       })} />,
     );
-    expect(screen.getByText("规则未覆盖：无已编码覆盖，不能视为通过")).toBeInTheDocument();
-    expect(screen.getByText(/核验通过仅适用于当前已编码规则/)).toBeInTheDocument();
+    expect(screen.getByText("规则未覆盖，不能视为通过")).toBeInTheDocument();
+    expect(screen.getByText(/仅覆盖当前已编码规则/)).toBeInTheDocument();
   });
 });

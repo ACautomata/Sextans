@@ -47,7 +47,7 @@ describe("Workspace research task and historical sessions", () => {
     });
     render(<Workspace api={api} user={user} onLogout={vi.fn()} />);
     await screen.findByRole("heading", { name: "低阻抗电解液研发" });
-    expect(screen.getByText("等待异步操作完成；您可以继续输入，结果到达后会自动恢复。")).toBeVisible();
+    expect(screen.getByText("等待异步操作完成，可继续输入。")).toBeVisible();
     expect(api.openEventStream).toHaveBeenCalled();
   });
 
@@ -71,10 +71,10 @@ describe("Workspace research task and historical sessions", () => {
     });
     render(<Workspace api={api} user={user} onLogout={vi.fn()} />);
     const pane = await screen.findByRole("complementary", { name: "会话脉络" });
-    expect(within(pane).getByText(/历史阶段会话 · 分子筛查/)).toBeInTheDocument();
+    expect(within(pane).getByText("分子筛查")).toBeInTheDocument();
     fireEvent.click(within(pane).getByRole("button", { name: /历史分子筛查/ }));
     await screen.findByRole("heading", { name: "历史分子筛查" });
-    expect(screen.getByText(/历史阶段会话 · 分子筛查/, { selector: ".stage-badge" })).toBeInTheDocument();
+    expect(screen.getByText("分子筛查", { selector: ".stage-badge span" })).toBeInTheDocument();
     expect(screen.getByPlaceholderText("历史阶段会话只读，可浏览消息、脉络、交接与产物")).toBeDisabled();
     expect(api.listHandoffs).toHaveBeenCalledWith(historical.id);
     expect(api.getHandoffContext).toHaveBeenCalledWith(historical.id);

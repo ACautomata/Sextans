@@ -17,8 +17,7 @@ export function HandoffDialog({
   return (
     <div className="dialog-backdrop">
       <div className="dialog" role="dialog" aria-modal="true" aria-label="交接说明">
-        <h2 className="dialog-title">交接 → {targetLabel}</h2>
-        <p className="dialog-hint">可填写交接说明，助手将据此整理交接文档草稿。</p>
+        <h2 className="dialog-title">交接至{targetLabel}</h2>
         <label className="dialog-label" htmlFor="handoff-instruction">
           交接说明（可选）
         </label>

@@ -35,12 +35,6 @@ export const STAGE_LABELS: Record<string, string> = {
   material: "实验材料编写",
 };
 
-export const STAGE_COLORS: Record<string, string> = {
-  molecule: "var(--blue)",
-  formulation: "var(--blue-deep)",
-  material: "var(--red)",
-};
-
 export const CAPABILITY_LABELS: Record<string, string> = {
   molecule_screening: "分子筛查",
   formulation_screening: "配方筛查",
@@ -163,6 +157,14 @@ export function stageLabel(stage: string | null): string {
 
 export function sessionKindLabel(session: Session): string {
   return session.kind === "legacy_stage" ? "历史阶段会话" : "研发任务";
+}
+
+export function displayTitle(title: string): string {
+  return title.replaceAll(" · ", "：");
+}
+
+export function actorLabel(actorId: string): string {
+  return actorId === "main" ? "主助手" : actorId;
 }
 
 export function capabilityLabel(id: string): string {
@@ -442,7 +444,7 @@ export function handoffPayloadItems(draft: HandoffDocument): HandoffPayloadItem[
       return {
         key: `component-${index}`,
         label: name,
-        detail: parts.join(" · "),
+        detail: parts.join("，"),
       };
     });
   }
@@ -578,8 +580,8 @@ export function queryOutcomeLabel(output: unknown): string | undefined {
     error?: { code?: string; message?: string };
   };
   if (envelope.ok === false) {
-    if (envelope.error?.code === "DOMAIN_VALIDATION_FAILED") return "领域服务返回成功 · 领域核验未通过";
-    if (envelope.error?.code === "DOMAIN_INDETERMINATE") return "领域服务返回成功 · 无法判定";
+    if (envelope.error?.code === "DOMAIN_VALIDATION_FAILED") return "领域服务返回成功，领域核验未通过";
+    if (envelope.error?.code === "DOMAIN_INDETERMINATE") return "领域服务返回成功，无法判定";
     if (envelope.error?.code === "FORBIDDEN" || envelope.error?.code === "UNAUTHENTICATED") {
       return "权限拒绝";
     }
@@ -588,12 +590,12 @@ export function queryOutcomeLabel(output: unknown): string | undefined {
   }
   const status = envelope.validation?.status;
   const validation = validationView(envelope.validation);
-  let label = "领域服务返回成功 · 未核验";
-  if (status === "passed") label = "领域服务返回成功 · 领域核验通过";
-  else if (status === "passed_with_warnings") label = "领域服务返回成功 · 带警告通过";
-  else if (status === "failed") label = "领域服务返回成功 · 领域核验未通过";
-  else if (status === "indeterminate") label = "领域服务返回成功 · 无法判定";
-  return validation?.uncovered ? `${label} · 规则未覆盖` : label;
+  let label = "领域服务返回成功，未核验";
+  if (status === "passed") label = "领域服务返回成功，领域核验通过";
+  else if (status === "passed_with_warnings") label = "领域服务返回成功，带警告通过";
+  else if (status === "failed") label = "领域服务返回成功，领域核验未通过";
+  else if (status === "indeterminate") label = "领域服务返回成功，无法判定";
+  return validation?.uncovered ? `${label}，规则未覆盖` : label;
 }
 
 export function validationScopeText(validation: unknown): string | undefined {
@@ -612,11 +614,11 @@ export function validationScopeText(validation: unknown): string | undefined {
     : [];
   const versions = [report.rule_set_version, report.implementation_version]
     .filter((item): item is string => typeof item === "string")
-    .join(" · ");
+    .join("，");
   return [
     covered.length ? `适用范围：${covered.join("、")}` : "适用范围：无已编码覆盖，不能视为通过",
     ...limitations,
-    versions ? `规则/实现版本：${versions}` : undefined,
+    versions ? `规则与实现版本：${versions}` : undefined,
     typeof report.input_hash === "string" ? `输入哈希：${report.input_hash}` : undefined,
   ].filter((item): item is string => Boolean(item)).join("\n");
 }
@@ -658,7 +660,7 @@ export function archiveDiagnostics(status: RawArchiveStatus): ArchiveDiagnostics
   if (status.archive === "complete") {
     return {
       kind: "complete",
-      summary: `原始档案完整 · ${status.record_count} 条`,
+      summary: `原始档案完整（${status.record_count} 条）`,
       details,
     };
   }
@@ -677,12 +679,12 @@ export function archiveStatusLabel(status: RawArchiveStatus): {
   return {
     prompt: status.prompt_trimmed
       ? status.raw_missing
-        ? "Prompt 已裁剪，但部分原始档案缺失"
-        : "Prompt 已裁剪，完整原始记录仍保留"
-      : "Prompt 未裁剪",
+        ? "上下文已裁剪，但部分原始档案缺失"
+        : "上下文已裁剪，完整原始记录仍保留"
+      : "上下文未裁剪",
     archive: status.raw_missing
       ? "原始档案缺失或尚未完成"
-      : `原始档案完整 · ${status.record_count} 条`,
+      : `原始档案完整（${status.record_count} 条）`,
     tone: status.raw_missing ? "warning" : "complete",
   };
 }

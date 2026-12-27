@@ -3,6 +3,7 @@ import type { Artifact, HandoffDocument, HandoffEdits } from "@sextans/api-clien
 import {
   buildHandoffPayload,
   capabilityLabel,
+  displayTitle,
   handoffPayloadItems,
   stageLabel,
 } from "../domain";
@@ -28,7 +29,7 @@ export function HandoffPreviewDialog({
   const targetLabel = stageLabel(draft.to_stage);
   const artifactTitles = draft.artifact_refs.map((ref) => {
     const match = artifacts.find((artifact) => artifact.id === ref);
-    return match ? match.title : `产物 ${ref.slice(0, 8)}`;
+    return match ? displayTitle(match.title) : `产物 ${ref.slice(0, 8)}`;
   });
 
   function toggle(key: string) {
@@ -57,7 +58,7 @@ export function HandoffPreviewDialog({
           </div>
           <div>
             <dt>引用产物</dt>
-            <dd>{artifactTitles.length > 0 ? artifactTitles.join("、") : "暂无引用产物"}</dd>
+            <dd>{artifactTitles.length > 0 ? artifactTitles.join("、") : "无"}</dd>
           </div>
           <div>
             <dt>建议启用能力</dt>
@@ -65,20 +66,20 @@ export function HandoffPreviewDialog({
               {draft.suggested_skills.length > 0 ? (
                 <span className="chip-row">
                   {draft.suggested_skills.map((skill) => (
-                    <span className="chip chip-capability" key={skill}>
+                    <span className="chip" key={skill}>
                       {capabilityLabel(skill)}
                     </span>
                   ))}
                 </span>
               ) : (
-                "暂无建议能力"
+                "无"
               )}
             </dd>
           </div>
           <div>
             <dt>下游会话</dt>
             <dd>
-              将在「{targetLabel}」阶段新建下游会话，仅可见本交接文档与引用产物，看不到当前会话的聊天记录。
+              将在「{targetLabel}」阶段新建下游会话，仅可见交接文档与引用产物。
             </dd>
           </div>
         </dl>
@@ -89,7 +90,6 @@ export function HandoffPreviewDialog({
         <textarea
           id="handoff-prompt"
           className="dialog-textarea"
-          aria-label="任务说明"
           value={prompt}
           onChange={(event) => setPrompt(event.target.value)}
           rows={4}

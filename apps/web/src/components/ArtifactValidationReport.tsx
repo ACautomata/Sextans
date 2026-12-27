@@ -15,16 +15,18 @@ export function ArtifactValidationReport({ artifact }: { artifact: Artifact }) {
     <section className={`artifact-validation validation-${state}`}>
       <div className="artifact-note">
         领域核验：<strong>{view.statusLabel}</strong>
-        {state === "failed" || state === "indeterminate" ? " · 探索记录，不是可确认的正式候选" : ""}
+        {(state === "failed" || state === "indeterminate") && (
+          <span className="ctx-inline">探索记录，不能确认为正式候选</span>
+        )}
       </div>
       {view.uncovered && (
         <p className="artifact-note artifact-uncovered" role="status">
-          规则未覆盖：无已编码覆盖，不能视为通过
+          规则未覆盖，不能视为通过
         </p>
       )}
       {passed && (
         <p className="artifact-note">
-          核验通过仅适用于当前已编码规则：{view.covered.join("、") || "无"}
+          仅覆盖当前已编码规则：{view.covered.join("、") || "无"}
         </p>
       )}
       {issues.length > 0 && (

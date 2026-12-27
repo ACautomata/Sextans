@@ -45,11 +45,10 @@ export function ConfirmCard({
 
   return (
     <section className="confirm-card">
-      <div className="confirm-title">自动审核 · 需您确认</div>
-      <div className="confirm-detail">
-        {interrupt.actorKind === "teammate" ? `协作者 ${interrupt.actorId} · ` : ""}
-        以下查询需要您确认后才会执行
-      </div>
+      <div className="confirm-title">需要您确认</div>
+      {interrupt.actorKind === "teammate" && (
+        <div className="confirm-detail">来自协作者 {interrupt.actorId}</div>
+      )}
       {interrupt.reviews.map((item) => (
         <div key={item.tool_call_id} className="confirm-item">
           <div className="confirm-tool">{toolLabel(item.tool_name)}</div>
@@ -72,7 +71,7 @@ export function ConfirmCard({
       ))}
       {editError && <p className="error">{editError}</p>}
       {readOnly ? (
-        <div className="artifact-note">只读查看：仅任务所有者可确认或修改此操作</div>
+        <div className="artifact-note">仅任务所有者可确认或修改</div>
       ) : (
       <div className="confirm-actions">
         {editing ? (
@@ -88,11 +87,11 @@ export function ConfirmCard({
         ) : (
           <>
             <button type="button" className="btn btn-primary btn-sm" disabled={busy}
-              onClick={() => onResolve("confirm", { expectedVersion: interrupt.version ?? 1 })}>确认</button>
+              onClick={() => onResolve("confirm", { expectedVersion: interrupt.version ?? 1 })}>确认执行</button>
             <button type="button" className="btn btn-sm" disabled={busy}
               onClick={() => setEditing(true)}>编辑参数</button>
             <button type="button" className="btn btn-sm" disabled={busy}
-              onClick={() => onResolve("reject", { expectedVersion: interrupt.version ?? 1 })}>拒绝</button>
+              onClick={() => onResolve("reject", { expectedVersion: interrupt.version ?? 1 })}>拒绝执行</button>
           </>
         )}
       </div>

@@ -228,7 +228,7 @@ describe("unified activity timeline", () => {
     expect(messageActivity?.kind).toBe("teammate");
     expect(messageActivity?.actorKind).toBe("teammate");
     expect(messageActivity?.actorId).toBe("teammate:tm1");
-    expect(messageActivity?.detail).toContain("teammate:tm1 → main：发现成膜添加剂 A 更稳定");
+    expect(messageActivity?.detail).toContain("teammate:tm1 发给 主助手：发现成膜添加剂 A 更稳定");
   });
 
   it("records waiting, memory and cancellation activities with raw evidence", () => {
@@ -296,10 +296,10 @@ describe("restoring team board into the unified stream", () => {
     expect(state.collaboration.activities[0]).toMatchObject({
       kind: "team", title: "团队任务更新", actorKind: "main_assistant",
     });
-    expect(state.collaboration.activities[0].detail).toContain("调查添加剂 · completed · v2");
+    expect(state.collaboration.activities[0].detail).toContain("调查添加剂：已完成，第 2 版");
     expect(state.collaboration.activities[1]).toMatchObject({
       kind: "teammate", title: "团队定向消息", actorKind: "teammate", actorId: "teammate:tm1",
     });
-    expect(state.collaboration.activities[1].detail).toContain("teammate:tm1 → main：独立结论");
+    expect(state.collaboration.activities[1].detail).toContain("teammate:tm1 发给 主助手：独立结论");
   });
 });

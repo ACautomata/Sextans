@@ -46,7 +46,8 @@ body {
 
 button,
 textarea,
-input {
+input,
+select {
   font-family: inherit;
 }
 
@@ -108,17 +109,6 @@ textarea {
   color: #fff;
 }
 
-.btn-accent {
-  background: var(--red);
-  border-color: var(--red);
-  color: #fff;
-}
-
-.btn-accent:hover:not(:disabled) {
-  background: #a51a26;
-  border-color: #a51a26;
-  color: #fff;
-}
 
 .btn-danger {
   border-color: var(--red);
@@ -162,17 +152,11 @@ textarea {
   margin: 0 4px 4px 0;
 }
 
-.chip-capability {
-  border-color: var(--blue);
-  color: var(--blue);
-  background: var(--blue-wash);
-}
 
 .code-block {
   margin: 0;
   padding: 8px 10px;
   background: var(--paper-2);
-  border: 1px solid var(--rule);
   font-family: var(--mono);
   font-size: 13px;
   line-height: 1.55;

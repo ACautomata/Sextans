@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { Artifact } from "@sextans/api-client";
-import { artifactKindLabel, artifactStatusLabel, propertyLabel } from "../domain";
+import { propertyLabel } from "../domain";
+import { ArtifactCardShell } from "./ArtifactCardShell";
 import { ArtifactRevision } from "./ArtifactRevision";
 import { ArtifactValidationReport } from "./ArtifactValidationReport";
 import { useArtifactEdit, type ArtifactDecideHandler } from "./useArtifactEdit";
@@ -55,7 +56,6 @@ export function MoleculeCandidatesCard({
     useArtifactEdit(onDecide);
   const [drafts, setDrafts] = useState<CandidateDraft[]>([]);
   const confirmable = artifact.validation_state !== "failed" && artifact.validation_state !== "indeterminate";
-  const pending = artifact.status === "pending_review" && !readOnly && confirmable;
 
   function startEditing() {
     beginEditing(() => {
@@ -89,18 +89,24 @@ export function MoleculeCandidatesCard({
   }
 
   return (
-    <article className="msg msg-artifact">
-      <div className={`artifact-card status-${artifact.status}`}>
-        <ArtifactRevision artifact={artifact} />
-        <header className="artifact-head">
-          <div>
-            <div className="artifact-kicker">产物 · {artifactKindLabel(artifact.artifact_type)}</div>
-            <h2 className="artifact-title">{artifact.title}</h2>
-          </div>
-          <span className="artifact-status">{artifactStatusLabel(artifact.status)}</span>
-        </header>
-        <ArtifactValidationReport artifact={artifact} />
-        <div className="artifact-body">
+    <ArtifactCardShell
+      kind={artifact.artifact_type}
+      title={artifact.title}
+      status={artifact.status}
+      confirmable={confirmable}
+      busy={busy}
+      editing={editing}
+      saving={saving}
+      readOnly={readOnly}
+      editError={editError}
+      revision={<ArtifactRevision artifact={artifact} />}
+      validation={<ArtifactValidationReport artifact={artifact} />}
+      onConfirm={() => onDecide?.("confirm", undefined)}
+      onEdit={startEditing}
+      onReject={() => onDecide?.("reject", undefined)}
+      onSaveEdit={saveEdit}
+      onCancelEdit={cancelEditing}
+    >
           {artifact.summary && <p className="artifact-summary">{artifact.summary}</p>}
           {candidates.length === 0 ? (
             <p className="ctx-empty">暂无候选分子</p>
@@ -151,65 +157,6 @@ export function MoleculeCandidatesCard({
               ))}
             </tbody>
           </table>
-        </div>
-        {pending && !editing && (
-          <div className="artifact-actions">
-            <button
-              type="button"
-              className="btn btn-primary btn-sm"
-              disabled={busy}
-              onClick={() => onDecide?.("confirm", undefined)}
-            >
-              确认
-            </button>
-            <button type="button" className="btn btn-sm" disabled={busy} onClick={startEditing}>
-              编辑
-            </button>
-            <button
-              type="button"
-              className="btn btn-danger btn-sm"
-              disabled={busy}
-              onClick={() => onDecide?.("reject", undefined)}
-            >
-              拒绝
-            </button>
-          </div>
-        )}
-        {pending && editing && (
-          <div className="artifact-actions">
-            <button
-              type="button"
-              className="btn btn-primary btn-sm"
-              disabled={busy || saving}
-              onClick={saveEdit}
-            >
-              保存
-            </button>
-            <button
-              type="button"
-              className="btn btn-sm"
-              disabled={saving}
-              onClick={cancelEditing}
-            >
-              取消
-            </button>
-          </div>
-        )}
-        {editError && (
-          <div className="artifact-note danger" role="alert">
-            {editError}
-          </div>
-        )}
-        {readOnly && (
-          <div className="artifact-note">来自上级会话 · 只读</div>
-        )}
-        {!readOnly && artifact.status === "approved" && (
-          <div className="artifact-note">已确认 · 可作为计划与后续产物的依据</div>
-        )}
-        {artifact.status === "rejected" && (
-          <div className="artifact-note danger">已拒绝 · 不会进入下游</div>
-        )}
-      </div>
-    </article>
+    </ArtifactCardShell>
   );
 }
