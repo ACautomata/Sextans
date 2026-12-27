@@ -421,6 +421,7 @@ export function Workspace({
           ? "该事项仍需确认，请核对后重试"
           : "该确认已处理或已失效");
       }
+      return latest;
     } catch {
       if (isCurrent()) setConfirmationSyncFailed(true);
     } finally {
@@ -549,10 +550,13 @@ export function Workspace({
       const result = await api.stopRun(activeId);
       if (seq !== selectionSeqRef.current) return;
       if (result && result.cancelled === false) {
-        ++syncRevisionRef.current;
+        // The runtime may not have started the claimed run yet. A negative
+        // acknowledgement alone says nothing about the current session state.
+        const latest = await refreshConfirmations(activeId);
+        if (!waiting || latest?.run_state !== "cancelled" || seq !== selectionSeqRef.current) return;
         setStream((current) =>
           recordLocalActivity(
-            { ...current, runState: "cancelled", waitingOperationIds: [] },
+            current,
             {
               kind: "cancel",
               actorKind: "system",

@@ -161,12 +161,24 @@ describe("Workspace confirmation recovery", () => {
 });
 
 describe("Workspace cancellation and disconnect recovery", () => {
+  it("keeps the active run when a stop request has not been acknowledged yet", async () => {
+    const running: Session = { ...task, run_state: "running", active_run_id: "starting" };
+    const getSession = vi.fn().mockResolvedValue(running);
+    const api = fakeApi({ getSession, stopRun: vi.fn().mockResolvedValue({ cancelled: false }) });
+    render(<Workspace api={api} user={member} onLogout={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "停止" }));
+    expect(await screen.findByRole("button", { name: "停止" })).toBeEnabled();
+    expect(screen.queryByText("已取消等待")).not.toBeInTheDocument();
+  });
+
   it("cancels a waiting run when the runtime has no in-flight task and unlocks input", async () => {
     const waiting: Session = {
       ...task, run_state: "waiting", waiting_for: [{ operation_id: "op-wait" }],
     };
     const stopRun = vi.fn().mockResolvedValue({ cancelled: false });
-    const api = fakeApi({ getSession: vi.fn().mockResolvedValue(waiting), stopRun });
+    const getSession = vi.fn().mockResolvedValueOnce(waiting)
+      .mockResolvedValue({ ...task, run_state: "cancelled" });
+    const api = fakeApi({ getSession, stopRun });
     render(<Workspace api={api} user={member} onLogout={vi.fn()} />);
     expect(await screen.findByText("等待异步操作完成，可继续输入。")).toBeVisible();
     expect(screen.getByText(/等待操作：#op-wait/)).toBeInTheDocument();
@@ -175,7 +187,7 @@ describe("Workspace cancellation and disconnect recovery", () => {
     await waitFor(() =>
       expect(screen.getByPlaceholderText("描述你的研发目标…")).toBeEnabled(),
     );
-    expect(screen.getByText("已取消等待")).toBeInTheDocument();
+    expect(await screen.findByText("已取消等待")).toBeInTheDocument();
     expect(screen.queryByText("等待异步操作完成，可继续输入。")).not.toBeInTheDocument();
   });
 
