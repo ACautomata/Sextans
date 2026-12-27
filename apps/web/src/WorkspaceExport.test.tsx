@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import type { ApiClient, Artifact, Message, Session, User } from "@sextans/api-client";
+import { ApiError, type ApiClient, type Artifact, type Message, type Session, type User } from "@sextans/api-client";
 import { Workspace } from "./components/Workspace";
 
 const user: User = {
@@ -118,6 +118,34 @@ describe("Workspace experiment plan export", () => {
     await within(center).findByText("实验方案：高镍三元电解液候选配方 A");
     fireEvent.click(within(center).getByRole("button", { name: "导出 PDF" }));
     expect(await within(center).findByRole("alert")).toHaveTextContent("导出失败，请重试");
+    expect(api.downloadArtifact).not.toHaveBeenCalled();
+  });
+
+  it("shows the offending field when export rejects a non-compliant plan", async () => {
+    const api = fakeApi({
+      exportArtifact: vi.fn().mockRejectedValue(
+        new ApiError(400, "INVALID_INPUT", "ratio must be <= 1", null, {
+          artifact_type: "experiment_plan",
+          violations: [
+            {
+              artifact_type: "experiment_plan",
+              path: "bill_of_materials[0].ratio",
+              rule: "maximum",
+              message: "ratio must be <= 1",
+            },
+          ],
+        }),
+      ),
+    });
+    render(<Workspace api={api} user={user} onLogout={vi.fn()} />);
+    const center = screen.getByRole("main");
+    await within(center).findByText("实验方案：高镍三元电解液候选配方 A");
+    fireEvent.click(within(center).getByRole("button", { name: "导出 PDF" }));
+    const alerts = await within(center).findAllByRole("alert");
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).toHaveTextContent("导出失败");
+    expect(alerts[0]).toHaveTextContent("bill_of_materials[0].ratio");
+    expect(alerts[0]).toHaveTextContent("ratio must be <= 1");
     expect(api.downloadArtifact).not.toHaveBeenCalled();
   });
 });

@@ -37,6 +37,8 @@ Shared settings: `LLM_PROVIDER` (`openai_compatible` or `scripted`), `VLLM_BASE_
 (default `http://localhost:8000/v1`), `MODEL_NAME` (default `Qwen/Qwen2.5-72B-Instruct`), `API_KEY`
 (optional, per-purpose `<PURPOSE>_API_KEY` overrides), `LLM_TIMEOUT_SECONDS`
 (per HTTP request, default 60s), `LLM_CONNECTIVITY_TIMEOUT_SECONDS`,
+`LLM_MAX_OUTPUT_TOKENS` (output reservation sent as `max_tokens` in every chat
+completion request, default 8000; config file field `max_output_tokens`),
 `FAKE_LLM_DELAY_SECONDS`. The whole-run time budget is a separate agent-runtime
 setting (`RUN_TIMEOUT_SECONDS`, default 300s) and is not configured here.
 

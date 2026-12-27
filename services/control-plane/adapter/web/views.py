@@ -56,7 +56,7 @@ from django.http import HttpResponse, HttpResponseRedirect, JsonResponse, Stream
 from django.middleware.csrf import get_token, rotate_token
 from drf_spectacular.generators import SchemaGenerator
 from drf_spectacular.types import OpenApiTypes
-from drf_spectacular.utils import extend_schema
+from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import status
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.renderers import JSONRenderer
@@ -134,6 +134,13 @@ from adapter.web.schemas import (
 )
 from adapter.web.serializers import ApiSerializer
 
+RETRY_AFTER_HEADER = OpenApiParameter(
+    "Retry-After",
+    location=OpenApiParameter.HEADER,
+    response=[429],
+    description="Delay in seconds or HTTP date, when known. Check the response code for the cause.",
+)
+
 
 class HealthzView(APIView):
     anonymous_allowed = True
@@ -190,6 +197,7 @@ class LoginView(APIView):
 
     @extend_schema(
         request=LoginRequestSerializer,
+        parameters=[RETRY_AFTER_HEADER],
         responses={
             200: LoginEnvelopeSerializer,
             400: ErrorResponseSerializer,
@@ -266,6 +274,9 @@ class OidcCallbackView(APIView):
     authentication_classes = []
     permission_classes = [AllowAny]
 
+    @extend_schema(
+        parameters=[RETRY_AFTER_HEADER], responses={302: None, 429: ErrorResponseSerializer}
+    )
     def get(self, request):
         config = OidcSettings.load()
         if not config.enabled:
@@ -398,6 +409,7 @@ class SessionListCreateView(APIView):
     permission_classes = [IsAuthenticated]
 
     @extend_schema(
+        parameters=[RETRY_AFTER_HEADER],
         responses={
             200: SessionsEnvelopeSerializer,
             401: ErrorResponseSerializer,
@@ -411,6 +423,7 @@ class SessionListCreateView(APIView):
 
     @extend_schema(
         request=CreateSessionRequestSerializer,
+        parameters=[RETRY_AFTER_HEADER],
         responses={
             201: SessionEnvelopeSerializer,
             400: ErrorResponseSerializer,
@@ -662,7 +675,11 @@ class MessageListCreateView(APIView):
         ).execute(request.user, session_id)
         return Response({"messages": [ApiSerializer.message(m) for m in messages]})
 
-    @extend_schema(request=SendMessageRequestSerializer, responses={202: MessageEnvelopeSerializer})
+    @extend_schema(
+        request=SendMessageRequestSerializer,
+        parameters=[RETRY_AFTER_HEADER],
+        responses={202: MessageEnvelopeSerializer, 429: ErrorResponseSerializer},
+    )
     def post(self, request, session_id: UUID):
         content = request.data.get("content")
         if not isinstance(content, (str, list)):
@@ -706,7 +723,8 @@ class InterruptResumeView(APIView):
 
     @extend_schema(
         request=InterruptResumeRequestSerializer,
-        responses={202: RunIdEnvelopeSerializer},
+        parameters=[RETRY_AFTER_HEADER],
+        responses={202: RunIdEnvelopeSerializer, 429: ErrorResponseSerializer},
     )
     def post(self, request, session_id: UUID, interrupt_id: str):
         idempotency_key = request.headers.get("Idempotency-Key")
@@ -744,13 +762,18 @@ class InterruptResumeView(APIView):
 class SessionStopView(APIView):
     permission_classes = [IsAuthenticated]
 
-    @extend_schema(request=None, responses={202: CancelledEnvelopeSerializer})
+    @extend_schema(
+        request=None,
+        parameters=[RETRY_AFTER_HEADER],
+        responses={202: CancelledEnvelopeSerializer, 429: ErrorResponseSerializer},
+    )
     def post(self, request, session_id: UUID):
         _session, cancelled = StopRun(
             DjangoSessionRepository(),
             HttpAgentRuntimeGateway(),
             audit=RequestAudit.recorder_of(request),
             events=DjangoEventRepository(),
+            run_lease_seconds=settings.SESSION_RUN_LEASE_SECONDS,
         ).execute(request.user, session_id, request.request_id)
         return Response({"cancelled": cancelled}, status=status.HTTP_202_ACCEPTED)
 

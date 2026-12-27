@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from typing import Any
 from uuid import uuid4
 
+import pytest
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import (
     AIMessage,
@@ -20,10 +22,20 @@ from runtime.app.config import Settings
 from runtime.app.context import ContextBudget
 from runtime.app.graph import ReActGraph
 from runtime.app.handoff.draft import HandoffDraftGraph
-from runtime.app.llm import ScriptedChatModel
+from runtime.app.llm import ScriptedChatModel, ScriptedToolModel
+from runtime.app.review.classifier import ScriptedReviewClassifier
+from runtime.app.review.model import ClassifierVerdict
+from runtime.app.review.policy import ReviewPolicy
+from runtime.app.review.rules import DeterministicReviewRules
 from runtime.app.runner import RunOrchestrator
 from runtime.app.skills.catalog import ToolCatalog
-from sextans.contracts import RuntimeMessage, RuntimeRunRequest, SSEEventType
+from runtime.app.skills.registry import SkillRegistry
+from sextans.contracts import (
+    ReviewDecision,
+    RuntimeMessage,
+    RuntimeRunRequest,
+    SSEEventType,
+)
 
 
 class FakeEventWriter:
@@ -315,7 +327,9 @@ class TestContextBudget:
         assert "截断" in str(tool_messages[0].content)
         assert isinstance(sent[sent.index(tool_messages[0]) - 1], AIMessage)
 
-    async def test_tool_output_longer_than_limit_is_truncated_in_state_and_llm_input(self) -> None:
+    async def test_tool_output_longer_than_limit_is_retained_in_state_and_truncated_for_llm(
+        self,
+    ) -> None:
         model = ToolCallingModel()
         model.seen = []
         huge_payload = {
@@ -341,14 +355,14 @@ class TestContextBudget:
 
         snapshot = await graph.aget_state({"configurable": {"thread_id": str(request.session_id)}})
         tool_message = next(m for m in snapshot.values["messages"] if isinstance(m, ToolMessage))
-        assert len(tool_message.content) <= 600
-        assert "截断" in tool_message.content
-        parsed = json.loads(tool_message.content)
-        assert parsed["truncated"] is True
-        assert parsed["original_chars"] > 600
+        assert json.loads(tool_message.content) == huge_payload
+        assert len(tool_message.content) > 600
         assert len(model.seen[-1]) >= 3
         sent_tool = next(m for m in model.seen[-1] if isinstance(m, ToolMessage))
         assert len(sent_tool.content) <= 600
+        parsed = json.loads(sent_tool.content)
+        assert parsed["truncated"] is True
+        assert parsed["original_chars"] == len(tool_message.content)
 
         completed = next(e for e in writer.events if e[1] == SSEEventType.TOOL_CALL_COMPLETED)
         assert completed[2]["output"] == huge_payload
@@ -401,8 +415,17 @@ class TestContextBudget:
         assert isinstance(sent[-1], HumanMessage)
         assert "请生成交接文档草稿" in str(sent[-1].content)
         text = self.prompt_text(sent)
-        assert "最早的旧问题" not in text
+        # #91: the earliest turn is kept (truncated) instead of silently dropped, and the
+        # omitted middle is condensed into a labelled excerpt digest.
+        assert "最早的旧问题" in text
+        assert "甲" * 500 not in text
         assert "最近的问题" in text
+        budget = ContextBudget(max_tokens=1800, tool_output_max_chars=400)
+        assert sum(budget.estimate_message(message) for message in sent) <= budget.max_tokens
+        report = result["context_report"]
+        assert report["total_messages"] == 3
+        assert report["included_messages"] >= 2
+        assert report["summarized_messages"] + report["dropped_messages"] >= 1
 
     async def test_trimmed_context_window_is_logged_with_counts(self, caplog) -> None:
         recorder = RecordingResponder(reply="新回答")
@@ -518,6 +541,148 @@ class TestContextBudget:
         assert not any(isinstance(message, ToolMessage) for message in window.messages)
         assert [message.content for message in window.messages] == ["开始", "继续"]
 
+    def test_complete_tool_call_block_is_preserved_unchanged(self) -> None:
+        budget = ContextBudget(max_tokens=10000, tool_output_max_chars=400)
+        assistant = AIMessage(
+            content="",
+            tool_calls=[
+                {"name": "search_compounds", "args": {"query": "甲"}, "id": "call-a"},
+                {"name": "search_compounds", "args": {"query": "乙"}, "id": "call-b"},
+            ],
+        )
+        result_a = ToolMessage(
+            content='{"ok": true, "result": "甲结果"}',
+            tool_call_id="call-a",
+            name="search_compounds",
+        )
+        result_b = ToolMessage(
+            content='{"ok": true, "result": "乙结果"}',
+            tool_call_id="call-b",
+            name="search_compounds",
+        )
+        messages = [
+            HumanMessage(content="并行工具调用"),
+            assistant,
+            result_b,
+            result_a,
+            HumanMessage(content="继续"),
+        ]
+
+        window = budget.fit("系统提示", messages)
+
+        assert window.messages == messages
+        assert window.messages[2].tool_call_id == "call-b"
+        assert window.messages[3].tool_call_id == "call-a"
+
+    def test_partial_tool_block_drops_invalid_and_unpaired_calls(self) -> None:
+        budget = ContextBudget(max_tokens=10000, tool_output_max_chars=400)
+        messages = [
+            HumanMessage(content="并行工具调用"),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"name": "search_compounds", "args": {"query": "甲"}, "id": "call-a"},
+                    {"name": "search_compounds", "args": {"query": "乙"}, "id": "call-b"},
+                ],
+                invalid_tool_calls=[
+                    {
+                        "name": "search_compounds",
+                        "args": "{bad",
+                        "id": "call-bad",
+                        "error": "bad json",
+                    }
+                ],
+            ),
+            ToolMessage(
+                content='{"ok": true, "result": "甲结果"}',
+                tool_call_id="call-a",
+                name="search_compounds",
+            ),
+            HumanMessage(content="继续"),
+        ]
+
+        window = budget.fit("系统提示", messages)
+
+        sent_ai = next(message for message in window.messages if isinstance(message, AIMessage))
+        assert [call["id"] for call in sent_ai.tool_calls] == ["call-a"]
+        assert sent_ai.invalid_tool_calls == []
+
+    def test_invalid_tool_calls_without_results_are_not_sent(self) -> None:
+        budget = ContextBudget(max_tokens=10000, tool_output_max_chars=400)
+        messages = [
+            HumanMessage(content="开始"),
+            AIMessage(
+                content="",
+                invalid_tool_calls=[
+                    {
+                        "name": "search_compounds",
+                        "args": "{bad",
+                        "id": "call-bad",
+                        "error": "bad json",
+                    }
+                ],
+            ),
+            HumanMessage(content="继续"),
+        ]
+
+        window = budget.fit("系统提示", messages)
+
+        sent_ai = next(message for message in window.messages if isinstance(message, AIMessage))
+        assert sent_ai.invalid_tool_calls == []
+
+    def test_duplicate_tool_call_id_is_paired_once(self) -> None:
+        budget = ContextBudget(max_tokens=10000, tool_output_max_chars=400)
+        messages = [
+            HumanMessage(content="开始"),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"name": "search_compounds", "args": {"query": "甲"}, "id": "call-a"},
+                    {"name": "search_compounds", "args": {"query": "乙"}, "id": "call-a"},
+                ],
+            ),
+            ToolMessage(
+                content='{"ok": true, "result": "甲结果"}',
+                tool_call_id="call-a",
+                name="search_compounds",
+            ),
+            HumanMessage(content="继续"),
+        ]
+
+        window = budget.fit("系统提示", messages)
+
+        sent = window.messages
+        call_ids = [
+            call["id"]
+            for message in sent
+            if isinstance(message, AIMessage)
+            for call in message.tool_calls
+        ]
+        assert call_ids == ["call-a"]
+        assert [message.tool_call_id for message in sent if isinstance(message, ToolMessage)] == [
+            "call-a"
+        ]
+
+    def test_empty_tool_call_id_block_is_not_sent(self) -> None:
+        budget = ContextBudget(max_tokens=10000, tool_output_max_chars=400)
+        messages = [
+            HumanMessage(content="开始"),
+            AIMessage(
+                content="",
+                tool_calls=[{"name": "search_compounds", "args": {"query": "甲"}, "id": ""}],
+            ),
+            ToolMessage(
+                content='{"ok": true, "result": "甲结果"}',
+                tool_call_id="",
+                name="search_compounds",
+            ),
+            HumanMessage(content="继续"),
+        ]
+
+        window = budget.fit("系统提示", messages)
+
+        assert [message.type for message in window.messages] == ["human", "human"]
+
     async def test_interrupted_checkpoint_orphan_tool_call_is_not_sent_to_model(self) -> None:
         recorder = RecordingResponder(reply="已恢复")
         model = ScriptedChatModel(responder=recorder)
@@ -562,3 +727,560 @@ class TestContextBudget:
         assert any(
             isinstance(message, HumanMessage) and message.content == "开始" for message in sent
         )
+
+    def assert_tool_call_pairing(self, messages: list[BaseMessage]) -> None:
+        for index, message in enumerate(messages):
+            if isinstance(message, AIMessage):
+                assert message.invalid_tool_calls == []
+            if isinstance(message, AIMessage) and message.tool_calls:
+                call_ids = [call["id"] for call in message.tool_calls]
+                assert all(call_ids)
+                assert len(call_ids) == len(set(call_ids))
+                results: list[ToolMessage] = []
+                cursor = index + 1
+                while cursor < len(messages) and isinstance(messages[cursor], ToolMessage):
+                    results.append(messages[cursor])
+                    cursor += 1
+                assert [result.tool_call_id for result in results] == call_ids
+                assert len(results) == len(call_ids)
+            if isinstance(message, ToolMessage):
+                cursor = index - 1
+                while cursor >= 0 and isinstance(messages[cursor], ToolMessage):
+                    cursor -= 1
+                assert cursor >= 0
+                owner = messages[cursor]
+                assert isinstance(owner, AIMessage)
+                assert message.tool_call_id in {
+                    call["id"] for call in owner.tool_calls
+                }
+
+    def test_budget_trimming_preserves_tool_call_pairing(self) -> None:
+        messages: list[BaseMessage] = [
+            HumanMessage(content="旧问题：" + ("甲" * 80)),
+            AIMessage(
+                content="",
+                tool_calls=[{"name": "search_compounds", "args": {"query": "旧"}, "id": "call-1"}],
+            ),
+            ToolMessage(
+                content='{"ok": true, "result": "旧结果"}',
+                tool_call_id="call-1",
+                name="search_compounds",
+            ),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"name": "search_compounds", "args": {"query": "孤儿"}, "id": "call-orphan"}
+                ],
+            ),
+            HumanMessage(content="中间问题"),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"name": "search_compounds", "args": {"query": "甲"}, "id": "call-a"},
+                    {"name": "search_compounds", "args": {"query": "乙"}, "id": "call-b"},
+                ],
+            ),
+            ToolMessage(
+                content='{"ok": true, "result": "甲结果"}',
+                tool_call_id="call-a",
+                name="search_compounds",
+            ),
+            HumanMessage(content="新问题：" + ("乙" * 20)),
+        ]
+
+        for max_tokens in (40, 80, 120, 200, 400, 800, 2000, 10000):
+            window = ContextBudget(
+                max_tokens=max_tokens, tool_output_max_chars=200
+            ).fit("系统提示", messages)
+
+            self.assert_tool_call_pairing(window.messages)
+            assert window.messages[-1].type == "human"
+            sent_text = str(window.messages)
+            assert "孤儿" not in sent_text
+            assert "call-b" not in sent_text
+            assert "乙结果" not in sent_text
+
+    async def test_cancelled_run_orphan_tool_call_is_not_sent_on_next_message(self) -> None:
+        writer = FakeEventWriter()
+        seen: list[list[BaseMessage]] = []
+        turns = 0
+
+        def build_turn(messages, _index, _session_id):
+            nonlocal turns
+            turns += 1
+            seen.append(list(messages))
+            if turns == 1:
+                return AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "search_compounds",
+                            "args": {"query": "取消前的调用"},
+                            "id": "call-cancelled",
+                        }
+                    ],
+                )
+            return AIMessage(content="已恢复")
+
+        tool_started = asyncio.Event()
+
+        async def blocking_search(_args: dict[str, Any]) -> dict[str, Any]:
+            tool_started.set()
+            await asyncio.sleep(30)
+            return {"ok": True}
+
+        scripted = ScriptedToolModel(turn_builder=build_turn)
+        graph = ReActGraph(
+            scripted,
+            tools={"search_compounds": blocking_search},
+            checkpointer=InMemorySaver(),
+            events=writer,
+            context_budget=ContextBudget(max_tokens=10000, tool_output_max_chars=400),
+        ).compile()
+        orchestrator = RunOrchestrator(graph, writer)
+        session_id = uuid4()
+        task = asyncio.create_task(
+            orchestrator.run(self.make_request("开始查询", session_id=session_id), "run-cancel")
+        )
+        await asyncio.wait_for(tool_started.wait(), timeout=2)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        config = {"configurable": {"thread_id": str(session_id)}}
+        snapshot = await graph.aget_state(config)
+        saved = snapshot.values["messages"]
+        assert any(isinstance(message, AIMessage) and message.tool_calls for message in saved)
+        assert not any(isinstance(message, ToolMessage) for message in saved)
+
+        await orchestrator.run(
+            self.make_request("取消后继续", session_id=session_id), "run-cancel-followup"
+        )
+
+        sent = seen[-1]
+        self.assert_tool_call_pairing(sent)
+        assert not any(
+            isinstance(message, AIMessage) and message.tool_calls for message in sent
+        )
+        assert not any(isinstance(message, ToolMessage) for message in sent)
+        assert "取消前的调用" not in str(sent)
+        assert any(
+            isinstance(message, HumanMessage) and message.content == "取消后继续"
+            for message in sent
+        )
+        assert any(
+            isinstance(message, HumanMessage) and message.content == "开始查询"
+            for message in sent
+        )
+        resaved = (await graph.aget_state(config)).values["messages"]
+        assert any(isinstance(message, AIMessage) and message.tool_calls for message in resaved)
+
+    async def test_stopped_interrupted_session_orphan_tool_call_is_not_sent_to_model(
+        self,
+    ) -> None:
+        writer = FakeEventWriter()
+        seen: list[list[BaseMessage]] = []
+        turns = 0
+        executed: list[dict[str, Any]] = []
+
+        def build_turn(messages, _index, _session_id):
+            nonlocal turns
+            turns += 1
+            seen.append(list(messages))
+            if turns == 1:
+                return AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "search_compounds",
+                            "args": {"query": "等待确认的调用"},
+                            "id": "call-gated",
+                        }
+                    ],
+                )
+            return AIMessage(content="已恢复")
+
+        def search(args: dict[str, Any]) -> dict[str, Any]:
+            executed.append(args)
+            return {"ok": True}
+
+        skills = SkillRegistry.default()
+        catalog = ToolCatalog.default()
+        classifier = ScriptedReviewClassifier(
+            {"search_compounds": ClassifierVerdict(ReviewDecision.ESCALATE, "需人工确认")}
+        )
+        policy = ReviewPolicy(DeterministicReviewRules.default(skills, catalog), classifier)
+        graph = ReActGraph(
+            ScriptedToolModel(turn_builder=build_turn),
+            tools={"search_compounds": search},
+            checkpointer=InMemorySaver(),
+            policy=policy,
+            skills=skills,
+            catalog=catalog,
+            events=writer,
+            context_budget=ContextBudget(max_tokens=10000, tool_output_max_chars=400),
+        ).compile()
+        orchestrator = RunOrchestrator(graph, writer)
+        session_id = uuid4()
+        await orchestrator.run(
+            self.make_request("开始查询", session_id=session_id), "run-gate"
+        )
+        config = {"configurable": {"thread_id": str(session_id)}}
+        snapshot = await graph.aget_state(config)
+        assert snapshot.interrupts
+        saved = snapshot.values["messages"]
+        assert any(isinstance(message, AIMessage) and message.tool_calls for message in saved)
+        assert not any(isinstance(message, ToolMessage) for message in saved)
+        assert executed == []
+
+        await orchestrator.run(
+            self.make_request("停止后继续", session_id=session_id), "run-after-stop"
+        )
+
+        sent = seen[-1]
+        self.assert_tool_call_pairing(sent)
+        assert not any(
+            isinstance(message, AIMessage) and message.tool_calls for message in sent
+        )
+        assert not any(isinstance(message, ToolMessage) for message in sent)
+        assert "等待确认的调用" not in str(sent)
+        assert any(
+            isinstance(message, HumanMessage) and message.content == "停止后继续"
+            for message in sent
+        )
+        assert executed == []
+
+    async def test_partially_completed_tool_call_block_sends_only_paired_call(self) -> None:
+        recorder = RecordingResponder(reply="已继续")
+        model = ScriptedChatModel(responder=recorder)
+        graph = ReActGraph(
+            model,
+            catalog=ToolCatalog([]),
+            checkpointer=InMemorySaver(),
+            context_budget=ContextBudget(max_tokens=10000, tool_output_max_chars=400),
+        ).compile()
+        await graph.ainvoke(
+            {
+                "messages": [
+                    HumanMessage(content="并行执行两个查询"),
+                    AIMessage(
+                        content="",
+                        tool_calls=[
+                            {
+                                "name": "search_compounds",
+                                "args": {"query": "甲"},
+                                "id": "call-a",
+                            },
+                            {
+                                "name": "search_compounds",
+                                "args": {"query": "乙"},
+                                "id": "call-b",
+                            },
+                        ],
+                    ),
+                    ToolMessage(
+                        content='{"ok": true, "result": "甲结果"}',
+                        tool_call_id="call-a",
+                        name="search_compounds",
+                    ),
+                ],
+                "stage": None,
+                "session_kind": "research_task",
+                "active_skills": [],
+                "available_skills": [],
+                "session_id": str(uuid4()),
+                "tenant_id": str(uuid4()),
+                "user_id": str(uuid4()),
+                "run_id": "run-partial-checkpoint",
+                "artifacts": [],
+                "review_mode": "auto",
+                "tool_call_times": [],
+            },
+            config={"configurable": {"thread_id": str(uuid4())}},
+        )
+
+        sent = recorder.seen[0]
+        self.assert_tool_call_pairing(sent)
+        assistant = next(message for message in sent if isinstance(message, AIMessage))
+        assert [call["id"] for call in assistant.tool_calls] == ["call-a"]
+        results = [message.tool_call_id for message in sent if isinstance(message, ToolMessage)]
+        assert results == ["call-a"]
+        assert "乙" not in str(sent)
+
+
+class TestContextBudgetEstimator:
+    """Heuristic estimates stay at or above a recorded reference tokenizer.
+
+    Reference tokenizer: OpenAI tiktoken 0.14.0, encoding ``o200k_base`` (GPT-4o
+    byte-level BPE). It is a strong large-vocabulary tokenizer, so matching or
+    exceeding its counts keeps the character heuristic conservative rather than
+    systematically low. Each reference count is the recorded result of
+    ``len(tiktoken.get_encoding("o200k_base").encode(sample))``; the runtime does
+    not depend on any vendor tokenizer.
+    """
+
+    def test_estimates_are_not_below_reference_tokenizer(self) -> None:
+        samples = (
+            ("smiles_aspirin", "CC(=O)Oc1ccccc1C(=O)O", 16),
+            ("smiles_ps", "O=S1(=O)CCCO1", 10),
+            ("smiles_ec", "C1COC(=O)O1", 10),
+            (
+                "smiles_amide",
+                "CC1(C)OB(OC1(C)C)c1ccc(cc1)S(=O)(=O)N1CCCC1",
+                29,
+            ),
+            ("smiles_amino", "CC(C)(C)OC(=O)N1CCC(CC1)C(=O)O", 22),
+            (
+                "json_compounds",
+                json.dumps(
+                    {
+                        "ok": True,
+                        "schema_version": "1",
+                        "query": "碳酸乙烯酯",
+                        "items": [
+                            {
+                                "compound_id": f"c{index}",
+                                "name": "碳酸乙烯酯",
+                                "smiles": "C1COC(=O)O1",
+                                "properties": {
+                                    "homo_ev": -7.123,
+                                    "lumo_ev": -1.456,
+                                    "logp": 2.345,
+                                    "tpsa": 43.21,
+                                    "mw": 88.06,
+                                    "hbd": 0,
+                                    "hba": 3,
+                                },
+                            }
+                            for index in range(5)
+                        ],
+                        "total": 5,
+                    },
+                    ensure_ascii=False,
+                ),
+                540,
+            ),
+            (
+                "json_truncated",
+                json.dumps(
+                    {
+                        "ok": True,
+                        "truncated": True,
+                        "tool": "search_compounds",
+                        "original_chars": 12345,
+                        "preview": (
+                            '{"ok": true, "items": [{"compound_id": "c0", '
+                            '"name": "碳酸乙烯酯"'
+                        ),
+                    },
+                    ensure_ascii=False,
+                ),
+                61,
+            ),
+            (
+                "prop_table_md",
+                "| compound_id | smiles | mw | homo_ev | lumo_ev | logp | tpsa |\n"
+                "| --- | --- | --- | --- | --- | --- | --- |\n"
+                "| c0 | CCO | 46.07 | -7.120 | -1.350 | -0.31 | 20.23 |\n"
+                "| c1 | C1COC(=O)O1 | 88.06 | -7.432 | -1.213 | 0.12 | 43.21 |\n"
+                "| c2 | CC(=O)Oc1ccccc1C(=O)O | 180.16 | -7.890 | -1.102 | 1.19 | 63.60 |\n",
+                155,
+            ),
+            (
+                "prop_table_csv",
+                "compound_id,smiles,mw,homo_ev,lumo_ev,logp,tpsa\n"
+                "c0,CCO,46.07,-7.120,-1.350,-0.31,20.23\n"
+                "c1,C1COC(=O)O1,88.06,-7.432,-1.213,0.12,43.21\n",
+                79,
+            ),
+            (
+                "numeric_dense",
+                "homo_ev=-7.123, lumo_ev=-1.456, logp=2.345, tpsa=43.21, "
+                "mw=118.13, hbd=1, hba=3",
+                46,
+            ),
+            (
+                "toolcall_search",
+                '{"name": "search_compounds", "args": {"query": "碳酸乙烯酯", "top_k": 3}, '
+                '"id": "call-1"}',
+                39,
+            ),
+            (
+                "toolcall_props",
+                '{"name": "compute_properties", "args": {"smiles": ["CCO", "CC(=O)O"], '
+                '"properties": ["homo_ev", "lumo_ev"]}, "id": "call-7"}',
+                48,
+            ),
+            (
+                "cjk",
+                "找适合高镍三元电解液的成膜添加剂，并比较候选分子的氧化稳定性与离子电导率。",
+                33,
+            ),
+            (
+                "english",
+                "Find film-forming additives suitable for high-nickel ternary electrolyte "
+                "and compare oxidative stability.",
+                19,
+            ),
+        )
+        budget = ContextBudget()
+        ratios = []
+        for name, text, reference in samples:
+            estimate = budget.estimate_text(text)
+            ratios.append(estimate / reference)
+            assert estimate >= reference, f"{name}: estimated {estimate} < reference {reference}"
+        assert sum(ratios) / len(ratios) > 1.0
+
+    def test_tool_call_serialization_is_estimated_conservatively(self) -> None:
+        calls = [
+            (
+                [
+                    {
+                        "name": "search_compounds",
+                        "args": {"query": "碳酸乙烯酯", "top_k": 3},
+                        "id": "call-1",
+                    }
+                ],
+                41,
+            ),
+            (
+                [
+                    {
+                        "name": "compute_properties",
+                        "args": {
+                            "smiles": ["CCO", "CC(=O)O"],
+                            "properties": ["homo_ev", "lumo_ev"],
+                        },
+                        "id": "call-7",
+                    }
+                ],
+                50,
+            ),
+        ]
+        budget = ContextBudget()
+        for tool_calls, reference in calls:
+            message = AIMessage(content="", tool_calls=tool_calls)
+            assert budget.estimate_message(message) >= reference
+            serialized = json.dumps(tool_calls, ensure_ascii=False, default=str)
+            assert budget.estimate_text(serialized) >= reference
+
+    def test_cjk_characters_keep_one_token_per_character(self) -> None:
+        budget = ContextBudget()
+        assert budget.estimate_text("碳酸乙烯酯" * 20) == 100
+        assert budget.estimate_text("") == 0
+
+    def test_estimate_is_stable_and_non_decreasing(self) -> None:
+        budget = ContextBudget()
+        text = "| c0 | CCO | 46.07 | -7.120 |\n| c1 | C1COC(=O)O1 | 88.06 | -7.432 |"
+        assert budget.estimate_text(text) == budget.estimate_text(text)
+        assert budget.estimate_text(text * 2) >= budget.estimate_text(text) * 2 - 1
+
+
+class TestContextBudgetConfiguration:
+    def make_settings(self, environ: dict[str, str] | None = None) -> Settings:
+        base = {
+            "INTERNAL_JWT_SECRET": "injected-secret",
+            "ALLOW_DEV_DEFAULTS": "true",
+            "LLM_PROVIDER": "scripted",
+        }
+        return Settings.from_env({**base, **(environ or {})})
+
+    def test_default_config_reserves_at_least_twenty_percent_for_output(self) -> None:
+        settings = self.make_settings()
+        assert settings.context_window_tokens == 32000
+        assert settings.llm.max_output_tokens == 8000
+        assert settings.context_max_tokens == 24000
+        assert settings.llm.max_output_tokens >= settings.context_window_tokens * 0.2
+        assert (
+            settings.context_max_tokens + settings.llm.max_output_tokens
+            == settings.context_window_tokens
+        )
+        budget = ContextBudget()
+        assert budget.window_tokens == 32000
+        assert budget.output_reserve_tokens == 8000
+        assert budget.max_tokens == 24000
+
+    def test_window_input_and_output_reservation_are_configured_separately(self) -> None:
+        settings = self.make_settings(
+            {
+                "CONTEXT_WINDOW_TOKENS": "64000",
+                "LLM_MAX_OUTPUT_TOKENS": "16000",
+                "CONTEXT_MAX_TOKENS": "48000",
+            }
+        )
+        assert settings.context_window_tokens == 64000
+        assert settings.llm.max_output_tokens == 16000
+        assert settings.context_max_tokens == 48000
+        budget = ContextBudget(
+            max_tokens=settings.context_max_tokens,
+            window_tokens=settings.context_window_tokens,
+            output_reserve_tokens=settings.llm.max_output_tokens,
+        )
+        assert budget.window_tokens == 64000
+        assert budget.output_reserve_tokens == 16000
+        assert budget.max_tokens == 48000
+
+    def test_unset_input_budget_is_derived_from_window_minus_output_reservation(self) -> None:
+        settings = self.make_settings(
+            {"CONTEXT_WINDOW_TOKENS": "64000", "LLM_MAX_OUTPUT_TOKENS": "12000"}
+        )
+        assert settings.context_max_tokens == 52000
+
+    @pytest.mark.parametrize(
+        ("environ", "expected"),
+        [
+            ({"CONTEXT_WINDOW_TOKENS": "0"}, "CONTEXT_WINDOW_TOKENS"),
+            ({"CONTEXT_WINDOW_TOKENS": "-1"}, "CONTEXT_WINDOW_TOKENS"),
+            ({"LLM_MAX_OUTPUT_TOKENS": "0"}, "LLM_MAX_OUTPUT_TOKENS"),
+            ({"LLM_MAX_OUTPUT_TOKENS": "-1"}, "LLM_MAX_OUTPUT_TOKENS"),
+            ({"CONTEXT_MAX_TOKENS": "0"}, "CONTEXT_MAX_TOKENS"),
+            ({"CONTEXT_MAX_TOKENS": "-100"}, "CONTEXT_MAX_TOKENS"),
+            (
+                {
+                    "CONTEXT_WINDOW_TOKENS": "32000",
+                    "LLM_MAX_OUTPUT_TOKENS": "8000",
+                    "CONTEXT_MAX_TOKENS": "25000",
+                },
+                "CONTEXT_WINDOW_TOKENS",
+            ),
+            (
+                {"CONTEXT_WINDOW_TOKENS": "4096", "LLM_MAX_OUTPUT_TOKENS": "8000"},
+                "CONTEXT_WINDOW_TOKENS",
+            ),
+            ({"CONTEXT_WINDOW_TOKENS": "abc"}, "CONTEXT_WINDOW_TOKENS"),
+            ({"CONTEXT_MAX_TOKENS": "abc"}, "CONTEXT_MAX_TOKENS"),
+            ({"LLM_MAX_OUTPUT_TOKENS": "abc"}, "LLM_MAX_OUTPUT_TOKENS"),
+            ({"TOOL_OUTPUT_MAX_CHARS": "0"}, "TOOL_OUTPUT_MAX_CHARS"),
+        ],
+    )
+    def test_invalid_budget_settings_fail_fast(
+        self, environ: dict[str, str], expected: str
+    ) -> None:
+        with pytest.raises((ValueError, RuntimeError)) as exc_info:
+            self.make_settings(environ)
+        assert expected in str(exc_info.value)
+
+    @pytest.mark.parametrize(
+        "kwargs",
+        [
+            {"max_tokens": 0},
+            {"max_tokens": -1},
+            {"window_tokens": 0},
+            {"window_tokens": -1},
+            {"output_reserve_tokens": 0},
+            {"window_tokens": 1000, "max_tokens": 900, "output_reserve_tokens": 200},
+            {"window_tokens": 32000, "max_tokens": 24000, "output_reserve_tokens": 0},
+            {"tool_output_max_chars": 0},
+        ],
+    )
+    def test_invalid_context_budget_construction_fails_fast(
+        self, kwargs: dict[str, Any]
+    ) -> None:
+        with pytest.raises(ValueError):
+            ContextBudget(**kwargs)
+
+    def test_max_tokens_only_construction_stays_compatible(self) -> None:
+        budget = ContextBudget(max_tokens=1000, tool_output_max_chars=400)
+        assert budget.max_tokens == 1000
+        assert budget.window_tokens == 1000 + budget.output_reserve_tokens
+        assert budget.tool_output_max_chars == 400

@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 from uuid import uuid4
 
 import pytest
-from adapter.db.session.models import ReviewConfirmation
+from adapter.db.session.models import ReviewConfirmation, Teammate
 from django.test import Client
 from test_rbac_api import create_session_row, create_tenant, create_user, login_client
 
@@ -18,6 +18,17 @@ class TestPendingConfirmationsApi:
         other = create_user("member", tenant)
         outsider = create_user("member")
         session = create_session_row(owner)
+        Teammate.objects.using("session").create(
+            tenant_id=tenant.id,
+            task_id=session.id,
+            user_id=owner.id,
+            actor_id="teammate:worker-1",
+            run_id="run-worker",
+            status="waiting",
+            idempotency_key="worker-1",
+            created_at=datetime.now(UTC),
+            updated_at=datetime.now(UTC),
+        )
         gate = ReviewConfirmation.objects.using("session").create(
             id=uuid4(),
             tenant_id=tenant.id,

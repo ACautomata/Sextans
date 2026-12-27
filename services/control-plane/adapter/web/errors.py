@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import logging
+from datetime import UTC, datetime
+from math import ceil
 
 from application.archive.exceptions import (
     RawArchiveUnavailable,
@@ -18,7 +20,6 @@ from application.audit.model import AuditForbidden
 from application.handoff.model import (
     HandoffDraftUnavailable,
     HandoffImmutable,
-    HandoffInitializationNotRetryable,
     HandoffNotAllowed,
     HandoffNotFound,
     InvalidHandoffInput,
@@ -46,12 +47,23 @@ logger = logging.getLogger(__name__)
 
 
 class ApiErrorEnvelopeWriter:
-    def build(self, code: ErrorCode, message: str, http_status: int, request=None) -> Response:
+    def build(
+        self,
+        code: ErrorCode,
+        message: str,
+        http_status: int,
+        request=None,
+        details: dict[str, object] | None = None,
+    ) -> Response:
         request_id = getattr(request, "request_id", None) if request is not None else None
-        return Response(
-            {"code": code.value, "message": message, "request_id": request_id},
-            status=http_status,
-        )
+        body: dict[str, object] = {
+            "code": code.value,
+            "message": message,
+            "request_id": request_id,
+        }
+        if details is not None:
+            body["details"] = details
+        return Response(body, status=http_status)
 
 
 ApiErrorResponse = ApiErrorEnvelopeWriter()
@@ -65,9 +77,17 @@ class ApiExceptionHandler:
                 ErrorCode.UNAUTHENTICATED, str(exc), status.HTTP_401_UNAUTHORIZED, request
             )
         if isinstance(exc, AccountLocked):
-            return ApiErrorResponse.build(
-                ErrorCode.RATE_LIMITED, str(exc), status.HTTP_429_TOO_MANY_REQUESTS, request
+            response = ApiErrorResponse.build(
+                ErrorCode.ACCOUNT_LOCKED,
+                "登录失败次数过多，账号已暂时锁定",
+                status.HTTP_429_TOO_MANY_REQUESTS,
+                request,
             )
+            if exc.locked_until:
+                seconds = ceil((exc.locked_until - datetime.now(UTC)).total_seconds())
+                if seconds > 0:
+                    response["Retry-After"] = str(seconds)
+            return response
         if isinstance(exc, SessionNotFound):
             return ApiErrorResponse.build(
                 ErrorCode.NOT_FOUND, "session not found", status.HTTP_404_NOT_FOUND, request
@@ -124,18 +144,24 @@ class ApiExceptionHandler:
             (
                 HandoffNotAllowed,
                 HandoffImmutable,
-                HandoffInitializationNotRetryable,
-                HandoffDraftUnavailable,
+                            HandoffDraftUnavailable,
             ),
         ):
             return ApiErrorResponse.build(
                 ErrorCode.CONFLICT, str(exc), status.HTTP_409_CONFLICT, request
             )
+        if isinstance(exc, InvalidArtifactInput):
+            return ApiErrorResponse.build(
+                ErrorCode.INVALID_INPUT,
+                str(exc),
+                status.HTTP_400_BAD_REQUEST,
+                request,
+                details=exc.details(),
+            )
         if isinstance(
             exc,
             (
                 InvalidSessionInput,
-                InvalidArtifactInput,
                 UnsupportedArtifactType,
                 InvalidHandoffInput,
             ),
@@ -144,9 +170,15 @@ class ApiExceptionHandler:
                 ErrorCode.INVALID_INPUT, str(exc), status.HTTP_400_BAD_REQUEST, request
             )
         if isinstance(exc, RuntimeRateLimited):
-            return ApiErrorResponse.build(
-                ErrorCode.RATE_LIMITED, str(exc), status.HTTP_429_TOO_MANY_REQUESTS, request
+            response = ApiErrorResponse.build(
+                ErrorCode.RUNTIME_CAPACITY_EXCEEDED,
+                "系统繁忙，运行容量已满",
+                status.HTTP_429_TOO_MANY_REQUESTS,
+                request,
             )
+            if exc.retry_after:
+                response["Retry-After"] = exc.retry_after
+            return response
         if isinstance(exc, RuntimeUnavailable):
             return ApiErrorResponse.build(
                 ErrorCode.UPSTREAM_UNAVAILABLE,

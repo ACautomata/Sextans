@@ -16,6 +16,7 @@ from sextans.llm.provider.messages import (
     ChatMessage,
     ChatResponse,
     EmbeddingResponse,
+    ToolChoice,
     ToolSpec,
 )
 from sextans.llm.provider.observed import ObservedInteraction
@@ -55,45 +56,78 @@ class ChatModel:
     def purpose(self) -> ModelPurpose:
         return self._endpoint.purpose
 
+    @staticmethod
+    def _checked_tool_choice(
+        tools: Sequence[ToolSpec], tool_choice: ToolChoice | None
+    ) -> ToolChoice | None:
+        if tool_choice is None:
+            return None
+        return tool_choice.validate_for(tools)
+
     async def stream(
-        self, messages: Sequence[ChatMessage], tools: Sequence[ToolSpec] = ()
+        self,
+        messages: Sequence[ChatMessage],
+        tools: Sequence[ToolSpec] = (),
+        tool_choice: ToolChoice | None = None,
     ) -> AsyncIterator[ChatChunk]:
-        if not tools:
-            async for chunk in self._provider.stream(messages, self._endpoint):
-                yield chunk
-            return
-        async for chunk in self._provider.stream(messages, self._endpoint, tools=tools):
+        choice = self._checked_tool_choice(tools, tool_choice)
+        async for chunk in self._provider.stream(
+            messages, self._endpoint, tools=tools, tool_choice=choice
+        ):
             yield chunk
 
     async def stream_observed(
-        self, messages: Sequence[ChatMessage], tools: Sequence[ToolSpec] = ()
+        self,
+        messages: Sequence[ChatMessage],
+        tools: Sequence[ToolSpec] = (),
+        tool_choice: ToolChoice | None = None,
     ) -> AsyncIterator[ChatChunk | ObservedInteraction]:
+        choice = self._checked_tool_choice(tools, tool_choice)
         observed = getattr(self._provider, "observed_stream", None)
         if observed is None:
-            async for chunk in self.stream(messages, tools):
+            async for chunk in self._provider.stream(
+                messages, self._endpoint, tools=tools, tool_choice=choice
+            ):
                 yield chunk
             return
-        async for event in observed(messages, self._endpoint, tools=tools):
+        async for event in observed(
+            messages, self._endpoint, tools=tools, tool_choice=choice
+        ):
             yield event
 
     async def complete_observed(
-        self, messages: Sequence[ChatMessage], tools: Sequence[ToolSpec] = ()
+        self,
+        messages: Sequence[ChatMessage],
+        tools: Sequence[ToolSpec] = (),
+        tool_choice: ToolChoice | None = None,
     ) -> tuple[ChatResponse, tuple[ObservedInteraction, ...]]:
+        choice = self._checked_tool_choice(tools, tool_choice)
         observed = getattr(self._provider, "observed_complete", None)
         if observed is None:
-            return await self.complete(messages, tools), ()
-        result = await observed(messages, self._endpoint, tools=tools)
+            return (
+                await self._provider.complete(
+                    messages, self._endpoint, tools=tools, tool_choice=choice
+                ),
+                (),
+            )
+        result = await observed(
+            messages, self._endpoint, tools=tools, tool_choice=choice
+        )
         if result.error is not None:
             raise ProviderObservationError(result.interactions, result.error)
         assert result.response is not None
         return result.response, result.interactions
 
     async def complete(
-        self, messages: Sequence[ChatMessage], tools: Sequence[ToolSpec] = ()
+        self,
+        messages: Sequence[ChatMessage],
+        tools: Sequence[ToolSpec] = (),
+        tool_choice: ToolChoice | None = None,
     ) -> ChatResponse:
-        if not tools:
-            return await self._provider.complete(messages, self._endpoint)
-        return await self._provider.complete(messages, self._endpoint, tools=tools)
+        choice = self._checked_tool_choice(tools, tool_choice)
+        return await self._provider.complete(
+            messages, self._endpoint, tools=tools, tool_choice=choice
+        )
 
     async def check_connectivity(self) -> None:
         await self._provider.check_connectivity(self._endpoint)

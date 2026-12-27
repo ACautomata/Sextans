@@ -318,7 +318,8 @@ class PostgresOperationStore:
             await conn.execute(
                 """DELETE FROM mcp_operation
                 WHERE operation_id=%s
-                  AND (status='indeterminate' OR tool_name='human_confirmation')""",
+                  AND (status='indeterminate'
+                    OR (tool_name='human_confirmation' AND status='pending'))""",
                 (operation_id,),
             )
 

@@ -38,7 +38,7 @@ class TaskEventProjection:
 
     def handle(self, event: SSEEvent) -> None:
         actor = self._actor(event)
-        if event.type == SSEEventType.RUN_COMPLETED:
+        if event.type == SSEEventType.RUN_COMPLETED and ActorKind.is_main_assistant(actor.kind):
             # Runtime and database leases have different lifetimes. A terminal
             # event releases only its own still-active database lease; a delayed
             # event can never clear the next run's claim.

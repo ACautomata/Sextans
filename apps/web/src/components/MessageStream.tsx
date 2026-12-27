@@ -197,6 +197,7 @@ export function MessageStream({
       )}
       {pendingInterrupt && onResolveInterrupt && (
         <ConfirmCard
+          key={`${pendingInterrupt.interruptId}:${pendingInterrupt.version ?? 1}`}
           interrupt={pendingInterrupt}
           onResolve={onResolveInterrupt}
           busy={resolving}

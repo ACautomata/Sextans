@@ -13,4 +13,5 @@ Asynchronous work (handoff events, runtime event fan-out, background tasks) uses
 ## Consequences
 
 - Delivery is at-least-once; Redis AOF `everysec` has a roughly one-second loss window, which is acceptable because the outbox and business tables in PostgreSQL are authoritative and can be replayed.
+- The control-plane consumer identifies each audit fact by the logical event ID and audit action within the tenant. A replay, including delivery under another Redis entry ID, preserves the first append-only row. Distinct actions or event IDs remain separate. Ordinary request audits keep their own unique IDs. This deduplication lasts for the retention of the audit row and is separate from the permanent runtime history in ADR-0009.
 - Redis runs with `maxmemory-policy noeviction`; audit and missed-event recovery read PostgreSQL, not Redis retention.

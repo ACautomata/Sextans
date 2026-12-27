@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 from rest_framework import serializers
+from sextans.contracts import ErrorCode
 
 
 class ErrorResponseSerializer(serializers.Serializer):
-    code = serializers.CharField()
+    code = serializers.ChoiceField(choices=[code.value for code in ErrorCode])
     message = serializers.CharField()
     request_id = serializers.CharField(allow_null=True, required=False)
+    details = serializers.DictField(allow_null=True, required=False)
 
 
 class UserSerializer(serializers.Serializer):
@@ -135,6 +137,7 @@ class HandoffSerializer(serializers.Serializer):
     artifact_refs = serializers.ListField(child=serializers.CharField())
     suggested_skills = serializers.ListField(child=serializers.CharField())
     redaction_notes = serializers.ListField(child=serializers.CharField())
+    context_report = serializers.DictField()
     status = serializers.ChoiceField(choices=["draft", "confirmed", "failed"])
     created_by = serializers.CharField(allow_null=True)
     created_at = serializers.DateTimeField()

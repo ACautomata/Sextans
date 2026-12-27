@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Callable, Coroutine
+from collections.abc import Awaitable, Callable, Coroutine
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Any
@@ -38,11 +38,12 @@ from runtime.app.archive.readiness import ArchiveReadinessProbe
 from runtime.app.archive.storage import MinioArchiveObjectStore
 from runtime.app.collaboration import ActorCheckpointGateway, TeammateRunCoordinator
 from runtime.app.config import Settings
-from runtime.app.context import ContextBudget
+from runtime.app.context import ContextBudget, ToolResultRetention
 from runtime.app.declaration_store import PostgresDeclarationReceiptStore
 from runtime.app.demo import DemoScript
 from runtime.app.events import RedisEventWriter
 from runtime.app.execution import ExecutionStack
+from runtime.app.gate.idempotency import ResumeInProgress
 from runtime.app.gate.model import InterruptNotPending
 from runtime.app.gate.postgres_idempotency import OperationResumeReceiptStore
 from runtime.app.graph import ReActGraph
@@ -54,7 +55,7 @@ from runtime.app.handoff.draft import (
     HandoffDraftUnavailable,
 )
 from runtime.app.llm import LangChainChatModel, ScriptedToolModel
-from runtime.app.mcp import McpServerConfig, McpToolClient, McpToolRegistry
+from runtime.app.mcp import McpToolClient, McpToolRegistry
 from runtime.app.metrics import RuntimeMetrics
 from runtime.app.operation_events import (
     DeterministicOperation,
@@ -249,105 +250,11 @@ class RuntimeApplication:
         return llm, classifier
 
     def build_mcp_registry(self, catalog: ToolCatalog) -> McpToolRegistry:
-        clients: list[McpToolClient] = []
-        if self._settings.mcp_compound_url:
-            clients.append(
-                McpToolClient(
-                    McpServerConfig(
-                        name="compound",
-                        url=self._settings.mcp_compound_url,
-                        scope=self._settings.mcp_compound_scope,
-                        timeout_seconds=self._settings.mcp_timeout_seconds,
-                        max_retries=self._settings.mcp_max_retries,
-                        retry_backoff_seconds=self._settings.mcp_retry_backoff_seconds,
-                    ),
-                    self._settings.internal_jwt_secret,
-                )
-            )
-        if self._settings.mcp_properties_url:
-            clients.append(
-                McpToolClient(
-                    McpServerConfig(
-                        name="properties",
-                        url=self._settings.mcp_properties_url,
-                        scope=self._settings.mcp_properties_scope,
-                        timeout_seconds=self._settings.mcp_properties_timeout_seconds,
-                        max_retries=self._settings.mcp_max_retries,
-                        retry_backoff_seconds=self._settings.mcp_retry_backoff_seconds,
-                    ),
-                    self._settings.internal_jwt_secret,
-                )
-            )
-        if self._settings.mcp_knowledge_url:
-            clients.append(
-                McpToolClient(
-                    McpServerConfig(
-                        name="knowledge",
-                        url=self._settings.mcp_knowledge_url,
-                        scope=self._settings.mcp_knowledge_scope,
-                        timeout_seconds=self._settings.mcp_knowledge_timeout_seconds,
-                        max_retries=self._settings.mcp_max_retries,
-                        retry_backoff_seconds=self._settings.mcp_retry_backoff_seconds,
-                    ),
-                    self._settings.internal_jwt_secret,
-                )
-            )
-        if self._settings.mcp_formulation_url:
-            clients.append(
-                McpToolClient(
-                    McpServerConfig(
-                        name="formulation",
-                        url=self._settings.mcp_formulation_url,
-                        scope=self._settings.mcp_formulation_scope,
-                        timeout_seconds=self._settings.mcp_timeout_seconds,
-                        max_retries=self._settings.mcp_max_retries,
-                        retry_backoff_seconds=self._settings.mcp_retry_backoff_seconds,
-                    ),
-                    self._settings.internal_jwt_secret,
-                )
-            )
-        if self._settings.mcp_collaboration_url:
-            clients.append(
-                McpToolClient(
-                    McpServerConfig(
-                        url=self._settings.mcp_collaboration_url,
-                        name="collaboration",
-                        scope=self._settings.mcp_collaboration_scope,
-                        timeout_seconds=self._settings.mcp_timeout_seconds,
-                        max_retries=self._settings.mcp_max_retries,
-                        retry_backoff_seconds=self._settings.mcp_retry_backoff_seconds,
-                    ),
-                    self._settings.internal_jwt_secret,
-                )
-            )
-        if self._settings.mcp_templates_url:
-            clients.append(
-                McpToolClient(
-                    McpServerConfig(
-                        name="templates",
-                        url=self._settings.mcp_templates_url,
-                        scope=self._settings.mcp_templates_scope,
-                        timeout_seconds=self._settings.mcp_timeout_seconds,
-                        max_retries=self._settings.mcp_max_retries,
-                        retry_backoff_seconds=self._settings.mcp_retry_backoff_seconds,
-                    ),
-                    self._settings.internal_jwt_secret,
-                )
-            )
-        if self._settings.mcp_memory_url:
-            clients.append(
-                McpToolClient(
-                    McpServerConfig(
-                        name="memory",
-                        url=self._settings.mcp_memory_url,
-                        scope=self._settings.mcp_memory_scope,
-                        timeout_seconds=self._settings.mcp_timeout_seconds,
-                        max_retries=self._settings.mcp_max_retries,
-                        retry_backoff_seconds=self._settings.mcp_retry_backoff_seconds,
-                    ),
-                    self._settings.internal_jwt_secret,
-                )
-            )
+        clients = [
+            McpToolClient(server, self._settings.internal_jwt_secret)
+            for server in self._settings.mcp_server_configs()
+            if server.url
+        ]
         return McpToolRegistry(clients, catalog)
 
     def _ensure_llm_provider(self) -> LLMProvider:
@@ -551,6 +458,18 @@ class RuntimeApplication:
             context_budget = ContextBudget(
                 max_tokens=self._settings.context_max_tokens,
                 tool_output_max_chars=self._settings.tool_output_max_chars,
+                window_tokens=self._settings.context_window_tokens,
+                output_reserve_tokens=self._settings.llm.max_output_tokens,
+            )
+            tool_result_retention = ToolResultRetention(
+                max_result_chars=self._settings.tool_result_checkpoint_max_chars,
+                max_session_chars=self._settings.tool_result_session_max_chars,
+            )
+            handoff_draft_budget = ContextBudget(
+                max_tokens=self._settings.resolved_handoff_draft_max_tokens,
+                tool_output_max_chars=self._settings.tool_output_max_chars,
+                window_tokens=self._settings.context_window_tokens,
+                output_reserve_tokens=self._settings.llm.max_output_tokens,
             )
             execution = ExecutionStack(
                 llm=llm,
@@ -563,6 +482,7 @@ class RuntimeApplication:
                 declarations=declarations,
                 archive=archive,
                 context_budget=context_budget,
+                tool_result_retention=tool_result_retention,
             )
             graph = ReActGraph(llm, checkpointer=checkpointer, execution=execution).compile()
         except Exception:
@@ -593,11 +513,12 @@ class RuntimeApplication:
             operations=operations,
             declarations=declarations,
             archive=archive,
+            tool_result_retention=tool_result_retention,
         )
         teammates = TeammateRunCoordinator(orchestrator)
         handoff_runner = HandoffDraftRunner(
             graph,
-            HandoffDraftGraph(llm, context_budget=context_budget).compile(),
+            HandoffDraftGraph(llm, context_budget=handoff_draft_budget).compile(),
             skills,
         )
         handoff_consumer = HandoffConsumer(
@@ -724,10 +645,15 @@ class RuntimeApplication:
         coro_factory: Callable[[], Coroutine[Any, Any, None]],
         *,
         teammate: bool = False,
+        before_start: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
         registry = self._run_registries.teammate_runs if teammate else self._run_registries.runs
         try:
-            started = await registry.start(session_id, run_id, coro_factory, tenant_id=tenant_id)
+            started = await registry.start(
+                session_id, run_id, coro_factory, tenant_id=tenant_id, before_start=before_start
+            )
+        except ResumeInProgress as exc:
+            raise HTTPException(status_code=503, detail="resume in progress") from exc
         except RunCapacityExceeded as exc:
             raise HTTPException(status_code=429, detail="too many concurrent runs") from exc
         except RunBusy as exc:
@@ -775,7 +701,11 @@ class RuntimeApplication:
                     )
                 except InterruptNotPending as exc:
                     raise HTTPException(status_code=409, detail="interrupt not pending") from exc
-                if accepted != run_id:
+                except ResumeInProgress as exc:
+                    raise HTTPException(status_code=503, detail="resume in progress") from exc
+                if not accepted.acquired:
+                    if accepted.run_id == run_id:
+                        return RunAccepted(run_id=accepted.run_id)
                     ignored_actor = (
                         {"actor_kind": actor.actor_kind, "actor_id": actor.actor_id}
                         if ActorKind.is_teammate(actor.actor_kind)
@@ -784,7 +714,7 @@ class RuntimeApplication:
                     await orchestrator.finish_ignored(
                         payload.session_id, payload.tenant_id, run_id, ignored_actor
                     )
-                    return RunAccepted(run_id=accepted)
+                    return RunAccepted(run_id=accepted.run_id)
             try:
                 await self._launch_run(
                     execution_id,
@@ -807,10 +737,15 @@ class RuntimeApplication:
                         if payload.resume is not None
                         else ActorKind.is_teammate(payload.actor_kind)
                     ),
+                    before_start=(
+                        (lambda: orchestrator.launch_resume(resume, accepted.attempt_id))
+                        if resume is not None
+                        else None
+                    ),
                 )
-            except HTTPException:
+            except (Exception, asyncio.CancelledError):
                 if resume is not None:
-                    await orchestrator.discard_resume(resume)
+                    await orchestrator.discard_resume(resume, accepted.attempt_id)
                 raise
         return RunAccepted(run_id=run_id)
 
@@ -907,7 +842,9 @@ class RuntimeApplication:
                 )
             except InterruptNotPending as exc:
                 raise HTTPException(status_code=409, detail="interrupt not pending") from exc
-            if accepted == run_id:
+            except ResumeInProgress as exc:
+                raise HTTPException(status_code=503, detail="resume in progress") from exc
+            if accepted.acquired:
                 try:
                     await self._launch_run(
                         execution_id,
@@ -920,11 +857,14 @@ class RuntimeApplication:
                             lambda: orchestrator.execute_resume(payload, run_id),
                         ),
                         teammate=ActorKind.is_teammate(payload.actor_kind),
+                        before_start=lambda: orchestrator.launch_resume(
+                            payload, accepted.attempt_id
+                        ),
                     )
-                except HTTPException:
-                    await orchestrator.discard_resume(payload)
+                except (Exception, asyncio.CancelledError):
+                    await orchestrator.discard_resume(payload, accepted.attempt_id)
                     raise
-        return RunAccepted(run_id=accepted)
+        return RunAccepted(run_id=accepted.run_id)
 
     async def draft_handoff(
         self,

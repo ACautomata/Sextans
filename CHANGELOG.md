@@ -8,7 +8,43 @@ Upgrades only make backward-compatible database changes (add column / dual write
 switch reads, drop later), so rolling back to the previous image package does not
 require down migrations.
 
+## [0.3.2] - 2026-12-28
+
+### Added
+
+- 交接初始化失败后的重试归属与恢复：`Session.last_run_id` 归属校验（迁移 `0028_session_last_run_id`），拒绝重试时发出终态 idle 状态事件，避免会话卡在 `initializing`（#83）。
+- 上下文窗口与输入预算拆分、输出预留与保守 token 估算（#88）；交接草稿预算、保留早期结论与 `context_report`（#91）。
+- 工具结果在 checkpoint 中完整保存并按上限在构造 prompt 时截断（#105）；MCP 调用整调用截止时间与重放安全重试分类（#107）。
+- 恢复快照保留与清理策略 `SNAPSHOT_RETENTION_*`、`.keep` 与 `prune_snapshots.py`（#103）。
+- 共享产物数值范围约束与结构化校验错误、不静默丢失的确认/导出错误提示（#100、#102）。
+- 管理员口令策略、Argon2id 与安全凭据输入文档（#104）；评测原生 tool calling 路径对照与 `artifact_accuracy` 适用性语义（#98、#99）。
+- 安装前 compose 子网/动态范围预检（`subnet_preflight.py`）与 `network_topology.py` 拓扑检测/网络重建（#89、#106）。
+
+### Fixed
+
+- 修复 handoff 首轮失败后无法重试、重复投递初始失败事件误降级已重试会话的问题（#83）。
+- 修复上下文裁剪遗留孤儿 tool-call 块、缺失工具调用 ID 回退不唯一、`tool_choice` 未透传与 runtime 等价分支冗余（#90、#92、#110）。
+- 修复恢复快照权限兼容、删除前校验与 PITR 演练问题（#87）。
+- 修复可信代理链信任边界与 `X-Forwarded-For` 处理（#96）；修正芳香吡咯型 `[nH]` TPSA 贡献值（#101）。
+- 修复离线升级/回滚未同步部署定义、compose 网络拓扑升级冲突与直接 `docker compose up` 静态地址冲突，补齐跨 schema 授权迁移与回滚兼容（#89）。
+- 固定 CI action 版本并补齐升级 CHANGELOG（#108）。
+- 修复默认 `COMPOSE_SUBNET=172.28.0.0/24` 落在标准 Docker daemon 默认地址池时预检误报失败的问题：与 daemon 默认 address pool 的重叠改为 `preflight notice`，仅已有 Docker 网络与宿主路由冲突才失败闭合。
+
+### Upgrade notes
+
+- 数据库迁移：升级脚本在同步部署定义后，先对 `default` 与 `session` 数据库执行控制面 `python manage.py migrate`，再对各 MCP 服务执行 `alembic upgrade head`。`0013`–`0015` 迁移已在 `0.2.0` 发布包中交付，从更早版本升级会按顺序补跑；无需手工 SQL，也不要跳过迁移直接启动新镜像。
+- 部署配置同步：本版本的 `upgrade.sh` 与 `rollback.sh` 会自动把新包（或回滚包）中的 `docker-compose.yml`、`deploy/`、`VERSION`、`CHANGELOG.md`、`README.md` 与 `.env.example` 同步到安装目录：先按包内 `manifest.json` 校验 SHA256，暂存校验通过后再原子替换，旧部署定义保存在 `<install-dir>/.sextans-previous-deploy/`；回滚时镜像与部署配置一并切回匹配版本。`.env` 不会被包覆盖，生产值保持不变，只自动更新 `SEXTANS_VERSION`；安装目录缺少 `.env` 时拒绝继续。`0.2.0` 之后新增或调整的环境变量（如 `HANDOFF_STREAM`、`LOG_LEVEL`、`CONTEXT_WINDOW_TOKENS`、`LLM_MAX_OUTPUT_TOKENS`、`TOOL_RESULT_CHECKPOINT_MAX_CHARS`、`TOOL_RESULT_SESSION_MAX_CHARS`、`HANDOFF_DRAFT_MAX_TOKENS`、`MCP_*` 调用预算与 `SNAPSHOT_RETENTION_*` 等）须对照同步后的 `.env.example` 手工补入现有 `.env`；`TRUSTED_PROXY_CIDRS` 默认只信任内置 nginx 地址，如前置外部 L7 负载均衡需显式加入其 CIDR。步骤见 [部署与运维手册](deploy/README.md#升级与回滚)。
+- 从尚未包含部署定义同步的旧版本首次升级：安装目录中的旧 `upgrade.sh` 与 `rollback.sh` 不会读取新包内的同步逻辑，须先校验新包并把新包中的 `deploy/upgrade/upgrade.sh`、`deploy/upgrade/rollback.sh`、`deploy/upgrade/deployment_sync.py` 与 `deploy/upgrade/network_topology.py` 一次性更新到安装目录，再执行升级；此后升级与回滚自动同步，无需重复（命令见 [部署与运维手册](deploy/README.md#升级与回滚)）。
+- 网络拓扑变化：本版本把固定 IPAM 子网从 `default` 网络移到 `edge`（`${COMPOSE_SUBNET:-172.28.0.0/24}`），并为 `web` 在 `edge` 上指定静态地址 `WEB_EDGE_IP`（默认 `172.28.0.2`）；控制面 `TRUSTED_PROXY_CIDRS` 默认推导为 `<WEB_EDGE_IP>/32`。旧安装已有动态子网的 `<project>_edge` 与占用 `COMPOSE_SUBNET` 的 `<project>_default`，Compose 无法在容器挂载时原地改写网络，直接迁移/滚动重启会卡在半完成状态。`docker-compose.yml` 的 `edge` 网络 IPAM 同时声明 `subnet` 与动态 `ip_range`：`COMPOSE_SUBNET`（默认 `172.28.0.0/24`）与新增的 `COMPOSE_IP_RANGE`（默认 `172.28.0.128/25`，即排除默认静态 `.2` 的上半段），因此直接 `docker compose up`（含 `make up` 与开发流程）由 Compose 自己创建网络时也不会把 `WEB_EDGE_IP` 动态分给其他容器。`COMPOSE_IP_RANGE` 必须位于 `COMPOSE_SUBNET` 内且不包含 `WEB_EDGE_IP`；`subnet_preflight.py` 校验三者并给出可操作的修复值，自定义 `COMPOSE_SUBNET` 时须同时在 `.env` 中设置匹配的 `COMPOSE_IP_RANGE`（安装/升级/回滚不会改写 `.env` 中除 `SEXTANS_VERSION` 外的值，旧的自定义子网安装须手工补入该键，否则预检以明确提示失败闭合），`.env.example` 与 [部署与运维手册](deploy/README.md) 已记录该变量。同时，`postgres` 的 initdb 仅自动挂载并执行建角色/ schema 的 `01-schemas.sql` 与幂等的 `03-existing-database-provisioning.sql`，依赖业务表的 `02-runtime-least-privilege.sql` 仍由安装/升级脚本在迁移后重放，控制面迁移 `0029_runtime_least_privilege_grants` 与 memory 迁移 `0002_memory_index` 的授权段由各自 schema owner 在不新增 Alembic revision 的前提下授予同样的跨 schema 表权限（`mcp_memory` 读取 `identity.user`/`session.session`/`session.raw_archive_record`、`control_plane` 读取 `mcp_memory` 热点与索引表、`agent_runtime` 仅保留 session raw archive 的受控权限；`identity.user` 等缺失时由存在性守卫跳过以支持独立 session 迁移），使仅由 compose 启动的全新数据库也具备完整授权，同时回滚到旧镜像不会遇到未知的 Alembic revision；`agent-runtime` 改为等待 `control-plane` 健康后启动，消除全新数据库上直接 `docker compose up` 因未建表授权或控制面/runtime 依赖成环而失败的问题。
+- 网络拓扑变化：`upgrade.sh` 与 `rollback.sh` 在 manifest 校验通过后、备份与加载镜像前，用 `deploy/upgrade/network_topology.py compare` 比较安装目录与目标包的 `docker-compose.yml`（网络、IPAM `subnet` 与 `ip_range`、服务网络归属与静态 `ipv4_address`，按安装目录 `.env` 与当前 shell 环境解析 `COMPOSE_SUBNET`/`COMPOSE_IP_RANGE`/`WEB_EDGE_IP`）；读取或解析失败直接中止且不改动任何内容。检测到拓扑变化时，脚本先用 `subnet_preflight.py --ignore-project-networks` 对目标 `COMPOSE_SUBNET`/`COMPOSE_IP_RANGE`/`WEB_EDGE_IP` 做只读预检，同步部署定义成功后按旧定义执行 `docker compose down --remove-orphans`（不带 `-v`，命名数据卷保留，会有短暂停服），并用 `deploy/upgrade/network_topology.py web-address` 解析静态 `WEB_EDGE_IP`：优先采用显式/声明的 `COMPOSE_IP_RANGE`，否则计算排除该地址的半段，并校验范围位于子网内且不含静态地址（回滚到类似 `0.3.1` 的动态 `web` 旧拓扑时跳过预创建）；脚本导出生效的 `COMPOSE_IP_RANGE` 供后续 compose 调用使用，使插值与预建网络一致。在 `down --remove-orphans` 后用 `docker network create --driver bridge --subnet ... --ip-range ... --label com.docker.compose.project=<project> --label com.docker.compose.network=edge <project>_edge` 预建由 Compose 复用的 `edge` 网络，使所有动态地址都落在静态 `WEB_EDGE_IP` 之外；随后用新 compose 执行 `up -d --no-build --pull never --no-deps postgres redis minio-permissions minio`（`web` 不放入基础设施批次），等待基础设施健康后单独启动 `minio-init`，然后继续数据库迁移（升级）或逆序重启（回滚）；拓扑变化时滚动重启跳过 `web`，结束并待控制面恢复后执行 `--force-recreate web` 启动 `web` 并让 nginx 解析当前控制面上游，再做完整健康检查/冒烟；拓扑无变化时流程与以前相同。全新安装的 `install.sh` 同样在加载镜像后解析 `web-address`、导出生效的 `COMPOSE_IP_RANGE` 并预建匹配的 `edge` 网络；重装时若 `edge` 网络已存在，先用 `network_topology.py check-network-ipam` 校验其 `subnet`/`ip_range` 与目标一致，不一致则以清晰提示失败闭合（告知 `docker network rm` 或对齐 `.env`），随后用 `--no-deps` 先启动 `postgres`、`redis`、`minio-permissions`、`minio`，基础设施健康后单独启动 `minio-init`，迁移完成后 `up -d --no-build --pull never` 启动全部服务，再 `--force-recreate web`。旧安装 `.env` 中若手工设置过旧的 `TRUSTED_PROXY_CIDRS`（如整段 `COMPOSE_SUBNET`），可按新拓扑收紧为 `<WEB_EDGE_IP>/32`（删除该键即使用默认推导值）；若旧 `.env` 自定义了非默认 `COMPOSE_SUBNET`，须同时设置位于该子网内的 `WEB_EDGE_IP` 与匹配的 `COMPOSE_IP_RANGE`（预检会拒绝子网外地址、子网外或不含静态地址约束的动态范围）。
+- 备份与恢复：`restore.sh` 在停止任何服务前校验目标时间、pgBackRest 备份与快照磁盘空间（`SNAPSHOT_MIN_FREE_MB`，默认 1024），并把 `pgdata` 与 Redis 快照写入 `SNAPSHOT_PARENT/<时间戳>`（目录 `0700`、归档 `0600`，默认 `./restore-snapshots/<时间戳>`）；归档校验通过后才用于回滚，失败时原样保留 `pgdata` 并保留诊断目录。`backup.sh` 与 WAL 归档以 `postgres` 用户运行 `pgBackRest`，备份写入独立时间戳目录并在 `backups/last-backup.txt` 记录最近一次位置。恢复成功后按保留策略清理旧快照：至少保留最近 `SNAPSHOT_RETENTION_COUNT`（默认 3）个或未超过 `SNAPSHOT_RETENTION_DAYS`（默认 30）天的已完成快照，失败、回滚现场与带 `.keep` 标记的快照不自动清理；可用 `deploy/backup/prune_snapshots.py prune --dry-run` 预演。升级前先按 [备份与恢复](deploy/README.md#备份与恢复) 执行一次全量备份，并在测试环境按 [恢复演练文档](deploy/backup/restore-drill.md) 验证 PITR；演练与恢复须在安装目录执行并使用一致的 `COMPOSE_PROJECT_NAME` 与 `COMPOSE_FILE`。
+- 人工步骤：本版本不会迁移已有 `pgdata` 卷中 `initdb` 创建的角色口令，也不会把旧版本目录的 `.env` 复制到新的版本目录；需要修改凭据或在版本目录之间迁移配置时请按 [部署与运维手册](deploy/README.md) 手动处理并保留生产配置。
+
 ## [0.3.1] - 2026-12-27
+
+### Upgrade notes
+
+- 无数据库迁移、部署定义或环境变量变更；从 `0.3.0` 升级无需额外步骤。后续已发布的部署配置同步、备份恢复与环境变量调整记录在 `0.3.2` 的 Upgrade notes 段。
 
 ### Fixed
 
@@ -45,6 +81,13 @@ require down migrations.
 - 删除客户介绍静态页（`apps/customer-showcase/`）及其 GitHub Pages 发布工作流。
 - 停用 Nightly 工作流：不再定时运行全栈集成、完整 E2E 与离线评测报告任务。
 - 删除 `sextans-evals publish` 子命令与 `make evals-publish` 目标，离线评测不再发布到 GitHub Release。
+
+### Upgrade notes
+
+- 数据库迁移：本版本新增三个向后兼容的加性迁移 `0013_session_run_claimed_at`（新增可空 `run_claimed_at` 并为运行中会话回填）、`0014_handoff_idempotency_scope_to_session`（交接幂等唯一约束改为按租户与会话限定）与 `0015_interrupt_resume`（新增 `interrupt_resume` 表）。`deploy/upgrade/upgrade.sh` 会先用 `deploy/offline/versioning.py` 校验目标版本大于当前版本且本 CHANGELOG 存在对应条目，再对 `default` 与 `session` 数据库执行 `python manage.py migrate`；无需手工 SQL，也不要跳过迁移直接启动新镜像。
+- 部署配置同步：`0.2.0` 的 `docker-compose.yml` 与 `deploy/` 新增或调整了 `TRUSTED_PROXY_CIDRS`、`COMPOSE_SUBNET`、`RUN_TIMEOUT_SECONDS`、`SESSION_RUN_LEASE_SECONDS`、`RATE_LIMIT_READ`/`RATE_LIMIT_WRITE`、OIDC 透传及 PostgreSQL/MinIO 凭据变量。从 `0.1.0` 升级到 `0.2.0` 时，须人工将 `0.2.0` 包里的 `docker-compose.yml`、`deploy/` 与 `.env.example` 对照同步到安装目录，并保留现有 `.env` 的生产值（尤其是 `TRUSTED_PROXY_CIDRS`：缺失时控制面会把所有客户端识别为 nginx 地址并共享同一个登录限流桶）。后续版本的部署定义同步行为见 `0.3.2` 升级说明与 [部署与运维手册](deploy/README.md#升级与回滚)。
+- 备份与恢复：`backup.sh` 与 WAL 归档改为以 `postgres` 用户运行 `pgBackRest`；备份每次写入独立时间戳目录并在 `backups/last-backup.txt` 记录最近一次位置，不再复用共享 `latest` 目录。`restore.sh` 在停止任何服务前校验目标时间与 pgBackRest 备份，并把 `pgdata` 与 Redis 快照到 `SNAPSHOT_PARENT/<时间戳>`，失败时从快照回退。升级前先按 [备份与恢复](deploy/README.md#备份与恢复) 执行一次全量备份，并在测试环境按 [恢复演练文档](deploy/backup/restore-drill.md) 验证 PITR；演练与恢复须在安装目录执行并使用一致的 `COMPOSE_PROJECT_NAME` 与 `COMPOSE_FILE`。
+- 人工步骤：本版本不会迁移已有 `pgdata` 卷中 `initdb` 创建的角色口令，也不会把旧版本目录的 `.env` 复制到新的版本目录；需要修改凭据或在版本目录之间迁移配置时请按 [部署与运维手册](deploy/README.md) 手动处理并保留生产配置。
 
 > 历史语境：下方 0.1.0 条目记录首版的三阶段会话与交接架构；新研发任务已由统一研发任务主助手取代，历史阶段会话与已确认交接只读保留。
 

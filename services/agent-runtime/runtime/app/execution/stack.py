@@ -7,7 +7,7 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from runtime.app.archive.capture import ArchiveCapture
 from runtime.app.archive.repository import ArchiveRecorder
 from runtime.app.artifacts import ArtifactPublisher
-from runtime.app.context import ContextBudget
+from runtime.app.context import ContextBudget, ToolResultRetention
 from runtime.app.declarations import McpDeclarationPublisher, SuggestionDecisionTool
 from runtime.app.events import EventWriter
 from runtime.app.execution.emitter import SessionEventEmitter
@@ -45,6 +45,7 @@ class ExecutionStack:
         declarations: Any | None,
         tool_timeout_seconds: float = 10.0,
         context_budget: ContextBudget | None = None,
+        tool_result_retention: ToolResultRetention | None = None,
     ) -> None:
         skill_tools = SkillActivationCommands(skills)
         emitter = SessionEventEmitter(events)
@@ -58,7 +59,7 @@ class ExecutionStack:
         )
         registry = dict(tools or {})
         registry["memory_index_ignore"] = SuggestionDecisionTool(publisher)
-        messages = ToolMessageBuilder(prompts)
+        messages = ToolMessageBuilder(tool_result_retention or ToolResultRetention())
         journal = ToolCallJournal(capture, messages)
         ledger = OperationLedger(operations or InMemoryOperationStore())
         runner = ToolCallRunner(registry, ArtifactPublisher(), tool_timeout_seconds)

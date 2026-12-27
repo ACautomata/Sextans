@@ -14,10 +14,10 @@ from sextans.contracts import (
 
 from application.session.model import Message, ResumeRecord, Session, ToolCall
 
-ANY_ACTIVE_RUN = object()
-
 
 class SessionRepository(Protocol):
+    """Conditional run writes return None on conflicts. A null owner is never a wildcard."""
+
     def add(self, session: Session) -> None: ...
 
     def get(self, tenant_id: UUID, session_id: UUID) -> Session | None: ...
@@ -36,6 +36,10 @@ class SessionRepository(Protocol):
 
     def archive(self, tenant_id: UUID, session_id: UUID, now: datetime) -> Session: ...
 
+    def reopen_handoff_initialization(
+        self, tenant_id: UUID, session_id: UUID, now: datetime
+    ) -> Session | None: ...
+
     def claim_run(
         self,
         tenant_id: UUID,
@@ -44,6 +48,8 @@ class SessionRepository(Protocol):
         from_states: tuple[str, ...] = ("idle",),
         stale_before: datetime | None = None,
         run_id: str | None = None,
+        *,
+        expected_active_run_id: str | None = None,
     ) -> Session: ...
 
     def set_active_run(
@@ -53,7 +59,7 @@ class SessionRepository(Protocol):
         run_id: str,
         now: datetime,
         *,
-        expected_active_run_id: str | None | object = ANY_ACTIVE_RUN,
+        expected_active_run_id: str | None = None,
     ) -> Session | None: ...
 
     def release_run(
@@ -62,7 +68,7 @@ class SessionRepository(Protocol):
         session_id: UUID,
         now: datetime,
         *,
-        run_id: str | None = None,
+        run_id: str | None,
     ) -> Session | None: ...
 
     def set_run_state(
@@ -73,9 +79,11 @@ class SessionRepository(Protocol):
         now: datetime,
         run_id: str | None = None,
         *,
-        expected_active_run_id: str | None | object = ANY_ACTIVE_RUN,
-        expected_states: tuple[str, ...] | None = None,
+        expected_active_run_id: str | None,
+        expected_states: tuple[str, ...],
         expected_claimed_at: datetime | None = None,
+        expected_updated_at: datetime | None = None,
+        activate: bool = False,
     ) -> Session | None: ...
 
     def restore_interrupted(
@@ -85,7 +93,7 @@ class SessionRepository(Protocol):
         active_run_id: str | None,
         now: datetime,
         *,
-        expected_run_id: str | None = None,
+        expected_run_id: str | None,
     ) -> Session | None: ...
 
     def find_resume(
@@ -99,6 +107,7 @@ class SessionRepository(Protocol):
         session_id: UUID,
         interrupt_id: str,
         idempotency_key: str,
+        fingerprint: str,
         run_id: str,
         now: datetime,
     ) -> None: ...

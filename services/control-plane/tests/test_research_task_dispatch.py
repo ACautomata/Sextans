@@ -3,13 +3,14 @@ from __future__ import annotations
 import json
 import time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from threading import Event, Lock
 from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
 from adapter.db.collaboration_repository import DjangoTeammateRepository
+from adapter.db.confirmation_repository import DjangoConfirmationRepository
 from adapter.db.event_repository import DjangoEventRepository
 from adapter.db.identity.models import Tenant as TenantRow
 from adapter.db.identity.models import User as UserRow
@@ -34,15 +35,21 @@ from sextans.contracts import (
     SSEEvent,
     SSEEventType,
 )
+from testsupport.confirmation_fixtures import confirmations
 
 
 class RecordingRuntime:
     def __init__(self) -> None:
         self.requests: list[RuntimeRunRequest] = []
+        self.cancels: list[str] = []
 
     def start_run(self, request: RuntimeRunRequest) -> str:
         self.requests.append(request)
         return request.run_id or "run-missing"
+
+    def cancel(self, request) -> bool:
+        self.cancels.append(request.run_id)
+        return False
 
 
 class BlockingRuntime:
@@ -88,6 +95,171 @@ make_task = _task_fixtures.make_task
 
 class TestResearchTaskDispatch:
     make_task = _task_fixtures.make_task
+
+    @pytest.mark.django_db(transaction=True, databases=["default", "session"])
+    def test_stop_during_delivery_keeps_owner_until_its_status_arrives(self) -> None:
+        task_id, user = self.make_task()
+        starting = BlockingRuntime()
+        next_runtime = RecordingRuntime()
+        sessions = DjangoSessionRepository()
+        events = DjangoEventRepository()
+
+        def first_request():
+            try:
+                return SendMessage(sessions, starting, events=events).execute(
+                    user, task_id, "开始", "request-1"
+                )
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            first = pool.submit(first_request)
+            try:
+                assert starting.entered.wait(timeout=10)
+                owner = starting.requests[0].run_id
+                _, cancelled = StopRun(sessions, next_runtime, events=events).execute(
+                    user, task_id, "stop"
+                )
+                assert not cancelled and next_runtime.cancels == [owner]
+                _, second = SendMessage(sessions, next_runtime, events=events).execute(
+                    user, task_id, "补充约束", "request-2"
+                )
+                assert second.startswith("queued-")
+                assert next_runtime.requests == []
+                assert sessions.get(user.tenant_id, task_id).active_run_id == owner
+            finally:
+                starting.release.set()
+            assert first.result(timeout=10)[1] == owner
+
+        status = RecordSessionStatus(sessions)
+        assert status.execute(user.tenant_id, task_id, "running", owner).active_run_id == owner
+        assert status.execute(user.tenant_id, task_id, "idle", owner).run_state == "idle"
+        dispatch = DispatchTaskEvents(events, next_runtime)
+        assert dispatch.execute(task_id).started
+        assert len(next_runtime.requests) == 1
+        assert next_runtime.requests[0].message.content[0].text == "补充约束"
+
+    @pytest.mark.django_db(databases=["default", "session"])
+    def test_stop_receipt_cannot_wake_idle_or_cancel_the_next_run(self) -> None:
+        task_id, user = self.make_task()
+        runtime = RecordingRuntime()
+        sessions = DjangoSessionRepository()
+        events = DjangoEventRepository()
+        send = SendMessage(sessions, runtime, events=events)
+        stop = StopRun(sessions, runtime, events=events)
+        _, first = send.execute(user, task_id, "第一条", "first")
+        stop.execute(user, task_id, "stop-1")
+        RecordSessionStatus(sessions).execute(user.tenant_id, task_id, "idle", first)
+
+        assert not DispatchTaskEvents(events, runtime).execute(task_id).started
+        assert task_id not in events.tasks_with_received_events()
+        _, second = send.execute(user, task_id, "第二条", "second")
+        stop.execute(user, task_id, "stop-1")
+        assert runtime.cancels == [first]
+        assert sessions.get(user.tenant_id, task_id).active_run_id == second
+
+    @pytest.mark.django_db(databases=["default", "session"])
+    @pytest.mark.parametrize("initial", ["idle", "cancelled", "legacy"])
+    def test_retried_stop_does_not_bind_to_later_run(self, initial: str) -> None:
+        task_id, user = self.make_task()
+        runtime = RecordingRuntime()
+        sessions = DjangoSessionRepository()
+        events = DjangoEventRepository()
+        stop = StopRun(sessions, runtime, events=events)
+        if initial == "legacy":
+            events.receive(
+                EventInput(
+                    research_task_id=task_id,
+                    actor_kind="user",
+                    actor_id=str(user.id),
+                    type="run.cancel_requested",
+                    correlation_id="retry",
+                    event_id="cancel:retry",
+                    causal_id="old-run",
+                    payload={"run_id": "old-run"},
+                )
+            )
+        else:
+            Session.objects.using("session").filter(id=task_id).update(run_state=initial)
+            stop.execute(user, task_id, "retry")
+            assert task_id not in events.tasks_with_received_events()
+        send = SendMessage(sessions, runtime, events=events)
+        _, run_id = send.execute(user, task_id, "继续", "new")
+        stop.execute(user, task_id, "retry")
+        assert runtime.cancels == []
+        assert sessions.get(user.tenant_id, task_id).active_run_id == run_id
+        stops = [e for e in events.events_for_task(task_id) if e.type == "run.cancel_requested"]
+        assert len(stops) == 1
+
+        other_id, other_user = self.make_task()
+        _, other_run = send.execute(other_user, other_id, "继续", "new")
+        stop.execute(other_user, other_id, "retry")
+        assert runtime.cancels == [other_run]
+
+    @pytest.mark.django_db(databases=["default", "session"])
+    @pytest.mark.parametrize("lost_ack", [False, True])
+    def test_pending_outbox_cannot_restart_stopped_run_after_runtime_restart(
+        self, lost_ack: bool
+    ) -> None:
+        task_id, user = self.make_task()
+        sessions = DjangoSessionRepository()
+        events = DjangoEventRepository()
+        ReceiveEvent(events).execute(
+            EventInput(
+                research_task_id=task_id,
+                actor_kind="user",
+                actor_id=str(user.id),
+                type="user.message.received",
+                correlation_id="first",
+                payload={"content": [{"type": "text", "text": "第一条"}]},
+            )
+        )
+        assert events.dispatch(task_id, "pending").request is not None
+        if lost_ack:
+            expired = datetime.now(UTC) - timedelta(seconds=settings.SESSION_RUN_LEASE_SECONDS + 1)
+            Session.objects.using("session").filter(id=task_id).update(run_claimed_at=expired)
+            started = RecordingRuntime()
+
+            def accept_then_disconnect(request):
+                started.start_run(request)
+                raise TimeoutError
+
+            with pytest.raises(TimeoutError):
+                events.deliver_pending_run("pending", accept_then_disconnect)
+            assert len(started.requests) == 1
+        StopRun(sessions, RecordingRuntime(), events=events).execute(user, task_id, "stop")
+
+        restarted = RecordingRuntime()
+        send = SendMessage(sessions, restarted, events=events)
+        assert send.execute(user, task_id, "第二条", "second")[1].startswith("queued-")
+        assert events.publish_pending(restarted) == 0
+        assert not events.list_pending_outbox()
+        assert not DispatchTaskEvents(events, restarted).execute(task_id).started
+        assert restarted.requests == []
+        assert sessions.get(user.tenant_id, task_id).active_run_id == "pending"
+
+    @pytest.mark.django_db(databases=["default", "session"])
+    def test_requested_stop_unblocks_queued_input_only_after_lease_expiry(self) -> None:
+        task_id, user = self.make_task()
+        sessions = DjangoSessionRepository()
+        events = DjangoEventRepository()
+        runtime = RecordingRuntime()
+        send = SendMessage(sessions, runtime, events=events)
+        _, first = send.execute(user, task_id, "开始", "first")
+        StopRun(sessions, runtime, events=events).execute(user, task_id, "stop")
+        assert send.execute(user, task_id, "继续", "second")[1].startswith("queued-")
+        assert sessions.get(user.tenant_id, task_id).active_run_id == first
+        assert task_id in events.tasks_with_received_events()
+
+        expired = datetime.now(UTC) - timedelta(seconds=settings.SESSION_RUN_LEASE_SECONDS + 1)
+        Session.objects.using("session").filter(id=task_id).update(run_claimed_at=expired)
+        dispatch = DispatchTaskEvents(events, runtime)
+        recovered = dispatch.execute(task_id)
+        assert recovered.started and recovered.run_id != first
+        assert runtime.requests[-1].message.content[0].text == "继续"
+        assert not dispatch.execute(task_id).started
+        assert len(runtime.requests) == 2
+        assert task_id not in events.tasks_with_received_events()
 
     @pytest.mark.django_db(databases=["default", "session"])
     def test_busy_research_task_accepts_input_without_starting_a_second_main_run(self) -> None:
@@ -154,8 +326,6 @@ class TestResearchTaskDispatch:
     def test_waiting_run_can_be_cancelled_and_late_completion_cannot_resume_it(self) -> None:
         task_id, user = self.make_task()
         runtime = RecordingRuntime()
-        runtime.cancels = []
-        runtime.cancel = lambda request: runtime.cancels.append(request) or False
         events = DjangoEventRepository()
         SendMessage(DjangoSessionRepository(), runtime, events=events).execute(
             user, task_id, "开始", "cancel-user"
@@ -166,12 +336,13 @@ class TestResearchTaskDispatch:
             waiting_for=[{"operation_id": "cancelled-operation"}],
         )
 
-        _session, cancelled = StopRun(DjangoSessionRepository(), runtime).execute(
+        _session, cancelled = StopRun(DjangoSessionRepository(), runtime, events=events).execute(
             user, task_id, "cancel-request"
         )
 
         assert cancelled is False
-        assert len(runtime.cancels) == 1
+        # No owner remains while waiting. A wildcard request could stop a new run.
+        assert runtime.cancels == []
         row = Session.objects.using("session").get(id=task_id)
         assert row.run_state == "cancelled"
         assert row.waiting_for == []
@@ -197,6 +368,51 @@ class TestResearchTaskDispatch:
             InboxReceipt.objects.using("session").get(event_id="late-completion").status
             == "received"
         )
+
+    @pytest.mark.django_db(databases=["default", "session"])
+    def test_stop_of_ownerless_wait_rolls_back_receipt_on_failed_transition(self) -> None:
+        task_id, user = self.make_task()
+        sessions = DjangoSessionRepository()
+        events = DjangoEventRepository()
+        runtime = RecordingRuntime()
+        stop = StopRun(sessions, runtime, events=events)
+        Session.objects.using("session").filter(id=task_id).update(
+            run_state="waiting", waiting_for=[{"operation_id": "operation"}]
+        )
+        with (
+            patch.object(sessions, "set_run_state", side_effect=RuntimeError("write failed")),
+            pytest.raises(RuntimeError, match="write failed"),
+        ):
+            stop.execute(user, task_id, "stop")
+        assert not events.events_for_task(task_id)
+        assert not DispatchTaskEvents(events, runtime).execute(task_id).started
+        stopped, _ = stop.execute(user, task_id, "stop")
+        assert stopped.run_state == "cancelled"
+        assert stopped.waiting_for == []
+        assert task_id not in events.tasks_with_received_events()
+        assert runtime.cancels == []
+
+    @pytest.mark.django_db(databases=["default", "session"])
+    def test_old_stop_cannot_clear_replacement_ownerless_wait(self) -> None:
+        task_id, user = self.make_task()
+        sessions = DjangoSessionRepository()
+        events = DjangoEventRepository()
+        runtime = RecordingRuntime()
+        row = Session.objects.using("session").filter(id=task_id)
+        row.update(run_state="waiting", waiting_for=[{"operation_id": "first"}])
+        receive = events.receive
+
+        def new_wait(event):
+            receipt = receive(event)
+            row.update(waiting_for=[{"operation_id": "second"}], updated_at=datetime.now(UTC))
+            return receipt
+
+        with patch.object(events, "receive", side_effect=new_wait):
+            StopRun(sessions, runtime, events=events).execute(user, task_id, "stop")
+        current = sessions.get(user.tenant_id, task_id)
+        assert current.run_state == "waiting"
+        assert current.waiting_for == [{"operation_id": "second"}]
+        assert runtime.cancels == []
 
     @pytest.mark.django_db(databases=["default", "session"])
     def test_waiting_for_unrelated_result_stays_queued_when_user_input_wakes_run(self) -> None:
@@ -377,13 +593,63 @@ class TestResearchTaskDispatch:
         assert InboxReceipt.objects.using("session").filter(task_id=task_id).count() == 1
 
     @pytest.mark.django_db(databases=["default", "session"])
-    def test_human_decision_uses_mailbox_and_operation_completion_cannot_open_gate(self) -> None:
+    @pytest.mark.parametrize("state", ["interrupted", "waiting", "idle"])
+    def test_stale_main_decision_can_neither_resume_another_gate_nor_wake_it(
+        self, state: str
+    ) -> None:
+        task_id, user = self.make_task()
+        events = DjangoEventRepository()
+        runtime = RecordingRuntime()
+        sessions = DjangoSessionRepository()
+        task = Session.objects.using("session").filter(id=task_id)
+        task.update(run_state="interrupted", active_run_id="old")
+        original = sessions.get(user.tenant_id, task_id)
+        task.update(run_state=state, active_run_id="new" if state == "interrupted" else None)
+        resume = ResumeInterrupt(sessions, runtime, events=events)
+        with (
+            patch.object(sessions, "get", return_value=original),
+            pytest.raises(InterruptNotPending),
+        ):
+            resume.execute(user, task_id, "old-gate", "confirm", None, "key", "request")
+        assert not events.events_for_task(task_id)
+
+        events.receive(
+            EventInput(
+                research_task_id=task_id,
+                actor_kind="user",
+                actor_id=str(user.id),
+                type="interrupt.rejected",
+                correlation_id="old-gate",
+                causal_id="old",
+                payload={
+                    "interrupt_id": "old-gate",
+                    "idempotency_key": "previous",
+                    "response": {"action": "reject"},
+                },
+            )
+        )
+        assert not DispatchTaskEvents(events, runtime).execute(task_id).started
+        assert task_id not in events.tasks_with_received_events()
+        assert sessions.get(user.tenant_id, task_id).run_state == state
+        assert runtime.requests == []
+
+    @pytest.mark.django_db(databases=["default", "session"])
+    @pytest.mark.parametrize("released", [False, True])
+    def test_human_decision_uses_mailbox_and_operation_completion_cannot_open_gate(
+        self, released: bool
+    ) -> None:
         task_id, user = self.make_task()
         runtime = RecordingRuntime()
         sessions = DjangoSessionRepository()
         events = DjangoEventRepository()
         Session.objects.using("session").filter(id=task_id).update(
             run_state="interrupted", active_run_id="gated-run"
+        )
+        confirmations.main(task_id)
+        if released:
+            events.release_run(task_id, "gated-run")
+        resume = ResumeInterrupt(
+            sessions, runtime, events=events, confirmations=DjangoConfirmationRepository()
         )
         ReceiveEvent(events).execute(
             EventInput(
@@ -399,7 +665,7 @@ class TestResearchTaskDispatch:
         DispatchTaskEvents(events, runtime).execute(task_id)
         assert runtime.requests == []
 
-        run_id = ResumeInterrupt(sessions, runtime, events=events).execute(
+        run_id = resume.execute(
             user,
             task_id,
             "gate-1",
@@ -415,7 +681,7 @@ class TestResearchTaskDispatch:
         late = InboxReceipt.objects.using("session").get(event_id="gated-completion")
         assert late.status == "received"
         with pytest.raises(InterruptNotPending):
-            ResumeInterrupt(sessions, runtime, events=events).execute(
+            resume.execute(
                 user,
                 task_id,
                 "gate-1",
@@ -434,10 +700,14 @@ class TestResearchTaskDispatch:
         Session.objects.using("session").filter(id=task_id).update(
             run_state="interrupted", active_run_id="gated-run"
         )
+        confirmations.main(task_id)
+        resume = ResumeInterrupt(
+            sessions, runtime, events=events, confirmations=DjangoConfirmationRepository()
+        )
         original_start = runtime.start_run
         runtime.start_run = lambda request: (_ for _ in ()).throw(RuntimeError("transport down"))
         with pytest.raises(RuntimeError, match="transport down"):
-            ResumeInterrupt(sessions, runtime, events=events).execute(
+            resume.execute(
                 user, task_id, "gate-1", "confirm", None, "human-retry", "request-human"
             )
         task = Session.objects.using("session").get(id=task_id)
@@ -445,12 +715,14 @@ class TestResearchTaskDispatch:
         assert failed_run is not None
         assert events.outbox_for_run(failed_run).published_at is None
         assert (
-            InboxReceipt.objects.using("session").get(event_id="interrupt:human-retry").status
+            InboxReceipt.objects.using("session")
+            .get(event_id=f"interrupt:{task_id}:human-retry")
+            .status
             == "processed"
         )
 
         runtime.start_run = original_start
-        replay = ResumeInterrupt(sessions, runtime, events=events).execute(
+        replay = resume.execute(
             user,
             task_id,
             "gate-1",
@@ -463,6 +735,27 @@ class TestResearchTaskDispatch:
         assert len(runtime.requests) == 1
         assert runtime.requests[0].resume.idempotency_key == "human-retry"
         assert events.outbox_for_run(failed_run).published_at is not None
+
+        RecordSessionStatus(sessions).execute(user.tenant_id, task_id, "idle", replay)
+        events.receive(
+            EventInput(
+                research_task_id=task_id,
+                actor_kind="user",
+                actor_id=str(user.id),
+                type="user.message.received",
+                correlation_id="next",
+                payload={"content": [{"type": "text", "text": "新消息"}]},
+            )
+        )
+        assert (
+            resume.execute(
+                user, task_id, "gate-1", "confirm", None, "human-retry", "retry-after-idle"
+            )
+            == replay
+        )
+        assert len(runtime.requests) == 1
+        next_turn = DispatchTaskEvents(events, runtime).execute(task_id)
+        assert next_turn.started and next_turn.run_id != replay
 
     @pytest.mark.django_db(transaction=True, databases=["default", "session"])
     def test_failed_wait_marker_rolls_back_event_state_and_outbox(self) -> None:
@@ -709,6 +1002,9 @@ class TestResearchTaskDispatch:
     def test_relay_and_api_race_on_one_pending_outbox_row_delivers_once(self) -> None:
         task_id, user = self.make_task()
         run_id = "run-outbox-race"
+        DjangoSessionRepository().claim_run(
+            user.tenant_id, task_id, datetime.now(UTC), run_id=run_id
+        )
         request = RuntimeRunRequest(
             session_id=task_id,
             tenant_id=user.tenant_id,

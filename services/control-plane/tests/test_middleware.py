@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import json
 import os
-import subprocess
-import sys
 from datetime import UTC, datetime
+from types import ModuleType
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -413,7 +413,6 @@ class TestMiddleware:
             "HTTP_X_FORWARDED_PROTO",
             "https",
         )
-        assert settings.SECURE_PROXY_SSL_HEADER is None
         with pytest.raises(RuntimeError):
             ProxySSLConfig.from_env({"SECURE_PROXY_SSL_HEADER": "X-Forwarded-Proto"})
 
@@ -434,6 +433,7 @@ class TestMiddleware:
         )
 
     @pytest.mark.django_db(databases=["default", "session"])
+    @override_settings(TRUSTED_PROXY_CONFIG=TrustedProxyConfig())
     def test_untrusted_forwarded_for_is_ignored_for_audit_ip(self) -> None:
         response = self.post_failed_login(
             Client(),
@@ -483,14 +483,63 @@ class TestMiddleware:
         entry = AuditLogRow.objects.using("session").get(action="auth.login_failed")
         assert entry.ip == "203.0.113.11"
 
+    @pytest.mark.django_db(databases=["default", "session"])
+    def test_external_lb_chain_sets_audit_ip_from_verified_client_hop(self) -> None:
+        config = TrustedProxyConfig(("172.28.0.2/32", "10.8.0.10/32"))
+        with override_settings(TRUSTED_PROXY_CONFIG=config):
+            response = self.post_failed_login(
+                Client(),
+                remote_addr="172.28.0.2",
+                HTTP_X_FORWARDED_FOR="198.51.100.1, 203.0.113.9, 10.8.0.10",
+            )
+        assert response.status_code == 401
+        entry = AuditLogRow.objects.using("session").get(action="auth.login_failed")
+        assert entry.ip == "203.0.113.9"
+
+    @pytest.mark.django_db(databases=["default", "session"])
+    def test_untrusted_intermediate_proxy_hop_is_used_instead_of_forged_left_hop(self) -> None:
+        config = TrustedProxyConfig(("172.28.0.2/32", "10.8.0.10/32"))
+        with override_settings(TRUSTED_PROXY_CONFIG=config):
+            response = self.post_failed_login(
+                Client(),
+                remote_addr="172.28.0.2",
+                HTTP_X_FORWARDED_FOR="203.0.113.9, 198.51.100.7, 10.8.0.10",
+            )
+        assert response.status_code == 401
+        entry = AuditLogRow.objects.using("session").get(action="auth.login_failed")
+        assert entry.ip == "198.51.100.7"
+
+    @pytest.mark.django_db(databases=["default", "session"])
+    def test_business_container_on_compose_subnet_cannot_forge_audit_ip(self) -> None:
+        with override_settings(TRUSTED_PROXY_CONFIG=TrustedProxyConfig(("172.28.0.2/32",))):
+            response = self.post_failed_login(
+                Client(),
+                remote_addr="172.28.0.5",
+                HTTP_X_FORWARDED_FOR="203.0.113.9",
+                HTTP_X_REAL_IP="203.0.113.9",
+            )
+        assert response.status_code == 401
+        entry = AuditLogRow.objects.using("session").get(action="auth.login_failed")
+        assert entry.ip == "172.28.0.5"
+
+    @pytest.mark.django_db(databases=["default", "session"])
+    def test_ipv4_mapped_ipv6_client_is_normalized_in_audit_ip(self) -> None:
+        with override_settings(TRUSTED_PROXY_CONFIG=TrustedProxyConfig(("172.28.0.2/32",))):
+            response = self.post_failed_login(
+                Client(),
+                remote_addr="::ffff:172.28.0.2",
+                HTTP_X_FORWARDED_FOR="::ffff:203.0.113.9",
+            )
+        assert response.status_code == 401
+        entry = AuditLogRow.objects.using("session").get(action="auth.login_failed")
+        assert entry.ip == "203.0.113.9"
+
     def test_trusted_proxy_config_is_driven_by_environment(self) -> None:
         assert TrustedProxyConfig.from_env({}).cidrs == ()
         assert TrustedProxyConfig.from_env({"TRUSTED_PROXY_CIDRS": "  "}).cidrs == ()
         assert TrustedProxyConfig.from_env(
             {"TRUSTED_PROXY_CIDRS": "10.0.0.0/8, ::1/128"}
         ).cidrs == ("10.0.0.0/8", "::1/128")
-        assert settings.TRUSTED_PROXY_CIDRS == ()
-        assert settings.TRUSTED_PROXY_CONFIG.cidrs == ()
         with pytest.raises(RuntimeError):
             TrustedProxyConfig.from_env({"TRUSTED_PROXY_CIDRS": "not-a-cidr"})
 
@@ -521,10 +570,107 @@ class TestMiddleware:
             == "203.0.113.9"
         )
 
+    def test_single_nginx_topology_resolves_client_behind_bundled_proxy(self) -> None:
+        config = TrustedProxyConfig(("172.28.0.2/32",))
+        assert config.resolve_client_ip("172.28.0.2", "203.0.113.9") == "203.0.113.9"
+        assert (
+            config.resolve_client_ip("172.28.0.2", "198.51.100.1, 203.0.113.9")
+            == "203.0.113.9"
+        )
+
+    def test_external_lb_topology_walks_trusted_hops_right_to_left(self) -> None:
+        config = TrustedProxyConfig(("172.28.0.2/32", "10.8.0.10/32"))
+        assert (
+            config.resolve_client_ip("172.28.0.2", "203.0.113.9, 10.8.0.10")
+            == "203.0.113.9"
+        )
+        assert (
+            config.resolve_client_ip("172.28.0.2", "198.51.100.1, 203.0.113.9, 10.8.0.10")
+            == "203.0.113.9"
+        )
+
+    def test_untrusted_intermediate_hop_is_not_bypassed(self) -> None:
+        config = TrustedProxyConfig(("172.28.0.2/32", "10.8.0.10/32"))
+        assert config.resolve_client_ip("172.28.0.2", "203.0.113.9, 198.51.100.7") == "198.51.100.7"
+        assert (
+            config.resolve_client_ip("172.28.0.2", "203.0.113.9, 198.51.100.7, 10.8.0.10")
+            == "198.51.100.7"
+        )
+
+    def test_forwarded_chain_returns_leftmost_hop_when_every_hop_is_trusted(self) -> None:
+        config = TrustedProxyConfig(("172.28.0.2/32", "10.8.0.10/32"))
+        assert config.resolve_client_ip("172.28.0.2", "10.8.0.10") == "10.8.0.10"
+
+    def test_invalid_forwarded_hop_stops_chain_at_last_trusted_proxy(self) -> None:
+        config = TrustedProxyConfig(("172.28.0.2/32", "10.8.0.10/32"))
+        assert config.resolve_client_ip("172.28.0.2", "203.0.113.9, not-an-ip") == "172.28.0.2"
+        assert (
+            config.resolve_client_ip("172.28.0.2", "not-an-ip, 10.8.0.10") == "10.8.0.10"
+        )
+
+    def test_ipv4_mapped_ipv6_is_normalized_to_ipv4(self) -> None:
+        config = TrustedProxyConfig(("172.28.0.2/32",))
+        assert TrustedProxyConfig.normalize_ip("::ffff:203.0.113.9") == "203.0.113.9"
+        assert TrustedProxyConfig.normalize_ip("::FFFF:203.0.113.9") == "203.0.113.9"
+        assert TrustedProxyConfig.normalize_ip("2001:db8::1") == "2001:db8::1"
+        assert config.is_trusted_proxy("::ffff:172.28.0.2") is True
+        assert config.resolve_client_ip("::ffff:172.28.0.2", "::ffff:203.0.113.9") == "203.0.113.9"
+        assert (
+            TrustedProxyConfig(("172.28.0.2/32", "10.8.0.10/32")).resolve_client_ip(
+                "172.28.0.2", "203.0.113.9, ::ffff:10.8.0.10"
+            )
+            == "203.0.113.9"
+        )
+        assert (
+            config.resolve_client_ip("::ffff:203.0.113.9", "198.51.100.1") == "203.0.113.9"
+        )
+
     def test_default_run_lease_exceeds_default_runtime_timeout(self) -> None:
+        defaults = self.deployment_settings()
         assert DEFAULT_RUN_LEASE_SECONDS == 600
-        assert settings.SESSION_RUN_LEASE_SECONDS == DEFAULT_RUN_LEASE_SECONDS
-        assert DEFAULT_RUN_LEASE_SECONDS > 300
+        assert defaults.RUN_TIMEOUT_SECONDS == 300
+        assert defaults.SESSION_RUN_LEASE_SECONDS > defaults.RUN_TIMEOUT_SECONDS
+
+    def test_custom_run_timeout_can_be_fractional(self) -> None:
+        configured = self.deployment_settings(
+            SESSION_RUN_LEASE_SECONDS="751", RUN_TIMEOUT_SECONDS="750.5"
+        )
+        assert configured.SESSION_RUN_LEASE_SECONDS == 751
+        assert configured.RUN_TIMEOUT_SECONDS == 750.5
+
+    @pytest.mark.parametrize(
+        "overrides", [{"RUN_TIMEOUT_SECONDS": "700"}, {"SESSION_RUN_LEASE_SECONDS": "300"}]
+    )
+    def test_single_override_must_be_safe_with_other_default(self, overrides: dict) -> None:
+        with pytest.raises(RuntimeError, match="SESSION_RUN_LEASE_SECONDS > RUN_TIMEOUT_SECONDS"):
+            self.deployment_settings(**overrides)
+
+    @pytest.mark.parametrize(
+        ("lease", "timeout"),
+        [
+            ("750", "750"),
+            ("750", "750.5"),
+            ("", "300"),
+            ("long", "300"),
+            ("0", "300"),
+            ("-1", "300"),
+            ("600.5", "300"),
+            ("600", ""),
+            ("600", "bad"),
+            ("600", "0"),
+            ("600", "-1"),
+            ("600", "nan"),
+            ("600", "inf"),
+            ("600", "-inf"),
+        ],
+    )
+    def test_unsafe_run_lease_prevents_startup(self, lease: str, timeout: str) -> None:
+        with pytest.raises(RuntimeError) as error:
+            self.deployment_settings(SESSION_RUN_LEASE_SECONDS=lease, RUN_TIMEOUT_SECONDS=timeout)
+        message = str(error.value)
+        assert "SESSION_RUN_LEASE_SECONDS > RUN_TIMEOUT_SECONDS" in message
+        assert f"SESSION_RUN_LEASE_SECONDS={lease}" in message
+        assert f"RUN_TIMEOUT_SECONDS={timeout}" in message
 
     def test_rate_limit_config_is_driven_by_environment(self) -> None:
         default = (10, 60)
@@ -539,35 +685,58 @@ class TestMiddleware:
         assert RateLimitConfig.from_env(
             {"RATE_LIMIT_WRITE": " 30 , 120 "}, "RATE_LIMIT_WRITE", default
         ) == (30, 120)
-        assert settings.RATE_LIMIT_WRITE == (10, 60)
-        assert settings.RATE_LIMIT_READ == (120, 60)
         for invalid in ("60", "60,", ",60", "60,60,60", "a,60", "60,b", "0,60", "60,0", "-1,60"):
             with pytest.raises(RuntimeError):
                 RateLimitConfig.from_env({"RATE_LIMIT_WRITE": invalid}, "RATE_LIMIT_WRITE", default)
 
-    def test_rate_limit_thresholds_settings_follow_environment_overrides(self) -> None:
-        env = {
-            **os.environ,
-            "DJANGO_DEBUG": "true",
-            "RATE_LIMIT_READ": "30,15",
-            "RATE_LIMIT_WRITE": "42,20",
-            "PYTHONPATH": os.pathsep.join(sys.path),
-        }
-        result = subprocess.run(
-            [
-                sys.executable,
-                "-c",
-                "from config.settings import RATE_LIMIT_READ, RATE_LIMIT_WRITE; "
-                "print(RATE_LIMIT_READ); print(RATE_LIMIT_WRITE)",
-            ],
-            env=env,
-            capture_output=True,
-            text=True,
-            check=True,
+    def deployment_settings(self, **overrides: str) -> ModuleType:
+        # Execute a fresh module without reloading the one Django and other tests use.
+        spec = importlib.util.find_spec("config.settings")
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        with patch.dict(os.environ, {"DJANGO_DEBUG": "true", **overrides}, clear=True):
+            spec.loader.exec_module(module)
+        return module
+
+    def test_default_deployment_settings(self) -> None:
+        defaults = self.deployment_settings()
+        assert defaults.SECURE_PROXY_SSL_HEADER is None
+        assert defaults.TRUSTED_PROXY_CIDRS == ()
+        assert defaults.TRUSTED_PROXY_CONFIG.cidrs == ()
+        assert defaults.RATE_LIMIT_WRITE == (10, 60)
+        assert defaults.RATE_LIMIT_READ == (120, 60)
+        assert defaults.SESSION_RUN_LEASE_SECONDS == DEFAULT_RUN_LEASE_SECONDS
+
+    def test_deployment_settings_follow_environment_overrides(self) -> None:
+        configured = self.deployment_settings(
+            SECURE_PROXY_SSL_HEADER="X-Forwarded-Proto:https",
+            TRUSTED_PROXY_CIDRS="192.0.2.0/24, ::1/128",
+            RATE_LIMIT_READ="30,15",
+            RATE_LIMIT_WRITE="42,20",
+            SESSION_RUN_LEASE_SECONDS="900",
         )
-        assert result.stdout.splitlines()[-2:] == ["(30, 15)", "(42, 20)"]
+        assert configured.SECURE_PROXY_SSL_HEADER == ("HTTP_X_FORWARDED_PROTO", "https")
+        assert configured.TRUSTED_PROXY_CIDRS == ("192.0.2.0/24", "::1/128")
+        assert configured.TRUSTED_PROXY_CONFIG.cidrs == configured.TRUSTED_PROXY_CIDRS
+        assert configured.RATE_LIMIT_READ == (30, 15)
+        assert configured.RATE_LIMIT_WRITE == (42, 20)
+        assert configured.SESSION_RUN_LEASE_SECONDS == 900
+
+    @pytest.mark.parametrize(
+        ("name", "value"),
+        [
+            ("SECURE_PROXY_SSL_HEADER", "X-Forwarded-Proto"),
+            ("TRUSTED_PROXY_CIDRS", "invalid"),
+            ("RATE_LIMIT_READ", "0,60"),
+            ("RATE_LIMIT_WRITE", "invalid"),
+        ],
+    )
+    def test_invalid_deployment_settings_fail_at_startup(self, name: str, value: str) -> None:
+        with pytest.raises(RuntimeError, match=name):
+            self.deployment_settings(**{name: value})
 
     @pytest.mark.django_db(databases=["default", "session"])
+    @override_settings(RATE_LIMIT_READ=(2, 60))
     def test_auth_me_restores_authenticated_user_after_login(self) -> None:
         tenant = TenantRow.objects.using("default").create(
             name="demo", slug=f"demo-{uuid4().hex[:8]}"

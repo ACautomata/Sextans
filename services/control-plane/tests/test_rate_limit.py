@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import json
+from unittest.mock import patch
 from uuid import uuid4
 
+import httpx
 import pytest
 from adapter.db.identity.models import Tenant as TenantRow
 from adapter.db.identity.models import User as UserRow
@@ -54,6 +56,29 @@ class TestRateLimit:
         assert recovered.allowed is True
 
     @pytest.mark.django_db(databases=["default", "session"])
+    @pytest.mark.parametrize("retry_after", [None, "12"])
+    def test_runtime_capacity_is_not_a_user_rate_limit(self, retry_after) -> None:
+        client = Client()
+        self.login_client(client, self.create_user())
+        created = client.post("/api/sessions", data="{}", content_type="application/json")
+        session_id = created.json()["session"]["id"]
+        response = httpx.Response(
+            429,
+            json={"detail": "too many concurrent runs"},
+            headers={"Retry-After": retry_after} if retry_after else {},
+        )
+        with patch.object(httpx.Client, "post", return_value=response):
+            result = client.post(
+                f"/api/sessions/{session_id}/messages",
+                data=json.dumps({"content": "继续研发任务"}),
+                content_type="application/json",
+            )
+        assert result.status_code == 429
+        assert result.json()["code"] == "RUNTIME_CAPACITY_EXCEEDED"
+        assert result.get("Retry-After") == retry_after
+        assert result.json()["request_id"]
+
+    @pytest.mark.django_db(databases=["default", "session"])
     def test_login_rate_limit_is_five_per_minute_per_ip(self, redis_client) -> None:
         client = Client()
         payload = json.dumps({"username": "nobody", "password": "wrong"})
@@ -79,6 +104,7 @@ class TestRateLimit:
         assert other_ip.status_code == 401
 
     @pytest.mark.django_db(databases=["default", "session"])
+    @override_settings(RATE_LIMIT_WRITE=(10, 60))
     def test_write_rate_limit_is_ten_per_minute_per_user(self, redis_client) -> None:
         user = self.create_user(role="member")
         client = Client()
@@ -101,6 +127,7 @@ class TestRateLimit:
         assert blocked.json()["code"] == "RATE_LIMITED"
 
     @pytest.mark.django_db(databases=["default", "session"])
+    @override_settings(RATE_LIMIT_READ=(120, 60))
     def test_read_rate_limit_is_120_per_minute_per_user(self, redis_client) -> None:
         user = self.create_user(role="member")
         client = Client()
@@ -172,6 +199,7 @@ class TestRateLimit:
         assert other.status_code == 401
 
     @pytest.mark.django_db(databases=["default", "session"])
+    @override_settings(TRUSTED_PROXY_CONFIG=TrustedProxyConfig())
     def test_forged_forwarded_for_does_not_bypass_login_rate_limit(self, redis_client) -> None:
         client = Client()
         payload = json.dumps({"username": "nobody", "password": "wrong"})
@@ -206,6 +234,96 @@ class TestRateLimit:
             HTTP_X_REAL_IP="203.0.113.1",
         )
         assert other_source.status_code == 401
+
+    @pytest.mark.django_db(databases=["default", "session"])
+    def test_ipv4_mapped_ipv6_and_ipv4_share_login_rate_limit_key(self, redis_client) -> None:
+        client = Client()
+        payload = json.dumps({"username": "nobody", "password": "wrong"})
+        with override_settings(TRUSTED_PROXY_CONFIG=TrustedProxyConfig(("172.28.0.2/32",))):
+            for _ in range(5):
+                response = client.post(
+                    "/api/auth/login",
+                    data=payload,
+                    content_type="application/json",
+                    REMOTE_ADDR="172.28.0.2",
+                    HTTP_X_FORWARDED_FOR="::ffff:203.0.113.9",
+                )
+                assert response.status_code == 401
+            blocked = client.post(
+                "/api/auth/login",
+                data=payload,
+                content_type="application/json",
+                REMOTE_ADDR="::ffff:172.28.0.2",
+                HTTP_X_FORWARDED_FOR="203.0.113.9",
+            )
+            assert blocked.status_code == 429
+            assert blocked.json()["code"] == "RATE_LIMITED"
+            other_client = client.post(
+                "/api/auth/login",
+                data=payload,
+                content_type="application/json",
+                REMOTE_ADDR="172.28.0.2",
+                HTTP_X_FORWARDED_FOR="203.0.113.10",
+            )
+            assert other_client.status_code == 401
+
+    @pytest.mark.django_db(databases=["default", "session"])
+    def test_external_lb_chain_rate_limits_by_verified_client_ip(self, redis_client) -> None:
+        client = Client()
+        payload = json.dumps({"username": "nobody", "password": "wrong"})
+        config = TrustedProxyConfig(("172.28.0.2/32", "10.8.0.10/32"))
+        with override_settings(TRUSTED_PROXY_CONFIG=config):
+            for index in range(5):
+                response = client.post(
+                    "/api/auth/login",
+                    data=payload,
+                    content_type="application/json",
+                    REMOTE_ADDR="172.28.0.2",
+                    HTTP_X_FORWARDED_FOR=f"203.0.113.{index + 1}, 203.0.113.9, 10.8.0.10",
+                )
+                assert response.status_code == 401
+            blocked = client.post(
+                "/api/auth/login",
+                data=payload,
+                content_type="application/json",
+                REMOTE_ADDR="172.28.0.2",
+                HTTP_X_FORWARDED_FOR="203.0.113.200, 203.0.113.9, 10.8.0.10",
+            )
+            assert blocked.status_code == 429
+            other_client = client.post(
+                "/api/auth/login",
+                data=payload,
+                content_type="application/json",
+                REMOTE_ADDR="172.28.0.2",
+                HTTP_X_FORWARDED_FOR="203.0.113.200, 203.0.113.10, 10.8.0.10",
+            )
+            assert other_client.status_code == 401
+
+    @pytest.mark.django_db(databases=["default", "session"])
+    def test_untrusted_hop_prevents_forged_left_hop_from_escaping_login_limit(
+        self, redis_client
+    ) -> None:
+        client = Client()
+        payload = json.dumps({"username": "nobody", "password": "wrong"})
+        config = TrustedProxyConfig(("172.28.0.2/32", "10.8.0.10/32"))
+        with override_settings(TRUSTED_PROXY_CONFIG=config):
+            for index in range(5):
+                response = client.post(
+                    "/api/auth/login",
+                    data=payload,
+                    content_type="application/json",
+                    REMOTE_ADDR="172.28.0.2",
+                    HTTP_X_FORWARDED_FOR=f"203.0.113.{index + 1}, 198.51.100.7, 10.8.0.10",
+                )
+                assert response.status_code == 401
+            blocked = client.post(
+                "/api/auth/login",
+                data=payload,
+                content_type="application/json",
+                REMOTE_ADDR="172.28.0.2",
+                HTTP_X_FORWARDED_FOR="203.0.113.200, 198.51.100.7, 10.8.0.10",
+            )
+            assert blocked.status_code == 429
 
     @pytest.mark.django_db(databases=["default", "session"])
     def test_trusted_proxy_rate_limits_by_real_client_ip(self, redis_client) -> None:

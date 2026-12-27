@@ -18,7 +18,6 @@ from application.audit.repository import AuditSink
 from application.handoff.model import (
     HandoffDocument,
     HandoffDraftUnavailable,
-    HandoffInitializationNotRetryable,
     HandoffNotAllowed,
     HandoffNotFound,
     InvalidHandoffInput,
@@ -27,9 +26,7 @@ from application.handoff.model import (
 from application.handoff.repository import HandoffRepository, OutboxRepository
 from application.identity.model import User
 from application.session.access import SessionAccessGuard
-from application.session.model import (
-    Session,
-)
+from application.session.model import Session
 from application.session.repository import SessionRepository
 
 
@@ -85,6 +82,7 @@ class CreateHandoffDraft:
             artifact_refs=draft.artifact_refs,
             suggested_skills=draft.suggested_skills,
             redaction_notes=draft.redaction_notes,
+            context_report=draft.context_report.model_dump(mode="json"),
             created_by=user.id,
             now=datetime.now(UTC),
         )
@@ -245,23 +243,24 @@ class RetryHandoffInitialization:
         self._access = SessionAccessGuard(sessions, audit)
 
     def execute(self, user: User, session_id: UUID, request_id: str) -> Session:
+        """Re-enqueue a downstream session's first turn from its confirmed handoff.
+
+        Retry only re-enqueues an existing handoff event; it never creates a handoff
+        document or session, so a downstream research task with an incoming handoff may
+        retry. Historical stage sessions stay read-only, an already initialized (active)
+        session is returned unchanged without a new outbox event, and other states are
+        rejected.
+        """
         session = self._access.load(user, session_id)
         self._access.require_write(user, session)
-        if session.kind == "research_task":
-            raise HandoffNotAllowed("handoffs are not available for a research task")
-        session.require_writable()
-        if session.status == "active":
+        if not session.retry_handoff_initialization():
             return session
-        if session.status not in ("initializing_failed", "initializing"):
-            raise HandoffInitializationNotRetryable(
-                f"session status is {session.status}"
-            )
         handoff = self._handoffs.get_incoming(session.tenant_id, session.id)
         if handoff is None or not handoff.is_confirmed:
             raise HandoffNotFound(str(session_id))
         now = datetime.now(UTC)
-        updated = self._sessions.set_status(
-            session.tenant_id, session.id, "initializing", now
+        updated = self._sessions.reopen_handoff_initialization(
+            session.tenant_id, session.id, now
         )
         event_payload = HandoffConfirmedEvent(
             handoff_id=str(handoff.id),

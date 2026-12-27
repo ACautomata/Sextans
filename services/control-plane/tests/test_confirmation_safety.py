@@ -19,14 +19,16 @@ from adapter.db.session.models import (
     TaskEventOutbox,
     Teammate,
 )
+from adapter.events.task_events import TaskEventProjection
 from application.collaboration.dispatch import DispatchTeammateRuns
 from application.events.model import EventInput
 from application.events.use_case import ReceiveEvent
 from application.identity.model import User as DomainUser
-from application.session.model import SessionForbidden
+from application.session.confirmation import ConfirmationConflict
+from application.session.model import InterruptNotPending, SessionForbidden
 from application.session.use_case import ResumeInterrupt
 from django.test import Client
-from sextans.contracts import InterruptAction
+from sextans.contracts import InterruptAction, SSEEvent, SSEEventType
 from testsupport.rbac_fixtures import tenants, users
 
 
@@ -322,6 +324,9 @@ class TestConfirmationSafety:
         gate.refresh_from_db(using="session")
         assert gate.status == "pending"
         assert runtime.requests == []
+        repository = DjangoConfirmationRepository()
+        assert repository.list_pending(gate.session_id) == []
+        assert repository.find_pending(gate.session_id, gate.actor_id) is None
 
     @pytest.mark.django_db(databases=["default", "session"])
     def test_teammate_rejection_does_not_claim_main_wait_or_swallow_next_message(
@@ -398,7 +403,81 @@ class TestConfirmationSafety:
         assert confirmation_outbox.payload["request"]["resume"]["actor_id"] == gate.actor_id
 
     @pytest.mark.django_db(databases=["default", "session"])
-    def test_main_assistant_confirmation_and_idempotent_replay(self, pending_confirmation) -> None:
+    @pytest.mark.parametrize("released", [False, True])
+    def test_unknown_gate_cannot_replace_pending_main_confirmation(
+        self, pending_confirmation, released: bool
+    ) -> None:
+        owner, gate = pending_confirmation
+        Session.objects.using("session").filter(id=gate.session_id).update(
+            run_state="interrupted", active_run_id=gate.run_id
+        )
+        ReviewConfirmation.objects.using("session").filter(id=gate.id).update(
+            actor_kind="main_assistant", actor_id="main"
+        )
+        events = DjangoEventRepository()
+        if released:
+            self.complete_gate_turn(events, gate, gate.run_id)
+        runtime = RecordingRuntime()
+        resume = ResumeInterrupt(
+            DjangoSessionRepository(),
+            runtime,
+            events=events,
+            confirmations=DjangoConfirmationRepository(),
+        )
+        with pytest.raises(InterruptNotPending):
+            resume.execute(owner, gate.session_id, "unknown", "confirm", None, "unknown", "req")
+        assert not events.list_pending_outbox()
+        assert not runtime.requests
+
+    @staticmethod
+    def complete_gate_turn(events, gate, run_id: str) -> None:
+        event = SSEEvent(
+            id=f"completed-{run_id}",
+            type=SSEEventType.RUN_COMPLETED,
+            session_id=str(gate.session_id),
+            data={"run_id": run_id, "status": "waiting", "actor_kind": "main_assistant"},
+            created_at=datetime.now(UTC),
+        )
+        TaskEventProjection(events).handle(event)
+        assert Session.objects.using("session").get(id=gate.session_id).active_run_id is None
+
+    @pytest.mark.django_db(databases=["default", "session"])
+    @pytest.mark.parametrize("released", [False, True])
+    def test_old_main_confirmation_cannot_resume_a_new_interrupted_run(
+        self, pending_confirmation, released: bool
+    ) -> None:
+        owner, gate = pending_confirmation
+        Session.objects.using("session").filter(id=gate.session_id).update(
+            run_state="interrupted", active_run_id="new-interrupted-run"
+        )
+        ReviewConfirmation.objects.using("session").filter(id=gate.id).update(
+            actor_kind="main_assistant", actor_id="main"
+        )
+        runtime = RecordingRuntime()
+        events = DjangoEventRepository()
+        if released:
+            self.complete_gate_turn(events, gate, "new-interrupted-run")
+        original_events = events.events_for_task(gate.session_id)
+        sessions = DjangoSessionRepository()
+        resume = ResumeInterrupt(
+            sessions, runtime, events=events, confirmations=DjangoConfirmationRepository()
+        )
+        with pytest.raises(ConfirmationConflict):
+            resume.execute(owner, gate.session_id, gate.interrupt_id, "confirm", None, "key", "req")
+        gate.refresh_from_db(using="session")
+        assert gate.status == "pending"
+        current = sessions.get(owner.tenant_id, gate.session_id)
+        assert current.active_run_id == (None if released else "new-interrupted-run")
+        assert current.run_state == "interrupted"
+        assert events.events_for_task(gate.session_id) == original_events
+        assert not events.list_pending_outbox()
+        assert runtime.requests == []
+
+    @pytest.mark.django_db(databases=["default", "session"])
+    @pytest.mark.parametrize("released", [False, True])
+    def test_main_assistant_confirmation_and_idempotent_replay(
+        self, pending_confirmation, released: bool
+    ) -> None:
 
         owner, gate = pending_confirmation
         Session.objects.using("session").filter(id=gate.session_id).update(
@@ -408,6 +487,8 @@ class TestConfirmationSafety:
             actor_kind="main_assistant", actor_id="main", interrupt_id="gate-main"
         )
         gate.refresh_from_db(using="session")
+        if released:
+            self.complete_gate_turn(DjangoEventRepository(), gate, gate.run_id)
         runtime = RecordingRuntime()
         use_case = ResumeInterrupt(
             DjangoSessionRepository(),

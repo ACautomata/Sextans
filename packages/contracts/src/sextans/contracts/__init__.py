@@ -1,12 +1,29 @@
 from __future__ import annotations
 
+import hashlib
+import json
 from datetime import datetime
 from enum import StrEnum
 from typing import Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, Field
-from sextans.contracts.artifacts import ArtifactCard, ArtifactCreatedData, ArtifactType
+from sextans.contracts.artifacts import (
+    AMOUNT_MIN,
+    CANDIDATE_RANK_MIN,
+    DURATION_MIN_FLOOR,
+    RATIO_MAX,
+    RATIO_MIN,
+    STEP_ORDER_MIN,
+    TOP_K_MAX,
+    TOP_K_MIN,
+    ArtifactCard,
+    ArtifactCreatedData,
+    ArtifactPayloadError,
+    ArtifactPayloadRules,
+    ArtifactPayloadViolation,
+    ArtifactType,
+)
 from sextans.contracts.collaboration import (
     CreateTeammateInput,
     CreateTeammateOutput,
@@ -60,6 +77,7 @@ from sextans.contracts.handoff import (
     HandoffConfirmedEvent,
     HandoffDocument,
     HandoffDraft,
+    HandoffDraftContextReport,
     HandoffDraftOutput,
     HandoffDraftRequest,
     HandoffPayloadValidator,
@@ -163,6 +181,8 @@ class ErrorCode(StrEnum):
     TIMEOUT = "TIMEOUT"
     UPSTREAM_UNAVAILABLE = "UPSTREAM_UNAVAILABLE"
     RATE_LIMITED = "RATE_LIMITED"
+    ACCOUNT_LOCKED = "ACCOUNT_LOCKED"
+    RUNTIME_CAPACITY_EXCEEDED = "RUNTIME_CAPACITY_EXCEEDED"
     UNAUTHENTICATED = "UNAUTHENTICATED"
     FORBIDDEN = "FORBIDDEN"
     CONFLICT = "CONFLICT"
@@ -287,6 +307,10 @@ class InterruptResponse(BaseModel):
     action: InterruptAction
     args: dict[str, Any] | None = None
     edits: dict[str, dict[str, Any]] | None = None
+
+    def fingerprint(self) -> str:
+        canonical = json.dumps(self.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(canonical.encode()).hexdigest()
 
 
 class ResumeConfirmationData(BaseModel):
@@ -428,6 +452,7 @@ class ErrorResponse(BaseModel):
     code: ErrorCode
     message: str
     request_id: str | None = None
+    details: dict[str, Any] | None = None
 
 
 class ContractSchemaExporter:
@@ -590,7 +615,18 @@ __all__ = [
     "TeammateView",
     "ArtifactCard",
     "ArtifactCreatedData",
+    "ArtifactPayloadError",
+    "ArtifactPayloadRules",
+    "ArtifactPayloadViolation",
     "ArtifactType",
+    "AMOUNT_MIN",
+    "CANDIDATE_RANK_MIN",
+    "DURATION_MIN_FLOOR",
+    "RATIO_MAX",
+    "RATIO_MIN",
+    "STEP_ORDER_MIN",
+    "TOP_K_MAX",
+    "TOP_K_MIN",
     "ComputePropertiesInput",
     "ComputePropertiesOutput",
     "ExcludedCandidate",
@@ -623,6 +659,7 @@ __all__ = [
     "HandoffConfirmedEvent",
     "HandoffDocument",
     "HandoffDraft",
+    "HandoffDraftContextReport",
     "HandoffDraftOutput",
     "HandoffDraftRequest",
     "HandoffPayloadValidator",

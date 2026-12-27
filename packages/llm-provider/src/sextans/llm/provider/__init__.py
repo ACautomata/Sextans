@@ -5,6 +5,7 @@ from sextans.llm.provider.config import (
     DEFAULT_BASE_URL,
     DEFAULT_CONNECTIVITY_TIMEOUT_SECONDS,
     DEFAULT_EMBEDDING_MODEL,
+    DEFAULT_MAX_OUTPUT_TOKENS,
     DEFAULT_MODEL_NAME,
     DEFAULT_SCRIPTED_DELAY_SECONDS,
     DEFAULT_TIMEOUT_SECONDS,
@@ -28,6 +29,8 @@ from sextans.llm.provider.messages import (
     EmbeddingResponse,
     TokenUsage,
     ToolCall,
+    ToolCallId,
+    ToolChoice,
     ToolSpec,
 )
 from sextans.llm.provider.observed import ObservedInteraction
@@ -54,6 +57,7 @@ __all__ = [
     "DEFAULT_BASE_URL",
     "DEFAULT_CONNECTIVITY_TIMEOUT_SECONDS",
     "DEFAULT_EMBEDDING_MODEL",
+    "DEFAULT_MAX_OUTPUT_TOKENS",
     "DEFAULT_MODEL_NAME",
     "DEFAULT_SCRIPTED_DELAY_SECONDS",
     "DEFAULT_SCRIPTED_REPLY_TEMPLATE",
@@ -86,5 +90,7 @@ __all__ = [
     "ScriptedEmbeddingProvider",
     "TokenUsage",
     "ToolCall",
+    "ToolCallId",
+    "ToolChoice",
     "ToolSpec",
 ]

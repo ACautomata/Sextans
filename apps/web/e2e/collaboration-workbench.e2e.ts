@@ -197,6 +197,72 @@ test.describe("统一研发工作台 #125", () => {
     await expect(page.locator(".activity-card", { hasText: "团队任务更新" }).first()).toBeVisible();
   });
 
+  test("事件流与会话探测均返回 503 后自动恢复断线期间的消息，保留草稿", async ({ page, request }) => {
+    let streamFailed = false;
+    let probeFailed = false;
+    await page.route("**/api/sessions/s1/events*", async (route) => {
+      if (streamFailed) return route.continue();
+      streamFailed = true;
+      await route.fulfill({ status: 503, body: "unavailable" });
+    });
+    await page.route("**/api/sessions/s1", async (route) => {
+      if (!streamFailed || probeFailed) return route.continue();
+      probeFailed = true;
+      const sent = await request.post(`${MOCK_BASE}/api/sessions/s1/messages`, {
+        data: { content: "断线时修订研发目标" },
+      });
+      expect(sent.status()).toBe(202);
+      await route.fulfill({ status: 503, json: { message: "unavailable" } });
+    });
+    await login(page);
+    const draft = page.getByLabel("研发目标");
+    await draft.fill("尚未发送的补充说明");
+    await expect(page.getByText("断线时修订研发目标", { exact: true })).toHaveCount(1);
+    await expect(page.getByText("已根据新增约束修订同一研发任务的计划。")).toHaveCount(1);
+    await expect(draft).toHaveValue("尚未发送的补充说明");
+    await expect(draft).toBeEnabled();
+  });
+
+  test("恢复确认卡时携带服务端版本，冲突后保留仍需处理的确认", async ({ page }) => {
+    await login(page);
+    await send(page, "团队确认批量检索");
+    const card = page.locator(".confirm-card");
+    await expect(card).toBeVisible();
+    await page.reload();
+    await expect(card).toBeVisible();
+    const resume = "**/api/sessions/*/interrupts/*/resume";
+    await page.route(resume, (route) => route.fulfill({
+      status: 409,
+      json: { code: "CONFLICT", message: "stale version" },
+    }), { times: 1 });
+    const first = page.waitForRequest(resume);
+    const recovery = page.waitForResponse("**/api/sessions/*/confirmations");
+    await card.getByRole("button", { name: "确认" }).click();
+    await recovery;
+    expect((await first).postDataJSON()).toMatchObject({ action: "confirm", expected_version: 2 });
+    await expect(page.getByLabel("研发目标")).toBeDisabled();
+    await card.getByRole("button", { name: "拒绝" }).click();
+    await expect(page.getByText("已按您的拒绝停止协作者检索，未执行批量查询。")).toBeVisible();
+    await expect(card).toHaveCount(0);
+    await expect(page.getByLabel("研发目标")).toBeEnabled();
+  });
+
+  test("容量不足只提示一次，保留待发内容", async ({ page }) => {
+    await login(page);
+    await page.route("**/api/sessions/*/messages", (route) => {
+      if (route.request().method() !== "POST") return route.continue();
+      return route.fulfill({
+        status: 429,
+        headers: { "Retry-After": "18" },
+        json: { code: "RUNTIME_CAPACITY_EXCEEDED", message: "too many concurrent runs" },
+      });
+    });
+    await send(page, "等待空闲容量");
+    await expect(page.getByText(/系统繁忙.*18 秒/)).toHaveCount(1);
+    await expect(page.getByText(/操作过于频繁/)).toHaveCount(0);
+    await expect(page.getByLabel("研发目标")).toHaveValue("等待空闲容量");
+  });
+
   test("团队人工确认可跨刷新恢复，并在多标签页间同步解除", async ({ context, page }) => {
     await login(page);
     await send(page, "团队确认批量检索");
@@ -254,7 +320,7 @@ test.describe("统一研发工作台 #125", () => {
     ).toBeDisabled();
     await expect(page.getByRole("button", { name: "新建研发任务" })).toHaveCount(0);
     await expect(page.getByText("查看者", { exact: true })).toBeVisible();
-    await expect(page.getByText("只读", { exact: true })).toBeVisible();
+    await expect(page.getByRole("banner").getByText("只读", { exact: true })).toBeVisible();
     const viewerForbidden = await page.evaluate(async () => {
       const result = await fetch("/api/sessions/s1/messages", {
         method: "POST",
@@ -313,7 +379,7 @@ test.describe("统一研发工作台 #125", () => {
       page.getByPlaceholder("历史阶段会话只读，可浏览消息、脉络、交接与产物"),
     ).toBeDisabled();
     await expect(page.getByRole("button", { name: /交接/ })).toHaveCount(0);
-    await expect(page.getByText("只读", { exact: true })).toBeVisible();
+    await expect(page.getByRole("banner").getByText("只读", { exact: true })).toBeVisible();
   });
 
   test("工作台无障碍语义、键盘操作、对比度与三栏视觉布局", async ({ page }) => {

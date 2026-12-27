@@ -9,25 +9,22 @@ import {
   type HandoffDocument,
   type HandoffEdits,
   type HandoffList,
-  type HotNote,
   type InterruptAction,
-  type MemoryIndexRevision,
   type Message,
-  type PendingConfirmation,
   type RawArchiveAnomaly,
   type RawArchiveRecord,
   type RawArchiveStatus,
   type Session,
   type TeamBoard,
+  type TeamMessage,
   type Teammate,
   type User,
 } from "@sextans/api-client";
 import {
   apiErrorMessage,
+  artifactFieldMessage,
   canCreateSession,
-  collectCapabilities,
   displayTitle,
-  fallbackErrorMessage,
   flattenLineage,
   sessionWriteAccess,
   writeAccessReason,
@@ -36,12 +33,13 @@ import {
   applyStreamEvent,
   applyTeamBoardEvent,
   emptyStreamState,
-  mergePendingConfirmations,
   recordLocalActivity,
-  seedTeamBoardActivities,
+  removePendingInterrupt,
+  syncSessionState,
   type ConfirmationResolution,
   type StreamState,
 } from "../stream";
+import { hydrateStream, loadProjections, watchSession } from "../workspaceRecovery";
 import { Composer } from "./Composer";
 import { ContextPanel } from "./ContextPanel";
 import { HandoffDialog } from "./HandoffDialog";
@@ -49,6 +47,7 @@ import { HandoffPreviewDialog } from "./HandoffPreviewDialog";
 import { LineagePane } from "./LineagePane";
 import { MessageStream } from "./MessageStream";
 import { TopBar } from "./TopBar";
+import { artifactRequestNotice, fallbackRequestNotice, requestNotice, useRequestError } from "./useRequestError";
 
 function newIdempotencyKey(): string {
   if (typeof crypto !== "undefined" && "randomUUID" in crypto) {
@@ -69,15 +68,15 @@ function stableConfirmationValue(value: unknown): unknown {
   return value;
 }
 
+function confirmationScope(sessionId: string, interruptId: string): string {
+  return JSON.stringify([sessionId, interruptId]);
+}
+
 function confirmationKeyFingerprint(
-  sessionId: string,
-  interruptId: string,
   action: InterruptAction,
   resolution?: ConfirmationResolution,
 ): string {
   return JSON.stringify({
-    sessionId,
-    interruptId,
     action,
     resolution: stableConfirmationValue(resolution ?? null),
   });
@@ -98,6 +97,7 @@ export function Workspace({
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
   const [resolving, setResolving] = useState(false);
+  const [confirmationSyncFailed, setConfirmationSyncFailed] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [decidingId, setDecidingId] = useState<string | null>(null);
   const [exporting, setExporting] = useState<{
@@ -108,7 +108,7 @@ export function Workspace({
     artifactId: string;
     message: string;
   } | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useRequestError();
   const [handoffs, setHandoffs] = useState<HandoffList | null>(null);
   const [rawArchiveStatus, setRawArchiveStatus] = useState<RawArchiveStatus | null>(null);
   const [rawArchiveError, setRawArchiveError] = useState<string | null>(null);
@@ -118,17 +118,20 @@ export function Workspace({
   const [hotNoteError, setHotNoteError] = useState<string | null>(null);
   const [memoryIndexError, setMemoryIndexError] = useState<string | null>(null);
   const [teammates, setTeammates] = useState<Teammate[]>([]);
-  const [teamBoard, setTeamBoard] = useState<import("@sextans/api-client").TeamBoard>({ tasks: [], messages: [] });
+  const [teamBoard, setTeamBoard] = useState<TeamBoard>({ tasks: [], messages: [] });
   const [handoffContext, setHandoffContext] = useState<HandoffContext | null>(null);
   const [handoffStage, setHandoffStage] = useState<"instruction" | "preview" | null>(null);
   const [handoffDraft, setHandoffDraft] = useState<HandoffDocument | null>(null);
   const [handoffBusy, setHandoffBusy] = useState(false);
   const [handoffError, setHandoffError] = useState<string | null>(null);
   const [retrying, setRetrying] = useState(false);
-  const sourceRef = useRef<EventSource | null>(null);
+  const sourceRef = useRef<ReturnType<typeof watchSession> | null>(null);
   const selectionSeqRef = useRef(0);
+  const syncRevisionRef = useRef(0);
+  const confirmationReadRef = useRef<{ target?: string; dirty: boolean } | null>(null);
   const reviewModeRevisionRef = useRef<Record<string, number>>({});
-  const interruptKeyRef = useRef<{ fingerprint: string; key: string } | null>(null);
+  const interruptKeysRef = useRef(new Map<string, { fingerprint: string; key: string }>());
+  const retryDraftRef = useRef<{ sessionId: string; text: string; key: string } | null>(null);
 
   const activeSession = sessions.find((session) => session.id === activeId) ?? null;
   const writeAccess = sessionWriteAccess(activeSession, user);
@@ -139,6 +142,9 @@ export function Workspace({
   const canCreate = canCreateSession(user);
   const running = stream.runState === "running";
   const interrupted = stream.runState === "interrupted";
+  const missingConfirmation = interrupted && !stream.pendingInterrupts.some(
+    (item) => item.actorKind === "main_assistant",
+  );
   const waiting = stream.runState === "waiting";
 
   const closeStream = useCallback(() => {
@@ -157,168 +163,129 @@ export function Workspace({
   const selectSession = useCallback(
     async (sessionId: string) => {
       const seq = ++selectionSeqRef.current;
-      const reviewRevision = reviewModeRevisionRef.current[sessionId] ?? 0;
+      confirmationReadRef.current = null;
       closeStream();
       setActiveId(sessionId);
+      setSending(false);
+      setStopping(false);
+      setResolving(false);
+      setConfirmationSyncFailed(false);
       try {
         window.localStorage.setItem(`sextans.active-session.${user.id}`, sessionId);
       } catch {
         // Storage can be unavailable in privacy-restricted browser contexts.
       }
+      const clearProjections = () => {
+        setStream(emptyStreamState);
+        setHandoffStage(null);
+        setHandoffDraft(null);
+        setHandoffError(null);
+        setRawArchiveStatus(null);
+        setRawArchiveError(null);
+        setRawArchiveAnomalies([]);
+        setRawArchiveRecords(null);
+        setConnectionNotice(null);
+        setHotNoteError(null);
+        setMemoryIndexError(null);
+        setTeammates([]);
+        setTeamBoard({ tasks: [], messages: [] });
+        setHandoffs(null);
+        setHandoffContext(null);
+        setExporting(null);
+        setExportError(null);
+      };
       setError(null);
-      setStream(emptyStreamState);
-      setHandoffStage(null);
-      setHandoffDraft(null);
-      setHandoffError(null);
-      setRawArchiveStatus(null);
-      setRawArchiveError(null);
-      setRawArchiveAnomalies([]);
-      setRawArchiveRecords(null);
-      setConnectionNotice(null);
-      setHotNoteError(null);
-      setMemoryIndexError(null);
-      setTeammates([]);
-      setExporting(null);
-      setExportError(null);
+      clearProjections();
+      const selected = () => seq === selectionSeqRef.current;
+      const revision = () => reviewModeRevisionRef.current[sessionId] ?? 0;
+      // Archive verification can take seconds. Do not delay the stream, user
+      // messages or confirmation state while the context panel is loading.
+      let archiveRevision = 0;
+      const refreshArchive = () => {
+        const request = ++archiveRevision;
+        const current = () => selected() && request === archiveRevision;
+        void api.getRawArchive?.(sessionId).then(({ status, records }) => {
+          if (!current()) return;
+          setRawArchiveStatus(status);
+          setRawArchiveRecords(records);
+          setRawArchiveError(null);
+        }).catch(() => {
+          if (current()) setRawArchiveError("原始档案状态暂不可用");
+        });
+        void api.listRawArchiveAnomalies?.(sessionId).then((items) => {
+          if (current()) setRawArchiveAnomalies(items);
+        }).catch(() => undefined);
+      };
+      const applySnapshot = (
+        session: Session,
+        data: Awaited<ReturnType<typeof loadProjections>>,
+        reviewRevision: number,
+      ) => {
+        const reviewChanged = revision() !== reviewRevision;
+        setSessions((current) => current.map((item) =>
+          item.id !== sessionId ? item : reviewChanged ? { ...session, review_mode: item.review_mode } : session,
+        ));
+        if (data.teammates) setTeammates(data.teammates);
+        if (data.board) setTeamBoard(data.board);
+        if (data.hotNote !== undefined) setHotNoteError(data.hotNote === null ? "热点笔记暂不可用" : null);
+        if (data.indexes !== undefined) setMemoryIndexError(data.indexes === null ? "语义索引暂不可用" : null);
+        setConfirmationSyncFailed(data.pending === null);
+        setStream((current) => hydrateStream(current, session, data));
+      };
+
       let session: Session;
-      let messages: Message[];
-      let artifacts: Artifact[];
-      let handoffList: HandoffList | null;
-      let context: HandoffContext | null;
-      let archiveStatus: RawArchiveStatus | null = null;
-      let teammateList: Teammate[] = [];
-      let archiveError: string | null = null;
-      let hotNote: HotNote | null = null;
-      let indexes: MemoryIndexRevision[] = [];
-      let pendingConfirmations: PendingConfirmation[] | null = null;
-      let archiveAnomalies: RawArchiveAnomaly[] = [];
-      let archiveRecords: RawArchiveRecord[] | null = null;
-      let loadedBoard: TeamBoard = { tasks: [], messages: [] };
       try {
-        const loadArtifacts =
-          typeof api.listArtifacts === "function"
-            ? api.listArtifacts(sessionId)
-            : Promise.resolve([] as Artifact[]);
-        const loadHandoffs =
-          typeof api.listHandoffs === "function"
-            ? api.listHandoffs(sessionId)
-            : Promise.resolve(null);
-        const loadContext =
-          typeof api.getHandoffContext === "function"
-            ? api.getHandoffContext(sessionId)
-            : Promise.resolve(null);
-        const loadTeammates =
-          typeof api.listTeammates === "function"
-            ? api.listTeammates(sessionId)
-            : Promise.resolve([] as Teammate[]);
-        const loadTeamBoard = typeof api.getTeamBoard === "function"
-          ? api.getTeamBoard(sessionId)
-          : Promise.resolve({ tasks: [], messages: [] });
-        const loadRawArchiveStatus =
-          typeof api.getRawArchiveStatus === "function"
-            ? api.getRawArchiveStatus(sessionId)
-            : Promise.resolve(null);
-        const loadHotNote =
-          typeof api.getHotNote === "function" ? api.getHotNote(sessionId) : Promise.resolve(null);
-        const loadIndexes = typeof api.listMemoryIndexes === "function" ? api.listMemoryIndexes(sessionId) : Promise.resolve([]);
-        const loadPendingConfirmations =
-          typeof api.listPendingConfirmations === "function"
-            ? api.listPendingConfirmations(sessionId).catch(() => null as PendingConfirmation[] | null)
-            : Promise.resolve(null as PendingConfirmation[] | null);
-        const loadRawAnomalies =
-          typeof api.listRawArchiveAnomalies === "function"
-            ? api.listRawArchiveAnomalies(sessionId).catch(() => [] as RawArchiveAnomaly[])
-            : Promise.resolve([] as RawArchiveAnomaly[]);
-        const loadRawRecords =
-          typeof api.listRawArchiveRecords === "function"
-            ? api.listRawArchiveRecords(sessionId).catch(() => null as RawArchiveRecord[] | null)
-            : Promise.resolve(null as RawArchiveRecord[] | null);
-        const loaded = await Promise.all([
+        const reviewRevision = revision();
+        const [initial, projections, handoffList, context] = await Promise.all([
           api.getSession(sessionId),
-          api.listMessages(sessionId),
-          loadArtifacts,
-          loadHandoffs,
-          loadContext,
-          loadTeammates.catch(() => [] as Teammate[]),
-          loadRawArchiveStatus.catch(() => {
-            archiveError = "原始档案状态暂不可用";
-            return null;
-          }),
-          loadHotNote.catch(() => {
-            setHotNoteError("热点笔记暂不可用");
-            return null;
-          }),
-          loadTeamBoard.catch(() => ({ tasks: [], messages: [] })),
-          loadIndexes.catch(() => {
-            setMemoryIndexError("语义索引暂不可用");
-            return [];
-          }),
-          loadPendingConfirmations,
-          loadRawAnomalies,
-          loadRawRecords,
+          loadProjections(api, sessionId),
+          api.listHandoffs?.(sessionId),
+          api.getHandoffContext?.(sessionId),
         ]);
-        loadedBoard = loaded[8] ?? { tasks: [], messages: [] };
-        setTeamBoard(loadedBoard);
-        teammateList = loaded[5];
-        [session, messages, artifacts, handoffList, context, , archiveStatus, hotNote, , indexes, pendingConfirmations, archiveAnomalies, archiveRecords] = loaded;
+        if (!selected()) return;
+        session = initial;
+        setHandoffs(handoffList ?? null);
+        setHandoffContext(context ?? null);
+        applySnapshot(session, projections, reviewRevision);
+        refreshArchive();
+        if (!projections.messages) setError(fallbackRequestNotice(projections.historyError, "无法加载历史消息"));
       } catch (err) {
-        if (seq === selectionSeqRef.current) setError(fallbackErrorMessage(err, "无法加载历史消息"));
+        if (selected()) setError(fallbackRequestNotice(err, "无法加载历史消息"));
         return;
       }
-      if (seq !== selectionSeqRef.current) return;
-      const reviewChangedWhileLoading =
-        (reviewModeRevisionRef.current[session.id] ?? 0) !== reviewRevision;
-      setSessions((current) =>
-        current.map((item) =>
-          item.id === session.id
-            ? reviewChangedWhileLoading
-              ? { ...session, review_mode: item.review_mode }
-              : session
-            : item,
-        ),
-      );
-      setHandoffs(handoffList);
-      setTeammates(teammateList ?? []);
-      setRawArchiveStatus(archiveStatus);
-      setRawArchiveError(archiveError);
-      setRawArchiveAnomalies(archiveAnomalies);
-      setRawArchiveRecords(archiveRecords);
-      setHandoffContext(context);
-      const runState = session.run_state ?? "idle";
-      const waitingOperationIds = (session.waiting_for ?? []).flatMap((item) =>
-        typeof item.operation_id === "string" ? [item.operation_id] : [],
-      );
-      const seededStream: StreamState = seedTeamBoardActivities(
-        {
-          ...emptyStreamState,
-          messages,
-          artifacts,
-          activeSkills: collectCapabilities(messages),
-          runState,
-          hotNote,
-          memoryIndexes: indexes,
-          waitingOperationIds,
-        },
-        loadedBoard,
-      );
-      setStream(
-        pendingConfirmations !== null
-          ? mergePendingConfirmations(seededStream, pendingConfirmations)
-          : seededStream,
-      );
-      const after =
-        session.last_event_id ??
-        (runState !== "idle" ? "0-0" : null);
-      const source = api.openEventStream(
-        sessionId,
-        (event) => {
+
+      let projectionRevision = 0;
+      let teammateRevision = 0;
+      sourceRef.current = watchSession(
+        api,
+        session,
+        (event, isCurrent, coveredByHistory) => {
+          ++projectionRevision;
+          const mainStateChanged = event.data.actor_kind !== "teammate" && [
+            "session.status", "run.completed", "operation.waiting", "operation.completed", "error",
+          ].includes(event.type);
+          const confirmationChanged = event.type === "interrupt.requested" || event.type === "interrupt.resolved";
+          if (!coveredByHistory && (mainStateChanged || confirmationChanged)) {
+            const read = confirmationReadRef.current;
+            // A decision on this very gate supersedes the in-flight snapshot.
+            // Other actors and run transitions only invalidate its contents.
+            if (read && (!read.target || event.data.interrupt_id !== read.target)) {
+              read.dirty = true;
+            } else {
+              ++syncRevisionRef.current;
+            }
+          }
+          if (!coveredByHistory && event.type === "interrupt.resolved" && typeof event.data.interrupt_id === "string") {
+            interruptKeysRef.current.delete(confirmationScope(sessionId, event.data.interrupt_id));
+          }
           setConnectionNotice(null);
-          setStream((current) => applyStreamEvent(current, event));
+          setStream((current) => applyStreamEvent(current, event, coveredByHistory));
           if (event.type === "team.board.updated") {
+            const message = event.data.message as TeamMessage | undefined;
             setTeamBoard((current) => ({
               tasks: applyTeamBoardEvent(current.tasks, event),
-              messages: event.data.message
-                ? [...current.messages.filter((item) => item.id !== (event.data.message as import("@sextans/api-client").TeamMessage).id), event.data.message as import("@sextans/api-client").TeamMessage]
+              messages: message
+                ? [...current.messages.filter((item) => item.id !== message.id), message]
                 : current.messages,
             }));
           }
@@ -326,9 +293,12 @@ export function Workspace({
             event.data.actor_kind === "teammate" ||
             (event.type === "tool_call.completed" && event.data.tool_name === "create_teammate")
           ) {
-            void api.listTeammates(sessionId).then(setTeammates).catch(() => undefined);
+            const request = ++teammateRevision;
+            void api.listTeammates?.(sessionId).then((list) => {
+              if (isCurrent() && request === teammateRevision) setTeammates(list);
+            }).catch(() => undefined);
           }
-          if (event.type === "session.status") {
+          if (!coveredByHistory && event.type === "session.status") {
             const status = String(event.data.status ?? "");
             if (status === "initializing_failed") {
               setSessions((current) =>
@@ -347,80 +317,45 @@ export function Workspace({
             }
           }
         },
-        after,
+        async (isCurrent, connected) => {
+          const ticket = ++syncRevisionRef.current;
+          const snapshot = projectionRevision;
+          const current = () => isCurrent() && ticket === syncRevisionRef.current && snapshot === projectionRevision;
+          const reviewRevision = revision();
+          let latest: Session;
+          try {
+            latest = await api.getSession(sessionId);
+          } catch (err) {
+            if (!current() || !(err instanceof ApiError) || ![401, 403, 404].includes(err.status)) return null;
+            const expired = ++selectionSeqRef.current;
+            closeStream();
+            clearProjections();
+            setActiveId(null);
+            setError("会话已失效，请重新选择会话");
+            void loadSessions().then((list) => {
+              if (expired === selectionSeqRef.current) setSessions(list);
+            }).catch(() => undefined);
+            return null;
+          }
+          if (!current()) return null;
+          if (connected) ++teammateRevision;
+          const data = await loadProjections(api, sessionId, connected);
+          if (!current()) return null;
+          applySnapshot(latest, data, reviewRevision);
+          if (connected) refreshArchive();
+          return data.messages !== null && data.pending !== null ? latest : null;
+        },
+        setConnectionNotice,
       );
-      source.onerror = () => {
-        // EventSource reconnects automatically with Last-Event-ID; also verify the
-        // session is still reachable so an expired session does not stay stuck.
-        if (seq !== selectionSeqRef.current) return;
-        setConnectionNotice("连接已中断，正在重新连接并同步最新状态…");
-        void api
-          .getSession(sessionId)
-          .then((latest) => {
-            if (seq !== selectionSeqRef.current) return;
-            setSessions((current) =>
-              current.map((item) => (item.id === latest.id ? latest : item)),
-            );
-            const runState = latest.run_state;
-            const waitingOperationIds = (latest.waiting_for ?? []).flatMap((item) =>
-              typeof item.operation_id === "string" ? [item.operation_id] : [],
-            );
-            setStream((current) => ({
-              ...current,
-              ...(runState ? { runState } : {}),
-              waitingOperationIds,
-            }));
-            void Promise.all([
-              api.listMessages(sessionId),
-              typeof api.listPendingConfirmations === "function"
-                ? api.listPendingConfirmations(sessionId).catch(() => null)
-                : Promise.resolve(null),
-            ])
-              .then(([latestMessages, pending]) => {
-                if (seq !== selectionSeqRef.current) return;
-                setStream((current) => {
-                  const temps = current.messages.filter((item) => item.id.startsWith("temp-"));
-                  const serverIds = new Set(latestMessages.map((item) => item.id));
-                  let next: StreamState = {
-                    ...current,
-                    messages: [
-                      ...latestMessages,
-                      ...temps.filter((item) => !serverIds.has(item.id)),
-                    ],
-                  };
-                  if (pending !== null) next = mergePendingConfirmations(next, pending);
-                  return next;
-                });
-                setConnectionNotice("已重新连接，已同步最新状态");
-              })
-              .catch(() => undefined);
-          })
-          .catch((err: unknown) => {
-            if (seq !== selectionSeqRef.current) return;
-            const expired =
-              err instanceof ApiError &&
-              (err.status === 401 || err.status === 403 || err.status === 404);
-            setError(
-              fallbackErrorMessage(
-                err,
-                expired ? "会话已失效，请重新选择会话" : "连接已中断，请刷新会话状态",
-              ),
-            );
-            source.close();
-            if (sourceRef.current === source) sourceRef.current = null;
-            void loadSessions()
-              .then((list) => setSessions(list))
-              .catch(() => undefined);
-          });
-      };
-      sourceRef.current = source;
     },
-    [api, closeStream, user.id],
+    [api, closeStream, loadSessions, user.id],
   );
 
   useEffect(() => {
+    const initial = selectionSeqRef.current;
     loadSessions()
       .then((list) => {
+        if (initial !== selectionSeqRef.current) return;
         setSessions(list);
         let initialId = list[0]?.id;
         try {
@@ -433,20 +368,24 @@ export function Workspace({
         }
         if (initialId) void selectSession(initialId);
       })
-      .catch((err) => setError(fallbackErrorMessage(err, "无法加载会话列表")));
-  }, [loadSessions, selectSession, user.id]);
-
-  useEffect(() => closeStream, [closeStream]);
+      .catch((err) => {
+        if (initial === selectionSeqRef.current) setError(fallbackRequestNotice(err, "无法加载会话列表"));
+      });
+    return () => {
+      ++selectionSeqRef.current;
+      closeStream();
+    };
+  }, [closeStream, loadSessions, selectSession, user.id]);
 
   useEffect(() => {
     const handleOffline = () => {
       setConnectionNotice("连接已中断，正在重新连接并同步最新状态…");
     };
     const handleOnline = () => {
-      if (activeId) {
+      if (sourceRef.current) {
+        sourceRef.current.online();
+      } else if (activeId) {
         void selectSession(activeId);
-      } else {
-        setConnectionNotice("已重新连接，正在同步最新状态…");
       }
     };
     window.addEventListener("offline", handleOffline);
@@ -465,7 +404,7 @@ export function Workspace({
       setSessions((current) => [session, ...current]);
       await selectSession(session.id);
     } catch (err) {
-      setError(fallbackErrorMessage(err, "创建会话失败"));
+      setError(fallbackRequestNotice(err, "创建会话失败"));
     }
   }
 
@@ -481,23 +420,68 @@ export function Workspace({
         current.map((session) => (session.id === updated.id ? updated : session)),
       );
     } catch (err) {
-      setError(fallbackErrorMessage(err, "切换审核模式失败"));
+      setError(fallbackRequestNotice(err, "切换审核模式失败"));
+    }
+  }
+
+  async function refreshConfirmations(sessionId: string, conflictedId?: string) {
+    const seq = selectionSeqRef.current;
+    const revision = ++syncRevisionRef.current;
+    const reviewRevision = reviewModeRevisionRef.current[sessionId] ?? 0;
+    const isCurrent = () => seq === selectionSeqRef.current && revision === syncRevisionRef.current;
+    const read = { target: conflictedId, dirty: false };
+    confirmationReadRef.current = read;
+    setResolving(true);
+    setError(null);
+    try {
+      // Bound the retries during a busy stream and retain the manual sync action.
+      for (let attempt = 0; attempt < 3; attempt++) {
+        read.dirty = false;
+        const [latest, pending] = await Promise.all([
+          api.getSession(sessionId),
+          api.listPendingConfirmations?.(sessionId) ?? [],
+        ]);
+        if (!isCurrent()) return;
+        if (read.dirty) continue;
+        const reviewChanged = (reviewModeRevisionRef.current[sessionId] ?? 0) !== reviewRevision;
+        setSessions((current) => current.map((item) =>
+          item.id !== sessionId ? item : reviewChanged ? { ...latest, review_mode: item.review_mode } : latest,
+        ));
+        setStream((current) => syncSessionState(current, latest, pending));
+        setConfirmationSyncFailed(false);
+        if (conflictedId) {
+          setError(pending.some((item) => item.interrupt_id === conflictedId)
+            ? "该事项仍需确认，请核对后重试"
+            : "该确认已处理或已失效");
+        }
+        return latest;
+      }
+      setConfirmationSyncFailed(true);
+    } catch (err) {
+      if (isCurrent()) {
+        setConfirmationSyncFailed(true);
+        if (err instanceof ApiError && err.status === 429) setError(fallbackRequestNotice(err, "确认事项同步失败"));
+      }
+    } finally {
+      if (confirmationReadRef.current === read) {
+        confirmationReadRef.current = null;
+        if (seq === selectionSeqRef.current) setResolving(false);
+      }
     }
   }
 
   async function resolveInterrupt(action: InterruptAction, resolution?: ConfirmationResolution) {
     const pending = stream.pendingInterrupt;
-    if (!activeId || !pending || resolving || readOnly) return;
-    const fingerprint = confirmationKeyFingerprint(
-      activeId,
-      pending.interruptId,
-      action,
-      resolution,
-    );
-    const cached = interruptKeyRef.current;
-    const idempotencyKey =
-      cached && cached.fingerprint === fingerprint ? cached.key : newIdempotencyKey();
-    interruptKeyRef.current = { fingerprint, key: idempotencyKey };
+    if (!activeId || !pending || resolving || confirmationSyncFailed || readOnly) return;
+    const seq = selectionSeqRef.current;
+    const scope = confirmationScope(activeId, pending.interruptId);
+    const fingerprint = confirmationKeyFingerprint(action, resolution);
+    const cached = interruptKeysRef.current.get(scope);
+    const retryKey = cached?.fingerprint === fingerprint ? cached.key : null;
+    const idempotencyKey = retryKey ?? newIdempotencyKey();
+    interruptKeysRef.current.set(scope, { fingerprint, key: idempotencyKey });
+    const isCurrent = () => seq === selectionSeqRef.current &&
+      interruptKeysRef.current.get(scope)?.key === idempotencyKey;
     setResolving(true);
     setError(null);
     try {
@@ -507,58 +491,25 @@ export function Workspace({
         { action, ...resolution },
         idempotencyKey,
       );
-      interruptKeyRef.current = null;
-      setStream((current) => ({ ...current, pendingInterrupt: null }));
+      if (!isCurrent()) return;
+      interruptKeysRef.current.delete(scope);
+      if (retryKey) {
+        // The receipt identifies the original run, which may have finished already.
+        await refreshConfirmations(activeId);
+        return;
+      }
+      ++syncRevisionRef.current;
+      setStream((current) => removePendingInterrupt(current, pending.interruptId, pending.version));
     } catch (err) {
+      if (seq !== selectionSeqRef.current) return;
       if (err instanceof ApiError && err.status === 409) {
-        const seqAtStart = selectionSeqRef.current;
-        const hasPendingEndpoint = typeof api.listPendingConfirmations === "function";
-        try {
-          const [latest, pendingConfirmations] = await Promise.all([
-            api.getSession(activeId),
-            hasPendingEndpoint
-              ? api.listPendingConfirmations(activeId).catch(
-                  () => null as PendingConfirmation[] | null,
-                )
-              : Promise.resolve(null as PendingConfirmation[] | null),
-          ]);
-          if (seqAtStart !== selectionSeqRef.current) return;
-          setSessions((current) =>
-            current.map((item) => (item.id === latest.id ? latest : item)),
-          );
-          const waitingOperationIds = (latest.waiting_for ?? []).flatMap((item) =>
-            typeof item.operation_id === "string" ? [item.operation_id] : [],
-          );
-          setStream((current) => {
-            const next: StreamState = {
-              ...current,
-              runState: latest.run_state ?? "idle",
-              waitingOperationIds,
-            };
-            if (pendingConfirmations !== null) {
-              return mergePendingConfirmations(next, pendingConfirmations);
-            }
-            return {
-              ...next,
-              pendingInterrupt: null,
-              pendingInterrupts: [],
-              runState:
-                !hasPendingEndpoint && next.runState === "interrupted"
-                  ? "idle"
-                  : next.runState,
-            };
-          });
-          interruptKeyRef.current = null;
-          setError("该确认已处理或已失效");
-        } catch {
-          if (seqAtStart !== selectionSeqRef.current) return;
-          setError("确认状态同步失败，请刷新后重试");
-        }
-      } else {
-        setError(fallbackErrorMessage(err, "提交确认失败，请重试"));
+        interruptKeysRef.current.delete(scope);
+        await refreshConfirmations(activeId, pending.interruptId);
+      } else if (isCurrent()) {
+        setError(fallbackRequestNotice(err, "提交确认失败，请重试"));
       }
     } finally {
-      setResolving(false);
+      if (seq === selectionSeqRef.current) setResolving(false);
     }
   }
 
@@ -580,7 +531,9 @@ export function Workspace({
       }));
       return true;
     } catch (err) {
-      setError(fallbackErrorMessage(err, "产物操作失败，请重试"));
+      // The edit form owns its inline error and preserves the current draft.
+      if (action === "edit") throw err;
+      setError(artifactRequestNotice(err, "产物操作失败，请重试"));
       return false;
     } finally {
       setDecidingId(null);
@@ -614,9 +567,10 @@ export function Workspace({
       const download = await api.downloadArtifact(activeId, artifact.id, format);
       triggerDownload(download.blob, download.filename);
     } catch (err) {
+      const field = artifactFieldMessage(err);
       setExportError({
         artifactId: artifact.id,
-        message: apiErrorMessage(err, "导出失败，请重试"),
+        message: field ? `导出失败（${field}）` : apiErrorMessage(err, "导出失败，请重试"),
       });
     } finally {
       setExporting(null);
@@ -625,26 +579,26 @@ export function Workspace({
 
   async function cancelTeammate(teammate: Teammate) {
     if (!activeId || readOnly) return;
-    setError(null);
-    try {
-      const cancelled = await api.cancelTeammate(activeId, teammate.id);
-      setTeammates((current) => current.map((item) => item.id === cancelled.id ? cancelled : item));
-    } catch (err) {
-      setError(fallbackErrorMessage(err, "取消协作者失败，请重试"));
-      throw err;
-    }
+    const cancelled = await api.cancelTeammate(activeId, teammate.id);
+    setTeammates((current) => current.map((item) => item.id === cancelled.id ? cancelled : item));
   }
 
   async function stopRun() {
     if (!activeId || stopping || readOnly) return;
+    const seq = selectionSeqRef.current;
     setStopping(true);
     setError(null);
     try {
       const result = await api.stopRun(activeId);
+      if (seq !== selectionSeqRef.current) return;
       if (result && result.cancelled === false) {
+        // The runtime may not have started the claimed run yet. A negative
+        // acknowledgement alone says nothing about the current session state.
+        const latest = await refreshConfirmations(activeId);
+        if (!waiting || latest?.run_state !== "cancelled" || seq !== selectionSeqRef.current) return;
         setStream((current) =>
           recordLocalActivity(
-            { ...current, runState: "cancelled", waitingOperationIds: [] },
+            current,
             {
               kind: "cancel",
               actorKind: "system",
@@ -668,21 +622,26 @@ export function Workspace({
         );
       }
     } catch (err) {
-      setError(fallbackErrorMessage(err, "停止失败，请重试"));
+      if (seq === selectionSeqRef.current) setError(fallbackRequestNotice(err, "停止失败，请重试"));
     } finally {
-      setStopping(false);
+      if (seq === selectionSeqRef.current) setStopping(false);
     }
   }
 
   async function sendMessage() {
     const text = input.trim();
     if (!activeId || !text || sending || readOnly || !sessionActive || interrupted) return;
+    const seq = selectionSeqRef.current;
     setSending(true);
     setError(null);
-    const tempId = `temp-${Date.now()}`;
-    const idempotencyKey = newIdempotencyKey();
+    // Capacity errors and lost responses can both follow a committed Inbox write.
+    const retry = retryDraftRef.current;
+    const idempotencyKey = retry?.sessionId === activeId && retry.text === text ? retry.key : newIdempotencyKey();
+    retryDraftRef.current = { sessionId: activeId, text, key: idempotencyKey };
+    const tempId = `temp-${idempotencyKey}`;
     const optimistic: Message = {
       id: tempId,
+      event_id: `user:${activeId}:${idempotencyKey}`,
       session_id: activeId,
       seq: (stream.messages[stream.messages.length - 1]?.seq ?? 0) + 1,
       role: "user",
@@ -691,27 +650,35 @@ export function Workspace({
       skill_activations: [],
       created_at: new Date().toISOString(),
     };
-    setStream((current) => ({ ...current, messages: [...current.messages, optimistic] }));
+    setStream((current) => current.messages.some((item) => item.event_id === optimistic.event_id)
+      ? current
+      : { ...current, messages: [...current.messages, optimistic] });
     setInput("");
     try {
       const { message } = await api.sendMessage(activeId, text, idempotencyKey);
+      if (seq !== selectionSeqRef.current) return;
+      retryDraftRef.current = null;
       setStream((current) => ({
         ...current,
-        messages: current.messages.map((m) => (m.id === tempId ? message : m)),
+        messages: [
+          ...current.messages.filter((m) => m.id !== tempId && m.id !== message.id),
+          message,
+        ].sort((a, b) => a.seq - b.seq),
       }));
     } catch (err) {
+      if (seq !== selectionSeqRef.current) return;
       const message =
         err instanceof ApiError && err.status === 409
           ? "当前会话正在运行，请等待完成或先停止"
-          : apiErrorMessage(err, "发送失败");
+          : requestNotice(err, "发送失败");
       setStream((current) => ({
         ...current,
         messages: current.messages.filter((m) => m.id !== tempId),
-        error: message,
       }));
-      setInput(text);
+      setError(message);
+      setInput((draft) => draft || text);
     } finally {
-      setSending(false);
+      if (seq === selectionSeqRef.current) setSending(false);
     }
   }
 
@@ -775,7 +742,7 @@ export function Workspace({
       );
       await selectSession(updated.id);
     } catch (err) {
-      setError(fallbackErrorMessage(err, "重试初始化失败，请稍后再试"));
+      setError(fallbackRequestNotice(err, "重试初始化失败，请稍后再试"));
     } finally {
       setRetrying(false);
     }
@@ -866,15 +833,29 @@ export function Workspace({
                   )}
                 </div>
               )}
+              {(confirmationSyncFailed || missingConfirmation) && (
+                <div className="operation-state" role="status">
+                  {confirmationSyncFailed ? "确认事项同步失败。" : "正在等待主助手的确认事项。"}
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={resolving}
+                    onClick={() => void refreshConfirmations(activeId)}
+                  >
+                    重新同步确认事项
+                  </button>
+                </div>
+              )}
               <MessageStream
                 messages={stream.messages}
                 streamingText={stream.streamingText}
-                error={stream.error ?? error}
+                // SSE failures already have an alert in the activity timeline.
+                error={error}
                 reviews={stream.reviews}
                 declarations={stream.declarations}
                 pendingInterrupt={stream.pendingInterrupt}
                 onResolveInterrupt={resolveInterrupt}
-                resolving={resolving}
+                resolving={resolving || confirmationSyncFailed}
                 artifacts={stream.artifacts}
                 onDecideArtifact={decideArtifact}
                 decidingId={decidingId}
@@ -890,7 +871,10 @@ export function Workspace({
               />
               <Composer
                 value={input}
-                onChange={setInput}
+                onChange={(value) => {
+                  retryDraftRef.current = null;
+                  setInput(value);
+                }}
                 onSubmit={sendMessage}
                 onStop={stopRun}
                 disabled={composerDisabled}

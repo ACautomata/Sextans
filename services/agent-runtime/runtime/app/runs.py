@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections.abc import Callable, Coroutine
+from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -178,13 +178,15 @@ class RunRegistry:
         run_id: str,
         coro_factory: Callable[[], Coroutine[Any, Any, None]],
         tenant_id: str = "",
+        *,
+        before_start: Callable[[], Awaitable[None]] | None = None,
     ) -> asyncio.Task[None] | None:
         if session_id in self._cancelled:
             return None
         if run_id in self._cancelled_runs:
             return None
         active = self._active.get(session_id)
-        if active is not None and not active[1].done() and active[0] == run_id:
+        if before_start is None and active and not active[1].done() and active[0] == run_id:
             # At-least-once delivery may retry the same durable run identity after
             # a transport response is lost. Returning the existing task is
             # idempotent; a different run id still hits RunBusy below.
@@ -204,6 +206,15 @@ class RunRegistry:
                 if run_id in self._cancelled_runs or session_id in self._cancelled:
                     await self._remove_inflight(session_id, run_id)
                     return None
+                if before_start is not None:
+                    try:
+                        await before_start()
+                    except (Exception, asyncio.CancelledError):
+                        await self._remove_inflight(session_id, run_id)
+                        raise
+                    if run_id in self._cancelled_runs or session_id in self._cancelled:
+                        await self._remove_inflight(session_id, run_id)
+                        return None
                 task = asyncio.create_task(self._tracked(session_id, run_id, coro_factory))
                 self.tasks.add(task)
                 self._active[session_id] = (run_id, task)

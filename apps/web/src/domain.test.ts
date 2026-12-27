@@ -3,6 +3,7 @@ import { ApiError, type Message, type Session } from "@sextans/api-client";
 import {
   actorLabel,
   apiErrorMessage,
+  artifactFieldMessage,
   artifactKindLabel,
   fallbackErrorMessage,
   artifactStatusLabel,
@@ -129,6 +130,20 @@ describe("domain labels", () => {
     expect(reviewDecisionLabel("deny")).toBe("拒绝");
   });
 
+  it("extracts field violations from artifact API errors for actionable messages", () => {
+    const failure = new ApiError(400, "INVALID_INPUT", "ratio must be <= 1", null, {
+      artifact_type: "experiment_plan",
+      violations: [
+        { path: "bill_of_materials[0].ratio", rule: "maximum", message: "ratio must be <= 1" },
+      ],
+    });
+    expect(artifactFieldMessage(failure)).toBe(
+      "bill_of_materials[0].ratio：ratio must be <= 1",
+    );
+    expect(artifactFieldMessage(new ApiError(400, "INVALID_INPUT", "ratio must be <= 1"))).toBeNull();
+    expect(artifactFieldMessage(new Error("boom"))).toBeNull();
+  });
+
   it("localizes rate limit errors to Chinese with an optional retry hint", () => {
     expect(apiErrorMessage(new ApiError(429, "RATE_LIMITED", "too many requests"), "发送失败")).toBe(
       "操作过于频繁，请稍后再试",
@@ -149,6 +164,20 @@ describe("domain labels", () => {
     expect(fallbackErrorMessage(new ApiError(502, "UPSTREAM_UNAVAILABLE", "down"), "停止失败")).toBe(
       "停止失败",
     );
+  });
+
+  it.each([
+    ["RATE_LIMITED", "account temporarily locked", "登录失败次数过多，账号已暂时锁定，请稍后再试"],
+    ["RATE_LIMITED", "too many concurrent runs", "系统繁忙，运行容量已满，请稍后查看任务状态"],
+    ["INTERNAL", "teammate capacity reached", "系统繁忙，运行容量已满，请稍后查看任务状态"],
+    ["INTERNAL", "Too Many Requests", "操作过于频繁，请稍后再试"],
+    ["", "proxy error", "暂时无法处理请求，请稍后再试"],
+    ["UNKNOWN", "服务暂不可用，请联系管理员", "服务暂不可用，请联系管理员"],
+    ["RUNTIME_CAPACITY_EXCEEDED", "too many requests", "系统繁忙，运行容量已满，请稍后查看任务状态"],
+  ])("retains meaningful 429 feedback from %s / %s", (code, message, expected) => {
+    const failure = new ApiError(429, code, message);
+    expect(apiErrorMessage(failure, "发送失败")).toBe(expected);
+    expect(fallbackErrorMessage(failure, "停止失败")).toBe(expected);
   });
 });
 

@@ -11,7 +11,11 @@ from langgraph.checkpoint.memory import InMemorySaver
 from runtime.app.archive import InMemoryArchiveRecorder
 from runtime.app.archive.model import ArchiveUnavailable
 from runtime.app.archive.repository import ArchiveRecorder
-from runtime.app.gate.idempotency import InMemoryIdempotencyStore
+from runtime.app.gate.idempotency import (
+    InMemoryIdempotencyStore,
+    ResumeInProgress,
+    ResumeReceipt,
+)
 from runtime.app.gate.model import InterruptNotPending
 from runtime.app.graph import ReActGraph
 from runtime.app.llm import ScriptedToolModel
@@ -52,9 +56,10 @@ class UnavailableArchive(ArchiveRecorder):
 
     def __init__(self) -> None:
         self._inner = InMemoryArchiveRecorder()
+        self.offline = True
 
     async def append(self, draft):
-        if draft.kind == "interrupt.confirmed":
+        if draft.kind == "interrupt.confirmed" and self.offline:
             raise ArchiveUnavailable("archive unavailable")
         return await self._inner.append(draft)
 
@@ -496,6 +501,41 @@ class TestReviewGraph:
         assert len(events.of_type(SSEEventType.INTERRUPT_RESOLVED)) == 1
         assert len(events.of_type(SSEEventType.MESSAGE_COMPLETED)) == 1
 
+    async def test_expired_prelaunch_reservation_is_recovered_only_for_its_decision(self) -> None:
+        calls: list[dict] = []
+        classifier = ScriptedReviewClassifier(
+            {"search_compounds": ClassifierVerdict(ReviewDecision.ESCALATE, "需您确认")}
+        )
+        graph, events, orchestrator = self.build(
+            self.tool_call_model(),
+            {"search_compounds": lambda args: calls.append(args) or {"ok": True}},
+            classifier=classifier,
+        )
+        request = self.make_request()
+        await orchestrator.run(request, "before-restart")
+        gate = events.of_type(SSEEventType.INTERRUPT_REQUESTED)[0]["interrupt_id"]
+        resume = self.make_resume(request, gate)
+        store = InMemoryIdempotencyStore()
+        await store.put_if_absent(
+            str(request.session_id),
+            resume.idempotency_key,
+            ResumeReceipt(
+                "reserved", gate, fingerprint=resume.response.fingerprint(),
+                attempt_id="abandoned", reserved_at=1.0,
+            ),
+        )
+        restarted = RunOrchestrator(graph, events, idempotency=store)
+        with pytest.raises(InterruptNotPending):
+            await restarted.resume(
+                self.make_resume(request, gate, action=InterruptAction.REJECT), "reserved"
+            )
+        assert not calls
+        assert await restarted.resume(resume, "reserved") == "reserved"
+        with pytest.raises(ResumeInProgress):
+            await store.launch(str(request.session_id), resume.idempotency_key, "main", "abandoned")
+        assert await restarted.resume(resume, "reserved") == "reserved"
+        assert len(calls) == 1
+
     async def test_interrupt_identity_binds_actor_run_and_review_batch(self) -> None:
         classifier = ScriptedReviewClassifier(
             {"search_compounds": ClassifierVerdict(ReviewDecision.ESCALATE, "需您确认")}
@@ -808,6 +848,26 @@ class TestReviewGraph:
         replayed = await archive.list_records(request.session_id)
         assert sum(item.kind == "interrupt.confirmed" for item in replayed) == 1
 
+        # Old deployments persisted only the gate and run. Recover the decision
+        # from the verified archive, never from the retrying caller.
+        legacy = InMemoryIdempotencyStore()
+        await legacy.put_if_absent(
+            str(request.session_id),
+            resume.idempotency_key,
+            ResumeReceipt("run-archive-resume", requested["interrupt_id"]),
+        )
+        restarted = RunOrchestrator(graph, events, idempotency=legacy, archive=archive)
+        assert await restarted.resume(resume, "run-archive-resume") == "run-archive-resume"
+        with pytest.raises(InterruptNotPending):
+            changed = resume.model_copy(
+                update={"response": InterruptResponse(action=InterruptAction.REJECT)}
+            )
+            await restarted.resume(changed, "run-archive-resume")
+        missing = RunOrchestrator(graph, events, idempotency=legacy)
+        with pytest.raises(InterruptNotPending):
+            await missing.resume(resume, "run-archive-resume")
+        assert await archive.list_records(request.session_id) == replayed
+
     async def test_confirmation_archive_failure_prevents_resume_tool_effects(self) -> None:
 
         classifier = ScriptedReviewClassifier(
@@ -848,3 +908,11 @@ class TestReviewGraph:
         records = await archive.list_records(request.session_id)
         assert not any(item.kind == "tool.call" for item in records)
         assert not events.of_type(SSEEventType.INTERRUPT_RESOLVED)
+
+        # An Outbox retry uses the same preallocated run even after a failed append.
+        archive.offline = False
+        for _ in range(2):
+            assert await orchestrator.resume(resume, "run-archive-resume") == "run-archive-resume"
+        records = await archive.list_records(request.session_id)
+        assert sum(item.kind == "interrupt.confirmed" for item in records) == 1
+        assert len(events.of_type(SSEEventType.INTERRUPT_RESOLVED)) == 1

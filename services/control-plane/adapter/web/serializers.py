@@ -158,6 +158,7 @@ class ApiPayloadSerializer:
             "artifact_refs": document.artifact_refs,
             "suggested_skills": document.suggested_skills,
             "redaction_notes": document.redaction_notes,
+            "context_report": document.context_report,
             "status": document.status,
             "created_by": str(document.created_by) if document.created_by else None,
             "created_at": document.created_at.isoformat(),

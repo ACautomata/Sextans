@@ -257,6 +257,28 @@ class TestOidc:
 
     @pytest.mark.django_db(databases=["default", "session"])
     @override_settings(**OIDC_SETTINGS)
+    def test_oidc_reports_remaining_lock_time_after_identity_verification(self) -> None:
+        user = self.create_user(self.create_tenant())
+        UserIdentityRow.objects.using("default").create(
+            user=user, provider="corp", subject="sub-1"
+        )
+        idp = FakeIdp()
+        client = Client()
+        with patch("adapter.web.views.OidcClientFactory.create", return_value=idp.client()):
+            params = self.start_login(client)
+            idp.nonce = params["nonce"]
+            user.locked_until = datetime.now(UTC) + timedelta(seconds=90)
+            user.save(update_fields=["locked_until"])
+            response = client.get(
+                f"/api/auth/oidc/callback?code=auth-code-1&state={params['state']}"
+            )
+        assert response.status_code == 429
+        assert response.json()["code"] == "ACCOUNT_LOCKED"
+        assert 0 < int(response["Retry-After"]) <= 90
+        assert "user_id" not in client.session
+
+    @pytest.mark.django_db(databases=["default", "session"])
+    @override_settings(**OIDC_SETTINGS)
     def test_oidc_callback_rejects_state_mismatch(self) -> None:
         idp = FakeIdp()
         client = Client()

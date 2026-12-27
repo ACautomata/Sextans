@@ -245,7 +245,7 @@ class HttpAgentRuntimeGateway:
         if status_code == 409:
             return errors.conflict(detail)
         if status_code == 429:
-            return RuntimeRateLimited(detail)
+            return RuntimeRateLimited(detail, retry_after=response.headers.get("Retry-After"))
         return errors.invalid(detail)
 
     @staticmethod

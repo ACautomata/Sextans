@@ -444,6 +444,9 @@ async function runEscalateScript(sessionId, runId) {
   emit(sessionId, "session.status", { tenant_id: "t1", run_id: runId, status: "interrupted" });
 }
 
+let asyncBlock;
+let releaseAsync;
+
 async function runAsyncScript(sessionId, runId, failed = false) {
   const operationId = `operation-${runId}`;
   const sessionRecord = sessions.get(sessionId);
@@ -465,8 +468,8 @@ async function runAsyncScript(sessionId, runId, failed = false) {
   waitingSession.run_state = "waiting";
   emit(sessionId, "session.status", { tenant_id: "t1", run_id: runId, status: "waiting" });
   emit(sessionId, "run.completed", { run_id: runId, status: "waiting" });
-  await delay(900);
-  if (waitingSession.run_state === "cancelled") return;
+  await (asyncBlock ?? delay(900));
+  if (sessions.get(sessionId) !== waitingSession || waitingSession.run_state === "cancelled") return;
   const terminal = emit(sessionId, "operation.completed", {
     run_id: runId, tenant_id: "t1", operation_id: operationId,
     tool_call_id: `call-${runId}`, tool_name: "compute_properties", correlation_id: runId,
@@ -743,7 +746,8 @@ async function runTeamScript(sessionId, runId) {
     task: createdTask, task_id: createdTask.id, tool_call_id: "call-team-1",
     tool_name: "create_team_task", sequence: 1,
   });
-  await delay(80);
+  // Keep the in-progress reply visible across Chromium's assertion polling interval.
+  await delay(650);
   emit(sessionId, "message.completed", {
     run_id: teammateRunId, tenant_id: "t1", actor_kind: "teammate", actor_id: mate.actor_id,
     content: [{ type: "text", text: "协作者结论：含硫添加剂 A 的成膜稳定性更高。" }],
@@ -1010,7 +1014,18 @@ const server = http.createServer(async (req, res) => {
   }
   if (method === "POST" && path === "/__reset") {
     resetState();
+    releaseAsync?.();
+    asyncBlock = releaseAsync = undefined;
     return sendJson(res, 200, { reset: true });
+  }
+  if (method === "POST" && path === "/__async/hold") {
+    asyncBlock = new Promise((resolve) => { releaseAsync = resolve; });
+    return sendJson(res, 200, { waiting: true });
+  }
+  if (method === "POST" && path === "/__async/complete" && releaseAsync) {
+    releaseAsync();
+    asyncBlock = releaseAsync = undefined;
+    return sendJson(res, 200, { waiting: false });
   }
   if (method === "GET" && path === "/api/auth/me") {
     return sendJson(res, 200, { user: currentUser });
@@ -1139,6 +1154,10 @@ const server = http.createServer(async (req, res) => {
       const body = await readBody(req);
       const text = String(body.content || "");
       const message = appendUserMessage(sessionId, text);
+      if (session.run_state === "waiting") {
+        // Follow-up input is queued while the existing operation is pending.
+        return sendJson(res, 202, { message, run_id: `queued-${message.id}` });
+      }
       const runId = `run-${message.id}`;
       sendJson(res, 202, { message, run_id: runId });
       const validationMode = text.includes("不合法配方") ? "invalid" :

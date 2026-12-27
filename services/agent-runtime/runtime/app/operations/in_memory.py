@@ -110,6 +110,9 @@ class InMemoryOperationStore:
         return operation
 
     async def retire(self, operation_id: str) -> None:
+        operation = self.get(operation_id)
+        if operation and operation.tool_name == "human_confirmation" and operation.terminal:
+            return
         self._operations.pop(operation_id, None)
 
     async def find_resume(
