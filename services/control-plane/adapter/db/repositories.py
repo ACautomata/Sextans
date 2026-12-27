@@ -175,6 +175,7 @@ class DjangoSessionRepository:
             review_mode=row.review_mode,
             run_state=row.run_state,
             active_run_id=row.active_run_id,
+            last_run_id=row.last_run_id,
             waiting_for=list(row.waiting_for or []),
             last_event_id=row.last_event_id,
             run_claimed_at=row.run_claimed_at,
@@ -245,6 +246,7 @@ class DjangoSessionRepository:
             review_mode=session.review_mode,
             run_state=session.run_state,
             active_run_id=session.active_run_id,
+            last_run_id=session.last_run_id,
             run_claimed_at=session.run_claimed_at,
             last_event_id=session.last_event_id,
             depth=session.depth,
@@ -316,6 +318,14 @@ class DjangoSessionRepository:
         )
         return self.get(tenant_id, session_id)
 
+    def reopen_handoff_initialization(
+        self, tenant_id: UUID, session_id: UUID, now: datetime
+    ) -> Session | None:
+        SessionRow.objects.using("session").filter(
+            tenant_id=tenant_id, id=session_id
+        ).update(status="initializing", last_run_id=None, updated_at=now)
+        return self.get(tenant_id, session_id)
+
     def archive(self, tenant_id: UUID, session_id: UUID, now: datetime) -> Session:
         with transaction.atomic(using="session"):
             row = (
@@ -352,12 +362,15 @@ class DjangoSessionRepository:
                 claimable |= Q(run_state="running") & (
                     Q(run_claimed_at__isnull=True) | Q(run_claimed_at__lt=stale_before)
                 )
-            updated = sessions.filter(claimable).update(
-                run_state="running",
-                active_run_id=run_id,
-                run_claimed_at=now,
-                updated_at=now,
-            )
+            updates: dict = {
+                "run_state": "running",
+                "active_run_id": run_id,
+                "run_claimed_at": now,
+                "updated_at": now,
+            }
+            if run_id is not None:
+                updates["last_run_id"] = run_id
+            updated = sessions.filter(claimable).update(**updates)
             row = sessions.first()
             if row is None:
                 raise SessionBusy("missing")
@@ -456,6 +469,8 @@ class DjangoSessionRepository:
             "run_claimed_at": Greatest("run_claimed_at", now) if run_state == "running" else None,
             "updated_at": Greatest("updated_at", now),
         }
+        if run_id is not None:
+            updates["last_run_id"] = run_id
         if run_state in {"idle", "cancelled", "archive_failed"}:
             updates["active_run_id"] = None
         if run_state in {"idle", "interrupted", "cancelled", "archive_failed"}:

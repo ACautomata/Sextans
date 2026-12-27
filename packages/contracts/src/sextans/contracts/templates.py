@@ -3,7 +3,14 @@ from __future__ import annotations
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
-from sextans.contracts.artifacts import ArtifactCard
+from sextans.contracts.artifacts import (
+    AMOUNT_MIN,
+    DURATION_MIN_FLOOR,
+    RATIO_MAX,
+    RATIO_MIN,
+    STEP_ORDER_MIN,
+    ArtifactCard,
+)
 from sextans.contracts.version import SCHEMA_VERSION
 
 
@@ -51,17 +58,17 @@ class ExperimentPlanSection(BaseModel):
 
 
 class ExperimentStep(BaseModel):
-    order: int = Field(ge=1)
+    order: int = Field(ge=STEP_ORDER_MIN)
     title: str
     description: str
-    duration_min: int | None = Field(default=None, ge=0)
+    duration_min: int | None = Field(default=None, ge=DURATION_MIN_FLOOR)
 
 
 class BillOfMaterialsItem(BaseModel):
     name: str
     role: str = ""
-    ratio: float | None = None
-    amount: float | None = None
+    ratio: float | None = Field(default=None, ge=RATIO_MIN, le=RATIO_MAX)
+    amount: float | None = Field(default=None, ge=AMOUNT_MIN)
     unit: str = "g"
     note: str = ""
 

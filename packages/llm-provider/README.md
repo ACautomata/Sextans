@@ -80,7 +80,9 @@ purpose defaults to `openai_compatible` unless `EMBEDDING_PROVIDER` selects `scr
 setting another protocol for embedding raises a configuration error.
 
 Shared settings: `LLM_PROVIDER`, `LLM_TIMEOUT_SECONDS` (per HTTP request, default 60s),
-`LLM_CONNECTIVITY_TIMEOUT_SECONDS` (default 5s), `FAKE_LLM_DELAY_SECONDS`. The whole-run time budget
+`LLM_CONNECTIVITY_TIMEOUT_SECONDS` (default 5s), `LLM_MAX_OUTPUT_TOKENS` (output reservation
+sent as `max_tokens` in OpenAI-compatible chat completion requests, default 8000; config file
+field `max_output_tokens`), `FAKE_LLM_DELAY_SECONDS`. The whole-run time budget
 is a separate agent-runtime setting (`RUN_TIMEOUT_SECONDS`, default 300s) and is not configured here.
 
 Example `LLM_CONFIG_FILE` mixing protocols per purpose:

@@ -4,7 +4,7 @@ from enum import StrEnum
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from sextans.contracts.artifacts import ArtifactCard
+from sextans.contracts.artifacts import RATIO_MAX, RATIO_MIN, ArtifactCard
 from sextans.contracts.validation import ValidationReport
 from sextans.contracts.version import SCHEMA_VERSION
 
@@ -23,7 +23,7 @@ class FormulationComponentInput(BaseModel):
 
     name: str = Field(min_length=1, max_length=100)
     role: str = Field(default="", max_length=50)
-    ratio: float = Field(ge=0, le=1)
+    ratio: float = Field(ge=RATIO_MIN, le=RATIO_MAX)
 
 
 class ValidateFormulationInput(BaseModel):

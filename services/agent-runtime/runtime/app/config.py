@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -7,6 +8,17 @@ from urllib.parse import unquote, urlparse
 
 from psycopg.conninfo import make_conninfo
 from sextans.llm.provider import ProviderSettings
+
+from runtime.app.context import (
+    DEFAULT_CHECKPOINT_SESSION_TOOL_RESULT_MAX_CHARS,
+    DEFAULT_CHECKPOINT_TOOL_RESULT_MAX_CHARS,
+    DEFAULT_CONTEXT_WINDOW_TOKENS,
+    DEFAULT_MAX_TOKENS,
+    ContextBudget,
+    ContextBudgetConfigError,
+    ToolResultRetention,
+)
+from runtime.app.mcp.client import McpCallBudgetConfigError, McpServerConfig
 
 
 @dataclass(frozen=True)
@@ -45,6 +57,7 @@ class Settings:
     mcp_timeout_seconds: float = 10.0
     mcp_max_retries: int = 2
     mcp_retry_backoff_seconds: float = 0.2
+    mcp_call_budget_seconds: float = 40.0
     handoff_consumer_enabled: bool = True
     handoff_consumer_group: str = "agent-runtime"
     handoff_claim_idle_ms: int = 60000
@@ -52,8 +65,12 @@ class Settings:
     event_stream_maxlen: int = 1000
     event_stream_ttl_seconds: int = 3600
     inflight_reconcile_interval_seconds: float = 30.0
-    context_max_tokens: int = 32000
+    context_window_tokens: int = DEFAULT_CONTEXT_WINDOW_TOKENS
+    context_max_tokens: int = DEFAULT_MAX_TOKENS
     tool_output_max_chars: int = 12000
+    tool_result_checkpoint_max_chars: int = DEFAULT_CHECKPOINT_TOOL_RESULT_MAX_CHARS
+    tool_result_session_max_chars: int = DEFAULT_CHECKPOINT_SESSION_TOOL_RESULT_MAX_CHARS
+    handoff_draft_max_tokens: int | None = None
     minio_endpoint: str = "localhost:9000"
     minio_access_key: str = "minioadmin"
     minio_secret_key: str = "minioadmin"
@@ -61,6 +78,108 @@ class Settings:
     raw_archive_bucket: str = "runtime-archive"
     archive_warning_bytes: int = 1024**3
     archive_fail_closed_bytes: int = 2 * 1024**3
+
+    def __post_init__(self) -> None:
+        ContextBudget.check_limits(
+            window_tokens=self.context_window_tokens,
+            max_tokens=self.context_max_tokens,
+            output_reserve_tokens=self.llm.max_output_tokens,
+        )
+        if self.tool_output_max_chars <= 0:
+            raise ContextBudgetConfigError(
+                "TOOL_OUTPUT_MAX_CHARS must be a positive integer, got "
+                f"{self.tool_output_max_chars!r}"
+            )
+        ToolResultRetention(
+            max_result_chars=self.tool_result_checkpoint_max_chars,
+            max_session_chars=self.tool_result_session_max_chars,
+        )
+        ContextBudget.check_limits(
+            window_tokens=self.context_window_tokens,
+            max_tokens=self.resolved_handoff_draft_max_tokens,
+            output_reserve_tokens=self.llm.max_output_tokens,
+            input_name="HANDOFF_DRAFT_MAX_TOKENS",
+        )
+        self._validate_mcp_call_budget()
+
+    def mcp_server_configs(self) -> tuple[McpServerConfig, ...]:
+        """Per-server MCP client settings; each config owns its own limit checks."""
+        shared = {
+            "max_retries": self.mcp_max_retries,
+            "retry_backoff_seconds": self.mcp_retry_backoff_seconds,
+            "call_budget_seconds": self.mcp_call_budget_seconds,
+        }
+        return (
+            McpServerConfig(
+                name="compound",
+                url=self.mcp_compound_url,
+                scope=self.mcp_compound_scope,
+                timeout_seconds=self.mcp_timeout_seconds,
+                **shared,
+            ),
+            McpServerConfig(
+                name="properties",
+                url=self.mcp_properties_url,
+                scope=self.mcp_properties_scope,
+                timeout_seconds=self.mcp_properties_timeout_seconds,
+                **shared,
+            ),
+            McpServerConfig(
+                name="knowledge",
+                url=self.mcp_knowledge_url,
+                scope=self.mcp_knowledge_scope,
+                timeout_seconds=self.mcp_knowledge_timeout_seconds,
+                **shared,
+            ),
+            McpServerConfig(
+                name="formulation",
+                url=self.mcp_formulation_url,
+                scope=self.mcp_formulation_scope,
+                timeout_seconds=self.mcp_timeout_seconds,
+                **shared,
+            ),
+            McpServerConfig(
+                name="collaboration",
+                url=self.mcp_collaboration_url,
+                scope=self.mcp_collaboration_scope,
+                timeout_seconds=self.mcp_timeout_seconds,
+                **shared,
+            ),
+            McpServerConfig(
+                name="templates",
+                url=self.mcp_templates_url,
+                scope=self.mcp_templates_scope,
+                timeout_seconds=self.mcp_timeout_seconds,
+                **shared,
+            ),
+            McpServerConfig(
+                name="memory",
+                url=self.mcp_memory_url,
+                scope=self.mcp_memory_scope,
+                timeout_seconds=self.mcp_timeout_seconds,
+                **shared,
+            ),
+        )
+
+    def _validate_mcp_call_budget(self) -> None:
+        # Each McpServerConfig validates its own timeout, retry, backoff and
+        # timeout<=budget constraints; Settings only checks the cross-item run bound.
+        self.mcp_server_configs()
+        if (
+            not math.isfinite(self.run_timeout_seconds)
+            or self.run_timeout_seconds <= 0
+            or self.mcp_call_budget_seconds >= self.run_timeout_seconds
+        ):
+            raise McpCallBudgetConfigError(
+                "MCP_CALL_BUDGET_SECONDS must be less than RUN_TIMEOUT_SECONDS "
+                f"({self.mcp_call_budget_seconds} >= {self.run_timeout_seconds})"
+            )
+
+    @property
+    def resolved_handoff_draft_max_tokens(self) -> int:
+        if self.handoff_draft_max_tokens is not None:
+            return self.handoff_draft_max_tokens
+        return self.context_window_tokens - self.llm.max_output_tokens
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None) -> Settings:
@@ -77,6 +196,27 @@ class Settings:
             raise RuntimeError(
                 "INTERNAL_JWT_SECRET must not use the dev default unless ALLOW_DEV_DEFAULTS is true"
             )
+        llm = ProviderSettings.from_env(env)
+        context_window_tokens = cls._int_env(
+            env, "CONTEXT_WINDOW_TOKENS", DEFAULT_CONTEXT_WINDOW_TOKENS
+        )
+        raw_context_max_tokens = env.get("CONTEXT_MAX_TOKENS")
+        if raw_context_max_tokens is None or raw_context_max_tokens.strip() == "":
+            derived_budget = context_window_tokens - llm.max_output_tokens
+            if derived_budget <= 0:
+                raise ContextBudgetConfigError(
+                    "CONTEXT_WINDOW_TOKENS must be greater than LLM_MAX_OUTPUT_TOKENS "
+                    f"({context_window_tokens} <= {llm.max_output_tokens})"
+                )
+            context_max_tokens = derived_budget
+        else:
+            context_max_tokens = cls._int_env(env, "CONTEXT_MAX_TOKENS", 0)
+        raw_handoff_draft = env.get("HANDOFF_DRAFT_MAX_TOKENS")
+        handoff_draft_max_tokens = (
+            None
+            if raw_handoff_draft is None or raw_handoff_draft.strip() == ""
+            else cls._int_env(env, "HANDOFF_DRAFT_MAX_TOKENS", 0)
+        )
         return cls(
             database_url=env.get(
                 "DATABASE_URL",
@@ -84,7 +224,7 @@ class Settings:
             ),
             redis_url=env.get("REDIS_URL", "redis://localhost:6379/0"),
             internal_jwt_secret=secret,
-            llm=ProviderSettings.from_env(env),
+            llm=llm,
             fake_llm_delay_seconds=float(env.get("FAKE_LLM_DELAY_SECONDS", "0.02")),
             review_classifier_enabled=env.get("REVIEW_CLASSIFIER_ENABLED", "true").lower()
             == "true",
@@ -121,6 +261,7 @@ class Settings:
             mcp_timeout_seconds=float(env.get("MCP_TIMEOUT_SECONDS", "10")),
             mcp_max_retries=int(env.get("MCP_MAX_RETRIES", "2")),
             mcp_retry_backoff_seconds=float(env.get("MCP_RETRY_BACKOFF_SECONDS", "0.2")),
+            mcp_call_budget_seconds=float(env.get("MCP_CALL_BUDGET_SECONDS", "40")),
             handoff_consumer_enabled=env.get("HANDOFF_CONSUMER_ENABLED", "true").lower() == "true",
             handoff_consumer_group=env.get("HANDOFF_CONSUMER_GROUP", "agent-runtime"),
             handoff_claim_idle_ms=int(env.get("HANDOFF_CLAIM_IDLE_MS", "60000")),
@@ -130,8 +271,20 @@ class Settings:
             inflight_reconcile_interval_seconds=float(
                 env.get("INFLIGHT_RECONCILE_INTERVAL_SECONDS", "30")
             ),
-            context_max_tokens=int(env.get("CONTEXT_MAX_TOKENS", "32000")),
-            tool_output_max_chars=int(env.get("TOOL_OUTPUT_MAX_CHARS", "12000")),
+            context_window_tokens=context_window_tokens,
+            context_max_tokens=context_max_tokens,
+            tool_output_max_chars=cls._int_env(env, "TOOL_OUTPUT_MAX_CHARS", 12000),
+            tool_result_checkpoint_max_chars=cls._int_env(
+                env,
+                "TOOL_RESULT_CHECKPOINT_MAX_CHARS",
+                DEFAULT_CHECKPOINT_TOOL_RESULT_MAX_CHARS,
+            ),
+            tool_result_session_max_chars=cls._int_env(
+                env,
+                "TOOL_RESULT_SESSION_MAX_CHARS",
+                DEFAULT_CHECKPOINT_SESSION_TOOL_RESULT_MAX_CHARS,
+            ),
+            handoff_draft_max_tokens=handoff_draft_max_tokens,
             minio_endpoint=env.get("MINIO_ENDPOINT", "localhost:9000"),
             minio_access_key=env.get("MINIO_ACCESS_KEY", "minioadmin"),
             minio_secret_key=env.get("MINIO_SECRET_KEY", "minioadmin"),
@@ -140,6 +293,16 @@ class Settings:
             archive_warning_bytes=int(env.get("ARCHIVE_WARNING_BYTES", str(1024**3))),
             archive_fail_closed_bytes=int(env.get("ARCHIVE_FAIL_CLOSED_BYTES", str(2 * 1024**3))),
         )
+
+    @staticmethod
+    def _int_env(env: Mapping[str, str], key: str, default: int) -> int:
+        raw = env.get(key)
+        if raw is None or raw.strip() == "":
+            return default
+        try:
+            return int(raw)
+        except ValueError as exc:
+            raise ContextBudgetConfigError(f"{key}={raw!r} must be an integer") from exc
 
     def conninfo(self, schema: str) -> str:
         parsed = urlparse(self.database_url)

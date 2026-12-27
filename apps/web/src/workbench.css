@@ -863,6 +863,14 @@
   margin: 0;
 }
 
+.handoff-context-note {
+  font-size: 13px;
+}
+
+.handoff-context-loss {
+  color: #7a5c12;
+}
+
 .handoff-payload {
   border: 0;
   padding: 0;

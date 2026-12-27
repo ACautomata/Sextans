@@ -11,6 +11,7 @@ from mcp.shared.exceptions import MCPError
 from pydantic import ValidationError
 from sextans.common import InternalToken
 from sextans.contracts import (
+    ArtifactPayloadRules,
     FindSimilarFormulationsOutput,
     MCPErrorEnvelope,
     ValidateAndPublishFormulationOutput,
@@ -276,6 +277,56 @@ class TestFormulationToolHandlers:
         assert second.artifact_card.artifact_id == first.artifact_card.artifact_id
         assert second.operation_id == first.operation_id
         assert await repository.count_publications(TENANT_A) == 1
+
+    async def test_published_formulation_card_payload_passes_shared_rules(
+        self, mcp_server, repository, issue_token, open_client
+    ) -> None:
+        await self.seed(repository)
+        async with open_client(mcp_server.base_url, issue_token()) as client:
+            result = await client.call_tool_mcp(
+                "validate_and_publish_formulation",
+                {
+                    "components": VALID_COMPONENTS,
+                    "process_params": {"water_content_ppm": 12, "flash_point_c": 30},
+                    "name": "高镍三元电解液候选配方 A",
+                    "operation_id": "task-127-shared-rules",
+                },
+            )
+        output = ValidateAndPublishFormulationOutput.model_validate(self.payload(result))
+        assert output.artifact_card is not None
+        ArtifactPayloadRules().validate(
+            "formulation_candidates", output.artifact_card.payload
+        )
+
+    async def test_out_of_range_ratio_returns_shared_structured_rejection(
+        self, mcp_server, repository, issue_token, open_client
+    ) -> None:
+        await self.seed(repository)
+        components = [
+            {"name": "碳酸乙烯酯", "role": "solvent", "ratio": 1.5},
+            {"name": "六氟磷酸锂", "role": "lithium_salt", "ratio": 0.2},
+        ]
+        async with open_client(mcp_server.base_url, issue_token()) as client:
+            validated = await client.call_tool_mcp(
+                "validate_formulation", {"components": components}
+            )
+            published = await client.call_tool_mcp(
+                "validate_and_publish_formulation",
+                {"components": components, "operation_id": "task-127-over-range"},
+            )
+            similar = await client.call_tool_mcp(
+                "find_similar_formulations", {"spec": {"components": components}}
+            )
+        for result in (validated, published, similar):
+            assert result.is_error is False
+            envelope = MCPErrorEnvelope.model_validate(self.payload(result))
+            assert envelope.ok is False
+            assert envelope.error.code == "INVALID_INPUT"
+            assert envelope.error.retryable is False
+            assert envelope.error.message == "ratio must be <= 1"
+            assert "Traceback" not in envelope.error.message
+            assert envelope.error.details["violations"][0]["path"] == "components[0].ratio"
+            assert envelope.error.details["violations"][0]["rule"] == "maximum"
 
     async def test_validate_and_publish_rejects_invalid_and_uncovered_proposals(
         self, mcp_server, repository, issue_token, open_client

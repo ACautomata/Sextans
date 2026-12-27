@@ -20,7 +20,6 @@ from application.audit.model import AuditForbidden
 from application.handoff.model import (
     HandoffDraftUnavailable,
     HandoffImmutable,
-    HandoffInitializationNotRetryable,
     HandoffNotAllowed,
     HandoffNotFound,
     InvalidHandoffInput,
@@ -48,12 +47,23 @@ logger = logging.getLogger(__name__)
 
 
 class ApiErrorEnvelopeWriter:
-    def build(self, code: ErrorCode, message: str, http_status: int, request=None) -> Response:
+    def build(
+        self,
+        code: ErrorCode,
+        message: str,
+        http_status: int,
+        request=None,
+        details: dict[str, object] | None = None,
+    ) -> Response:
         request_id = getattr(request, "request_id", None) if request is not None else None
-        return Response(
-            {"code": code.value, "message": message, "request_id": request_id},
-            status=http_status,
-        )
+        body: dict[str, object] = {
+            "code": code.value,
+            "message": message,
+            "request_id": request_id,
+        }
+        if details is not None:
+            body["details"] = details
+        return Response(body, status=http_status)
 
 
 ApiErrorResponse = ApiErrorEnvelopeWriter()
@@ -134,18 +144,24 @@ class ApiExceptionHandler:
             (
                 HandoffNotAllowed,
                 HandoffImmutable,
-                HandoffInitializationNotRetryable,
-                HandoffDraftUnavailable,
+                            HandoffDraftUnavailable,
             ),
         ):
             return ApiErrorResponse.build(
                 ErrorCode.CONFLICT, str(exc), status.HTTP_409_CONFLICT, request
             )
+        if isinstance(exc, InvalidArtifactInput):
+            return ApiErrorResponse.build(
+                ErrorCode.INVALID_INPUT,
+                str(exc),
+                status.HTTP_400_BAD_REQUEST,
+                request,
+                details=exc.details(),
+            )
         if isinstance(
             exc,
             (
                 InvalidSessionInput,
-                InvalidArtifactInput,
                 UnsupportedArtifactType,
                 InvalidHandoffInput,
             ),

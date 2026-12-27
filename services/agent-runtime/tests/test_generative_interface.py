@@ -233,22 +233,37 @@ class TestGenerateInterfaceAllowPath:
         harness = PresentationGraphHarness()
         program = 'root = Col([Text("' + "甲" * 400 + '")])'
         descriptor = interface_descriptor(program)
-        model = harness.model_for({"descriptor": descriptor})
+        seen_tool_contents: list[str] = []
+
+        def build_turn(messages, index, _thread_id):
+            if index == 0:
+                return AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": INTERFACE_TOOL_NAME,
+                            "args": {"descriptor": descriptor},
+                            "id": "call-iface",
+                        }
+                    ],
+                )
+            tool_message = next(
+                message for message in messages if getattr(message, "type", None) == "tool"
+            )
+            seen_tool_contents.append(str(tool_message.content))
+            return AIMessage(content="已读取")
+
+        model = ScriptedToolModel(turn_builder=build_turn)
         budget = ContextBudget(max_tokens=32000, tool_output_max_chars=200)
         graph, _events, orchestrator, archive = harness.build(model, context_budget=budget)
         request = harness.make_request()
 
         await orchestrator.run(request, "run-1")
 
-        snapshot = await graph.aget_state(
-            {"configurable": {"thread_id": str(request.session_id)}}
-        )
-        tool_message = next(
-            message for message in snapshot.values["messages"] if message.type == "tool"
-        )
-        visible = json.loads(tool_message.content)
+        assert len(seen_tool_contents) == 1
+        visible = json.loads(seen_tool_contents[0])
         assert visible["truncated"] is True
-        assert program not in tool_message.content
+        assert program not in seen_tool_contents[0]
         records = await archive.list_records(request.session_id)
         archived = next(
             record

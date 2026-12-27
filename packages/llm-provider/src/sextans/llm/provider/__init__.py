@@ -8,6 +8,7 @@ from sextans.llm.provider.config import (
     DEFAULT_BASE_URL,
     DEFAULT_CONNECTIVITY_TIMEOUT_SECONDS,
     DEFAULT_EMBEDDING_MODEL,
+    DEFAULT_MAX_OUTPUT_TOKENS,
     DEFAULT_MODEL_NAME,
     DEFAULT_OPENAI_RESPONSES_BASE_URL,
     DEFAULT_OPENAI_RESPONSES_MODEL,
@@ -33,6 +34,8 @@ from sextans.llm.provider.messages import (
     EmbeddingResponse,
     TokenUsage,
     ToolCall,
+    ToolCallId,
+    ToolChoice,
     ToolSpec,
 )
 from sextans.llm.provider.observed import ObservedInteraction
@@ -62,6 +65,7 @@ __all__ = [
     "DEFAULT_BASE_URL",
     "DEFAULT_CONNECTIVITY_TIMEOUT_SECONDS",
     "DEFAULT_EMBEDDING_MODEL",
+    "DEFAULT_MAX_OUTPUT_TOKENS",
     "DEFAULT_MODEL_NAME",
     "DEFAULT_OPENAI_RESPONSES_BASE_URL",
     "DEFAULT_OPENAI_RESPONSES_MODEL",
@@ -98,5 +102,7 @@ __all__ = [
     "ScriptedEmbeddingProvider",
     "TokenUsage",
     "ToolCall",
+    "ToolCallId",
+    "ToolChoice",
     "ToolSpec",
 ]

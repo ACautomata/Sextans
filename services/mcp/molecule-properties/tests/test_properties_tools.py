@@ -14,6 +14,7 @@ from properties.main import PropertiesApplication
 from properties.server import PropertiesToolbox
 from sextans.common import InternalToken
 from sextans.contracts import (
+    ArtifactPayloadRules,
     ComputePropertiesOutput,
     MCPErrorEnvelope,
     RankCandidatesOutput,
@@ -247,6 +248,50 @@ class TestPropertiesToolHandlers:
                 "get_validation_report", {"validation_id": output.validation.validation_id}
             )
         assert MCPErrorEnvelope.model_validate(self.payload(hidden)).error.code == "NOT_FOUND"
+
+    async def test_published_molecule_card_payload_passes_shared_rules(
+        self, mcp_server, issue_token, open_client
+    ) -> None:
+        args = {
+            "candidates": [
+                {"molecule_id": "M-1", "smiles": "CCO", "properties": {"molecular_weight": 1.0}}
+            ],
+            "criteria": {"weights": {"molecular_weight": 1.0}},
+            "operation_id": "molecule-shared-rules",
+        }
+        async with open_client(mcp_server.base_url, issue_token()) as client:
+            output = RankCandidatesOutput.model_validate(
+                self.payload(await client.call_tool_mcp("publish_ranked_candidates", args))
+            )
+        assert output.artifact_card is not None
+        ArtifactPayloadRules().validate("molecule_candidates", output.artifact_card.payload)
+
+    async def test_out_of_range_criteria_returns_shared_structured_rejection(
+        self, mcp_server, issue_token, open_client
+    ) -> None:
+        args = {
+            "candidates": [
+                {"molecule_id": "M-1", "smiles": "CCO", "properties": {"molecular_weight": 1.0}}
+            ],
+            "criteria": {"weights": {"molecular_weight": 1.0}, "top_k": 101},
+        }
+        async with open_client(mcp_server.base_url, issue_token()) as client:
+            ranked = await client.call_tool_mcp("rank_candidates", args)
+            published = await client.call_tool_mcp(
+                "publish_ranked_candidates",
+                {**args, "operation_id": "molecule-over-range"},
+            )
+        for result in (ranked, published):
+            assert result.is_error is False
+            envelope = MCPErrorEnvelope.model_validate(self.payload(result))
+            assert envelope.ok is False
+            assert envelope.error.code == "INVALID_INPUT"
+            assert envelope.error.retryable is False
+            assert envelope.error.message == "top_k must be <= 100"
+            assert "Traceback" not in envelope.error.message
+            assert envelope.error.details["artifact_type"] == "molecule_candidates"
+            assert envelope.error.details["violations"][0]["path"] == "criteria.top_k"
+            assert envelope.error.details["violations"][0]["rule"] == "maximum"
 
     async def test_publication_persists_failed_and_indeterminate_exploration_cards(
         self, mcp_server, issue_token, open_client

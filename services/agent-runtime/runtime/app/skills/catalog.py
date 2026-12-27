@@ -20,6 +20,7 @@ class ToolDefinition:
     mcp_server: str
     args_schema: dict[str, Any]
     description: str = ""
+    side_effecting: bool = False
 
 
 class ToolCatalog:
@@ -94,6 +95,7 @@ class ToolCatalog:
                 ),
                 ToolDefinition(
                     name="create_teammate",
+                    side_effecting=True,
                     description="创建一个独立后台协作者并立即返回；结果通过事件唤醒",
                     mcp_server="collaboration",
                     args_schema={
@@ -112,6 +114,7 @@ class ToolCatalog:
                 ),
                 ToolDefinition(
                     name="create_team_task",
+                    side_effecting=True,
                     description="创建有依赖和负责人的共享团队任务",
                     mcp_server="collaboration",
                     args_schema={
@@ -130,6 +133,7 @@ class ToolCatalog:
                 ),
                 ToolDefinition(
                     name="update_team_task",
+                    side_effecting=True,
                     description="按乐观版本更新自己的团队任务",
                     mcp_server="collaboration",
                     args_schema={
@@ -164,6 +168,7 @@ class ToolCatalog:
                 ),
                 ToolDefinition(
                     name="send_team_message",
+                    side_effecting=True,
                     description="向同一团队的主助手或协作者发送定向消息",
                     mcp_server="collaboration",
                     args_schema={
@@ -182,6 +187,7 @@ class ToolCatalog:
                 ),
                 ToolDefinition(
                     name="memory_hot_note_update",
+                    side_effecting=True,
                     description="按预期版本修订 Agent 热点摘要；检索 SQL 仅作为笔记保存",
                     mcp_server="memory",
                     args_schema={
@@ -240,6 +246,7 @@ class ToolCatalog:
                 ),
                 ToolDefinition(
                     name="memory_index_create",
+                    side_effecting=True,
                     description="主动为已持久的重要记录建立原因、摘要、标签和原始引用的语义索引",
                     mcp_server="memory",
                     args_schema={
@@ -278,6 +285,7 @@ class ToolCatalog:
                 ),
                 ToolDefinition(
                     name="memory_index_revise",
+                    side_effecting=True,
                     description="按版本修订语义索引，不修改原始内容或哈希",
                     mcp_server="memory",
                     args_schema={
@@ -432,6 +440,7 @@ class ToolCatalog:
                 ),
                 ToolDefinition(
                     name="publish_ranked_candidates",
+                    side_effecting=True,
                     description="对同一分子候选输入核验并幂等发布正式产物",
                     mcp_server="properties",
                     args_schema={
@@ -465,6 +474,7 @@ class ToolCatalog:
                 ),
                 ToolDefinition(
                     name="validate_and_publish_formulation",
+                    side_effecting=True,
                     description="对同一配方输入核验并幂等发布正式候选",
                     mcp_server="formulation",
                     args_schema={

@@ -21,5 +21,5 @@ END $$;
 
 
 class Migration(migrations.Migration):
-    dependencies = [("session_db", "0026_interruptresume_fingerprint")]
+    dependencies = [("session_db", "0029_runtime_least_privilege_grants")]
     operations = [migrations.RunSQL(GRANT_SQL, reverse_sql=REVERSE_SQL)]

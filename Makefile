@@ -21,8 +21,10 @@ AUTOFIX = $(PYTHON) .github/review_autofix.py
 	review-autofix-tool review-autofix-session review-autofix-watch review-autofix-stop \
 	review-watch review-unwatch review-wait review-threads \
 	review-resolve review-dismiss review-restart \
-	up down logs coverage migrate schemas openui openui-check openui-build-check openui-build-verify api-client api-client-check \
-	evals-validate evals e2e e2e-smoke
+	up down logs coverage migrate schemas \
+	openui openui-check openui-build-check openui-build-verify \
+	api-client api-client-check \
+	evals-validate evals evals-native evals-legacy evals-compare e2e e2e-smoke
 
 help:
 	@echo "help                   - list available tasks"
@@ -77,7 +79,10 @@ help:
 	@echo "api-client             - regenerate packages/api-client from control-plane OpenAPI"
 	@echo "api-client-check       - verify packages/api-client generated client is up to date"
 	@echo "evals-validate         - validate eval datasets schema and counts"
-	@echo "evals                  - validate datasets and run offline evaluation (PROVIDER=$(PROVIDER))"
+	@echo "evals                  - validate datasets and run legacy JSON + native tool-calling evaluation (PROVIDER=$(PROVIDER))"
+	@echo "evals-native           - validate datasets and run native tool-calling evaluation (PROVIDER=$(PROVIDER))"
+	@echo "evals-legacy           - validate datasets and run legacy JSON protocol into evals/reports/legacy_json"
+	@echo "evals-compare          - run legacy JSON and native tool-calling reports into separate directories"
 	@echo "e2e                    - full Playwright E2E suite (mock control-plane API)"
 	@echo "e2e-smoke              - Playwright smoke E2E subset"
 
@@ -241,7 +246,16 @@ evals-validate:
 	uv run sextans-evals validate
 
 evals: evals-validate
-	uv run sextans-evals run --provider $(PROVIDER) --tools replay --output-dir evals/reports
+	uv run sextans-evals run --provider $(PROVIDER) --protocol legacy_json --tools replay --output-dir evals/reports
+	uv run sextans-evals run --provider $(PROVIDER) --protocol native --tools replay --output-dir evals/reports/native
+
+evals-native: evals-validate
+	uv run sextans-evals run --provider $(PROVIDER) --protocol native --tools replay --output-dir evals/reports/native
+
+evals-legacy: evals-validate
+	uv run sextans-evals run --provider $(PROVIDER) --protocol legacy_json --tools replay --output-dir evals/reports/legacy_json
+
+evals-compare: evals-legacy evals-native
 
 e2e:
 	pnpm e2e

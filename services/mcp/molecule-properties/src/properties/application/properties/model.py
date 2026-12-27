@@ -1,7 +1,17 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Any
 
+from pydantic import ValidationError
+from sextans.contracts import (
+    ArtifactPayloadError,
+    ArtifactPayloadRules,
+    ArtifactType,
+    RankCandidate,
+    RankCandidatesInput,
+    RankCriteria,
+)
 from sextans.contracts.properties import SUPPORTED_PROPERTIES
 
 ATOMIC_WEIGHTS: dict[str, float] = {
@@ -138,6 +148,37 @@ class InvalidPropertyRequest(ValueError):
     """Raised when a property computation request is malformed."""
 
 
+class RankRequest:
+    """Validated rank_candidates or publish_ranked_candidates input."""
+
+    def __init__(self, candidates: Any, criteria: Any) -> None:
+        violations = ArtifactPayloadRules().rank_criteria_violations(
+            criteria, artifact_type=ArtifactType.MOLECULE_CANDIDATES.value
+        )
+        if violations:
+            raise ArtifactPayloadError(violations)
+        try:
+            parsed = RankCandidatesInput(candidates=candidates, criteria=criteria)
+        except ValidationError as exc:
+            raise InvalidPropertyRequest(self._describe(exc)) from exc
+        self._candidates = list(parsed.candidates)
+        self._criteria = parsed.criteria
+
+    @property
+    def candidates(self) -> list[RankCandidate]:
+        return list(self._candidates)
+
+    @property
+    def criteria(self) -> RankCriteria:
+        return self._criteria
+
+    @staticmethod
+    def _describe(exc: ValidationError) -> str:
+        first = exc.errors()[0]
+        location = ".".join(str(part) for part in first.get("loc", ())) or "参数"
+        return f"查询参数不符合要求：{location} {first.get('msg', '')}".strip()
+
+
 @dataclass(frozen=True)
 class Atom:
     index: int
@@ -236,6 +277,13 @@ class Molecule:
         return float(sum(1 for atom in self.atoms if atom.element in {"N", "O"}))
 
     def tpsa(self) -> float:
+        """Topological PSA using Ertl et al. (2000) Table 1 atom contributions.
+
+        Reference: P. Ertl, B. Rohde, P. Selzer, J. Med. Chem. 2000, 43,
+        3714-3717 (doi:10.1021/jm000942e), Table 1. Aromatic pyrrole-type
+        [nH](:*):* contributes 15.79, aromatic [n](:*):* 12.89, aliphatic
+        [NH](-*)-* 12.03, [NH2](-*)-* 26.02 and [N](-*)(-*)-* 3.24.
+        """
         total = 0.0
         for atom in self.atoms:
             bonds = [bond for bond in self.bonds if atom.index in (bond.a, bond.b)]
@@ -249,6 +297,8 @@ class Molecule:
             elif atom.element == "N":
                 if atom.aromatic and self.total_hydrogens(atom) == 0:
                     total += 12.89
+                elif atom.aromatic and self.total_hydrogens(atom) == 1:
+                    total += 15.79
                 elif any(bond.order == 3.0 for bond in bonds):
                     total += 23.79
                 elif self.total_hydrogens(atom) >= 2:

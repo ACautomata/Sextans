@@ -630,3 +630,121 @@ class TestExperimentPlanExport:
         assert response.status_code == 400
         assert response.json()["code"] == "INVALID_INPUT"
         assert store.objects == {}
+
+    def test_experiment_plan_document_keeps_all_legal_sections_steps_and_materials(self) -> None:
+        payload = json.loads(json.dumps(PLAN_PAYLOAD))
+        payload["bill_of_materials"].append(
+            {
+                "name": "碳酸甲乙酯",
+                "role": "溶剂",
+                "ratio": 0.5,
+                "amount": 50.0,
+                "unit": "g",
+                "note": "补加",
+            }
+        )
+        artifact = Artifact.create(
+            tenant_id=uuid4(),
+            session_id=uuid4(),
+            artifact_type="experiment_plan",
+            title="实验方案：A",
+            summary="摘要",
+            payload=payload,
+            now=datetime.now(UTC),
+        )
+        document = ExperimentPlanDocument.from_artifact(artifact)
+        assert [section.title for section in document.sections] == [
+            "实验目的",
+            "配方组成",
+            "质量检验",
+        ]
+        assert [step.title for step in document.steps] == [
+            "原料准备与称量",
+            "水分与电导率检测",
+        ]
+        assert [material.name for material in document.materials] == [
+            "碳酸乙烯酯",
+            "六氟磷酸锂",
+            "碳酸甲乙酯",
+        ]
+        assert [material.ratio for material in document.materials] == [0.3, 0.2, 0.5]
+
+    def test_experiment_plan_document_rejects_unexportable_material_entries(self) -> None:
+        artifact = Artifact.create(
+            tenant_id=uuid4(),
+            session_id=uuid4(),
+            artifact_type="experiment_plan",
+            title="实验方案：A",
+            summary="摘要",
+            payload={
+                **PLAN_PAYLOAD,
+                "bill_of_materials": [
+                    {"name": "碳酸乙烯酯", "ratio": 0.3, "amount": 30, "unit": "g"},
+                    {"name": None, "ratio": 0.2, "amount": 20, "unit": "g"},
+                ],
+            },
+            now=datetime.now(UTC),
+        )
+        with pytest.raises(InvalidArtifactInput) as captured:
+            ExperimentPlanDocument.from_artifact(artifact)
+        assert captured.value.details()["violations"][0]["path"] == "bill_of_materials[1].name"
+
+    @pytest.mark.django_db(databases=["default", "session"])
+    def test_export_rejects_non_compliant_or_unparseable_materials_without_writing(self) -> None:
+        tenant = self.create_tenant()
+        member = self.create_user("member", tenant)
+        session = self.create_session_row(member, legacy=False)
+        client = Client()
+        self.login_client(client, member)
+        store = FakeArtifactStore()
+        cases = [
+            (
+                {
+                    **PLAN_PAYLOAD,
+                    "bill_of_materials": [
+                        {
+                            "name": "碳酸乙烯酯",
+                            "role": "溶剂",
+                            "ratio": 1.5,
+                            "amount": 30,
+                            "unit": "g",
+                        }
+                    ],
+                },
+                "bill_of_materials[0].ratio",
+            ),
+            (
+                {
+                    **PLAN_PAYLOAD,
+                    "bill_of_materials": [
+                        {
+                            "name": 7,
+                            "role": "溶剂",
+                            "ratio": 0.3,
+                            "amount": 30,
+                            "unit": "g",
+                        }
+                    ],
+                },
+                "bill_of_materials[0].name",
+            ),
+        ]
+        for payload, path in cases:
+            artifact = RecordArtifact(DjangoArtifactRepository()).execute(
+                tenant_id=session.tenant_id,
+                session_id=session.id,
+                artifact_id=uuid4(),
+                artifact_type="experiment_plan",
+                title=PLAN_PAYLOAD["title"],
+                summary="实验方案",
+                payload=payload,
+            )
+            base = f"/api/sessions/{session.id}/artifacts/{artifact.id}"
+            with self.patch_store(store):
+                response = self.post_json(client, f"{base}/export", {"format": "docx"})
+            assert response.status_code == 400, response.content
+            body = response.json()
+            assert body["code"] == "INVALID_INPUT"
+            assert body["details"]["violations"][0]["path"] == path
+            assert store.objects == {}
+            assert ArtifactRow.objects.using("session").get(id=artifact.id).object_key is None

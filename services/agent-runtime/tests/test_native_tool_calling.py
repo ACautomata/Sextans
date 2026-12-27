@@ -10,16 +10,21 @@ import httpx
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from runtime.app.graph import ReActGraph
-from runtime.app.llm import LangChainChatModel
+from runtime.app.llm import LangChainChatModel, ScriptedToolModel
 from runtime.app.runner import RunOrchestrator
 from runtime.app.skills.catalog import ToolCatalog
 from sextans.contracts import RuntimeMessage, RuntimeRunRequest, SSEEventType
 from sextans.llm.provider import (
+    ChatChunk,
+    ChatModel,
+    ChatResponse,
     LLMProvider,
+    ModelEndpoint,
     ModelPurpose,
     OpenAICompatibleChatProvider,
     ProviderSettings,
     ScriptedEmbeddingProvider,
+    ToolCall,
 )
 
 
@@ -157,6 +162,43 @@ class ToolLoopHandler(BaseHTTPRequestHandler):
             self._send(200, payload, "text/event-stream")
             return
         self._send(200, self._json_reply(tool_turn), "application/json")
+
+
+class ScriptedChatProvider:
+    """Records converted messages and replays scripted provider responses."""
+
+    def __init__(self, responses: list[ChatResponse]) -> None:
+        self._responses = list(responses)
+        self.requests: list[tuple[Any, ...]] = []
+
+    async def complete(
+        self,
+        messages,
+        endpoint: ModelEndpoint,
+        tools=(),
+        tool_choice=None,
+    ) -> ChatResponse:
+        self.requests.append(tuple(messages))
+        return self._responses.pop(0)
+
+    async def stream(
+        self,
+        messages,
+        endpoint: ModelEndpoint,
+        tools=(),
+        tool_choice=None,
+    ):
+        response = await self.complete(messages, endpoint, tools, tool_choice)
+        if response.tool_calls:
+            yield ChatChunk(delta="", finish_reason="tool_calls", tool_calls=response.tool_calls)
+            return
+        yield ChatChunk(delta=response.content, finish_reason="stop")
+
+    async def check_connectivity(self, endpoint: ModelEndpoint) -> None:
+        return None
+
+    async def aclose(self) -> None:
+        return None
 
 
 class TestNativeToolCalling:
@@ -363,3 +405,212 @@ class TestNativeToolCalling:
                 "tool_call_id": "call-1",
             },
         ]
+
+    def chat_model(self, provider: ScriptedChatProvider) -> LangChainChatModel:
+        endpoint = ModelEndpoint(
+            purpose=ModelPurpose.AGENT_MAIN,
+            base_url="http://vllm:8000/v1",
+            model="main-model",
+        )
+        return LangChainChatModel(ChatModel(provider, endpoint))
+
+    async def test_langchain_chat_model_generates_unique_tool_call_ids_across_turns(
+        self,
+    ) -> None:
+        provider = ScriptedChatProvider(
+            [
+                ChatResponse(
+                    content="",
+                    model="main-model",
+                    tool_calls=(
+                        ToolCall(
+                            id="",
+                            name="search_compounds",
+                            arguments='{"query": "a"}',
+                        ),
+                        ToolCall(
+                            id="",
+                            name="get_compound",
+                            arguments='{"compound_id": "c1"}',
+                        ),
+                    ),
+                ),
+                ChatResponse(
+                    content="",
+                    model="main-model",
+                    tool_calls=(
+                        ToolCall(
+                            id="",
+                            name="search_compounds",
+                            arguments='{"query": "b"}',
+                        ),
+                    ),
+                ),
+                ChatResponse(content="完成", model="main-model"),
+                ChatResponse(content="完成", model="main-model"),
+            ]
+        )
+        model = self.chat_model(provider)
+
+        first = await model.ainvoke([HumanMessage(content="第一轮")])
+        second = await model.ainvoke([HumanMessage(content="第二轮")])
+
+        first_ids = [call["id"] for call in first.tool_calls]
+        second_ids = [call["id"] for call in second.tool_calls]
+        assert all(first_ids)
+        assert all(second_ids)
+        assert len(set([*first_ids, *second_ids])) == 3
+
+        history = [
+            HumanMessage(content="第一轮"),
+            first,
+            ToolMessage(content='{"ok": true}', tool_call_id=first_ids[0], name="search_compounds"),
+            ToolMessage(content='{"ok": true}', tool_call_id=first_ids[1], name="get_compound"),
+        ]
+        await model.ainvoke(history)
+        await model.ainvoke(history)
+
+        sent_assistant_calls = [
+            [(call.name, call.id) for call in message.tool_calls]
+            for request in provider.requests[2:]
+            for message in request
+            if message.role == "assistant"
+        ]
+        assert sent_assistant_calls == [
+            [("search_compounds", first_ids[0]), ("get_compound", first_ids[1])],
+            [("search_compounds", first_ids[0]), ("get_compound", first_ids[1])],
+        ]
+        sent_tool_ids = [
+            [message.tool_call_id for message in request if message.role == "tool"]
+            for request in provider.requests[2:]
+        ]
+        assert sent_tool_ids == [first_ids, first_ids]
+
+    async def test_langchain_chat_model_preserves_provider_tool_call_ids(self) -> None:
+        provider = ScriptedChatProvider(
+            [
+                ChatResponse(
+                    content="",
+                    model="main-model",
+                    tool_calls=(
+                        ToolCall(
+                            id="provider-call-42",
+                            name="search_compounds",
+                            arguments='{"query": "a"}',
+                        ),
+                    ),
+                ),
+                ChatResponse(content="完成", model="main-model"),
+            ]
+        )
+        model = self.chat_model(provider)
+
+        response = await model.ainvoke([HumanMessage(content="查询")])
+        await model.ainvoke(
+            [
+                HumanMessage(content="查询"),
+                response,
+                ToolMessage(
+                    content='{"ok": true}',
+                    tool_call_id="provider-call-42",
+                    name="search_compounds",
+                ),
+            ]
+        )
+
+        assert [call["id"] for call in response.tool_calls] == ["provider-call-42"]
+        sent = provider.requests[-1]
+        assistant = next(message for message in sent if message.role == "assistant")
+        assert [call.id for call in assistant.tool_calls] == ["provider-call-42"]
+        tool = next(message for message in sent if message.role == "tool")
+        assert tool.tool_call_id == "provider-call-42"
+
+    async def test_langchain_chat_model_stream_generates_unique_tool_call_ids(self) -> None:
+        provider = ScriptedChatProvider(
+            [
+                ChatResponse(
+                    content="",
+                    model="main-model",
+                    tool_calls=(
+                        ToolCall(id="", name="search_compounds", arguments='{"query": "a"}'),
+                        ToolCall(id="", name="get_compound", arguments='{"compound_id": "c1"}'),
+                    ),
+                ),
+                ChatResponse(
+                    content="",
+                    model="main-model",
+                    tool_calls=(
+                        ToolCall(id="", name="search_compounds", arguments='{"query": "b"}'),
+                    ),
+                ),
+            ]
+        )
+        model = self.chat_model(provider)
+
+        async def streamed_ids() -> list[str]:
+            combined = None
+            async for chunk in model.astream([HumanMessage(content="查询")]):
+                combined = chunk if combined is None else combined + chunk
+            assert combined is not None
+            return [call["id"] for call in combined.tool_calls]
+
+        first_ids = await streamed_ids()
+        second_ids = await streamed_ids()
+        assert len(first_ids) == 2
+        assert all(first_ids)
+        assert all(second_ids)
+        assert len(set([*first_ids, *second_ids])) == 3
+
+    async def test_langchain_chat_model_stabilizes_ids_for_messages_missing_tool_call_ids(
+        self,
+    ) -> None:
+        provider = ScriptedChatProvider(
+            [
+                ChatResponse(content="完成", model="main-model"),
+                ChatResponse(content="完成", model="main-model"),
+            ]
+        )
+        model = self.chat_model(provider)
+        legacy = AIMessage(
+            content="",
+            tool_calls=[{"name": "search_compounds", "args": {"query": "旧"}, "id": None}],
+        )
+        history = [HumanMessage(content="旧消息"), legacy]
+
+        await model.ainvoke(history)
+        await model.ainvoke(history)
+
+        sent_ids = [
+            next(message for message in request if message.role == "assistant").tool_calls[0].id
+            for request in provider.requests
+        ]
+        assert sent_ids[0]
+        assert sent_ids[0] == sent_ids[1]
+
+    async def test_scripted_tool_model_resolves_missing_tool_call_ids_uniquely(self) -> None:
+        model = ScriptedToolModel(
+            turns=[
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "search_compounds",
+                            "args": {"query": "a"},
+                            "id": None,
+                        },
+                        {
+                            "name": "get_compound",
+                            "args": {"compound_id": "c1"},
+                            "id": None,
+                        },
+                    ],
+                )
+            ]
+        )
+        first = await model.ainvoke([HumanMessage(content="第一轮")])
+        second = await model.ainvoke([HumanMessage(content="第二轮")])
+
+        ids = [call["id"] for call in (*first.tool_calls, *second.tool_calls)]
+        assert len(ids) == 4
+        assert all(ids)
+        assert len(set(ids)) == 4

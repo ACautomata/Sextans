@@ -287,3 +287,30 @@ class TestConfig:
             ProviderSettings.from_env(
                 {"LLM_PROVIDER": "openai_compatible", "EMBEDDING_PROVIDER": "anthropic"}
             )
+
+    def test_llm_max_output_tokens_defaults_and_env_override(self) -> None:
+        default = ProviderSettings.from_env({"ALLOW_DEV_DEFAULTS": "false"})
+        assert default.max_output_tokens == 8000
+        assert default.endpoint(ModelPurpose.AGENT_MAIN).max_output_tokens == 8000
+
+        configured = ProviderSettings.from_env({"LLM_MAX_OUTPUT_TOKENS": "2048"})
+        assert configured.max_output_tokens == 2048
+        assert configured.endpoint(ModelPurpose.AGENT_MAIN).max_output_tokens == 2048
+        assert configured.endpoint(ModelPurpose.AUTO_REVIEW).max_output_tokens == 2048
+
+    def test_config_file_sets_max_output_tokens_and_env_overrides(self, tmp_path: Path) -> None:
+        path = tmp_path / "llm.json"
+        path.write_text(json.dumps({"max_output_tokens": 3072}))
+        from_file = ProviderSettings.from_env({"LLM_CONFIG_FILE": str(path)})
+        assert from_file.max_output_tokens == 3072
+        assert from_file.endpoint(ModelPurpose.AGENT_MAIN).max_output_tokens == 3072
+
+        overridden = ProviderSettings.from_env(
+            {"LLM_CONFIG_FILE": str(path), "LLM_MAX_OUTPUT_TOKENS": "1024"}
+        )
+        assert overridden.max_output_tokens == 1024
+
+    @pytest.mark.parametrize("raw", ["0", "-1", "abc"])
+    def test_invalid_llm_max_output_tokens_raises_clear_error(self, raw: str) -> None:
+        with pytest.raises(ProviderConfigError, match="LLM_MAX_OUTPUT_TOKENS"):
+            ProviderSettings.from_env({"LLM_MAX_OUTPUT_TOKENS": raw})

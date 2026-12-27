@@ -53,8 +53,8 @@ Compose 默认使用开发配置（`DJANGO_DEBUG=true`、`ALLOW_DEV_DEFAULTS=tru
 - 单次 LLM 请求：`LLM_TIMEOUT_SECONDS`（默认 60s，单次 HTTP 请求超时，可由各用途 `<PURPOSE>_TIMEOUT_SECONDS` 覆盖）。
 - `RUN_TIMEOUT_SECONDS` 是 `agent-runtime` 一轮 ReAct 的总预算，覆盖多轮 LLM 调用和全部工具调用，默认 300 秒，可设为有限正数。超时后发出 `error(TIMEOUT)` 事件并回到 idle。
 - `SESSION_RUN_LEASE_SECONDS` 是控制面的运行租约，默认 600 秒，取正整数。控制面启动时要求 `SESSION_RUN_LEASE_SECONDS > RUN_TIMEOUT_SECONDS > 0`。Compose 把同一份整轮超时传给运行时与所有控制面进程。调大超时时请同步检查租约，为启动调度和状态事件投递预留时间，默认余量为 300 秒。
-- 上下文预算：`CONTEXT_MAX_TOKENS`（默认 32000，单次 LLM 调用的输入 token 上限，按字符启发式估算）；超出时保留系统提示与最近的消息块并丢弃更早历史，工具调用与结果成对保留，单个超大工具输出按预算截断。`TOOL_OUTPUT_MAX_CHARS`（默认 12000）限制单个工具输出进入对话内容的最大字符数，超出部分替换为截断摘要，完整输出仍随 `TOOL_CALL_COMPLETED` 事件发送。历史阶段交接草稿与阶段评测工具仍复用该预算，仅用于历史兼容与回归，不用于新研发任务。
-- 工具调用：MCP 工具的超时与重试预算由对应 MCP server 的配置决定（`MCP_TIMEOUT_SECONDS` 默认 10s、`MCP_PROPERTIES_TIMEOUT_SECONDS` 默认 30s、`MCP_KNOWLEDGE_TIMEOUT_SECONDS` 默认 35s），按最大重试次数与退避自动放宽整次调用的预算，不再被固定的 10s 截断。`MCP_KNOWLEDGE_TIMEOUT_SECONDS` 需大于 `KNOWLEDGE_FALLBACK_BUDGET_SECONDS`（默认 30s），以免真实模型下的兜底检索被客户端提前取消。
+- 上下文预算：`CONTEXT_WINDOW_TOKENS`（默认 32000，模型总上下文窗口）、`LLM_MAX_OUTPUT_TOKENS`（默认 8000，输出预留，同时作为 LLM 请求的 `max_tokens` 发送）、`CONTEXT_MAX_TOKENS`（默认 24000，单次 LLM 调用的输入 token 上限；未设置时按 `CONTEXT_WINDOW_TOKENS - LLM_MAX_OUTPUT_TOKENS` 推导）。三者需满足 `CONTEXT_MAX_TOKENS + LLM_MAX_OUTPUT_TOKENS <= CONTEXT_WINDOW_TOKENS`，否则配置构造或启动时明确报错；默认 32k 配置为输出与估算误差预留 25%（8000/32000）。常见窗口推荐设置（窗口 / 输出预留 / 输入预算）：8k → 8192 / 2048 / 6144，32k → 32000 / 8000 / 24000，64k → 64000 / 16000 / 48000，128k → 128000 / 32000 / 96000。输入超出时保留系统提示与最近的消息块并丢弃更早历史，工具调用与结果成对保留，单个超大工具输出按预算截断。token 用量采用保守的字符分类启发式估算，不是精确 tokenizer：CJK 与全角字符每字 1 token，空白 0.25；ASCII 字母串按 3.5（小写文本）/ 2.3（含大写）/ 1.5（混合大小写）字符每 token 取整，数字串按 1.5，JSON 结构符（`{}[]":,`）每个 0.5 token，其余标点与符号每个 1 token；测试记录了 SMILES、JSON、物性表和工具调用序列化对照 OpenAI `o200k_base` 参考 tokenizer 的计数，估算不偏低。`TOOL_OUTPUT_MAX_CHARS`（默认 12000）只限制单个工具输出在本次 prompt 截断视图中的最大字符数：构造 prompt 时按当前预算为超限结果生成 JSON 预览信封（`truncated: true`、`tool`、`original_chars`、`preview`），不原地修改 checkpoint 消息。checkpoint 的 `ToolMessage` 保留完整工具结果，受 `TOOL_RESULT_CHECKPOINT_MAX_CHARS`（默认 64000，单结果上限）与 `TOOL_RESULT_SESSION_MAX_CHARS`（默认 256000，单会话 checkpoint 内工具结果字符数总和，须不小于单结果上限）约束：未超限时增大预算后再次构造 prompt 可直接使用更多原内容；超单结果上限保存 `reason=checkpoint_result_limit` 的预览信封，超会话上限保存受剩余额度约束的 `reason=checkpoint_session_limit` 预览信封（额度耗尽后仅保留元数据信封），可用时附带 `raw_record_id`。旧版本已写入 checkpoint 的截断消息不会恢复，完整原文只保留在原始运行档案中，可通过原始运行档案 API 读取；本改动不承诺恢复历史截断内容。SSE `TOOL_CALL_COMPLETED` 事件、控制面查询记录与原始运行档案仍携带完整输出，Redis 重放流按 `EVENT_STREAM_MAXLEN` / `EVENT_STREAM_TTL_SECONDS` 有界保留。上限测量、取舍与接口边界见 [ADR-0015](docs/adr/0015-tool-result-checkpoint-retention.md)。历史阶段交接草稿使用独立输入预算 `HANDOFF_DRAFT_MAX_TOKENS`（未设置时默认取 `CONTEXT_WINDOW_TOKENS - LLM_MAX_OUTPUT_TOKENS`，默认 24000，必须满足其与 `LLM_MAX_OUTPUT_TOKENS` 之和不超过 `CONTEXT_WINDOW_TOKENS`，否则启动时明确报错；显式调低 `CONTEXT_MAX_TOKENS` 不影响草稿预算）：草稿始终保留最早与最新的对话轮次（工具调用与结果成对），超出预算的中间讨论压缩为由用户/助手文本构成、明确标注不完整的摘录，超大轮次按配额截断；草稿 API 与预览通过 `context_report` 报告纳入、压缩、未纳入与截断的消息数，信息有损失时提醒用户核对，无报告的历史记录不会声称完整覆盖；确认后的交接文档仍是下游唯一上下文载体。阶段评测工具仍复用普通预算，仅用于历史兼容与回归，不用于新研发任务。
+- 工具调用：每次 MCP 工具调用受 `MCP_CALL_BUDGET_SECONDS`（默认 40s）的整次 deadline 约束，覆盖全部尝试与退避；配置需满足 `MCP_CALL_BUDGET_SECONDS >= 各 server 单次超时` 且 `< RUN_TIMEOUT_SECONDS`，否则启动时报错。单次尝试超时取 `MCP_TIMEOUT_SECONDS`（默认 10s）、`MCP_PROPERTIES_TIMEOUT_SECONDS`（默认 30s）、`MCP_KNOWLEDGE_TIMEOUT_SECONDS`（默认 35s）与剩余预算的较小值。`MCP_MAX_RETRIES`（默认 2，取值 0–10）是首次尝试之外的最大重试次数；`MCP_RETRY_BACKOFF_SECONDS`（默认 0.2s）是指数退避基数，第 n 次重试前等待 `基数 × 2^(n-1)` 秒。只有退避后剩余预算不少于单次超时的一半（一次合理尝试）时才重试，否则不睡眠并立即返回最后一次失败的错误信封（超时为 `TIMEOUT`）。连接失败与连接超时（请求尚未送达）在预算内可重试；读取超时、5xx 与服务端可重试错误仅对只读工具或携带 `idempotency_key`/`operation_id` 的调用重试，带副作用的非幂等调用（如 `update_team_task`、`memory_hot_note_update`）不会被盲目重放。成功、首次失败重试成功和永久失败均保持既有工具信封 `{ok, error: {code, message, retryable, details}}`。最坏耗时上界：客户端单次调用 ≤ `MCP_CALL_BUDGET_SECONDS`（默认 40s），`agent-runtime` 外层工具超时另加 1s 调度余量，即 ≤ 41s。默认配置下知识库兜底预算 `KNOWLEDGE_FALLBACK_BUDGET_SECONDS`（30s）< `MCP_KNOWLEDGE_TIMEOUT_SECONDS`（35s）≤ `MCP_CALL_BUDGET_SECONDS`（40s）；一次 35s 超时后剩余约 5s，小于最小重试尝试 17.5s，因此不重试、约 35s 返回。其他 server 默认最坏耗时 10s × 3 + 0.2s + 0.4s = 30.6s（外层 31.6s），同样小于默认 `RUN_TIMEOUT_SECONDS` 300s。
 
 ## LLM 模型配置
 
@@ -188,8 +188,17 @@ docker compose --profile vllm up --build
 
 1. **工具调用正确率**：工具选择（有序序列）+ 参数正确（`args` 精确子集与 `arg_contains` 文本包含），分阶段与总体报告。
 2. **引用准确性**：回答/产物/交接中的引用标识（DOI、专利号、内部规范号、片段号）是否可追溯到知识库工具返回的真实 passage/DOI，无编造；同时统计期望引用覆盖率。
-3. **历史交接草稿质量（仅历史阶段回归）**：结构完整（任务说明、类型化 payload、建议能力、脱敏说明）、下游可独立理解（必需术语与禁用技术术语检查）、`artifact_refs` 有效、产物要点命中。
+3. **历史交接草稿质量（仅历史阶段回归）**：结构完整（任务说明、类型化 payload、建议能力、脱敏说明）、下游可独立理解（必需术语与禁用技术术语检查）、`artifact_refs` 有效、产物要点命中。报告中的「产物要点命中率」（`artifact_accuracy`）只统计声明了 `expected_artifact` 的用例，未声明产物要点的用例不进分母；若全部用例都未声明，该值为 `null`（Markdown 显示 `—`），不走 0% 或 100% 兜底。每个用例保留 `artifact_applicable` 与 `artifact_ok`（不适用时为 `null`）以便解释分母。
 4. **自动审核误报率 / 漏报率**：对照 `auto_review.jsonl` 人工标注，误报 = `allow` 被判为 `escalate/deny`，漏报 = `escalate/deny` 被判为 `allow`，并输出 3×3 混淆矩阵。
+
+#### 工具调用协议（legacy_json / native）
+
+评测模型 `EvalChatModel` 的 `bind_tools` 支持两种工具调用协议，通过 `--protocol` 显式选择，协议会写入报告元数据：
+
+- `legacy_json`（默认）：沿用历史文本 JSON 工具调用协议（回复 `{"tool_calls": [...]}`），既有数据集、回放夹具与历史指标语义保持不变，用于纵向比较。
+- `native`：复用生产 `LangChainChatModel` 适配器，`bind_tools` 真正把工具 schema 发送给 provider，解析（含流式合并的）原生 `tool_calls`，并把工具结果作为 `tool` 消息回传，衡量生产 runtime 实际使用的原生 tool calling 路径。native 模式沿用生产 adapter 的 schema 转换、消息转换与解析，不另写一套协议实现。
+
+报告顶层 `tool_protocol` 字段与 `metadata.tool_protocol` 都记录本次协议，Markdown 报告「工具调用协议」一行同样标注，CLI 摘要输出 `protocol=...`。`tool_protocol` 是新增的可缺省字段（缺省值为 `legacy_json`），历史报告的其余字段保持不变；不同协议的结果不要混比，请使用独立输出目录。
 
 命令：
 
@@ -200,15 +209,41 @@ uv run sextans-evals validate
 # 跑真实内网模型（环境变量同 agent-runtime：LLM_PROVIDER=openai_compatible、VLLM_BASE_URL、MODEL_NAME、AUTO_REVIEW_MODEL 等）
 uv run sextans-evals run --provider env --tools replay --output-dir evals/reports
 
-# 本地演示 / 测试：回放假模型 + 回放工具（不访问网络）
+# 生产原生 tool calling 路径对照（--protocol native，输出到独立目录）
+uv run sextans-evals run --provider env --tools replay --protocol native --output-dir evals/reports/native
+
+# legacy JSON 协议基线（与历史指标纵向比较）
+uv run sextans-evals run --provider env --tools replay --protocol legacy_json --output-dir evals/reports/legacy_json
+
+# 本地演示 / 测试：回放假模型 + 回放工具（不访问网络；默认 legacy_json，也支持 --protocol native）
 uv run sextans-evals run --provider replay --tools replay --output-dir evals/reports
+uv run sextans-evals run --provider replay --protocol native --tools replay --output-dir evals/reports/native
 
 # 对接真实 MCP 服务（全栈已启动时）
 uv run sextans-evals run --provider env --tools mcp --output-dir evals/reports
 
 ```
 
-报告输出 `evals/reports/eval-report.json` 与 `eval-report.md`。按实验日志规则，评测报告**不入 git**（`.gitignore` 已忽略 `evals/reports/`），只作为 CI artifact 归档。首版只做报告与基线跟踪，不做 PR 硬门禁。
+默认 `make evals`（`PROVIDER=env` 时即真实内网模型）会同时运行 legacy JSON 基线与 native 生产路径对照：legacy 报告输出 `evals/reports/eval-report.json` 与 `eval-report.md`，native 报告输出 `evals/reports/native/eval-report.json` 与 `eval-report.md`。按实验日志规则，评测报告**不入 git**（`.gitignore` 已忽略 `evals/reports/`），只作为 CI artifact 归档。首版只做报告与基线跟踪，不做 PR 硬门禁。
+
+#### 夜间生产路径对照（Nightly）
+
+Nightly 工作流已按 #132 停用，不再由 GitHub Actions 定时运行离线评测；如需在夜间任务中运行生产路径对照，在配置了与 agent-runtime 相同 LLM 环境变量（`LLM_PROVIDER`、`VLLM_BASE_URL`、`MODEL_NAME`、`AUTO_REVIEW_MODEL` 等）的 runner 或定时任务里执行：
+
+```bash
+# 同一晚分别跑 legacy JSON 基线与 native 生产路径，写入各自目录
+make evals-compare PROVIDER=env
+
+# 只跑生产路径对照
+make evals-native PROVIDER=env
+```
+
+结果位置（`evals/reports/` 已 gitignore，不入库；接入 CI / 夜间平台时把这两个目录作为 artifact 归档）：
+
+- legacy JSON：`evals/reports/legacy_json/eval-report.json` 与 `eval-report.md`（`tool_protocol=legacy_json`）
+- native tool calling：`evals/reports/native/eval-report.json` 与 `eval-report.md`（`tool_protocol=native`）
+
+默认 `make evals` 仍把 legacy 基线写入 `evals/reports/eval-report.json`（`legacy_json`），并额外把 native 生产路径对照写入 `evals/reports/native/`；`make evals-compare` 则把两种协议分别写入 `evals/reports/legacy_json/` 与 `evals/reports/native/`。对照时请分别读取两个目录的报告，报告内的 `tool_protocol` / `metadata.tool_protocol` 标明协议，避免跨模式误比。
 
 ### CI 分层与门禁
 
@@ -225,4 +260,4 @@ pnpm e2e:smoke                           # PR 门禁冒烟子集（@smoke）
 pnpm e2e                                 # 完整 E2E
 ```
 
-`make evals`、`make evals-validate`、`make coverage`、`make e2e`、`make e2e-smoke` 提供等价快捷命令；全部任务见 `make help`。
+`make evals`、`make evals-validate`、`make evals-native`、`make evals-compare`、`make coverage`、`make e2e`、`make e2e-smoke` 提供等价快捷命令；全部任务见 `make help`。

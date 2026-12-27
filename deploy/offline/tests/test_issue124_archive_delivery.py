@@ -71,7 +71,7 @@ class TestIssue124ArchiveDelivery:
         )
         session_migration = normalized(
             "services/control-plane/adapter/db/session/migrations/"
-            "0027_authoritative_read_grants.py"
+            "0030_authoritative_read_grants.py"
         )
         assert (
             "GRANT SELECT ON session.tool_call, session.artifact, session.session "

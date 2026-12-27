@@ -5,7 +5,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from sextans.llm.provider.messages import ToolCall
+from sextans.llm.provider.messages import ToolCall, ToolCallId
 
 
 @dataclass(frozen=True)
@@ -25,10 +25,12 @@ class ToolCallAccumulator:
     id: str = ""
     name: str = ""
     arguments: str = ""
+    generated_id: str = ""
 
     def merge(self, fragment: ToolCallFragment) -> None:
-        if fragment.id and not self.id:
+        if fragment.id and (not self.id or self.id == self.generated_id):
             self.id = fragment.id
+            self.generated_id = ""
         if fragment.name and not self.name:
             self.name = fragment.name
         if fragment.arguments:
@@ -37,8 +39,11 @@ class ToolCallAccumulator:
     def to_tool_call(self, index: int) -> ToolCall | None:
         if not self.name:
             return None
+        if not self.id:
+            self.generated_id = self.generated_id or ToolCallId.generate().value
+            self.id = self.generated_id
         return ToolCall(
-            id=self.id or f"call-{index + 1}",
+            id=self.id,
             name=self.name,
             arguments=self.arguments or "{}",
         )

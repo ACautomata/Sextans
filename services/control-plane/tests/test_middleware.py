@@ -483,6 +483,57 @@ class TestMiddleware:
         entry = AuditLogRow.objects.using("session").get(action="auth.login_failed")
         assert entry.ip == "203.0.113.11"
 
+    @pytest.mark.django_db(databases=["default", "session"])
+    def test_external_lb_chain_sets_audit_ip_from_verified_client_hop(self) -> None:
+        config = TrustedProxyConfig(("172.28.0.2/32", "10.8.0.10/32"))
+        with override_settings(TRUSTED_PROXY_CONFIG=config):
+            response = self.post_failed_login(
+                Client(),
+                remote_addr="172.28.0.2",
+                HTTP_X_FORWARDED_FOR="198.51.100.1, 203.0.113.9, 10.8.0.10",
+            )
+        assert response.status_code == 401
+        entry = AuditLogRow.objects.using("session").get(action="auth.login_failed")
+        assert entry.ip == "203.0.113.9"
+
+    @pytest.mark.django_db(databases=["default", "session"])
+    def test_untrusted_intermediate_proxy_hop_is_used_instead_of_forged_left_hop(self) -> None:
+        config = TrustedProxyConfig(("172.28.0.2/32", "10.8.0.10/32"))
+        with override_settings(TRUSTED_PROXY_CONFIG=config):
+            response = self.post_failed_login(
+                Client(),
+                remote_addr="172.28.0.2",
+                HTTP_X_FORWARDED_FOR="203.0.113.9, 198.51.100.7, 10.8.0.10",
+            )
+        assert response.status_code == 401
+        entry = AuditLogRow.objects.using("session").get(action="auth.login_failed")
+        assert entry.ip == "198.51.100.7"
+
+    @pytest.mark.django_db(databases=["default", "session"])
+    def test_business_container_on_compose_subnet_cannot_forge_audit_ip(self) -> None:
+        with override_settings(TRUSTED_PROXY_CONFIG=TrustedProxyConfig(("172.28.0.2/32",))):
+            response = self.post_failed_login(
+                Client(),
+                remote_addr="172.28.0.5",
+                HTTP_X_FORWARDED_FOR="203.0.113.9",
+                HTTP_X_REAL_IP="203.0.113.9",
+            )
+        assert response.status_code == 401
+        entry = AuditLogRow.objects.using("session").get(action="auth.login_failed")
+        assert entry.ip == "172.28.0.5"
+
+    @pytest.mark.django_db(databases=["default", "session"])
+    def test_ipv4_mapped_ipv6_client_is_normalized_in_audit_ip(self) -> None:
+        with override_settings(TRUSTED_PROXY_CONFIG=TrustedProxyConfig(("172.28.0.2/32",))):
+            response = self.post_failed_login(
+                Client(),
+                remote_addr="::ffff:172.28.0.2",
+                HTTP_X_FORWARDED_FOR="::ffff:203.0.113.9",
+            )
+        assert response.status_code == 401
+        entry = AuditLogRow.objects.using("session").get(action="auth.login_failed")
+        assert entry.ip == "203.0.113.9"
+
     def test_trusted_proxy_config_is_driven_by_environment(self) -> None:
         assert TrustedProxyConfig.from_env({}).cidrs == ()
         assert TrustedProxyConfig.from_env({"TRUSTED_PROXY_CIDRS": "  "}).cidrs == ()
@@ -517,6 +568,61 @@ class TestMiddleware:
         assert (
             config.resolve_client_ip("10.9.0.5", "198.51.100.1, 203.0.113.9", "203.0.113.9")
             == "203.0.113.9"
+        )
+
+    def test_single_nginx_topology_resolves_client_behind_bundled_proxy(self) -> None:
+        config = TrustedProxyConfig(("172.28.0.2/32",))
+        assert config.resolve_client_ip("172.28.0.2", "203.0.113.9") == "203.0.113.9"
+        assert (
+            config.resolve_client_ip("172.28.0.2", "198.51.100.1, 203.0.113.9")
+            == "203.0.113.9"
+        )
+
+    def test_external_lb_topology_walks_trusted_hops_right_to_left(self) -> None:
+        config = TrustedProxyConfig(("172.28.0.2/32", "10.8.0.10/32"))
+        assert (
+            config.resolve_client_ip("172.28.0.2", "203.0.113.9, 10.8.0.10")
+            == "203.0.113.9"
+        )
+        assert (
+            config.resolve_client_ip("172.28.0.2", "198.51.100.1, 203.0.113.9, 10.8.0.10")
+            == "203.0.113.9"
+        )
+
+    def test_untrusted_intermediate_hop_is_not_bypassed(self) -> None:
+        config = TrustedProxyConfig(("172.28.0.2/32", "10.8.0.10/32"))
+        assert config.resolve_client_ip("172.28.0.2", "203.0.113.9, 198.51.100.7") == "198.51.100.7"
+        assert (
+            config.resolve_client_ip("172.28.0.2", "203.0.113.9, 198.51.100.7, 10.8.0.10")
+            == "198.51.100.7"
+        )
+
+    def test_forwarded_chain_returns_leftmost_hop_when_every_hop_is_trusted(self) -> None:
+        config = TrustedProxyConfig(("172.28.0.2/32", "10.8.0.10/32"))
+        assert config.resolve_client_ip("172.28.0.2", "10.8.0.10") == "10.8.0.10"
+
+    def test_invalid_forwarded_hop_stops_chain_at_last_trusted_proxy(self) -> None:
+        config = TrustedProxyConfig(("172.28.0.2/32", "10.8.0.10/32"))
+        assert config.resolve_client_ip("172.28.0.2", "203.0.113.9, not-an-ip") == "172.28.0.2"
+        assert (
+            config.resolve_client_ip("172.28.0.2", "not-an-ip, 10.8.0.10") == "10.8.0.10"
+        )
+
+    def test_ipv4_mapped_ipv6_is_normalized_to_ipv4(self) -> None:
+        config = TrustedProxyConfig(("172.28.0.2/32",))
+        assert TrustedProxyConfig.normalize_ip("::ffff:203.0.113.9") == "203.0.113.9"
+        assert TrustedProxyConfig.normalize_ip("::FFFF:203.0.113.9") == "203.0.113.9"
+        assert TrustedProxyConfig.normalize_ip("2001:db8::1") == "2001:db8::1"
+        assert config.is_trusted_proxy("::ffff:172.28.0.2") is True
+        assert config.resolve_client_ip("::ffff:172.28.0.2", "::ffff:203.0.113.9") == "203.0.113.9"
+        assert (
+            TrustedProxyConfig(("172.28.0.2/32", "10.8.0.10/32")).resolve_client_ip(
+                "172.28.0.2", "203.0.113.9, ::ffff:10.8.0.10"
+            )
+            == "203.0.113.9"
+        )
+        assert (
+            config.resolve_client_ip("::ffff:203.0.113.9", "198.51.100.1") == "203.0.113.9"
         )
 
     def test_default_run_lease_exceeds_default_runtime_timeout(self) -> None:

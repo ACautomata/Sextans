@@ -101,6 +101,36 @@ class HandoffPayloadRules:
 HandoffPayloadValidator = HandoffPayloadRules()
 
 
+class HandoffDraftContextReport(BaseModel):
+    """Information-loss report for the conversation context fed to a handoff draft.
+
+    ``total_messages`` counts the non-system conversation messages considered.
+    Each message is classified exactly once: included verbatim
+    (``included_messages``), represented by a compressed excerpt in the
+    middle-conversation digest (``summarized_messages``), or left out
+    (``dropped_messages``). The three counts always add up to
+    ``total_messages``. ``truncated_messages`` counts included messages whose
+    text was cut to fit the draft token budget. ``max_tokens`` is the draft
+    input token budget that was applied. The report carries counts and budget
+    only, never upstream message content.
+    """
+
+    total_messages: int = 0
+    included_messages: int = 0
+    summarized_messages: int = 0
+    dropped_messages: int = 0
+    truncated_messages: int = 0
+    max_tokens: int = 0
+
+    @property
+    def has_information_loss(self) -> bool:
+        return (
+            self.summarized_messages > 0
+            or self.dropped_messages > 0
+            or self.truncated_messages > 0
+        )
+
+
 class HandoffDocument(BaseModel):
     """Contract shape of a handoff document shared by control plane and runtime."""
 
@@ -116,6 +146,7 @@ class HandoffDocument(BaseModel):
     artifact_refs: list[str] = Field(default_factory=list)
     suggested_skills: list[str] = Field(default_factory=list)
     redaction_notes: list[str] = Field(default_factory=list)
+    context_report: HandoffDraftContextReport = Field(default_factory=HandoffDraftContextReport)
     status: HandoffStatus = HandoffStatus.DRAFT
     created_by: str | None = None
     created_at: datetime | None = None
@@ -152,6 +183,7 @@ class HandoffDraft(BaseModel):
     artifact_refs: list[str] = Field(default_factory=list)
     suggested_skills: list[str] = Field(default_factory=list)
     redaction_notes: list[str] = Field(default_factory=list)
+    context_report: HandoffDraftContextReport = Field(default_factory=HandoffDraftContextReport)
 
 
 class HandoffConfirmedEvent(BaseModel):
@@ -193,6 +225,7 @@ __all__ = [
     "HandoffConfirmedEvent",
     "HandoffDocument",
     "HandoffDraft",
+    "HandoffDraftContextReport",
     "HandoffDraftOutput",
     "HandoffDraftRequest",
     "HandoffPayloadValidator",

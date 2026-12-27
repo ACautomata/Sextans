@@ -66,11 +66,6 @@ class PromptComposer:
             )
         return window
 
-    def truncate_tool_output(
-        self, payload: Any, *, tool: str, pinned: dict[str, Any] | None = None
-    ) -> str:
-        return self._context.truncate_tool_output(payload, tool=tool, pinned=pinned)
-
 
 class AgentModelCall:
     """Builds one model request and durably records the interaction around the call."""

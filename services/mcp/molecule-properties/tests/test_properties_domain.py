@@ -7,10 +7,11 @@ from properties.application.properties.model import (
     InvalidPropertyRequest,
     InvalidSmiles,
     Molecule,
+    RankRequest,
 )
 from properties.application.properties.ranking import CandidateRanker
 from properties.application.properties.use_case import ComputeProperties, RankCandidates
-from sextans.contracts import RankCandidate, RankCriteria
+from sextans.contracts import ArtifactPayloadError, RankCandidate, RankCriteria
 
 
 class FailingConformerGenerator:
@@ -44,7 +45,7 @@ class TestPropertiesDomain:
         pyrrole = self.molecule("[nH]1cccc1")
         assert pyrrole.molecular_formula() == "C4H5N"
         assert pyrrole.molecular_weight() == pytest.approx(67.09, abs=0.02)
-        assert pyrrole.tpsa() == pytest.approx(12.03)
+        assert pyrrole.tpsa() == pytest.approx(15.79)
         assert pyrrole.hbd() == 1
 
         secondary_amine = self.molecule("[NH]")
@@ -61,6 +62,23 @@ class TestPropertiesDomain:
         assert methylamine.molecular_formula() == "CH5N"
         assert methylamine.molecular_weight() == pytest.approx(31.06, abs=0.02)
         assert methylamine.tpsa() == pytest.approx(26.02)
+
+    def test_tpsa_aromatic_pyrrole_nh_uses_ertl_contribution(self) -> None:
+        # Ertl, Rohde & Selzer, J. Med. Chem. 2000, 43, 3714-3717, Table 1:
+        # [nH](:*):* = 15.79, [n](:*):* = 12.89, [NH](-*)-* = 12.03,
+        # [NH2](-*)-* = 26.02, N(-*)(-*)-* = 3.24. Cross-checked against
+        # RDKit 2026.9.3 Descriptors.TPSA.
+        cases = {
+            "[nH]1cccc1": 15.79,
+            "c1ccc2[nH]ccc2c1": 15.79,
+            "c1cn[nH]c1": 28.68,
+            "c1ccncc1": 12.89,
+            "CCNC": 12.03,
+            "CCN": 26.02,
+            "CN(C)C": 3.24,
+        }
+        for smiles, expected in cases.items():
+            assert self.molecule(smiles).tpsa() == pytest.approx(expected), smiles
 
     def test_common_electrolyte_ions_are_computable(self) -> None:
         cases = {
@@ -311,3 +329,37 @@ class TestPropertiesDomain:
         assert unavailable.results[0].conformer is None
         assert unavailable.results[0].conformer_error is not None
         assert unavailable.results[0].conformer_error.code == "generator_unavailable"
+
+class TestRankRequest:
+    """Domain validation shared by rank_candidates and publish_ranked_candidates."""
+
+    def test_valid_request_returns_typed_candidates_and_criteria(self) -> None:
+        request = RankRequest(
+            [
+                {
+                    "molecule_id": "M-001",
+                    "smiles": "CCO",
+                    "properties": {"molecular_weight": 46.07},
+                }
+            ],
+            {"weights": {"molecular_weight": 1.0}, "top_k": 5},
+        )
+        assert [candidate.molecule_id for candidate in request.candidates] == ["M-001"]
+        assert request.criteria.top_k == 5
+        assert request.criteria.weights == {"molecular_weight": 1.0}
+
+    def test_out_of_range_criteria_raises_shared_payload_violation(self) -> None:
+        with pytest.raises(ArtifactPayloadError) as raised:
+            RankRequest(
+                [{"molecule_id": "M-001", "smiles": "CCO"}],
+                {"weights": {"molecular_weight": 1.0}, "top_k": 101},
+            )
+        assert str(raised.value) == "top_k must be <= 100"
+        assert raised.value.artifact_type == "molecule_candidates"
+        violation = raised.value.details()["violations"][0]
+        assert violation["path"] == "criteria.top_k"
+        assert violation["rule"] == "maximum"
+
+    def test_malformed_candidate_is_rejected_as_invalid_property_request(self) -> None:
+        with pytest.raises(InvalidPropertyRequest, match="candidates"):
+            RankRequest([{"smiles": "CCO"}], {"weights": {"logp": 1.0}})

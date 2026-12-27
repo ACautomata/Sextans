@@ -19,6 +19,7 @@ class ReportRenderer:
             f"- 模型提供方：{report.provider}",
             f"- 模型：{report.model}",
             f"- 工具模式：{report.tool_mode}",
+            f"- 工具调用协议：{report.tool_protocol}",
             "",
             "## 总览",
             "",
@@ -108,7 +109,7 @@ class ReportRenderer:
                 if case.handoff.quality is not None and case.handoff.quality < 1.0:
                     failed = [key for key, ok in case.handoff.checks.items() if not ok]
                     problems.append("交接检查未通过: " + ", ".join(failed))
-                if not case.handoff.artifact_ok:
+                if case.handoff.artifact_ok is False:
                     problems.append("产物要点未命中")
                 if case.run_error:
                     problems.append(f"运行错误: {case.run_error}")

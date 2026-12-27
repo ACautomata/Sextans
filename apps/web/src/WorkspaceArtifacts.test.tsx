@@ -283,4 +283,99 @@ describe("Workspace artifacts and active capabilities", () => {
     expect(action).toBe("edit");
     expect(payload.candidates[0].name).toBe("碳酸乙烯酯（优选）");
   });
+
+  const nonCompliantPlan: Artifact = {
+    id: "art-plan-bad",
+    tenant_id: "t1",
+    session_id: "s1",
+    artifact_type: "experiment_plan",
+    title: "实验方案：历史方案",
+    summary: "历史实验方案",
+    payload: {
+      template_id: "electrolyte_preparation",
+      template_name: "电解液配制实验方案",
+      template_version: 1,
+      title: "实验方案：历史方案",
+      objective: "",
+      sections: [],
+      steps: [],
+      bill_of_materials: [
+        { name: "碳酸乙烯酯", role: "溶剂", ratio: 1.2, amount: 30, unit: "g", note: "" },
+      ],
+      params: {},
+      evidence_refs: [],
+    },
+    status: "pending_review",
+    created_at: "2026-01-01T00:00:00Z",
+  };
+
+  const ratioViolation = {
+    artifact_type: "experiment_plan",
+    path: "bill_of_materials[0].ratio",
+    rule: "maximum",
+    message: "ratio must be <= 1",
+  };
+
+  it("shows one actionable error when confirming historical non-compliant data and keeps reject available", async () => {
+    const decideArtifact = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new ApiError(400, "INVALID_INPUT", "ratio must be <= 1", null, {
+          artifact_type: "experiment_plan",
+          violations: [ratioViolation],
+        }),
+      )
+      .mockResolvedValueOnce({ ...nonCompliantPlan, status: "rejected" });
+    const api = fakeApi({
+      listArtifacts: vi.fn().mockResolvedValue([nonCompliantPlan]),
+      decideArtifact,
+    });
+    render(<Workspace api={api} user={user} onLogout={vi.fn()} />);
+    const center = screen.getByRole("main");
+    expect(await within(center).findByText("实验方案：历史方案")).toBeInTheDocument();
+
+    fireEvent.click(within(center).getByRole("button", { name: "确认产物" }));
+    const alerts = await within(center).findAllByRole("alert");
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).toHaveTextContent("bill_of_materials[0].ratio");
+    expect(alerts[0]).toHaveTextContent("ratio must be <= 1");
+    expect(alerts[0]).toHaveTextContent("编辑");
+    expect(within(center).getByText("待确认")).toBeInTheDocument();
+    const rejectButton = within(center).getByRole("button", { name: "拒绝产物" });
+    expect(rejectButton).toBeEnabled();
+
+    fireEvent.click(rejectButton);
+    expect(await within(center).findByText("已拒绝")).toBeInTheDocument();
+    expect(within(center).queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("keeps the edit draft and reports the field error only inside the card on edit rejection", async () => {
+    const api = fakeApi({
+      listArtifacts: vi.fn().mockResolvedValue([nonCompliantPlan]),
+      decideArtifact: vi.fn().mockRejectedValue(
+        new ApiError(400, "INVALID_INPUT", "ratio must be <= 1", null, {
+          artifact_type: "experiment_plan",
+          violations: [ratioViolation],
+        }),
+      ),
+    });
+    render(<Workspace api={api} user={user} onLogout={vi.fn()} />);
+    const center = screen.getByRole("main");
+    await within(center).findByText("实验方案：历史方案");
+    fireEvent.click(within(center).getByRole("button", { name: "编辑产物" }));
+    fireEvent.change(within(center).getByLabelText("实验方案标题"), {
+      target: { value: "实验方案：修订稿" },
+    });
+    fireEvent.change(within(center).getByLabelText("物料配比 1"), {
+      target: { value: "0.3" },
+    });
+    fireEvent.click(within(center).getByRole("button", { name: "保存修改" }));
+    const alerts = await within(center).findAllByRole("alert");
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).toHaveTextContent("保存失败，修改已保留");
+    expect(alerts[0]).toHaveTextContent("bill_of_materials[0].ratio");
+    expect(within(center).getByLabelText("实验方案标题")).toHaveValue("实验方案：修订稿");
+    expect(within(center).getByLabelText("物料配比 1")).toHaveValue(0.3);
+    expect(within(center).getByRole("button", { name: "保存修改" })).toBeInTheDocument();
+  });
 });

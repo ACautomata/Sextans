@@ -3,12 +3,16 @@ from __future__ import annotations
 import getpass
 import os
 import sys
+from pathlib import Path
 
 from application.identity.model import InvalidIdentityInput
+from application.identity.password import PasswordPolicy
 from application.identity.use_case import CreateTenantAdmin
 from django.core.management.base import BaseCommand, CommandError
 
 from adapter.db.repositories import DjangoPasswordHasher, DjangoUserRepository
+
+BLOCKLIST_ENV_VAR = "SEXTANS_ADMIN_PASSWORD_BLOCKLIST_FILE"
 
 
 class Command(BaseCommand):
@@ -26,14 +30,25 @@ class Command(BaseCommand):
             "--password",
             default=None,
             help=(
-                "Initial admin password (defaults to SEXTANS_ADMIN_PASSWORD, "
-                "or an interactive prompt)"
+                "Initial admin password (insecure: visible in shell history, process "
+                "arguments and process list; prefer --password-stdin or the interactive prompt)"
+            ),
+        )
+        parser.add_argument(
+            "--password-stdin",
+            action="store_true",
+            help=(
+                "Read the initial admin password from one line on standard input "
+                "(keeps it out of shell history and process arguments)"
             ),
         )
 
     def handle(self, *args, **options):
-        password = self._resolve_password(options["password"])
-        use_case = CreateTenantAdmin(DjangoUserRepository(), DjangoPasswordHasher())
+        password = self._resolve_password(options["password"], options["password_stdin"])
+        policy = PasswordPolicy(blocked_passwords=self._extra_blocked_passwords())
+        use_case = CreateTenantAdmin(
+            DjangoUserRepository(), DjangoPasswordHasher(), policy=policy
+        )
         try:
             tenant, user = use_case.execute(
                 tenant_name=options["tenant_name"],
@@ -49,18 +64,44 @@ class Command(BaseCommand):
             f"created tenant {tenant.slug} ({tenant.id}) with admin {user.username} ({user.id})"
         )
 
-    def _resolve_password(self, password: str | None) -> str:
+    def _resolve_password(self, password: str | None, password_stdin: bool) -> str:
+        if password is not None and password_stdin:
+            raise CommandError("use either --password or --password-stdin, not both")
         if password is not None:
             return password
+        if password_stdin:
+            return self._read_stdin_password()
         env_password = os.environ.get("SEXTANS_ADMIN_PASSWORD")
         if env_password:
             return env_password
         if not sys.stdin.isatty():
             raise CommandError(
-                "--password or SEXTANS_ADMIN_PASSWORD is required in non-interactive mode"
+                "non-interactive mode requires --password-stdin, --password or "
+                "SEXTANS_ADMIN_PASSWORD; pipe the password to --password-stdin"
             )
         entered = getpass.getpass("Admin password: ")
         confirmation = getpass.getpass("Confirm admin password: ")
         if entered != confirmation:
             raise CommandError("passwords do not match")
         return entered
+
+    def _read_stdin_password(self) -> str:
+        if sys.stdin.isatty():
+            raise CommandError(
+                "--password-stdin requires piped input, not a terminal; use -T when "
+                "running docker compose exec"
+            )
+        line = sys.stdin.readline()
+        if not line:
+            raise CommandError("no password was provided on standard input")
+        return line.rstrip("\r\n")
+
+    def _extra_blocked_passwords(self) -> tuple[str, ...]:
+        path = os.environ.get(BLOCKLIST_ENV_VAR)
+        if not path:
+            return ()
+        try:
+            content = Path(path).read_text(encoding="utf-8")
+        except OSError as error:
+            raise CommandError(f"cannot read {BLOCKLIST_ENV_VAR}: {error}") from error
+        return tuple(line for line in content.splitlines() if line.strip())

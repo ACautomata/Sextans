@@ -16,6 +16,8 @@ from sextans.llm.provider.messages import (
     ChatResponse,
     TokenUsage,
     ToolCall,
+    ToolCallId,
+    ToolChoice,
     ToolSpec,
 )
 from sextans.llm.provider.observed import ObservedCompletion, ObservedInteraction
@@ -92,7 +94,7 @@ class AnthropicChatProvider:
     def _parse_content(self, content: list[Any]) -> tuple[str, tuple[ToolCall, ...]]:
         texts: list[str] = []
         calls: list[ToolCall] = []
-        for index, block in enumerate(content):
+        for block in content:
             if not isinstance(block, dict):
                 continue
             if block.get("type") == "text":
@@ -103,14 +105,14 @@ class AnthropicChatProvider:
                 name = block.get("name")
                 if not isinstance(name, str) or not name:
                     continue
-                call_id = block.get("id") or f"call-{index + 1}"
+                call_id = ToolCallId.for_value(block.get("id")).value
                 raw_input = block.get("input")
                 arguments = (
                     self._tool_arguments.text(raw_input)
                     if isinstance(raw_input, dict)
                     else "{}"
                 )
-                calls.append(ToolCall(id=str(call_id), name=name, arguments=arguments))
+                calls.append(ToolCall(id=call_id, name=name, arguments=arguments))
         return "".join(texts), tuple(calls)
 
     @staticmethod
@@ -144,6 +146,14 @@ class AnthropicChatProvider:
             return None
         return TokenUsage(prompt_tokens=input_tokens, completion_tokens=output_tokens)
 
+    @staticmethod
+    def _tool_choice_payload(choice: ToolChoice) -> dict[str, Any]:
+        if choice.mode == "named":
+            return {"type": "tool", "name": choice.name}
+        if choice.mode == "required":
+            return {"type": "any"}
+        return {"type": choice.mode}
+
     def _payload(
         self,
         messages: Sequence[ChatMessage],
@@ -151,7 +161,9 @@ class AnthropicChatProvider:
         tools: Sequence[ToolSpec],
         *,
         stream: bool,
+        tool_choice: ToolChoice | None = None,
     ) -> dict[str, Any]:
+        choice = tool_choice.validate_for(tools) if tool_choice is not None else None
         anthropic_messages, system = self._messages_payload(messages)
         payload: dict[str, Any] = {
             "model": endpoint.model,
@@ -163,6 +175,8 @@ class AnthropicChatProvider:
             payload["system"] = system
         if tools:
             payload["tools"] = self._tools_payload(tools)
+        if choice is not None:
+            payload["tool_choice"] = self._tool_choice_payload(choice)
         return payload
 
     async def observed_stream(
@@ -170,9 +184,12 @@ class AnthropicChatProvider:
         messages: Sequence[ChatMessage],
         endpoint: ModelEndpoint,
         tools: Sequence[ToolSpec] = (),
+        tool_choice: ToolChoice | None = None,
     ) -> AsyncIterator[ObservedInteraction | ChatChunk]:
         url = endpoint.url("/messages")
-        payload = self._payload(messages, endpoint, tools, stream=True)
+        payload = self._payload(
+            messages, endpoint, tools, stream=True, tool_choice=tool_choice
+        )
         yield ObservedInteraction.create("request", payload, model=endpoint.model)
         input_tokens: int | None = None
         output_tokens: int | None = None
@@ -264,8 +281,11 @@ class AnthropicChatProvider:
         messages: Sequence[ChatMessage],
         endpoint: ModelEndpoint,
         tools: Sequence[ToolSpec] = (),
+        tool_choice: ToolChoice | None = None,
     ) -> AsyncIterator[ChatChunk]:
-        return self._completion.chunks(self.observed_stream(messages, endpoint, tools))
+        return self._completion.chunks(
+            self.observed_stream(messages, endpoint, tools, tool_choice=tool_choice)
+        )
 
     def _parse_completion(
         self, data: dict[str, Any], *, endpoint: ModelEndpoint, url: str
@@ -289,9 +309,12 @@ class AnthropicChatProvider:
         messages: Sequence[ChatMessage],
         endpoint: ModelEndpoint,
         tools: Sequence[ToolSpec] = (),
+        tool_choice: ToolChoice | None = None,
     ) -> ObservedCompletion:
         url = endpoint.url("/messages")
-        payload = self._payload(messages, endpoint, tools, stream=False)
+        payload = self._payload(
+            messages, endpoint, tools, stream=False, tool_choice=tool_choice
+        )
         return await self._completion.observed(
             endpoint,
             url,
@@ -305,9 +328,12 @@ class AnthropicChatProvider:
         messages: Sequence[ChatMessage],
         endpoint: ModelEndpoint,
         tools: Sequence[ToolSpec] = (),
+        tool_choice: ToolChoice | None = None,
     ) -> ChatResponse:
         url = endpoint.url("/messages")
-        payload = self._payload(messages, endpoint, tools, stream=False)
+        payload = self._payload(
+            messages, endpoint, tools, stream=False, tool_choice=tool_choice
+        )
         return await self._completion.complete(
             endpoint,
             url,

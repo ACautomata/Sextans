@@ -22,6 +22,7 @@ import {
 } from "@sextans/api-client";
 import {
   apiErrorMessage,
+  artifactFieldMessage,
   canCreateSession,
   displayTitle,
   flattenLineage,
@@ -48,7 +49,7 @@ import { HandoffPreviewDialog } from "./HandoffPreviewDialog";
 import { LineagePane } from "./LineagePane";
 import { MessageStream } from "./MessageStream";
 import { TopBar } from "./TopBar";
-import { fallbackRequestNotice, requestNotice, useRequestError } from "./useRequestError";
+import { artifactRequestNotice, fallbackRequestNotice, requestNotice, useRequestError } from "./useRequestError";
 
 function newIdempotencyKey(): string {
   if (typeof crypto !== "undefined" && "randomUUID" in crypto) {
@@ -567,7 +568,7 @@ export function Workspace({
     } catch (err) {
       // The edit form owns its inline error and preserves the current draft.
       if (action === "edit") throw err;
-      setError(fallbackRequestNotice(err, "产物操作失败，请重试"));
+      setError(artifactRequestNotice(err, "产物操作失败，请重试"));
       return false;
     } finally {
       setDecidingId(null);
@@ -601,9 +602,10 @@ export function Workspace({
       const download = await api.downloadArtifact(activeId, artifact.id, format);
       triggerDownload(download.blob, download.filename);
     } catch (err) {
+      const field = artifactFieldMessage(err);
       setExportError({
         artifactId: artifact.id,
-        message: apiErrorMessage(err, "导出失败，请重试"),
+        message: field ? `导出失败（${field}）` : apiErrorMessage(err, "导出失败，请重试"),
       });
     } finally {
       setExporting(null);

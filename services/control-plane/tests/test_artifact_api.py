@@ -295,3 +295,156 @@ class TestArtifactApi:
         )
         assert response.status_code == 409
         assert response.json()["code"] == "CONFLICT"
+
+    @pytest.mark.django_db(databases=["default", "session"])
+    def test_historical_non_compliant_plan_reports_field_errors_and_can_be_remediated(self) -> None:
+        tenant = self.create_tenant()
+        member = self.create_user("member", tenant)
+        session = self.create_session_row(member, legacy=False)
+        non_compliant = {
+            **PLAN_PAYLOAD,
+            "bill_of_materials": [
+                {"name": "碳酸乙烯酯", "role": "溶剂", "ratio": 1.2, "amount": 30, "unit": "g"}
+            ],
+        }
+        artifact = self.seed_plan_artifact(session, non_compliant)
+        client = Client()
+        self.login_client(client, member)
+        url = f"/api/sessions/{session.id}/artifacts/{artifact.id}"
+
+        blocked = self.patch_json(client, url, {"action": "confirm"})
+        assert blocked.status_code == 400
+        body = blocked.json()
+        assert body["code"] == "INVALID_INPUT"
+        assert body["message"] == "ratio must be <= 1"
+        assert body["details"] == {
+            "artifact_type": "experiment_plan",
+            "violations": [
+                {
+                    "artifact_type": "experiment_plan",
+                    "path": "bill_of_materials[0].ratio",
+                    "rule": "maximum",
+                    "message": "ratio must be <= 1",
+                }
+            ],
+        }
+        row = ArtifactRow.objects.using("session").get(id=artifact.id)
+        assert row.status == "pending_review"
+
+        invalid_edit = self.patch_json(
+            client,
+            url,
+            {
+                "action": "edit",
+                "payload": {
+                    **PLAN_PAYLOAD,
+                    "bill_of_materials": [
+                        {"name": "碳酸乙烯酯", "ratio": -0.2, "amount": 30, "unit": "g"}
+                    ],
+                },
+            },
+        )
+        assert invalid_edit.status_code == 400
+        assert (
+            invalid_edit.json()["details"]["violations"][0]["path"]
+            == "bill_of_materials[0].ratio"
+        )
+
+        fixed = self.patch_json(client, url, {"action": "edit", "payload": PLAN_PAYLOAD})
+        assert fixed.status_code == 200, fixed.content
+        revision_id = fixed.json()["artifact"]["id"]
+        confirmed = self.patch_json(
+            client,
+            f"/api/sessions/{session.id}/artifacts/{revision_id}",
+            {"action": "confirm"},
+        )
+        assert confirmed.status_code == 200, confirmed.content
+        assert confirmed.json()["artifact"]["status"] == "approved"
+
+        rejected = self.patch_json(client, url, {"action": "reject"})
+        assert rejected.status_code == 200
+        assert rejected.json()["artifact"]["status"] == "rejected"
+
+    @pytest.mark.django_db(databases=["default", "session"])
+    def test_legal_three_artifact_types_keep_content_through_edit_and_confirm(self) -> None:
+        tenant = self.create_tenant()
+        member = self.create_user("member", tenant)
+        session = self.create_session_row(member, legacy=False)
+        client = Client()
+        self.login_client(client, member)
+        payloads = {
+            "molecule_candidates": {
+                "candidates": [
+                    {
+                        "molecule_id": "M-001",
+                        "name": "碳酸乙烯酯",
+                        "rank": 1,
+                        "score": 0.9,
+                        "properties": {"homo_ev": -7.1},
+                        "rationale": "成膜性能好",
+                    },
+                    {
+                        "molecule_id": "M-002",
+                        "name": "六氟磷酸锂",
+                        "rank": 2,
+                        "score": 0.8,
+                        "properties": {"homo_ev": -7.4},
+                        "rationale": "稳定",
+                    },
+                ],
+                "criteria": {
+                    "weights": {"homo_ev": -1.0},
+                    "ranges": {"homo_ev": {"min": -8, "max": -6}},
+                    "top_k": 5,
+                },
+            },
+            "formulation_candidates": {
+                "candidates": [
+                    {
+                        "name": "高镍三元电解液候选配方 A",
+                        "components": [
+                            {"name": "碳酸乙烯酯", "role": "solvent", "ratio": 0.3},
+                            {"name": "六氟磷酸锂", "role": "lithium_salt", "ratio": 0.2},
+                        ],
+                        "validation_report": {
+                            "passed": True,
+                            "rules_checked": 2,
+                            "errors": 0,
+                            "warnings": 0,
+                            "findings": [],
+                        },
+                    }
+                ]
+            },
+            "experiment_plan": PLAN_PAYLOAD,
+        }
+        for artifact_type, payload in payloads.items():
+            artifact = RecordArtifact(DjangoArtifactRepository()).execute(
+                tenant_id=session.tenant_id,
+                session_id=session.id,
+                artifact_id=uuid4(),
+                artifact_type=artifact_type,
+                title="候选产物",
+                summary="摘要",
+                payload=json.loads(json.dumps(payload)),
+            )
+            url = f"/api/sessions/{session.id}/artifacts/{artifact.id}"
+            edited_payload = json.loads(json.dumps(payload))
+            if artifact_type == "molecule_candidates":
+                edited_payload["candidates"][0]["name"] = "碳酸乙烯酯（优选）"
+            elif artifact_type == "formulation_candidates":
+                edited_payload["candidates"][0]["components"][0]["ratio"] = 0.4
+            else:
+                edited_payload["title"] = "实验方案：修订版"
+            edited = self.patch_json(
+                client, url, {"action": "edit", "payload": edited_payload}
+            )
+            assert edited.status_code == 200, edited.content
+            body = edited.json()["artifact"]
+            assert body["payload"] == edited_payload
+            assert body["status"] == "pending_review"
+            revision_url = f"/api/sessions/{session.id}/artifacts/{body['id']}"
+            confirmed = self.patch_json(client, revision_url, {"action": "confirm"})
+            assert confirmed.status_code == 200, confirmed.content
+            assert confirmed.json()["artifact"]["status"] == "approved"
+            assert confirmed.json()["artifact"]["payload"] == edited_payload

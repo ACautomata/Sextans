@@ -26,7 +26,9 @@ class HandoffInitializationError(Exception):
 
 
 class HandoffInitializer(Protocol):
-    async def initialize(self, event: HandoffConfirmedEvent) -> bool: ...
+    async def initialize(
+        self, event: HandoffConfirmedEvent, run_id: str | None = None
+    ) -> bool: ...
 
 
 class RuntimeHandoffInitializer:
@@ -40,19 +42,34 @@ class RuntimeHandoffInitializer:
     def _config(session_id: UUID) -> dict[str, Any]:
         return {"configurable": {"thread_id": str(session_id)}}
 
-    async def initialize(self, event: HandoffConfirmedEvent) -> bool:
+    @staticmethod
+    def _has_completed_reply(existing_messages: list[Any]) -> bool:
+        return any(
+            isinstance(message, AIMessage) and not getattr(message, "tool_calls", None)
+            for message in existing_messages
+        )
+
+    async def initialize(
+        self, event: HandoffConfirmedEvent, run_id: str | None = None
+    ) -> bool:
         session_id = UUID(event.to_session_id)
         snapshot = await self._graph.aget_state(self._config(session_id))
         values = snapshot.values or {}
-        existing_messages = list(values.get("messages") or [])
-        already_answered = any(isinstance(m, AIMessage) for m in existing_messages)
-        if values.get("handoff_context") and already_answered:
+        handoff_context = bool(values.get("handoff_context"))
+        init_status = values.get("handoff_init_status")
+        if init_status == "completed":
             return False
-        run_id = str(Uuid7.new())
-        resume_existing = bool(values.get("handoff_context"))
+        if snapshot.interrupts or values.get("pending_waits"):
+            return False
+        if handoff_context and init_status != "pending":
+            existing_messages = list(values.get("messages") or [])
+            if self._has_completed_reply(existing_messages):
+                return False
         try:
             await self._orchestrator.run_handoff_init(
-                event, run_id, resume_existing=resume_existing
+                event,
+                run_id or str(Uuid7.new()),
+                resume_existing=handoff_context,
             )
         except Exception as exc:
             raise HandoffInitializationError(str(exc)) from exc
@@ -93,31 +110,42 @@ class HandoffConsumer:
             )
         return self._client
 
-    async def _emit_initializing_failed(self, event: HandoffConfirmedEvent) -> None:
+    async def _emit_terminal_status(
+        self, event: HandoffConfirmedEvent, run_id: str, state: RunState
+    ) -> None:
         await self._events.emit(
             UUID(event.to_session_id),
             SSEEventType.SESSION_STATUS,
             SessionStatusData(
                 tenant_id=event.tenant_id,
-                run_id=str(Uuid7.new()),
-                status=RunState.INITIALIZING_FAILED,
+                run_id=run_id,
+                status=state,
             ).model_dump(mode="json"),
         )
+
+    async def _emit_initializing_failed(
+        self, event: HandoffConfirmedEvent, run_id: str
+    ) -> None:
+        await self._emit_terminal_status(event, run_id, RunState.INITIALIZING_FAILED)
 
     async def handle_event(self, event_id: str, raw: str) -> bool:
         if event_id in self._processed:
             return False
         event = HandoffConfirmedEvent.model_validate_json(raw)
+        run_id = str(Uuid7.new())
         try:
             self._processed.add(event_id)
-            initialized = await self._initializer.initialize(event)
+            initialized = await self._initializer.initialize(event, run_id)
         except Exception:
             self._processed.discard(event_id)
             logger.exception("handoff initialization failed for session %s", event.to_session_id)
-            await self._emit_initializing_failed(event)
+            await self._emit_initializing_failed(event, run_id)
             return False
         if not initialized:
             logger.info("handoff event %s already initialized", event_id)
+            # A declined retry still ends its run with a terminal status so the
+            # control plane never leaves the session waiting in initializing.
+            await self._emit_terminal_status(event, run_id, RunState.IDLE)
         return initialized
 
     async def _ensure_group(self, client: Any) -> None:

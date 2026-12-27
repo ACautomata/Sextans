@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { ApiError } from "@sextans/api-client";
-import { apiErrorMessage, fallbackErrorMessage, limitCode, limitMessage } from "../domain";
+import { apiErrorMessage, artifactFieldMessage, fallbackErrorMessage, limitCode, limitMessage } from "../domain";
 
 type Notice = string | null | { until: number; seconds: number };
 
@@ -16,6 +16,16 @@ export function requestNotice(error: unknown, fallback: string, format = apiErro
 
 export function fallbackRequestNotice(error: unknown, fallback: string): Notice {
   return requestNotice(error, fallback, fallbackErrorMessage);
+}
+
+export function artifactRequestNotice(error: unknown, fallback: string): Notice {
+  return requestNotice(error, fallback, (failure, base) => {
+    const field = artifactFieldMessage(failure);
+    if (field) {
+      return `产物校验未通过（${field}）。请编辑产物修正后重试，或拒绝该产物。`;
+    }
+    return fallbackErrorMessage(failure, base);
+  });
 }
 
 export function useRequestError() {

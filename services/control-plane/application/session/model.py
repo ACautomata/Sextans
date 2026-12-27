@@ -124,6 +124,7 @@ class Session:
     read_only: bool = False
     run_claimed_at: datetime | None = None
     kind: str = "legacy_stage"
+    last_run_id: str | None = None
 
     def __post_init__(self) -> None:
         if self.run_state not in RUN_STATES:
@@ -218,6 +219,38 @@ class Session:
             raise HistoricalSessionReadOnly()
         if self.status != "active" or self.read_only:
             raise SessionNotWritable(f"session status is {self.status}")
+
+    def retry_handoff_initialization(self) -> bool:
+        """Decide whether the session's handoff first turn must be re-enqueued.
+
+        Historical stage sessions stay read-only and sessions flagged read-only
+        cannot be retried. An active session has already finished initializing and
+        needs no retry; only the initializing states may enqueue another attempt.
+        """
+        if self.kind == "legacy_stage":
+            raise HistoricalSessionReadOnly()
+        if self.read_only:
+            raise SessionNotWritable(f"session status is {self.status}")
+        if self.status == "active":
+            return False
+        if self.status not in ("initializing", "initializing_failed"):
+            raise SessionNotWritable(f"session status is {self.status}")
+        return True
+
+    def accepts_initialization_failure(self, run_id: str | None) -> bool:
+        """Handoff first-turn failure must belong to the run that last owned the session.
+
+        The failure is emitted after its run ended, outside the run owner, so ownership
+        is proven by the last run id applied to the session. Redelivery of an older
+        attempt's failure after a retry cleared or replaced that owner is stale.
+        """
+        if not run_id or run_id != self.last_run_id:
+            return False
+        if self.status not in ("initializing", "initializing_failed", "active"):
+            return False
+        return self.run_state in ("idle", "cancelled", "archive_failed") and (
+            self.active_run_id is None
+        )
 
     @property
     def accepts_messages(self) -> bool:

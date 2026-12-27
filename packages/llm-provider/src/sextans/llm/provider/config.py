@@ -18,6 +18,7 @@ DEFAULT_ANTHROPIC_MODEL = "claude-sonnet-4-5"
 DEFAULT_TIMEOUT_SECONDS = 60.0
 DEFAULT_CONNECTIVITY_TIMEOUT_SECONDS = 5.0
 DEFAULT_SCRIPTED_DELAY_SECONDS = 0.02
+DEFAULT_MAX_OUTPUT_TOKENS = 8000
 
 
 class ProviderConfigError(RuntimeError):
@@ -67,6 +68,7 @@ class ModelEndpoint:
     timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS
     connectivity_timeout_seconds: float = DEFAULT_CONNECTIVITY_TIMEOUT_SECONDS
     provider: ProviderKind = ProviderKind.OPENAI_COMPATIBLE
+    max_output_tokens: int = DEFAULT_MAX_OUTPUT_TOKENS
 
     def url(self, path: str) -> str:
         base = self.base_url.rstrip("/")
@@ -83,6 +85,7 @@ class ProviderSettings:
     provider: ProviderKind
     endpoints: Mapping[ModelPurpose, ModelEndpoint]
     scripted_delay_seconds: float = DEFAULT_SCRIPTED_DELAY_SECONDS
+    max_output_tokens: int = DEFAULT_MAX_OUTPUT_TOKENS
 
     def endpoint(self, purpose: ModelPurpose) -> ModelEndpoint:
         try:
@@ -111,6 +114,11 @@ class ProviderSettings:
             DEFAULT_SCRIPTED_DELAY_SECONDS,
             cls._float_env(env, "FAKE_LLM_DELAY_SECONDS"),
             cls._file_float(file_config, "scripted_delay_seconds"),
+        )
+        max_output_tokens = cls._first_int(
+            DEFAULT_MAX_OUTPUT_TOKENS,
+            cls._int_env(env, "LLM_MAX_OUTPUT_TOKENS"),
+            cls._file_int(file_config, "max_output_tokens"),
         )
         endpoints: dict[ModelPurpose, ModelEndpoint] = {}
         for purpose in ModelPurpose:
@@ -146,11 +154,13 @@ class ProviderSettings:
                     cls._file_float(entry, "timeout_seconds"),
                 ),
                 connectivity_timeout_seconds=connectivity_timeout,
+                max_output_tokens=max_output_tokens,
             )
         return cls(
             provider=provider,
             endpoints=endpoints,
             scripted_delay_seconds=scripted_delay,
+            max_output_tokens=max_output_tokens,
         )
 
     @classmethod
@@ -317,3 +327,34 @@ class ProviderSettings:
             return float(raw)
         except ValueError as exc:
             raise ProviderConfigError(f"{key}={raw!r} must be a number") from exc
+
+    @staticmethod
+    def _first_int(default: int, *values: int | None) -> int:
+        for value in values:
+            if value is not None:
+                return value
+        return default
+
+    @staticmethod
+    def _int_env(env: Mapping[str, str], key: str) -> int | None:
+        raw = ProviderSettings._env(env, key)
+        if raw is None:
+            return None
+        try:
+            value = int(raw)
+        except ValueError as exc:
+            raise ProviderConfigError(f"{key}={raw!r} must be a positive integer") from exc
+        if value <= 0:
+            raise ProviderConfigError(f"{key}={raw!r} must be a positive integer")
+        return value
+
+    @staticmethod
+    def _file_int(config: Mapping[str, Any], key: str) -> int | None:
+        value = config.get(key)
+        if value is None:
+            return None
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise ProviderConfigError(f"config file field {key!r} must be an integer")
+        if value <= 0:
+            raise ProviderConfigError(f"config file field {key!r} must be a positive integer")
+        return value

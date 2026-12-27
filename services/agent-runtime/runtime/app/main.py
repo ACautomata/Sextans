@@ -39,7 +39,7 @@ from runtime.app.archive.storage import MinioArchiveObjectStore
 from runtime.app.authoritative_records import PostgresAuthoritativeRecordQuery
 from runtime.app.collaboration import ActorCheckpointGateway, TeammateRunCoordinator
 from runtime.app.config import Settings
-from runtime.app.context import ContextBudget
+from runtime.app.context import ContextBudget, ToolResultRetention
 from runtime.app.declaration_store import PostgresDeclarationReceiptStore
 from runtime.app.demo import DemoScript
 from runtime.app.events import RedisEventWriter
@@ -57,7 +57,7 @@ from runtime.app.handoff.draft import (
 )
 from runtime.app.interface_library import InterfaceLibrary
 from runtime.app.llm import LangChainChatModel, ScriptedToolModel
-from runtime.app.mcp import McpServerConfig, McpToolClient, McpToolRegistry
+from runtime.app.mcp import McpToolClient, McpToolRegistry
 from runtime.app.metrics import RuntimeMetrics
 from runtime.app.operation_events import (
     DeterministicOperation,
@@ -272,105 +272,11 @@ class RuntimeApplication:
         return llm, classifier
 
     def build_mcp_registry(self, catalog: ToolCatalog) -> McpToolRegistry:
-        clients: list[McpToolClient] = []
-        if self._settings.mcp_compound_url:
-            clients.append(
-                McpToolClient(
-                    McpServerConfig(
-                        name="compound",
-                        url=self._settings.mcp_compound_url,
-                        scope=self._settings.mcp_compound_scope,
-                        timeout_seconds=self._settings.mcp_timeout_seconds,
-                        max_retries=self._settings.mcp_max_retries,
-                        retry_backoff_seconds=self._settings.mcp_retry_backoff_seconds,
-                    ),
-                    self._settings.internal_jwt_secret,
-                )
-            )
-        if self._settings.mcp_properties_url:
-            clients.append(
-                McpToolClient(
-                    McpServerConfig(
-                        name="properties",
-                        url=self._settings.mcp_properties_url,
-                        scope=self._settings.mcp_properties_scope,
-                        timeout_seconds=self._settings.mcp_properties_timeout_seconds,
-                        max_retries=self._settings.mcp_max_retries,
-                        retry_backoff_seconds=self._settings.mcp_retry_backoff_seconds,
-                    ),
-                    self._settings.internal_jwt_secret,
-                )
-            )
-        if self._settings.mcp_knowledge_url:
-            clients.append(
-                McpToolClient(
-                    McpServerConfig(
-                        name="knowledge",
-                        url=self._settings.mcp_knowledge_url,
-                        scope=self._settings.mcp_knowledge_scope,
-                        timeout_seconds=self._settings.mcp_knowledge_timeout_seconds,
-                        max_retries=self._settings.mcp_max_retries,
-                        retry_backoff_seconds=self._settings.mcp_retry_backoff_seconds,
-                    ),
-                    self._settings.internal_jwt_secret,
-                )
-            )
-        if self._settings.mcp_formulation_url:
-            clients.append(
-                McpToolClient(
-                    McpServerConfig(
-                        name="formulation",
-                        url=self._settings.mcp_formulation_url,
-                        scope=self._settings.mcp_formulation_scope,
-                        timeout_seconds=self._settings.mcp_timeout_seconds,
-                        max_retries=self._settings.mcp_max_retries,
-                        retry_backoff_seconds=self._settings.mcp_retry_backoff_seconds,
-                    ),
-                    self._settings.internal_jwt_secret,
-                )
-            )
-        if self._settings.mcp_collaboration_url:
-            clients.append(
-                McpToolClient(
-                    McpServerConfig(
-                        url=self._settings.mcp_collaboration_url,
-                        name="collaboration",
-                        scope=self._settings.mcp_collaboration_scope,
-                        timeout_seconds=self._settings.mcp_timeout_seconds,
-                        max_retries=self._settings.mcp_max_retries,
-                        retry_backoff_seconds=self._settings.mcp_retry_backoff_seconds,
-                    ),
-                    self._settings.internal_jwt_secret,
-                )
-            )
-        if self._settings.mcp_templates_url:
-            clients.append(
-                McpToolClient(
-                    McpServerConfig(
-                        name="templates",
-                        url=self._settings.mcp_templates_url,
-                        scope=self._settings.mcp_templates_scope,
-                        timeout_seconds=self._settings.mcp_timeout_seconds,
-                        max_retries=self._settings.mcp_max_retries,
-                        retry_backoff_seconds=self._settings.mcp_retry_backoff_seconds,
-                    ),
-                    self._settings.internal_jwt_secret,
-                )
-            )
-        if self._settings.mcp_memory_url:
-            clients.append(
-                McpToolClient(
-                    McpServerConfig(
-                        name="memory",
-                        url=self._settings.mcp_memory_url,
-                        scope=self._settings.mcp_memory_scope,
-                        timeout_seconds=self._settings.mcp_timeout_seconds,
-                        max_retries=self._settings.mcp_max_retries,
-                        retry_backoff_seconds=self._settings.mcp_retry_backoff_seconds,
-                    ),
-                    self._settings.internal_jwt_secret,
-                )
-            )
+        clients = [
+            McpToolClient(server, self._settings.internal_jwt_secret)
+            for server in self._settings.mcp_server_configs()
+            if server.url
+        ]
         return McpToolRegistry(clients, catalog)
 
     def _ensure_llm_provider(self) -> LLMProvider:
@@ -575,6 +481,18 @@ class RuntimeApplication:
             context_budget = ContextBudget(
                 max_tokens=self._settings.context_max_tokens,
                 tool_output_max_chars=self._settings.tool_output_max_chars,
+                window_tokens=self._settings.context_window_tokens,
+                output_reserve_tokens=self._settings.llm.max_output_tokens,
+            )
+            tool_result_retention = ToolResultRetention(
+                max_result_chars=self._settings.tool_result_checkpoint_max_chars,
+                max_session_chars=self._settings.tool_result_session_max_chars,
+            )
+            handoff_draft_budget = ContextBudget(
+                max_tokens=self._settings.resolved_handoff_draft_max_tokens,
+                tool_output_max_chars=self._settings.tool_output_max_chars,
+                window_tokens=self._settings.context_window_tokens,
+                output_reserve_tokens=self._settings.llm.max_output_tokens,
             )
             interface_spec = InterfaceLibrary.default()
             gate_factory = PresentationGateFactory(interface_spec)
@@ -598,6 +516,7 @@ class RuntimeApplication:
                 context_budget=context_budget,
                 presentation=presentation,
                 interface_prompt=interface_spec.system_prompt,
+                tool_result_retention=tool_result_retention,
             )
             graph = ReActGraph(llm, checkpointer=checkpointer, execution=execution).compile()
         except Exception:
@@ -628,11 +547,12 @@ class RuntimeApplication:
             operations=operations,
             declarations=declarations,
             archive=archive,
+            tool_result_retention=tool_result_retention,
         )
         teammates = TeammateRunCoordinator(orchestrator)
         handoff_runner = HandoffDraftRunner(
             graph,
-            HandoffDraftGraph(llm, context_budget=context_budget).compile(),
+            HandoffDraftGraph(llm, context_budget=handoff_draft_budget).compile(),
             skills,
         )
         handoff_consumer = HandoffConsumer(

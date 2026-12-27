@@ -143,7 +143,8 @@ class ScriptedOpenAIHandler(BaseHTTPRequestHandler):
                     "function": {"arguments": piece},
                 }
                 if piece_index == 0:
-                    delta_call["id"] = call.get("id") or f"call-{index + 1}"
+                    if call.get("id"):
+                        delta_call["id"] = call["id"]
                     delta_call["function"]["name"] = function.get("name")
                 chunk = {
                     "id": "chatcmpl-1",

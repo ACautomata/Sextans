@@ -15,6 +15,8 @@ from sextans.llm.provider.messages import (
     ChatMessage,
     ChatResponse,
     ToolCall,
+    ToolCallId,
+    ToolChoice,
     ToolSpec,
 )
 from sextans.llm.provider.observed import ObservedCompletion, ObservedInteraction
@@ -144,7 +146,7 @@ class OpenAIResponsesChatProvider:
             return "", ()
         texts: list[str] = []
         calls: list[ToolCall] = []
-        for index, item in enumerate(output):
+        for item in output:
             if not isinstance(item, dict):
                 continue
             if item.get("type") == "message":
@@ -160,10 +162,10 @@ class OpenAIResponsesChatProvider:
                 name = item.get("name")
                 if not isinstance(name, str) or not name:
                     continue
-                call_id = item.get("call_id") or item.get("id") or f"call-{index + 1}"
+                call_id = item.get("call_id") or item.get("id")
                 calls.append(
                     ToolCall(
-                        id=str(call_id),
+                        id=ToolCallId.for_value(call_id).value,
                         name=name,
                         arguments=self._tool_arguments.text(item.get("arguments")) or "{}",
                     )
@@ -187,6 +189,12 @@ class OpenAIResponsesChatProvider:
             f"(model={endpoint.model}) reported a stream error: {detail or 'unknown error'}"
         )
 
+    @staticmethod
+    def _tool_choice_payload(choice: ToolChoice) -> str | dict[str, Any]:
+        if choice.mode == "named":
+            return {"type": "function", "name": choice.name}
+        return choice.mode
+
     def _payload(
         self,
         messages: Sequence[ChatMessage],
@@ -194,7 +202,9 @@ class OpenAIResponsesChatProvider:
         tools: Sequence[ToolSpec],
         *,
         stream: bool,
+        tool_choice: ToolChoice | None = None,
     ) -> dict[str, Any]:
+        choice = tool_choice.validate_for(tools) if tool_choice is not None else None
         items, instructions = self._input_and_instructions(messages)
         payload: dict[str, Any] = {
             "model": endpoint.model,
@@ -205,6 +215,8 @@ class OpenAIResponsesChatProvider:
             payload["instructions"] = instructions
         if tools:
             payload["tools"] = self._tools_payload(tools)
+        if choice is not None:
+            payload["tool_choice"] = self._tool_choice_payload(choice)
         return payload
 
     async def observed_stream(
@@ -212,9 +224,12 @@ class OpenAIResponsesChatProvider:
         messages: Sequence[ChatMessage],
         endpoint: ModelEndpoint,
         tools: Sequence[ToolSpec] = (),
+        tool_choice: ToolChoice | None = None,
     ) -> AsyncIterator[ObservedInteraction | ChatChunk]:
         url = endpoint.url("/responses")
-        payload = self._payload(messages, endpoint, tools, stream=True)
+        payload = self._payload(
+            messages, endpoint, tools, stream=True, tool_choice=tool_choice
+        )
         yield ObservedInteraction.create("request", payload, model=endpoint.model)
         pending: dict[str, ToolCallAccumulator] = {}
         decoder = JsonEventDecoder(endpoint, "stream event")
@@ -283,8 +298,11 @@ class OpenAIResponsesChatProvider:
         messages: Sequence[ChatMessage],
         endpoint: ModelEndpoint,
         tools: Sequence[ToolSpec] = (),
+        tool_choice: ToolChoice | None = None,
     ) -> AsyncIterator[ChatChunk]:
-        return self._completion.chunks(self.observed_stream(messages, endpoint, tools))
+        return self._completion.chunks(
+            self.observed_stream(messages, endpoint, tools, tool_choice=tool_choice)
+        )
 
     def _parse_completion(
         self, data: dict[str, Any], *, endpoint: ModelEndpoint, url: str
@@ -308,9 +326,12 @@ class OpenAIResponsesChatProvider:
         messages: Sequence[ChatMessage],
         endpoint: ModelEndpoint,
         tools: Sequence[ToolSpec] = (),
+        tool_choice: ToolChoice | None = None,
     ) -> ObservedCompletion:
         url = endpoint.url("/responses")
-        payload = self._payload(messages, endpoint, tools, stream=False)
+        payload = self._payload(
+            messages, endpoint, tools, stream=False, tool_choice=tool_choice
+        )
         return await self._completion.observed(
             endpoint,
             url,
@@ -324,9 +345,12 @@ class OpenAIResponsesChatProvider:
         messages: Sequence[ChatMessage],
         endpoint: ModelEndpoint,
         tools: Sequence[ToolSpec] = (),
+        tool_choice: ToolChoice | None = None,
     ) -> ChatResponse:
         url = endpoint.url("/responses")
-        payload = self._payload(messages, endpoint, tools, stream=False)
+        payload = self._payload(
+            messages, endpoint, tools, stream=False, tool_choice=tool_choice
+        )
         return await self._completion.complete(
             endpoint,
             url,

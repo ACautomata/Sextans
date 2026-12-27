@@ -231,6 +231,7 @@ export interface components {
     };
     "ErrorResponse": {
       code: components["schemas"]["CodeEnum"];
+      details?: Record<string, unknown> | null;
       message: string;
       request_id?: string | null;
     };
@@ -238,6 +239,7 @@ export interface components {
     "Handoff": {
       artifact_refs: string[];
       confirmed_at: string | null;
+      context_report: Record<string, unknown>;
       created_at: string;
       created_by: string | null;
       from_session_id: string;

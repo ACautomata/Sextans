@@ -129,7 +129,9 @@ class TestRawArchive:
             active_skills=["molecule_screening"],
         )
 
-    async def test_tool_result_is_archived_before_the_prompt_preview_truncates_it(self) -> None:
+    async def test_tool_result_is_archived_and_retained_before_prompt_preview_truncation(
+        self,
+    ) -> None:
 
         raw_payload = {"ok": True, "report": "原始结果-" + ("完整数据" * 4000)}
         model = ScriptedToolModel(
@@ -172,10 +174,11 @@ class TestRawArchive:
         assert result.integrity == "complete"
 
         snapshot = await graph.aget_state({"configurable": {"thread_id": str(request.session_id)}})
-        prompt_result = next(
+        stored_result = next(
             message for message in snapshot.values["messages"] if isinstance(message, ToolMessage)
         )
-        assert len(prompt_result.content) <= 12000
+        assert json.loads(stored_result.content) == raw_payload
+        assert len(stored_result.content) > 12000
         assert len(result.payload_text) > 12000
 
     async def test_conformer_payload_is_archived_in_full_before_prompt_truncation(self) -> None:
@@ -264,15 +267,12 @@ class TestRawArchive:
         snapshot = await graph.aget_state(
             {"configurable": {"thread_id": str(request.session_id)}}
         )
-        prompt_result = next(
+        stored_result = next(
             message for message in snapshot.values["messages"] if isinstance(message, ToolMessage)
         )
-        assert len(prompt_result.content) <= 12000
-        preview = json.loads(prompt_result.content)
-        assert preview["truncated"] is True
-        assert preview["tool"] == "compute_properties"
-        assert preview["original_chars"] > 12000
-        assert preview["preview"].endswith("…（已截断）")
+        stored_output = json.loads(stored_result.content)
+        assert stored_output["results"][0]["conformer"]["atoms"] == atoms
+        assert len(stored_result.content) > 12000
 
         other_tenant = await asyncio.to_thread(
             repository.list_for_session, uuid4(), request.session_id

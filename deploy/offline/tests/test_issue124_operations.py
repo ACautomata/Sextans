@@ -138,7 +138,9 @@ class TestIssue124Operations:
         assert compose["services"]["postgres"]["networks"] == ["edge", "internal"]
         assert compose["services"]["redis"]["networks"] == ["edge", "internal"]
         assert compose["services"]["minio"]["networks"] == ["edge", "internal"]
-        assert compose["services"]["web"]["networks"] == ["edge"]
+        web_networks = compose["services"]["web"]["networks"]
+        assert list(web_networks) == ["edge"]
+        assert web_networks["edge"]["ipv4_address"] == "${WEB_EDGE_IP:-172.28.0.2}"
 
     def test_upgrade_and_offline_delivery_include_preflight_and_operations_image(self) -> None:
         upgrade = (ROOT / "deploy/upgrade/upgrade.sh").read_text()
@@ -163,6 +165,32 @@ class TestIssue124Operations:
         assert "GRANT SELECT ON identity.user, session.session TO mcp_memory" in sql
         assert "GRANT SELECT ON mcp_memory.hot_note_current TO control_plane" in sql
         assert "GRANT SELECT ON mcp_memory.hot_note_revision TO control_plane" in sql
+
+    def test_domain_migrations_grant_cross_schema_privileges_without_install_scripts(self) -> None:
+        control_plane_grants = (
+            ROOT
+            / "services/control-plane/adapter/db/session/migrations"
+            / "0029_runtime_least_privilege_grants.py"
+        ).read_text()
+        assert "EXECUTE 'GRANT SELECT ON identity.user TO mcp_memory'" in control_plane_grants
+        assert "EXECUTE 'GRANT SELECT ON session.session TO mcp_memory'" in control_plane_grants
+        assert (
+            "GRANT SELECT, INSERT ON session.raw_archive_record TO agent_runtime"
+            in control_plane_grants
+        )
+        assert (
+            "GRANT UPDATE ON session.raw_archive_record TO control_plane"
+            in control_plane_grants
+        )
+        assert (
+            "REVOKE ALL ON session.raw_archive_record FROM mcp_memory_read"
+            in control_plane_grants
+        )
+        memory_grants = (
+            ROOT / "services/mcp/memory/migrations/versions/0002_memory_index.py"
+        ).read_text()
+        assert "GRANT SELECT ON mcp_memory.hot_note_current TO control_plane" in memory_grants
+        assert "GRANT SELECT ON mcp_memory.hot_note_revision TO control_plane" in memory_grants
 
     def test_operational_compose_commands_explicitly_bind_the_isolated_project(self) -> None:
         for relative in (

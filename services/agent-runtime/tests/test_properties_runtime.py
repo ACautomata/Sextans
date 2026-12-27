@@ -223,6 +223,8 @@ class TestPropertiesRuntime:
         registry = application.build_mcp_registry(ToolCatalog.default())
         knowledge = registry._clients["knowledge"]  # noqa: SLF001
         assert knowledge.config.timeout_seconds == 35.0
+        assert knowledge.config.call_budget_seconds == 40.0
+        assert knowledge.call_budget_seconds == 41.0
         assert knowledge.call_budget_seconds > knowledge.config.timeout_seconds
 
         settings = Settings.from_env(

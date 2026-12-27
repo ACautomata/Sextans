@@ -3,6 +3,7 @@ import { ApiError, type Message, type Session } from "@sextans/api-client";
 import {
   actorLabel,
   apiErrorMessage,
+  artifactFieldMessage,
   artifactKindLabel,
   fallbackErrorMessage,
   artifactStatusLabel,
@@ -127,6 +128,20 @@ describe("domain labels", () => {
     expect(reviewDecisionLabel("allow")).toBe("放行");
     expect(reviewDecisionLabel("escalate")).toBe("需您确认");
     expect(reviewDecisionLabel("deny")).toBe("拒绝");
+  });
+
+  it("extracts field violations from artifact API errors for actionable messages", () => {
+    const failure = new ApiError(400, "INVALID_INPUT", "ratio must be <= 1", null, {
+      artifact_type: "experiment_plan",
+      violations: [
+        { path: "bill_of_materials[0].ratio", rule: "maximum", message: "ratio must be <= 1" },
+      ],
+    });
+    expect(artifactFieldMessage(failure)).toBe(
+      "bill_of_materials[0].ratio：ratio must be <= 1",
+    );
+    expect(artifactFieldMessage(new ApiError(400, "INVALID_INPUT", "ratio must be <= 1"))).toBeNull();
+    expect(artifactFieldMessage(new Error("boom"))).toBeNull();
   });
 
   it("localizes rate limit errors to Chinese with an optional retry hint", () => {
