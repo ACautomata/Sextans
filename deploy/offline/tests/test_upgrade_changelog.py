@@ -68,6 +68,7 @@ class TestUpgradeChangelog:
             "upgrade.sh",
             "rollback.sh",
             "deployment_sync.py",
+            "network_topology.py",
             ".sextans-previous-deploy/",
             "manifest.json",
             "TRUSTED_PROXY_CIDRS",
@@ -79,6 +80,23 @@ class TestUpgradeChangelog:
             "Unreleased must document the one-time script update for old installations"
         )
         assert "Unreleased" not in self.section("0.3.1").replace("`Unreleased`", "")
+
+    def test_unreleased_section_documents_network_topology_rebuild(self) -> None:
+        section = self.section("Unreleased")
+        for token in (
+            "network_topology.py",
+            "WEB_EDGE_IP",
+            "COMPOSE_SUBNET",
+            "--remove-orphans",
+            "subnet_preflight.py",
+            "数据卷",
+            "edge",
+            "default",
+        ):
+            assert token in section, f"Unreleased CHANGELOG must document {token}"
+        assert "deploy/upgrade/network_topology.py" in section, (
+            "Unreleased must list network_topology.py in the one-time script update"
+        )
 
     def test_unreleased_section_documents_backup_restore_retention(self) -> None:
         section = self.section("Unreleased")
@@ -152,3 +170,17 @@ class TestUpgradeChangelog:
         assert "backup/restore-drill.md" in text
         assert "升级注意事项" in text
         assert "deploy/upgrade/upgrade.sh" in text or "./deploy/upgrade/upgrade.sh" in text
+
+    def test_deploy_readme_documents_network_topology_rebuild(self) -> None:
+        text = DEPLOY_README.read_text(encoding="utf-8")
+        for token in (
+            "network_topology.py",
+            "network_topology.py compare",
+            "--remove-orphans",
+            "--ignore-project-networks",
+            "WEB_EDGE_IP",
+            "down --remove-orphans",
+            "数据卷",
+        ):
+            assert token in text, f"deploy/README.md must document {token}"
+        assert "install -m 644 \"${PKG_DIR}/deploy/upgrade/network_topology.py\"" in text

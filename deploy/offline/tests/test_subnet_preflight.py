@@ -15,6 +15,7 @@ from offline.subnet_preflight import (
     DockerProbeOutcome,
     HostRouteOutcome,
     HostRouteTable,
+    PreflightCommand,
     SubnetPreflight,
 )
 
@@ -77,11 +78,19 @@ class TestSubnetPreflight:
         dotenv: str,
         inspector: StubDockerInspector,
         routes: StubRouteReader,
+        ignore_project_networks: bool = False,
     ) -> SubnetPreflight:
         env_file = tmp_path / ".env"
         env_file.write_text(dotenv, encoding="utf-8")
         environment = DeployEnvironment.resolve([env_file], {})
-        return SubnetPreflight(environment, inspector, routes, "sextans", env_file)
+        return SubnetPreflight(
+            environment,
+            inspector,
+            routes,
+            "sextans",
+            env_file,
+            ignore_project_networks=ignore_project_networks,
+        )
 
     def test_valid_free_subnet_passes(self, tmp_path: Path) -> None:
         preflight = self.build_preflight(
@@ -311,6 +320,169 @@ class TestSubnetPreflight:
         assert report.failures == ()
         assert any("docker daemon" in notice for notice in report.notices)
         assert any("host routing table" in notice for notice in report.notices)
+
+
+    def test_project_networks_conflict_without_ignore_flag(self, tmp_path: Path) -> None:
+        preflight = self.build_preflight(
+            tmp_path,
+            "COMPOSE_SUBNET=172.28.0.0/24\nWEB_EDGE_IP=172.28.0.2\n",
+            StubDockerInspector(
+                DockerProbeOutcome(
+                    networks=(
+                        DockerNetworkRecord(
+                            "sextans_default",
+                            (ipaddress.ip_network("172.28.0.0/24"),),
+                            None,
+                            None,
+                        ),
+                    ),
+                    address_pools=(),
+                    notices=(),
+                )
+            ),
+            StubRouteReader(HostRouteOutcome((), ())),
+        )
+        report = preflight.evaluate()
+        assert report.passed is False
+        assert "sextans_default" in "\n".join(report.failures)
+
+    def test_ignore_project_networks_skips_project_default_and_edge_networks(
+        self, tmp_path: Path
+    ) -> None:
+        preflight = self.build_preflight(
+            tmp_path,
+            "COMPOSE_SUBNET=172.28.0.0/24\nWEB_EDGE_IP=172.28.0.2\n",
+            StubDockerInspector(
+                DockerProbeOutcome(
+                    networks=(
+                        DockerNetworkRecord(
+                            "sextans_default",
+                            (ipaddress.ip_network("172.28.0.0/24"),),
+                            None,
+                            None,
+                        ),
+                        DockerNetworkRecord(
+                            "sextans_edge",
+                            (ipaddress.ip_network("172.28.0.0/24"),),
+                            "sextans",
+                            "edge",
+                        ),
+                    ),
+                    address_pools=(),
+                    notices=(),
+                )
+            ),
+            StubRouteReader(HostRouteOutcome((ipaddress.ip_network("172.28.0.0/24"),), ())),
+            ignore_project_networks=True,
+        )
+        report = preflight.evaluate()
+        assert report.passed is True, report.failures
+        assert report.failures == ()
+
+    def test_ignore_project_networks_still_reports_other_docker_networks(
+        self, tmp_path: Path
+    ) -> None:
+        preflight = self.build_preflight(
+            tmp_path,
+            "COMPOSE_SUBNET=172.28.0.0/24\nWEB_EDGE_IP=172.28.0.2\n",
+            StubDockerInspector(
+                DockerProbeOutcome(
+                    networks=(
+                        DockerNetworkRecord(
+                            "sextans_default",
+                            (ipaddress.ip_network("172.28.0.0/24"),),
+                            "sextans",
+                            "default",
+                        ),
+                        DockerNetworkRecord(
+                            "other_edge",
+                            (ipaddress.ip_network("172.28.0.0/16"),),
+                            "other",
+                            "edge",
+                        ),
+                    ),
+                    address_pools=(),
+                    notices=(),
+                )
+            ),
+            StubRouteReader(HostRouteOutcome((), ())),
+            ignore_project_networks=True,
+        )
+        report = preflight.evaluate()
+        assert report.passed is False
+        joined = "\n".join(report.failures)
+        assert "other_edge" in joined
+        assert "sextans_default" not in joined
+
+    def test_ignore_project_networks_keeps_address_pool_and_host_route_checks(
+        self, tmp_path: Path
+    ) -> None:
+        preflight = self.build_preflight(
+            tmp_path,
+            "COMPOSE_SUBNET=172.28.0.0/24\nWEB_EDGE_IP=172.28.0.2\n",
+            StubDockerInspector(
+                DockerProbeOutcome(
+                    networks=(),
+                    address_pools=(ipaddress.ip_network("172.16.0.0/12"),),
+                    notices=(),
+                )
+            ),
+            StubRouteReader(
+                HostRouteOutcome((ipaddress.ip_network("172.28.0.0/24"),), ())
+            ),
+            ignore_project_networks=True,
+        )
+        report = preflight.evaluate()
+        assert report.passed is False
+        joined = "\n".join(report.failures)
+        assert "address pool" in joined
+        assert "host route" in joined
+
+
+class TestPreflightCommandIgnoreProjectNetworks:
+    def test_cli_flag_ignores_only_project_networks(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        env_file = tmp_path / ".env"
+        env_file.write_text(
+            "COMPOSE_SUBNET=172.28.0.0/24\nWEB_EDGE_IP=172.28.0.2\n", encoding="utf-8"
+        )
+        outcome = DockerProbeOutcome(
+            networks=(
+                DockerNetworkRecord(
+                    "sextans_default",
+                    (ipaddress.ip_network("172.28.0.0/24"),),
+                    "sextans",
+                    "default",
+                ),
+            ),
+            address_pools=(),
+            notices=(),
+        )
+        monkeypatch.setattr(
+            "offline.subnet_preflight.DefaultNetworkInspector",
+            lambda: StubDockerInspector(outcome),
+        )
+        monkeypatch.setattr(
+            "offline.subnet_preflight.DefaultRouteReader",
+            lambda: StubRouteReader(HostRouteOutcome((), ())),
+        )
+        monkeypatch.setenv("COMPOSE_PROJECT_NAME", "sextans")
+        monkeypatch.delenv("COMPOSE_SUBNET", raising=False)
+        monkeypatch.delenv("WEB_EDGE_IP", raising=False)
+
+        refused = PreflightCommand(["--install-dir", str(tmp_path)])
+        assert refused.run() == 1
+        assert "sextans_default" in capsys.readouterr().err
+
+        allowed = PreflightCommand(
+            ["--install-dir", str(tmp_path), "--ignore-project-networks"]
+        )
+        assert allowed.run() == 0
+        assert "is available" in capsys.readouterr().out
 
 
 class TestDeployEnvironmentProbeImplementations:

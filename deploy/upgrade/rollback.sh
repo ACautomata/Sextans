@@ -15,6 +15,13 @@ PACKAGE=""
 DRY_RUN=0
 HEALTH_TIMEOUT="${HEALTH_TIMEOUT:-300}"
 ROLLBACK_SYNCED=0
+NETWORK_TOPOLOGY_REBUILT=0
+TOPOLOGY_CHANGED=0
+TOPOLOGY_REASON=""
+EDGE_NETWORK=""
+EDGE_SUBNET=""
+EDGE_IP_RANGE=""
+EDGE_ADDRESS=""
 PREVIOUS_DEPLOY_DIR="${ROOT_DIR}/.sextans-previous-deploy"
 
 ROLLBACK_ORDER=(
@@ -109,7 +116,71 @@ Recovery:
   2. re-apply ${CURRENT_VERSION}: ${ROOT_DIR}/deploy/upgrade/upgrade.sh --package <sextans-offline-${CURRENT_VERSION}.tar.gz>
   3. restore data if needed: ${ROOT_DIR}/deploy/backup/restore.sh --target-time <ISO8601>
 EOF
+    if [ "${NETWORK_TOPOLOGY_REBUILT}" -eq 1 ]; then
+      cat >&2 <<EOF
+The compose network topology changed: existing containers were stopped and removed with 'down --remove-orphans' using the previous deployment definitions before the target stack was started.
+Named data volumes were preserved (no -v / --volumes). Services may be stopped or partially started until the rollback is re-run or ${CURRENT_VERSION} is re-applied; existing data stays in the named volumes.
+EOF
+    fi
   fi
+}
+
+compare_network_topology() {
+  local module_deploy="${PKG}/deploy"
+  if [ ! -f "${module_deploy}/upgrade/network_topology.py" ]; then
+    module_deploy="${ROOT_DIR}/deploy"
+  fi
+  if [ ! -f "${module_deploy}/upgrade/network_topology.py" ]; then
+    return 3
+  fi
+  PYTHONPATH="${module_deploy}${PYTHONPATH:+:${PYTHONPATH}}" \
+    python3 -m upgrade.network_topology compare \
+      --installed "${ROOT_DIR}/docker-compose.yml" \
+      --target "${PKG}/docker-compose.yml" \
+      --env-file "${ROOT_DIR}/.env"
+}
+
+resolve_edge_reservation() {
+  local status=0 reservation="" network="" subnet="" ip_range="" address=""
+  local module_deploy="${PKG}/deploy"
+  if [ ! -f "${module_deploy}/upgrade/network_topology.py" ]; then
+    module_deploy="${ROOT_DIR}/deploy"
+  fi
+  if [ ! -f "${module_deploy}/upgrade/network_topology.py" ]; then
+    echo "refused: network_topology.py is unavailable in package and install; nothing was changed" >&2
+    exit 1
+  fi
+  reservation="$(PYTHONPATH="${module_deploy}${PYTHONPATH:+:${PYTHONPATH}}" \
+    python3 -m upgrade.network_topology web-address \
+      --compose "${PKG}/docker-compose.yml" \
+      --env-file "${ROOT_DIR}/.env")" || status=$?
+  case "${status}" in
+    0) ;;
+    4) return 0 ;;
+    *)
+      echo "refused: cannot resolve the static web address reservation; nothing was changed" >&2
+      exit 1
+      ;;
+  esac
+  read -r network subnet ip_range address <<< "${reservation}"
+  if [ -z "${network}" ] || [ -z "${subnet}" ] || [ -z "${ip_range}" ] || [ -z "${address}" ]; then
+    echo "refused: malformed web address reservation: ${reservation}; nothing was changed" >&2
+    exit 1
+  fi
+  EDGE_NETWORK="${network}"
+  EDGE_SUBNET="${subnet}"
+  EDGE_IP_RANGE="${ip_range}"
+  EDGE_ADDRESS="${address}"
+}
+create_edge_network() {
+  if [ -z "${EDGE_NETWORK}" ]; then
+    return 0
+  fi
+  local network_name="${COMPOSE_PROJECT_NAME}_${EDGE_NETWORK}"
+  run docker network create --driver bridge --subnet "${EDGE_SUBNET}" --ip-range "${EDGE_IP_RANGE}" \
+    --label "com.docker.compose.project=${COMPOSE_PROJECT_NAME}" \
+    --label "com.docker.compose.network=${EDGE_NETWORK}" \
+    "${network_name}"
 }
 trap finish EXIT
 
@@ -117,6 +188,51 @@ if ! run python3 "${PKG}/deploy/offline/manifest.py" verify --directory "${PKG}"
   echo "package verification failed: ${PACKAGE}; installed deployment definitions, .env and services were not changed" >&2
   exit 1
 fi
+
+# Compose cannot rewire changed network topology (IPAM subnet, network membership,
+# static addresses) while containers are attached. Detect it before image load,
+# then recreate the stack from the previous definitions after sync.
+if [ -f "${ROOT_DIR}/.env" ] && [ -f "${PKG}/docker-compose.yml" ]; then
+  topology_status=0
+  topology_output="$(compare_network_topology 2>&1)" || topology_status=$?
+  case "${topology_status}" in
+    0) ;;
+    10)
+      TOPOLOGY_CHANGED=1
+      TOPOLOGY_REASON="${topology_output}"
+      echo "compose network topology changed: ${TOPOLOGY_REASON#network topology changed: }"
+      ;;
+    3)
+      echo "rollback refused: network_topology.py is unavailable in package and install; nothing was changed" >&2
+      exit 1
+      ;;
+    *)
+      echo "rollback refused: cannot compare compose network topology; nothing was changed: ${topology_output}" >&2
+      exit 1
+      ;;
+  esac
+fi
+
+if [ "${TOPOLOGY_CHANGED}" -eq 1 ]; then
+  PREFLIGHT_SCRIPT=""
+  if [ -f "${PKG}/deploy/offline/subnet_preflight.py" ]; then
+    PREFLIGHT_SCRIPT="${PKG}/deploy/offline/subnet_preflight.py"
+  elif [ -f "${ROOT_DIR}/deploy/offline/subnet_preflight.py" ]; then
+    PREFLIGHT_SCRIPT="${ROOT_DIR}/deploy/offline/subnet_preflight.py"
+  fi
+  if [ -z "${PREFLIGHT_SCRIPT}" ]; then
+    echo "rollback refused: subnet_preflight.py is unavailable in package and install; nothing was changed" >&2
+    exit 1
+  fi
+  # Read-only check of the target COMPOSE_SUBNET/WEB_EDGE_IP; networks owned by
+  # this COMPOSE_PROJECT_NAME will be recreated, so they are ignored here.
+  if ! run python3 "${PREFLIGHT_SCRIPT}" --install-dir "${ROOT_DIR}" --ignore-project-networks; then
+    echo "rollback refused: COMPOSE_SUBNET/WEB_EDGE_IP preflight failed before changing any service; installed deployment definitions, .env and services were not changed" >&2
+    exit 1
+  fi
+  resolve_edge_reservation
+fi
+
 run docker load -i "${PKG}/images.tar"
 
 if [ "$DRY_RUN" -eq 1 ]; then
@@ -136,9 +252,36 @@ fi
 
 export SEXTANS_VERSION="${TARGET_VERSION}"
 
+if [ "${TOPOLOGY_CHANGED}" -eq 1 ]; then
+  if [ "$DRY_RUN" -eq 0 ]; then
+    NETWORK_TOPOLOGY_REBUILT=1
+  fi
+  echo "recreating compose networks for the changed topology: stopping existing containers with 'down --remove-orphans' (previous deployment definitions); named volumes are preserved"
+  run docker compose -p "${COMPOSE_PROJECT_NAME}" -f "${PREVIOUS_DEPLOY_DIR}/docker-compose.yml" down --remove-orphans
+  # Docker assigns dynamic container addresses from the lowest free address in
+  # the edge subnet. Pre-create the Compose-owned edge network with an ip-range
+  # that excludes the static WEB_EDGE_IP so every dynamically addressed
+  # container starts outside it and web keeps its static address. minio-init
+  # needs a healthy minio, so it starts after the infrastructure health check.
+  create_edge_network
+  run docker compose -p "${COMPOSE_PROJECT_NAME}" -f "${COMPOSE_FILE}" up -d --no-build --pull never --no-deps postgres redis minio-permissions minio
+  run python3 "${ROOT_DIR}/deploy/offline/healthcheck.py" --timeout "${HEALTH_TIMEOUT}" --services postgres,redis,minio
+  run docker compose -p "${COMPOSE_PROJECT_NAME}" -f "${COMPOSE_FILE}" up -d --no-build --pull never --no-deps minio-init
+fi
+
+
+# After a topology rebuild, web starts only after control-plane is recreated
+# below so nginx resolves the current control-plane container at startup.
 for service in "${ROLLBACK_ORDER[@]}"; do
+  if [ "${TOPOLOGY_CHANGED}" -eq 1 ] && [ "${service}" = "web" ]; then
+    continue
+  fi
   run docker compose -p "${COMPOSE_PROJECT_NAME}" -f "${COMPOSE_FILE}" up -d --no-build --pull never --no-deps "${service}"
 done
+
+if [ "${TOPOLOGY_CHANGED}" -eq 1 ]; then
+  run docker compose -p "${COMPOSE_PROJECT_NAME}" -f "${COMPOSE_FILE}" up -d --no-build --pull never --no-deps --force-recreate web
+fi
 
 run python3 "${ROOT_DIR}/deploy/offline/healthcheck.py" --timeout "${HEALTH_TIMEOUT}"
 run "${ROOT_DIR}/deploy/upgrade/smoke.sh"

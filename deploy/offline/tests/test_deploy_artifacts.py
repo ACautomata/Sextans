@@ -74,7 +74,8 @@ class TestDeployArtifacts:
         log = bin_dir / "docker.log"
         docker = bin_dir / "docker"
         docker.write_text(
-            f"#!/usr/bin/env bash\nprintf '%s|%s\\n' \"$PWD\" \"$*\" >> '{log}'\nexit 0\n",
+            f"#!/usr/bin/env bash\nprintf '%s|%s\\n' \"$PWD\" \"$*\" >> '{log}'\n"
+            'if [ "$1" = "network" ] && [ "$2" = "inspect" ]; then exit 1; fi\nexit 0\n',
             encoding="utf-8",
         )
         docker.chmod(0o755)
@@ -341,6 +342,61 @@ class TestDeployArtifacts:
         assert output.index("stanza-create") < output.index("manage.py migrate")
         assert output.index("healthcheck.py") < output.index("--profile operations")
 
+    def test_install_dry_run_reserves_web_address_and_recreates_web(self, tmp_path) -> None:
+        package = tmp_path / "sextans-offline-0.1.0"
+        package.mkdir()
+        result = self.run_script(
+            ROOT / "deploy/offline/install.sh", "--dry-run", "--package", str(package)
+        )
+        assert result.returncode == 0, result.stderr
+        output = result.stdout
+        load_index = output.index("docker load -i")
+        network_create_index = output.index(
+            "docker network create --driver bridge --subnet 172.28.0.0/24 "
+            "--ip-range 172.28.0.128/25 "
+            "--label com.docker.compose.project=sextans "
+            "--label com.docker.compose.network=edge "
+            "sextans_edge"
+        )
+        infra_up_index = output.index(
+            "up -d --no-build --pull never --no-deps "
+            "postgres redis minio-permissions minio"
+        )
+        infra_up_line = next(
+            line
+            for line in output.splitlines()
+            if (
+                "up -d --no-build --pull never --no-deps "
+                "postgres redis minio-permissions minio"
+            )
+            in line
+        )
+        assert "minio-init" not in infra_up_line
+        assert " web" not in infra_up_line
+        infra_health_index = output.index("--services postgres,redis,minio")
+        minio_init_index = output.index(
+            "up -d --no-build --pull never --no-deps minio-init"
+        )
+        provision_index = output.index("03-existing-database-provisioning.sql")
+        migrate_index = output.index("manage.py migrate")
+        start_all_index = output.index("up -d --no-build --pull never\n")
+        web_recreate_index = output.index("--no-deps --force-recreate web")
+        final_health_index = output.rindex("healthcheck.py --timeout")
+        operations_index = output.index("--profile operations")
+        assert (
+            load_index
+            < network_create_index
+            < infra_up_index
+            < infra_health_index
+            < minio_init_index
+            < provision_index
+            < migrate_index
+            < start_all_index
+            < web_recreate_index
+            < final_health_index
+            < operations_index
+        )
+
     def test_install_dry_run_targets_persistent_install_dir(self, tmp_path) -> None:
         package = tmp_path / "sextans-offline-0.1.0"
         package.mkdir()
@@ -403,6 +459,31 @@ class TestDeployArtifacts:
         assert "DJANGO_SECRET_KEY=change-me" in env_text
         docker_calls = docker_log.read_text(encoding="utf-8")
         assert f"{install_dir}|compose -p sextans up -d --no-build" in docker_calls
+        network_create = (
+            "network create --driver bridge --subnet 172.28.0.0/24 "
+            "--ip-range 172.28.0.128/25 "
+            "--label com.docker.compose.project=sextans "
+            "--label com.docker.compose.network=edge "
+            "sextans_edge"
+        )
+        assert network_create in docker_calls
+        assert docker_calls.index("load -i") < docker_calls.index(network_create)
+        assert docker_calls.index(network_create) < docker_calls.index(
+            "up -d --no-build --pull never --no-deps postgres redis minio-permissions minio"
+        )
+        assert "postgres redis minio-permissions minio web" not in docker_calls
+        assert docker_calls.index(
+            "up -d --no-build --pull never --no-deps postgres redis minio-permissions minio"
+        ) < docker_calls.index("--no-deps minio-init")
+        assert docker_calls.index("--no-deps minio-init") < docker_calls.index(
+            "/docker-entrypoint-initdb.d/01-schemas.sql"
+        )
+        assert docker_calls.index("up -d --no-build --pull never\n") < docker_calls.index(
+            "--no-deps --force-recreate web"
+        )
+        assert docker_calls.index("--no-deps --force-recreate web") < docker_calls.index(
+            "--profile operations"
+        )
         for mount in (
             "/docker-entrypoint-initdb.d/01-schemas.sql",
             "/etc/pgbackrest/pgbackrest.conf",
