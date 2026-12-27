@@ -128,6 +128,10 @@ export interface QueryRecordProps {
   evidence?: EvidenceItem[];
   table?: ResultTable;
   defaultOpen?: boolean;
+  /** Validated generated interface replacing the heuristic evidence/table body. */
+  generated?: ReactNode;
+  /** Tool call id used to associate the record with its generated interface. */
+  recordId?: string;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -145,15 +149,23 @@ export function QueryRecord({
   evidence,
   table,
   defaultOpen = false,
+  generated,
+  recordId,
 }: QueryRecordProps) {
   const [open, setOpen] = useState(defaultOpen);
-  const hasBody = params !== undefined || output !== undefined || (evidence && evidence.length > 0) || table;
+  const hasBody =
+    !generated &&
+    (params !== undefined || output !== undefined || (evidence && evidence.length > 0) || table);
   const validation = isRecord(output) ? output.validation : undefined;
   const outcome = queryOutcomeLabel(output);
   const validationDetails = validationView(validation);
   const scopeText = validationScopeText(validation);
   return (
-    <article className="msg msg-query">
+    <article
+      className="msg msg-query"
+      data-query-record={recordId}
+      data-query-record-display={generated ? "generated" : "heuristic"}
+    >
       <div className="query-card">
         <button
           type="button"
@@ -203,6 +215,7 @@ export function QueryRecord({
           </details>
         )}
         {summary && <p className="query-summary">{summary}</p>}
+        {generated && <div className="query-generated">{generated}</div>}
         {open && hasBody && (
           <div className="query-body">
             {params !== undefined && (

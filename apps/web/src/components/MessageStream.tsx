@@ -1,4 +1,4 @@
-import { Fragment } from "react";
+import { Fragment, useMemo } from "react";
 import type {
   Artifact,
   ExportFormat,
@@ -29,8 +29,10 @@ import { ExperimentPlanCard } from "./ExperimentPlanCard";
 import { FormulationCandidatesCard } from "./FormulationCandidatesCard";
 import { MoleculeCandidatesCard } from "./MoleculeCandidatesCard";
 import { hasQueryRecord, QueryRecordCard } from "./QueryRecordCard";
+import { GeneratedQueryRecord } from "./GeneratedQueryRecord";
 import { ReviewBar } from "./ReviewBar";
 import { GeneratedInterface } from "../generative-ui/GeneratedInterface";
+import { bindQueryRecordInterfaces } from "../generative-ui/query-record";
 import type { GeneratedInterfaceRecord } from "../generative-ui/types";
 import type { FreeViewDataResolver } from "../generative-ui/free-view/data";
 import type { ArtifactDecisionHandler } from "./useArtifactEdit";
@@ -85,6 +87,15 @@ export function MessageStream({
   /** Authoritative record resolver for free views (issue #153 wires it from task state). */
   resolveFreeViewData?: FreeViewDataResolver;
 }) {
+  const bindings = useMemo(() => bindQueryRecordInterfaces(interfaces), [interfaces]);
+  const reviewIds = new Set(reviews.filter(hasQueryRecord).map((review) => review.toolCallId));
+  const claimedInterfaces = new Set<string>();
+  for (const [recordId, record] of bindings.byRecord) {
+    if (reviewIds.has(recordId)) claimedInterfaces.add(record.interfaceId);
+  }
+  const standaloneInterfaces = interfaces.filter(
+    (record) => !claimedInterfaces.has(record.interfaceId),
+  );
   const empty =
     messages.length === 0 &&
     streamingText === null &&
@@ -193,13 +204,28 @@ export function MessageStream({
       {declarations.map((suggestion) => (
         <MemorySuggestionCard key={suggestion.id} suggestion={suggestion} />
       ))}
-      {reviews.map((review) => (
-        <Fragment key={review.toolCallId}>
-          <ReviewBar review={review} />
-          {hasQueryRecord(review) && <QueryRecordCard review={review} />}
-        </Fragment>
-      ))}
-      {interfaces.map((record) => (
+      {reviews.map((review) => {
+        const bound = hasQueryRecord(review)
+          ? bindings.byRecord.get(review.toolCallId)
+          : undefined;
+        return (
+          <Fragment key={review.toolCallId}>
+            <ReviewBar review={review} />
+            {hasQueryRecord(review) &&
+              (bound ? (
+                <GeneratedQueryRecord
+                  review={review}
+                  interfaceRecord={bound}
+                  onContinueAsking={onContinueAsking}
+                  resolveFreeViewData={resolveFreeViewData}
+                />
+              ) : (
+                <QueryRecordCard review={review} />
+              ))}
+          </Fragment>
+        );
+      })}
+      {standaloneInterfaces.map((record) => (
         <GeneratedInterface
           key={record.interfaceId}
           record={record}

@@ -740,6 +740,23 @@ class TestInterfaceScopeAndWiring:
         )
         assert "generate_interface" not in teammate_prompt
 
+    def test_main_assistant_prompt_routes_query_record_display_to_free_view_data_ref(self) -> None:
+        prompt = AgentPromptBuilder(SkillRegistry.default()).build(
+            {"stage": None, "active_skills": []}
+        )
+        assert "query_record:" in prompt
+        assert "dataRef" in prompt
+        assert "结果表" in prompt
+        assert "文献依据" in prompt
+        assert "权威载荷" in prompt
+        library_prompt = InterfaceLibrary.default().system_prompt
+        assert "查询记录展示" in library_prompt
+        assert "query_record:" in library_prompt
+        assert "文献依据必须逐项来自权威载荷" in library_prompt
+        assert "不得用你自己的知识补充" in library_prompt
+        # Data-critical query display is no longer routed through controlled transcription.
+        assert "使用受控组件展示数值时" not in library_prompt
+
     def test_interface_generated_event_is_persisted_for_replay(self) -> None:
         assert SSEEventType.INTERFACE_GENERATED in RedisEventWriter.PERSISTED_EVENT_TYPES
 
