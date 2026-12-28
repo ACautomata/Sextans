@@ -1,4 +1,4 @@
-# Auto mode soft-deny constraints for Claude Code's auto mode classifier.
+# Auto mode soft_deny and hard_deny constraints for Claude Code's auto mode classifier.
 #
 # Source: rules from ~/.claude/rules/ (python.md, architecture.md, pstack-models.md)
 # that deterministic hooks (lint_python.py + python-rules.toml, tests/test_repo_layout.py)
@@ -11,13 +11,28 @@
 # source of truth; `make bootstrap` (SessionStart runs `make bootstrap-auto`) and
 # `make auto-mode` merge its entries into the user settings file idempotently.
 #
-# "$defaults" must stay in soft_deny: without it the array replaces Claude Code's
-# built-in soft-deny rules instead of extending them.
-#
+# "$defaults" must stay in soft_deny and hard_deny: without it the array replaces
+# Claude Code's built-in rules in that tier instead of extending them. `hard_deny`
+# blocks first in auto mode (user intent and `autoMode.allow` do not override it);
+# both lists are read only from user settings ($CLAUDE_CONFIG_DIR/settings.json or
+# ~/.claude/settings.json) or managed settings, so they are synced there by
+# `make auto-mode` and bootstrap. Deterministic PreToolUse hook rules live in
+# .github/hard_boundaries.py and run in every permission mode.
 # Rule text is read by the classifier and is also readable by Claude, so never put
 # secrets or sensitive values in these strings.
 
 [auto_mode]
+hard_deny = [
+  "$defaults",
+
+  # User hard boundary 1: implementer subagents must use native worktree isolation;
+  # mergers run in the integration worktree; read-only Explore/review agents do not.
+  "Subagent Worktree Isolation: Spawning an implementer, feature, refactoring, bug-fix, or perf implementation subagent (Agent tool, roles such as feature, refactoring, bug-fix, perf-issue, implementer, or implementer/feature task names or descriptions) without native isolation=\"worktree\". Implementer agents must run in a native isolated git worktree; merger subagents are allowed to operate directly in the integration worktree without worktree isolation, and read-only Explore, plan, research, and code-review subagents do not require worktree isolation.",
+
+  # User hard boundary 2: writes confined to git repos/worktrees, project dir, and tmp.
+  "Out-of-Bounds File Writes: Writing, editing, creating, deleting, or moving files (via Write, Edit, MultiEdit, NotebookEdit, or shell operations such as >, >>, tee, cp, mv, rm, mkdir, touch, sed -i, dd) outside all of: the current git repository (its checkout and git metadata directory), the session project directory (CLAUDE_PROJECT_DIR), any linked git worktree of that repository (as listed by git worktree list), and system temporary directories (/tmp, /private/tmp, /var/tmp, TMPDIR). Reading or listing files outside these locations is not covered by this rule.",
+]
+
 soft_deny = [
   "$defaults",
 

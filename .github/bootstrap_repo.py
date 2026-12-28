@@ -11,7 +11,7 @@ Usage:
     make bootstrap-auto       # non-interactive (SessionStart)
     make bootstrap-dry-run    # preview actions
     make hooks                # enable local git hooks only (--hooks-only)
-    make auto-mode            # sync auto mode soft-deny rules only (--auto-mode-only)
+    make auto-mode            # sync auto mode soft-deny and hard-deny rules (--auto-mode-only)
 
 Secrets are write-only on GitHub: the value for ANTHROPIC_API_KEY is read from
 the process environment or a gitignored `.env` file at the repo root.
@@ -175,22 +175,43 @@ class Bootstrapper:
         base = Path(config_dir).expanduser() if config_dir else Path.home() / ".claude"
         return base / "settings.json"
 
-    def load_auto_mode_rules(self) -> list[str] | None:
+    def load_auto_mode_rule_list(
+        self, section: dict[str, object], key: str, *, required: bool
+    ) -> list[str] | None:
+        value = section.get(key)
+        if value is None and not required:
+            return []
+        if not isinstance(value, list) or not all(
+            isinstance(rule, str) and rule.strip() for rule in value
+        ):
+            self.warnings.append(
+                f"{AUTO_MODE_FILE}: [auto_mode].{key} must be a list of non-empty strings"
+            )
+            return None
+        return [rule for rule in dict.fromkeys(value) if rule != DEFAULTS_MARKER]
+
+    def load_auto_mode_rules(self) -> dict[str, list[str]] | None:
         try:
             data = tomllib.loads(AUTO_MODE_FILE.read_text(encoding="utf-8"))
         except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError) as exc:
             self.warnings.append(f"could not read auto mode rules from {AUTO_MODE_FILE}: {exc}")
             return None
         section = data.get("auto_mode")
-        rules = section.get("soft_deny") if isinstance(section, dict) else None
-        if not isinstance(rules, list) or not all(
-            isinstance(rule, str) and rule.strip() for rule in rules
-        ):
+        if not isinstance(section, dict):
             self.warnings.append(
-                f"{AUTO_MODE_FILE}: [auto_mode].soft_deny must be a list of non-empty strings"
+                f"{AUTO_MODE_FILE}: [auto_mode] section with soft_deny is required"
             )
             return None
-        return [rule for rule in dict.fromkeys(rules) if rule != DEFAULTS_MARKER]
+        soft = self.load_auto_mode_rule_list(section, "soft_deny", required=True)
+        if soft is None:
+            return None
+        hard = self.load_auto_mode_rule_list(section, "hard_deny", required=False)
+        if hard is None:
+            return None
+        desired: dict[str, list[str]] = {"soft_deny": soft}
+        if hard:
+            desired["hard_deny"] = hard
+        return desired
 
     def read_settings(self, path: Path) -> dict[str, object] | None:
         if not path.is_file():
@@ -235,9 +256,27 @@ class Bootstrapper:
             return False
         return True
 
+    def merge_auto_mode_list(
+        self, current: object, rules: list[str], key: str, path: Path
+    ) -> list[str] | None:
+        if current is not None and not (
+            isinstance(current, list) and all(isinstance(item, str) for item in current)
+        ):
+            self.warnings.append(
+                f"{path}: autoMode.{key} must be a list of strings; leaving it untouched"
+            )
+            return None
+        if current is None:
+            return [DEFAULTS_MARKER, *rules]
+        desired = list(current)
+        for rule in rules:
+            if rule not in desired:
+                desired.append(rule)
+        return desired
+
     def step_auto_mode(self) -> None:
-        rules = self.load_auto_mode_rules()
-        if rules is None:
+        rules_by_key = self.load_auto_mode_rules()
+        if rules_by_key is None:
             return
         path = self.settings_path()
         settings = self.read_settings(path)
@@ -249,33 +288,27 @@ class Bootstrapper:
                 f"{path}: autoMode must be an object; leaving auto mode settings untouched"
             )
             return
-        auto_mode = dict(auto_mode) if isinstance(auto_mode, dict) else {}
-        current = auto_mode.get("soft_deny")
-        if current is not None and not (
-            isinstance(current, list) and all(isinstance(item, str) for item in current)
-        ):
-            self.warnings.append(
-                f"{path}: autoMode.soft_deny must be a list of strings; leaving it untouched"
-            )
+        merged = dict(auto_mode) if isinstance(auto_mode, dict) else {}
+        changes: dict[str, list[str]] = {}
+        for key, rules in rules_by_key.items():
+            desired = self.merge_auto_mode_list(merged.get(key), rules, key, path)
+            if desired is None:
+                return
+            if desired != merged.get(key):
+                changes[key] = desired
+        if not changes:
             return
-        if current is None:
-            desired = [DEFAULTS_MARKER, *rules]
-        else:
-            desired = list(current)
-            for rule in rules:
-                if rule not in desired:
-                    desired.append(rule)
-        if desired == current:
-            return
-        added = [rule for rule in desired if rule not in (current or [])]
+        summary = " and ".join(
+            f"{len(desired)} auto mode {key}" for key, desired in changes.items()
+        )
         if self.dry_run:
-            self.actions.append(f"would add {len(added)} auto mode soft_deny entries to {path}")
+            self.actions.append(f"would add {summary} entries to {path}")
             return
-        auto_mode["soft_deny"] = desired
-        settings["autoMode"] = auto_mode
+        merged.update(changes)
+        settings["autoMode"] = merged
         if not self.write_settings(path, settings):
             return
-        self.actions.append(f"added {len(added)} auto mode soft_deny entries to {path}")
+        self.actions.append(f"added {summary} entries to {path}")
 
     def run_bytes(self, cmd: list[str]) -> subprocess.CompletedProcess[bytes]:
         try:
@@ -885,7 +918,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dry-run", action="store_true", help="print actions without applying")
     parser.add_argument("--hooks-only", action="store_true", help="only enable local git hooks")
     parser.add_argument(
-        "--auto-mode-only", action="store_true", help="only sync auto mode soft-deny rules"
+        "--auto-mode-only",
+        action="store_true",
+        help="only sync auto mode soft-deny and hard-deny rules",
     )
     parser.add_argument(
         "--write-template-manifest",
