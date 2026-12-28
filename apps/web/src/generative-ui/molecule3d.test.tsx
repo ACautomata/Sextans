@@ -1,7 +1,8 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { InterfaceDescriptor } from "@sextans/api-client";
 import { GeneratedInterface } from "./GeneratedInterface";
+import { unavailableFreeViewDataResolver } from "./free-view/data";
 import { generativeLibrary } from "./library";
 import { validateProgram } from "./validate";
 import type { GeneratedInterfaceRecord } from "./types";
@@ -72,6 +73,10 @@ describe("Molecule3D controlled component", () => {
     expect(container.querySelector("iframe")).toBeNull();
     expect(container.innerHTML).not.toContain("__SEXTANS_DATA__");
     expect(container.innerHTML).not.toContain("https://");
+    cleanup();
+    const resolver = vi.fn(unavailableFreeViewDataResolver);
+    render(<GeneratedInterface record={recordFor(moleculeProgram())} resolveFreeViewData={resolver} />);
+    expect(resolver).not.toHaveBeenCalled();
   });
 
   it("supports read-only local rotate, zoom and reset interactions deterministically", () => {
