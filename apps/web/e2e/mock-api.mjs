@@ -970,6 +970,123 @@ async function runFreeViewScript(sessionId, runId, mode) {
   await runSimpleReplyScript(sessionId, runId, text);
 }
 
+
+function molecule3DProgram(atoms, bonds, message) {
+  const msgPart = message !== undefined ? `, ${JSON.stringify(message)}` : "";
+  return `root = Col([title, view])\ntitle = Title("乙醇三维构象")\nview = Molecule3D(${JSON.stringify(atoms)}, ${JSON.stringify(bonds)}, "乙醇（C2H6O）", 360${msgPart})`;
+}
+
+async function runMolecule3DScript(sessionId, runId, mode) {
+  emit(sessionId, "session.status", { tenant_id: "t1", run_id: runId, status: "running" });
+  const conformerId = `call-props-3d-${runId}`;
+  const ethanolItem = conformerFixture.ethanol.results[0];
+  const conformerOutput = {
+    schema_version: "1", ok: true, results: [ethanolItem],
+    valid_count: 1, invalid_count: 0, summary: "共计算 1 个分子，成功 1 个，无效 0 个",
+  };
+  let queryOutput = conformerOutput;
+  if (mode === "missing-conformer") {
+    queryOutput = {
+      ...conformerOutput,
+      results: [{ ...ethanolItem, conformer: null, conformer_error: null }],
+    };
+  } else if (mode === "conformer-error") {
+    queryOutput = {
+      ...conformerOutput,
+      results: [{
+        ...ethanolItem, conformer: null,
+        conformer_error: { code: "embedding_failed", message: "构象生成失败：结构无法嵌入三维空间" },
+      }],
+    };
+  }
+  const queryBase = {
+    tenant_id: "t1", tool_call_id: conformerId, tool_name: "compute_properties",
+    mcp_server: "properties",
+    input: { smiles: ["CCO"], properties: ["molecular_weight"], include_conformer: true },
+  };
+  emit(sessionId, "review.decided", {
+    ...queryBase, decision: "allow", reason: "常规物性计算，符合当前任务范围",
+    rule: "classifier", review_mode: "auto",
+  });
+  recordConformerQuery(sessionId, conformerId, queryOutput);
+
+  const conformer = ethanolItem.conformer;
+  let program;
+  if (mode === "missing-conformer") {
+    program = molecule3DProgram([], []);
+  } else if (mode === "conformer-error") {
+    program = molecule3DProgram([], [], "构象生成失败：结构无法嵌入三维空间");
+  } else if (mode === "mismatch") {
+    const tampered = conformer.atoms.map((atom, index) => index === 0 ? { ...atom, x: atom.x + 0.5 } : atom);
+    program = molecule3DProgram(tampered, conformer.bonds);
+  } else {
+    program = molecule3DProgram(conformer.atoms, conformer.bonds);
+  }
+  const descriptor = {
+    schema_version: "sextans.interface.v1",
+    kind: "openui_lang",
+    library: "@openuidev/intelligent-ui-library",
+    library_version: "0.0.7",
+    program,
+    source_tool_call_ids: [conformerId],
+  };
+  const toolCallId = `call-iface-3d-${runId}`;
+  const base = {
+    tenant_id: "t1", tool_call_id: toolCallId, tool_name: "generate_interface",
+    mcp_server: "runtime", input: { descriptor },
+  };
+
+  if (mode === "mismatch") {
+    const reason = "三维分子视图的构象坐标与来源查询记录中的权威构象不一致，请逐字转写来源结果中的原子与化学键";
+    const presentation = {
+      decision: "deny", reason, rule: "interface_conformer",
+      code: "CONFORMER_COORDINATE_MISMATCH", rule_tier: "hard_deny",
+      rules_version: "sextans-presentation-rules-2026-12-29.v2",
+      source_tool_call_ids: [conformerId], source: "rules",
+    };
+    emit(sessionId, "review.decided", {
+      ...base, decision: "deny", reason, rule: "interface_conformer",
+      code: "CONFORMER_COORDINATE_MISMATCH", review_mode: "auto", presentation,
+    });
+    appendRawArchive(sessionId, `raw-${toolCallId}`, {
+      tool_call_id: toolCallId, tool_name: "generate_interface", status: "denied", output: null,
+      decision: { decision: "deny", reason, rule: "interface_conformer", presentation },
+    });
+    await runSimpleReplyScript(sessionId, runId, "三维视图坐标未通过来源一致性核对，已保留原始查询记录。");
+    return;
+  }
+
+  const presentation = {
+    decision: "allow",
+    reason: "三维分子视图坐标与来源一致",
+    rule: "presentation_rules",
+    code: null,
+    rule_tier: "allow",
+    source_tool_call_ids: [conformerId],
+  };
+  const output = { ok: true, interface_id: toolCallId, schema_version: "1", descriptor, presentation };
+  emit(sessionId, "review.decided", {
+    ...base, decision: "allow", reason: presentation.reason,
+    rule: presentation.rule, review_mode: "auto", presentation,
+  });
+  emit(sessionId, "tool_call.started", { ...base, review_result: "allow" });
+  emit(sessionId, "tool_call.completed", {
+    ...base, status: "success", output, error: null, duration_ms: 6, review_result: "allow",
+  });
+  appendRawArchive(sessionId, `raw-${toolCallId}`, {
+    tool_call_id: toolCallId, tool_name: "generate_interface", status: "success", output,
+  });
+  emit(sessionId, "interface.generated", {
+    tenant_id: "t1", interface_id: toolCallId, tool_call_id: toolCallId, descriptor, ...presentation,
+  });
+  const replyText = mode === "missing-conformer"
+    ? "该分子暂无可用的权威构象数据，已显示中文说明。"
+    : mode === "conformer-error"
+      ? "构象生成未成功，已在三维视图中显示原因。"
+      : "已生成受控三维分子视图。";
+  await runSimpleReplyScript(sessionId, runId, replyText);
+}
+
 function displayValidationReport(artifactId) {
   return {
     validation_id: `validation-${artifactId}`,
@@ -2072,6 +2189,14 @@ const server = http.createServer(async (req, res) => {
         void runFreeViewScript(sessionId, runId, "3d-smiles-geometry");
       } else if (text.includes("自由视图 3D 分子")) {
         void runFreeViewScript(sessionId, runId, "3d");
+      } else if (text.includes("受控三维分子视图")) {
+        void runMolecule3DScript(sessionId, runId, "valid");
+      } else if (text.includes("受控三维缺构象")) {
+        void runMolecule3DScript(sessionId, runId, "missing-conformer");
+      } else if (text.includes("受控三维构象错误")) {
+        void runMolecule3DScript(sessionId, runId, "conformer-error");
+      } else if (text.includes("受控三维坐标不一致")) {
+        void runMolecule3DScript(sessionId, runId, "mismatch");
       } else if (text.includes("自由视图")) {
         void runFreeViewScript(sessionId, runId, "valid");
       } else if (text.includes("团队确认")) {

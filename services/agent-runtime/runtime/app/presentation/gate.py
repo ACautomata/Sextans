@@ -62,6 +62,7 @@ class PresentationGate:
         classifier_timeout_seconds: float = 15.0,
         source_reader: SourceToolResultReader | None = None,
         rules_config: PresentationRules | None = None,
+        source_rules: PresentationRuleSet | None = None,
     ) -> None:
         self._spec = spec
         self._rules = rules
@@ -71,6 +72,7 @@ class PresentationGate:
         self._classifier_timeout_seconds = classifier_timeout_seconds
         self._source_reader = source_reader
         self._rules_config = rules_config
+        self._source_rules = source_rules
 
     @property
     def spec(self) -> InterfaceSpec:
@@ -173,13 +175,22 @@ class PresentationGate:
             return descriptor, self._finalize(
                 replace(source_failure, source_tool_call_ids=source_ids)
             )
-        if self._classifier is None:
-            return descriptor, self.deterministic_allow(source_ids)
         enriched_context = replace(
             context,
             source_results=source_results,
             rules=self._rules_config or context.rules,
         )
+        if self._source_rules is not None:
+            violation = await self._source_rules.first_violation(
+                descriptor,
+                PresentationRuleContext(spec=self._spec, presentation=enriched_context),
+            )
+            if violation is not None:
+                return descriptor, self._outcome_from_violation(
+                    violation, descriptor.source_tool_call_ids
+                )
+        if self._classifier is None:
+            return descriptor, self.deterministic_allow(source_ids)
         try:
             verdict = await self._classify_with_timeout(descriptor, enriched_context)
         except TimeoutError:

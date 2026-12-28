@@ -45,6 +45,7 @@
     "ListItem",
     "Markdown",
     "Math",
+    "Molecule3D",
     "Path",
     "Polygon",
     "Polyline",
@@ -124,7 +125,8 @@
         "Icon",
         "Table",
         "Chart",
-        "YouTube"
+        "YouTube",
+        "Molecule3D"
       ]
     },
     {
@@ -346,7 +348,7 @@
     "data_ref_max_chars": 256,
     "data_ref_max_id_chars": 200
   },
-  "prompt_version": "sextans-openui-prompt-2026-12-28.v10",
-  "spec_sha256": "595e20131ba1673b55c0bafd57ac1e872e9cafe61f49e9cfc1448a9b8dc5f1b7",
-  "prompt_sha256": "6b5bbe97e9ee36f5ec9c488ae7008bea09870191e8d6a56d576783c714e1bc29"
+  "prompt_version": "sextans-openui-prompt-2026-12-29.v11",
+  "spec_sha256": "fd2677f91c77ef912fd923230152dcc0cfc6994e9775e1d99475564d1bc7673c",
+  "prompt_sha256": "7a96725e6fdc1c0695fe63f325e14dc5cb799484b806f7bcd50a929543bda11c"
 }

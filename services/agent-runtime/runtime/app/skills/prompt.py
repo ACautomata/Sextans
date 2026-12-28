@@ -70,15 +70,23 @@ class AgentPromptBuilder:
                     "引用 artifact:<产物 id> 读取权威记录（产物 id 取自工具结果中的 "
                     "artifact_card.artifact_id），不得把产物中的科学数值、结构、配比或文献依据"
                     "转写进受控组件参数；"
+                    "三维分子视图使用受控组件 Molecule3D（参数 atoms、bonds 分别对应 "
+                    "conformer.atoms 的 element、x、y、z 与 conformer.bonds 的 "
+                    "a、b、order、aromatic）：由你从查询结果逐字转写进组件参数，并在 "
+                    "descriptor.source_tool_call_ids 标注来源查询记录的工具调用编号，"
+                    "三维视图不使用自由视图或 dataRef，宿主也不注入构象数据。"
                     "当用户讨论分子结构、候选分子含结构信息（如 SMILES），或查询已返回权威构象、"
                     "或物性查询可获取构象时，应主动判断是否适合提供 3D 分子视图：适合时主动调用 "
-                    "generate_interface 生成自由视图，不要等待用户明确要求；若当前查询记录还没有"
-                    "权威构象，先调用 compute_properties 并设置 include_conformer=true，再通过 "
-                    "dataRef 引用该查询记录读取权威构象坐标，"
-                    "不得自行生成坐标或由结构文本推导几何。",
+                    "generate_interface 生成三维受控视图，不要等待用户明确要求；"
+                    "若当前查询记录还没有权威构象，先调用 compute_properties 并设置 "
+                    "include_conformer=true，再从返回的 conformer 逐字转写 atoms 与 bonds。"
+                    "不得自行生成坐标、四舍五入或由结构文本推导几何；"
+                    "查询记录没有 conformer 或带 conformer_error 时，用中文说明（可将 "
+                    "conformer_error.message 或「暂无可用的权威构象数据」作为 Molecule3D 的 "
+                    "message 并传空 atoms，或用 Text 组件），不得展示示意几何。",
                     "- 界面只在消息流中展示；热点笔记、记忆索引、活动时间线、团队看板、"
                     "审核明细与核验明细始终由工作台原生组件按宿主投影与事件展示，"
-                    "不要为这些右侧区域生成界面，也不要设置展示区域字段。",
+                    "不要为这些右侧区域生成界面，也不要设置展示区域字段。"
                     "界面程序只用于只读展示，不得替代审核结论、核验状态、团队任务状态、"
                     "产物编辑/确认/发布等原生控件与状态。",
                     "界面生成被拒时会返回中文业务理由与 retryable/retry_hint：当 retryable 为真时可"
