@@ -9,4 +9,6 @@ export interface GeneratedInterfaceRecord {
   reason: string;
   rule?: string;
   code?: string | null;
+  /** True when the record comes from (or matches) a persisted raw archive tool.result. */
+  archived?: boolean;
 }

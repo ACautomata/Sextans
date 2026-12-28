@@ -42,7 +42,7 @@ export const Molecule3DSchema = z.object({
 });
 
 export const MOLECULE3D_DESCRIPTION =
-  "受控三维分子视图：参数 atoms 为原子构象数组（每项含 element、x、y、z，坐标单位埃，取自来源查询记录 conformer.atoms），bonds 为化学键数组（每项含 a、b、order、可选 aromatic，取自 conformer.bonds），title 为可选中文标题或分子式，height 为可选视图高度（200 到 720 像素），message 为可选中文说明。atoms 与 bonds 必须从 include_conformer=true 的物性计算结果逐字转写，并在 descriptor.source_tool_call_ids 标注来源查询记录；不得改写、四舍五入、由结构文本推导或使用示意几何。组件只做本地只读旋转、缩放与重置视角，不使用 dataRef、不读取宿主注入数据、不发起网络请求。当查询记录没有构象或带 conformer_error 时，atoms 传空数组并在 message 填入 conformer_error.message 或中文原因说明；此时组件只显示中文说明，不绘制任何分子几何。";
+  "受控三维分子视图：参数 atoms 为原子构象数组（每项含 element、x、y、z，坐标单位埃，取自来源查询记录 conformer.atoms），bonds 为化学键数组（每项含 a、b、order、可选 aromatic，取自 conformer.bonds），title 为可选中文标题或分子式，height 为可选视图高度（200 到 720 像素），message 为可选中文说明。atoms 与 bonds 必须从 include_conformer=true 的物性计算结果逐字转写，并在 descriptor.source_tool_call_ids 标注来源查询记录；不得改写、四舍五入、由结构文本推导或使用示意几何。组件只做本地只读旋转、缩放与重置视角，只读取参数数据、不发起网络请求。当查询记录没有构象或带 conformer_error 时，atoms 传空数组并在 message 填入 conformer_error.message 或中文原因说明；此时组件只显示中文说明，不绘制任何分子几何。";
 
 interface Molecule3DViewState {
   yaw: number;

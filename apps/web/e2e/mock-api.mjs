@@ -971,6 +971,45 @@ async function runFreeViewScript(sessionId, runId, mode) {
 }
 
 
+
+async function runLiveRetiredFreeViewScript(sessionId, runId) {
+  emit(sessionId, "session.status", { tenant_id: "t1", run_id: runId, status: "running" });
+  const queryBase = {
+    tenant_id: "t1", tool_call_id: "call-live-fv-q",
+    tool_name: "search_literature", mcp_server: "literature",
+  };
+  emit(sessionId, "review.decided", {
+    ...queryBase, input: { query: "候选分子" }, decision: "allow",
+    reason: "常规查询，符合当前任务范围", rule: "presentation_rules", review_mode: "auto",
+  });
+  recordFreeViewQuery(sessionId, "call-live-fv-q", {
+    items: [{ name: "候选 A", smiles: "CCO", logP: -0.31 }], token: "sk-live-must-not-leak",
+  });
+  const freeViewDescriptor = {
+    schema_version: "sextans.interface.v1",
+    kind: "openui_lang",
+    library: "@openuidev/intelligent-ui-library",
+    library_version: "0.0.7",
+    program:
+      'root = Col([view])\nview = HtmlView("<div id="live-box">不应渲染的实时自由视图</div>", "query_record:call-live-fv-q", 260, "实时自由视图")',
+  };
+  const dataRefDescriptor = {
+    ...freeViewDescriptor,
+    program: 'root = Col([Text(dataRef("query_record:call-live-fv-q"))])',
+  };
+  for (const [interfaceId, descriptor] of [
+    ["iface-live-html", freeViewDescriptor],
+    ["iface-live-dataref", dataRefDescriptor],
+  ]) {
+    emit(sessionId, "interface.generated", {
+      tenant_id: "t1", interface_id: interfaceId, tool_call_id: interfaceId,
+      descriptor, decision: "allow", reason: "界面描述符合受控组件与确定性要求",
+      rule: "presentation_rules", code: null,
+    });
+  }
+  await runSimpleReplyScript(sessionId, runId, "已处理实时界面请求。");
+}
+
 function molecule3DProgram(atoms, bonds, message) {
   const msgPart = message !== undefined ? `, ${JSON.stringify(message)}` : "";
   return `root = Col([title, view])\ntitle = Title("乙醇三维构象")\nview = Molecule3D(${JSON.stringify(atoms)}, ${JSON.stringify(bonds)}, "乙醇（C2H6O）", 360${msgPart})`;
@@ -2185,6 +2224,8 @@ const server = http.createServer(async (req, res) => {
         void runInterfaceScript(sessionId, runId, "degraded");
       } else if (text.includes("生成界面")) {
         void runInterfaceScript(sessionId, runId, "valid");
+      } else if (text.includes("新路径禁用自由视图")) {
+        void runLiveRetiredFreeViewScript(sessionId, runId);
       } else if (text.includes("自由视图缺引用")) {
         void runFreeViewScript(sessionId, runId, "missing-ref");
       } else if (text.includes("自由视图缺记录")) {

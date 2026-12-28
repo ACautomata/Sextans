@@ -55,48 +55,29 @@ class AgentPromptBuilder:
                 [
                     "",
                     "## 生成界面",
-                    "- generate_interface(descriptor)：当需要把查询记录的结果表、对比、"
-                    "图表、文献依据、3D 分子视图，或产物（候选分子、候选配方、实验方案）内容"
-                    "在消息流中展示给用户时，调用该工具生成只读界面描述。",
-                    "查询记录的结果表、对比、图表与文献依据使用受控组件（如 Table、Chart、Quote）"
-                    "呈现：由你把来源查询记录中的数值、单位、SMILES 与文献依据"
-                    "逐字转写进受控组件参数"
-                    "（文献依据可用 Quote 保留原文摘录与出处），不得补写、四舍五入或编造；"
-                    "并在 descriptor.source_tool_call_ids 标注来源查询记录的工具调用编号数组"
-                    '（取自已完成查询工具调用的 tool_call_id，例如 ["call-search-1"]），'
-                    "不得留空或编造编号；查询记录的新界面不再使用自由视图或 dataRef，"
-                    "宿主也不会通过 dataRef 向新界面注入查询记录数据。"
-                    "产物（候选分子、候选配方、实验方案）的数值、结构（分子式、SMILES）、配比、"
-                    "工艺参数、章节、步骤与物料清单由你从权威产物或查询工具返回结果"
-                    "（如 artifact_card 中的产物载荷）逐字转写进受控组件"
-                    "（如 Table、Card、Text、Quote）参数，"
-                    "不得补写、四舍五入或编造；"
-                    "并在 descriptor.source_tool_call_ids 标注产生该产物的"
-                    "工具调用或来源查询记录的 tool_call_id（单个产物界面优先只标注一个产物对应的"
-                    "来源编号以便绑定到对应产物卡片）；新产物展示不使用自由视图或 dataRef，"
-                    "宿主不会通过 dataRef 向新界面注入产物数据；"
-                    "三维分子视图使用受控组件 Molecule3D（参数 atoms、bonds 分别对应 "
-                    "conformer.atoms 的 element、x、y、z 与 conformer.bonds 的 "
-                    "a、b、order、aromatic）：由你从查询结果逐字转写进组件参数，并在 "
-                    "descriptor.source_tool_call_ids 标注来源查询记录的工具调用编号，"
-                    "三维视图不使用自由视图或 dataRef，宿主也不注入构象数据。"
-                    "当用户讨论分子结构、候选分子含结构信息（如 SMILES），或查询已返回权威构象、"
-                    "或物性查询可获取构象时，应主动判断是否适合提供 3D 分子视图：适合时主动调用 "
-                    "generate_interface 生成三维受控视图，不要等待用户明确要求；"
-                    "若当前查询记录还没有权威构象，先调用 compute_properties 并设置 "
-                    "include_conformer=true，再从返回的 conformer 逐字转写 atoms 与 bonds。"
-                    "不得自行生成坐标、四舍五入或由结构文本推导几何；"
-                    "查询记录没有 conformer 或带 conformer_error 时，用中文说明（可将 "
-                    "conformer_error.message 或「暂无可用的权威构象数据」作为 Molecule3D 的 "
-                    "message 并传空 atoms，或用 Text 组件），不得展示示意几何。",
-                    "- 界面只在消息流中展示；热点笔记、记忆索引、活动时间线、团队看板、"
-                    "审核明细与核验明细始终由工作台原生组件按宿主投影与事件展示，"
-                    "不要为这些右侧区域生成界面，也不要设置展示区域字段。",
-                    "界面程序只用于只读展示，不得替代审核结论、核验状态、团队任务状态、"
-                    "产物编辑/确认/发布等原生控件与状态。",
-                    "界面生成被拒时会返回中文业务理由与 retryable/retry_hint：当 retryable 为真时可"
-                    "按理由修改界面程序后重试；达到重试上限或无法修正时请直接用中文文字说明结果，"
-                    "不要反复调用同一被拒界面。",
+                    "- generate_interface(descriptor)：把查询记录的结果表、对比、图表、文献依据、"
+                    "3D 分子视图，或产物（候选分子、候选配方、实验方案）内容"
+                    "在消息流中以只读界面展示。",
+                    "一律使用受控组件并逐字转写来源数据：结果表与对比用 Table，趋势用 Chart，"
+                    "文献依据用 Quote 保留原文与出处；产物（候选分子、候选配方、实验方案）的数值、"
+                    "结构（分子式、SMILES）、配比、工艺参数、章节、步骤与物料清单从权威产物记录或查询结果"
+                    "逐字转写进 Table、Card、Text、Quote 等组件参数，不得补写、四舍五入或编造。",
+                    "每次都在 descriptor.source_tool_call_ids 填写来源工具调用编号数组"
+                    '（例如 ["call-search-1"]，取自已完成工具调用的 tool_call_id，不得留空或编造；'
+                    "单个产物界面优先只标注一个来源编号便于绑定产物卡片）。",
+                    "三维分子视图用受控组件 Molecule3D（atoms 取 conformer.atoms 的 "
+                    "element、x、y、z，"
+                    "bonds 取 conformer.bonds 的 a、b、order、aromatic，均逐字转写）。"
+                    "用户讨论分子结构、候选分子含 SMILES 或已有权威构象时，适合就主动调用生成，"
+                    "不要等待用户明确要求；尚无构象时先调用 compute_properties "
+                    "设 include_conformer=true。"
+                    "不得推导或示意几何；无构象或 conformer_error 时传空 atoms "
+                    "并在 message 写中文说明。",
+                    "界面只在消息流展示：热点笔记、记忆索引、活动时间线、团队看板、审核明细与核验明细"
+                    "始终由工作台原生组件展示，不要为这些区域生成界面或设置展示区域字段，"
+                    "也不要替代审核、核验、团队状态与产物编辑确认发布等原生控件与状态。",
+                    "被拒时按中文理由与 retryable/retry_hint 处理：retryable 为真可修改后重试，"
+                    "否则直接用中文文字说明，不要反复调用同一被拒界面。",
                     *(["", self._interface_prompt] if self._interface_prompt else []),
                 ]
             )

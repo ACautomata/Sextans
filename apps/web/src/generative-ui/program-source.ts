@@ -3,7 +3,7 @@
 // parsing; keeping the scanner in one place keeps their literal and element
 // traversal consistent.
 import type { ElementNode } from "@openuidev/react-lang";
-import { FREE_VIEW_COMPONENT } from "./free-view/policy";
+const FREE_VIEW_COMPONENT = "HtmlView";
 
 export interface ProgramSourceParts {
   /** Program text with string literal bodies blanked out. */

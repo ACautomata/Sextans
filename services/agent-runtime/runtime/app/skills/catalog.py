@@ -37,24 +37,16 @@ class ToolCatalog:
                 ToolDefinition(
                     name=INTERFACE_TOOL_NAME,
                     description=(
-                        "生成只读的受控界面描述（OpenUI Lang 程序）。查询记录的结果表、对比、"
-                        "图表与文献依据使用受控组件（Table、Chart、Quote 等）由主助手逐字转写数值"
-                        "与文献依据，并在 source_tool_call_ids 标注来源查询记录的工具调用编号"
-                        "（字符串数组，必填于呈现审核），查询记录新界面不使用自由视图或 dataRef；"
-                        "产物（候选分子、候选配方、实验方案）的数值、结构、配比、工艺参数、"
-                        "步骤与物料清单由主助手从权威产物记录（如 artifact_card）或查询结果"
-                        "逐字转写进受控组件（Table、Card、Text 等），并在 source_tool_call_ids "
-                        "标注来源工具调用编号，不使用自由视图或 dataRef；"
-                        "三维分子视图使用受控组件 Molecule3D（参数 atoms、bonds "
-                        "逐字转写自 include_conformer=true 物性计算返回的 conformer.atoms 与 "
-                        "conformer.bonds），并用 source_tool_call_ids 标注来源查询记录，"
-                        "三维视图不使用自由视图或 dataRef；"
-                        "当分子/化合物查询具有权威构象或用户讨论分子结构时，"
-                        "应主动生成受控三维分子视图，"
-                        "不要等待用户明确要求；界面只在消息流中展示，"
-                        "热点笔记、记忆索引、活动时间线、团队看板、审核与核验明细"
-                        "由工作台原生组件展示，不要为这些区域生成界面；"
-                        "程序必须遵循系统提示中的界面生成规范"
+                        "生成只读的受控界面描述（OpenUI Lang 程序）。查询记录的结果表、对比、图表与"
+                        "文献依据和产物（候选分子、候选配方、实验方案）的数值、结构、配比、工艺参数、"
+                        "步骤与物料清单，都由你从查询或产物记录逐字转写进受控组件"
+                        "（Table、Chart、Card、Quote 等），并在 source_tool_call_ids "
+                        "标注来源工具调用编号。"
+                        "三维分子视图用 Molecule3D（atoms、bonds 逐字转写自 include_conformer=true "
+                        "返回的 conformer.atoms 与 conformer.bonds），有权威构象或讨论分子结构时"
+                        "主动生成受控三维分子视图，不要等待用户明确要求。"
+                        "界面只在消息流展示，热点笔记、记忆索引、活动时间线、团队看板、审核与核验明细"
+                        "由工作台原生组件展示；程序遵循系统提示中的界面生成规范"
                     ),
                     mcp_server="runtime",
                     args_schema={

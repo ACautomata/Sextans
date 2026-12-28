@@ -1,6 +1,6 @@
 import type { ActivityEntry, ActivityKind } from "../stream";
 import { LegacySurfaceReplay } from "../generative-ui/LegacySurfaceReplay";
-import type { FreeViewDataResolver } from "../generative-ui/free-view/data";
+import type { FreeViewDataResolver } from "../generative-ui/legacy/data";
 import type { GeneratedInterfaceRecord } from "../generative-ui/types";
 
 const KIND_LABELS: Record<ActivityKind, string> = {

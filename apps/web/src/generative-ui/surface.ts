@@ -3,7 +3,7 @@
 // records read-only. `surfaceBindingMatched` is a legacy replay task-isolation
 // check, not a presentation rule for new interfaces.
 import type { InterfaceDescriptor, InterfaceSurface } from "@sextans/api-client";
-import { parseDataRef, type FreeViewDataRefKind } from "./free-view/data";
+import { parseDataRef, type FreeViewDataRefKind } from "./legacy/data";
 
 export const INTERFACE_SURFACES: readonly InterfaceSurface[] = [
   "message",

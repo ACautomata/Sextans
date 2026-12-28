@@ -80,7 +80,7 @@ test.describe("受控生成式界面", () => {
   });
 });
 
-test.describe("自由视图与只读交互闸门", () => {
+test.describe("旧归档自由视图只读回放与只读交互闸门", () => {
   test.beforeEach(async ({ request }) => {
     await request.post(`http://127.0.0.1:${MOCK_API_PORT}/__reset`);
   });
@@ -90,6 +90,8 @@ test.describe("自由视图与只读交互闸门", () => {
     page.on("pageerror", (error) => pageErrors.push(error.message));
     await login(page);
     await send(page, "自由视图");
+    await expect(page.getByText("已生成自由视图界面。")).toBeVisible();
+    await page.reload();
     await expect(page.getByText("已生成自由视图界面。")).toBeVisible();
     const ready = page.locator('[data-generated-interface="openui"]');
     const iframe = ready.locator('[data-free-view="frame"]');
@@ -198,6 +200,8 @@ test.describe("自由视图与只读交互闸门", () => {
     await login(page);
     await send(page, "自由视图自动发送");
     await expect(page.getByText("已生成自由视图界面。")).toBeVisible();
+    await page.reload();
+    await expect(page.getByText("已生成自由视图界面。")).toBeVisible();
     const frame = page.frameLocator('[data-free-view="frame"]');
     await expect(frame.getByText("自动发送已尝试:无令牌")).toBeVisible();
     await page.waitForTimeout(400);
@@ -238,6 +242,7 @@ test.describe("自由视图与只读交互闸门", () => {
     await login(page);
     await send(page, "自由视图外联");
     await expect(page.getByText("已生成自由视图界面。")).toBeVisible();
+    await page.reload();
     const frame = page.frameLocator('[data-free-view="frame"]');
     await expect(frame.locator("#out")).toContainText("script-query=blocked");
     const text = (await frame.locator("#out").textContent()) ?? "";
@@ -286,7 +291,10 @@ test.describe("自由视图与只读交互闸门", () => {
 
     await send(page, "自由视图缺引用");
     await expect(fallback).toHaveCount(4);
+    await page.reload();
+    await expect(page.locator('section[data-generated-interface="fallback"]')).toHaveCount(4);
     await expect(page.locator('[data-free-view="frame"]')).toHaveCount(0);
+    await expect(page.getByRole("alert")).toHaveCount(0);
     expect(externalRequests).toEqual([]);
   });
 
@@ -295,6 +303,8 @@ test.describe("自由视图与只读交互闸门", () => {
     page.on("pageerror", (error) => pageErrors.push(error.message));
     await login(page);
     await send(page, "自由视图多引用");
+    await expect(page.getByText("已生成自由视图界面。")).toBeVisible();
+    await page.reload();
     await expect(page.getByText("已生成自由视图界面。")).toBeVisible();
     const iframe = page.locator('[data-free-view="frame"]');
     await expect(iframe).toHaveCount(1);
@@ -318,6 +328,7 @@ test.describe("自由视图与只读交互闸门", () => {
     await login(page);
     await send(page, "自由视图缺记录");
     await expect(page.getByText("已生成自由视图界面。")).toBeVisible();
+    await page.reload();
     await expect(page.getByText("数据引用暂不可用，无法显示自由视图。")).toBeVisible();
     await expect(page.locator('[data-free-view="frame"]')).toHaveCount(0);
     await expect(page.locator("iframe")).toHaveCount(0);
@@ -328,6 +339,7 @@ test.describe("自由视图与只读交互闸门", () => {
     await login(page);
     await send(page, "自由视图内联数据");
     await expect(page.getByText("已生成界面，但内容不符合受控要求，已降级为文字说明。")).toBeVisible();
+    await page.reload();
     const fallback = page.locator('section[data-generated-interface="fallback"]');
     await expect(fallback).toHaveCount(1);
     await expect(fallback.first().getByText("此界面暂不可用，已降级为文字说明。")).toBeVisible();
@@ -396,6 +408,7 @@ test.describe("产物展示迁移", () => {
     await expect(card.getByText("1,3-丙烷磺酸内酯")).toBeVisible();
     await expect(card.getByText("M-001")).toBeVisible();
     await expect(card.locator('[data-generated-interface="openui"]')).toHaveCount(0);
+    await expect(card.getByText("本轮数据不适合完整渲染，已降级为文字说明")).toBeVisible();
     await expect(page.locator("[data-generated-interface]")).toHaveCount(0);
     await expect(card.locator(".artifact-status")).toHaveText("待确认");
     await expect(card.getByText("核验通过")).toBeVisible();
@@ -407,6 +420,7 @@ test.describe("产物展示迁移", () => {
     const restored = page.locator(".artifact-card").filter({ hasText: "候选分子（降级展示）" });
     await expect(restored.locator(".molecule-table")).toBeVisible();
     await expect(restored.locator("[data-generated-interface]")).toHaveCount(0);
+    await expect(restored.getByText("本轮数据不适合完整渲染，已降级为文字说明")).toBeVisible();
     await expect(restored.getByText("1,3-丙烷磺酸内酯")).toBeVisible();
     expect(pageErrors).toEqual([]);
   });
@@ -443,7 +457,7 @@ test.describe("产物展示迁移", () => {
     expect(pageErrors).toEqual([]);
   });
 });
-test.describe("3D 分子自由视图", () => {
+test.describe("旧归档 3D 分子自由视图只读回放", () => {
   const PINNED_3DMOL = "https://unpkg.com/3dmol@2.4.2/build/3Dmol-min.js";
   const SUMMARY_TEXT = "C2H6O：9 个原子，8 个键（权威构象，种子 98859589）";
 
@@ -465,6 +479,8 @@ test.describe("3D 分子自由视图", () => {
     page.on("pageerror", (error) => pageErrors.push(error.message));
     await login(page);
     await send(page, "自由视图 3D 分子");
+    await expect(page.getByText("已生成自由视图界面。")).toBeVisible();
+    await page.reload();
     await expect(page.getByText("已生成自由视图界面。")).toBeVisible();
     const ready = page.locator('[data-generated-interface="openui"]');
     const iframe = ready.locator('[data-free-view="frame"]');
@@ -522,6 +538,7 @@ test.describe("3D 分子自由视图", () => {
     await login(page);
     await send(page, "自由视图 3D 缺构象");
     await expect(page.getByText("已生成自由视图界面。")).toBeVisible();
+    await page.reload();
     const frame = page.frameLocator('[data-free-view="frame"]');
     await expect(frame.getByText("无法生成分子构象")).toBeVisible();
     await expect(page.getByRole("alert")).toHaveCount(0);
@@ -534,6 +551,7 @@ test.describe("3D 分子自由视图", () => {
     await login(page);
     await send(page, "自由视图 3D 缺记录");
     await expect(page.getByText("已生成自由视图界面。")).toBeVisible();
+    await page.reload();
     await expect(page.getByText("数据引用暂不可用，无法显示自由视图。")).toBeVisible();
     await expect(page.locator('[data-free-view="frame"]')).toHaveCount(0);
     await expect(page.locator("iframe")).toHaveCount(0);
@@ -560,6 +578,8 @@ test.describe("3D 分子自由视图", () => {
 
     await send(page, "自由视图 3D 结构文本几何");
     await expect(fallback).toHaveCount(2);
+    await page.reload();
+    await expect(page.locator('section[data-generated-interface="fallback"]')).toHaveCount(2);
     await expect(page.locator('[data-free-view="frame"]')).toHaveCount(0);
     await expect(page.getByRole("alert")).toHaveCount(0);
     expect(externalRequests).toEqual([]);
@@ -711,7 +731,7 @@ test.describe("查询记录展示迁移", () => {
     await request.post(`http://127.0.0.1:${MOCK_API_PORT}/__reset`);
   });
 
-  test("查询记录展示：自由视图按权威载荷渲染文献依据，保留原生审核与核验，刷新恢复", async ({ page }) => {
+  test("新路径实时自由视图查询记录事件回退启发式只读表格并保留原生审核与核验", async ({ page }) => {
     const pageErrors: string[] = [];
     page.on("pageerror", (error) => pageErrors.push(error.message));
     await login(page);
@@ -720,9 +740,34 @@ test.describe("查询记录展示迁移", () => {
 
     const record = page.locator('[data-query-record="call-query-view"]');
     await expect(record).toHaveCount(1);
-    await expect(record).toHaveAttribute("data-query-record-display", "generated");
-    const iframe = record.locator('[data-free-view="frame"]');
+    await expect(record).toHaveAttribute("data-query-record-display", "heuristic");
+    await expect(record.locator('[data-free-view="frame"]')).toHaveCount(0);
+    await expect(record.locator('[data-generated-interface="openui"]')).toHaveCount(0);
+    await expect(page.locator("iframe")).toHaveCount(0);
+    await expect(page.getByText("自动审核").first()).toBeVisible();
+    await expect(page.getByText("已放行").first()).toBeVisible();
+    await expect(record.getByText("领域服务返回成功，带警告通过")).toBeVisible();
+    await expect(record.getByText(/第 2 条文献缺少页码/)).toBeVisible();
+    const hostHasGlobal = await page.evaluate(() => "__SEXTANS_DATA__" in window);
+    expect(hostHasGlobal).toBe(false);
+    await expect(page.getByRole("alert")).toHaveCount(0);
+
+    await page.reload();
+    await expect(page.locator("iframe")).toHaveCount(0);
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("旧归档查询记录自由视图只读回放按权威载荷渲染文献依据且不污染宿主全局", async ({ page }) => {
+    const pageErrors: string[] = [];
+    page.on("pageerror", (error) => pageErrors.push(error.message));
+    await login(page);
+    await send(page, "查询记录展示");
+    await expect(page.getByText("已根据权威查询记录生成文献依据视图。")).toBeVisible();
+
+    await page.reload();
+    const iframe = page.locator('[data-free-view="frame"]');
     await expect(iframe).toHaveCount(1);
+    await expect(iframe).toHaveAttribute("sandbox", "allow-scripts");
     const srcDoc = (await iframe.getAttribute("srcdoc")) ?? "";
     expect(srcDoc).toContain('"ref":"query_record:call-query-view"');
     expect(srcDoc).toContain('"title":"高镍三元正极电解液成膜添加剂研究进展"');
@@ -736,25 +781,15 @@ test.describe("查询记录展示迁移", () => {
     expect(modelHtml).not.toContain("CN114123456A");
     expect(modelHtml).not.toContain("碳酸亚乙烯酯（VC）在正极表面优先氧化");
 
-    const frame = page.frameLocator('[data-query-record="call-query-view"] [data-free-view="frame"]');
+    const frame = page.frameLocator('[data-free-view="frame"]');
     await expect(frame.getByText(/高镍三元正极电解液成膜添加剂研究进展/)).toBeVisible();
     await expect(frame.getByText(/10\.1000\/sextans\.2023\.001/)).toBeVisible();
     await expect(frame.getByText(/CN114123456A/)).toBeVisible();
     await expect(frame.getByText(/第 3 页/)).toBeVisible();
     await expect(frame.getByText(/实施例 1/)).toBeVisible();
 
-    // Heuristic evidence/table body is replaced; native audit and validation state stay.
-    await expect(record.locator(".evidence-list")).toHaveCount(0);
-    await expect(page.getByText("自动审核").first()).toBeVisible();
-    await expect(page.getByText("已放行").first()).toBeVisible();
-    await expect(record.getByText("领域服务返回成功，带警告通过")).toBeVisible();
-    await expect(record.getByText(/第 2 条文献缺少页码/)).toBeVisible();
-
-    await page.reload();
-    await expect(page.locator('[data-free-view="frame"]')).toHaveCount(1);
-    await expect(
-      page.frameLocator('[data-free-view="frame"]').getByText(/10\.1000\/sextans\.2023\.001/),
-    ).toBeVisible();
+    expect(await page.evaluate(() => "__SEXTANS_DATA__" in window)).toBe(false);
+    await expect(page.getByRole("alert")).toHaveCount(0);
     expect(pageErrors).toEqual([]);
   });
 
@@ -784,6 +819,52 @@ test.describe("查询记录展示迁移", () => {
     await expect(page.getByText("本轮展示不适合完整渲染，已降级为原有表格").first()).toBeVisible();
     await expect(page.locator('[data-free-view="frame"]')).toHaveCount(0);
     await expect(page.getByRole("alert")).toHaveCount(0);
+    expect(pageErrors).toEqual([]);
+  });
+});
+
+test.describe("新界面自由视图与 dataRef 退役", () => {
+  test.beforeEach(async ({ request }) => {
+    await request.post(`http://127.0.0.1:${MOCK_API_PORT}/__reset`);
+  });
+
+  test("实时自由视图与 dataRef 事件不挂载 iframe、不创建宿主数据全局并回退原生只读与中文理由", async ({ page }) => {
+    const externalRequests: string[] = [];
+    await page.route("**/*", (route) => {
+      const url = route.request().url();
+      if (!url.startsWith("http://127.0.0.1")) {
+        externalRequests.push(url);
+        return route.abort();
+      }
+      return route.continue();
+    });
+    const pageErrors: string[] = [];
+    page.on("pageerror", (error) => pageErrors.push(error.message));
+    await login(page);
+    await send(page, "新路径禁用自由视图测试");
+    await expect(page.getByText("已处理实时界面请求。")).toBeVisible();
+
+    await expect(page.locator("iframe")).toHaveCount(0);
+    await expect(page.locator("[data-free-view]")).toHaveCount(0);
+    await expect(page.locator('[data-generated-interface="openui"]')).toHaveCount(0);
+    await expect(page.getByText("此界面暂不可用，已降级为文字说明。").first()).toBeVisible();
+    await expect(page.getByText("不应渲染的实时自由视图")).toHaveCount(0);
+    await expect(page.getByRole("alert")).toHaveCount(0);
+
+    const hostHasGlobal = await page.evaluate(
+      () => "__SEXTANS_DATA__" in window || "__SEXTANS_TRUST__" in window,
+    );
+    expect(hostHasGlobal).toBe(false);
+
+    const record = page.locator('[data-query-record="call-live-fv-q"]');
+    await expect(record).toHaveCount(1);
+    await expect(record).toHaveAttribute("data-query-record-display", "heuristic");
+    await record.getByRole("button", { expanded: false }).first().click();
+    await expect(record.getByText("候选 A")).toBeVisible();
+    expect(externalRequests).toEqual([]);
+
+    await page.reload();
+    await expect(page.locator("iframe")).toHaveCount(0);
     expect(pageErrors).toEqual([]);
   });
 });

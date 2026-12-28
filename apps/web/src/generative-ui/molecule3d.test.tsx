@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { InterfaceDescriptor } from "@sextans/api-client";
 import { GeneratedInterface } from "./GeneratedInterface";
-import { unavailableFreeViewDataResolver } from "./free-view/data";
+import { unavailableFreeViewDataResolver } from "./legacy/data";
 import { generativeLibrary } from "./library";
 import { validateProgram } from "./validate";
 import type { GeneratedInterfaceRecord } from "./types";

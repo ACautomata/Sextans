@@ -148,6 +148,38 @@ class TestGenerateInterfaceToolContracts:
         defaulted = InterfaceToolInput.model_validate({"descriptor": {"program": VALID_PROGRAM}})
         assert defaulted.descriptor.surface is InterfaceSurface.MESSAGE
 
+    def test_new_input_rejects_data_ref_envelope_key(self) -> None:
+        raw = descriptor().model_dump()
+        with pytest.raises(ValidationError):
+            InterfaceToolInput.model_validate(
+                {"descriptor": {**raw, "dataRef": "query_record:call-q1"}}
+            )
+
+    def test_legacy_archive_descriptor_with_free_view_program_still_parses(self) -> None:
+        legacy_program = (
+            'root = Col([view])\nview = HtmlView("<p>旧归档</p>", "query_record:call-q1", 240)'
+        )
+        archived = InterfaceDescriptor.model_validate(
+            {"program": legacy_program, "surface": "hot_note"}
+        )
+        restored = InterfaceDescriptor.model_validate_json(archived.model_dump_json())
+        assert restored == archived
+        assert restored.program == legacy_program
+        assert restored.surface is InterfaceSurface.HOT_NOTE
+        output = InterfaceToolOutput.model_validate(
+            {
+                "interface_id": "iface-legacy",
+                "descriptor": archived.model_dump(mode="json"),
+                "presentation": {
+                    "decision": "allow",
+                    "reason": "历史界面描述符合当时规则",
+                    "rule": "presentation_rules",
+                    "code": None,
+                },
+            }
+        )
+        assert output.descriptor.program == legacy_program
+
     def test_output_and_event_round_trip(self) -> None:
         output = InterfaceToolOutput(
             interface_id="call-1",

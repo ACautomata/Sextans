@@ -227,11 +227,35 @@ function archiveRecord(
   };
 }
 
+function legacyInterfaceArchiveRecord(
+  id: string,
+  sequence: number,
+  interfaceId: string,
+  descriptorValue: InterfaceDescriptor,
+): RawArchiveRecord {
+  return archiveRecord(id, sequence, {
+    tool_call_id: interfaceId,
+    tool_name: "generate_interface",
+    status: "success",
+    output: {
+      ok: true,
+      interface_id: interfaceId,
+      schema_version: "1",
+      descriptor: descriptorValue,
+      presentation: {
+        decision: "allow",
+        reason: "界面描述符合受控组件与确定性要求",
+        rule: "presentation_rules",
+        code: null,
+      },
+    },
+  });
+}
+
 beforeEach(() => window.localStorage.clear());
 
 describe("query record generated display", () => {
-  it("uses the validated generated interface in place of the heuristic table and keeps native audit states", async () => {
-    const { emit, container } = await openWorkspace();
+  it("replays archived legacy free view in place of the heuristic table and keeps native audit states", async () => {
     const output = compoundOutput("碳酸乙烯酯", {
       validation: {
         status: "failed",
@@ -239,13 +263,22 @@ describe("query record generated display", () => {
         violations: [{ code: "v1", message: "结构式与名称不一致" }],
       },
     });
+    const archive = {
+      status: ARCHIVE_STATUS,
+      records: [
+        legacyInterfaceArchiveRecord(
+          "r-iface-1",
+          1,
+          "call-iface",
+          freeViewDescriptor("query_record:call-q1", RESULT_VIEW_HTML),
+        ),
+      ],
+    };
+    const { emit, container } = await openWorkspace({
+      getRawArchive: vi.fn().mockResolvedValue(archive),
+    });
     await act(async () => {
       emitQuery(emit, 30, "call-q1", "search_compounds", "compound", output);
-      emit(
-        "interface.generated",
-        interfaceEventData(freeViewDescriptor("query_record:call-q1", RESULT_VIEW_HTML)),
-        "30-3",
-      );
     });
     const record = (await waitFor(() => {
       const node = container.querySelector('[data-query-record="call-q1"]');
@@ -260,39 +293,68 @@ describe("query record generated display", () => {
     expect(record.querySelector(".result-table")).toBeNull();
     expect(within(record).queryByText("结果")).toBeNull();
 
-    // Native audit states stay rendered by their own components.
     expect(screen.getByText("自动审核")).toBeVisible();
     expect(screen.getByText("已放行")).toBeVisible();
     expect(screen.getByText("领域服务返回成功，领域核验未通过")).toBeVisible();
     expect(screen.getAllByText(/结构式与名称不一致/).length).toBeGreaterThan(0);
-    // The generate_interface tool call itself is not a query record.
     expect(container.querySelector('[data-query-record="call-iface"]')).toBeNull();
-    expect(container.textContent ?? "").not.toMatch(
-      /\b(Agent|Skill|LLM|MCP|Loop|HITL|Copilot|A2UI)\b/,
-    );
   });
 
-  it("binds each generated interface to its own query record without cross-talk", async () => {
+  it("never mounts a live HtmlView free view or injects data on the new path", async () => {
     const { emit, container } = await openWorkspace();
+    const output = compoundOutput("碳酸乙烯酯");
+    await act(async () => {
+      emitQuery(emit, 31, "call-q1", "search_compounds", "compound", output);
+      emit(
+        "interface.generated",
+        interfaceEventData(freeViewDescriptor("query_record:call-q1", RESULT_VIEW_HTML)),
+        "31-3",
+      );
+    });
+    const record = (await waitFor(() => {
+      const node = container.querySelector('[data-query-record="call-q1"]');
+      expect(node).not.toBeNull();
+      expect(node?.getAttribute("data-query-record-display")).toBe("heuristic");
+      return node;
+    })) as HTMLElement;
+    expect(container.querySelector("iframe")).toBeNull();
+    expect(record.querySelector('[data-generated-interface="openui"]')).toBeNull();
+    expect(container.innerHTML).not.toContain("window.__SEXTANS_DATA__=");
+    expect((window as unknown as Record<string, unknown>).__SEXTANS_DATA__).toBeUndefined();
+    expect(screen.getByText("此界面暂不可用，已降级为文字说明。")).toBeVisible();
+    expect(screen.queryByRole("alert")).toBeNull();
+    fireEvent.click(
+      within(record)
+        .getAllByRole("button", { expanded: false })
+        .find((button) => button.textContent?.includes("化合物检索"))!,
+    );
+    expect(within(record).getByText("碳酸乙烯酯")).toBeVisible();
+  });
+
+  it("binds each archived generated interface to its own query record without cross-talk", async () => {
+    const archive = {
+      status: ARCHIVE_STATUS,
+      records: [
+        legacyInterfaceArchiveRecord(
+          "r-iface-1",
+          1,
+          "call-iface-1",
+          freeViewDescriptor("query_record:call-q1", RESULT_VIEW_HTML),
+        ),
+        legacyInterfaceArchiveRecord(
+          "r-iface-2",
+          2,
+          "call-iface-2",
+          freeViewDescriptor("query_record:call-q2", RESULT_VIEW_HTML),
+        ),
+      ],
+    };
+    const { emit, container } = await openWorkspace({
+      getRawArchive: vi.fn().mockResolvedValue(archive),
+    });
     await act(async () => {
       emitQuery(emit, 40, "call-q1", "search_compounds", "compound", compoundOutput("候选甲"));
       emitQuery(emit, 41, "call-q2", "search_compounds", "compound", compoundOutput("候选乙"));
-      emit(
-        "interface.generated",
-        interfaceEventData(freeViewDescriptor("query_record:call-q1", RESULT_VIEW_HTML), {
-          interface_id: "call-iface-1",
-          tool_call_id: "call-iface-1",
-        }),
-        "41-3",
-      );
-      emit(
-        "interface.generated",
-        interfaceEventData(freeViewDescriptor("query_record:call-q2", RESULT_VIEW_HTML), {
-          interface_id: "call-iface-2",
-          tool_call_id: "call-iface-2",
-        }),
-        "41-4",
-      );
     });
     await waitFor(() =>
       expect(container.querySelectorAll('[data-query-record-display="generated"]')).toHaveLength(2),
@@ -306,19 +368,26 @@ describe("query record generated display", () => {
     expect(firstFrame.getAttribute("srcdoc")).not.toContain("call-q2");
     expect(secondFrame.getAttribute("srcdoc")).toContain('"id":"call-q2"');
     expect(secondFrame.getAttribute("srcdoc")).toContain('"name":"候选乙"');
-    expect(container.querySelectorAll(".generated-interface").length).toBe(2);
   });
 
-  it("injects literature evidence item by item from the authoritative payload", async () => {
-    const { emit, container } = await openWorkspace();
+  it("replays literature evidence item by item from archived dataRef without inlining it", async () => {
     const output = knowledgeOutput();
+    const archive = {
+      status: ARCHIVE_STATUS,
+      records: [
+        legacyInterfaceArchiveRecord(
+          "r-iface-k1",
+          1,
+          "call-iface",
+          freeViewDescriptor("query_record:call-k1", EVIDENCE_VIEW_HTML),
+        ),
+      ],
+    };
+    const { emit, container } = await openWorkspace({
+      getRawArchive: vi.fn().mockResolvedValue(archive),
+    });
     await act(async () => {
       emitQuery(emit, 50, "call-k1", "search_knowledge", "knowledge", output);
-      emit(
-        "interface.generated",
-        interfaceEventData(freeViewDescriptor("query_record:call-k1", EVIDENCE_VIEW_HTML)),
-        "50-3",
-      );
     });
     await waitFor(() =>
       expect(
@@ -342,8 +411,6 @@ describe("query record generated display", () => {
         },
       ],
     });
-    // The model's HTML only reads the injected payload; it never carries the
-    // literature evidence literals itself, so it cannot rewrite or replace them.
     const srcdoc =
       container
         .querySelector('[data-query-record="call-k1"] [data-free-view="frame"]')

@@ -5,8 +5,8 @@
 // for read-only archive replay.
 import type { RawArchiveRecord } from "@sextans/api-client";
 import type { ReviewRecord } from "../stream";
-import type { FreeViewDataResolver } from "./free-view/data";
-import { parseDataRef } from "./free-view/data";
+import type { FreeViewDataResolver } from "./legacy/data";
+import { parseDataRef } from "./legacy/data";
 import { freeViewLiteralDataRefs } from "./program-source";
 import type { GeneratedInterfaceRecord } from "./types";
 
@@ -130,8 +130,10 @@ export function bindArtifactInterfaces(
         matched.push(artifactId);
       }
       ids = matched;
-    } else {
+    } else if (record.archived === true) {
       ids = artifactDataRefIds(record.descriptor.program).filter((id) => artifactIds.has(id));
+    } else {
+      ids = [];
     }
     if (ids.length === 1) {
       byArtifactId.set(ids[0], record);

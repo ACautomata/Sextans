@@ -41,7 +41,7 @@ import {
 } from "../stream";
 import { hydrateStream, loadProjections, watchSession } from "../workspaceRecovery";
 import { interfacesFromArchive, mergeInterfaces } from "../generative-ui/archive";
-import { createFreeViewDataResolver } from "../generative-ui/free-view/data";
+import { createFreeViewDataResolver } from "../generative-ui/legacy/data";
 import { Composer } from "./Composer";
 import { ContextPanel } from "./ContextPanel";
 import { HandoffDialog } from "./HandoffDialog";

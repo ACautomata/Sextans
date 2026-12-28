@@ -279,8 +279,9 @@ class TestLlmPresentationClassifier:
             assert "呈现" in prompt or "展示" in prompt
         prompt = LlmPresentationClassifier.SYSTEM_PROMPT
         assert "allow" in prompt and "downgrade" in prompt and "deny" in prompt
-        assert "自由视图" in prompt
-        assert "dataRef" in prompt
+        assert "自由视图" not in prompt
+        assert "dataRef" not in prompt
+        assert "HtmlView" not in prompt
         assert "产物" in prompt
 
     def test_filter_prompt_is_blocking_biased_yes_no(self) -> None:

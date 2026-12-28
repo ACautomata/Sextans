@@ -685,6 +685,49 @@ describe("Workspace controlled artifact display (#176)", () => {
       library_version: "0.0.7",
       program: freeViewProgram(artifact.id),
     };
+    const records = [
+      archiveRecord("raw-iface", 1, {
+        tool_call_id: "call-iface-archive",
+        tool_name: "generate_interface",
+        status: "success",
+        output: {
+          ok: true,
+          interface_id: "call-iface-archive",
+          schema_version: "1",
+          descriptor: legacyDescriptor,
+          presentation: {
+            decision: "allow",
+            reason: "历史归档界面回放",
+            rule: "presentation_rules",
+            code: null,
+          },
+        },
+      }),
+    ];
+    const { container } = await openWorkspace({
+      listArtifacts: vi.fn().mockResolvedValue([artifact]),
+      getRawArchive: vi.fn().mockResolvedValue({ status: ARCHIVE_STATUS, records }),
+    });
+
+    const card = (await screen.findByRole("heading", { name: "候选分子（2 个）" }))
+      .closest(".artifact-card") as HTMLElement;
+    await waitFor(() =>
+      expect(card.querySelector('[data-free-view="frame"]')).not.toBeNull(),
+    );
+    expect(card.querySelector(".molecule-table")).toBeNull();
+    expect(within(card).getByRole("button", { name: "确认产物" })).toBeInTheDocument();
+    expect(container.querySelectorAll("iframe")).toHaveLength(1);
+  });
+
+  it("never injects live dataRef free views into artifact cards or native tables", async () => {
+    const artifact = moleculeArtifact();
+    const legacyDescriptor: InterfaceDescriptor = {
+      schema_version: "sextans.interface.v1",
+      kind: "openui_lang",
+      library: "@openuidev/intelligent-ui-library",
+      library_version: "0.0.7",
+      program: freeViewProgram(artifact.id),
+    };
     const { emit } = await openWorkspace({
       listArtifacts: vi.fn().mockResolvedValue([artifact]),
     });
@@ -692,15 +735,16 @@ describe("Workspace controlled artifact display (#176)", () => {
       .closest(".artifact-card") as HTMLElement;
     await act(async () => {
       emit("interface.generated", interfaceEventData(legacyDescriptor, {
-        interface_id: "iface-legacy",
-        tool_call_id: "iface-legacy",
+        interface_id: "iface-live-legacy",
+        tool_call_id: "iface-live-legacy",
       }), "20-0");
     });
 
-    await waitFor(() =>
-      expect(card.querySelector('[data-free-view="frame"]')).not.toBeNull(),
-    );
-    expect(card.querySelector(".molecule-table")).toBeNull();
+    await screen.findByText("此界面暂不可用，已降级为文字说明。");
+    expect(card.querySelector('[data-free-view="frame"]')).toBeNull();
+    expect(card.querySelector(".molecule-table")).not.toBeNull();
+    expect(document.querySelector("iframe")).toBeNull();
+    expect((window as unknown as Record<string, unknown>).__SEXTANS_DATA__).toBeUndefined();
     expect(within(card).getByRole("button", { name: "确认产物" })).toBeInTheDocument();
   });
 });

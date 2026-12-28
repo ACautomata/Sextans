@@ -38,7 +38,7 @@ import { LegacySurfaceReplay } from "../generative-ui/LegacySurfaceReplay";
 import { descriptorSurface } from "../generative-ui/surface";
 import { bindQueryRecordInterfaces } from "../generative-ui/query-record";
 import type { GeneratedInterfaceRecord } from "../generative-ui/types";
-import type { FreeViewDataResolver } from "../generative-ui/free-view/data";
+import type { FreeViewDataResolver } from "../generative-ui/legacy/data";
 import {
   bindArtifactInterfaces,
   buildArtifactToolCallMap,

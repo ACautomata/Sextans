@@ -33,7 +33,6 @@
     "Form",
     "G",
     "Grid",
-    "HtmlView",
     "Icon",
     "IconButton",
     "Image",
@@ -148,8 +147,7 @@
         "Path",
         "Polyline",
         "Polygon",
-        "SvgText",
-        "HtmlView"
+        "SvgText"
       ]
     }
   ],
@@ -241,7 +239,9 @@
     "Shuffle",
     "Today"
   ],
-  "removed_components": [],
+  "removed_components": [
+    "HtmlView"
+  ],
   "banned_terms": [
     "A2UI",
     "Open Generative UI",
@@ -275,82 +275,9 @@
       "title": "视频"
     }
   },
-  "free_view": {
-    "component": "HtmlView",
-    "min_height": 80,
-    "max_height": 2400,
-    "default_height": 360,
-    "policy_name": "sextans-free-view",
-    "csp": "default-src 'none'; script-src 'unsafe-inline' https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js https://cdn.jsdelivr.net/npm/3dmol@2.4.2/build/3Dmol-min.js https://unpkg.com/three@0.160.0/build/three.module.js https://unpkg.com/3dmol@2.4.2/build/3Dmol-min.js https://cdnjs.cloudflare.com/ajax/libs/three.js/0.160.0/three.module.min.js https://cdnjs.cloudflare.com/ajax/libs/3Dmol/2.4.2/3Dmol-min.js https://esm.sh/three@0.160.0 https://esm.sh/three@0.160.0/es2022/three.mjs; style-src 'unsafe-inline' https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js https://cdn.jsdelivr.net/npm/3dmol@2.4.2/build/3Dmol-min.js https://unpkg.com/three@0.160.0/build/three.module.js https://unpkg.com/3dmol@2.4.2/build/3Dmol-min.js https://cdnjs.cloudflare.com/ajax/libs/three.js/0.160.0/three.module.min.js https://cdnjs.cloudflare.com/ajax/libs/3Dmol/2.4.2/3Dmol-min.js https://esm.sh/three@0.160.0 https://esm.sh/three@0.160.0/es2022/three.mjs; img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'; trusted-types sextans-free-view; require-trusted-types-for 'script'",
-    "pinned_urls": [
-      {
-        "host": "cdn.jsdelivr.net",
-        "url": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
-        "integrity": "sha384-61S/Nu32S3E5+n+KpCOTb2eRYps6fVKm+9Gz1QBvSePFthb46f063Aa/qe/lykFZ"
-      },
-      {
-        "host": "cdn.jsdelivr.net",
-        "url": "https://cdn.jsdelivr.net/npm/3dmol@2.4.2/build/3Dmol-min.js",
-        "integrity": "sha384-zxWwO8usW1MzUHquSL3foT+Cw2ndelPQ5bNzHVYdKGiJ0vqvqQ8Y9XeKLmotffmQ"
-      },
-      {
-        "host": "unpkg.com",
-        "url": "https://unpkg.com/three@0.160.0/build/three.module.js",
-        "integrity": "sha384-61S/Nu32S3E5+n+KpCOTb2eRYps6fVKm+9Gz1QBvSePFthb46f063Aa/qe/lykFZ"
-      },
-      {
-        "host": "unpkg.com",
-        "url": "https://unpkg.com/3dmol@2.4.2/build/3Dmol-min.js",
-        "integrity": "sha384-zxWwO8usW1MzUHquSL3foT+Cw2ndelPQ5bNzHVYdKGiJ0vqvqQ8Y9XeKLmotffmQ"
-      },
-      {
-        "host": "cdnjs.cloudflare.com",
-        "url": "https://cdnjs.cloudflare.com/ajax/libs/three.js/0.160.0/three.module.min.js",
-        "integrity": "sha384-8/hf5tabFfIo0BPku31TKUvGIKpWGYaMwNtlSNqNyZzXgZCMd4lnOGWbJElML9dv"
-      },
-      {
-        "host": "cdnjs.cloudflare.com",
-        "url": "https://cdnjs.cloudflare.com/ajax/libs/3Dmol/2.4.2/3Dmol-min.js",
-        "integrity": "sha384-zxWwO8usW1MzUHquSL3foT+Cw2ndelPQ5bNzHVYdKGiJ0vqvqQ8Y9XeKLmotffmQ"
-      },
-      {
-        "host": "esm.sh",
-        "url": "https://esm.sh/three@0.160.0",
-        "integrity": "sha384-1Rw9DFUU63vuZa6BprzfkBksW5qo7p2FIxYMqJLvO3bQYfb5/Gb9kHp868zd3HHk"
-      },
-      {
-        "host": "esm.sh",
-        "url": "https://esm.sh/three@0.160.0/es2022/three.mjs",
-        "integrity": "sha384-7usqjIeM/fPRb7yfsJInnN99KElsdmCRiMmn/EG3AeQ7/H5n6gW1exrZ3hoTQSoS"
-      }
-    ],
-    "namespace_urls": [
-      "http://www.w3.org/2000/svg",
-      "http://www.w3.org/1999/xlink",
-      "http://www.w3.org/1999/xhtml",
-      "http://www.w3.org/1998/Math/MathML",
-      "http://www.w3.org/XML/1998/namespace",
-      "http://www.w3.org/2000/xmlns/"
-    ],
-    "continue_asking_message": "sextans-free-view-continue-asking",
-    "continue_asking_max_chars": 2000,
-    "data_ref_kinds": [
-      "query_record",
-      "artifact",
-      "hot_note",
-      "team_board",
-      "memory_index",
-      "activity_timeline",
-      "review_record",
-      "validation_report"
-    ],
-    "data_ref_max_items": 8,
-    "data_ref_max_chars": 256,
-    "data_ref_max_id_chars": 200
-  },
-  "prompt_version": "sextans-openui-prompt-2026-12-29.v12",
-  "spec_sha256": "fd2677f91c77ef912fd923230152dcc0cfc6994e9775e1d99475564d1bc7673c",
-  "prompt_sha256": "f2d9559b2a098d0f5280f87e0318b405b4890b75cb6fdf3c9723a9f2f89ab32a",
+  "prompt_version": "sextans-openui-prompt-2026-12-29.v13",
+  "spec_sha256": "496c95aaa204e7515708485973d453de22ecd7ba1fa9f5947ff594158f6af232",
+  "prompt_sha256": "c1c375c57aa0ffb7528f90479aed7a132c079efcfc3dfcb565382c685ec9a309",
   "spec": {
     "root": "Col",
     "components": {
@@ -558,13 +485,9 @@
         "signature": "G(children: (Circle | Ellipse | Rect | Line | Path | Polyline | Polygon | SvgText)[], transform?: string, opacity?: number)",
         "description": "分组；transform 如 \"rotate(30 50 50)\" 或 \"translate(10 0)\"；参数个数错误的会被丢弃。"
       },
-      "HtmlView": {
-        "signature": "HtmlView(html: string, dataRef: string | string[], height?: number, title?: string)",
-        "description": "自由视图：在沙箱 iframe 中运行 HTML/CSS/JS 展示权威数据。必须通过 dataRef 引用当前研发任务中已有的权威记录，格式为 kind:record-id，kind 只能是 query_record、artifact、hot_note、team_board、memory_index、activity_timeline、review_record、validation_report，可传字符串或字符串数组（最多 8 个）；数据由宿主注入 window.__SEXTANS_DATA__ = { refs, records: [{ ref, kind, id, data }] }，不得在 html 中内联任务数据、科学数值、SMILES 或坐标。html 中只能出现白名单固定库 URL（见提示词），不得出现其他外部 URL、query 或 fragment；运行时用 window.__SEXTANS_TRUST__.createScriptURL(固定URL) 加载库，禁止 eval、fetch、XHR、WebSocket、iframe、form。唯一动作是继续提问：只能在用户点击处理中调用 window.__SEXTANS_CONTINUE_ASKING__(提议文本)，不要直接 postMessage。height 为 80 到 2400 像素，省略则自适应。展示 3D 分子时必须通过 dataRef 引用包含权威构象的分子查询记录（来自设置了 include_conformer=true 的物性计算），渲染脚本只从 window.__SEXTANS_DATA__ 的 data.output.results[*].conformer 读取 atoms/bonds 坐标；不得内联坐标数字、原子坐标表、Float32Array 几何缓冲或 SMILES 字面量，不得在页面内由结构文本生成几何或使用示意性近似几何；构象缺失或带 conformer_error 时显示中文文字或表格说明。"
-      },
       "Molecule3D": {
         "signature": "Molecule3D(atoms?: {element: string, x: number, y: number, z: number}[], bonds?: {a: number, b: number, order: number, aromatic?: boolean}[], title?: string, height?: number, message?: string)",
-        "description": "受控三维分子视图：参数 atoms 为原子构象数组（每项含 element、x、y、z，坐标单位埃，取自来源查询记录 conformer.atoms），bonds 为化学键数组（每项含 a、b、order、可选 aromatic，取自 conformer.bonds），title 为可选中文标题或分子式，height 为可选视图高度（200 到 720 像素），message 为可选中文说明。atoms 与 bonds 必须从 include_conformer=true 的物性计算结果逐字转写，并在 descriptor.source_tool_call_ids 标注来源查询记录；不得改写、四舍五入、由结构文本推导或使用示意几何。组件只做本地只读旋转、缩放与重置视角，不使用 dataRef、不读取宿主注入数据、不发起网络请求。当查询记录没有构象或带 conformer_error 时，atoms 传空数组并在 message 填入 conformer_error.message 或中文原因说明；此时组件只显示中文说明，不绘制任何分子几何。"
+        "description": "受控三维分子视图：参数 atoms 为原子构象数组（每项含 element、x、y、z，坐标单位埃，取自来源查询记录 conformer.atoms），bonds 为化学键数组（每项含 a、b、order、可选 aromatic，取自 conformer.bonds），title 为可选中文标题或分子式，height 为可选视图高度（200 到 720 像素），message 为可选中文说明。atoms 与 bonds 必须从 include_conformer=true 的物性计算结果逐字转写，并在 descriptor.source_tool_call_ids 标注来源查询记录；不得改写、四舍五入、由结构文本推导或使用示意几何。组件只做本地只读旋转、缩放与重置视角，只读取参数数据、不发起网络请求。当查询记录没有构象或带 conformer_error 时，atoms 传空数组并在 message 填入 conformer_error.message 或中文原因说明；此时组件只显示中文说明，不绘制任何分子几何。"
       }
     },
     "componentGroups": [
@@ -656,8 +579,7 @@
           "Path",
           "Polyline",
           "Polygon",
-          "SvgText",
-          "HtmlView"
+          "SvgText"
         ]
       }
     ],
@@ -1036,9 +958,6 @@
         "G": {
           "$ref": "#/$defs/G"
         },
-        "HtmlView": {
-          "$ref": "#/$defs/HtmlView"
-        },
         "Molecule3D": {
           "$ref": "#/$defs/Molecule3D"
         }
@@ -1095,7 +1014,6 @@
         "Polygon",
         "SvgText",
         "G",
-        "HtmlView",
         "Molecule3D"
       ],
       "additionalProperties": false,
@@ -2792,42 +2710,6 @@
           "additionalProperties": false,
           "description": "分组；transform 如 \"rotate(30 50 50)\" 或 \"translate(10 0)\"；参数个数错误的会被丢弃。"
         },
-        "HtmlView": {
-          "type": "object",
-          "properties": {
-            "html": {
-              "type": "string"
-            },
-            "dataRef": {
-              "anyOf": [
-                {
-                  "type": "string",
-                  "minLength": 1
-                },
-                {
-                  "minItems": 1,
-                  "type": "array",
-                  "items": {
-                    "type": "string",
-                    "minLength": 1
-                  }
-                }
-              ]
-            },
-            "height": {
-              "type": "number"
-            },
-            "title": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "html",
-            "dataRef"
-          ],
-          "additionalProperties": false,
-          "description": "自由视图：在沙箱 iframe 中运行 HTML/CSS/JS 展示权威数据。必须通过 dataRef 引用当前研发任务中已有的权威记录，格式为 kind:record-id，kind 只能是 query_record、artifact、hot_note、team_board、memory_index、activity_timeline、review_record、validation_report，可传字符串或字符串数组（最多 8 个）；数据由宿主注入 window.__SEXTANS_DATA__ = { refs, records: [{ ref, kind, id, data }] }，不得在 html 中内联任务数据、科学数值、SMILES 或坐标。html 中只能出现白名单固定库 URL（见提示词），不得出现其他外部 URL、query 或 fragment；运行时用 window.__SEXTANS_TRUST__.createScriptURL(固定URL) 加载库，禁止 eval、fetch、XHR、WebSocket、iframe、form。唯一动作是继续提问：只能在用户点击处理中调用 window.__SEXTANS_CONTINUE_ASKING__(提议文本)，不要直接 postMessage。height 为 80 到 2400 像素，省略则自适应。展示 3D 分子时必须通过 dataRef 引用包含权威构象的分子查询记录（来自设置了 include_conformer=true 的物性计算），渲染脚本只从 window.__SEXTANS_DATA__ 的 data.output.results[*].conformer 读取 atoms/bonds 坐标；不得内联坐标数字、原子坐标表、Float32Array 几何缓冲或 SMILES 字面量，不得在页面内由结构文本生成几何或使用示意性近似几何；构象缺失或带 conformer_error 时显示中文文字或表格说明。"
-        },
         "Molecule3D": {
           "type": "object",
           "properties": {
@@ -2896,7 +2778,7 @@
             }
           },
           "additionalProperties": false,
-          "description": "受控三维分子视图：参数 atoms 为原子构象数组（每项含 element、x、y、z，坐标单位埃，取自来源查询记录 conformer.atoms），bonds 为化学键数组（每项含 a、b、order、可选 aromatic，取自 conformer.bonds），title 为可选中文标题或分子式，height 为可选视图高度（200 到 720 像素），message 为可选中文说明。atoms 与 bonds 必须从 include_conformer=true 的物性计算结果逐字转写，并在 descriptor.source_tool_call_ids 标注来源查询记录；不得改写、四舍五入、由结构文本推导或使用示意几何。组件只做本地只读旋转、缩放与重置视角，不使用 dataRef、不读取宿主注入数据、不发起网络请求。当查询记录没有构象或带 conformer_error 时，atoms 传空数组并在 message 填入 conformer_error.message 或中文原因说明；此时组件只显示中文说明，不绘制任何分子几何。"
+          "description": "受控三维分子视图：参数 atoms 为原子构象数组（每项含 element、x、y、z，坐标单位埃，取自来源查询记录 conformer.atoms），bonds 为化学键数组（每项含 a、b、order、可选 aromatic，取自 conformer.bonds），title 为可选中文标题或分子式，height 为可选视图高度（200 到 720 像素），message 为可选中文说明。atoms 与 bonds 必须从 include_conformer=true 的物性计算结果逐字转写，并在 descriptor.source_tool_call_ids 标注来源查询记录；不得改写、四舍五入、由结构文本推导或使用示意几何。组件只做本地只读旋转、缩放与重置视角，只读取参数数据、不发起网络请求。当查询记录没有构象或带 conformer_error 时，atoms 传空数组并在 message 填入 conformer_error.message 或中文原因说明；此时组件只显示中文说明，不绘制任何分子几何。"
         }
       },
       "functions": {

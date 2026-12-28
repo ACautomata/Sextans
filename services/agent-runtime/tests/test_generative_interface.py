@@ -59,9 +59,6 @@ from sextans.contracts import (
     SSEEventType,
 )
 
-PINNED_THREE_URL = "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js"
-PINNED_3DMOL_UNPKG_URL = "https://unpkg.com/3dmol@2.4.2/build/3Dmol-min.js"
-
 VALID_PROGRAM = (
     "root = Col([title, table])\n"
     'title = Title("候选分子")\n'
@@ -332,40 +329,14 @@ class TestDeterministicPresentationRules:
                 "INTERFACE_TOO_LARGE",
             ),
             (
-                'root = Col([view])\nview = HtmlView("<p>x</p>")',
+                'root = Col([view])\nview = HtmlView("<p>x</p>", "query_record:q1")',
                 "interface_free_view",
-                "FREE_VIEW_DATA_REF_MISSING",
+                "FREE_VIEW_FORBIDDEN",
             ),
             (
-                'root = Col([view])\nview = HtmlView("<p>x</p>", "")',
+                'root = Col([Text(record.title)])\nrecord = dataRef("query_record:q1")',
                 "interface_free_view",
-                "FREE_VIEW_DATA_REF_MISSING",
-            ),
-            (
-                'root = Col([view])\nview = HtmlView("<p>x</p>", [])',
-                "interface_free_view",
-                "FREE_VIEW_DATA_REF_MISSING",
-            ),
-            (
-                'root = Col([view])\nview = HtmlView("<script src=\\"'
-                + "https://evil.example/x.js"
-                + '\\"></script>", "query_record:q1")',
-                "interface_free_view",
-                "FREE_VIEW_URL_NOT_ALLOWED",
-            ),
-            (
-                'root = Col([view])\nview = HtmlView("<script src=\\"'
-                + PINNED_THREE_URL
-                + '?x=1\\"></script>", "query_record:q1")',
-                "interface_free_view",
-                "FREE_VIEW_URL_NOT_ALLOWED",
-            ),
-            (
-                'root = Col([view])\nview = HtmlView("<link rel=\\"stylesheet\\" href=\\"'
-                + PINNED_3DMOL_UNPKG_URL
-                + '#x\\">", "query_record:q1")',
-                "interface_free_view",
-                "FREE_VIEW_URL_NOT_ALLOWED",
+                "DATA_REF_FORBIDDEN",
             ),
         ],
     )
@@ -508,38 +479,104 @@ class TestDeterministicPresentationRules:
         )
 
 
-class TestFreeViewPolicy:
-    async def test_free_view_with_data_ref_and_pinned_urls_passes_deterministic_rules(self) -> None:
-        gate = PresentationGateFactory.default().build()
-        program = (
-            "root = Col([view])\n"
-            'view = HtmlView("<script src=\\"'
-            + PINNED_THREE_URL
-            + '\\"></script>", "query_record:q1", 240, "分子视图")'
+class TestFreeViewRetirement:
+    @pytest.mark.parametrize(
+        ("program", "code"),
+        [
+            (
+                'root = Col([view])\nview = HtmlView("<p>x</p>", "query_record:q1", 240)',
+                "FREE_VIEW_FORBIDDEN",
+            ),
+            (
+                'root = Col([Card([Text("值")], dataRef="query_record:q1")])',
+                "DATA_REF_FORBIDDEN",
+            ),
+        ],
+    )
+    async def test_new_interface_with_free_view_or_data_ref_is_denied_deterministically(
+        self, program: str, code: str
+    ) -> None:
+        harness = PresentationGraphHarness()
+        classifier = RecordingClassifier(
+            PresentationOutcome(decision=PresentationDecision.ALLOW, reason="放行")
         )
-        descriptor, outcome = await gate.evaluate(
-            {"descriptor": interface_descriptor(program)}, PresentationGraphHarness().context()
-        )
-        assert outcome is None
-        assert descriptor is not None
-        assert "HtmlView" in gate.spec.components
-        assert gate.spec.free_view_component == "HtmlView"
-        assert gate.spec.free_view_pinned_urls
-        assert "connect-src 'none'" in gate.spec.free_view_csp
-        assert gate.spec.free_view_policy_name == "sextans-free-view"
+        descriptor = interface_descriptor(program)
+        model = harness.model_for({"descriptor": descriptor})
+        _graph, events, orchestrator, archive = harness.build(model, classifier=classifier)
+        request = harness.make_request()
 
-    async def test_free_view_accepts_data_ref_array_and_w3c_namespaces(self) -> None:
-        gate = PresentationGateFactory.default().build()
-        program = (
-            "root = Col([view])\n"
-            'view = HtmlView("<svg xmlns=\\"http://www.w3.org/2000/svg\\"></svg>", '
-            '["query_record:q1", "artifact:a1"])'
-        )
-        descriptor, outcome = await gate.evaluate(
-            {"descriptor": interface_descriptor(program)}, PresentationGraphHarness().context()
-        )
-        assert outcome is None
-        assert descriptor is not None
+        await orchestrator.run(request, "run-1")
+
+        assert classifier.calls == []
+        assert events.of_type(SSEEventType.INTERFACE_GENERATED) == []
+        reviews = events.of_type(SSEEventType.REVIEW_DECIDED)
+        assert reviews and reviews[-1]["decision"] == "deny"
+        assert reviews[-1]["rule"] == "interface_free_view"
+        assert reviews[-1]["reason"]
+        for forbidden in ("HtmlView", "dataRef", "__SEXTANS_DATA__", "classifier"):
+            assert forbidden.lower() not in reviews[-1]["reason"].lower()
+
+        archived_reviews = [
+            record
+            for record in await archive.list_records(request.session_id)
+            if record.kind == "review.decided"
+        ]
+        assert archived_reviews[-1].payload["code"] == code
+        assert archived_reviews[-1].payload["presentation"]["code"] == code
+
+        archived_denied = [
+            record
+            for record in await archive.list_records(request.session_id)
+            if record.kind == "tool.result"
+            and record.payload.get("tool_name") == INTERFACE_TOOL_NAME
+            and record.payload.get("status") == "denied"
+        ]
+        assert archived_denied
+        denied_message = archived_denied[-1].payload["message"]
+        denied_content = json.loads(str(denied_message["content"]))
+        assert denied_content["decision"] == "deny"
+        assert denied_content["reason"] == reviews[-1]["reason"]
+        for forbidden in ("HtmlView", "dataRef", "__SEXTANS_DATA__"):
+            assert forbidden.lower() not in denied_content["reason"].lower()
+
+    async def test_library_whitelist_excludes_free_view_and_its_policy(self) -> None:
+        library = InterfaceLibrary.default()
+        assert "HtmlView" not in library.components
+        assert "Table" in library.components
+        assert "Molecule3D" in library.components
+        for field in (
+            "free_view_component",
+            "free_view_pinned_urls",
+            "free_view_namespace_urls",
+            "free_view_csp",
+            "free_view_policy_name",
+        ):
+            assert not hasattr(library, field)
+
+    def test_runtime_loader_rejects_free_view_in_whitelist_or_policy(
+        self, tmp_path: Path
+    ) -> None:
+        whitelist_path = GENERATED_DIR / "openui-library.json"
+        prompt_path = GENERATED_DIR / "system-prompt.zh.txt"
+        original = json.loads(whitelist_path.read_text("utf-8"))
+        prompt = prompt_path.read_text("utf-8")
+
+        for index, mutate in enumerate(
+            (
+                lambda data: data["components"].append("HtmlView"),
+                lambda data: data.__setitem__(
+                    "free_view", {"component": "HtmlView", "csp": "default-src 'none'"}
+                ),
+            )
+        ):
+            case_dir = tmp_path / f"case-{index}"
+            case_dir.mkdir()
+            data = json.loads(json.dumps(original))
+            mutate(data)
+            (case_dir / "openui-library.json").write_text(json.dumps(data), "utf-8")
+            (case_dir / "system-prompt.zh.txt").write_text(prompt, "utf-8")
+            with pytest.raises(RuntimeError, match="free view|HtmlView|free_view"):
+                InterfaceLibrary(case_dir).load()
 
 
 class TestPresentationClassifier:
@@ -897,7 +934,23 @@ class TestInterfaceScopeAndWiring:
             SkillRegistry.default(), InterfaceLibrary.default().system_prompt
         ).build({"stage": None, "active_skills": []})
         assert "source_tool_call_ids" in prompt
-        assert "dataRef" in prompt
+        assert "dataRef" not in prompt
+        assert "自由视图" not in prompt
+        assert "HtmlView" not in prompt
+        assert "__SEXTANS_DATA__" not in prompt
+        own_section = prompt.split("## 生成界面", 1)[1].split("\n## ", 1)[0]
+        assert len(own_section) < 1_200
+        description = ToolCatalog.default().get(INTERFACE_TOOL_NAME).description
+        for retired in ("自由视图", "dataRef", "HtmlView", "__SEXTANS_DATA__"):
+            assert retired not in description
+        assert len(description) < 450
+        classifier_prompt = LlmPresentationClassifier.SYSTEM_PROMPT
+        for retired in ("自由视图", "dataRef", "HtmlView"):
+            assert retired not in classifier_prompt
+        rules = PresentationRulesConfigLoader().load()
+        for line in (*rules.hard_deny, *rules.soft_deny, *rules.allow):
+            assert "自由视图" not in line
+            assert "dataRef" not in line
         assert "受控组件" in prompt
         assert "结果表" in prompt
         assert "文献依据" in prompt
@@ -939,13 +992,10 @@ class TestInterfaceScopeAndWiring:
         assert library.program_max_chars == INTERFACE_PROGRAM_MAX_CHARS
         assert library.program_downgrade_chars == INTERFACE_PROGRAM_DOWNGRADE_CHARS
         assert "Table" in library.components
-        assert "HtmlView" in library.components
-        assert library.free_view_component == "HtmlView"
-        assert "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js" in (
-            library.free_view_pinned_urls
-        )
-        assert "connect-src 'none'" in library.free_view_csp
-        assert library.free_view_policy_name == "sextans-free-view"
+        assert "HtmlView" not in library.components
+        assert len(library.system_prompt) < 23_000
+        for retired in ("HtmlView", "dataRef", "自由视图", "__SEXTANS_DATA__", "cdn.jsdelivr.net"):
+            assert retired not in library.system_prompt, retired
         assert "Random" not in library.functions
         assert "Concat" in library.functions
         assert "Avg" in library.builtin_functions
@@ -1129,14 +1179,13 @@ class TestTerminologyLocalizationAndVersionPinning:
         library = InterfaceLibrary.default()
         assert library.banned_terms == EXPECTED_BANNED_TERMS
         prompt = library.system_prompt
-        syntax_stripped = re.sub(r"HtmlView\s*\(", "", prompt)
         for term in EXPECTED_BANNED_TERMS:
-            assert TermMatcher(term).matches(syntax_stripped) is False, term
+            assert TermMatcher(term).matches(prompt) is False, term
         for marker in EXPECTED_UPSTREAM_ENGLISH_PROMPT_MARKERS:
             assert marker not in prompt, marker
         for heading in EXPECTED_CHINESE_HEADINGS:
             assert heading in prompt, heading
-        assert "自由视图" in prompt
+        assert "自由视图" not in prompt
         assert "### 类型" in prompt
         builtin_lines = {
             match.group(1): line

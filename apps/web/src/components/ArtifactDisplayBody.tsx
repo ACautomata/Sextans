@@ -3,9 +3,10 @@ import { GeneratedInterface } from "../generative-ui/GeneratedInterface";
 import type { ArtifactGeneratedDisplay } from "../generative-ui/artifact-binding";
 
 /**
- * Renders the artifact body: a generated interface bound through dataRef when
- * available, otherwise the existing fixed artifact body. While the user edits
- * the artifact, the native edit field always takes over so editing stays native.
+ * Renders the artifact body: a generated interface bound through
+ * source_tool_call_ids when available, otherwise the existing fixed artifact
+ * body (plus any Chinese fallback reason). While the user edits the artifact,
+ * the native edit field always takes over so editing stays native.
  */
 export function ArtifactDisplayBody({
   display,

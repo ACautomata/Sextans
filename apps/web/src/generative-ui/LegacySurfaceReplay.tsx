@@ -3,10 +3,10 @@
 // passes only records rebuilt from the raw archive and native detail stays mounted.
 import type { InterfaceSurface } from "@sextans/api-client";
 import { GeneratedInterface } from "./GeneratedInterface";
-import type { FreeViewDataResolver } from "./free-view/data";
+import type { FreeViewDataResolver } from "./legacy/data";
 import { descriptorSurface, surfaceBindingMatched } from "./surface";
 import type { GeneratedInterfaceRecord } from "./types";
-import { validateInterface } from "./validate";
+import { validateLegacyInterface } from "./legacy/validate";
 
 export interface LegacySurfaceReplayProps {
   surface: InterfaceSurface;
@@ -27,7 +27,7 @@ export function legacySurfaceInterfacesFor(
     if (descriptorSurface(record.descriptor) !== surface || record.decision === "deny") {
       return false;
     }
-    const validation = validateInterface(record.descriptor);
+    const validation = validateLegacyInterface(record.descriptor);
     if (!validation.ok) return false;
     return surfaceBindingMatched(surface, validation.dataRefs, sessionId);
   });

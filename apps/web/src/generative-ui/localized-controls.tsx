@@ -22,7 +22,7 @@ import {
   type ComponentRenderer,
   type ParsedRule,
 } from "@openuidev/react-lang";
-import { FREE_VIEW_COMPONENT } from "./free-view/policy";
+const FREE_VIEW_COMPONENT = "HtmlView";
 
 type AdapterProps = Parameters<ComponentRenderer<Record<string, unknown>>>[0];
 

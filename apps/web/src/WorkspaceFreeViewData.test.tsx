@@ -12,8 +12,8 @@ import type {
   User,
 } from "@sextans/api-client";
 import { Workspace } from "./components/Workspace";
-import { FREE_VIEW_UNAVAILABLE_TEXT } from "./generative-ui/free-view/HtmlView";
-import { FREE_VIEW_3D_EXAMPLE_PROGRAM } from "./generative-ui/prompt";
+import { FREE_VIEW_UNAVAILABLE_TEXT } from "./generative-ui/legacy/HtmlView";
+import { FREE_VIEW_3D_EXAMPLE_PROGRAM } from "./generative-ui/legacy/fixture";
 import { loadConformerSamples } from "./test/conformer-fixture";
 
 const user: User = {
@@ -150,11 +150,48 @@ function injectedData(container: HTMLElement): { refs: string[]; records: Array<
   return JSON.parse(srcDoc.slice(start + marker.length, end));
 }
 
+function legacyInterfaceArchive(
+  descriptor: ReturnType<typeof freeViewDescriptor>,
+  interfaceId = "call-iface",
+) {
+  return {
+    status: ARCHIVE_STATUS,
+    records: [
+      archiveRecord({
+        id: `archive-${interfaceId}`,
+        sequence: 1,
+        correlation_id: interfaceId,
+        payload: {
+          tool_call_id: interfaceId,
+          tool_name: "generate_interface",
+          status: "success",
+          output: {
+            ok: true,
+            interface_id: interfaceId,
+            schema_version: "1",
+            descriptor,
+            presentation: {
+              decision: "allow",
+              reason: "界面描述符合受控组件与确定性要求",
+              rule: "presentation_rules",
+              code: null,
+            },
+          },
+        },
+      }),
+    ],
+  };
+}
+
 beforeEach(() => window.localStorage.clear());
 
-describe("Workspace free view authoritative data", () => {
-  it("injects the current task's successful query record before the model HTML and strips credentials", async () => {
-    const { emit, container } = await openWorkspace();
+describe("Workspace legacy free view archive replay", () => {
+  it("injects the current task's archived query record before the model HTML and strips credentials", async () => {
+    const { emit, container } = await openWorkspace({
+      getRawArchive: vi.fn().mockResolvedValue(
+        legacyInterfaceArchive(freeViewDescriptor("query_record:call-q1")),
+      ),
+    });
     const output = {
       items: [{ name: "候选 A", logP: -0.31 }],
       token: "tok-secret-value",
@@ -187,7 +224,6 @@ describe("Workspace free view authoritative data", () => {
         },
         "20-1",
       );
-      emit("interface.generated", interfaceEventData("query_record:call-q1"), "20-2");
     });
     await waitFor(() => expect(container.querySelector('[data-free-view="frame"]')).not.toBeNull());
     const injected = injectedData(container);
@@ -212,8 +248,14 @@ describe("Workspace free view authoritative data", () => {
     expect(srcDoc.indexOf("window.__SEXTANS_DATA__=")).toBeLessThan(srcDoc.indexOf('<div id="out">'));
   });
 
-  it("injects multiple data refs from artifacts, the hot note and the team board", async () => {
-    const { emit, container } = await openWorkspace();
+  it("injects multiple archived data refs from artifacts, the hot note and the team board", async () => {
+    const { emit, container } = await openWorkspace({
+      getRawArchive: vi.fn().mockResolvedValue(
+        legacyInterfaceArchive(
+          freeViewDescriptor(["artifact:art-1", "hot_note:s1", "team_board:s1"]),
+        ),
+      ),
+    });
     await act(async () => {
       emit(
         "artifact.created",
@@ -269,11 +311,6 @@ describe("Workspace free view authoritative data", () => {
         },
         "21-2",
       );
-      emit(
-        "interface.generated",
-        interfaceEventData(["artifact:art-1", "hot_note:s1", "team_board:s1"]),
-        "21-3",
-      );
     });
     await waitFor(() => expect(container.querySelector('[data-free-view="frame"]')).not.toBeNull());
     const injected = injectedData(container);
@@ -302,9 +339,8 @@ describe("Workspace free view authoritative data", () => {
     ["missing query record", "query_record:missing"],
     ["cross-task hot note id", "hot_note:other-session"],
   ])("shows the unavailable placeholder without an iframe for %s", async (_label, ref) => {
-    const { emit, container } = await openWorkspace();
-    await act(async () => {
-      emit("interface.generated", interfaceEventData(ref), "22-0");
+    const { container } = await openWorkspace({
+      getRawArchive: vi.fn().mockResolvedValue(legacyInterfaceArchive(freeViewDescriptor(ref))),
     });
     expect(await screen.findByText(FREE_VIEW_UNAVAILABLE_TEXT)).toBeVisible();
     expect(container.querySelector("iframe")).toBeNull();
@@ -313,17 +349,20 @@ describe("Workspace free view authoritative data", () => {
   it.each([
     ["malformed reference", "q1"],
     ["unknown kind", "table:q1"],
-  ])("degrades the interface without an iframe for %s", async (_label, ref) => {
-    const { emit, container } = await openWorkspace();
-    await act(async () => {
-      emit("interface.generated", interfaceEventData(ref), "22-1");
+  ])("degrades the archived interface without an iframe for %s", async (_label, ref) => {
+    const { container } = await openWorkspace({
+      getRawArchive: vi.fn().mockResolvedValue(legacyInterfaceArchive(freeViewDescriptor(ref))),
     });
     expect(await screen.findByText("此界面暂不可用，已降级为文字说明。")).toBeVisible();
     expect(container.querySelector("iframe")).toBeNull();
   });
 
-  it("rejects an artifact from another tenant", async () => {
-    const { emit, container } = await openWorkspace();
+  it("rejects an archived artifact reference from another tenant", async () => {
+    const { emit, container } = await openWorkspace({
+      getRawArchive: vi.fn().mockResolvedValue(
+        legacyInterfaceArchive(freeViewDescriptor("artifact:art-other")),
+      ),
+    });
     await act(async () => {
       emit(
         "artifact.created",
@@ -339,14 +378,17 @@ describe("Workspace free view authoritative data", () => {
         },
         "23-0",
       );
-      emit("interface.generated", interfaceEventData("artifact:art-other"), "23-1");
     });
     expect(await screen.findByText(FREE_VIEW_UNAVAILABLE_TEXT)).toBeVisible();
     expect(container.querySelector("iframe")).toBeNull();
   });
 
-  it("streams a real authoritative conformer into a 3D free view without inline coordinates", async () => {
-    const { emit, container } = await openWorkspace();
+  it("streams a real authoritative conformer into an archived 3D free view without inline coordinates", async () => {
+    const { emit, container } = await openWorkspace({
+      getRawArchive: vi.fn().mockResolvedValue(
+        legacyInterfaceArchive(descriptorForProgram(FREE_VIEW_3D_EXAMPLE_PROGRAM)),
+      ),
+    });
     const ethanol = loadConformerSamples().ethanol;
     await act(async () => {
       emit(
@@ -375,7 +417,6 @@ describe("Workspace free view authoritative data", () => {
         },
         "30-1",
       );
-      emit("interface.generated", interfaceEventForProgram(FREE_VIEW_3D_EXAMPLE_PROGRAM), "30-2");
     });
     await waitFor(() => expect(container.querySelector('[data-free-view="frame"]')).not.toBeNull());
     const injected = injectedData(container);
@@ -390,6 +431,7 @@ describe("Workspace free view authoritative data", () => {
     expect(srcDoc).toContain("https://unpkg.com/3dmol@2.4.2/build/3Dmol-min.js");
     expect(srcDoc).toContain('"method":"rdkit-etkdg-v3-mmff94"');
     expect(srcDoc).toContain('"seed":98859589');
+    expect((window as unknown as Record<string, unknown>).__SEXTANS_DATA__).toBeUndefined();
     const modelHtml = srcDoc.slice(srcDoc.lastIndexOf("<div id='viewer'"));
     for (const atom of ethanol.results[0].conformer!.atoms) {
       expect(modelHtml).not.toContain(String(atom.x));
@@ -581,5 +623,44 @@ describe("Workspace free view authoritative data", () => {
     const srcDoc = container.querySelector('[data-free-view="frame"]')?.getAttribute("srcdoc") ?? "";
     expect(srcDoc).not.toContain("sk-archived-secret");
     expect(srcDoc).not.toContain("objects/art-1");
+  });
+});
+
+describe("Workspace new interface free view retirement", () => {
+  it("never mounts an iframe, resolves dataRef or creates __SEXTANS_DATA__ for live HtmlView events", async () => {
+    const { emit, container } = await openWorkspace();
+    const output = { items: [{ name: "候选 A", logP: -0.31 }], api_key: "sk-live-secret" };
+    await act(async () => {
+      emit(
+        "tool_call.completed",
+        {
+          tenant_id: "t1",
+          tool_call_id: "call-q1",
+          tool_name: "search_literature",
+          mcp_server: "literature",
+          status: "success",
+          output,
+          error: null,
+          duration_ms: 5,
+          review_result: "allow",
+        },
+        "50-0",
+      );
+      emit("interface.generated", interfaceEventData("query_record:call-q1"), "50-1");
+      emit(
+        "interface.generated",
+        interfaceEventForProgram(
+          'root = Col([Text(dataRef("query_record:call-q1"))])',
+          "iface-dataref",
+        ),
+        "50-2",
+      );
+    });
+
+    await screen.findAllByText("此界面暂不可用，已降级为文字说明。");
+    expect(container.querySelector("iframe")).toBeNull();
+    expect(container.innerHTML).not.toContain("window.__SEXTANS_DATA__=");
+    expect((window as unknown as Record<string, unknown>).__SEXTANS_DATA__).toBeUndefined();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 });

@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 from uuid import uuid4
 
+import pytest
 from presentation_test_support import (
     FailingSourceToolResultReader,
     StaticSourceToolResultReader,
@@ -13,20 +14,21 @@ from runtime.app.authoritative_records import (
     ArchiveListSourceToolResultReader,
     SourceToolResultDecoder,
 )
+from runtime.app.interface_library import InterfaceLibrary
 from runtime.app.presentation import (
-    DataReference,
     PresentationContext,
     PresentationGate,
     PresentationOutcome,
 )
-from runtime.app.presentation.model import SourceToolResult
-from runtime.app.presentation.rules import AuthoritativeDataRule
+from runtime.app.presentation.model import PresentationRuleContext, SourceToolResult
+from runtime.app.presentation.rules import FreeViewForbiddenRule
 from runtime.app.presentation_runtime import PresentationGateFactory
 from sextans.contracts import (
     INTERFACE_KIND,
     INTERFACE_LIBRARY,
     INTERFACE_LIBRARY_VERSION,
     INTERFACE_SCHEMA_VERSION,
+    InterfaceDescriptor,
     PresentationDecision,
     PresentationRecord,
 )
@@ -63,35 +65,6 @@ class CapturingSourceClassifier:
 descriptor = DescriptorFactory()
 
 
-class FakeReferenceExtractor:
-    def __init__(self, references: tuple[DataReference, ...]) -> None:
-        self._references = references
-        self.calls: list[str] = []
-
-    def extract(self, _descriptor: Any) -> tuple[DataReference, ...]:
-        self.calls.append("extract")
-        return self._references
-
-
-class FakeAuthoritativeRecords:
-    def __init__(self, known: set[str]) -> None:
-        self._known = known
-        self.calls: list[tuple[DataReference, PresentationContext]] = []
-
-    async def exists(self, reference: DataReference, context: PresentationContext) -> bool:
-        self.calls.append((reference, context))
-        return reference.canonical in self._known
-
-
-class FailingAuthoritativeRecords:
-    def __init__(self) -> None:
-        self.calls: list[tuple[DataReference, PresentationContext]] = []
-
-    async def exists(self, reference: DataReference, context: PresentationContext) -> bool:
-        self.calls.append((reference, context))
-        raise PermissionError("permission denied for table tool_call")
-
-
 class StubClassifier:
     def __init__(self) -> None:
         self.calls = 0
@@ -103,102 +76,80 @@ class StubClassifier:
         )
 
 
-class TestAuthoritativeDataRule:
+class TestFreeViewForbiddenRule:
     def context(self) -> PresentationContext:
         return PresentationContext(tenant_id="tenant-1", user_id="user-1", session_id="session-1")
 
-    def gate(
-        self,
-        *,
-        references: tuple[DataReference, ...],
-        known: set[str] | None = None,
-        classifier: Any = None,
-    ) -> tuple[PresentationGate, FakeAuthoritativeRecords | None]:
-        extractor = FakeReferenceExtractor(references)
-        records = FakeAuthoritativeRecords(known) if known is not None else None
-        rule = AuthoritativeDataRule(extractor, records)
-        gate = PresentationGateFactory.default().build(
-            classifier=classifier, data_rule=rule, source_reader=StaticSourceToolResultReader()
+    def rule_context(self) -> PresentationRuleContext:
+        return PresentationRuleContext(
+            spec=InterfaceLibrary.default(),
+            presentation=self.context(),
         )
-        return gate, records
 
-    async def test_reference_present_in_task_authoritative_records_allows(self) -> None:
-        reference = DataReference(kind="query", record_id="q-1")
+    def gate(self, classifier: StubClassifier) -> PresentationGate:
+        return PresentationGateFactory.default().build(
+            classifier=classifier, source_reader=StaticSourceToolResultReader()
+        )
+
+    @pytest.mark.parametrize(
+        ("program", "code"),
+        [
+            (
+                'root = Col([view])\nview = HtmlView("<p>旧视图</p>", "query_record:call-1")',
+                "FREE_VIEW_FORBIDDEN",
+            ),
+            ('root = Col([view])\nview = HtmlView("<p>缺引用</p>")', "FREE_VIEW_FORBIDDEN"),
+            (
+                'root = Col([Card([Text("x")], dataRef="query_record:call-1")])',
+                "DATA_REF_FORBIDDEN",
+            ),
+            ('ref = "query_record:call-1"\nroot = Col([Text(ref)])', None),
+            ('root = Col([Text("dataRef")])', None),
+            ('root = Col([Text("宿主引用 " + dataRef)])', "DATA_REF_FORBIDDEN"),
+            ('root = Col([Text("宿主")])\nextra = __SEXTANS_DATA__', "DATA_REF_FORBIDDEN"),
+        ],
+    )
+    async def test_rule_detects_free_view_and_data_ref_only_in_code(
+        self, program: str, code: str | None
+    ) -> None:
+        descriptor_model = InterfaceDescriptor.model_validate(descriptor(program))
+        violation = await FreeViewForbiddenRule().check(descriptor_model, self.rule_context())
+        if code is None:
+            assert violation is None
+        else:
+            assert violation is not None
+            assert violation.rule == "interface_free_view"
+            assert violation.code == code
+            assert violation.decision is PresentationDecision.DENY
+
+    @pytest.mark.parametrize(
+        "program",
+        [
+            'root = Col([view])\nview = HtmlView("<p>自由视图</p>", "query_record:call-q1")',
+            'root = Col([Table(["a"], [[1]])])\nref = dataRef',
+            'root = Col([Text("宿主数据")])\nextra = __SEXTANS_DATA__',
+        ],
+    )
+    async def test_gate_review_and_recheck_deny_before_classifier_with_business_reason(
+        self, program: str
+    ) -> None:
         classifier = StubClassifier()
-        gate, records = self.gate(
-            references=(reference,), known={"query:q-1"}, classifier=classifier
-        )
+        gate = self.gate(classifier)
+        args = {"descriptor": descriptor(program)}
 
-        _descriptor, outcome = await gate.review({"descriptor": descriptor()}, self.context())
+        _d, reviewed = await gate.review(args, self.context())
+        _d, rechecked = await gate.recheck(args, self.context())
 
-        assert outcome.decision is PresentationDecision.ALLOW
-        assert records is not None
-        assert [item.canonical for item, _ctx in records.calls] == ["query:q-1"]
-        assert classifier.calls == 1
-
-    async def test_missing_reference_is_denied_before_classifier(self) -> None:
-        reference = DataReference(kind="query", record_id="q-missing")
-        classifier = StubClassifier()
-        gate, _records = self.gate(
-            references=(reference,), known={"query:q-1"}, classifier=classifier
-        )
-
-        _descriptor, outcome = await gate.review({"descriptor": descriptor()}, self.context())
-
-        assert outcome.decision is PresentationDecision.DENY
-        assert outcome.rule == "authoritative_data"
-        assert outcome.code == "AUTHORITATIVE_DATA_NOT_FOUND"
-        assert outcome.reason
+        for outcome in (reviewed, rechecked):
+            assert outcome is not None
+            assert outcome.decision is PresentationDecision.DENY
+            assert outcome.rule == "interface_free_view"
+            assert outcome.source == "rules"
+            assert outcome.rule_tier == "hard_deny"
+            assert outcome.reason
+            for forbidden in ("HtmlView", "dataRef", "__SEXTANS_DATA__", "classifier", "分类器"):
+                assert forbidden.lower() not in outcome.reason.lower()
         assert classifier.calls == 0
-
-    async def test_unverifiable_reference_is_denied_when_no_record_port_is_configured(self) -> None:
-        reference = DataReference(kind="artifact", record_id="a-1")
-        gate, records = self.gate(references=(reference,))
-
-        _descriptor, outcome = await gate.review({"descriptor": descriptor()}, self.context())
-
-        assert records is None
-        assert outcome.decision is PresentationDecision.DENY
-        assert outcome.rule == "authoritative_data"
-        assert outcome.code == "AUTHORITATIVE_DATA_UNAVAILABLE"
-
-    async def test_failing_lookup_degrades_to_unavailable_instead_of_raising(self) -> None:
-        reference = DataReference(kind="query_record", record_id="q-1")
-        extractor = FakeReferenceExtractor((reference,))
-        records = FailingAuthoritativeRecords()
-        classifier = StubClassifier()
-        gate = PresentationGateFactory.default().build(
-            classifier=classifier,
-            data_rule=AuthoritativeDataRule(extractor, records),
-            source_reader=StaticSourceToolResultReader(),
-        )
-
-        _descriptor, outcome = await gate.review({"descriptor": descriptor()}, self.context())
-
-        assert outcome.decision is PresentationDecision.DENY
-        assert outcome.rule == "authoritative_data"
-        assert outcome.code == "AUTHORITATIVE_DATA_UNAVAILABLE"
-        assert outcome.reason == "暂无法核实界面引用的数据是否属于当前研发任务"
-        assert len(records.calls) == 1
-        assert classifier.calls == 0
-
-    async def test_malformed_reference_is_denied(self) -> None:
-        reference = DataReference(kind="query", record_id="  ")
-        gate, _records = self.gate(references=(reference,), known={"query:q-1"})
-
-        _descriptor, outcome = await gate.review({"descriptor": descriptor()}, self.context())
-
-        assert outcome.decision is PresentationDecision.DENY
-        assert outcome.code == "INVALID_DATA_REFERENCE"
-
-    async def test_without_data_references_the_rule_is_a_no_op(self) -> None:
-        gate, records = self.gate(references=(), known=set())
-
-        _descriptor, outcome = await gate.review({"descriptor": descriptor()}, self.context())
-
-        assert outcome.decision is PresentationDecision.ALLOW
-        assert records is not None
-        assert records.calls == []
 
 
 class TestSourceAnnotationAndArchiveComparison:

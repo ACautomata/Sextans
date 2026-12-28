@@ -5,8 +5,8 @@ import {
   GENERATED_INTERFACE_FALLBACK_TEXT,
   GeneratedInterface,
 } from "./GeneratedInterface";
-import { continueAskingFromAction } from "./free-view/action";
-import { FREE_VIEW_UNAVAILABLE_TEXT } from "./free-view/HtmlView";
+import { continueAskingFromAction } from "./continue-asking";
+import { FREE_VIEW_UNAVAILABLE_TEXT } from "./legacy/HtmlView";
 
 const VALID_PROGRAM =
   'root = Col([title, table])\ntitle = Title("候选分子")\ntable = Table(["名称", "SMILES"], [["候选 A", "CCO"], ["候选 B", "CCN"]])';
@@ -135,11 +135,49 @@ describe("GeneratedInterface", () => {
     expect(text).not.toContain("PRESENTATION_DOWNGRADE");
   });
 
-  it("hides denied interfaces entirely", () => {
+  it("shows denied interfaces as native fallback with Chinese business reason, never blank or role=alert", () => {
     const { container } = render(
-      <GeneratedInterface record={record({ decision: "deny", reason: "超出范围" })} />,
+      <GeneratedInterface record={record({ decision: "deny", reason: "自由视图已停用，请使用受控组件" })} />,
     );
-    expect(container).toBeEmptyDOMElement();
+    expect(screen.getByText("自由视图已停用，请使用受控组件")).toBeVisible();
+    expect(container.querySelector('[data-generated-interface="fallback"]')).not.toBeNull();
+    expect(container.querySelector('[data-generated-interface="openui"]')).toBeNull();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("sanitizes technical wording from denied business reasons", () => {
+    render(<GeneratedInterface record={record({ decision: "deny", reason: "openui HtmlView forbidden" })} />);
+    expect(screen.getByText(GENERATED_INTERFACE_FALLBACK_TEXT)).toBeVisible();
+    expect(document.body.textContent).not.toContain("HtmlView");
+  });
+
+  it("renders native fallback body alongside Chinese reason when fallback is provided", () => {
+    render(
+      <GeneratedInterface
+        record={record({ decision: "deny", reason: "数值与来源查询结果不一致" })}
+        fallback={<div>原生只读候选分子表格</div>}
+      />,
+    );
+    expect(screen.getByText("原生只读候选分子表格")).toBeVisible();
+    expect(screen.getByText("数值与来源查询结果不一致")).toBeVisible();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("never mounts iframe or calls resolver for live free-view records even when decision is allow", () => {
+    const resolver = vi.fn(() => ({ ok: true as const, data: { secret: "LIVE_SECRET" } }));
+    const program = freeViewProgram("<p>实时自由视图内容</p>");
+    const { container } = render(
+      <GeneratedInterface
+        record={record({ descriptor: descriptorWith(program), reason: "放行" })}
+        resolveFreeViewData={resolver}
+      />,
+    );
+    expect(resolver).not.toHaveBeenCalled();
+    expect(container.querySelector("iframe")).toBeNull();
+    expect(screen.queryByText("实时自由视图内容")).not.toBeInTheDocument();
+    expect(container.textContent).not.toContain("LIVE_SECRET");
+    expect(screen.getByText(GENERATED_INTERFACE_FALLBACK_TEXT)).toBeVisible();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
   it("renders a free view iframe with sandbox, strict CSP, injected data and resolver dataRef", async () => {
@@ -147,7 +185,7 @@ describe("GeneratedInterface", () => {
     const program = freeViewProgram("<div id='root'></div><p>模型内容</p>");
     const { container } = render(
       <GeneratedInterface
-        record={record({ descriptor: descriptorWith(program) })}
+        record={record({ archived: true, descriptor: descriptorWith(program) })}
         resolveFreeViewData={resolver}
       />,
     );
@@ -177,7 +215,7 @@ describe("GeneratedInterface", () => {
     const program = freeViewProgram("<p>模型内容</p>");
     const { container } = render(
       <GeneratedInterface
-        record={record({ descriptor: descriptorWith(program) })}
+        record={record({ archived: true, descriptor: descriptorWith(program) })}
         resolveFreeViewData={() => ({ ok: true, data: circular })}
       />,
     );
@@ -191,7 +229,7 @@ describe("GeneratedInterface", () => {
     const program = freeViewProgram("<p>模型内容</p>");
     const { container } = render(
       <GeneratedInterface
-        record={record({ descriptor: descriptorWith(program) })}
+        record={record({ archived: true, descriptor: descriptorWith(program) })}
         resolveFreeViewData={() => ({ ok: false, data: null })}
       />,
     );
@@ -205,9 +243,9 @@ describe("GeneratedInterface", () => {
     ["non-pinned external URL", 'root = Col([view])\nview = HtmlView("<script src=\\"https://evil.example/x.js\\"></script>", "query_record:q1")'],
     ["pinned URL with query literal", 'root = Col([view])\nview = HtmlView("<script src=\\"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js?x=1\\"></script>", "query_record:q1")'],
     ["pinned URL with fragment literal", 'root = Col([view])\nview = HtmlView("<link rel=\\"stylesheet\\" href=\\"https://unpkg.com/3dmol@2.4.2/build/3Dmol-min.js#x\\">", "query_record:q1")'],
-  ])("degrades free view with %s to plain text", (_label, program) => {
+  ])("degrades archived free view with %s to plain text", (_label, program) => {
     const { container } = render(
-      <GeneratedInterface record={record({ descriptor: descriptorWith(program) })} />,
+      <GeneratedInterface record={record({ archived: true, descriptor: descriptorWith(program) })} />,
     );
     expect(screen.getByText(GENERATED_INTERFACE_FALLBACK_TEXT)).toBeVisible();
     expect(container.querySelector("iframe")).toBeNull();
@@ -241,7 +279,7 @@ describe("GeneratedInterface", () => {
     const program = freeViewProgram("<p>模型内容</p>");
     const { container } = render(
       <GeneratedInterface
-        record={record({ descriptor: descriptorWith(program) })}
+        record={record({ archived: true, descriptor: descriptorWith(program) })}
         onContinueAsking={onContinueAsking}
         resolveFreeViewData={() => ({ ok: true, data: { refs: ["query_record:q1"], records: [] } })}
       />,
@@ -381,5 +419,7 @@ describe("GeneratedInterface source-annotated controlled path", () => {
 
     await waitFor(() => expect(resolver).not.toHaveBeenCalled());
     expect(screen.queryByText(/HOST_ONLY_VALUE/)).toBeNull();
+    expect(document.querySelector("iframe")).toBeNull();
+    expect(screen.getByText(GENERATED_INTERFACE_FALLBACK_TEXT)).toBeVisible();
   });
 });

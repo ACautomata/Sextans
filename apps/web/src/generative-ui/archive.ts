@@ -76,6 +76,7 @@ export function interfacesFromArchive(
       reason: typeof presentation.reason === "string" ? presentation.reason : "",
       rule: typeof presentation.rule === "string" ? presentation.rule : undefined,
       code: typeof presentation.code === "string" ? presentation.code : null,
+      archived: true,
     });
   }
   return interfaces;
@@ -89,6 +90,12 @@ export function mergeInterfaces(
   if (live.length === 0) return archived;
   const merged = new Map<string, GeneratedInterfaceRecord>();
   for (const record of archived) merged.set(record.interfaceId, record);
-  for (const record of live) merged.set(record.interfaceId, record);
+  for (const record of live) {
+    const existing = merged.get(record.interfaceId);
+    merged.set(
+      record.interfaceId,
+      existing?.archived && !record.archived ? { ...record, archived: true } : record,
+    );
+  }
   return [...merged.values()];
 }

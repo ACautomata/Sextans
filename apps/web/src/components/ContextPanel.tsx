@@ -24,7 +24,7 @@ import {
 } from "../domain";
 import { TeamPanel } from "./TeamPanel";
 import { LegacySurfaceReplay } from "../generative-ui/LegacySurfaceReplay";
-import type { FreeViewDataResolver } from "../generative-ui/free-view/data";
+import type { FreeViewDataResolver } from "../generative-ui/legacy/data";
 import type { GeneratedInterfaceRecord } from "../generative-ui/types";
 
 export function ContextPanel({
