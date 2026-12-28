@@ -41,6 +41,7 @@ CREATE ROLE :"mcp_templates_user" LOGIN PASSWORD :'mcp_templates_password';
 \connect sextans
 
 CREATE EXTENSION IF NOT EXISTS vector;
+CREATE EXTENSION IF NOT EXISTS pg_trgm;
 
 CREATE SCHEMA identity AUTHORIZATION :"control_plane_user";
 CREATE SCHEMA session AUTHORIZATION :"control_plane_user";

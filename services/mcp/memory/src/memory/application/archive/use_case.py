@@ -7,6 +7,8 @@ from sextans.contracts.memory import (
     ArchiveReadOutput,
     ArchiveSearchInput,
     ArchiveSearchOutput,
+    ArchiveSqlQueryInput,
+    ArchiveSqlQueryOutput,
     ArchiveWindowInput,
     ArchiveWindowOutput,
 )
@@ -15,7 +17,10 @@ from memory.application.archive.model import (
     ArchiveResultProjector,
     ArchiveScopePolicy,
 )
-from memory.application.archive.repository import CanonicalArchiveRepository
+from memory.application.archive.repository import (
+    CanonicalArchiveRepository,
+    CanonicalArchiveSqlQuery,
+)
 from memory.application.hotnote.model import ActorIdentity, HotNoteNotFound, TaskAccess
 from memory.application.hotnote.repository import TaskAccessRepository
 from memory.application.index.model import MemoryIndexNotFound
@@ -96,3 +101,37 @@ class SessionArchiveRetrieval:
         if task is None:
             raise HotNoteNotFound(str(session_id))
         return task
+
+
+class QueryCanonicalArchive:
+    """Authorizes and runs bounded read-only SQL over the scoped canonical view."""
+
+    def __init__(
+        self,
+        query: CanonicalArchiveSqlQuery,
+        access: TaskAccessRepository,
+        policy: ArchiveScopePolicy,
+    ) -> None:
+        self._query = query
+        self._access = access
+        self._policy = policy
+
+    async def execute(
+        self, identity: ActorIdentity, request: ArchiveSqlQueryInput
+    ) -> ArchiveSqlQueryOutput:
+        task = await self._access.authorize(identity, request.session_id, write=False)
+        if task is None:
+            raise HotNoteNotFound(str(request.session_id))
+        self._policy.authorize_request(
+            identity, task, request.session_id, "memory_archive_query"
+        )
+        self._policy.record_filter(identity)
+        return await self._query.execute(
+            identity,
+            request.session_id,
+            request.sql,
+            owner_id=task.owner_id,
+            row_limit=request.row_limit,
+            byte_limit=request.byte_limit,
+            timeout_ms=request.timeout_ms,
+        )

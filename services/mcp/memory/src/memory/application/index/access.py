@@ -29,6 +29,7 @@ class MemoryAuthorization:
         "memory_archive_search": "memory_index.read",
         "memory_archive_read": "memory_index.read",
         "memory_archive_window": "memory_index.read",
+        "memory_archive_query": "memory_index.read",
     }
 
     def has_grant(self, identity: ActorIdentity, task: TaskAccess, *, write: bool) -> bool:

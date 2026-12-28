@@ -20,7 +20,7 @@ from memory.application.hotnote.model import (
 )
 from memory.application.index.access import MemoryAuthorization
 from memory.application.index.model import MemoryIndexForbidden, MemoryIndexNotFound
-from memory.config import Settings
+from memory.config import ArchiveSearchMode, Settings
 from memory.main import MemoryApplication
 from psycopg.rows import dict_row
 from runtime.app.mcp.client import McpServerConfig, McpToolClient
@@ -211,9 +211,9 @@ class TestMemoryArchivePostgres:
                     ),
                 )
 
-    async def _service(self, repo):
+    async def _service(self, repo, mode: ArchiveSearchMode = "bigram"):
         return SessionArchiveRetrieval(
-            repository=PostgresArchiveSearchRepository(repo),
+            repository=PostgresArchiveSearchRepository(repo, mode=mode),
             access=PostgresTaskAccessRepository(repo),
             policy=ArchiveScopePolicy(MemoryAuthorization()),
             projector=ArchiveResultProjector(CjkBigramTokenizer()),
@@ -245,13 +245,14 @@ class TestMemoryArchivePostgres:
                 conn.execute("SELECT count(*) FROM session.raw_archive_search_entry")
             conn.rollback()
 
+    @pytest.mark.parametrize("mode", ["bigram", "pg_trgm"])
     async def test_chinese_search_canonical_provenance_and_no_memory_index(
-        self, archive_seed
+        self, archive_seed, mode: ArchiveSearchMode
     ) -> None:
         db, seed = archive_seed
         repo = await PostgresHotNoteRepository.connect(db.dsn(role=db.role))
         try:
-            service = await self._service(repo)
+            service = await self._service(repo, mode)
             identity = self.main_identity(db)
             found = await service.search(
                 identity, ArchiveSearchInput(session_id=db.session_id, query="低温电导率")
@@ -296,13 +297,14 @@ class TestMemoryArchivePostgres:
         finally:
             await repo.close()
 
+    @pytest.mark.parametrize("mode", ["bigram", "pg_trgm"])
     async def test_actor_scope_main_vs_teammate_and_role_tool_grants(
-        self, archive_seed
+        self, archive_seed, mode: ArchiveSearchMode
     ) -> None:
         db, seed = archive_seed
         repo = await PostgresHotNoteRepository.connect(db.dsn(role=db.role))
         try:
-            service = await self._service(repo)
+            service = await self._service(repo, mode)
             main = self.main_identity(db)
             main_hits = await service.search(
                 main, ArchiveSearchInput(session_id=db.session_id, query="实验记录")
@@ -346,11 +348,14 @@ class TestMemoryArchivePostgres:
         finally:
             await repo.close()
 
-    async def test_cross_session_and_cross_tenant_access_rejected(self, archive_seed) -> None:
+    @pytest.mark.parametrize("mode", ["bigram", "pg_trgm"])
+    async def test_cross_session_and_cross_tenant_access_rejected(
+        self, archive_seed, mode: ArchiveSearchMode
+    ) -> None:
         db, seed = archive_seed
         repo = await PostgresHotNoteRepository.connect(db.dsn(role=db.role))
         try:
-            service = await self._service(repo)
+            service = await self._service(repo, mode)
             identity = self.main_identity(db)
             with pytest.raises((HotNoteForbidden, MemoryIndexForbidden)):
                 await service.search(
@@ -384,11 +389,14 @@ class TestMemoryArchivePostgres:
         finally:
             await repo.close()
 
-    async def test_read_by_id_window_integrity_and_row_byte_limits(self, archive_seed) -> None:
+    @pytest.mark.parametrize("mode", ["bigram", "pg_trgm"])
+    async def test_read_by_id_window_integrity_and_row_byte_limits(
+        self, archive_seed, mode: ArchiveSearchMode
+    ) -> None:
         db, seed = archive_seed
         repo = await PostgresHotNoteRepository.connect(db.dsn(role=db.role))
         try:
-            service = await self._service(repo)
+            service = await self._service(repo, mode)
             identity = self.main_identity(db)
             read = await service.read(
                 identity,
@@ -464,13 +472,18 @@ class TestMemoryArchivePostgres:
         finally:
             await repo.close()
 
-    async def test_public_mcp_tools_over_real_postgres(self, archive_seed) -> None:
+    @pytest.mark.parametrize("mode", ["bigram", "pg_trgm"])
+    async def test_public_mcp_tools_over_real_postgres(
+        self, archive_seed, mode: ArchiveSearchMode
+    ) -> None:
         db, seed = archive_seed
         repo = await PostgresHotNoteRepository.connect(db.dsn(role=db.role))
-        service = await self._service(repo)
+        service = await self._service(repo, mode)
         application = MemoryApplication(
             Settings(
-                database_url=db.dsn(), internal_jwt_secret=SECRET
+                database_url=db.dsn(),
+                internal_jwt_secret=SECRET,
+                archive_search_mode=mode,
             ),
             repository=repo,
             access=PostgresTaskAccessRepository(repo),
@@ -600,3 +613,167 @@ class TestMemoryArchivePostgres:
                 "WHERE session_id=%s AND sequence=%s",
                 (session_id, sequence),
             ).fetchone()["id"]
+
+    async def test_modes_share_dto_and_canonical_results(self, archive_seed) -> None:
+        db, seed = archive_seed
+        repo = await PostgresHotNoteRepository.connect(db.dsn(role=db.role))
+        try:
+            bigram = await self._service(repo, "bigram")
+            trgm = await self._service(repo, "pg_trgm")
+            identity = self.main_identity(db)
+            expected = {
+                "低温电导率": {seed.canonical_id},
+                "离子电导率": {seed.canonical_id},
+                "十二毫西门子": {seed.canonical_id},
+                "实验记录": {seed.teammate_a_record_id, seed.teammate_b_record_id},
+                "循环伏安": {seed.long_record_id},
+                "快照独占污染短语": set(),
+            }
+            for query, expected_ids in expected.items():
+                request = ArchiveSearchInput(session_id=db.session_id, query=query)
+                left = await bigram.search(identity, request)
+                right = await trgm.search(identity, request)
+                assert type(left) is type(right)
+                assert left.model_dump().keys() == right.model_dump().keys()
+                assert {hit.record_id for hit in left.results} == expected_ids
+                assert {hit.record_id for hit in right.results} == expected_ids
+                for output in (left, right):
+                    assert output.untrusted is True
+                    assert output.provenance == "raw_fact"
+                    assert all(
+                        hit.untrusted is True and hit.provenance == "raw_fact"
+                        and hit.kind != "model.request"
+                        for hit in output.results
+                    )
+                assert sorted(
+                    (hit.model_dump() for hit in left.results),
+                    key=lambda item: item["sequence"],
+                ) == sorted(
+                    (hit.model_dump() for hit in right.results),
+                    key=lambda item: item["sequence"],
+                )
+
+            for mode in ("bigram", "pg_trgm"):
+                service = await self._service(repo, mode)
+                limited = await service.search(
+                    identity,
+                    ArchiveSearchInput(
+                        session_id=db.session_id,
+                        query="实验记录",
+                        row_limit=1,
+                        byte_limit=1024,
+                    ),
+                )
+                assert limited.row_count == 1 and limited.truncated is True
+                assert limited.bytes_returned <= 1024
+                assert limited.results[0].untrusted is True
+                for noisy_query in ("%%%", "'", "低温电导率'"):
+                    noisy = await service.search(
+                        identity,
+                        ArchiveSearchInput(
+                            session_id=db.session_id, query=noisy_query
+                        ),
+                    )
+                    assert all(
+                        hit.kind != "model.request" for hit in noisy.results
+                    )
+        finally:
+            await repo.close()
+
+    async def test_trgm_mode_uses_gin_index_and_escapes_like_wildcards(
+        self, archive_seed
+    ) -> None:
+        db, seed = archive_seed
+        literal_id, lookalike_id = uuid4(), uuid4()
+        self._row(
+            db, seed, literal_id, db.session_id, db.tenant_id, db.owner_id, 20,
+            "tool.result", "配方标识 a_b 低温测试",
+        )
+        self._row(
+            db, seed, lookalike_id, db.session_id, db.tenant_id, db.owner_id, 21,
+            "tool.result", "配方标识 axb 无关内容",
+        )
+        with psycopg.connect(db.dsn()) as conn:
+            row = conn.execute(
+                "SELECT indexdef FROM pg_indexes WHERE schemaname='session' "
+                "AND indexname='raw_archive_search_trgm_gin'"
+            ).fetchone()
+            assert row is not None and "gin_trgm_ops" in row[0]
+            conn.execute("BEGIN")
+            conn.execute("SET LOCAL enable_seqscan = off")
+            plan = conn.execute(
+                "EXPLAIN (COSTS FALSE) SELECT record_id FROM "
+                "session.raw_archive_search_entry "
+                "WHERE content_text ILIKE '%低温%'"
+            ).fetchall()
+            conn.rollback()
+            assert "raw_archive_search_trgm_gin" in " ".join(p[0] for p in plan)
+
+        repo = await PostgresHotNoteRepository.connect(db.dsn(role=db.role))
+        try:
+            service = await self._service(repo, "pg_trgm")
+            found = await service.search(
+                self.main_identity(db),
+                ArchiveSearchInput(session_id=db.session_id, query="a_b"),
+            )
+            ids = {hit.record_id for hit in found.results}
+            assert literal_id in ids and lookalike_id not in ids
+        finally:
+            await repo.close()
+
+    def test_repository_rejects_unknown_mode(self) -> None:
+        with pytest.raises(ValueError):
+            PostgresArchiveSearchRepository(object(), mode="bm25")
+
+    @pytest.mark.parametrize("mode", ["bigram", "pg_trgm"])
+    async def test_application_composition_uses_configured_search_mode(
+        self, archive_seed, mode: ArchiveSearchMode
+    ) -> None:
+        db, seed = archive_seed
+        url = (
+            f"postgresql://{db.role}:{db.role}"
+            f"@{db.host}:{db.port}/{db.name}"
+        )
+        application = MemoryApplication(
+            Settings(
+                database_url=url,
+                internal_jwt_secret=SECRET,
+                archive_search_mode=mode,
+            )
+        )
+        live = LiveMemoryServer(application.app)
+        await live.start()
+        client = McpToolClient(
+            McpServerConfig(
+                name="memory",
+                url=f"{live.base_url}/mcp",
+                scope="mcp:memory",
+                timeout_seconds=10,
+                max_retries=0,
+            ),
+            SECRET,
+        )
+        context = ToolContext(
+            tenant_id=str(db.tenant_id), user_id=str(db.owner_id),
+            session_id=str(db.session_id), request_id="mcp-compose",
+            tool_call_id="mcp-compose-1", role="member",
+        )
+        try:
+            result = await client.call_tool(
+                "memory_archive_search",
+                {"session_id": str(db.session_id), "query": "低温电导率"},
+                context,
+            )
+            assert result["ok"] is True and result["untrusted"] is True
+            ids = [hit["record_id"] for hit in result["results"]]
+            assert ids == [str(seed.canonical_id)]
+            assert str(seed.snapshot_id) not in ids
+
+            snapshot = await client.call_tool(
+                "memory_archive_search",
+                {"session_id": str(db.session_id), "query": "快照独占污染短语"},
+                context,
+            )
+            assert snapshot["ok"] is True and snapshot["results"] == []
+        finally:
+            await live.stop()
