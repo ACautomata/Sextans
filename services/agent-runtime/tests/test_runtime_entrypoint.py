@@ -155,6 +155,7 @@ class TestRuntimeEntrypoint:
         monkeypatch.setattr(entry, "AsyncPostgresSaver", FakeCheckpointer)
         monkeypatch.setattr(entry, "PostgresOperationStore", FakeStore)
         monkeypatch.setattr(entry, "PostgresDeclarationReceiptStore", FakeStore)
+        monkeypatch.setattr(entry, "PostgresProjectionRepository", FakeStore)
         monkeypatch.setattr(entry.MinioArchiveObjectStore, "__init__", lambda self, *args: None)
         runtime = RuntimeApplication()
         provider = StartupValidatingProvider()

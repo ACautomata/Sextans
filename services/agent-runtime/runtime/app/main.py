@@ -38,6 +38,7 @@ from runtime.app.archive.readiness import ArchiveReadinessProbe
 from runtime.app.archive.storage import MinioArchiveObjectStore
 from runtime.app.authoritative_records import PostgresAuthoritativeRecordQuery
 from runtime.app.collaboration import ActorCheckpointGateway, TeammateRunCoordinator
+from runtime.app.compaction.model import CompactionConfig
 from runtime.app.config import Settings
 from runtime.app.context import ContextBudget, ToolResultRetention
 from runtime.app.declaration_store import PostgresDeclarationReceiptStore
@@ -76,6 +77,10 @@ from runtime.app.presentation.classifier import (
     ScriptedPresentationClassifier,
 )
 from runtime.app.presentation_runtime import PresentationGateFactory
+from runtime.app.projection_store import (
+    PostgresArchiveSequenceLookup,
+    PostgresProjectionRepository,
+)
 from runtime.app.review.classifier import LlmReviewClassifier, ScriptedReviewClassifier
 from runtime.app.review.policy import ReviewPolicy
 from runtime.app.review.rules import DeterministicReviewRules
@@ -402,6 +407,8 @@ class RuntimeApplication:
             await operations.setup()
             declarations = PostgresDeclarationReceiptStore(pool)
             await declarations.setup()
+            projection_repository = PostgresProjectionRepository(pool)
+            await projection_repository.setup()
             async with await psycopg.AsyncConnection.connect(
                 self._settings.conninfo("session"), autocommit=True
             ) as archive_connection:
@@ -423,6 +430,7 @@ class RuntimeApplication:
                 kwargs={"autocommit": True, "prepare_threshold": 0},
             )
             await archive_pool.open()
+            archive_sequence_lookup = PostgresArchiveSequenceLookup(archive_pool)
             archive = PostgresArchiveRecorder(
                 archive_pool,
                 objects,
@@ -518,6 +526,14 @@ class RuntimeApplication:
                 presentation=presentation,
                 interface_prompt=interface_spec.system_prompt,
                 tool_result_retention=tool_result_retention,
+                compaction_config=CompactionConfig(
+                    trigger_fraction=self._settings.compact_trigger_fraction,
+                    tail_fraction=self._settings.compact_tail_fraction,
+                    sync_p95_target_ms=self._settings.compact_sync_p95_target_ms,
+                    failure_threshold=self._settings.compact_failure_threshold,
+                ),
+                projection_repository=projection_repository,
+                archive_sequence_lookup=archive_sequence_lookup,
                 hot_note_reader=PostgresHotNoteReader(archive_pool),
             )
             graph = ReActGraph(llm, checkpointer=checkpointer, execution=execution).compile()
