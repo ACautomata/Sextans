@@ -14,6 +14,8 @@ from runtime.app.compaction.model import ContextProjection
 from runtime.app.compaction.ports import PromptCompactor
 from runtime.app.context import ContextBudget, ContextWindow
 from runtime.app.execution.ports import TrajectoryRecorder
+from runtime.app.hotnote.renderer import HotNotePromptRenderer
+from runtime.app.hotnote.repository import HotNoteReader
 from runtime.app.skills.activation import SkillActivationCommands
 from runtime.app.skills.catalog import ToolCatalog
 from runtime.app.skills.prompt import AgentPromptBuilder
@@ -108,6 +110,9 @@ class PromptAssembler:
         prompt: AgentPromptBuilder,
         context_budget: ContextBudget,
         trajectory: TrajectoryRecorder,
+        *,
+        hot_note_reader: HotNoteReader | None = None,
+        hot_note_renderer: HotNotePromptRenderer | None = None,
         compaction: PromptCompactor | None = None,
     ) -> None:
         self._catalog = catalog
@@ -115,6 +120,10 @@ class PromptAssembler:
         self._prompt = prompt
         self._context = context_budget
         self._trajectory = trajectory
+        self._hot_note_reader = hot_note_reader
+        self._hot_note_renderer = hot_note_renderer or HotNotePromptRenderer(
+            context_budget
+        )
         self._compaction = compaction
 
     def tool_schemas(self) -> list[dict[str, Any]]:
@@ -128,8 +137,28 @@ class PromptAssembler:
         permitted = {*allowed, "suggest_teammate"}
         return [schema for schema in schemas if schema["name"] in permitted]
 
-    def system_block(self, state: dict[str, Any]) -> str:
-        return self._prompt.build(state)
+    def system_block(
+        self, state: dict[str, Any], hot_note_section: str | None = None
+    ) -> str:
+        """Compose system prompt, placing the L0 hot note first to avoid tail cuts."""
+        base = self._prompt.build(state)
+        if not hot_note_section:
+            return base
+        return f"{hot_note_section}\n\n{base}"
+
+    async def hot_note_section(self, state: dict[str, Any]) -> str | None:
+        """Read the current committed hot note for the task L0 block, if present."""
+        if self._hot_note_reader is None:
+            return None
+        try:
+            tenant_id = UUID(str(state.get("tenant_id", "")))
+            session_id = UUID(str(state.get("session_id", "")))
+        except (TypeError, ValueError):
+            return None
+        snapshot = await self._hot_note_reader.current(tenant_id, session_id)
+        if snapshot is None:
+            return None
+        return self._hot_note_renderer.render(snapshot)
 
     def history_view(
         self,
@@ -191,7 +220,8 @@ class PromptAssembler:
         state: dict[str, Any],
         schemas: list[dict[str, Any]],
     ) -> PromptAssembly:
-        system_prompt = self.system_block(state)
+        hot_note_section = await self.hot_note_section(state)
+        system_prompt = self.system_block(state, hot_note_section)
         if self._compaction is not None:
             raw_thread_id = ensure_config().get("configurable", {}).get("thread_id")
             thread_id = (

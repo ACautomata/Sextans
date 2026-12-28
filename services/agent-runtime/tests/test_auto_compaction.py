@@ -10,6 +10,7 @@ from langchain_core.messages import (
     AIMessageChunk,
     BaseMessage,
     HumanMessage,
+    SystemMessage,
     ToolMessage,
 )
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
@@ -29,6 +30,7 @@ from runtime.app.context_assembly import PromptAssembler
 from runtime.app.events import NullEventWriter
 from runtime.app.gate.idempotency import InMemoryIdempotencyStore
 from runtime.app.graph import ReActGraph
+from runtime.app.hotnote.model import HotNoteSnapshot
 from runtime.app.operations import InMemoryOperationStore
 from runtime.app.review.policy import ReviewPolicy
 from runtime.app.review.rules import DeterministicReviewRules
@@ -48,6 +50,7 @@ from sextans.contracts import (
     TeammateBudget,
     TeammateRunRequest,
 )
+from sextans.contracts.memory import HotNoteContent
 
 
 class CompactionScriptedModel(BaseChatModel):
@@ -1114,3 +1117,87 @@ class TestCompactionPendingWaitsWake:
         ]
         assert len(matched_tools) == 1
         assert "12.5" in str(matched_tools[0].content)
+
+
+
+class CompactionHotNoteReaderStub:
+    def __init__(self, snapshot: HotNoteSnapshot) -> None:
+        self.snapshot = snapshot
+        self.calls: list[tuple[UUID, UUID]] = []
+
+    async def current(self, tenant_id: UUID, session_id: UUID) -> HotNoteSnapshot:
+        self.calls.append((tenant_id, session_id))
+        return self.snapshot
+
+
+class TestCompactionWithHotNote:
+    async def test_compacted_prompt_keeps_l0_hot_note_in_system_block(self) -> None:
+        budget = ContextBudget(max_tokens=3000, tool_output_max_chars=12000)
+        archive = InMemoryArchiveRecorder()
+        capture = ArchiveCapture(archive)
+        compactor = ContextCompactor(
+            config=CompactionConfig(trigger_fraction=0.70, tail_fraction=0.20),
+            repository=InMemoryProjectionRepository(),
+            sequence_lookup=RecorderArchiveSequenceLookup(archive),
+            trajectory=capture,
+            context_budget=budget,
+        )
+        snapshot = HotNoteSnapshot(
+            version=4,
+            revision_id=uuid4(),
+            content=HotNoteContent(
+                goal="L0-HOT-NOTE-182-MARK 验证低温电解液配方",
+                hotspots=["添加剂 B 比例"],
+                hypotheses=[],
+                unresolved_questions=[],
+                retrieval_manual="",
+                source_refs=[],
+                sql_templates=[],
+            ),
+            content_sha256="a" * 64,
+        )
+        reader = CompactionHotNoteReaderStub(snapshot)
+        skills = SkillRegistry.default()
+        assembler = PromptAssembler(
+            ToolCatalog([]),
+            SkillActivationCommands(skills),
+            AgentPromptBuilder(skills),
+            budget,
+            capture,
+            hot_note_reader=reader,
+            compaction=compactor,
+        )
+        tenant_id = uuid4()
+        session_id = uuid4()
+        state = {
+            "tenant_id": str(tenant_id),
+            "session_id": str(session_id),
+            "actor_kind": "main_assistant",
+            "actor_id": "main",
+            "run_id": "run-hn-1",
+            "request_id": "req-hn-1",
+            "messages": [
+                HumanMessage(content="初始约束：水系体系", id="hn-open"),
+                *[
+                    HumanMessage(content=f"旧轮{index}：" + "历" * 400, id=f"hn-h-{index}")
+                    for index in range(12)
+                ],
+            ],
+        }
+
+        assembly = await assembler.assemble(state, [])
+
+        assert assembly.projection is not None
+        assert isinstance(assembly.input_messages[0], SystemMessage)
+        system_text = str(assembly.input_messages[0].content)
+        assert "<hot_note_l0" in system_text
+        assert "L0-HOT-NOTE-182-MARK" in system_text
+        assert any("<derived_context" in str(m.content) for m in assembly.messages)
+        assert reader.calls == [(tenant_id, session_id)]
+
+        below = await assembler.assemble(
+            {**state, "messages": [HumanMessage(content="短问题", id="hn-short")]},
+            [],
+        )
+        assert below.projection is None
+        assert "<hot_note_l0" in str(below.input_messages[0].content)

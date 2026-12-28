@@ -107,7 +107,7 @@ class MemoryToolbox:
         )
 
     async def read(self, session_id: UUID) -> dict[str, Any]:
-        """显式读取研发任务当前热点；不会自动召回或注入其他上下文。"""
+        """显式重读研发任务当前热点；当前版本已由系统只读自动注入系统/L0 块，本工具不改写笔记。"""
         try:
             identity = self._bound_session(session_id)
             result = await self._use_case.read(identity, session_id)
