@@ -457,6 +457,44 @@ class TestPostgresProjectionRebuild:
         )
         assert validation.ok is True, validation.code
 
+        v3_registry = AlgorithmRegistry(
+            (
+                ProjectionBuilder(budget, algorithm_version="context-projection-v2"),
+                ProjectionBuilder(budget, algorithm_version="context-projection-v3"),
+            ),
+            default_version="context-projection-v2",
+        )
+        v3_rebuilder = ProjectionRebuilder(
+            repository=repo, archive=recorder, registry=v3_registry
+        )
+        rebuilt_v3 = await v3_rebuilder.rebuild(
+            RebuildRequest(
+                session_id=session_id,
+                thread_id=thread_id,
+                from_seq=realtime.from_seq,
+                to_seq=realtime.to_seq,
+                algorithm_version="context-projection-v3",
+            )
+        )
+        v3_persisted = rebuilt_v3.projection
+        assert v3_persisted.algorithm_version == "context-projection-v3"
+        assert v3_persisted.content_hash != persisted.content_hash
+        assert (await repo.get_projection(persisted.projection_id)) is not None
+        v3_validation = await validator.validate(
+            v3_persisted,
+            await repo.slots_for(v3_persisted.projection_id),
+            candidate=v3_persisted,
+            messages=timeline_messages,
+            tail_messages=[
+                m
+                for m in timeline_messages
+                if m.id == v3_persisted.tail_start_message_id
+            ],
+            system_prompt="系统提示：材料研发。",
+            previous_active=None,
+        )
+        assert v3_validation.ok is True, v3_validation.code
+
         # Persist v2 active via repository, then read through fresh reader: version preserved.
         await repo.activate(thread_id, persisted.projection_id)
         fresh_repo = PostgresProjectionRepository(cp_pool)
@@ -475,7 +513,7 @@ class TestPostgresProjectionRebuild:
                     algorithm_version="missing-version",
                 )
             )
-        v3_registry = AlgorithmRegistry(
+        v3_only_registry = AlgorithmRegistry(
             (ProjectionBuilder(budget, algorithm_version="context-projection-v3"),),
             default_version="context-projection-v3",
         )
@@ -485,7 +523,7 @@ class TestPostgresProjectionRebuild:
             sequence_lookup=sequence_lookup,
             trajectory=capture,
             context_budget=budget,
-            algorithm_registry=v3_registry,
+            algorithm_registry=v3_only_registry,
         )
         recovered = await compactor_after_upgrade.view_for(
             {**state, "messages": timeline_messages},

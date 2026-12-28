@@ -39,6 +39,7 @@ class CanonicalTimeline:
             sorted(records, key=lambda item: (item.sequence, str(item.id)))
         )
         self._filter = CanonicalRecordFilter()
+        self._checkpoint_ids = self._collect_checkpoint_ids()
         self._entries = tuple(self._collect_entries())
 
     def for_actor(
@@ -141,7 +142,9 @@ class CanonicalTimeline:
                 f"in archive range {request.from_seq}..{request.to_seq}"
             )
 
-        covered_messages = tuple(entry.message for entry in covered)
+        covered_messages = tuple(
+            self._with_checkpoint_id(entry) for entry in covered
+        )
         position_record_ids = {
             index: entry.record.id for index, entry in enumerate(covered)
         }
@@ -271,6 +274,42 @@ class CanonicalTimeline:
                 selected, key=lambda rid: (selected[rid].sequence, str(rid))
             )
         )
+
+    def _with_checkpoint_id(
+        self, entry: CanonicalMessageEntry
+    ) -> AnyMessage:
+        checkpoint_id = self._checkpoint_ids.get(entry.binding_key)
+        if checkpoint_id is not None and entry.message.id != checkpoint_id:
+            return entry.message.model_copy(update={"id": checkpoint_id})
+        return entry.message
+
+    def _collect_checkpoint_ids(self) -> dict[tuple[str, str], str]:
+        ids: dict[tuple[str, str], str] = {}
+        for record in self._records:
+            if record.kind not in CanonicalRecordFilter.CONTENT_KINDS:
+                continue
+            if record.kind == "model.request":
+                continue
+            payload = record.payload
+            if (
+                not isinstance(payload, dict)
+                or set(payload.keys()) != {"message"}
+            ):
+                continue
+            raw = payload["message"]
+            if not isinstance(raw, dict):
+                continue
+            if raw.get("type") == "tool" and raw.get("tool_call_id"):
+                key = ("tool", str(raw["tool_call_id"]))
+                message_id = raw.get("id")
+            elif raw.get("type") in ("human", "ai", "tool") and raw.get("id"):
+                key = ("message", str(raw["id"]))
+                message_id = raw["id"]
+            else:
+                continue
+            if message_id is not None:
+                ids.setdefault(key, str(message_id))
+        return ids
 
     def _collect_entries(self) -> list[CanonicalMessageEntry]:
         collected: list[CanonicalMessageEntry] = []

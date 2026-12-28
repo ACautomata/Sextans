@@ -5,12 +5,16 @@ from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
+from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import (
     AIMessage,
     AnyMessage,
     HumanMessage,
     ToolMessage,
 )
+from langchain_core.outputs import ChatGeneration, ChatResult
+from langgraph.checkpoint.memory import InMemorySaver
+from pydantic import Field
 from runtime.app.archive.capture import ArchiveCapture
 from runtime.app.archive.memory import InMemoryArchiveRecorder
 from runtime.app.archive.model import ArchiveActor, ArchiveRecord
@@ -32,6 +36,11 @@ from runtime.app.compaction.repository import (
 )
 from runtime.app.compaction.use_case import ContextCompactor
 from runtime.app.context import ContextBudget
+from runtime.app.events import NullEventWriter
+from runtime.app.graph import ReActGraph
+from runtime.app.runner import RunOrchestrator
+from runtime.app.skills.catalog import ToolCatalog, ToolDefinition
+from sextans.contracts import RuntimeMessage, RuntimeRunRequest
 
 
 class RebuildFixtures:
@@ -708,3 +717,144 @@ class TestRebuildBoundariesAndErrors:
         assert (
             await tm_repo.get_active(main_thread) is None
         )
+
+
+class RebuildOrchestratorModel(BaseChatModel):
+    seen: list[list[Any]] = Field(default_factory=list)
+
+    @property
+    def _llm_type(self) -> str:
+        return "rebuild-orchestrator-model"
+
+    def bind_tools(self, tools: Any, **kwargs: Any) -> Any:
+        return self
+
+    def _generate(
+        self, messages, stop=None, run_manager=None, **kwargs
+    ) -> ChatResult:
+        self.seen.append(list(messages))
+        index = len(self.seen)
+        if index % 2 == 1:
+            return ChatResult(
+                generations=[
+                    ChatGeneration(
+                        message=AIMessage(
+                            content="",
+                            id=f"ai-tool-{index}",
+                            tool_calls=[
+                                {
+                                    "name": "measure_batch",
+                                    "args": {"batch": f"B-{index}"},
+                                    "id": f"call-mb-{index}",
+                                }
+                            ],
+                        )
+                    )
+                ]
+            )
+        return ChatResult(
+            generations=[
+                ChatGeneration(
+                    message=AIMessage(
+                        content=f"第{index}轮阶段结论：收率稳定在 91.2%，温度控制在 58 度。",
+                        id=f"ai-final-{index}",
+                    )
+                )
+            ]
+        )
+
+
+class RebuildMeasureTool:
+    def __init__(self) -> None:
+        self.calls: list[dict[str, Any]] = []
+
+    async def invoke(self, args: dict[str, Any], context: Any) -> dict[str, Any]:
+        self.calls.append(args)
+        return {
+            "batch": args["batch"],
+            "yield_pct": 91.2,
+            "detail": "批次实测曲线与杂质分布完整记录：" + "参数" * 900,
+        }
+
+
+class TestOrchestratorMultiCompactionRebuild:
+    async def test_tool_loop_multi_turn_rebuild_matches_each_realtime_window(self) -> None:
+        model = RebuildOrchestratorModel()
+        tool = RebuildMeasureTool()
+        catalog = ToolCatalog(
+            [
+                ToolDefinition(
+                    name="measure_batch",
+                    description="measure batch",
+                    args_schema={
+                        "type": "object",
+                        "properties": {"batch": {"type": "string"}},
+                        "required": ["batch"],
+                        "additionalProperties": False,
+                    },
+                    mcp_server="molecule-properties",
+                )
+            ]
+        )
+        archive = InMemoryArchiveRecorder()
+        budget = ContextBudget(max_tokens=3600, tool_output_max_chars=12000)
+        realtime_repo = InMemoryProjectionRepository()
+        graph = ReActGraph(
+            model,
+            tools={"measure_batch": tool},
+            catalog=catalog,
+            checkpointer=InMemorySaver(),
+            context_budget=budget,
+            archive=archive,
+            compaction_config=CompactionConfig(
+                trigger_fraction=0.55, tail_fraction=0.20
+            ),
+            projection_repository=realtime_repo,
+        ).compile()
+        orchestrator = RunOrchestrator(graph, NullEventWriter(), archive=archive)
+        session_id = uuid4()
+        thread_id = str(session_id)
+        for turn in range(4):
+            await orchestrator.run(
+                RuntimeRunRequest(
+                    session_id=session_id,
+                    tenant_id=uuid4(),
+                    user_id=uuid4(),
+                    session_kind="research_task",
+                    message=RuntimeMessage(
+                        id=uuid4(),
+                        seq=turn + 1,
+                        content=[
+                            {
+                                "type": "text",
+                                "text": f"第{turn + 1}轮：温度不得超过 70 度，评估批次 B-{turn}。",
+                            }
+                        ],
+                    ),
+                    request_id=f"req-orch-rebuild-{turn}",
+                    role="member",
+                    allowed_tools=["measure_batch"],
+                ),
+                f"run-orch-rebuild-{turn}",
+            )
+
+        rows = await realtime_repo.list_projections(thread_id)
+        assert rows, "expected real-time compaction projections"
+        rebuilt_repo = InMemoryProjectionRepository()
+        rebuilder = ProjectionRebuilder(
+            repository=rebuilt_repo,
+            archive=archive,
+            registry=AlgorithmRegistry.default(budget),
+        )
+        for row in rows:
+            rebuilt = await rebuilder.rebuild(
+                RebuildRequest(
+                    session_id=session_id,
+                    thread_id=thread_id,
+                    from_seq=row.from_seq,
+                    to_seq=row.to_seq,
+                    algorithm_version=row.algorithm_version,
+                )
+            )
+            assert rebuilt.projection.content_hash == row.content_hash
+            assert rebuilt.projection.projection_id == row.projection_id
