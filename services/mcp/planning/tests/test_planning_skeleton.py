@@ -17,6 +17,7 @@ from fastmcp import Client
 from fastmcp.client.transports import StreamableHttpTransport
 from planning.config import Settings
 from planning.main import PlanningApplication
+from postgres_harness import DbHandle
 from sextans.common import InternalToken
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
@@ -50,35 +51,6 @@ class LiveAppServer:
             self._server.should_exit = True
         if self._task is not None:
             await self._task
-
-
-class TemporaryPostgresDatabase:
-    def __init__(self) -> None:
-        self.name = f"test_sextans_planning_skel_{os.getpid()}_{uuid4().hex[:8]}"
-        self.host = os.environ.get("POSTGRES_HOST", "127.0.0.1")
-        self.port = os.environ.get("POSTGRES_PORT", "5432")
-        self.user = os.environ.get("POSTGRES_USER", "postgres")
-        self.password = os.environ.get("POSTGRES_PASSWORD", "postgres")
-
-    def admin_dsn(self) -> str:
-        return (
-            f"host={self.host} port={self.port} dbname=postgres "
-            f"user={self.user} password={self.password} connect_timeout=3"
-        )
-
-    def url(self) -> str:
-        return f"postgresql://{self.user}:{self.password}@{self.host}:{self.port}/{self.name}"
-
-    def create(self) -> None:
-        try:
-            with psycopg.connect(self.admin_dsn(), autocommit=True) as conn:
-                conn.execute(f'CREATE DATABASE "{self.name}"')
-        except psycopg.OperationalError as exc:
-            pytest.skip(f"local PostgreSQL unavailable for migration test: {exc}")
-
-    def drop(self) -> None:
-        with psycopg.connect(self.admin_dsn(), autocommit=True) as conn:
-            conn.execute(f'DROP DATABASE IF EXISTS "{self.name}" WITH (FORCE)')
 
 
 class TestPlanningSettings:
@@ -205,9 +177,7 @@ class TestPlanningHttpSkeleton:
                 )
             assert response.status_code == 401
 
-    async def test_correct_scope_opens_streamable_http_session(
-        self, server: LiveAppServer
-    ) -> None:
+    async def test_correct_scope_opens_streamable_http_session(self, server: LiveAppServer) -> None:
         transport = StreamableHttpTransport(
             f"{server.base_url}/mcp",
             headers={"Authorization": f"Bearer {self.token('mcp:planning')}"},
@@ -219,15 +189,15 @@ class TestPlanningHttpSkeleton:
 
 class TestPlanningAlembicMigration:
     @pytest.fixture
-    def database(self) -> Iterator[TemporaryPostgresDatabase]:
-        database = TemporaryPostgresDatabase()
-        database.create()
-        yield database
-        database.drop()
+    def database(self, planning_cluster) -> Iterator[DbHandle]:
+        name = planning_cluster.create_raw_database()
+        database = DbHandle(cluster=planning_cluster, name=name)
+        try:
+            yield database
+        finally:
+            planning_cluster.drop_database(name)
 
-    def alembic(
-        self, database: TemporaryPostgresDatabase, *args: str
-    ) -> subprocess.CompletedProcess[str]:
+    def alembic(self, database: DbHandle, *args: str) -> subprocess.CompletedProcess[str]:
         env = {
             **os.environ,
             "DATABASE_URL": database.url(),
@@ -243,9 +213,7 @@ class TestPlanningAlembicMigration:
             check=False,
         )
 
-    def test_upgrade_and_downgrade_touch_only_mcp_planning_schema(
-        self, database: TemporaryPostgresDatabase
-    ) -> None:
+    def test_upgrade_and_downgrade_touch_only_mcp_planning_schema(self, database: DbHandle) -> None:
         upgraded = self.alembic(database, "upgrade", "head")
         assert upgraded.returncode == 0, upgraded.stderr
         with psycopg.connect(database.url()) as conn:
@@ -258,7 +226,7 @@ class TestPlanningAlembicMigration:
             business_schemas = conn.execute(
                 "SELECT count(*) FROM pg_tables WHERE schemaname IN ('session', 'identity')"
             ).fetchone()[0]
-        assert versions == [("0001_planning_schema",)]
+        assert versions == [("0002_report_tables",)]
         assert public_tables == 0
         assert business_schemas == 0
 
