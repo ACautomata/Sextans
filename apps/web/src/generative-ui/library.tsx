@@ -13,8 +13,6 @@ import {
   intelligentComponents,
   library as upstreamLibrary,
 } from "@openuidev/intelligent-ui-library";
-import { HtmlViewComponent } from "./free-view/HtmlView";
-import { FREE_VIEW_COMPONENT } from "./free-view/policy";
 import {
   COMPONENT_DESCRIPTIONS,
   COMPONENT_GROUP_NAMES,
@@ -52,8 +50,8 @@ export const NON_DETERMINISTIC_FUNCTIONS = [
   "Today",
 ] as const;
 
-/** Components removed from the adapter library (none; HtmlView is overridden). */
-export const REMOVED_COMPONENTS: readonly string[] = [];
+/** Components removed from the adapter library; HtmlView free view is retired for new interfaces. */
+export const REMOVED_COMPONENTS: readonly string[] = ["HtmlView"];
 
 /** Built-in expression functions provided by @openuidev/lang-core. */
 export const BUILTIN_FUNCTIONS = [
@@ -169,12 +167,6 @@ const hardenedComponents = intelligentComponents
   .filter((component) => !removedComponents.has(component.name))
   .map((component) => {
     const description = localizedDescription(component.name);
-    if (component.name === FREE_VIEW_COMPONENT) {
-      return {
-        ...(HtmlViewComponent as unknown as LibraryComponent),
-        description,
-      } as LibraryComponent;
-    }
     const renderer = LOCALIZED_RENDERERS[component.name];
     const localized = {
       ...component,
@@ -187,10 +179,19 @@ const hardenedComponents = intelligentComponents
 
 const localizedComponentGroups = componentGroups.map((group) => {
   const localized = localizeGroup(group);
-  if (group.name === "Media and data" && !localized.components.includes(MOLECULE3D_COMPONENT)) {
-    return { ...localized, components: [...localized.components, MOLECULE3D_COMPONENT] };
+  const withoutRemoved = {
+    ...localized,
+    components: localized.components.filter(
+      (name) => !removedComponents.has(name),
+    ),
+  };
+  if (
+    group.name === "Media and data" &&
+    !withoutRemoved.components.includes(MOLECULE3D_COMPONENT)
+  ) {
+    return { ...withoutRemoved, components: [...withoutRemoved.components, MOLECULE3D_COMPONENT] };
   }
-  return localized;
+  return withoutRemoved;
 });
 
 const deterministicFunctions = Object.values(upstreamLibrary.functions ?? {})

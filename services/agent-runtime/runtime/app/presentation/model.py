@@ -133,38 +133,6 @@ class PresentationOutcome:
 
 
 @dataclass(frozen=True)
-class DataReference:
-    """One reference to an authoritative record of the current research task."""
-
-    kind: str
-    record_id: str
-
-    @property
-    def is_valid(self) -> bool:
-        return bool(self.kind.strip() and self.record_id.strip())
-
-    @property
-    def canonical(self) -> str:
-        return f"{self.kind.strip()}:{self.record_id.strip()}"
-
-
-class DataReferenceExtractor(Protocol):
-    """Extracts authoritative-data references from one interface descriptor.
-
-    The free-view syntax for ``dataRef`` arrives with its own ticket; this port
-    lets that adapter plug into the presentation gate without changing its rules.
-    """
-
-    def extract(self, descriptor: InterfaceDescriptor) -> tuple[DataReference, ...]: ...
-
-
-class AuthoritativeRecordQuery(Protocol):
-    """Async existence lookup scoped to the current research task and caller."""
-
-    async def exists(self, reference: DataReference, context: PresentationContext) -> bool: ...
-
-
-@dataclass(frozen=True)
 class PresentationRuleContext:
     """Spec and caller identity available to every deterministic presentation rule."""
 

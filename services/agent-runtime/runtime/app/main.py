@@ -36,10 +36,7 @@ from runtime.app.archive.capacity import ArchiveCapacityPolicy
 from runtime.app.archive.postgres import PostgresArchiveRecorder
 from runtime.app.archive.readiness import ArchiveReadinessProbe
 from runtime.app.archive.storage import MinioArchiveObjectStore
-from runtime.app.authoritative_records import (
-    PostgresAuthoritativeRecordQuery,
-    PostgresSourceToolResultReader,
-)
+from runtime.app.authoritative_records import PostgresSourceToolResultReader
 from runtime.app.collaboration import ActorCheckpointGateway, TeammateRunCoordinator
 from runtime.app.config import Settings
 from runtime.app.context import ContextBudget, ToolResultRetention
@@ -506,9 +503,6 @@ class RuntimeApplication:
             presentation = gate_factory.build(
                 classifier=self._build_presentation_classifier(),
                 timeout_seconds=(self._settings.presentation_classifier_timeout_seconds),
-                data_rule=gate_factory.authoritative_data_rule(
-                    PostgresAuthoritativeRecordQuery(archive_pool)
-                ),
                 source_reader=PostgresSourceToolResultReader(archive_pool, objects, catalog),
                 rules_config=rules_config,
             )

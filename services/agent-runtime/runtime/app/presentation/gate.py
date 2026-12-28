@@ -25,6 +25,7 @@ from runtime.app.presentation.model import (
     SourceToolResult,
     SourceToolResultReader,
 )
+from runtime.app.presentation.rules import MessageSurfaceRule
 
 logger = logging.getLogger(__name__)
 
@@ -114,6 +115,10 @@ class PresentationGate:
         try:
             validated = GenerateInterfaceInput.model_validate(args)
         except ValidationError:
+            if isinstance(raw_descriptor, dict) and MessageSurfaceRule.is_forbidden_surface(
+                raw_descriptor.get("surface")
+            ):
+                return None, self._outcome_from_violation(MessageSurfaceRule.violation())
             return None, self._invalid_envelope()
         descriptor = validated.descriptor
         violation = await self._rules.first_violation(

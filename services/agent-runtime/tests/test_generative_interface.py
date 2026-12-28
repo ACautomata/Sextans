@@ -508,38 +508,104 @@ class TestDeterministicPresentationRules:
         )
 
 
-class TestFreeViewPolicy:
-    async def test_free_view_with_data_ref_and_pinned_urls_passes_deterministic_rules(self) -> None:
-        gate = PresentationGateFactory.default().build()
-        program = (
-            "root = Col([view])\n"
-            'view = HtmlView("<script src=\\"'
-            + PINNED_THREE_URL
-            + '\\"></script>", "query_record:q1", 240, "分子视图")'
+class TestFreeViewRetirement:
+    @pytest.mark.parametrize(
+        ("program", "code"),
+        [
+            (
+                'root = Col([view])\nview = HtmlView("<p>x</p>", "query_record:q1", 240)',
+                "FREE_VIEW_FORBIDDEN",
+            ),
+            (
+                'root = Col([Card([Text("值")], dataRef="query_record:q1")])',
+                "DATA_REF_FORBIDDEN",
+            ),
+        ],
+    )
+    async def test_new_interface_with_free_view_or_data_ref_is_denied_deterministically(
+        self, program: str, code: str
+    ) -> None:
+        harness = PresentationGraphHarness()
+        classifier = RecordingClassifier(
+            PresentationOutcome(decision=PresentationDecision.ALLOW, reason="放行")
         )
-        descriptor, outcome = await gate.evaluate(
-            {"descriptor": interface_descriptor(program)}, PresentationGraphHarness().context()
-        )
-        assert outcome is None
-        assert descriptor is not None
-        assert "HtmlView" in gate.spec.components
-        assert gate.spec.free_view_component == "HtmlView"
-        assert gate.spec.free_view_pinned_urls
-        assert "connect-src 'none'" in gate.spec.free_view_csp
-        assert gate.spec.free_view_policy_name == "sextans-free-view"
+        descriptor = interface_descriptor(program)
+        model = harness.model_for({"descriptor": descriptor})
+        _graph, events, orchestrator, archive = harness.build(model, classifier=classifier)
+        request = harness.make_request()
 
-    async def test_free_view_accepts_data_ref_array_and_w3c_namespaces(self) -> None:
-        gate = PresentationGateFactory.default().build()
-        program = (
-            "root = Col([view])\n"
-            'view = HtmlView("<svg xmlns=\\"http://www.w3.org/2000/svg\\"></svg>", '
-            '["query_record:q1", "artifact:a1"])'
-        )
-        descriptor, outcome = await gate.evaluate(
-            {"descriptor": interface_descriptor(program)}, PresentationGraphHarness().context()
-        )
-        assert outcome is None
-        assert descriptor is not None
+        await orchestrator.run(request, "run-1")
+
+        assert classifier.calls == []
+        assert events.of_type(SSEEventType.INTERFACE_GENERATED) == []
+        reviews = events.of_type(SSEEventType.REVIEW_DECIDED)
+        assert reviews and reviews[-1]["decision"] == "deny"
+        assert reviews[-1]["rule"] == "interface_free_view"
+        assert reviews[-1]["reason"]
+        for forbidden in ("HtmlView", "dataRef", "__SEXTANS_DATA__", "classifier"):
+            assert forbidden.lower() not in reviews[-1]["reason"].lower()
+
+        archived_reviews = [
+            record
+            for record in await archive.list_records(request.session_id)
+            if record.kind == "review.decided"
+        ]
+        assert archived_reviews[-1].payload["code"] == code
+        assert archived_reviews[-1].payload["presentation"]["code"] == code
+
+        archived_denied = [
+            record
+            for record in await archive.list_records(request.session_id)
+            if record.kind == "tool.result"
+            and record.payload.get("tool_name") == INTERFACE_TOOL_NAME
+            and record.payload.get("status") == "denied"
+        ]
+        assert archived_denied
+        denied_message = archived_denied[-1].payload["message"]
+        denied_content = json.loads(str(denied_message["content"]))
+        assert denied_content["decision"] == "deny"
+        assert denied_content["reason"] == reviews[-1]["reason"]
+        for forbidden in ("HtmlView", "dataRef", "__SEXTANS_DATA__"):
+            assert forbidden.lower() not in denied_content["reason"].lower()
+
+    async def test_library_whitelist_excludes_free_view_and_its_policy(self) -> None:
+        library = InterfaceLibrary.default()
+        assert "HtmlView" not in library.components
+        assert "Table" in library.components
+        assert "Molecule3D" in library.components
+        for field in (
+            "free_view_component",
+            "free_view_pinned_urls",
+            "free_view_namespace_urls",
+            "free_view_csp",
+            "free_view_policy_name",
+        ):
+            assert not hasattr(library, field)
+
+    def test_runtime_loader_rejects_free_view_in_whitelist_or_policy(
+        self, tmp_path: Path
+    ) -> None:
+        whitelist_path = GENERATED_DIR / "openui-library.json"
+        prompt_path = GENERATED_DIR / "system-prompt.zh.txt"
+        original = json.loads(whitelist_path.read_text("utf-8"))
+        prompt = prompt_path.read_text("utf-8")
+
+        for index, mutate in enumerate(
+            (
+                lambda data: data["components"].append("HtmlView"),
+                lambda data: data.__setitem__(
+                    "free_view", {"component": "HtmlView", "csp": "default-src 'none'"}
+                ),
+            )
+        ):
+            case_dir = tmp_path / f"case-{index}"
+            case_dir.mkdir()
+            data = json.loads(json.dumps(original))
+            mutate(data)
+            (case_dir / "openui-library.json").write_text(json.dumps(data), "utf-8")
+            (case_dir / "system-prompt.zh.txt").write_text(prompt, "utf-8")
+            with pytest.raises(RuntimeError, match="free view|HtmlView|free_view"):
+                InterfaceLibrary(case_dir).load()
 
 
 class TestPresentationClassifier:
