@@ -565,6 +565,147 @@ test.describe("3D 分子自由视图", () => {
     expect(externalRequests).toEqual([]);
   });
 });
+test.describe("受控 3D 分子视图", () => {
+  test.beforeEach(async ({ request }) => {
+    await request.post(`http://127.0.0.1:${MOCK_API_PORT}/__reset`);
+  });
+
+  async function watchExternal(page: Page) {
+    const external: string[] = [];
+    await page.route("**/*", (route) => {
+      const url = route.request().url();
+      if (!url.startsWith("http://127.0.0.1")) {
+        external.push(url);
+        return route.abort();
+      }
+      return route.continue();
+    });
+    return external;
+  }
+
+  test("受控三维视图渲染构象与本地旋转缩放、无宿主注入与外联，刷新后一致恢复", async ({ page }) => {
+    const external = await watchExternal(page);
+    const pageErrors: string[] = [];
+    page.on("pageerror", (error) => pageErrors.push(error.message));
+    await login(page);
+    await send(page, "受控三维分子视图");
+    await expect(page.getByText("已生成受控三维分子视图。")).toBeVisible();
+
+    const root = page.locator('[data-molecule3d="root"]');
+    await expect(root).toHaveCount(1);
+    await expect(root).toHaveAttribute("data-atom-count", "9");
+    await expect(root).toHaveAttribute("data-bond-count", "8");
+    await expect(page.locator("[data-molecule3d-atom]")).toHaveCount(9);
+    await expect(page.locator("[data-molecule3d-bond]")).toHaveCount(8);
+    await expect(page.locator("iframe")).toHaveCount(0);
+    expect(
+      await page.evaluate(
+        () => (window as unknown as Record<string, unknown>).__SEXTANS_DATA__ === undefined,
+      ),
+    ).toBe(true);
+
+    const firstCx = async () =>
+      page.locator('[data-molecule3d-atom="0"] circle').getAttribute("cx");
+    const initialCx = await firstCx();
+    const initialXs = await page
+      .locator("[data-molecule3d-atom]")
+      .evaluateAll((nodes) =>
+        nodes.map((node) => `${node.getAttribute("data-element")}:${node.getAttribute("data-x")}`).sort(),
+      );
+
+    await page.getByRole("button", { name: "向右旋转" }).click();
+    await expect(root).not.toHaveAttribute("data-yaw", "0");
+    expect(await firstCx()).not.toBe(initialCx);
+    await page.getByRole("button", { name: "放大" }).click();
+    expect(Number(await root.getAttribute("data-zoom"))).toBeGreaterThan(1);
+    await page.getByRole("button", { name: "重置视角" }).click();
+    await expect(root).toHaveAttribute("data-yaw", "0");
+    expect(await firstCx()).toBe(initialCx);
+    expect(external).toEqual([]);
+    expect(pageErrors).toEqual([]);
+
+    await page.reload();
+    const replayRoot = page.locator('[data-molecule3d="root"]');
+    await expect(replayRoot).toHaveCount(1);
+    await expect(replayRoot).toHaveAttribute("data-atom-count", "9");
+    await expect(page.locator("[data-molecule3d-atom]")).toHaveCount(9);
+    const replayXs = await page
+      .locator("[data-molecule3d-atom]")
+      .evaluateAll((nodes) =>
+        nodes.map((node) => `${node.getAttribute("data-element")}:${node.getAttribute("data-x")}`).sort(),
+      );
+    expect(replayXs).toEqual(initialXs);
+    expect(await firstCx()).toBe(initialCx);
+    await expect(page.locator("iframe")).toHaveCount(0);
+    expect(
+      await page.evaluate(
+        () => (window as unknown as Record<string, unknown>).__SEXTANS_DATA__ === undefined,
+      ),
+    ).toBe(true);
+    expect(external).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("缺少权威构象时显示中文说明且不绘制示意几何", async ({ page }) => {
+    const external = await watchExternal(page);
+    await login(page);
+    await send(page, "受控三维缺构象");
+    await expect(page.getByText("该分子暂无可用的权威构象数据，已显示中文说明。")).toBeVisible();
+    const empty = page.locator('[data-molecule3d="empty"]');
+    await expect(empty).toHaveCount(1);
+    await expect(empty.getByText("该分子暂无可用的权威构象数据。")).toBeVisible();
+    await expect(page.locator("[data-molecule3d-atom]")).toHaveCount(0);
+    await expect(empty.locator("circle, polygon, path")).toHaveCount(0);
+    await expect(page.locator("iframe")).toHaveCount(0);
+    await expect(page.getByRole("alert")).toHaveCount(0);
+    expect(external).toEqual([]);
+  });
+
+  test("构象带结构化错误时显示来源中文原因且不报错，刷新后仍一致显示", async ({ page }) => {
+    const external = await watchExternal(page);
+    const pageErrors: string[] = [];
+    page.on("pageerror", (error) => pageErrors.push(error.message));
+    await login(page);
+    await send(page, "受控三维构象错误");
+    await expect(page.getByText("构象生成未成功，已在三维视图中显示原因。")).toBeVisible();
+    const message = "构象生成失败：结构无法嵌入三维空间";
+    await expect(page.locator('[data-molecule3d="empty"]').getByText(message)).toBeVisible();
+    await expect(page.locator("[data-molecule3d-atom]")).toHaveCount(0);
+    await expect(page.locator('[data-molecule3d="empty"] circle')).toHaveCount(0);
+    expect(external).toEqual([]);
+    expect(pageErrors).toEqual([]);
+
+    await page.reload();
+    await expect(page.locator('[data-molecule3d="empty"]').getByText(message)).toBeVisible();
+    await expect(page.locator("[data-molecule3d-atom]")).toHaveCount(0);
+    await expect(page.getByRole("alert")).toHaveCount(0);
+  });
+
+  test("呈现审核发现坐标不一致时硬性拒绝且不渲染三维几何，保留中文理由与来源查询记录", async ({ page }) => {
+    const external = await watchExternal(page);
+    const reason = "三维分子视图的构象坐标与来源查询记录中的权威构象不一致，请逐字转写来源结果中的原子与化学键";
+    await login(page);
+    await send(page, "受控三维坐标不一致");
+    await expect(page.getByText("三维视图坐标未通过来源一致性核对，已保留原始查询记录。")).toBeVisible();
+    await expect(page.getByText(reason)).toBeVisible();
+    await expect(page.getByText("已拒绝").first()).toBeVisible();
+    await expect(page.locator('[data-molecule3d="root"]')).toHaveCount(0);
+    await expect(page.locator("[data-molecule3d-atom]")).toHaveCount(0);
+    await expect(page.locator("iframe")).toHaveCount(0);
+    await expect(page.locator('[data-query-record^="call-props-3d-"]').first()).toBeVisible();
+
+    await page.reload();
+    await expect(page.getByText("三维视图坐标未通过来源一致性核对，已保留原始查询记录。")).toBeVisible();
+    await expect(page.locator("[data-molecule3d-atom]")).toHaveCount(0);
+    expect(
+      await page.evaluate(
+        () => (window as unknown as Record<string, unknown>).__SEXTANS_DATA__ === undefined,
+      ),
+    ).toBe(true);
+    expect(external).toEqual([]);
+  });
+});
+
 test.describe("查询记录展示迁移", () => {
   test.beforeEach(async ({ request }) => {
     await request.post(`http://127.0.0.1:${MOCK_API_PORT}/__reset`);

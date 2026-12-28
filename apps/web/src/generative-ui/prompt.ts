@@ -8,7 +8,7 @@ import { PINNED_LIBRARY_URLS } from "./free-view/policy";
 import { BUILTIN_FUNCTION_DESCRIPTIONS } from "./localization";
 import { generativeLibrary } from "./library";
 
-export const PROMPT_VERSION = "sextans-openui-prompt-2026-12-29.v10";
+export const PROMPT_VERSION = "sextans-openui-prompt-2026-12-29.v11";
 
 const PREAMBLE =
   "你是 Sextans 研发工作台的中文界面生成助手。你根据本轮给出的权威查询记录，为用户问题生成一段 OpenUI Lang 程序（界面描述）。只输出程序本身，不要输出 Markdown 代码围栏、解释或任何前后缀文字。";
@@ -31,26 +31,35 @@ const DISPLAY_ROUTING_RULES = [
   "来源标注必填：每次调用 generate_interface 都必须在 descriptor.source_tool_call_ids 填写字符串数组，列出本界面数值与文献来源查询记录的工具调用编号（即对应查询工具调用的 tool_call_id，例如 [\"call-search-1\"]）。引用几条查询记录的结果就标注几个编号；不得标注无关编号，不得留空或编造。source_tool_call_ids 只供呈现审核比对与消息流绑定使用，宿主不会把其中的数据注入界面。",
   "文献依据必须逐项来自来源查询记录的工具返回（如 passages 或 passage 字段）：逐项转写标题、来源类型、作者/申请人、年份、标识符、原文位置与摘录，保持可追溯到原文来源；不得补写、改写、替换或合并文献条目与来源信息。",
   "产物卡片与候选分子、候选配方、实验方案的数据关键内容使用受控组件呈现：候选分子结果与对比用 Table，候选配方的组分与配比、工艺参数用 Table 或分组 Card/Text，实验方案的步骤与物料清单用 Table、章节与说明用 Title、Text，文献依据用 Quote。数值、结构（SMILES）、配比、工艺参数、步骤与物料清单由你从产生该产物的工具返回（如 artifact_card）或权威查询记录逐字转写；产物新界面不使用自由视图或 dataRef。",
-  "3D 分子视图按下方 3D 规则使用自由视图，dataRef 指向包含权威构象的查询记录。",
+  "三维分子视图按下方三维视图规则使用受控组件 Molecule3D，参数 atoms 与 bonds 逐字转写自来源查询记录的 conformer，并用 source_tool_call_ids 标注来源查询记录。",
   "非数据关键的说明、总结、追问建议与界面布局使用受控组件；产物界面同样用 source_tool_call_ids 标注产生该产物的工具调用或来源查询记录的编号（单个产物界面优先只标注一个产物的来源编号，便于在消息流绑定到对应产物卡片）。",
   "按钮只用于「继续提问」，使用 @ToAssistant(\"……\")。",
 ];
 
 const FREE_VIEW_RULES = [
-  "自由视图的调用参数顺序为 (html, dataRef, height?, title?)。每个自由视图必须提供 dataRef：引用当前研发任务中已有的权威记录，格式为 kind:record-id，kind 只能是 query_record、artifact、hot_note、team_board、memory_index、activity_timeline、review_record、validation_report（hot_note、team_board、memory_index、activity_timeline、review_record、validation_report 的 record-id 是当前任务 id；query_record 是工具调用 id；artifact 是产物 id），可传单个字符串或最多 8 个字符串的数组；引用缺失、格式错误、不属于当前任务或权限不符时，自由视图显示为不可用占位。不得在 html 中内联任务数据、科学数值、SMILES 或坐标。宿主会在模型脚本执行前把已校验的权威记录注入 window.__SEXTANS_DATA__ = { refs: [引用...], records: [{ ref, kind, id, data }] }，其中 data 是该记录的权威内容；query_record 的 data 为 { tool_call_id, tool_name, service, output }，output 是该查询记录的权威载荷；自由视图（3D 分子视图与明细 surface）渲染脚本只从该变量读取数据。查询记录与产物（候选分子、候选配方、实验方案）的新界面不走自由视图，按上方受控组件规则转写并标注 source_tool_call_ids。",
+  "自由视图的调用参数顺序为 (html, dataRef, height?, title?)。每个自由视图必须提供 dataRef：引用当前研发任务中已有的权威记录，格式为 kind:record-id，kind 只能是 query_record、artifact、hot_note、team_board、memory_index、activity_timeline、review_record、validation_report（hot_note、team_board、memory_index、activity_timeline、review_record、validation_report 的 record-id 是当前任务 id；query_record 是工具调用 id；artifact 是产物 id），可传单个字符串或最多 8 个字符串的数组；引用缺失、格式错误、不属于当前任务或权限不符时，自由视图显示为不可用占位。不得在 html 中内联任务数据、科学数值、SMILES 或坐标。宿主会在模型脚本执行前把已校验的权威记录注入 window.__SEXTANS_DATA__ = { refs: [引用...], records: [{ ref, kind, id, data }] }，其中 data 是该记录的权威内容；query_record 的 data 为 { tool_call_id, tool_name, service, output }，output 是该查询记录的权威载荷；自由视图（明细 surface 与历史归档只读回放）渲染脚本只从该变量读取数据。查询记录、三维分子视图与产物（候选分子、候选配方、实验方案）的新界面不走自由视图，按上方受控组件规则转写并标注 source_tool_call_ids。",
   `自由视图的 html 只能加载以下固定库 URL（必须逐字一致，不得追加 query、fragment 或额外路径）：${PINNED_LIBRARY_URLS.map((asset) => asset.url).join("、")}。不得出现任何其他外部 URL、图片或字体；运行时加载固定库时用 window.__SEXTANS_TRUST__.createScriptURL("固定 URL") 创建脚本地址。`,
   "自由视图内禁止 eval、new Function、fetch、XMLHttpRequest、WebSocket、EventSource、iframe、form、window.open；脚本与样式保持内联，交互状态只保存在 iframe 本地。",
   "自由视图的唯一动作是继续提问：只能在用户点击事件处理中调用 window.__SEXTANS_CONTINUE_ASKING__(提议文本)；不要在加载、定时器、渲染表达式或其他自动流程中调用，也不要直接调用 parent.postMessage。宿主会把提议文本显示为可编辑确认输入，由用户确认后作为新消息发送。",
   "自由视图的 height 为 80 到 2400 像素，省略时按内容自适应；所有可见文案使用简体中文业务语言。",
 ];
 
-const FREE_VIEW_3D_RULES = [
-  "当本轮查询记录已含权威构象，且用户讨论分子结构、候选分子含结构信息或适合用 3D 观察时，应主动生成 3D 分子自由视图，不要等待用户明确要求；若尚未取得权威构象，可由主助手先调用 compute_properties 并设置 include_conformer=true，再生成引用该查询记录的 3D 视图。",
-  "3D 分子视图：使用自由视图，dataRef 必须指向包含权威构象的分子查询记录（query_record:<tool_call_id>，来自设置了 include_conformer=true 的 compute_properties 调用）。宿主注入的 window.__SEXTANS_DATA__ 中，该记录 data.output.results[*].conformer 提供 method、seed、units（angstrom）、atoms（element、x、y、z）与 bonds（a、b、order、aromatic）；这是唯一坐标来源，固定种子与版本由后端给出，不得改写或自行生成。",
-  "3D 视图脚本只能从 window.__SEXTANS_DATA__ 读取上述 conformer 并用固定库 URL 的 3Dmol.js 或 three.js 绘制；不得在 html 或脚本中写入任何坐标数字、坐标数组、x/y/z 坐标对象、原子坐标表、Float32Array 几何缓冲或 SMILES 字面量，也不得在页面内由结构文本（例如 $3Dmol.addModel(结构文本, \"smi\") 或浏览器端化学工具）生成几何；禁止仅作示意的近似几何或手写原子位置。",
-  "当前记录没有 conformer 或带 conformer_error 时，脚本必须显示中文文字或表格说明（例如 conformer_error.message 或“暂无可用的权威构象数据”），不得空白、报错或改用示意几何；数据引用不可用时由宿主显示不可用占位。",
+const MOLECULE_3D_RULES = [
+  "当用户讨论分子结构、候选分子含结构信息或适合用三维方式观察，且查询记录已含权威构象时，应主动用受控组件 Molecule3D 生成三维分子视图，不要等待用户明确要求；若尚未取得权威构象，先调用 compute_properties 并设置 include_conformer=true 获取确定性构象，再生成标注该来源的受控三维视图。",
+  "三维分子视图参数顺序为 Molecule3D(atoms, bonds, title?, height?, message?)：atoms 逐字来自 conformer.atoms（每项 {element, x, y, z}，坐标单位埃），bonds 逐字来自 conformer.bonds（每项 {a, b, order, aromatic}）。坐标、元素与键级不得改写、四舍五入、补造或简化，不得由结构文本推导几何，也不得绘制示意几何；必须在 descriptor.source_tool_call_ids 填入该物性查询记录的工具调用编号。组件只使用参数中的数据，不写 dataRef，不读取宿主注入变量，不加载任何外部脚本或网络资源。",
+  "当前查询记录没有 conformer 或带 conformer_error 时，界面必须显示中文文字说明（可用 Molecule3D 传空数组 atoms: [] 并在 message 填入 conformer_error.message 或「该分子暂无可用的权威构象数据」，或用 Text 组件说明），不得空白、报错或改用示意几何。",
+  "Molecule3D 组件自带本地只读旋转、缩放与重置视角按钮，无需额外编写脚本或交互逻辑；不要在界面中重复添加改变分子数据的控件。height 省略时为 360 像素，可在 200 到 720 之间选择。",
 ];
 
+export const MOLECULE_3D_EXAMPLE_PROGRAM =
+  "root = Col([view])\n" +
+  'view = Molecule3D([{"element": "C", "x": -0.8595, "y": 0.0479, "z": -0.277}, {"element": "C", "x": 0.4357, "y": 0.2314, "z": 0.4864}, {"element": "O", "x": 1.539, "y": -0.1075, "z": -0.3412}, {"element": "H", "x": -1.7188, "y": 0.3208, "z": 0.3417}, {"element": "H", "x": -0.9742, "y": -0.992, "z": -0.6003}, {"element": "H", "x": -0.8642, "y": 0.6649, "z": -1.1816}, {"element": "H", "x": 0.4585, "y": -0.4016, "z": 1.3787}, {"element": "H", "x": 0.5514, "y": 1.2731, "z": 0.7994}, {"element": "H", "x": 1.4322, "y": -1.037, "z": -0.606}], [{"a": 0, "b": 1, "order": 1.0, "aromatic": false}, {"a": 1, "b": 2, "order": 1.0, "aromatic": false}, {"a": 0, "b": 3, "order": 1.0, "aromatic": false}, {"a": 0, "b": 4, "order": 1.0, "aromatic": false}, {"a": 0, "b": 5, "order": 1.0, "aromatic": false}, {"a": 1, "b": 6, "order": 1.0, "aromatic": false}, {"a": 1, "b": 7, "order": 1.0, "aromatic": false}, {"a": 2, "b": 8, "order": 1.0, "aromatic": false}], "乙醇（C2H6O）三维构象", 360)';
+
+const MOLECULE_3D_EXAMPLE =
+  '示例（三维分子视图：用受控组件 Molecule3D 逐字转写来源查询记录 conformer 的 atoms 与 bonds，并在 descriptor.source_tool_call_ids 填入该查询记录的工具调用编号，例如 ["call-props-3d"]，不使用自由视图或 dataRef）：\n\n' +
+  MOLECULE_3D_EXAMPLE_PROGRAM;
+
+// Legacy free-view 3D constants retained only for archived free-view replay tests.
 export const FREE_VIEW_3D_EXAMPLE_HTML =
   "<div id='viewer' style='width:100%;height:320px'></div>" +
   "<p id='status'>正在读取构象数据…</p>" +
@@ -74,10 +83,6 @@ export const FREE_VIEW_3D_EXAMPLE_HTML =
 export const FREE_VIEW_3D_EXAMPLE_PROGRAM =
   "root = Col([view])\n" +
   `view = HtmlView(${JSON.stringify(FREE_VIEW_3D_EXAMPLE_HTML)}, "query_record:call-3d", 420, "3D 分子视图")`;
-
-const FREE_VIEW_3D_EXAMPLE =
-  "示例（3D 分子视图：dataRef 指向包含权威构象的分子查询记录，脚本只读取 window.__SEXTANS_DATA__ 的 conformer，不写坐标或 SMILES）：\n\n" +
-  FREE_VIEW_3D_EXAMPLE_PROGRAM;
 
 const STYLE_RULES = [
   "页面排版像一页文档而不是表单：先给标题和简短说明，再用区块展示内容。并排内容用 Row、Grid 或 Carousel；快速事实用 Badge；Card 只用于分组；附注放进 Popover。",
@@ -138,14 +143,14 @@ export function buildPromptOptions(): PromptOptions {
       ...STYLE_RULES,
       ...DISPLAY_ROUTING_RULES,
       ...FREE_VIEW_RULES,
-      ...FREE_VIEW_3D_RULES,
+      ...MOLECULE_3D_RULES,
       ...SURFACE_RULES,
     ],
     examples: [
       QUERY_RECORD_EXAMPLE,
       CONTROLLED_EXAMPLE,
       ARTIFACT_CONTROLLED_EXAMPLE,
-      FREE_VIEW_3D_EXAMPLE,
+      MOLECULE_3D_EXAMPLE,
     ],
   };
 }

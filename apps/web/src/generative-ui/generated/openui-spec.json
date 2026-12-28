@@ -45,6 +45,7 @@
     "ListItem",
     "Markdown",
     "Math",
+    "Molecule3D",
     "Path",
     "Polygon",
     "Polyline",
@@ -124,7 +125,8 @@
         "Icon",
         "Table",
         "Chart",
-        "YouTube"
+        "YouTube",
+        "Molecule3D"
       ]
     },
     {
@@ -346,9 +348,9 @@
     "data_ref_max_chars": 256,
     "data_ref_max_id_chars": 200
   },
-  "prompt_version": "sextans-openui-prompt-2026-12-29.v10",
-  "spec_sha256": "595e20131ba1673b55c0bafd57ac1e872e9cafe61f49e9cfc1448a9b8dc5f1b7",
-  "prompt_sha256": "8a4b04c2472771acfd29139541371ba52bd64d9299c14f6002d1385dde8de484",
+  "prompt_version": "sextans-openui-prompt-2026-12-29.v11",
+  "spec_sha256": "fd2677f91c77ef912fd923230152dcc0cfc6994e9775e1d99475564d1bc7673c",
+  "prompt_sha256": "b174bfd79226099e6ea696df2e9d436d389465f493c4591c60efdf31a1f5f8bd",
   "spec": {
     "root": "Col",
     "components": {
@@ -559,6 +561,10 @@
       "HtmlView": {
         "signature": "HtmlView(html: string, dataRef: string | string[], height?: number, title?: string)",
         "description": "自由视图：在沙箱 iframe 中运行 HTML/CSS/JS 展示权威数据。必须通过 dataRef 引用当前研发任务中已有的权威记录，格式为 kind:record-id，kind 只能是 query_record、artifact、hot_note、team_board、memory_index、activity_timeline、review_record、validation_report，可传字符串或字符串数组（最多 8 个）；数据由宿主注入 window.__SEXTANS_DATA__ = { refs, records: [{ ref, kind, id, data }] }，不得在 html 中内联任务数据、科学数值、SMILES 或坐标。html 中只能出现白名单固定库 URL（见提示词），不得出现其他外部 URL、query 或 fragment；运行时用 window.__SEXTANS_TRUST__.createScriptURL(固定URL) 加载库，禁止 eval、fetch、XHR、WebSocket、iframe、form。唯一动作是继续提问：只能在用户点击处理中调用 window.__SEXTANS_CONTINUE_ASKING__(提议文本)，不要直接 postMessage。height 为 80 到 2400 像素，省略则自适应。展示 3D 分子时必须通过 dataRef 引用包含权威构象的分子查询记录（来自设置了 include_conformer=true 的物性计算），渲染脚本只从 window.__SEXTANS_DATA__ 的 data.output.results[*].conformer 读取 atoms/bonds 坐标；不得内联坐标数字、原子坐标表、Float32Array 几何缓冲或 SMILES 字面量，不得在页面内由结构文本生成几何或使用示意性近似几何；构象缺失或带 conformer_error 时显示中文文字或表格说明。"
+      },
+      "Molecule3D": {
+        "signature": "Molecule3D(atoms?: {element: string, x: number, y: number, z: number}[], bonds?: {a: number, b: number, order: number, aromatic?: boolean}[], title?: string, height?: number, message?: string)",
+        "description": "受控三维分子视图：参数 atoms 为原子构象数组（每项含 element、x、y、z，坐标单位埃，取自来源查询记录 conformer.atoms），bonds 为化学键数组（每项含 a、b、order、可选 aromatic，取自 conformer.bonds），title 为可选中文标题或分子式，height 为可选视图高度（200 到 720 像素），message 为可选中文说明。atoms 与 bonds 必须从 include_conformer=true 的物性计算结果逐字转写，并在 descriptor.source_tool_call_ids 标注来源查询记录；不得改写、四舍五入、由结构文本推导或使用示意几何。组件只做本地只读旋转、缩放与重置视角，不使用 dataRef、不读取宿主注入数据、不发起网络请求。当查询记录没有构象或带 conformer_error 时，atoms 传空数组并在 message 填入 conformer_error.message 或中文原因说明；此时组件只显示中文说明，不绘制任何分子几何。"
       }
     },
     "componentGroups": [
@@ -627,7 +633,8 @@
           "Icon",
           "Table",
           "Chart",
-          "YouTube"
+          "YouTube",
+          "Molecule3D"
         ]
       },
       {
@@ -1031,6 +1038,9 @@
         },
         "HtmlView": {
           "$ref": "#/$defs/HtmlView"
+        },
+        "Molecule3D": {
+          "$ref": "#/$defs/Molecule3D"
         }
       },
       "required": [
@@ -1085,7 +1095,8 @@
         "Polygon",
         "SvgText",
         "G",
-        "HtmlView"
+        "HtmlView",
+        "Molecule3D"
       ],
       "additionalProperties": false,
       "$defs": {
@@ -2816,6 +2827,76 @@
           ],
           "additionalProperties": false,
           "description": "自由视图：在沙箱 iframe 中运行 HTML/CSS/JS 展示权威数据。必须通过 dataRef 引用当前研发任务中已有的权威记录，格式为 kind:record-id，kind 只能是 query_record、artifact、hot_note、team_board、memory_index、activity_timeline、review_record、validation_report，可传字符串或字符串数组（最多 8 个）；数据由宿主注入 window.__SEXTANS_DATA__ = { refs, records: [{ ref, kind, id, data }] }，不得在 html 中内联任务数据、科学数值、SMILES 或坐标。html 中只能出现白名单固定库 URL（见提示词），不得出现其他外部 URL、query 或 fragment；运行时用 window.__SEXTANS_TRUST__.createScriptURL(固定URL) 加载库，禁止 eval、fetch、XHR、WebSocket、iframe、form。唯一动作是继续提问：只能在用户点击处理中调用 window.__SEXTANS_CONTINUE_ASKING__(提议文本)，不要直接 postMessage。height 为 80 到 2400 像素，省略则自适应。展示 3D 分子时必须通过 dataRef 引用包含权威构象的分子查询记录（来自设置了 include_conformer=true 的物性计算），渲染脚本只从 window.__SEXTANS_DATA__ 的 data.output.results[*].conformer 读取 atoms/bonds 坐标；不得内联坐标数字、原子坐标表、Float32Array 几何缓冲或 SMILES 字面量，不得在页面内由结构文本生成几何或使用示意性近似几何；构象缺失或带 conformer_error 时显示中文文字或表格说明。"
+        },
+        "Molecule3D": {
+          "type": "object",
+          "properties": {
+            "atoms": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "element": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "x": {
+                    "type": "number"
+                  },
+                  "y": {
+                    "type": "number"
+                  },
+                  "z": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "element",
+                  "x",
+                  "y",
+                  "z"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "bonds": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "a": {
+                    "type": "number"
+                  },
+                  "b": {
+                    "type": "number"
+                  },
+                  "order": {
+                    "type": "number"
+                  },
+                  "aromatic": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "a",
+                  "b",
+                  "order"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "title": {
+              "type": "string"
+            },
+            "height": {
+              "type": "number"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "description": "受控三维分子视图：参数 atoms 为原子构象数组（每项含 element、x、y、z，坐标单位埃，取自来源查询记录 conformer.atoms），bonds 为化学键数组（每项含 a、b、order、可选 aromatic，取自 conformer.bonds），title 为可选中文标题或分子式，height 为可选视图高度（200 到 720 像素），message 为可选中文说明。atoms 与 bonds 必须从 include_conformer=true 的物性计算结果逐字转写，并在 descriptor.source_tool_call_ids 标注来源查询记录；不得改写、四舍五入、由结构文本推导或使用示意几何。组件只做本地只读旋转、缩放与重置视角，不使用 dataRef、不读取宿主注入数据、不发起网络请求。当查询记录没有构象或带 conformer_error 时，atoms 传空数组并在 message 填入 conformer_error.message 或中文原因说明；此时组件只显示中文说明，不绘制任何分子几何。"
         }
       },
       "functions": {

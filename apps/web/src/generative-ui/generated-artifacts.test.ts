@@ -111,19 +111,21 @@ describe("generated OpenUI artifacts", () => {
     expect(fresh.promptText).toContain("source_tool_call_ids");
   });
 
-  it("guides 3D molecular views to read authoritative conformer coordinates only", () => {
+  it("guides 3D molecular views to controlled Molecule3D with transcribed conformer and source annotation", () => {
     const fresh = buildOpenUiArtifacts();
     const prompt = fresh.promptText;
-    expect(prompt).toContain("3D 分子视图");
+    expect(prompt).toContain("Molecule3D(");
+    expect(prompt).toContain("三维分子视图");
     expect(prompt).toContain("include_conformer");
     expect(prompt).toContain("conformer");
-    expect(prompt).toContain("window.__SEXTANS_DATA__");
     expect(prompt).toContain("atoms");
     expect(prompt).toContain("bonds");
     expect(prompt).toContain("conformer_error");
-    expect(prompt).toContain("https://unpkg.com/3dmol@2.4.2/build/3Dmol-min.js");
-    expect(prompt).toContain("不得在 html 或脚本中写入任何坐标");
-    expect(prompt).toContain("不得在页面内由结构文本");
+    expect(prompt).toContain("source_tool_call_ids");
+    expect(prompt).toContain("不得由结构文本推导");
     expect(prompt).toContain("暂无可用的权威构象数据");
+    expect(prompt).not.toContain("三维分子视图按下方三维视图规则使用自由视图");
+    expect(prompt).not.toContain("3D 分子视图：使用自由视图");
+    expect(prompt).not.toContain("3D 分子视图：dataRef 指向包含权威构象");
   });
 });

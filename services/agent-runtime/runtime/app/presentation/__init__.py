@@ -2,6 +2,7 @@ from runtime.app.presentation.classifier import (
     LlmPresentationClassifier,
     ScriptedPresentationClassifier,
 )
+from runtime.app.presentation.conformer import ConformerCoordinateRule
 from runtime.app.presentation.data_refs import (
     DataReferences,
     FreeViewDataReferenceExtractor,
@@ -54,6 +55,7 @@ __all__ = [
     "AuthoritativeDataRule",
     "AuthoritativeRecordQuery",
     "BannedTermRule",
+    "ConformerCoordinateRule",
     "DataReference",
     "DataReferences",
     "DataReferenceExtractor",

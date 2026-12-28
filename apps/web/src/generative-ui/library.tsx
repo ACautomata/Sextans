@@ -29,6 +29,7 @@ import {
   LocalizedTimer,
 } from "./localized-controls";
 import { LOCALIZED_FUNCTION_IMPLEMENTATIONS } from "./localized-functions";
+import { MOLECULE3D_COMPONENT, Molecule3DComponent } from "./Molecule3D";
 
 export const LIBRARY_NAME = "@openuidev/intelligent-ui-library";
 export const LIBRARY_VERSION = "0.0.7";
@@ -184,7 +185,13 @@ const hardenedComponents = intelligentComponents
     return defaults ? withDefaultProps(localized, defaults) : localized;
   });
 
-const localizedComponentGroups = componentGroups.map((group) => localizeGroup(group));
+const localizedComponentGroups = componentGroups.map((group) => {
+  const localized = localizeGroup(group);
+  if (group.name === "Media and data" && !localized.components.includes(MOLECULE3D_COMPONENT)) {
+    return { ...localized, components: [...localized.components, MOLECULE3D_COMPONENT] };
+  }
+  return localized;
+});
 
 const deterministicFunctions = Object.values(upstreamLibrary.functions ?? {})
   .filter((fn) => !nonDeterministic.has(fn.name))
@@ -200,7 +207,10 @@ const deterministicFunctions = Object.values(upstreamLibrary.functions ?? {})
 /** The adapter library rendered by the web app and used to generate artifacts. */
 export const generativeLibrary = createLibrary({
   root: "Col",
-  components: hardenedComponents,
+  components: [
+    ...hardenedComponents,
+    Molecule3DComponent as unknown as LibraryComponent,
+  ],
   componentGroups: localizedComponentGroups,
   functions: deterministicFunctions,
 });
