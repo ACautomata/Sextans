@@ -194,7 +194,93 @@ class HotNoteVersionConflictDetails(BaseModel):
     actual_version: int
 
 
+class ArchiveSearchInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    session_id: UUID
+    query: str = Field(min_length=1, max_length=500)
+    row_limit: int = Field(default=10, ge=1, le=100)
+    byte_limit: int = Field(default=65536, ge=1024, le=1048576)
+    snippet_chars: int = Field(default=600, ge=40, le=4000)
+
+
+class ArchiveReadInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    session_id: UUID
+    record_id: UUID
+    byte_limit: int = Field(default=262144, ge=1024, le=1048576)
+
+
+class ArchiveWindowInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    session_id: UUID
+    start_sequence: int = Field(ge=1)
+    end_sequence: int | None = Field(default=None, ge=1)
+    row_limit: int = Field(default=20, ge=1, le=100)
+    byte_limit: int = Field(default=131072, ge=1024, le=1048576)
+    snippet_chars: int = Field(default=2000, ge=40, le=8000)
+
+    @model_validator(mode="after")
+    def end_not_before_start(self) -> ArchiveWindowInput:
+        if self.end_sequence is not None and self.end_sequence < self.start_sequence:
+            raise ValueError("end_sequence must be greater than or equal to start_sequence")
+        return self
+
+
+class ArchiveRecordHit(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    record_id: UUID
+    sequence: int = Field(ge=1)
+    kind: str
+    snippet: str
+    truncated: bool
+    provenance: Literal["raw_fact"] = "raw_fact"
+    untrusted: Literal[True] = True
+
+
+class ArchiveSearchOutput(BaseModel):
+    schema_version: str = SCHEMA_VERSION
+    ok: Literal[True] = True
+    session_id: UUID
+    results: list[ArchiveRecordHit]
+    row_count: int = Field(ge=0)
+    bytes_returned: int = Field(ge=0)
+    truncated: bool
+    provenance: Literal["raw_fact"] = "raw_fact"
+    untrusted: Literal[True] = True
+
+
+class ArchiveReadOutput(BaseModel):
+    schema_version: str = SCHEMA_VERSION
+    ok: Literal[True] = True
+    session_id: UUID
+    record: ArchiveRecordHit
+    row_count: int = Field(default=1, ge=1)
+    bytes_returned: int = Field(ge=0)
+    truncated: bool
+    provenance: Literal["raw_fact"] = "raw_fact"
+    untrusted: Literal[True] = True
+
+
+class ArchiveWindowOutput(BaseModel):
+    schema_version: str = SCHEMA_VERSION
+    ok: Literal[True] = True
+    session_id: UUID
+    results: list[ArchiveRecordHit]
+    row_count: int = Field(ge=0)
+    bytes_returned: int = Field(ge=0)
+    truncated: bool
+    provenance: Literal["raw_fact"] = "raw_fact"
+    untrusted: Literal[True] = True
+
+
 __all__ = [
+    "ArchiveReadInput",
+    "ArchiveReadOutput",
+    "ArchiveRecordHit",
+    "ArchiveSearchInput",
+    "ArchiveSearchOutput",
+    "ArchiveWindowInput",
+    "ArchiveWindowOutput",
     "MemoryIndexCreateInput",
     "MemoryIndexListOutput",
     "MemoryIndexOutput",

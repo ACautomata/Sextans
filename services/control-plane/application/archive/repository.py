@@ -7,6 +7,8 @@ from application.archive.model import (
     RawArchiveAnomaly,
     RawArchiveDraft,
     RawArchiveRecord,
+    RawArchiveSearchCandidate,
+    RawArchiveSearchEntry,
     RawArchiveStatus,
 )
 
@@ -17,3 +19,11 @@ class RawArchiveRepository(Protocol):
     def get(self, tenant_id: UUID, session_id: UUID, record_id: UUID) -> RawArchiveRecord: ...
     def status(self, tenant_id: UUID, session_id: UUID) -> RawArchiveStatus: ...
     def reconcile(self, tenant_id: UUID, session_id: UUID) -> list[RawArchiveAnomaly]: ...
+
+
+class RawArchiveSearchRepository(Protocol):
+    def missing_candidates(self, limit: int) -> list[RawArchiveSearchCandidate]: ...
+    def insert_entry(self, entry: RawArchiveSearchEntry) -> bool: ...
+    def index_draft(
+        self, draft: RawArchiveDraft, record_id: UUID, sequence: int, object_key: str
+    ) -> bool: ...

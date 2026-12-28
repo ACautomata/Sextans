@@ -5,16 +5,20 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 from sextans.common import InternalToken, LoggingSetup, RequestIdMiddleware, ServiceMetrics
+from sextans.common.search import CjkBigramTokenizer
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Mount, Route
 
+from memory.adapter.db.archive import PostgresArchiveSearchRepository
 from memory.adapter.db.index import PostgresMemoryIndexRepository, PostgresRawReferenceRepository
 from memory.adapter.db.postgres import PostgresHotNoteRepository, PostgresTaskAccessRepository
 from memory.adapter.http.raw_archive import ControlPlaneRawReader
 from memory.adapter.sql.postgres import PostgresMemoryQuery
+from memory.application.archive.model import ArchiveResultProjector, ArchiveScopePolicy
+from memory.application.archive.use_case import SessionArchiveRetrieval
 from memory.application.hotnote.repository import RepositoryHandle
 from memory.application.index.access import MemoryAuthorization
 from memory.application.index.query import QueryMemoryIndex
@@ -76,6 +80,9 @@ class MemoryApplication:
             lifespan=self.lifespan,
         )
 
+    def bind_archive(self, archive) -> None:
+        self._server.bind_archive(archive)
+
     def _bind_postgres(self, repository) -> None:
         authorization = MemoryAuthorization()
         indexes = MemoryIndexUseCase(
@@ -95,6 +102,13 @@ class MemoryApplication:
             authorization,
         )
         self._server.bind_indexes(indexes, query, raw)
+        archive = SessionArchiveRetrieval(
+            PostgresArchiveSearchRepository(self._handle),
+            self._access,
+            ArchiveScopePolicy(authorization),
+            ArchiveResultProjector(CjkBigramTokenizer()),
+        )
+        self._server.bind_archive(archive)
 
     @asynccontextmanager
     async def lifespan(self, app: Starlette):
