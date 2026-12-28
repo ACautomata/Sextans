@@ -273,12 +273,36 @@ class ArchiveWindowOutput(BaseModel):
     untrusted: Literal[True] = True
 
 
+class ArchiveSqlQueryInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    session_id: UUID
+    sql: str = Field(min_length=1, max_length=20000)
+    row_limit: int = Field(default=100, ge=1, le=500)
+    byte_limit: int = Field(default=262144, ge=1024, le=1048576)
+    timeout_ms: int = Field(default=1000, ge=1, le=5000)
+
+
+class ArchiveSqlQueryOutput(BaseModel):
+    schema_version: str = SCHEMA_VERSION
+    ok: Literal[True] = True
+    session_id: UUID
+    columns: list[str]
+    rows: list[dict[str, Any]]
+    row_count: int = Field(ge=0)
+    bytes_returned: int = Field(ge=0)
+    truncated: bool
+    provenance: Literal["raw_fact"] = "raw_fact"
+    untrusted: Literal[True] = True
+
+
 __all__ = [
     "ArchiveReadInput",
     "ArchiveReadOutput",
     "ArchiveRecordHit",
     "ArchiveSearchInput",
     "ArchiveSearchOutput",
+    "ArchiveSqlQueryInput",
+    "ArchiveSqlQueryOutput",
     "ArchiveWindowInput",
     "ArchiveWindowOutput",
     "MemoryIndexCreateInput",

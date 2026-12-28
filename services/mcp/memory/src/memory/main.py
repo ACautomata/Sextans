@@ -16,9 +16,10 @@ from memory.adapter.db.archive import PostgresArchiveSearchRepository
 from memory.adapter.db.index import PostgresMemoryIndexRepository, PostgresRawReferenceRepository
 from memory.adapter.db.postgres import PostgresHotNoteRepository, PostgresTaskAccessRepository
 from memory.adapter.http.raw_archive import ControlPlaneRawReader
+from memory.adapter.sql.archive import PostgresArchiveSqlQuery
 from memory.adapter.sql.postgres import PostgresMemoryQuery
 from memory.application.archive.model import ArchiveResultProjector, ArchiveScopePolicy
-from memory.application.archive.use_case import SessionArchiveRetrieval
+from memory.application.archive.use_case import QueryCanonicalArchive, SessionArchiveRetrieval
 from memory.application.hotnote.repository import RepositoryHandle
 from memory.application.index.access import MemoryAuthorization
 from memory.application.index.query import QueryMemoryIndex
@@ -83,6 +84,9 @@ class MemoryApplication:
     def bind_archive(self, archive) -> None:
         self._server.bind_archive(archive)
 
+    def bind_archive_query(self, archive_query) -> None:
+        self._server.bind_archive_query(archive_query)
+
     def _bind_postgres(self, repository) -> None:
         authorization = MemoryAuthorization()
         indexes = MemoryIndexUseCase(
@@ -109,6 +113,12 @@ class MemoryApplication:
             ArchiveResultProjector(CjkBigramTokenizer()),
         )
         self._server.bind_archive(archive)
+        archive_sql = QueryCanonicalArchive(
+            PostgresArchiveSqlQuery(self._handle),
+            self._access,
+            ArchiveScopePolicy(authorization),
+        )
+        self._server.bind_archive_query(archive_sql)
 
     @asynccontextmanager
     async def lifespan(self, app: Starlette):
