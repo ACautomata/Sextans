@@ -153,3 +153,38 @@ class RawArchiveStatus:
     limited_count: int = 0
     object_incomplete: bool = False
     historical_limited: bool = False
+
+
+@dataclass(frozen=True)
+class RawArchiveSearchCandidate:
+    record_id: UUID
+    tenant_id: UUID
+    user_id: UUID
+    session_id: UUID
+    sequence: int
+    actor_kind: str
+    actor_id: str
+    role: str
+    kind: str
+    object_key: str
+    sha256: str
+    byte_length: int
+    created_at: datetime
+
+
+@dataclass(frozen=True)
+class RawArchiveSearchEntry:
+    record_id: UUID
+    tenant_id: UUID
+    user_id: UUID
+    session_id: UUID
+    actor_kind: str
+    actor_id: str
+    role: str
+    kind: str
+    sequence: int
+    content_text: str
+    document_tokens: str
+    sha256: str
+    byte_length: int
+    created_at: datetime

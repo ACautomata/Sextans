@@ -24,6 +24,9 @@ GRANT UPDATE ON session.raw_archive_record TO control_plane;
 GRANT EXECUTE ON FUNCTION session.complete_raw_archive_record(uuid) TO agent_runtime;
 GRANT SELECT ON session.raw_archive_record TO mcp_memory;
 REVOKE ALL ON session.raw_archive_record FROM mcp_memory_read;
+GRANT SELECT, INSERT ON session.raw_archive_search_entry TO agent_runtime;
+GRANT SELECT ON session.raw_archive_search_entry TO mcp_memory;
+REVOKE ALL ON session.raw_archive_search_entry FROM mcp_memory_read;
 RESET ROLE;
 
 SET ROLE mcp_memory;

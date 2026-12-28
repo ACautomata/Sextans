@@ -348,6 +348,100 @@ class ToolCatalog:
                     },
                 ),
                 ToolDefinition(
+                    name="memory_archive_search",
+                    description="在当前会话 canonical 原始档案中做中文 bigram 检索（无需记忆索引）",
+                    mcp_server="memory",
+                    args_schema={
+                        "type": "object",
+                        "properties": {
+                            "session_id": {"type": "string", "format": "uuid"},
+                            "query": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 500,
+                            },
+                            "row_limit": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 100,
+                                "default": 10,
+                            },
+                            "byte_limit": {
+                                "type": "integer",
+                                "minimum": 1024,
+                                "maximum": 1048576,
+                                "default": 65536,
+                            },
+                            "snippet_chars": {
+                                "type": "integer",
+                                "minimum": 40,
+                                "maximum": 4000,
+                                "default": 600,
+                            },
+                        },
+                        "required": ["session_id", "query"],
+                        "additionalProperties": False,
+                    },
+                ),
+                ToolDefinition(
+                    name="memory_archive_read",
+                    description="按记录 ID 读回当前会话 canonical 原始记录并校验完整性",
+                    mcp_server="memory",
+                    args_schema={
+                        "type": "object",
+                        "properties": {
+                            "session_id": {"type": "string", "format": "uuid"},
+                            "record_id": {"type": "string", "format": "uuid"},
+                            "byte_limit": {
+                                "type": "integer",
+                                "minimum": 1024,
+                                "maximum": 1048576,
+                                "default": 262144,
+                            },
+                        },
+                        "required": ["session_id", "record_id"],
+                        "additionalProperties": False,
+                    },
+                ),
+                ToolDefinition(
+                    name="memory_archive_window",
+                    description="按 sequence 起点读取当前会话 canonical 原始记录窗口",
+                    mcp_server="memory",
+                    args_schema={
+                        "type": "object",
+                        "properties": {
+                            "session_id": {"type": "string", "format": "uuid"},
+                            "start_sequence": {"type": "integer", "minimum": 1},
+                            "end_sequence": {
+                                "anyOf": [
+                                    {"type": "integer", "minimum": 1},
+                                    {"type": "null"},
+                                ],
+                            },
+                            "row_limit": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 100,
+                                "default": 20,
+                            },
+                            "byte_limit": {
+                                "type": "integer",
+                                "minimum": 1024,
+                                "maximum": 1048576,
+                                "default": 131072,
+                            },
+                            "snippet_chars": {
+                                "type": "integer",
+                                "minimum": 40,
+                                "maximum": 8000,
+                                "default": 2000,
+                            },
+                        },
+                        "required": ["session_id", "start_sequence"],
+                        "additionalProperties": False,
+                    },
+                ),
+                ToolDefinition(
                     name="suggest_teammate",
                     description="建议主助手新增角色，不创建协作者",
                     mcp_server="collaboration",

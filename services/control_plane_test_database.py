@@ -72,6 +72,7 @@ class ControlPlaneTestDatabasePreparer:
             )
             conn.execute("GRANT SELECT ON mcp_memory.memory_index_scoped TO mcp_memory_test")
             conn.execute("GRANT SELECT ON session.raw_archive_record TO mcp_memory_test")
+            conn.execute("GRANT SELECT ON session.raw_archive_search_entry TO mcp_memory_test")
             conn.execute(
                 "DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE "
                 "rolname = 'mcp_memory_read') THEN CREATE ROLE mcp_memory_read NOLOGIN; "

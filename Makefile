@@ -21,7 +21,7 @@ AUTOFIX = $(PYTHON) .github/review_autofix.py
 	review-autofix-tool review-autofix-session review-autofix-watch review-autofix-stop \
 	review-watch review-unwatch review-wait review-threads \
 	review-resolve review-dismiss review-restart \
-	up down logs coverage migrate schemas \
+	up down logs coverage migrate schemas backfill-archive-search \
 	openui openui-check openui-build-check openui-build-verify \
 	api-client api-client-check \
 	evals-validate evals evals-native evals-legacy evals-compare e2e e2e-smoke
@@ -71,6 +71,7 @@ help:
 	@echo "logs                   - follow logs"
 	@echo "coverage               - pytest with core-module coverage gate (>= 70%)"
 	@echo "migrate                - make Django migrations"
+	@echo "backfill-archive-search - backfill canonical raw archive bigram search projection"
 	@echo "schemas                - export contracts JSON Schema snapshots"
 	@echo "openui                 - regenerate OpenUI spec, runtime whitelist and Chinese prompt"
 	@echo "openui-check           - verify generated OpenUI artifacts are up to date"
@@ -219,6 +220,9 @@ coverage:
 
 migrate:
 	cd services/control-plane && uv run python manage.py makemigrations identity_db session_db
+
+backfill-archive-search:
+	cd services/control-plane && uv run python manage.py backfill_raw_archive_search
 
 schemas:
 	uv run python -m sextans.contracts.schema_snapshots
