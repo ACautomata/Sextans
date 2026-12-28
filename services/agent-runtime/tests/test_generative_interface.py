@@ -805,6 +805,8 @@ class TestInterfaceScopeAndWiring:
         description = catalog.get(INTERFACE_TOOL_NAME).description
         assert "3D" in description
         assert "构象" in description
+        assert "source_tool_call_ids" in description
+        assert "受控组件" in description
         properties_description = catalog.get("compute_properties").description
         assert "3D" in properties_description
         assert "include_conformer" in properties_description
@@ -826,6 +828,8 @@ class TestInterfaceScopeAndWiring:
             "validation_detail",
         ]
         assert "surface" not in descriptor_schema["required"]
+        assert descriptor_schema["properties"]["source_tool_call_ids"]["type"] == "array"
+        assert descriptor_schema["properties"]["source_tool_call_ids"]["items"]["type"] == "string"
 
     def test_main_assistant_prompt_includes_interface_generation_instructions(self) -> None:
         prompt = AgentPromptBuilder(
@@ -858,22 +862,28 @@ class TestInterfaceScopeAndWiring:
         )
         assert "generate_interface" not in teammate_prompt
 
-    def test_main_assistant_prompt_routes_query_record_display_to_free_view_data_ref(self) -> None:
+    def test_main_assistant_prompt_routes_query_records_to_controlled_with_annotation(
+        self,
+    ) -> None:
         prompt = AgentPromptBuilder(
             SkillRegistry.default(), InterfaceLibrary.default().system_prompt
         ).build({"stage": None, "active_skills": []})
-        assert "query_record:" in prompt
+        assert "source_tool_call_ids" in prompt
         assert "dataRef" in prompt
+        assert "受控组件" in prompt
         assert "结果表" in prompt
         assert "文献依据" in prompt
-        assert "权威载荷" in prompt
+        assert "Table(" in prompt
         library_prompt = InterfaceLibrary.default().system_prompt
-        assert "查询记录展示" in library_prompt
-        assert "query_record:" in library_prompt
-        assert "文献依据必须逐项来自权威载荷" in library_prompt
+        assert "查询记录" in library_prompt
+        assert "source_tool_call_ids" in library_prompt
+        assert "受控组件" in library_prompt
         assert "不得用你自己的知识补充" in library_prompt
-        # Data-critical query display is no longer routed through controlled transcription.
-        assert "使用受控组件展示数值时" not in library_prompt
+        assert "查询结果数据只能放在自由视图中" not in library_prompt
+        assert (
+            "不得把科学数值、结构、配比、工艺参数、步骤、物料清单或文献依据转写进受控组件"
+            not in library_prompt
+        )
 
     def test_interface_generated_event_is_persisted_for_replay(self) -> None:
         assert SSEEventType.INTERFACE_GENERATED in RedisEventWriter.PERSISTED_EVENT_TYPES

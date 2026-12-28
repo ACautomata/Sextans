@@ -582,3 +582,143 @@ describe("query record generated display", () => {
     expect(container.querySelector('[data-generated-interface="openui"]')).not.toBeNull();
   });
 });
+
+
+describe("controlled query record display via source_tool_call_ids", () => {
+  function controlledAnnotatedDescriptor(
+    program: string,
+    sourceIds: string[],
+  ): InterfaceDescriptor {
+    return { ...descriptor(program), source_tool_call_ids: sourceIds };
+  }
+
+  const CONTROLLED_QUERY_PROGRAM =
+    'root = Col([title, table, cite])\n' +
+    'title = Title("化合物查询结果")\n' +
+    'table = Table(["名称", "分子量（g/mol）"], [["碳酸乙烯酯", 88.06]])\n' +
+    'cite = Quote("碳酸乙烯酯分子量 88.06", "来源：化合物检索")';
+
+  it("renders controlled components in the message stream without iframe or dataRef injection", async () => {
+    const { emit, container } = await openWorkspace();
+    const output = compoundOutput("碳酸乙烯酯", {
+      validation: {
+        status: "passed",
+        scope: { domain: "compound", covered: ["compound.exists"], limitations: [] },
+      },
+    });
+    await act(async () => {
+      emitQuery(emit, 90, "call-q1", "search_compounds", "compound", output);
+      emit(
+        "interface.generated",
+        interfaceEventData(
+          controlledAnnotatedDescriptor(CONTROLLED_QUERY_PROGRAM, ["call-q1"]),
+          {
+            rule_tier: "allow",
+            rules_version: "sextans-presentation-rules-2026-12-28.v1",
+            rules_source: "services/agent-runtime/config/presentation_rules.json",
+            source_tool_call_ids: ["call-q1"],
+            source: "classifier",
+          },
+        ),
+        "90-3",
+      );
+    });
+
+    const record = (await waitFor(() => {
+      const node = container.querySelector('[data-query-record="call-q1"]');
+      expect(node).not.toBeNull();
+      expect(node?.getAttribute("data-query-record-display")).toBe("generated");
+      return node;
+    })) as HTMLElement;
+
+    expect(await within(record).findByText("化合物查询结果")).toBeVisible();
+    expect(within(record).getByText("碳酸乙烯酯")).toBeVisible();
+    expect(within(record).getAllByText(/88\.06/).length).toBeGreaterThan(0);
+    expect(record.querySelector(".result-table")).toBeNull();
+    expect(record.querySelector("iframe")).toBeNull();
+    expect(record.innerHTML).not.toContain("window.__SEXTANS_DATA__=");
+    expect(screen.getByText("自动审核")).toBeVisible();
+    expect(screen.getByText("已放行")).toBeVisible();
+    expect(container.textContent ?? "").not.toMatch(
+      /\b(Agent|Skill|LLM|MCP|Loop|HITL|Copilot|A2UI)\b/,
+    );
+  });
+
+  it("renders multi-source comparison interfaces standalone while native cards stay", async () => {
+    const { emit, container } = await openWorkspace();
+    await act(async () => {
+      emitQuery(emit, 91, "call-q1", "search_compounds", "compound", compoundOutput("候选甲"));
+      emitQuery(emit, 92, "call-q2", "search_compounds", "compound", compoundOutput("候选乙"));
+      emit(
+        "interface.generated",
+        interfaceEventData(
+          controlledAnnotatedDescriptor(
+            'root = Col([table])\ntable = Table(["名称", "分子量"], [["候选甲", 88.06], ["候选乙", 90.12]])',
+            ["call-q1", "call-q2"],
+          ),
+          { interface_id: "call-iface-cmp", tool_call_id: "call-iface-cmp" },
+        ),
+        "92-3",
+      );
+    });
+
+    await waitFor(() =>
+      expect(container.querySelectorAll('[data-generated-interface="openui"]')).toHaveLength(1),
+    );
+    expect(container.querySelectorAll('[data-query-record-display="heuristic"]')).toHaveLength(2);
+    expect(screen.getByText("候选甲")).toBeVisible();
+    expect(screen.getByText("候选乙")).toBeVisible();
+  });
+
+  it("restores annotated controlled interfaces from archive without source_tool_call_ids loss", async () => {
+    const output = compoundOutput("碳酸乙烯酯");
+    const descriptorValue = controlledAnnotatedDescriptor(
+      CONTROLLED_QUERY_PROGRAM,
+      ["call-q1"],
+    );
+    const archive = {
+      status: ARCHIVE_STATUS,
+      records: [
+        archiveRecord("r1", 1, {
+          tool_call_id: "call-q1",
+          tool_name: "search_compounds",
+          status: "success",
+          output,
+        }),
+        archiveRecord("r2", 2, {
+          tool_call_id: "call-iface",
+          tool_name: "generate_interface",
+          status: "success",
+          output: {
+            ok: true,
+            interface_id: "call-iface",
+            schema_version: "1",
+            descriptor: descriptorValue,
+            presentation: {
+              decision: "allow",
+              reason: "数值一致",
+              rule: "presentation_rules",
+              code: null,
+              source_tool_call_ids: ["call-q1"],
+            },
+          },
+        }),
+      ],
+    };
+    const { emit, container } = await openWorkspace({
+      getRawArchive: vi.fn().mockResolvedValue(archive),
+    });
+    await act(async () => {
+      emitQuery(emit, 95, "call-q1", "search_compounds", "compound", output);
+    });
+
+    const record = (await waitFor(() => {
+      const node = container.querySelector('[data-query-record="call-q1"]');
+      expect(node).not.toBeNull();
+      expect(node?.getAttribute("data-query-record-display")).toBe("generated");
+      return node;
+    })) as HTMLElement;
+    expect(await within(record).findByText("化合物查询结果")).toBeVisible();
+    expect(record.querySelector("iframe")).toBeNull();
+  });
+});

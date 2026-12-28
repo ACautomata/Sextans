@@ -207,3 +207,45 @@ describe("validateDescriptor", () => {
     if (controlled.ok) expect(controlled.dataRefs).toEqual([]);
   });
 });
+
+
+describe("validateDescriptor source annotation", () => {
+  it("preserves source_tool_call_ids and defaults absent annotation to empty list", () => {
+    const withIds = validateDescriptor({
+      ...JSON.parse(JSON.stringify({
+        schema_version: "sextans.interface.v1",
+        kind: "openui_lang",
+        library: "@openuidev/intelligent-ui-library",
+        library_version: "0.0.7",
+        program: VALID_PROGRAM,
+      })),
+      source_tool_call_ids: ["call-q1"],
+    });
+    expect(withIds.ok).toBe(true);
+    if (withIds.ok) expect(withIds.descriptor.source_tool_call_ids).toEqual(["call-q1"]);
+
+    const legacy = validateDescriptor({
+      schema_version: "sextans.interface.v1",
+      kind: "openui_lang",
+      library: "@openuidev/intelligent-ui-library",
+      library_version: "0.0.7",
+      program: VALID_PROGRAM,
+    });
+    expect(legacy.ok).toBe(true);
+    if (legacy.ok) expect(legacy.descriptor.source_tool_call_ids ?? []).toEqual([]);
+  });
+
+  it("rejects malformed source_tool_call_ids envelopes", () => {
+    for (const bad of ["call-q1", ["call-q1", 5], [""]]) {
+      const result = validateDescriptor({
+        schema_version: "sextans.interface.v1",
+        kind: "openui_lang",
+        library: "@openuidev/intelligent-ui-library",
+        library_version: "0.0.7",
+        program: VALID_PROGRAM,
+        source_tool_call_ids: bad,
+      });
+      expect(result.ok).toBe(false);
+    }
+  });
+});

@@ -174,6 +174,22 @@ export function validateDescriptor(value: unknown): {
   if (program.length > PROGRAM_MAX_CHARS) {
     return fail("program_too_large", "program exceeds the size limit");
   }
+  const rawSourceIds = candidate.source_tool_call_ids;
+  if (
+    rawSourceIds !== undefined &&
+    (!Array.isArray(rawSourceIds) ||
+      rawSourceIds.some(
+        (item) => typeof item !== "string" || item.trim().length === 0,
+      ))
+  ) {
+    return fail(
+      "envelope_invalid",
+      "source_tool_call_ids must be an array of non-empty strings",
+    );
+  }
+  const sourceToolCallIds: string[] = Array.isArray(rawSourceIds)
+    ? (rawSourceIds as string[])
+    : [];
   return {
     ok: true,
     descriptor: {
@@ -183,6 +199,7 @@ export function validateDescriptor(value: unknown): {
       library_version,
       program,
       surface: surface as InterfaceSurface,
+      source_tool_call_ids: sourceToolCallIds,
     },
   };
 }

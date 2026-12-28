@@ -9,7 +9,8 @@
     "schema_version": "sextans.interface.v1",
     "kind": "openui_lang",
     "program_max_chars": 12000,
-    "program_downgrade_chars": 8000
+    "program_downgrade_chars": 8000,
+    "source_annotation_field": "source_tool_call_ids"
   },
   "root": "Col",
   "components": [
@@ -345,7 +346,7 @@
     "data_ref_max_chars": 256,
     "data_ref_max_id_chars": 200
   },
-  "prompt_version": "sextans-openui-prompt-2026-12-28.v8",
+  "prompt_version": "sextans-openui-prompt-2026-12-28.v9",
   "spec_sha256": "595e20131ba1673b55c0bafd57ac1e872e9cafe61f49e9cfc1448a9b8dc5f1b7",
-  "prompt_sha256": "6493059a31e993cbd6bb939e3eb9d819f4d4ec4231afcf21e566a6f9b79d86fc"
+  "prompt_sha256": "661ee10e79bcf40c1de2b381a21245fc6da1d2490fcddf2abd4eda828879208d"
 }

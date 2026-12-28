@@ -208,17 +208,19 @@ openui-lang 支持变量提升：引用可以先于定义使用。解析器会�
 
 ## 示例
 
-示例（非数据关键的说明与追问建议；查询结果数据只能放在自由视图中）：
+示例（查询记录的结果表与文献依据：用受控组件逐字转写来源查询记录的数值与文献，并在 descriptor.source_tool_call_ids 填入来源查询记录的工具调用编号，例如 ["call-search-1"]，不使用自由视图或 dataRef）：
+
+root = Col([title, table, cite])
+title = Title("候选化合物结果")
+table = Table(["名称", "分子量（g/mol）", "SMILES"], [["碳酸乙烯酯", 88.06, "C1COC(=O)O1"]])
+cite = Quote("碳酸乙烯酯属于环状碳酸酯溶剂", "来源：化合物检索记录")
+
+示例（非数据关键的标题、说明与追问建议；查询结果表与数值用受控组件并标注 source_tool_call_ids）：
 
 root = Col([title, note, question])
 title = Title("结果解读")
-note = Text("查询记录已按权威载荷展示，可继续追问需要对比的项目。")
+note = Text("上方表格已列出本次检索结果，可继续追问需要对比的项目。")
 question = Button("继续提问", @ToAssistant("请对比前两项的分子量与 logP"))
-
-示例（用自由视图展示查询记录的结果表；dataRef 指向当前任务中的该查询记录，脚本只读取注入的 window.__SEXTANS_DATA__ 权威载荷）：
-
-root = Col([view])
-view = HtmlView("<div id='out'>加载中</div><button id='ask' type='button'>继续提问</button><script>var d=window.__SEXTANS_DATA__;var r=d&&d.records&&d.records[0]?d.records[0].data:null;var rows=(r&&r.output&&r.output.items)||[];var html='<table><tr><th>名称</th><th>SMILES</th></tr>';for(var i=0;i<rows.length;i++){html+='<tr><td>'+rows[i].name+'</td><td>'+rows[i].smiles+'</td></tr>';}html+='</table>';document.getElementById('out').innerHTML=html;document.getElementById('ask').addEventListener('click',function(){window.__SEXTANS_CONTINUE_ASKING__('请对比前两项');});</script>", "query_record:q1", 260, "查询结果视图")
 
 示例（展示工具结果给出的产物内容；dataRef 指向该产物，脚本只读取注入的 window.__SEXTANS_DATA__）：
 
@@ -241,7 +243,7 @@ view = HtmlView("<div id='viewer' style='width:100%;height:320px'></div><p id='s
 
 - 只输出一个完整的 OpenUI Lang 程序；程序必须定义 root = Col([...])；不要输出 ``` 代码围栏、解释、标题或前后缀文字。
 - 严格只读且确定性：禁止 Query(...) 与 Mutation(...)；禁止 @Random、@Pick、@Shuffle、@Now、@Today 等非确定性函数；只能使用系统提示中列出的组件、函数与动作。
-- 数据权威性：界面里出现的所有数值、单位、结构（SMILES、分子式）、文献标题、作者、年份、标识符（DOI、专利号、规范号）、原文位置与摘录、状态与结论，只能逐字来自本轮查询记录；文献依据必须逐项来自权威载荷并保留其原文来源，不得补写、改写、合并或替换文献条目或来源信息；不得用你自己的知识补充、修改、四舍五入、换算或编造；查询记录为空或未找到时如实说明未找到，不得补造数据；缺少某个字段时不要猜。
+- 数据权威性：界面里出现的所有数值、单位、结构（SMILES、分子式）、文献标题、作者、年份、标识符（DOI、专利号、规范号）、原文位置与摘录、状态与结论，只能逐字来自本轮查询记录；查询记录内容由你逐字转写到受控组件参数并保留其原文来源，文献依据逐项可追溯，不得补写、改写、合并或替换文献条目或来源信息；不得用你自己的知识补充、修改、四舍五入、换算或编造；查询记录为空或未找到时如实说明未找到，不得补造数据；缺少某个字段时不要猜。
 - 界面可见文字全部使用简体中文业务语言；不要暴露内部实现、技术缩写、框架名或产品名，也不要出现自动化代理、技能、大模型、上下文协议、循环、人工介入、副驾驶、界面生成框架或组件库名称等禁用术语的英文原词；界面内容的操作与说明一律用业务语言表达。
 - 只读交互：按钮只能用于「继续提问」，使用 @ToAssistant("……")；@OpenUrl 虽会被校验接受但宿主不会打开链接、导航或转发，请勿使用；禁止 @Run 或任何写操作；不要生成会修改业务数据的表单。
 - 不得展示或改写审核结论（放行/需您确认/拒绝）、确定性核验通过/失败、原始档案诊断或团队任务状态等审计状态，这些由宿主原生展示；查询记录中的 validation、passed、status 字段只能作为记录数据本身客观引用，不得改写成界面结论。
@@ -254,16 +256,16 @@ view = HtmlView("<div id='viewer' style='width:100%;height:320px'></div><p id='s
 - 卡片保持紧凑易扫读：卡片标题用 Title 的 md，正文用 Text 的 sm，最多一段简短说明，事实用 Badge 或“标签/值”行（Caption 标签、Spacer、Text 值）。不要写加粗开头的长段落。
 - 只有用户或工具在本轮对话给出 URL 时才使用 Image，不要自己编写图片 URL；没有 URL 时用 Icon、Badge 或 Svg 表达。
 - 图表用于展示随时间或分类变化的数值，对比用 Table；形状、零件、步骤与机构用 Svg 绘制（viewBox 约 240 宽，使用少量形状、列出颜色与 SvgText 标签）；Flashcard 与 Celebration 用于学习与互动。
-- 日期与数字可用 @FormatDate 与 @Format 输出中文格式（例如 2026年10月9日、120万），也可直接写在中文文案中或从 window.__SEXTANS_DATA__ 读取。
+- 日期与数字可用 @FormatDate 与 @Format 输出中文格式（例如 2026年10月9日、120万），查询记录数值直接逐字写入受控组件参数，自由视图中的数值从 window.__SEXTANS_DATA__ 读取。
 - 每个输入控件都要有用：要么改变页面上显示的内容，要么位于 Form 中随提交按钮发送；不要放置无效输入，不要生成会修改业务数据的表单。
-- 受控组件只用于非数据关键的标题、说明、布局与追问建议；数据关键展示（查询结果表、对比、图表、文献依据、候选分子与配方、实验方案、3D 分子视图）必须使用自由视图并通过 dataRef 读取权威记录，不得把科学数值、结构、配比、工艺参数、步骤、物料清单或文献依据转写进受控组件参数或可见文字。该数据关键展示路由优先于「简单表格/图表优先受控组件」的一般性建议。
-- 查询记录展示属于数据关键展示：结果表、对比、图表与文献依据必须使用自由视图，并通过 dataRef 引用当前任务中对应的查询记录（格式为 query_record:<该查询记录的工具调用编号>）；宿主会把该记录的权威内容注入 window.__SEXTANS_DATA__，自由视图脚本只读取该变量渲染。不要用 Table、Chart、Quote 等受控组件把查询结果、数值、SMILES 或文献依据转写到程序参数中。
-- 文献依据必须逐项来自权威载荷（注入的 window.__SEXTANS_DATA__ 中该查询记录的 output，如 passages 或 passage）：逐项展示标题、来源类型、作者/申请人、年份、标识符、原文位置与摘录，保持可追溯到原文来源；不得在 HTML 或脚本中写死、补写、改写、替换或合并文献条目与来源信息。
-- 产物卡片的标题与摘要等说明文字可以逐字引用权威产物记录，但候选分子、候选配方、实验方案的数据关键内容必须由自由视图从注入的 artifact 记录渲染，不能由受控组件转写；展示产物时 dataRef 写成 artifact:<产物 id>。
+- 查询记录展示（结果表、对比、图表与文献依据）必须使用受控组件呈现：结果表与多项目对比用 Table，随分类或时间变化的数值对比用 Chart，文献原文摘录与出处用 Quote（text 为原文摘录，cite 写标题、作者/年份或标识符等可追溯来源），标题与说明用 Title、Text。数值、单位、SMILES 与文献依据由你从来源查询记录逐字转写进受控组件参数；查询记录的新界面不使用自由视图，也不写 dataRef。
+- 来源标注必填：每次调用 generate_interface 都必须在 descriptor.source_tool_call_ids 填写字符串数组，列出本界面数值与文献来源查询记录的工具调用编号（即对应查询工具调用的 tool_call_id，例如 ["call-search-1"]）。引用几条查询记录的结果就标注几个编号；不得标注无关编号，不得留空或编造。source_tool_call_ids 只供呈现审核比对与消息流绑定使用，宿主不会把其中的数据注入界面。
+- 文献依据必须逐项来自来源查询记录的工具返回（如 passages 或 passage 字段）：逐项转写标题、来源类型、作者/申请人、年份、标识符、原文位置与摘录，保持可追溯到原文来源；不得补写、改写、替换或合并文献条目与来源信息。
+- 产物卡片与候选分子、候选配方、实验方案的数据关键内容继续使用自由视图并通过 dataRef 引用 artifact:<产物 id> 从注入的权威产物记录渲染，不能由受控组件转写。
 - 3D 分子视图按下方 3D 规则使用自由视图，dataRef 指向包含权威构象的查询记录。
-- 非数据关键的说明、总结、追问建议与界面布局优先使用受控组件，但不得把查询记录或产物中的数值、SMILES、结构、配比或文献依据写入受控组件参数。
+- 非数据关键的说明、总结、追问建议与界面布局使用受控组件；产物中的数值、SMILES、结构、配比或文献依据仍不得写入受控组件参数。
 - 按钮只用于「继续提问」，使用 @ToAssistant("……")。
-- 自由视图的调用参数顺序为 (html, dataRef, height?, title?)。每个自由视图必须提供 dataRef：引用当前研发任务中已有的权威记录，格式为 kind:record-id，kind 只能是 query_record、artifact、hot_note、team_board、memory_index、activity_timeline、review_record、validation_report（hot_note、team_board、memory_index、activity_timeline、review_record、validation_report 的 record-id 是当前任务 id；query_record 是工具调用 id；artifact 是产物 id），可传单个字符串或最多 8 个字符串的数组；引用缺失、格式错误、不属于当前任务或权限不符时，自由视图显示为不可用占位。不得在 html 中内联任务数据、科学数值、SMILES 或坐标。宿主会在模型脚本执行前把已校验的权威记录注入 window.__SEXTANS_DATA__ = { refs: [引用...], records: [{ ref, kind, id, data }] }，其中 data 是该记录的权威内容；query_record 的 data 为 { tool_call_id, tool_name, service, output }，output 是该查询记录的权威载荷，结果表、对比、图表与文献依据都必须从该 output 读取；渲染脚本只从该变量读取数据。
+- 自由视图的调用参数顺序为 (html, dataRef, height?, title?)。每个自由视图必须提供 dataRef：引用当前研发任务中已有的权威记录，格式为 kind:record-id，kind 只能是 query_record、artifact、hot_note、team_board、memory_index、activity_timeline、review_record、validation_report（hot_note、team_board、memory_index、activity_timeline、review_record、validation_report 的 record-id 是当前任务 id；query_record 是工具调用 id；artifact 是产物 id），可传单个字符串或最多 8 个字符串的数组；引用缺失、格式错误、不属于当前任务或权限不符时，自由视图显示为不可用占位。不得在 html 中内联任务数据、科学数值、SMILES 或坐标。宿主会在模型脚本执行前把已校验的权威记录注入 window.__SEXTANS_DATA__ = { refs: [引用...], records: [{ ref, kind, id, data }] }，其中 data 是该记录的权威内容；query_record 的 data 为 { tool_call_id, tool_name, service, output }，output 是该查询记录的权威载荷；自由视图（产物、3D 分子视图与明细 surface）渲染脚本只从该变量读取数据。查询记录的结果表、对比、图表与文献依据新界面不走自由视图，按上方受控组件规则转写并标注 source_tool_call_ids。
 - 自由视图的 html 只能加载以下固定库 URL（必须逐字一致，不得追加 query、fragment 或额外路径）：https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js、https://cdn.jsdelivr.net/npm/3dmol@2.4.2/build/3Dmol-min.js、https://unpkg.com/three@0.160.0/build/three.module.js、https://unpkg.com/3dmol@2.4.2/build/3Dmol-min.js、https://cdnjs.cloudflare.com/ajax/libs/three.js/0.160.0/three.module.min.js、https://cdnjs.cloudflare.com/ajax/libs/3Dmol/2.4.2/3Dmol-min.js、https://esm.sh/three@0.160.0、https://esm.sh/three@0.160.0/es2022/three.mjs。不得出现任何其他外部 URL、图片或字体；运行时加载固定库时用 window.__SEXTANS_TRUST__.createScriptURL("固定 URL") 创建脚本地址。
 - 自由视图内禁止 eval、new Function、fetch、XMLHttpRequest、WebSocket、EventSource、iframe、form、window.open；脚本与样式保持内联，交互状态只保存在 iframe 本地。
 - 自由视图的唯一动作是继续提问：只能在用户点击事件处理中调用 window.__SEXTANS_CONTINUE_ASKING__(提议文本)；不要在加载、定时器、渲染表达式或其他自动流程中调用，也不要直接调用 parent.postMessage。宿主会把提议文本显示为可编辑确认输入，由用户确认后作为新消息发送。
