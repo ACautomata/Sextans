@@ -25,6 +25,7 @@ from runtime.app.presentation import (
     SourceToolResultReader,
     SymbolWhitelistRule,
 )
+from runtime.app.presentation_rules import PresentationRulesConfigLoader
 
 
 class PresentationGateFactory:
@@ -66,6 +67,9 @@ class PresentationGateFactory:
         source_rule_items = (
             tuple(source_rules) if source_rules is not None else (ConformerCoordinateRule(),)
         )
+        resolved_rules = (
+            rules_config if rules_config is not None else PresentationRulesConfigLoader().load()
+        )
         source_ruleset: PresentationRuleSet = DeterministicPresentationRules(
             self._spec, source_rule_items
         )
@@ -76,6 +80,6 @@ class PresentationGateFactory:
             classifier=classifier,
             classifier_timeout_seconds=timeout_seconds,
             source_reader=source_reader,
-            rules_config=rules_config,
+            rules_config=resolved_rules,
             source_rules=source_ruleset,
         )

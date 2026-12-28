@@ -22,7 +22,7 @@ import {
   type ComponentRenderer,
   type ParsedRule,
 } from "@openuidev/react-lang";
-const FREE_VIEW_COMPONENT = "HtmlView";
+
 
 type AdapterProps = Parameters<ComponentRenderer<Record<string, unknown>>>[0];
 
@@ -698,7 +698,6 @@ const INTERACTIVE = new Set([
   "Flashcard",
   "Carousel",
   "Popover",
-  FREE_VIEW_COMPONENT,
   "YouTube",
 ]);
 

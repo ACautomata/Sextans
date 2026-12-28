@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from typing import Any
 from uuid import uuid4
 
@@ -19,8 +20,13 @@ from runtime.app.presentation import (
     PresentationContext,
     PresentationGate,
     PresentationOutcome,
+    PresentationReasonGuard,
 )
-from runtime.app.presentation.model import PresentationRuleContext, SourceToolResult
+from runtime.app.presentation.model import (
+    PresentationRuleContext,
+    PresentationViolation,
+    SourceToolResult,
+)
 from runtime.app.presentation.rules import FreeViewForbiddenRule
 from runtime.app.presentation_runtime import PresentationGateFactory
 from sextans.contracts import (
@@ -282,8 +288,7 @@ class TestSourceAnnotationAndArchiveComparison:
         record = outcome.as_dict()
         assert record["source_tool_call_ids"] == ["call-q1"]
         assert PresentationRecord.model_validate(record)
-        audit = outcome.audit_dict()
-        assert audit["source_tool_call_ids"] == ["call-q1"]
+        assert set(record) == set(PresentationRecord.model_fields)
 
 
 class TestArchiveListSourceToolResultReader:
@@ -343,7 +348,9 @@ class TestArchiveListSourceToolResultReader:
             },
             correlation_id="call-truncated",
         )
-        reader = ArchiveListSourceToolResultReader(archive)
+        reader = ArchiveListSourceToolResultReader(
+            archive, StaticMcpToolClassifier(frozenset({'search_compounds'}))
+        )
         context = PresentationContext(
             tenant_id=tenant_id, user_id=state["user_id"], session_id=session_id
         )
@@ -373,7 +380,17 @@ class TestArtifactSourceComparison:
         )
 
     def test_artifact_producing_mcp_tools_decode_as_usable_sources(self) -> None:
-        decoder = SourceToolResultDecoder()
+        decoder = SourceToolResultDecoder(
+            StaticMcpToolClassifier(
+                frozenset(
+                    {
+                        'publish_ranked_candidates',
+                        'validate_and_publish_formulation',
+                        'render_experiment_plan',
+                    }
+                )
+            )
+        )
         for tool_name in (
             "publish_ranked_candidates",
             "validate_and_publish_formulation",
@@ -427,3 +444,219 @@ class TestArtifactSourceComparison:
             assert outcome.code == code
             assert outcome.rule_tier == "hard_deny"
             assert stub.calls == 0
+
+
+class CustomViolationRuleSet:
+    def __init__(self, violation: Any) -> None:
+        self.violation = violation
+        self.seen: list[Any] = []
+
+    async def first_violation(self, descriptor: Any, context: Any) -> Any:
+        self.seen.append((descriptor, context))
+        return self.violation
+
+
+class TestGateRecheckSourceHardChecks:
+    def context(self) -> PresentationContext:
+        return PresentationContext(tenant_id="tenant-1", user_id="user-1", session_id=str(uuid4()))
+
+    @pytest.mark.parametrize(
+        ("record", "code"),
+        [
+            (
+                SourceToolResult(tool_call_id="call-q1", found=False, complete=False),
+                "SOURCE_RECORD_MISSING",
+            ),
+            (
+                SourceToolResult(
+                    tool_call_id="call-q1",
+                    found=True,
+                    complete=True,
+                    truncated=True,
+                ),
+                "SOURCE_RECORD_TRUNCATED",
+            ),
+            (
+                SourceToolResult(
+                    tool_call_id="call-q1",
+                    found=True,
+                    complete=False,
+                    truncated=False,
+                ),
+                "SOURCE_RECORD_INCOMPLETE",
+            ),
+        ],
+    )
+    async def test_recheck_denies_unusable_sources_without_classifier(
+        self, record: SourceToolResult, code: str
+    ) -> None:
+        classifier = StubClassifier()
+        reader = StaticSourceToolResultReader(
+            {record.tool_call_id: record}, allow_default=False
+        )
+        gate = PresentationGateFactory.default().build(
+            classifier=classifier, source_reader=reader
+        )
+
+        parsed, outcome = await gate.recheck(
+            {"descriptor": descriptor()}, self.context()
+        )
+
+        assert parsed is not None
+        assert outcome is not None and outcome.denied
+        assert outcome.code == code
+        assert outcome.rule_tier == "hard_deny"
+        assert outcome.source_tool_call_ids == ("call-q1",)
+        assert classifier.calls == 0
+
+    async def test_recheck_runs_source_rules_without_classifier(self) -> None:
+        classifier = StubClassifier()
+        conformer = {
+            "atoms": [{"element": "C", "x": 0.0, "y": 0.0, "z": 0.0}],
+            "bonds": [],
+        }
+        source_output = {"results": [{"conformer": conformer}]}
+        reader = StaticSourceToolResultReader(
+            {
+                "call-q1": SourceToolResult(
+                    tool_call_id="call-q1",
+                    tool_name="compute_properties",
+                    found=True,
+                    complete=True,
+                    output=source_output,
+                )
+            }
+        )
+        gate = PresentationGateFactory.default().build(
+            classifier=classifier, source_reader=reader
+        )
+        tampered_atoms = json.dumps(
+            [{"element": "C", "x": 1.5, "y": 0.0, "z": 0.0}]
+        )
+        program = (
+            "root = Col([view])\n"
+            f"view = Molecule3D({tampered_atoms}, [])"
+        )
+
+        _d, outcome = await gate.recheck(
+            {"descriptor": descriptor(program=program)}, self.context()
+        )
+
+        assert outcome is not None and outcome.denied
+        assert outcome.code == "CONFORMER_COORDINATE_MISMATCH"
+        assert outcome.rule_tier == "hard_deny"
+        assert classifier.calls == 0
+
+    async def test_recheck_passes_valid_sources_without_calling_classifier(self) -> None:
+        classifier = StubClassifier()
+        reader = StaticSourceToolResultReader()
+        gate = PresentationGateFactory.default().build(
+            classifier=classifier, source_reader=reader
+        )
+
+        _d, outcome = await gate.recheck({"descriptor": descriptor()}, self.context())
+
+        assert outcome is None
+        assert reader.calls
+        assert classifier.calls == 0
+
+
+class TestGateProtocolPolymorphism:
+    async def test_invalid_envelope_delegates_to_injected_rule_set(self) -> None:
+        spec = InterfaceLibrary.default()
+        custom = CustomViolationRuleSet(
+            PresentationViolation(
+                rule="custom_envelope_rule",
+                code="CUSTOM_ENVELOPE_DENY",
+                message="自定义规则拒绝了该界面描述",
+            )
+        )
+        classifier = StubClassifier()
+        gate = PresentationGate(
+            spec=spec,
+            rules=custom,
+            reason_policy=PresentationReasonGuard(spec.banned_terms),
+            classifier=classifier,
+        )
+
+        parsed, outcome = await gate.evaluate(
+            {"descriptor": descriptor(surface="hot_note")},
+            PresentationContext(
+                tenant_id="tenant-1", user_id="user-1", session_id="session-1"
+            ),
+        )
+
+        assert parsed is not None
+        assert outcome is not None
+        assert outcome.code == "CUSTOM_ENVELOPE_DENY"
+        assert outcome.rule == "custom_envelope_rule"
+        assert custom.seen
+        assert classifier.calls == 0
+
+
+class StaticMcpToolClassifier:
+    """Minimal inner Protocol implementation for tests (not a ToolCatalog)."""
+
+    def __init__(self, names: frozenset[str]) -> None:
+        self._names = names
+
+    def is_mcp_tool(self, name: str) -> bool:
+        return name in self._names
+
+
+class TestSourceToolMcpClassifierPort:
+    def test_decoder_requires_port_and_uses_injected_protocol(self) -> None:
+        with pytest.raises(TypeError):
+            SourceToolResultDecoder()
+
+        decoder = SourceToolResultDecoder(
+            StaticMcpToolClassifier(frozenset({"custom_mcp_query"}))
+        )
+        payload = {
+            "tool_call_id": "call-c1",
+            "tool_name": "custom_mcp_query",
+            "status": "success",
+            "output": {"ok": True},
+        }
+        decoded = decoder.from_payload("call-c1", payload)
+        assert decoded is not None and decoded.usable
+        assert (
+            decoder.from_payload(
+                "call-c2", {**payload, "tool_call_id": "call-c2", "tool_name": "search_compounds"}
+            )
+            is None
+        )
+
+    async def test_archive_reader_requires_port_and_uses_injected_protocol(self) -> None:
+        archive = InMemoryArchiveRecorder()
+        with pytest.raises(TypeError):
+            ArchiveListSourceToolResultReader(archive)
+
+        tenant_id = str(uuid4())
+        session_id = str(uuid4())
+        state = {
+            "tenant_id": tenant_id,
+            "user_id": str(uuid4()),
+            "session_id": session_id,
+            "run_id": "run-1",
+        }
+        await ArchiveCapture(archive).append(
+            state,
+            "tool.result",
+            {
+                "tool_call_id": "call-custom-1",
+                "tool_name": "custom_mcp_query",
+                "status": "success",
+                "output": {"ok": True, "value": 42},
+            },
+            correlation_id="call-custom-1",
+        )
+        reader = ArchiveListSourceToolResultReader(
+            archive, StaticMcpToolClassifier(frozenset({"custom_mcp_query"}))
+        )
+        context = PresentationContext(
+            tenant_id=tenant_id, user_id=state["user_id"], session_id=session_id
+        )
+        result = await reader.read("call-custom-1", context)
+        assert result.usable
+        assert result.output == {"ok": True, "value": 42}

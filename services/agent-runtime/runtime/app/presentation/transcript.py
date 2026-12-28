@@ -4,8 +4,7 @@ from collections.abc import Iterable
 from dataclasses import replace
 from typing import Any
 
-from runtime.app.presentation.model import PresentationContext
-from runtime.app.skills.catalog import ToolCatalog
+from runtime.app.presentation.model import McpToolClassifier, PresentationContext
 
 
 class PresentationTranscriptBuilder:
@@ -17,8 +16,8 @@ class PresentationTranscriptBuilder:
     factual evidence. Pure inner logic with no I/O.
     """
 
-    def __init__(self, catalog: ToolCatalog | None = None) -> None:
-        self._catalog = catalog or ToolCatalog.default()
+    def __init__(self, mcp_tools: McpToolClassifier) -> None:
+        self._mcp_tools = mcp_tools
 
     def enrich(self, context: PresentationContext, messages: Iterable[Any]) -> PresentationContext:
         user_messages: list[str] = []
@@ -48,7 +47,7 @@ class PresentationTranscriptBuilder:
                     )
             elif kind == "tool":
                 tool_name = str(getattr(message, "name", "") or "")
-                if self._catalog.is_mcp_tool(tool_name):
+                if self._mcp_tools.is_mcp_tool(tool_name):
                     mcp_results.append(
                         {
                             "tool_call_id": str(getattr(message, "tool_call_id", "") or ""),

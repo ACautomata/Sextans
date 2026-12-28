@@ -177,3 +177,69 @@ class TestGateRulesAuditPropagation:
                 "source_tool_call_ids": ["call-q1"],
             }
         }
+
+    @pytest.mark.parametrize(
+        ("verdict", "expected_tier"),
+        [
+            (
+                PresentationOutcome(
+                    decision=PresentationDecision.DENY,
+                    reason="界面数值与来源不一致",
+                    rule="presentation_classifier",
+                    code=None,
+                ),
+                "hard_deny",
+            ),
+            (
+                PresentationOutcome(
+                    decision=PresentationDecision.DOWNGRADE,
+                    reason="展示过长，改为文字说明",
+                    rule="presentation_classifier",
+                    code=None,
+                ),
+                "soft_deny",
+            ),
+            (
+                PresentationOutcome(
+                    decision=PresentationDecision.ALLOW,
+                    reason="符合要求",
+                    rule="presentation_classifier",
+                    rule_tier="bogus",
+                ),
+                "allow",
+            ),
+        ],
+    )
+    async def test_verdict_without_valid_tier_gets_decision_default_tier(
+        self, verdict: PresentationOutcome, expected_tier: str
+    ) -> None:
+        gate = PresentationGateFactory.default().build(
+            classifier=CapturingRulesClassifier(verdict),
+            source_reader=StaticSourceToolResultReader(),
+            rules_config=self.rules(),
+        )
+
+        _d, outcome = await gate.review(self.args(), self.context())
+
+        assert outcome.rule_tier == expected_tier
+        assert outcome.rules_version == self.rules().version
+        assert outcome.source_tool_call_ids == ("call-q1",)
+        PresentationRecord.model_validate(outcome.as_dict())
+
+    async def test_deterministic_downgrade_and_default_rules_config_have_tier_and_version(
+        self,
+    ) -> None:
+        long_program = 'root = Col([Text("' + "甲" * 8100 + '")])'
+        gate = PresentationGateFactory.default().build(
+            source_reader=StaticSourceToolResultReader()
+        )
+        args = self.args()
+        args["descriptor"]["program"] = long_program
+
+        _d, outcome = await gate.review(args, self.context())
+
+        assert outcome is not None and outcome.decision is PresentationDecision.DOWNGRADE
+        assert outcome.rule_tier == "soft_deny"
+        assert outcome.rules_version
+        assert outcome.rules_source
+        assert PresentationRulesConfigLoader().load().version == outcome.rules_version

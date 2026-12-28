@@ -9,7 +9,6 @@ from typing import Any
 from langchain_core.messages import AIMessage, AnyMessage, SystemMessage, ToolMessage
 
 from runtime.app.conversation import MessageText, ToolCallPairing
-from runtime.app.skills.catalog import ToolCatalog
 
 DEFAULT_CONTEXT_WINDOW_TOKENS = 32000
 DEFAULT_LLM_MAX_OUTPUT_TOKENS = 8000
@@ -154,8 +153,9 @@ class ContextBudget:
     tool calls) at or above a strong reference tokenizer (OpenAI ``o200k_base``).
     The budget trims oldest conversation blocks first, keeps tool call/result
     pairs together, and truncates oversized non-MCP tool outputs in prompt copies
-    only; MCP tool results enter the model prompt complete (no hidden preview or
-    content truncation) and the checkpoint messages are never modified in place.
+    only; MCP tool names (``mcp_tool_names``) are supplied by the composition
+    root so MCP tool results enter the model prompt complete without hidden
+    preview or content truncation; checkpoint messages are never modified in place.
     """
 
     _MESSAGE_OVERHEAD_TOKENS = 4
@@ -175,7 +175,7 @@ class ContextBudget:
         *,
         window_tokens: int | None = None,
         output_reserve_tokens: int | None = None,
-        mcp_tool_names: Collection[str] | None = None,
+        mcp_tool_names: Collection[str] = (),
     ) -> None:
         input_budget = BudgetAmount("CONTEXT_MAX_TOKENS", max_tokens).value
         reserve = BudgetAmount(
@@ -202,9 +202,7 @@ class ContextBudget:
         ).value
         self._preview = ToolOutputPreview()
         self._pairing = ToolCallPairing()
-        self._mcp_tool_names = frozenset(
-            ToolCatalog.default().mcp_tool_names() if mcp_tool_names is None else mcp_tool_names
-        )
+        self._mcp_tool_names = frozenset(mcp_tool_names)
 
     def is_mcp_tool_name(self, name: str | None) -> bool:
         return name is not None and name in self._mcp_tool_names

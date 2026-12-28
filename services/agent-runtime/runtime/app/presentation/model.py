@@ -39,12 +39,37 @@ class SourceToolResult:
     def usable(self) -> bool:
         return self.found and self.complete and not self.truncated
 
+    def failure(self) -> tuple[str, str] | None:
+        """Return (audit code, business reason) when unusable, else None."""
+        if self.usable:
+            return None
+        if not self.found:
+            return (
+                "SOURCE_RECORD_MISSING",
+                "界面标注的来源查询记录不存在于当前研发任务",
+            )
+        if self.truncated:
+            return (
+                "SOURCE_RECORD_TRUNCATED",
+                "来源查询记录已被截断，无法核对界面展示的数据",
+            )
+        return (
+            "SOURCE_RECORD_INCOMPLETE",
+            "来源查询记录不完整，无法核对界面展示的数据",
+        )
+
     def as_evidence(self) -> dict[str, Any]:
         return {
             "tool_call_id": self.tool_call_id,
             "tool_name": self.tool_name,
             "output": self.output,
         }
+
+
+class McpToolClassifier(Protocol):
+    """Inner port identifying whether a tool name is an MCP query tool."""
+
+    def is_mcp_tool(self, name: str) -> bool: ...
 
 
 class SourceToolResultReader(Protocol):
@@ -111,7 +136,15 @@ class PresentationOutcome:
         return self.decision is PresentationDecision.DENY
 
     def as_dict(self) -> dict[str, Any]:
-        """The contract-facing record: business reason plus audit metadata."""
+        """Single presentation/audit payload matching PresentationRecord fields.
+
+        ``decision`` and ``reason`` (business Chinese, sanitized by the gate) are
+        the user-facing side; ``rule``, ``code``, ``rule_tier``, ``rules_version``,
+        ``rules_source``, ``source_tool_call_ids``, ``source`` and ``classifier``
+        are internal audit metadata and must not be rendered as visible copy.
+        The same dict is embedded as ``presentation`` on review decisions,
+        ``review.decided`` archive records and ``GenerateInterfaceOutput``.
+        """
 
         return {
             "decision": self.decision.value,
@@ -125,11 +158,6 @@ class PresentationOutcome:
             "source": self.source,
             "classifier": self.classifier,
         }
-
-    def audit_dict(self) -> dict[str, Any]:
-        """The raw-archive audit view including where the decision came from."""
-
-        return self.as_dict()
 
 
 @dataclass(frozen=True)
@@ -173,9 +201,17 @@ class PresentationReviewer(Protocol):
 
     async def recheck(
         self, args: Any, context: PresentationContext
-    ) -> tuple[InterfaceDescriptor | None, PresentationOutcome | None]: ...
+    ) -> tuple[InterfaceDescriptor | None, PresentationOutcome | None]:
+        """Runs deterministic and archived-source hard checks without the classifier."""
+        ...
 
-    def deterministic_allow(self) -> PresentationOutcome: ...
+    def deterministic_allow(
+        self, source_tool_call_ids: tuple[str, ...] = ()
+    ) -> PresentationOutcome: ...
+
+    def finalize(self, outcome: PresentationOutcome) -> PresentationOutcome:
+        """Normalizes reason and audit fields (tier, rules version/source, source)."""
+        ...
 
 
 class PresentationClassifier(Protocol):

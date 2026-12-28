@@ -363,7 +363,11 @@ class TestContextBudget:
             catalog=catalog,
             checkpointer=InMemorySaver(),
             events=writer,
-            context_budget=ContextBudget(max_tokens=80000, tool_output_max_chars=600),
+            context_budget=ContextBudget(
+                max_tokens=80000,
+                tool_output_max_chars=600,
+                mcp_tool_names=frozenset({"search_compounds"}),
+            ),
         ).compile()
         request = self.make_request().model_copy(update={"allowed_tools": ["local_summary"]})
         await RunOrchestrator(graph, writer).run(request, "run-tool")
@@ -405,7 +409,11 @@ class TestContextBudget:
             tools={"search_compounds": lambda args: huge_payload},
             checkpointer=InMemorySaver(),
             events=writer,
-            context_budget=ContextBudget(max_tokens=80000, tool_output_max_chars=600),
+            context_budget=ContextBudget(
+                max_tokens=80000,
+                tool_output_max_chars=600,
+                mcp_tool_names=frozenset({"search_compounds"}),
+            ),
         ).compile()
         request = self.make_request()
         await RunOrchestrator(graph, writer).run(request, "run-mcp-full-prompt")
@@ -419,7 +427,11 @@ class TestContextBudget:
         assert "truncated" not in json.loads(sent_tool.content)
 
     def test_mcp_tool_result_not_truncated_under_token_pressure_but_non_mcp_is(self) -> None:
-        budget = ContextBudget(max_tokens=6000, tool_output_max_chars=500)
+        budget = ContextBudget(
+            max_tokens=6000,
+            tool_output_max_chars=500,
+            mcp_tool_names=frozenset({"search_compounds"}),
+        )
         mcp_text = json.dumps(
             {"ok": True, "rows": ["甲" * 100 for _ in range(300)]}, ensure_ascii=False
         )
@@ -1364,3 +1376,26 @@ class TestContextBudgetConfiguration:
         assert budget.max_tokens == 1000
         assert budget.window_tokens == 1000 + budget.output_reserve_tokens
         assert budget.tool_output_max_chars == 400
+
+
+class TestContextBudgetMcpNamesInjection:
+    def test_default_does_not_resolve_concrete_catalog_and_only_truncates_non_mcp(self) -> None:
+        budget = ContextBudget(max_tokens=80000, tool_output_max_chars=200)
+        text = json.dumps({"ok": True, "items": ["甲" * 20 for _ in range(30)]}, ensure_ascii=False)
+        messages = [
+            HumanMessage(content="查询"),
+            AIMessage(
+                content="",
+                tool_calls=[{"name": "search_compounds", "args": {}, "id": "call-q1"}],
+            ),
+            ToolMessage(content=text, tool_call_id="call-q1", name="search_compounds"),
+        ]
+
+        window = budget.fit("系统提示", messages)
+
+        sent_tool = next(m for m in window.messages if isinstance(m, ToolMessage))
+        assert json.loads(sent_tool.content)["truncated"] is True
+        assert budget.is_mcp_tool_name("search_compounds") is False
+        assert ContextBudget(
+            max_tokens=80000, mcp_tool_names=frozenset({"search_compounds"})
+        ).is_mcp_tool_name("search_compounds") is True

@@ -27,6 +27,7 @@ from runtime.app.presentation import (
     PresentationContext,
     PresentationGate,
     PresentationOutcome,
+    SourceToolResult,
 )
 from runtime.app.presentation.classifier import LlmPresentationClassifier
 from runtime.app.presentation.model import PRESENTATION_FILTER_MARKER, TermMatcher
@@ -751,7 +752,8 @@ class TestPresentationClassifier:
             and record.payload.get("status") == "denied"
         )
         assert denied_result.payload["decision"]["presentation"]["decision"] == "deny"
-        assert denied_result.payload["decision"]["presentation_audit"]["source"] == "classifier"
+        assert denied_result.payload["decision"]["presentation"]["source"] == "classifier"
+        assert "presentation_audit" not in denied_result.payload["decision"]
 
     async def test_review_archive_records_deterministic_rule_hit_as_rules_source(self) -> None:
         harness = PresentationGraphHarness()
@@ -813,7 +815,8 @@ class TestPresentationClassifier:
             for record in records
             if record.kind == "tool.call" and record.payload.get("tool_call_id") == "call-iface"
         )
-        assert intent.payload["review"]["presentation_audit"]["source"] == "classifier"
+        assert intent.payload["review"]["presentation"]["source"] == "classifier"
+        assert "presentation_audit" not in intent.payload["review"]
         assert intent.payload["review"]["presentation"]["decision"] == "downgrade"
         generated = events.of_type(SSEEventType.INTERFACE_GENERATED)[0]
         assert generated["decision"] == "downgrade"
@@ -2266,7 +2269,7 @@ class TestPresentationCircuitBreakerReAct:
         ]
         assert len(denied_results) == 3
         for record in denied_results:
-            audit = record.payload["decision"]["presentation_audit"]
+            audit = record.payload["decision"]["presentation"]
             assert audit["decision"] == "deny"
             assert audit["source"] == "classifier"
             PresentationRecord.model_validate(audit)
@@ -2402,3 +2405,314 @@ class TestPresentationCircuitBreakerReAct:
         last_payload = json.loads(tool_messages[-1].content)
         assert last_payload["reason"]
         assert "PRESENTATION_RETRY_LIMIT" not in last_payload["reason"]
+
+
+class TestHumanGatePresentationRecheck:
+    def source_reader(self) -> StaticSourceToolResultReader:
+        conformer = {
+            "atoms": [{"element": "C", "x": 0.0, "y": 0.0, "z": 0.0}],
+            "bonds": [],
+        }
+        return StaticSourceToolResultReader(
+            {
+                "call-1": SourceToolResult(
+                    tool_call_id="call-1",
+                    tool_name="compute_properties",
+                    found=True,
+                    complete=True,
+                    output={"results": [{"conformer": conformer}]},
+                )
+            },
+            allow_default=False,
+        )
+
+    def harness_setup(
+        self,
+        initial_args: dict[str, Any],
+        *,
+        classifier: RecordingClassifier | None = None,
+    ) -> tuple[Any, FakeEventWriter, RunOrchestrator, Any]:
+        harness = PresentationGraphHarness()
+        model = harness.model_for(initial_args)
+        gate = PresentationGateFactory.default().build(
+            classifier=classifier,
+            source_reader=self.source_reader(),
+        )
+        return harness.build(model, gate=gate)
+
+    async def resume(
+        self,
+        request: RuntimeRunRequest,
+        orchestrator: RunOrchestrator,
+        events: FakeEventWriter,
+        response: InterruptResponse,
+        tag: str,
+    ) -> None:
+        interrupt = events.of_type(SSEEventType.INTERRUPT_REQUESTED)[0]
+        await orchestrator.resume(
+            RuntimeResumeRequest(
+                session_id=request.session_id,
+                tenant_id=request.tenant_id,
+                user_id=request.user_id,
+                interrupt_id=interrupt["interrupt_id"],
+                idempotency_key=f"idem-{tag}",
+                response=response,
+                request_id=f"req-resume-{tag}",
+            ),
+            f"run-{tag}-resume",
+        )
+
+    async def test_manual_edit_cannot_bypass_conformer_coordinate_hard_deny(self) -> None:
+        harness = PresentationGraphHarness()
+        args = {"descriptor": interface_descriptor(program='root = Col([Text("甲醇构象")])')}
+        model = harness.model_for(args)
+        gate = PresentationGateFactory.default().build(
+            source_reader=self.source_reader()
+        )
+        _g, events, orchestrator, archive = harness.build(model, gate=gate)
+        request = harness.make_request(review_mode=ReviewMode.MANUAL)
+        await orchestrator.run(request, "run-human-edit-conf")
+        assert events.of_type(SSEEventType.INTERRUPT_REQUESTED)
+
+        edited_args = {
+            "descriptor": interface_descriptor(
+                program=(
+                    "root = Col([view])\n"
+                    'view = Molecule3D([{element: "C", x: 1.5, y: 0.0, z: 0.0}], [])'
+                )
+            )
+        }
+        interrupt = events.of_type(SSEEventType.INTERRUPT_REQUESTED)[0]
+        await orchestrator.resume(
+            RuntimeResumeRequest(
+                session_id=request.session_id,
+                tenant_id=request.tenant_id,
+                user_id=request.user_id,
+                interrupt_id=interrupt["interrupt_id"],
+                idempotency_key="idem-edit-conf",
+                response=InterruptResponse(
+                    action=InterruptAction.EDIT,
+                    edits={"call-iface": edited_args},
+                ),
+                request_id="req-resume-edit-conf",
+            ),
+            "run-human-edit-conf-resume",
+        )
+
+        resolved = events.of_type(SSEEventType.INTERRUPT_RESOLVED)[0]
+        assert resolved["decisions"][0]["decision"] == "deny"
+        assert events.of_type(SSEEventType.INTERFACE_GENERATED) == []
+        denied_records = [
+            r
+            for r in await archive.list_records(request.session_id)
+            if r.kind == "tool.result" and r.payload.get("status") == "denied"
+        ]
+        assert denied_records
+        presentation = denied_records[-1].payload["decision"]["presentation"]
+        assert presentation["code"] == "CONFORMER_COORDINATE_MISMATCH"
+        assert presentation["rule_tier"] == "hard_deny"
+        assert presentation["source_tool_call_ids"] == ["call-1"]
+        assert presentation["rules_version"]
+        PresentationRecord.model_validate(presentation)
+        snapshot = await _g.aget_state({"configurable": {"thread_id": str(request.session_id)}})
+        tool_messages = [
+            m
+            for m in snapshot.values.get("messages", [])
+            if m.type == "tool" and m.name == INTERFACE_TOOL_NAME
+        ]
+        assert tool_messages
+        assert json.loads(tool_messages[-1].content)["presentation"]["code"] == (
+            "CONFORMER_COORDINATE_MISMATCH"
+        )
+
+    async def test_manual_edit_cannot_annotate_missing_source_record(self) -> None:
+        harness = PresentationGraphHarness()
+        args = {"descriptor": interface_descriptor(program='root = Col([Text("查询")])')}
+        model = harness.model_for(args)
+        gate = PresentationGateFactory.default().build(
+            source_reader=self.source_reader()
+        )
+        _g, events, orchestrator, archive = harness.build(model, gate=gate)
+        request = harness.make_request(review_mode=ReviewMode.MANUAL)
+        await orchestrator.run(request, "run-human-missing-source")
+        edited_args = {
+            "descriptor": interface_descriptor(
+                program='root = Col([Text("查询")])',
+                source_tool_call_ids=["call-missing"],
+            )
+        }
+        interrupt = events.of_type(SSEEventType.INTERRUPT_REQUESTED)[0]
+        await orchestrator.resume(
+            RuntimeResumeRequest(
+                session_id=request.session_id,
+                tenant_id=request.tenant_id,
+                user_id=request.user_id,
+                interrupt_id=interrupt["interrupt_id"],
+                idempotency_key="idem-missing-src",
+                response=InterruptResponse(
+                    action=InterruptAction.EDIT,
+                    edits={"call-iface": edited_args},
+                ),
+                request_id="req-resume-missing-src",
+            ),
+            "run-human-missing-source-resume",
+        )
+
+        assert events.of_type(SSEEventType.INTERFACE_GENERATED) == []
+        denied_records = [
+            r
+            for r in await archive.list_records(request.session_id)
+            if r.kind == "tool.result" and r.payload.get("status") == "denied"
+        ]
+        assert denied_records
+        decision = denied_records[-1].payload["decision"]
+        assert decision["decision"] == "deny"
+        assert decision["presentation"]["code"] == "SOURCE_RECORD_MISSING"
+        assert decision["presentation"]["source_tool_call_ids"] == ["call-missing"]
+        assert decision["presentation"]["rule_tier"] == "hard_deny"
+        assert decision["presentation"]["rules_version"]
+
+    async def test_manual_edit_passing_recheck_records_source_ids_and_rules_version(self) -> None:
+        classifier = RecordingClassifier(
+            PresentationOutcome(
+                decision=PresentationDecision.ALLOW,
+                reason="原界面符合要求",
+                rule="presentation_classifier",
+                source="classifier",
+                classifier="presentation-model-x",
+                rule_tier="allow",
+            )
+        )
+        args = {"descriptor": interface_descriptor(program='root = Col([Text("原界面")])')}
+        _g, events, orchestrator, archive = self.harness_setup(
+            args, classifier=classifier
+        )
+        harness = PresentationGraphHarness()
+        request = harness.make_request(review_mode=ReviewMode.MANUAL)
+        await orchestrator.run(request, "run-human-edit-pass")
+        assert len(classifier.calls) == 1
+
+        edited_args = {
+            "descriptor": interface_descriptor(program='root = Col([Text("人工修订后")])')
+        }
+        await self.resume(
+            request,
+            orchestrator,
+            events,
+            InterruptResponse(
+                action=InterruptAction.EDIT, edits={"call-iface": edited_args}
+            ),
+            "edit-pass",
+        )
+
+        generated = events.of_type(SSEEventType.INTERFACE_GENERATED)
+        assert len(generated) == 1
+        presentation = generated[0]
+        assert presentation["decision"] == "allow"
+        assert presentation["source_tool_call_ids"] == ["call-1"]
+        assert presentation["rule_tier"] == "allow"
+        assert presentation["rules_version"]
+        assert presentation["rules_source"]
+        assert presentation["source"] == "rules"
+        assert presentation["classifier"] is None
+        assert len(classifier.calls) == 1
+        intents = [
+            r
+            for r in await archive.list_records(request.session_id)
+            if r.kind == "tool.call" and r.payload.get("tool_name") == INTERFACE_TOOL_NAME
+        ]
+        review = intents[-1].payload["review"]
+        assert "presentation" in review
+        assert "presentation_audit" not in review
+        PresentationRecord.model_validate(review["presentation"])
+
+    async def test_manual_confirm_keeps_prior_classifier_audit_without_duplicate_field(
+        self,
+    ) -> None:
+        classifier = RecordingClassifier(
+            PresentationOutcome(
+                decision=PresentationDecision.ALLOW,
+                reason="数值与来源一致",
+                rule="presentation_classifier",
+                source="classifier",
+                classifier="presentation-model-x",
+                rule_tier="allow",
+            )
+        )
+        args = {"descriptor": interface_descriptor(program='root = Col([Text("原界面")])')}
+        _g, events, orchestrator, archive = self.harness_setup(
+            args, classifier=classifier
+        )
+        harness = PresentationGraphHarness()
+        request = harness.make_request(review_mode=ReviewMode.MANUAL)
+        await orchestrator.run(request, "run-human-confirm-pass")
+        await self.resume(
+            request,
+            orchestrator,
+            events,
+            InterruptResponse(action=InterruptAction.CONFIRM),
+            "confirm-pass",
+        )
+
+        generated = events.of_type(SSEEventType.INTERFACE_GENERATED)
+        assert len(generated) == 1
+        presentation = generated[0]
+        assert presentation["source"] == "classifier"
+        assert presentation["classifier"] == "presentation-model-x"
+        assert presentation["source_tool_call_ids"] == ["call-1"]
+        assert presentation["rule_tier"] == "allow"
+        assert presentation["rules_version"]
+        intents = [
+            r
+            for r in await archive.list_records(request.session_id)
+            if r.kind == "tool.call" and r.payload.get("tool_name") == INTERFACE_TOOL_NAME
+        ]
+        review = intents[-1].payload["review"]
+        assert "presentation" in review
+        assert "presentation_audit" not in review
+
+    async def test_retry_limit_outcome_has_complete_audit_metadata(self) -> None:
+        harness = PresentationGraphHarness()
+        classifier = RecordingClassifier(
+            PresentationOutcome(
+                decision=PresentationDecision.DENY,
+                reason="界面数据与来源不一致，请核对后重试",
+                rule="presentation_classifier",
+                rule_tier="hard_deny",
+            )
+        )
+        gate = PresentationGateFactory.default().build(
+            classifier=classifier, source_reader=StaticSourceToolResultReader()
+        )
+        batch = AIMessage(
+            content="",
+            tool_calls=[
+                {
+                    "name": INTERFACE_TOOL_NAME,
+                    "args": {"descriptor": interface_descriptor()},
+                    "id": f"call-retry-{i}",
+                }
+                for i in range(4)
+            ],
+        )
+        model = ScriptedToolModel(turns=[batch, AIMessage(content="改用文字说明")])
+        _g, _events, orchestrator, archive = harness.build(model, gate=gate)
+        request = harness.make_request()
+
+        await orchestrator.run(request, "run-retry-audit")
+
+        denied_results = [
+            r
+            for r in await archive.list_records(request.session_id)
+            if r.kind == "tool.result" and r.payload.get("status") == "denied"
+        ]
+        assert len(denied_results) == 4
+        limited = denied_results[-1].payload["decision"]["presentation"]
+        assert limited["code"] == "PRESENTATION_RETRY_LIMIT"
+        assert limited["rule_tier"] == "hard_deny"
+        assert limited["rules_version"]
+        assert limited["rules_source"]
+        assert limited["source"] == "rules"
+        assert limited["classifier"] is None
+        assert limited["source_tool_call_ids"] == ["call-1"]
+        PresentationRecord.model_validate(limited)

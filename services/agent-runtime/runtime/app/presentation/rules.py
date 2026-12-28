@@ -258,10 +258,6 @@ class MessageSurfaceRule:
     def violation(cls) -> PresentationViolation:
         return PresentationViolation(rule=cls.RULE, code=cls.CODE, message=cls.MESSAGE)
 
-    @classmethod
-    def is_forbidden_surface(cls, value: object) -> bool:
-        return isinstance(value, str) and value != InterfaceSurface.MESSAGE.value
-
     async def check(
         self,
         descriptor: InterfaceDescriptor,
@@ -270,7 +266,7 @@ class MessageSurfaceRule:
         raw_surface = descriptor.surface
         value = raw_surface.value if isinstance(raw_surface, InterfaceSurface) else str(raw_surface)
         if value != InterfaceSurface.MESSAGE.value:
-            return self.violation()
+            return MessageSurfaceRule.violation()
         return None
 
 

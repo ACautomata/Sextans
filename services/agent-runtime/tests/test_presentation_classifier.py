@@ -647,6 +647,33 @@ class TestClassifierTranscriptAndRulesInput:
             ),
         ]
 
+    def test_transcript_builder_requires_protocol_mcp_classifier(self) -> None:
+        with pytest.raises(TypeError):
+            PresentationTranscriptBuilder()
+
+        builder = PresentationTranscriptBuilder(
+            TranscriptMcpToolClassifier()
+        )
+        messages = [
+            ToolMessage(
+                content='{"ok": true, "source": "custom"}',
+                tool_call_id="call-c1",
+                name="custom_mcp_lookup",
+            ),
+            ToolMessage(
+                content='{"ok": true, "source": "std"}',
+                tool_call_id="call-s1",
+                name="search_compounds",
+            ),
+        ]
+        enriched = builder.enrich(
+            PresentationContext(tenant_id="t1", user_id="u1", session_id="s1"),
+            messages,
+        )
+        assert [item["tool_name"] for item in enriched.mcp_results] == [
+            "custom_mcp_lookup"
+        ]
+
     def test_transcript_builder_strips_prose_and_reasoning_and_isolates_mcp(self) -> None:
         builder = PresentationTranscriptBuilder(ToolCatalog.default())
 
@@ -738,3 +765,8 @@ class TestClassifierTranscriptAndRulesInput:
         outcome = await classifier.classify(descriptor(), context())
         assert outcome.decision is PresentationDecision.ALLOW
         assert outcome.rule_tier == ""
+
+
+class TranscriptMcpToolClassifier:
+    def is_mcp_tool(self, name: str) -> bool:
+        return name == "custom_mcp_lookup"

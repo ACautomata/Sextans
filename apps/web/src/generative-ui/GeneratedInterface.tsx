@@ -196,19 +196,13 @@ export function GeneratedInterface({
     </div>
   );
 
-  if (unavailable) {
-    const reasonNode = (
-      <p className="generated-interface-fallback-reason">{fallbackReason}</p>
-    );
-    if (fallback !== undefined) {
-      return (
-        <>
-          {fallback}
-          {reasonNode}
-        </>
-      );
-    }
-    return (
+  const renderFallback = (reason: string) =>
+    fallback !== undefined ? (
+      <>
+        {fallback}
+        <p className="generated-interface-fallback-reason">{reason}</p>
+      </>
+    ) : (
       <section
         className={`generated-interface${embeddedClass}`}
         data-generated-interface="fallback"
@@ -216,9 +210,14 @@ export function GeneratedInterface({
         data-interface-decision={record.decision}
         aria-label="生成界面"
       >
-        <div className="generated-interface-fallback">{reasonNode}</div>
+        <div className="generated-interface-fallback">
+          <p className="generated-interface-fallback-reason">{reason}</p>
+        </div>
       </section>
     );
+
+  if (unavailable) {
+    return renderFallback(fallbackReason);
   }
 
   const renderer = (
@@ -243,30 +242,7 @@ export function GeneratedInterface({
       aria-label="生成界面"
     >
       <GeneratedInterfaceBoundary
-        fallback={
-          fallback !== undefined ? (
-            <>
-              {fallback}
-              <p className="generated-interface-fallback-reason">
-                {GENERATED_INTERFACE_FALLBACK_TEXT}
-              </p>
-            </>
-          ) : (
-            <section
-              className={`generated-interface${embeddedClass}`}
-              data-generated-interface="fallback"
-              data-interface-id={record.interfaceId}
-              data-interface-decision={record.decision}
-              aria-label="生成界面"
-            >
-              <div className="generated-interface-fallback">
-                <p className="generated-interface-fallback-reason">
-                  {GENERATED_INTERFACE_FALLBACK_TEXT}
-                </p>
-              </div>
-            </section>
-          )
-        }
+        fallback={renderFallback(GENERATED_INTERFACE_FALLBACK_TEXT)}
         onError={() => {
           setRenderFailed(true);
           onRenderError?.();

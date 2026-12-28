@@ -8,6 +8,7 @@
 // message stream.
 import type { InterfaceDescriptor } from "@sextans/api-client";
 import { normalizeDataRef, parseDataRef } from "./legacy/data";
+import { FREE_VIEW_COMPONENT } from "./legacy/policy";
 import { splitProgram, walkElementNodes } from "./program-source";
 import type { GeneratedInterfaceRecord } from "./types";
 import { validateInterface } from "./validate";
@@ -15,8 +16,6 @@ import {
   isLegacyFreeViewProgram,
   validateLegacyInterface,
 } from "./legacy/validate";
-
-const FREE_VIEW_COMPONENT = "HtmlView";
 
 export interface QueryRecordInterfaceBinding {
   byRecord: Map<string, GeneratedInterfaceRecord>;
