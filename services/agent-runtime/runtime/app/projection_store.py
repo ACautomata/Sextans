@@ -7,9 +7,19 @@ from uuid import UUID
 from psycopg.rows import dict_row, tuple_row
 from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
+from sextans.common import RawArchiveSerializer
 
-from runtime.app.compaction.model import ContextProjection, ProjectionSlot
-from runtime.app.compaction.ports import ArchiveSequenceLookup
+from runtime.app.archive.model import ArchiveActor, ArchiveRecord, ArchiveUnavailable
+from runtime.app.archive.repository import RawObjectStore
+from runtime.app.compaction.model import (
+    CanonicalRecordFilter,
+    ContextProjection,
+    ProjectionSlot,
+)
+from runtime.app.compaction.ports import (
+    ArchiveSequenceLookup,
+    CanonicalContentReader,
+)
 
 
 class PostgresProjectionRepository:
@@ -303,3 +313,107 @@ class PostgresArchiveSequenceLookup(ArchiveSequenceLookup):
             )
             rows = await cursor.fetchall()
         return {row[0]: int(row[1]) for row in rows}
+
+
+class PostgresArchiveContentReader(CanonicalContentReader):
+    """Reads full canonical payloads from Postgres metadata plus verified objects."""
+
+    def __init__(
+        self, pool: AsyncConnectionPool, objects: RawObjectStore
+    ) -> None:
+        self._pool = pool
+        self._objects = objects
+        self._filter = CanonicalRecordFilter()
+
+    async def content_records(
+        self,
+        session_id: UUID,
+        *,
+        actor_kind: str,
+        actor_id: str,
+        record_ids: Sequence[UUID],
+        tool_call_ids: Sequence[str],
+        to_seq: int,
+    ) -> list[ArchiveRecord]:
+        wanted_ids = list(dict.fromkeys(record_ids))
+        wanted_calls = list(dict.fromkeys(tool_call_ids))
+        if not wanted_ids and not wanted_calls:
+            return []
+        query = """
+            SELECT id, tenant_id, user_id, session_id, run_id, sequence, actor_kind, actor_id,
+                   role, kind, object_key, sha256, source, integrity, created_at, record_refs
+            FROM session.raw_archive_record
+            WHERE session_id = %(session_id)s
+              AND actor_kind = %(actor_kind)s AND actor_id = %(actor_id)s
+              AND complete = TRUE AND completed_at IS NOT NULL
+              AND kind IN ('user.input', 'message.input', 'tool.result', 'model.response')
+              AND (
+                  id = ANY(CAST(%(record_ids)s AS uuid[]))
+                  OR (
+                      kind = 'tool.result'
+                      AND correlation_id = ANY(CAST(%(tool_call_ids)s AS text[]))
+                      AND sequence <= %(to_seq)s
+                  )
+              )
+            ORDER BY sequence ASC
+        """
+        try:
+            async with self._pool.connection() as conn:
+                cursor = await conn.cursor(row_factory=dict_row).execute(
+                    query,
+                    {
+                        "session_id": session_id,
+                        "actor_kind": actor_kind,
+                        "actor_id": actor_id,
+                        "record_ids": wanted_ids,
+                        "tool_call_ids": wanted_calls,
+                        "to_seq": to_seq,
+                    },
+                )
+                rows = await cursor.fetchall()
+            records: list[ArchiveRecord] = []
+            for row in rows:
+                raw = await self._objects.get(row["object_key"])
+                RawArchiveSerializer.verify(row["sha256"], raw)
+                records.append(
+                    ArchiveRecord(
+                        id=row["id"],
+                        sequence=int(row["sequence"]),
+                        actor=ArchiveActor(
+                            tenant_id=str(row["tenant_id"]),
+                            user_id=str(row["user_id"]),
+                            session_id=str(row["session_id"]),
+                            run_id=row["run_id"],
+                            kind=row["actor_kind"],
+                            id=row["actor_id"],
+                            role=row["role"],
+                        ),
+                        kind=row["kind"],
+                        payload=RawArchiveSerializer.decode(raw),
+                        payload_text=raw.decode("utf-8"),
+                        sha256=row["sha256"],
+                        integrity=row["integrity"],
+                        source=row["source"],
+                        created_at=row["created_at"],
+                        references=tuple(row["record_refs"] or ()),
+                    )
+                )
+        except Exception as exc:
+            raise ArchiveUnavailable("canonical content records unavailable") from exc
+
+        id_set = set(wanted_ids)
+        call_set = set(wanted_calls)
+        selected: list[ArchiveRecord] = []
+        for record in records:
+            if not self._filter.is_content_record(record, actor_kind, actor_id):
+                continue
+            call_id = self._filter.tool_call_id(record)
+            if record.id in id_set or (
+                record.kind == "tool.result"
+                and call_id is not None
+                and call_id in call_set
+                and record.sequence <= to_seq
+            ):
+                selected.append(record)
+        selected.sort(key=lambda item: (item.sequence, str(item.id)))
+        return selected

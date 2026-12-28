@@ -78,6 +78,7 @@ from runtime.app.presentation.classifier import (
 )
 from runtime.app.presentation_runtime import PresentationGateFactory
 from runtime.app.projection_store import (
+    PostgresArchiveContentReader,
     PostgresArchiveSequenceLookup,
     PostgresProjectionRepository,
 )
@@ -431,6 +432,7 @@ class RuntimeApplication:
             )
             await archive_pool.open()
             archive_sequence_lookup = PostgresArchiveSequenceLookup(archive_pool)
+            archive_content_reader = PostgresArchiveContentReader(archive_pool, objects)
             archive = PostgresArchiveRecorder(
                 archive_pool,
                 objects,
@@ -534,6 +536,7 @@ class RuntimeApplication:
                 ),
                 projection_repository=projection_repository,
                 archive_sequence_lookup=archive_sequence_lookup,
+                archive_content_reader=archive_content_reader,
                 hot_note_reader=PostgresHotNoteReader(archive_pool),
             )
             graph = ReActGraph(llm, checkpointer=checkpointer, execution=execution).compile()
