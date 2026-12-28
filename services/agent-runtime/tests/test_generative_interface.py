@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import re
@@ -27,7 +28,7 @@ from runtime.app.presentation import (
     PresentationOutcome,
 )
 from runtime.app.presentation.classifier import LlmPresentationClassifier
-from runtime.app.presentation.model import TermMatcher
+from runtime.app.presentation.model import PRESENTATION_FILTER_MARKER, TermMatcher
 from runtime.app.presentation_rules import PresentationRulesConfigLoader
 from runtime.app.presentation_runtime import PresentationGateFactory
 from runtime.app.review.policy import ReviewPolicy
@@ -49,6 +50,7 @@ from sextans.contracts import (
     InterruptAction,
     InterruptResponse,
     PresentationDecision,
+    PresentationRecord,
     ReviewMode,
     RuntimeMessage,
     RuntimeResumeRequest,
@@ -599,21 +601,43 @@ class TestPresentationClassifier:
         assert events.of_type(SSEEventType.TOOL_CALL_STARTED) == []
         assert events.of_type(SSEEventType.INTERFACE_GENERATED) == []
 
-    async def test_classifier_failure_degrades_instead_of_breaking_the_run(self) -> None:
+    async def test_classifier_failure_fails_closed_without_interface_event(self) -> None:
         harness = PresentationGraphHarness()
         classifier = RecordingClassifier(RuntimeError("classifier offline"))
         descriptor = interface_descriptor()
         model = harness.model_for({"descriptor": descriptor})
-        _graph, events, orchestrator, _archive = harness.build(model, classifier=classifier)
+        _graph, events, orchestrator, archive = harness.build(model, classifier=classifier)
         request = harness.make_request()
 
         await orchestrator.run(request, "run-1")
 
-        generated = events.of_type(SSEEventType.INTERFACE_GENERATED)[0]
-        assert generated["decision"] == "downgrade"
-        assert generated["rule"] == "classifier_unavailable"
-        assert generated["code"] == "CLASSIFIER_UNAVAILABLE"
-        assert generated["reason"]
+        assert events.of_type(SSEEventType.INTERFACE_GENERATED) == []
+        reviews = events.of_type(SSEEventType.REVIEW_DECIDED)
+        assert len(reviews) == 1
+        assert reviews[0]["decision"] == "deny"
+        assert reviews[0]["rule"] == "classifier_unavailable"
+        assert reviews[0]["reason"]
+        assert "classifier" not in reviews[0]["reason"].lower()
+        records = await archive.list_records(request.session_id)
+        review_record = next(
+            record
+            for record in records
+            if record.kind == "review.decided"
+            and record.payload.get("tool_call_id") == "call-iface"
+        )
+        audit = review_record.payload["presentation"]
+        assert audit["decision"] == "deny"
+        assert audit["code"] == "CLASSIFIER_UNAVAILABLE"
+        assert audit["source"] == "classifier_unavailable"
+        assert audit["rule_tier"] == "hard_deny"
+        denied_results = [
+            record
+            for record in records
+            if record.kind == "tool.result"
+            and record.payload.get("status") == "denied"
+            and record.payload.get("tool_name") == INTERFACE_TOOL_NAME
+        ]
+        assert len(denied_results) == 1
 
     async def test_deterministic_violation_skips_classifier(self) -> None:
         harness = PresentationGraphHarness()
@@ -1374,6 +1398,9 @@ class TestPresentationClassifierTranscriptReAct:
 
         def responder(messages: list[Any]) -> str:
             seen.append(list(messages))
+            system = str(messages[0].content)
+            if PRESENTATION_FILTER_MARKER in system:
+                return "yes"
             return '{"decision": "allow", "reason": "数值与来源一致", "rule_tier": "allow"}'
 
         rules = PresentationRulesConfigLoader().load()
@@ -1426,7 +1453,8 @@ class TestPresentationClassifierTranscriptReAct:
 
         await orchestrator.run(request, "run-classifier-transcript")
 
-        assert len(seen) == 1
+        assert len(seen) == 2
+        assert str(seen[0][1].content) == str(seen[1][1].content)
         classifier_input = str(seen[0][1].content)
         assert "SECRET_PROSE" not in classifier_input
         assert "SECRET_REASONING" not in classifier_input
@@ -1440,3 +1468,489 @@ class TestPresentationClassifierTranscriptReAct:
         assert generated[0]["rules_source"] == rules.source
         assert generated[0]["source_tool_call_ids"] == ["call-q1"]
         assert generated[0]["rule_tier"] == "allow"
+
+
+class DelayedClassifier:
+    model_name = "delayed-presentation-model"
+
+    def __init__(self, delay_seconds: float) -> None:
+        self._delay_seconds = delay_seconds
+        self.calls = 0
+
+    async def classify(
+        self, _descriptor: InterfaceDescriptor, _context: PresentationContext
+    ) -> PresentationOutcome:
+        self.calls += 1
+        await asyncio.sleep(self._delay_seconds)
+        return PresentationOutcome(decision=PresentationDecision.ALLOW, reason="放行")
+
+
+class SequentialOutcomeClassifier:
+    model_name = "sequential-presentation-model"
+
+    def __init__(self, outcomes: list[PresentationOutcome]) -> None:
+        self._outcomes = list(outcomes)
+        self.calls: list[PresentationContext] = []
+
+    async def classify(
+        self, _descriptor: InterfaceDescriptor, context: PresentationContext
+    ) -> PresentationOutcome:
+        self.calls.append(context)
+        index = min(len(self.calls) - 1, len(self._outcomes) - 1)
+        return self._outcomes[index]
+
+
+class InterfaceCallFactory:
+    def __call__(self, call_id: str, program: str) -> AIMessage:
+        return AIMessage(
+            content="",
+            tool_calls=[
+                {
+                    "name": INTERFACE_TOOL_NAME,
+                    "args": {"descriptor": interface_descriptor(program)},
+                    "id": call_id,
+                }
+            ],
+        )
+
+
+interface_call = InterfaceCallFactory()
+
+
+class TestPresentationFailClosedReAct:
+    async def test_timeout_fails_closed_and_audits_code_without_interface_event(self) -> None:
+        harness = PresentationGraphHarness()
+        rules = PresentationRulesConfigLoader().load()
+        gate = PresentationGateFactory.default().build(
+            classifier=DelayedClassifier(delay_seconds=0.5),
+            timeout_seconds=0.01,
+            source_reader=StaticSourceToolResultReader(),
+            rules_config=rules,
+        )
+        model = ScriptedToolModel(
+            turns=[
+                interface_call("call-iface-timeout", VALID_PROGRAM),
+                AIMessage(content="界面暂未生成，以下用文字说明查询结果。"),
+            ]
+        )
+        graph, events, orchestrator, archive = harness.build(model, gate=gate)
+        request = harness.make_request()
+
+        await orchestrator.run(request, "run-timeout-fail-closed")
+
+        assert events.of_type(SSEEventType.INTERFACE_GENERATED) == []
+        completed = events.of_type(SSEEventType.MESSAGE_COMPLETED)
+        assert completed[0]["content"][0]["text"] == "界面暂未生成，以下用文字说明查询结果。"
+        reviews = events.of_type(SSEEventType.REVIEW_DECIDED)
+        assert len(reviews) == 1
+        assert reviews[0]["decision"] == "deny"
+
+        records = await archive.list_records(request.session_id)
+        review_record = next(
+            r
+            for r in records
+            if r.kind == "review.decided" and r.payload.get("tool_call_id") == "call-iface-timeout"
+        )
+        audit = review_record.payload["presentation"]
+        assert audit["decision"] == "deny"
+        assert audit["code"] == "CLASSIFIER_TIMEOUT"
+        assert audit["source"] == "classifier_unavailable"
+        assert audit["rule_tier"] == "hard_deny"
+        assert audit["rules_version"] == rules.version
+        assert audit["source_tool_call_ids"] == ["call-1"]
+        assert audit["classifier"] == "delayed-presentation-model"
+        assert audit["reason"]
+        PresentationRecord.model_validate(audit)
+
+        snapshot = await graph.aget_state(
+            {"configurable": {"thread_id": str(request.session_id)}}
+        )
+        tool_message = next(m for m in snapshot.values["messages"] if m.type == "tool")
+        payload = json.loads(tool_message.content)
+        assert payload["decision"] == "deny"
+        assert payload["reason"] == audit["reason"]
+        assert payload["presentation"]["reason"] == audit["reason"]
+        lowered = audit["reason"].lower()
+        assert "分类器" not in audit["reason"]
+        assert "classifier" not in lowered
+        assert "timeout" not in lowered
+
+    @pytest.mark.parametrize(
+        "filter_reply,review_reply",
+        [
+            ("也许吧", '{"decision": "allow", "reason": "放行"}'),
+            ("yes", '{"decision": "maybe", "reason": "非法决策"}'),
+        ],
+    )
+    async def test_two_stage_unparseable_and_invalid_fail_closed_in_react(
+        self, filter_reply: str, review_reply: str
+    ) -> None:
+        seen_systems: list[str] = []
+
+        def responder(messages: list[Any]) -> str:
+            system = str(messages[0].content)
+            seen_systems.append(system)
+            return filter_reply if PRESENTATION_FILTER_MARKER in system else review_reply
+
+        rules = PresentationRulesConfigLoader().load()
+        gate = PresentationGateFactory.default().build(
+            classifier=LlmPresentationClassifier(
+                ScriptedChatModel(responder=responder), model_name="llm-presenter"
+            ),
+            source_reader=StaticSourceToolResultReader(),
+            rules_config=rules,
+        )
+        harness = PresentationGraphHarness()
+        model = ScriptedToolModel(
+            turns=[
+                interface_call("call-iface-bad", VALID_PROGRAM),
+                AIMessage(content="已改为纯文字汇报。"),
+            ]
+        )
+        _graph, events, orchestrator, archive = harness.build(model, gate=gate)
+        request = harness.make_request()
+
+        await orchestrator.run(request, "run-unparseable-fail-closed")
+
+        assert events.of_type(SSEEventType.INTERFACE_GENERATED) == []
+        reviews = events.of_type(SSEEventType.REVIEW_DECIDED)
+        assert len(reviews) == 1
+        assert reviews[0]["decision"] == "deny"
+        records = await archive.list_records(request.session_id)
+        review_record = next(
+            r
+            for r in records
+            if r.kind == "review.decided" and r.payload.get("tool_call_id") == "call-iface-bad"
+        )
+        audit = review_record.payload["presentation"]
+        assert audit["code"] in {"CLASSIFIER_UNPARSEABLE", "CLASSIFIER_INVALID_DECISION"}
+        assert audit["source"] == "classifier_unavailable"
+        assert audit["rules_version"] == rules.version
+        assert audit["source_tool_call_ids"] == ["call-1"]
+        assert audit["classifier"] == "llm-presenter"
+        PresentationRecord.model_validate(audit)
+        assert "分类器" not in audit["reason"]
+        assert "classifier" not in audit["reason"].lower()
+        expected_calls = 1 if filter_reply != "yes" else 2
+        assert len(seen_systems) == expected_calls
+
+    async def test_legacy_presentation_archive_record_still_validates(self) -> None:
+        legacy = {
+            "decision": "downgrade",
+            "reason": "历史降级说明",
+            "rule": "presentation_classifier",
+            "code": None,
+        }
+        record = PresentationRecord.model_validate(legacy)
+        assert record.decision is PresentationDecision.DOWNGRADE
+        assert record.rules_version == ""
+        assert record.source_tool_call_ids == []
+        assert record.source == ""
+
+
+class TestPresentationRetryReasonAndBreaker:
+    async def test_business_denial_returns_structured_reason_and_model_rewrites(self) -> None:
+        harness = PresentationGraphHarness()
+        rules = PresentationRulesConfigLoader().load()
+        classifier = SequentialOutcomeClassifier(
+            [
+                PresentationOutcome(
+                    decision=PresentationDecision.DENY,
+                    reason="展示中的纯度数值与来源查询记录不一致，请核对后修改",
+                    rule="presentation_classifier",
+                    rule_tier="hard_deny",
+                    source="classifier",
+                    classifier="sequential-presentation-model",
+                ),
+                PresentationOutcome(
+                    decision=PresentationDecision.ALLOW,
+                    reason="数值已与来源一致",
+                    rule="presentation_classifier",
+                    rule_tier="allow",
+                    source="classifier",
+                    classifier="sequential-presentation-model",
+                ),
+            ]
+        )
+        gate = PresentationGateFactory.default().build(
+            classifier=classifier,
+            source_reader=StaticSourceToolResultReader(),
+            rules_config=rules,
+        )
+        bad_program = 'root = Col([Table(["纯度"], [[99.8]])])'
+        good_program = 'root = Col([Table(["纯度"], [[99.9]])])'
+        model = ScriptedToolModel(
+            turns=[
+                interface_call("call-iface-try-1", bad_program),
+                interface_call("call-iface-try-2", good_program),
+                AIMessage(content="已修正并重新生成。"),
+            ]
+        )
+        graph, events, orchestrator, _archive = harness.build(model, gate=gate)
+        request = harness.make_request()
+
+        await orchestrator.run(request, "run-retry-rewrite")
+
+        generated = events.of_type(SSEEventType.INTERFACE_GENERATED)
+        assert len(generated) == 1
+        assert generated[0]["decision"] == "allow"
+        assert len(classifier.calls) == 2
+
+        snapshot = await graph.aget_state(
+            {"configurable": {"thread_id": str(request.session_id)}}
+        )
+        tool_messages = [m for m in snapshot.values["messages"] if m.type == "tool"]
+        assert len(tool_messages) == 2
+        first_payload = json.loads(tool_messages[0].content)
+        assert first_payload["ok"] is False
+        assert first_payload["decision"] == "deny"
+        assert first_payload["reason"] == "展示中的纯度数值与来源查询记录不一致，请核对后修改"
+        assert first_payload["presentation"]["reason"] == first_payload["reason"]
+        assert first_payload["presentation"]["rules_version"] == rules.version
+        assert first_payload["presentation"]["rule_tier"] == "hard_deny"
+        assert first_payload["error"]["retryable"] is True
+        assert first_payload["retryable"] is True
+        assert first_payload["retry_hint"]
+        assert "分类器" not in first_payload["retry_hint"]
+        PresentationRecord.model_validate(first_payload["presentation"])
+
+        # Model saw the business reason in its subsequent turn messages.
+        second_calls = classifier.calls[1].tool_calls
+        assert any(
+            call["tool_name"] == INTERFACE_TOOL_NAME
+            and call["args"].get("descriptor", {}).get("program") == bad_program
+            for call in second_calls
+        )
+
+    async def test_non_presentation_tool_denial_payload_is_unchanged(self) -> None:
+        harness = PresentationGraphHarness()
+        model = ScriptedToolModel(
+            turns=[
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {"name": "search_compounds", "args": {"query": "EC"}, "id": "call-non-p"}
+                    ],
+                ),
+                AIMessage(content="已说明。"),
+            ]
+        )
+        graph, _events, orchestrator, _archive = harness.build(
+            model,
+            extra_tools={"search_compounds": lambda _args: {"ok": True}},
+        )
+        request = harness.make_request(allowed_tools=[])
+
+        await orchestrator.run(request, "run-non-presentation-deny")
+
+        snapshot = await graph.aget_state(
+            {"configurable": {"thread_id": str(request.session_id)}}
+        )
+        tool_message = next(m for m in snapshot.values["messages"] if m.type == "tool")
+        payload = json.loads(tool_message.content)
+        assert payload["decision"] == "deny"
+        assert payload["error"]["retryable"] is False
+        assert "retryable" not in payload
+        assert "retry_hint" not in payload
+
+
+class TestPresentationCircuitBreakerReAct:
+    def deny_outcome(
+        self, reason: str = "界面数据与来源不一致，请核对后重试"
+    ) -> PresentationOutcome:
+        return PresentationOutcome(
+            decision=PresentationDecision.DENY,
+            reason=reason,
+            rule="presentation_classifier",
+            code="PRESENTATION_DENIED",
+            rule_tier="hard_deny",
+            source="classifier",
+            classifier="breaker-test-model",
+        )
+
+    async def test_three_consecutive_denials_interrupt_turn_without_fourth_model_call(
+        self,
+    ) -> None:
+        harness = PresentationGraphHarness()
+        classifier = RecordingClassifier(self.deny_outcome())
+        gate = PresentationGateFactory.default().build(
+            classifier=classifier, source_reader=StaticSourceToolResultReader()
+        )
+        model_calls: list[list[Any]] = []
+
+        def builder(messages: list[Any], index: int, _session_id: str) -> AIMessage:
+            model_calls.append(list(messages))
+            if index >= 8:
+                return AIMessage(content="脚本兜底")
+            return interface_call(f"call-consec-{index}", VALID_PROGRAM)
+
+        model = ScriptedToolModel(turns=[], turn_builder=builder)
+        graph, events, orchestrator, archive = harness.build(model, gate=gate)
+        request = harness.make_request()
+
+        await orchestrator.run(request, "run-consec-breaker")
+
+        assert len(model_calls) == 3
+        assert len(classifier.calls) == 3
+        assert events.of_type(SSEEventType.INTERFACE_GENERATED) == []
+        assert events.of_type(SSEEventType.RUN_COMPLETED)[-1]["status"] == "completed"
+
+        snapshot = await graph.aget_state(
+            {"configurable": {"thread_id": str(request.session_id)}}
+        )
+        assert snapshot.values.get("presentation_turn_aborted") is True
+        tool_messages = [
+            m
+            for m in snapshot.values["messages"]
+            if m.type == "tool" and m.name == INTERFACE_TOOL_NAME
+        ]
+        assert len(tool_messages) == 3
+        payloads = [json.loads(m.content) for m in tool_messages]
+        assert [p["retryable"] for p in payloads] == [True, True, False]
+        assert all(p["reason"] == "界面数据与来源不一致，请核对后重试" for p in payloads)
+        assert payloads[-1]["error"]["retryable"] is False
+
+        records = await archive.list_records(request.session_id)
+        denied_results = [
+            r
+            for r in records
+            if r.kind == "tool.result" and r.payload.get("status") == "denied"
+        ]
+        assert len(denied_results) == 3
+        for record in denied_results:
+            audit = record.payload["decision"]["presentation_audit"]
+            assert audit["decision"] == "deny"
+            assert audit["source"] == "classifier"
+            PresentationRecord.model_validate(audit)
+
+    async def test_ten_turn_denials_trip_even_when_not_consecutive(self) -> None:
+        harness = PresentationGraphHarness()
+        # Pattern D, D, A: consecutive streak never exceeds 2; 10th cumulative denial is call 14.
+        pattern = [True, True, False] * 5 + [False]
+        outcomes = [
+            self.deny_outcome()
+            if denied
+            else PresentationOutcome(
+                decision=PresentationDecision.ALLOW,
+                reason="本次展示符合要求",
+                rule="presentation_classifier",
+                rule_tier="allow",
+            )
+            for denied in pattern
+        ]
+        classifier = SequentialOutcomeClassifier(outcomes)
+        gate = PresentationGateFactory.default().build(
+            classifier=classifier, source_reader=StaticSourceToolResultReader()
+        )
+        model_calls: list[list[Any]] = []
+
+        def builder(_messages: list[Any], index: int, _session_id: str) -> AIMessage:
+            model_calls.append(index)
+            if index >= 25:
+                return AIMessage(content="脚本兜底")
+            return interface_call(f"call-cumul-{index}", VALID_PROGRAM)
+
+        model = ScriptedToolModel(turns=[], turn_builder=builder)
+        graph, events, orchestrator, _archive = harness.build(model, gate=gate)
+        request = harness.make_request()
+
+        await orchestrator.run(request, "run-cumul-breaker")
+
+        assert len(model_calls) == 14
+        assert len(classifier.calls) == 14
+        generated = events.of_type(SSEEventType.INTERFACE_GENERATED)
+        assert len(generated) == 4
+        assert all(item["decision"] == "allow" for item in generated)
+        snapshot = await graph.aget_state(
+            {"configurable": {"thread_id": str(request.session_id)}}
+        )
+        assert snapshot.values.get("presentation_turn_aborted") is True
+        tool_messages = [m for m in snapshot.values["messages"] if m.type == "tool"]
+        assert len(tool_messages) == 14
+        denied_payloads = [
+            json.loads(m.content) for m in tool_messages if json.loads(m.content).get("ok") is False
+        ]
+        assert len(denied_payloads) == 10
+        assert denied_payloads[-1]["retryable"] is False
+
+    async def test_counter_and_abort_reset_on_next_user_turn(self) -> None:
+        harness = PresentationGraphHarness()
+        classifier = RecordingClassifier(self.deny_outcome())
+        gate = PresentationGateFactory.default().build(
+            classifier=classifier, source_reader=StaticSourceToolResultReader()
+        )
+
+        def builder(_messages: list[Any], index: int, _session_id: str) -> AIMessage:
+            if index < 3 or index in (3, 4):
+                return interface_call(f"call-turn-{index}", VALID_PROGRAM)
+            return AIMessage(content="第二回合按文字说明结果")
+
+        model = ScriptedToolModel(turns=[], turn_builder=builder)
+        graph, events, orchestrator, _archive = harness.build(model, gate=gate)
+        first = harness.make_request()
+
+        await orchestrator.run(first, "run-turn-1")
+        assert len(classifier.calls) == 3
+
+        second = first.model_copy(
+            update={
+                "request_id": "req-interface-turn-2",
+                "message": RuntimeMessage(
+                    id=uuid4(),
+                    seq=2,
+                    content=[{"type": "text", "text": "换个方式再试试"}],
+                ),
+            }
+        )
+        await orchestrator.run(second, "run-turn-2")
+
+        # Turn 2 allowed two fresh denials and a third model turn for plain-text fallback.
+        assert len(classifier.calls) == 5
+        completed = events.of_type(SSEEventType.MESSAGE_COMPLETED)
+        assert completed[-1]["content"][0]["text"] == "第二回合按文字说明结果"
+        assert events.of_type(SSEEventType.INTERFACE_GENERATED) == []
+        snapshot = await graph.aget_state(
+            {"configurable": {"thread_id": str(first.session_id)}}
+        )
+        assert snapshot.values.get("presentation_turn_aborted") is False
+
+    async def test_same_batch_denials_after_limit_short_circuit_and_keep_pairing(self) -> None:
+        harness = PresentationGraphHarness()
+        classifier = RecordingClassifier(self.deny_outcome())
+        gate = PresentationGateFactory.default().build(
+            classifier=classifier, source_reader=StaticSourceToolResultReader()
+        )
+        batch = AIMessage(
+            content="",
+            tool_calls=[
+                {
+                    "name": INTERFACE_TOOL_NAME,
+                    "args": {"descriptor": interface_descriptor()},
+                    "id": f"call-batch-{i}",
+                }
+                for i in range(5)
+            ],
+        )
+        model = ScriptedToolModel(turns=[batch, AIMessage(content="不应继续")])
+        graph, events, orchestrator, _archive = harness.build(model, gate=gate)
+        request = harness.make_request()
+
+        await orchestrator.run(request, "run-batch-breaker")
+
+        assert len(classifier.calls) == 3
+        assert events.of_type(SSEEventType.INTERFACE_GENERATED) == []
+        assert events.of_type(SSEEventType.MESSAGE_DELTA) == []
+        snapshot = await graph.aget_state(
+            {"configurable": {"thread_id": str(request.session_id)}}
+        )
+        messages = snapshot.values["messages"]
+        tool_messages = [m for m in messages if m.type == "tool"]
+        assert len(tool_messages) == 5
+        assert {m.tool_call_id for m in tool_messages} == {
+            c["id"] for c in batch.tool_calls
+        }
+        codes = [json.loads(m.content)["presentation"]["code"] for m in tool_messages]
+        assert codes[3:] == ["PRESENTATION_RETRY_LIMIT", "PRESENTATION_RETRY_LIMIT"]
+        last_payload = json.loads(tool_messages[-1].content)
+        assert last_payload["reason"]
+        assert "PRESENTATION_RETRY_LIMIT" not in last_payload["reason"]

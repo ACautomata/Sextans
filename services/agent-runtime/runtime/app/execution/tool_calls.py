@@ -61,7 +61,19 @@ class ToolMessageBuilder:
     def session_used_chars(self, state: dict[str, Any]) -> int:
         return self._retention.used_chars(state.get("messages", []))
 
+    PRESENTATION_RETRY_HINT = (
+        "可根据上述业务理由调整界面内容或来源标注后重新生成；若仍不通过，请改用文字说明结果。"
+    )
+    PRESENTATION_RETRY_EXHAUSTED_HINT = (
+        "本次回复的界面生成已达到重试上限，请直接改用中文文字说明向用户汇报结果，不要再生成界面。"
+    )
+
     def denied(self, decision: dict[str, Any], *, session_used_chars: int = 0) -> ToolMessage:
+        is_presentation = (
+            decision["tool_name"] == INTERFACE_TOOL_NAME
+            and isinstance(decision.get("presentation"), dict)
+        )
+        retryable = bool(decision.get("presentation_retryable", True)) if is_presentation else False
         payload = {
             "ok": False,
             "decision": "deny",
@@ -71,7 +83,7 @@ class ToolMessageBuilder:
             "error": {
                 "code": "REVIEW_DENIED",
                 "message": decision["reason"],
-                "retryable": False,
+                "retryable": retryable,
                 "details": {
                     "rule": decision["rule"],
                     "review_code": decision.get("code"),
@@ -80,6 +92,13 @@ class ToolMessageBuilder:
         }
         if decision.get("presentation") is not None:
             payload["presentation"] = decision["presentation"]
+        if is_presentation:
+            payload["retryable"] = retryable
+            payload["retry_hint"] = (
+                self.PRESENTATION_RETRY_HINT
+                if retryable
+                else self.PRESENTATION_RETRY_EXHAUSTED_HINT
+            )
         return self.message(decision, payload, session_used_chars=session_used_chars)
 
     def raw(self, decision: dict[str, Any], payload: Any) -> ToolMessage:

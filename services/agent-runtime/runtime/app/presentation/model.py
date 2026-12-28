@@ -9,6 +9,7 @@ from sextans.contracts import InterfaceDescriptor, PresentationDecision
 from runtime.app.presentation.library import InterfaceSpec
 
 PRESENTATION_CLASSIFIER_MARKER = "PRESENTATION_CLASSIFIER_V1"
+PRESENTATION_FILTER_MARKER = "PRESENTATION_FILTER_V1"
 
 
 @dataclass(frozen=True)
