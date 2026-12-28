@@ -5,6 +5,7 @@ import type {
   HandoffDocument,
   InterruptAction,
   Message,
+  RawArchiveRecord,
 } from "@sextans/api-client";
 import { displayTitle } from "../domain";
 import {
@@ -40,6 +41,7 @@ import type { GeneratedInterfaceRecord } from "../generative-ui/types";
 import type { FreeViewDataResolver } from "../generative-ui/free-view/data";
 import {
   bindArtifactInterfaces,
+  buildArtifactToolCallMap,
   type ArtifactGeneratedDisplay,
 } from "../generative-ui/artifact-binding";
 import type { ArtifactDecisionHandler } from "./useArtifactEdit";
@@ -70,6 +72,7 @@ export function MessageStream({
   sessionId = null,
   onContinueAsking,
   resolveFreeViewData,
+  rawArchiveRecords = null,
 }: {
   messages: Message[];
   streamingText: string | null;
@@ -97,25 +100,46 @@ export function MessageStream({
   onContinueAsking?: (text: string) => void | boolean | Promise<void | boolean>;
   /** Authoritative record resolver for legacy free views. */
   resolveFreeViewData?: FreeViewDataResolver;
+  rawArchiveRecords?: RawArchiveRecord[] | null;
 }) {
   const messageInterfaces = useMemo(
     () => interfaces.filter((record) => descriptorSurface(record.descriptor) === "message"),
     [interfaces],
   );
+  const toolCallArtifactIds = useMemo(
+    () => buildArtifactToolCallMap({ reviews, rawArchiveRecords, artifacts }),
+    [reviews, rawArchiveRecords, artifacts],
+  );
+  const interfaceBinding = useMemo(
+    () => bindArtifactInterfaces(messageInterfaces, artifacts, { toolCallArtifactIds }),
+    [messageInterfaces, artifacts, toolCallArtifactIds],
+  );
+  const artifactBoundInterfaceIds = useMemo(
+    () =>
+      new Set(
+        Array.from(interfaceBinding.byArtifactId.values()).map((record) => record.interfaceId),
+      ),
+    [interfaceBinding],
+  );
   const bindings = useMemo(
-    () => bindQueryRecordInterfaces(messageInterfaces),
-    [messageInterfaces],
+    () =>
+      bindQueryRecordInterfaces(
+        messageInterfaces.filter(
+          (record) => !artifactBoundInterfaceIds.has(record.interfaceId),
+        ),
+      ),
+    [messageInterfaces, artifactBoundInterfaceIds],
   );
   const reviewIds = new Set(reviews.filter(hasQueryRecord).map((review) => review.toolCallId));
   const claimedInterfaces = new Set<string>();
   for (const [recordId, record] of bindings.byRecord) {
     if (reviewIds.has(recordId)) claimedInterfaces.add(record.interfaceId);
   }
-  const artifactCandidates = messageInterfaces.filter(
-    (record) => !claimedInterfaces.has(record.interfaceId),
+  const standaloneInterfaces = messageInterfaces.filter(
+    (record) =>
+      !artifactBoundInterfaceIds.has(record.interfaceId) &&
+      !claimedInterfaces.has(record.interfaceId),
   );
-  const interfaceBinding = bindArtifactInterfaces(artifactCandidates, artifacts);
-  const standaloneInterfaces = interfaceBinding.standalone;
   const empty =
     messages.length === 0 &&
     streamingText === null &&

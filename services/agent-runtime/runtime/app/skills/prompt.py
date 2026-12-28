@@ -66,10 +66,15 @@ class AgentPromptBuilder:
                     '（取自已完成查询工具调用的 tool_call_id，例如 ["call-search-1"]），'
                     "不得留空或编造编号；查询记录的新界面不再使用自由视图或 dataRef，"
                     "宿主也不会通过 dataRef 向新界面注入查询记录数据。"
-                    "产物（候选分子、候选配方、实验方案）数据关键内容仍使用自由视图并通过 dataRef "
-                    "引用 artifact:<产物 id> 读取权威记录（产物 id 取自工具结果中的 "
-                    "artifact_card.artifact_id），不得把产物中的科学数值、结构、配比或文献依据"
-                    "转写进受控组件参数；"
+                    "产物（候选分子、候选配方、实验方案）的数值、结构（分子式、SMILES）、配比、"
+                    "工艺参数、章节、步骤与物料清单由你从权威产物或查询工具返回结果"
+                    "（如 artifact_card 中的产物载荷）逐字转写进受控组件"
+                    "（如 Table、Card、Text、Quote）参数，"
+                    "不得补写、四舍五入或编造；"
+                    "并在 descriptor.source_tool_call_ids 标注产生该产物的"
+                    "工具调用或来源查询记录的 tool_call_id（单个产物界面优先只标注一个产物对应的"
+                    "来源编号以便绑定到对应产物卡片）；新产物展示不使用自由视图或 dataRef，"
+                    "宿主不会通过 dataRef 向新界面注入产物数据；"
                     "三维分子视图使用受控组件 Molecule3D（参数 atoms、bonds 分别对应 "
                     "conformer.atoms 的 element、x、y、z 与 conformer.bonds 的 "
                     "a、b、order、aromatic）：由你从查询结果逐字转写进组件参数，并在 "
@@ -86,7 +91,7 @@ class AgentPromptBuilder:
                     "message 并传空 atoms，或用 Text 组件），不得展示示意几何。",
                     "- 界面只在消息流中展示；热点笔记、记忆索引、活动时间线、团队看板、"
                     "审核明细与核验明细始终由工作台原生组件按宿主投影与事件展示，"
-                    "不要为这些右侧区域生成界面，也不要设置展示区域字段。"
+                    "不要为这些右侧区域生成界面，也不要设置展示区域字段。",
                     "界面程序只用于只读展示，不得替代审核结论、核验状态、团队任务状态、"
                     "产物编辑/确认/发布等原生控件与状态。",
                     "界面生成被拒时会返回中文业务理由与 retryable/retry_hint：当 retryable 为真时可"

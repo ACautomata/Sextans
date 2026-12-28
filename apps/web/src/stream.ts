@@ -442,7 +442,18 @@ function applyArtifactCreated(state: StreamState, event: SSEEvent): StreamState 
   const data = event.data;
   const artifactId = typeof data.artifact_id === "string" ? data.artifact_id : "";
   if (!artifactId) return state;
-  if (state.artifacts.some((item) => item.id === artifactId)) return state;
+  const toolCallId = typeof data.tool_call_id === "string" ? data.tool_call_id : null;
+  const existingIndex = state.artifacts.findIndex((item) => item.id === artifactId);
+  if (existingIndex !== -1) {
+    const existing = state.artifacts[existingIndex];
+    if (!toolCallId || existing.tool_call_id) return state;
+    return {
+      ...state,
+      artifacts: state.artifacts.map((item, i) =>
+        i === existingIndex ? { ...item, tool_call_id: toolCallId } : item,
+      ),
+    };
+  }
   const validationState =
     data.validation_state === "verified" ||
     data.validation_state === "failed" ||
@@ -477,6 +488,7 @@ function applyArtifactCreated(state: StreamState, event: SSEEvent): StreamState 
     created_at: event.created_at,
     ...(validationState ? { validation_state: validationState } : {}),
     ...(validationSource ? { validation_report: validationSource as Record<string, unknown> } : {}),
+    tool_call_id: toolCallId,
   };
   return { ...state, artifacts: [...state.artifacts, artifact] };
 }

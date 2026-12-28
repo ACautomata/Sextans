@@ -918,6 +918,7 @@ export function Workspace({
                 sessionId={activeId}
                 onContinueAsking={readOnly ? undefined : sendContinueAsking}
                 resolveFreeViewData={freeViewDataResolver}
+                rawArchiveRecords={rawArchiveRecords}
               />
               <Composer
                 value={input}

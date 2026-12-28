@@ -104,7 +104,7 @@ describe("artifact and skill events", () => {
       state,
       event("artifact.created", artifactData(), "1-0"),
     );
-    expect(replayed.artifacts).toEqual([existing]);
+    expect(replayed.artifacts).toEqual([{ ...existing, tool_call_id: "call-rank" }]);
   });
 
   it("tracks skill.activated and skill.deactivated events", () => {

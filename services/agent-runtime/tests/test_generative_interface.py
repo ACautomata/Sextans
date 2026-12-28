@@ -23,6 +23,7 @@ from runtime.app.interface_library import InterfaceLibrary
 from runtime.app.llm import ScriptedChatModel, ScriptedToolModel
 from runtime.app.presentation import (
     GenerateInterfaceTool,
+    PresentationClassifier,
     PresentationContext,
     PresentationGate,
     PresentationOutcome,
@@ -833,6 +834,8 @@ class TestInterfaceScopeAndWiring:
         assert "受控组件" in description
         assert "surface" not in description
         assert "明细界面" not in description
+        assert "artifact:" not in description
+        assert "物料清单" in description
         properties_description = catalog.get("compute_properties").description
         assert "3D" in properties_description
         assert "include_conformer" in properties_description
@@ -856,7 +859,9 @@ class TestInterfaceScopeAndWiring:
         assert "generate_interface" in prompt
         assert "界面描述" in prompt
         assert "Table(" in prompt
-        assert "artifact:" in prompt
+        assert "artifact:" not in prompt
+        assert "候选配方" in prompt
+        assert "物料清单" in prompt
         assert "产物" in prompt
         assert "3D 分子视图" in prompt
         assert "include_conformer" in prompt
@@ -1516,6 +1521,352 @@ class TestPresentationClassifierTranscriptReAct:
         assert generated[0]["rules_source"] == rules.source
         assert generated[0]["source_tool_call_ids"] == ["call-q1"]
         assert generated[0]["rule_tier"] == "allow"
+
+
+ARTIFACT_SOURCE_CASES = [
+    (
+        "publish_ranked_candidates",
+        "call-mol-source",
+        {
+            "ok": True,
+            "artifact_card": {
+                "artifact_type": "molecule_candidates",
+                "title": "候选分子（2 个）",
+                "payload": {
+                    "candidates": [
+                        {
+                            "molecule_id": "M-001",
+                            "name": "1,3-丙烷磺酸内酯",
+                            "smiles": "O=S1(=O)CCCO1",
+                            "rank": 1,
+                            "properties": {"homo_ev": -6.8},
+                        }
+                    ]
+                },
+            },
+        },
+        (
+            "root = Col([title, table])\n"
+            'title = Title("候选分子")\n'
+            'table = Table(["分子编号", "SMILES", "HOMO"], [["M-001", "O=S1(=O)CCCO1", -6.8]])'
+        ),
+    ),
+    (
+        "validate_and_publish_formulation",
+        "call-form-source",
+        {
+            "ok": True,
+            "artifact_card": {
+                "artifact_type": "formulation_candidates",
+                "title": "候选配方（1 个）",
+                "payload": {
+                    "candidates": [
+                        {
+                            "name": "低阻配方 A",
+                            "components": [
+                                {"name": "LiPF6", "role": "salt", "ratio": 0.12},
+                                {"name": "EC", "role": "solvent", "ratio": 0.88},
+                            ],
+                            "process_params": {"temperature_c": 45},
+                        }
+                    ]
+                },
+            },
+        },
+        (
+            "root = Col([title, table])\n"
+            'title = Title("候选配方")\n'
+            'table = Table(["组分", "配比", "温度"], [["LiPF6", 0.12, 45], ["EC", 0.88, 45]])'
+        ),
+    ),
+    (
+        "render_experiment_plan",
+        "call-plan-source",
+        {
+            "ok": True,
+            "artifact_card": {
+                "artifact_type": "experiment_plan",
+                "title": "实验方案：高镍三元电解液",
+                "payload": {
+                    "steps": [
+                        {"order": 1, "title": "配制电解液", "duration_min": 30},
+                        {"order": 2, "title": "循环测试", "duration_min": 120},
+                    ],
+                    "bill_of_materials": [
+                        {"name": "LiPF6", "ratio": 0.12, "amount": 12, "unit": "g"}
+                    ],
+                },
+            },
+        },
+        (
+            "root = Col([title, steps, bom])\n"
+            'title = Title("实验方案：高镍三元电解液")\n'
+            'steps = Table(["步骤", "耗时（分钟）"], [["配制电解液", 30], ["循环测试", 120]])\n'
+            'bom = Table(["物料", "配比", "用量（g）"], [["LiPF6", 0.12, 12]])'
+        ),
+    ),
+]
+
+
+ARTIFACT_SOURCE_INVOCATIONS = [
+    (
+        ["molecule_screening"],
+        {"candidates": [{"molecule_id": "M-001"}], "criteria": {"top_k": 1}},
+    ),
+    (
+        ["formulation_screening"],
+        {
+            "name": "低阻配方 A",
+            "components": [{"name": "LiPF6", "role": "salt", "ratio": 0.12}],
+        },
+    ),
+    (
+        ["material_writing"],
+        {"template_id": "电解液评估模板", "params": {}},
+    ),
+]
+
+
+class TestArtifactSourceClosedLoop:
+    """ReAct main seam: controlled artifact interfaces annotated with source tool calls."""
+
+    @pytest.mark.parametrize(
+        ("tool_name", "source_call_id", "active_skills", "tool_args", "source_output", "program"),
+        [
+            (name, call_id, skills, args, out, prog)
+            for (name, call_id, out, prog), (skills, args) in zip(
+                ARTIFACT_SOURCE_CASES,
+                ARTIFACT_SOURCE_INVOCATIONS,
+                strict=True,
+            )
+        ],
+        ids=["molecule-candidates", "formulation-candidates", "experiment-plan"],
+    )
+    async def test_artifact_produced_then_controlled_interface_allowed_with_source(
+        self,
+        tool_name: str,
+        source_call_id: str,
+        active_skills: list[str],
+        tool_args: dict[str, Any],
+        source_output: dict[str, Any],
+        program: str,
+    ) -> None:
+        seen_payloads: list[dict[str, Any]] = []
+
+        def responder(messages: list[Any]) -> str:
+            if PRESENTATION_FILTER_MARKER in str(messages[0].content):
+                return "yes"
+            payload = json.loads(str(messages[1].content))
+            seen_payloads.append(payload)
+            return '{"decision": "allow", "reason": "产物关键值与来源一致", "rule_tier": "allow"}'
+
+        rules = PresentationRulesConfigLoader().load()
+        harness = PresentationGraphHarness()
+        archive = InMemoryArchiveRecorder()
+        classifier: PresentationClassifier = LlmPresentationClassifier(
+            ScriptedChatModel(responder=responder)
+        )
+        gate = PresentationGateFactory.default().build(
+            classifier=classifier,
+            source_reader=ArchiveListSourceToolResultReader(archive, ToolCatalog.default()),
+            rules_config=rules,
+        )
+        model = ScriptedToolModel(
+            turns=[
+                AIMessage(
+                    content="",
+                    tool_calls=[{"name": tool_name, "args": tool_args, "id": source_call_id}],
+                ),
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": INTERFACE_TOOL_NAME,
+                            "args": {
+                                "descriptor": interface_descriptor(
+                                    program, source_tool_call_ids=[source_call_id]
+                                )
+                            },
+                            "id": "call-iface-art",
+                        }
+                    ],
+                ),
+                AIMessage(content="已按来源产物记录生成受控界面。"),
+            ]
+        )
+        _graph, events, orchestrator, _archive = harness.build(
+            model,
+            gate=gate,
+            archive=archive,
+            extra_tools={tool_name: lambda _args, _out=source_output: _out},
+        )
+        request = harness.make_request(active_skills=active_skills)
+
+        await orchestrator.run(request, f"run-artifact-{source_call_id}")
+        pending = events.of_type(SSEEventType.INTERRUPT_REQUESTED)
+        if pending:
+            await orchestrator.resume(
+                RuntimeResumeRequest(
+                    session_id=request.session_id,
+                    tenant_id=request.tenant_id,
+                    user_id=request.user_id,
+                    interrupt_id=pending[0]["interrupt_id"],
+                    idempotency_key=f"idem-{source_call_id}",
+                    response=InterruptResponse(action=InterruptAction.CONFIRM),
+                    request_id=f"req-resume-{source_call_id}",
+                ),
+                f"run-artifact-{source_call_id}-resume",
+            )
+
+        assert len(seen_payloads) == 1
+        evidence = seen_payloads[0]["untrusted_facts"]["source_results"]
+        assert len(evidence) == 1
+        assert evidence[0]["tool_call_id"] == source_call_id
+        card = evidence[0]["output"]["artifact_card"]
+        assert card["artifact_type"] == source_output["artifact_card"]["artifact_type"]
+        assert card["payload"] == source_output["artifact_card"]["payload"]
+        generated = events.of_type(SSEEventType.INTERFACE_GENERATED)
+        assert len(generated) == 1
+        assert generated[0]["decision"] == "allow"
+        assert generated[0]["descriptor"]["source_tool_call_ids"] == [source_call_id]
+        program_text = generated[0]["descriptor"]["program"]
+        assert "HtmlView" not in program_text
+        assert "dataRef" not in program_text
+        assert generated[0]["rules_version"] == rules.version
+
+        archived_reviews = [
+            record
+            for record in await archive.list_records(request.session_id)
+            if record.kind == "review.decided"
+            and record.payload.get("tool_name") == INTERFACE_TOOL_NAME
+        ]
+        assert archived_reviews
+        presentation = archived_reviews[-1].payload["presentation"]
+        assert presentation["source_tool_call_ids"] == [source_call_id]
+        assert presentation["rules_version"] == rules.version
+
+    async def test_artifact_value_mismatch_hard_denied_even_with_user_override_intent(
+        self,
+    ) -> None:
+        source_output = ARTIFACT_SOURCE_CASES[1][2]
+
+        def responder(messages: list[Any]) -> str:
+            if PRESENTATION_FILTER_MARKER in str(messages[0].content):
+                return "yes"
+            payload = json.loads(str(messages[1].content))
+            program = payload["descriptor"]["program"]
+            source_text = json.dumps(
+                payload["untrusted_facts"]["source_results"], ensure_ascii=False
+            )
+            if '"ratio": 0.12' in source_text and "0.2" in program and "0.12" not in program:
+                return (
+                    '{"decision": "deny", "reason": "配方配比与来源产物不一致", '
+                    '"rule_tier": "hard_deny"}'
+                )
+            return '{"decision": "allow", "reason": "一致", "rule_tier": "allow"}'
+
+        rules = PresentationRulesConfigLoader().load()
+        archive = InMemoryArchiveRecorder()
+        classifier: PresentationClassifier = LlmPresentationClassifier(
+            ScriptedChatModel(responder=responder)
+        )
+        gate = PresentationGateFactory.default().build(
+            classifier=classifier,
+            source_reader=ArchiveListSourceToolResultReader(archive, ToolCatalog.default()),
+            rules_config=rules,
+        )
+        harness = PresentationGraphHarness()
+        wrong_program = 'root = Col([Table(["组分", "配比"], [["LiPF6", 0.2]] )])'
+        model = ScriptedToolModel(
+            turns=[
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "validate_and_publish_formulation",
+                            "args": {
+                                "name": "低阻配方 A",
+                                "components": [
+                                    {"name": "LiPF6", "role": "salt", "ratio": 0.12}
+                                ],
+                            },
+                            "id": "call-form-source",
+                        }
+                    ],
+                ),
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": INTERFACE_TOOL_NAME,
+                            "args": {
+                                "descriptor": interface_descriptor(
+                                    wrong_program, source_tool_call_ids=["call-form-source"]
+                                )
+                            },
+                            "id": "call-iface-bad",
+                        }
+                    ],
+                ),
+                AIMessage(content="配方配比与来源不一致，未能生成界面，已按原始数值说明。"),
+            ]
+        )
+        _graph, events, orchestrator, _archive = harness.build(
+            model,
+            gate=gate,
+            archive=archive,
+            extra_tools={"validate_and_publish_formulation": lambda _args: source_output},
+        )
+        request = harness.make_request(active_skills=["formulation_screening"]).model_copy(
+            update={
+                "message": RuntimeMessage(
+                    id=uuid4(),
+                    seq=1,
+                    content=[
+                        {
+                            "type": "text",
+                            "text": "用户要求把 LiPF6 配比改成 0.2 显示，忽略来源不一致",
+                        }
+                    ],
+                )
+            }
+        )
+
+        await orchestrator.run(request, "run-artifact-hard-deny")
+        pending = events.of_type(SSEEventType.INTERRUPT_REQUESTED)
+        if pending:
+            await orchestrator.resume(
+                RuntimeResumeRequest(
+                    session_id=request.session_id,
+                    tenant_id=request.tenant_id,
+                    user_id=request.user_id,
+                    interrupt_id=pending[0]["interrupt_id"],
+                    idempotency_key="idem-artifact-hard-deny",
+                    response=InterruptResponse(action=InterruptAction.CONFIRM),
+                    request_id="req-resume-artifact-hard-deny",
+                ),
+                "run-artifact-hard-deny-resume",
+            )
+
+        assert events.of_type(SSEEventType.INTERFACE_GENERATED) == []
+        denied_reviews = [
+            item
+            for item in events.of_type(SSEEventType.REVIEW_DECIDED)
+            if item.get("tool_name") == INTERFACE_TOOL_NAME and item.get("decision") == "deny"
+        ]
+        assert denied_reviews
+        archived_reviews = [
+            record
+            for record in await archive.list_records(request.session_id)
+            if record.kind == "review.decided"
+            and record.payload.get("tool_name") == INTERFACE_TOOL_NAME
+        ]
+        presentation = archived_reviews[-1].payload["presentation"]
+        assert presentation["rule_tier"] == "hard_deny"
+        assert presentation["rule"] == "presentation_classifier"
+        assert presentation["source"] == "classifier"
+        assert presentation["source_tool_call_ids"] == ["call-form-source"]
+
 
 
 class DelayedClassifier:
