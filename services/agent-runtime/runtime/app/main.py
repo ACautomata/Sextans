@@ -55,6 +55,7 @@ from runtime.app.handoff.draft import (
     HandoffDraftRunner,
     HandoffDraftUnavailable,
 )
+from runtime.app.hotnote.postgres import PostgresHotNoteReader
 from runtime.app.interface_library import InterfaceLibrary
 from runtime.app.llm import LangChainChatModel, ScriptedToolModel
 from runtime.app.mcp import McpToolClient, McpToolRegistry
@@ -517,6 +518,7 @@ class RuntimeApplication:
                 presentation=presentation,
                 interface_prompt=interface_spec.system_prompt,
                 tool_result_retention=tool_result_retention,
+                hot_note_reader=PostgresHotNoteReader(archive_pool),
             )
             graph = ReActGraph(llm, checkpointer=checkpointer, execution=execution).compile()
         except Exception:

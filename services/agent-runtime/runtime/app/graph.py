@@ -11,6 +11,7 @@ from langgraph.types import interrupt
 from runtime.app.context import ContextBudget, ToolResultRetention
 from runtime.app.events import EventWriter, NullEventWriter
 from runtime.app.execution.stack import ExecutionStack
+from runtime.app.hotnote.repository import HotNoteReader
 from runtime.app.operations import OperationStore
 from runtime.app.presentation import PresentationReviewer
 from runtime.app.review.policy import ReviewPolicy
@@ -78,6 +79,7 @@ class ReActGraph:
         execution: ExecutionStack | None = None,
         presentation: PresentationReviewer | None = None,
         interface_prompt: str = "",
+        hot_note_reader: HotNoteReader | None = None,
     ) -> None:
         self._checkpointer = checkpointer
         if execution is None:
@@ -101,6 +103,7 @@ class ReActGraph:
                 presentation=presentation,
                 interface_prompt=interface_prompt,
                 tool_result_retention=tool_result_retention,
+                hot_note_reader=hot_note_reader,
             )
         self._execution = execution
 

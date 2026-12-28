@@ -192,12 +192,14 @@ class TestHotNoteRuntime:
             server.should_exit = True
             await serving
 
-    def test_basic_prompt_has_usage_but_no_agent_note_contents(self) -> None:
+    def test_basic_prompt_has_usage_and_auto_injection_without_embedded_note(self) -> None:
         prompt = AgentPromptBuilder(SkillRegistry.default()).build(
             {"session_id": str(uuid4()), "active_skills": []}
         )
         assert "memory_hot_note_read" in prompt
-        assert "系统不会自动读取、总结或注入热点" in prompt
+        assert "memory_hot_note_update" in prompt
+        assert "系统不会自动读取、总结或注入热点" not in prompt
+        assert "自动注入" in prompt and "只读" in prompt
         assert "验证低温配方" not in prompt
         assert "当前目标：" not in prompt
 
