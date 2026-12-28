@@ -21,37 +21,27 @@ class CompiledSelect:
     parameters: tuple[Any, ...]
 
 
-class PostgresSelectPolicy:
-    """Structural PostgreSQL SELECT allowlist and fixed-scope view rewriter.
+@dataclass(frozen=True)
+class SelectPolicySpec:
+    """Allowlisted table, columns and literal types for one scoped SELECT policy."""
 
-    The policy accepts read-only metadata queries over the task-scoped
-    ``memory_index`` view: explicit column projections, boolean predicates over
-    exposed columns (equality, ordering comparisons, LIKE/ILIKE, IN, BETWEEN,
-    NULL checks and JSONB tag/reference containment), ordering and a bounded
-    LIMIT. Scope is never supplied by query parameters: the view derives tenant,
-    task, actor and role from the transaction-local settings injected by
-    :class:`PostgresMemoryQuery` and a read-only database role.
-    """
+    table_name: str
+    view_schema: str
+    view_name: str
+    columns: tuple[str, ...]
+    predicate_columns: frozenset[str]
+    order_columns: frozenset[str]
+    text_columns: frozenset[str]
+    uuid_columns: frozenset[str]
+    time_columns: frozenset[str]
+    integer_columns: frozenset[str]
+    json_columns: frozenset[str] = frozenset()
+    json_key_column: str | None = None
 
-    _METADATA_COLUMNS = (
-        "index_id",
-        "version",
-        "reason",
-        "summary",
-        "tags",
-        "record_refs",
-        "content_sha256",
-        "actor_id",
-        "created_at",
-        "provenance",
-    )
-    _PREDICATE_COLUMNS = frozenset(_METADATA_COLUMNS) | {"record_id"}
-    _ORDER_COLUMNS = frozenset(_METADATA_COLUMNS) | {"record_id"}
-    _TEXT_COLUMNS = frozenset({"reason", "summary", "actor_id", "content_sha256", "provenance"})
-    _UUID_COLUMNS = frozenset({"index_id", "record_id"})
-    _TIME_COLUMNS = frozenset({"created_at"})
-    _INTEGER_COLUMNS = frozenset({"version"})
-    _JSON_COLUMNS = frozenset({"tags", "record_refs"})
+
+class ScopedSelectCompiler:
+    """Structural PostgreSQL SELECT allowlist compiler shared by scoped views."""
+
     _QUERY_KEYS = frozenset(
         {
             "kind",
@@ -76,9 +66,8 @@ class PostgresSelectPolicy:
     _MAX_LITERAL_CHARS = 4096
     _MAX_JSON_CHARS = 8192
 
-    def __init__(self, identity: ActorIdentity, session_id: UUID, *, row_limit: int) -> None:
-        self.identity = identity
-        self.session_id = session_id
+    def __init__(self, spec: SelectPolicySpec, row_limit: int) -> None:
+        self._spec = spec
         self._row_limit = row_limit
 
     def compile(self, sql: str) -> CompiledSelect:
@@ -95,8 +84,8 @@ class PostgresSelectPolicy:
         query = statements[0]
         self._validate(query)
         table = query.args["from_"].this
-        table.set("this", exp.to_identifier("memory_index_scoped"))
-        table.set("db", exp.to_identifier("mcp_memory"))
+        table.set("this", exp.to_identifier(self._spec.view_name))
+        table.set("db", exp.to_identifier(self._spec.view_schema))
         self._bound_limit(query)
         return CompiledSelect(
             query.sql(dialect="postgres"),
@@ -115,16 +104,23 @@ class PostgresSelectPolicy:
         self._reject_comments(query)
         source = query.args.get("from_")
         if not isinstance(source, exp.From) or not isinstance(source.this, exp.Table):
-            raise SqlRejected("one memory_index view is required")
+            raise SqlRejected(f"one {self._spec.table_name} view is required")
         table = source.this
-        if table.name != "memory_index" or table.db or table.catalog or table.alias:
-            raise SqlRejected("only the unqualified memory_index view is allowed")
+        if (
+            table.name != self._spec.table_name
+            or table.db
+            or table.catalog
+            or table.alias
+        ):
+            raise SqlRejected(
+                f"only the unqualified {self._spec.table_name} view is allowed"
+            )
         if not query.expressions:
             raise SqlRejected("an explicit projection is required")
         for projection in query.expressions:
             if not isinstance(projection, exp.Column):
                 raise SqlRejected("only explicit metadata columns may be returned")
-            self._validate_column(projection, self._METADATA_COLUMNS)
+            self._validate_column(projection, self._spec.columns)
         where = query.args.get("where")
         if where is not None:
             if not isinstance(where, exp.Where):
@@ -148,11 +144,13 @@ class PostgresSelectPolicy:
             raise SqlRejected("qualified columns are not allowed")
         name = column.name
         if name not in allowed:
-            raise SqlRejected(f"column {name!r} is not exposed by memory_index")
+            raise SqlRejected(
+                f"column {name!r} is not exposed by {self._spec.table_name}"
+            )
         return name
 
     def _predicate_column(self, node: exp.Expression) -> str:
-        return self._validate_column(node, self._PREDICATE_COLUMNS)
+        return self._validate_column(node, self._spec.predicate_columns)
 
     def _literal(
         self, node: exp.Expression, *, casts: frozenset[str] = frozenset()
@@ -209,13 +207,13 @@ class PostgresSelectPolicy:
             raise SqlRejected("JSON filters must be array literals")
 
     def _validate_scalar_literal(self, column: str, node: exp.Expression) -> None:
-        if column in self._UUID_COLUMNS:
+        if column in self._spec.uuid_columns:
             self._uuid(node)
-        elif column in self._INTEGER_COLUMNS:
+        elif column in self._spec.integer_columns:
             self._integer(node)
-        elif column in self._TIME_COLUMNS:
+        elif column in self._spec.time_columns:
             self._time(node)
-        elif column in self._TEXT_COLUMNS:
+        elif column in self._spec.text_columns:
             self._string(node, casts=frozenset({"TEXT"}))
         else:
             raise SqlRejected(f"column {column!r} does not support scalar comparisons")
@@ -243,7 +241,7 @@ class PostgresSelectPolicy:
             return
         if isinstance(node, (exp.Like, exp.ILike)):
             column = self._predicate_column(node.this)
-            if column not in self._TEXT_COLUMNS:
+            if column not in self._spec.text_columns:
                 raise SqlRejected("LIKE predicates require a text column")
             self._string(node.expression, casts=frozenset({"TEXT"}))
             return
@@ -260,8 +258,8 @@ class PostgresSelectPolicy:
             return
         if isinstance(node, exp.JSONBContains):
             column = self._predicate_column(node.this)
-            if column != "tags":
-                raise SqlRejected("JSON key predicates require the tags column")
+            if column != self._spec.json_key_column:
+                raise SqlRejected("JSON key predicate is not exposed")
             self._string(node.expression)
             return
         raise SqlRejected(f"SQL predicate {type(node).__name__} is not allowed")
@@ -279,8 +277,8 @@ class PostgresSelectPolicy:
 
     def _validate_json_containment(self, node: exp.ArrayContainsAll) -> None:
         column = self._predicate_column(node.this)
-        if column not in self._JSON_COLUMNS:
-            raise SqlRejected("JSON containment requires tags or record_refs")
+        if column not in self._spec.json_columns:
+            raise SqlRejected("JSON containment is not exposed on this column")
         self._json_array(node.expression)
 
     def _validate_order(self, order: exp.Order) -> None:
@@ -292,7 +290,7 @@ class PostgresSelectPolicy:
         for entry in order.expressions:
             if not isinstance(entry, exp.Ordered):
                 raise SqlRejected("ORDER BY entries must be columns")
-            self._validate_column(entry.this, self._ORDER_COLUMNS)
+            self._validate_column(entry.this, self._spec.order_columns)
             for key, value in entry.args.items():
                 if key not in ("this", "desc", "nulls_first", "with_fill"):
                     raise SqlRejected(f"ORDER BY {key} is not allowed")
@@ -315,3 +313,113 @@ class PostgresSelectPolicy:
         if int(value.this) < 1:
             raise SqlRejected("LIMIT must be positive")
         limit.set("expression", exp.Literal.number(min(int(value.this), self._row_limit)))
+
+
+class PostgresSelectPolicy:
+    """Structural PostgreSQL SELECT allowlist and fixed-scope view rewriter.
+
+    The policy accepts read-only metadata queries over the task-scoped
+    ``memory_index`` view: explicit column projections, boolean predicates over
+    exposed columns (equality, ordering comparisons, LIKE/ILIKE, IN, BETWEEN,
+    NULL checks and JSONB tag/reference containment), ordering and a bounded
+    LIMIT. Scope is never supplied by query parameters: the view derives tenant,
+    task, actor and role from the transaction-local settings injected by
+    :class:`PostgresMemoryQuery` and a read-only database role.
+    """
+
+    _METADATA_COLUMNS = (
+        "index_id",
+        "version",
+        "reason",
+        "summary",
+        "tags",
+        "record_refs",
+        "content_sha256",
+        "actor_id",
+        "created_at",
+        "provenance",
+    )
+    _PREDICATE_COLUMNS = frozenset(_METADATA_COLUMNS) | {"record_id"}
+    _ORDER_COLUMNS = frozenset(_METADATA_COLUMNS) | {"record_id"}
+    _TEXT_COLUMNS = frozenset({"reason", "summary", "actor_id", "content_sha256", "provenance"})
+    _UUID_COLUMNS = frozenset({"index_id", "record_id"})
+    _TIME_COLUMNS = frozenset({"created_at"})
+    _INTEGER_COLUMNS = frozenset({"version"})
+    _JSON_COLUMNS = frozenset({"tags", "record_refs"})
+
+    def __init__(self, identity: ActorIdentity, session_id: UUID, *, row_limit: int) -> None:
+        self.identity = identity
+        self.session_id = session_id
+        self._row_limit = row_limit
+        self._compiler = ScopedSelectCompiler(
+            SelectPolicySpec(
+                table_name="memory_index",
+                view_schema="mcp_memory",
+                view_name="memory_index_scoped",
+                columns=self._METADATA_COLUMNS,
+                predicate_columns=self._PREDICATE_COLUMNS,
+                order_columns=self._ORDER_COLUMNS,
+                text_columns=self._TEXT_COLUMNS,
+                uuid_columns=self._UUID_COLUMNS,
+                time_columns=self._TIME_COLUMNS,
+                integer_columns=self._INTEGER_COLUMNS,
+                json_columns=self._JSON_COLUMNS,
+                json_key_column="tags",
+            ),
+            row_limit,
+        )
+
+    def compile(self, sql: str) -> CompiledSelect:
+        return self._compiler.compile(sql)
+
+
+class PostgresArchiveSelectPolicy:
+    """AST allowlist for canonical raw archive SQL over ``canonical_archive``.
+
+    Reuses the exact single-SELECT validation rules of :class:`PostgresSelectPolicy`
+    (no DML/DDL, multi-statement, cross-schema/base tables, aliases, functions,
+    subqueries, UNION/JOIN, ``SELECT *`` or JSON operators) while exposing canonical
+    archive columns and rewriting ``FROM canonical_archive`` to the fixed-scope
+    ``security_barrier`` view ``mcp_memory.raw_archive_canonical_scoped``.
+    """
+
+    _COLUMNS = (
+        "record_id",
+        "sequence",
+        "kind",
+        "run_id",
+        "actor_kind",
+        "actor_id",
+        "role",
+        "sha256",
+        "byte_length",
+        "content_text",
+        "created_at",
+        "provenance",
+    )
+    _TEXT_COLUMNS = frozenset(
+        {"kind", "run_id", "actor_kind", "actor_id", "role", "sha256", "content_text", "provenance"}
+    )
+    _INTEGER_COLUMNS = frozenset({"sequence", "byte_length"})
+
+    def __init__(self, identity: ActorIdentity, session_id: UUID, *, row_limit: int) -> None:
+        self.identity = identity
+        self.session_id = session_id
+        self._compiler = ScopedSelectCompiler(
+            SelectPolicySpec(
+                table_name="canonical_archive",
+                view_schema="mcp_memory",
+                view_name="raw_archive_canonical_scoped",
+                columns=self._COLUMNS,
+                predicate_columns=frozenset(self._COLUMNS),
+                order_columns=frozenset(self._COLUMNS),
+                text_columns=self._TEXT_COLUMNS,
+                uuid_columns=frozenset({"record_id"}),
+                time_columns=frozenset({"created_at"}),
+                integer_columns=self._INTEGER_COLUMNS,
+            ),
+            row_limit,
+        )
+
+    def compile(self, sql: str) -> CompiledSelect:
+        return self._compiler.compile(sql)

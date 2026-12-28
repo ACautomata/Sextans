@@ -10,6 +10,7 @@ from sextans.contracts import MCPErrorCode, MCPErrorEnvelope
 from sextans.contracts.memory import (
     ArchiveReadInput,
     ArchiveSearchInput,
+    ArchiveSqlQueryInput,
     ArchiveWindowInput,
     HotNoteContent,
     MemoryIndexCreateInput,
@@ -43,12 +44,14 @@ class MemoryToolbox:
         query=None,
         raw=None,
         archive=None,
+        archive_query=None,
     ) -> None:
         self._use_case = HotNoteUseCase(repository, access)
         self._indexes = indexes
         self._query = query
         self._raw = raw
         self._archive = archive
+        self._archive_query = archive_query
 
     @staticmethod
     def _identity(session_id: UUID) -> ActorIdentity:
@@ -286,6 +289,29 @@ class MemoryToolbox:
         except Exception as exc:
             return self._failure(exc)
 
+    async def archive_query(
+        self,
+        session_id: UUID,
+        sql: str,
+        row_limit: int = 100,
+        byte_limit: int = 262144,
+        timeout_ms: int = 1000,
+    ) -> dict[str, Any]:
+        """对 canonical_archive 受限视图执行单条只读 SQL；排除 model.request，结果不可信。"""
+        try:
+            identity = self._bound_session(session_id)
+            request = ArchiveSqlQueryInput(
+                session_id=session_id,
+                sql=sql,
+                row_limit=row_limit,
+                byte_limit=byte_limit,
+                timeout_ms=timeout_ms,
+            )
+            result = await self._archive_query.execute(identity, request)
+            return result.model_dump(mode="json")
+        except Exception as exc:
+            return self._failure(exc)
+
     async def history(self, session_id: UUID, limit: int = 50) -> dict[str, Any]:
         """按权限读取 Agent 热点摘要的历史版本，不包含原始运行记录。"""
         try:
@@ -305,6 +331,7 @@ class MemoryMcpServer:
         self._settings = settings
         self._index_services = (None, None, None)
         self._archive_service = None
+        self._archive_query_service = None
 
     def bind_indexes(self, indexes, query, raw) -> None:
         self._index_services = (indexes, query, raw)
@@ -316,13 +343,22 @@ class MemoryMcpServer:
         if hasattr(self, "_toolbox"):
             self._toolbox._archive = archive
 
+    def bind_archive_query(self, archive_query) -> None:
+        self._archive_query_service = archive_query
+        if hasattr(self, "_toolbox"):
+            self._toolbox._archive_query = archive_query
+
     def build(self) -> FastMCP:
         auth = InternalJwtVerifier(
             self._settings.internal_jwt_secret, required_scope=self._settings.required_scope
         )
         mcp = FastMCP("Sextans Agent Memory", auth=auth)
         toolbox = MemoryToolbox(
-            self._repository, self._access, *self._index_services, archive=self._archive_service
+            self._repository,
+            self._access,
+            *self._index_services,
+            archive=self._archive_service,
+            archive_query=self._archive_query_service,
         )
         self._toolbox = toolbox
         mcp.tool(name="memory_hot_note_read")(toolbox.read)
@@ -335,4 +371,5 @@ class MemoryMcpServer:
         mcp.tool(name="memory_archive_search")(toolbox.archive_search)
         mcp.tool(name="memory_archive_read")(toolbox.archive_read)
         mcp.tool(name="memory_archive_window")(toolbox.archive_window)
+        mcp.tool(name="memory_archive_query")(toolbox.archive_query)
         return mcp

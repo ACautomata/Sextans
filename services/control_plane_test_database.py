@@ -80,6 +80,13 @@ class ControlPlaneTestDatabasePreparer:
             )
             conn.execute("GRANT USAGE ON SCHEMA mcp_memory TO mcp_memory_read")
             conn.execute("GRANT SELECT ON mcp_memory.memory_index_scoped TO mcp_memory_read")
+            conn.execute(
+                "GRANT SELECT ON mcp_memory.raw_archive_canonical_scoped TO mcp_memory_read"
+            )
+            conn.execute(
+                "REVOKE ALL ON session.raw_archive_record, session.raw_archive_search_entry "
+                "FROM mcp_memory_read"
+            )
             conn.execute("GRANT mcp_memory_read TO mcp_memory_test WITH INHERIT FALSE")
 
 
