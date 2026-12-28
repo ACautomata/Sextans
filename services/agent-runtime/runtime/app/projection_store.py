@@ -8,7 +8,11 @@ from psycopg.rows import dict_row, tuple_row
 from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
 
-from runtime.app.compaction.model import ContextProjection, ProjectionSlot
+from runtime.app.compaction.model import (
+    CompactionCircuit,
+    ContextProjection,
+    ProjectionSlot,
+)
 from runtime.app.compaction.ports import ArchiveSequenceLookup
 
 
@@ -94,6 +98,18 @@ class PostgresProjectionRepository:
                         REFERENCES runtime_checkpoint.context_projection(projection_id),
                     covered_count INTEGER NOT NULL,
                     to_seq BIGINT NOT NULL,
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+                )
+            """)
+            await conn.execute("""
+                CREATE TABLE IF NOT EXISTS runtime_checkpoint.context_compaction_circuit (
+                    thread_id TEXT PRIMARY KEY,
+                    consecutive_failures INTEGER NOT NULL,
+                    circuit_open BOOLEAN NOT NULL,
+                    failure_watermark BIGINT NOT NULL DEFAULT 0,
+                    failure_input_count BIGINT NOT NULL DEFAULT 0,
+                    failure_attempts BIGINT NOT NULL DEFAULT 0,
+                    last_reason_code TEXT NOT NULL DEFAULT '',
                     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
                 )
             """)
@@ -236,6 +252,84 @@ class PostgresProjectionRepository:
             )
             rows = await cursor.fetchall()
         return [self._from_row(row) for row in rows]
+
+    async def slots_for(self, projection_id: UUID) -> tuple[ProjectionSlot, ...]:
+        async with self._pool.connection() as conn:
+            cursor = await conn.cursor(row_factory=dict_row).execute(
+                "SELECT slot_key, slot_order, body, token_count, record_ids, "
+                "from_seq, to_seq "
+                "FROM runtime_checkpoint.context_projection_slot "
+                "WHERE projection_id = %(projection_id)s ORDER BY slot_order ASC",
+                {"projection_id": projection_id},
+            )
+            rows = await cursor.fetchall()
+        return tuple(
+            ProjectionSlot(
+                slot_key=row["slot_key"],
+                slot_order=int(row["slot_order"]),
+                body=row["body"],
+                token_count=int(row["token_count"]),
+                record_ids=tuple(row["record_ids"] or ()),
+                from_seq=int(row["from_seq"]),
+                to_seq=int(row["to_seq"]),
+            )
+            for row in rows
+        )
+
+    async def load_circuit(self, thread_id: str) -> CompactionCircuit | None:
+        async with self._pool.connection() as conn:
+            cursor = await conn.cursor(row_factory=dict_row).execute(
+                "SELECT thread_id, consecutive_failures, circuit_open, "
+                "failure_watermark, failure_input_count, failure_attempts, "
+                "last_reason_code "
+                "FROM runtime_checkpoint.context_compaction_circuit "
+                "WHERE thread_id = %(thread_id)s",
+                {"thread_id": thread_id},
+            )
+            row = await cursor.fetchone()
+        if row is None:
+            return None
+        return CompactionCircuit(
+            thread_id=row["thread_id"],
+            consecutive_failures=int(row["consecutive_failures"]),
+            circuit_open=bool(row["circuit_open"]),
+            failure_watermark=int(row["failure_watermark"]),
+            failure_input_count=int(row["failure_input_count"]),
+            failure_attempts=int(row["failure_attempts"]),
+            last_reason_code=row["last_reason_code"],
+        )
+
+    async def save_circuit(self, circuit: CompactionCircuit) -> None:
+        async with self._pool.connection() as conn:
+            await conn.execute(
+                """
+                INSERT INTO runtime_checkpoint.context_compaction_circuit (
+                    thread_id, consecutive_failures, circuit_open, failure_watermark,
+                    failure_input_count, failure_attempts, last_reason_code, updated_at
+                ) VALUES (
+                    %(thread_id)s, %(consecutive_failures)s, %(circuit_open)s,
+                    %(failure_watermark)s, %(failure_input_count)s,
+                    %(failure_attempts)s, %(last_reason_code)s, now()
+                )
+                ON CONFLICT (thread_id) DO UPDATE SET
+                    consecutive_failures = EXCLUDED.consecutive_failures,
+                    circuit_open = EXCLUDED.circuit_open,
+                    failure_watermark = EXCLUDED.failure_watermark,
+                    failure_input_count = EXCLUDED.failure_input_count,
+                    failure_attempts = EXCLUDED.failure_attempts,
+                    last_reason_code = EXCLUDED.last_reason_code,
+                    updated_at = now()
+                """,
+                {
+                    "thread_id": circuit.thread_id,
+                    "consecutive_failures": circuit.consecutive_failures,
+                    "circuit_open": circuit.circuit_open,
+                    "failure_watermark": circuit.failure_watermark,
+                    "failure_input_count": circuit.failure_input_count,
+                    "failure_attempts": circuit.failure_attempts,
+                    "last_reason_code": circuit.last_reason_code,
+                },
+            )
 
     @staticmethod
     def _qualified_columns(alias: str) -> str:

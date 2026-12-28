@@ -1,17 +1,22 @@
 from __future__ import annotations
 
+import json
+import logging
 from dataclasses import replace
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid5
 
-from langchain_core.messages import AnyMessage, HumanMessage, SystemMessage
+from langchain_core.messages import AnyMessage, HumanMessage, SystemMessage, ToolMessage
 
 from runtime.app.compaction.model import (
+    CompactionAttempt,
+    CompactionCircuit,
     CompactionConfig,
     CompactionScope,
     CompactionView,
     ContextProjection,
     ProjectionBuildInput,
+    ProjectionSlot,
 )
 from runtime.app.compaction.policy import CompactionPolicy
 from runtime.app.compaction.ports import (
@@ -21,6 +26,9 @@ from runtime.app.compaction.ports import (
 )
 from runtime.app.compaction.projection import ProjectionBuilder
 from runtime.app.compaction.repository import ProjectionRepository
+from runtime.app.compaction.validation import ProjectionValidator
+
+logger = logging.getLogger(__name__)
 
 
 class ContextCompactor:
@@ -42,6 +50,8 @@ class ContextCompactor:
         self._budget = context_budget
         self._policy = CompactionPolicy(config, context_budget)
         self._builder = ProjectionBuilder(context_budget)
+        self._circuits: dict[str, CompactionCircuit] = {}
+        self._validator = ProjectionValidator(context_budget, sequence_lookup)
 
     async def view_for(
         self,
@@ -63,7 +73,10 @@ class ContextCompactor:
             actor_id=str(state.get("actor_id") or "main"),
         )
         fitted_system = self._policy.fit_system(system_prompt, schemas)
-        active = await self._repository.get_active(scope.thread_id)
+        try:
+            active = await self._repository.get_active(scope.thread_id)
+        except Exception:
+            active = None
         base_index = 0
         current_view_messages: list[AnyMessage] | None = None
         if active is not None:
@@ -82,7 +95,10 @@ class ContextCompactor:
         context_tokens = self._policy.estimate_prompt_tokens(
             fitted_system, schemas, probe_messages
         )
-        if not self._policy.should_trigger(context_tokens):
+        triggered = trigger_source == "manual" or self._policy.should_trigger(
+            context_tokens
+        )
+        if not triggered:
             if active is not None and current_view_messages is not None:
                 return CompactionView(
                     system_prompt=fitted_system,
@@ -92,44 +108,291 @@ class ContextCompactor:
                 )
             return None
 
+        circuit = await self._load_circuit(scope.thread_id)
+        if circuit.circuit_open:
+            current_watermark, current_input_count = await self._input_watermark(
+                state, scope, messages
+            )
+            if trigger_source == "auto":
+                if not circuit.watermark_advanced(
+                    current_watermark, current_input_count
+                ):
+                    return self._previous_view(
+                        fitted_system, active, messages, schemas
+                    )
+                circuit = circuit.recovered()
+                await self._save_circuit(circuit)
         selection = self._policy.select_tail(state, min_index=base_index)
         if not self._policy.can_advance(selection.tail_start_index, base_index):
-            return self._previous_view(fitted_system, active, current_view_messages)
+            return self._previous_view(fitted_system, active, messages, schemas)
 
-        built = await self._build_and_archive(
+        attempt = CompactionAttempt(
             state=state,
             scope=scope,
+            circuit=circuit,
+            active=active,
             messages=messages,
-            tail_messages=selection.tail_messages,
-            tail_start_index=selection.tail_start_index,
             fitted_system=fitted_system,
             schemas=schemas,
             trigger_source=trigger_source,
         )
+        try:
+            built = await self._build_candidate(
+                state=state,
+                scope=scope,
+                messages=messages,
+                tail_messages=selection.tail_messages,
+                tail_start_index=selection.tail_start_index,
+                fitted_system=fitted_system,
+                schemas=schemas,
+                trigger_source=trigger_source,
+            )
+        except Exception:
+            return await self._handle_failure(
+                attempt,
+                candidate=None,
+                reason_code="projection_build_failed",
+                detail="build_candidate",
+            )
         if built is None:
-            return self._previous_view(fitted_system, active, current_view_messages)
-        projection, slots, tokens_after = built
-        stored = await self._repository.save_candidate(projection, slots)
-        persisted = await self._repository.get_projection(stored.projection_id)
-        if persisted is None or not self._persisted_matches(persisted, stored):
-            return self._previous_view(fitted_system, active, current_view_messages)
-
-        payload = self._compacted_payload(persisted, tokens_after)
-        await self._trajectory.append(
-            state,
-            "context.compacted",
-            payload,
-            references=persisted.replaced_record_ids,
-            record_id=ProjectionBuilder.compacted_record_id(persisted.projection_id),
+            return self._previous_view(fitted_system, active, messages, schemas)
+        projection, slots = built
+        view_messages = [projection.to_message(), *selection.tail_messages]
+        compacted_system = self._fit_compaction_system(
+            fitted_system, schemas, view_messages
         )
-        await self._repository.activate(scope.thread_id, persisted.projection_id)
-        active_now = await self._repository.get_active(scope.thread_id)
-        chosen = active_now or persisted
-        return self._view_from_projection(
-            fitted_system, messages, chosen, compacted_now=True
+        tokens_after = self._policy.estimate_prompt_tokens(
+            compacted_system, schemas, view_messages
+        )
+        projection = replace(projection, tokens_after=tokens_after)
+
+        slots_stored = ()
+        try:
+            stored = await self._repository.save_candidate(projection, slots)
+            persisted = await self._repository.get_projection(stored.projection_id)
+            if persisted is not None:
+                slots_stored = await self._repository.slots_for(persisted.projection_id)
+        except Exception:
+            persisted = None
+        if persisted is None:
+            return await self._handle_failure(
+                attempt,
+                candidate=projection,
+                reason_code="projection_persist_failed",
+                detail="save_candidate",
+            )
+        view_messages = [persisted.to_message(), *selection.tail_messages]
+        validation = await self._validator.validate(
+            persisted,
+            slots_stored,
+            candidate=projection,
+            messages=messages,
+            tail_messages=selection.tail_messages,
+            system_prompt=compacted_system,
+            previous_active=active,
+        )
+        if not validation.ok:
+            return await self._handle_failure(
+                attempt,
+                candidate=persisted,
+                reason_code="projection_validation_failed",
+                detail=validation.code,
+            )
+
+        try:
+            archived = await self._trajectory.append(
+                state,
+                "context.compacted",
+                self._compacted_payload(persisted, tokens_after),
+                references=persisted.replaced_record_ids,
+                record_id=ProjectionBuilder.compacted_record_id(persisted.projection_id),
+            )
+        except Exception:
+            archived = None
+        if archived is None:
+            return await self._handle_failure(
+                attempt,
+                candidate=persisted,
+                reason_code="compacted_archive_failed",
+                detail="context.compacted",
+            )
+
+        try:
+            await self._repository.activate(scope.thread_id, persisted.projection_id)
+        except Exception:
+            return await self._handle_failure(
+                attempt,
+                candidate=persisted,
+                reason_code="projection_persist_failed",
+                detail="activate",
+            )
+        await self._save_circuit(circuit.record_success())
+        return CompactionView(
+            system_prompt=compacted_system,
+            messages=view_messages,
+            projection=persisted,
+            compacted_now=True,
         )
 
-    async def _build_and_archive(
+    def _fit_compaction_system(
+        self,
+        fitted_system: str,
+        schemas: list[dict[str, Any]],
+        view_messages: list[AnyMessage],
+    ) -> str:
+        body_tokens = sum(
+            self._budget.estimate_message(m)
+            for m in view_messages
+            if not isinstance(m, SystemMessage)
+        )
+        schema_tokens = self._budget.estimate_text(
+            json.dumps(schemas, ensure_ascii=False, default=str)
+        )
+        limit = self._budget.input_budget_tokens
+        overhead = self._budget.message_overhead_tokens
+        allowance = limit - schema_tokens - body_tokens - 2 * overhead
+        if allowance <= 0:
+            allowance = max(1, limit - body_tokens - 2 * overhead)
+        return self._budget.fit_system_prompt(fitted_system, allowance)
+
+    async def reset_circuit(self, thread_id: str) -> None:
+        """Manually reset a thread's compaction circuit and failure counter."""
+        current = await self._load_circuit(thread_id)
+        await self._save_circuit(current.recovered())
+
+    async def _input_watermark(
+        self,
+        state: dict[str, Any],
+        scope: CompactionScope,
+        messages: list[AnyMessage],
+    ) -> tuple[int, int]:
+        input_messages = [
+            m for m in messages if isinstance(m, (HumanMessage, ToolMessage))
+        ]
+        refs = [
+            ref
+            for m in input_messages
+            if (ref := self._trajectory.reference_for_message(state, m)) is not None
+        ]
+        found: dict[UUID, int] = {}
+        if refs:
+            try:
+                found = await self._sequence_lookup.sequences_for(
+                    scope.session_id,
+                    list(dict.fromkeys(refs)),
+                    actor_kind=scope.actor_kind,
+                    actor_id=scope.actor_id,
+                )
+            except Exception:
+                found = {}
+        watermark = max(found.values(), default=0)
+        return watermark, len(input_messages)
+
+    async def _handle_failure(
+        self,
+        attempt: CompactionAttempt,
+        *,
+        candidate: ContextProjection | None,
+        reason_code: str,
+        detail: str,
+    ) -> CompactionView | None:
+        previous_view = self._previous_view(
+            attempt.fitted_system,
+            attempt.active,
+            attempt.messages,
+            attempt.schemas,
+        )
+        fallback_view = (
+            "previous_projection" if previous_view is not None else "deterministic_trim"
+        )
+        active = attempt.active
+        input_watermark, input_count = await self._input_watermark(
+            attempt.state, attempt.scope, attempt.messages
+        )
+        watermark = max(
+            candidate.to_seq if candidate is not None else 0,
+            active.to_seq if active is not None else 0,
+            input_watermark,
+        )
+        updated = attempt.circuit.record_failure(
+            reason_code=reason_code,
+            watermark=watermark,
+            input_count=input_count,
+            threshold=self._config.failure_threshold,
+        )
+        await self._save_circuit(updated)
+        payload: dict[str, Any] = {
+            "reason_code": reason_code,
+            "detail": detail,
+            "fallback_view": fallback_view,
+            "circuit_open": updated.circuit_open,
+            "consecutive_failures": updated.consecutive_failures,
+            "failure_threshold": self._config.failure_threshold,
+            "thread_id": attempt.scope.thread_id,
+            "trigger_source": attempt.trigger_source,
+            "failure_watermark": watermark,
+            "algorithm_version": (
+                candidate.algorithm_version
+                if candidate is not None
+                else ProjectionBuilder.ALGORITHM_VERSION
+            ),
+            "candidate_projection_id": (
+                str(candidate.projection_id) if candidate is not None else None
+            ),
+            "active_projection_id": (
+                str(active.projection_id)
+                if active is not None and previous_view is not None
+                else None
+            ),
+            "raw_records_retained": True,
+            "checkpoint_rewritten": False,
+        }
+        try:
+            await self._trajectory.append(
+                attempt.state,
+                "context.compaction.failed",
+                payload,
+                references=(
+                    candidate.replaced_record_ids if candidate is not None else ()
+                ),
+                record_id=uuid5(
+                    ProjectionBuilder.NAMESPACE,
+                    f"context.compaction.failed:{attempt.scope.thread_id}"
+                    f":{updated.failure_attempts}",
+                ),
+            )
+        except Exception:
+            logger.warning(
+                "context.compaction.failed audit append failed for thread %s",
+                attempt.scope.thread_id,
+            )
+        return previous_view
+
+    async def _load_circuit(self, thread_id: str) -> CompactionCircuit:
+        cached = self._circuits.get(thread_id)
+        try:
+            stored = await self._repository.load_circuit(thread_id)
+        except Exception:
+            stored = None
+        if stored is not None and (
+            cached is None or stored.failure_attempts >= cached.failure_attempts
+        ):
+            return stored
+        if cached is not None:
+            return cached
+        return CompactionCircuit(thread_id=thread_id)
+
+    async def _save_circuit(self, circuit: CompactionCircuit) -> None:
+        self._circuits[circuit.thread_id] = circuit
+        try:
+            await self._repository.save_circuit(circuit)
+        except Exception:
+            logger.warning(
+                "compaction circuit state persist failed for thread %s",
+                circuit.thread_id,
+            )
+
+    async def _build_candidate(
         self,
         *,
         state: dict[str, Any],
@@ -140,7 +403,7 @@ class ContextCompactor:
         fitted_system: str,
         schemas: list[dict[str, Any]],
         trigger_source: str,
-    ) -> tuple[ContextProjection, tuple, int] | None:
+    ) -> tuple[ContextProjection, tuple[ProjectionSlot, ...]] | None:
         covered_slice = messages[:tail_start_index]
         covered_non_system = tuple(
             m for m in covered_slice if not isinstance(m, SystemMessage)
@@ -242,27 +505,7 @@ class ContextCompactor:
             trigger_source=trigger_source,
         )
         projection, slots = self._builder.build(build_input)
-        projection_message = projection.to_message()
-        tokens_after = self._policy.estimate_prompt_tokens(
-            fitted_system, schemas, [projection_message, *tail_messages]
-        )
-        projection = replace(
-            projection,
-            tokens_before=tokens_before,
-            tokens_after=tokens_after,
-        )
-        return projection, slots, tokens_after
-
-    @staticmethod
-    def _persisted_matches(
-        persisted: ContextProjection, candidate: ContextProjection
-    ) -> bool:
-        return (
-            persisted.content_hash == candidate.content_hash
-            and persisted.from_seq == candidate.from_seq
-            and persisted.to_seq == candidate.to_seq
-            and persisted.algorithm_version == candidate.algorithm_version
-        )
+        return replace(projection, tokens_before=tokens_before), slots
 
     @staticmethod
     def _compacted_payload(
@@ -289,35 +532,41 @@ class ContextCompactor:
             "checkpoint_rewritten": False,
         }
 
-    @staticmethod
     def _previous_view(
-        system_prompt: str,
-        active: ContextProjection | None,
-        current_view_messages: list[AnyMessage] | None,
-    ) -> CompactionView | None:
-        if active is None or current_view_messages is None:
-            return None
-        return CompactionView(
-            system_prompt=system_prompt,
-            messages=current_view_messages,
-            projection=active,
-            compacted_now=False,
-        )
-
-    def _view_from_projection(
         self,
         system_prompt: str,
+        active: ContextProjection | None,
         messages: list[AnyMessage],
-        projection: ContextProjection,
-        *,
-        compacted_now: bool,
-    ) -> CompactionView:
-        offset = projection.locate_tail(messages)
-        tail_source = messages[offset:] if offset is not None else []
-        tail = self._budget.normalize_tool_outputs(tail_source)
+        schemas: list[dict[str, Any]],
+    ) -> CompactionView | None:
+        if active is None:
+            return None
+        offset = active.locate_tail(messages)
+        if offset is None:
+            return None
+        projection_message = active.to_message()
+        tail = self._budget.normalize_tool_outputs(messages[offset:])
+        view_messages = [projection_message, *tail]
+        tokens = self._policy.estimate_prompt_tokens(
+            system_prompt, schemas, view_messages
+        )
+        if tokens > self._budget.input_budget_tokens:
+            extra_tokens = (
+                self._budget.estimate_text(
+                    json.dumps(schemas, ensure_ascii=False, default=str)
+                )
+                + self._budget.estimate_message(projection_message)
+            )
+            fitted = self._budget.fit(system_prompt, tail, extra_tokens=extra_tokens)
+            return CompactionView(
+                system_prompt=fitted.system_prompt,
+                messages=[projection_message, *fitted.messages],
+                projection=active,
+                compacted_now=False,
+            )
         return CompactionView(
             system_prompt=system_prompt,
-            messages=[projection.to_message(), *tail],
-            projection=projection,
-            compacted_now=compacted_now,
+            messages=view_messages,
+            projection=active,
+            compacted_now=False,
         )

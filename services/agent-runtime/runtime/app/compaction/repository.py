@@ -4,7 +4,11 @@ from collections.abc import Sequence
 from typing import Protocol
 from uuid import UUID
 
-from runtime.app.compaction.model import ContextProjection, ProjectionSlot
+from runtime.app.compaction.model import (
+    CompactionCircuit,
+    ContextProjection,
+    ProjectionSlot,
+)
 from runtime.app.compaction.ports import ArchiveRecordLister, ArchiveSequenceLookup
 
 
@@ -25,6 +29,12 @@ class ProjectionRepository(Protocol):
 
     async def list_projections(self, thread_id: str) -> list[ContextProjection]: ...
 
+    async def slots_for(self, projection_id: UUID) -> tuple[ProjectionSlot, ...]: ...
+
+    async def load_circuit(self, thread_id: str) -> CompactionCircuit | None: ...
+
+    async def save_circuit(self, circuit: CompactionCircuit) -> None: ...
+
 
 class InMemoryProjectionRepository:
     """In-memory projection store with append-only rows and monotonic activation."""
@@ -34,6 +44,7 @@ class InMemoryProjectionRepository:
         self._active: dict[str, UUID] = {}
         self._order: dict[UUID, int] = {}
         self._sequence = 0
+        self._circuits: dict[str, CompactionCircuit] = {}
 
     async def save_candidate(
         self,
@@ -83,6 +94,12 @@ class InMemoryProjectionRepository:
     async def slots_for(self, projection_id: UUID) -> tuple[ProjectionSlot, ...]:
         row = self._rows.get(projection_id)
         return row[1] if row is not None else ()
+
+    async def load_circuit(self, thread_id: str) -> CompactionCircuit | None:
+        return self._circuits.get(thread_id)
+
+    async def save_circuit(self, circuit: CompactionCircuit) -> None:
+        self._circuits[circuit.thread_id] = circuit
 
 
 class RecorderArchiveSequenceLookup(ArchiveSequenceLookup):

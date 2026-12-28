@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Sequence
 from typing import Any
 from uuid import NAMESPACE_DNS, UUID, uuid5
 
@@ -63,43 +64,37 @@ class ProjectionBuilder:
             to_seq=data.to_seq,
         )
         slots = (head_slot, coverage_slot)
-
-        canonical = {
-            "algorithm_version": self.ALGORITHM_VERSION,
-            "session_id": str(data.scope.session_id),
-            "thread_id": data.scope.thread_id,
-            "from_seq": data.from_seq,
-            "to_seq": data.to_seq,
-            "tail_start_message_id": data.tail_start_message_id,
-            "covered_message_ids": [
-                message.id
-                for message in data.covered_messages
-                if message.id is not None
-            ],
-            "head_opening": head_opening,
-            "slots": [
-                {
-                    "slot_key": slot.slot_key,
-                    "slot_order": slot.slot_order,
-                    "body": slot.body,
-                    "record_ids": [str(rid) for rid in slot.record_ids],
-                    "from_seq": slot.from_seq,
-                    "to_seq": slot.to_seq,
-                }
-                for slot in slots
-            ],
-        }
-        serialized = json.dumps(
-            canonical, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+        covered_ids = [
+            message.id
+            for message in data.covered_messages
+            if message.id is not None
+        ]
+        content_hash = self.content_hash_for(
+            algorithm_version=self.ALGORITHM_VERSION,
+            session_id=data.scope.session_id,
+            thread_id=data.scope.thread_id,
+            from_seq=data.from_seq,
+            to_seq=data.to_seq,
+            tail_start_message_id=data.tail_start_message_id,
+            covered_message_ids=covered_ids,
+            head_opening=head_opening,
+            slots=slots,
         )
-        content_hash = hashlib.sha256(serialized.encode("utf-8")).hexdigest()
         projection_id = uuid5(
             self.NAMESPACE, f"{data.scope.thread_id}:{content_hash}"
         )
-        content_text = self._render_text(
+        content_text = self.render_text_for(
             content_hash=content_hash,
-            data=data,
+            from_seq=data.from_seq,
+            to_seq=data.to_seq,
+            tail_start_sequence=data.tail_start_sequence,
+            tail_start_message_id=data.tail_start_message_id,
+            covered_count=len(covered_ids),
             head_opening=head_opening,
+            opening_record_id=data.opening_record_id,
+            opening_sequence=(
+                opening_seq if data.opening_record_id is not None else None
+            ),
         )
         message = HumanMessage(content=content_text)
         token_count = self._budget.estimate_message(message)
@@ -115,11 +110,7 @@ class ProjectionBuilder:
             tail_start_sequence=data.tail_start_sequence,
             tail_start_message_id=data.tail_start_message_id,
             last_covered_message_id=data.last_covered_message_id,
-            covered_message_ids=tuple(
-                message.id
-                for message in data.covered_messages
-                if message.id is not None
-            ),
+            covered_message_ids=tuple(covered_ids),
             kept_message_ids=data.tail_message_ids,
             head_opening=head_opening,
             content_text=content_text,
@@ -139,27 +130,76 @@ class ProjectionBuilder:
         return projection, slots
 
     @staticmethod
+    def content_hash_for(
+        *,
+        algorithm_version: str,
+        session_id: UUID,
+        thread_id: str,
+        from_seq: int,
+        to_seq: int,
+        tail_start_message_id: str | None,
+        covered_message_ids: Sequence[str],
+        head_opening: str,
+        slots: Sequence[ProjectionSlot],
+    ) -> str:
+        ordered_slots = sorted(slots, key=lambda s: (s.slot_order, s.slot_key))
+        canonical = {
+            "algorithm_version": algorithm_version,
+            "session_id": str(session_id),
+            "thread_id": thread_id,
+            "from_seq": from_seq,
+            "to_seq": to_seq,
+            "tail_start_message_id": tail_start_message_id,
+            "covered_message_ids": list(covered_message_ids),
+            "head_opening": head_opening,
+            "slots": [
+                {
+                    "slot_key": slot.slot_key,
+                    "slot_order": slot.slot_order,
+                    "body": slot.body,
+                    "record_ids": [str(rid) for rid in slot.record_ids],
+                    "from_seq": slot.from_seq,
+                    "to_seq": slot.to_seq,
+                }
+                for slot in ordered_slots
+            ],
+        }
+        serialized = json.dumps(
+            canonical, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+        )
+        return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+
+    @staticmethod
     def compacted_record_id(projection_id: UUID) -> UUID:
         return uuid5(ProjectionBuilder.NAMESPACE, f"context.compacted:{projection_id}")
 
     @staticmethod
-    def _render_text(
-        content_hash: str, data: ProjectionBuildInput, head_opening: str
+    def render_text_for(
+        *,
+        content_hash: str,
+        from_seq: int,
+        to_seq: int,
+        tail_start_sequence: int | None,
+        tail_start_message_id: str | None,
+        covered_count: int,
+        head_opening: str,
+        opening_record_id: UUID | None,
+        opening_sequence: int | None,
     ) -> str:
         opening_ref = (
-            f"raw_record_id={data.opening_record_id}, sequence={data.opening_sequence}"
-            if data.opening_record_id is not None
+            f"raw_record_id={opening_record_id}, sequence={opening_sequence}"
+            if opening_record_id is not None
             else "sequence 未知（初始消息未单独归档）"
         )
         tail_sequence = (
-            data.tail_start_sequence if data.tail_start_sequence is not None else "未知"
+            tail_start_sequence if tail_start_sequence is not None else "未知"
         )
         return "\n".join(
             [
                 (
                     "<derived_context "
                     f"projection_version=\"{ProjectionBuilder.ALGORITHM_VERSION}\" "
-                    f"from_seq=\"{data.from_seq}\" to_seq=\"{data.to_seq}\" "
+                    f"from_seq=\"{from_seq}\" to_seq=\"{to_seq}\" "
                     f"content_hash=\"{content_hash}\">"
                 ),
                 (
@@ -172,10 +212,10 @@ class ProjectionBuilder:
                 f"来源引用：{opening_ref}",
                 "",
                 "## 覆盖范围与水位",
-                f"覆盖原始记录区间：from_seq={data.from_seq}..to_seq={data.to_seq}",
-                f"被覆盖消息数：{len(data.covered_messages)}",
+                f"覆盖原始记录区间：from_seq={from_seq}..to_seq={to_seq}",
+                f"被覆盖消息数：{covered_count}",
                 (
-                    f"保留原文尾部起点：message_id={data.tail_start_message_id or '无'}，"
+                    f"保留原文尾部起点：message_id={tail_start_message_id or '无'}，"
                     f"sequence={tail_sequence}"
                 ),
                 "",
