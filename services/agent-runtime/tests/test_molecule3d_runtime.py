@@ -4,11 +4,12 @@ import json
 from typing import Any
 
 from langchain_core.messages import AIMessage
-from presentation_test_support import StaticSourceToolResultReader
 from runtime.app.archive import InMemoryArchiveRecorder
 from runtime.app.authoritative_records import ArchiveListSourceToolResultReader
+from runtime.app.interface_library import InterfaceLibrary
 from runtime.app.llm import ScriptedToolModel
 from runtime.app.presentation import (
+    PRESENTATION_FILTER_MARKER,
     PresentationContext,
     PresentationOutcome,
 )
@@ -17,7 +18,6 @@ from runtime.app.presentation.model import SourceToolResult
 from runtime.app.presentation_rules import PresentationRulesConfigLoader
 from runtime.app.presentation_runtime import PresentationGateFactory
 from runtime.app.skills.catalog import ToolCatalog
-from runtime.app.interface_library import InterfaceLibrary
 from runtime.app.skills.prompt import AgentPromptBuilder
 from runtime.app.skills.registry import SkillRegistry
 from sextans.contracts import (
@@ -116,7 +116,11 @@ class FakeChatCompletion:
 
     async def ainvoke(self, messages: list[Any]) -> AIMessage:
         self.received.append(messages)
-        return AIMessage(content='{"decision": "allow", "reason": "坐标与来源一致", "rule_tier": "allow"}')
+        if messages and PRESENTATION_FILTER_MARKER in str(messages[0].content):
+            return AIMessage(content="yes")
+        return AIMessage(
+            content='{"decision": "allow", "reason": "坐标与来源一致", "rule_tier": "allow"}'
+        )
 
 
 class TestMolecule3DReActClosedLoop:
@@ -144,7 +148,9 @@ class TestMolecule3DReActClosedLoop:
             extra_tools={"compute_properties": lambda _args: fixture.conformer_output()},
         )
 
-        await orchestrator.run(harness.make_request(active_skills=["molecule_screening"]), "run-m3d-allow")
+        await orchestrator.run(
+            harness.make_request(active_skills=["molecule_screening"]), "run-m3d-allow"
+        )
 
         generated = events.of_type(SSEEventType.INTERFACE_GENERATED)
         assert len(generated) == 1
@@ -251,7 +257,10 @@ class TestMolecule3DPromptAndRules:
             InterfaceDescriptor.model_validate(descriptor), context
         )
         assert outcome.decision is PresentationDecision.ALLOW
-        payload = json.loads(llm.received[0][1].content)
+        assert len(llm.received) == 2
+        assert PRESENTATION_FILTER_MARKER in str(llm.received[0][0].content)
+        assert "Molecule3D" in str(llm.received[1][0].content)
+        payload = json.loads(llm.received[1][1].content)
         evidence = payload["untrusted_facts"]["source_results"]
         assert evidence[0]["tool_call_id"] == "call-props-1"
         assert evidence[0]["output"]["results"][0]["conformer"]["atoms"] == ATOMS

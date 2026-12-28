@@ -68,7 +68,8 @@ class LlmPresentationClassifier:
         "坐标、元素与化学键必须与来源构象逐项一致，不一致按 hard_deny 拒绝，"
         "无构象或带 conformer_error 时用中文说明且不得使用示意几何。\n"
         "- 产物（候选分子、候选配方、实验方案）的数据关键内容仍使用自由视图并通过 "
-        "dataRef 读取权威记录（产物引用形如 artifact:<产物 id>）；非数据关键的标题与说明用受控组件。\n"
+        "dataRef 读取权威记录（产物引用形如 artifact:<产物 id>）；"
+        "非数据关键的标题与说明用受控组件。\n"
         "决策只能是以下三种之一：allow、downgrade（改回纯文本或原有表格更稳妥）或 deny。"
         "理由使用面向业务人员的一句中文，不使用框架名、技术缩写、内部规则代号或审核器自身名称。\n"
         '输出格式：{"decision": "allow|downgrade|deny", "reason": "一句中文理由", '
