@@ -8,7 +8,10 @@ from runtime.app.archive.capture import ArchiveCapture
 from runtime.app.archive.repository import ArchiveRecorder
 from runtime.app.artifacts import ArtifactPublisher
 from runtime.app.compaction.model import CompactionConfig
-from runtime.app.compaction.ports import ArchiveSequenceLookup
+from runtime.app.compaction.ports import (
+    ArchiveSequenceLookup,
+    CanonicalContentReader,
+)
 from runtime.app.compaction.repository import (
     InMemoryProjectionRepository,
     ProjectionRepository,
@@ -64,6 +67,7 @@ class ExecutionStack:
         compaction_config: CompactionConfig | None = None,
         projection_repository: ProjectionRepository | None = None,
         archive_sequence_lookup: ArchiveSequenceLookup | None = None,
+        archive_content_reader: CanonicalContentReader | None = None,
         hot_note_reader: HotNoteReader | None = None,
     ) -> None:
         skill_tools = SkillActivationCommands(skills)
@@ -80,6 +84,7 @@ class ExecutionStack:
                 or RecorderArchiveSequenceLookup(archive),
                 trajectory=capture,
                 context_budget=budget,
+                content_reader=archive_content_reader,
             )
         self.context_assembly = PromptAssembler(
             catalog,

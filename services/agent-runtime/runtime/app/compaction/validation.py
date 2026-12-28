@@ -51,7 +51,7 @@ class ProjectionValidator:
         if watermark is not None:
             return watermark
 
-        reference_code = await self._reference_check(persisted)
+        reference_code = await self._reference_check(persisted, slots)
         if reference_code is not None:
             return reference_code
 
@@ -60,8 +60,7 @@ class ProjectionValidator:
             self._budget.message_overhead_tokens
             + self._budget.estimate_text(system_prompt)
             + sum(
-                self._budget.estimate_message(m)
-                for m in (persisted.to_message(), *tail_messages)
+                self._budget.estimate_message(m) for m in (persisted.to_message(), *tail_messages)
             )
         )
         if view_body_tokens > limit or persisted.token_count > limit:
@@ -72,16 +71,13 @@ class ProjectionValidator:
             or persisted.thread_id != candidate.thread_id
             or persisted.session_id != candidate.session_id
             or persisted.algorithm_version != candidate.algorithm_version
-            or tuple(persisted.replaced_record_ids)
-            != tuple(candidate.replaced_record_ids)
+            or tuple(persisted.replaced_record_ids) != tuple(candidate.replaced_record_ids)
         ):
             return ProjectionValidation(False, "persisted_mismatch")
         return ProjectionValidation(True, "ok")
 
     @staticmethod
-    def _hash_matches(
-        persisted: ContextProjection, slots: Sequence[ProjectionSlot]
-    ) -> bool:
+    def _hash_matches(persisted: ContextProjection, slots: Sequence[ProjectionSlot]) -> bool:
         recomputed = ProjectionBuilder.content_hash_for(
             algorithm_version=persisted.algorithm_version,
             session_id=persisted.session_id,
@@ -101,17 +97,13 @@ class ProjectionValidator:
         )
 
     @staticmethod
-    def _content_matches(
-        persisted: ContextProjection, slots: Sequence[ProjectionSlot]
-    ) -> bool:
-        head_slot = next(
-            (s for s in slots if s.slot_key == "head_opening"), None
-        )
+    def _content_matches(persisted: ContextProjection, slots: Sequence[ProjectionSlot]) -> bool:
+        head_slot = next((s for s in slots if s.slot_key == "head_opening"), None)
         if head_slot is None:
             return False
-        opening_record_id = (
-            head_slot.record_ids[0] if head_slot.record_ids else None
-        )
+        opening_record_id = head_slot.record_ids[0] if head_slot.record_ids else None
+        ledger_slot = next((s for s in slots if s.slot_key == "constraint_ledger"), None)
+        evidence_slot = next((s for s in slots if s.slot_key == "evidence"), None)
         expected = ProjectionBuilder.render_text_for(
             content_hash=persisted.content_hash,
             from_seq=persisted.from_seq,
@@ -121,9 +113,9 @@ class ProjectionValidator:
             covered_count=len(persisted.covered_message_ids),
             head_opening=persisted.head_opening,
             opening_record_id=opening_record_id,
-            opening_sequence=(
-                head_slot.from_seq if opening_record_id is not None else None
-            ),
+            opening_sequence=(head_slot.from_seq if opening_record_id is not None else None),
+            ledger_body=ledger_slot.body if ledger_slot is not None else "",
+            evidence_body=(evidence_slot.body if evidence_slot is not None else ""),
         )
         return persisted.content_text == expected
 
@@ -144,9 +136,13 @@ class ProjectionValidator:
         return None
 
     async def _reference_check(
-        self, persisted: ContextProjection
+        self,
+        persisted: ContextProjection,
+        slots: Sequence[ProjectionSlot],
     ) -> ProjectionValidation | None:
-        wanted = list(dict.fromkeys(persisted.replaced_record_ids))
+        replaced = list(dict.fromkeys(persisted.replaced_record_ids))
+        slot_refs = [rid for slot in slots for rid in slot.record_ids]
+        wanted = list(dict.fromkeys((*replaced, *slot_refs)))
         try:
             found = await self._sequence_lookup.sequences_for(
                 persisted.session_id,
@@ -159,6 +155,7 @@ class ProjectionValidator:
         for rid in wanted:
             if rid not in found:
                 return ProjectionValidation(False, "reference_missing")
+        for rid in replaced:
             seq = found[rid]
             if not (persisted.from_seq <= seq <= persisted.to_seq):
                 return ProjectionValidation(False, "watermark_invalid")

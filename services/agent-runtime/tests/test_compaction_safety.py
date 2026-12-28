@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from dataclasses import replace
+from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -20,13 +21,26 @@ from langgraph.checkpoint.memory import InMemorySaver
 from pydantic import Field
 from runtime.app.archive import InMemoryArchiveRecorder
 from runtime.app.archive.capture import ArchiveCapture
-from runtime.app.archive.model import ArchiveDraft, ArchiveRecord, ArchiveUnavailable
-from runtime.app.compaction.model import CompactionConfig, ContextProjection
+from runtime.app.archive.model import (
+    ArchiveActor,
+    ArchiveDraft,
+    ArchiveRecord,
+    ArchiveUnavailable,
+)
+from runtime.app.compaction.model import (
+    CompactionConfig,
+    CompactionScope,
+    ContextProjection,
+    ProjectionBuildInput,
+    ProjectionSlot,
+)
+from runtime.app.compaction.projection import ProjectionBuilder
 from runtime.app.compaction.repository import (
     InMemoryProjectionRepository,
     RecorderArchiveSequenceLookup,
 )
 from runtime.app.compaction.use_case import ContextCompactor
+from runtime.app.compaction.validation import ProjectionValidator
 from runtime.app.context import ContextBudget
 from runtime.app.graph import ReActGraph
 from runtime.app.runner import RunOrchestrator
@@ -100,9 +114,7 @@ class FaultArchiveRecorder:
 
     async def append(self, draft: ArchiveDraft):
         if self.fail_all or draft.kind in self.fail_kinds:
-            self.failures_by_kind[draft.kind] = (
-                self.failures_by_kind.get(draft.kind, 0) + 1
-            )
+            self.failures_by_kind[draft.kind] = self.failures_by_kind.get(draft.kind, 0) + 1
             raise ConnectionError(f"injected archive failure for {draft.kind}")
         return await self.inner.append(draft)
 
@@ -119,6 +131,9 @@ class FaultProjectionRepository:
         self.fail_methods: set[str] = set()
         self.corrupt_projection: Callable[[ContextProjection], ContextProjection] | None = None
         self.corrupt_active: Callable[[ContextProjection], ContextProjection] | None = None
+        self.corrupt_slots: (
+            Callable[[tuple[ProjectionSlot, ...]], tuple[ProjectionSlot, ...]] | None
+        ) = None
 
     def _check(self, method: str) -> None:
         if method in self.fail_methods:
@@ -153,7 +168,10 @@ class FaultProjectionRepository:
 
     async def slots_for(self, projection_id):
         self._check("slots_for")
-        return await self.inner.slots_for(projection_id)
+        slots = await self.inner.slots_for(projection_id)
+        if self.corrupt_slots is not None:
+            return self.corrupt_slots(slots)
+        return slots
 
     async def load_circuit(self, thread_id: str):
         self._check("load_circuit")
@@ -197,11 +215,9 @@ class SafetyHarness:
             archive_sequence_lookup=sequence_lookup,
         )
         self.graph = graph.compile()
-        self.orchestrator = RunOrchestrator(
-            self.graph, self.events, archive=self.archive
-        )
+        self.orchestrator = RunOrchestrator(self.graph, self.events, archive=self.archive)
 
-    def make_compactor(self) -> ContextCompactor:
+    def make_compactor(self, *, content_reader=None, sequence_lookup=None) -> ContextCompactor:
         return ContextCompactor(
             config=CompactionConfig(
                 trigger_fraction=0.70,
@@ -209,9 +225,10 @@ class SafetyHarness:
                 failure_threshold=self.failure_threshold,
             ),
             repository=self.repo,
-            sequence_lookup=RecorderArchiveSequenceLookup(self.archive),
+            sequence_lookup=sequence_lookup or RecorderArchiveSequenceLookup(self.archive),
             trajectory=ArchiveCapture(self.archive, max_retries=0),
             context_budget=self.budget,
+            content_reader=content_reader,
         )
 
     @staticmethod
@@ -271,9 +288,7 @@ class SafetyHarness:
             tenant_id=uuid4(),
             user_id=uuid4(),
             session_kind="research_task",
-            message=RuntimeMessage(
-                id=uuid4(), seq=1, content=[{"type": "text", "text": text}]
-            ),
+            message=RuntimeMessage(id=uuid4(), seq=1, content=[{"type": "text", "text": text}]),
             request_id=f"req-{run_id}",
             role="member",
             execution_id=thread_id,
@@ -336,9 +351,7 @@ class TestProjectionSwitchSafety:
         assert any(r.kind == "context.trimmed" for r in records)
         assert await repo.get_active(str(session_id)) is None
 
-        snapshot = await harness.graph.aget_state(
-            {"configurable": {"thread_id": str(session_id)}}
-        )
+        snapshot = await harness.graph.aget_state({"configurable": {"thread_id": str(session_id)}})
         checkpoint_contents = [str(m.content) for m in snapshot.values["messages"]]
         for original in history:
             assert str(original.content) in checkpoint_contents
@@ -366,9 +379,7 @@ class TestProjectionSwitchSafety:
         sent_second = harness.model.seen[1]
         derived = [m for m in sent_second if m.additional_kwargs.get("derived_context")]
         assert len(derived) == 1
-        assert derived[0].additional_kwargs["projection_id"] == str(
-            active_first.projection_id
-        )
+        assert derived[0].additional_kwargs["projection_id"] == str(active_first.projection_id)
         assert harness.prompt_tokens(sent_second) <= harness.budget.input_budget_tokens
         assert (await inner_repo.get_active(thread_id)).projection_id == (
             active_first.projection_id
@@ -462,9 +473,7 @@ class TestProjectionSwitchSafety:
             assert active_after is not None
             assert active_after.projection_id == active_first.projection_id
             assert len(derived) == 1
-            assert derived[0].additional_kwargs["projection_id"] == str(
-                active_first.projection_id
-            )
+            assert derived[0].additional_kwargs["projection_id"] == str(active_first.projection_id)
             records = await harness.archive.list_records(session_id)
             assert len(harness.compacted(records)) == 1
             failures = harness.failed(records)
@@ -551,9 +560,7 @@ class TestCompactionArchiveAndFailClosedBoundaries:
         sent_second = harness.model.seen[1]
         derived = [m for m in sent_second if m.additional_kwargs.get("derived_context")]
         assert len(derived) == 1
-        assert derived[0].additional_kwargs["projection_id"] == str(
-            active_first.projection_id
-        )
+        assert derived[0].additional_kwargs["projection_id"] == str(active_first.projection_id)
         active_after = await harness.repo.get_active(thread_id)
         assert active_after is not None
         assert active_after.projection_id == active_first.projection_id
@@ -568,9 +575,7 @@ class TestCompactionArchiveAndFailClosedBoundaries:
         self,
     ) -> None:
         harness = SafetyHarness(max_tokens=3000)
-        harness.archive.fail_kinds.update(
-            {"context.compacted", "context.compaction.failed"}
-        )
+        harness.archive.fail_kinds.update({"context.compacted", "context.compaction.failed"})
         session_id = uuid4()
         history = harness.history(count=12, filler_chars=180)
         await harness.seed(session_id, history)
@@ -587,15 +592,9 @@ class TestCompactionArchiveAndFailClosedBoundaries:
         assert harness.compacted(records) == []
         assert harness.failed(records) == []
         assert [r for r in records if r.kind == "model.request"]
-        assert [
-            r
-            for r in records
-            if r.kind == "model.response" and r.payload.get("message_id")
-        ]
+        assert [r for r in records if r.kind == "model.response" and r.payload.get("message_id")]
 
-        snapshot = await harness.graph.aget_state(
-            {"configurable": {"thread_id": str(session_id)}}
-        )
+        snapshot = await harness.graph.aget_state({"configurable": {"thread_id": str(session_id)}})
         checkpoint_contents = [str(m.content) for m in snapshot.values["messages"]]
         for original in history:
             assert str(original.content) in checkpoint_contents
@@ -632,10 +631,7 @@ class TestCompactionArchiveAndFailClosedBoundaries:
         await harness.run_turn(session_id, "响应归档故障。", "run-response-fail")
 
         assert len(harness.model.seen) == 1  # fallback prompt was still model-bound
-        assert any(
-            data.get("status") == "archive_failed"
-            for _, _, data in harness.events.events
-        )
+        assert any(data.get("status") == "archive_failed" for _, _, data in harness.events.events)
         assert not any(
             data.get("status") == "completed"
             for _, event_type, data in harness.events.events
@@ -842,7 +838,6 @@ class TestCompactionCircuitBreaker:
         assert not ca_next.circuit_open
 
 
-
 class TestCompactionFallbackBudgetBounds:
     async def test_previous_projection_fallback_bounds_huge_tail_and_keeps_pairs(
         self,
@@ -881,21 +876,12 @@ class TestCompactionFallbackBudgetBounds:
         sent = harness.model.seen[-1]
         derived = [m for m in sent if m.additional_kwargs.get("derived_context")]
         assert len(derived) == 1
-        assert derived[0].additional_kwargs["projection_id"] == str(
-            active_first.projection_id
-        )
+        assert derived[0].additional_kwargs["projection_id"] == str(active_first.projection_id)
         assert sent.index(derived[0]) == 1  # immediately after system prompt
         body_tokens = sum(harness.budget.estimate_message(m) for m in sent[1:])
         assert 0 < body_tokens <= harness.budget.input_budget_tokens
-        ai_calls = {
-            c["id"]
-            for m in sent
-            if isinstance(m, AIMessage)
-            for c in (m.tool_calls or [])
-        }
-        tool_ids = {
-            m.tool_call_id for m in sent if isinstance(m, ToolMessage) and m.tool_call_id
-        }
+        ai_calls = {c["id"] for m in sent if isinstance(m, AIMessage) for c in (m.tool_calls or [])}
+        tool_ids = {m.tool_call_id for m in sent if isinstance(m, ToolMessage) and m.tool_call_id}
         assert tool_ids <= ai_calls
         assert any("触发新一轮压缩但归档失败" in str(m.content) for m in sent)
 
@@ -974,3 +960,324 @@ class TestCompactionStorageFaultMatrix:
         # circuit state rows could not be persisted.
         await harness.graph.ainvoke({}, config=config)
         assert repo.save_candidate_calls == 3
+
+
+class FixedSequenceLookup:
+    """ArchiveSequenceLookup seam returning a fixed record id to sequence map."""
+
+    def __init__(self, mapping: dict[UUID, int]) -> None:
+        self.mapping = mapping
+
+    async def sequences_for(
+        self, session_id, record_ids, *, actor_kind, actor_id
+    ) -> dict[UUID, int]:
+        return {rid: self.mapping[rid] for rid in record_ids if rid in self.mapping}
+
+
+class FaultContentReader:
+    """CanonicalContentReader seam raising a programmed read exception."""
+
+    def __init__(self, error: Exception) -> None:
+        self.error = error
+        self.calls = 0
+
+    async def content_records(
+        self,
+        session_id: UUID,
+        *,
+        actor_kind: str,
+        actor_id: str,
+        record_ids,
+        tool_call_ids,
+        to_seq: int,
+    ):
+        self.calls += 1
+        raise self.error
+
+
+class SelectiveSequenceLookup:
+    """Sequence lookup wrapper omitting selected record ids from results."""
+
+
+class TestProjectionV2LedgerAndReaderSafety:
+    def _ledger_history(self) -> list[BaseMessage]:
+        messages: list[BaseMessage] = [
+            HumanMessage(
+                content="研发目标：制备高导热样品。硬性约束：固化温度不得超过 50 度。",
+                id="v2-msg-0",
+            )
+        ]
+        for index in range(1, 12):
+            messages.append(
+                HumanMessage(
+                    content=(
+                        f"约束第{index}条：浓度不得超过 {20 + index}%。"
+                        f"测试记录显示批次 B-{index} 参数为 {index}.5 MPa。"
+                    )
+                    * 3,
+                    id=f"v2-msg-{index}",
+                )
+            )
+        messages.append(HumanMessage(content="最新指令：保持恒温。", id="v2-msg-last"))
+        return messages
+
+    @staticmethod
+    def _corrupt_ledger_slot(
+        slots: tuple[ProjectionSlot, ...],
+    ) -> tuple[ProjectionSlot, ...]:
+        return tuple(
+            replace(slot, body=slot.body + "篡改台账")
+            if slot.slot_key == "constraint_ledger"
+            else slot
+            for slot in slots
+        )
+
+    async def test_v2_ledger_and_evidence_slots_pass_validation_and_activate(self) -> None:
+        harness = SafetyHarness(max_tokens=6000)
+        session_id = uuid4()
+        history = self._ledger_history()
+        config = await harness.seed(session_id, history)
+        state = await harness.graph.aget_state(config)
+        compactor = harness.make_compactor()
+
+        view = await compactor.view_for(dict(state.values), "系统提示", [], trigger_source="manual")
+
+        assert view is not None and view.compacted_now
+        assert view.projection.algorithm_version == "context-projection-v2"
+        slots = await harness.repo.slots_for(view.projection.projection_id)
+        slot_keys = {slot.slot_key for slot in slots}
+        assert "constraint_ledger" in slot_keys
+        assert "evidence" in slot_keys
+        ledger = next(s for s in slots if s.slot_key == "constraint_ledger")
+        assert ledger.body in view.projection.content_text
+        assert view.projection.content_text in view.messages[0].content
+        active = await harness.repo.get_active(str(session_id))
+        assert active is not None and active.projection_id == view.projection.projection_id
+
+    async def test_tampered_ledger_slot_fails_hash_and_keeps_previous_projection(self) -> None:
+        harness = SafetyHarness(max_tokens=6000)
+        session_id = uuid4()
+        thread_id = str(session_id)
+        history = self._ledger_history()
+        config = await harness.seed(session_id, history)
+        first = harness.make_compactor()
+        state1 = await harness.graph.aget_state(config)
+        view1 = await first.view_for(dict(state1.values), "系统提示", [], trigger_source="manual")
+        assert view1 is not None and view1.compacted_now
+
+        grown = dict(state1.values)
+        grown["messages"] = [
+            *grown["messages"],
+            HumanMessage(content="追加约束：压力不得超过 8 MPa。", id="v2-extra-1"),
+            HumanMessage(content="追加记录：实测温度为 42.5 °C。", id="v2-extra-2"),
+        ]
+        harness.repo.corrupt_slots = self._corrupt_ledger_slot
+        second = harness.make_compactor()
+        view2 = await second.view_for(grown, "系统提示", [], trigger_source="manual")
+
+        assert view2 is not None and not view2.compacted_now
+        assert view2.projection.projection_id == view1.projection.projection_id
+        active = await harness.repo.get_active(thread_id)
+        assert active is not None and active.projection_id == view1.projection.projection_id
+        failures = harness.failed(await harness.archive.list_records(session_id))
+        assert len(failures) == 1
+        assert failures[0].payload["reason_code"] == "projection_validation_failed"
+        assert failures[0].payload["detail"] == "hash_mismatch"
+        assert failures[0].payload["fallback_view"] == "previous_projection"
+
+    async def test_tampered_ledger_rendered_text_fails_content_check(self) -> None:
+        harness = SafetyHarness(max_tokens=6000)
+        session_id = uuid4()
+        history = self._ledger_history()
+        config = await harness.seed(session_id, history)
+        view1 = await harness.make_compactor().view_for(
+            dict((await harness.graph.aget_state(config)).values),
+            "系统提示",
+            [],
+            trigger_source="manual",
+        )
+        assert view1 is not None and view1.compacted_now
+
+        grown = dict((await harness.graph.aget_state(config)).values)
+        grown["messages"] = [
+            *grown["messages"],
+            HumanMessage(content="追加约束：压力不得超过 8 MPa。", id="v2-extra-1"),
+            HumanMessage(content="追加记录：实测温度为 42.5 °C。", id="v2-extra-2"),
+        ]
+        harness.repo.corrupt_projection = lambda p: replace(
+            p,
+            content_text=p.content_text.replace("## 约束台账", "## 伪造标题"),
+        )
+        view2 = await harness.make_compactor().view_for(
+            grown,
+            "系统提示",
+            [],
+            trigger_source="manual",
+        )
+
+        assert view2 is not None and not view2.compacted_now
+        assert view2.projection.projection_id == view1.projection.projection_id
+        failures = harness.failed(await harness.archive.list_records(session_id))
+        assert len(failures) == 1
+        assert failures[0].payload["detail"] == "content_mismatch"
+
+    async def test_missing_provenance_reference_in_evidence_slot_fails_validation(self) -> None:
+        budget = ContextBudget(max_tokens=8000, tool_output_max_chars=12000)
+        session_id = uuid4()
+        scope = CompactionScope(session_id, str(session_id), "main_assistant", "main")
+        tool_message = ToolMessage(
+            content="样品测试",
+            tool_call_id="call-x",
+            id="m-tool",
+        )
+        user_message = HumanMessage(content="硬性约束：温度不得超过 50 度。", id="m-human")
+        tail_message = HumanMessage(content="最新指令", id="m-tail")
+        messages = [user_message, tool_message, tail_message]
+        rid_msg = uuid4()
+        rid_tool = uuid4()
+        rid_human = uuid4()
+        actor = ArchiveActor(
+            str(uuid4()),
+            str(uuid4()),
+            str(session_id),
+            "run-x",
+            kind="main_assistant",
+            id="main",
+        )
+
+        def _record(rid: UUID, seq: int, kind: str, payload: dict[str, Any]) -> ArchiveRecord:
+            return ArchiveRecord(
+                id=rid,
+                sequence=seq,
+                actor=actor,
+                kind=kind,
+                payload=payload,
+                payload_text=json.dumps(payload, ensure_ascii=False),
+                sha256="a" * 64,
+                integrity="verified",
+                source="test",
+                created_at=datetime.now(UTC),
+            )
+
+        records = [
+            _record(
+                rid_tool,
+                3,
+                "tool.result",
+                {
+                    "tool_call_id": "call-x",
+                    "output": "检测报告：实测导热系数为 0.834 W/mK，收率 92.5%。",
+                },
+            ),
+            _record(rid_msg, 4, "message.input", {"message": {"content": "样品测试"}}),
+            _record(
+                rid_human,
+                5,
+                "user.input",
+                {"message": {"content": "硬性约束：温度不得超过 50 度。"}},
+            ),
+        ]
+        seq_by_record = {r.id: r.sequence for r in records}
+        build_input = ProjectionBuildInput(
+            scope=scope,
+            opening_message=user_message,
+            opening_record_id=rid_human,
+            opening_sequence=5,
+            covered_messages=(user_message, tool_message),
+            tail_message_ids=("m-tail",),
+            tail_start_message_id="m-tail",
+            tail_start_sequence=6,
+            last_covered_message_id="m-tool",
+            from_seq=4,
+            to_seq=5,
+            replaced_record_ids=(rid_msg, rid_human),
+            seq_by_record=seq_by_record,
+            archive_records=tuple(records),
+            position_record_ids={0: rid_human, 1: rid_msg},
+        )
+        projection, slots = ProjectionBuilder(budget).build(build_input)
+        assert projection.locate_tail(messages) == 2
+        evidence_slot = next((s for s in slots if s.slot_key == "evidence"), None)
+        assert evidence_slot is not None
+        assert rid_tool in evidence_slot.record_ids
+
+        healthy_lookup = FixedSequenceLookup(seq_by_record)
+        validator = ProjectionValidator(budget, healthy_lookup)
+        ok_result = await validator.validate(
+            projection,
+            slots,
+            candidate=projection,
+            messages=messages,
+            tail_messages=[tail_message],
+            system_prompt="系统提示",
+            previous_active=None,
+        )
+        assert ok_result.ok
+
+        partial_lookup = FixedSequenceLookup(
+            {rid: seq for rid, seq in seq_by_record.items() if rid != rid_tool}
+        )
+        failing_result = await ProjectionValidator(budget, partial_lookup).validate(
+            projection,
+            slots,
+            candidate=projection,
+            messages=messages,
+            tail_messages=[tail_message],
+            system_prompt="系统提示",
+            previous_active=None,
+        )
+        assert not failing_result.ok
+        assert failing_result.code == "reference_missing"
+
+    async def test_content_reader_archive_unavailable_falls_back_and_completes_turn(self) -> None:
+        harness = SafetyHarness(max_tokens=4000)
+        session_id = uuid4()
+        config = await harness.seed(session_id, self._ledger_history())
+        reader = FaultContentReader(ArchiveUnavailable("canonical content unavailable"))
+        compactor = harness.make_compactor(content_reader=reader)
+
+        view = await compactor.view_for(
+            dict((await harness.graph.aget_state(config)).values),
+            "系统提示",
+            [],
+            trigger_source="manual",
+        )
+
+        assert reader.calls == 1
+        assert view is None
+        assert await harness.repo.get_active(str(session_id)) is None
+        failures = harness.failed(await harness.archive.list_records(session_id))
+        assert len(failures) == 1
+        assert failures[0].payload["reason_code"] == "projection_build_failed"
+        assert failures[0].payload["fallback_view"] == "deterministic_trim"
+
+    async def test_content_reader_failure_with_previous_uses_previous_projection(self) -> None:
+        harness = SafetyHarness(max_tokens=6000)
+        session_id = uuid4()
+        thread_id = str(session_id)
+        config = await harness.seed(session_id, self._ledger_history())
+        state1 = dict((await harness.graph.aget_state(config)).values)
+        view1 = await harness.make_compactor().view_for(
+            state1, "系统提示", [], trigger_source="manual"
+        )
+        assert view1 is not None and view1.compacted_now
+
+        grown = dict(state1)
+        grown["messages"] = [
+            *grown["messages"],
+            HumanMessage(content="追加约束：压力不得超过 8 MPa。", id="v2-extra-1"),
+            HumanMessage(content="追加记录：实测温度为 42.5 °C。", id="v2-extra-2"),
+        ]
+        reader = FaultContentReader(ArchiveUnavailable("object store read timeout"))
+        view2 = await harness.make_compactor(content_reader=reader).view_for(
+            grown, "系统提示", [], trigger_source="manual"
+        )
+
+        assert view2 is not None and not view2.compacted_now
+        assert view2.projection.projection_id == view1.projection.projection_id
+        active = await harness.repo.get_active(thread_id)
+        assert active is not None and active.projection_id == view1.projection.projection_id
+        failures = harness.failed(await harness.archive.list_records(session_id))
+        assert len(failures) == 1
+        assert failures[0].payload["reason_code"] == "projection_build_failed"
+        assert failures[0].payload["fallback_view"] == "previous_projection"

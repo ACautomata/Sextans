@@ -15,7 +15,7 @@ from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 from pydantic import Field
 from runtime.app.archive.capture import ArchiveCapture
-from runtime.app.archive.model import ArchiveDraft
+from runtime.app.archive.model import ArchiveDraft, ArchiveUnavailable
 from runtime.app.archive.postgres import PostgresArchiveRecorder
 from runtime.app.compaction.model import (
     CompactionCircuit,
@@ -29,6 +29,7 @@ from runtime.app.config import Settings
 from runtime.app.context import ContextBudget
 from runtime.app.graph import ReActGraph
 from runtime.app.projection_store import (
+    PostgresArchiveContentReader,
     PostgresArchiveSequenceLookup,
     PostgresProjectionRepository,
 )
@@ -92,9 +93,7 @@ class PgSafetyFixtures:
     @staticmethod
     def make_dsn(schema: str) -> str:
         settings = Settings.from_env()
-        base = settings.database_url.replace(
-            "/sextans", "/" + os.environ["POSTGRES_TEST_DB"]
-        )
+        base = settings.database_url.replace("/sextans", "/" + os.environ["POSTGRES_TEST_DB"])
         return settings.__class__(
             database_url=base,
             redis_url=settings.redis_url,
@@ -184,19 +183,20 @@ class TestPostgresCompactionSafetyPersistence:
             await repo1.save_circuit(circuit)
             assert await repo2.load_circuit(thread_id) == circuit
             async with session_pool.connection() as conn:
-                row = await (await conn.execute(
-                    "SELECT consecutive_failures, circuit_open "
-                    "FROM runtime_checkpoint.context_compaction_circuit "
-                    "WHERE thread_id = %s",
-                    (thread_id,),
-                )).fetchone()
+                row = await (
+                    await conn.execute(
+                        "SELECT consecutive_failures, circuit_open "
+                        "FROM runtime_checkpoint.context_compaction_circuit "
+                        "WHERE thread_id = %s",
+                        (thread_id,),
+                    )
+                ).fetchone()
             assert row["consecutive_failures"] == 3
             assert row["circuit_open"] is True
         finally:
             async with session_pool.connection() as conn:
                 await conn.execute(
-                    "DELETE FROM runtime_checkpoint.context_projection_active "
-                    "WHERE thread_id = %s",
+                    "DELETE FROM runtime_checkpoint.context_projection_active WHERE thread_id = %s",
                     (thread_id,),
                 )
                 await conn.execute(
@@ -211,8 +211,7 @@ class TestPostgresCompactionSafetyPersistence:
                     (thread_id,),
                 )
                 await conn.execute(
-                    "DELETE FROM runtime_checkpoint.context_projection "
-                    "WHERE thread_id = %s",
+                    "DELETE FROM runtime_checkpoint.context_projection WHERE thread_id = %s",
                     (thread_id,),
                 )
 
@@ -238,9 +237,7 @@ class TestPostgresCompactionSafetyPersistence:
             await projection_repo.setup()
             checkpointer = AsyncPostgresSaver(cp_pool)
             await checkpointer.setup()
-            recorder = PostgresArchiveRecorder(
-                archive_pool, PgSafetyObjectAdapter()
-            )
+            recorder = PostgresArchiveRecorder(archive_pool, PgSafetyObjectAdapter())
             fault_archive = PgKindFaultArchive(recorder)
             fault_archive.fail_kinds.add("context.compacted")
             sequence_lookup = PostgresArchiveSequenceLookup(archive_pool)
@@ -302,9 +299,7 @@ class TestPostgresCompactionSafetyPersistence:
             # 4th call skipped while open -> no 4th failure audit in Postgres.
             await graph.ainvoke({}, config=config)
             archived_4 = await recorder.list_records(session_id)
-            assert len(
-                [r for r in archived_4 if r.kind == "context.compaction.failed"]
-            ) == 3
+            assert len([r for r in archived_4 if r.kind == "context.compaction.failed"]) == 3
 
             # Fresh compactor instance on SQL store + manual reset recovers auto path.
             fault_archive.fail_kinds.discard("context.compacted")
@@ -328,14 +323,11 @@ class TestPostgresCompactionSafetyPersistence:
             assert closed_circuit is not None and not closed_circuit.circuit_open
             assert closed_circuit.consecutive_failures == 0
             archived_final = await recorder.list_records(session_id)
-            assert len(
-                [r for r in archived_final if r.kind == "context.compacted"]
-            ) == 1
+            assert len([r for r in archived_final if r.kind == "context.compacted"]) == 1
         finally:
             async with session_pool.connection() as conn:
                 await conn.execute(
-                    "DELETE FROM runtime_checkpoint.context_projection_active "
-                    "WHERE thread_id = %s",
+                    "DELETE FROM runtime_checkpoint.context_projection_active WHERE thread_id = %s",
                     (thread_id,),
                 )
                 await conn.execute(
@@ -350,9 +342,164 @@ class TestPostgresCompactionSafetyPersistence:
                     (thread_id,),
                 )
                 await conn.execute(
-                    "DELETE FROM runtime_checkpoint.context_projection "
-                    "WHERE thread_id = %s",
+                    "DELETE FROM runtime_checkpoint.context_projection WHERE thread_id = %s",
                     (thread_id,),
                 )
             await archive_pool.close()
             await cp_pool.close()
+
+
+class ReadOnlyFaultObjects:
+    """ObjectStore adapter failing reads while allowing archive writes."""
+
+    def __init__(self, inner: PgSafetyObjectAdapter) -> None:
+        self.inner = inner
+
+    async def put(self, key: str, data: bytes, content_type: str) -> None:
+        await self.inner.put(key, data, content_type)
+
+    async def get(self, key: str) -> bytes:
+        raise ConnectionError(f"injected object read outage for {key}")
+
+    async def promote(self, staging_key: str, final_key: str) -> None:
+        await self.inner.promote(staging_key, final_key)
+
+    async def discard_staging(self, key: str) -> bool:
+        return await self.inner.discard_staging(key)
+
+    async def list_keys(self, prefix: str) -> list[str]:
+        return await self.inner.list_keys(prefix)
+
+
+class TestPostgresContentReaderSafety:
+    async def test_pg_content_reader_read_outage_falls_back_and_persists_failure(
+        self, session_pool: AsyncConnectionPool
+    ) -> None:
+
+        archive_pool = AsyncConnectionPool(
+            PgSafetyFixtures.make_dsn("session"),
+            open=False,
+            kwargs={"autocommit": True, "prepare_threshold": 0},
+        )
+        await archive_pool.open()
+        session_id = uuid4()
+        thread_id = f"pg-reader-{uuid4()}"
+        repo = PostgresProjectionRepository(session_pool)
+        try:
+            await repo.setup()
+            objects = PgSafetyObjectAdapter()
+            recorder = PostgresArchiveRecorder(archive_pool, objects)
+            trajectory = ArchiveCapture(recorder, max_retries=0)
+            sequence_lookup = PostgresArchiveSequenceLookup(archive_pool)
+            budget = ContextBudget(max_tokens=4000, tool_output_max_chars=12000)
+            config = CompactionConfig(
+                trigger_fraction=0.70, tail_fraction=0.20, failure_threshold=3
+            )
+            messages = [
+                HumanMessage(
+                    content=(
+                        f"硬性约束第{index}条：温度不得超过 {40 + index} 度。"
+                        f"批次 B-{index} 实测读数为 {index}.5 MPa。" * 8
+                    ),
+                    id=f"{thread_id}-{index}",
+                )
+                for index in range(10)
+            ]
+            messages.append(HumanMessage(content="最新指令", id=f"{thread_id}-tail"))
+            state: dict[str, Any] = {
+                "messages": messages,
+                "session_id": str(session_id),
+                "tenant_id": str(uuid4()),
+                "user_id": str(uuid4()),
+                "run_id": "run-pg-reader",
+                "request_id": "req-pg-reader",
+                "actor_kind": "main_assistant",
+                "actor_id": "main",
+            }
+
+            healthy_compactor = ContextCompactor(
+                config=config,
+                repository=repo,
+                sequence_lookup=sequence_lookup,
+                trajectory=trajectory,
+                context_budget=budget,
+                content_reader=PostgresArchiveContentReader(archive_pool, objects),
+            )
+            view1 = await healthy_compactor.view_for(
+                state, "系统提示", [], thread_id=thread_id, trigger_source="manual"
+            )
+            assert view1 is not None and view1.compacted_now, [
+                (r.kind, r.payload) for r in await recorder.list_records(session_id)
+            ]
+
+            grown = dict(state)
+            grown["messages"] = [
+                *messages,
+                HumanMessage(
+                    content="追加约束：压力不得超过 6 MPa。" + "压" * 300,
+                    id=f"{thread_id}-extra",
+                ),
+                HumanMessage(
+                    content="追加实测：温度为 41.2 °C。" + "测" * 300,
+                    id=f"{thread_id}-extra2",
+                ),
+            ]
+            degraded_compactor = ContextCompactor(
+                config=config,
+                repository=repo,
+                sequence_lookup=sequence_lookup,
+                trajectory=trajectory,
+                context_budget=budget,
+                content_reader=PostgresArchiveContentReader(
+                    archive_pool, ReadOnlyFaultObjects(objects)
+                ),
+            )
+            view2 = await degraded_compactor.view_for(
+                grown, "系统提示", [], thread_id=thread_id, trigger_source="manual"
+            )
+
+            assert view2 is not None and not view2.compacted_now
+            assert view2.projection.projection_id == view1.projection.projection_id
+            active = await repo.get_active(thread_id)
+            assert active is not None and active.projection_id == view1.projection.projection_id
+            circuit = await repo.load_circuit(thread_id)
+            assert circuit is not None and circuit.consecutive_failures == 1
+            archived = await recorder.list_records(session_id)
+            failures = [r for r in archived if r.kind == "context.compaction.failed"]
+            assert len(failures) == 1
+            assert failures[0].payload["reason_code"] == "projection_build_failed"
+            assert failures[0].payload["fallback_view"] == "previous_projection"
+
+            # Direct reader contract: read outage raises ArchiveUnavailable.
+            reader = PostgresArchiveContentReader(archive_pool, ReadOnlyFaultObjects(objects))
+            with pytest.raises(ArchiveUnavailable):
+                await reader.content_records(
+                    session_id,
+                    actor_kind="main_assistant",
+                    actor_id="main",
+                    record_ids=list(view1.projection.replaced_record_ids),
+                    tool_call_ids=[],
+                    to_seq=view1.projection.to_seq,
+                )
+        finally:
+            async with session_pool.connection() as conn:
+                await conn.execute(
+                    "DELETE FROM runtime_checkpoint.context_projection_active WHERE thread_id = %s",
+                    (thread_id,),
+                )
+                await conn.execute(
+                    "DELETE FROM runtime_checkpoint.context_compaction_circuit "
+                    "WHERE thread_id = %s",
+                    (thread_id,),
+                )
+                await conn.execute(
+                    "DELETE FROM runtime_checkpoint.context_projection_slot "
+                    "WHERE projection_id IN (SELECT projection_id FROM "
+                    "runtime_checkpoint.context_projection WHERE thread_id = %s)",
+                    (thread_id,),
+                )
+                await conn.execute(
+                    "DELETE FROM runtime_checkpoint.context_projection WHERE thread_id = %s",
+                    (thread_id,),
+                )
+            await archive_pool.close()

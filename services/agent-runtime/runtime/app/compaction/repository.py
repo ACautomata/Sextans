@@ -4,12 +4,18 @@ from collections.abc import Sequence
 from typing import Protocol
 from uuid import UUID
 
+from runtime.app.archive.model import ArchiveRecord
 from runtime.app.compaction.model import (
+    CanonicalRecordFilter,
     CompactionCircuit,
     ContextProjection,
     ProjectionSlot,
 )
-from runtime.app.compaction.ports import ArchiveRecordLister, ArchiveSequenceLookup
+from runtime.app.compaction.ports import (
+    ArchiveRecordLister,
+    ArchiveSequenceLookup,
+    CanonicalContentReader,
+)
 
 
 class ProjectionRepository(Protocol):
@@ -128,3 +134,44 @@ class RecorderArchiveSequenceLookup(ArchiveSequenceLookup):
             and record.actor.id == actor_id
             and record.kind != "model.request"
         }
+
+
+class TrajectoryContentReader(CanonicalContentReader):
+    """Canonical content reader backed by an ArchiveRecordLister seam."""
+
+    def __init__(self, lister: ArchiveRecordLister) -> None:
+        self._lister = lister
+        self._filter = CanonicalRecordFilter()
+
+    async def content_records(
+        self,
+        session_id: UUID,
+        *,
+        actor_kind: str,
+        actor_id: str,
+        record_ids: Sequence[UUID],
+        tool_call_ids: Sequence[str],
+        to_seq: int,
+    ) -> list[ArchiveRecord]:
+        wanted_ids = set(record_ids)
+        wanted_calls = set(tool_call_ids)
+        records = await self._lister.list_records(session_id)
+        selected = []
+        for record in records:
+            if not self._filter.is_content_record(
+                record, actor_kind, actor_id
+            ):
+                continue
+            if record.id in wanted_ids:
+                selected.append(record)
+                continue
+            call_id = self._filter.tool_call_id(record)
+            if (
+                record.kind == "tool.result"
+                and call_id is not None
+                and call_id in wanted_calls
+                and record.sequence <= to_seq
+            ):
+                selected.append(record)
+        selected.sort(key=lambda item: (item.sequence, str(item.id)))
+        return selected

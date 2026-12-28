@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any
 from uuid import UUID
 
 from langchain_core.messages import AnyMessage, HumanMessage
 
+from runtime.app.archive.model import ArchiveRecord
 from runtime.app.context import ContextBudgetConfigError
 
 
@@ -270,3 +271,65 @@ class ProjectionBuildInput:
     replaced_record_ids: tuple[UUID, ...]
     seq_by_record: dict[UUID, int]
     trigger_source: str = "auto"
+    archive_records: tuple[ArchiveRecord, ...] = ()
+    position_record_ids: dict[int, UUID] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class CoveredSource:
+    """One canonical archive record matched to a covered checkpoint message."""
+
+    record: ArchiveRecord
+    origin: str
+
+
+@dataclass(frozen=True)
+class LedgerEntry:
+    """Latest statement for one constraint/decision/goal slot with provenance."""
+
+    slot_key: str
+    category: str
+    label: str
+    body: str
+    raw_record_id: UUID
+    sequence: int
+
+
+@dataclass(frozen=True)
+class EvidenceEntry:
+    """One evidence excerpt from a full tool result or message with provenance."""
+
+    excerpt: str
+    origin: str
+    raw_record_id: UUID
+    sequence: int
+
+
+class CanonicalRecordFilter:
+    """Domain rule for which canonical archive payloads carry original content."""
+
+    CONTENT_KINDS = ("user.input", "message.input", "tool.result", "model.response")
+
+    def is_content_record(
+        self, record: ArchiveRecord, actor_kind: str, actor_id: str
+    ) -> bool:
+        return (
+            record.kind in self.CONTENT_KINDS
+            and record.kind != "model.request"
+            and record.actor.kind == actor_kind
+            and record.actor.id == actor_id
+        )
+
+    def tool_call_id(self, record: ArchiveRecord) -> str | None:
+        payload = record.payload
+        if not isinstance(payload, dict):
+            return None
+        direct = payload.get("tool_call_id")
+        if isinstance(direct, str) and direct:
+            return direct
+        message = payload.get("message")
+        if isinstance(message, dict):
+            nested = message.get("tool_call_id")
+            if isinstance(nested, str) and nested:
+                return nested
+        return None

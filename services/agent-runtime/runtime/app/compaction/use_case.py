@@ -21,11 +21,15 @@ from runtime.app.compaction.model import (
 from runtime.app.compaction.policy import CompactionPolicy
 from runtime.app.compaction.ports import (
     ArchiveSequenceLookup,
+    CanonicalContentReader,
     CompactionBudget,
     CompactionTrajectory,
 )
 from runtime.app.compaction.projection import ProjectionBuilder
-from runtime.app.compaction.repository import ProjectionRepository
+from runtime.app.compaction.repository import (
+    ProjectionRepository,
+    TrajectoryContentReader,
+)
 from runtime.app.compaction.validation import ProjectionValidator
 
 logger = logging.getLogger(__name__)
@@ -42,12 +46,14 @@ class ContextCompactor:
         sequence_lookup: ArchiveSequenceLookup,
         trajectory: CompactionTrajectory,
         context_budget: CompactionBudget,
+        content_reader: CanonicalContentReader | None = None,
     ) -> None:
         self._config = config
         self._repository = repository
         self._sequence_lookup = sequence_lookup
         self._trajectory = trajectory
         self._budget = context_budget
+        self._content_reader = content_reader or TrajectoryContentReader(trajectory)
         self._policy = CompactionPolicy(config, context_budget)
         self._builder = ProjectionBuilder(context_budget)
         self._circuits: dict[str, CompactionCircuit] = {}
@@ -482,6 +488,30 @@ class ContextCompactor:
         tokens_before = self._policy.estimate_prompt_tokens(
             fitted_system, schemas, messages
         )
+        position_record_ids: dict[int, UUID] = {}
+        non_system_index = 0
+        for position in range(tail_start_index):
+            if isinstance(messages[position], SystemMessage):
+                continue
+            ref = ref_by_position.get(position)
+            if ref is not None:
+                position_record_ids[non_system_index] = ref
+            non_system_index += 1
+        tool_call_ids = [
+            str(m.tool_call_id)
+            for m in covered_non_system
+            if isinstance(m, ToolMessage) and m.tool_call_id
+        ]
+        archive_records = tuple(
+            await self._content_reader.content_records(
+                scope.session_id,
+                actor_kind=scope.actor_kind,
+                actor_id=scope.actor_id,
+                record_ids=replaced_record_ids,
+                tool_call_ids=tool_call_ids,
+                to_seq=to_seq,
+            )
+        )
         build_input = ProjectionBuildInput(
             scope=scope,
             opening_message=opening_message,
@@ -503,6 +533,8 @@ class ContextCompactor:
             replaced_record_ids=replaced_record_ids,
             seq_by_record=seq_by_record,
             trigger_source=trigger_source,
+            archive_records=archive_records,
+            position_record_ids=position_record_ids,
         )
         projection, slots = self._builder.build(build_input)
         return replace(projection, tokens_before=tokens_before), slots
