@@ -1,8 +1,10 @@
 # Future sandboxed Bash execution for agents
 
 ---
-status: proposed
+status: accepted
 ---
+
+> **Scope confirmed 2026-12-28 (complemented by ADR-0017, no longer superseded):** this ADR governs the **draft / smoke Bash sandbox** (`代码沙箱`), exposed to the ReAct loop **only as a runtime `Bash` tool** backed by an outer sandbox adapter. It is where the main assistant writes code drafts and runs exploratory smoke tests; its outputs remain untrusted exploratory data and never count as formal numerical solving. Formal numerical jobs are submitted via `solve_model` on the `数值计算` MCP service to its formal `SolverBackend` (`srun`/`sbatch` model, ADR-0017). Every isolation, zero-credential, resource-limit and durable-audit requirement below applies unchanged to the Bash draft sandbox, and Bash tool calls must pass deterministic review rules and land in `session.tool_call` (marked `tool_name="Bash"`, never as the numerics MCP server). The original proposal wording below is retained as historical rationale; where it says a future replacement decision is needed, ADR-0017 now supplies the formal-solver counterpart.
 
 Agents may eventually need a sandboxed Bash environment for exploratory computation, file transformation and other work that fixed MCP tools cannot express. This ADR reserves that direction without selecting a sandbox technology or adding it to the unified-agent implementation in ADR-0008 and ADR-0009. Bash execution is outside the scope of spec #113; a future implementation requires its own exploration and accepted replacement decision.
 
