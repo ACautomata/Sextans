@@ -20,7 +20,7 @@ class HotNoteContent(BaseModel):
     retrieval_manual: str = Field(default="", max_length=30000)
     # RawArchiveRecord.id references from #116; references never execute or mutate archive data.
     source_refs: list[UUID] = Field(default_factory=list, max_length=100)
-    # Saved query syntax only. The system never executes or injects this content.
+    # Saved query syntax only: auto-injected as read-only note data, never executed.
     sql_templates: list[str] = Field(default_factory=list, max_length=20)
 
 
