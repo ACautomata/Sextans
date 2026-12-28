@@ -105,4 +105,31 @@ class PromptCompactor(Protocol):
         *,
         thread_id: str | None = None,
         trigger_source: str = "auto",
+        focus: str | None = None,
     ) -> CompactionView | None: ...
+
+
+class ManualCheckpointReader(Protocol):
+    """Reads one execution thread's checkpoint snapshot without mutating it."""
+
+    async def checkpoint_for(
+        self, session_id: UUID, execution_id: str | None = None
+    ) -> Any: ...
+
+
+class CompactionPromptSource(Protocol):
+    """Composes the same system block and tool schemas used by model calls."""
+
+    def schemas_for(self, state: dict[str, Any]) -> list[dict[str, Any]]: ...
+
+    def system_block(
+        self, state: dict[str, Any], hot_note_section: str | None = None
+    ) -> str: ...
+
+    async def hot_note_section(self, state: dict[str, Any]) -> str | None: ...
+
+
+class SessionExistenceLookup(Protocol):
+    """Checks that a session row exists for the given tenant."""
+
+    async def exists(self, session_id: UUID, tenant_id: UUID) -> bool: ...

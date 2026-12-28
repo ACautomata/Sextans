@@ -6,6 +6,8 @@ from typing import Protocol
 from uuid import UUID
 
 from sextans.contracts import (
+    ManualCompactRequest,
+    ManualCompactResponse,
     RuntimeCancelRequest,
     RuntimeResumeRequest,
     RuntimeRunRequest,
@@ -183,6 +185,10 @@ class AgentRuntimeGateway(Protocol):
     def resume(self, request: RuntimeResumeRequest, idempotency_key: str) -> str: ...
 
     def cancel(self, request: RuntimeCancelRequest) -> bool: ...
+
+
+class ContextCompactionGateway(Protocol):
+    def compact(self, request: ManualCompactRequest) -> ManualCompactResponse: ...
 
 
 class EventStreamReader(Protocol):

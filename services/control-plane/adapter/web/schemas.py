@@ -275,6 +275,29 @@ class ReviewModeRequestSerializer(serializers.Serializer):
     mode = serializers.ChoiceField(choices=["auto", "manual"])
 
 
+class ManualCompactRequestSerializer(serializers.Serializer):
+    focus = serializers.CharField(
+        required=False, allow_null=True, allow_blank=True, max_length=2000
+    )
+    teammate_id = serializers.UUIDField(required=False, allow_null=True)
+
+
+class ManualCompactResponseSerializer(serializers.Serializer):
+    compacted = serializers.BooleanField()
+    projection_id = serializers.UUIDField(allow_null=True)
+    content_hash = serializers.CharField(allow_null=True)
+    from_seq = serializers.IntegerField(allow_null=True)
+    to_seq = serializers.IntegerField(allow_null=True)
+    tail_start_message_id = serializers.CharField(allow_null=True)
+    trigger_source = serializers.ChoiceField(choices=["manual"])
+    focus = serializers.CharField(allow_null=True)
+    thread_id = serializers.CharField()
+    actor_kind = serializers.CharField()
+    actor_id = serializers.CharField()
+    fallback_view = serializers.CharField(allow_null=True)
+    algorithm_version = serializers.CharField(allow_null=True)
+
+
 class InterruptResumeRequestSerializer(serializers.Serializer):
     action = serializers.ChoiceField(choices=["confirm", "edit", "reject"])
     args = serializers.DictField(required=False, allow_null=True)

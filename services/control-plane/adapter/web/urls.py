@@ -50,6 +50,7 @@ urlpatterns = [
     path("api/sessions/lineage", views.SessionLineageView.as_view()),
     path("api/sessions/<uuid:session_id>", views.SessionDetailView.as_view()),
     path("api/sessions/<uuid:session_id>/archive", views.SessionArchiveView.as_view()),
+    path("api/sessions/<uuid:session_id>/compact", views.SessionCompactView.as_view()),
     path(
         "api/sessions/<uuid:session_id>/confirmations",
         views.SessionPendingConfirmationsView.as_view(),
