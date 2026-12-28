@@ -19,6 +19,7 @@ ARTIFACT_TYPES = (
     "formulation_candidates",
     "evidence_list",
     "experiment_plan",
+    "experiment_planning_report",
 )
 ARTIFACT_STATUSES = ("pending_review", "approved", "rejected")
 ARTIFACT_ACTIONS = ("confirm", "edit", "reject")

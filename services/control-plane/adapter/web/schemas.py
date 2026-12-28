@@ -95,6 +95,7 @@ class ArtifactSerializer(serializers.Serializer):
             "formulation_candidates",
             "evidence_list",
             "experiment_plan",
+            "experiment_planning_report",
         ]
     )
     title = serializers.CharField()

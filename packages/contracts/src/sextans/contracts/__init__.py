@@ -23,6 +23,13 @@ from sextans.contracts.artifacts import (
     ArtifactPayloadRules,
     ArtifactPayloadViolation,
     ArtifactType,
+    ExperimentPlanningReportPayload,
+    ObjectiveConstraint,
+    PlanningSection,
+    QuotedMetric,
+    RunReference,
+    SubmitExperimentPlanningReportOutput,
+    ValidateExperimentPlanningReportOutput,
 )
 from sextans.contracts.collaboration import (
     CreateTeammateInput,
@@ -581,6 +588,9 @@ class ContractSchemaExporter:
                 RenderExperimentPlanOutput.model_json_schema()
             ),
             "experiment_plan_payload.schema.json": (ExperimentPlanPayload.model_json_schema()),
+            "experiment_planning_payload.schema.json": (
+                ExperimentPlanningReportPayload.model_json_schema()
+            ),
             "interface_descriptor.schema.json": InterfaceDescriptor.model_json_schema(),
             "presentation_record.schema.json": PresentationRecord.model_json_schema(),
             "generate_interface_input.schema.json": GenerateInterfaceInput.model_json_schema(),
@@ -647,6 +657,13 @@ __all__ = [
     "ArtifactPayloadRules",
     "ArtifactPayloadViolation",
     "ArtifactType",
+    "ExperimentPlanningReportPayload",
+    "ObjectiveConstraint",
+    "PlanningSection",
+    "QuotedMetric",
+    "RunReference",
+    "SubmitExperimentPlanningReportOutput",
+    "ValidateExperimentPlanningReportOutput",
     "AMOUNT_MIN",
     "CANDIDATE_RANK_MIN",
     "DURATION_MIN_FLOOR",

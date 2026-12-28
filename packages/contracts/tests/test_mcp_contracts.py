@@ -75,6 +75,7 @@ class TestMcpContracts:
             "formulation_candidates",
             "evidence_list",
             "experiment_plan",
+            "experiment_planning_report",
         ]
         card = ArtifactCard(
             artifact_type=ArtifactType.MOLECULE_CANDIDATES,

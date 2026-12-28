@@ -61,6 +61,8 @@ class TestPropertiesRuntime:
         monkeypatch.setenv("MCP_TEMPLATES_URL", "")
         monkeypatch.setenv("MCP_MEMORY_URL", "")
         monkeypatch.setenv("MCP_COLLABORATION_URL", "")
+        monkeypatch.setenv("MCP_NUMERICS_URL", "")
+        monkeypatch.setenv("MCP_PLANNING_URL", "")
         application = RuntimeApplication()
         registry = application.build_mcp_registry(ToolCatalog.default())
         assert registry.server_names == ("compound",)
