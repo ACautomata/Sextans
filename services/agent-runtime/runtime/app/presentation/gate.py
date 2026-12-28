@@ -19,6 +19,7 @@ from runtime.app.presentation.model import (
     PresentationOutcome,
     PresentationReasonPolicy,
     PresentationRuleContext,
+    PresentationRules,
     PresentationRuleSet,
     PresentationViolation,
     SourceToolResult,
@@ -55,6 +56,7 @@ class PresentationGate:
         classifier: PresentationClassifier | None = None,
         classifier_timeout_seconds: float = 15.0,
         source_reader: SourceToolResultReader | None = None,
+        rules_config: PresentationRules | None = None,
     ) -> None:
         self._spec = spec
         self._rules = rules
@@ -63,6 +65,7 @@ class PresentationGate:
         self._classifier = classifier
         self._classifier_timeout_seconds = classifier_timeout_seconds
         self._source_reader = source_reader
+        self._rules_config = rules_config
 
     @property
     def spec(self) -> InterfaceSpec:
@@ -162,7 +165,11 @@ class PresentationGate:
             )
         if self._classifier is None:
             return descriptor, self.deterministic_allow(source_ids)
-        enriched_context = replace(context, source_results=source_results)
+        enriched_context = replace(
+            context,
+            source_results=source_results,
+            rules=self._rules_config or context.rules,
+        )
         try:
             verdict = await self._classify_with_timeout(descriptor, enriched_context)
         except TimeoutError:
@@ -268,10 +275,16 @@ class PresentationGate:
         )
 
     def _finalize(self, outcome: PresentationOutcome) -> PresentationOutcome:
+        changes: dict[str, Any] = {}
         reason = self._reason_policy.sanitize(outcome.reason, outcome.decision)
-        if reason == outcome.reason:
+        if reason != outcome.reason:
+            changes["reason"] = reason
+        if self._rules_config is not None:
+            changes["rules_version"] = self._rules_config.version
+            changes["rules_source"] = self._rules_config.source
+        if not changes:
             return outcome
-        return replace(outcome, reason=reason)
+        return replace(outcome, **changes)
 
     def _invalid_envelope(self) -> PresentationOutcome:
         return self._finalize(

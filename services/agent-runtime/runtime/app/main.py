@@ -77,6 +77,7 @@ from runtime.app.presentation.classifier import (
     LlmPresentationClassifier,
     ScriptedPresentationClassifier,
 )
+from runtime.app.presentation_rules import PresentationRulesConfigLoader
 from runtime.app.presentation_runtime import PresentationGateFactory
 from runtime.app.review.classifier import LlmReviewClassifier, ScriptedReviewClassifier
 from runtime.app.review.policy import ReviewPolicy
@@ -500,6 +501,7 @@ class RuntimeApplication:
                 mcp_tool_names=frozenset(),
             )
             interface_spec = InterfaceLibrary.default()
+            rules_config = PresentationRulesConfigLoader().load()
             gate_factory = PresentationGateFactory(interface_spec)
             presentation = gate_factory.build(
                 classifier=self._build_presentation_classifier(),
@@ -508,6 +510,7 @@ class RuntimeApplication:
                     PostgresAuthoritativeRecordQuery(archive_pool)
                 ),
                 source_reader=PostgresSourceToolResultReader(archive_pool, objects, catalog),
+                rules_config=rules_config,
             )
             execution = ExecutionStack(
                 llm=llm,

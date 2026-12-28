@@ -53,6 +53,17 @@ class SourceToolResultReader(Protocol):
 
 
 @dataclass(frozen=True)
+class PresentationRules:
+    """Versioned three-tier natural language presentation rules (product config)."""
+
+    version: str
+    hard_deny: tuple[str, ...]
+    soft_deny: tuple[str, ...]
+    allow: tuple[str, ...]
+    source: str = ""
+
+
+@dataclass(frozen=True)
 class PresentationContext:
     """Identity and source evidence available to presentation rules and classifiers."""
 
@@ -62,6 +73,11 @@ class PresentationContext:
     actor_kind: str = "main_assistant"
     actor_id: str = "main"
     source_results: tuple[SourceToolResult, ...] = ()
+    user_messages: tuple[str, ...] = ()
+    developer_messages: tuple[str, ...] = ()
+    tool_calls: tuple[dict[str, Any], ...] = ()
+    mcp_results: tuple[dict[str, Any], ...] = ()
+    rules: PresentationRules | None = None
 
 
 @dataclass(frozen=True)

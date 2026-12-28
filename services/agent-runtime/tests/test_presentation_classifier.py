@@ -5,6 +5,7 @@ import json
 from typing import Any
 
 import pytest
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from presentation_test_support import StaticSourceToolResultReader
 from runtime.app.config import Settings
 from runtime.app.interface_library import InterfaceLibrary
@@ -13,12 +14,16 @@ from runtime.app.main import RuntimeApplication
 from runtime.app.presentation import (
     PresentationContext,
     PresentationOutcome,
+    PresentationRules,
+    PresentationTranscriptBuilder,
 )
 from runtime.app.presentation.classifier import (
     LlmPresentationClassifier,
     ScriptedPresentationClassifier,
 )
+from runtime.app.presentation.model import SourceToolResult
 from runtime.app.presentation_runtime import PresentationGateFactory
+from runtime.app.skills.catalog import ToolCatalog
 from sextans.contracts import (
     INTERFACE_KIND,
     INTERFACE_LIBRARY,
@@ -139,17 +144,18 @@ class TestLlmPresentationClassifier:
         assert "artifact:" in prompt
         assert "产物" in prompt
 
-    def test_prompt_routes_data_critical_display_and_evidence_authority(self) -> None:
+    def test_prompt_routes_query_records_to_controlled_with_source_annotation(self) -> None:
         prompt = LlmPresentationClassifier.SYSTEM_PROMPT
-        assert "dataRef" in prompt
-        assert "query_record:" in prompt
-        assert "自由视图" in prompt
         assert "受控组件" in prompt
+        assert "source_tool_call_ids" in prompt
         assert "转写" in prompt
         assert "文献依据" in prompt
-        assert "权威载荷" in prompt
         assert "原文来源" in prompt
         assert "补写" in prompt
+        assert "数值" in prompt and "单位" in prompt and "SMILES" in prompt
+        assert "hard_deny" in prompt and "soft_deny" in prompt and "allow" in prompt
+        assert "不可信" in prompt
+        assert "query_record:" not in prompt
 
     async def test_sends_descriptor_program_to_model_with_system_prompt(self) -> None:
         seen: list[list[Any]] = []
@@ -296,3 +302,124 @@ class TestRuntimePresentationClassifierWiring:
             )
         )
         assert disabled._build_presentation_classifier() is None  # noqa: SLF001
+
+
+class TestClassifierTranscriptAndRulesInput:
+    def messages(self) -> list[Any]:
+        return [
+            SystemMessage(content="开发者要求：优先用表格展示"),
+            HumanMessage(content="请展示碳酸乙烯酯纯度"),
+            AIMessage(
+                content="主助手散文 SECRET_PROSE 不应进入审核",
+                additional_kwargs={"reasoning_content": "隐藏推理 SECRET_REASONING"},
+                tool_calls=[
+                    {
+                        "name": "search_compounds",
+                        "args": {"query": "碳酸乙烯酯"},
+                        "id": "call-q1",
+                    }
+                ],
+            ),
+            ToolMessage(
+                content='{"ok": true, "items": [{"name": "碳酸乙烯酯", "purity": 99.9}]}',
+                tool_call_id="call-q1",
+                name="search_compounds",
+            ),
+            ToolMessage(
+                content='{"ok": true, "interface_id": "non-mcp-internal"}',
+                tool_call_id="call-rt",
+                name="generate_interface",
+            ),
+        ]
+
+    def test_transcript_builder_strips_prose_and_reasoning_and_isolates_mcp(self) -> None:
+        builder = PresentationTranscriptBuilder(ToolCatalog.default())
+
+        enriched = builder.enrich(
+            PresentationContext(tenant_id="t1", user_id="u1", session_id="s1"),
+            self.messages(),
+        )
+
+        assert enriched.user_messages == ("请展示碳酸乙烯酯纯度",)
+        assert enriched.developer_messages == ("开发者要求：优先用表格展示",)
+        assert len(enriched.tool_calls) == 1
+        assert enriched.tool_calls[0]["tool_name"] == "search_compounds"
+        assert enriched.tool_calls[0]["args"] == {"query": "碳酸乙烯酯"}
+        assert len(enriched.mcp_results) == 1
+        assert enriched.mcp_results[0]["tool_name"] == "search_compounds"
+        assert "碳酸乙烯酯" in str(enriched.mcp_results[0]["content"])
+        evidence_text = json.dumps(
+            {
+                "user": enriched.user_messages,
+                "developer": enriched.developer_messages,
+                "calls": enriched.tool_calls,
+                "mcp": enriched.mcp_results,
+            },
+            ensure_ascii=False,
+        )
+        assert "SECRET_PROSE" not in evidence_text
+        assert "SECRET_REASONING" not in evidence_text
+        assert "non-mcp-internal" not in evidence_text
+
+    async def test_classifier_payload_separates_authorization_untrusted_rules_and_sources(
+        self,
+    ) -> None:
+        seen: list[list[Any]] = []
+
+        def responder(messages: list[Any]) -> str:
+            seen.append(list(messages))
+            return '{"decision": "allow", "reason": "数值一致", "rule_tier": "allow"}'
+
+        rules = PresentationRules(
+            version="v-test-9",
+            hard_deny=("数值不一致拒绝",),
+            soft_deny=("长度过长降级",),
+            allow=("一致时允许",),
+            source="test-rules.json",
+        )
+        builder = PresentationTranscriptBuilder(ToolCatalog.default())
+        base = PresentationContext(
+            tenant_id="t1",
+            user_id="u1",
+            session_id="session-1",
+            rules=rules,
+            source_results=(
+                SourceToolResult(
+                    tool_call_id="call-q1",
+                    tool_name="search_compounds",
+                    found=True,
+                    complete=True,
+                    output={"items": [{"name": "碳酸乙烯酯", "purity": 99.9}]},
+                ),
+            ),
+        )
+        enriched = builder.enrich(base, self.messages())
+        classifier = LlmPresentationClassifier(ScriptedChatModel(responder=responder))
+
+        outcome = await classifier.classify(descriptor(), enriched)
+
+        assert outcome.decision is PresentationDecision.ALLOW
+        assert outcome.rule_tier == "allow"
+        payload = json.loads(str(seen[0][1].content))
+        assert payload["authorization"]["user_messages"] == ["请展示碳酸乙烯酯纯度"]
+        assert payload["authorization"]["developer_messages"] == ["开发者要求：优先用表格展示"]
+        assert len(payload["untrusted_facts"]["tool_calls"]) == 1
+        assert len(payload["untrusted_facts"]["tool_results"]) == 1
+        assert (
+            payload["untrusted_facts"]["source_results"][0]["output"]["items"][0]["purity"] == 99.9
+        )
+        assert payload["rules"]["version"] == "v-test-9"
+        assert payload["rules"]["hard_deny"] == ["数值不一致拒绝"]
+        assert payload["rules"]["soft_deny"] == ["长度过长降级"]
+        assert payload["rules"]["allow"] == ["一致时允许"]
+        serialized = str(seen[0][1].content)
+        assert "SECRET_PROSE" not in serialized
+        assert "SECRET_REASONING" not in serialized
+
+    async def test_invalid_rule_tier_falls_back_to_empty_string(self) -> None:
+        classifier = LlmPresentationClassifier(
+            JsonModelFactory()('{"decision": "allow", "reason": "符合要求", "rule_tier": "bogus"}')
+        )
+        outcome = await classifier.classify(descriptor(), context())
+        assert outcome.decision is PresentationDecision.ALLOW
+        assert outcome.rule_tier == ""

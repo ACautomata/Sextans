@@ -19,14 +19,16 @@ from runtime.app.events import RedisEventWriter
 from runtime.app.gate.idempotency import InMemoryIdempotencyStore
 from runtime.app.graph import ReActGraph
 from runtime.app.interface_library import InterfaceLibrary
-from runtime.app.llm import ScriptedToolModel
+from runtime.app.llm import ScriptedChatModel, ScriptedToolModel
 from runtime.app.presentation import (
     GenerateInterfaceTool,
     PresentationContext,
     PresentationGate,
     PresentationOutcome,
 )
+from runtime.app.presentation.classifier import LlmPresentationClassifier
 from runtime.app.presentation.model import TermMatcher
+from runtime.app.presentation_rules import PresentationRulesConfigLoader
 from runtime.app.presentation_runtime import PresentationGateFactory
 from runtime.app.review.policy import ReviewPolicy
 from runtime.app.review.rules import DeterministicReviewRules
@@ -1352,3 +1354,79 @@ class TestQueryRecordSourceClosedLoop:
             assert archived_reviews[-1].payload["presentation"]["code"] == expected_code
             assert classifier.calls == []
             assert events.of_type(SSEEventType.INTERFACE_GENERATED) == []
+
+
+class TestPresentationClassifierTranscriptReAct:
+    async def test_classifier_gets_transcript_without_prose_and_rules_audit_reaches_event(
+        self,
+    ) -> None:
+        seen: list[list[Any]] = []
+
+        def responder(messages: list[Any]) -> str:
+            seen.append(list(messages))
+            return '{"decision": "allow", "reason": "数值与来源一致", "rule_tier": "allow"}'
+
+        rules = PresentationRulesConfigLoader().load()
+        harness = PresentationGraphHarness()
+        archive = InMemoryArchiveRecorder()
+        program = 'root = Col([Table(["名称"], [["碳酸乙烯酯"]])])'
+        source_output = {"ok": True, "items": [{"name": "碳酸乙烯酯"}]}
+        model = ScriptedToolModel(
+            turns=[
+                AIMessage(
+                    content="主助手散文 SECRET_PROSE",
+                    additional_kwargs={"reasoning_content": "SECRET_REASONING"},
+                    tool_calls=[
+                        {
+                            "name": "search_compounds",
+                            "args": {"query": "碳酸乙烯酯"},
+                            "id": "call-q1",
+                        }
+                    ],
+                ),
+                AIMessage(
+                    content="另一段主助手散文 MORE_PROSE",
+                    tool_calls=[
+                        {
+                            "name": INTERFACE_TOOL_NAME,
+                            "args": {
+                                "descriptor": interface_descriptor(
+                                    program, source_tool_call_ids=["call-q1"]
+                                )
+                            },
+                            "id": "call-iface",
+                        }
+                    ],
+                ),
+                AIMessage(content="已完成展示。"),
+            ]
+        )
+        gate = PresentationGateFactory.default().build(
+            classifier=LlmPresentationClassifier(ScriptedChatModel(responder=responder)),
+            source_reader=ArchiveListSourceToolResultReader(archive, ToolCatalog.default()),
+            rules_config=rules,
+        )
+        _graph, events, orchestrator, _archive = harness.build(
+            model,
+            gate=gate,
+            archive=archive,
+            extra_tools={"search_compounds": lambda _args: source_output},
+        )
+        request = harness.make_request(active_skills=["molecule_screening"])
+
+        await orchestrator.run(request, "run-classifier-transcript")
+
+        assert len(seen) == 1
+        classifier_input = str(seen[0][1].content)
+        assert "SECRET_PROSE" not in classifier_input
+        assert "SECRET_REASONING" not in classifier_input
+        assert "MORE_PROSE" not in classifier_input
+        assert "把查询结果展示成表格" in classifier_input
+        assert "碳酸乙烯酯" in classifier_input
+        assert "call-q1" in classifier_input
+        generated = events.of_type(SSEEventType.INTERFACE_GENERATED)
+        assert len(generated) == 1
+        assert generated[0]["rules_version"] == rules.version
+        assert generated[0]["rules_source"] == rules.source
+        assert generated[0]["source_tool_call_ids"] == ["call-q1"]
+        assert generated[0]["rule_tier"] == "allow"

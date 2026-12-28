@@ -21,6 +21,7 @@ from runtime.app.presentation.model import (
     PresentationReviewer,
     PresentationRule,
     PresentationRuleContext,
+    PresentationRules,
     PresentationRuleSet,
     PresentationViolation,
     SourceToolResult,
@@ -43,6 +44,7 @@ from runtime.app.presentation.rules import (
     SymbolWhitelistRule,
 )
 from runtime.app.presentation.tool import GenerateInterfaceTool
+from runtime.app.presentation.transcript import PresentationTranscriptBuilder
 
 __all__ = [
     "PRESENTATION_CLASSIFIER_MARKER",
@@ -69,6 +71,8 @@ __all__ = [
     "PresentationReasonGuard",
     "PresentationReasonPolicy",
     "PresentationReviewer",
+    "PresentationRules",
+    "PresentationTranscriptBuilder",
     "PresentationRule",
     "PresentationRuleContext",
     "PresentationRuleSet",
