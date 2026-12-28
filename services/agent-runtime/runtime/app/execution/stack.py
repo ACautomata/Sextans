@@ -23,6 +23,7 @@ from runtime.app.execution.tool_calls import (
     ToolExecutionCoordinator,
     ToolMessageBuilder,
 )
+from runtime.app.hotnote.repository import HotNoteReader
 from runtime.app.operations import InMemoryOperationStore, OperationStore
 from runtime.app.presentation import PresentationReviewer
 from runtime.app.review.policy import ReviewPolicy
@@ -52,6 +53,7 @@ class ExecutionStack:
         presentation: PresentationReviewer | None = None,
         interface_prompt: str = "",
         tool_result_retention: ToolResultRetention | None = None,
+        hot_note_reader: HotNoteReader | None = None,
     ) -> None:
         skill_tools = SkillActivationCommands(skills)
         emitter = SessionEventEmitter(events)
@@ -63,6 +65,7 @@ class ExecutionStack:
             AgentPromptBuilder(skills, interface_prompt),
             context_budget or ContextBudget(),
             capture,
+            hot_note_reader=hot_note_reader,
         )
         registry = dict(tools or {})
         registry["memory_index_ignore"] = SuggestionDecisionTool(publisher)

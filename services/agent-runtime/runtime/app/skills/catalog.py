@@ -84,7 +84,7 @@ class ToolCatalog:
                 ),
                 ToolDefinition(
                     name="memory_hot_note_read",
-                    description="显式读取当前研发任务的 Agent 热点摘要；系统不会自动召回或注入",
+                    description="显式重读当前研发任务热点摘要（当前版本已由系统只读自动注入）",
                     mcp_server="memory",
                     args_schema={
                         "type": "object",
