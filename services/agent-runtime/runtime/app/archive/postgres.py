@@ -8,6 +8,7 @@ from uuid import UUID
 from psycopg import AsyncConnection
 from psycopg_pool import AsyncConnectionPool
 from sextans.common import RawArchiveSerializer
+from sextans.common.search import CjkBigramTokenizer
 
 from runtime.app.archive.capacity import ArchiveCapacityPolicy, ObjectCapacityExceeded
 from runtime.app.archive.model import (
@@ -46,6 +47,17 @@ class PostgresArchiveRecorder:
                byte_length, source
         FROM raw_archive_record WHERE id = %(id)s
     """
+    _SEARCH_INSERT = """
+        INSERT INTO session.raw_archive_search_entry (
+            record_id, tenant_id, user_id, session_id, actor_kind, actor_id, role, kind,
+            sequence, content_text, tsv_bigram, sha256, byte_length, created_at
+        ) VALUES (
+            %(id)s, %(tenant_id)s, %(user_id)s, %(session_id)s, %(actor_kind)s, %(actor_id)s,
+            %(role)s, %(kind)s, %(sequence)s, %(content_text)s, to_tsvector('simple', %(tokens)s),
+            %(sha256)s, %(byte_length)s, %(created_at)s
+        )
+        ON CONFLICT (record_id) DO NOTHING
+    """
 
     def __init__(
         self,
@@ -56,6 +68,7 @@ class PostgresArchiveRecorder:
         self._pool = pool
         self._objects = objects
         self._capacity = capacity
+        self._tokenizer = CjkBigramTokenizer()
 
     @staticmethod
     def _keys(draft: ArchiveDraft) -> tuple[str, str]:
@@ -133,11 +146,31 @@ class PostgresArchiveRecorder:
                 await self._verify(staging, draft)
                 await self._objects.promote(staging, final)
             await self._verify(final, draft)
-            async with self._pool.connection() as connection:
+            async with self._pool.connection() as connection, connection.transaction():
                 cursor = await connection.execute(
                     "SELECT * FROM complete_raw_archive_record(%s)", (draft.id,)
                 )
                 completed = await cursor.fetchone()
+                if completed is not None and draft.kind != "model.request":
+                    await connection.execute(
+                        self._SEARCH_INSERT,
+                        {
+                            "id": draft.id,
+                            "tenant_id": UUID(draft.actor.tenant_id),
+                            "user_id": UUID(draft.actor.user_id),
+                            "session_id": UUID(draft.actor.session_id),
+                            "actor_kind": draft.actor.kind,
+                            "actor_id": draft.actor.id,
+                            "role": draft.actor.role,
+                            "kind": draft.kind,
+                            "sequence": row[1],
+                            "content_text": draft.payload_text,
+                            "tokens": self._tokenizer.document_text(draft.payload_text),
+                            "sha256": draft.sha256,
+                            "byte_length": len(draft.payload_bytes),
+                            "created_at": datetime.now(UTC),
+                        },
+                    )
             if completed is None:
                 raise ArchiveUnavailable("archive completion metadata is missing")
             discard = getattr(self._objects, "discard_staging", None)
