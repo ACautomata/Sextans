@@ -49,6 +49,21 @@ class ArchiveRecordLister(Protocol):
     async def list_records(self, session_id: UUID) -> list[ArchiveRecord]: ...
 
 
+class CanonicalContentReader(Protocol):
+    """Reads full canonical content records for one actor, excluding snapshots."""
+
+    async def content_records(
+        self,
+        session_id: UUID,
+        *,
+        actor_kind: str,
+        actor_id: str,
+        record_ids: Sequence[UUID],
+        tool_call_ids: Sequence[str],
+        to_seq: int,
+    ) -> list[ArchiveRecord]: ...
+
+
 class CompactionTrajectory(Protocol):
     """Archive write/read seam used by compaction without importing execution stack."""
 
@@ -66,6 +81,8 @@ class CompactionTrajectory(Protocol):
     async def ensure_messages(self, state: dict[str, Any]) -> None: ...
 
     def reference_for_message(self, state: dict[str, Any], message: Any) -> UUID | None: ...
+
+    async def list_records(self, session_id: UUID) -> list[ArchiveRecord]: ...
 
 
 class PromptCompactor(Protocol):
