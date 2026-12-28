@@ -27,6 +27,7 @@ REVOKE ALL ON session.raw_archive_record FROM mcp_memory_read;
 GRANT SELECT, INSERT ON session.raw_archive_search_entry TO agent_runtime;
 GRANT SELECT ON session.raw_archive_search_entry TO mcp_memory;
 REVOKE ALL ON session.raw_archive_search_entry FROM mcp_memory_read;
+REVOKE ALL ON session.raw_archive_record, session.raw_archive_search_entry FROM mcp_memory_read;
 RESET ROLE;
 
 SET ROLE mcp_memory;
@@ -37,4 +38,5 @@ GRANT SELECT ON mcp_memory.memory_index_revision TO control_plane;
 GRANT USAGE ON SCHEMA mcp_memory TO agent_runtime;
 REVOKE ALL ON mcp_memory.hot_note_current, mcp_memory.memory_index_revision FROM agent_runtime;
 GRANT SELECT ON mcp_memory.hot_note_current, mcp_memory.memory_index_revision TO agent_runtime;
+GRANT SELECT ON mcp_memory.raw_archive_canonical_scoped TO mcp_memory_read;
 RESET ROLE;

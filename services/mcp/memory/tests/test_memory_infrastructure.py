@@ -133,6 +133,16 @@ class MemoryDatabase:
             conn.execute(f"GRANT mcp_memory_read_test TO {self.role} WITH INHERIT FALSE")
             conn.execute("GRANT USAGE ON SCHEMA mcp_memory TO mcp_memory_read_test")
             conn.execute("GRANT SELECT ON mcp_memory.memory_index_scoped TO mcp_memory_read_test")
+            conn.execute(
+                f"GRANT SELECT ON mcp_memory.raw_archive_canonical_scoped TO {self.role}"
+            )
+            conn.execute(
+                "GRANT SELECT ON mcp_memory.raw_archive_canonical_scoped TO mcp_memory_read_test"
+            )
+            conn.execute(
+                "REVOKE ALL ON session.raw_archive_record, session.raw_archive_search_entry "
+                "FROM mcp_memory_read_test"
+            )
 
     def drop(self) -> None:
         with psycopg.connect(self.dsn("postgres"), autocommit=True) as conn:
