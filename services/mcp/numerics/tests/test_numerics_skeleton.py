@@ -341,7 +341,7 @@ class TestNumericsAlembicMigration:
             business_schemas = conn.execute(
                 "SELECT count(*) FROM pg_tables WHERE schemaname IN ('session', 'identity')"
             ).fetchone()[0]
-        assert versions == [("0001_numerics_schema",)]
+        assert versions == [("0002_numerical_run",)]
         assert public_tables == 0
         assert business_schemas == 0
 

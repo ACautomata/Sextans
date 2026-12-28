@@ -48,6 +48,7 @@ class AgentState(TypedDict, total=False):
     team_task_id: str | None
     work_id: str
     delivered_input_ids: list[str]
+    execution_id: str | None
 
 
 class ReActGraph:

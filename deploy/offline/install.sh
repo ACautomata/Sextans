@@ -147,6 +147,20 @@ else
 fi
 
 run docker load -i "${DEPLOY_DIR}/images.tar"
+SANDBOX_MAT_SCRIPT="${SCRIPT_DIR}/sandbox_materials.py"
+if [ ! -f "${SANDBOX_MAT_SCRIPT}" ]; then
+  SANDBOX_MAT_SCRIPT="${DEPLOY_DIR}/deploy/offline/sandbox_materials.py"
+fi
+if [ "$DRY_RUN" -eq 1 ]; then
+  python3 "${SANDBOX_MAT_SCRIPT}" install \
+    --package-dir "${PKG}" \
+    --install-dir "${DEPLOY_DIR}" \
+    --dry-run
+else
+  python3 "${SANDBOX_MAT_SCRIPT}" install \
+    --package-dir "${DEPLOY_DIR}" \
+    --install-dir "${DEPLOY_DIR}"
+fi
 export SEXTANS_VERSION="${VERSION}"
 MCP_MIGRATION_SERVICES=(compound-library molecule-properties knowledge formulation-rules experiment-templates memory numerics planning)
 # Docker assigns dynamic container addresses from the lowest free address in the
