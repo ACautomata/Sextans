@@ -44,6 +44,10 @@ class PresentationGate:
     source results through the injected SourceToolResultReader port (read-only);
     missing, truncated or unreadable records deny before classification. The
     classifier can allow, downgrade or deny over the surviving interfaces.
+    Classifier timeout, call failure, unparseable output or an invalid decision
+    always fail closed to DENY (never allow or silently downgrade), recording the
+    internal cause in ``code`` and ``source="classifier_unavailable"`` while keeping
+    ``reason`` in business Chinese.
     """
 
     def __init__(
@@ -80,6 +84,7 @@ class PresentationGate:
                 reason="界面描述符合受控组件与确定性要求",
                 rule="presentation_rules",
                 source="rules",
+                rule_tier="allow",
                 source_tool_call_ids=source_tool_call_ids,
             )
         )
@@ -176,11 +181,13 @@ class PresentationGate:
             logger.warning("presentation classifier timed out for session %s", context.session_id)
             return descriptor, self._finalize(
                 PresentationOutcome(
-                    decision=PresentationDecision.DOWNGRADE,
-                    reason="自动呈现审核超时，已降级为文字说明",
+                    decision=PresentationDecision.DENY,
+                    reason="展示核对超时，暂时无法确认展示内容准确，请稍后重试或改用文字说明",
                     rule="classifier_unavailable",
                     code="CLASSIFIER_TIMEOUT",
                     source="classifier_unavailable",
+                    classifier=self._classifier_identifier(),
+                    rule_tier="hard_deny",
                     source_tool_call_ids=source_ids,
                 )
             )
@@ -188,11 +195,13 @@ class PresentationGate:
             logger.exception("presentation classifier failed for session %s", context.session_id)
             return descriptor, self._finalize(
                 PresentationOutcome(
-                    decision=PresentationDecision.DOWNGRADE,
-                    reason="自动呈现审核暂不可用，已降级为文字说明",
+                    decision=PresentationDecision.DENY,
+                    reason="展示核对暂时不可用，为避免展示错误信息已停止生成界面，请重试或改用文字说明",
                     rule="classifier_unavailable",
                     code="CLASSIFIER_UNAVAILABLE",
                     source="classifier_unavailable",
+                    classifier=self._classifier_identifier(),
+                    rule_tier="hard_deny",
                     source_tool_call_ids=source_ids,
                 )
             )
@@ -251,16 +260,18 @@ class PresentationGate:
         )
 
     def _from_verdict(
-        self, verdict: PresentationOutcome, source_ids: tuple[str, ...] = ()
+        self, verdict: Any, source_ids: tuple[str, ...] = ()
     ) -> PresentationOutcome:
-        decision = verdict.decision
-        if decision not in (
-            PresentationDecision.ALLOW,
-            PresentationDecision.DOWNGRADE,
-            PresentationDecision.DENY,
-        ):
-            decision = PresentationDecision.DOWNGRADE
+        if not isinstance(verdict, PresentationOutcome):
+            return self._invalid_verdict(source_ids)
+        try:
+            decision = PresentationDecision(verdict.decision)
+        except (ValueError, TypeError):
+            return self._invalid_verdict(source_ids, verdict)
         reason = verdict.reason or self._reason_policy.default_reason(decision)
+        rule_tier = verdict.rule_tier if verdict.rule_tier in VALID_RULE_TIERS else ""
+        if decision is PresentationDecision.DENY and verdict.code and not rule_tier:
+            rule_tier = "hard_deny"
         return self._finalize(
             PresentationOutcome(
                 decision=decision,
@@ -268,11 +279,32 @@ class PresentationGate:
                 rule=verdict.rule or "presentation_classifier",
                 code=verdict.code,
                 source=verdict.source or "classifier",
-                classifier=verdict.classifier,
-                rule_tier=verdict.rule_tier if verdict.rule_tier in VALID_RULE_TIERS else "",
+                classifier=verdict.classifier or self._classifier_identifier(),
+                rule_tier=rule_tier,
                 source_tool_call_ids=source_ids,
             )
         )
+
+    def _invalid_verdict(
+        self, source_ids: tuple[str, ...], verdict: Any = None
+    ) -> PresentationOutcome:
+        classifier = verdict.classifier if isinstance(verdict, PresentationOutcome) else None
+        return self._finalize(
+            PresentationOutcome(
+                decision=PresentationDecision.DENY,
+                reason="展示核对未返回明确结论，为避免展示错误信息已停止生成界面，请调整展示内容后重试",
+                rule="classifier_unavailable",
+                code="CLASSIFIER_INVALID_DECISION",
+                source="classifier_unavailable",
+                classifier=classifier or self._classifier_identifier(),
+                rule_tier="hard_deny",
+                source_tool_call_ids=source_ids,
+            )
+        )
+
+    def _classifier_identifier(self) -> str | None:
+        name = getattr(self._classifier, "model_name", None)
+        return name if isinstance(name, str) and name else None
 
     def _finalize(self, outcome: PresentationOutcome) -> PresentationOutcome:
         changes: dict[str, Any] = {}
