@@ -7,8 +7,11 @@ from typing import Any
 from uuid import UUID
 
 from langchain_core.messages import AnyMessage, SystemMessage
+from langchain_core.runnables.config import ensure_config
 
 from runtime.app.archive.model import ArchiveUnavailable
+from runtime.app.compaction.model import ContextProjection
+from runtime.app.compaction.ports import PromptCompactor
 from runtime.app.context import ContextBudget, ContextWindow
 from runtime.app.execution.ports import TrajectoryRecorder
 from runtime.app.skills.activation import SkillActivationCommands
@@ -56,6 +59,7 @@ class PromptAssembly:
     truncated_messages: int
     trim: TrimDecision
     input_messages: list[AnyMessage]
+    projection: ContextProjection | None = None
 
     @property
     def prompt_trimmed(self) -> bool:
@@ -76,12 +80,22 @@ class PromptAssembly:
         }
 
     def request_payload(self, schemas: list[dict[str, Any]]) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "messages": [message.model_dump(mode="json") for message in self.input_messages],
             "tools": schemas,
             "prompt_trimmed": self.prompt_trimmed,
             "context_trim_record_ids": [str(ref) for ref in self.trim.references],
         }
+        if self.projection is not None:
+            payload["context_projection"] = {
+                "projection_id": str(self.projection.projection_id),
+                "content_hash": self.projection.content_hash,
+                "algorithm_version": self.projection.algorithm_version,
+                "from_seq": self.projection.from_seq,
+                "to_seq": self.projection.to_seq,
+                "tail_start_message_id": self.projection.tail_start_message_id,
+            }
+        return payload
 
 
 class PromptAssembler:
@@ -94,12 +108,14 @@ class PromptAssembler:
         prompt: AgentPromptBuilder,
         context_budget: ContextBudget,
         trajectory: TrajectoryRecorder,
+        compaction: PromptCompactor | None = None,
     ) -> None:
         self._catalog = catalog
         self._skill_tools = skill_tools
         self._prompt = prompt
         self._context = context_budget
         self._trajectory = trajectory
+        self._compaction = compaction
 
     def tool_schemas(self) -> list[dict[str, Any]]:
         return [*self._catalog.tool_schemas(), *self._skill_tools.tool_schemas()]
@@ -176,6 +192,27 @@ class PromptAssembler:
         schemas: list[dict[str, Any]],
     ) -> PromptAssembly:
         system_prompt = self.system_block(state)
+        if self._compaction is not None:
+            raw_thread_id = ensure_config().get("configurable", {}).get("thread_id")
+            thread_id = (
+                str(raw_thread_id) if raw_thread_id is not None else None
+            )
+            view = await self._compaction.view_for(
+                state, system_prompt, schemas, thread_id=thread_id
+            )
+            if view is not None:
+                return PromptAssembly(
+                    system_prompt=view.system_prompt,
+                    messages=view.messages,
+                    dropped_messages=0,
+                    truncated_messages=0,
+                    trim=TrimDecision(references=(), records=()),
+                    input_messages=[
+                        SystemMessage(content=view.system_prompt),
+                        *view.messages,
+                    ],
+                    projection=view.projection,
+                )
         window = self.history_view(state, system_prompt, schemas)
         trim = await self.trim_decision(state, window)
         return PromptAssembly(

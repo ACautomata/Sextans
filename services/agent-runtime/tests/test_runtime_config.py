@@ -3,6 +3,7 @@ from __future__ import annotations
 import pytest
 from knowledge.config import RetrievalSettings
 from psycopg.conninfo import conninfo_to_dict
+from runtime.app.compaction.model import CompactionConfig
 from runtime.app.config import Settings
 from runtime.app.context import ContextBudgetConfigError
 from runtime.app.mcp.client import McpCallBudgetConfigError
@@ -145,3 +146,75 @@ class TestHandoffDraftBudgetConfig:
         with pytest.raises(ContextBudgetConfigError) as raised:
             self.make_settings(environ)
         assert expected in str(raised.value)
+
+
+class TestCompactionConfig:
+    def make_settings(self, environ: dict[str, str]) -> Settings:
+        return Settings.from_env(
+            {
+                "INTERNAL_JWT_SECRET": "injected-secret",
+                "ALLOW_DEV_DEFAULTS": "true",
+                "LLM_PROVIDER": "scripted",
+                **environ,
+            }
+        )
+
+    def test_compaction_defaults_are_holdout_supported_values(self) -> None:
+        settings = self.make_settings({})
+        assert settings.compact_trigger_fraction == 0.70
+        assert settings.compact_tail_fraction == 0.20
+        assert settings.compact_sync_p95_target_ms == 500
+        assert settings.compact_failure_threshold == 3
+
+    def test_compaction_config_parses_from_env(self) -> None:
+        settings = self.make_settings(
+            {
+                "COMPACT_TRIGGER_FRACTION": "0.8",
+                "COMPACT_TAIL_FRACTION": "0.15",
+                "COMPACT_SYNC_P95_TARGET_MS": "400",
+                "COMPACT_FAILURE_THRESHOLD": "5",
+            }
+        )
+        assert settings.compact_trigger_fraction == 0.8
+        assert settings.compact_tail_fraction == 0.15
+        assert settings.compact_sync_p95_target_ms == 400
+        assert settings.compact_failure_threshold == 5
+
+    @pytest.mark.parametrize(
+        ("environ", "expected"),
+        [
+            ({"COMPACT_TRIGGER_FRACTION": "0"}, "COMPACT_TRIGGER_FRACTION"),
+            ({"COMPACT_TRIGGER_FRACTION": "-0.1"}, "COMPACT_TRIGGER_FRACTION"),
+            ({"COMPACT_TRIGGER_FRACTION": "1.2"}, "COMPACT_TRIGGER_FRACTION"),
+            ({"COMPACT_TRIGGER_FRACTION": "nan"}, "COMPACT_TRIGGER_FRACTION"),
+            ({"COMPACT_TRIGGER_FRACTION": "inf"}, "COMPACT_TRIGGER_FRACTION"),
+            ({"COMPACT_TRIGGER_FRACTION": "abc"}, "COMPACT_TRIGGER_FRACTION"),
+            ({"COMPACT_TAIL_FRACTION": "0"}, "COMPACT_TAIL_FRACTION"),
+            ({"COMPACT_TAIL_FRACTION": "-0.2"}, "COMPACT_TAIL_FRACTION"),
+            ({"COMPACT_TAIL_FRACTION": "1"}, "COMPACT_TAIL_FRACTION"),
+            ({"COMPACT_TAIL_FRACTION": "0.70"}, "COMPACT_TAIL_FRACTION"),
+            ({"COMPACT_TAIL_FRACTION": "0.9"}, "COMPACT_TAIL_FRACTION"),
+            ({"COMPACT_TAIL_FRACTION": "nan"}, "COMPACT_TAIL_FRACTION"),
+            ({"COMPACT_TAIL_FRACTION": "xyz"}, "COMPACT_TAIL_FRACTION"),
+            ({"COMPACT_SYNC_P95_TARGET_MS": "0"}, "COMPACT_SYNC_P95_TARGET_MS"),
+            ({"COMPACT_SYNC_P95_TARGET_MS": "-10"}, "COMPACT_SYNC_P95_TARGET_MS"),
+            ({"COMPACT_SYNC_P95_TARGET_MS": "slow"}, "COMPACT_SYNC_P95_TARGET_MS"),
+            ({"COMPACT_FAILURE_THRESHOLD": "0"}, "COMPACT_FAILURE_THRESHOLD"),
+            ({"COMPACT_FAILURE_THRESHOLD": "-1"}, "COMPACT_FAILURE_THRESHOLD"),
+            ({"COMPACT_FAILURE_THRESHOLD": "three"}, "COMPACT_FAILURE_THRESHOLD"),
+        ],
+    )
+    def test_invalid_compaction_config_fails_fast(
+        self, environ: dict[str, str], expected: str
+    ) -> None:
+        with pytest.raises(ContextBudgetConfigError) as raised:
+            self.make_settings(environ)
+        assert expected in str(raised.value)
+
+    def test_direct_compaction_config_rejects_non_finite_and_bool_values(self) -> None:
+        with pytest.raises(ContextBudgetConfigError):
+            CompactionConfig(trigger_fraction=float("nan"), tail_fraction=0.2)
+        with pytest.raises(ContextBudgetConfigError):
+            CompactionConfig(trigger_fraction=True, tail_fraction=0.2)  # type: ignore[arg-type]
+        with pytest.raises(ContextBudgetConfigError):
+            CompactionConfig(trigger_fraction=0.7, tail_fraction=0.2, sync_p95_target_ms=0)
