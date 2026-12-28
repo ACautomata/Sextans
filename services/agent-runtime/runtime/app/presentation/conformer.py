@@ -44,17 +44,11 @@ class ConformerProgramParser:
     def parse_atoms(
         self, program: str, fragment: str
     ) -> list[dict[str, Any]] | None:
-        array = self.array_literal(program, fragment)
-        if array is None:
+        items = self._object_items(program, fragment)
+        if items is None:
             return None
-        inner = array[1:-1].strip()
-        if not inner:
-            return []
         atoms: list[dict[str, Any]] = []
-        for item in self._calls.split_array_items(inner):
-            fields = self._object_fields(item)
-            if fields is None:
-                return None
+        for fields in items:
             element = self._string(fields.get("element"))
             x = self._number(fields.get("x"))
             y = self._number(fields.get("y"))
@@ -67,17 +61,11 @@ class ConformerProgramParser:
     def parse_bonds(
         self, program: str, fragment: str
     ) -> list[tuple[int, int, float]] | None:
-        array = self.array_literal(program, fragment)
-        if array is None:
+        items = self._object_items(program, fragment)
+        if items is None:
             return None
-        inner = array[1:-1].strip()
-        if not inner:
-            return []
         bonds: list[tuple[int, int, float]] = []
-        for item in self._calls.split_array_items(inner):
-            fields = self._object_fields(item)
-            if fields is None:
-                return None
+        for fields in items:
             a = self._number(fields.get("a"))
             b = self._number(fields.get("b"))
             order = self._number(fields.get("order"))
@@ -87,6 +75,23 @@ class ConformerProgramParser:
                 return None
             bonds.append((int(a), int(b), order))
         return bonds
+
+    def _object_items(
+        self, program: str, fragment: str
+    ) -> list[dict[str, str]] | None:
+        array = self.array_literal(program, fragment)
+        if array is None:
+            return None
+        inner = array[1:-1].strip()
+        if not inner:
+            return []
+        items: list[dict[str, str]] = []
+        for item in self._calls.split_array_items(inner):
+            fields = self._object_fields(item)
+            if fields is None:
+                return None
+            items.append(fields)
+        return items
 
     def _array_assignments(self, program: str) -> dict[str, str]:
         result: dict[str, str] = {}

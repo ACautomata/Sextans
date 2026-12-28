@@ -15,7 +15,7 @@ import { legacyLibrary } from "./library";
 import { FREE_VIEW_COMPONENT, validateFreeViewHtml } from "./policy";
 import { detectInlineFreeViewData } from "./inline-data";
 
-const LEGACY_HTML_VIEW_CALL = /(?<![A-Za-z0-9_@.$])HtmlView\b/;
+const LEGACY_HTML_VIEW_CALL = new RegExp(`(?<![A-Za-z0-9_@.$])${FREE_VIEW_COMPONENT}\\b`);
 
 /** True when the program calls HtmlView outside string literals. */
 export function isLegacyFreeViewProgram(program: string): boolean {
@@ -83,4 +83,3 @@ export function validateLegacyInterface(
   if (!envelope.ok) return envelope;
   return validateLegacyProgram(envelope.descriptor.program);
 }
-
