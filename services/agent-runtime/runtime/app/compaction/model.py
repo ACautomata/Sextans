@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 from uuid import UUID
 
@@ -176,11 +176,81 @@ class CompactionView:
 
 
 @dataclass(frozen=True)
+class CompactionCircuit:
+    """Per-thread consecutive failure counter and auto-compaction circuit breaker."""
+
+    thread_id: str
+    consecutive_failures: int = 0
+    circuit_open: bool = False
+    failure_watermark: int = 0
+    failure_input_count: int = 0
+    failure_attempts: int = 0
+    last_reason_code: str = ""
+
+    def record_failure(
+        self,
+        *,
+        reason_code: str,
+        watermark: int,
+        input_count: int,
+        threshold: int,
+    ) -> CompactionCircuit:
+        consecutive = self.consecutive_failures + 1
+        return replace(
+            self,
+            consecutive_failures=consecutive,
+            circuit_open=self.circuit_open or consecutive >= threshold,
+            failure_watermark=max(self.failure_watermark, watermark),
+            failure_input_count=max(self.failure_input_count, input_count),
+            failure_attempts=self.failure_attempts + 1,
+            last_reason_code=reason_code,
+        )
+
+    def record_success(self) -> CompactionCircuit:
+        return replace(
+            self,
+            consecutive_failures=0,
+            circuit_open=False,
+            last_reason_code="",
+        )
+
+    def watermark_advanced(self, watermark: int, input_count: int) -> bool:
+        return (
+            watermark > self.failure_watermark
+            or input_count > self.failure_input_count
+        )
+
+    def recovered(self) -> CompactionCircuit:
+        return replace(
+            self,
+            consecutive_failures=0,
+            circuit_open=False,
+            failure_watermark=0,
+            failure_input_count=0,
+            last_reason_code="",
+        )
+
+
+@dataclass(frozen=True)
 class TailSelection:
     """Selected verbatim tail and watermark boundary in checkpoint messages."""
 
     tail_start_index: int
     tail_messages: list[AnyMessage]
+
+
+@dataclass(frozen=True)
+class CompactionAttempt:
+    """One compaction attempt context shared by fallback and failure audit."""
+
+    state: dict[str, Any]
+    scope: CompactionScope
+    circuit: CompactionCircuit
+    active: ContextProjection | None
+    messages: list[AnyMessage]
+    fitted_system: str
+    schemas: list[dict[str, Any]]
+    trigger_source: str = "auto"
 
 
 @dataclass(frozen=True)

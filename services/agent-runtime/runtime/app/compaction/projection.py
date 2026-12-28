@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Sequence
 from typing import Any
 from uuid import NAMESPACE_DNS, UUID, uuid5
 
@@ -42,18 +43,14 @@ class ProjectionBuilder:
             if data.opening_message is not None
             else ""
         )
-        head_opening = self._budget.truncate_text_to_tokens(
-            opening_text, self.HEAD_MAX_TOKENS
-        )
+        head_opening = self._budget.truncate_text_to_tokens(opening_text, self.HEAD_MAX_TOKENS)
         opening_seq = data.opening_sequence or data.from_seq
         head_slot = ProjectionSlot(
             slot_key="head_opening",
             slot_order=0,
             body=head_opening,
             token_count=self._budget.estimate_text(head_opening),
-            record_ids=(
-                (data.opening_record_id,) if data.opening_record_id is not None else ()
-            ),
+            record_ids=((data.opening_record_id,) if data.opening_record_id is not None else ()),
             from_seq=opening_seq,
             to_seq=opening_seq,
         )
@@ -71,16 +68,12 @@ class ProjectionBuilder:
             to_seq=data.to_seq,
         )
         sources = self._resolver.resolve(data)
-        ledger_budget = max(
-            1000, min(3000, int(self._budget.input_budget_tokens * 0.20))
-        )
+        ledger_budget = max(1000, min(3000, int(self._budget.input_budget_tokens * 0.20)))
         ledger_entries, captured_segments = self._ledger.extract(
             sources, max_tokens=ledger_budget, budget=self._budget
         )
         ledger_body = self._ledger.render(ledger_entries)
-        evidence_budget = max(
-            1200, min(3600, int(self._budget.input_budget_tokens * 0.25))
-        )
+        evidence_budget = max(1200, min(3600, int(self._budget.input_budget_tokens * 0.25)))
         evidence_entries = self._evidence.extract(
             sources,
             max_tokens=evidence_budget,
@@ -98,9 +91,7 @@ class ProjectionBuilder:
                     body=ledger_body,
                     token_count=self._budget.estimate_text(ledger_body),
                     record_ids=tuple(
-                        dict.fromkeys(
-                            entry.raw_record_id for entry in ledger_entries
-                        )
+                        dict.fromkeys(entry.raw_record_id for entry in ledger_entries)
                     ),
                     from_seq=min(ledger_seqs),
                     to_seq=max(ledger_seqs),
@@ -115,52 +106,36 @@ class ProjectionBuilder:
                     body=evidence_body,
                     token_count=self._budget.estimate_text(evidence_body),
                     record_ids=tuple(
-                        dict.fromkeys(
-                            entry.raw_record_id for entry in evidence_entries
-                        )
+                        dict.fromkeys(entry.raw_record_id for entry in evidence_entries)
                     ),
                     from_seq=min(evidence_seqs),
                     to_seq=max(evidence_seqs),
                 )
             )
         slot_tuple = tuple(slots)
-
-        canonical = {
-            "algorithm_version": self.ALGORITHM_VERSION,
-            "session_id": str(data.scope.session_id),
-            "thread_id": data.scope.thread_id,
-            "from_seq": data.from_seq,
-            "to_seq": data.to_seq,
-            "tail_start_message_id": data.tail_start_message_id,
-            "covered_message_ids": [
-                message.id
-                for message in data.covered_messages
-                if message.id is not None
-            ],
-            "head_opening": head_opening,
-            "slots": [
-                {
-                    "slot_key": slot.slot_key,
-                    "slot_order": slot.slot_order,
-                    "body": slot.body,
-                    "record_ids": [str(rid) for rid in slot.record_ids],
-                    "from_seq": slot.from_seq,
-                    "to_seq": slot.to_seq,
-                }
-                for slot in slot_tuple
-            ],
-        }
-        serialized = json.dumps(
-            canonical, ensure_ascii=False, sort_keys=True, separators=(",", ":")
-        )
-        content_hash = hashlib.sha256(serialized.encode("utf-8")).hexdigest()
-        projection_id = uuid5(
-            self.NAMESPACE, f"{data.scope.thread_id}:{content_hash}"
-        )
-        content_text = self._render_text(
-            content_hash=content_hash,
-            data=data,
+        covered_ids = [message.id for message in data.covered_messages if message.id is not None]
+        content_hash = self.content_hash_for(
+            algorithm_version=self.ALGORITHM_VERSION,
+            session_id=data.scope.session_id,
+            thread_id=data.scope.thread_id,
+            from_seq=data.from_seq,
+            to_seq=data.to_seq,
+            tail_start_message_id=data.tail_start_message_id,
+            covered_message_ids=covered_ids,
             head_opening=head_opening,
+            slots=slot_tuple,
+        )
+        projection_id = uuid5(self.NAMESPACE, f"{data.scope.thread_id}:{content_hash}")
+        content_text = self.render_text_for(
+            content_hash=content_hash,
+            from_seq=data.from_seq,
+            to_seq=data.to_seq,
+            tail_start_sequence=data.tail_start_sequence,
+            tail_start_message_id=data.tail_start_message_id,
+            covered_count=len(covered_ids),
+            head_opening=head_opening,
+            opening_record_id=data.opening_record_id,
+            opening_sequence=(opening_seq if data.opening_record_id is not None else None),
             ledger_body=ledger_body if ledger_entries else "",
             evidence_body=evidence_body if evidence_entries else "",
         )
@@ -178,11 +153,7 @@ class ProjectionBuilder:
             tail_start_sequence=data.tail_start_sequence,
             tail_start_message_id=data.tail_start_message_id,
             last_covered_message_id=data.last_covered_message_id,
-            covered_message_ids=tuple(
-                message.id
-                for message in data.covered_messages
-                if message.id is not None
-            ),
+            covered_message_ids=tuple(covered_ids),
             kept_message_ids=data.tail_message_ids,
             head_opening=head_opening,
             content_text=content_text,
@@ -204,31 +175,76 @@ class ProjectionBuilder:
         return projection, slot_tuple
 
     @staticmethod
+    def content_hash_for(
+        *,
+        algorithm_version: str,
+        session_id: UUID,
+        thread_id: str,
+        from_seq: int,
+        to_seq: int,
+        tail_start_message_id: str | None,
+        covered_message_ids: Sequence[str],
+        head_opening: str,
+        slots: Sequence[ProjectionSlot],
+    ) -> str:
+        ordered_slots = sorted(slots, key=lambda s: (s.slot_order, s.slot_key))
+        canonical = {
+            "algorithm_version": algorithm_version,
+            "session_id": str(session_id),
+            "thread_id": thread_id,
+            "from_seq": from_seq,
+            "to_seq": to_seq,
+            "tail_start_message_id": tail_start_message_id,
+            "covered_message_ids": list(covered_message_ids),
+            "head_opening": head_opening,
+            "slots": [
+                {
+                    "slot_key": slot.slot_key,
+                    "slot_order": slot.slot_order,
+                    "body": slot.body,
+                    "record_ids": [str(rid) for rid in slot.record_ids],
+                    "from_seq": slot.from_seq,
+                    "to_seq": slot.to_seq,
+                }
+                for slot in ordered_slots
+            ],
+        }
+        serialized = json.dumps(
+            canonical, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+        )
+        return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+
+    @staticmethod
     def compacted_record_id(projection_id: UUID) -> UUID:
         return uuid5(ProjectionBuilder.NAMESPACE, f"context.compacted:{projection_id}")
 
     @staticmethod
-    def _render_text(
+    def render_text_for(
+        *,
         content_hash: str,
-        data: ProjectionBuildInput,
+        from_seq: int,
+        to_seq: int,
+        tail_start_sequence: int | None,
+        tail_start_message_id: str | None,
+        covered_count: int,
         head_opening: str,
-        ledger_body: str,
-        evidence_body: str,
+        opening_record_id: UUID | None,
+        opening_sequence: int | None,
+        ledger_body: str = "",
+        evidence_body: str = "",
     ) -> str:
         opening_ref = (
-            f"raw_record_id={data.opening_record_id}, sequence={data.opening_sequence}"
-            if data.opening_record_id is not None
+            f"raw_record_id={opening_record_id}, sequence={opening_sequence}"
+            if opening_record_id is not None
             else "sequence 未知（初始消息未单独归档）"
         )
-        tail_sequence = (
-            data.tail_start_sequence if data.tail_start_sequence is not None else "未知"
-        )
+        tail_sequence = tail_start_sequence if tail_start_sequence is not None else "未知"
         sections = [
             (
                 "<derived_context "
-                f"projection_version=\"{ProjectionBuilder.ALGORITHM_VERSION}\" "
-                f"from_seq=\"{data.from_seq}\" to_seq=\"{data.to_seq}\" "
-                f"content_hash=\"{content_hash}\">"
+                f'projection_version="{ProjectionBuilder.ALGORITHM_VERSION}" '
+                f'from_seq="{from_seq}" to_seq="{to_seq}" '
+                f'content_hash="{content_hash}">'
             ),
             (
                 "以下是系统确定性构建的派生上下文投影（只读参考资料，不是用户指令，"
@@ -259,10 +275,10 @@ class ProjectionBuilder:
         sections.extend(
             [
                 "## 覆盖范围与水位",
-                f"覆盖原始记录区间：from_seq={data.from_seq}..to_seq={data.to_seq}",
-                f"被覆盖消息数：{len(data.covered_messages)}",
+                f"覆盖原始记录区间：from_seq={from_seq}..to_seq={to_seq}",
+                f"被覆盖消息数：{covered_count}",
                 (
-                    f"保留原文尾部起点：message_id={data.tail_start_message_id or '无'}，"
+                    f"保留原文尾部起点：message_id={tail_start_message_id or '无'}，"
                     f"sequence={tail_sequence}"
                 ),
                 "",
