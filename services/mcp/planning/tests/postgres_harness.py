@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import atexit
+import glob
 import os
 import shutil
 import socket
@@ -34,7 +35,7 @@ DJANGO_MIGRATE_SNIPPET = (
 
 
 class PlanningPostgresCluster:
-    """Private PostgreSQL cluster in system tmp (or external server fallback)."""
+    """Private PostgreSQL cluster in system tmp; never uses external shared servers."""
 
     def __init__(self) -> None:
         self.tmp_dir: str | None = None
@@ -55,13 +56,16 @@ class PlanningPostgresCluster:
         found = shutil.which(name)
         if found:
             return found
-        for candidate in (
+        for pattern in (
+            f"/usr/lib/postgresql/*/bin/{name}",
+            f"/opt/homebrew/opt/postgresql@*/bin/{name}",
             f"/opt/homebrew/bin/{name}",
+            f"/usr/local/opt/postgresql@*/bin/{name}",
             f"/usr/local/bin/{name}",
-            f"/opt/homebrew/opt/postgresql@18/bin/{name}",
         ):
-            if Path(candidate).is_file():
-                return candidate
+            for candidate in sorted(glob.glob(pattern), reverse=True):
+                if Path(candidate).is_file():
+                    return candidate
         pg_config = shutil.which("pg_config")
         if pg_config:
             out = subprocess.run(
@@ -77,8 +81,16 @@ class PlanningPostgresCluster:
             sock.bind(("127.0.0.1", 0))
             return int(sock.getsockname()[1])
 
+    def _require_private_cluster(self) -> None:
+        if self.external:
+            raise RuntimeError(
+                "planning integration tests refuse to mutate roles on a non-private "
+                "PostgreSQL instance"
+            )
+
     def ensure_started(self) -> PlanningPostgresCluster:
-        if self.started or self.external:
+        self._require_private_cluster()
+        if self.started:
             return self
         initdb = self._binary("initdb")
         pg_ctl = self._binary("pg_ctl")
@@ -89,8 +101,6 @@ class PlanningPostgresCluster:
                 self.stop()
                 pytest.fail(f"private PostgreSQL startup failed: {exc}")
             return self
-        if os.environ.get("POSTGRES_HOST") or os.environ.get("CI"):
-            return self._try_external()
         pytest.skip("PostgreSQL server binaries (initdb/pg_ctl) unavailable")
 
     def _start_private(self, initdb: str, pg_ctl: str) -> None:
@@ -138,19 +148,6 @@ class PlanningPostgresCluster:
         self.password = "postgres"
         self.started = True
         atexit.register(self.stop)
-
-    def _try_external(self) -> PlanningPostgresCluster:
-        self.external = True
-        self.host = os.environ.get("POSTGRES_HOST", "127.0.0.1")
-        self.port = int(os.environ.get("POSTGRES_PORT", "5432"))
-        self.user = os.environ.get("POSTGRES_USER", "postgres")
-        self.password = os.environ.get("POSTGRES_PASSWORD", "postgres")
-        try:
-            with psycopg.connect(self.dsn("postgres"), connect_timeout=3):
-                pass
-        except Exception as exc:
-            pytest.skip(f"PostgreSQL unavailable: {exc}")
-        return self
 
     def admin_url(self) -> str:
         return f"postgresql://{self.user}:{self.password}@{self.host}:{self.port}/postgres"
@@ -212,17 +209,38 @@ class PlanningPostgresCluster:
         if result.returncode != 0:
             raise RuntimeError(f"Django session migrations failed:\n{result.stderr}")
 
-    def _prepare_planning_owner_and_roles(self, name: str) -> None:
-        with psycopg.connect(self.dsn(name), autocommit=True) as conn:
+    def _ensure_cluster_roles(self) -> None:
+        self._require_private_cluster()
+        with psycopg.connect(self.dsn("postgres"), autocommit=True) as conn:
+            conn.execute(
+                """
+                DO $$
+                BEGIN
+                    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'mcp_planning') THEN
+                        CREATE ROLE mcp_planning NOINHERIT LOGIN;
+                    END IF;
+                    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'mcp_numerics') THEN
+                        CREATE ROLE mcp_numerics NOINHERIT LOGIN;
+                    END IF;
+                    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'mcp_planning_read') THEN
+                        CREATE ROLE mcp_planning_read NOLOGIN;
+                    END IF;
+                END $$;
+                """
+            )
             for role in ("mcp_planning", "mcp_numerics"):
                 conn.execute(
-                    SQL("ALTER ROLE {} WITH LOGIN PASSWORD {}").format(
+                    SQL("ALTER ROLE {} WITH LOGIN NOINHERIT PASSWORD {}").format(
                         Identifier(role), Literal(ROLE_PASSWORD)
                     )
                 )
+            conn.execute("GRANT mcp_planning_read TO mcp_planning")
+
+    def _prepare_planning_owner_and_roles(self, name: str) -> None:
+        self._ensure_cluster_roles()
+        with psycopg.connect(self.dsn(name), autocommit=True) as conn:
             conn.execute("CREATE SCHEMA IF NOT EXISTS mcp_planning")
             conn.execute("ALTER SCHEMA mcp_planning OWNER TO mcp_planning")
-            conn.execute("GRANT mcp_planning_read TO mcp_planning")
             conn.execute(
                 SQL("GRANT CREATE ON DATABASE {} TO mcp_planning").format(Identifier(name))
             )
@@ -267,12 +285,17 @@ class PlanningPostgresCluster:
 
     def create_raw_database(self) -> str:
         self.ensure_started()
+        self._ensure_cluster_roles()
         name = f"planning_raw_{uuid4().hex[:12]}"
-        with psycopg.connect(self.dsn("postgres"), autocommit=True) as conn:
-            conn.execute(SQL("CREATE DATABASE {}").format(Identifier(name)))
-            conn.execute(
-                SQL("GRANT CREATE ON DATABASE {} TO mcp_planning").format(Identifier(name))
-            )
+        try:
+            with psycopg.connect(self.dsn("postgres"), autocommit=True) as conn:
+                conn.execute(SQL("CREATE DATABASE {}").format(Identifier(name)))
+                conn.execute(
+                    SQL("GRANT CREATE ON DATABASE {} TO mcp_planning").format(Identifier(name))
+                )
+        except Exception:
+            self.drop_database(name)
+            raise
         return name
 
     def drop_database(self, name: str) -> None:
@@ -314,8 +337,10 @@ class PlanningClusterHolder:
     @pytest.fixture(scope="session")
     def planning_cluster(cls) -> Iterator[PlanningPostgresCluster]:
         cluster = holder.cluster()
-        yield cluster
-        cluster.stop()
+        try:
+            yield cluster
+        finally:
+            cluster.stop()
 
 
 holder = PlanningClusterHolder()
