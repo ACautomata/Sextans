@@ -866,6 +866,7 @@ class RunOrchestrator:
             "role": request.role or "",
             "actor_kind": request.actor_kind,
             "actor_id": request.actor_id,
+            "execution_id": request.execution_id,
             "allowed_tools": request.allowed_tools,
             "context_refs": list(request.context_refs),
             "max_tool_calls": request.max_tool_calls,

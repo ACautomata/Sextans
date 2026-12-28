@@ -260,11 +260,10 @@ class TestNumericalServiceDeployment:
         assert any("sextans-numerics:0.3.3" in line for line in save_lines)
         assert any("sextans-planning:0.3.3" in line for line in save_lines)
 
-    def test_tool_catalog_remains_unchanged(self) -> None:
+    def test_tool_catalog_registers_only_draft_bash_not_mcp_tools(self) -> None:
         catalog = ToolCatalog.default()
         names = set(catalog.names())
-        new_tools = {
-            "Bash",
+        mcp_tool_names = {
             "solve_model",
             "get_run_result",
             "submit_experiment_planning_report",
@@ -272,8 +271,9 @@ class TestNumericalServiceDeployment:
             "search_experiment_planning_reports",
             "get_validation_report",
         }
-        assert names.isdisjoint(new_tools)
-        servers = {catalog.get(name).mcp_server for name in names}
-        assert "numerics" not in servers
-        assert "planning" not in servers
-        assert "sandbox-bash" not in servers
+        assert names.isdisjoint(mcp_tool_names)
+        assert catalog.get("Bash").mcp_server == "sandbox-bash"
+        other_servers = {catalog.get(name).mcp_server for name in names - {"Bash"}}
+        assert "numerics" not in other_servers
+        assert "planning" not in other_servers
+        assert "sandbox-bash" not in other_servers

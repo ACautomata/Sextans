@@ -104,6 +104,16 @@ else
     --exclude='deploy/backups' --exclude='deploy/restore-snapshots' --exclude='deploy/dist' \
     -cf - deploy | tar -C "${STAGE_DIR}" -xf -
 fi
+if [ "$DRY_RUN" -eq 1 ]; then
+  python3 "${ROOT_DIR}/deploy/offline/sandbox_materials.py" stage \
+    --package-dir "${STAGE_DIR}" \
+    --image-ref "sextans-numerics:${VERSION}" \
+    --dry-run
+else
+  python3 "${STAGE_DIR}/deploy/offline/sandbox_materials.py" stage \
+    --package-dir "${STAGE_DIR}" \
+    --image-ref "sextans-numerics:${VERSION}"
+fi
 run python3 "${ROOT_DIR}/deploy/offline/manifest.py" generate \
   --version "${VERSION}" \
   --images "${IMAGES_CSV}" \

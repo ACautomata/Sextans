@@ -33,7 +33,6 @@ NEW_TOOL_NAMES = (
     "validate_experiment_planning_report",
     "search_experiment_planning_reports",
     "get_validation_report",
-    "Bash",
 )
 
 
