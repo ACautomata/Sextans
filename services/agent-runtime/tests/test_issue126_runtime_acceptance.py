@@ -300,6 +300,7 @@ class TestIssue126RuntimeAcceptance:
             catalog=ToolCatalog.default(),
             events=events,
             archive=InMemoryArchiveRecorder(),
+            context_budget=ContextBudget(max_tokens=200000, tool_output_max_chars=12000),
         ).compile()
         orchestrator = RunOrchestrator(graph, events, skills=SkillRegistry.default())
         base_request = RuntimeRunRequest(

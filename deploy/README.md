@@ -403,3 +403,20 @@ cd "<install-dir>" && ./deploy/upgrade/upgrade.sh --package /path/to/sextans-off
   1. 用 `getent group kvm` 查询宿主机 KVM 组 GID，在 `.env` 中设置 `KVM_GID=<gid>`（`kvm` 组用户读取权限由该 GID 决定）；
   2. 叠加覆盖文件启动：`docker compose -f docker-compose.yml -f deploy/compose/docker-compose.kvm.yml up -d`（或离线脚本透传该 `-f`）。覆盖文件仅为 `agent-runtime` 增加 `/dev/kvm` 设备映射与 `group_add: ["${KVM_GID}"]`，不开启任何额外特权。
 - **离线安装/升级/恢复**：升级前安装目录中的旧 `docker-compose.yml` 不含 `numerics`/`planning`/`solver-worker` 与 `solver-net`；升级脚本检测到拓扑变化时会按既有流程重建网络，随后执行含 `numerics planning` 的 `alembic upgrade head` 并滚动重启（含 `solver-worker`）。
+
+### 草稿代码沙箱离线物料与宿主加固（#195）
+
+- **后端选择与失败关闭**：`DRAFT_SANDBOX_PROVIDER=microsandbox`（默认）或 `gvisor`，在 runtime 组合根显式选择适配器；所选后端初始化失败（如缺少本地离线镜像、runsc 哈希不符）会直接报错，绝不静默切换到另一后端。沙箱全部断网（`Network.none()` / `--network=none`）、非 root（`10001:10001`）、只读根、零业务凭据，镜像预装锁定 Python 3.12 科学栈，不支持运行时在线 `pip install`；`Bash` 草稿试跑结果标记为探索性数据，不作为正式证据。
+- **离线物料打包**：`build_package.sh` 在生成 `PackageManifest` 前调用 `deploy/offline/sandbox_materials.py stage`，把构建机上的三类离线物料收入包内 `sandbox-materials/`（并逐文件生成 `SHA256SUMS` 与 `sandbox-materials.json`，全部纳入 `manifest.json` 校验）：
+  - `DRAFT_RUNSC_BINARY`：固定版本静态 `runsc` 二进制；设置 `DRAFT_RUNSC_SHA256` 后若与实文件哈希不符会拒绝打包；
+  - `DRAFT_GVISOR_ROOTFS_ARCHIVE`：取自同一锁定 Python 3.12 科学栈镜像导出的 rootfs `.tar.gz`（只读模板）；
+  - `DRAFT_MSB_OCI_ARCHIVE`：预先在有镜像的机器上用 `msb image save <ref> --format oci`（或 docker 兼容格式）导出的沙箱 OCI 归档（`msb` 不依赖 `dockerd`，`sextans-numerics:${VERSION}` 镜像导出后供离线 `msb load` 使用）。
+  未提供对应环境变量时（如未准备物料的开发打包机），清单如实记录该项未随包附带并打印提示；完整交付前须在打包机上备齐。
+- **离线安装**：`install.sh` 在 `docker load` 之后、任何 `docker compose up` 之前执行 `sandbox_materials.py install`：
+  - 先对照 `sandbox-materials/SHA256SUMS` 与 `sandbox-materials.json` 逐一离线核验 SHA-256（失败立即中止安装，不落盘任何文件）；
+  - 落盘 `runsc` 到 `<install_dir>/sandbox/bin/runsc`（`0755` 可执行权限，安装后再次校验哈希），安全解压 rootfs 到 `<install_dir>/sandbox/rootfs`（拒绝路径穿越与设备节点）；
+  - 经 `msb load -i <归档> -t <镜像引用>` 离线装载沙箱镜像：先以 `msb doctor`（Linux 另查 `/dev/kvm`）检测宿主虚拟机能力，缺能力时输出明确中文提示并跳过装载，全程绝不联网下载或拉取。运行 `msb load` 的账号与 `MSB_HOME` 必须与运行 `agent-runtime` 的账号一致（非默认 `~/.microsandbox` 时在环境或 `.env` 中显式指定 `MSB_HOME`）。也可直接执行 `msb image load -i ... -t sextans-numerics:<version>`。
+- **gVisor 宿主配置（选 `DRAFT_SANDBOX_PROVIDER=gvisor` 时必做）**：绝不全局关闭 AppArmor/SELinux、不改全局用户命名空间 sysctl、不放开全局 cgroup：
+  1. 安装 `deploy/sandbox/apparmor/sextans-draft-sandbox` 到 `/etc/apparmor.d/sextans-draft-sandbox` 并用 `apparmor_parser -r` 加载；若 `runsc` 实际路径不同，同步调整 profile 首行的二进制路径附件；
+  2. 创建专用低权限系统用户（如 `sextans-sandbox`），确保该用户启用 cgroup v2 并配置 `systemd-run --scope --property=Delegate=yes` 委派（runtime 对每个容器 scope 写入 `cpu.max`、`memory.max`、`memory.swap.max=0`、`pids.max`）；
+  3. 在 `.env` 设置 `DRAFT_GVISOR_RUNSC_PATH` 指向已校验的 `runsc`（或约定路径 `/opt/sextans-sandbox/bin/runsc`），`DRAFT_GVISOR_RUNSC_SHA256` 填该二进制固定 SHA-256（安装输出会打印实际哈希），`DRAFT_GVISOR_TEMPLATE_ROOTFS` 指向展开的 rootfs 目录（如 `<install_dir>/sandbox/rootfs`）。rootfs 模板目录需对沙箱低权限用户可读、宿主机工作目录仅放置于 runtime 专属 `DRAFT_GVISOR_BUNDLE_ROOT` 下。

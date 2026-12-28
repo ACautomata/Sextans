@@ -23,6 +23,7 @@ from runtime.app.mcp.client import (
     McpCallBudgetConfigError,
     McpServerConfig,
 )
+from runtime.app.sandbox.model import DraftSandboxConfig
 
 
 @dataclass(frozen=True)
@@ -89,6 +90,20 @@ class Settings:
     raw_archive_bucket: str = "runtime-archive"
     archive_warning_bytes: int = 1024**3
     archive_fail_closed_bytes: int = 2 * 1024**3
+    draft_sandbox_provider: str = "microsandbox"
+    draft_sandbox_image: str = "sextans-numerics:0.1.0"
+    draft_sandbox_image_digest: str = ""
+    draft_sandbox_ttl_seconds: float = 24 * 60 * 60
+    draft_sandbox_background_seconds: int = 120
+    draft_sandbox_memory_bytes: int = 1024**3
+    draft_sandbox_cpus: int = 2
+    draft_sandbox_disk_quota_bytes: int = 512 * 1024**2
+    draft_sandbox_reap_interval_seconds: float = 60.0
+    draft_gvisor_runsc_path: str = "/opt/sextans-sandbox/bin/runsc"
+    draft_gvisor_runsc_sha256: str = ""
+    draft_gvisor_template_rootfs: str = "/opt/sextans-sandbox/rootfs"
+    draft_gvisor_bundle_root: str = "/var/lib/sextans/draft-sandbox"
+    draft_gvisor_cgroup_parent: str = "sextans-draft"
 
     def __post_init__(self) -> None:
         ContextBudget.check_limits(
@@ -112,6 +127,50 @@ class Settings:
             input_name="HANDOFF_DRAFT_MAX_TOKENS",
         )
         self._validate_mcp_call_budget()
+        self._validate_sandbox()
+
+    def _validate_sandbox(self) -> None:
+        if self.draft_sandbox_provider not in {"microsandbox", "gvisor"}:
+            raise ValueError("DRAFT_SANDBOX_PROVIDER 只能是 microsandbox 或 gvisor")
+        if (
+            not isinstance(self.draft_sandbox_ttl_seconds, (int, float))
+            or not math.isfinite(self.draft_sandbox_ttl_seconds)
+            or self.draft_sandbox_ttl_seconds <= 0
+        ):
+            raise ValueError("DRAFT_SANDBOX_TTL_SECONDS 必须为正数")
+        if (
+            isinstance(self.draft_sandbox_background_seconds, bool)
+            or not isinstance(self.draft_sandbox_background_seconds, int)
+            or not 1 <= self.draft_sandbox_background_seconds <= 120
+        ):
+            raise ValueError("DRAFT_SANDBOX_BACKGROUND_SECONDS 必须在 1 到 120 秒之间")
+        for label, value in (
+            ("内存上限", self.draft_sandbox_memory_bytes),
+            ("CPU 上限", self.draft_sandbox_cpus),
+            ("磁盘配额", self.draft_sandbox_disk_quota_bytes),
+        ):
+            if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+                raise ValueError(f"草稿沙箱{label}必须为正整数")
+        if (
+            not math.isfinite(self.draft_sandbox_reap_interval_seconds)
+            or self.draft_sandbox_reap_interval_seconds <= 0
+        ):
+            raise ValueError("草稿沙箱回收间隔必须为正数")
+        if self.draft_sandbox_provider == "gvisor":
+            digest = self.draft_gvisor_runsc_sha256.lower()
+            if len(digest) != 64 or any(
+                ch not in "0123456789abcdef" for ch in digest
+            ):
+                raise ValueError("gVisor 后端必须配置有效的 runsc SHA-256 校验值")
+
+    def draft_sandbox_config(self) -> DraftSandboxConfig:
+        return DraftSandboxConfig(
+            ttl_seconds=self.draft_sandbox_ttl_seconds,
+            background_hard_seconds=self.draft_sandbox_background_seconds,
+            memory_bytes=self.draft_sandbox_memory_bytes,
+            cpus=self.draft_sandbox_cpus,
+            disk_quota_bytes=self.draft_sandbox_disk_quota_bytes,
+        )
 
     def mcp_server_configs(self) -> tuple[McpServerConfig, ...]:
         """Per-server MCP client settings; each config owns its own limit checks."""
@@ -336,6 +395,41 @@ class Settings:
             raw_archive_bucket=env.get("MINIO_RAW_ARCHIVE_BUCKET", "runtime-archive"),
             archive_warning_bytes=int(env.get("ARCHIVE_WARNING_BYTES", str(1024**3))),
             archive_fail_closed_bytes=int(env.get("ARCHIVE_FAIL_CLOSED_BYTES", str(2 * 1024**3))),
+            draft_sandbox_provider=env.get("DRAFT_SANDBOX_PROVIDER", "microsandbox"),
+            draft_sandbox_image=env.get(
+                "DRAFT_SANDBOX_IMAGE",
+                f"sextans-numerics:{env.get('SEXTANS_VERSION', '0.1.0')}",
+            ),
+            draft_sandbox_image_digest=env.get("DRAFT_SANDBOX_IMAGE_DIGEST", ""),
+            draft_sandbox_ttl_seconds=float(
+                env.get("DRAFT_SANDBOX_TTL_SECONDS", str(24 * 60 * 60))
+            ),
+            draft_sandbox_background_seconds=cls._int_env(
+                env, "DRAFT_SANDBOX_BACKGROUND_SECONDS", 120
+            ),
+            draft_sandbox_memory_bytes=cls._int_env(
+                env, "DRAFT_SANDBOX_MEMORY_BYTES", 1024**3
+            ),
+            draft_sandbox_cpus=cls._int_env(env, "DRAFT_SANDBOX_CPUS", 2),
+            draft_sandbox_disk_quota_bytes=cls._int_env(
+                env, "DRAFT_SANDBOX_DISK_QUOTA_BYTES", 512 * 1024**2
+            ),
+            draft_sandbox_reap_interval_seconds=float(
+                env.get("DRAFT_SANDBOX_REAP_INTERVAL_SECONDS", "60")
+            ),
+            draft_gvisor_runsc_path=env.get(
+                "DRAFT_GVISOR_RUNSC_PATH", "/opt/sextans-sandbox/bin/runsc"
+            ),
+            draft_gvisor_runsc_sha256=env.get("DRAFT_GVISOR_RUNSC_SHA256", ""),
+            draft_gvisor_template_rootfs=env.get(
+                "DRAFT_GVISOR_TEMPLATE_ROOTFS", "/opt/sextans-sandbox/rootfs"
+            ),
+            draft_gvisor_bundle_root=env.get(
+                "DRAFT_GVISOR_BUNDLE_ROOT", "/var/lib/sextans/draft-sandbox"
+            ),
+            draft_gvisor_cgroup_parent=env.get(
+                "DRAFT_GVISOR_CGROUP_PARENT", "sextans-draft"
+            ),
         )
 
     @staticmethod

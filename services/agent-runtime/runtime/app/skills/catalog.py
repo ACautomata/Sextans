@@ -571,6 +571,48 @@ class ToolCatalog:
                         "additionalProperties": False,
                     },
                 ),
+                ToolDefinition(
+                    name="Bash",
+                    mcp_server="sandbox-bash",
+                    side_effecting=True,
+                    description=(
+                        "在代码沙箱中执行草稿 Bash 命令做建模草稿试跑与排错（不是正式求解）。"
+                        "同一研发任务的草稿工作区跨多次调用保留草稿 .py 等文件，不同任务、"
+                        "协作者与租户的工作区互不可见。timeout 为前台等待秒数（整数 1–120，"
+                        "默认 60），到点直接杀掉草稿命令进程组并内联返回已产出的输出、退出码与"
+                        "超时标记，不会转后台也不会报错超时信封。设置 run_in_background=true 时，"
+                        "草稿命令在沙箱独立硬墙钟上限内后台运行，stdout/stderr 持续写入工作区"
+                        "日志文件供后续命令读取，立即返回 log_path，不进入 pending_waits "
+                        "也不会自动唤醒会话。返回结果带有 exploratory=true 与 kind=draft_smoke "
+                        "探索性标记，绝不能作为正式求解结果或实验规划报告依据；正式求解请使用"
+                        "数值计算的 solve_model 工具，不要传草稿沙箱文件路径作为正式代码。"
+                    ),
+                    args_schema={
+                        "type": "object",
+                        "properties": {
+                            "command": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 20000,
+                                "description": "要在草稿代码沙箱中执行的命令（非空字符串）",
+                            },
+                            "timeout": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 120,
+                                "default": 60,
+                                "description": "前台硬超时秒数（1–120，默认 60），到点终止命令",
+                            },
+                            "run_in_background": {
+                                "type": "boolean",
+                                "default": False,
+                                "description": "是否后台运行；true 时写工作区日志且不唤醒",
+                            },
+                        },
+                        "required": ["command"],
+                        "additionalProperties": False,
+                    },
+                ),
             ]
         )
 

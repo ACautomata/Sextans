@@ -216,6 +216,58 @@ class SensitiveFieldRule:
         return False
 
 
+class BashCommandPolicyRule:
+    """Rejects high-risk draft Bash patterns targeting host escapes or control sockets."""
+
+    FORBIDDEN_GROUPS = (
+        (
+            re.compile(r"(?:docker|containerd|crio|podman|buildkitd)\.sock", re.IGNORECASE),
+            "草稿试跑命令涉及容器控制套接字访问，存在逃逸风险，已拒绝",
+        ),
+        (
+            re.compile(
+                r"/proc/(?:self|[0-9]+)/(?:root|cwd|exe|environ|mem|fd)\b"
+                r"|/proc/(?:sys\b|kcore|kmem|kmsg|modules)"
+                r"|/sys/(?:kernel|fs|module)"
+            ),
+            "草稿试跑命令试图访问宿主敏感内核或进程路径，已拒绝",
+        ),
+        (
+            re.compile(
+                r"/dev/(?:sd[a-z]|nvme[0-9]|vd[a-z]|hd[a-z]|xvd[a-z]|mapper|disk|md[0-9]"
+                r"|dm-[0-9]|kvm|mem\b|kmem|port)"
+            ),
+            "草稿试跑命令试图访问宿主块设备或虚拟化设备，已拒绝",
+        ),
+        (
+            re.compile(
+                r"/host(?:fs)?(?:/|\b)|/rootfs(?:/|\b)|/var/lib/(?:docker|containerd)"
+                r"|\b(?:nsenter|unshare)\b|chroot\s+/|mount\s+[^;&|]*--bind"
+            ),
+            "草稿试跑命令包含宿主目录挂载或命名空间逃逸模式，已拒绝",
+        ),
+    )
+
+    def check(self, request: ReviewRequest, context: ReviewContext) -> RuleViolation | None:
+        if request.tool_name != "Bash":
+            return None
+        command = request.args.get("command")
+        if not isinstance(command, str) or not command.strip():
+            return RuleViolation(
+                rule="bash_command_policy",
+                code="BASH_COMMAND_FORBIDDEN",
+                message="草稿试跑命令不能为空，请提供有效的命令内容",
+            )
+        for pattern, message in self.FORBIDDEN_GROUPS:
+            if pattern.search(command):
+                return RuleViolation(
+                    rule="bash_command_policy",
+                    code="BASH_COMMAND_FORBIDDEN",
+                    message=message,
+                )
+        return None
+
+
 class CallRateRule:
     """Sliding-window cap on tool calls per session."""
 
@@ -269,6 +321,7 @@ class DeterministicReviewRules:
                 ArgumentSchemaRule(catalog),
                 DataScopeRule(),
                 SensitiveFieldRule(),
+                BashCommandPolicyRule(),
                 CallRateRule(),
             ]
         )

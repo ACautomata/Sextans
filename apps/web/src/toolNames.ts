@@ -11,6 +11,7 @@ const TOOL_LABELS: Record<string, string> = {
   list_templates: "实验模板列表",
   render_experiment_plan: "实验方案渲染",
   generate_interface: "生成界面",
+  Bash: "草稿试跑",
 };
 
 export function toolLabel(toolName: string): string {
@@ -31,6 +32,7 @@ const TOOL_SERVERS: Record<string, string> = {
   list_templates: "templates",
   render_experiment_plan: "templates",
   generate_interface: "runtime",
+  Bash: "sandbox-bash",
 };
 
 export function mcpServerForTool(toolName: string): string {

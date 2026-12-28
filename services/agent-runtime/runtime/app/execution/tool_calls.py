@@ -169,6 +169,11 @@ class ToolCallRunner:
                         if ActorKind.is_teammate(state.get("actor_kind"))
                         else None
                     ),
+                    execution_id=(
+                        str(state["execution_id"])
+                        if state.get("execution_id")
+                        else None
+                    ),
                 )
                 observed_invoke = getattr(fn, "invoke_observed", None)
                 if observed_invoke is None:

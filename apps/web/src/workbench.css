@@ -361,6 +361,27 @@
   font-weight: 600;
 }
 
+.exploratory-badge {
+  font-size: 12px;
+  color: #8a5300;
+  background: #fff4d6;
+  border: 1px solid #f0d48a;
+  border-radius: 0px;
+  padding: 1px 6px;
+}
+
+.exploratory-note {
+  padding: 0 10px 8px 28px;
+  font-size: 12px;
+  color: #8a5300;
+}
+
+.draft-stdout {
+  margin-top: 6px;
+  max-height: 220px;
+  overflow: auto;
+}
+
 .query-status {
   margin-left: auto;
   font-family: var(--sans);
