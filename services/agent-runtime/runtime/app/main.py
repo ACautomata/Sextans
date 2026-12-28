@@ -641,6 +641,7 @@ class RuntimeApplication:
             await self._operations_runtime.close()
             await self._run_registries.close()
             await self._infrastructure.close()
+            self._projection_rebuilder = None
             self._execution_runtime.clear_orchestrator()
             await self.aclose_llm()
 
