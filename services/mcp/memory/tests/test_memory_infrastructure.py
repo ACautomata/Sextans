@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import importlib
 import os
 import subprocess
 import sys
@@ -13,6 +14,10 @@ from memory.adapter.db.postgres import PostgresHotNoteRepository, PostgresTaskAc
 from memory.application.hotnote.model import ActorIdentity, HotNoteConflict
 from memory.application.hotnote.use_case import HotNoteUseCase
 from sextans.contracts.memory import HotNoteContent
+
+_migration_0032 = importlib.import_module(
+    "adapter.db.session.migrations.0032_raw_archive_search_trgm"
+)
 
 
 class MemoryDatabase:
@@ -80,6 +85,7 @@ class MemoryDatabase:
                 "CREATE INDEX raw_archive_search_bigram_gin "
                 "ON session.raw_archive_search_entry USING gin (tsv_bigram)"
             )
+            conn.execute(_migration_0032.FORWARD_SQL)
             conn.execute("INSERT INTO identity.tenant VALUES (%s, 'tenant')", (self.tenant_id,))
             conn.execute(
                 "INSERT INTO identity.user VALUES (%s,%s,'member',true)",
