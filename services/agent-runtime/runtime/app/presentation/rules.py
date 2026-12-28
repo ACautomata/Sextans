@@ -391,43 +391,31 @@ class AuthoritativeDataRule:
         return None
 
 
-SURFACE_REFERENCE_KINDS: dict[str, str] = {
-    InterfaceSurface.HOT_NOTE.value: "hot_note",
-    InterfaceSurface.MEMORY_INDEX.value: "memory_index",
-    InterfaceSurface.ACTIVITY_TIMELINE.value: "activity_timeline",
-    InterfaceSurface.TEAM_BOARD.value: "team_board",
-    InterfaceSurface.REVIEW_DETAIL.value: "review_record",
-    InterfaceSurface.VALIDATION_DETAIL.value: "validation_report",
-}
+class MessageSurfaceRule:
+    """New interfaces render only in the message stream; detail surfaces are retired."""
 
+    RULE = "interface_surface"
+    CODE = "INTERFACE_SURFACE_FORBIDDEN"
+    MESSAGE = "生成界面仅在消息流中展示，热点笔记等右侧明细区域由原生组件呈现"
 
-class SurfaceBindingRule:
-    """A detail-interface surface must reference its authoritative task record."""
+    @classmethod
+    def violation(cls) -> PresentationViolation:
+        return PresentationViolation(rule=cls.RULE, code=cls.CODE, message=cls.MESSAGE)
 
-    def __init__(self, extractor: DataReferenceExtractor) -> None:
-        self._extractor = extractor
+    @classmethod
+    def is_forbidden_surface(cls, value: object) -> bool:
+        return isinstance(value, str) and value != InterfaceSurface.MESSAGE.value
 
     async def check(
-        self, descriptor: InterfaceDescriptor, context: PresentationRuleContext
+        self,
+        descriptor: InterfaceDescriptor,
+        context: PresentationRuleContext,
     ) -> PresentationViolation | None:
-        caller = context.presentation
         raw_surface = descriptor.surface
-        surface = raw_surface.value if hasattr(raw_surface, "value") else str(raw_surface)
-        kind = SURFACE_REFERENCE_KINDS.get(surface)
-        if kind is None:
-            return None
-        for reference in self._extractor.extract(descriptor):
-            if (
-                reference.is_valid
-                and reference.kind == kind
-                and reference.record_id == caller.session_id
-            ):
-                return None
-        return PresentationViolation(
-            rule="interface_surface",
-            code="SURFACE_DATA_REFERENCE_MISMATCH",
-            message="界面缺少对应当前研发任务权威记录的引用",
-        )
+        value = raw_surface.value if isinstance(raw_surface, InterfaceSurface) else str(raw_surface)
+        if value != InterfaceSurface.MESSAGE.value:
+            return self.violation()
+        return None
 
 
 class DeterministicPresentationRules:

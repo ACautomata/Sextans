@@ -14,6 +14,7 @@ from runtime.app.presentation import (
     FreeViewRule,
     InterfaceEnvelopeRule,
     InterfaceSpec,
+    MessageSurfaceRule,
     NonDeterministicFunctionRule,
     PresentationClassifier,
     PresentationGate,
@@ -26,7 +27,6 @@ from runtime.app.presentation import (
     RootComponentRule,
     SourceAnnotationRule,
     SourceToolResultReader,
-    SurfaceBindingRule,
     SymbolWhitelistRule,
 )
 
@@ -44,6 +44,7 @@ class PresentationGateFactory:
         self._extractor = FreeViewDataReferenceExtractor(spec)
         self._descriptor_rules: tuple[PresentationRule, ...] = (
             InterfaceEnvelopeRule(),
+            MessageSurfaceRule(),
             SourceAnnotationRule(),
             ReadOnlyStatementRule(),
             NonDeterministicFunctionRule(),
@@ -64,15 +65,12 @@ class PresentationGateFactory:
         *,
         classifier: PresentationClassifier | None = None,
         data_rule: PresentationRule | None = None,
-        surface_rule: PresentationRule | None = None,
         timeout_seconds: float = 15.0,
         source_reader: SourceToolResultReader | None = None,
         rules_config: PresentationRules | None = None,
         source_rules: Sequence[PresentationRule] | None = None,
     ) -> PresentationGate:
-        context_rules: list[PresentationRule] = [
-            surface_rule or SurfaceBindingRule(self._extractor)
-        ]
+        context_rules: list[PresentationRule] = []
         if data_rule is not None:
             context_rules.append(data_rule)
         source_rule_items = (
@@ -84,7 +82,11 @@ class PresentationGateFactory:
         return PresentationGate(
             spec=self._spec,
             rules=DeterministicPresentationRules(self._spec, self._descriptor_rules),
-            context_rules=DeterministicPresentationRules(self._spec, context_rules),
+            context_rules=(
+                DeterministicPresentationRules(self._spec, context_rules)
+                if context_rules
+                else None
+            ),
             reason_policy=PresentationReasonGuard(self._spec.banned_terms),
             classifier=classifier,
             classifier_timeout_seconds=timeout_seconds,

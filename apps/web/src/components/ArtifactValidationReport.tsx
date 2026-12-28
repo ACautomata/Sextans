@@ -1,9 +1,7 @@
 import type { Artifact } from "@sextans/api-client";
 import { artifactValidationView } from "../domain";
-import { useDetailReplacement } from "./DetailReplacement";
 
 export function ArtifactValidationReport({ artifact }: { artifact: Artifact }) {
-  const { validationReplaced } = useDetailReplacement();
   const state = artifact.validation_state ?? "unverified";
   const report = artifact.validation_report;
   const view = artifactValidationView(artifact);
@@ -31,17 +29,17 @@ export function ArtifactValidationReport({ artifact }: { artifact: Artifact }) {
           仅覆盖当前已编码规则：{view.covered.join("、") || "无"}
         </p>
       )}
-      {!validationReplaced && issues.length > 0 && (
+      {issues.length > 0 && (
         <ul className="artifact-validation-issues">
           {issues.map((issue, index) => (
             <li key={`${issue.kind}-${index}`}>{issue.kind}：{issue.message}</li>
           ))}
         </ul>
       )}
-      {!validationReplaced && view.scopeText && (
+      {view.scopeText && (
         <p className="artifact-note" style={{ whiteSpace: "pre-wrap" }}>{view.scopeText}</p>
       )}
-      {!validationReplaced && report && (
+      {report && (
         <details>
           <summary>查看完整原始核验报告</summary>
           <pre>{JSON.stringify(report, null, 2)}</pre>

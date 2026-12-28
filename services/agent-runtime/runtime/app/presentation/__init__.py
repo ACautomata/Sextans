@@ -38,12 +38,12 @@ from runtime.app.presentation.rules import (
     FreeViewInlineDataRule,
     FreeViewRule,
     InterfaceEnvelopeRule,
+    MessageSurfaceRule,
     NonDeterministicFunctionRule,
     ProgramDowngradeRule,
     ReadOnlyStatementRule,
     RootComponentRule,
     SourceAnnotationRule,
-    SurfaceBindingRule,
     SymbolWhitelistRule,
 )
 from runtime.app.presentation.tool import GenerateInterfaceTool
@@ -68,6 +68,7 @@ __all__ = [
     "InterfaceEnvelopeRule",
     "InterfaceSpec",
     "LlmPresentationClassifier",
+    "MessageSurfaceRule",
     "NonDeterministicFunctionRule",
     "PresentationClassifier",
     "PresentationContext",
@@ -90,6 +91,5 @@ __all__ = [
     "SourceAnnotationRule",
     "SourceToolResult",
     "SourceToolResultReader",
-    "SurfaceBindingRule",
     "SymbolWhitelistRule",
 ]

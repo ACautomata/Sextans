@@ -77,6 +77,9 @@ class LlmPresentationClassifier:
         "source_tool_call_ids 标注来源查询记录的工具调用编号；三维视图不要求自由视图，"
         "坐标、元素与化学键必须与来源构象逐项一致，不一致按 hard_deny 拒绝，"
         "无构象或带 conformer_error 时用中文说明且不得使用示意几何。\n"
+        "- 生成界面只用于消息流展示；热点笔记、记忆索引、活动时间线、团队看板、"
+        "审核明细与核验明细由原生组件呈现，不再生成展示区域明细界面，"
+        "也不要求通过 dataRef 绑定展示区域。\n"
         "决策只能是以下三种之一：allow、downgrade（改回纯文本或原有表格更稳妥）或 deny。"
         "理由使用面向业务人员的一句中文，不使用框架名、技术缩写、内部规则代号或审核器自身名称。\n"
         '输出格式：{"decision": "allow|downgrade|deny", "reason": "一句中文理由", '

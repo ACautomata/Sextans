@@ -25,7 +25,7 @@ from runtime.app.presentation.model import (
 from runtime.app.presentation.rules import (
     AuthoritativeDataRule,
     FreeViewInlineDataRule,
-    SurfaceBindingRule,
+    MessageSurfaceRule,
 )
 from runtime.app.presentation_runtime import PresentationGateFactory
 from sextans.contracts import (
@@ -302,7 +302,17 @@ INLINE_MESSAGE = "自由视图不得内联任务数据，只能读取宿主注�
 SCIENTIFIC_MESSAGE = "自由视图不得内联科学数值，只能读取宿主注入的权威记录"
 
 
-class TestSurfaceBindingRule:
+DETAIL_SURFACES = (
+    "hot_note",
+    "memory_index",
+    "activity_timeline",
+    "team_board",
+    "review_detail",
+    "validation_detail",
+)
+
+
+class TestMessageSurfaceRule:
     def context(self, session_id: str = "s1") -> PresentationContext:
         return PresentationContext(tenant_id="t1", user_id="u1", session_id=session_id)
 
@@ -314,57 +324,80 @@ class TestSurfaceBindingRule:
     def free_view(self, ref: str) -> str:
         return f'root = Col([view])\nview = HtmlView("<div id=\'out\'></div>", "{ref}")'
 
-    def rule(self) -> SurfaceBindingRule:
-        return SurfaceBindingRule(FreeViewDataReferenceExtractor(InterfaceLibrary.default()))
+    def rule(self) -> MessageSurfaceRule:
+        return MessageSurfaceRule()
 
     def rule_context(self) -> PresentationRuleContext:
         return PresentationRuleContext(spec=InterfaceLibrary.default(), presentation=self.context())
 
-    async def test_surface_reference_must_match_the_current_task(self) -> None:
+    @pytest.mark.parametrize("surface", DETAIL_SURFACES)
+    async def test_detail_surface_is_denied_even_when_data_ref_matches_task(
+        self, surface: str
+    ) -> None:
         rule = self.rule()
-        matching = self.descriptor(self.free_view("hot_note:s1"), "hot_note")
-        assert await rule.check(matching, self.rule_context()) is None
-
-        other_task = self.descriptor(self.free_view("hot_note:s2"), "hot_note")
-        violation = await rule.check(other_task, self.rule_context())
+        program = self.free_view("hot_note:s1")
+        descriptor = self.descriptor(program, surface)
+        violation = await rule.check(descriptor, self.rule_context())
         assert violation is not None
         assert violation.rule == "interface_surface"
-        assert violation.code == "SURFACE_DATA_REFERENCE_MISMATCH"
+        assert violation.code == "INTERFACE_SURFACE_FORBIDDEN"
         assert violation.decision is PresentationDecision.DENY
 
-    async def test_cross_surface_reference_is_denied(self) -> None:
-        rule = self.rule()
-        wrong_kind = self.descriptor(self.free_view("team_board:s1"), "hot_note")
-        assert await rule.check(wrong_kind, self.rule_context()) is not None
-        controlled = self.descriptor('root = Col([Text("热点")])', "team_board")
-        assert await rule.check(controlled, self.rule_context()) is not None
-
-    async def test_message_surface_is_not_bound_to_a_record_kind(self) -> None:
+    async def test_message_surface_is_allowed(self) -> None:
         rule = self.rule()
         message = self.descriptor('root = Col([Text("说明")])', "message")
         assert await rule.check(message, self.rule_context()) is None
 
-    async def test_gate_rejects_unbound_surface_before_classifier(self) -> None:
+    @pytest.mark.parametrize("surface", DETAIL_SURFACES)
+    async def test_gate_and_recheck_reject_detail_surface_before_classifier(
+        self, surface: str
+    ) -> None:
+        classifier = RecordingClassifier(
+            PresentationOutcome(decision=PresentationDecision.ALLOW, reason="放行")
+        )
         gate = PresentationGateFactory.default().build(
-            classifier=RecordingClassifier(
-                PresentationOutcome(decision=PresentationDecision.ALLOW, reason="放行")
-            ),
+            classifier=classifier,
             data_rule=AuthoritativeDataRule(
                 FreeViewDataReferenceExtractor(InterfaceLibrary.default()),
                 FakeRecordQuery({"hot_note:s1", "team_board:s1"}),
             ),
             source_reader=StaticSourceToolResultReader(),
         )
-        program = self.free_view("team_board:s1")
-        _descriptor, outcome = await gate.review(
-            {"descriptor": {**ProgramFixtures().descriptor(program), "surface": "hot_note"}},
-            self.context(),
+        for ref in ("hot_note:s1", "team_board:s1"):
+            args = {
+                "descriptor": {
+                    **ProgramFixtures().descriptor(self.free_view(ref)),
+                    "surface": surface,
+                }
+            }
+            _descriptor, outcome = await gate.review(args, self.context())
+            assert outcome.decision is PresentationDecision.DENY
+            assert outcome.rule == "interface_surface"
+            assert outcome.code == "INTERFACE_SURFACE_FORBIDDEN"
+            assert outcome.reason
+            for forbidden in ("surface", "dataRef", "classifier", "HtmlView", "hot_note"):
+                assert forbidden.lower() not in outcome.reason.lower()
+            assert classifier.calls == []
+
+            _d, recheck_outcome = await gate.recheck(args, self.context())
+            assert recheck_outcome is not None
+            assert recheck_outcome.decision is PresentationDecision.DENY
+            assert recheck_outcome.code == "INTERFACE_SURFACE_FORBIDDEN"
+
+    async def test_non_message_surface_denied_even_without_source_annotation(self) -> None:
+        gate = PresentationGateFactory.default().build(
+            classifier=RecordingClassifier(
+                PresentationOutcome(decision=PresentationDecision.ALLOW, reason="放行")
+            ),
+            source_reader=StaticSourceToolResultReader(),
         )
+        payload = ProgramFixtures().descriptor('root = Col([Text("热点")])')
+        payload.pop("source_tool_call_ids")
+        payload["surface"] = "hot_note"
+        _descriptor, outcome = await gate.review({"descriptor": payload}, self.context())
         assert outcome.decision is PresentationDecision.DENY
         assert outcome.rule == "interface_surface"
-        assert outcome.code == "SURFACE_DATA_REFERENCE_MISMATCH"
-        assert "引用" in outcome.reason
-        assert "team_board" not in outcome.reason
+        assert outcome.code == "INTERFACE_SURFACE_FORBIDDEN"
 
 
 class TestInlineFreeViewDataRule:

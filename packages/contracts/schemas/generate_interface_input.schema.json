@@ -72,7 +72,7 @@
     }
   },
   "additionalProperties": false,
-  "description": "Arguments of the ``generate_interface`` tool call.",
+  "description": "Arguments of the ``generate_interface`` tool call (new interfaces only).",
   "properties": {
     "descriptor": {
       "$ref": "#/$defs/InterfaceDescriptor"
