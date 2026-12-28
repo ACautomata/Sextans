@@ -18,6 +18,7 @@ class ToolContext:
     actor_id: str = "main"
     allowed_tools: tuple[str, ...] | None = None
     teammate_id: str | None = None
+    execution_id: str | None = None
 
 
 @runtime_checkable
