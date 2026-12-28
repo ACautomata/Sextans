@@ -16,6 +16,18 @@ class CompactionConfigError(ContextBudgetConfigError):
     """Raised when an automatic context compaction setting is invalid."""
 
 
+class CompactionForbidden(Exception):
+    """Raised when a manual compaction target is outside caller authorization."""
+
+
+class CompactionSessionNotFound(Exception):
+    """Raised when the requested research task session does not exist or mismatches."""
+
+
+class CompactionTargetNotFound(Exception):
+    """Raised when the requested teammate or execution thread does not exist."""
+
+
 @dataclass(frozen=True)
 class CompactionConfig:
     """Validated configuration for deterministic projection compaction."""
@@ -173,6 +185,7 @@ class CompactionView:
     messages: list[AnyMessage]
     projection: ContextProjection
     compacted_now: bool
+    fallback_view: str | None = None
 
 
 @dataclass(frozen=True)
@@ -251,6 +264,7 @@ class CompactionAttempt:
     fitted_system: str
     schemas: list[dict[str, Any]]
     trigger_source: str = "auto"
+    focus: str | None = None
 
 
 @dataclass(frozen=True)

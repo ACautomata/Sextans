@@ -22,6 +22,8 @@ from sextans.contracts import (
     ErrorCode,
     HandoffDraft,
     HandoffDraftRequest,
+    ManualCompactRequest,
+    ManualCompactResponse,
     RunAccepted,
     RunCancelled,
     RuntimeCancelRequest,
@@ -38,7 +40,13 @@ from runtime.app.archive.readiness import ArchiveReadinessProbe
 from runtime.app.archive.storage import MinioArchiveObjectStore
 from runtime.app.authoritative_records import PostgresAuthoritativeRecordQuery
 from runtime.app.collaboration import ActorCheckpointGateway, TeammateRunCoordinator
-from runtime.app.compaction.model import CompactionConfig
+from runtime.app.compaction.manual import ManualCompactionService
+from runtime.app.compaction.model import (
+    CompactionConfig,
+    CompactionForbidden,
+    CompactionSessionNotFound,
+    CompactionTargetNotFound,
+)
 from runtime.app.compaction.rebuild import ProjectionRebuilder
 from runtime.app.compaction.registry import AlgorithmRegistry
 from runtime.app.config import Settings
@@ -87,6 +95,7 @@ from runtime.app.projection_store import (
     PostgresArchiveContentReader,
     PostgresArchiveSequenceLookup,
     PostgresProjectionRepository,
+    PostgresSessionExistenceLookup,
 )
 from runtime.app.review.classifier import LlmReviewClassifier, ScriptedReviewClassifier
 from runtime.app.review.policy import ReviewPolicy
@@ -116,6 +125,7 @@ class RuntimeApplication:
     SCOPE_HANDOFF_DRAFT = "runtime:handoff_draft"
     SCOPE_TEAMMATE = "runtime:teammate"
     SCOPE_PROJECTION_REBUILD = "runtime:projection_rebuild"
+    SCOPE_COMPACT = "runtime:compact"
 
     def __init__(self, settings: Settings | None = None) -> None:
         self._settings = settings or Settings.from_env()
@@ -128,6 +138,7 @@ class RuntimeApplication:
                 self.SCOPE_HANDOFF_DRAFT,
                 self.SCOPE_TEAMMATE,
                 self.SCOPE_PROJECTION_REBUILD,
+                self.SCOPE_COMPACT,
             ),
         )
         self._models = ModelAccess(self._settings)
@@ -169,6 +180,12 @@ class RuntimeApplication:
             self.draft_handoff,
             methods=["POST"],
             response_model=HandoffDraft,
+        )
+        self.app.add_api_route(
+            "/internal/sessions/{session_id}/compact",
+            self.compact_session,
+            methods=["POST"],
+            response_model=ManualCompactResponse,
         )
 
         self.app.add_api_route(
@@ -215,6 +232,14 @@ class RuntimeApplication:
     @_teammates.setter
     def _teammates(self, value: TeammateRunCoordinator | None) -> None:
         self._execution_runtime.teammates = value
+
+    @property
+    def _manual_compaction(self) -> ManualCompactionService | None:
+        return self._execution_runtime.manual_compaction
+
+    @_manual_compaction.setter
+    def _manual_compaction(self, value: ManualCompactionService | None) -> None:
+        self._execution_runtime.manual_compaction = value
 
     @property
     def _handoff_runner(self) -> HandoffDraftRunner | None:
@@ -599,6 +624,13 @@ class RuntimeApplication:
             tool_result_retention=tool_result_retention,
         )
         teammates = TeammateRunCoordinator(orchestrator)
+        assert execution.compactor is not None
+        manual_compaction = ManualCompactionService(
+            compactor=execution.compactor,
+            checkpoints=orchestrator,
+            prompts=execution.context_assembly,
+            sessions=PostgresSessionExistenceLookup(archive_pool),
+        )
         handoff_runner = HandoffDraftRunner(
             graph,
             HandoffDraftGraph(llm, context_budget=handoff_draft_budget).compile(),
@@ -616,6 +648,7 @@ class RuntimeApplication:
             teammates=teammates,
             handoff_runner=handoff_runner,
             handoff_consumer=handoff_consumer,
+            manual_compaction=manual_compaction,
         )
         self._run_registries.enable_durable_inflight()
         await self.reconcile_inflight_runs()
@@ -995,6 +1028,43 @@ class RuntimeApplication:
                 raise HTTPException(status_code=409, detail=str(exc)) from exc
             except HandoffDraftError as exc:
                 raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    async def compact_session(
+        self,
+        session_id: str,
+        payload: ManualCompactRequest,
+        authorization: Annotated[str | None, Header()] = None,
+    ) -> ManualCompactResponse:
+        claims = self.verify_token(self.SCOPE_COMPACT, authorization)
+        if str(payload.session_id) != session_id:
+            raise HTTPException(status_code=400, detail="session_id mismatch")
+        if claims.get("tenant_id") != str(payload.tenant_id):
+            raise HTTPException(status_code=403, detail="tenant mismatch")
+        claim_session = claims.get("session_id")
+        if claim_session is not None and str(claim_session) != session_id:
+            raise HTTPException(status_code=403, detail="session scope mismatch")
+        if claims.get("actor_kind") == "teammate":
+            claim_teammate = claims.get("teammate_id")
+            if payload.teammate_id is None or (
+                claim_teammate is not None and str(payload.teammate_id) != str(claim_teammate)
+            ):
+                raise HTTPException(status_code=403, detail="actor scope mismatch")
+        service = self._execution_runtime.manual_compaction
+        if service is None or self._execution_runtime.orchestrator is None:
+            raise HTTPException(status_code=503, detail="runtime not ready")
+        with LogContext.bound(tenant_id=str(payload.tenant_id), session_id=session_id):
+            try:
+                result = await service.execute(payload)
+            except (CompactionSessionNotFound, CompactionTargetNotFound) as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
+            except CompactionForbidden as exc:
+                raise HTTPException(status_code=403, detail=str(exc)) from exc
+        if (
+            claims.get("actor_kind") == "teammate"
+            and result.actor_id != claims.get("actor_id")
+        ):
+            raise HTTPException(status_code=403, detail="actor scope mismatch")
+        return result
 
     async def cancel_run(
         self,

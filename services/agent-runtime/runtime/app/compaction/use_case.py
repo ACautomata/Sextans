@@ -74,7 +74,10 @@ class ContextCompactor:
         *,
         thread_id: str | None = None,
         trigger_source: str = "auto",
+        focus: str | None = None,
     ) -> CompactionView | None:
+        if trigger_source not in ("auto", "manual"):
+            raise ValueError(f"unknown compaction trigger source {trigger_source!r}")
         session_raw = state.get("session_id")
         messages: list[AnyMessage] = list(state.get("messages") or [])
         if not session_raw or not messages:
@@ -148,6 +151,7 @@ class ContextCompactor:
             fitted_system=fitted_system,
             schemas=schemas,
             trigger_source=trigger_source,
+            focus=focus,
         )
         try:
             built = await self._build_candidate(
@@ -159,6 +163,7 @@ class ContextCompactor:
                 fitted_system=fitted_system,
                 schemas=schemas,
                 trigger_source=trigger_source,
+                focus=focus,
             )
         except Exception:
             return await self._handle_failure(
@@ -216,9 +221,11 @@ class ContextCompactor:
             archived = await self._trajectory.append(
                 state,
                 "context.compacted",
-                self._compacted_payload(persisted, tokens_after),
+                self._compacted_payload(persisted, tokens_after, trigger_source, focus),
                 references=persisted.replaced_record_ids,
-                record_id=ProjectionBuilder.compacted_record_id(persisted.projection_id),
+                record_id=ProjectionBuilder.compacted_record_id(
+                    persisted.projection_id, trigger_source, focus
+                ),
             )
         except Exception:
             archived = None
@@ -343,6 +350,7 @@ class ContextCompactor:
             "failure_threshold": self._config.failure_threshold,
             "thread_id": attempt.scope.thread_id,
             "trigger_source": attempt.trigger_source,
+            "focus": attempt.focus,
             "failure_watermark": watermark,
             "algorithm_version": (
                 candidate.algorithm_version
@@ -379,7 +387,9 @@ class ContextCompactor:
                 "context.compaction.failed audit append failed for thread %s",
                 attempt.scope.thread_id,
             )
-        return previous_view
+        if previous_view is None:
+            return None
+        return replace(previous_view, fallback_view=fallback_view)
 
     async def _load_circuit(self, thread_id: str) -> CompactionCircuit:
         cached = self._circuits.get(thread_id)
@@ -416,6 +426,7 @@ class ContextCompactor:
         fitted_system: str,
         schemas: list[dict[str, Any]],
         trigger_source: str,
+        focus: str | None = None,
     ) -> tuple[ContextProjection, tuple[ProjectionSlot, ...]] | None:
         covered_slice = messages[:tail_start_index]
         covered_non_system = tuple(
@@ -544,11 +555,19 @@ class ContextCompactor:
             position_record_ids=position_record_ids,
         )
         projection, slots = self._builder.build(build_input)
+        if focus is not None:
+            projection = replace(
+                projection,
+                audit_metadata={**projection.audit_metadata, "focus": focus},
+            )
         return replace(projection, tokens_before=tokens_before), slots
 
     @staticmethod
     def _compacted_payload(
-        projection: ContextProjection, tokens_after: int
+        projection: ContextProjection,
+        tokens_after: int,
+        trigger_source: str | None = None,
+        focus: str | None = None,
     ) -> dict[str, Any]:
         return {
             "projection_id": str(projection.projection_id),
@@ -558,7 +577,8 @@ class ContextCompactor:
             "tail_start_message_id": projection.tail_start_message_id,
             "content_hash": projection.content_hash,
             "algorithm_version": projection.algorithm_version,
-            "trigger_source": projection.trigger_source,
+            "trigger_source": trigger_source or projection.trigger_source,
+            "focus": focus,
             "replaced_message_ids": list(projection.covered_message_ids),
             "kept_message_ids": list(projection.kept_message_ids),
             "replaced_record_ids": [

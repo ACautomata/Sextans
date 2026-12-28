@@ -230,8 +230,18 @@ class ProjectionBuilder:
         return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
 
     @staticmethod
-    def compacted_record_id(projection_id: UUID) -> UUID:
-        return uuid5(ProjectionBuilder.NAMESPACE, f"context.compacted:{projection_id}")
+    def compacted_record_id(
+        projection_id: UUID,
+        trigger_source: str = "auto",
+        focus: str | None = None,
+    ) -> UUID:
+        if trigger_source == "auto" and focus is None:
+            suffix = f"context.compacted:{projection_id}"
+        else:
+            suffix = (
+                f"context.compacted:{projection_id}:{trigger_source}:{focus or ''}"
+            )
+        return uuid5(ProjectionBuilder.NAMESPACE, suffix)
 
     @staticmethod
     def render_text_for(

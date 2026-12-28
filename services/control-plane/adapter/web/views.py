@@ -39,6 +39,7 @@ from application.index.use_case import ListMemoryIndexes
 from application.session.access import SessionAccessGuard
 from application.session.use_case import (
     ArchiveSession,
+    CompactSessionContext,
     CreateSession,
     GetLineage,
     GetSession,
@@ -118,6 +119,8 @@ from adapter.web.schemas import (
     LineageEnvelopeSerializer,
     LoginEnvelopeSerializer,
     LoginRequestSerializer,
+    ManualCompactRequestSerializer,
+    ManualCompactResponseSerializer,
     MemoryIndexListEnvelopeSerializer,
     MessageEnvelopeSerializer,
     MessagesEnvelopeSerializer,
@@ -716,6 +719,30 @@ class SessionReviewModeView(APIView):
             return ApiErrorResponse.build(ErrorCode.INVALID_INPUT, "mode is required", 400, request)
         session = SetReviewMode(DjangoSessionRepository()).execute(request.user, session_id, mode)
         return Response({"session": ApiSerializer.session(session)})
+
+
+class SessionCompactView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(
+        request=ManualCompactRequestSerializer,
+        responses=ManualCompactResponseSerializer,
+    )
+    def post(self, request, session_id: UUID):
+        serializer = ManualCompactRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        result = CompactSessionContext(
+            DjangoSessionRepository(),
+            HttpAgentRuntimeGateway(),
+            audit=RequestAudit.recorder_of(request),
+        ).execute(
+            request.user,
+            session_id,
+            focus=serializer.validated_data.get("focus"),
+            teammate_id=serializer.validated_data.get("teammate_id"),
+            request_id=request.request_id,
+        )
+        return Response(result.model_dump(mode="json"), status=status.HTTP_200_OK)
 
 
 class InterruptResumeView(APIView):

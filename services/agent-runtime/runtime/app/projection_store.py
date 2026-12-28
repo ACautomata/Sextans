@@ -376,6 +376,22 @@ class PostgresProjectionRepository:
         )
 
 
+class PostgresSessionExistenceLookup:
+    """Checks session.session existence and tenant ownership via read grant."""
+
+    def __init__(self, pool: AsyncConnectionPool) -> None:
+        self._pool = pool
+
+    async def exists(self, session_id: UUID, tenant_id: UUID) -> bool:
+        async with self._pool.connection() as conn:
+            cursor = await conn.cursor(row_factory=tuple_row).execute(
+                "SELECT 1 FROM session WHERE id = %s AND tenant_id = %s LIMIT 1",
+                (session_id, tenant_id),
+            )
+            row = await cursor.fetchone()
+        return row is not None
+
+
 class PostgresArchiveSequenceLookup(ArchiveSequenceLookup):
     """Metadata-only archive sequence lookup over session.raw_archive_record."""
 

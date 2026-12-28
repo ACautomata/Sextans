@@ -536,3 +536,130 @@ class TestPostgresProjectionRebuild:
         assert recovered.projection.algorithm_version == "context-projection-v2"
         assert recovered.projection.content_text == realtime.content_text
         await pg_env.clean_thread(thread_id)
+
+    async def test_pg_manual_focus_rebuild_keeps_hash_validation_and_idempotency(
+        self, pg_env: PgRebuildEnvironment
+    ) -> None:
+        assert pg_env.cp_pool is not None
+        assert pg_env.archive_pool is not None
+        cp_pool = pg_env.cp_pool
+        archive_pool = pg_env.archive_pool
+        repo = PostgresProjectionRepository(cp_pool)
+        await repo.setup()
+
+        objects = PgRebuildObjectStore()
+        recorder = PostgresArchiveRecorder(archive_pool, objects)
+        sequence_lookup = PostgresArchiveSequenceLookup(archive_pool)
+        budget = ContextBudget(max_tokens=2000, tool_output_max_chars=12000)
+        compactor = ContextCompactor(
+            config=CompactionConfig(trigger_fraction=0.55, tail_fraction=0.20),
+            repository=InMemoryProjectionRepository(),
+            sequence_lookup=sequence_lookup,
+            trajectory=ArchiveCapture(recorder),
+            context_budget=budget,
+        )
+        session_id = uuid4()
+        thread_id = f"pg-focus-{session_id}"
+        messages: list[AnyMessage] = [
+            HumanMessage(
+                content="研发目标：复合材料固化评估。拉伸速率不得超过 50 mm/min。",
+                id="pgf-u1",
+            ),
+            AIMessage(content="确认采用方法 A，拉伸速率上限 50 mm/min。", id="pgf-a1"),
+            ToolMessage(
+                content="固化曲线实测数据：峰值温度 62 度，固化度 96.4%，残单 0.08%。" * 25,
+                tool_call_id="pgf-tc1",
+                id="pgf-t1",
+            ),
+            HumanMessage(content="补充约束：环境湿度不得超过 60%。" + "说明" * 200, id="pgf-u2"),
+            AIMessage(content="收到，湿度上限 60%。", id="pgf-a2"),
+            HumanMessage(content="后续问题：当前有效约束有哪些？" + "背景" * 300, id="pgf-u3"),
+        ]
+        state: dict[str, Any] = {
+            "messages": messages,
+            "session_id": str(session_id),
+            "tenant_id": str(uuid4()),
+            "user_id": str(uuid4()),
+            "run_id": "run-pg-focus",
+            "request_id": "req-pg-focus",
+            "actor_kind": "main_assistant",
+            "actor_id": "main",
+        }
+        view = await compactor.view_for(
+            state,
+            "系统提示：材料研发。",
+            [],
+            thread_id=thread_id,
+            trigger_source="manual",
+            focus="固化温度与湿度约束",
+        )
+        assert view is not None and view.compacted_now is True
+        realtime = view.projection
+        assert realtime.audit_metadata.get("focus") == "固化温度与湿度约束"
+
+        rebuilder = ProjectionRebuilder(
+            repository=repo,
+            archive=recorder,
+            registry=AlgorithmRegistry.default(budget),
+        )
+        request = RebuildRequest(
+            session_id=session_id,
+            thread_id=thread_id,
+            from_seq=realtime.from_seq,
+            to_seq=realtime.to_seq,
+        )
+        first = await rebuilder.rebuild(request)
+        second = await rebuilder.rebuild(request)
+        backfill_first = await rebuilder.backfill(
+            BackfillRequest(
+                session_id=session_id,
+                thread_id=thread_id,
+                algorithm_version="context-projection-v2",
+            )
+        )
+        backfill_second = await rebuilder.backfill(
+            BackfillRequest(
+                session_id=session_id,
+                thread_id=thread_id,
+                algorithm_version="context-projection-v2",
+            )
+        )
+        assert first.inserted is True and first.activated is False
+        assert second.inserted is False and second.activated is False
+        assert backfill_first.results[0].inserted is False
+        assert backfill_second.results[0].inserted is False
+        persisted = second.projection
+        assert persisted.projection_id == realtime.projection_id
+        assert persisted.content_hash == realtime.content_hash
+        assert persisted.content_text == realtime.content_text
+        assert await repo.get_active(thread_id) is None
+
+        records = await recorder.list_records(session_id)
+        timeline_messages = [
+            entry.message
+            for entry in CanonicalTimeline(records).for_actor(
+                session_id, "main_assistant", "main"
+            )
+        ]
+        validator = ProjectionValidator(budget, sequence_lookup)
+        slots = await repo.slots_for(persisted.projection_id)
+        validation = await validator.validate(
+            persisted,
+            slots,
+            candidate=realtime,
+            messages=timeline_messages,
+            tail_messages=[
+                m for m in timeline_messages if m.id == persisted.tail_start_message_id
+            ],
+            system_prompt="系统提示：材料研发。",
+            previous_active=None,
+        )
+        assert validation.ok is True, validation.code
+
+        repo_after_manual_row = ProjectionRebuilder(
+            repository=repo,
+            archive=recorder,
+            registry=AlgorithmRegistry.default(budget),
+        )
+        assert (await repo_after_manual_row.rebuild(request)).inserted is False
+        await pg_env.clean_thread(thread_id)

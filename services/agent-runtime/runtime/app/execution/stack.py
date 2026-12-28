@@ -86,6 +86,7 @@ class ExecutionStack:
                 context_budget=budget,
                 content_reader=archive_content_reader,
             )
+        self.compactor = compactor
         self.context_assembly = PromptAssembler(
             catalog,
             skill_tools,

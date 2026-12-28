@@ -34,7 +34,9 @@ from runtime.app.compaction.repository import (
     InMemoryProjectionRepository,
     RecorderArchiveSequenceLookup,
 )
+from runtime.app.compaction.timeline import CanonicalTimeline
 from runtime.app.compaction.use_case import ContextCompactor
+from runtime.app.compaction.validation import ProjectionValidator
 from runtime.app.context import ContextBudget
 from runtime.app.events import NullEventWriter
 from runtime.app.graph import ReActGraph
@@ -858,3 +860,145 @@ class TestOrchestratorMultiCompactionRebuild:
             )
             assert rebuilt.projection.content_hash == row.content_hash
             assert rebuilt.projection.projection_id == row.projection_id
+
+
+class TestRebuildManualFocusCompatibility:
+    async def test_manual_focus_keeps_hash_validation_and_backfill_idempotency(self) -> None:
+        harness = RebuildRunHarness(max_tokens=2600)
+        session_id = uuid4()
+        thread_id = str(session_id)
+        messages = harness.initial_messages()
+        state = harness.state(session_id, messages)
+        view = await harness.compactor.view_for(
+            state,
+            "系统提示：研发助手。",
+            [],
+            thread_id=thread_id,
+            trigger_source="manual",
+            focus="优先保留溶解度与温度约束",
+        )
+        assert view is not None and view.compacted_now is True
+        realtime = view.projection
+        assert realtime.trigger_source == "manual"
+        assert realtime.audit_metadata.get("focus") == "优先保留溶解度与温度约束"
+
+        compacted_records = [
+            r
+            for r in await harness.archive.list_records(session_id)
+            if r.kind == "context.compacted"
+        ]
+        assert len(compacted_records) == 1
+        first_compacted = compacted_records[0]
+        assert first_compacted.payload["focus"] == "优先保留溶解度与温度约束"
+        second_focus = "只保留杂质与收率数据"
+        second_record_id = ProjectionBuilder.compacted_record_id(
+            realtime.projection_id, "manual", second_focus
+        )
+        assert second_record_id != first_compacted.id
+        assert (
+            ProjectionBuilder.compacted_record_id(
+                realtime.projection_id, "manual", realtime.audit_metadata["focus"]
+            )
+            == first_compacted.id
+        )
+        appended = await harness.capture.append(
+            state,
+            "context.compacted",
+            {
+                **first_compacted.payload,
+                "focus": second_focus,
+            },
+            references=first_compacted.references,
+            record_id=second_record_id,
+        )
+        assert appended is not None
+
+        records_before = await harness.archive.list_records(session_id)
+        fresh_repo = InMemoryProjectionRepository()
+        rebuilder = ProjectionRebuilder(
+            repository=fresh_repo,
+            archive=harness.archive,
+            registry=AlgorithmRegistry.default(harness.budget),
+        )
+
+        bare = await rebuilder.rebuild(
+            RebuildRequest(
+                session_id=session_id,
+                thread_id=thread_id,
+                from_seq=realtime.from_seq,
+                to_seq=realtime.to_seq,
+            )
+        )
+        assert bare.inserted is True
+        assert bare.activated is False
+        assert bare.projection.content_hash == realtime.content_hash
+        assert bare.projection.projection_id == realtime.projection_id
+        assert bare.projection.content_text == realtime.content_text
+        assert await fresh_repo.get_active(thread_id) is None
+
+        batch_first = await rebuilder.backfill(
+            BackfillRequest(
+                session_id=session_id,
+                thread_id=thread_id,
+                algorithm_version="context-projection-v2",
+            )
+        )
+        batch_second = await rebuilder.backfill(
+            BackfillRequest(
+                session_id=session_id,
+                thread_id=thread_id,
+                algorithm_version="context-projection-v2",
+            )
+        )
+        assert len(batch_first.results) == 1
+        assert len(batch_second.results) == 1
+        assert batch_first.results[0].projection.projection_id == realtime.projection_id
+        assert batch_second.results[0].inserted is False
+        assert batch_second.results[0].activated is False
+        assert len(await fresh_repo.list_projections(thread_id)) == 1
+        assert await fresh_repo.get_active(thread_id) is None
+
+        existing_repo_rebuilder = ProjectionRebuilder(
+            repository=harness.repository,
+            archive=harness.archive,
+            registry=AlgorithmRegistry.default(harness.budget),
+        )
+        existing_manual = await existing_repo_rebuilder.rebuild(
+            RebuildRequest(
+                session_id=session_id,
+                thread_id=thread_id,
+                from_seq=realtime.from_seq,
+                to_seq=realtime.to_seq,
+                trigger_source="manual",
+            )
+        )
+        assert existing_manual.inserted is False
+        assert (
+            existing_manual.projection.audit_metadata.get("focus")
+            == "优先保留溶解度与温度约束"
+        )
+
+        timeline = CanonicalTimeline(records_before)
+        rebuilt_slots = await fresh_repo.slots_for(bare.projection.projection_id)
+        timeline_messages = [
+            entry.message
+            for entry in timeline.for_actor(session_id, "main_assistant", "main")
+        ]
+        validator = ProjectionValidator(
+            harness.budget, RecorderArchiveSequenceLookup(harness.archive)
+        )
+        validation = await validator.validate(
+            bare.projection,
+            rebuilt_slots,
+            candidate=realtime,
+            messages=timeline_messages,
+            tail_messages=[
+                m
+                for m in timeline_messages
+                if m.id == bare.projection.tail_start_message_id
+            ],
+            system_prompt="系统提示：研发助手。",
+            previous_active=None,
+        )
+        assert validation.ok is True, validation.code
+        assert len(await harness.archive.list_records(session_id)) == len(records_before)
