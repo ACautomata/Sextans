@@ -2,7 +2,7 @@ import { useState } from "react";
 import { ApiError, type TeamBoard, type Teammate } from "@sextans/api-client";
 import { actorLabel, apiErrorMessage, displayTitle } from "../domain";
 import { LegacySurfaceReplay } from "../generative-ui/LegacySurfaceReplay";
-import type { FreeViewDataResolver } from "../generative-ui/free-view/data";
+import type { FreeViewDataResolver } from "../generative-ui/legacy/data";
 import type { GeneratedInterfaceRecord } from "../generative-ui/types";
 
 const statusLabels: Record<Teammate["status"], string> = {

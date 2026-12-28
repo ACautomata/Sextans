@@ -1,8 +1,19 @@
 import { describe, expect, it } from "vitest";
 import { validateDescriptor, validateInterface, validateProgram } from "./validate";
+import { validateLegacyInterface, validateLegacyProgram } from "./legacy/validate";
 
 const VALID_PROGRAM =
   'root = Col([title, table])\ntitle = Title("候选分子")\ntable = Table(["名称", "SMILES"], [["候选 A", "CCO"]])';
+
+function baseDescriptor(program: string) {
+  return {
+    schema_version: "sextans.interface.v1",
+    kind: "openui_lang",
+    library: "@openuidev/intelligent-ui-library",
+    library_version: "0.0.7",
+    program,
+  };
+}
 
 function htmlViewProgram(html: string, dataRef: string): string {
   return `root = Col([view])\nview = HtmlView(${JSON.stringify(html)}, ${JSON.stringify(dataRef)})`;
@@ -43,35 +54,18 @@ describe("validateProgram", () => {
     expect(validateProgram(program).ok).toBe(true);
   });
 
-  it("accepts a free view with a dataRef and pinned library URL", () => {
-    const program =
-      'root = Col([view])\nview = HtmlView("<div id=\\"chart\\"></div><script src=\\"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js\\"></script>", "query_record:q1", 320, "分子视图")';
-    expect(validateProgram(program).ok).toBe(true);
-  });
-
-  it("accepts a 3D conformer rendering script reading injected authoritative data", () => {
-    const html =
-      "<div id='viewer' style='width:100%;height:320px'></div><p id='status'>正在读取构象数据…</p>" +
-      "<script src='https://unpkg.com/3dmol@2.4.2/build/3Dmol-min.js'></script>" +
-      "<script>var data=window.__SEXTANS_DATA__||{records:[]};var record=data.records[0];" +
-      "var output=record&&record.data?record.data.output:null;" +
-      "var item=output&&output.results?output.results[0]:null;var conformer=item&&item.conformer;" +
-      "var statusNode=document.getElementById('status');" +
-      "if(!conformer||!conformer.atoms||!conformer.atoms.length){" +
-      "statusNode.textContent='该分子暂无可用的权威构象数据';" +
-      "}else{var atoms=conformer.atoms.map(function(a){return {elem:a.element,x:a.x,y:a.y,z:a.z};});" +
-      "var viewer=$3Dmol.createViewer('viewer',{backgroundColor:'white'});" +
-      "viewer.addModel(JSON.stringify({atoms:atoms,bonds:conformer.bonds}),'json');" +
-      "viewer.setStyle({stick:{radius:0.14}});viewer.zoomTo();viewer.render();}</script>";
-    const program = `root = Col([view])\nview = HtmlView(${JSON.stringify(html)}, "query_record:call-3d", 360, "3D 分子视图")`;
-    expect(validateProgram(program).ok).toBe(true);
-  });
-
-  it("accepts a free view with multiple data refs reading injected data", () => {
-    const html =
-      "<div id='out'></div><script>var d=window.__SEXTANS_DATA__;document.getElementById('out').textContent=d.records.length;</script>";
-    const program = `root = Col([view])\nview = HtmlView(${JSON.stringify(html)}, ["query_record:q1", "artifact:art-1"], 320, "综合视图")`;
-    expect(validateProgram(program).ok).toBe(true);
+  it.each([
+    ["free view without dataRef", 'root = Col([view])\nview = HtmlView("<p>x</p>")'],
+    ["free view with dataRef and pinned URL", 'root = Col([view])\nview = HtmlView("<script src=\\"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js\\"></script>", "query_record:q1", 320, "分子视图")'],
+    ["dataRef call", 'root = Col([Text(dataRef("query_record:q1"))])'],
+    ["host data global read", 'root = Col([Text(window.__SEXTANS_DATA__)])'],
+  ])("rejects retired free view or dataRef syntax on the new path: %s", (_label, program) => {
+    const result = validateProgram(program);
+    expect(result).toMatchObject({ ok: false, code: "free_view_forbidden" });
+    expect(validateInterface({ ...baseDescriptor(program), program })).toMatchObject({
+      ok: false,
+      code: "free_view_forbidden",
+    });
   });
 
   it.each([
@@ -80,7 +74,7 @@ describe("validateProgram", () => {
     ["empty dataRef array", 'root = Col([view])\nview = HtmlView("<p>x</p>", [])', "missing_data_ref"],
     ["non-pinned external URL", 'root = Col([view])\nview = HtmlView("<script src=\\"https://evil.example/x.js\\"></script>", "query_record:q1")', "free_view_url"],
     ["pinned URL with query", 'root = Col([view])\nview = HtmlView("<script src=\\"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js?x=1\\"></script>", "query_record:q1")', "free_view_url"],
-    ["pinned URL with fragment", 'root = Col([view])\nview = HtmlView("<script src=\\"https://unpkg.com/3dmol@2.4.2/build/3Dmol-min.js#frag\\"></script>", "query_record:q1")', "free_view_url"],
+    ["pinned URL with fragment", 'root = Col([view])\nview = HtmlView("<link rel=\\"stylesheet\\" href=\\"https://unpkg.com/3dmol@2.4.2/build/3Dmol-min.js#frag\\">", "query_record:q1")', "free_view_url"],
     ["malformed dataRef", htmlViewProgram("<p>x</p>", "q1"), "invalid_data_ref"],
     ["unknown dataRef kind", htmlViewProgram("<p>x</p>", "table:q1"), "invalid_data_ref"],
     ["inline coordinates", htmlViewProgram("<script>var c=[[1.234,2.345,3.456],[4.567,5.678,6.789]];</script>", "query_record:q1"), "inline_data"],
@@ -97,10 +91,22 @@ describe("validateProgram", () => {
       ),
       "inline_data",
     ],
-  ])("rejects free view %s", (_label, program, code) => {
-    const result = validateProgram(program);
+  ])("legacy archive validation still enforces legacy free-view rule for %s", (_label, program, code) => {
+    const result = validateLegacyProgram(program);
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.code).toBe(code);
+  });
+
+  it("legacy archive validation accepts free view dataRef programs and extracts refs", () => {
+    const program = htmlViewProgram(
+      '<div id="chart"></div><script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js"></script>',
+      "query_record:q1",
+    );
+    expect(validateLegacyProgram(program).ok).toBe(true);
+    const multi = validateLegacyProgram(
+      `root = Col([view])\nview = HtmlView("<p>x</p>", ["hot_note:s1", "team_board:s1"])`,
+    );
+    expect(multi.ok && multi.dataRefs).toEqual(["hot_note:s1", "team_board:s1"]);
   });
 
   it.each([
@@ -187,15 +193,21 @@ describe("validateDescriptor", () => {
     if (!result.ok) expect(result.code).toBe("envelope_invalid");
   });
 
-  it("reports normalized free-view data refs for surface binding", () => {
-    const result = validateInterface({
+  it("reports normalized free-view data refs for legacy surface binding only", () => {
+    const result = validateLegacyInterface({
       ...descriptor,
       program: htmlViewProgram("<p>x</p>", "hot_note:s1"),
     });
     expect(result.ok).toBe(true);
     if (result.ok) expect(result.dataRefs).toEqual(["hot_note:s1"]);
 
-    const multiple = validateInterface({
+    const live = validateInterface({
+      ...descriptor,
+      program: htmlViewProgram("<p>x</p>", "hot_note:s1"),
+    });
+    expect(live).toMatchObject({ ok: false, code: "free_view_forbidden" });
+
+    const multiple = validateLegacyInterface({
       ...descriptor,
       program: `root = Col([view])\nview = HtmlView("<p>x</p>", ["hot_note:s1", "team_board:s1"])`,
     });
