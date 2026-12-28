@@ -25,7 +25,6 @@ from runtime.app.presentation.model import (
     SourceToolResult,
     SourceToolResultReader,
 )
-from runtime.app.presentation.rules import MessageSurfaceRule
 
 logger = logging.getLogger(__name__)
 
@@ -36,19 +35,23 @@ class PresentationGate:
     """Deterministic presentation rules followed by an optional pluggable classifier.
 
     Every dependency (spec, ordered rule set, reason policy and classifier) is
-    injected by the composition root; the gate performs no I/O and constructs no
-    concrete adapters. Deterministic rules always run first and deny invalid
-    envelopes, missing or malformed source annotations, oversized programs,
-    forbidden statements, non-deterministic functions, symbols outside the
-    build-time whitelist, banned terminology, missing roots and non-message
-    surfaces without calling the classifier. The gate then fetches archived MCP
-    source results through the injected SourceToolResultReader port (read-only);
-    missing, truncated or unreadable records deny before classification. The
-    classifier can allow, downgrade or deny over the surviving interfaces.
-    Classifier timeout, call failure, unparseable output or an invalid decision
-    always fail closed to DENY (never allow or silently downgrade), recording the
-    internal cause in ``code`` and ``source="classifier_unavailable"`` while keeping
-    ``reason`` in business Chinese.
+    injected by the composition root; the gate performs no I/O, imports no
+    concrete rule classes and constructs no concrete adapters. Deterministic
+    rules always run first and deny invalid envelopes, missing or malformed
+    source annotations, oversized programs, forbidden statements,
+    non-deterministic functions, symbols outside the build-time whitelist,
+    banned terminology, missing roots and non-message surfaces without calling
+    the classifier. The gate then fetches archived MCP source results through
+    the injected SourceToolResultReader port (read-only); missing, truncated or
+    unusable records and source-rule violations (e.g. conformer coordinates)
+    deny hard before classification. ``recheck`` runs exactly those hard checks
+    (deterministic rules plus archived-source checks) without invoking the LLM
+    classifier, and is what human confirm/edit re-runs. The classifier can
+    allow, downgrade or deny over the surviving interfaces. Classifier timeout,
+    call failure, unparseable output or an invalid decision always fail closed
+    to DENY (never allow or silently downgrade), recording the internal cause
+    in ``code`` and ``source="classifier_unavailable"`` while keeping ``reason``
+    in business Chinese.
     """
 
     def __init__(
@@ -57,7 +60,6 @@ class PresentationGate:
         spec: InterfaceSpec,
         rules: PresentationRuleSet,
         reason_policy: PresentationReasonPolicy,
-        context_rules: PresentationRuleSet | None = None,
         classifier: PresentationClassifier | None = None,
         classifier_timeout_seconds: float = 15.0,
         source_reader: SourceToolResultReader | None = None,
@@ -66,7 +68,6 @@ class PresentationGate:
     ) -> None:
         self._spec = spec
         self._rules = rules
-        self._context_rules = context_rules
         self._reason_policy = reason_policy
         self._classifier = classifier
         self._classifier_timeout_seconds = classifier_timeout_seconds
@@ -81,7 +82,7 @@ class PresentationGate:
     def deterministic_allow(
         self, source_tool_call_ids: tuple[str, ...] = ()
     ) -> PresentationOutcome:
-        return self._finalize(
+        return self.finalize(
             PresentationOutcome(
                 decision=PresentationDecision.ALLOW,
                 reason="界面描述符合受控组件与确定性要求",
@@ -100,7 +101,7 @@ class PresentationGate:
         if isinstance(raw_descriptor, dict):
             program = raw_descriptor.get("program")
             if isinstance(program, str) and len(program) > self._spec.program_max_chars:
-                return None, self._finalize(
+                return None, self.finalize(
                     PresentationOutcome(
                         decision=PresentationDecision.DENY,
                         reason=f"界面程序超过长度上限（最多 {self._spec.program_max_chars} 字符）",
@@ -108,6 +109,7 @@ class PresentationGate:
                         code="INTERFACE_TOO_LARGE",
                         source="rules",
                         rule_tier="hard_deny",
+                        source_tool_call_ids=self._raw_source_ids(raw_descriptor),
                     )
                 )
         if not isinstance(raw_descriptor, dict):
@@ -115,11 +117,7 @@ class PresentationGate:
         try:
             validated = GenerateInterfaceInput.model_validate(args)
         except ValidationError:
-            if isinstance(raw_descriptor, dict) and MessageSurfaceRule.is_forbidden_surface(
-                raw_descriptor.get("surface")
-            ):
-                return None, self._outcome_from_violation(MessageSurfaceRule.violation())
-            return None, self._invalid_envelope()
+            return await self._invalid_envelope_check(raw_descriptor, context)
         descriptor = validated.descriptor
         violation = await self._rules.first_violation(
             descriptor, PresentationRuleContext(spec=self._spec, presentation=context)
@@ -130,17 +128,49 @@ class PresentationGate:
             )
         return descriptor, None
 
+    async def _invalid_envelope_check(
+        self, raw_descriptor: dict[str, Any], context: PresentationContext
+    ) -> tuple[InterfaceDescriptor | None, PresentationOutcome]:
+        """Delegates contract-invalid envelopes to the injected rule set via the protocol.
+
+        ``InterfaceDescriptor`` (unlike the new-interface tool input contract)
+        still parses legacy/archivable surface values, so injected rules such as
+        the message-surface rule can express their own violation polymorphically
+        without the gate knowing concrete rule classes.
+        """
+        try:
+            candidate = InterfaceDescriptor.model_validate(raw_descriptor)
+        except ValidationError:
+            return None, self._invalid_envelope(self._raw_source_ids(raw_descriptor))
+        violation = await self._rules.first_violation(
+            candidate, PresentationRuleContext(spec=self._spec, presentation=context)
+        )
+        if violation is not None:
+            return candidate, self._outcome_from_violation(
+                violation, candidate.source_tool_call_ids
+            )
+        return None, self._invalid_envelope(candidate.source_tool_call_ids)
+
+    def _raw_source_ids(self, raw_descriptor: Any) -> tuple[str, ...]:
+        if not isinstance(raw_descriptor, dict):
+            return ()
+        raw_ids = raw_descriptor.get("source_tool_call_ids")
+        if not isinstance(raw_ids, list):
+            return ()
+        return tuple(item for item in raw_ids if isinstance(item, str) and item)
+
     def _outcome_from_violation(
-        self, violation: PresentationViolation, source_ids: list[str] | None = None
+        self,
+        violation: PresentationViolation,
+        source_ids: list[str] | tuple[str, ...] | None = None,
     ) -> PresentationOutcome:
-        return self._finalize(
+        return self.finalize(
             PresentationOutcome(
                 decision=violation.decision,
                 reason=violation.message,
                 rule=violation.rule,
                 code=violation.code,
                 source="rules",
-                rule_tier="hard_deny" if violation.decision is PresentationDecision.DENY else "",
                 source_tool_call_ids=tuple(source_ids or ()),
             )
         )
@@ -148,54 +178,32 @@ class PresentationGate:
     async def recheck(
         self, args: Any, context: PresentationContext
     ) -> tuple[InterfaceDescriptor | None, PresentationOutcome | None]:
-        """Runs deterministic rules and context checks without the classifier."""
+        """Runs deterministic rules and archived-source hard checks without the classifier."""
 
         descriptor, deterministic = await self.evaluate(args, context)
-        if deterministic is not None or descriptor is None or self._context_rules is None:
+        if deterministic is not None or descriptor is None:
             return descriptor, deterministic
-        violation = await self._context_rules.first_violation(
-            descriptor, PresentationRuleContext(spec=self._spec, presentation=context)
-        )
-        if violation is not None:
-            return descriptor, self._outcome_from_violation(
-                violation, descriptor.source_tool_call_ids
-            )
-        return descriptor, None
+        _enriched, source_outcome = await self._evaluate_sources(descriptor, context)
+        return descriptor, source_outcome
 
     async def review(
         self, args: Any, context: PresentationContext
     ) -> tuple[InterfaceDescriptor | None, PresentationOutcome]:
-        descriptor, deterministic = await self.recheck(args, context)
+        descriptor, deterministic = await self.evaluate(args, context)
         if deterministic is not None:
             return descriptor, deterministic
         assert descriptor is not None
+        enriched_context, source_outcome = await self._evaluate_sources(descriptor, context)
+        if source_outcome is not None or enriched_context is None:
+            return descriptor, source_outcome or self.deterministic_allow()
         source_ids = tuple(descriptor.source_tool_call_ids)
-        source_results, source_failure = await self._load_source_results(descriptor, context)
-        if source_failure is not None:
-            return descriptor, self._finalize(
-                replace(source_failure, source_tool_call_ids=source_ids)
-            )
-        enriched_context = replace(
-            context,
-            source_results=source_results,
-            rules=self._rules_config or context.rules,
-        )
-        if self._source_rules is not None:
-            violation = await self._source_rules.first_violation(
-                descriptor,
-                PresentationRuleContext(spec=self._spec, presentation=enriched_context),
-            )
-            if violation is not None:
-                return descriptor, self._outcome_from_violation(
-                    violation, descriptor.source_tool_call_ids
-                )
         if self._classifier is None:
             return descriptor, self.deterministic_allow(source_ids)
         try:
             verdict = await self._classify_with_timeout(descriptor, enriched_context)
         except TimeoutError:
             logger.warning("presentation classifier timed out for session %s", context.session_id)
-            return descriptor, self._finalize(
+            return descriptor, self.finalize(
                 PresentationOutcome(
                     decision=PresentationDecision.DENY,
                     reason="展示核对超时，暂时无法确认展示内容准确，请稍后重试或改用文字说明",
@@ -209,7 +217,7 @@ class PresentationGate:
             )
         except Exception:
             logger.exception("presentation classifier failed for session %s", context.session_id)
-            return descriptor, self._finalize(
+            return descriptor, self.finalize(
                 PresentationOutcome(
                     decision=PresentationDecision.DENY,
                     reason="展示核对暂时不可用，为避免展示错误信息已停止生成界面，请重试或改用文字说明",
@@ -222,6 +230,29 @@ class PresentationGate:
                 )
             )
         return descriptor, self._from_verdict(verdict, source_ids)
+
+    async def _evaluate_sources(
+        self, descriptor: InterfaceDescriptor, context: PresentationContext
+    ) -> tuple[PresentationContext | None, PresentationOutcome | None]:
+        source_ids = tuple(descriptor.source_tool_call_ids)
+        source_results, source_failure = await self._load_source_results(descriptor, context)
+        if source_failure is not None:
+            return None, self.finalize(
+                replace(source_failure, source_tool_call_ids=source_ids)
+            )
+        enriched_context = replace(
+            context,
+            source_results=source_results,
+            rules=self._rules_config or context.rules,
+        )
+        if self._source_rules is not None:
+            violation = await self._source_rules.first_violation(
+                descriptor,
+                PresentationRuleContext(spec=self._spec, presentation=enriched_context),
+            )
+            if violation is not None:
+                return None, self._outcome_from_violation(violation, source_ids)
+        return enriched_context, None
 
     async def _load_source_results(
         self, descriptor: InterfaceDescriptor, context: PresentationContext
@@ -239,18 +270,10 @@ class PresentationGate:
                 return (), self._source_failure(
                     "SOURCE_RECORD_UNAVAILABLE", "暂无法核实界面标注的来源查询记录"
                 )
-            if not result.found:
-                return (), self._source_failure(
-                    "SOURCE_RECORD_MISSING", "界面标注的来源查询记录不存在于当前研发任务"
-                )
-            if result.truncated:
-                return (), self._source_failure(
-                    "SOURCE_RECORD_TRUNCATED", "来源查询记录已被截断，无法核对界面展示的数据"
-                )
-            if not result.complete:
-                return (), self._source_failure(
-                    "SOURCE_RECORD_INCOMPLETE", "来源查询记录不完整，无法核对界面展示的数据"
-                )
+            failure = result.failure()
+            if failure is not None:
+                code, message = failure
+                return (), self._source_failure(code, message)
             results.append(result)
         return tuple(results), None
 
@@ -286,9 +309,7 @@ class PresentationGate:
             return self._invalid_verdict(source_ids, verdict)
         reason = verdict.reason or self._reason_policy.default_reason(decision)
         rule_tier = verdict.rule_tier if verdict.rule_tier in VALID_RULE_TIERS else ""
-        if decision is PresentationDecision.DENY and verdict.code and not rule_tier:
-            rule_tier = "hard_deny"
-        return self._finalize(
+        return self.finalize(
             PresentationOutcome(
                 decision=decision,
                 reason=reason,
@@ -305,7 +326,7 @@ class PresentationGate:
         self, source_ids: tuple[str, ...], verdict: Any = None
     ) -> PresentationOutcome:
         classifier = verdict.classifier if isinstance(verdict, PresentationOutcome) else None
-        return self._finalize(
+        return self.finalize(
             PresentationOutcome(
                 decision=PresentationDecision.DENY,
                 reason="展示核对未返回明确结论，为避免展示错误信息已停止生成界面，请调整展示内容后重试",
@@ -322,11 +343,15 @@ class PresentationGate:
         name = getattr(self._classifier, "model_name", None)
         return name if isinstance(name, str) and name else None
 
-    def _finalize(self, outcome: PresentationOutcome) -> PresentationOutcome:
+    def finalize(self, outcome: PresentationOutcome) -> PresentationOutcome:
         changes: dict[str, Any] = {}
         reason = self._reason_policy.sanitize(outcome.reason, outcome.decision)
         if reason != outcome.reason:
             changes["reason"] = reason
+        if outcome.rule_tier not in VALID_RULE_TIERS:
+            changes["rule_tier"] = self._default_rule_tier(outcome.decision)
+        if not outcome.source:
+            changes["source"] = "rules"
         if self._rules_config is not None:
             changes["rules_version"] = self._rules_config.version
             changes["rules_source"] = self._rules_config.source
@@ -334,8 +359,15 @@ class PresentationGate:
             return outcome
         return replace(outcome, **changes)
 
-    def _invalid_envelope(self) -> PresentationOutcome:
-        return self._finalize(
+    def _default_rule_tier(self, decision: PresentationDecision) -> str:
+        if decision is PresentationDecision.DENY:
+            return "hard_deny"
+        if decision is PresentationDecision.DOWNGRADE:
+            return "soft_deny"
+        return "allow"
+
+    def _invalid_envelope(self, source_ids: tuple[str, ...] = ()) -> PresentationOutcome:
+        return self.finalize(
             PresentationOutcome(
                 decision=PresentationDecision.DENY,
                 reason="界面描述格式无效：缺少或包含不支持的字段",
@@ -343,5 +375,6 @@ class PresentationGate:
                 code="INVALID_INTERFACE_ENVELOPE",
                 source="rules",
                 rule_tier="hard_deny",
+                source_tool_call_ids=source_ids,
             )
         )

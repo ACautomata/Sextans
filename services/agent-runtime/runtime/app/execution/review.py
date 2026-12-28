@@ -154,10 +154,9 @@ class ReviewCoordinator:
             reviewed_calls += 1
             mcp_server = self._catalog.mcp_server_for(request.tool_name)
             presentation: dict[str, Any] | None = None
-            presentation_audit: dict[str, Any] | None = None
             if self._interface_review.applies_to(request.tool_name):
                 presentation_outcome = (
-                    self._interface_review.retry_limit_outcome()
+                    self._interface_review.retry_limit_outcome(request.args)
                     if denials.interrupted
                     else await self._interface_review.decide(
                         request, self._presentation_context(state, context)
@@ -166,7 +165,6 @@ class ReviewCoordinator:
                 denials.record(presentation_outcome.denied)
                 presentation_aborted = presentation_aborted or denials.interrupted
                 presentation = presentation_outcome.as_dict()
-                presentation_audit = presentation_outcome.audit_dict()
                 if presentation_outcome.denied:
                     decisions.append(
                         {
@@ -181,7 +179,6 @@ class ReviewCoordinator:
                             "code": presentation_outcome.code,
                             "review_mode": context.review_mode,
                             "presentation": presentation,
-                            "presentation_audit": presentation_audit,
                             "presentation_retryable": not denials.interrupted,
                         }
                     )
@@ -199,7 +196,7 @@ class ReviewCoordinator:
                             review_mode=ReviewMode(context.review_mode),
                         ),
                         code=presentation_outcome.code,
-                        presentation=presentation_audit,
+                        presentation=presentation,
                     )
                     continue
             outcome = await self._policy.review(
@@ -221,8 +218,6 @@ class ReviewCoordinator:
             }
             if presentation is not None:
                 decision_payload["presentation"] = presentation
-            if presentation_audit is not None:
-                decision_payload["presentation_audit"] = presentation_audit
             decisions.append(decision_payload)
             event = ReviewDecisionData(
                 tenant_id=str(state.get("tenant_id", "")),
@@ -239,7 +234,7 @@ class ReviewCoordinator:
                 state,
                 event,
                 code=outcome.code,
-                presentation=presentation_audit,
+                presentation=presentation,
             )
         updates: dict[str, Any] = {
             "pending_review": {"decisions": decisions},
