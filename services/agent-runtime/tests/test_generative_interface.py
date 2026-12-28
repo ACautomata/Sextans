@@ -936,18 +936,16 @@ class TestInterfaceScopeAndWiring:
         assert "OpenUrl" in library.allowed_actions
         assert "Run" in library.denied_actions
         assert "界面描述" in library.system_prompt
-        assert "3D 分子视图" in library.system_prompt
+        assert "Molecule3D" in library.components
+        assert "三维分子视图" in library.system_prompt
+        assert "Molecule3D(" in library.system_prompt
         assert "include_conformer" in library.system_prompt
         assert "不要等待用户明确要求" in library.system_prompt
-        assert "主动生成" in library.system_prompt
         assert "conformer" in library.system_prompt
-        assert "window.__SEXTANS_DATA__" in library.system_prompt
-        assert "https://cdn.jsdelivr.net/npm/3dmol@2.4.2/build/3Dmol-min.js" in (
-            library.system_prompt
-        )
-        assert "不得在 html 或脚本中写入任何坐标" in library.system_prompt
-        assert "不得在页面内由结构文本" in library.system_prompt
+        assert "source_tool_call_ids" in library.system_prompt
+        assert "不得由结构文本推导" in library.system_prompt
         assert "暂无可用的权威构象数据" in library.system_prompt
+        assert "3D 分子视图：使用自由视图" not in library.system_prompt
 
     async def test_open_url_action_is_accepted_and_left_ignored_by_the_host(self) -> None:
         gate = PresentationGateFactory.default().build()
