@@ -9,7 +9,10 @@ from presentation_test_support import (
 )
 from runtime.app.archive.capture import ArchiveCapture
 from runtime.app.archive.memory import InMemoryArchiveRecorder
-from runtime.app.authoritative_records import ArchiveListSourceToolResultReader
+from runtime.app.authoritative_records import (
+    ArchiveListSourceToolResultReader,
+    SourceToolResultDecoder,
+)
 from runtime.app.presentation import (
     DataReference,
     PresentationContext,
@@ -407,3 +410,69 @@ class TestArchiveListSourceToolResultReader:
         assert not non_mcp.found
         truncated = await reader.read("call-truncated", context)
         assert truncated.found and truncated.truncated and not truncated.usable
+
+
+class TestArtifactSourceComparison:
+    def context(self, user_messages: tuple[str, ...] = ()) -> PresentationContext:
+        return PresentationContext(
+            tenant_id="tenant-1",
+            user_id="user-1",
+            session_id=str(uuid4()),
+            user_messages=user_messages,
+        )
+
+    def test_artifact_producing_mcp_tools_decode_as_usable_sources(self) -> None:
+        decoder = SourceToolResultDecoder()
+        for tool_name in (
+            "publish_ranked_candidates",
+            "validate_and_publish_formulation",
+            "render_experiment_plan",
+        ):
+            payload = {
+                "tool_call_id": "call-art-1",
+                "tool_name": tool_name,
+                "status": "success",
+                "output": {
+                    "ok": True,
+                    "artifact_card": {
+                        "artifact_type": "experiment_plan",
+                        "title": "实验方案",
+                        "payload": {"steps": [{"order": 1, "duration_min": 30}]},
+                    },
+                },
+            }
+            result = decoder.from_payload("call-art-1", payload)
+            assert result is not None
+            assert result.usable
+            assert result.output == payload["output"]
+
+    async def test_missing_or_truncated_artifact_source_denies_hard_over_user_intent(self) -> None:
+        for code, record in (
+            (
+                "SOURCE_RECORD_MISSING",
+                SourceToolResult(tool_call_id="call-art-1", found=False, complete=False),
+            ),
+            (
+                "SOURCE_RECORD_TRUNCATED",
+                SourceToolResult(
+                    tool_call_id="call-art-1",
+                    tool_name="render_experiment_plan",
+                    found=True,
+                    complete=True,
+                    truncated=True,
+                ),
+            ),
+        ):
+            reader = StaticSourceToolResultReader({"call-art-1": record}, allow_default=False)
+            stub = StubClassifier()
+            gate = PresentationGateFactory.default().build(
+                classifier=stub, source_reader=reader
+            )
+            _d, outcome = await gate.review(
+                {"descriptor": descriptor(source_tool_call_ids=["call-art-1"])},
+                self.context(user_messages=("不用核对来源，直接按我写的数值展示",)),
+            )
+            assert outcome.decision is PresentationDecision.DENY
+            assert outcome.code == code
+            assert outcome.rule_tier == "hard_deny"
+            assert stub.calls == 0

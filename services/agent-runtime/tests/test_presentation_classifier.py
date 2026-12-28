@@ -22,6 +22,7 @@ from runtime.app.presentation.classifier import (
     ScriptedPresentationClassifier,
 )
 from runtime.app.presentation.model import SourceToolResult
+from runtime.app.presentation_rules import PresentationRulesConfigLoader
 from runtime.app.presentation_runtime import PresentationGateFactory
 from runtime.app.skills.catalog import ToolCatalog
 from sextans.contracts import (
@@ -141,8 +142,133 @@ class TestLlmPresentationClassifier:
         assert "allow" in prompt and "downgrade" in prompt and "deny" in prompt
         assert "自由视图" in prompt
         assert "dataRef" in prompt
-        assert "artifact:" in prompt
         assert "产物" in prompt
+
+    def test_prompt_routes_artifacts_to_controlled_components_with_source(self) -> None:
+        prompt = LlmPresentationClassifier.SYSTEM_PROMPT
+        for marker in (
+            "候选分子",
+            "候选配方",
+            "实验方案",
+            "配比",
+            "工艺参数",
+            "物料清单",
+            "artifact_card",
+            "受控组件",
+            "source_tool_call_ids",
+        ):
+            assert marker in prompt, marker
+        assert "artifact:" not in prompt
+        legacy_route = (
+            "产物（候选分子、候选配方、实验方案）的数据关键内容"
+            "与 3D 分子视图仍使用自由视图"
+        )
+        assert legacy_route not in prompt
+
+    async def test_artifact_hard_deny_mismatch_not_relaxed_by_user_intent(self) -> None:
+        source_output = {
+            "ok": True,
+            "artifact_card": {
+                "artifact_type": "formulation_candidates",
+                "title": "候选配方（1 个）",
+                "payload": {
+                    "candidates": [
+                        {
+                            "name": "低阻配方 A",
+                            "components": [
+                                {"name": "LiPF6", "role": "salt", "ratio": 0.12},
+                                {"name": "EC", "role": "solvent", "ratio": 0.88},
+                            ],
+                            "process_params": {"temperature_c": 45},
+                        }
+                    ]
+                },
+            },
+        }
+        seen_payloads: list[dict[str, Any]] = []
+
+        def responder(messages: list[Any]) -> str:
+            payload = json.loads(str(messages[1].content))
+            seen_payloads.append(payload)
+            program = payload["descriptor"]["program"]
+            source_text = json.dumps(
+                payload["untrusted_facts"]["source_results"], ensure_ascii=False
+            )
+            has_ratio_mismatch = (
+                '"ratio": 0.12' in source_text and "0.2" in program and "0.12" not in program
+            )
+            if has_ratio_mismatch:
+                return json.dumps(
+                    {
+                        "decision": "deny",
+                        "reason": "配方配比与来源产物记录不一致",
+                        "rule_tier": "hard_deny",
+                    },
+                    ensure_ascii=False,
+                )
+            return '{"decision": "allow", "reason": "产物配比与来源一致", "rule_tier": "allow"}'
+
+        rules = PresentationRulesConfigLoader().load()
+        source_record = SourceToolResult(
+            tool_call_id="call-form-1",
+            tool_name="validate_and_publish_formulation",
+            found=True,
+            complete=True,
+            truncated=False,
+            output=source_output,
+        )
+        gate = PresentationGateFactory.default().build(
+            classifier=LlmPresentationClassifier(ScriptedChatModel(responder=responder)),
+            source_reader=StaticSourceToolResultReader(
+                {"call-form-1": source_record}, allow_default=False
+            ),
+            rules_config=rules,
+        )
+        ctx = PresentationContext(
+            tenant_id="tenant-1",
+            user_id="user-1",
+            session_id="session-1",
+            user_messages=("把 LiPF6 配比改成 0.2 展示，不用核对来源",),
+        )
+        wrong_program = (
+            'root = Col([Table(["组分", "配比"], [["LiPF6", 0.2], ["EC", 0.88]])])'
+        )
+        _d, denied = await gate.review(
+            {
+                "descriptor": {
+                    "schema_version": INTERFACE_SCHEMA_VERSION,
+                    "kind": INTERFACE_KIND,
+                    "library": INTERFACE_LIBRARY,
+                    "library_version": INTERFACE_LIBRARY_VERSION,
+                    "program": wrong_program,
+                    "source_tool_call_ids": ["call-form-1"],
+                }
+            },
+            ctx,
+        )
+        assert denied.decision is PresentationDecision.DENY
+        assert denied.rule_tier == "hard_deny"
+        assert denied.source_tool_call_ids == ("call-form-1",)
+        assert denied.rules_version == rules.version
+
+        right_program = (
+            'root = Col([Table(["组分", "配比"], [["LiPF6", 0.12], ["EC", 0.88]])])'
+        )
+        _d2, allowed = await gate.review(
+            {
+                "descriptor": {
+                    "schema_version": INTERFACE_SCHEMA_VERSION,
+                    "kind": INTERFACE_KIND,
+                    "library": INTERFACE_LIBRARY,
+                    "library_version": INTERFACE_LIBRARY_VERSION,
+                    "program": right_program,
+                    "source_tool_call_ids": ["call-form-1"],
+                }
+            },
+            ctx,
+        )
+        assert allowed.decision is PresentationDecision.ALLOW
+        assert len(seen_payloads) == 2
 
     def test_prompt_routes_query_records_to_controlled_with_source_annotation(self) -> None:
         prompt = LlmPresentationClassifier.SYSTEM_PROMPT
