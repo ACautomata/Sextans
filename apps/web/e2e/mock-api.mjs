@@ -984,21 +984,6 @@ function displayValidationReport(artifactId) {
   };
 }
 
-function displayArtifactHtml() {
-  return (
-    '<div id="artifact-view">等待</div><script>' +
-    'var d=window.__SEXTANS_DATA__;' +
-    'var r=d&&d.records&&d.records[0]?d.records[0].data:null;' +
-    'var el=document.getElementById("artifact-view");' +
-    'if(r){var p=r.payload||{};' +
-    'var names=p.candidates?p.candidates.map(function(c){return c.name||c.molecule_id}).join(","):' +
-    '(p.steps?p.steps.map(function(s){return s.title}).join(","):r.summary);' +
-    'el.textContent="产物已展示:"+r.id+"|"+r.title+"|"+names;}' +
-    'else{el.textContent="无数据";}' +
-    '</script>'
-  );
-}
-
 function artifactRecord(sessionId, id, type, title, summary, payload, options = {}) {
   const report = options.report ?? null;
   const artifact = {
@@ -1023,9 +1008,35 @@ function artifactRecord(sessionId, id, type, title, summary, payload, options = 
 }
 
 function emitArtifactCreatedEvent(sessionId, artifact) {
+  const toolCallId = artifact.tool_call_id ?? `call-${artifact.id}`;
+  artifact.tool_call_id = toolCallId;
   const list = artifacts.get(sessionId) || [];
   if (!list.some((item) => item.id === artifact.id)) list.push(artifact);
   artifacts.set(sessionId, list);
+  const toolName =
+    artifact.artifact_type === "experiment_plan"
+      ? "render_experiment_plan"
+      : artifact.artifact_type === "formulation_candidates"
+        ? "validate_and_publish_formulation"
+        : "publish_ranked_candidates";
+  const records = rawArchiveRecords.get(sessionId) || [];
+  const record = rawRecord(`raw-${toolCallId}`, sessionId, records.length + 1, "tool.result", {
+    tool_call_id: toolCallId,
+    tool_name: toolName,
+    status: "success",
+    output: {
+      artifact_card: {
+        artifact_id: artifact.id,
+        artifact_type: artifact.artifact_type,
+        title: artifact.title,
+        summary: artifact.summary,
+        payload: artifact.payload,
+      },
+    },
+    artifact_identity: artifact.id,
+  });
+  record.correlation_id = toolCallId;
+  pushArchiveRecord(sessionId, record);
   emit(sessionId, "artifact.created", {
     schema_version: "1.0",
     tenant_id: "t1",
@@ -1037,7 +1048,7 @@ function emitArtifactCreatedEvent(sessionId, artifact) {
     refs: artifact.refs,
     revision: artifact.revision,
     supersedes_artifact_id: null,
-    tool_call_id: `call-${artifact.id}`,
+    tool_call_id: toolCallId,
     validation_state: artifact.validation_state,
     validation: artifact.validation_report ?? null,
   });
@@ -1071,15 +1082,28 @@ function emitArchivedInterface(sessionId, toolCallId, descriptor, presentation) 
   });
 }
 
-function artifactDisplayDescriptor(ref, title = "产物视图") {
-  const program =
-    `root = Col([view])\nview = HtmlView(${JSON.stringify(displayArtifactHtml())}, ` +
-    `${JSON.stringify(ref)}, 280, ${JSON.stringify(title)})`;
+const MOLECULE_ARTIFACT_PROGRAM =
+  'root = Col([heading, table])\n' +
+  'heading = Title("受控候选分子")\n' +
+  'table = Table(["分子编号", "名称", "SMILES", "HOMO（eV）"], ' +
+  '[["M-001", "1,3-丙烷磺酸内酯", "O=S1(=O)CCCO1", -6.8], ' +
+  '["M-002", "碳酸亚乙烯酯", "C1COC(=O)O1", -7.3]])';
+
+const PLAN_ARTIFACT_PROGRAM =
+  'root = Col([heading, steps, bom])\n' +
+  'heading = Title("受控实验方案")\n' +
+  'steps = Table(["步骤", "内容", "时长（min）"], ' +
+  '[["配制电解液", "按配比称量并溶解", 30], ["循环测试", "0.5C 充放电 50 圈", 120]])\n' +
+  'bom = Table(["物料", "作用", "配比"], [["LiPF6", "锂盐", 0.12]])';
+
+function artifactDisplayDescriptor(sourceToolCallId, program) {
   return {
     schema_version: "sextans.interface.v1",
     kind: "openui_lang",
     library: "@openuidev/intelligent-ui-library",
     library_version: "0.0.7",
+    surface: "message",
+    source_tool_call_ids: [sourceToolCallId],
     program,
   };
 }
@@ -1124,7 +1148,7 @@ async function runArtifactDisplayScript(sessionId, runId, mode) {
 
   if (mode === "degraded") {
     emitArtifactCreatedEvent(sessionId, molecule);
-    emitArchivedInterface(sessionId, `call-${runId}`, artifactDisplayDescriptor("artifact:art-display-1"), {
+    emitArchivedInterface(sessionId, `call-${runId}`, artifactDisplayDescriptor("call-art-display-1", MOLECULE_ARTIFACT_PROGRAM), {
       decision: "downgrade",
       reason: "本轮数据不适合完整渲染，已降级为文字说明",
       rule: "presentation_classifier",
@@ -1135,7 +1159,7 @@ async function runArtifactDisplayScript(sessionId, runId, mode) {
   }
 
   emitArtifactCreatedEvent(sessionId, molecule);
-  emitArchivedInterface(sessionId, `call-${runId}`, artifactDisplayDescriptor("artifact:art-display-1"), allowPresentation);
+  emitArchivedInterface(sessionId, `call-${runId}`, artifactDisplayDescriptor("call-art-display-1", MOLECULE_ARTIFACT_PROGRAM), allowPresentation);
 
   if (mode === "multi") {
     const plan = artifactRecord(
@@ -1164,7 +1188,7 @@ async function runArtifactDisplayScript(sessionId, runId, mode) {
     emitArchivedInterface(
       sessionId,
       `call-${runId}-plan`,
-      artifactDisplayDescriptor("artifact:art-display-2"),
+      artifactDisplayDescriptor("call-art-display-2", PLAN_ARTIFACT_PROGRAM),
       allowPresentation,
     );
     await runSimpleReplyScript(sessionId, runId, "已分别按权威产物数据展示两个产物界面。");

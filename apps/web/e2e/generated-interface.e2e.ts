@@ -341,7 +341,7 @@ test.describe("产物展示迁移", () => {
     await request.post(`http://127.0.0.1:${MOCK_API_PORT}/__reset`);
   });
 
-  test("产物展示：自由视图读取注入的权威产物数据，原生控件与核验状态保持，刷新恢复", async ({ page }) => {
+  test("产物展示：受控组件呈现数据关键内容，不挂自由视图，原生控件与核验状态保持，刷新恢复", async ({ page }) => {
     const pageErrors: string[] = [];
     page.on("pageerror", (error) => pageErrors.push(error.message));
     await login(page);
@@ -352,18 +352,11 @@ test.describe("产物展示迁移", () => {
     await expect(card).toHaveCount(1);
     const generated = card.locator('[data-generated-interface="openui"]');
     await expect(generated).toHaveCount(1);
-    const iframe = card.locator('[data-free-view="frame"]');
-    await expect(iframe).toHaveCount(1);
-    const srcDoc = (await iframe.getAttribute("srcdoc")) ?? "";
-    expect(srcDoc).toContain('"ref":"artifact:art-display-1"');
-    expect(srcDoc).toContain('"artifact_type":"molecule_candidates"');
-    expect(srcDoc).toContain('"validation_state":"verified"');
-    expect(srcDoc).toContain('"name":"1,3-丙烷磺酸内酯"');
-    await expect(
-      card.frameLocator('[data-free-view="frame"]').getByText(
-        "产物已展示:art-display-1|候选分子（展示）|1,3-丙烷磺酸内酯,碳酸亚乙烯酯",
-      ),
-    ).toBeVisible();
+    await expect(card.locator('[data-free-view="frame"]')).toHaveCount(0);
+    await expect(generated.getByText("受控候选分子")).toBeVisible();
+    await expect(generated.getByText("1,3-丙烷磺酸内酯")).toBeVisible();
+    await expect(generated.getByText("O=S1(=O)CCCO1")).toBeVisible();
+    await expect(generated.getByText("-6.8")).toBeVisible();
 
     // 原有固定表格不重复渲染；原生状态、核验报告与操作按钮保持不变。
     await expect(card.locator(".molecule-table")).toHaveCount(0);
@@ -381,17 +374,16 @@ test.describe("产物展示迁移", () => {
     await expect(page.getByText("已按权威产物数据展示候选分子界面。")).toBeVisible();
     const restored = page.locator(".artifact-card").filter({ hasText: "候选分子（展示）" });
     await expect(restored.locator('[data-generated-interface="openui"]')).toHaveCount(1);
+    await expect(restored.locator('[data-free-view="frame"]')).toHaveCount(0);
     await expect(
-      restored
-        .frameLocator('[data-free-view="frame"]')
-        .getByText("产物已展示:art-display-1|候选分子（展示）|1,3-丙烷磺酸内酯,碳酸亚乙烯酯"),
+      restored.locator('[data-generated-interface="openui"]').getByText("1,3-丙烷磺酸内酯"),
     ).toBeVisible();
     await expect(restored.locator(".artifact-status")).toHaveText("已确认");
     await expect(restored.getByRole("button", { name: "编辑产物" })).toHaveCount(0);
     expect(pageErrors).toEqual([]);
   });
 
-  test("产物展示降级：生成失败时回退到现有固定卡片，不空白且刷新保持", async ({ page }) => {
+  test("产物展示降级：拒绝或降级时回退到既有固定卡片，不空白且刷新保持", async ({ page }) => {
     const pageErrors: string[] = [];
     page.on("pageerror", (error) => pageErrors.push(error.message));
     await login(page);
@@ -430,22 +422,16 @@ test.describe("产物展示迁移", () => {
     const planCard = page.locator(".artifact-card").filter({ hasText: "实验方案（展示）" });
     await expect(moleculeCard.locator('[data-generated-interface="openui"]')).toHaveCount(1);
     await expect(planCard.locator('[data-generated-interface="openui"]')).toHaveCount(1);
-    const moleculeDoc = (await moleculeCard.locator('[data-free-view="frame"]').getAttribute("srcdoc")) ?? "";
-    const planDoc = (await planCard.locator('[data-free-view="frame"]').getAttribute("srcdoc")) ?? "";
-    expect(moleculeDoc).toContain('"ref":"artifact:art-display-1"');
-    expect(moleculeDoc).not.toContain("art-display-2");
-    expect(planDoc).toContain('"ref":"artifact:art-display-2"');
-    expect(planDoc).not.toContain("art-display-1");
-    await expect(
-      moleculeCard.frameLocator('[data-free-view="frame"]').getByText(
-        "产物已展示:art-display-1|候选分子（展示）|1,3-丙烷磺酸内酯,碳酸亚乙烯酯",
-      ),
-    ).toBeVisible();
-    await expect(
-      planCard.frameLocator('[data-free-view="frame"]').getByText(
-        "产物已展示:art-display-2|实验方案（展示）|配制电解液,循环测试",
-      ),
-    ).toBeVisible();
+    await expect(moleculeCard.locator('[data-free-view="frame"]')).toHaveCount(0);
+    await expect(planCard.locator('[data-free-view="frame"]')).toHaveCount(0);
+
+    const moleculeGenerated = moleculeCard.locator('[data-generated-interface="openui"]');
+    const planGenerated = planCard.locator('[data-generated-interface="openui"]');
+    await expect(moleculeGenerated.getByText("1,3-丙烷磺酸内酯")).toBeVisible();
+    await expect(moleculeGenerated.getByText("配制电解液")).toHaveCount(0);
+    await expect(planGenerated.getByText("配制电解液")).toBeVisible();
+    await expect(planGenerated.getByText("LiPF6")).toBeVisible();
+    await expect(planGenerated.getByText("1,3-丙烷磺酸内酯")).toHaveCount(0);
 
     await expect(moleculeCard.locator(".molecule-table")).toHaveCount(0);
     await expect(planCard.locator(".plan-steps")).toHaveCount(0);

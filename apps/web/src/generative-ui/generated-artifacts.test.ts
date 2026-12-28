@@ -104,9 +104,11 @@ describe("generated OpenUI artifacts", () => {
     expect(spec.free_view.data_ref_max_id_chars).toBe(200);
     expect(fresh.promptText).toContain("dataRef");
     expect(fresh.promptText).toContain("HtmlView(");
-    expect(fresh.promptText).toContain("artifact:");
+    expect(fresh.promptText).not.toContain("artifact:");
     expect(fresh.promptText).toContain("候选配方");
     expect(fresh.promptText).toContain("实验方案");
+    expect(fresh.promptText).toContain("物料清单");
+    expect(fresh.promptText).toContain("source_tool_call_ids");
   });
 
   it("guides 3D molecular views to read authoritative conformer coordinates only", () => {

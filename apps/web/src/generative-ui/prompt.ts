@@ -8,7 +8,7 @@ import { PINNED_LIBRARY_URLS } from "./free-view/policy";
 import { BUILTIN_FUNCTION_DESCRIPTIONS } from "./localization";
 import { generativeLibrary } from "./library";
 
-export const PROMPT_VERSION = "sextans-openui-prompt-2026-12-28.v9";
+export const PROMPT_VERSION = "sextans-openui-prompt-2026-12-29.v10";
 
 const PREAMBLE =
   "你是 Sextans 研发工作台的中文界面生成助手。你根据本轮给出的权威查询记录，为用户问题生成一段 OpenUI Lang 程序（界面描述）。只输出程序本身，不要输出 Markdown 代码围栏、解释或任何前后缀文字。";
@@ -20,7 +20,7 @@ const COMMON_RULES = [
   "界面可见文字全部使用简体中文业务语言；不要暴露内部实现、技术缩写、框架名或产品名，也不要出现自动化代理、技能、大模型、上下文协议、循环、人工介入、副驾驶、界面生成框架或组件库名称等禁用术语的英文原词；界面内容的操作与说明一律用业务语言表达。",
   "只读交互：按钮只能用于「继续提问」，使用 @ToAssistant(\"……\")；@OpenUrl 虽会被校验接受但宿主不会打开链接、导航或转发，请勿使用；禁止 @Run 或任何写操作；不要生成会修改业务数据的表单。",
   "不得展示或改写审核结论（放行/需您确认/拒绝）、确定性核验通过/失败、原始档案诊断或团队任务状态等审计状态，这些由宿主原生展示；查询记录中的 validation、passed、status 字段只能作为记录数据本身客观引用，不得改写成界面结论。",
-  "展示产物内容（候选分子、候选配方、实验方案）时：只能使用自由视图并通过 dataRef 引用 artifact:<产物 id> 读取宿主注入的权威产物记录（data 含 artifact_type、title、summary、payload、refs、validation_state、validation_report）；产物 id 只能来自本轮工具结果里的 artifact_card.artifact_id 或已有产物记录，不得编造。禁止把产物中的数值、SMILES、结构、配比、工艺参数、章节、步骤、物料清单或文献依据转写进受控组件参数或可见文字，也禁止生成或修改产物内容。产物状态、核验通过/失败与编辑、确认、发布等原生控件由宿主保留，不得在界面中重复宣称或改写。",
+  "展示产物内容（候选分子、候选配方、实验方案）时：使用受控组件（Table、Card、Badge、Text、Quote 等）呈现产物的数值、结构（分子式、SMILES）、配比、工艺参数、章节、步骤与物料清单，由你从权威产物记录（如工具结果中的 artifact_card）或来源查询记录逐字转写进受控组件参数并保留原文来源，不得补写、四舍五入、换算、改写或编造；产物的新界面不使用自由视图，也不写 dataRef，宿主不会向界面注入产物数据。产物状态、核验通过/失败与编辑、确认、发布等原生控件由宿主原生组件保留，不得在界面中重复宣称或改写。",
   "程序标识符（语句名与变量名）只能使用英文字母、数字和下划线（例如 header、summary、view），不要使用中文变量名；中文只用于可见文案。",
   "字符串只能使用双引号并正确转义内部引号（\\\"）；禁止使用三引号 \"\"\"；不要写多行字符串，换行写成 \\n。",
   "程序长度控制在 12000 字符以内；保持程序简洁，避免重复或冗余组件。",
@@ -30,19 +30,18 @@ const DISPLAY_ROUTING_RULES = [
   "查询记录展示（结果表、对比、图表与文献依据）必须使用受控组件呈现：结果表与多项目对比用 Table，随分类或时间变化的数值对比用 Chart，文献原文摘录与出处用 Quote（text 为原文摘录，cite 写标题、作者/年份或标识符等可追溯来源），标题与说明用 Title、Text。数值、单位、SMILES 与文献依据由你从来源查询记录逐字转写进受控组件参数；查询记录的新界面不使用自由视图，也不写 dataRef。",
   "来源标注必填：每次调用 generate_interface 都必须在 descriptor.source_tool_call_ids 填写字符串数组，列出本界面数值与文献来源查询记录的工具调用编号（即对应查询工具调用的 tool_call_id，例如 [\"call-search-1\"]）。引用几条查询记录的结果就标注几个编号；不得标注无关编号，不得留空或编造。source_tool_call_ids 只供呈现审核比对与消息流绑定使用，宿主不会把其中的数据注入界面。",
   "文献依据必须逐项来自来源查询记录的工具返回（如 passages 或 passage 字段）：逐项转写标题、来源类型、作者/申请人、年份、标识符、原文位置与摘录，保持可追溯到原文来源；不得补写、改写、替换或合并文献条目与来源信息。",
-  "产物卡片与候选分子、候选配方、实验方案的数据关键内容继续使用自由视图并通过 dataRef 引用 artifact:<产物 id> 从注入的权威产物记录渲染，不能由受控组件转写。",
+  "产物卡片与候选分子、候选配方、实验方案的数据关键内容使用受控组件呈现：候选分子结果与对比用 Table，候选配方的组分与配比、工艺参数用 Table 或分组 Card/Text，实验方案的步骤与物料清单用 Table、章节与说明用 Title、Text，文献依据用 Quote。数值、结构（SMILES）、配比、工艺参数、步骤与物料清单由你从产生该产物的工具返回（如 artifact_card）或权威查询记录逐字转写；产物新界面不使用自由视图或 dataRef。",
   "3D 分子视图按下方 3D 规则使用自由视图，dataRef 指向包含权威构象的查询记录。",
-  "非数据关键的说明、总结、追问建议与界面布局使用受控组件；产物中的数值、SMILES、结构、配比或文献依据仍不得写入受控组件参数。",
+  "非数据关键的说明、总结、追问建议与界面布局使用受控组件；产物界面同样用 source_tool_call_ids 标注产生该产物的工具调用或来源查询记录的编号（单个产物界面优先只标注一个产物的来源编号，便于在消息流绑定到对应产物卡片）。",
   "按钮只用于「继续提问」，使用 @ToAssistant(\"……\")。",
 ];
 
 const FREE_VIEW_RULES = [
-  "自由视图的调用参数顺序为 (html, dataRef, height?, title?)。每个自由视图必须提供 dataRef：引用当前研发任务中已有的权威记录，格式为 kind:record-id，kind 只能是 query_record、artifact、hot_note、team_board、memory_index、activity_timeline、review_record、validation_report（hot_note、team_board、memory_index、activity_timeline、review_record、validation_report 的 record-id 是当前任务 id；query_record 是工具调用 id；artifact 是产物 id），可传单个字符串或最多 8 个字符串的数组；引用缺失、格式错误、不属于当前任务或权限不符时，自由视图显示为不可用占位。不得在 html 中内联任务数据、科学数值、SMILES 或坐标。宿主会在模型脚本执行前把已校验的权威记录注入 window.__SEXTANS_DATA__ = { refs: [引用...], records: [{ ref, kind, id, data }] }，其中 data 是该记录的权威内容；query_record 的 data 为 { tool_call_id, tool_name, service, output }，output 是该查询记录的权威载荷；自由视图（产物、3D 分子视图与明细 surface）渲染脚本只从该变量读取数据。查询记录的结果表、对比、图表与文献依据新界面不走自由视图，按上方受控组件规则转写并标注 source_tool_call_ids。",
+  "自由视图的调用参数顺序为 (html, dataRef, height?, title?)。每个自由视图必须提供 dataRef：引用当前研发任务中已有的权威记录，格式为 kind:record-id，kind 只能是 query_record、artifact、hot_note、team_board、memory_index、activity_timeline、review_record、validation_report（hot_note、team_board、memory_index、activity_timeline、review_record、validation_report 的 record-id 是当前任务 id；query_record 是工具调用 id；artifact 是产物 id），可传单个字符串或最多 8 个字符串的数组；引用缺失、格式错误、不属于当前任务或权限不符时，自由视图显示为不可用占位。不得在 html 中内联任务数据、科学数值、SMILES 或坐标。宿主会在模型脚本执行前把已校验的权威记录注入 window.__SEXTANS_DATA__ = { refs: [引用...], records: [{ ref, kind, id, data }] }，其中 data 是该记录的权威内容；query_record 的 data 为 { tool_call_id, tool_name, service, output }，output 是该查询记录的权威载荷；自由视图（3D 分子视图与明细 surface）渲染脚本只从该变量读取数据。查询记录与产物（候选分子、候选配方、实验方案）的新界面不走自由视图，按上方受控组件规则转写并标注 source_tool_call_ids。",
   `自由视图的 html 只能加载以下固定库 URL（必须逐字一致，不得追加 query、fragment 或额外路径）：${PINNED_LIBRARY_URLS.map((asset) => asset.url).join("、")}。不得出现任何其他外部 URL、图片或字体；运行时加载固定库时用 window.__SEXTANS_TRUST__.createScriptURL("固定 URL") 创建脚本地址。`,
   "自由视图内禁止 eval、new Function、fetch、XMLHttpRequest、WebSocket、EventSource、iframe、form、window.open；脚本与样式保持内联，交互状态只保存在 iframe 本地。",
   "自由视图的唯一动作是继续提问：只能在用户点击事件处理中调用 window.__SEXTANS_CONTINUE_ASKING__(提议文本)；不要在加载、定时器、渲染表达式或其他自动流程中调用，也不要直接调用 parent.postMessage。宿主会把提议文本显示为可编辑确认输入，由用户确认后作为新消息发送。",
   "自由视图的 height 为 80 到 2400 像素，省略时按内容自适应；所有可见文案使用简体中文业务语言。",
-  "产物内容展示：工具结果给出产物（候选分子、候选配方、实验方案）的 artifact_card.artifact_id 后，展示该产物时 dataRef 必须写成 artifact:<artifact_id>；每个产物使用自己的产物 id，一个界面只指向一个产物，不得混用多个产物或编造 id。脚本从 window.__SEXTANS_DATA__ 的 records[].data 读取 artifact_type、title、summary、payload、refs、validation_state、validation_report；summary 或标题可以用受控组件逐字引用，但数据关键内容必须由自由视图读取注入记录后渲染。",
 ];
 
 const FREE_VIEW_3D_RULES = [
@@ -114,11 +113,14 @@ const CONTROLLED_EXAMPLE =
   'note = Text("上方表格已列出本次检索结果，可继续追问需要对比的项目。")\n' +
   'question = Button("继续提问", @ToAssistant("请对比前两项的分子量与 logP"))';
 
-const ARTIFACT_FREE_VIEW_EXAMPLE =
-  "示例（展示工具结果给出的产物内容；dataRef 指向该产物，脚本只读取注入的 window.__SEXTANS_DATA__）：\n\n" +
-  "root = Col([title, view])\n" +
-  "title = Text(\"候选分子\")\n" +
-  "view = HtmlView(\"<div id='list'></div><script>var d=window.__SEXTANS_DATA__;var a=d&&d.records&&d.records[0]?d.records[0].data:null;var el=document.getElementById('list');if(a&&a.payload&&a.payload.candidates){el.textContent=a.payload.candidates.map(function(c){return c.molecule_id+' '+c.name+' '+c.smiles}).join(' / ')}</script>\", \"artifact:0190f000-0000-7000-8000-000000000001\", 220, \"候选分子\")";
+export const ARTIFACT_CONTROLLED_EXAMPLE_PROGRAM =
+  "root = Col([title, table])\n" +
+  'title = Title("候选分子")\n' +
+  'table = Table(["分子编号", "名称", "SMILES", "HOMO（eV）"], [["M-001", "1,3-丙烷磺酸内酯", "O=S1(=O)CCCO1", -6.8], ["M-002", "碳酸亚乙烯酯", "C1COC(=O)O1", -7.3]])';
+
+const ARTIFACT_CONTROLLED_EXAMPLE =
+  "示例（候选分子产物：用受控组件 Table 逐字转写来源工具返回或产物记录中的分子编号、名称、SMILES 与性质数值；界面程序本身不写自由视图或 dataRef，来源工具调用编号填写在 descriptor.source_tool_call_ids 中，例如 [\"call-publish-molecules\"]）：\n\n" +
+  ARTIFACT_CONTROLLED_EXAMPLE_PROGRAM;
 
 // Upstream English prompt prose is replaced after generation by Chinese
 // sections (the machine syntax stays unchanged). Upstream additionalRules
@@ -142,7 +144,7 @@ export function buildPromptOptions(): PromptOptions {
     examples: [
       QUERY_RECORD_EXAMPLE,
       CONTROLLED_EXAMPLE,
-      ARTIFACT_FREE_VIEW_EXAMPLE,
+      ARTIFACT_CONTROLLED_EXAMPLE,
       FREE_VIEW_3D_EXAMPLE,
     ],
   };
