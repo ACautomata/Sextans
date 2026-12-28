@@ -379,3 +379,34 @@ class RebuildResult:
     projection: ContextProjection
     inserted: bool
     activated: bool
+
+
+@dataclass(frozen=True)
+class BackfillRequest:
+    """Repeatable projection backfill for one session and execution thread."""
+
+    session_id: UUID
+    thread_id: str
+    ranges: tuple[tuple[int, int], ...] = ()
+    actor_kind: str = "main_assistant"
+    actor_id: str = "main"
+    algorithm_version: str | None = None
+    activate: bool = False
+
+    def __post_init__(self) -> None:
+        for start, end in self.ranges:
+            if start < 1 or end < start:
+                raise ValueError(
+                    f"backfill range must satisfy 1 <= from_seq <= to_seq, "
+                    f"got {start}..{end}"
+                )
+        if not self.thread_id or not self.actor_kind or not self.actor_id:
+            raise ValueError("backfill requires non-empty thread_id and actor identity")
+
+
+@dataclass(frozen=True)
+class RebuildBatchResult:
+    """Outcome of a repeatable backfill run for one target algorithm version."""
+
+    algorithm_version: str
+    results: tuple[RebuildResult, ...]

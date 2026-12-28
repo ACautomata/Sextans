@@ -1,11 +1,16 @@
 from __future__ import annotations
 
 from runtime.app.compaction.model import (
+    BackfillRequest,
     ProjectionRebuildError,
+    RebuildBatchResult,
     RebuildRequest,
     RebuildResult,
 )
-from runtime.app.compaction.ports import ArchiveRecordLister
+from runtime.app.compaction.ports import (
+    ArchiveRecordLister,
+    ProjectionAlgorithm,
+)
 from runtime.app.compaction.registry import AlgorithmRegistry
 from runtime.app.compaction.repository import ProjectionRepository
 from runtime.app.compaction.timeline import CanonicalTimeline
@@ -27,8 +32,30 @@ class ProjectionRebuilder:
 
     async def rebuild(self, request: RebuildRequest) -> RebuildResult:
         algorithm = self._registry.resolve(request.algorithm_version)
-        records = await self._archive.list_records(request.session_id)
-        build_input = CanonicalTimeline(records).build_input(request)
+        timeline = CanonicalTimeline(await self._archive.list_records(request.session_id))
+        return await self._rebuild_loaded(request, timeline, algorithm)
+
+    async def backfill(self, request: BackfillRequest) -> RebuildBatchResult:
+        algorithm = self._registry.resolve(request.algorithm_version)
+        timeline = CanonicalTimeline(
+            await self._archive.list_records(request.session_id)
+        )
+        items = timeline.window_requests(request, algorithm.version)
+        results = tuple(
+            [await self._rebuild_loaded(item, timeline, algorithm) for item in items]
+        )
+        return RebuildBatchResult(
+            algorithm_version=algorithm.version,
+            results=results,
+        )
+
+    async def _rebuild_loaded(
+        self,
+        request: RebuildRequest,
+        timeline: CanonicalTimeline,
+        algorithm: ProjectionAlgorithm,
+    ) -> RebuildResult:
+        build_input = timeline.build_input(request)
         projection, slots = algorithm.build(build_input)
 
         existing = await self._repository.get_projection(projection.projection_id)

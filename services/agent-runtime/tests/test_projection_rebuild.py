@@ -15,9 +15,11 @@ from runtime.app.archive.capture import ArchiveCapture
 from runtime.app.archive.memory import InMemoryArchiveRecorder
 from runtime.app.archive.model import ArchiveActor, ArchiveRecord
 from runtime.app.compaction.model import (
+    BackfillRequest,
     CompactionConfig,
     CompactionScope,
     ProjectionBuildInput,
+    ProjectionRebuildError,
     RebuildRequest,
     UnknownAlgorithmVersionError,
 )
@@ -454,3 +456,255 @@ class TestAlgorithmVersionBumpAndRecovery:
         active_after = await harness.repository.get_active(thread_id)
         assert active_after is not None
         assert active_after.projection_id == old_projection.projection_id
+
+
+class TestProjectionBackfillAndIncrements:
+    async def test_backfill_is_repeatable_and_preserves_post_watermark_increments(self) -> None:
+        harness = RebuildRunHarness(max_tokens=1600)
+        session_id = uuid4()
+        thread_id = str(session_id)
+        messages = harness.initial_messages()
+        view = await harness.compact_once(session_id, messages)
+        assert view is not None and view.compacted_now is True
+        first_projection = view.projection
+        watermark = first_projection.to_seq
+
+        state = harness.state(session_id, messages)
+        extra_messages = [
+            HumanMessage(content="水位之后的新约束：湿度必须控制在 40% 以内。", id="u-after"),
+            AIMessage(content="收到水位后约束，湿度上限 40%。", id="a-after"),
+        ]
+        for message in extra_messages:
+            await harness.capture.append(
+                state,
+                "user.input" if message.type == "human" else "model.response",
+                {"message": message.model_dump(mode="json")},
+            )
+        records_after_append = await harness.archive.list_records(session_id)
+        post_watermark_records = [
+            r
+            for r in records_after_append
+            if r.sequence > watermark and r.kind != "context.compacted"
+        ]
+        assert len(post_watermark_records) >= 2
+
+        backfill_repo = InMemoryProjectionRepository()
+        registry = AlgorithmRegistry(
+            (
+                ProjectionBuilder(
+                    harness.budget, algorithm_version="context-projection-v2"
+                ),
+                ProjectionBuilder(
+                    harness.budget, algorithm_version="context-projection-v3"
+                ),
+            ),
+            default_version="context-projection-v2",
+        )
+        rebuilder = ProjectionRebuilder(
+            repository=backfill_repo,
+            archive=harness.archive,
+            registry=registry,
+        )
+        request = BackfillRequest(
+            session_id=session_id,
+            thread_id=thread_id,
+            algorithm_version="context-projection-v3",
+        )
+        batch1 = await rebuilder.backfill(request)
+        batch2 = await rebuilder.backfill(request)
+
+        assert batch1.algorithm_version == "context-projection-v3"
+        assert len(batch1.results) == len(batch2.results) >= 1
+        for item1, item2 in zip(batch1.results, batch2.results, strict=True):
+            assert item1.inserted is True
+            assert item1.activated is False
+            assert item2.inserted is False
+            assert item2.activated is False
+            assert item1.projection.projection_id == item2.projection.projection_id
+            assert item1.projection.content_hash == item2.projection.content_hash
+            assert item1.projection.to_seq <= watermark
+            assert item1.projection.algorithm_version == "context-projection-v3"
+        assert all(item.inserted is False for item in batch2.results)
+        assert await backfill_repo.get_active(thread_id) is None
+
+        after_backfill_records = await harness.archive.list_records(session_id)
+        assert [r.id for r in after_backfill_records] == [
+            r.id for r in records_after_append
+        ]
+        for record in post_watermark_records:
+            assert record.sequence > watermark
+
+        explicit_start = post_watermark_records[0].sequence
+        explicit_end = post_watermark_records[-1].sequence
+        v2_window = await rebuilder.rebuild(
+            RebuildRequest(
+                session_id=session_id,
+                thread_id=thread_id,
+                from_seq=explicit_start,
+                to_seq=explicit_end,
+                algorithm_version="context-projection-v2",
+            )
+        )
+        covered_ids = set(v2_window.projection.replaced_record_ids)
+        assert covered_ids <= {r.id for r in post_watermark_records}
+        assert "40%" in v2_window.projection.content_text
+
+        same_version_rebuild = await rebuilder.rebuild(
+            RebuildRequest(
+                session_id=session_id,
+                thread_id=thread_id,
+                from_seq=first_projection.from_seq,
+                to_seq=first_projection.to_seq,
+                algorithm_version="context-projection-v2",
+            )
+        )
+        assert (
+            same_version_rebuild.projection.content_hash
+            == first_projection.content_hash
+        )
+        assert (
+            same_version_rebuild.projection.projection_id
+            == first_projection.projection_id
+        )
+
+
+class TestRebuildBoundariesAndErrors:
+    async def test_unknown_version_and_empty_range_persist_nothing(self) -> None:
+        harness = RebuildRunHarness(max_tokens=1800)
+        session_id = uuid4()
+        thread_id = str(session_id)
+        view = await harness.compact_once(session_id, harness.initial_messages())
+        assert view is not None
+        rebuilder = ProjectionRebuilder(
+            repository=harness.repository,
+            archive=harness.archive,
+            registry=AlgorithmRegistry.default(harness.budget),
+        )
+
+        with pytest.raises(UnknownAlgorithmVersionError):
+            await rebuilder.rebuild(
+                RebuildRequest(
+                    session_id=session_id,
+                    thread_id=thread_id,
+                    from_seq=view.projection.from_seq,
+                    to_seq=view.projection.to_seq,
+                    algorithm_version="context-projection-does-not-exist",
+                )
+            )
+        with pytest.raises(UnknownAlgorithmVersionError):
+            await rebuilder.backfill(
+                BackfillRequest(
+                    session_id=session_id,
+                    thread_id=thread_id,
+                    algorithm_version="context-projection-does-not-exist",
+                )
+            )
+        with pytest.raises(ProjectionRebuildError):
+            await rebuilder.rebuild(
+                RebuildRequest(
+                    session_id=session_id,
+                    thread_id=thread_id,
+                    from_seq=9000,
+                    to_seq=9100,
+                )
+            )
+        assert len(await harness.repository.list_projections(thread_id)) == 1
+        with pytest.raises(ValueError):
+            RebuildRequest(
+                session_id=session_id,
+                thread_id=thread_id,
+                from_seq=10,
+                to_seq=5,
+            )
+        with pytest.raises(ValueError):
+            RebuildRequest(
+                session_id=session_id,
+                thread_id=thread_id,
+                from_seq=0,
+                to_seq=5,
+            )
+
+    async def test_teammate_scope_rebuilds_only_its_own_actor_records(self) -> None:
+        harness = RebuildRunHarness(max_tokens=1800)
+        session_id = uuid4()
+        main_thread = str(session_id)
+        teammate_thread = f"{session_id}:teammate:alpha"
+
+        main_view = await harness.compact_once(
+            session_id, harness.initial_messages(), thread_id=main_thread
+        )
+        assert main_view is not None and main_view.compacted_now is True
+        main_active = await harness.repository.get_active(main_thread)
+        assert main_active is not None
+
+        tm_actor_id = "teammate:alpha"
+        tm_messages: list[AnyMessage] = [
+            HumanMessage(
+                content="协作者目标：评估涂层附着力，不得使用溶剂 S2，固化时间不得超过 30 分钟。",
+                id="tm-u-1",
+            ),
+            AIMessage(content="协作者确认采用划格法作为判定标准。", id="tm-a-1"),
+            ToolMessage(
+                content="划格测试等级 1 级，附着力 8.6 MPa，合格率 97.5%。" * 30,
+                tool_call_id="tm-tc-1",
+                id="tm-t-1",
+            ),
+            HumanMessage(
+                content="协作者补充约束：测试温度必须控制在 23 度。" + "背景" * 150,
+                id="tm-u-2",
+            ),
+            AIMessage(content="协作者最新结论：附着力达标。", id="tm-a-2"),
+            HumanMessage(
+                content="协作者最新问题：附着力是否达标？" + "背景" * 250,
+                id="tm-u-3",
+            ),
+        ]
+        tm_state = harness.state(
+            session_id,
+            tm_messages,
+            actor_kind="teammate",
+            actor_id=tm_actor_id,
+        )
+        tm_state["run_id"] = "run-teammate-alpha"
+        tm_capture = ArchiveCapture(harness.archive)
+        tm_repo = InMemoryProjectionRepository()
+        tm_compactor = ContextCompactor(
+            config=CompactionConfig(trigger_fraction=0.40, tail_fraction=0.20),
+            repository=tm_repo,
+            sequence_lookup=RecorderArchiveSequenceLookup(harness.archive),
+            trajectory=tm_capture,
+            context_budget=harness.budget,
+        )
+        tm_view = await tm_compactor.view_for(
+            tm_state, "协作者系统提示。", [], thread_id=teammate_thread
+        )
+        assert tm_view is not None and tm_view.compacted_now is True
+        tm_projection = tm_view.projection
+
+        shared_rebuilder = ProjectionRebuilder(
+            repository=tm_repo,
+            archive=harness.archive,
+            registry=AlgorithmRegistry.default(harness.budget),
+        )
+        rebuilt_tm = await shared_rebuilder.rebuild(
+            RebuildRequest(
+                session_id=session_id,
+                thread_id=teammate_thread,
+                from_seq=tm_projection.from_seq,
+                to_seq=tm_projection.to_seq,
+                actor_kind="teammate",
+                actor_id=tm_actor_id,
+            )
+        )
+        assert rebuilt_tm.projection.content_hash == tm_projection.content_hash
+        assert rebuilt_tm.projection.projection_id == tm_projection.projection_id
+        assert rebuilt_tm.projection.actor_kind == "teammate"
+        assert rebuilt_tm.projection.actor_id == tm_actor_id
+        assert "u-1" not in rebuilt_tm.projection.covered_message_ids
+
+        main_still_active = await harness.repository.get_active(main_thread)
+        assert main_still_active is not None
+        assert main_still_active.projection_id == main_active.projection_id
+        assert (
+            await tm_repo.get_active(main_thread) is None
+        )

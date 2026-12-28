@@ -13,6 +13,7 @@ from langchain_core.messages import (
 
 from runtime.app.archive.model import ArchiveRecord
 from runtime.app.compaction.model import (
+    BackfillRequest,
     CanonicalRecordFilter,
     CompactionScope,
     ProjectionBuildInput,
@@ -50,6 +51,77 @@ class CanonicalTimeline:
             and entry.record.actor.kind == actor_kind
             and entry.record.actor.id == actor_id
         )
+
+    def window_requests(
+        self, request: BackfillRequest, algorithm_version: str
+    ) -> tuple[RebuildRequest, ...]:
+        if request.ranges:
+            return tuple(
+                RebuildRequest(
+                    session_id=request.session_id,
+                    thread_id=request.thread_id,
+                    from_seq=start,
+                    to_seq=end,
+                    actor_kind=request.actor_kind,
+                    actor_id=request.actor_id,
+                    algorithm_version=algorithm_version,
+                    activate=request.activate,
+                )
+                for start, end in sorted(set(request.ranges))
+            )
+
+        discovered: dict[tuple[int, int], RebuildRequest] = {}
+        for record in self._records:
+            if record.kind != "context.compacted":
+                continue
+            if record.actor.session_id != str(request.session_id):
+                continue
+            if record.actor.kind != request.actor_kind or record.actor.id != request.actor_id:
+                continue
+            payload = record.payload
+            if not isinstance(payload, dict):
+                continue
+            start = payload.get("from_seq")
+            end = payload.get("to_seq")
+            if (
+                not isinstance(start, int)
+                or not isinstance(end, int)
+                or isinstance(start, bool)
+                or isinstance(end, bool)
+                or start < 1
+                or end < start
+            ):
+                continue
+            key = (start, end)
+            if key in discovered:
+                continue
+            trigger = payload.get("trigger_source")
+            kept = payload.get("kept_message_ids")
+            tail_id = payload.get("tail_start_message_id")
+            tail_seq = payload.get("tail_start_sequence")
+            discovered[key] = RebuildRequest(
+                session_id=request.session_id,
+                thread_id=request.thread_id,
+                from_seq=start,
+                to_seq=end,
+                actor_kind=request.actor_kind,
+                actor_id=request.actor_id,
+                algorithm_version=algorithm_version,
+                activate=request.activate,
+                tail_start_message_id=str(tail_id) if tail_id is not None else None,
+                tail_start_sequence=(
+                    int(tail_seq)
+                    if isinstance(tail_seq, int) and not isinstance(tail_seq, bool)
+                    else None
+                ),
+                kept_message_ids=(
+                    tuple(str(item) for item in kept)
+                    if isinstance(kept, list)
+                    else ()
+                ),
+                trigger_source=trigger if trigger in ("auto", "manual") else "auto",
+            )
+        return tuple(discovered[key] for key in sorted(discovered))
 
     def build_input(self, request: RebuildRequest) -> ProjectionBuildInput:
         entries = self.for_actor(
