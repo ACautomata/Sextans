@@ -483,6 +483,7 @@ class RuntimeApplication:
                 tool_output_max_chars=self._settings.tool_output_max_chars,
                 window_tokens=self._settings.context_window_tokens,
                 output_reserve_tokens=self._settings.llm.max_output_tokens,
+                mcp_tool_names=catalog.mcp_tool_names(),
             )
             tool_result_retention = ToolResultRetention(
                 max_result_chars=self._settings.tool_result_checkpoint_max_chars,
@@ -493,6 +494,7 @@ class RuntimeApplication:
                 tool_output_max_chars=self._settings.tool_output_max_chars,
                 window_tokens=self._settings.context_window_tokens,
                 output_reserve_tokens=self._settings.llm.max_output_tokens,
+                mcp_tool_names=frozenset(),
             )
             interface_spec = InterfaceLibrary.default()
             gate_factory = PresentationGateFactory(interface_spec)

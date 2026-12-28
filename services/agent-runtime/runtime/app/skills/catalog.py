@@ -26,6 +26,8 @@ class ToolDefinition:
 class ToolCatalog:
     """Registry of MCP tools with their server name and argument JSON Schema."""
 
+    NON_MCP_SERVERS = frozenset({"runtime", "unknown"})
+
     def __init__(self, tools: list[ToolDefinition] | tuple[ToolDefinition, ...]) -> None:
         self._tools: dict[str, ToolDefinition] = {tool.name: tool for tool in tools}
 
@@ -584,6 +586,16 @@ class ToolCatalog:
     def mcp_server_for(self, name: str) -> str:
         tool = self._tools.get(name)
         return tool.mcp_server if tool is not None else "unknown"
+
+    def is_mcp_tool(self, name: str) -> bool:
+        return self.mcp_server_for(name) not in self.NON_MCP_SERVERS
+
+    def mcp_tool_names(self) -> frozenset[str]:
+        return frozenset(
+            name
+            for name, tool in self._tools.items()
+            if tool.mcp_server not in self.NON_MCP_SERVERS
+        )
 
     def names(self) -> frozenset[str]:
         return frozenset(self._tools)
