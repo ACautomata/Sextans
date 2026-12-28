@@ -8,11 +8,12 @@ from runtime.app.archive.capture import ArchiveCapture
 from runtime.app.archive.repository import ArchiveRecorder
 from runtime.app.artifacts import ArtifactPublisher
 from runtime.app.context import ContextBudget, ToolResultRetention
+from runtime.app.context_assembly import PromptAssembler
 from runtime.app.declarations import McpDeclarationPublisher, SuggestionDecisionTool
 from runtime.app.events import EventWriter
 from runtime.app.execution.emitter import SessionEventEmitter
 from runtime.app.execution.interface_review import InterfacePresentationReview
-from runtime.app.execution.model_turn import AgentModelCall, PromptComposer
+from runtime.app.execution.model_turn import AgentModelCall
 from runtime.app.execution.review import ReviewCoordinator, ReviewJournal
 from runtime.app.execution.tool_calls import (
     OperationLedger,
@@ -27,6 +28,7 @@ from runtime.app.presentation import PresentationReviewer
 from runtime.app.review.policy import ReviewPolicy
 from runtime.app.skills.activation import SkillActivationCommands
 from runtime.app.skills.catalog import ToolCatalog
+from runtime.app.skills.prompt import AgentPromptBuilder
 from runtime.app.skills.registry import SkillRegistry
 
 
@@ -55,12 +57,12 @@ class ExecutionStack:
         emitter = SessionEventEmitter(events)
         capture = ArchiveCapture(archive)
         publisher = McpDeclarationPublisher(events, capture, decisions=declarations)
-        prompts = PromptComposer(
-            skills,
+        self.context_assembly = PromptAssembler(
             catalog,
             skill_tools,
+            AgentPromptBuilder(skills, interface_prompt),
             context_budget or ContextBudget(),
-            interface_prompt,
+            capture,
         )
         registry = dict(tools or {})
         registry["memory_index_ignore"] = SuggestionDecisionTool(publisher)
@@ -70,7 +72,7 @@ class ExecutionStack:
         runner = ToolCallRunner(registry, ArtifactPublisher(), tool_timeout_seconds)
         reporter = ToolCompletionReporter(emitter, publisher)
         review_journal = ReviewJournal(capture, emitter)
-        self.model_call = AgentModelCall(llm, prompts, capture)
+        self.model_call = AgentModelCall(llm, self.context_assembly, capture)
         self.review = ReviewCoordinator(
             policy,
             catalog,
