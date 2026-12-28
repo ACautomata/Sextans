@@ -81,6 +81,9 @@ class AgentPromptBuilder:
                     "不要为这些右侧区域生成界面，也不要设置展示区域字段。",
                     "界面程序只用于只读展示，不得替代审核结论、核验状态、团队任务状态、"
                     "产物编辑/确认/发布等原生控件与状态。",
+                    "界面生成被拒时会返回中文业务理由与 retryable/retry_hint：当 retryable 为真时可"
+                    "按理由修改界面程序后重试；达到重试上限或无法修正时请直接用中文文字说明结果，"
+                    "不要反复调用同一被拒界面。",
                     *(["", self._interface_prompt] if self._interface_prompt else []),
                 ]
             )
