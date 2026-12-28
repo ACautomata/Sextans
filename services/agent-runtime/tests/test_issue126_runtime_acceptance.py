@@ -63,6 +63,8 @@ from test_mcp_http import (
 )
 from testsupport.rbac_fixtures import tenants, users
 
+from services.control_plane_test_database import ControlPlaneTestDatabase
+
 SECRET = "issue126-runtime-acceptance-secret"
 INITIAL_COMPONENTS = [
     {"name": "碳酸乙烯酯", "role": "solvent", "ratio": 0.20},
@@ -413,7 +415,9 @@ class TestIssue126RuntimeAcceptance:
         secret = settings.INTERNAL_JWT_SECRET
         db = settings.DATABASES["default"]
         memory_url = (
-            f"postgresql://mcp_memory_test:mcp_memory_test@{db['HOST']}:{db['PORT']}/{db['NAME']}"
+            f"postgresql://{ControlPlaneTestDatabase.memory_role}:"
+            f"{ControlPlaneTestDatabase.memory_role_password}"
+            f"@{db['HOST']}:{db['PORT']}/{db['NAME']}"
         )
         cp = LiveHttpService(control_plane, lifespan="off")
         started: list[LiveHttpService] = []
