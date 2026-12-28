@@ -13,6 +13,7 @@ from runtime.app.compaction.model import (
     ProjectionBuildInput,
     ProjectionSlot,
 )
+from runtime.app.context import ContextWindow
 
 
 class CompactionBudget(Protocol):
@@ -35,6 +36,14 @@ class CompactionBudget(Protocol):
     def normalize_tool_outputs(
         self, messages: Sequence[AnyMessage]
     ) -> list[AnyMessage]: ...
+
+    def fit(
+        self,
+        system_prompt: str,
+        messages: Sequence[AnyMessage],
+        *,
+        extra_tokens: int = 0,
+    ) -> ContextWindow: ...
 
 
 class ArchiveSequenceLookup(Protocol):
@@ -100,6 +109,7 @@ class PromptCompactor(Protocol):
         schemas: list[dict[str, Any]],
         *,
         thread_id: str | None = None,
+        trigger_source: str = "auto",
     ) -> CompactionView | None: ...
 
 
