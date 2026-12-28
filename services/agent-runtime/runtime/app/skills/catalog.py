@@ -43,10 +43,12 @@ class ToolCatalog:
                         "与文献依据，并在 source_tool_call_ids 标注来源查询记录的工具调用编号"
                         "（字符串数组，必填于呈现审核），查询记录新界面不使用自由视图或 dataRef；"
                         "产物（候选分子、候选配方、实验方案）使用自由视图并通过 dataRef 引用 "
-                        "artifact:<产物 id>；3D 分子视图使用自由视图并通过 dataRef 引用含权威构象的"
-                        "分子查询记录（调用 compute_properties 时设置 include_conformer=true），"
+                        "artifact:<产物 id>；三维分子视图使用受控组件 Molecule3D（参数 atoms、bonds "
+                        "逐字转写自 include_conformer=true 物性计算返回的 conformer.atoms 与 "
+                        "conformer.bonds），并用 source_tool_call_ids 标注来源查询记录，"
+                        "三维视图不使用自由视图或 dataRef；"
                         "当分子/化合物查询具有权威构象或用户讨论分子结构时，"
-                        "应主动生成 3D 分子自由视图，"
+                        "应主动生成受控三维分子视图，"
                         "不要等待用户明确要求；也可用 surface 为热点笔记、记忆索引、活动时间线、"
                         "团队看板、审核与核验明细生成只读明细界面；程序必须遵循系统提示中的界面生成规范"
                     ),
@@ -405,9 +407,10 @@ class ToolCatalog:
                     name="compute_properties",
                     description=(
                         "计算给定 SMILES 列表的分子物性（如分子量、HOMO/LUMO 等），"
-                        "需要 3D 分子视图或准备主动为分子结构讨论生成 3D 视图时必须设置 "
-                        "include_conformer=true 获取确定性构象坐标，"
-                        "3D 展示只读取该查询记录中的权威坐标"
+                        "需要三维分子视图或准备主动为分子结构讨论生成三维视图时必须设置 "
+                        "include_conformer=true 获取确定性构象坐标，随后将返回的 "
+                        "conformer.atoms 与 conformer.bonds 逐字转写进受控组件 Molecule3D 参数"
+                        "并用 source_tool_call_ids 标注该查询记录"
                     ),
                     mcp_server="properties",
                     args_schema={
