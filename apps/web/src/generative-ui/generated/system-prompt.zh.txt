@@ -70,6 +70,7 @@ Icon(name: string, size?: "sm" | "md" | "lg" | "xl", color?: Color) — 按名�
 Table(columns: string[], rows: any[][]) — 每行按列顺序列出单元格；单元格可以是组件。数字列右对齐：把单位写在列标题中，单元格只写数字，例如列标题 "时间（分钟）" 配单元格 35，而不是 "35 分钟"。
 Chart(type: "bar" | "line" | "area" | "pie" | "donut" | "scatter", data: Record<string, string | number>[], x?: string, series?: string[], format?: "number" | "percent", stacked?: boolean, height?: number) — 数据行；x 是分类键（散点图为数字键），series 是数值键（默认所有数字键）。format 仅适用于饼图与环形图："percent" 显示占总数的比例，"number" 显示数值。stacked 堆叠柱状图与面积图序列。height 设置绘图区高度（px）；饼图和环形图忽略该值并自适应大小。
 YouTube(video: string, title?: string) — 只能嵌入用户或工具给出的 id 或 URL 对应的 YouTube 视频，不要编造或凭记忆填写 id；没有提供时不要使用 YouTube，改为说明搜索关键词。
+Molecule3D(atoms?: {element: string, x: number, y: number, z: number}[], bonds?: {a: number, b: number, order: number, aromatic?: boolean}[], title?: string, height?: number, message?: string) — 受控三维分子视图：参数 atoms 为原子构象数组（每项含 element、x、y、z，坐标单位埃，取自来源查询记录 conformer.atoms），bonds 为化学键数组（每项含 a、b、order、可选 aromatic，取自 conformer.bonds），title 为可选中文标题或分子式，height 为可选视图高度（200 到 720 像素），message 为可选中文说明。atoms 与 bonds 必须从 include_conformer=true 的物性计算结果逐字转写，并在 descriptor.source_tool_call_ids 标注来源查询记录；不得改写、四舍五入、由结构文本推导或使用示意几何。组件只做本地只读旋转、缩放与重置视角，不使用 dataRef、不读取宿主注入数据、不发起网络请求。当查询记录没有构象或带 conformer_error 时，atoms 传空数组并在 message 填入 conformer_error.message 或中文原因说明；此时组件只显示中文说明，不绘制任何分子几何。
 
 ### 互动
 Flashcard(front: string | Node[], back: string | Node[], hint?: string) — 点击时在正面和背面之间翻转的卡片；可将多张放入 Carousel 或 Grid。
