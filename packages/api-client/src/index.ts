@@ -60,7 +60,8 @@ export type ArtifactType =
   | "molecule_candidates"
   | "formulation_candidates"
   | "evidence_list"
-  | "experiment_plan";
+  | "experiment_plan"
+  | "experiment_planning_report";
 
 export type ArtifactStatus = "pending_review" | "approved" | "rejected";
 export type ArtifactValidationState = "verified" | "failed" | "indeterminate" | "unverified";

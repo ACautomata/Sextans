@@ -193,7 +193,7 @@ export interface components {
       format: components["schemas"]["FormatEnum"];
     };
     "ArtifactStatusEnum": "pending_review" | "approved" | "rejected";
-    "ArtifactTypeEnum": "molecule_candidates" | "formulation_candidates" | "evidence_list" | "experiment_plan";
+    "ArtifactTypeEnum": "molecule_candidates" | "formulation_candidates" | "evidence_list" | "experiment_plan" | "experiment_planning_report";
     "ArtifactsEnvelope": {
       artifacts: components["schemas"]["Artifact"][];
     };

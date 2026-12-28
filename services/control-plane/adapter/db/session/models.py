@@ -233,6 +233,7 @@ class Artifact(models.Model):
                         "formulation_candidates",
                         "evidence_list",
                         "experiment_plan",
+                        "experiment_planning_report",
                     ]
                 ),
                 name="artifact_type_valid",

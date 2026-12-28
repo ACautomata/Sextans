@@ -18,7 +18,11 @@ from runtime.app.context import (
     ContextBudgetConfigError,
     ToolResultRetention,
 )
-from runtime.app.mcp.client import McpCallBudgetConfigError, McpServerConfig
+from runtime.app.mcp.client import (
+    CALL_BUDGET_GRACE_SECONDS,
+    McpCallBudgetConfigError,
+    McpServerConfig,
+)
 
 
 @dataclass(frozen=True)
@@ -54,6 +58,13 @@ class Settings:
     mcp_memory_scope: str = "mcp:memory"
     mcp_collaboration_url: str = "http://localhost:8008/mcp"
     mcp_collaboration_scope: str = "mcp:collaboration"
+    mcp_numerics_url: str = "http://localhost:8014/mcp"
+    mcp_numerics_scope: str = "mcp:numerics"
+    mcp_numerics_timeout_seconds: float = 125.0
+    mcp_numerics_call_budget_seconds: float = 130.0
+    mcp_planning_url: str = "http://localhost:8015/mcp"
+    mcp_planning_scope: str = "mcp:planning"
+    mcp_planning_timeout_seconds: float = 10.0
     mcp_timeout_seconds: float = 10.0
     mcp_max_retries: int = 2
     mcp_retry_backoff_seconds: float = 0.2
@@ -159,6 +170,22 @@ class Settings:
                 timeout_seconds=self.mcp_timeout_seconds,
                 **shared,
             ),
+            McpServerConfig(
+                name="numerics",
+                url=self.mcp_numerics_url,
+                scope=self.mcp_numerics_scope,
+                timeout_seconds=self.mcp_numerics_timeout_seconds,
+                call_budget_seconds=self.mcp_numerics_call_budget_seconds,
+                max_retries=self.mcp_max_retries,
+                retry_backoff_seconds=self.mcp_retry_backoff_seconds,
+            ),
+            McpServerConfig(
+                name="planning",
+                url=self.mcp_planning_url,
+                scope=self.mcp_planning_scope,
+                timeout_seconds=self.mcp_planning_timeout_seconds,
+                **shared,
+            ),
         )
 
     def _validate_mcp_call_budget(self) -> None:
@@ -173,6 +200,14 @@ class Settings:
             raise McpCallBudgetConfigError(
                 "MCP_CALL_BUDGET_SECONDS must be less than RUN_TIMEOUT_SECONDS "
                 f"({self.mcp_call_budget_seconds} >= {self.run_timeout_seconds})"
+            )
+        numerics_outer = (
+            self.mcp_numerics_call_budget_seconds + CALL_BUDGET_GRACE_SECONDS
+        )
+        if not math.isfinite(numerics_outer) or numerics_outer >= self.run_timeout_seconds:
+            raise McpCallBudgetConfigError(
+                "MCP_NUMERICS_CALL_BUDGET_SECONDS plus outer grace must be less than "
+                f"RUN_TIMEOUT_SECONDS ({numerics_outer} >= {self.run_timeout_seconds})"
             )
 
     @property
@@ -258,6 +293,15 @@ class Settings:
             mcp_memory_scope=env.get("MCP_MEMORY_SCOPE", "mcp:memory"),
             mcp_collaboration_url=env.get("MCP_COLLABORATION_URL", "http://localhost:8008/mcp"),
             mcp_collaboration_scope=env.get("MCP_COLLABORATION_SCOPE", "mcp:collaboration"),
+            mcp_numerics_url=env.get("MCP_NUMERICS_URL", "http://localhost:8014/mcp"),
+            mcp_numerics_scope=env.get("MCP_NUMERICS_SCOPE", "mcp:numerics"),
+            mcp_numerics_timeout_seconds=float(env.get("MCP_NUMERICS_TIMEOUT_SECONDS", "125")),
+            mcp_numerics_call_budget_seconds=float(
+                env.get("MCP_NUMERICS_CALL_BUDGET_SECONDS", "130")
+            ),
+            mcp_planning_url=env.get("MCP_PLANNING_URL", "http://localhost:8015/mcp"),
+            mcp_planning_scope=env.get("MCP_PLANNING_SCOPE", "mcp:planning"),
+            mcp_planning_timeout_seconds=float(env.get("MCP_PLANNING_TIMEOUT_SECONDS", "10")),
             mcp_timeout_seconds=float(env.get("MCP_TIMEOUT_SECONDS", "10")),
             mcp_max_retries=int(env.get("MCP_MAX_RETRIES", "2")),
             mcp_retry_backoff_seconds=float(env.get("MCP_RETRY_BACKOFF_SECONDS", "0.2")),

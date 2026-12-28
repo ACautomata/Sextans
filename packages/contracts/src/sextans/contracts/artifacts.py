@@ -2,12 +2,21 @@ from __future__ import annotations
 
 import math
 from enum import StrEnum
-from typing import Any
+from typing import Annotated, Any
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    ValidationError,
+    field_validator,
+)
 from sextans.contracts.validation import ArtifactValidationState, ValidationReport
 from sextans.contracts.version import SCHEMA_VERSION
+
+NonBlankText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
 RATIO_MIN = 0
 RATIO_MAX = 1
@@ -24,6 +33,94 @@ class ArtifactType(StrEnum):
     FORMULATION_CANDIDATES = "formulation_candidates"
     EVIDENCE_LIST = "evidence_list"
     EXPERIMENT_PLAN = "experiment_plan"
+    EXPERIMENT_PLANNING_REPORT = "experiment_planning_report"
+
+
+class RunReference(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    tool_call_id: NonBlankText
+    run_id: NonBlankText
+    purpose: NonBlankText
+
+
+class QuotedMetric(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: NonBlankText
+    metric_key: NonBlankText
+    value: float
+    unit: NonBlankText
+    run_id: NonBlankText
+    tool_call_id: NonBlankText
+
+    @field_validator("value", mode="before")
+    @classmethod
+    def check_finite_value(cls, value: Any) -> float:
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, int | float)
+            or not math.isfinite(value)
+        ):
+            raise ValueError("数值必须是有限数值且不能为布尔值")
+        return float(value)
+
+
+class ObjectiveConstraint(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: NonBlankText
+    metric_key: NonBlankText
+    target: float
+    tolerance: float = Field(ge=0)
+
+    @field_validator("target", "tolerance", mode="before")
+    @classmethod
+    def check_finite_bounds(cls, value: Any) -> float:
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, int | float)
+            or not math.isfinite(value)
+        ):
+            raise ValueError("目标值与容差必须是有限数值且不能为布尔值")
+        return float(value)
+
+
+class PlanningSection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    key: NonBlankText
+    title: NonBlankText
+    content: NonBlankText
+
+
+class ExperimentPlanningReportPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    goal: NonBlankText
+    model_rationale: NonBlankText
+    parameters: dict[str, float] = Field(default_factory=dict)
+    quoted_metrics: list[QuotedMetric] = Field(min_length=1)
+    run_refs: list[RunReference] = Field(min_length=1)
+    objective_constraints: list[ObjectiveConstraint] = Field(default_factory=list)
+    sections: list[PlanningSection] = Field(default_factory=list)
+    exploratory_notes: str = ""
+
+    @field_validator("parameters", mode="before")
+    @classmethod
+    def check_parameters(cls, value: Any) -> dict[str, float]:
+        if not isinstance(value, dict):
+            raise ValueError("参数表必须是对象")
+        for key, item in value.items():
+            if not isinstance(key, str) or not key.strip():
+                raise ValueError("参数名称不能为空")
+            if (
+                isinstance(item, bool)
+                or not isinstance(item, int | float)
+                or not math.isfinite(item)
+            ):
+                raise ValueError("参数值必须是有限数值且不能为布尔值")
+        return {key: float(item) for key, item in value.items()}
 
 
 class ArtifactCreatedData(BaseModel):
@@ -58,6 +155,27 @@ class ArtifactCard(BaseModel):
     artifact_id: UUID | None = None
     validation: ValidationReport | None = None
     validation_state: ArtifactValidationState = ArtifactValidationState.UNVERIFIED
+
+
+class SubmitExperimentPlanningReportOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    ok: bool
+    published: bool
+    submission_id: NonBlankText
+    report_id: str | None
+    validation: ValidationReport
+    artifact_card: ArtifactCard | None
+    reason: NonBlankText
+
+
+class ValidateExperimentPlanningReportOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    ok: bool
+    submission_id: NonBlankText
+    validation: ValidationReport
+    reason: NonBlankText
 
 
 class ArtifactPayloadViolation(BaseModel):
@@ -112,7 +230,64 @@ class ArtifactPayloadRules:
             return self._formulation_candidates_violations(artifact_type, payload)
         if artifact_type == ArtifactType.MOLECULE_CANDIDATES.value:
             return self._molecule_candidates_violations(artifact_type, payload)
+        if artifact_type == ArtifactType.EXPERIMENT_PLANNING_REPORT.value:
+            return self._experiment_planning_report_violations(artifact_type, payload)
         return []
+
+    def _experiment_planning_report_violations(
+        self, artifact_type: str, payload: dict[str, Any]
+    ) -> list[ArtifactPayloadViolation]:
+        try:
+            report = ExperimentPlanningReportPayload.model_validate(payload)
+        except ValidationError as exc:
+            return [
+                self._violation(
+                    artifact_type,
+                    ".".join(str(part) for part in error["loc"]),
+                    str(error["type"]),
+                    self._planning_schema_message(str(error["type"])),
+                )
+                for error in exc.errors()
+            ]
+        violations: list[ArtifactPayloadViolation] = []
+        declared: set[tuple[str, str]] = set()
+        for index, reference in enumerate(report.run_refs):
+            pair = (reference.tool_call_id, reference.run_id)
+            if pair in declared:
+                violations.append(
+                    self._violation(
+                        artifact_type,
+                        f"run_refs[{index}]",
+                        "duplicate_reference",
+                        "正式求解引用组合重复，请去除重复的来源引用。",
+                    )
+                )
+            declared.add(pair)
+        for index, metric in enumerate(report.quoted_metrics):
+            if (metric.tool_call_id, metric.run_id) not in declared:
+                violations.append(
+                    self._violation(
+                        artifact_type,
+                        f"quoted_metrics[{index}]",
+                        "undeclared_run_reference",
+                        "引用指标的来源运行未在求解引用列表中声明。",
+                    )
+                )
+        return violations
+
+    @staticmethod
+    def _planning_schema_message(error_type: str) -> str:
+        if error_type == "missing":
+            return "缺少必填字段或字段值为空。"
+        if error_type == "extra_forbidden":
+            return "包含不允许的额外字段。"
+        if error_type in {"too_short", "too_long"}:
+            return "列表条目数量不符合契约要求。"
+        if error_type == "greater_than_equal":
+            return "数值必须大于或等于允许的下限。"
+        if error_type == "float_parsing" or error_type.startswith("float_"):
+            return "字段必须是有限数值。"
+        return "字段格式不符合实验规划报告契约要求（字符串须非空，数值须有限且非布尔值）。"
 
     def _experiment_plan_violations(
         self, artifact_type: str, payload: dict[str, Any]
@@ -528,9 +703,16 @@ __all__ = [
     "ArtifactValidationState",
     "CANDIDATE_RANK_MIN",
     "DURATION_MIN_FLOOR",
+    "ExperimentPlanningReportPayload",
+    "ObjectiveConstraint",
+    "PlanningSection",
+    "QuotedMetric",
     "RATIO_MAX",
     "RATIO_MIN",
+    "RunReference",
     "STEP_ORDER_MIN",
+    "SubmitExperimentPlanningReportOutput",
     "TOP_K_MAX",
     "TOP_K_MIN",
+    "ValidateExperimentPlanningReportOutput",
 ]

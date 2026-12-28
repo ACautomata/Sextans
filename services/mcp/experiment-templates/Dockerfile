@@ -18,6 +18,14 @@ COPY services/mcp/compound-library/pyproject.toml ./services/mcp/compound-librar
 COPY services/mcp/molecule-properties/pyproject.toml ./services/mcp/molecule-properties/pyproject.toml
 COPY services/mcp/knowledge/pyproject.toml ./services/mcp/knowledge/pyproject.toml
 COPY services/mcp/formulation-rules/pyproject.toml ./services/mcp/formulation-rules/pyproject.toml
+COPY packages/contracts/pyproject.toml ./packages/contracts/pyproject.toml
+COPY packages/common/pyproject.toml ./packages/common/pyproject.toml
+COPY packages/llm-provider/pyproject.toml ./packages/llm-provider/pyproject.toml
+COPY packages/evals/pyproject.toml ./packages/evals/pyproject.toml
+COPY services/mcp/memory/pyproject.toml ./services/mcp/memory/pyproject.toml
+COPY services/mcp/collaboration/pyproject.toml ./services/mcp/collaboration/pyproject.toml
+COPY services/mcp/numerics/pyproject.toml ./services/mcp/numerics/pyproject.toml
+COPY services/mcp/planning/pyproject.toml ./services/mcp/planning/pyproject.toml
 COPY deploy/compose/entrypoint-experiment-templates.sh /usr/local/bin/entrypoint-experiment-templates.sh
 
 RUN uv sync --frozen --no-dev --package sextans-mcp-experiment-templates \
