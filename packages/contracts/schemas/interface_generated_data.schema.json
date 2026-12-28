@@ -38,6 +38,14 @@
           "title": "Schema Version",
           "type": "string"
         },
+        "source_tool_call_ids": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 16,
+          "title": "Source Tool Call Ids",
+          "type": "array"
+        },
         "surface": {
           "$ref": "#/$defs/InterfaceSurface",
           "default": "message"
@@ -76,6 +84,18 @@
   "additionalProperties": false,
   "description": "Payload of the ``interface.generated`` SSE event.",
   "properties": {
+    "classifier": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Classifier"
+    },
     "code": {
       "anyOf": [
         {
@@ -108,6 +128,33 @@
       "default": "",
       "title": "Rule",
       "type": "string"
+    },
+    "rule_tier": {
+      "default": "",
+      "title": "Rule Tier",
+      "type": "string"
+    },
+    "rules_source": {
+      "default": "",
+      "title": "Rules Source",
+      "type": "string"
+    },
+    "rules_version": {
+      "default": "",
+      "title": "Rules Version",
+      "type": "string"
+    },
+    "source": {
+      "default": "",
+      "title": "Source",
+      "type": "string"
+    },
+    "source_tool_call_ids": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Source Tool Call Ids",
+      "type": "array"
     },
     "tenant_id": {
       "title": "Tenant Id",

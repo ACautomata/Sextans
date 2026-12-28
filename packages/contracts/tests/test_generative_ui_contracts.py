@@ -50,7 +50,21 @@ class TestInterfaceDescriptor:
             "library_version": INTERFACE_LIBRARY_VERSION,
             "program": VALID_PROGRAM,
             "surface": "message",
+            "source_tool_call_ids": [],
         }
+
+    def test_source_annotation_round_trips_and_legacy_defaults_to_empty(self) -> None:
+        annotated = descriptor(source_tool_call_ids=["call-q1", "call-q2"])
+        dumped = annotated.model_dump(mode="json")
+        assert dumped["source_tool_call_ids"] == ["call-q1", "call-q2"]
+        restored = InterfaceDescriptor.model_validate_json(annotated.model_dump_json())
+        assert restored == annotated
+        legacy = InterfaceDescriptor.model_validate({"program": VALID_PROGRAM})
+        assert legacy.source_tool_call_ids == []
+        with pytest.raises(ValidationError):
+            descriptor(source_tool_call_ids="call-q1")
+        with pytest.raises(ValidationError):
+            descriptor(source_tool_call_ids=[f"call-{index}" for index in range(17)])
 
     def test_surface_defaults_to_message_and_accepts_detail_surfaces(self) -> None:
         assert descriptor().surface is InterfaceSurface.MESSAGE
@@ -135,6 +149,54 @@ class TestGenerateInterfaceToolContracts:
                 descriptor=descriptor(),
                 decision="blocked",
             )
+
+    def test_presentation_audit_fields_round_trip_and_default_for_legacy(self) -> None:
+        legacy = PresentationRecord.model_validate(
+            {"decision": "allow", "reason": "符合要求", "rule": "presentation_rules", "code": None}
+        )
+        assert legacy.rule_tier == ""
+        assert legacy.rules_version == ""
+        assert legacy.rules_source == ""
+        assert legacy.source_tool_call_ids == []
+        assert legacy.source == ""
+        assert legacy.classifier is None
+
+        enriched = PresentationRecord(
+            decision=PresentationDecision.DENY,
+            reason="界面数值与来源查询记录不一致",
+            rule="presentation_classifier",
+            code=None,
+            rule_tier="hard_deny",
+            rules_version="sextans-presentation-rules-2026-12-28.v1",
+            rules_source="services/agent-runtime/config/presentation_rules.json",
+            source_tool_call_ids=["call-q1"],
+            source="classifier",
+            classifier="presentation-model",
+        )
+        restored = PresentationRecord.model_validate_json(enriched.model_dump_json())
+        assert restored == enriched
+        assert restored.source_tool_call_ids == ["call-q1"]
+
+        event = InterfaceGeneratedData(
+            tenant_id="t1",
+            interface_id="call-1",
+            tool_call_id="call-1",
+            descriptor=descriptor(source_tool_call_ids=["call-q1"]),
+            decision=PresentationDecision.DENY,
+            reason="界面数值与来源查询记录不一致",
+            rule="presentation_classifier",
+            code=None,
+            rule_tier="hard_deny",
+            rules_version="sextans-presentation-rules-2026-12-28.v1",
+            rules_source="services/agent-runtime/config/presentation_rules.json",
+            source_tool_call_ids=["call-q1"],
+            source="classifier",
+            classifier="presentation-model",
+        )
+        restored_event = InterfaceGeneratedData.model_validate_json(event.model_dump_json())
+        assert restored_event == event
+        assert restored_event.descriptor.source_tool_call_ids == ["call-q1"]
+        assert restored_event.rules_source.endswith("presentation_rules.json")
 
 
 class TestInterfaceGeneratedEvent:
