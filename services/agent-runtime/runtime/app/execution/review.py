@@ -18,6 +18,7 @@ from runtime.app.execution.interface_review import InterfacePresentationReview
 from runtime.app.execution.ports import TrajectoryRecorder
 from runtime.app.gate.model import GateReviewItem, PendingGate
 from runtime.app.presentation import PresentationContext, PresentationTranscriptBuilder
+from runtime.app.presentation.retry import PresentationDenialCounter
 from runtime.app.review.model import ReviewContext, ReviewRequest
 from runtime.app.review.policy import ReviewPolicy
 from runtime.app.skills.activation import SkillActivationCommands
@@ -126,6 +127,8 @@ class ReviewCoordinator:
         context = self._review_context(state, now)
         decisions: list[dict[str, Any]] = []
         reviewed_calls = 0
+        denials = PresentationDenialCounter.from_messages(state.get("messages", ()))
+        presentation_aborted = False
         for call in calls:
             request = ReviewRequest(
                 tool_call_id=str(call.get("id") or ""),
@@ -153,9 +156,15 @@ class ReviewCoordinator:
             presentation: dict[str, Any] | None = None
             presentation_audit: dict[str, Any] | None = None
             if self._interface_review.applies_to(request.tool_name):
-                presentation_outcome = await self._interface_review.decide(
-                    request, self._presentation_context(state, context)
+                presentation_outcome = (
+                    self._interface_review.retry_limit_outcome()
+                    if denials.interrupted
+                    else await self._interface_review.decide(
+                        request, self._presentation_context(state, context)
+                    )
                 )
+                denials.record(presentation_outcome.denied)
+                presentation_aborted = presentation_aborted or denials.interrupted
                 presentation = presentation_outcome.as_dict()
                 presentation_audit = presentation_outcome.audit_dict()
                 if presentation_outcome.denied:
@@ -173,6 +182,7 @@ class ReviewCoordinator:
                             "review_mode": context.review_mode,
                             "presentation": presentation,
                             "presentation_audit": presentation_audit,
+                            "presentation_retryable": not denials.interrupted,
                         }
                     )
                     await self._journal.record_decision(
@@ -233,6 +243,7 @@ class ReviewCoordinator:
             )
         updates: dict[str, Any] = {
             "pending_review": {"decisions": decisions},
+            "presentation_turn_aborted": presentation_aborted,
             "tool_call_times": [
                 *state.get("tool_call_times", []),
                 *[now.isoformat() for _ in range(reviewed_calls)],
