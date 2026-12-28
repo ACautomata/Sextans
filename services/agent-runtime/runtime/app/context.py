@@ -378,6 +378,12 @@ class ContextBudget:
             or 0xFF00 <= code <= 0xFFEF
         )
 
+    def normalize_tool_outputs(
+        self, messages: Sequence[AnyMessage]
+    ) -> list[AnyMessage]:
+        """Return prompt copies of messages with oversized tool outputs shortened."""
+        return self._normalize(messages)[0]
+
     def _normalize(
         self, messages: Sequence[AnyMessage]
     ) -> tuple[list[AnyMessage], int]:

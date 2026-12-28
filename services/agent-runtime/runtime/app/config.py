@@ -9,6 +9,7 @@ from urllib.parse import unquote, urlparse
 from psycopg.conninfo import make_conninfo
 from sextans.llm.provider import ProviderSettings
 
+from runtime.app.compaction.model import CompactionConfig
 from runtime.app.context import (
     DEFAULT_CHECKPOINT_SESSION_TOOL_RESULT_MAX_CHARS,
     DEFAULT_CHECKPOINT_TOOL_RESULT_MAX_CHARS,
@@ -78,8 +79,18 @@ class Settings:
     raw_archive_bucket: str = "runtime-archive"
     archive_warning_bytes: int = 1024**3
     archive_fail_closed_bytes: int = 2 * 1024**3
+    compact_trigger_fraction: float = 0.70
+    compact_tail_fraction: float = 0.20
+    compact_sync_p95_target_ms: int = 500
+    compact_failure_threshold: int = 3
 
     def __post_init__(self) -> None:
+        CompactionConfig(
+            trigger_fraction=self.compact_trigger_fraction,
+            tail_fraction=self.compact_tail_fraction,
+            sync_p95_target_ms=self.compact_sync_p95_target_ms,
+            failure_threshold=self.compact_failure_threshold,
+        )
         ContextBudget.check_limits(
             window_tokens=self.context_window_tokens,
             max_tokens=self.context_max_tokens,
@@ -292,7 +303,21 @@ class Settings:
             raw_archive_bucket=env.get("MINIO_RAW_ARCHIVE_BUCKET", "runtime-archive"),
             archive_warning_bytes=int(env.get("ARCHIVE_WARNING_BYTES", str(1024**3))),
             archive_fail_closed_bytes=int(env.get("ARCHIVE_FAIL_CLOSED_BYTES", str(2 * 1024**3))),
+            compact_trigger_fraction=cls._float_env(env, "COMPACT_TRIGGER_FRACTION", 0.70),
+            compact_tail_fraction=cls._float_env(env, "COMPACT_TAIL_FRACTION", 0.20),
+            compact_sync_p95_target_ms=cls._int_env(env, "COMPACT_SYNC_P95_TARGET_MS", 500),
+            compact_failure_threshold=cls._int_env(env, "COMPACT_FAILURE_THRESHOLD", 3),
         )
+
+    @staticmethod
+    def _float_env(env: Mapping[str, str], key: str, default: float) -> float:
+        raw = env.get(key)
+        if raw is None or raw.strip() == "":
+            return default
+        try:
+            return float(raw)
+        except ValueError as exc:
+            raise ContextBudgetConfigError(f"{key}={raw!r} must be a number") from exc
 
     @staticmethod
     def _int_env(env: Mapping[str, str], key: str, default: int) -> int:

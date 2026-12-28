@@ -1,0 +1,202 @@
+from __future__ import annotations
+
+import math
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import Any
+from uuid import UUID
+
+from langchain_core.messages import AnyMessage, HumanMessage
+
+from runtime.app.context import ContextBudgetConfigError
+
+
+class CompactionConfigError(ContextBudgetConfigError):
+    """Raised when an automatic context compaction setting is invalid."""
+
+
+@dataclass(frozen=True)
+class CompactionConfig:
+    """Validated configuration for deterministic projection compaction."""
+
+    trigger_fraction: float = 0.70
+    tail_fraction: float = 0.20
+    sync_p95_target_ms: int = 500
+    failure_threshold: int = 3
+
+    def __post_init__(self) -> None:
+        trigger = self._ratio("COMPACT_TRIGGER_FRACTION", self.trigger_fraction)
+        tail = self._ratio("COMPACT_TAIL_FRACTION", self.tail_fraction)
+        if trigger > 1.0:
+            raise CompactionConfigError(
+                f"COMPACT_TRIGGER_FRACTION must be in (0, 1], got {trigger!r}"
+            )
+        if tail >= trigger:
+            raise CompactionConfigError(
+                "COMPACT_TAIL_FRACTION must be strictly less than "
+                f"COMPACT_TRIGGER_FRACTION ({tail!r} >= {trigger!r})"
+            )
+        self._positive_int("COMPACT_SYNC_P95_TARGET_MS", self.sync_p95_target_ms)
+        self._positive_int("COMPACT_FAILURE_THRESHOLD", self.failure_threshold)
+
+    @staticmethod
+    def _ratio(name: str, value: float) -> float:
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(value)
+            or value <= 0
+        ):
+            raise CompactionConfigError(
+                f"{name} must be a finite number greater than 0, got {value!r}"
+            )
+        return float(value)
+
+    @staticmethod
+    def _positive_int(name: str, value: int) -> None:
+        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            raise CompactionConfigError(
+                f"{name} must be a positive integer, got {value!r}"
+            )
+
+
+@dataclass(frozen=True)
+class CompactionScope:
+    """Identity of one compactable execution thread within a research task."""
+
+    session_id: UUID
+    thread_id: str
+    actor_kind: str
+    actor_id: str
+
+
+@dataclass(frozen=True)
+class ProjectionSlot:
+    """One materialized projection slot derived from canonical records."""
+
+    slot_key: str
+    slot_order: int
+    body: str
+    token_count: int
+    record_ids: tuple[UUID, ...]
+    from_seq: int
+    to_seq: int
+
+
+@dataclass(frozen=True)
+class ContextProjection:
+    """Deterministic, SQL-persisted projection of covered checkpoint history."""
+
+    projection_id: UUID
+    session_id: UUID
+    thread_id: str
+    actor_kind: str
+    actor_id: str
+    from_seq: int
+    to_seq: int
+    tail_start_sequence: int | None
+    tail_start_message_id: str | None
+    last_covered_message_id: str | None
+    covered_message_ids: tuple[str, ...]
+    kept_message_ids: tuple[str, ...]
+    head_opening: str
+    content_text: str
+    content_hash: str
+    algorithm_version: str
+    trigger_source: str
+    token_count: int
+    tokens_before: int
+    tokens_after: int
+    replaced_record_ids: tuple[UUID, ...]
+    audit_metadata: dict[str, Any]
+
+    def __post_init__(self) -> None:
+        if not (1 <= self.from_seq <= self.to_seq):
+            raise ValueError(
+                f"projection coverage range must satisfy 1 <= from_seq <= to_seq, "
+                f"got {self.from_seq}..{self.to_seq}"
+            )
+        if self.trigger_source not in ("auto", "manual"):
+            raise ValueError(f"unknown compaction trigger source {self.trigger_source!r}")
+        if not self.content_hash or not self.algorithm_version:
+            raise ValueError("projection requires content hash and algorithm version")
+        if not self.thread_id:
+            raise ValueError("projection requires a non-empty thread_id")
+
+    @property
+    def covered_count(self) -> int:
+        return len(self.covered_message_ids)
+
+    def to_message(self) -> AnyMessage:
+        return HumanMessage(
+            content=self.content_text,
+            id=f"projection:{self.projection_id}",
+            additional_kwargs={
+                "derived_context": True,
+                "projection_id": str(self.projection_id),
+                "content_hash": self.content_hash,
+                "algorithm_version": self.algorithm_version,
+                "from_seq": self.from_seq,
+                "to_seq": self.to_seq,
+            },
+        )
+
+    def locate_tail(self, messages: Sequence[AnyMessage]) -> int | None:
+        """Return the checkpoint index where retained tail starts, or None if stale."""
+        if self.tail_start_message_id is None:
+            return None
+        index = next(
+            (
+                position
+                for position, message in enumerate(messages)
+                if message.id == self.tail_start_message_id
+            ),
+            None,
+        )
+        if index is None:
+            return None
+        if (
+            self.last_covered_message_id is not None
+            and index > 0
+            and messages[index - 1].id != self.last_covered_message_id
+        ):
+            return None
+        return index
+
+
+@dataclass(frozen=True)
+class CompactionView:
+    """Model-bound context view assembled from system block, projection and tail."""
+
+    system_prompt: str
+    messages: list[AnyMessage]
+    projection: ContextProjection
+    compacted_now: bool
+
+
+@dataclass(frozen=True)
+class TailSelection:
+    """Selected verbatim tail and watermark boundary in checkpoint messages."""
+
+    tail_start_index: int
+    tail_messages: list[AnyMessage]
+
+
+@dataclass(frozen=True)
+class ProjectionBuildInput:
+    """Deterministic inputs for building one context projection."""
+
+    scope: CompactionScope
+    opening_message: AnyMessage | None
+    opening_record_id: UUID | None
+    opening_sequence: int | None
+    covered_messages: tuple[AnyMessage, ...]
+    tail_message_ids: tuple[str, ...]
+    tail_start_message_id: str | None
+    tail_start_sequence: int | None
+    last_covered_message_id: str | None
+    from_seq: int
+    to_seq: int
+    replaced_record_ids: tuple[UUID, ...]
+    seq_by_record: dict[UUID, int]
+    trigger_source: str = "auto"

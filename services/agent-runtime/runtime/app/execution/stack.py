@@ -7,6 +7,14 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from runtime.app.archive.capture import ArchiveCapture
 from runtime.app.archive.repository import ArchiveRecorder
 from runtime.app.artifacts import ArtifactPublisher
+from runtime.app.compaction.model import CompactionConfig
+from runtime.app.compaction.ports import ArchiveSequenceLookup
+from runtime.app.compaction.repository import (
+    InMemoryProjectionRepository,
+    ProjectionRepository,
+    RecorderArchiveSequenceLookup,
+)
+from runtime.app.compaction.use_case import ContextCompactor
 from runtime.app.context import ContextBudget, ToolResultRetention
 from runtime.app.context_assembly import PromptAssembler
 from runtime.app.declarations import McpDeclarationPublisher, SuggestionDecisionTool
@@ -53,18 +61,33 @@ class ExecutionStack:
         presentation: PresentationReviewer | None = None,
         interface_prompt: str = "",
         tool_result_retention: ToolResultRetention | None = None,
+        compaction_config: CompactionConfig | None = None,
+        projection_repository: ProjectionRepository | None = None,
+        archive_sequence_lookup: ArchiveSequenceLookup | None = None,
         hot_note_reader: HotNoteReader | None = None,
     ) -> None:
         skill_tools = SkillActivationCommands(skills)
         emitter = SessionEventEmitter(events)
         capture = ArchiveCapture(archive)
         publisher = McpDeclarationPublisher(events, capture, decisions=declarations)
+        budget = context_budget or ContextBudget()
+        compactor = None
+        if compaction_config is not None:
+            compactor = ContextCompactor(
+                config=compaction_config,
+                repository=projection_repository or InMemoryProjectionRepository(),
+                sequence_lookup=archive_sequence_lookup
+                or RecorderArchiveSequenceLookup(archive),
+                trajectory=capture,
+                context_budget=budget,
+            )
         self.context_assembly = PromptAssembler(
             catalog,
             skill_tools,
             AgentPromptBuilder(skills, interface_prompt),
-            context_budget or ContextBudget(),
+            budget,
             capture,
+            compaction=compactor,
             hot_note_reader=hot_note_reader,
         )
         registry = dict(tools or {})

@@ -21,6 +21,7 @@ class TrajectoryRecorder(Protocol):
         *,
         correlation_id: str | None = None,
         references: list[UUID] | tuple[UUID, ...] = (),
+        record_id: UUID | None = None,
     ) -> Any | None: ...
 
     async def ensure_messages(self, state: dict[str, Any]) -> None: ...
