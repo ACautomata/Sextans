@@ -64,7 +64,7 @@ class TestInterfaceDescriptor:
         with pytest.raises(ValidationError):
             descriptor(source_tool_call_ids="call-q1")
         with pytest.raises(ValidationError):
-            descriptor(source_tool_call_ids=[f"call-{index}" for index in range(17)])
+            descriptor(source_tool_call_ids=["call-1", 42])
 
     def test_surface_defaults_to_message_and_accepts_detail_surfaces(self) -> None:
         assert descriptor().surface is InterfaceSurface.MESSAGE

@@ -75,6 +75,13 @@ class ToolCatalog:
                                         "type": "string",
                                         "enum": [surface.value for surface in InterfaceSurface],
                                     },
+                                    "source_tool_call_ids": {
+                                        "type": "array",
+                                        "items": {"type": "string"},
+                                        "description": (
+                                            "界面数值来源的 MCP 查询记录工具调用编号列表（必填）"
+                                        ),
+                                    },
                                 },
                                 "required": ["program"],
                                 "additionalProperties": False,

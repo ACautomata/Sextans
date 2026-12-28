@@ -23,6 +23,8 @@ from runtime.app.presentation.model import (
     PresentationRuleContext,
     PresentationRuleSet,
     PresentationViolation,
+    SourceToolResult,
+    SourceToolResultReader,
 )
 from runtime.app.presentation.reason import PresentationReasonGuard
 from runtime.app.presentation.rules import (
@@ -36,6 +38,7 @@ from runtime.app.presentation.rules import (
     ProgramDowngradeRule,
     ReadOnlyStatementRule,
     RootComponentRule,
+    SourceAnnotationRule,
     SurfaceBindingRule,
     SymbolWhitelistRule,
 )
@@ -74,6 +77,9 @@ __all__ = [
     "ReadOnlyStatementRule",
     "RootComponentRule",
     "ScriptedPresentationClassifier",
+    "SourceAnnotationRule",
+    "SourceToolResult",
+    "SourceToolResultReader",
     "SurfaceBindingRule",
     "SymbolWhitelistRule",
 ]

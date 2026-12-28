@@ -56,7 +56,6 @@
       "items": {
         "type": "string"
       },
-      "maxItems": 16,
       "title": "Source Tool Call Ids",
       "type": "array"
     },

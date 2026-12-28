@@ -36,7 +36,10 @@ from runtime.app.archive.capacity import ArchiveCapacityPolicy
 from runtime.app.archive.postgres import PostgresArchiveRecorder
 from runtime.app.archive.readiness import ArchiveReadinessProbe
 from runtime.app.archive.storage import MinioArchiveObjectStore
-from runtime.app.authoritative_records import PostgresAuthoritativeRecordQuery
+from runtime.app.authoritative_records import (
+    PostgresAuthoritativeRecordQuery,
+    PostgresSourceToolResultReader,
+)
 from runtime.app.collaboration import ActorCheckpointGateway, TeammateRunCoordinator
 from runtime.app.config import Settings
 from runtime.app.context import ContextBudget, ToolResultRetention
@@ -504,6 +507,7 @@ class RuntimeApplication:
                 data_rule=gate_factory.authoritative_data_rule(
                     PostgresAuthoritativeRecordQuery(archive_pool)
                 ),
+                source_reader=PostgresSourceToolResultReader(archive_pool, objects, catalog),
             )
             execution = ExecutionStack(
                 llm=llm,
@@ -733,7 +737,9 @@ class RuntimeApplication:
                     accepted = await orchestrator.begin_resume(
                         resume,
                         run_id,
-                        actor_is_cancelled=self._run_registries.teammate_runs.is_cancelled(execution_id),
+                        actor_is_cancelled=self._run_registries.teammate_runs.is_cancelled(
+                            execution_id
+                        ),
                     )
                 except InterruptNotPending as exc:
                     raise HTTPException(status_code=409, detail="interrupt not pending") from exc
@@ -874,7 +880,9 @@ class RuntimeApplication:
                 accepted = await orchestrator.begin_resume(
                     payload,
                     run_id,
-                    actor_is_cancelled=self._run_registries.teammate_runs.is_cancelled(execution_id),
+                    actor_is_cancelled=self._run_registries.teammate_runs.is_cancelled(
+                        execution_id
+                    ),
                 )
             except InterruptNotPending as exc:
                 raise HTTPException(status_code=409, detail="interrupt not pending") from exc
@@ -918,8 +926,8 @@ class RuntimeApplication:
         with LogContext.bound(tenant_id=str(payload.tenant_id), session_id=session_id):
             try:
                 return await self._execution_runtime.handoff_runner.draft(
-                UUID(session_id), payload.instruction
-            )
+                    UUID(session_id), payload.instruction
+                )
             except HandoffDraftUnavailable as exc:
                 raise HTTPException(status_code=409, detail=str(exc)) from exc
             except HandoffDraftError as exc:

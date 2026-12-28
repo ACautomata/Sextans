@@ -5,6 +5,7 @@ import json
 from typing import Any
 
 import pytest
+from presentation_test_support import StaticSourceToolResultReader
 from runtime.app.config import Settings
 from runtime.app.interface_library import InterfaceLibrary
 from runtime.app.llm import ScriptedChatModel
@@ -31,13 +32,20 @@ VALID_PROGRAM = 'root = Col([Table(["名称"], [["候选 A"]])])'
 
 
 class DescriptorFactory:
-    def __call__(self, program: str = VALID_PROGRAM) -> InterfaceDescriptor:
+    def __call__(
+        self,
+        program: str = VALID_PROGRAM,
+        source_tool_call_ids: list[str] | None = None,
+    ) -> InterfaceDescriptor:
         return InterfaceDescriptor(
             schema_version=INTERFACE_SCHEMA_VERSION,
             kind=INTERFACE_KIND,
             library=INTERFACE_LIBRARY,
             library_version=INTERFACE_LIBRARY_VERSION,
             program=program,
+            source_tool_call_ids=(
+                ["call-1"] if source_tool_call_ids is None else source_tool_call_ids
+            ),
         )
 
 
@@ -46,9 +54,7 @@ descriptor = DescriptorFactory()
 
 class ContextFactory:
     def __call__(self) -> PresentationContext:
-        return PresentationContext(
-            tenant_id="tenant-1", user_id="user-1", session_id="session-1"
-        )
+        return PresentationContext(tenant_id="tenant-1", user_id="user-1", session_id="session-1")
 
 
 context = ContextFactory()
@@ -173,11 +179,11 @@ class TestPresentationGateClassifierHandling:
     ) -> None:
         for reason in ("LLM 认为需降级", "分类器建议降级", "presentation_classifier 命中"):
             classifier = LlmPresentationClassifier(
-                JsonModelFactory()(
-                    '{"decision": "downgrade", "reason": "' + reason + '"}'
-                )
+                JsonModelFactory()('{"decision": "downgrade", "reason": "' + reason + '"}')
             )
-            gate = PresentationGateFactory.default().build(classifier=classifier)
+            gate = PresentationGateFactory.default().build(
+                classifier=classifier, source_reader=StaticSourceToolResultReader()
+            )
 
             _descriptor, outcome = await gate.review(self.args(), context())
 
@@ -191,7 +197,9 @@ class TestPresentationGateClassifierHandling:
 
     async def test_classifier_timeout_degrades_to_business_downgrade(self) -> None:
         gate = PresentationGateFactory.default().build(
-            classifier=SlowClassifier(delay=0.2), timeout_seconds=0.01
+            classifier=SlowClassifier(delay=0.2),
+            timeout_seconds=0.01,
+            source_reader=StaticSourceToolResultReader(),
         )
 
         _descriptor, outcome = await gate.review(self.args(), context())
@@ -202,7 +210,9 @@ class TestPresentationGateClassifierHandling:
         assert outcome.reason
 
     async def test_classifier_exception_degrades_and_records_audit_source(self) -> None:
-        gate = PresentationGateFactory.default().build(classifier=FailingClassifier())
+        gate = PresentationGateFactory.default().build(
+            classifier=FailingClassifier(), source_reader=StaticSourceToolResultReader()
+        )
 
         _descriptor, outcome = await gate.review(self.args(), context())
 
@@ -222,7 +232,9 @@ class TestPresentationGateClassifierHandling:
                     decision=decision, reason="脚本化呈现决策", rule="presentation_classifier"
                 )
             )
-            gate = PresentationGateFactory.default().build(classifier=classifier)
+            gate = PresentationGateFactory.default().build(
+                classifier=classifier, source_reader=StaticSourceToolResultReader()
+            )
 
             _descriptor, outcome = await gate.review(self.args(), context())
 
@@ -270,7 +282,8 @@ class TestRuntimePresentationClassifierWiring:
             Settings.from_env({"INTERNAL_JWT_SECRET": "secret", "FAKE_LLM_SCRIPT": "molecule_demo"})
         )
         assert isinstance(
-            demo._build_presentation_classifier(), ScriptedPresentationClassifier  # noqa: SLF001
+            demo._build_presentation_classifier(),
+            ScriptedPresentationClassifier,  # noqa: SLF001
         )
 
         disabled = RuntimeApplication(

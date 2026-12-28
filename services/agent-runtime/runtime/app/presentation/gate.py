@@ -21,9 +21,13 @@ from runtime.app.presentation.model import (
     PresentationRuleContext,
     PresentationRuleSet,
     PresentationViolation,
+    SourceToolResult,
+    SourceToolResultReader,
 )
 
 logger = logging.getLogger(__name__)
+
+VALID_RULE_TIERS = frozenset({"hard_deny", "soft_deny", "allow"})
 
 
 class PresentationGate:
@@ -32,10 +36,13 @@ class PresentationGate:
     Every dependency (spec, ordered rule set, reason policy and classifier) is
     injected by the composition root; the gate performs no I/O and constructs no
     concrete adapters. Deterministic rules always run first and deny invalid
-    envelopes, oversized programs, forbidden statements, non-deterministic
-    functions, symbols outside the build-time whitelist, banned terminology,
-    missing roots, unbound detail surfaces and missing authoritative records
-    without calling the classifier. The classifier can allow, downgrade or deny.
+    envelopes, missing or malformed source annotations, oversized programs,
+    forbidden statements, non-deterministic functions, symbols outside the
+    build-time whitelist, banned terminology, missing roots and unbound detail
+    surfaces without calling the classifier. The gate then fetches archived MCP
+    source results through the injected SourceToolResultReader port (read-only);
+    missing, truncated or unreadable records deny before classification. The
+    classifier can allow, downgrade or deny over the surviving interfaces.
     """
 
     def __init__(
@@ -47,6 +54,7 @@ class PresentationGate:
         context_rules: PresentationRuleSet | None = None,
         classifier: PresentationClassifier | None = None,
         classifier_timeout_seconds: float = 15.0,
+        source_reader: SourceToolResultReader | None = None,
     ) -> None:
         self._spec = spec
         self._rules = rules
@@ -54,18 +62,22 @@ class PresentationGate:
         self._reason_policy = reason_policy
         self._classifier = classifier
         self._classifier_timeout_seconds = classifier_timeout_seconds
+        self._source_reader = source_reader
 
     @property
     def spec(self) -> InterfaceSpec:
         return self._spec
 
-    def deterministic_allow(self) -> PresentationOutcome:
+    def deterministic_allow(
+        self, source_tool_call_ids: tuple[str, ...] = ()
+    ) -> PresentationOutcome:
         return self._finalize(
             PresentationOutcome(
                 decision=PresentationDecision.ALLOW,
                 reason="界面描述符合受控组件与确定性要求",
                 rule="presentation_rules",
                 source="rules",
+                source_tool_call_ids=source_tool_call_ids,
             )
         )
 
@@ -84,6 +96,7 @@ class PresentationGate:
                         rule="interface_size",
                         code="INTERFACE_TOO_LARGE",
                         source="rules",
+                        rule_tier="hard_deny",
                     )
                 )
         if not isinstance(raw_descriptor, dict):
@@ -97,10 +110,14 @@ class PresentationGate:
             descriptor, PresentationRuleContext(spec=self._spec, presentation=context)
         )
         if violation is not None:
-            return descriptor, self._outcome_from_violation(violation)
+            return descriptor, self._outcome_from_violation(
+                violation, descriptor.source_tool_call_ids
+            )
         return descriptor, None
 
-    def _outcome_from_violation(self, violation: PresentationViolation) -> PresentationOutcome:
+    def _outcome_from_violation(
+        self, violation: PresentationViolation, source_ids: list[str] | None = None
+    ) -> PresentationOutcome:
         return self._finalize(
             PresentationOutcome(
                 decision=violation.decision,
@@ -108,6 +125,8 @@ class PresentationGate:
                 rule=violation.rule,
                 code=violation.code,
                 source="rules",
+                rule_tier="hard_deny" if violation.decision is PresentationDecision.DENY else "",
+                source_tool_call_ids=tuple(source_ids or ()),
             )
         )
 
@@ -123,7 +142,9 @@ class PresentationGate:
             descriptor, PresentationRuleContext(spec=self._spec, presentation=context)
         )
         if violation is not None:
-            return descriptor, self._outcome_from_violation(violation)
+            return descriptor, self._outcome_from_violation(
+                violation, descriptor.source_tool_call_ids
+            )
         return descriptor, None
 
     async def review(
@@ -133,14 +154,19 @@ class PresentationGate:
         if deterministic is not None:
             return descriptor, deterministic
         assert descriptor is not None
-        if self._classifier is None:
-            return descriptor, self.deterministic_allow()
-        try:
-            verdict = await self._classify_with_timeout(descriptor, context)
-        except TimeoutError:
-            logger.warning(
-                "presentation classifier timed out for session %s", context.session_id
+        source_ids = tuple(descriptor.source_tool_call_ids)
+        source_results, source_failure = await self._load_source_results(descriptor, context)
+        if source_failure is not None:
+            return descriptor, self._finalize(
+                replace(source_failure, source_tool_call_ids=source_ids)
             )
+        if self._classifier is None:
+            return descriptor, self.deterministic_allow(source_ids)
+        enriched_context = replace(context, source_results=source_results)
+        try:
+            verdict = await self._classify_with_timeout(descriptor, enriched_context)
+        except TimeoutError:
+            logger.warning("presentation classifier timed out for session %s", context.session_id)
             return descriptor, self._finalize(
                 PresentationOutcome(
                     decision=PresentationDecision.DOWNGRADE,
@@ -148,12 +174,11 @@ class PresentationGate:
                     rule="classifier_unavailable",
                     code="CLASSIFIER_TIMEOUT",
                     source="classifier_unavailable",
+                    source_tool_call_ids=source_ids,
                 )
             )
         except Exception:
-            logger.exception(
-                "presentation classifier failed for session %s", context.session_id
-            )
+            logger.exception("presentation classifier failed for session %s", context.session_id)
             return descriptor, self._finalize(
                 PresentationOutcome(
                     decision=PresentationDecision.DOWNGRADE,
@@ -161,9 +186,51 @@ class PresentationGate:
                     rule="classifier_unavailable",
                     code="CLASSIFIER_UNAVAILABLE",
                     source="classifier_unavailable",
+                    source_tool_call_ids=source_ids,
                 )
             )
-        return descriptor, self._from_verdict(verdict)
+        return descriptor, self._from_verdict(verdict, source_ids)
+
+    async def _load_source_results(
+        self, descriptor: InterfaceDescriptor, context: PresentationContext
+    ) -> tuple[tuple[SourceToolResult, ...], PresentationOutcome | None]:
+        if self._source_reader is None:
+            return (), self._source_failure(
+                "SOURCE_RECORD_UNAVAILABLE", "暂无法核实界面标注的来源查询记录"
+            )
+        results: list[SourceToolResult] = []
+        for tool_call_id in descriptor.source_tool_call_ids:
+            try:
+                result = await self._source_reader.read(tool_call_id, context)
+            except Exception:
+                logger.exception("archived source lookup failed in session %s", context.session_id)
+                return (), self._source_failure(
+                    "SOURCE_RECORD_UNAVAILABLE", "暂无法核实界面标注的来源查询记录"
+                )
+            if not result.found:
+                return (), self._source_failure(
+                    "SOURCE_RECORD_MISSING", "界面标注的来源查询记录不存在于当前研发任务"
+                )
+            if result.truncated:
+                return (), self._source_failure(
+                    "SOURCE_RECORD_TRUNCATED", "来源查询记录已被截断，无法核对界面展示的数据"
+                )
+            if not result.complete:
+                return (), self._source_failure(
+                    "SOURCE_RECORD_INCOMPLETE", "来源查询记录不完整，无法核对界面展示的数据"
+                )
+            results.append(result)
+        return tuple(results), None
+
+    def _source_failure(self, code: str, message: str) -> PresentationOutcome:
+        return PresentationOutcome(
+            decision=PresentationDecision.DENY,
+            reason=message,
+            rule="interface_source",
+            code=code,
+            source="rules",
+            rule_tier="hard_deny",
+        )
 
     async def _classify_with_timeout(
         self, descriptor: InterfaceDescriptor, context: PresentationContext
@@ -176,7 +243,9 @@ class PresentationGate:
             timeout=self._classifier_timeout_seconds,
         )
 
-    def _from_verdict(self, verdict: PresentationOutcome) -> PresentationOutcome:
+    def _from_verdict(
+        self, verdict: PresentationOutcome, source_ids: tuple[str, ...] = ()
+    ) -> PresentationOutcome:
         decision = verdict.decision
         if decision not in (
             PresentationDecision.ALLOW,
@@ -193,6 +262,8 @@ class PresentationGate:
                 code=verdict.code,
                 source=verdict.source or "classifier",
                 classifier=verdict.classifier,
+                rule_tier=verdict.rule_tier if verdict.rule_tier in VALID_RULE_TIERS else "",
+                source_tool_call_ids=source_ids,
             )
         )
 
@@ -210,5 +281,6 @@ class PresentationGate:
                 rule="interface_envelope",
                 code="INVALID_INTERFACE_ENVELOPE",
                 source="rules",
+                rule_tier="hard_deny",
             )
         )

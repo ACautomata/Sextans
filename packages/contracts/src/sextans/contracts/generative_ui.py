@@ -57,7 +57,7 @@ class InterfaceDescriptor(BaseModel):
     # Source query-record tool_call_id annotations used by presentation review for
     # read-only archive comparison; never injected into the interface as data.
     # Defaulted to [] so archived descriptors without annotations still parse.
-    source_tool_call_ids: list[str] = Field(default_factory=list, max_length=16)
+    source_tool_call_ids: list[str] = Field(default_factory=list)
 
 
 class GenerateInterfaceInput(BaseModel):
