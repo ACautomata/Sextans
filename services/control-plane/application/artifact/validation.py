@@ -40,6 +40,8 @@ class AuthoritativeArtifactValidation:
         report = authoritative.validation
         if report.domain != artifact_type or card.validation != report:
             raise InvalidArtifactInput("产物核验报告与权威报告或产物类型不一致")
+        if artifact_type == "experiment_planning_report" and not report.passed:
+            raise InvalidArtifactInput("实验规划报告核验未通过或无法判定，不能发布")
         original = authoritative
         if not report.passed:
             # Exploration has no verified artifact identity. The runtime may add

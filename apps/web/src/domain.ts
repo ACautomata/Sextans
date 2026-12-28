@@ -188,6 +188,7 @@ export const ARTIFACT_KIND_LABELS: Record<string, string> = {
   formulation_candidates: "候选配方",
   experiment_plan: "实验方案",
   evidence_list: "证据列表",
+  experiment_planning_report: "实验规划报告",
 };
 
 export const ARTIFACT_STATUS_LABELS: Record<string, string> = {

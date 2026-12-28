@@ -342,6 +342,7 @@ class SessionEventProjector:
             revision=data.revision,
             card=(
                 {
+                    "schema_version": data.schema_version,
                     "artifact_type": data.artifact_type.value,
                     "artifact_id": data.artifact_id,
                     "title": data.title,
@@ -350,8 +351,12 @@ class SessionEventProjector:
                     "refs": data.refs,
                     "supersedes_artifact_id": data.supersedes_artifact_id,
                     "revision": data.revision,
-                    "validation": data.validation,
-                    "validation_state": data.validation_state,
+                    "validation": (
+                        data.validation.model_dump(mode="json")
+                        if data.validation is not None
+                        else None
+                    ),
+                    "validation_state": data.validation_state.value,
                 }
                 if data.validation is not None
                 else None
@@ -454,15 +459,19 @@ class EventConsumer:
         )
         self._streams = EventStreamRegistry(self._redis, self._group, registry_key)
         self._task_events = TaskEventProjection()
+        validation_gate = artifact_validation or AuthoritativeArtifactValidation(
+            McpValidationAuthorizer()
+        )
         self._projector = SessionEventProjector(
             record=record or RecordAssistantMessage(DjangoSessionRepository()),
             audit=audit or AuditRecorder(DjangoAuditRepository()),
             tool_calls=tool_calls or RecordToolCall(DjangoSessionRepository()),
             status=status or RecordSessionStatus(DjangoSessionRepository()),
             artifacts=artifacts
-            or RecordArtifact(DjangoArtifactRepository(), DjangoSessionRepository()),
-            artifact_validation=artifact_validation
-            or AuthoritativeArtifactValidation(McpValidationAuthorizer()),
+            or RecordArtifact(
+                DjangoArtifactRepository(), DjangoSessionRepository(), validation=validation_gate
+            ),
+            artifact_validation=validation_gate,
             skill_activations=skill_activations
             or RecordSkillActivation(DjangoSessionRepository()),
             confirmations=confirmations or DjangoConfirmationRepository(),
