@@ -103,7 +103,9 @@ class MemoryApplication:
         )
         self._server.bind_indexes(indexes, query, raw)
         archive = SessionArchiveRetrieval(
-            PostgresArchiveSearchRepository(self._handle),
+            PostgresArchiveSearchRepository(
+                self._handle, mode=self._settings.archive_search_mode
+            ),
             self._access,
             ArchiveScopePolicy(authorization),
             ArchiveResultProjector(CjkBigramTokenizer()),
