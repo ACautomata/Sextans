@@ -138,6 +138,8 @@ class TestDeployArtifacts:
             "formulation-rules",
             "experiment-templates",
             "memory",
+            "numerics",
+            "planning",
             "collaboration",
             "control-plane-celery-worker",
         ):
@@ -240,6 +242,8 @@ class TestDeployArtifacts:
             "formulation-rules",
             "experiment-templates",
             "memory",
+            "numerics",
+            "planning",
         ):
             assert runtime_deps[dependency]["condition"] == "service_healthy"
         assert (
@@ -316,6 +320,9 @@ class TestDeployArtifacts:
             "knowledge",
             "formulation-rules",
             "experiment-templates",
+            "numerics",
+            "planning",
+            "solver-worker",
             "knowledge-ingest",
         ):
             env = services[name]["environment"]
@@ -739,6 +746,8 @@ class TestDeployArtifacts:
             "formulation-rules:8005",
             "experiment-templates:8006",
             "memory:8007",
+            "numerics:8014",
+            "planning:8015",
             "collaboration:8008",
             "knowledge-ingest:8010",
             "control-plane-outbox-relay:8011",

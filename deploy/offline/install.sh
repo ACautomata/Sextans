@@ -148,7 +148,7 @@ fi
 
 run docker load -i "${DEPLOY_DIR}/images.tar"
 export SEXTANS_VERSION="${VERSION}"
-MCP_MIGRATION_SERVICES=(compound-library molecule-properties knowledge formulation-rules experiment-templates memory)
+MCP_MIGRATION_SERVICES=(compound-library molecule-properties knowledge formulation-rules experiment-templates memory numerics planning)
 # Docker assigns dynamic container addresses from the lowest free address in the
 # edge subnet. Pre-create the Compose-owned edge network with an ip-range that
 # excludes the static WEB_EDGE_IP so every infrastructure and application

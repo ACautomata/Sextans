@@ -16,6 +16,8 @@ MCP_SERVICES = {
     "experiment-templates": "MCP_TEMPLATES_URL",
     "memory": "MCP_MEMORY_URL",
     "collaboration": "MCP_COLLABORATION_URL",
+    "numerics": "MCP_NUMERICS_URL",
+    "planning": "MCP_PLANNING_URL",
 }
 
 
@@ -82,6 +84,15 @@ class TestServicePortConsistency:
             assert url_match.group(2) == port, f"{url_variable} port"
 
             assert scrape_targets.get(service) == port, f"{service} prometheus target"
+
+    def test_solver_worker_is_not_mcp_and_exposes_no_host_port(self) -> None:
+        assert "solver-worker" not in MCP_SERVICES
+        services = yaml.safe_load(
+            (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+        )["services"]
+        worker = services["solver-worker"]
+        assert "ports" not in worker
+        assert "8016/healthz" in " ".join(str(p) for p in worker["healthcheck"]["test"])
 
     def test_readme_knowledge_section_matches_compose_port(self) -> None:
         services = yaml.safe_load(

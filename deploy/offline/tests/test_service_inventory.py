@@ -60,6 +60,9 @@ class TestServiceInventory:
             "formulation-rules",
             "experiment-templates",
             "memory",
+            "numerics",
+            "planning",
+            "solver-worker",
             "collaboration",
             "knowledge-ingest",
             "control-plane",
@@ -70,6 +73,80 @@ class TestServiceInventory:
             "web",
             "operations-exporter",
         }
+
+    def test_new_services_are_isolated_and_hardened(self) -> None:
+        compose = yaml.safe_load(COMPOSE_PATH.read_text(encoding="utf-8"))
+        services = compose["services"]
+        assert compose["networks"]["solver-net"]["internal"] is True
+        for name in ("numerics", "planning", "solver-worker"):
+            service = services[name]
+            assert not service.get("ports"), name
+            assert not service.get("privileged"), name
+            assert service.get("network_mode") not in {"host"}
+            assert service.get("pid") not in {"host"}
+            assert service.get("ipc") not in {"host"}
+            volumes = service.get("volumes", []) or []
+            for volume in volumes:
+                text = volume if isinstance(volume, str) else str(volume)
+                assert "docker.sock" not in text, (name, text)
+            networks = service["networks"]
+            names = set(networks) if isinstance(networks, (list, dict)) else {networks}
+            if name == "solver-worker":
+                assert names == {"solver-net"}
+            elif name == "numerics":
+                assert {"edge", "solver-net"} <= names
+
+    def test_solver_worker_has_no_business_credentials_or_alembic_entrypoint(self) -> None:
+        services = yaml.safe_load(COMPOSE_PATH.read_text(encoding="utf-8"))["services"]
+        worker = services["solver-worker"]
+        numerics = services["numerics"]
+        assert worker["image"] == numerics["image"]
+        assert not worker.get("build")
+        assert worker.get("entrypoint") in (None, [])
+        command = worker.get("command") or []
+        command_text = " ".join(command if isinstance(command, list) else [str(command)])
+        assert "alembic" not in command_text
+        assert "8016" in command_text
+        assert worker["read_only"] is True
+        assert str(worker["user"]).split(":")[0] not in {"0", "root"}
+        assert "ALL" in worker["cap_drop"]
+        assert "no-new-privileges:true" in worker["security_opt"]
+        assert "8016/healthz" in " ".join(worker["healthcheck"]["test"])
+
+        forbidden_env = {
+            "DATABASE_URL",
+            "REDIS_URL",
+            "INTERNAL_JWT_SECRET",
+            "POSTGRES_USER",
+            "POSTGRES_PASSWORD",
+            "MINIO_ACCESS_KEY",
+            "MINIO_SECRET_KEY",
+        }
+        env = worker["environment"]
+        assert forbidden_env.isdisjoint(env), forbidden_env & set(env)
+        for key, value in env.items():
+            assert not key.endswith(("_PASSWORD", "_API_KEY", "_DB_USER")), key
+            assert "postgres://" not in str(value) and "redis://" not in str(value)
+            assert "@postgres" not in str(value)
+
+    def test_migration_service_lists_include_new_mcps_and_exclude_worker(self) -> None:
+        root = ROOT
+        for relative in (
+            "deploy/offline/install.sh",
+            "deploy/backup/restore.sh",
+            "deploy/upgrade/upgrade.sh",
+        ):
+            text = (root / relative).read_text(encoding="utf-8")
+            match = re.search(r"^MCP_MIGRATION_SERVICES=\(([^)]*)\)", text, re.M)
+            assert match is not None, relative
+            services = match.group(1).split()
+            assert {"numerics", "planning"} <= set(services), relative
+            assert "solver-worker" not in services, relative
+
+        install_text = (root / "deploy/offline/install.sh").read_text(encoding="utf-8")
+        migration_loop = install_text.index('for service in "${MCP_MIGRATION_SERVICES[@]}"')
+        least_privilege = install_text.index("02-runtime-least-privilege.sql")
+        assert migration_loop < least_privilege
 
     def test_healthcheck_covers_every_default_running_service(self) -> None:
         assert len(DEFAULT_SERVICES) == len(set(DEFAULT_SERVICES))
