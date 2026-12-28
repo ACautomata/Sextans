@@ -25,6 +25,8 @@ NEW_NETWORKS_BLOCK = (
     "          ip_range: ${COMPOSE_IP_RANGE:-172.28.0.128/25}\n"
     "  internal:\n"
     "    internal: true\n"
+    "  solver-net:\n"
+    "    internal: true\n"
 )
 LEGACY_NETWORKS_BLOCK = (
     "networks:\n"
@@ -51,6 +53,9 @@ APP_SERVICES = (
     "formulation-rules",
     "experiment-templates",
     "memory",
+    "numerics",
+    "planning",
+    "solver-worker",
     "control-plane",
     "collaboration",
     "agent-runtime",
@@ -111,6 +116,9 @@ class DeploymentFixture:
             "formulation-rules",
             "experiment-templates",
             "memory",
+            "numerics",
+            "planning",
+            "solver-worker",
             "collaboration",
             "agent-runtime",
             "control-plane",

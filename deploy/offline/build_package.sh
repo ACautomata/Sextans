@@ -52,6 +52,8 @@ BUILT_IMAGES=(
   "sextans-experiment-templates:${VERSION}"
   "sextans-memory:${VERSION}"
   "sextans-collaboration:${VERSION}"
+  "sextans-numerics:${VERSION}"
+  "sextans-planning:${VERSION}"
   "sextans-web:${VERSION}"
   "sextans-operations:${VERSION}"
 )

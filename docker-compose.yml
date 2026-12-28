@@ -51,6 +51,10 @@ services:
       MCP_TEMPLATES_DB_PASSWORD: ${MCP_TEMPLATES_DB_PASSWORD:-mcp_templates}
       MCP_MEMORY_DB_USER: ${MCP_MEMORY_DB_USER:-mcp_memory}
       MCP_MEMORY_DB_PASSWORD: ${MCP_MEMORY_DB_PASSWORD:-mcp_memory}
+      MCP_NUMERICS_DB_USER: ${MCP_NUMERICS_DB_USER:-mcp_numerics}
+      MCP_NUMERICS_DB_PASSWORD: ${MCP_NUMERICS_DB_PASSWORD:-mcp_numerics}
+      MCP_PLANNING_DB_USER: ${MCP_PLANNING_DB_USER:-mcp_planning}
+      MCP_PLANNING_DB_PASSWORD: ${MCP_PLANNING_DB_PASSWORD:-mcp_planning}
     volumes:
       - pgdata:/var/lib/postgresql/data
       - pgbackrest-repo:/var/lib/pgbackrest
@@ -388,6 +392,14 @@ services:
       SKILLS_DIR: ${SKILLS_DIR:-}
       MCP_MEMORY_URL: ${MCP_MEMORY_URL:-http://memory:8007/mcp}
       MCP_MEMORY_SCOPE: ${MCP_MEMORY_SCOPE:-mcp:memory}
+      MCP_NUMERICS_URL: ${MCP_NUMERICS_URL:-http://numerics:8014/mcp}
+      MCP_NUMERICS_SCOPE: ${MCP_NUMERICS_SCOPE:-mcp:numerics}
+      MCP_NUMERICS_TIMEOUT_SECONDS: ${MCP_NUMERICS_TIMEOUT_SECONDS:-125}
+      MCP_NUMERICS_CALL_BUDGET_SECONDS: ${MCP_NUMERICS_CALL_BUDGET_SECONDS:-130}
+      MCP_PLANNING_URL: ${MCP_PLANNING_URL:-http://planning:8015/mcp}
+      MCP_PLANNING_SCOPE: ${MCP_PLANNING_SCOPE:-mcp:planning}
+      MCP_PLANNING_TIMEOUT_SECONDS: ${MCP_PLANNING_TIMEOUT_SECONDS:-10}
+      DRAFT_SANDBOX_PROVIDER: ${DRAFT_SANDBOX_PROVIDER:-microsandbox}
       MCP_TIMEOUT_SECONDS: ${MCP_TIMEOUT_SECONDS:-10}
       MCP_MAX_RETRIES: ${MCP_MAX_RETRIES:-2}
       MCP_CALL_BUDGET_SECONDS: ${MCP_CALL_BUDGET_SECONDS:-40}
@@ -414,6 +426,10 @@ services:
       experiment-templates:
         condition: service_healthy
       memory:
+        condition: service_healthy
+      numerics:
+        condition: service_healthy
+      planning:
         condition: service_healthy
       control-plane:
         condition: service_healthy
@@ -582,6 +598,102 @@ services:
     networks: [edge, internal]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8008/readyz')"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  numerics:
+    build:
+      context: .
+      dockerfile: services/mcp/numerics/Dockerfile
+    image: sextans-numerics:${SEXTANS_VERSION:-0.1.0}
+    restart: unless-stopped
+    environment:
+      SERVICE_NAME: numerics
+      SEXTANS_VERSION: ${SEXTANS_VERSION:-0.1.0}
+      DATABASE_URL: postgresql://${MCP_NUMERICS_DB_USER:-mcp_numerics}:${MCP_NUMERICS_DB_PASSWORD:-mcp_numerics}@postgres:5432/sextans
+      INTERNAL_JWT_SECRET: ${INTERNAL_JWT_SECRET:-dev-internal-jwt-secret}
+      ALLOW_DEV_DEFAULTS: ${ALLOW_DEV_DEFAULTS:-true}
+      MCP_NUMERICS_SCOPE: ${MCP_NUMERICS_SCOPE:-mcp:numerics}
+      CONTROL_PLANE_INTERNAL_URL: ${CONTROL_PLANE_INTERNAL_URL:-http://control-plane:8000}
+      SOLVER_BACKEND: ${SOLVER_BACKEND:-worker_pool}
+      SOLVER_MAX_WALLTIME_SECONDS: ${SOLVER_MAX_WALLTIME_SECONDS:-600}
+      SOLVER_WORKER_TOKEN: ${SOLVER_WORKER_TOKEN:-dev-solver-worker-token}
+      PORT: "8014"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    logging: *default-logging
+    networks: [edge, solver-net]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8014/healthz')"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  planning:
+    build:
+      context: .
+      dockerfile: services/mcp/planning/Dockerfile
+    image: sextans-planning:${SEXTANS_VERSION:-0.1.0}
+    restart: unless-stopped
+    environment:
+      SERVICE_NAME: planning
+      SEXTANS_VERSION: ${SEXTANS_VERSION:-0.1.0}
+      DATABASE_URL: postgresql://${MCP_PLANNING_DB_USER:-mcp_planning}:${MCP_PLANNING_DB_PASSWORD:-mcp_planning}@postgres:5432/sextans
+      INTERNAL_JWT_SECRET: ${INTERNAL_JWT_SECRET:-dev-internal-jwt-secret}
+      ALLOW_DEV_DEFAULTS: ${ALLOW_DEV_DEFAULTS:-true}
+      MCP_PLANNING_SCOPE: ${MCP_PLANNING_SCOPE:-mcp:planning}
+      PORT: "8015"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    logging: *default-logging
+    networks: [edge]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8015/healthz')"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  # solver-worker shares the numerics image (no build section; no alembic entrypoint).
+  # Only attached to internal solver-net, with zero DB/Redis/JWT/cloud credentials.
+  solver-worker:
+    image: sextans-numerics:${SEXTANS_VERSION:-0.1.0}
+    restart: unless-stopped
+    user: "10001:10001"
+    read_only: true
+    entrypoint: []
+    command: ["uvicorn", "numerics.worker:app", "--host", "0.0.0.0", "--port", "8016"]
+    environment:
+      SERVICE_NAME: solver-worker
+      SEXTANS_VERSION: ${SEXTANS_VERSION:-0.1.0}
+      SOLVER_WORKER_TOKEN: ${SOLVER_WORKER_TOKEN:-dev-solver-worker-token}
+      PORT: "8016"
+      SOLVER_MAX_WALLTIME_SECONDS: ${SOLVER_MAX_WALLTIME_SECONDS:-600}
+      OMP_NUM_THREADS: ${SOLVER_OMP_NUM_THREADS:-1}
+      OPENBLAS_NUM_THREADS: ${SOLVER_OMP_NUM_THREADS:-1}
+      MKL_NUM_THREADS: ${SOLVER_OMP_NUM_THREADS:-1}
+      NUMEXPR_NUM_THREADS: ${SOLVER_OMP_NUM_THREADS:-1}
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    cpus: "${SOLVER_WORKER_CPUS:-2.0}"
+    mem_limit: ${SOLVER_WORKER_MEM_LIMIT:-2g}
+    pids_limit: ${SOLVER_WORKER_PIDS_LIMIT:-256}
+    tmpfs:
+      - /scratch:rw,nosuid,nodev,size=268435456,uid=10001,gid=10001,mode=1777
+      - /tmp:rw,nosuid,nodev,size=67108864,mode=1777
+    deploy:
+      replicas: ${SOLVER_WORKER_REPLICAS:-4}
+    depends_on:
+      numerics:
+        condition: service_healthy
+    logging: *default-logging
+    networks: [solver-net]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8016/healthz')"]
       interval: 5s
       timeout: 3s
       retries: 20
@@ -755,6 +867,8 @@ services:
       MCP_PROPERTIES_SCOPE: ${MCP_PROPERTIES_SCOPE:-mcp:properties}
       MCP_FORMULATION_URL: ${MCP_FORMULATION_URL:-http://formulation-rules:8005/mcp}
       MCP_FORMULATION_SCOPE: ${MCP_FORMULATION_SCOPE:-mcp:formulation}
+      MCP_PLANNING_URL: ${MCP_PLANNING_URL:-http://planning:8015/mcp}
+      MCP_PLANNING_SCOPE: ${MCP_PLANNING_SCOPE:-mcp:planning}
       MINIO_ENDPOINT: ${MINIO_ENDPOINT:-minio:9000}
       MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-minioadmin}
       MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-minioadmin}
@@ -770,6 +884,8 @@ services:
         condition: service_healthy
       minio-init:
         condition: service_completed_successfully
+      planning:
+        condition: service_healthy
     ports:
       - "127.0.0.1:${CONTROL_PLANE_HOST_PORT:-8000}:8000"
     logging: *default-logging
@@ -885,10 +1001,14 @@ services:
       EVENT_MAX_DELIVERIES: ${EVENT_MAX_DELIVERIES:-5}
       EVENT_DEAD_LETTER_STREAM: ${EVENT_DEAD_LETTER_STREAM:-events:dead-letter}
       DB_CONN_MAX_AGE: "0"
+      MCP_PLANNING_URL: ${MCP_PLANNING_URL:-http://planning:8015/mcp}
+      MCP_PLANNING_SCOPE: ${MCP_PLANNING_SCOPE:-mcp:planning}
     depends_on:
       control-plane:
         condition: service_healthy
       redis:
+        condition: service_healthy
+      planning:
         condition: service_healthy
     logging: *default-logging
     networks: [edge, internal]
@@ -987,6 +1107,10 @@ services:
         condition: service_healthy
       experiment-templates:
         condition: service_healthy
+      numerics:
+        condition: service_healthy
+      planning:
+        condition: service_healthy
       knowledge-ingest:
         condition: service_healthy
       control-plane-consumer:
@@ -1035,6 +1159,8 @@ networks:
         - subnet: ${COMPOSE_SUBNET:-172.28.0.0/24}
           ip_range: ${COMPOSE_IP_RANGE:-172.28.0.128/25}
   internal:
+    internal: true
+  solver-net:
     internal: true
 
 volumes:
