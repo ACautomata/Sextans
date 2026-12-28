@@ -348,7 +348,9 @@ class TestArchiveListSourceToolResultReader:
             },
             correlation_id="call-truncated",
         )
-        reader = ArchiveListSourceToolResultReader(archive)
+        reader = ArchiveListSourceToolResultReader(
+            archive, StaticMcpToolClassifier(frozenset({'search_compounds'}))
+        )
         context = PresentationContext(
             tenant_id=tenant_id, user_id=state["user_id"], session_id=session_id
         )
@@ -378,7 +380,17 @@ class TestArtifactSourceComparison:
         )
 
     def test_artifact_producing_mcp_tools_decode_as_usable_sources(self) -> None:
-        decoder = SourceToolResultDecoder()
+        decoder = SourceToolResultDecoder(
+            StaticMcpToolClassifier(
+                frozenset(
+                    {
+                        'publish_ranked_candidates',
+                        'validate_and_publish_formulation',
+                        'render_experiment_plan',
+                    }
+                )
+            )
+        )
         for tool_name in (
             "publish_ranked_candidates",
             "validate_and_publish_formulation",
@@ -580,3 +592,71 @@ class TestGateProtocolPolymorphism:
         assert outcome.rule == "custom_envelope_rule"
         assert custom.seen
         assert classifier.calls == 0
+
+
+class StaticMcpToolClassifier:
+    """Minimal inner Protocol implementation for tests (not a ToolCatalog)."""
+
+    def __init__(self, names: frozenset[str]) -> None:
+        self._names = names
+
+    def is_mcp_tool(self, name: str) -> bool:
+        return name in self._names
+
+
+class TestSourceToolMcpClassifierPort:
+    def test_decoder_requires_port_and_uses_injected_protocol(self) -> None:
+        with pytest.raises(TypeError):
+            SourceToolResultDecoder()
+
+        decoder = SourceToolResultDecoder(
+            StaticMcpToolClassifier(frozenset({"custom_mcp_query"}))
+        )
+        payload = {
+            "tool_call_id": "call-c1",
+            "tool_name": "custom_mcp_query",
+            "status": "success",
+            "output": {"ok": True},
+        }
+        decoded = decoder.from_payload("call-c1", payload)
+        assert decoded is not None and decoded.usable
+        assert (
+            decoder.from_payload(
+                "call-c2", {**payload, "tool_call_id": "call-c2", "tool_name": "search_compounds"}
+            )
+            is None
+        )
+
+    async def test_archive_reader_requires_port_and_uses_injected_protocol(self) -> None:
+        archive = InMemoryArchiveRecorder()
+        with pytest.raises(TypeError):
+            ArchiveListSourceToolResultReader(archive)
+
+        tenant_id = str(uuid4())
+        session_id = str(uuid4())
+        state = {
+            "tenant_id": tenant_id,
+            "user_id": str(uuid4()),
+            "session_id": session_id,
+            "run_id": "run-1",
+        }
+        await ArchiveCapture(archive).append(
+            state,
+            "tool.result",
+            {
+                "tool_call_id": "call-custom-1",
+                "tool_name": "custom_mcp_query",
+                "status": "success",
+                "output": {"ok": True, "value": 42},
+            },
+            correlation_id="call-custom-1",
+        )
+        reader = ArchiveListSourceToolResultReader(
+            archive, StaticMcpToolClassifier(frozenset({"custom_mcp_query"}))
+        )
+        context = PresentationContext(
+            tenant_id=tenant_id, user_id=state["user_id"], session_id=session_id
+        )
+        result = await reader.read("call-custom-1", context)
+        assert result.usable
+        assert result.output == {"ok": True, "value": 42}

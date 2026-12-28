@@ -29,6 +29,7 @@ from runtime.app.graph import ReActGraph
 from runtime.app.llm import ScriptedChatModel, ScriptedToolModel
 from runtime.app.presentation.model import PresentationContext
 from runtime.app.runner import RunOrchestrator
+from runtime.app.skills.catalog import ToolCatalog
 from sextans.contracts import RuntimeMessage, RuntimeRunRequest, SSEEventType
 
 
@@ -455,7 +456,7 @@ class TestRawArchive:
         await pool.open()
         objects = AsyncRawObjectStoreAdapter(InMemoryRawObjectStore())
         recorder = PostgresArchiveRecorder(pool, objects)
-        reader = PostgresSourceToolResultReader(pool, objects)
+        reader = PostgresSourceToolResultReader(pool, objects, ToolCatalog.default())
         actor = ArchiveActor(str(uuid4()), str(uuid4()), str(uuid4()), "run-source-reader")
         other_actor = ArchiveActor(
             str(uuid4()), actor.user_id, actor.session_id, "run-source-reader-other"

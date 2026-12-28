@@ -66,6 +66,12 @@ class SourceToolResult:
         }
 
 
+class McpToolClassifier(Protocol):
+    """Inner port identifying whether a tool name is an MCP query tool."""
+
+    def is_mcp_tool(self, name: str) -> bool: ...
+
+
 class SourceToolResultReader(Protocol):
     """Read-only port fetching archived MCP results for source tool_call_ids."""
 

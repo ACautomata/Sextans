@@ -8,6 +8,7 @@ from runtime.app.presentation.library import InterfaceSpec
 from runtime.app.presentation.model import (
     PRESENTATION_CLASSIFIER_MARKER,
     PRESENTATION_FILTER_MARKER,
+    McpToolClassifier,
     PresentationClassifier,
     PresentationContext,
     PresentationOutcome,
@@ -49,6 +50,7 @@ __all__ = [
     "GenerateInterfaceTool",
     "InterfaceEnvelopeRule",
     "InterfaceSpec",
+    "McpToolClassifier",
     "LlmPresentationClassifier",
     "MessageSurfaceRule",
     "NonDeterministicFunctionRule",

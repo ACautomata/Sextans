@@ -8,8 +8,11 @@ from sextans.common import RawArchiveSerializer
 
 from runtime.app.archive.model import ArchiveRecord
 from runtime.app.archive.repository import RawObjectStore
-from runtime.app.presentation.model import PresentationContext, SourceToolResult
-from runtime.app.skills.catalog import ToolCatalog
+from runtime.app.presentation.model import (
+    McpToolClassifier,
+    PresentationContext,
+    SourceToolResult,
+)
 
 
 class ArchiveRecordLister(Protocol):
@@ -21,14 +24,14 @@ class ArchiveRecordLister(Protocol):
 class SourceToolResultDecoder:
     """Decodes archived tool.result payloads into validated MCP source evidence."""
 
-    def __init__(self, catalog: ToolCatalog | None = None) -> None:
-        self._catalog = catalog or ToolCatalog.default()
+    def __init__(self, mcp_tools: McpToolClassifier) -> None:
+        self._mcp_tools = mcp_tools
 
     def from_payload(self, tool_call_id: str, payload: Any) -> SourceToolResult | None:
         if not isinstance(payload, dict) or payload.get("tool_call_id") != tool_call_id:
             return None
         tool_name = str(payload.get("tool_name") or "")
-        if not self._catalog.is_mcp_tool(tool_name):
+        if not self._mcp_tools.is_mcp_tool(tool_name):
             return None
         output = payload.get("output")
         truncated = self._is_truncated(output, payload.get("message"))
@@ -54,9 +57,9 @@ class SourceToolResultDecoder:
 class ArchiveListSourceToolResultReader:
     """Reads MCP source results from an archive lister (raw archive read-only seam)."""
 
-    def __init__(self, archive: ArchiveRecordLister, catalog: ToolCatalog | None = None) -> None:
+    def __init__(self, archive: ArchiveRecordLister, mcp_tools: McpToolClassifier) -> None:
         self._archive = archive
-        self._decoder = SourceToolResultDecoder(catalog)
+        self._decoder = SourceToolResultDecoder(mcp_tools)
 
     async def read(self, tool_call_id: str, context: PresentationContext) -> SourceToolResult:
         missing = SourceToolResult(tool_call_id=tool_call_id, found=False)
@@ -93,11 +96,11 @@ class PostgresSourceToolResultReader:
         self,
         pool: AsyncConnectionPool,
         objects: RawObjectStore,
-        catalog: ToolCatalog | None = None,
+        mcp_tools: McpToolClassifier,
     ) -> None:
         self._pool = pool
         self._objects = objects
-        self._decoder = SourceToolResultDecoder(catalog)
+        self._decoder = SourceToolResultDecoder(mcp_tools)
 
     async def read(self, tool_call_id: str, context: PresentationContext) -> SourceToolResult:
         missing = SourceToolResult(tool_call_id=tool_call_id, found=False)
