@@ -25,6 +25,7 @@ from runtime.app.presentation.model import (
     SourceToolResult,
     SourceToolResultReader,
 )
+from runtime.app.presentation.rules import MessageSurfaceRule
 
 logger = logging.getLogger(__name__)
 
@@ -39,7 +40,7 @@ class PresentationGate:
     concrete adapters. Deterministic rules always run first and deny invalid
     envelopes, missing or malformed source annotations, oversized programs,
     forbidden statements, non-deterministic functions, symbols outside the
-    build-time whitelist, banned terminology, missing roots and unbound detail
+    build-time whitelist, banned terminology, missing roots and non-message
     surfaces without calling the classifier. The gate then fetches archived MCP
     source results through the injected SourceToolResultReader port (read-only);
     missing, truncated or unreadable records deny before classification. The
@@ -107,6 +108,10 @@ class PresentationGate:
         try:
             validated = GenerateInterfaceInput.model_validate(args)
         except ValidationError:
+            if isinstance(raw_descriptor, dict) and MessageSurfaceRule.is_forbidden_surface(
+                raw_descriptor.get("surface")
+            ):
+                return None, self._outcome_from_violation(MessageSurfaceRule.violation())
             return None, self._invalid_envelope()
         descriptor = validated.descriptor
         violation = await self._rules.first_violation(

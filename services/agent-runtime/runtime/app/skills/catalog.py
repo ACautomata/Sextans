@@ -10,7 +10,6 @@ from sextans.contracts import (
     INTERFACE_PROGRAM_MAX_CHARS,
     INTERFACE_SCHEMA_VERSION,
     INTERFACE_TOOL_NAME,
-    InterfaceSurface,
 )
 
 
@@ -47,8 +46,10 @@ class ToolCatalog:
                         "分子查询记录（调用 compute_properties 时设置 include_conformer=true），"
                         "当分子/化合物查询具有权威构象或用户讨论分子结构时，"
                         "应主动生成 3D 分子自由视图，"
-                        "不要等待用户明确要求；也可用 surface 为热点笔记、记忆索引、活动时间线、"
-                        "团队看板、审核与核验明细生成只读明细界面；程序必须遵循系统提示中的界面生成规范"
+                        "不要等待用户明确要求；界面只在消息流中展示，"
+                        "热点笔记、记忆索引、活动时间线、团队看板、审核与核验明细"
+                        "由工作台原生组件展示，不要为这些区域生成界面；"
+                        "程序必须遵循系统提示中的界面生成规范"
                     ),
                     mcp_server="runtime",
                     args_schema={
@@ -74,10 +75,6 @@ class ToolCatalog:
                                         "type": "string",
                                         "minLength": 1,
                                         "maxLength": INTERFACE_PROGRAM_MAX_CHARS,
-                                    },
-                                    "surface": {
-                                        "type": "string",
-                                        "enum": [surface.value for surface in InterfaceSurface],
                                     },
                                     "source_tool_call_ids": {
                                         "type": "array",

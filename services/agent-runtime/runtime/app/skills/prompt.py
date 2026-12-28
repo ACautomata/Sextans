@@ -57,8 +57,7 @@ class AgentPromptBuilder:
                     "## 生成界面",
                     "- generate_interface(descriptor)：当需要把查询记录的结果表、对比、"
                     "图表、文献依据、3D 分子视图，或产物（候选分子、候选配方、实验方案）内容"
-                    "展示给用户时，或需要为热点笔记、记忆索引、活动时间线、团队看板、"
-                    "审核/核验明细生成只读明细界面时，调用该工具生成只读界面描述。",
+                    "在消息流中展示给用户时，调用该工具生成只读界面描述。",
                     "查询记录的结果表、对比、图表与文献依据使用受控组件（如 Table、Chart、Quote）"
                     "呈现：由你把来源查询记录中的数值、单位、SMILES 与文献依据"
                     "逐字转写进受控组件参数"
@@ -77,12 +76,9 @@ class AgentPromptBuilder:
                     "权威构象，先调用 compute_properties 并设置 include_conformer=true，再通过 "
                     "dataRef 引用该查询记录读取权威构象坐标，"
                     "不得自行生成坐标或由结构文本推导几何。",
-                    "- descriptor 的可选 surface 字段指定展示区域："
-                    "message（默认，消息流）、hot_note、memory_index、"
-                    "activity_timeline、team_board、review_detail、validation_detail。"
-                    "上下文或协作区域的明细界面必须用自由视图的 dataRef 引用对应的"
-                    "当前任务权威记录（如 hot_note:<任务 id>、"
-                    "review_record:<任务 id>、validation_report:<任务 id>）。",
+                    "- 界面只在消息流中展示；热点笔记、记忆索引、活动时间线、团队看板、"
+                    "审核明细与核验明细始终由工作台原生组件按宿主投影与事件展示，"
+                    "不要为这些右侧区域生成界面，也不要设置展示区域字段。",
                     "界面程序只用于只读展示，不得替代审核结论、核验状态、团队任务状态、"
                     "产物编辑/确认/发布等原生控件与状态。",
                     *(["", self._interface_prompt] if self._interface_prompt else []),

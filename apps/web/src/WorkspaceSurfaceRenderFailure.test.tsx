@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   ApiClient,
   HotNote,
+  RawArchiveRecord,
+  RawArchiveStatus,
   Session,
   SSEEvent,
   TeamBoard,
@@ -34,38 +36,31 @@ const task: Session = {
   last_message_at: null, run_state: "idle", active_run_id: null,
 };
 
-function freeViewProgram(refs: string | string[], title: string) {
-  const html = '<div id="out"></div><script>var d=window.__SEXTANS_DATA__;document.getElementById("out").textContent=d.records.length;</script>';
-  const dataRef = JSON.stringify(refs);
-  return `root = Col([title, view])\ntitle = Title(${JSON.stringify(title)})\nview = HtmlView(${JSON.stringify(html)}, ${dataRef}, 240, "权威数据")`;
-}
-
-function surfaceDescriptor(surface: string, refs: string | string[], title = "生成明细") {
+function legacySurfaceDescriptor(surface: string, ref: string, title: string) {
+  const html = "<div id='out'>历史内容</div>";
   return {
     schema_version: "sextans.interface.v1",
     kind: "openui_lang",
     library: "@openuidev/intelligent-ui-library",
     library_version: "0.0.7",
     surface,
-    program: freeViewProgram(refs, title),
+    program: `root = Col([title, view])\ntitle = Title(${JSON.stringify(title)})\nview = HtmlView(${JSON.stringify(html)}, ${JSON.stringify(ref)}, 240, "历史明细")`,
   };
 }
 
-function interfaceEventData(
-  surface: string,
-  refs: string | string[],
-  overrides: Record<string, unknown> = {},
-) {
+function liveSurfaceEvent(surface: string, ref: string, title: string) {
   return {
     tenant_id: "t1",
-    interface_id: `iface-${surface}`,
-    tool_call_id: `call-${surface}`,
-    descriptor: surfaceDescriptor(surface, refs),
+    interface_id: `iface-live-${surface}`,
+    tool_call_id: `call-live-${surface}`,
+    descriptor: {
+      ...legacySurfaceDescriptor(surface, ref, title),
+      source_tool_call_ids: ["call-a", "call-b"],
+    },
     decision: "allow",
     reason: "界面描述符合受控组件与确定性要求",
     rule: "presentation_rules",
     code: null,
-    ...overrides,
   };
 }
 
@@ -94,48 +89,6 @@ async function openWorkspace(overrides: Partial<ApiClient> = {}) {
       schema_version: "1",
     });
   return { ...view, emit };
-}
-
-function emitReview(
-  emit: (type: SSEEvent["type"], data: SSEEvent["data"], cursor: string) => void,
-  { callId, toolName, server, input, output, base }: {
-    callId: string;
-    toolName: string;
-    server: string;
-    input: Record<string, unknown>;
-    output?: Record<string, unknown>;
-    base: number;
-  },
-) {
-  emit("review.decided", {
-    tenant_id: "t1",
-    tool_call_id: callId,
-    tool_name: toolName,
-    mcp_server: server,
-    input,
-    decision: "allow",
-    reason: "常规查询，符合当前任务范围",
-    rule: "classifier",
-    review_mode: "auto",
-  }, `${base}-0`);
-  emit("tool_call.started", {
-    tenant_id: "t1",
-    tool_call_id: callId,
-    tool_name: toolName,
-    mcp_server: server,
-    input,
-  }, `${base}-1`);
-  emit("tool_call.completed", {
-    tenant_id: "t1",
-    tool_call_id: callId,
-    tool_name: toolName,
-    mcp_server: server,
-    status: "success",
-    output: output ?? {},
-    error: null,
-    duration_ms: 12,
-    review_result: "allow",
-  }, `${base}-2`);
 }
 
 const hotNote: HotNote = {
@@ -202,6 +155,62 @@ const board: TeamBoard = {
   ],
 };
 
+function archivedInterfaceRecord(
+  id: string,
+  sequence: number,
+  interfaceId: string,
+  descriptor: Record<string, unknown>,
+): RawArchiveRecord {
+  return {
+    id,
+    tenant_id: "t1",
+    session_id: "s1",
+    user_id: "u1",
+    run_id: "run-1",
+    sequence,
+    actor_kind: "main_assistant",
+    actor_id: "main",
+    role: "assistant",
+    kind: "tool.result",
+    payload: {
+      tool_call_id: interfaceId,
+      tool_name: "generate_interface",
+      status: "success",
+      output: {
+        ok: true,
+        interface_id: interfaceId,
+        schema_version: "1",
+        descriptor,
+        presentation: {
+          decision: "allow",
+          reason: "界面描述符合受控组件与确定性要求",
+          rule: "presentation_rules",
+          code: null,
+        },
+      },
+    },
+    payload_text: "{}",
+    sha256: "a".repeat(64),
+    source: "raw_runtime",
+    integrity: "complete",
+    integrity_verified: true,
+    history_completeness: "complete",
+    correlation_id: interfaceId,
+    causation_id: null,
+    references: [],
+    created_at: "2026-01-01T00:00:00Z",
+  };
+}
+
+const ARCHIVE_STATUS: RawArchiveStatus = {
+  record_count: 2,
+  archive: "complete",
+  prompt_trimmed: false,
+  raw_missing: false,
+  last_sequence: 2,
+  anomaly_count: 0,
+};
+
 beforeEach(() => {
   rendererMock.mockClear();
   window.localStorage.clear();
@@ -212,70 +221,78 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("Workspace context and collaboration surface render failures", () => {
-  it("restores the native hot note detail when the surface renderer throws", async () => {
-    const { emit, container } = await openWorkspace({
+describe("Native regions are independent of generated interface rendering (#177)", () => {
+  it("never mounts live non-message interfaces so native regions never depend on their renderer", async () => {
+    const { emit } = await openWorkspace({
       getHotNote: vi.fn().mockResolvedValue(hotNote),
+      getTeamBoard: vi.fn().mockResolvedValue(board),
+    });
+    expect(await screen.findByText("固定热点目标")).toBeVisible();
+    rendererMock.mockClear();
+
+    await act(async () => {
+      emit("interface.generated", liveSurfaceEvent("hot_note", "hot_note:s1", "实时热点界面"), "40-0");
+      emit("interface.generated", liveSurfaceEvent("team_board", "team_board:s1", "实时看板界面"), "40-1");
+      emit("interface.generated", liveSurfaceEvent("review_detail", "review_record:s1", "实时审核界面"), "40-2");
+    });
+
+    expect(rendererMock).not.toHaveBeenCalled();
+    expect(screen.queryByText("实时热点界面")).not.toBeInTheDocument();
+    expect(screen.queryByText("实时看板界面")).not.toBeInTheDocument();
+    expect(screen.queryByText("实时审核界面")).not.toBeInTheDocument();
+    expect(screen.getByText("固定热点目标")).toBeVisible();
+    const team = screen.getByRole("region", { name: "协作者团队" });
+    expect(within(team).getByText("核对成膜添加剂独立证据")).toBeVisible();
+    expect(within(team).getByText("含硫添加剂更稳定")).toBeVisible();
+    expect(screen.queryByText(GENERATED_INTERFACE_FALLBACK_TEXT)).not.toBeInTheDocument();
+  });
+
+  it("confines legacy replay render failures to the replay block while native detail stays intact", async () => {
+    const records = [
+      archivedInterfaceRecord(
+        "r-hot",
+        1,
+        "iface-hot",
+        legacySurfaceDescriptor("hot_note", "hot_note:s1", "归档热点界面"),
+      ),
+      archivedInterfaceRecord(
+        "r-board",
+        2,
+        "iface-board",
+        legacySurfaceDescriptor("team_board", "team_board:s1", "归档看板界面"),
+      ),
+    ];
+    const { container } = await openWorkspace({
+      getRawArchive: vi.fn().mockResolvedValue({ status: ARCHIVE_STATUS, records }),
+      getHotNote: vi.fn().mockResolvedValue(hotNote),
+      getTeamBoard: vi.fn().mockResolvedValue(board),
     });
     expect(await screen.findByText("固定热点目标")).toBeVisible();
 
-    await act(async () => {
-      emit("interface.generated", interfaceEventData("hot_note", "hot_note:s1"), "40-0");
+    const hotReplay = await waitFor(() => {
+      const block = container.querySelector('[data-legacy-surface-replay="hot_note"]');
+      expect(block).not.toBeNull();
+      return block as HTMLElement;
     });
+    await waitFor(() =>
+      expect(within(hotReplay).getByText(GENERATED_INTERFACE_FALLBACK_TEXT)).toBeVisible(),
+    );
+    const boardReplay = container.querySelector(
+      '[data-legacy-surface-replay="team_board"]',
+    ) as HTMLElement;
+    expect(boardReplay).not.toBeNull();
+    await waitFor(() =>
+      expect(within(boardReplay).getByText(GENERATED_INTERFACE_FALLBACK_TEXT)).toBeVisible(),
+    );
 
-    await waitFor(() => expect(rendererMock).toHaveBeenCalled());
-    expect(screen.getByText("固定热点目标")).toBeVisible();
-    expect(screen.getByText("固定热点")).toBeVisible();
-    expect(screen.queryByText(GENERATED_INTERFACE_FALLBACK_TEXT)).not.toBeInTheDocument();
-    expect(container.querySelector('[data-generated-surface="hot_note"]')).toBeNull();
-  });
+    const hotSection = screen.getByRole("region", { name: "热点笔记" });
+    expect(within(hotSection).getByText("固定热点目标")).toBeVisible();
+    expect(within(hotSection).getByText("固定热点")).toBeVisible();
+    expect(within(hotSection).getByText("版本 3")).toBeVisible();
 
-  it("restores the native team board detail when the surface renderer throws", async () => {
-    const { emit, container } = await openWorkspace({
-      getTeamBoard: vi.fn().mockResolvedValue(board),
-    });
-    const team = await screen.findByRole("region", { name: "协作者团队" });
-    expect(within(team).getByText("核对成膜添加剂独立证据")).toBeVisible();
-
-    await act(async () => {
-      emit("interface.generated", interfaceEventData("team_board", "team_board:s1"), "41-0");
-    });
-
-    await waitFor(() => expect(rendererMock).toHaveBeenCalled());
+    const team = screen.getByRole("region", { name: "协作者团队" });
     expect(within(team).getByText("核对成膜添加剂独立证据")).toBeVisible();
     expect(within(team).getByText("含硫添加剂更稳定")).toBeVisible();
     expect(within(team).getByText(/独立结论已写入共享任务/)).toBeVisible();
-    expect(screen.queryByText(GENERATED_INTERFACE_FALLBACK_TEXT)).not.toBeInTheDocument();
-    expect(container.querySelector('[data-generated-surface="team_board"]')).toBeNull();
-  });
-
-  it("restores the native query detail when the review detail renderer throws", async () => {
-    const { emit, container } = await openWorkspace();
-    await act(async () => {
-      emitReview(emit, {
-        callId: "call-q",
-        toolName: "search_compounds",
-        server: "compound",
-        input: { query: "碳酸乙烯酯", top_k: 5 },
-        output: {
-          ok: true,
-          summary: "固定查询摘要",
-          items: [{ compound_id: "c1", name: "碳酸乙烯酯" }],
-        },
-        base: 42,
-      });
-    });
-    expect(await screen.findByText("固定查询摘要")).toBeVisible();
-    expect(container.querySelector('[data-query-record="call-q"]')).not.toBeNull();
-
-    await act(async () => {
-      emit("interface.generated", interfaceEventData("review_detail", "review_record:s1"), "42-3");
-    });
-
-    await waitFor(() => expect(rendererMock).toHaveBeenCalled());
-    expect(screen.getByText("固定查询摘要")).toBeVisible();
-    expect(container.querySelector('[data-query-record="call-q"]')).not.toBeNull();
-    expect(screen.queryByText(GENERATED_INTERFACE_FALLBACK_TEXT)).not.toBeInTheDocument();
-    expect(container.querySelector('[data-generated-surface="review_detail"]')).toBeNull();
   });
 });

@@ -8,7 +8,7 @@ import { PINNED_LIBRARY_URLS } from "./free-view/policy";
 import { BUILTIN_FUNCTION_DESCRIPTIONS } from "./localization";
 import { generativeLibrary } from "./library";
 
-export const PROMPT_VERSION = "sextans-openui-prompt-2026-12-28.v9";
+export const PROMPT_VERSION = "sextans-openui-prompt-2026-12-28.v10";
 
 const PREAMBLE =
   "你是 Sextans 研发工作台的中文界面生成助手。你根据本轮给出的权威查询记录，为用户问题生成一段 OpenUI Lang 程序（界面描述）。只输出程序本身，不要输出 Markdown 代码围栏、解释或任何前后缀文字。";
@@ -37,7 +37,7 @@ const DISPLAY_ROUTING_RULES = [
 ];
 
 const FREE_VIEW_RULES = [
-  "自由视图的调用参数顺序为 (html, dataRef, height?, title?)。每个自由视图必须提供 dataRef：引用当前研发任务中已有的权威记录，格式为 kind:record-id，kind 只能是 query_record、artifact、hot_note、team_board、memory_index、activity_timeline、review_record、validation_report（hot_note、team_board、memory_index、activity_timeline、review_record、validation_report 的 record-id 是当前任务 id；query_record 是工具调用 id；artifact 是产物 id），可传单个字符串或最多 8 个字符串的数组；引用缺失、格式错误、不属于当前任务或权限不符时，自由视图显示为不可用占位。不得在 html 中内联任务数据、科学数值、SMILES 或坐标。宿主会在模型脚本执行前把已校验的权威记录注入 window.__SEXTANS_DATA__ = { refs: [引用...], records: [{ ref, kind, id, data }] }，其中 data 是该记录的权威内容；query_record 的 data 为 { tool_call_id, tool_name, service, output }，output 是该查询记录的权威载荷；自由视图（产物、3D 分子视图与明细 surface）渲染脚本只从该变量读取数据。查询记录的结果表、对比、图表与文献依据新界面不走自由视图，按上方受控组件规则转写并标注 source_tool_call_ids。",
+  "自由视图的调用参数顺序为 (html, dataRef, height?, title?)。每个自由视图必须提供 dataRef：引用当前研发任务中已有的权威记录，格式为 kind:record-id，kind 用 query_record（工具调用 id）或 artifact（产物 id），可传单个字符串或最多 8 个字符串的数组；引用缺失、格式错误、不属于当前任务或权限不符时，自由视图显示为不可用占位。不得在 html 中内联任务数据、科学数值、SMILES 或坐标。宿主会在模型脚本执行前把已校验的权威记录注入 window.__SEXTANS_DATA__ = { refs: [引用...], records: [{ ref, kind, id, data }] }，其中 data 是该记录的权威内容；query_record 的 data 为 { tool_call_id, tool_name, service, output }，output 是该查询记录的权威载荷；自由视图（产物与 3D 分子视图）渲染脚本只从该变量读取数据。查询记录的结果表、对比、图表与文献依据新界面不走自由视图，按上方受控组件规则转写并标注 source_tool_call_ids。",
   `自由视图的 html 只能加载以下固定库 URL（必须逐字一致，不得追加 query、fragment 或额外路径）：${PINNED_LIBRARY_URLS.map((asset) => asset.url).join("、")}。不得出现任何其他外部 URL、图片或字体；运行时加载固定库时用 window.__SEXTANS_TRUST__.createScriptURL("固定 URL") 创建脚本地址。`,
   "自由视图内禁止 eval、new Function、fetch、XMLHttpRequest、WebSocket、EventSource、iframe、form、window.open；脚本与样式保持内联，交互状态只保存在 iframe 本地。",
   "自由视图的唯一动作是继续提问：只能在用户点击事件处理中调用 window.__SEXTANS_CONTINUE_ASKING__(提议文本)；不要在加载、定时器、渲染表达式或其他自动流程中调用，也不要直接调用 parent.postMessage。宿主会把提议文本显示为可编辑确认输入，由用户确认后作为新消息发送。",
@@ -90,11 +90,9 @@ const STYLE_RULES = [
   "每个输入控件都要有用：要么改变页面上显示的内容，要么位于 Form 中随提交按钮发送；不要放置无效输入，不要生成会修改业务数据的表单。",
 ];
 
-const SURFACE_RULES = [
-  "界面用途由描述符的可选 surface 字段指定：缺省为 message（消息流）；hot_note（热点笔记）、memory_index（语义记忆索引）、activity_timeline（活动时间线）、team_board（团队看板）、review_detail（审核明细）、validation_detail（核验明细）为上下文或协作区域的明细展示。",
-  "使用上下文或协作区域 surface 时，必须用校验过的自由视图通过 dataRef 引用对应的当前任务权威记录：hot_note 用 hot_note:<当前任务 id>，memory_index 用 memory_index:<当前任务 id>，activity_timeline 用 activity_timeline:<当前任务 id>，team_board 用 team_board:<当前任务 id>，review_detail 用 review_record:<当前任务 id>，validation_detail 用 validation_report:<当前任务 id>；缺少、格式错误或引用其他任务时宿主会降级为固定展示。",
-  "上下文与协作区域的生成界面只展示该区域记录的明细内容：hot_note 的 data 为 { session_id, version, revision_id, content }；memory_index 的 data 为 { session_id, indexes: [{ index_id, version, reason, summary, tags, record_refs }] }；activity_timeline 的 data 为 { session_id, entries: [{ id, kind, actor_kind, actor_id, title, detail, created_at }] }；team_board 的 data 为 { tasks, messages }；review_record 的 data 为 { session_id, reviews: [{ tool_call_id, tool_name, service, decision, reason, rule, review_mode, status, input, output, error, duration_ms }] }；validation_report 的 data 为 { session_id, artifacts, query_records: [{ tool_call_id, tool_name, service, validation }] }。",
-  "上下文与协作区域的生成界面不得改写或替代审核结论（放行/需您确认/拒绝）、确定性核验通过/失败、团队任务状态、原始档案诊断等审计状态；这些状态由宿主原生组件展示，界面只能客观展示明细记录内容，不得把核验未通过写成通过或改动任务状态。",
+const MESSAGE_SCOPE_RULES = [
+  "生成界面只展示在消息流中，描述符无需设置展示区域字段，也不要为消息流以外的区域生成界面。",
+  "热点笔记、语义记忆索引、活动时间线、团队看板、审核明细与核验明细等右侧上下文、协作与时间线区域始终由工作台原生组件展示，不由生成界面替换或改写。",
 ];
 
 export const QUERY_RECORD_EXAMPLE_PROGRAM =
@@ -137,7 +135,7 @@ export function buildPromptOptions(): PromptOptions {
       ...DISPLAY_ROUTING_RULES,
       ...FREE_VIEW_RULES,
       ...FREE_VIEW_3D_RULES,
-      ...SURFACE_RULES,
+      ...MESSAGE_SCOPE_RULES,
     ],
     examples: [
       QUERY_RECORD_EXAMPLE,

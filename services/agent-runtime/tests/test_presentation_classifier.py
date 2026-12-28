@@ -157,6 +157,14 @@ class TestLlmPresentationClassifier:
         assert "不可信" in prompt
         assert "query_record:" not in prompt
 
+    def test_prompt_does_not_require_surface_binding(self) -> None:
+        prompt = LlmPresentationClassifier.SYSTEM_PROMPT
+        assert "只用于消息流" in prompt
+        assert "原生组件" in prompt
+        assert "hot_note:" not in prompt
+        assert "review_record:" not in prompt
+        assert "surface" not in prompt
+
     async def test_sends_descriptor_program_to_model_with_system_prompt(self) -> None:
         seen: list[list[Any]] = []
 

@@ -111,6 +111,43 @@ class TestGenerateInterfaceToolContracts:
         with pytest.raises(ValidationError):
             InterfaceToolInput.model_validate({})
 
+    @pytest.mark.parametrize(
+        "surface",
+        [
+            "hot_note",
+            "memory_index",
+            "activity_timeline",
+            "team_board",
+            "review_detail",
+            "validation_detail",
+        ],
+    )
+    def test_new_input_rejects_non_message_surfaces_while_archive_parses(
+        self, surface: str
+    ) -> None:
+        archived = descriptor(surface=surface, source_tool_call_ids=["call-1"])
+        restored = InterfaceDescriptor.model_validate(archived.model_dump(mode="json"))
+        assert restored.surface.value == surface
+        output = InterfaceToolOutput(
+            interface_id="call-1",
+            descriptor=archived,
+            presentation=PresentationRecord(),
+        )
+        output_restored = InterfaceToolOutput.model_validate(output.model_dump())
+        assert output_restored.descriptor.surface.value == surface
+        with pytest.raises(ValidationError):
+            InterfaceToolInput.model_validate(
+                {"descriptor": archived.model_dump(mode="json")}
+            )
+
+    def test_new_input_accepts_message_surface_and_default(self) -> None:
+        explicit = InterfaceToolInput.model_validate(
+            {"descriptor": descriptor(surface="message").model_dump()}
+        )
+        assert explicit.descriptor.surface is InterfaceSurface.MESSAGE
+        defaulted = InterfaceToolInput.model_validate({"descriptor": {"program": VALID_PROGRAM}})
+        assert defaulted.descriptor.surface is InterfaceSurface.MESSAGE
+
     def test_output_and_event_round_trip(self) -> None:
         output = InterfaceToolOutput(
             interface_id="call-1",

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from enum import StrEnum
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sextans.contracts.version import SCHEMA_VERSION
 
 INTERFACE_SCHEMA_VERSION = "sextans.interface.v1"
@@ -52,7 +52,7 @@ class InterfaceDescriptor(BaseModel):
     library: str = Field(default=INTERFACE_LIBRARY, min_length=1, max_length=128)
     library_version: str = Field(default=INTERFACE_LIBRARY_VERSION, min_length=1, max_length=32)
     program: str = Field(min_length=1, max_length=INTERFACE_PROGRAM_MAX_CHARS)
-    # Optional so archived descriptors from before surfaces default to the message stream.
+    # Deprecated for new interfaces; retained so archived detail-surface records parse.
     surface: InterfaceSurface = InterfaceSurface.MESSAGE
     # Source query-record tool_call_id annotations used by presentation review for
     # read-only archive comparison; never injected into the interface as data.
@@ -61,11 +61,18 @@ class InterfaceDescriptor(BaseModel):
 
 
 class GenerateInterfaceInput(BaseModel):
-    """Arguments of the ``generate_interface`` tool call."""
+    """Arguments of the ``generate_interface`` tool call (new interfaces only)."""
 
     model_config = ConfigDict(extra="forbid")
 
     descriptor: InterfaceDescriptor
+
+    @field_validator("descriptor")
+    @classmethod
+    def _message_surface_only(cls, value: InterfaceDescriptor) -> InterfaceDescriptor:
+        if value.surface is not InterfaceSurface.MESSAGE:
+            raise ValueError("generated interfaces only support the message surface")
+        return value
 
 
 class PresentationRecord(BaseModel):
