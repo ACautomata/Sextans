@@ -103,6 +103,7 @@ export interface Artifact {
   supersedes_artifact_id?: string | null;
   validation_state?: ArtifactValidationState;
   validation_report?: Record<string, unknown> | null;
+  tool_call_id?: string | null;
 }
 
 export interface HandoffDraftContextReport {

@@ -44,6 +44,26 @@ class TestPresentationRulesConfigLoader:
             assert any("一" <= ch <= "鿿" for item in tier for ch in item)
         assert "数值" in " ".join(rules.hard_deny)
 
+    def test_repo_rules_cover_artifact_three_tier_presentation(self) -> None:
+        rules = PresentationRulesConfigLoader().load()
+
+        hard = " ".join(rules.hard_deny)
+        assert "配比" in hard
+        assert "工艺参数" in hard
+        assert "步骤" in hard
+        assert "物料清单" in hard
+        assert "用户意图" in hard
+
+        soft = " ".join(rules.soft_deny)
+        assert "产物" in soft
+        assert "受控组件" in soft
+
+        allow = " ".join(rules.allow)
+        for label in ("候选分子", "候选配方", "实验方案"):
+            assert label in allow
+        assert "受控组件" in allow
+        assert "source_tool_call_ids" in allow
+
     @pytest.mark.parametrize(
         "payload",
         [
