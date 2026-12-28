@@ -50,9 +50,7 @@ class AgentPromptBuilder:
                 "索引与 SQL 摘要不是核验凭证；不自动建索引、召回或执行笔记 SQL。",
             ]
         )
-        if state.get("stage") is None and not ActorKind.is_teammate(
-            state.get("actor_kind")
-        ):
+        if state.get("stage") is None and not ActorKind.is_teammate(state.get("actor_kind")):
             lines.extend(
                 [
                     "",
@@ -61,14 +59,18 @@ class AgentPromptBuilder:
                     "图表、文献依据、3D 分子视图，或产物（候选分子、候选配方、实验方案）内容"
                     "展示给用户时，或需要为热点笔记、记忆索引、活动时间线、团队看板、"
                     "审核/核验明细生成只读明细界面时，调用该工具生成只读界面描述。",
-                    "数据关键内容（查询结果表、对比、图表、文献依据、"
-                    "候选分子、候选配方、实验方案）必须使用自由视图"
-                    "并通过 dataRef 读取权威记录：查询记录使用 dataRef 引用 "
-                    "query_record:<查询记录编号>，从注入的权威载荷读取数值"
-                    "与文献依据（逐项可追溯），不要用受控组件转写查询结果；"
-                    "展示产物时 dataRef 指向具体产物记录 artifact:<产物 id>"
-                    "（产物 id 取自工具结果中的 artifact_card.artifact_id），"
-                    "不得把产物中的科学数值、结构、配比或文献依据转写进受控组件参数；"
+                    "查询记录的结果表、对比、图表与文献依据使用受控组件（如 Table、Chart、Quote）"
+                    "呈现：由你把来源查询记录中的数值、单位、SMILES 与文献依据"
+                    "逐字转写进受控组件参数"
+                    "（文献依据可用 Quote 保留原文摘录与出处），不得补写、四舍五入或编造；"
+                    "并在 descriptor.source_tool_call_ids 标注来源查询记录的工具调用编号数组"
+                    '（取自已完成查询工具调用的 tool_call_id，例如 ["call-search-1"]），'
+                    "不得留空或编造编号；查询记录的新界面不再使用自由视图或 dataRef，"
+                    "宿主也不会通过 dataRef 向新界面注入查询记录数据。"
+                    "产物（候选分子、候选配方、实验方案）数据关键内容仍使用自由视图并通过 dataRef "
+                    "引用 artifact:<产物 id> 读取权威记录（产物 id 取自工具结果中的 "
+                    "artifact_card.artifact_id），不得把产物中的科学数值、结构、配比或文献依据"
+                    "转写进受控组件参数；"
                     "当用户讨论分子结构、候选分子含结构信息（如 SMILES），或查询已返回权威构象、"
                     "或物性查询可获取构象时，应主动判断是否适合提供 3D 分子视图：适合时主动调用 "
                     "generate_interface 生成自由视图，不要等待用户明确要求；若当前查询记录还没有"
@@ -83,11 +85,7 @@ class AgentPromptBuilder:
                     "review_record:<任务 id>、validation_report:<任务 id>）。",
                     "界面程序只用于只读展示，不得替代审核结论、核验状态、团队任务状态、"
                     "产物编辑/确认/发布等原生控件与状态。",
-                    *(
-                        ["", self._interface_prompt]
-                        if self._interface_prompt
-                        else []
-                    ),
+                    *(["", self._interface_prompt] if self._interface_prompt else []),
                 ]
             )
         if stage_name:

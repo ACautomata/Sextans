@@ -113,9 +113,15 @@ export function GeneratedInterface({
     if (!text.trim()) return;
     setProposal(text.trim().slice(0, FREE_VIEW_CONTINUE_MAX_CHARS));
   }, []);
+  const hasSourceAnnotation = (record.descriptor.source_tool_call_ids?.length ?? 0) > 0;
   const bridge = useMemo<FreeViewBridge>(
-    () => ({ resolveDataRef: resolveFreeViewData, requestContinueAsking }),
-    [resolveFreeViewData, requestContinueAsking],
+    () => ({
+      resolveDataRef: hasSourceAnnotation
+        ? unavailableFreeViewDataResolver
+        : resolveFreeViewData,
+      requestContinueAsking,
+    }),
+    [hasSourceAnnotation, resolveFreeViewData, requestContinueAsking],
   );
   const handleAction = useCallback((event: unknown) => {
     const text = continueAskingFromAction(event);

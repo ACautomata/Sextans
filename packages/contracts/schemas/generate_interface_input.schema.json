@@ -38,6 +38,13 @@
           "title": "Schema Version",
           "type": "string"
         },
+        "source_tool_call_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Source Tool Call Ids",
+          "type": "array"
+        },
         "surface": {
           "$ref": "#/$defs/InterfaceSurface",
           "default": "message"

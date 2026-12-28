@@ -334,3 +334,52 @@ function freeViewProgram(
 ): string {
   return `root = Col([view])\nview = HtmlView(${JSON.stringify(html)}, ${dataRef}, ${rest})`;
 }
+
+
+describe("GeneratedInterface source-annotated controlled path", () => {
+  it("renders controlled query record tables and citations without free view or host injection", async () => {
+    const resolver = vi.fn();
+    const annotated = record({
+      descriptor: {
+        ...record().descriptor,
+        source_tool_call_ids: ["call-q1"],
+        program:
+          'root = Col([table, cite])\n' +
+          'table = Table(["名称", "分子量（g/mol）"], [["碳酸乙烯酯", 88.06]])\n' +
+          'cite = Quote("碳酸乙烯酯分子量 88.06", "来源：化合物检索")',
+      },
+    });
+    const { container } = render(
+      <GeneratedInterface record={annotated} resolveFreeViewData={resolver} />,
+    );
+
+    expect(await screen.findByText("碳酸乙烯酯")).toBeVisible();
+    expect(screen.getByText("88.06")).toBeVisible();
+    expect(screen.getByText(/碳酸乙烯酯分子量 88.06/)).toBeVisible();
+    expect(container.querySelector("iframe")).toBeNull();
+    expect(resolver).not.toHaveBeenCalled();
+    expect(container.innerHTML).not.toContain("window.__SEXTANS_DATA__=");
+  });
+
+  it("never injects host dataRef records into an interface carrying source_tool_call_ids", async () => {
+    const resolver = vi.fn(() => ({
+      ok: true as const,
+      data: {
+        refs: ["query_record:call-q1"],
+        records: [{ ref: "query_record:call-q1", kind: "query_record", id: "call-q1", data: { secret: "HOST_ONLY_VALUE" } }],
+      },
+    }));
+    const annotated = record({
+      descriptor: {
+        ...descriptorWith(
+          `root = Col([view])\nview = HtmlView("<div id='x'></div>", "query_record:call-q1")`,
+        ),
+        source_tool_call_ids: ["call-q1"],
+      },
+    });
+    render(<GeneratedInterface record={annotated} resolveFreeViewData={resolver} />);
+
+    await waitFor(() => expect(resolver).not.toHaveBeenCalled());
+    expect(screen.queryByText(/HOST_ONLY_VALUE/)).toBeNull();
+  });
+});

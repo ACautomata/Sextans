@@ -380,6 +380,12 @@ describe("generated interface contracts", () => {
       interfaceDescriptorValidator({ ...INTERFACE_DESCRIPTOR, program: "x".repeat(12001) }),
     ).toBe(false);
     expect(
+      interfaceDescriptorValidator({ ...INTERFACE_DESCRIPTOR, source_tool_call_ids: ["call-q1", "call-q2"] }),
+    ).toBe(true);
+    expect(
+      interfaceDescriptorValidator({ ...INTERFACE_DESCRIPTOR, source_tool_call_ids: "call-q1" }),
+    ).toBe(false);
+    expect(
       interfaceDescriptorValidator({ ...INTERFACE_DESCRIPTOR, schema_version: "v9" }),
     ).toBe(true);
     expect(interfaceDescriptorValidator({ kind: "openui_lang" })).toBe(false);
@@ -427,6 +433,45 @@ describe("generated interface contracts", () => {
     expect(generateInterfaceOutputValidator(output)).toBe(true);
     expect(
       generateInterfaceOutputValidator({ ...output, presentation: { decision: "skip" } }),
+    ).toBe(false);
+
+    const presentationAudit = {
+      decision: "deny",
+      reason: "界面数值与来源查询记录不一致",
+      rule: "presentation_classifier",
+      code: null,
+      rule_tier: "hard_deny",
+      rules_version: "sextans-presentation-rules-2026-12-28.v1",
+      rules_source: "services/agent-runtime/config/presentation_rules.json",
+      source_tool_call_ids: ["call-q1"],
+      source: "classifier",
+      classifier: "presentation-model",
+    };
+    expect(
+      generateInterfaceOutputValidator({
+        ...output,
+        descriptor: { ...INTERFACE_DESCRIPTOR, source_tool_call_ids: ["call-q1"] },
+        presentation: presentationAudit,
+      }),
+    ).toBe(true);
+    expect(
+      interfaceGeneratedValidator({
+        ...eventData,
+        decision: "deny",
+        descriptor: { ...INTERFACE_DESCRIPTOR, source_tool_call_ids: ["call-q1"] },
+        rule_tier: "hard_deny",
+        rules_version: "sextans-presentation-rules-2026-12-28.v1",
+        rules_source: "services/agent-runtime/config/presentation_rules.json",
+        source_tool_call_ids: ["call-q1"],
+        source: "classifier",
+        classifier: "presentation-model",
+      }),
+    ).toBe(true);
+    expect(
+      generateInterfaceOutputValidator({
+        ...output,
+        presentation: { ...presentationAudit, rule_tier: 5 },
+      }),
     ).toBe(false);
   });
 });

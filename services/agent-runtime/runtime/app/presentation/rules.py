@@ -53,6 +53,35 @@ class InterfaceEnvelopeRule:
         return None
 
 
+class SourceAnnotationRule:
+    """New interfaces must annotate source query-record tool_call_ids."""
+
+    MAX_IDS = 16
+    ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
+
+    async def check(
+        self,
+        descriptor: InterfaceDescriptor,
+        context: PresentationRuleContext,
+    ) -> PresentationViolation | None:
+        ids = descriptor.source_tool_call_ids
+        if not ids:
+            return PresentationViolation(
+                rule="interface_source_annotation",
+                code="SOURCE_ANNOTATION_MISSING",
+                message="界面描述缺少来源标注，请标注来源查询记录的工具调用编号",
+            )
+        if len(ids) > self.MAX_IDS or any(
+            not isinstance(item, str) or self.ID_PATTERN.fullmatch(item) is None for item in ids
+        ):
+            return PresentationViolation(
+                rule="interface_source_annotation",
+                code="SOURCE_ANNOTATION_INVALID",
+                message="来源标注格式无效，请填写来源查询记录的工具调用编号",
+            )
+        return None
+
+
 class ReadOnlyStatementRule:
     """Generated interfaces are read-only: Query/Mutation statements are rejected."""
 
@@ -347,9 +376,7 @@ class AuthoritativeDataRule:
             try:
                 found = await self._records.exists(reference, caller)
             except Exception:
-                logger.exception(
-                    "authoritative record lookup failed for %s", reference.canonical
-                )
+                logger.exception("authoritative record lookup failed for %s", reference.canonical)
                 return PresentationViolation(
                     rule="authoritative_data",
                     code="AUTHORITATIVE_DATA_UNAVAILABLE",

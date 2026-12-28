@@ -54,6 +54,10 @@ class InterfaceDescriptor(BaseModel):
     program: str = Field(min_length=1, max_length=INTERFACE_PROGRAM_MAX_CHARS)
     # Optional so archived descriptors from before surfaces default to the message stream.
     surface: InterfaceSurface = InterfaceSurface.MESSAGE
+    # Source query-record tool_call_id annotations used by presentation review for
+    # read-only archive comparison; never injected into the interface as data.
+    # Defaulted to [] so archived descriptors without annotations still parse.
+    source_tool_call_ids: list[str] = Field(default_factory=list)
 
 
 class GenerateInterfaceInput(BaseModel):
@@ -73,6 +77,12 @@ class PresentationRecord(BaseModel):
     reason: str = ""
     rule: str = ""
     code: str | None = None
+    rule_tier: str = ""
+    rules_version: str = ""
+    rules_source: str = ""
+    source_tool_call_ids: list[str] = Field(default_factory=list)
+    source: str = ""
+    classifier: str | None = None
 
 
 class GenerateInterfaceOutput(BaseModel):
@@ -100,3 +110,9 @@ class InterfaceGeneratedData(BaseModel):
     reason: str = ""
     rule: str = ""
     code: str | None = None
+    rule_tier: str = ""
+    rules_version: str = ""
+    rules_source: str = ""
+    source_tool_call_ids: list[str] = Field(default_factory=list)
+    source: str = ""
+    classifier: str | None = None

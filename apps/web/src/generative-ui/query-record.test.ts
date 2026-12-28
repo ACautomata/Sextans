@@ -88,3 +88,36 @@ describe("query record interface binding", () => {
     ).toBe(false);
   });
 });
+
+
+describe("source_tool_call_ids binding for controlled query records", () => {
+  it("extracts ids from source_tool_call_ids before falling back to free view dataRef", () => {
+    const controlled = descriptor(`root = Col([Table(["名称"], [["候选 A"]])])`);
+    controlled.source_tool_call_ids = ["call-q1", "call-q1", "call-q2"];
+    expect(queryRecordIdsFor(controlled)).toEqual(["call-q1", "call-q2"]);
+
+    const annotatedFreeView = descriptor(SINGLE);
+    annotatedFreeView.source_tool_call_ids = ["call-q-annotated"];
+    expect(queryRecordIdsFor(annotatedFreeView)).toEqual(["call-q-annotated"]);
+
+    const emptyAnnotation = descriptor(SINGLE);
+    emptyAnnotation.source_tool_call_ids = [];
+    expect(queryRecordIdsFor(emptyAnnotation)).toEqual(["call-q1"]);
+  });
+
+  it("binds single-source controlled interfaces and keeps multi-source comparisons standalone", () => {
+    const single = freeView(`root = Col([Table(["名称"], [["候选 A"]])])`);
+    single.interfaceId = "call-iface-controlled";
+    single.descriptor.source_tool_call_ids = ["call-q1"];
+    const comparison = freeView(`root = Col([Table(["名称"], [["候选 A"], ["候选 B"]])])`);
+    comparison.interfaceId = "call-iface-comparison";
+    comparison.descriptor.source_tool_call_ids = ["call-q1", "call-q2"];
+
+    const binding = bindQueryRecordInterfaces([single, comparison]);
+
+    expect(binding.byRecord.get("call-q1")?.interfaceId).toBe("call-iface-controlled");
+    expect(binding.standalone.map((item) => item.interfaceId)).toEqual([
+      "call-iface-comparison",
+    ]);
+  });
+});

@@ -1,9 +1,11 @@
 // Associates generated interfaces with the query record (tool call) they
-// present. A free view opts into a query record through its `dataRef`
-// (`query_record:<tool_call_id>`); interfaces that reference exactly one query
-// record replace that record's heuristic display while native review and
-// validation states stay rendered beside them. Everything else stays a
-// standalone generated interface.
+// present. Controlled query-record interfaces bind through the descriptor's
+// `source_tool_call_ids` source annotation; legacy interfaces may still bind
+// through free view `dataRef` (`query_record:<tool_call_id>`) for archive replay.
+// Interfaces referencing exactly one query record replace that record's
+// heuristic display while native review and validation states stay rendered
+// beside them. Everything else stays a standalone generated interface in the
+// message stream.
 import type { InterfaceDescriptor } from "@sextans/api-client";
 import { normalizeDataRef, parseDataRef } from "./free-view/data";
 import { FREE_VIEW_COMPONENT } from "./free-view/policy";
@@ -17,12 +19,23 @@ export interface QueryRecordInterfaceBinding {
 }
 
 /**
- * The query record ids a generated interface presents through free view
- * `dataRef` values. Valid programs are read from the parsed program tree;
- * invalid programs still associate on literal `query_record:` references so a
- * failed interface degrades at its query record instead of disappearing.
+ * The query record ids a generated interface presents. `source_tool_call_ids`
+ * takes precedence (new controlled path); legacy `dataRef` values are the
+ * fallback for archived interfaces without source annotations.
  */
 export function queryRecordIdsFor(descriptor: InterfaceDescriptor): string[] {
+  const annotated = Array.isArray(descriptor.source_tool_call_ids)
+    ? descriptor.source_tool_call_ids.filter(
+        (id): id is string => typeof id === "string" && id.trim().length > 0,
+      )
+    : [];
+  if (annotated.length > 0) {
+    const unique: string[] = [];
+    for (const id of annotated) {
+      if (!unique.includes(id)) unique.push(id);
+    }
+    return unique;
+  }
   const ids: string[] = [];
   const add = (ref: string) => {
     const parsed = parseDataRef(ref);

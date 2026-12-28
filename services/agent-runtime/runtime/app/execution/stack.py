@@ -59,7 +59,7 @@ class ExecutionStack:
             skills,
             catalog,
             skill_tools,
-            context_budget or ContextBudget(),
+            context_budget or ContextBudget(mcp_tool_names=catalog.mcp_tool_names()),
             interface_prompt,
         )
         registry = dict(tools or {})

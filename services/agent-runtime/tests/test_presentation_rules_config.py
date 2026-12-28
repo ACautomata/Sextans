@@ -1,0 +1,159 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+from presentation_test_support import StaticSourceToolResultReader
+from runtime.app.presentation import (
+    PresentationContext,
+    PresentationOutcome,
+    PresentationRules,
+)
+from runtime.app.presentation_rules import PresentationRulesConfigLoader
+from runtime.app.presentation_runtime import PresentationGateFactory
+from sextans.contracts import (
+    INTERFACE_KIND,
+    INTERFACE_LIBRARY,
+    INTERFACE_LIBRARY_VERSION,
+    INTERFACE_SCHEMA_VERSION,
+    PresentationDecision,
+    PresentationRecord,
+)
+
+
+class CapturingRulesClassifier:
+    def __init__(self, outcome: PresentationOutcome) -> None:
+        self.outcome = outcome
+        self.contexts: list[PresentationContext] = []
+
+    async def classify(self, descriptor: Any, context: PresentationContext) -> PresentationOutcome:
+        self.contexts.append(context)
+        return self.outcome
+
+
+class TestPresentationRulesConfigLoader:
+    def test_repo_rules_config_loads_versioned_three_tier_chinese_lists(self) -> None:
+        rules = PresentationRulesConfigLoader().load()
+
+        assert rules.version.startswith("sextans-presentation-rules-")
+        assert rules.source.endswith("presentation_rules.json")
+        for tier in (rules.hard_deny, rules.soft_deny, rules.allow):
+            assert tier and all(isinstance(item, str) and item.strip() for item in tier)
+            assert any("一" <= ch <= "鿿" for item in tier for ch in item)
+        assert "数值" in " ".join(rules.hard_deny)
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            {"version": "", "hard_deny": ["a"], "soft_deny": ["b"], "allow": ["c"]},
+            {"version": "v1", "soft_deny": ["b"], "allow": ["c"]},
+            {
+                "version": "v1",
+                "hard_deny": ["a"],
+                "soft_deny": "not-a-list",
+                "allow": ["c"],
+            },
+            {
+                "version": "v1",
+                "hard_deny": [""],
+                "soft_deny": ["b"],
+                "allow": ["c"],
+            },
+        ],
+    )
+    def test_loader_rejects_invalid_config_structure(
+        self, tmp_path: Path, payload: dict[str, Any]
+    ) -> None:
+        config = tmp_path / "presentation_rules.json"
+        config.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+        with pytest.raises(RuntimeError):
+            PresentationRulesConfigLoader(config).load()
+
+    def test_loader_rejects_missing_file(self, tmp_path: Path) -> None:
+        with pytest.raises(RuntimeError):
+            PresentationRulesConfigLoader(tmp_path / "absent.json").load()
+
+
+class TestGateRulesAuditPropagation:
+    def rules(self) -> PresentationRules:
+        return PresentationRules(
+            version="sextans-presentation-rules-test.v1",
+            hard_deny=("数值与来源不一致时拒绝",),
+            soft_deny=("内容过长时降级",),
+            allow=("来源一致时允许",),
+            source="test/presentation_rules.json",
+        )
+
+    def context(self) -> PresentationContext:
+        return PresentationContext(tenant_id="tenant-1", user_id="user-1", session_id="session-1")
+
+    async def test_rules_version_and_source_reach_outcomes_and_classifier(self) -> None:
+        rules = self.rules()
+        classifier = CapturingRulesClassifier(
+            PresentationOutcome(
+                decision=PresentationDecision.ALLOW, reason="数值一致", rule_tier="allow"
+            )
+        )
+        gate = PresentationGateFactory.default().build(
+            classifier=classifier,
+            source_reader=StaticSourceToolResultReader(),
+            rules_config=rules,
+        )
+
+        _d, allowed = await gate.review(self.args(), self.context())
+        assert allowed.decision is PresentationDecision.ALLOW
+        assert allowed.rules_version == rules.version
+        assert allowed.rules_source == rules.source
+        assert allowed.source_tool_call_ids == ("call-q1",)
+        assert classifier.contexts[0].rules is rules
+
+        record = PresentationRecord.model_validate(allowed.as_dict())
+        assert record.rules_version == rules.version
+        assert record.rules_source == rules.source
+        assert record.source_tool_call_ids == ["call-q1"]
+
+        _d, missing_annotation = await gate.review(
+            {"descriptor": {**self.args()["descriptor"], "source_tool_call_ids": []}},
+            self.context(),
+        )
+        assert missing_annotation.denied
+        assert missing_annotation.rules_version == rules.version
+        assert missing_annotation.rules_source == rules.source
+
+        no_classifier = PresentationGateFactory.default().build(
+            source_reader=StaticSourceToolResultReader(), rules_config=rules
+        )
+        _d, deterministic = await no_classifier.review(self.args(), self.context())
+        assert deterministic.decision is PresentationDecision.ALLOW
+        assert deterministic.rules_version == rules.version
+        assert deterministic.rules_source == rules.source
+
+    async def test_source_denial_carries_hard_deny_tier_and_rules_version(self) -> None:
+        rules = self.rules()
+        gate = PresentationGateFactory.default().build(
+            source_reader=StaticSourceToolResultReader({}, allow_default=False),
+            rules_config=rules,
+        )
+
+        _d, outcome = await gate.review(self.args(), self.context())
+
+        assert outcome.denied
+        assert outcome.code == "SOURCE_RECORD_MISSING"
+        assert outcome.rule_tier == "hard_deny"
+        assert outcome.rules_version == rules.version
+        assert outcome.rules_source == rules.source
+
+    def args(self) -> dict[str, Any]:
+        return {
+            "descriptor": {
+                "schema_version": INTERFACE_SCHEMA_VERSION,
+                "kind": INTERFACE_KIND,
+                "library": INTERFACE_LIBRARY,
+                "library_version": INTERFACE_LIBRARY_VERSION,
+                "program": 'root = Col([Table(["数值"], [[88.06]])])',
+                "source_tool_call_ids": ["call-q1"],
+            }
+        }

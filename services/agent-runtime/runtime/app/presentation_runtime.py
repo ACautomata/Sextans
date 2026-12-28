@@ -16,9 +16,12 @@ from runtime.app.presentation import (
     PresentationGate,
     PresentationReasonGuard,
     PresentationRule,
+    PresentationRules,
     ProgramDowngradeRule,
     ReadOnlyStatementRule,
     RootComponentRule,
+    SourceAnnotationRule,
+    SourceToolResultReader,
     SurfaceBindingRule,
     SymbolWhitelistRule,
 )
@@ -37,6 +40,7 @@ class PresentationGateFactory:
         self._extractor = FreeViewDataReferenceExtractor(spec)
         self._descriptor_rules: tuple[PresentationRule, ...] = (
             InterfaceEnvelopeRule(),
+            SourceAnnotationRule(),
             ReadOnlyStatementRule(),
             NonDeterministicFunctionRule(),
             SymbolWhitelistRule(),
@@ -58,6 +62,8 @@ class PresentationGateFactory:
         data_rule: PresentationRule | None = None,
         surface_rule: PresentationRule | None = None,
         timeout_seconds: float = 15.0,
+        source_reader: SourceToolResultReader | None = None,
+        rules_config: PresentationRules | None = None,
     ) -> PresentationGate:
         context_rules: list[PresentationRule] = [
             surface_rule or SurfaceBindingRule(self._extractor)
@@ -71,11 +77,9 @@ class PresentationGateFactory:
             reason_policy=PresentationReasonGuard(self._spec.banned_terms),
             classifier=classifier,
             classifier_timeout_seconds=timeout_seconds,
+            source_reader=source_reader,
+            rules_config=rules_config,
         )
 
-    def authoritative_data_rule(
-        self, records: AuthoritativeRecordQuery
-    ) -> AuthoritativeDataRule:
-        return AuthoritativeDataRule(
-            FreeViewDataReferenceExtractor(self._spec), records
-        )
+    def authoritative_data_rule(self, records: AuthoritativeRecordQuery) -> AuthoritativeDataRule:
+        return AuthoritativeDataRule(FreeViewDataReferenceExtractor(self._spec), records)

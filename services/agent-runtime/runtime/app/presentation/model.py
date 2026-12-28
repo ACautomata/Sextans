@@ -24,14 +24,60 @@ class TermMatcher:
 
 
 @dataclass(frozen=True)
+class SourceToolResult:
+    """Archived MCP tool result read back read-only for source comparison."""
+
+    tool_call_id: str
+    tool_name: str = ""
+    found: bool = False
+    complete: bool = False
+    truncated: bool = False
+    output: Any = None
+
+    @property
+    def usable(self) -> bool:
+        return self.found and self.complete and not self.truncated
+
+    def as_evidence(self) -> dict[str, Any]:
+        return {
+            "tool_call_id": self.tool_call_id,
+            "tool_name": self.tool_name,
+            "output": self.output,
+        }
+
+
+class SourceToolResultReader(Protocol):
+    """Read-only port fetching archived MCP results for source tool_call_ids."""
+
+    async def read(self, tool_call_id: str, context: PresentationContext) -> SourceToolResult: ...
+
+
+@dataclass(frozen=True)
+class PresentationRules:
+    """Versioned three-tier natural language presentation rules (product config)."""
+
+    version: str
+    hard_deny: tuple[str, ...]
+    soft_deny: tuple[str, ...]
+    allow: tuple[str, ...]
+    source: str = ""
+
+
+@dataclass(frozen=True)
 class PresentationContext:
-    """Identity available to presentation rules and classifiers for one review."""
+    """Identity and source evidence available to presentation rules and classifiers."""
 
     tenant_id: str
     user_id: str
     session_id: str
     actor_kind: str = "main_assistant"
     actor_id: str = "main"
+    source_results: tuple[SourceToolResult, ...] = ()
+    user_messages: tuple[str, ...] = ()
+    developer_messages: tuple[str, ...] = ()
+    tool_calls: tuple[dict[str, Any], ...] = ()
+    mcp_results: tuple[dict[str, Any], ...] = ()
+    rules: PresentationRules | None = None
 
 
 @dataclass(frozen=True)
@@ -54,29 +100,35 @@ class PresentationOutcome:
     code: str | None = None
     source: str = ""
     classifier: str | None = None
+    rule_tier: str = ""
+    rules_version: str = ""
+    rules_source: str = ""
+    source_tool_call_ids: tuple[str, ...] = ()
 
     @property
     def denied(self) -> bool:
         return self.decision is PresentationDecision.DENY
 
     def as_dict(self) -> dict[str, Any]:
-        """The contract-facing record: business reason plus internal rule metadata."""
+        """The contract-facing record: business reason plus audit metadata."""
 
         return {
             "decision": self.decision.value,
             "reason": self.reason,
             "rule": self.rule,
             "code": self.code,
+            "rule_tier": self.rule_tier,
+            "rules_version": self.rules_version,
+            "rules_source": self.rules_source,
+            "source_tool_call_ids": list(self.source_tool_call_ids),
+            "source": self.source,
+            "classifier": self.classifier,
         }
 
     def audit_dict(self) -> dict[str, Any]:
         """The raw-archive audit view including where the decision came from."""
 
-        return {
-            **self.as_dict(),
-            "source": self.source,
-            "classifier": self.classifier,
-        }
+        return self.as_dict()
 
 
 @dataclass(frozen=True)
@@ -108,9 +160,7 @@ class DataReferenceExtractor(Protocol):
 class AuthoritativeRecordQuery(Protocol):
     """Async existence lookup scoped to the current research task and caller."""
 
-    async def exists(
-        self, reference: DataReference, context: PresentationContext
-    ) -> bool: ...
+    async def exists(self, reference: DataReference, context: PresentationContext) -> bool: ...
 
 
 @dataclass(frozen=True)

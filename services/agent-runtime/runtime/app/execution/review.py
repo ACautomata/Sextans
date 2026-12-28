@@ -17,7 +17,7 @@ from runtime.app.execution.emitter import SessionEventEmitter
 from runtime.app.execution.interface_review import InterfacePresentationReview
 from runtime.app.execution.ports import TrajectoryRecorder
 from runtime.app.gate.model import GateReviewItem, PendingGate
-from runtime.app.presentation import PresentationContext
+from runtime.app.presentation import PresentationContext, PresentationTranscriptBuilder
 from runtime.app.review.model import ReviewContext, ReviewRequest
 from runtime.app.review.policy import ReviewPolicy
 from runtime.app.skills.activation import SkillActivationCommands
@@ -110,13 +110,14 @@ class ReviewCoordinator:
     def _presentation_context(
         self, state: dict[str, Any], context: ReviewContext
     ) -> PresentationContext:
-        return PresentationContext(
+        base = PresentationContext(
             tenant_id=context.tenant_id,
             user_id=context.user_id,
             session_id=context.session_id,
             actor_kind=context.actor_kind,
             actor_id=str(state.get("actor_id", "main")),
         )
+        return PresentationTranscriptBuilder(self._catalog).enrich(base, state.get("messages", ()))
 
     async def auto_review(self, state: dict[str, Any]) -> dict[str, Any]:
         last = state["messages"][-1]

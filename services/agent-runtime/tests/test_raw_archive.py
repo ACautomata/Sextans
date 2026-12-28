@@ -22,10 +22,12 @@ from runtime.app.archive.adapter import DjangoArchiveRecorder
 from runtime.app.archive.capture import ArchiveCapture
 from runtime.app.archive.model import ArchiveActor, ArchiveDraft
 from runtime.app.archive.postgres import PostgresArchiveRecorder
+from runtime.app.authoritative_records import PostgresSourceToolResultReader
 from runtime.app.config import Settings
 from runtime.app.context import ContextBudget
 from runtime.app.graph import ReActGraph
 from runtime.app.llm import ScriptedChatModel, ScriptedToolModel
+from runtime.app.presentation.model import PresentationContext
 from runtime.app.runner import RunOrchestrator
 from sextans.contracts import RuntimeMessage, RuntimeRunRequest, SSEEventType
 
@@ -79,9 +81,7 @@ class ObservedToolModel(BaseChatModel):
     def _generate(self, messages, stop=None, run_manager=None, **kwargs):
         return self._scripted._generate(messages)
 
-    async def _astream(
-        self, messages, stop=None, run_manager=None, **kwargs
-    ) -> AsyncIterator[Any]:
+    async def _astream(self, messages, stop=None, run_manager=None, **kwargs) -> AsyncIterator[Any]:
         self.observed_interactions = [
             {"phase": "request", "raw": {"messages": ["system", "developer", "user"]}},
             {
@@ -249,9 +249,7 @@ class TestRawArchive:
         ).compile()
         request = self.make_request()
 
-        await RunOrchestrator(graph, writer, archive=archive).run(
-            request, "run-archive-conformer"
-        )
+        await RunOrchestrator(graph, writer, archive=archive).run(request, "run-archive-conformer")
 
         records = await asyncio.to_thread(
             repository.list_for_session, request.tenant_id, request.session_id
@@ -264,9 +262,7 @@ class TestRawArchive:
         assert result.integrity == "complete"
         assert len(result.payload_text) > 12000
 
-        snapshot = await graph.aget_state(
-            {"configurable": {"thread_id": str(request.session_id)}}
-        )
+        snapshot = await graph.aget_state({"configurable": {"thread_id": str(request.session_id)}})
         stored_result = next(
             message for message in snapshot.values["messages"] if isinstance(message, ToolMessage)
         )
@@ -405,7 +401,6 @@ class TestRawArchive:
 
     async def test_postgres_archive_is_idempotent_and_survives_event_expiry(self) -> None:
 
-
         database_url = Settings.from_env().database_url
         database_url = database_url.replace("/sextans", "/" + os.environ["POSTGRES_TEST_DB"])
         settings_for_archive = Settings(
@@ -442,6 +437,75 @@ class TestRawArchive:
             assert records[0].kind == "tool.result"
             assert records[0].payload == draft.payload
             assert records[0].actor.user_id == actor.user_id
+        finally:
+            await pool.close()
+
+    async def test_postgres_source_reader_reads_only_complete_tenant_scoped_mcp_results(
+        self,
+    ) -> None:
+        database_url = Settings.from_env().database_url
+        database_url = database_url.replace("/sextans", "/" + os.environ["POSTGRES_TEST_DB"])
+        settings_for_archive = Settings(
+            database_url=database_url,
+            redis_url="redis://localhost",
+            internal_jwt_secret="test",
+            llm=Settings.from_env().llm,
+        )
+        pool = AsyncConnectionPool(settings_for_archive.conninfo("session"), open=False)
+        await pool.open()
+        objects = AsyncRawObjectStoreAdapter(InMemoryRawObjectStore())
+        recorder = PostgresArchiveRecorder(pool, objects)
+        reader = PostgresSourceToolResultReader(pool, objects)
+        actor = ArchiveActor(str(uuid4()), str(uuid4()), str(uuid4()), "run-source-reader")
+        other_actor = ArchiveActor(
+            str(uuid4()), actor.user_id, actor.session_id, "run-source-reader-other"
+        )
+        output = {"ok": True, "items": [{"smiles": "C1COC(=O)O1"}], "total": 1}
+        try:
+            draft = ArchiveDraft.create(
+                actor=actor,
+                kind="tool.result",
+                correlation_id="call-pg-q1",
+                payload={
+                    "tool_call_id": "call-pg-q1",
+                    "tool_name": "search_compounds",
+                    "status": "success",
+                    "output": output,
+                },
+            )
+            await recorder.append(draft)
+            foreign = ArchiveDraft.create(
+                actor=other_actor,
+                kind="tool.result",
+                correlation_id="call-pg-foreign",
+                payload={
+                    "tool_call_id": "call-pg-foreign",
+                    "tool_name": "search_compounds",
+                    "status": "success",
+                    "output": {"ok": True, "foreign": True},
+                },
+            )
+            await recorder.append(foreign)
+            context = PresentationContext(
+                tenant_id=actor.tenant_id,
+                user_id=actor.user_id,
+                session_id=actor.session_id,
+            )
+            found = await reader.read("call-pg-q1", context)
+            assert found.found and found.usable
+            assert found.output == output
+
+            wrong_tenant = await reader.read(
+                "call-pg-q1",
+                PresentationContext(
+                    tenant_id=str(uuid4()),
+                    user_id=actor.user_id,
+                    session_id=actor.session_id,
+                ),
+            )
+            assert not wrong_tenant.found
+            foreign_same_session = await reader.read("call-pg-foreign", context)
+            assert not foreign_same_session.found
         finally:
             await pool.close()
 

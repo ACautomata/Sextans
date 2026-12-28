@@ -2,13 +2,14 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
 from langchain_core.messages import AIMessage, AnyMessage, SystemMessage, ToolMessage
 
 from runtime.app.conversation import MessageText, ToolCallPairing
+from runtime.app.skills.catalog import ToolCatalog
 
 DEFAULT_CONTEXT_WINDOW_TOKENS = 32000
 DEFAULT_LLM_MAX_OUTPUT_TOKENS = 8000
@@ -76,9 +77,7 @@ class ToolOutputPreview:
         if len(serialized) <= limit:
             return serialized
         payload_dict = payload if isinstance(payload, dict) else None
-        already_truncated = (
-            payload_dict is not None and payload_dict.get("truncated") is True
-        )
+        already_truncated = payload_dict is not None and payload_dict.get("truncated") is True
         ok = payload_dict.get("ok", True) if payload_dict is not None else True
         original_chars = (
             payload_dict.get("original_chars", len(serialized))
@@ -100,9 +99,7 @@ class ToolOutputPreview:
         if pinned:
             base.update(pinned)
         prior_preview = (
-            payload_dict.get("preview")
-            if already_truncated and payload_dict is not None
-            else None
+            payload_dict.get("preview") if already_truncated and payload_dict is not None else None
         )
         source = prior_preview if isinstance(prior_preview, str) else serialized
         probe = json.dumps({**base, "preview": ""}, ensure_ascii=False, default=str)
@@ -113,9 +110,7 @@ class ToolOutputPreview:
                 if prefix_len > 0
                 else self._PREVIEW_MARKER
             )
-            text = json.dumps(
-                {**base, "preview": preview}, ensure_ascii=False, default=str
-            )
+            text = json.dumps({**base, "preview": preview}, ensure_ascii=False, default=str)
             if len(text) <= limit:
                 return text
             if prefix_len == 0:
@@ -158,8 +153,9 @@ class ContextBudget:
     keeps structured content (SMILES, JSON, numeric property tables, serialized
     tool calls) at or above a strong reference tokenizer (OpenAI ``o200k_base``).
     The budget trims oldest conversation blocks first, keeps tool call/result
-    pairs together, and truncates oversized tool outputs in prompt copies only;
-    the checkpoint messages are never modified in place.
+    pairs together, and truncates oversized non-MCP tool outputs in prompt copies
+    only; MCP tool results enter the model prompt complete (no hidden preview or
+    content truncation) and the checkpoint messages are never modified in place.
     """
 
     _MESSAGE_OVERHEAD_TOKENS = 4
@@ -179,6 +175,7 @@ class ContextBudget:
         *,
         window_tokens: int | None = None,
         output_reserve_tokens: int | None = None,
+        mcp_tool_names: Collection[str] | None = None,
     ) -> None:
         input_budget = BudgetAmount("CONTEXT_MAX_TOKENS", max_tokens).value
         reserve = BudgetAmount(
@@ -205,6 +202,12 @@ class ContextBudget:
         ).value
         self._preview = ToolOutputPreview()
         self._pairing = ToolCallPairing()
+        self._mcp_tool_names = frozenset(
+            ToolCatalog.default().mcp_tool_names() if mcp_tool_names is None else mcp_tool_names
+        )
+
+    def is_mcp_tool_name(self, name: str | None) -> bool:
+        return name is not None and name in self._mcp_tool_names
 
     @classmethod
     def check_limits(
@@ -346,8 +349,10 @@ class ContextBudget:
             if not selected:
                 block_tokens = self._block_tokens(block)
                 if block_tokens > remaining:
-                    selected.append(self._truncate_block(block, remaining))
-                    truncated += 1
+                    adjusted = self._truncate_block(block, remaining)
+                    selected.append(adjusted)
+                    if adjusted != block:
+                        truncated += 1
                     break
                 selected.append(block)
                 remaining -= block_tokens
@@ -378,9 +383,7 @@ class ContextBudget:
             or 0xFF00 <= code <= 0xFFEF
         )
 
-    def _normalize(
-        self, messages: Sequence[AnyMessage]
-    ) -> tuple[list[AnyMessage], int]:
+    def _normalize(self, messages: Sequence[AnyMessage]) -> tuple[list[AnyMessage], int]:
         normalized: list[AnyMessage] = []
         truncated = 0
         for message in messages:
@@ -395,6 +398,8 @@ class ContextBudget:
         return normalized, truncated
 
     def _prompt_tool_content(self, message: ToolMessage, text: str) -> str:
+        if self.is_mcp_tool_name(message.name):
+            return text
         if len(text) <= self._tool_output_max_chars:
             return text
         try:
@@ -461,11 +466,11 @@ class ContextBudget:
                 high = mid - 1
         return best
 
-    def _truncate_block(
-        self, block: list[AnyMessage], token_limit: int
-    ) -> list[AnyMessage]:
+    def _truncate_block(self, block: list[AnyMessage], token_limit: int) -> list[AnyMessage]:
         head = block[0]
         if len(block) == 1:
+            if isinstance(head, ToolMessage) and self.is_mcp_tool_name(head.name):
+                return [head]
             budget = max(0, token_limit - self._MESSAGE_OVERHEAD_TOKENS)
             if isinstance(head, AIMessage) and head.tool_calls:
                 metadata = self.estimate_text(
@@ -478,13 +483,14 @@ class ContextBudget:
         per_tool = remaining // max(1, len(tools))
         truncated: list[AnyMessage] = [head]
         for tool_message in tools:
+            if isinstance(tool_message, ToolMessage) and self.is_mcp_tool_name(tool_message.name):
+                truncated.append(tool_message)
+                continue
             budget = max(0, per_tool - self._MESSAGE_OVERHEAD_TOKENS)
             truncated.append(self._with_truncated_content(tool_message, budget))
         return truncated
 
-    def _with_truncated_content(
-        self, message: AnyMessage, token_budget: int
-    ) -> AnyMessage:
+    def _with_truncated_content(self, message: AnyMessage, token_budget: int) -> AnyMessage:
         text = MessageText(message.content).value
         shortened = self.truncate_text_to_tokens(text, token_budget)
         if shortened == text:

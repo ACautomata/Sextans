@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 from adapter.db.session.models import Artifact, Session, ToolCall
 from django.db import connections
+from presentation_test_support import StaticSourceToolResultReader
 from psycopg_pool import AsyncConnectionPool
 from runtime.app.authoritative_records import PostgresAuthoritativeRecordQuery
 from runtime.app.config import Settings
@@ -44,23 +45,21 @@ from test_generative_interface import (
 
 
 class ProgramFixtures:
-    def descriptor(self, program: str) -> dict[str, str]:
+    def descriptor(self, program: str) -> dict[str, Any]:
         return {
             "schema_version": INTERFACE_SCHEMA_VERSION,
             "kind": INTERFACE_KIND,
             "library": INTERFACE_LIBRARY,
             "library_version": INTERFACE_LIBRARY_VERSION,
             "program": program,
+            "source_tool_call_ids": ["call-1"],
         }
 
     def descriptor_model(self, program: str) -> InterfaceDescriptor:
         return InterfaceDescriptor.model_validate(self.descriptor(program))
 
     def free_view(self, html: str, data_ref: str = '"query_record:call-1"') -> str:
-        return (
-            "root = Col([view])\n"
-            f"view = HtmlView({json.dumps(html)}, {data_ref})"
-        )
+        return f"root = Col([view])\nview = HtmlView({json.dumps(html)}, {data_ref})"
 
     def rule_context(
         self, presentation: PresentationContext | None = None
@@ -98,9 +97,7 @@ class TestDataReferenceFormat:
             ("query_record:call-with_colon:part", "query_record", "call-with_colon:part"),
         ],
     )
-    def test_accepts_supported_kinds_and_ids(
-        self, text: str, kind: str, record_id: str
-    ) -> None:
+    def test_accepts_supported_kinds_and_ids(self, text: str, kind: str, record_id: str) -> None:
         reference = DataReferences().parse(text)
         assert reference is not None
         assert reference.kind == kind
@@ -134,13 +131,11 @@ class TestFreeViewDataReferenceExtractor:
     def test_extracts_literal_string_reference(self) -> None:
         program = 'root = Col([view])\nview = HtmlView("<p>x</p>", "query_record:call-1")'
         references = self.extractor().extract(ProgramFixtures().descriptor_model(program))
-        assert [(ref.kind, ref.record_id) for ref in references] == [
-            ("query_record", "call-1")
-        ]
+        assert [(ref.kind, ref.record_id) for ref in references] == [("query_record", "call-1")]
 
     def test_extracts_reference_array_in_order(self) -> None:
         program = (
-            'root = Col([view])\n'
+            "root = Col([view])\n"
             'view = HtmlView("<p>x</p>", ["query_record:call-1", "artifact:art-1"])'
         )
         references = self.extractor().extract(ProgramFixtures().descriptor_model(program))
@@ -151,14 +146,12 @@ class TestFreeViewDataReferenceExtractor:
 
     def test_extracts_escaped_html_without_losing_references(self) -> None:
         program = (
-            'root = Col([view])\n'
+            "root = Col([view])\n"
             'view = HtmlView("<script>var x = \\"HtmlView(a, b)\\";</script>", '
             '"query_record:call-1", 240, "视图")'
         )
         references = self.extractor().extract(ProgramFixtures().descriptor_model(program))
-        assert [(ref.kind, ref.record_id) for ref in references] == [
-            ("query_record", "call-1")
-        ]
+        assert [(ref.kind, ref.record_id) for ref in references] == [("query_record", "call-1")]
 
     def test_collects_references_from_multiple_free_views(self) -> None:
         program = (
@@ -185,9 +178,7 @@ class TestFreeViewDataReferenceExtractor:
             'root = Col([view])\nview = HtmlView("<p>x</p>", ["query_record:call-1", 42])',
         ],
     )
-    def test_unverifiable_or_malformed_references_yield_invalid_marker(
-        self, program: str
-    ) -> None:
+    def test_unverifiable_or_malformed_references_yield_invalid_marker(self, program: str) -> None:
         references = self.extractor().extract(ProgramFixtures().descriptor_model(program))
         assert references, "an invalid reference marker must be reported"
         assert any(not ref.is_valid for ref in references)
@@ -202,9 +193,7 @@ class FakeRecordQuery:
         self._known = known
         self.calls: list[tuple[DataReference, PresentationContext]] = []
 
-    async def exists(
-        self, reference: DataReference, context: PresentationContext
-    ) -> bool:
+    async def exists(self, reference: DataReference, context: PresentationContext) -> bool:
         self.calls.append((reference, context))
         return reference.canonical in self._known
 
@@ -218,7 +207,8 @@ class TestAuthoritativeDataRuleWithExtractor:
             data_rule=AuthoritativeDataRule(
                 FreeViewDataReferenceExtractor(InterfaceLibrary.default()),
                 FakeRecordQuery(known),
-            )
+            ),
+            source_reader=StaticSourceToolResultReader(),
         )
         _descriptor, outcome = await gate.review(
             {"descriptor": ProgramFixtures().descriptor(program)}, self.context()
@@ -227,8 +217,7 @@ class TestAuthoritativeDataRuleWithExtractor:
 
     async def test_existing_query_record_allows_free_view(self) -> None:
         program = (
-            "root = Col([view])\n"
-            'view = HtmlView("<div id=\'out\'></div>", "query_record:call-1")'
+            'root = Col([view])\nview = HtmlView("<div id=\'out\'></div>", "query_record:call-1")'
         )
         outcome = await self.review(program, {"query_record:call-1"})
         assert outcome.decision is PresentationDecision.ALLOW
@@ -251,8 +240,7 @@ class TestAuthoritativeDataRuleWithExtractor:
 
     async def test_non_literal_reference_denies(self) -> None:
         program = (
-            'root = Col([view])\n'
-            'view = HtmlView("<div></div>", ["query_record:call-1", refVar])'
+            'root = Col([view])\nview = HtmlView("<div></div>", ["query_record:call-1", refVar])'
         )
         outcome = await self.review(program, {"query_record:call-1"})
         assert outcome.decision is PresentationDecision.DENY
@@ -260,7 +248,7 @@ class TestAuthoritativeDataRuleWithExtractor:
 
     async def test_all_referenced_records_are_checked(self) -> None:
         program = (
-            'root = Col([view])\n'
+            "root = Col([view])\n"
             'view = HtmlView("<div></div>", ["query_record:call-1", "artifact:art-1"])'
         )
         outcome = await self.review(program, {"query_record:call-1"})
@@ -308,8 +296,7 @@ COORDINATES_MESSAGE = "自由视图不得内联分子坐标，3D 分子视图必
 ATOM_LITERAL_MESSAGE = "自由视图不得自行拼凑分子几何，3D 分子视图必须读取查询记录中的权威构象数据"
 SMILES_MESSAGE = "自由视图不得内联分子结构文本，只能读取宿主注入的权威记录"
 SMILES_GEOMETRY_MESSAGE = (
-    "自由视图不得由结构文本在页面内生成分子几何，"
-    "3D 分子视图必须读取查询记录中的权威构象数据"
+    "自由视图不得由结构文本在页面内生成分子几何，3D 分子视图必须读取查询记录中的权威构象数据"
 )
 INLINE_MESSAGE = "自由视图不得内联任务数据，只能读取宿主注入的权威记录"
 SCIENTIFIC_MESSAGE = "自由视图不得内联科学数值，只能读取宿主注入的权威记录"
@@ -325,18 +312,13 @@ class TestSurfaceBindingRule:
         )
 
     def free_view(self, ref: str) -> str:
-        return (
-            "root = Col([view])\n"
-            f'view = HtmlView("<div id=\'out\'></div>", "{ref}")'
-        )
+        return f'root = Col([view])\nview = HtmlView("<div id=\'out\'></div>", "{ref}")'
 
     def rule(self) -> SurfaceBindingRule:
         return SurfaceBindingRule(FreeViewDataReferenceExtractor(InterfaceLibrary.default()))
 
     def rule_context(self) -> PresentationRuleContext:
-        return PresentationRuleContext(
-            spec=InterfaceLibrary.default(), presentation=self.context()
-        )
+        return PresentationRuleContext(spec=InterfaceLibrary.default(), presentation=self.context())
 
     async def test_surface_reference_must_match_the_current_task(self) -> None:
         rule = self.rule()
@@ -371,6 +353,7 @@ class TestSurfaceBindingRule:
                 FreeViewDataReferenceExtractor(InterfaceLibrary.default()),
                 FakeRecordQuery({"hot_note:s1", "team_board:s1"}),
             ),
+            source_reader=StaticSourceToolResultReader(),
         )
         program = self.free_view("team_board:s1")
         _descriptor, outcome = await gate.review(
@@ -411,12 +394,12 @@ class TestInlineFreeViewDataRule:
                 ATOM_LITERAL_MESSAGE,
             ),
             (
-                '<script>var s=window.__SEXTANS_DATA__.records[0].data.output.results[0].smiles;'
+                "<script>var s=window.__SEXTANS_DATA__.records[0].data.output.results[0].smiles;"
                 'var v=$3Dmol.createViewer("viewer");v.addModel(s,"smi");</script>',
                 SMILES_GEOMETRY_MESSAGE,
             ),
             (
-                '<script>var s=window.__SEXTANS_DATA__.records[0].data.output.results[0].smiles;'
+                "<script>var s=window.__SEXTANS_DATA__.records[0].data.output.results[0].smiles;"
                 "var m=RDKit.MolFromSmiles(s);</script>",
                 SMILES_GEOMETRY_MESSAGE,
             ),
@@ -488,9 +471,7 @@ class TestInlineFreeViewDataRule:
         violation = await ProgramFixtures().first_violation(descriptor)
         assert violation is None
         references = FreeViewDataReferenceExtractor(InterfaceLibrary.default()).extract(descriptor)
-        assert [(ref.kind, ref.record_id) for ref in references] == [
-            ("query_record", "call-1")
-        ]
+        assert [(ref.kind, ref.record_id) for ref in references] == [("query_record", "call-1")]
 
     async def test_rule_is_part_of_default_deterministic_rules(self) -> None:
         program = ProgramFixtures().free_view('<script>var s="CCO";</script>')
@@ -776,8 +757,7 @@ class TestPresentationGateGraphIntegration:
 
         harness = PresentationGraphHarness()
         program = (
-            "root = Col([view])\n"
-            'view = HtmlView("<div id=\'out\'></div>", "query_record:call-1")'
+            'root = Col([view])\nview = HtmlView("<div id=\'out\'></div>", "query_record:call-1")'
         )
         gate = PresentationGateFactory.default().build(
             classifier=RecordingClassifier(
@@ -787,6 +767,7 @@ class TestPresentationGateGraphIntegration:
                 FreeViewDataReferenceExtractor(InterfaceLibrary.default()),
                 FakeRecordQuery({"query_record:call-1"}),
             ),
+            source_reader=StaticSourceToolResultReader(),
         )
         model = harness.model_for({"descriptor": interface_descriptor(program)})
         _graph, events, orchestrator, _archive = harness.build(model, gate=gate)
@@ -803,8 +784,7 @@ class TestPresentationGateGraphIntegration:
 
         harness = PresentationGraphHarness()
         program = (
-            "root = Col([view])\n"
-            'view = HtmlView("<div id=\'out\'></div>", "artifact:missing")'
+            'root = Col([view])\nview = HtmlView("<div id=\'out\'></div>", "artifact:missing")'
         )
         classifier = RecordingClassifier(
             PresentationOutcome(decision=PresentationDecision.ALLOW, reason="放行")
@@ -815,6 +795,7 @@ class TestPresentationGateGraphIntegration:
                 FreeViewDataReferenceExtractor(InterfaceLibrary.default()),
                 FakeRecordQuery(set()),
             ),
+            source_reader=StaticSourceToolResultReader(),
         )
         model = harness.model_for({"descriptor": interface_descriptor(program)})
         graph, events, orchestrator, archive = harness.build(model, gate=gate)
@@ -837,9 +818,7 @@ class TestPresentationGateGraphIntegration:
         )
         assert classifier.calls == []
         assert events.of_type(SSEEventType.INTERFACE_GENERATED) == []
-        snapshot = await graph.aget_state(
-            {"configurable": {"thread_id": str(request.session_id)}}
-        )
+        snapshot = await graph.aget_state({"configurable": {"thread_id": str(request.session_id)}})
         tool_message = next(
             message for message in snapshot.values["messages"] if message.type == "tool"
         )
@@ -851,14 +830,8 @@ class TestPresentationGateGraphIntegration:
     async def test_inline_task_data_in_free_view_is_denied_and_never_rendered(self) -> None:
 
         harness = PresentationGraphHarness()
-        html = (
-            "<script>var coords=[[1.234,2.345,3.456],"
-            "[4.567,5.678,6.789]];</script>"
-        )
-        program = (
-            "root = Col([view])\n"
-            f"view = HtmlView({json.dumps(html)}, 'query_record:call-1')"
-        )
+        html = "<script>var coords=[[1.234,2.345,3.456],[4.567,5.678,6.789]];</script>"
+        program = f"root = Col([view])\nview = HtmlView({json.dumps(html)}, 'query_record:call-1')"
         gate = PresentationGateFactory.default().build(
             classifier=RecordingClassifier(
                 PresentationOutcome(decision=PresentationDecision.ALLOW, reason="放行")
@@ -867,6 +840,7 @@ class TestPresentationGateGraphIntegration:
                 FreeViewDataReferenceExtractor(InterfaceLibrary.default()),
                 FakeRecordQuery({"query_record:call-1"}),
             ),
+            source_reader=StaticSourceToolResultReader(),
         )
         model = harness.model_for({"descriptor": interface_descriptor(program)})
         _graph, events, orchestrator, _archive = harness.build(model, gate=gate)

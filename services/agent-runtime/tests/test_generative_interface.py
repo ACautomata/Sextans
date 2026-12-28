@@ -10,20 +10,25 @@ from uuid import uuid4
 import pytest
 from langchain_core.messages import AIMessage
 from langgraph.checkpoint.memory import InMemorySaver
+from presentation_test_support import StaticSourceToolResultReader
 from runtime.app.archive import InMemoryArchiveRecorder
+from runtime.app.archive.capture import ArchiveCapture
+from runtime.app.authoritative_records import ArchiveListSourceToolResultReader
 from runtime.app.context import ContextBudget
 from runtime.app.events import RedisEventWriter
 from runtime.app.gate.idempotency import InMemoryIdempotencyStore
 from runtime.app.graph import ReActGraph
 from runtime.app.interface_library import InterfaceLibrary
-from runtime.app.llm import ScriptedToolModel
+from runtime.app.llm import ScriptedChatModel, ScriptedToolModel
 from runtime.app.presentation import (
     GenerateInterfaceTool,
     PresentationContext,
     PresentationGate,
     PresentationOutcome,
 )
+from runtime.app.presentation.classifier import LlmPresentationClassifier
 from runtime.app.presentation.model import TermMatcher
+from runtime.app.presentation_rules import PresentationRulesConfigLoader
 from runtime.app.presentation_runtime import PresentationGateFactory
 from runtime.app.review.policy import ReviewPolicy
 from runtime.app.review.rules import DeterministicReviewRules
@@ -69,6 +74,7 @@ class InterfaceDescriptorFactory:
             "library": INTERFACE_LIBRARY,
             "library_version": INTERFACE_LIBRARY_VERSION,
             "program": program,
+            "source_tool_call_ids": ["call-1"],
         }
         payload.update(overrides)
         return payload
@@ -108,9 +114,7 @@ class RecordingClassifier:
 
 class PresentationGraphHarness:
     def context(self, session_id: str = "session-1") -> PresentationContext:
-        return PresentationContext(
-            tenant_id="tenant-1", user_id="user-1", session_id=session_id
-        )
+        return PresentationContext(tenant_id="tenant-1", user_id="user-1", session_id=session_id)
 
     def make_request(
         self,
@@ -157,17 +161,26 @@ class PresentationGraphHarness:
         classifier: RecordingClassifier | None = None,
         gate: PresentationGate | None = None,
         context_budget: ContextBudget | None = None,
+        source_reader: Any = None,
+        extra_tools: dict[str, Any] | None = None,
+        archive: InMemoryArchiveRecorder | None = None,
     ) -> tuple[Any, FakeEventWriter, RunOrchestrator, InMemoryArchiveRecorder]:
         skills = SkillRegistry.default()
         catalog = ToolCatalog.default()
         rules = DeterministicReviewRules.default(skills, catalog)
         policy = ReviewPolicy(rules)
         events = FakeEventWriter()
-        archive = InMemoryArchiveRecorder()
-        resolved_gate = gate or PresentationGateFactory.default().build(classifier=classifier)
+        archive = archive if archive is not None else InMemoryArchiveRecorder()
+        resolved_gate = gate or PresentationGateFactory.default().build(
+            classifier=classifier,
+            source_reader=source_reader or StaticSourceToolResultReader(),
+        )
         graph = ReActGraph(
             model,
-            tools={INTERFACE_TOOL_NAME: GenerateInterfaceTool()},
+            tools={
+                INTERFACE_TOOL_NAME: GenerateInterfaceTool(),
+                **(extra_tools or {}),
+            },
             checkpointer=InMemorySaver(),
             policy=policy,
             skills=skills,
@@ -619,7 +632,6 @@ class TestPresentationClassifier:
         assert review["decision"] == "deny"
         assert review["rule"] == "interface_terminology"
 
-
     async def test_deny_returns_structured_presentation_reason_and_audits_it(
         self,
     ) -> None:
@@ -641,9 +653,7 @@ class TestPresentationClassifier:
 
         await orchestrator.run(request, "run-1")
 
-        snapshot = await graph.aget_state(
-            {"configurable": {"thread_id": str(request.session_id)}}
-        )
+        snapshot = await graph.aget_state({"configurable": {"thread_id": str(request.session_id)}})
         tool_message = next(
             message for message in snapshot.values["messages"] if message.type == "tool"
         )
@@ -705,7 +715,6 @@ class TestPresentationClassifier:
         assert audit["classifier"] is None
         assert audit["reason"]
 
-
     async def test_classifier_downgrade_audits_source_and_reason_in_review_record(self) -> None:
         harness = PresentationGraphHarness()
         classifier = RecordingClassifier(
@@ -740,8 +749,7 @@ class TestPresentationClassifier:
         intent = next(
             record
             for record in records
-            if record.kind == "tool.call"
-            and record.payload.get("tool_call_id") == "call-iface"
+            if record.kind == "tool.call" and record.payload.get("tool_call_id") == "call-iface"
         )
         assert intent.payload["review"]["presentation_audit"]["source"] == "classifier"
         assert intent.payload["review"]["presentation"]["decision"] == "downgrade"
@@ -770,6 +778,7 @@ class TestPresentationClassifier:
         assert audit["classifier"] is None
         assert audit["reason"] == "界面描述符合受控组件与确定性要求"
 
+
 class TestInterfaceScopeAndWiring:
     async def test_teammate_cannot_call_generate_interface(self) -> None:
         harness = PresentationGraphHarness()
@@ -796,6 +805,8 @@ class TestInterfaceScopeAndWiring:
         description = catalog.get(INTERFACE_TOOL_NAME).description
         assert "3D" in description
         assert "构象" in description
+        assert "source_tool_call_ids" in description
+        assert "受控组件" in description
         properties_description = catalog.get("compute_properties").description
         assert "3D" in properties_description
         assert "include_conformer" in properties_description
@@ -817,6 +828,8 @@ class TestInterfaceScopeAndWiring:
             "validation_detail",
         ]
         assert "surface" not in descriptor_schema["required"]
+        assert descriptor_schema["properties"]["source_tool_call_ids"]["type"] == "array"
+        assert descriptor_schema["properties"]["source_tool_call_ids"]["items"]["type"] == "string"
 
     def test_main_assistant_prompt_includes_interface_generation_instructions(self) -> None:
         prompt = AgentPromptBuilder(
@@ -849,22 +862,28 @@ class TestInterfaceScopeAndWiring:
         )
         assert "generate_interface" not in teammate_prompt
 
-    def test_main_assistant_prompt_routes_query_record_display_to_free_view_data_ref(self) -> None:
+    def test_main_assistant_prompt_routes_query_records_to_controlled_with_annotation(
+        self,
+    ) -> None:
         prompt = AgentPromptBuilder(
             SkillRegistry.default(), InterfaceLibrary.default().system_prompt
         ).build({"stage": None, "active_skills": []})
-        assert "query_record:" in prompt
+        assert "source_tool_call_ids" in prompt
         assert "dataRef" in prompt
+        assert "受控组件" in prompt
         assert "结果表" in prompt
         assert "文献依据" in prompt
-        assert "权威载荷" in prompt
+        assert "Table(" in prompt
         library_prompt = InterfaceLibrary.default().system_prompt
-        assert "查询记录展示" in library_prompt
-        assert "query_record:" in library_prompt
-        assert "文献依据必须逐项来自权威载荷" in library_prompt
+        assert "查询记录" in library_prompt
+        assert "source_tool_call_ids" in library_prompt
+        assert "受控组件" in library_prompt
         assert "不得用你自己的知识补充" in library_prompt
-        # Data-critical query display is no longer routed through controlled transcription.
-        assert "使用受控组件展示数值时" not in library_prompt
+        assert "查询结果数据只能放在自由视图中" not in library_prompt
+        assert (
+            "不得把科学数值、结构、配比、工艺参数、步骤、物料清单或文献依据转写进受控组件"
+            not in library_prompt
+        )
 
     def test_interface_generated_event_is_persisted_for_replay(self) -> None:
         assert SSEEventType.INTERFACE_GENERATED in RedisEventWriter.PERSISTED_EVENT_TYPES
@@ -922,8 +941,7 @@ class TestInterfaceScopeAndWiring:
         request = harness.make_request()
         descriptor = interface_descriptor(
             program=(
-                "root = Col([view])\n"
-                f'view = HtmlView("<p>x</p>", "hot_note:{request.session_id}")'
+                f'root = Col([view])\nview = HtmlView("<p>x</p>", "hot_note:{request.session_id}")'
             ),
             surface="hot_note",
         )
@@ -941,10 +959,7 @@ class TestInterfaceScopeAndWiring:
         harness = PresentationGraphHarness()
         request = harness.make_request()
         descriptor = interface_descriptor(
-            program=(
-                "root = Col([view])\n"
-                'view = HtmlView("<p>x</p>", "hot_note:other-session")'
-            ),
+            program=('root = Col([view])\nview = HtmlView("<p>x</p>", "hot_note:other-session")'),
             surface="hot_note",
         )
         model = harness.model_for({"descriptor": descriptor})
@@ -959,11 +974,7 @@ class TestInterfaceScopeAndWiring:
 
 
 GENERATED_DIR = (
-    Path(__file__).resolve().parents[1]
-    / "runtime"
-    / "app"
-    / "presentation"
-    / "generated"
+    Path(__file__).resolve().parents[1] / "runtime" / "app" / "presentation" / "generated"
 )
 REPO_ROOT = Path(__file__).resolve().parents[3]
 EXPECTED_BANNED_TERMS = (
@@ -1073,9 +1084,7 @@ class TestTerminologyLocalizationAndVersionPinning:
             assert re.search(r"[\u4e00-\u9fff]", description), name
 
     def test_versions_are_pinned_across_package_contract_and_generated_artifacts(self) -> None:
-        web_package = json.loads(
-            (REPO_ROOT / "apps" / "web" / "package.json").read_text("utf-8")
-        )
+        web_package = json.loads((REPO_ROOT / "apps" / "web" / "package.json").read_text("utf-8"))
         dependencies = web_package["dependencies"]
         exact = re.compile(r"^\d+\.\d+\.\d+$")
         for name in (
@@ -1100,9 +1109,7 @@ class TestTerminologyLocalizationAndVersionPinning:
                 f"'{name}':\n        specifier: {version}\n" in lockfile
                 or f"{name}:\n        specifier: {version}\n" in lockfile
             ), name
-        whitelist = json.loads(
-            (GENERATED_DIR / "openui-library.json").read_text("utf-8")
-        )
+        whitelist = json.loads((GENERATED_DIR / "openui-library.json").read_text("utf-8"))
         spec = json.loads(
             (
                 REPO_ROOT
@@ -1139,9 +1146,7 @@ class TestTerminologyLocalizationAndVersionPinning:
         assert library.prompt_sha256 == whitelist["prompt_sha256"]
         assert library.system_prompt == prompt
 
-    def test_runtime_loader_rejects_version_or_prompt_drift(
-        self, tmp_path: Path
-    ) -> None:
+    def test_runtime_loader_rejects_version_or_prompt_drift(self, tmp_path: Path) -> None:
         whitelist_path = GENERATED_DIR / "openui-library.json"
         prompt_path = GENERATED_DIR / "system-prompt.zh.txt"
         original_whitelist = json.loads(whitelist_path.read_text("utf-8"))
@@ -1151,22 +1156,287 @@ class TestTerminologyLocalizationAndVersionPinning:
         drifted_version.mkdir()
         metadata = json.loads(json.dumps(original_whitelist))
         metadata["library_version"] = "9.9.9"
-        (drifted_version / "openui-library.json").write_text(
-            json.dumps(metadata), "utf-8"
-        )
-        (drifted_version / "system-prompt.zh.txt").write_text(
-            original_prompt, "utf-8"
-        )
+        (drifted_version / "openui-library.json").write_text(json.dumps(metadata), "utf-8")
+        (drifted_version / "system-prompt.zh.txt").write_text(original_prompt, "utf-8")
         with pytest.raises(RuntimeError, match="library version does not match"):
             InterfaceLibrary(drifted_version).load()
 
         drifted_prompt = tmp_path / "prompt-drift"
         drifted_prompt.mkdir()
-        (drifted_prompt / "openui-library.json").write_text(
-            json.dumps(original_whitelist), "utf-8"
-        )
-        (drifted_prompt / "system-prompt.zh.txt").write_text(
-            original_prompt + "\n漂移", "utf-8"
-        )
+        (drifted_prompt / "openui-library.json").write_text(json.dumps(original_whitelist), "utf-8")
+        (drifted_prompt / "system-prompt.zh.txt").write_text(original_prompt + "\n漂移", "utf-8")
         with pytest.raises(RuntimeError, match="does not match its recorded digest"):
             InterfaceLibrary(drifted_prompt).load()
+
+
+CONTROLLED_QUERY_RECORD_PROGRAM = (
+    'root = Col([Table(["名称", "纯度"], [["碳酸乙烯酯", 99.9]]), '
+    'BarChart("纯度对比", ["纯度"], [["碳酸乙烯酯", 99.9]])])'
+)
+
+
+class TestQueryRecordSourceClosedLoop:
+    """ReAct main seam: annotated query records resolve via read-only archive."""
+
+    def gate_with_archive(
+        self, archive: InMemoryArchiveRecorder, classifier: RecordingClassifier
+    ) -> PresentationGate:
+        return PresentationGateFactory.default().build(
+            classifier=classifier,
+            source_reader=ArchiveListSourceToolResultReader(archive, ToolCatalog.default()),
+        )
+
+    async def test_mcp_tool_result_then_controlled_interface_uses_archived_source(
+        self,
+    ) -> None:
+        harness = PresentationGraphHarness()
+        archive = InMemoryArchiveRecorder()
+        classifier = RecordingClassifier(
+            PresentationOutcome(decision=PresentationDecision.ALLOW, reason="数值一致")
+        )
+        source_output = {
+            "ok": True,
+            "items": [{"name": "碳酸乙烯酯", "purity": 99.9}],
+            "total": 1,
+        }
+        program = 'root = Col([Table(["名称", "纯度"], [["碳酸乙烯酯", 99.9]])])'
+        model = ScriptedToolModel(
+            turns=[
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "search_compounds",
+                            "args": {"query": "碳酸乙烯酯"},
+                            "id": "call-q1",
+                        }
+                    ],
+                ),
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": INTERFACE_TOOL_NAME,
+                            "args": {
+                                "descriptor": interface_descriptor(
+                                    program, source_tool_call_ids=["call-q1"]
+                                )
+                            },
+                            "id": "call-iface",
+                        }
+                    ],
+                ),
+                AIMessage(content="已按来源查询记录生成界面。"),
+            ]
+        )
+        gate = self.gate_with_archive(archive, classifier)
+        _graph, events, orchestrator, _archive = harness.build(
+            model,
+            gate=gate,
+            archive=archive,
+            extra_tools={"search_compounds": lambda _args: source_output},
+        )
+        request = harness.make_request(active_skills=["molecule_screening"])
+
+        await orchestrator.run(request, "run-source-loop")
+
+        assert len(classifier.calls) == 1
+        evidence = classifier.calls[0][1].source_results
+        assert [item.tool_call_id for item in evidence] == ["call-q1"]
+        assert evidence[0].usable
+        assert evidence[0].output["items"][0]["name"] == "碳酸乙烯酯"
+        generated = events.of_type(SSEEventType.INTERFACE_GENERATED)
+        assert len(generated) == 1
+        assert generated[0]["decision"] == "allow"
+        assert generated[0]["source_tool_call_ids"] == ["call-q1"]
+        assert generated[0]["descriptor"]["source_tool_call_ids"] == ["call-q1"]
+        archived_reviews = [
+            record
+            for record in await archive.list_records(request.session_id)
+            if record.kind == "review.decided"
+            and record.payload.get("tool_name") == INTERFACE_TOOL_NAME
+        ]
+        assert archived_reviews
+        presentation_audit = archived_reviews[-1].payload["presentation"]
+        assert presentation_audit["source_tool_call_ids"] == ["call-q1"]
+        assert "rule_tier" in presentation_audit
+
+    async def test_missing_source_annotation_denies_before_classifier(self) -> None:
+        harness = PresentationGraphHarness()
+        archive = InMemoryArchiveRecorder()
+        classifier = RecordingClassifier(
+            PresentationOutcome(decision=PresentationDecision.ALLOW, reason="放行")
+        )
+        bad_descriptor = interface_descriptor(source_tool_call_ids=[])
+        model = harness.model_for({"descriptor": bad_descriptor})
+        gate = self.gate_with_archive(archive, classifier)
+        _graph, events, orchestrator, _archive = harness.build(model, gate=gate, archive=archive)
+
+        await orchestrator.run(harness.make_request(), "run-missing-annotation")
+
+        review = events.of_type(SSEEventType.REVIEW_DECIDED)[0]
+        assert review["decision"] == "deny"
+        assert review["rule"] == "interface_source_annotation"
+        assert classifier.calls == []
+        assert events.of_type(SSEEventType.INTERFACE_GENERATED) == []
+
+    async def test_unresolvable_source_record_denies_before_classifier(self) -> None:
+        harness = PresentationGraphHarness()
+        archive = InMemoryArchiveRecorder()
+        classifier = RecordingClassifier(
+            PresentationOutcome(decision=PresentationDecision.ALLOW, reason="放行")
+        )
+        model = harness.model_for(
+            {"descriptor": interface_descriptor(source_tool_call_ids=["call-not-in-archive"])}
+        )
+        gate = self.gate_with_archive(archive, classifier)
+        _graph, events, orchestrator, _archive = harness.build(model, gate=gate, archive=archive)
+        request = harness.make_request()
+
+        await orchestrator.run(request, "run-unresolvable-source")
+
+        review = events.of_type(SSEEventType.REVIEW_DECIDED)[0]
+        assert review["decision"] == "deny"
+        assert review["rule"] == "interface_source"
+        archived_reviews = [
+            record
+            for record in await archive.list_records(request.session_id)
+            if record.kind == "review.decided"
+            and record.payload.get("tool_name") == INTERFACE_TOOL_NAME
+        ]
+        assert archived_reviews[-1].payload["presentation"]["code"] == ("SOURCE_RECORD_MISSING")
+        assert classifier.calls == []
+        assert events.of_type(SSEEventType.INTERFACE_GENERATED) == []
+
+    async def test_truncated_or_cross_session_source_record_is_denied(self) -> None:
+        for scope_matches, truncated, expected_code in (
+            (True, True, "SOURCE_RECORD_TRUNCATED"),
+            (False, False, "SOURCE_RECORD_MISSING"),
+        ):
+            harness = PresentationGraphHarness()
+            archive = InMemoryArchiveRecorder()
+            classifier = RecordingClassifier(
+                PresentationOutcome(decision=PresentationDecision.ALLOW, reason="放行")
+            )
+            request = harness.make_request()
+            source_session = str(request.session_id) if scope_matches else str(uuid4())
+            state = {
+                "tenant_id": str(request.tenant_id),
+                "user_id": str(request.user_id),
+                "session_id": source_session,
+                "run_id": "run-source-seed",
+            }
+            output = (
+                {"truncated": True, "preview": '{"items":'}
+                if truncated
+                else {"ok": True, "items": []}
+            )
+            await ArchiveCapture(archive).append(
+                state,
+                "tool.result",
+                {
+                    "tool_call_id": "call-seeded",
+                    "tool_name": "search_compounds",
+                    "status": "success",
+                    "output": output,
+                },
+                correlation_id="call-seeded",
+            )
+            model = harness.model_for(
+                {"descriptor": interface_descriptor(source_tool_call_ids=["call-seeded"])}
+            )
+            gate = self.gate_with_archive(archive, classifier)
+            _graph, events, orchestrator, _archive = harness.build(
+                model, gate=gate, archive=archive
+            )
+
+            await orchestrator.run(request, "run-seeded-source")
+
+            review = events.of_type(SSEEventType.REVIEW_DECIDED)[0]
+            assert review["decision"] == "deny"
+            assert review["rule"] == "interface_source"
+            archived_reviews = [
+                record
+                for record in await archive.list_records(request.session_id)
+                if record.kind == "review.decided"
+                and record.payload.get("tool_name") == INTERFACE_TOOL_NAME
+            ]
+            assert archived_reviews[-1].payload["presentation"]["code"] == expected_code
+            assert classifier.calls == []
+            assert events.of_type(SSEEventType.INTERFACE_GENERATED) == []
+
+
+class TestPresentationClassifierTranscriptReAct:
+    async def test_classifier_gets_transcript_without_prose_and_rules_audit_reaches_event(
+        self,
+    ) -> None:
+        seen: list[list[Any]] = []
+
+        def responder(messages: list[Any]) -> str:
+            seen.append(list(messages))
+            return '{"decision": "allow", "reason": "数值与来源一致", "rule_tier": "allow"}'
+
+        rules = PresentationRulesConfigLoader().load()
+        harness = PresentationGraphHarness()
+        archive = InMemoryArchiveRecorder()
+        program = 'root = Col([Table(["名称"], [["碳酸乙烯酯"]])])'
+        source_output = {"ok": True, "items": [{"name": "碳酸乙烯酯"}]}
+        model = ScriptedToolModel(
+            turns=[
+                AIMessage(
+                    content="主助手散文 SECRET_PROSE",
+                    additional_kwargs={"reasoning_content": "SECRET_REASONING"},
+                    tool_calls=[
+                        {
+                            "name": "search_compounds",
+                            "args": {"query": "碳酸乙烯酯"},
+                            "id": "call-q1",
+                        }
+                    ],
+                ),
+                AIMessage(
+                    content="另一段主助手散文 MORE_PROSE",
+                    tool_calls=[
+                        {
+                            "name": INTERFACE_TOOL_NAME,
+                            "args": {
+                                "descriptor": interface_descriptor(
+                                    program, source_tool_call_ids=["call-q1"]
+                                )
+                            },
+                            "id": "call-iface",
+                        }
+                    ],
+                ),
+                AIMessage(content="已完成展示。"),
+            ]
+        )
+        gate = PresentationGateFactory.default().build(
+            classifier=LlmPresentationClassifier(ScriptedChatModel(responder=responder)),
+            source_reader=ArchiveListSourceToolResultReader(archive, ToolCatalog.default()),
+            rules_config=rules,
+        )
+        _graph, events, orchestrator, _archive = harness.build(
+            model,
+            gate=gate,
+            archive=archive,
+            extra_tools={"search_compounds": lambda _args: source_output},
+        )
+        request = harness.make_request(active_skills=["molecule_screening"])
+
+        await orchestrator.run(request, "run-classifier-transcript")
+
+        assert len(seen) == 1
+        classifier_input = str(seen[0][1].content)
+        assert "SECRET_PROSE" not in classifier_input
+        assert "SECRET_REASONING" not in classifier_input
+        assert "MORE_PROSE" not in classifier_input
+        assert "把查询结果展示成表格" in classifier_input
+        assert "碳酸乙烯酯" in classifier_input
+        assert "call-q1" in classifier_input
+        generated = events.of_type(SSEEventType.INTERFACE_GENERATED)
+        assert len(generated) == 1
+        assert generated[0]["rules_version"] == rules.version
+        assert generated[0]["rules_source"] == rules.source
+        assert generated[0]["source_tool_call_ids"] == ["call-q1"]
+        assert generated[0]["rule_tier"] == "allow"

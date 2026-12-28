@@ -26,6 +26,8 @@ class ToolDefinition:
 class ToolCatalog:
     """Registry of MCP tools with their server name and argument JSON Schema."""
 
+    NON_MCP_SERVERS = frozenset({"runtime", "unknown"})
+
     def __init__(self, tools: list[ToolDefinition] | tuple[ToolDefinition, ...]) -> None:
         self._tools: dict[str, ToolDefinition] = {tool.name: tool for tool in tools}
 
@@ -36,13 +38,17 @@ class ToolCatalog:
                 ToolDefinition(
                     name=INTERFACE_TOOL_NAME,
                     description=(
-                        "生成只读的受控界面描述（OpenUI Lang 程序），把查询结果呈现为结果表格、"
-                        "对比、图表或 3D 分子视图，或用 surface 为热点笔记、记忆索引、活动时间线、"
-                        "团队看板、审核与核验明细生成只读明细界面；3D 分子视图使用自由视图并通过 "
-                        "dataRef 引用含权威构象的分子查询记录（调用 compute_properties 时设置 "
-                        "include_conformer=true）；当分子/化合物查询具有权威构象或用户讨论分子结构时，"
-                        "应主动生成 3D 分子自由视图，不要等待用户明确要求；"
-                        "程序必须遵循系统提示中的界面生成规范"
+                        "生成只读的受控界面描述（OpenUI Lang 程序）。查询记录的结果表、对比、"
+                        "图表与文献依据使用受控组件（Table、Chart、Quote 等）由主助手逐字转写数值"
+                        "与文献依据，并在 source_tool_call_ids 标注来源查询记录的工具调用编号"
+                        "（字符串数组，必填于呈现审核），查询记录新界面不使用自由视图或 dataRef；"
+                        "产物（候选分子、候选配方、实验方案）使用自由视图并通过 dataRef 引用 "
+                        "artifact:<产物 id>；3D 分子视图使用自由视图并通过 dataRef 引用含权威构象的"
+                        "分子查询记录（调用 compute_properties 时设置 include_conformer=true），"
+                        "当分子/化合物查询具有权威构象或用户讨论分子结构时，"
+                        "应主动生成 3D 分子自由视图，"
+                        "不要等待用户明确要求；也可用 surface 为热点笔记、记忆索引、活动时间线、"
+                        "团队看板、审核与核验明细生成只读明细界面；程序必须遵循系统提示中的界面生成规范"
                     ),
                     mcp_server="runtime",
                     args_schema={
@@ -72,6 +78,13 @@ class ToolCatalog:
                                     "surface": {
                                         "type": "string",
                                         "enum": [surface.value for surface in InterfaceSurface],
+                                    },
+                                    "source_tool_call_ids": {
+                                        "type": "array",
+                                        "items": {"type": "string"},
+                                        "description": (
+                                            "界面数值来源的 MCP 查询记录工具调用编号列表（必填）"
+                                        ),
                                     },
                                 },
                                 "required": ["program"],
@@ -584,6 +597,16 @@ class ToolCatalog:
     def mcp_server_for(self, name: str) -> str:
         tool = self._tools.get(name)
         return tool.mcp_server if tool is not None else "unknown"
+
+    def is_mcp_tool(self, name: str) -> bool:
+        return self.mcp_server_for(name) not in self.NON_MCP_SERVERS
+
+    def mcp_tool_names(self) -> frozenset[str]:
+        return frozenset(
+            name
+            for name, tool in self._tools.items()
+            if tool.mcp_server not in self.NON_MCP_SERVERS
+        )
 
     def names(self) -> frozenset[str]:
         return frozenset(self._tools)

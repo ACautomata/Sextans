@@ -28,7 +28,7 @@ from runtime.app.review.model import ClassifierVerdict
 from runtime.app.review.policy import ReviewPolicy
 from runtime.app.review.rules import DeterministicReviewRules
 from runtime.app.runner import RunOrchestrator
-from runtime.app.skills.catalog import ToolCatalog
+from runtime.app.skills.catalog import ToolCatalog, ToolDefinition
 from runtime.app.skills.registry import SkillRegistry
 from sextans.contracts import (
     ReviewDecision,
@@ -61,6 +61,8 @@ class ToolCallingModel(BaseChatModel):
     """Emits one search_compounds call, then a final reply, recording every prompt."""
 
     seen: list[list[BaseMessage]] = Field(default_factory=list)
+    tool_name: str = "search_compounds"
+    tool_args: dict[str, Any] = Field(default_factory=lambda: {"query": "碳酸乙烯酯", "top_k": 3})
 
     @property
     def _llm_type(self) -> str:
@@ -77,8 +79,8 @@ class ToolCallingModel(BaseChatModel):
             content="",
             tool_calls=[
                 {
-                    "name": "search_compounds",
-                    "args": {"query": "碳酸乙烯酯", "top_k": 3},
+                    "name": self.tool_name,
+                    "args": self.tool_args,
                     "id": "call-1",
                 }
             ],
@@ -287,7 +289,9 @@ class TestContextBudget:
             model,
             catalog=ToolCatalog([]),
             checkpointer=InMemorySaver(),
-            context_budget=ContextBudget(max_tokens=2000, tool_output_max_chars=5000),
+            context_budget=ContextBudget(
+                max_tokens=2000, tool_output_max_chars=5000, mcp_tool_names=frozenset()
+            ),
         ).compile()
         huge = "数据" * 4000
         messages: list[BaseMessage] = [
@@ -330,7 +334,10 @@ class TestContextBudget:
     async def test_tool_output_longer_than_limit_is_retained_in_state_and_truncated_for_llm(
         self,
     ) -> None:
-        model = ToolCallingModel()
+        model = ToolCallingModel(
+            tool_name="local_summary",
+            tool_args={},
+        )
         model.seen = []
         huge_payload = {
             "ok": True,
@@ -343,14 +350,22 @@ class TestContextBudget:
             "total": 20,
         }
         writer = FakeEventWriter()
+        catalog = ToolCatalog(
+            [
+                ToolDefinition(
+                    name="local_summary", mcp_server="runtime", args_schema={"type": "object"}
+                )
+            ]
+        )
         graph = ReActGraph(
             model,
-            tools={"search_compounds": lambda args: huge_payload},
+            tools={"local_summary": lambda args: huge_payload},
+            catalog=catalog,
             checkpointer=InMemorySaver(),
             events=writer,
             context_budget=ContextBudget(max_tokens=80000, tool_output_max_chars=600),
         ).compile()
-        request = self.make_request()
+        request = self.make_request().model_copy(update={"allowed_tools": ["local_summary"]})
         await RunOrchestrator(graph, writer).run(request, "run-tool")
 
         snapshot = await graph.aget_state({"configurable": {"thread_id": str(request.session_id)}})
@@ -366,6 +381,84 @@ class TestContextBudget:
 
         completed = next(e for e in writer.events if e[1] == SSEEventType.TOOL_CALL_COMPLETED)
         assert completed[2]["output"] == huge_payload
+
+    async def test_mcp_tool_result_enters_model_prompt_complete_without_hidden_truncation(
+        self,
+    ) -> None:
+        model = ToolCallingModel(tool_name="search_compounds")
+        model.seen = []
+        huge_payload = {
+            "ok": True,
+            "schema_version": "1",
+            "query": "碳酸乙烯酯",
+            "items": [
+                {"compound_id": f"c{index}", "name": "碳酸乙烯酯", "note": "说明" * 200}
+                for index in range(40)
+            ],
+            "tail_marker": "尾部完整标记-END",
+        }
+        full = json.dumps(huge_payload, ensure_ascii=False)
+        assert len(full) > 12000
+        writer = FakeEventWriter()
+        graph = ReActGraph(
+            model,
+            tools={"search_compounds": lambda args: huge_payload},
+            checkpointer=InMemorySaver(),
+            events=writer,
+            context_budget=ContextBudget(max_tokens=80000, tool_output_max_chars=600),
+        ).compile()
+        request = self.make_request()
+        await RunOrchestrator(graph, writer).run(request, "run-mcp-full-prompt")
+
+        snapshot = await graph.aget_state({"configurable": {"thread_id": str(request.session_id)}})
+        tool_message = next(m for m in snapshot.values["messages"] if isinstance(m, ToolMessage))
+        assert tool_message.content == full
+        sent_tool = next(m for m in model.seen[-1] if isinstance(m, ToolMessage))
+        assert sent_tool.content == full
+        assert json.loads(sent_tool.content)["tail_marker"] == "尾部完整标记-END"
+        assert "truncated" not in json.loads(sent_tool.content)
+
+    def test_mcp_tool_result_not_truncated_under_token_pressure_but_non_mcp_is(self) -> None:
+        budget = ContextBudget(max_tokens=6000, tool_output_max_chars=500)
+        mcp_text = json.dumps(
+            {"ok": True, "rows": ["甲" * 100 for _ in range(300)]}, ensure_ascii=False
+        )
+        non_mcp_text = json.dumps(
+            {"ok": True, "rows": ["乙" * 100 for _ in range(300)]}, ensure_ascii=False
+        )
+        messages: list[BaseMessage] = [
+            HumanMessage(content="开始查询"),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"name": "search_compounds", "args": {}, "id": "call-mcp"},
+                ],
+            ),
+            ToolMessage(content=mcp_text, tool_call_id="call-mcp", name="search_compounds"),
+        ]
+        window = budget.fit("简短系统提示", messages)
+        sent_mcp = next(
+            m
+            for m in window.messages
+            if isinstance(m, ToolMessage) and m.tool_call_id == "call-mcp"
+        )
+        assert sent_mcp.content == mcp_text
+
+        non_mcp_window = budget.fit(
+            "简短系统提示",
+            [
+                AIMessage(
+                    content="",
+                    tool_calls=[{"name": "generate_interface", "args": {}, "id": "call-local"}],
+                ),
+                ToolMessage(
+                    content=non_mcp_text, tool_call_id="call-local", name="generate_interface"
+                ),
+            ],
+        )
+        sent_non_mcp = next(m for m in non_mcp_window.messages if isinstance(m, ToolMessage))
+        assert len(str(sent_non_mcp.content)) < len(non_mcp_text)
+        assert "截断" in str(sent_non_mcp.content)
 
     async def test_handoff_draft_trims_old_messages_to_budget(self) -> None:
         draft = {
@@ -750,9 +843,7 @@ class TestContextBudget:
                 assert cursor >= 0
                 owner = messages[cursor]
                 assert isinstance(owner, AIMessage)
-                assert message.tool_call_id in {
-                    call["id"] for call in owner.tool_calls
-                }
+                assert message.tool_call_id in {call["id"] for call in owner.tool_calls}
 
     def test_budget_trimming_preserves_tool_call_pairing(self) -> None:
         messages: list[BaseMessage] = [
@@ -789,9 +880,9 @@ class TestContextBudget:
         ]
 
         for max_tokens in (40, 80, 120, 200, 400, 800, 2000, 10000):
-            window = ContextBudget(
-                max_tokens=max_tokens, tool_output_max_chars=200
-            ).fit("系统提示", messages)
+            window = ContextBudget(max_tokens=max_tokens, tool_output_max_chars=200).fit(
+                "系统提示", messages
+            )
 
             self.assert_tool_call_pairing(window.messages)
             assert window.messages[-1].type == "human"
@@ -859,9 +950,7 @@ class TestContextBudget:
 
         sent = seen[-1]
         self.assert_tool_call_pairing(sent)
-        assert not any(
-            isinstance(message, AIMessage) and message.tool_calls for message in sent
-        )
+        assert not any(isinstance(message, AIMessage) and message.tool_calls for message in sent)
         assert not any(isinstance(message, ToolMessage) for message in sent)
         assert "取消前的调用" not in str(sent)
         assert any(
@@ -869,8 +958,7 @@ class TestContextBudget:
             for message in sent
         )
         assert any(
-            isinstance(message, HumanMessage) and message.content == "开始查询"
-            for message in sent
+            isinstance(message, HumanMessage) and message.content == "开始查询" for message in sent
         )
         resaved = (await graph.aget_state(config)).values["messages"]
         assert any(isinstance(message, AIMessage) and message.tool_calls for message in resaved)
@@ -922,9 +1010,7 @@ class TestContextBudget:
         ).compile()
         orchestrator = RunOrchestrator(graph, writer)
         session_id = uuid4()
-        await orchestrator.run(
-            self.make_request("开始查询", session_id=session_id), "run-gate"
-        )
+        await orchestrator.run(self.make_request("开始查询", session_id=session_id), "run-gate")
         config = {"configurable": {"thread_id": str(session_id)}}
         snapshot = await graph.aget_state(config)
         assert snapshot.interrupts
@@ -939,9 +1025,7 @@ class TestContextBudget:
 
         sent = seen[-1]
         self.assert_tool_call_pairing(sent)
-        assert not any(
-            isinstance(message, AIMessage) and message.tool_calls for message in sent
-        )
+        assert not any(isinstance(message, AIMessage) and message.tool_calls for message in sent)
         assert not any(isinstance(message, ToolMessage) for message in sent)
         assert "等待确认的调用" not in str(sent)
         assert any(
@@ -1069,8 +1153,7 @@ class TestContextBudgetEstimator:
                         "tool": "search_compounds",
                         "original_chars": 12345,
                         "preview": (
-                            '{"ok": true, "items": [{"compound_id": "c0", '
-                            '"name": "碳酸乙烯酯"'
+                            '{"ok": true, "items": [{"compound_id": "c0", "name": "碳酸乙烯酯"'
                         ),
                     },
                     ensure_ascii=False,
@@ -1095,8 +1178,7 @@ class TestContextBudgetEstimator:
             ),
             (
                 "numeric_dense",
-                "homo_ev=-7.123, lumo_ev=-1.456, logp=2.345, tpsa=43.21, "
-                "mw=118.13, hbd=1, hba=3",
+                "homo_ev=-7.123, lumo_ev=-1.456, logp=2.345, tpsa=43.21, mw=118.13, hbd=1, hba=3",
                 46,
             ),
             (
@@ -1273,9 +1355,7 @@ class TestContextBudgetConfiguration:
             {"tool_output_max_chars": 0},
         ],
     )
-    def test_invalid_context_budget_construction_fails_fast(
-        self, kwargs: dict[str, Any]
-    ) -> None:
+    def test_invalid_context_budget_construction_fails_fast(self, kwargs: dict[str, Any]) -> None:
         with pytest.raises(ValueError):
             ContextBudget(**kwargs)
 

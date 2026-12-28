@@ -93,6 +93,7 @@ export function buildOpenUiArtifacts(): OpenUiArtifacts {
       kind: INTERFACE_KIND,
       program_max_chars: PROGRAM_MAX_CHARS,
       program_downgrade_chars: PROGRAM_DOWNGRADE_CHARS,
+      source_annotation_field: "source_tool_call_ids",
     },
     root: generativeLibrary.root,
     components,
