@@ -7,7 +7,12 @@ from uuid import UUID
 from langchain_core.messages import AnyMessage
 
 from runtime.app.archive.model import ArchiveRecord
-from runtime.app.compaction.model import CompactionView
+from runtime.app.compaction.model import (
+    CompactionView,
+    ContextProjection,
+    ProjectionBuildInput,
+    ProjectionSlot,
+)
 
 
 class CompactionBudget(Protocol):
@@ -96,3 +101,14 @@ class PromptCompactor(Protocol):
         *,
         thread_id: str | None = None,
     ) -> CompactionView | None: ...
+
+
+class ProjectionAlgorithm(Protocol):
+    """Versioned deterministic builder for context projections and slots."""
+
+    @property
+    def version(self) -> str: ...
+
+    def build(
+        self, data: ProjectionBuildInput
+    ) -> tuple[ContextProjection, tuple[ProjectionSlot, ...]]: ...

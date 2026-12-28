@@ -28,11 +28,22 @@ class ProjectionBuilder:
     HEAD_MAX_TOKENS = 1200
     NAMESPACE = uuid5(NAMESPACE_DNS, "sextans.context-projection")
 
-    def __init__(self, budget: CompactionBudget) -> None:
+    def __init__(
+        self,
+        budget: CompactionBudget,
+        algorithm_version: str = ALGORITHM_VERSION,
+    ) -> None:
+        if not algorithm_version:
+            raise ValueError("algorithm_version must be a non-empty string")
         self._budget = budget
+        self._algorithm_version = algorithm_version
         self._resolver = SourceResolver()
         self._ledger = LedgerExtractor()
         self._evidence = EvidenceExtractor()
+
+    @property
+    def version(self) -> str:
+        return self._algorithm_version
 
     def build(
         self, data: ProjectionBuildInput
@@ -126,7 +137,7 @@ class ProjectionBuilder:
         slot_tuple = tuple(slots)
 
         canonical = {
-            "algorithm_version": self.ALGORITHM_VERSION,
+            "algorithm_version": self.version,
             "session_id": str(data.scope.session_id),
             "thread_id": data.scope.thread_id,
             "from_seq": data.from_seq,
@@ -159,6 +170,7 @@ class ProjectionBuilder:
         )
         content_text = self._render_text(
             content_hash=content_hash,
+            algorithm_version=self.version,
             data=data,
             head_opening=head_opening,
             ledger_body=ledger_body if ledger_entries else "",
@@ -187,7 +199,7 @@ class ProjectionBuilder:
             head_opening=head_opening,
             content_text=content_text,
             content_hash=content_hash,
-            algorithm_version=self.ALGORITHM_VERSION,
+            algorithm_version=self.version,
             trigger_source=data.trigger_source,
             token_count=token_count,
             tokens_before=0,
@@ -210,6 +222,7 @@ class ProjectionBuilder:
     @staticmethod
     def _render_text(
         content_hash: str,
+        algorithm_version: str,
         data: ProjectionBuildInput,
         head_opening: str,
         ledger_body: str,
@@ -226,7 +239,7 @@ class ProjectionBuilder:
         sections = [
             (
                 "<derived_context "
-                f"projection_version=\"{ProjectionBuilder.ALGORITHM_VERSION}\" "
+                f"projection_version=\"{algorithm_version}\" "
                 f"from_seq=\"{data.from_seq}\" to_seq=\"{data.to_seq}\" "
                 f"content_hash=\"{content_hash}\">"
             ),
