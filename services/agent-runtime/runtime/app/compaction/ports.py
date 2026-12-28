@@ -7,7 +7,12 @@ from uuid import UUID
 from langchain_core.messages import AnyMessage
 
 from runtime.app.archive.model import ArchiveRecord
-from runtime.app.compaction.model import CompactionView
+from runtime.app.compaction.model import (
+    CompactionView,
+    ContextProjection,
+    ProjectionBuildInput,
+    ProjectionSlot,
+)
 from runtime.app.context import ContextWindow
 
 
@@ -108,6 +113,16 @@ class PromptCompactor(Protocol):
         focus: str | None = None,
     ) -> CompactionView | None: ...
 
+
+class ProjectionAlgorithm(Protocol):
+    """Versioned deterministic builder for context projections and slots."""
+
+    @property
+    def version(self) -> str: ...
+
+    def build(
+        self, data: ProjectionBuildInput
+    ) -> tuple[ContextProjection, tuple[ProjectionSlot, ...]]: ...
 
 class ManualCheckpointReader(Protocol):
     """Reads one execution thread's checkpoint snapshot without mutating it."""

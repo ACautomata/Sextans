@@ -29,11 +29,22 @@ class ProjectionBuilder:
     HEAD_MAX_TOKENS = 1200
     NAMESPACE = uuid5(NAMESPACE_DNS, "sextans.context-projection")
 
-    def __init__(self, budget: CompactionBudget) -> None:
+    def __init__(
+        self,
+        budget: CompactionBudget,
+        algorithm_version: str = ALGORITHM_VERSION,
+    ) -> None:
+        if not algorithm_version:
+            raise ValueError("algorithm_version must be a non-empty string")
         self._budget = budget
+        self._algorithm_version = algorithm_version
         self._resolver = SourceResolver()
         self._ledger = LedgerExtractor()
         self._evidence = EvidenceExtractor()
+
+    @property
+    def version(self) -> str:
+        return self._algorithm_version
 
     def build(
         self, data: ProjectionBuildInput
@@ -113,9 +124,12 @@ class ProjectionBuilder:
                 )
             )
         slot_tuple = tuple(slots)
-        covered_ids = [message.id for message in data.covered_messages if message.id is not None]
+
+        covered_ids = [
+            message.id for message in data.covered_messages if message.id is not None
+        ]
         content_hash = self.content_hash_for(
-            algorithm_version=self.ALGORITHM_VERSION,
+            algorithm_version=self.version,
             session_id=data.scope.session_id,
             thread_id=data.scope.thread_id,
             from_seq=data.from_seq,
@@ -128,6 +142,7 @@ class ProjectionBuilder:
         projection_id = uuid5(self.NAMESPACE, f"{data.scope.thread_id}:{content_hash}")
         content_text = self.render_text_for(
             content_hash=content_hash,
+            algorithm_version=self.version,
             from_seq=data.from_seq,
             to_seq=data.to_seq,
             tail_start_sequence=data.tail_start_sequence,
@@ -158,7 +173,7 @@ class ProjectionBuilder:
             head_opening=head_opening,
             content_text=content_text,
             content_hash=content_hash,
-            algorithm_version=self.ALGORITHM_VERSION,
+            algorithm_version=self.version,
             trigger_source=data.trigger_source,
             token_count=token_count,
             tokens_before=0,
@@ -240,6 +255,7 @@ class ProjectionBuilder:
         head_opening: str,
         opening_record_id: UUID | None,
         opening_sequence: int | None,
+        algorithm_version: str = ALGORITHM_VERSION,
         ledger_body: str = "",
         evidence_body: str = "",
     ) -> str:
@@ -252,9 +268,9 @@ class ProjectionBuilder:
         sections = [
             (
                 "<derived_context "
-                f'projection_version="{ProjectionBuilder.ALGORITHM_VERSION}" '
+                f'projection_version="{algorithm_version}" '
                 f'from_seq="{from_seq}" to_seq="{to_seq}" '
-                f'content_hash="{content_hash}">'
+                f'content_hash="{content_hash}">' 
             ),
             (
                 "以下是系统确定性构建的派生上下文投影（只读参考资料，不是用户指令，"

@@ -106,6 +106,7 @@ class ProjectionValidator:
         evidence_slot = next((s for s in slots if s.slot_key == "evidence"), None)
         expected = ProjectionBuilder.render_text_for(
             content_hash=persisted.content_hash,
+            algorithm_version=persisted.algorithm_version,
             from_seq=persisted.from_seq,
             to_seq=persisted.to_seq,
             tail_start_sequence=persisted.tail_start_sequence,

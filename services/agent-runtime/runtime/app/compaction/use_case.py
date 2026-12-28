@@ -24,8 +24,10 @@ from runtime.app.compaction.ports import (
     CanonicalContentReader,
     CompactionBudget,
     CompactionTrajectory,
+    ProjectionAlgorithm,
 )
 from runtime.app.compaction.projection import ProjectionBuilder
+from runtime.app.compaction.registry import AlgorithmRegistry
 from runtime.app.compaction.repository import (
     ProjectionRepository,
     TrajectoryContentReader,
@@ -47,6 +49,7 @@ class ContextCompactor:
         trajectory: CompactionTrajectory,
         context_budget: CompactionBudget,
         content_reader: CanonicalContentReader | None = None,
+        algorithm_registry: AlgorithmRegistry | None = None,
     ) -> None:
         self._config = config
         self._repository = repository
@@ -55,7 +58,11 @@ class ContextCompactor:
         self._budget = context_budget
         self._content_reader = content_reader or TrajectoryContentReader(trajectory)
         self._policy = CompactionPolicy(config, context_budget)
-        self._builder = ProjectionBuilder(context_budget)
+        self._builder: ProjectionAlgorithm = (
+            algorithm_registry.resolve()
+            if algorithm_registry is not None
+            else ProjectionBuilder(context_budget)
+        )
         self._circuits: dict[str, CompactionCircuit] = {}
         self._validator = ProjectionValidator(context_budget, sequence_lookup)
 
@@ -348,7 +355,7 @@ class ContextCompactor:
             "algorithm_version": (
                 candidate.algorithm_version
                 if candidate is not None
-                else ProjectionBuilder.ALGORITHM_VERSION
+                else self._builder.version
             ),
             "candidate_projection_id": (
                 str(candidate.projection_id) if candidate is not None else None

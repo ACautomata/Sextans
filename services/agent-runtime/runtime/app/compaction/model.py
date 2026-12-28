@@ -347,3 +347,80 @@ class CanonicalRecordFilter:
             if isinstance(nested, str) and nested:
                 return nested
         return None
+
+
+class UnknownAlgorithmVersionError(ValueError):
+    """Raised when a projection algorithm version is not registered."""
+
+
+class ProjectionRebuildError(ValueError):
+    """Raised when a projection cannot be rebuilt or verified from the archive."""
+
+
+@dataclass(frozen=True)
+class RebuildRequest:
+    """Rebuild one projection window for one session and execution thread."""
+
+    session_id: UUID
+    thread_id: str
+    from_seq: int
+    to_seq: int
+    actor_kind: str = "main_assistant"
+    actor_id: str = "main"
+    algorithm_version: str | None = None
+    activate: bool = False
+    tail_start_message_id: str | None = None
+    tail_start_sequence: int | None = None
+    kept_message_ids: tuple[str, ...] = ()
+    trigger_source: str = "auto"
+
+    def __post_init__(self) -> None:
+        if self.from_seq < 1 or self.to_seq < self.from_seq:
+            raise ValueError(
+                f"rebuild range must satisfy 1 <= from_seq <= to_seq, "
+                f"got {self.from_seq}..{self.to_seq}"
+            )
+        if not self.thread_id or not self.actor_kind or not self.actor_id:
+            raise ValueError("rebuild requires non-empty thread_id and actor identity")
+        if self.trigger_source not in ("auto", "manual"):
+            raise ValueError(f"unknown compaction trigger source {self.trigger_source!r}")
+
+
+@dataclass(frozen=True)
+class RebuildResult:
+    """Outcome of one idempotent projection rebuild."""
+
+    projection: ContextProjection
+    inserted: bool
+    activated: bool
+
+
+@dataclass(frozen=True)
+class BackfillRequest:
+    """Repeatable projection backfill for one session and execution thread."""
+
+    session_id: UUID
+    thread_id: str
+    ranges: tuple[tuple[int, int], ...] = ()
+    actor_kind: str = "main_assistant"
+    actor_id: str = "main"
+    algorithm_version: str | None = None
+    activate: bool = False
+
+    def __post_init__(self) -> None:
+        for start, end in self.ranges:
+            if start < 1 or end < start:
+                raise ValueError(
+                    f"backfill range must satisfy 1 <= from_seq <= to_seq, "
+                    f"got {start}..{end}"
+                )
+        if not self.thread_id or not self.actor_kind or not self.actor_id:
+            raise ValueError("backfill requires non-empty thread_id and actor identity")
+
+
+@dataclass(frozen=True)
+class RebuildBatchResult:
+    """Outcome of a repeatable backfill run for one target algorithm version."""
+
+    algorithm_version: str
+    results: tuple[RebuildResult, ...]
