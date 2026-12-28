@@ -66,6 +66,17 @@ class InterfacePresentationReview:
             decision["presentation"] = allowed.as_dict()
             decision["presentation_audit"] = allowed.audit_dict()
 
+    def retry_limit_outcome(self) -> PresentationOutcome:
+        """Business-language denial used when the per-turn retry budget is exhausted."""
+        return PresentationOutcome(
+            decision=PresentationDecision.DENY,
+            reason="本次回复中生成界面多次未通过展示核对，已停止继续生成界面，请改用文字说明结果",
+            rule="presentation_retry_limit",
+            code="PRESENTATION_RETRY_LIMIT",
+            source="rules",
+            rule_tier="hard_deny",
+        )
+
     def _unavailable(self) -> PresentationOutcome:
         return PresentationOutcome(
             decision=PresentationDecision.DENY,

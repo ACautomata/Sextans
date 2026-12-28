@@ -12,6 +12,7 @@ from runtime.app.interface_library import InterfaceLibrary
 from runtime.app.llm import ScriptedChatModel
 from runtime.app.main import RuntimeApplication
 from runtime.app.presentation import (
+    PRESENTATION_FILTER_MARKER,
     PresentationContext,
     PresentationOutcome,
     PresentationRules,
@@ -22,6 +23,7 @@ from runtime.app.presentation.classifier import (
     ScriptedPresentationClassifier,
 )
 from runtime.app.presentation.model import SourceToolResult
+from runtime.app.presentation_rules import PresentationRulesConfigLoader
 from runtime.app.presentation_runtime import PresentationGateFactory
 from runtime.app.skills.catalog import ToolCatalog
 from sextans.contracts import (
@@ -70,6 +72,27 @@ class JsonModelFactory:
         return ScriptedChatModel(responder=lambda _messages: reply)
 
 
+class TwoStageModel:
+    """Scripted chat model answering stage-1 filter and stage-2 review separately."""
+
+    def __init__(
+        self, filter_reply: str, review_reply: str = '{"decision": "allow", "reason": "符合要求"}'
+    ) -> None:
+        self._filter_reply = filter_reply
+        self._review_reply = review_reply
+        self.seen: list[list[Any]] = []
+
+    def __call__(self, messages: list[Any]) -> str:
+        self.seen.append(list(messages))
+        system = str(messages[0].content) if messages else ""
+        if PRESENTATION_FILTER_MARKER in system:
+            return self._filter_reply
+        return self._review_reply
+
+    def model(self) -> ScriptedChatModel:
+        return ScriptedChatModel(responder=self)
+
+
 class SlowClassifier:
     def __init__(self, delay: float) -> None:
         self._delay = delay
@@ -84,6 +107,14 @@ class SlowClassifier:
 class FailingClassifier:
     async def classify(self, _descriptor: Any, _context: Any) -> PresentationOutcome:
         raise RuntimeError("model down")
+
+
+class InvalidVerdictClassifier:
+    def __init__(self, verdict: Any) -> None:
+        self._verdict = verdict
+
+    async def classify(self, _descriptor: Any, _context: Any) -> Any:
+        return self._verdict
 
 
 class TestLlmPresentationClassifier:
@@ -104,25 +135,129 @@ class TestLlmPresentationClassifier:
     async def test_parses_allow_downgrade_and_deny_with_business_reason(
         self, reply: str, decision: PresentationDecision
     ) -> None:
-        classifier = LlmPresentationClassifier(JsonModelFactory()(reply))
+        stage = TwoStageModel("yes", reply)
+        classifier = LlmPresentationClassifier(stage.model())
 
         outcome = await classifier.classify(descriptor(), context())
 
         assert outcome.decision is decision
         assert outcome.reason
         assert outcome.source == "classifier"
+        assert len(stage.seen) == 2
 
-    @pytest.mark.parametrize("reply", ["我不确定", '{"decision": "blocked"}', "{}", ""])
-    async def test_unparseable_output_degrades_to_downgrade(self, reply: str) -> None:
-        classifier = LlmPresentationClassifier(JsonModelFactory()(reply))
+    @pytest.mark.parametrize(
+        ("filter_reply", "review_reply", "code"),
+        [
+            ("我不确定", '{"decision": "allow", "reason": "x"}', "CLASSIFIER_UNPARSEABLE"),
+            ("", '{"decision": "allow", "reason": "x"}', "CLASSIFIER_UNPARSEABLE"),
+            ("{}", '{"decision": "allow", "reason": "x"}', "CLASSIFIER_UNPARSEABLE"),
+            (
+                '{"decision": "allow"}',
+                '{"decision": "allow", "reason": "x"}',
+                "CLASSIFIER_UNPARSEABLE",
+            ),
+            ("maybe", '{"decision": "allow", "reason": "x"}', "CLASSIFIER_UNPARSEABLE"),
+            ("yes", '{"reason": "缺少决策"}', "CLASSIFIER_UNPARSEABLE"),
+            ("yes", "[]", "CLASSIFIER_UNPARSEABLE"),
+            ("yes", "", "CLASSIFIER_UNPARSEABLE"),
+            ("yes", '{"decision": "blocked", "reason": "非法决策"}', "CLASSIFIER_INVALID_DECISION"),
+            ("yes", '{"decision": 123, "reason": "非字符串决策"}', "CLASSIFIER_INVALID_DECISION"),
+        ],
+    )
+    async def test_unparseable_or_invalid_output_fails_closed_as_deny(
+        self, filter_reply: str, review_reply: str, code: str
+    ) -> None:
+        stage = TwoStageModel(filter_reply, review_reply)
+        classifier = LlmPresentationClassifier(stage.model(), model_name="presentation-test-model")
 
         outcome = await classifier.classify(descriptor(), context())
 
-        assert outcome.decision is PresentationDecision.DOWNGRADE
-        assert outcome.code == "CLASSIFIER_UNPARSEABLE"
-        assert outcome.source == "classifier_unparseable"
+        assert outcome.decision is PresentationDecision.DENY
+        assert outcome.code == code
+        assert outcome.source == "classifier_unavailable"
+        assert outcome.rule_tier == "hard_deny"
+        assert outcome.classifier == "presentation-test-model"
         assert outcome.reason
+        lowered = outcome.reason.lower()
         assert "分类器" not in outcome.reason
+        assert "classifier" not in lowered
+        assert code.lower() not in lowered
+        if filter_reply.strip().lower() != "yes":
+            assert len(stage.seen) == 1, "初筛未命中或不可解析时不应进入推理复核"
+        else:
+            assert len(stage.seen) == 2
+
+    @pytest.mark.parametrize("filter_reply", ["no", "NO", " no\n", "```\nno\n```"])
+    async def test_fast_filter_pass_allows_without_reasoning_stage(
+        self, filter_reply: str
+    ) -> None:
+        stage = TwoStageModel(filter_reply, '{"decision": "deny", "reason": "不应调用"}')
+        classifier = LlmPresentationClassifier(stage.model(), model_name="filter-model")
+
+        outcome = await classifier.classify(descriptor(), context())
+
+        assert outcome.decision is PresentationDecision.ALLOW
+        assert outcome.reason
+        assert outcome.source == "classifier"
+        assert outcome.classifier == "filter-model"
+        assert len(stage.seen) == 1
+        assert PRESENTATION_FILTER_MARKER in str(stage.seen[0][0].content)
+
+    @pytest.mark.parametrize(
+        ("review_reply", "expected"),
+        [
+            (
+                '{"decision": "deny", "reason": "数值与查询结果不一致", "rule_tier": "hard_deny"}',
+                PresentationDecision.DENY,
+            ),
+            (
+                '{"decision": "allow", "reason": "用户明确要求该排版"}',
+                PresentationDecision.ALLOW,
+            ),
+        ],
+    )
+    async def test_flagged_filter_enters_reasoning_review_over_same_context(
+        self, review_reply: str, expected: PresentationDecision
+    ) -> None:
+        stage = TwoStageModel("yes", review_reply)
+        classifier = LlmPresentationClassifier(stage.model(), model_name="review-model")
+        rules = PresentationRules(
+            version="rules-v1",
+            hard_deny=("数值不一致拒绝",),
+            soft_deny=("排版过长降级",),
+            allow=("来源一致允许",),
+        )
+        ctx = PresentationContext(
+            tenant_id="tenant-1",
+            user_id="user-1",
+            session_id="session-1",
+            user_messages=("请用表格展示",),
+            tool_calls=({"tool_call_id": "call-1", "tool_name": "search", "args": {}},),
+            mcp_results=({"tool_call_id": "call-1", "content": '{"purity": 99.9}'},),
+            rules=rules,
+        )
+
+        outcome = await classifier.classify(descriptor(), ctx)
+
+        assert outcome.decision is expected
+        assert outcome.source == "classifier"
+        assert outcome.classifier == "review-model"
+        assert len(stage.seen) == 2
+        first, second = stage.seen
+        assert PRESENTATION_FILTER_MARKER in str(first[0].content)
+        assert LlmPresentationClassifier.SYSTEM_PROMPT in str(second[0].content)
+        assert str(first[1].content) == str(second[1].content)
+        payload = json.loads(str(first[1].content))
+        assert set(payload) == {
+            "descriptor",
+            "task",
+            "authorization",
+            "untrusted_facts",
+            "rules",
+        }
+        assert payload["authorization"]["user_messages"] == ["请用表格展示"]
+        assert payload["untrusted_facts"]["tool_results"][0]["content"] == '{"purity": 99.9}'
+        assert payload["rules"]["version"] == "rules-v1"
 
     async def test_scripted_chat_model_default_reply_handles_presentation_marker(self) -> None:
         classifier = LlmPresentationClassifier(ScriptedChatModel())
@@ -133,16 +268,27 @@ class TestLlmPresentationClassifier:
         assert outcome.reason
 
     def test_prompt_is_chinese_and_free_of_banned_terms(self) -> None:
-        prompt = LlmPresentationClassifier.SYSTEM_PROMPT
         banned = InterfaceLibrary.default().banned_terms
-        for term in banned:
-            assert term.lower() not in prompt.lower()
-        assert "呈现" in prompt or "展示" in prompt
+        prompts = (
+            LlmPresentationClassifier.SYSTEM_PROMPT,
+            LlmPresentationClassifier.FILTER_SYSTEM_PROMPT,
+        )
+        for prompt in prompts:
+            for term in banned:
+                assert term.lower() not in prompt.lower()
+            assert "呈现" in prompt or "展示" in prompt
+        prompt = LlmPresentationClassifier.SYSTEM_PROMPT
         assert "allow" in prompt and "downgrade" in prompt and "deny" in prompt
         assert "自由视图" in prompt
         assert "dataRef" in prompt
         assert "artifact:" in prompt
         assert "产物" in prompt
+
+    def test_filter_prompt_is_blocking_biased_yes_no(self) -> None:
+        prompt = LlmPresentationClassifier.FILTER_SYSTEM_PROMPT
+        assert PRESENTATION_FILTER_MARKER in prompt
+        assert "yes" in prompt and "no" in prompt
+        assert "拦截" in prompt or "阻塞" in prompt
 
     def test_prompt_routes_query_records_to_controlled_with_source_annotation(self) -> None:
         prompt = LlmPresentationClassifier.SYSTEM_PROMPT
@@ -158,22 +304,18 @@ class TestLlmPresentationClassifier:
         assert "query_record:" not in prompt
 
     async def test_sends_descriptor_program_to_model_with_system_prompt(self) -> None:
-        seen: list[list[Any]] = []
-
-        def responder(messages: list[Any]) -> str:
-            seen.append(list(messages))
-            return '{"decision": "allow", "reason": "符合当前展示范围"}'
-
-        classifier = LlmPresentationClassifier(ScriptedChatModel(responder=responder))
+        stage = TwoStageModel("yes", '{"decision": "allow", "reason": "符合当前展示范围"}')
+        classifier = LlmPresentationClassifier(stage.model())
         await classifier.classify(descriptor(), context())
 
-        assert len(seen) == 1
-        roles = [message.type for message in seen[0]]
-        assert roles == ["system", "human"]
-        assert LlmPresentationClassifier.SYSTEM_PROMPT in str(seen[0][0].content)
-        payload = json.loads(str(seen[0][1].content))
-        assert payload["descriptor"]["program"] == VALID_PROGRAM
-        assert payload["task"]["session_id"] == "session-1"
+        assert len(stage.seen) == 2
+        for messages in stage.seen:
+            roles = [message.type for message in messages]
+            assert roles == ["system", "human"]
+            payload = json.loads(str(messages[1].content))
+            assert payload["descriptor"]["program"] == VALID_PROGRAM
+            assert payload["task"]["session_id"] == "session-1"
+        assert LlmPresentationClassifier.SYSTEM_PROMPT in str(stage.seen[1][0].content)
 
 
 class TestPresentationGateClassifierHandling:
@@ -184,9 +326,8 @@ class TestPresentationGateClassifierHandling:
         self,
     ) -> None:
         for reason in ("LLM 认为需降级", "分类器建议降级", "presentation_classifier 命中"):
-            classifier = LlmPresentationClassifier(
-                JsonModelFactory()('{"decision": "downgrade", "reason": "' + reason + '"}')
-            )
+            stage = TwoStageModel("yes", '{"decision": "downgrade", "reason": "' + reason + '"}')
+            classifier = LlmPresentationClassifier(stage.model())
             gate = PresentationGateFactory.default().build(
                 classifier=classifier, source_reader=StaticSourceToolResultReader()
             )
@@ -201,31 +342,69 @@ class TestPresentationGateClassifierHandling:
             assert "分类器" not in outcome.reason
             assert "presentation_classifier" not in outcome.reason
 
-    async def test_classifier_timeout_degrades_to_business_downgrade(self) -> None:
+    async def test_classifier_timeout_fails_closed_as_deny_with_audit_reason(self) -> None:
+        rules = PresentationRulesConfigLoader().load()
         gate = PresentationGateFactory.default().build(
             classifier=SlowClassifier(delay=0.2),
             timeout_seconds=0.01,
             source_reader=StaticSourceToolResultReader(),
+            rules_config=rules,
         )
 
         _descriptor, outcome = await gate.review(self.args(), context())
 
-        assert outcome.decision is PresentationDecision.DOWNGRADE
+        assert outcome.decision is PresentationDecision.DENY
         assert outcome.code == "CLASSIFIER_TIMEOUT"
         assert outcome.source == "classifier_unavailable"
-        assert outcome.reason
+        assert outcome.rule_tier == "hard_deny"
+        assert outcome.rules_version == rules.version
+        assert outcome.source_tool_call_ids == ("call-1",)
+        self._assert_business_reason(outcome)
 
-    async def test_classifier_exception_degrades_and_records_audit_source(self) -> None:
+    async def test_classifier_exception_fails_closed_and_records_audit(self) -> None:
         gate = PresentationGateFactory.default().build(
             classifier=FailingClassifier(), source_reader=StaticSourceToolResultReader()
         )
 
         _descriptor, outcome = await gate.review(self.args(), context())
 
-        assert outcome.decision is PresentationDecision.DOWNGRADE
+        assert outcome.decision is PresentationDecision.DENY
         assert outcome.code == "CLASSIFIER_UNAVAILABLE"
         assert outcome.source == "classifier_unavailable"
+        assert outcome.rule_tier == "hard_deny"
+        self._assert_business_reason(outcome)
+
+    @pytest.mark.parametrize(
+        "verdict",
+        [
+            PresentationOutcome(decision="blocked", reason="非法决策"),  # type: ignore[arg-type]
+            PresentationOutcome(decision=None, reason="空决策"),  # type: ignore[arg-type]
+            "not-an-outcome",
+        ],
+    )
+    async def test_invalid_classifier_decision_fails_closed_as_deny(self, verdict: Any) -> None:
+        gate = PresentationGateFactory.default().build(
+            classifier=InvalidVerdictClassifier(verdict),
+            source_reader=StaticSourceToolResultReader(),
+        )
+
+        _descriptor, outcome = await gate.review(self.args(), context())
+
+        assert outcome.decision is PresentationDecision.DENY
+        assert outcome.code == "CLASSIFIER_INVALID_DECISION"
+        assert outcome.source == "classifier_unavailable"
+        assert outcome.source_tool_call_ids == ("call-1",)
+        self._assert_business_reason(outcome)
+
+    @staticmethod
+    def _assert_business_reason(outcome: PresentationOutcome) -> None:
         assert outcome.reason
+        lowered = outcome.reason.lower()
+        for term in InterfaceLibrary.default().banned_terms:
+            assert term.lower() not in lowered
+        assert "分类器" not in outcome.reason
+        assert "classifier" not in lowered
+        assert "CLASSIFIER" not in outcome.reason
 
     async def test_scripted_classifier_can_be_configured_per_decision(self) -> None:
         for decision in (
@@ -364,12 +543,6 @@ class TestClassifierTranscriptAndRulesInput:
     async def test_classifier_payload_separates_authorization_untrusted_rules_and_sources(
         self,
     ) -> None:
-        seen: list[list[Any]] = []
-
-        def responder(messages: list[Any]) -> str:
-            seen.append(list(messages))
-            return '{"decision": "allow", "reason": "数值一致", "rule_tier": "allow"}'
-
         rules = PresentationRules(
             version="v-test-9",
             hard_deny=("数值不一致拒绝",),
@@ -394,13 +567,18 @@ class TestClassifierTranscriptAndRulesInput:
             ),
         )
         enriched = builder.enrich(base, self.messages())
-        classifier = LlmPresentationClassifier(ScriptedChatModel(responder=responder))
+        stage = TwoStageModel(
+            "yes", '{"decision": "allow", "reason": "数值一致", "rule_tier": "allow"}'
+        )
+        classifier = LlmPresentationClassifier(stage.model())
 
         outcome = await classifier.classify(descriptor(), enriched)
 
         assert outcome.decision is PresentationDecision.ALLOW
         assert outcome.rule_tier == "allow"
-        payload = json.loads(str(seen[0][1].content))
+        assert len(stage.seen) == 2
+        assert str(stage.seen[0][1].content) == str(stage.seen[1][1].content)
+        payload = json.loads(str(stage.seen[1][1].content))
         assert payload["authorization"]["user_messages"] == ["请展示碳酸乙烯酯纯度"]
         assert payload["authorization"]["developer_messages"] == ["开发者要求：优先用表格展示"]
         assert len(payload["untrusted_facts"]["tool_calls"]) == 1
@@ -412,14 +590,15 @@ class TestClassifierTranscriptAndRulesInput:
         assert payload["rules"]["hard_deny"] == ["数值不一致拒绝"]
         assert payload["rules"]["soft_deny"] == ["长度过长降级"]
         assert payload["rules"]["allow"] == ["一致时允许"]
-        serialized = str(seen[0][1].content)
+        serialized = str(stage.seen[0][1].content)
         assert "SECRET_PROSE" not in serialized
         assert "SECRET_REASONING" not in serialized
 
     async def test_invalid_rule_tier_falls_back_to_empty_string(self) -> None:
-        classifier = LlmPresentationClassifier(
-            JsonModelFactory()('{"decision": "allow", "reason": "符合要求", "rule_tier": "bogus"}')
+        stage = TwoStageModel(
+            "yes", '{"decision": "allow", "reason": "符合要求", "rule_tier": "bogus"}'
         )
+        classifier = LlmPresentationClassifier(stage.model())
         outcome = await classifier.classify(descriptor(), context())
         assert outcome.decision is PresentationDecision.ALLOW
         assert outcome.rule_tier == ""
