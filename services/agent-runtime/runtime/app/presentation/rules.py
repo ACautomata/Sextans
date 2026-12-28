@@ -267,7 +267,6 @@ class MessageSurfaceRule:
         descriptor: InterfaceDescriptor,
         context: PresentationRuleContext,
     ) -> PresentationViolation | None:
-        del context
         raw_surface = descriptor.surface
         value = raw_surface.value if isinstance(raw_surface, InterfaceSurface) else str(raw_surface)
         if value != InterfaceSurface.MESSAGE.value:

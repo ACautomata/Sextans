@@ -279,8 +279,9 @@ class TestLlmPresentationClassifier:
             assert "呈现" in prompt or "展示" in prompt
         prompt = LlmPresentationClassifier.SYSTEM_PROMPT
         assert "allow" in prompt and "downgrade" in prompt and "deny" in prompt
-        assert "自由视图" in prompt
-        assert "dataRef" in prompt
+        assert "自由视图" not in prompt
+        assert "dataRef" not in prompt
+        assert "HtmlView" not in prompt
         assert "产物" in prompt
 
     def test_filter_prompt_is_blocking_biased_yes_no(self) -> None:
@@ -429,6 +430,14 @@ class TestLlmPresentationClassifier:
         assert "hard_deny" in prompt and "soft_deny" in prompt and "allow" in prompt
         assert "不可信" in prompt
         assert "query_record:" not in prompt
+
+    def test_prompt_does_not_require_surface_binding(self) -> None:
+        prompt = LlmPresentationClassifier.SYSTEM_PROMPT
+        assert "只用于消息流" in prompt
+        assert "原生组件" in prompt
+        assert "hot_note:" not in prompt
+        assert "review_record:" not in prompt
+        assert "surface" not in prompt
 
     async def test_sends_descriptor_program_to_model_with_system_prompt(self) -> None:
         stage = TwoStageModel("yes", '{"decision": "allow", "reason": "符合当前展示范围"}')

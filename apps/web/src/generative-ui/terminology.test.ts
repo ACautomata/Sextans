@@ -140,15 +140,11 @@ describe("generated interface terminology", () => {
     }
   });
 
-  it("keeps only the free-view component syntax when mentioning HtmlView", () => {
+  it("never mentions HtmlView, free view or dataRef anywhere in the prompt", () => {
     const { promptText } = buildOpenUiArtifacts();
-    const withoutSyntax = withoutComponentSyntax(promptText);
-    expect(withoutSyntax).not.toMatch(/htmlview/i);
-    expect(promptText).toContain("HtmlView(");
-    for (const line of promptText.split("\n")) {
-      if (/htmlview/i.test(line)) {
-        expect(line, line.slice(0, 80)).toMatch(/HtmlView\s*\(/);
-      }
-    }
+    expect(promptText).not.toMatch(/htmlview/i);
+    expect(promptText).not.toContain("自由视图");
+    expect(promptText).not.toContain("dataRef");
+    expect(promptText).not.toContain("__SEXTANS_DATA__");
   });
 });

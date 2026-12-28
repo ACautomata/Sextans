@@ -1,29 +1,16 @@
 import { createParser } from "@openuidev/react-lang";
 import { describe, expect, it } from "vitest";
 import { loadConformerSamples } from "../test/conformer-fixture";
-import { detectInlineFreeViewData } from "./free-view/inline-data";
 import { generativeLibrary } from "./library";
 import {
   ARTIFACT_CONTROLLED_EXAMPLE_PROGRAM,
   buildLibrarySystemPrompt,
-  FREE_VIEW_3D_EXAMPLE_HTML,
-  FREE_VIEW_3D_EXAMPLE_PROGRAM,
+  buildPromptOptions,
   MOLECULE_3D_EXAMPLE_PROGRAM,
   PROMPT_VERSION,
   QUERY_RECORD_EXAMPLE_PROGRAM,
 } from "./prompt";
 import { validateProgram } from "./validate";
-
-describe("3D molecular prompt example (legacy archive replay)", () => {
-  it("is a valid free view that reads conformer data without inline geometry", () => {
-    expect(validateProgram(FREE_VIEW_3D_EXAMPLE_PROGRAM).ok).toBe(true);
-    expect(detectInlineFreeViewData(FREE_VIEW_3D_EXAMPLE_HTML)).toBeNull();
-    expect(FREE_VIEW_3D_EXAMPLE_HTML).toContain("https://unpkg.com/3dmol@2.4.2/build/3Dmol-min.js");
-    expect(FREE_VIEW_3D_EXAMPLE_HTML).toContain("window.__SEXTANS_DATA__");
-    expect(FREE_VIEW_3D_EXAMPLE_HTML).toContain("conformer");
-    expect(FREE_VIEW_3D_EXAMPLE_PROGRAM).toContain("query_record:");
-  });
-});
 
 describe("controlled query record prompt example", () => {
   it("is a valid controlled program with no free view and Chinese citations", () => {
@@ -79,5 +66,24 @@ describe("controlled 3D molecular prompt example", () => {
     const ethanol = loadConformerSamples().ethanol.results[0].conformer!;
     expect(view?.props.atoms).toEqual(ethanol.atoms);
     expect(view?.props.bonds).toEqual(ethanol.bonds);
+  });
+});
+
+describe("retired free view removal from prompt", () => {
+  it("shrinks the prompt and omits all free-view, dataRef and CDN rules", () => {
+    const prompt = buildLibrarySystemPrompt();
+    for (const term of ["HtmlView", "dataRef", "自由视图", "__SEXTANS_DATA__", "cdn.jsdelivr.net", "unpkg.com"]) {
+      expect(prompt).not.toContain(term);
+    }
+    expect(prompt.length).toBeLessThan(23_000);
+  });
+
+  it("keeps every prompt example parseable as a controlled program", () => {
+    const examples = buildPromptOptions().examples ?? [];
+    expect(examples.length).toBeGreaterThanOrEqual(4);
+    for (const example of examples) {
+      const program = example.split("\n\n").slice(1).join("\n\n");
+      expect(validateProgram(program).ok).toBe(true);
+    }
   });
 });

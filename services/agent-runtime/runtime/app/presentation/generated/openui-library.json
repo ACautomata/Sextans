@@ -275,7 +275,7 @@
       "title": "视频"
     }
   },
-  "prompt_version": "sextans-openui-prompt-2026-12-29.v11",
-  "spec_sha256": "9fb1b35078b6461e99266b7e12898db474b786f109b3eec4af1a39cf70ae25cb",
-  "prompt_sha256": "7ff35dd34d88b50f315623fc6a3196bb7ec6f8910220b43799076ecad0ef6953"
+  "prompt_version": "sextans-openui-prompt-2026-12-29.v13",
+  "spec_sha256": "496c95aaa204e7515708485973d453de22ecd7ba1fa9f5947ff594158f6af232",
+  "prompt_sha256": "c1c375c57aa0ffb7528f90479aed7a132c079efcfc3dfcb565382c685ec9a309"
 }

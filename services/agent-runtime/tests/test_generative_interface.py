@@ -59,9 +59,6 @@ from sextans.contracts import (
     SSEEventType,
 )
 
-PINNED_THREE_URL = "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js"
-PINNED_3DMOL_UNPKG_URL = "https://unpkg.com/3dmol@2.4.2/build/3Dmol-min.js"
-
 VALID_PROGRAM = (
     "root = Col([title, table])\n"
     'title = Title("候选分子")\n'
@@ -332,40 +329,14 @@ class TestDeterministicPresentationRules:
                 "INTERFACE_TOO_LARGE",
             ),
             (
-                'root = Col([view])\nview = HtmlView("<p>x</p>")',
+                'root = Col([view])\nview = HtmlView("<p>x</p>", "query_record:q1")',
                 "interface_free_view",
-                "FREE_VIEW_DATA_REF_MISSING",
+                "FREE_VIEW_FORBIDDEN",
             ),
             (
-                'root = Col([view])\nview = HtmlView("<p>x</p>", "")',
+                'root = Col([Text(record.title)])\nrecord = dataRef("query_record:q1")',
                 "interface_free_view",
-                "FREE_VIEW_DATA_REF_MISSING",
-            ),
-            (
-                'root = Col([view])\nview = HtmlView("<p>x</p>", [])',
-                "interface_free_view",
-                "FREE_VIEW_DATA_REF_MISSING",
-            ),
-            (
-                'root = Col([view])\nview = HtmlView("<script src=\\"'
-                + "https://evil.example/x.js"
-                + '\\"></script>", "query_record:q1")',
-                "interface_free_view",
-                "FREE_VIEW_URL_NOT_ALLOWED",
-            ),
-            (
-                'root = Col([view])\nview = HtmlView("<script src=\\"'
-                + PINNED_THREE_URL
-                + '?x=1\\"></script>", "query_record:q1")',
-                "interface_free_view",
-                "FREE_VIEW_URL_NOT_ALLOWED",
-            ),
-            (
-                'root = Col([view])\nview = HtmlView("<link rel=\\"stylesheet\\" href=\\"'
-                + PINNED_3DMOL_UNPKG_URL
-                + '#x\\">", "query_record:q1")',
-                "interface_free_view",
-                "FREE_VIEW_URL_NOT_ALLOWED",
+                "DATA_REF_FORBIDDEN",
             ),
         ],
     )
@@ -898,6 +869,8 @@ class TestInterfaceScopeAndWiring:
         assert "构象" in description
         assert "source_tool_call_ids" in description
         assert "受控组件" in description
+        assert "surface" not in description
+        assert "明细界面" not in description
         assert "artifact:" not in description
         assert "物料清单" in description
         properties_description = catalog.get("compute_properties").description
@@ -911,15 +884,7 @@ class TestInterfaceScopeAndWiring:
         assert descriptor_schema["properties"]["program"]["maxLength"] == (
             INTERFACE_PROGRAM_MAX_CHARS
         )
-        assert descriptor_schema["properties"]["surface"]["enum"] == [
-            "message",
-            "hot_note",
-            "memory_index",
-            "activity_timeline",
-            "team_board",
-            "review_detail",
-            "validation_detail",
-        ]
+        assert "surface" not in descriptor_schema["properties"]
         assert "surface" not in descriptor_schema["required"]
         assert descriptor_schema["properties"]["source_tool_call_ids"]["type"] == "array"
         assert descriptor_schema["properties"]["source_tool_call_ids"]["items"]["type"] == "string"
@@ -939,12 +904,17 @@ class TestInterfaceScopeAndWiring:
         assert "include_conformer" in prompt
         assert "不要等待用户明确要求" in prompt
         assert "主动调用" in prompt
-        assert "hot_note" in prompt
-        assert "memory_index" in prompt
-        assert "activity_timeline" in prompt
-        assert "review_record" in prompt
-        assert "validation_report" in prompt
-        assert "surface" in prompt
+        assert "可选 surface" not in prompt
+        assert "surface 字段" not in prompt
+        assert "hot_note:" not in prompt
+        assert "memory_index:" not in prompt
+        assert "activity_timeline:" not in prompt
+        assert "review_record:" not in prompt
+        assert "validation_report:" not in prompt
+        assert "review_detail" not in prompt
+        assert "validation_detail" not in prompt
+        assert "热点笔记" in prompt
+        assert "原生组件" in prompt
         teammate_prompt = AgentPromptBuilder(
             SkillRegistry.default(), InterfaceLibrary.default().system_prompt
         ).build(
@@ -964,7 +934,23 @@ class TestInterfaceScopeAndWiring:
             SkillRegistry.default(), InterfaceLibrary.default().system_prompt
         ).build({"stage": None, "active_skills": []})
         assert "source_tool_call_ids" in prompt
-        assert "dataRef" in prompt
+        assert "dataRef" not in prompt
+        assert "自由视图" not in prompt
+        assert "HtmlView" not in prompt
+        assert "__SEXTANS_DATA__" not in prompt
+        own_section = prompt.split("## 生成界面", 1)[1].split("\n## ", 1)[0]
+        assert len(own_section) < 1_200
+        description = ToolCatalog.default().get(INTERFACE_TOOL_NAME).description
+        for retired in ("自由视图", "dataRef", "HtmlView", "__SEXTANS_DATA__"):
+            assert retired not in description
+        assert len(description) < 450
+        classifier_prompt = LlmPresentationClassifier.SYSTEM_PROMPT
+        for retired in ("自由视图", "dataRef", "HtmlView"):
+            assert retired not in classifier_prompt
+        rules = PresentationRulesConfigLoader().load()
+        for line in (*rules.hard_deny, *rules.soft_deny, *rules.allow):
+            assert "自由视图" not in line
+            assert "dataRef" not in line
         assert "受控组件" in prompt
         assert "结果表" in prompt
         assert "文献依据" in prompt
@@ -983,6 +969,20 @@ class TestInterfaceScopeAndWiring:
     def test_interface_generated_event_is_persisted_for_replay(self) -> None:
         assert SSEEventType.INTERFACE_GENERATED in RedisEventWriter.PERSISTED_EVENT_TYPES
 
+    def test_generated_prompt_drops_surface_binding_and_limits_to_message_stream(self) -> None:
+        prompt = InterfaceLibrary.default().system_prompt
+        assert "界面用途由描述符" not in prompt
+        assert "hot_note:" not in prompt
+        assert "memory_index:" not in prompt
+        assert "activity_timeline:" not in prompt
+        assert "team_board:" not in prompt
+        assert "review_detail" not in prompt
+        assert "validation_detail" not in prompt
+        assert "review_record:" not in prompt
+        assert "validation_report:" not in prompt
+        assert "只展示在消息流中" in prompt
+        assert "原生组件" in prompt
+
     def test_generated_library_metadata_matches_contract_envelope(self) -> None:
         library = InterfaceLibrary.default()
         assert library.library == INTERFACE_LIBRARY
@@ -992,13 +992,10 @@ class TestInterfaceScopeAndWiring:
         assert library.program_max_chars == INTERFACE_PROGRAM_MAX_CHARS
         assert library.program_downgrade_chars == INTERFACE_PROGRAM_DOWNGRADE_CHARS
         assert "Table" in library.components
-        assert "HtmlView" in library.components
-        assert library.free_view_component == "HtmlView"
-        assert "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js" in (
-            library.free_view_pinned_urls
-        )
-        assert "connect-src 'none'" in library.free_view_csp
-        assert library.free_view_policy_name == "sextans-free-view"
+        assert "HtmlView" not in library.components
+        assert len(library.system_prompt) < 23_000
+        for retired in ("HtmlView", "dataRef", "自由视图", "__SEXTANS_DATA__", "cdn.jsdelivr.net"):
+            assert retired not in library.system_prompt, retired
         assert "Random" not in library.functions
         assert "Concat" in library.functions
         assert "Avg" in library.builtin_functions
@@ -1027,43 +1024,80 @@ class TestInterfaceScopeAndWiring:
         assert outcome is None
         assert descriptor is not None
 
-    async def test_detail_surface_interface_is_allowed_when_bound_to_current_task_record(
-        self,
+    @pytest.mark.parametrize(
+        "surface",
+        [
+            "hot_note",
+            "memory_index",
+            "activity_timeline",
+            "team_board",
+            "review_detail",
+            "validation_detail",
+        ],
+    )
+    @pytest.mark.parametrize(
+        "ref_kind",
+        ["matching", "cross_task", "controlled", "missing_annotation"],
+    )
+    async def test_detail_surface_interface_is_deterministically_denied(
+        self, surface: str, ref_kind: str
     ) -> None:
         harness = PresentationGraphHarness()
         request = harness.make_request()
-        descriptor = interface_descriptor(
-            program=(
-                f'root = Col([view])\nview = HtmlView("<p>x</p>", "hot_note:{request.session_id}")'
-            ),
-            surface="hot_note",
+        ref = (
+            f"{surface}:s1"
+            if ref_kind == "matching"
+            else f"hot_note:{uuid4()}"
+        )
+        program = (
+            'root = Col([Text("明细")])'
+            if ref_kind == "controlled"
+            else f'root = Col([view])\nview = HtmlView("<p>x</p>", "{ref}")'
+        )
+        descriptor_kwargs: dict[str, Any] = {"program": program, "surface": surface}
+        if ref_kind == "missing_annotation":
+            payload = interface_descriptor(**descriptor_kwargs)
+            payload.pop("source_tool_call_ids")
+            descriptor = payload
+        else:
+            descriptor = interface_descriptor(**descriptor_kwargs)
+        classifier = RecordingClassifier(
+            PresentationOutcome(decision=PresentationDecision.ALLOW, reason="放行")
         )
         model = harness.model_for({"descriptor": descriptor})
-        _graph, events, orchestrator, _archive = harness.build(model)
-
-        await orchestrator.run(request, "run-1")
-
-        generated = events.of_type(SSEEventType.INTERFACE_GENERATED)
-        assert len(generated) == 1
-        assert generated[0]["descriptor"]["surface"] == "hot_note"
-        assert generated[0]["decision"] == "allow"
-
-    async def test_detail_surface_interface_is_denied_when_bound_to_another_task(self) -> None:
-        harness = PresentationGraphHarness()
-        request = harness.make_request()
-        descriptor = interface_descriptor(
-            program=('root = Col([view])\nview = HtmlView("<p>x</p>", "hot_note:other-session")'),
-            surface="hot_note",
+        _graph, events, orchestrator, archive = harness.build(
+            model, classifier=classifier
         )
-        model = harness.model_for({"descriptor": descriptor})
-        _graph, events, orchestrator, _archive = harness.build(model)
 
         await orchestrator.run(request, "run-1")
 
         reviews = events.of_type(SSEEventType.REVIEW_DECIDED)
         assert reviews[-1]["decision"] == "deny"
         assert reviews[-1]["rule"] == "interface_surface"
+        archived_reviews = [
+            record
+            for record in await archive.list_records(request.session_id)
+            if record.kind == "review.decided"
+        ]
+        assert archived_reviews[-1].payload["presentation"]["code"] == (
+            "INTERFACE_SURFACE_FORBIDDEN"
+        )
+        assert archived_reviews[-1].payload["code"] == "INTERFACE_SURFACE_FORBIDDEN"
+        assert reviews[-1]["reason"]
         assert events.of_type(SSEEventType.INTERFACE_GENERATED) == []
+        assert classifier.calls == []
+        assert events.of_type(SSEEventType.TOOL_CALL_COMPLETED) == []
+
+    async def test_archived_non_message_descriptor_still_parses_for_replay(self) -> None:
+        parsed = InterfaceDescriptor.model_validate(
+            {
+                **interface_descriptor('root = Col([Text("历史明细")])'),
+                "surface": "hot_note",
+            }
+        )
+        assert parsed.surface.value == "hot_note"
+        payload = parsed.model_dump(mode="json")
+        assert InterfaceDescriptor.model_validate(payload) == parsed
 
 
 GENERATED_DIR = (
@@ -1145,14 +1179,13 @@ class TestTerminologyLocalizationAndVersionPinning:
         library = InterfaceLibrary.default()
         assert library.banned_terms == EXPECTED_BANNED_TERMS
         prompt = library.system_prompt
-        syntax_stripped = re.sub(r"HtmlView\s*\(", "", prompt)
         for term in EXPECTED_BANNED_TERMS:
-            assert TermMatcher(term).matches(syntax_stripped) is False, term
+            assert TermMatcher(term).matches(prompt) is False, term
         for marker in EXPECTED_UPSTREAM_ENGLISH_PROMPT_MARKERS:
             assert marker not in prompt, marker
         for heading in EXPECTED_CHINESE_HEADINGS:
             assert heading in prompt, heading
-        assert "自由视图" in prompt
+        assert "自由视图" not in prompt
         assert "### 类型" in prompt
         builtin_lines = {
             match.group(1): line

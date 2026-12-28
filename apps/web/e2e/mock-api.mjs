@@ -1345,32 +1345,31 @@ function contextSurfaceDescriptor(surface, refKind, sessionId, expression) {
   };
 }
 
-function emitContextSurface(sessionId, surface, refKind, expression) {
-  const descriptor = contextSurfaceDescriptor(surface, refKind, sessionId, expression);
-  const toolCallId = `call-ctx-${surface}`;
+function emitContextSurfaceDenied(sessionId, surface, refKind) {
+  const descriptor = contextSurfaceDescriptor(surface, refKind, sessionId, '"不应出现"');
+  const toolCallId = `call-ctx-denied-${surface}`;
+  const reason = "生成界面仅在消息流中展示，热点笔记等右侧明细区域由原生组件呈现";
   const presentation = {
-    decision: "allow",
-    reason: "界面描述符合受控组件与确定性要求",
-    rule: "presentation_rules",
-    code: null,
+    decision: "deny",
+    reason,
+    rule: "interface_surface",
+    code: "INTERFACE_SURFACE_FORBIDDEN",
   };
   const base = {
     tenant_id: "t1", tool_call_id: toolCallId, tool_name: "generate_interface",
     mcp_server: "runtime", input: { descriptor },
   };
-  const output = { ok: true, interface_id: toolCallId, schema_version: "1", descriptor, presentation };
-  emit(sessionId, "review.decided", { ...base, decision: "allow", reason: presentation.reason,
-    rule: presentation.rule, review_mode: "auto", presentation });
-  emit(sessionId, "tool_call.started", { ...base, review_result: "allow" });
-  emit(sessionId, "tool_call.completed", { ...base, status: "success", output,
-    error: null, duration_ms: 5, review_result: "allow" });
+  emit(sessionId, "review.decided", { ...base, decision: "deny", reason,
+    rule: "interface_surface", code: "INTERFACE_SURFACE_FORBIDDEN",
+    review_mode: "auto", presentation });
   const records = rawArchiveRecords.get(sessionId) || [];
   pushArchiveRecord(sessionId, rawRecord(`raw-${toolCallId}`, sessionId, records.length + 1,
-    "tool.result", {
-      tool_call_id: toolCallId, tool_name: "generate_interface", status: "success", output,
+    "review.decided", {
+      tool_call_id: toolCallId, tool_name: "generate_interface", mcp_server: "runtime",
+      input: { descriptor }, decision: "deny", reason,
+      rule: "interface_surface", code: "INTERFACE_SURFACE_FORBIDDEN",
+      review_mode: "auto", presentation,
     }));
-  emit(sessionId, "interface.generated", { tenant_id: "t1", interface_id: toolCallId,
-    tool_call_id: toolCallId, descriptor, ...presentation });
 }
 
 function seedContextProjections(sessionId) {
@@ -1468,22 +1467,45 @@ function seedContextProjections(sessionId) {
   }));
 }
 
+function seedLegacyContextSurfaces(sessionId) {
+  const legacy = [
+    ["hot_note", "hot_note", '"注入热点:" + r.content.goal + ":" + r.version'],
+    ["memory_index", "memory_index", '"注入记忆:" + r.indexes[0].summary + ":" + r.indexes[0].version'],
+    ["activity_timeline", "activity_timeline",
+      '"注入活动:" + r.entries.some(function(e){return e.title==="团队任务更新"})'],
+    ["team_board", "team_board",
+      '"注入看板:" + r.tasks[0].title + ":" + r.tasks[0].status + ":" + r.messages.length'],
+    ["review_detail", "review_record", '"注入审核:" + r.reviews[0].tool_call_id + ":" + r.reviews[0].decision'],
+    ["validation_detail", "validation_report",
+      '"注入核验:" + r.artifacts.length'],
+  ];
+  for (const [surface, refKind, expression] of legacy) {
+    const descriptor = contextSurfaceDescriptor(surface, refKind, sessionId, expression);
+    const toolCallId = `call-legacy-${surface}`;
+    const records = rawArchiveRecords.get(sessionId) || [];
+    pushArchiveRecord(sessionId, rawRecord(`raw-${toolCallId}`, sessionId, records.length + 1,
+      "tool.result", {
+        tool_call_id: toolCallId, tool_name: "generate_interface", status: "success",
+        output: {
+          ok: true, interface_id: toolCallId, schema_version: "1", descriptor,
+          presentation: {
+            decision: "allow", reason: "历史界面描述符合当时规则", rule: "presentation_rules", code: null,
+          },
+        },
+      }));
+  }
+}
+
 async function runContextSurfaceScript(sessionId, runId, mode) {
   emit(sessionId, "session.status", { tenant_id: "t1", run_id: runId, status: "running" });
   seedContextProjections(sessionId);
   if (mode === "all") {
-    emitContextSurface(sessionId, "hot_note", "hot_note",
-      '"注入热点:" + r.content.goal + ":" + r.version');
-    emitContextSurface(sessionId, "memory_index", "memory_index",
-      '"注入记忆:" + r.indexes[0].summary + ":" + r.indexes[0].version');
-    emitContextSurface(sessionId, "activity_timeline", "activity_timeline",
-      '"注入活动:" + r.entries.some(function(e){return e.title==="团队任务更新"}) + ":" + r.entries.some(function(e){return e.title==="团队定向消息"})');
-    emitContextSurface(sessionId, "team_board", "team_board",
-      '"注入看板:" + r.tasks[0].title + ":" + r.tasks[0].status + ":" + r.messages.length');
-    emitContextSurface(sessionId, "review_detail", "review_record",
-      '"注入审核:" + r.reviews[0].tool_call_id + ":" + r.reviews[0].decision');
-    emitContextSurface(sessionId, "validation_detail", "validation_report",
-      '"注入核验:" + r.query_records[0].validation.status + ":" + r.artifacts.length');
+    emitContextSurfaceDenied(sessionId, "hot_note", "hot_note");
+    emitContextSurfaceDenied(sessionId, "memory_index", "memory_index");
+    emitContextSurfaceDenied(sessionId, "activity_timeline", "activity_timeline");
+    emitContextSurfaceDenied(sessionId, "team_board", "team_board");
+    emitContextSurfaceDenied(sessionId, "review_detail", "review_record");
+    emitContextSurfaceDenied(sessionId, "validation_detail", "validation_report");
   } else if (mode === "degraded") {
     const descriptor = contextSurfaceDescriptor("hot_note", "hot_note", sessionId,
       '"不应出现"');
@@ -1500,7 +1522,7 @@ async function runContextSurfaceScript(sessionId, runId, mode) {
       decision: "allow", reason: "界面描述符合受控组件与确定性要求",
       rule: "presentation_rules", code: null });
   }
-  await runSimpleReplyScript(sessionId, runId, "已生成上下文与协作明细界面。");
+  await runSimpleReplyScript(sessionId, runId, "右侧明细区域已由原生组件展示。");
 }
 
 async function runSimpleReplyScript(sessionId, runId, text) {
@@ -1983,6 +2005,11 @@ const server = http.createServer(async (req, res) => {
 
   if (method === "GET" && path === "/healthz") {
     return sendJson(res, 200, { status: "ok" });
+  }
+  if (method === "POST" && path === "/__seed-legacy-surfaces") {
+    seedContextProjections("s1");
+    seedLegacyContextSurfaces("s1");
+    return sendJson(res, 200, { seeded: true });
   }
   if (method === "POST" && path === "/__reset") {
     resetState();

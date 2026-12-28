@@ -111,26 +111,49 @@ class TestGenerateInterfaceToolContracts:
         with pytest.raises(ValidationError):
             InterfaceToolInput.model_validate({})
 
-    def test_new_input_rejects_data_ref_envelope_and_non_message_surface(self) -> None:
-        raw = descriptor().model_dump()
-        with pytest.raises(ValidationError):
-            InterfaceToolInput.model_validate(
-                {"descriptor": {**raw, "dataRef": "query_record:call-q1"}}
-            )
-        for surface in (
+    @pytest.mark.parametrize(
+        "surface",
+        [
             "hot_note",
             "memory_index",
             "activity_timeline",
             "team_board",
             "review_detail",
             "validation_detail",
-        ):
-            with pytest.raises(ValidationError):
-                InterfaceToolInput.model_validate({"descriptor": {**raw, "surface": surface}})
-        message_only = InterfaceToolInput.model_validate(
-            {"descriptor": {**raw, "surface": "message"}}
+        ],
+    )
+    def test_new_input_rejects_non_message_surfaces_while_archive_parses(
+        self, surface: str
+    ) -> None:
+        archived = descriptor(surface=surface, source_tool_call_ids=["call-1"])
+        restored = InterfaceDescriptor.model_validate(archived.model_dump(mode="json"))
+        assert restored.surface.value == surface
+        output = InterfaceToolOutput(
+            interface_id="call-1",
+            descriptor=archived,
+            presentation=PresentationRecord(),
         )
-        assert message_only.descriptor.surface is InterfaceSurface.MESSAGE
+        output_restored = InterfaceToolOutput.model_validate(output.model_dump())
+        assert output_restored.descriptor.surface.value == surface
+        with pytest.raises(ValidationError):
+            InterfaceToolInput.model_validate(
+                {"descriptor": archived.model_dump(mode="json")}
+            )
+
+    def test_new_input_accepts_message_surface_and_default(self) -> None:
+        explicit = InterfaceToolInput.model_validate(
+            {"descriptor": descriptor(surface="message").model_dump()}
+        )
+        assert explicit.descriptor.surface is InterfaceSurface.MESSAGE
+        defaulted = InterfaceToolInput.model_validate({"descriptor": {"program": VALID_PROGRAM}})
+        assert defaulted.descriptor.surface is InterfaceSurface.MESSAGE
+
+    def test_new_input_rejects_data_ref_envelope_key(self) -> None:
+        raw = descriptor().model_dump()
+        with pytest.raises(ValidationError):
+            InterfaceToolInput.model_validate(
+                {"descriptor": {**raw, "dataRef": "query_record:call-q1"}}
+            )
 
     def test_legacy_archive_descriptor_with_free_view_program_still_parses(self) -> None:
         legacy_program = (
