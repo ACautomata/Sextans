@@ -194,7 +194,7 @@ _Avoid_: HtmlView、沙箱 UI、沙盒页面
 已废弃：不再用于上下文、协作与时间线区域（热点笔记、语义记忆索引、活动时间线、团队看板、审核明细、核验明细）；这些区域使用预置的原生组件，intelligent-ui 只覆盖完全由主助手在消息流中生成的内容。
 _Avoid_: 面板、容器
 
-界面可见文字与程序字符串字面量不得出现内部/框架术语（整词匹配、大小写不敏感）：A2UI、Open Generative UI、CopilotKit、HtmlView（仅组件调用语法可用）、Agent、Skill、LLM、MCP、Loop、HITL、Copilot；规则文案与组件描述统一用中文业务语言。
+界面可见文字与程序字符串字面量不得出现内部/框架术语（整词匹配、大小写不敏感）：A2UI、Open Generative UI、CopilotKit、HtmlView（新界面已全面禁用，任何位置均不得出现；仅旧归档只读回放内部保留）、Agent、Skill、LLM、MCP、Loop、HITL、Copilot；规则文案与组件描述统一用中文业务语言。
 ### 租户与权限
 
 **租户**:

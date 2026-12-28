@@ -417,6 +417,26 @@ describe("generated interface contracts", () => {
       false,
     );
     expect(generateInterfaceInputValidator({})).toBe(false);
+    expect(
+      generateInterfaceInputValidator({
+        descriptor: { ...INTERFACE_DESCRIPTOR, surface: "message" },
+      }),
+    ).toBe(true);
+    expect(
+      generateInterfaceInputValidator({
+        descriptor: { ...INTERFACE_DESCRIPTOR, dataRef: "query_record:q1" },
+      }),
+    ).toBe(false);
+    const legacyFreeViewProgram =
+      'root = Col([view])\nview = HtmlView("<p>x</p>", "query_record:q1")';
+    expect(
+      interfaceDescriptorValidator({ ...INTERFACE_DESCRIPTOR, program: legacyFreeViewProgram }),
+    ).toBe(true);
+    expect(
+      generateInterfaceInputValidator({
+        descriptor: { ...INTERFACE_DESCRIPTOR, program: legacyFreeViewProgram },
+      }),
+    ).toBe(true);
 
     const output = {
       ok: true,

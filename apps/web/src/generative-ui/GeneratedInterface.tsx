@@ -202,15 +202,10 @@ export function GeneratedInterface({
     );
     if (fallback !== undefined) {
       return (
-        <div
-          className={`generated-interface-fallback${embeddedClass}`}
-          data-generated-interface="fallback"
-          data-interface-id={record.interfaceId}
-          data-interface-decision={record.decision}
-        >
+        <>
           {fallback}
           {reasonNode}
-        </div>
+        </>
       );
     }
     return (
