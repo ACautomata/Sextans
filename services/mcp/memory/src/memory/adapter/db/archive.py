@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from typing import Protocol
 from uuid import UUID
 
 from sextans.common.search import CjkBigramTokenizer
@@ -8,6 +9,7 @@ from memory.application.archive.model import (
     ActorRecordFilter,
     ArchiveRecordCandidate,
 )
+from memory.config import ArchiveSearchMode
 
 _COLUMNS = (
     "e.record_id, e.tenant_id, e.user_id, e.session_id, e.sequence, e.kind, "
@@ -24,12 +26,91 @@ _BASE_WHERE = (
 )
 
 
-class PostgresArchiveSearchRepository:
-    """Postgres GIN bigram search and btree sequence/id reads on derived entries."""
+class ArchiveSearchStrategy(Protocol):
+    def statement(
+        self, where: str, params: dict, query: str, fetch_limit: int
+    ) -> tuple[str, dict] | None: ...
 
-    def __init__(self, hot_notes) -> None:
+
+class BigramArchiveSearch:
+    """Application-built CJK bigram tsvector GIN lexical matching."""
+
+    def __init__(self, tokenizer: CjkBigramTokenizer | None = None) -> None:
+        self._tokenizer = tokenizer or CjkBigramTokenizer()
+
+    def statement(
+        self, where: str, params: dict, query: str, fetch_limit: int
+    ) -> tuple[str, dict] | None:
+        tsquery = self._tokenizer.tsquery(query)
+        if tsquery is None:
+            return None
+        bound = {
+            **params,
+            "tsquery": tsquery,
+            "fetch_limit": fetch_limit,
+        }
+        sql = (
+            f"SELECT {_COLUMNS} FROM session.raw_archive_search_entry e "
+            f"WHERE {where} AND e.tsv_bigram @@ to_tsquery('simple', %(tsquery)s) "
+            "ORDER BY ts_rank_cd(e.tsv_bigram, to_tsquery('simple', %(tsquery)s), 32) "
+            "DESC, e.sequence ASC LIMIT %(fetch_limit)s"
+        )
+        return sql, bound
+
+
+class TrigramArchiveSearch:
+    """pg_trgm-backed ILIKE lexical matching scored by matched term count."""
+
+    def __init__(
+        self,
+        tokenizer: CjkBigramTokenizer | None = None,
+        max_terms: int = 16,
+    ) -> None:
+        if max_terms < 1:
+            raise ValueError("max_terms must be at least 1")
+        self._tokenizer = tokenizer or CjkBigramTokenizer()
+        self._max_terms = max_terms
+
+    def statement(
+        self, where: str, params: dict, query: str, fetch_limit: int
+    ) -> tuple[str, dict] | None:
+        tokens = self._tokenizer.query_tokens(query)[: self._max_terms]
+        if not tokens:
+            return None
+        bound = {**params, "fetch_limit": fetch_limit}
+        clauses: list[str] = []
+        scores: list[str] = []
+        for index, token in enumerate(tokens):
+            key = f"trgm_term_{index}"
+            bound[key] = f"%{self._escape_like(token)}%"
+            condition = f"e.content_text ILIKE %({key})s"
+            clauses.append(condition)
+            scores.append(f"({condition})::int")
+        sql = (
+            f"SELECT {_COLUMNS} FROM session.raw_archive_search_entry e "
+            f"WHERE {where} AND ({' OR '.join(clauses)}) "
+            f"ORDER BY ({' + '.join(scores)}) DESC, e.sequence ASC "
+            "LIMIT %(fetch_limit)s"
+        )
+        return sql, bound
+
+    @staticmethod
+    def _escape_like(term: str) -> str:
+        return term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+class PostgresArchiveSearchRepository:
+    """Postgres lexical search plus btree sequence/id reads on derived entries."""
+
+    def __init__(
+        self, hot_notes, mode: ArchiveSearchMode = "bigram"
+    ) -> None:
+        if mode not in ("bigram", "pg_trgm"):
+            raise ValueError(f"unsupported archive search mode: {mode!r}")
         self._pool = hot_notes.pool
-        self._tokenizer = CjkBigramTokenizer()
+        self._strategy: ArchiveSearchStrategy = (
+            BigramArchiveSearch() if mode == "bigram" else TrigramArchiveSearch()
+        )
 
     async def search(
         self,
@@ -41,22 +122,15 @@ class PostgresArchiveSearchRepository:
         query: str,
         row_limit: int,
     ) -> list[ArchiveRecordCandidate]:
-        tsquery = self._tokenizer.tsquery(query)
-        if tsquery is None:
+        where, params = self._scope(scope, tenant_id, session_id, owner_id)
+        built = self._strategy.statement(
+            where, params, query, self._fetch_limit(row_limit)
+        )
+        if built is None:
             return []
-        where, params = self._scope(
-            scope, tenant_id, session_id, owner_id
-        )
-        params["tsquery"] = tsquery
-        params["fetch_limit"] = self._fetch_limit(row_limit)
-        cursor_query = (
-            f"SELECT {_COLUMNS} FROM session.raw_archive_search_entry e "
-            f"WHERE {where} AND e.tsv_bigram @@ to_tsquery('simple', %(tsquery)s) "
-            "ORDER BY ts_rank_cd(e.tsv_bigram, to_tsquery('simple', %(tsquery)s), 32) "
-            "DESC, e.sequence ASC LIMIT %(fetch_limit)s"
-        )
+        cursor_query, bound = built
         async with self._pool.connection() as conn:
-            cursor = await conn.execute(cursor_query, params)
+            cursor = await conn.execute(cursor_query, bound)
             rows = await cursor.fetchall()
         return [self._candidate(row) for row in rows]
 

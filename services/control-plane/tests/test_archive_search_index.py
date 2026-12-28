@@ -21,6 +21,9 @@ from test_rbac_api import create_session_row, create_tenant, create_user
 _migration_0031 = importlib.import_module(
     "adapter.db.session.migrations.0031_raw_archive_search"
 )
+_migration_0032 = importlib.import_module(
+    "adapter.db.session.migrations.0032_raw_archive_search_trgm"
+)
 
 
 @dataclass(frozen=True)
@@ -49,6 +52,31 @@ class TestArchiveSearchIndex:
         assert "raw_archive_search_bigram_gin" in indexes
         assert "USING gin (tsv_bigram)" in indexes["raw_archive_search_bigram_gin"]
         assert "raw_archive_search_session_seq_idx" in indexes
+
+    @pytest.mark.django_db(databases=["default", "session"], transaction=True)
+    def test_trgm_migration_creates_extension_and_gin_index_repeatable(self) -> None:
+        assert _migration_0032.Migration.dependencies == [
+            ("session_db", "0031_raw_archive_search")
+        ]
+        with connections["session"].cursor() as cursor:
+            cursor.execute(
+                "SELECT count(*) FROM django_migrations "
+                "WHERE app='session_db' AND name='0032_raw_archive_search_trgm'"
+            )
+            assert cursor.fetchone()[0] == 1
+            cursor.execute(_migration_0032.FORWARD_SQL)
+            cursor.execute(_migration_0032.FORWARD_SQL)
+            cursor.execute(
+                "SELECT count(*) FROM pg_extension WHERE extname = 'pg_trgm'"
+            )
+            assert cursor.fetchone()[0] == 1
+            cursor.execute(
+                "SELECT indexdef FROM pg_indexes WHERE schemaname='session' "
+                "AND indexname='raw_archive_search_trgm_gin'"
+            )
+            row = cursor.fetchone()
+        assert row is not None
+        assert "USING gin (content_text gin_trgm_ops)" in row[0]
 
     @pytest.mark.django_db(databases=["default", "session"], transaction=True)
     def test_live_append_indexes_canonical_and_excludes_model_request(self) -> None:

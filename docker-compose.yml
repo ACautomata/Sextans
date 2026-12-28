@@ -549,6 +549,7 @@ services:
       INTERNAL_JWT_SECRET: ${INTERNAL_JWT_SECRET:-dev-internal-jwt-secret}
       ALLOW_DEV_DEFAULTS: ${ALLOW_DEV_DEFAULTS:-true}
       MCP_MEMORY_SCOPE: ${MCP_MEMORY_SCOPE:-mcp:memory}
+      MEMORY_ARCHIVE_SEARCH_MODE: ${MEMORY_ARCHIVE_SEARCH_MODE:-bigram}
       PORT: "8007"
     depends_on:
       postgres:
