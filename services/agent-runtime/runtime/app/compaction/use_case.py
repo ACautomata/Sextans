@@ -5,11 +5,12 @@ import logging
 import time
 from dataclasses import replace
 from typing import Any
-from uuid import UUID, uuid5
+from uuid import UUID
 
 from langchain_core.messages import AnyMessage, HumanMessage, SystemMessage, ToolMessage
 
 from runtime.app.compaction.model import (
+    CandidateBuildError,
     CompactionAttempt,
     CompactionCircuit,
     CompactionConfig,
@@ -26,13 +27,9 @@ from runtime.app.compaction.ports import (
     CompactionBudget,
     CompactionTrajectory,
     ProjectionAlgorithm,
+    ProjectionAlgorithmRegistry,
 )
-from runtime.app.compaction.projection import ProjectionBuilder
-from runtime.app.compaction.registry import AlgorithmRegistry
-from runtime.app.compaction.repository import (
-    ProjectionRepository,
-    TrajectoryContentReader,
-)
+from runtime.app.compaction.repository import ProjectionRepository
 from runtime.app.compaction.validation import ProjectionValidator
 from runtime.app.metrics import RuntimeMetrics
 
@@ -50,23 +47,21 @@ class ContextCompactor:
         sequence_lookup: ArchiveSequenceLookup,
         trajectory: CompactionTrajectory,
         context_budget: CompactionBudget,
-        content_reader: CanonicalContentReader | None = None,
-        algorithm_registry: AlgorithmRegistry | None = None,
+        content_reader: CanonicalContentReader,
+        algorithm_registry: ProjectionAlgorithmRegistry,
     ) -> None:
         self._config = config
         self._repository = repository
         self._sequence_lookup = sequence_lookup
         self._trajectory = trajectory
         self._budget = context_budget
-        self._content_reader = content_reader or TrajectoryContentReader(trajectory)
+        self._content_reader = content_reader
         self._policy = CompactionPolicy(config, context_budget)
-        self._builder: ProjectionAlgorithm = (
-            algorithm_registry.resolve()
-            if algorithm_registry is not None
-            else ProjectionBuilder(context_budget)
-        )
+        self._builder: ProjectionAlgorithm = algorithm_registry.resolve()
         self._circuits: dict[str, CompactionCircuit] = {}
-        self._validator = ProjectionValidator(context_budget, sequence_lookup)
+        self._validator = ProjectionValidator(
+            context_budget, sequence_lookup, algorithm_registry
+        )
 
     async def view_for(
         self,
@@ -77,7 +72,9 @@ class ContextCompactor:
         thread_id: str | None = None,
         trigger_source: str = "auto",
         focus: str | None = None,
+        force: bool = False,
     ) -> CompactionView | None:
+        started = time.monotonic()
         if trigger_source not in ("auto", "manual"):
             raise ValueError(f"unknown compaction trigger source {trigger_source!r}")
         session_raw = state.get("session_id")
@@ -113,8 +110,10 @@ class ContextCompactor:
         context_tokens = self._policy.estimate_prompt_tokens(
             fitted_system, schemas, probe_messages
         )
-        triggered = trigger_source == "manual" or self._policy.should_trigger(
-            context_tokens
+        triggered = self._policy.should_compact(
+            trigger_source=trigger_source,
+            context_tokens=context_tokens,
+            force=force,
         )
         if not triggered:
             if active is not None and current_view_messages is not None:
@@ -127,22 +126,24 @@ class ContextCompactor:
             return None
 
         circuit = await self._load_circuit(scope.thread_id)
-        if circuit.circuit_open:
-            current_watermark, current_input_count = await self._input_watermark(
-                state, scope, messages
+        current_watermark, current_input_count = (
+            await self._input_watermark(state, scope, messages)
+            if circuit.circuit_open
+            else (0, 0)
+        )
+        gate = circuit.gate(
+            trigger_source=trigger_source,
+            watermark=current_watermark,
+            input_count=current_input_count,
+        )
+        if not gate.allowed:
+            RuntimeMetrics.record_compaction(
+                trigger_source=trigger_source, outcome="circuit_open"
             )
-            if trigger_source == "auto":
-                if not circuit.watermark_advanced(
-                    current_watermark, current_input_count
-                ):
-                    RuntimeMetrics.record_compaction(
-                        trigger_source=trigger_source, outcome="circuit_open"
-                    )
-                    return self._previous_view(
-                        fitted_system, active, messages, schemas
-                    )
-                circuit = circuit.recovered()
-                await self._save_circuit(circuit)
+            return self._previous_view(fitted_system, active, messages, schemas)
+        circuit = gate.circuit
+        if gate.recovered:
+            await self._save_circuit(circuit)
         selection = self._policy.select_tail(state, min_index=base_index)
         if not self._policy.can_advance(selection.tail_start_index, base_index):
             return self._previous_view(fitted_system, active, messages, schemas)
@@ -157,7 +158,7 @@ class ContextCompactor:
             schemas=schemas,
             trigger_source=trigger_source,
             focus=focus,
-            started=time.monotonic(),
+            started=started,
         )
         try:
             built = await self._build_candidate(
@@ -171,6 +172,13 @@ class ContextCompactor:
                 trigger_source=trigger_source,
                 focus=focus,
             )
+        except CandidateBuildError as exc:
+            return await self._handle_failure(
+                attempt,
+                candidate=None,
+                reason_code="projection_build_failed",
+                detail=exc.detail,
+            )
         except Exception:
             return await self._handle_failure(
                 attempt,
@@ -178,8 +186,6 @@ class ContextCompactor:
                 reason_code="projection_build_failed",
                 detail="build_candidate",
             )
-        if built is None:
-            return self._previous_view(fitted_system, active, messages, schemas)
         projection, slots = built
         view_messages = [projection.to_message(), *selection.tail_messages]
         compacted_system = self._fit_compaction_system(
@@ -188,6 +194,8 @@ class ContextCompactor:
         tokens_after = self._policy.estimate_prompt_tokens(
             compacted_system, schemas, view_messages
         )
+        if not self._policy.body_within_input_budget(view_messages):
+            return self._previous_view(fitted_system, active, messages, schemas)
         projection = replace(projection, tokens_after=tokens_after)
 
         slots_stored = ()
@@ -223,29 +231,6 @@ class ContextCompactor:
                 detail=validation.code,
             )
 
-        duration_ms = round(max(0.0, (time.monotonic() - attempt.started) * 1000), 3)
-        try:
-            archived = await self._trajectory.append(
-                state,
-                "context.compacted",
-                self._compacted_payload(
-                    persisted, tokens_after, trigger_source, focus, duration_ms
-                ),
-                references=persisted.replaced_record_ids,
-                record_id=ProjectionBuilder.compacted_record_id(
-                    persisted.projection_id, trigger_source, focus
-                ),
-            )
-        except Exception:
-            archived = None
-        if archived is None:
-            return await self._handle_failure(
-                attempt,
-                candidate=persisted,
-                reason_code="compacted_archive_failed",
-                detail="context.compacted",
-            )
-
         try:
             await self._repository.activate(scope.thread_id, persisted.projection_id)
         except Exception:
@@ -256,6 +241,36 @@ class ContextCompactor:
                 detail="activate",
             )
         await self._save_circuit(circuit.record_success())
+        duration_ms = round(max(0.0, (time.monotonic() - attempt.started) * 1000), 3)
+        try:
+            archived = await self._trajectory.append(
+                state,
+                "context.compacted",
+                self._compacted_payload(
+                    persisted, tokens_after, trigger_source, focus, duration_ms
+                ),
+                references=persisted.replaced_record_ids,
+                record_id=ContextProjection.compacted_record_id(
+                    persisted.projection_id, trigger_source, focus
+                ),
+            )
+        except Exception:
+            archived = None
+        if archived is None:
+            try:
+                await self._repository.restore_previous_active(
+                    scope.thread_id, persisted.projection_id, attempt.active
+                )
+            except Exception:
+                logger.warning(
+                    "active projection rollback failed for thread %s", scope.thread_id
+                )
+            return await self._handle_failure(
+                attempt,
+                candidate=persisted,
+                reason_code="compacted_archive_failed",
+                detail="context.compacted",
+            )
         tokens_before = persisted.tokens_before
         ratio = round(tokens_after / tokens_before, 6) if tokens_before else 0.0
         RuntimeMetrics.record_compaction(
@@ -414,10 +429,8 @@ class ContextCompactor:
                 references=(
                     candidate.replaced_record_ids if candidate is not None else ()
                 ),
-                record_id=uuid5(
-                    ProjectionBuilder.NAMESPACE,
-                    f"context.compaction.failed:{attempt.scope.thread_id}"
-                    f":{updated.failure_attempts}",
+                record_id=CompactionCircuit.failure_record_id(
+                    attempt.scope.thread_id, updated.failure_attempts
                 ),
             )
         except Exception:
@@ -465,13 +478,13 @@ class ContextCompactor:
         schemas: list[dict[str, Any]],
         trigger_source: str,
         focus: str | None = None,
-    ) -> tuple[ContextProjection, tuple[ProjectionSlot, ...]] | None:
+    ) -> tuple[ContextProjection, tuple[ProjectionSlot, ...]]:
         covered_slice = messages[:tail_start_index]
         covered_non_system = tuple(
             m for m in covered_slice if not isinstance(m, SystemMessage)
         )
         if not covered_non_system:
-            return None
+            raise CandidateBuildError("empty_covered_window")
         await self._trajectory.ensure_messages(state)
         ref_by_position: dict[int, UUID] = {}
         all_record_ids: list[UUID] = []
@@ -498,7 +511,7 @@ class ContextCompactor:
             seen_records.add(rid)
             covered_pairs.append((position, rid))
         if not covered_pairs:
-            return None
+            raise CandidateBuildError("covered_records_unresolved")
         covered_pairs.sort(key=lambda pair: seq_by_record[pair[1]])
         replaced_record_ids = tuple(rid for _, rid in covered_pairs)
         covered_seqs = [seq_by_record[rid] for rid in replaced_record_ids]

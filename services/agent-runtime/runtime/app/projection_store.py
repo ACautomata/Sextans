@@ -21,6 +21,7 @@ from runtime.app.compaction.ports import (
     ArchiveSequenceLookup,
     CanonicalContentReader,
 )
+from runtime.app.compaction_migrations import PostgresProjectionMigrator
 
 
 class PostgresProjectionRepository:
@@ -40,86 +41,7 @@ class PostgresProjectionRepository:
         self._pool = pool
 
     async def setup(self) -> None:
-        async with self._pool.connection() as conn, conn.transaction():
-            await conn.execute(
-                "SELECT pg_advisory_xact_lock(hashtext(%s))",
-                ("runtime_context_projection_setup",),
-            )
-            await conn.execute("CREATE SCHEMA IF NOT EXISTS runtime_checkpoint")
-            await conn.execute("""
-                CREATE TABLE IF NOT EXISTS runtime_checkpoint.context_projection (
-                    storage_seq BIGSERIAL,
-                    projection_id UUID PRIMARY KEY,
-                    session_id UUID NOT NULL,
-                    thread_id TEXT NOT NULL,
-                    actor_kind TEXT NOT NULL,
-                    actor_id TEXT NOT NULL,
-                    from_seq BIGINT NOT NULL,
-                    to_seq BIGINT NOT NULL,
-                    tail_start_sequence BIGINT NULL,
-                    tail_start_message_id TEXT NULL,
-                    last_covered_message_id TEXT NULL,
-                    covered_count INTEGER NOT NULL,
-                    covered_message_ids JSONB NOT NULL,
-                    kept_message_ids JSONB NOT NULL,
-                    head_opening TEXT NOT NULL,
-                    content_text TEXT NOT NULL,
-                    content_hash TEXT NOT NULL,
-                    algorithm_version TEXT NOT NULL,
-                    trigger_source TEXT NOT NULL CHECK (trigger_source IN ('auto', 'manual')),
-                    token_count INTEGER NOT NULL,
-                    tokens_before INTEGER NOT NULL,
-                    tokens_after INTEGER NOT NULL,
-                    replaced_record_ids UUID[] NOT NULL DEFAULT '{}',
-                    audit_metadata JSONB NOT NULL DEFAULT '{}',
-                    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
-                )
-            """)
-            await conn.execute("""
-                CREATE INDEX IF NOT EXISTS context_projection_thread_seq_idx
-                ON runtime_checkpoint.context_projection (thread_id, storage_seq)
-            """)
-            await conn.execute("""
-                CREATE INDEX IF NOT EXISTS context_projection_session_range_idx
-                ON runtime_checkpoint.context_projection (session_id, from_seq, to_seq)
-            """)
-            await conn.execute("""
-                CREATE TABLE IF NOT EXISTS runtime_checkpoint.context_projection_slot (
-                    projection_id UUID NOT NULL
-                        REFERENCES runtime_checkpoint.context_projection(projection_id),
-                    slot_key TEXT NOT NULL,
-                    slot_order INTEGER NOT NULL,
-                    body TEXT NOT NULL,
-                    token_count INTEGER NOT NULL,
-                    record_ids UUID[] NOT NULL DEFAULT '{}',
-                    from_seq BIGINT NOT NULL,
-                    to_seq BIGINT NOT NULL,
-                    PRIMARY KEY (projection_id, slot_key)
-                )
-            """)
-            await conn.execute("""
-                CREATE TABLE IF NOT EXISTS runtime_checkpoint.context_projection_active (
-                    thread_id TEXT PRIMARY KEY,
-                    session_id UUID NOT NULL,
-                    projection_id UUID NOT NULL
-                        REFERENCES runtime_checkpoint.context_projection(projection_id),
-                    covered_count INTEGER NOT NULL,
-                    to_seq BIGINT NOT NULL,
-                    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
-                )
-            """)
-            await conn.execute("""
-                CREATE TABLE IF NOT EXISTS runtime_checkpoint.context_compaction_circuit (
-                    thread_id TEXT PRIMARY KEY,
-                    consecutive_failures INTEGER NOT NULL,
-                    circuit_open BOOLEAN NOT NULL,
-                    failure_watermark BIGINT NOT NULL DEFAULT 0,
-                    failure_input_count BIGINT NOT NULL DEFAULT 0,
-                    failure_attempts BIGINT NOT NULL DEFAULT 0,
-                    last_reason_code TEXT NOT NULL DEFAULT '',
-                    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
-                )
-            """)
+        await PostgresProjectionMigrator(self._pool).migrate()
 
     async def save_candidate(
         self,
@@ -249,6 +171,42 @@ class PostgresProjectionRepository:
                 """,
                 {"thread_id": thread_id, "projection_id": projection_id},
             )
+
+    async def restore_previous_active(
+        self,
+        thread_id: str,
+        projection_id: UUID,
+        previous: ContextProjection | None,
+    ) -> None:
+        async with self._pool.connection() as conn, conn.transaction():
+            if previous is None:
+                await conn.execute(
+                    """
+                        DELETE FROM runtime_checkpoint.context_projection_active
+                        WHERE thread_id = %(thread_id)s
+                          AND projection_id = %(projection_id)s
+                        """,
+                    {"thread_id": thread_id, "projection_id": projection_id},
+                )
+            else:
+                await conn.execute(
+                    """
+                        UPDATE runtime_checkpoint.context_projection_active AS cur
+                        SET projection_id = %(previous_id)s,
+                            covered_count = prev.covered_count,
+                            to_seq = prev.to_seq,
+                            updated_at = now()
+                        FROM runtime_checkpoint.context_projection AS prev
+                        WHERE cur.thread_id = %(thread_id)s
+                          AND cur.projection_id = %(projection_id)s
+                          AND prev.projection_id = %(previous_id)s
+                        """,
+                    {
+                        "thread_id": thread_id,
+                        "projection_id": projection_id,
+                        "previous_id": previous.projection_id,
+                    },
+                )
 
     async def list_projections(self, thread_id: str) -> list[ContextProjection]:
         async with self._pool.connection() as conn:
@@ -508,19 +466,11 @@ class PostgresArchiveContentReader(CanonicalContentReader):
         except Exception as exc:
             raise ArchiveUnavailable("canonical content records unavailable") from exc
 
-        id_set = set(wanted_ids)
-        call_set = set(wanted_calls)
-        selected: list[ArchiveRecord] = []
-        for record in records:
-            if not self._filter.is_content_record(record, actor_kind, actor_id):
-                continue
-            call_id = self._filter.tool_call_id(record)
-            if record.id in id_set or (
-                record.kind == "tool.result"
-                and call_id is not None
-                and call_id in call_set
-                and record.sequence <= to_seq
-            ):
-                selected.append(record)
-        selected.sort(key=lambda item: (item.sequence, str(item.id)))
-        return selected
+        return self._filter.select_content(
+            records,
+            actor_kind=actor_kind,
+            actor_id=actor_id,
+            record_ids=wanted_ids,
+            tool_call_ids=wanted_calls,
+            to_seq=to_seq,
+        )

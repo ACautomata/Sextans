@@ -24,6 +24,8 @@ from runtime.app.compaction.model import (
     ProjectionBuildInput,
 )
 from runtime.app.compaction.projection import ProjectionBuilder
+from runtime.app.compaction.registry import AlgorithmRegistry
+from runtime.app.compaction.repository import TrajectoryContentReader
 from runtime.app.compaction.use_case import ContextCompactor
 from runtime.app.config import Settings
 from runtime.app.context import ContextBudget
@@ -311,6 +313,10 @@ class TestPostgresCompactionSafetyPersistence:
                 sequence_lookup=PostgresArchiveSequenceLookup(archive_pool),
                 trajectory=ArchiveCapture(recorder, max_retries=0),
                 context_budget=budget,
+                content_reader=TrajectoryContentReader(
+                    ArchiveCapture(recorder, max_retries=0)
+                ),
+                algorithm_registry=AlgorithmRegistry.default(budget),
             )
             await fresh_compactor.reset_circuit(thread_id)
             state_now = dict((await graph.aget_state(config)).values)
@@ -423,6 +429,7 @@ class TestPostgresContentReaderSafety:
                 sequence_lookup=sequence_lookup,
                 trajectory=trajectory,
                 context_budget=budget,
+                algorithm_registry=AlgorithmRegistry.default(budget),
                 content_reader=PostgresArchiveContentReader(archive_pool, objects),
             )
             view1 = await healthy_compactor.view_for(
@@ -450,6 +457,7 @@ class TestPostgresContentReaderSafety:
                 sequence_lookup=sequence_lookup,
                 trajectory=trajectory,
                 context_budget=budget,
+                algorithm_registry=AlgorithmRegistry.default(budget),
                 content_reader=PostgresArchiveContentReader(
                     archive_pool, ReadOnlyFaultObjects(objects)
                 ),

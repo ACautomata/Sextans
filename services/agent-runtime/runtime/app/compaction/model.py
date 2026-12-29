@@ -4,12 +4,14 @@ import math
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
-from uuid import UUID
+from uuid import NAMESPACE_DNS, UUID, uuid5
 
 from langchain_core.messages import AnyMessage, HumanMessage
 
 from runtime.app.archive.model import ArchiveRecord
 from runtime.app.context import ContextBudgetConfigError
+
+PROJECTION_NAMESPACE = uuid5(NAMESPACE_DNS, "sextans.context-projection")
 
 
 class CompactionConfigError(ContextBudgetConfigError):
@@ -154,6 +156,18 @@ class ContextProjection:
             },
         )
 
+    @staticmethod
+    def compacted_record_id(
+        projection_id: UUID,
+        trigger_source: str = "auto",
+        focus: str | None = None,
+    ) -> UUID:
+        if trigger_source == "auto" and focus is None:
+            suffix = f"context.compacted:{projection_id}"
+        else:
+            suffix = f"context.compacted:{projection_id}:{trigger_source}:{focus or ''}"
+        return uuid5(PROJECTION_NAMESPACE, suffix)
+
     def locate_tail(self, messages: Sequence[AnyMessage]) -> int | None:
         """Return the checkpoint index where retained tail starts, or None if stale."""
         if self.tail_start_message_id is None:
@@ -242,6 +256,35 @@ class CompactionCircuit:
             failure_input_count=0,
             last_reason_code="",
         )
+
+    def gate(
+        self,
+        *,
+        trigger_source: str,
+        watermark: int,
+        input_count: int,
+    ) -> CircuitGate:
+        if trigger_source == "manual" or not self.circuit_open:
+            return CircuitGate(allowed=True, recovered=False, circuit=self)
+        if self.watermark_advanced(watermark, input_count):
+            return CircuitGate(
+                allowed=True, recovered=True, circuit=self.recovered()
+            )
+        return CircuitGate(allowed=False, recovered=False, circuit=self)
+
+    @staticmethod
+    def failure_record_id(thread_id: str, failure_attempts: int) -> UUID:
+        suffix = f"context.compaction.failed:{thread_id}:{failure_attempts}"
+        return uuid5(PROJECTION_NAMESPACE, suffix)
+
+
+@dataclass(frozen=True)
+class CircuitGate:
+    """Decision for a circuit-guarded compaction attempt."""
+
+    allowed: bool
+    recovered: bool
+    circuit: CompactionCircuit
 
 
 @dataclass(frozen=True)
@@ -335,6 +378,36 @@ class CanonicalRecordFilter:
             and record.actor.id == actor_id
         )
 
+    def select_content(
+        self,
+        records: Sequence[ArchiveRecord],
+        *,
+        actor_kind: str,
+        actor_id: str,
+        record_ids: Sequence[UUID],
+        tool_call_ids: Sequence[str],
+        to_seq: int,
+    ) -> list[ArchiveRecord]:
+        wanted_ids = set(record_ids)
+        wanted_calls = set(tool_call_ids)
+        selected: list[ArchiveRecord] = []
+        for record in records:
+            if not self.is_content_record(record, actor_kind, actor_id):
+                continue
+            if record.id in wanted_ids:
+                selected.append(record)
+                continue
+            call_id = self.tool_call_id(record)
+            if (
+                record.kind == "tool.result"
+                and call_id is not None
+                and call_id in wanted_calls
+                and record.sequence <= to_seq
+            ):
+                selected.append(record)
+        selected.sort(key=lambda item: (item.sequence, str(item.id)))
+        return selected
+
     def tool_call_id(self, record: ArchiveRecord) -> str | None:
         payload = record.payload
         if not isinstance(payload, dict):
@@ -352,6 +425,14 @@ class CanonicalRecordFilter:
 
 class UnknownAlgorithmVersionError(ValueError):
     """Raised when a projection algorithm version is not registered."""
+
+
+class CandidateBuildError(ValueError):
+    """Raised when no valid candidate projection can be built for a triggered window."""
+
+    def __init__(self, detail: str) -> None:
+        super().__init__(detail)
+        self.detail = detail
 
 
 class ProjectionRebuildError(ValueError):
@@ -394,6 +475,7 @@ class RebuildResult:
     projection: ContextProjection
     inserted: bool
     activated: bool
+    dry_run: bool = False
 
 
 @dataclass(frozen=True)
@@ -407,6 +489,7 @@ class BackfillRequest:
     actor_id: str = "main"
     algorithm_version: str | None = None
     activate: bool = False
+    dry_run: bool = False
 
     def __post_init__(self) -> None:
         for start, end in self.ranges:
@@ -417,6 +500,8 @@ class BackfillRequest:
                 )
         if not self.thread_id or not self.actor_kind or not self.actor_id:
             raise ValueError("backfill requires non-empty thread_id and actor identity")
+        if self.dry_run and self.activate:
+            raise ValueError("dry_run backfill cannot activate projections")
 
 
 @dataclass(frozen=True)
@@ -425,3 +510,4 @@ class RebuildBatchResult:
 
     algorithm_version: str
     results: tuple[RebuildResult, ...]
+    dry_run: bool = False

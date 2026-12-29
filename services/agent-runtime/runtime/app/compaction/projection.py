@@ -4,7 +4,7 @@ import hashlib
 import json
 from collections.abc import Sequence
 from typing import Any
-from uuid import NAMESPACE_DNS, UUID, uuid5
+from uuid import UUID, uuid5
 
 from langchain_core.messages import AIMessage, HumanMessage
 
@@ -14,6 +14,7 @@ from runtime.app.compaction.extract import (
     SourceResolver,
 )
 from runtime.app.compaction.model import (
+    PROJECTION_NAMESPACE,
     ContextProjection,
     ProjectionBuildInput,
     ProjectionSlot,
@@ -27,7 +28,7 @@ class ProjectionBuilder:
 
     ALGORITHM_VERSION = "context-projection-v2"
     HEAD_MAX_TOKENS = 1200
-    NAMESPACE = uuid5(NAMESPACE_DNS, "sextans.context-projection")
+    NAMESPACE = PROJECTION_NAMESPACE
 
     def __init__(
         self,
@@ -189,8 +190,8 @@ class ProjectionBuilder:
         )
         return projection, slot_tuple
 
-    @staticmethod
     def content_hash_for(
+        self,
         *,
         algorithm_version: str,
         session_id: UUID,
@@ -235,16 +236,12 @@ class ProjectionBuilder:
         trigger_source: str = "auto",
         focus: str | None = None,
     ) -> UUID:
-        if trigger_source == "auto" and focus is None:
-            suffix = f"context.compacted:{projection_id}"
-        else:
-            suffix = (
-                f"context.compacted:{projection_id}:{trigger_source}:{focus or ''}"
-            )
-        return uuid5(ProjectionBuilder.NAMESPACE, suffix)
+        return ContextProjection.compacted_record_id(
+            projection_id, trigger_source, focus
+        )
 
-    @staticmethod
     def render_text_for(
+        self,
         *,
         content_hash: str,
         from_seq: int,

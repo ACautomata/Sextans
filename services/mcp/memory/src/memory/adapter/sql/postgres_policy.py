@@ -37,6 +37,8 @@ class SelectPolicySpec:
     integer_columns: frozenset[str]
     json_columns: frozenset[str] = frozenset()
     json_key_column: str | None = None
+    allow_aggregates: bool = False
+    group_columns: frozenset[str] = frozenset()
 
 
 class ScopedSelectCompiler:
@@ -93,10 +95,15 @@ class ScopedSelectCompiler:
         )
 
     def _validate(self, query: exp.Select) -> None:
+        allowed_keys = (
+            self._QUERY_KEYS | {"group"}
+            if self._spec.allow_aggregates
+            else self._QUERY_KEYS
+        )
         for key, value in query.args.items():
             if value is None:
                 continue
-            if key not in self._QUERY_KEYS:
+            if key not in allowed_keys:
                 raise SqlRejected(f"SELECT {key} is not allowed")
         for key in self._REJECTED_QUERY_VALUES:
             if query.args.get(key):
@@ -117,10 +124,35 @@ class ScopedSelectCompiler:
             )
         if not query.expressions:
             raise SqlRejected("an explicit projection is required")
+        group_names = self._validate_group(query.args.get("group"))
+        has_count = any(
+            self._is_count_projection(projection)
+            for projection in query.expressions
+        )
+        aggregate_query = group_names is not None or has_count
+        if aggregate_query and not self._spec.allow_aggregates:
+            raise SqlRejected("aggregate queries are not allowed on this view")
+        output_names: set[str] = set()
         for projection in query.expressions:
-            if not isinstance(projection, exp.Column):
-                raise SqlRejected("only explicit metadata columns may be returned")
-            self._validate_column(projection, self._spec.columns)
+            if not self._spec.allow_aggregates:
+                if not isinstance(projection, exp.Column):
+                    raise SqlRejected("only explicit metadata columns may be returned")
+                self._validate_column(projection, self._spec.columns)
+                continue
+            if isinstance(projection, exp.Column):
+                name = self._validate_column(projection, self._spec.columns)
+                if aggregate_query and name not in (group_names or frozenset()):
+                    raise SqlRejected(
+                        "non-aggregated projection must appear in GROUP BY"
+                    )
+                output_names.add(name)
+                continue
+            count_node, alias = self._count_projection_node(projection)
+            self._validate_count(count_node)
+            name = alias or "count"
+            if alias is not None and alias in self._spec.columns:
+                raise SqlRejected("aggregate alias conflicts with a column name")
+            output_names.add(name)
         where = query.args.get("where")
         if where is not None:
             if not isinstance(where, exp.Where):
@@ -128,7 +160,77 @@ class ScopedSelectCompiler:
             self._validate_predicate(where.this, budget=[self._MAX_IN_LITERALS])
         order = query.args.get("order")
         if order is not None:
-            self._validate_order(order)
+            allowed_order = (
+                self._spec.order_columns
+                if not aggregate_query
+                else frozenset(output_names | (group_names or set()))
+            )
+            self._validate_order(order, allowed_order)
+
+    def _is_count_projection(self, projection: exp.Expression) -> bool:
+        if isinstance(projection, exp.Count):
+            return True
+        return (
+            self._spec.allow_aggregates
+            and isinstance(projection, exp.Alias)
+            and isinstance(projection.this, exp.Count)
+        )
+
+    def _count_projection_node(
+        self, projection: exp.Expression
+    ) -> tuple[exp.Expression, str | None]:
+        if isinstance(projection, exp.Count):
+            return projection, None
+        if isinstance(projection, exp.Alias):
+            for key, value in projection.args.items():
+                if key not in ("this", "alias") and value:
+                    raise SqlRejected(f"alias {key} is not allowed")
+            alias_expr = projection.args.get("alias")
+            if not isinstance(alias_expr, exp.Identifier) or not alias_expr.name:
+                raise SqlRejected("aggregate alias must be a plain identifier")
+            if isinstance(alias_expr, exp.Identifier) and (
+                len(alias_expr.name) > 63 or not alias_expr.name.isascii()
+            ):
+                raise SqlRejected("aggregate alias must be ASCII and <= 63 chars")
+            return projection.this, alias_expr.name
+        raise SqlRejected("only metadata columns and COUNT projections are allowed")
+
+    def _validate_count(self, node: exp.Expression) -> None:
+        if type(node) is not exp.Count:
+            raise SqlRejected("only plain COUNT(*) or COUNT(column) is allowed")
+        for key, value in node.args.items():
+            if key not in ("this", "big_int", "expressions") and value:
+                raise SqlRejected(f"COUNT {key} is not allowed")
+        if node.args.get("expressions"):
+            raise SqlRejected("multi-argument COUNT is not allowed")
+        arg = node.args.get("this")
+        if isinstance(arg, exp.Star):
+            if any(value for value in arg.args.values()):
+                raise SqlRejected("COUNT(*) qualifiers are not allowed")
+            return
+        if isinstance(arg, exp.Column):
+            self._validate_column(arg, self._spec.predicate_columns)
+            return
+        raise SqlRejected("COUNT only accepts * or an exposed column")
+
+    def _validate_group(self, group: exp.Expression | None) -> frozenset[str] | None:
+        if group is None:
+            return None
+        if not self._spec.allow_aggregates or not isinstance(group, exp.Group):
+            raise SqlRejected("GROUP BY is not allowed on this view")
+        for key, value in group.args.items():
+            if key != "expressions" and value:
+                raise SqlRejected(f"GROUP BY {key} is not allowed")
+        expressions = group.expressions
+        if not expressions or len(expressions) > 4:
+            raise SqlRejected("GROUP BY must list between one and four columns")
+        names = [
+            self._validate_column(item, self._spec.group_columns)
+            for item in expressions
+        ]
+        if len(set(names)) != len(names):
+            raise SqlRejected("GROUP BY columns must be distinct")
+        return frozenset(names)
 
     def _reject_comments(self, query: exp.Select) -> None:
         for node in query.walk():
@@ -281,7 +383,9 @@ class ScopedSelectCompiler:
             raise SqlRejected("JSON containment is not exposed on this column")
         self._json_array(node.expression)
 
-    def _validate_order(self, order: exp.Order) -> None:
+    def _validate_order(
+        self, order: exp.Order, allowed: frozenset[str] | None = None
+    ) -> None:
         for key, value in order.args.items():
             if key != "expressions" and value:
                 raise SqlRejected(f"ORDER BY {key} is not allowed")
@@ -290,7 +394,10 @@ class ScopedSelectCompiler:
         for entry in order.expressions:
             if not isinstance(entry, exp.Ordered):
                 raise SqlRejected("ORDER BY entries must be columns")
-            self._validate_column(entry.this, self._spec.order_columns)
+            self._validate_column(
+                entry.this,
+                self._spec.order_columns if allowed is None else allowed,
+            )
             for key, value in entry.args.items():
                 if key not in ("this", "desc", "nulls_first", "with_fill"):
                     raise SqlRejected(f"ORDER BY {key} is not allowed")
@@ -417,6 +524,10 @@ class PostgresArchiveSelectPolicy:
                 uuid_columns=frozenset({"record_id"}),
                 time_columns=frozenset({"created_at"}),
                 integer_columns=self._INTEGER_COLUMNS,
+                allow_aggregates=True,
+                group_columns=frozenset(
+                    {"kind", "actor_kind", "actor_id", "role", "run_id"}
+                ),
             ),
             row_limit,
         )

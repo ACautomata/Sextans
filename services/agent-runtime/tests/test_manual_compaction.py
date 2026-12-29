@@ -7,9 +7,11 @@ from langchain_core.messages import BaseMessage, HumanMessage
 from runtime.app.archive import InMemoryArchiveRecorder
 from runtime.app.archive.capture import ArchiveCapture
 from runtime.app.compaction.model import CompactionConfig
+from runtime.app.compaction.registry import AlgorithmRegistry
 from runtime.app.compaction.repository import (
     InMemoryProjectionRepository,
     RecorderArchiveSequenceLookup,
+    TrajectoryContentReader,
 )
 from runtime.app.compaction.use_case import ContextCompactor
 from runtime.app.context import ContextBudget
@@ -38,6 +40,8 @@ class ManualCompactionFixtureBuilder:
             sequence_lookup=RecorderArchiveSequenceLookup(recorder),
             trajectory=shared_capture,
             context_budget=budget,
+                       content_reader=TrajectoryContentReader(shared_capture),
+                       algorithm_registry=AlgorithmRegistry.default(budget),
         )
         return instance, recorder, repository
 

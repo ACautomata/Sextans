@@ -33,6 +33,13 @@ class ProjectionRepository(Protocol):
 
     async def activate(self, thread_id: str, projection_id: UUID) -> None: ...
 
+    async def restore_previous_active(
+        self,
+        thread_id: str,
+        projection_id: UUID,
+        previous: ContextProjection | None,
+    ) -> None: ...
+
     async def list_projections(self, thread_id: str) -> list[ContextProjection]: ...
 
     async def slots_for(self, projection_id: UUID) -> tuple[ProjectionSlot, ...]: ...
@@ -86,6 +93,19 @@ class InMemoryProjectionRepository:
         ):
             return
         self._active[thread_id] = projection_id
+
+    async def restore_previous_active(
+        self,
+        thread_id: str,
+        projection_id: UUID,
+        previous: ContextProjection | None,
+    ) -> None:
+        if self._active.get(thread_id) != projection_id:
+            return
+        if previous is None:
+            self._active.pop(thread_id, None)
+        else:
+            self._active[thread_id] = previous.projection_id
 
     async def list_projections(self, thread_id: str) -> list[ContextProjection]:
         return [
@@ -153,25 +173,11 @@ class TrajectoryContentReader(CanonicalContentReader):
         tool_call_ids: Sequence[str],
         to_seq: int,
     ) -> list[ArchiveRecord]:
-        wanted_ids = set(record_ids)
-        wanted_calls = set(tool_call_ids)
-        records = await self._lister.list_records(session_id)
-        selected = []
-        for record in records:
-            if not self._filter.is_content_record(
-                record, actor_kind, actor_id
-            ):
-                continue
-            if record.id in wanted_ids:
-                selected.append(record)
-                continue
-            call_id = self._filter.tool_call_id(record)
-            if (
-                record.kind == "tool.result"
-                and call_id is not None
-                and call_id in wanted_calls
-                and record.sequence <= to_seq
-            ):
-                selected.append(record)
-        selected.sort(key=lambda item: (item.sequence, str(item.id)))
-        return selected
+        return self._filter.select_content(
+            await self._lister.list_records(session_id),
+            actor_kind=actor_kind,
+            actor_id=actor_id,
+            record_ids=record_ids,
+            tool_call_ids=tool_call_ids,
+            to_seq=to_seq,
+        )

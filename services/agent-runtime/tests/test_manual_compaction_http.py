@@ -1,21 +1,16 @@
 from __future__ import annotations
 
-import json
 from typing import Any
 from uuid import UUID, uuid4
 
 import httpx
-from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import (
     AIMessage,
-    AIMessageChunk,
     BaseMessage,
     HumanMessage,
     ToolMessage,
 )
-from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
 from langgraph.checkpoint.memory import InMemorySaver
-from pydantic import Field
 from runtime.app.archive import InMemoryArchiveRecorder
 from runtime.app.compaction.manual import ManualCompactionService
 from runtime.app.compaction.model import CompactionConfig
@@ -43,52 +38,7 @@ from sextans.contracts import (
     RuntimeResumeRequest,
     RuntimeRunRequest,
 )
-
-
-class HttpCompactionScriptedModel(BaseChatModel):
-    turns: list[AIMessage] = Field(default_factory=list)
-    seen: list[list[BaseMessage]] = Field(default_factory=list)
-
-    @property
-    def _llm_type(self) -> str:
-        return "manual-http-scripted-model"
-
-    def bind_tools(self, tools: Any, **kwargs: Any) -> Any:
-        return self
-
-    def _next_message(self) -> AIMessage:
-        if self.turns:
-            return self.turns.pop(0)
-        return AIMessage(content="已完成当前轮分析", id=f"http-ai-{len(self.seen) + 1}")
-
-    def _generate(self, messages, stop=None, run_manager=None, **kwargs) -> ChatResult:
-        message = self._next_message()
-        self.seen.append(list(messages))
-        return ChatResult(generations=[ChatGeneration(message=message)])
-
-    async def _astream(self, messages, stop=None, run_manager=None, **kwargs):
-        message = self._next_message()
-        self.seen.append(list(messages))
-        if message.tool_calls:
-            for index, call in enumerate(message.tool_calls):
-                yield ChatGenerationChunk(
-                    message=AIMessageChunk(
-                        content="",
-                        tool_call_chunks=[
-                            {
-                                "name": call["name"],
-                                "args": json.dumps(call["args"], ensure_ascii=False),
-                                "id": call["id"],
-                                "index": index,
-                                "type": "tool_call_chunk",
-                            }
-                        ],
-                    )
-                )
-            return
-        yield ChatGenerationChunk(
-            message=AIMessageChunk(content=str(message.content), id=message.id)
-        )
+from testsupport.compaction_fakes import ScriptedCompactionModel
 
 
 class InMemorySessionLookup:
@@ -123,6 +73,15 @@ class ToggleableProjectionRepository:
     async def activate(self, thread_id: str, projection_id) -> None:
         self._check("activate")
         await self.inner.activate(thread_id, projection_id)
+
+
+    async def restore_previous_active(
+        self,
+        thread_id: str,
+        projection_id,
+        previous,
+    ) -> None:
+        await self.inner.restore_previous_active(thread_id, projection_id, previous)
 
     async def list_projections(self, thread_id: str):
         self._check("list_projections")
@@ -170,7 +129,11 @@ class ManualHttpHarness:
         self.archive = InMemoryArchiveRecorder()
         self.repo = repo or InMemoryProjectionRepository()
         budget = ContextBudget(max_tokens=max_tokens, tool_output_max_chars=12000)
-        self.model = HttpCompactionScriptedModel(turns=list(turns or []))
+        self.model = ScriptedCompactionModel(
+            turns=list(turns or []),
+            default_reply="已完成当前轮分析",
+            reply_id_prefix="http-ai",
+        )
         events = NullEventWriter()
         skills = SkillRegistry.default()
         catalog = catalog if catalog is not None else ToolCatalog([])
@@ -479,7 +442,7 @@ class TestRuntimeManualCompactHttp:
                 headers={"Authorization": f"Bearer {harness.token(session_id=session_a)}"},
             )
 
-        assert response.status_code in (403, 404)
+        assert response.status_code == 422
         assert await harness.repo.get_active(str(session_a)) is None
         assert await harness.repo.get_active(str(session_b)) is None
 

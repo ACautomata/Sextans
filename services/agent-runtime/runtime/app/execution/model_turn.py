@@ -6,7 +6,7 @@ from langchain_core.language_models.chat_models import BaseChatModel
 
 from runtime.app.archive.model import ArchiveUnavailable
 from runtime.app.context_assembly import PromptAssembler
-from runtime.app.execution.ports import TrajectoryRecorder
+from runtime.app.execution.ports import OverflowDetector, TrajectoryRecorder
 
 
 class AgentModelCall:
@@ -17,43 +17,60 @@ class AgentModelCall:
         llm: BaseChatModel,
         assembly: PromptAssembler,
         trajectory: TrajectoryRecorder,
+        *,
+        overflow_policy: OverflowDetector,
     ) -> None:
         self._llm = llm
         self._assembly = assembly
         self._trajectory = trajectory
+        self._overflow_policy = overflow_policy
 
     async def execute(self, state: dict[str, Any]) -> dict[str, Any]:
         schemas = self._assembly.schemas_for(state)
         llm = self._llm.bind_tools(schemas)
-        assembly = await self._assembly.assemble(state, schemas)
-        if assembly.prompt_trimmed:
-            await self._trajectory.append(
-                state,
-                "context.trimmed",
-                assembly.trimmed_payload(),
-                references=assembly.trim_references,
-            )
-        await self._trajectory.append(
-            state,
-            "model.request",
-            assembly.request_payload(schemas),
-            references=assembly.trim_references,
-        )
+        max_attempts = 2 if self._assembly.has_compaction else 1
         drain = getattr(llm, "drain_observed_interactions", None)
-        if drain is not None:
-            drain()
-        try:
-            response = await llm.ainvoke(assembly.input_messages)
-        except Exception as exc:
-            observations = drain() if drain is not None else ()
-            for interaction in observations:
+        for attempt_index in range(max_attempts):
+            if attempt_index == 0:
+                assembly = await self._assembly.assemble(state, schemas)
+            else:
+                assembly = await self._assembly.assemble(
+                    state, schemas, force_compaction=True
+                )
+            if assembly.prompt_trimmed:
                 await self._trajectory.append(
-                    state, "model.interaction", self.interaction_payload(interaction)
+                    state,
+                    "context.trimmed",
+                    assembly.trimmed_payload(),
+                    references=assembly.trim_references,
                 )
             await self._trajectory.append(
-                state, "model.error", {"type": type(exc).__name__, "message": str(exc)}
+                state,
+                "model.request",
+                assembly.request_payload(schemas),
+                references=assembly.trim_references,
             )
-            raise
+            if drain is not None:
+                drain()
+            try:
+                response = await llm.ainvoke(assembly.input_messages)
+            except Exception as exc:
+                observations = drain() if drain is not None else ()
+                for interaction in observations:
+                    await self._trajectory.append(
+                        state, "model.interaction", self.interaction_payload(interaction)
+                    )
+                await self._trajectory.append(
+                    state, "model.error", {"type": type(exc).__name__, "message": str(exc)}
+                )
+                if (
+                    attempt_index + 1 < max_attempts
+                    and self._overflow_policy.is_context_overflow(exc)
+                ):
+                    continue
+                raise
+            break
+        assert response is not None
         observations = drain() if drain is not None else getattr(llm, "observed_interactions", ())
         for interaction in observations:
             await self._trajectory.append(

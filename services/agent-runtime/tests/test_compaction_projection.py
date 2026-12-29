@@ -8,17 +8,13 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID, uuid4
 
-from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import (
     AIMessage,
-    AIMessageChunk,
     BaseMessage,
     HumanMessage,
     ToolMessage,
 )
-from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
 from langgraph.checkpoint.memory import InMemorySaver
-from pydantic import Field
 from runtime.app.archive import InMemoryArchiveRecorder
 from runtime.app.archive.model import ArchiveActor, ArchiveRecord
 from runtime.app.compaction.model import (
@@ -33,53 +29,7 @@ from runtime.app.events import NullEventWriter
 from runtime.app.graph import ReActGraph
 from runtime.app.runner import RunOrchestrator
 from runtime.app.skills.catalog import ToolCatalog, ToolDefinition
-
-
-class LedgerProbeModel(BaseChatModel):
-    """Scripted model recording prompts and echoing evidence markers found in context."""
-
-    turns: list[AIMessage] = Field(default_factory=list)
-    seen: list[list[BaseMessage]] = Field(default_factory=list)
-
-    @property
-    def _llm_type(self) -> str:
-        return "ledger-probe-model"
-
-    def bind_tools(self, tools: Any, **kwargs: Any) -> Any:
-        return self
-
-    def _next(self, messages: list[BaseMessage]) -> AIMessage:
-        self.seen.append(list(messages))
-        if self.turns:
-            return self.turns.pop(0)
-        return AIMessage(content="已收到", id=f"ledger-ai-{len(self.seen)}")
-
-    def _generate(self, messages, stop=None, run_manager=None, **kwargs) -> ChatResult:
-        message = self._next(messages)
-        return ChatResult(generations=[ChatGeneration(message=message)])
-
-    async def _astream(self, messages, stop=None, run_manager=None, **kwargs):
-        message = self._next(messages)
-        if message.tool_calls:
-            for index, call in enumerate(message.tool_calls):
-                yield ChatGenerationChunk(
-                    message=AIMessageChunk(
-                        content="",
-                        tool_call_chunks=[
-                            {
-                                "name": call["name"],
-                                "args": json.dumps(call["args"], ensure_ascii=False),
-                                "id": call["id"],
-                                "index": index,
-                                "type": "tool_call_chunk",
-                            }
-                        ],
-                    )
-                )
-            return
-        yield ChatGenerationChunk(
-            message=AIMessageChunk(content=str(message.content), id=message.id)
-        )
+from testsupport.compaction_fakes import ScriptedCompactionModel
 
 
 class ProjectionRunHarness:
@@ -101,7 +51,7 @@ class ProjectionRunHarness:
         self.budget = ContextBudget(
             max_tokens=max_tokens, tool_output_max_chars=tool_output_max_chars
         )
-        self.model = LedgerProbeModel(turns=list(turns or []))
+        self.model = ScriptedCompactionModel(turns=list(turns or []), reply_id_prefix="ledger-ai")
         self.compiled = ReActGraph(
             self.model,
             tools=tools,
@@ -253,76 +203,6 @@ class TestConstraintLedgerProjection:
         assert ledger_slots[0].record_ids
 
 
-class DerivedContextReaderModel(BaseChatModel):
-    """Scripted model that calls a tool once, then answers from derived context."""
-
-    prompts_seen: int = 0
-    last_context: str = ""
-    call_tool: bool = True
-
-    @property
-    def _llm_type(self) -> str:
-        return "derived-context-reader-model"
-
-    def bind_tools(self, tools: Any, **kwargs: Any) -> Any:
-        return self
-
-    def _answer(self, messages: list[BaseMessage]) -> AIMessage:
-        self.prompts_seen += 1
-        if self.call_tool and self.prompts_seen <= 2:
-            batch = self.prompts_seen
-            return AIMessage(
-                content="",
-                id=f"reader-call-{batch}",
-                tool_calls=[
-                    {
-                        "name": "search_compounds",
-                        "args": {"query": f"batch-{batch}"},
-                        "id": f"call-buried-{batch}",
-                    }
-                ],
-            )
-        derived = [
-            str(m.content)
-            for m in messages
-            if m.additional_kwargs.get("derived_context") is True
-        ]
-        if derived:
-            self.last_context = derived[0]
-            return AIMessage(
-                content=derived[0], id=f"reader-answer-{self.prompts_seen}"
-            )
-        return AIMessage(
-            content="尚未压缩", id=f"reader-plain-{self.prompts_seen}"
-        )
-
-    def _generate(self, messages, stop=None, run_manager=None, **kwargs) -> ChatResult:
-        return ChatResult(generations=[ChatGeneration(message=self._answer(messages))])
-
-    async def _astream(self, messages, stop=None, run_manager=None, **kwargs):
-        message = self._answer(messages)
-        if message.tool_calls:
-            for index, call in enumerate(message.tool_calls):
-                yield ChatGenerationChunk(
-                    message=AIMessageChunk(
-                        content="",
-                        tool_call_chunks=[
-                            {
-                                "name": call["name"],
-                                "args": json.dumps(call["args"], ensure_ascii=False),
-                                "id": call["id"],
-                                "index": index,
-                                "type": "tool_call_chunk",
-                            }
-                        ],
-                    )
-                )
-            return
-        yield ChatGenerationChunk(
-            message=AIMessageChunk(content=str(message.content), id=message.id)
-        )
-
-
 class BuriedEvidenceTool:
     """Returns a tool payload with factual evidence buried past all preview caps."""
 
@@ -375,7 +255,7 @@ class TestEvidenceAndDeterminism:
                 )
             ]
         )
-        model = DerivedContextReaderModel()
+        model = ScriptedCompactionModel(derived_reader=True, reply_id_prefix="reader-ai")
         graph = ReActGraph(
             model,
             tools={"search_compounds": BuriedEvidenceTool(payload)},

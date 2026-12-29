@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import hashlib
+import random
 from dataclasses import dataclass
 from uuid import UUID, uuid4
 
 import psycopg
 import pytest
-from memory.adapter.db.archive import PostgresArchiveSearchRepository
+from memory.adapter.db.archive import BigramArchiveSearch, PostgresArchiveSearchRepository
 from memory.adapter.db.postgres import PostgresHotNoteRepository, PostgresTaskAccessRepository
 from memory.application.archive.model import (
     ArchiveResultProjector,
@@ -777,3 +778,109 @@ class TestMemoryArchivePostgres:
             assert snapshot["ok"] is True and snapshot["results"] == []
         finally:
             await live.stop()
+
+
+class TestBigramFullTextTsvectorBounds:
+    @staticmethod
+    def _insert_long_record(
+        db: MemoryDatabase,
+        record_id: UUID,
+        sequence: int,
+        content: str,
+        tokens: str,
+    ) -> None:
+        raw = content.encode("utf-8")
+        sha256 = hashlib.sha256(raw).hexdigest()
+        with psycopg.connect(db.dsn(), autocommit=True) as conn:
+            conn.execute(
+                "INSERT INTO session.raw_archive_record ("
+                "id,tenant_id,session_id,user_id,run_id,sequence,actor_kind,actor_id,role,"
+                "kind,sha256,complete,completed_at) "
+                "VALUES (%s,%s,%s,%s,'run-long-bigram',%s,'main_assistant','main','member',"
+                "'tool.result',%s,TRUE,now())",
+                (
+                    record_id,
+                    db.tenant_id,
+                    db.session_id,
+                    db.owner_id,
+                    sequence,
+                    sha256,
+                ),
+            )
+            conn.execute(
+                "INSERT INTO session.raw_archive_search_entry ("
+                "record_id,tenant_id,user_id,session_id,actor_kind,actor_id,role,kind,"
+                "sequence,content_text,tsv_bigram,sha256,byte_length,created_at) "
+                "VALUES (%s,%s,%s,%s,'main_assistant','main','member','tool.result',%s,%s,"
+                "to_tsvector('simple',%s),%s,%s,now())",
+                (
+                    record_id,
+                    db.tenant_id,
+                    db.owner_id,
+                    db.session_id,
+                    sequence,
+                    content,
+                    tokens,
+                    sha256,
+                    len(raw),
+                ),
+            )
+
+    def _search_ids(self, db: MemoryDatabase, query: str) -> list[UUID]:
+
+        built = BigramArchiveSearch().statement(
+            "e.tenant_id = %(tenant_id)s AND e.session_id = %(session_id)s "
+            "AND e.user_id = %(owner_id)s AND e.kind <> 'model.request'",
+            {"tenant_id": db.tenant_id, "session_id": db.session_id, "owner_id": db.owner_id},
+            query,
+            10,
+        )
+        assert built is not None
+        sql, params = built
+        with psycopg.connect(db.dsn()) as conn:
+            rows = conn.execute(sql, params).fetchall()
+        return [row[0] for row in rows]
+
+    def test_90000_char_tail_chinese_probe_found_and_tsvector_bounded(
+        self, memory_database: MemoryDatabase  # noqa: F811
+    ) -> None:
+        db = memory_database
+        sentence = "锂盐浓度、溶剂配比与负极成膜阻抗的实验记录段落。"
+        body = sentence * (90_000 // len(sentence))
+        text = body + "末端独有探针铷锶钇锆镧"  # unique Chinese probe at tail past 60k
+        assert len(text) >= 90_000
+        record_id = uuid4()
+        tokens = CjkBigramTokenizer().document_text(text)
+        self._insert_long_record(db, record_id, 9991, text, tokens)
+
+        with psycopg.connect(db.dsn()) as conn:
+            size = conn.execute(
+                "SELECT pg_column_size(tsv_bigram) FROM session.raw_archive_search_entry "
+                "WHERE record_id=%s",
+                (record_id,),
+            ).fetchone()[0]
+        assert size <= 1_048_575
+        assert record_id in self._search_ids(db, "铷锶钇")
+        assert record_id in self._search_ids(db, "成膜阻抗")
+
+    def test_adversarial_200k_unique_cjk_never_overflows_tsvector_and_keeps_tail(
+        self, memory_database: MemoryDatabase  # noqa: F811
+    ) -> None:
+        db = memory_database
+
+        rng = random.Random(4242)
+        alphabet = [chr(0x4E00 + i) for i in range(2000)]
+        body = "".join(rng.choice(alphabet) for _ in range(220_000))
+        text = body + "末端极端随机探针镥铪钽钨铼"
+        record_id = uuid4()
+        tokens = CjkBigramTokenizer().document_text(text)
+        self._insert_long_record(db, record_id, 9992, text, tokens)
+
+        with psycopg.connect(db.dsn()) as conn:
+            size = conn.execute(
+                "SELECT pg_column_size(tsv_bigram) FROM session.raw_archive_search_entry "
+                "WHERE record_id=%s",
+                (record_id,),
+            ).fetchone()[0]
+        assert size <= 1_048_575
+        assert record_id in self._search_ids(db, "镥铪钽")

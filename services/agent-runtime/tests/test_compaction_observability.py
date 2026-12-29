@@ -73,6 +73,15 @@ class FaultyObservabilityRepo:
     async def activate(self, thread_id: str, projection_id: UUID) -> None:
         await self.inner.activate(thread_id, projection_id)
 
+
+    async def restore_previous_active(
+        self,
+        thread_id: str,
+        projection_id,
+        previous,
+    ) -> None:
+        await self.inner.restore_previous_active(thread_id, projection_id, previous)
+
     async def list_projections(self, thread_id: str) -> list[ContextProjection]:
         return await self.inner.list_projections(thread_id)
 

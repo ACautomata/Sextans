@@ -88,6 +88,8 @@ from runtime.app.presentation.classifier import (
 )
 from runtime.app.presentation_runtime import PresentationGateFactory
 from runtime.app.projection_api import (
+    BackfillProjectionHttpRequest,
+    BackfillProjectionHttpResponse,
     RebuildProjectionHttpRequest,
     RebuildProjectionHttpResponse,
 )
@@ -200,6 +202,12 @@ class RuntimeApplication:
             self.rebuild_projection,
             methods=["POST"],
             response_model=RebuildProjectionHttpResponse,
+        )
+        self.app.add_api_route(
+            "/internal/sessions/{session_id}/projections/backfill",
+            self.backfill_projections,
+            methods=["POST"],
+            response_model=BackfillProjectionHttpResponse,
         )
         self.app.add_api_route(
             "/internal/research-tasks/{task_id}/teammates/{teammate_id}/cancel",
@@ -800,6 +808,29 @@ class RuntimeApplication:
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return RebuildProjectionHttpResponse.from_result(result)
+
+    async def backfill_projections(
+        self,
+        session_id: str,
+        payload: BackfillProjectionHttpRequest,
+        authorization: Annotated[str | None, Header()] = None,
+    ) -> BackfillProjectionHttpResponse:
+        claims = self.verify_token(self.SCOPE_PROJECTION_REBUILD, authorization)
+        if claims.get("tenant_id") != str(payload.tenant_id):
+            raise HTTPException(status_code=403, detail="tenant mismatch")
+        self.verify_actor(claims, payload.actor_kind, payload.actor_id)
+        try:
+            request = payload.to_domain(UUID(session_id))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        rebuilder = self._projection_rebuilder
+        if rebuilder is None:
+            raise HTTPException(status_code=503, detail="projection rebuild not ready")
+        try:
+            batch = await rebuilder.backfill(request)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return BackfillProjectionHttpResponse.from_batch(batch)
 
     async def start_run(
         self,

@@ -5,9 +5,17 @@ from dataclasses import dataclass
 
 from langchain_core.messages import AnyMessage
 
-from runtime.app.compaction.model import ContextProjection, ProjectionSlot
-from runtime.app.compaction.ports import ArchiveSequenceLookup, CompactionBudget
-from runtime.app.compaction.projection import ProjectionBuilder
+from runtime.app.compaction.model import (
+    ContextProjection,
+    ProjectionSlot,
+    UnknownAlgorithmVersionError,
+)
+from runtime.app.compaction.ports import (
+    ArchiveSequenceLookup,
+    CompactionBudget,
+    ProjectionAlgorithm,
+    ProjectionAlgorithmRegistry,
+)
 
 
 @dataclass(frozen=True)
@@ -25,9 +33,11 @@ class ProjectionValidator:
         self,
         budget: CompactionBudget,
         sequence_lookup: ArchiveSequenceLookup,
+        algorithm_registry: ProjectionAlgorithmRegistry,
     ) -> None:
         self._budget = budget
         self._sequence_lookup = sequence_lookup
+        self._algorithms = algorithm_registry
 
     async def validate(
         self,
@@ -40,9 +50,13 @@ class ProjectionValidator:
         system_prompt: str,
         previous_active: ContextProjection | None,
     ) -> ProjectionValidation:
-        if not slots or not self._hash_matches(persisted, slots):
+        try:
+            algorithm = self._algorithms.resolve(persisted.algorithm_version)
+        except UnknownAlgorithmVersionError:
+            return ProjectionValidation(False, "unknown_algorithm_version")
+        if not slots or not self._hash_matches(algorithm, persisted, slots):
             return ProjectionValidation(False, "hash_mismatch")
-        if not self._content_matches(persisted, slots):
+        if not self._content_matches(algorithm, persisted, slots):
             return ProjectionValidation(False, "content_mismatch")
         if not set(candidate.covered_message_ids) <= set(persisted.covered_message_ids):
             return ProjectionValidation(False, "persisted_mismatch")
@@ -77,8 +91,12 @@ class ProjectionValidator:
         return ProjectionValidation(True, "ok")
 
     @staticmethod
-    def _hash_matches(persisted: ContextProjection, slots: Sequence[ProjectionSlot]) -> bool:
-        recomputed = ProjectionBuilder.content_hash_for(
+    def _hash_matches(
+        algorithm: ProjectionAlgorithm,
+        persisted: ContextProjection,
+        slots: Sequence[ProjectionSlot],
+    ) -> bool:
+        recomputed = algorithm.content_hash_for(
             algorithm_version=persisted.algorithm_version,
             session_id=persisted.session_id,
             thread_id=persisted.thread_id,
@@ -97,14 +115,18 @@ class ProjectionValidator:
         )
 
     @staticmethod
-    def _content_matches(persisted: ContextProjection, slots: Sequence[ProjectionSlot]) -> bool:
+    def _content_matches(
+        algorithm: ProjectionAlgorithm,
+        persisted: ContextProjection,
+        slots: Sequence[ProjectionSlot],
+    ) -> bool:
         head_slot = next((s for s in slots if s.slot_key == "head_opening"), None)
         if head_slot is None:
             return False
         opening_record_id = head_slot.record_ids[0] if head_slot.record_ids else None
         ledger_slot = next((s for s in slots if s.slot_key == "constraint_ledger"), None)
         evidence_slot = next((s for s in slots if s.slot_key == "evidence"), None)
-        expected = ProjectionBuilder.render_text_for(
+        expected = algorithm.render_text_for(
             content_hash=persisted.content_hash,
             algorithm_version=persisted.algorithm_version,
             from_seq=persisted.from_seq,

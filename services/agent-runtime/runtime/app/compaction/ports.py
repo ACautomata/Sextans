@@ -111,6 +111,7 @@ class PromptCompactor(Protocol):
         thread_id: str | None = None,
         trigger_source: str = "auto",
         focus: str | None = None,
+        force: bool = False,
     ) -> CompactionView | None: ...
 
 
@@ -123,6 +124,46 @@ class ProjectionAlgorithm(Protocol):
     def build(
         self, data: ProjectionBuildInput
     ) -> tuple[ContextProjection, tuple[ProjectionSlot, ...]]: ...
+
+    def content_hash_for(
+        self,
+        *,
+        algorithm_version: str,
+        session_id: UUID,
+        thread_id: str,
+        from_seq: int,
+        to_seq: int,
+        tail_start_message_id: str | None,
+        covered_message_ids: Sequence[str],
+        head_opening: str,
+        slots: Sequence[ProjectionSlot],
+    ) -> str: ...
+
+    def render_text_for(
+        self,
+        *,
+        content_hash: str,
+        from_seq: int,
+        to_seq: int,
+        tail_start_sequence: int | None,
+        tail_start_message_id: str | None,
+        covered_count: int,
+        head_opening: str,
+        opening_record_id: UUID | None,
+        opening_sequence: int | None,
+        algorithm_version: str,
+        ledger_body: str = "",
+        evidence_body: str = "",
+    ) -> str: ...
+
+
+class ProjectionAlgorithmRegistry(Protocol):
+    """Inner seam for resolving versioned projection algorithms."""
+
+    @property
+    def default_version(self) -> str: ...
+
+    def resolve(self, version: str | None = None) -> ProjectionAlgorithm: ...
 
 class ManualCheckpointReader(Protocol):
     """Reads one execution thread's checkpoint snapshot without mutating it."""

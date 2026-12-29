@@ -1,20 +1,7 @@
 {
+  "additionalProperties": false,
   "description": "Authenticated request to compact one main or teammate execution thread.",
   "properties": {
-    "execution_id": {
-      "anyOf": [
-        {
-          "maxLength": 200,
-          "minLength": 1,
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "title": "Execution Id"
-    },
     "focus": {
       "anyOf": [
         {
