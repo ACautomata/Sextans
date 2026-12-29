@@ -10,10 +10,12 @@ from jsonschema.exceptions import SchemaError
 from sextans.contracts import INTERFACE_TOOL_NAME, ActorKind
 
 from runtime.app.review.model import (
+    ConfirmedSolveIndex,
     ReviewContext,
     ReviewRequest,
     RuleEvaluation,
     RuleViolation,
+    SolveRunReference,
 )
 from runtime.app.skills.catalog import ToolCatalog
 from runtime.app.skills.registry import SkillRegistry
@@ -312,44 +314,33 @@ class NumericalPlanReferenceRule:
                 code="NUMERICAL_PLAN_REFERENCE_EMPTY",
                 message="请提供至少一条正式计算引用。",
             )
-        for ref in run_refs:
-            tool_call_id = (
-                ref.get("tool_call_id") if isinstance(ref, Mapping) else None
+        refs = [SolveRunReference.from_raw(item) for item in run_refs]
+        if any(ref.in_flight(context.in_flight_solve_tool_call_ids) for ref in refs):
+            return RuleViolation(
+                rule=self.RULE,
+                code="CITED_RUN_STILL_RUNNING",
+                message="引用的正式计算仍在后台运行，请等待系统通知计算完成后再提交报告。",
             )
-            if tool_call_id is not None and str(tool_call_id) in (
-                context.in_flight_solve_tool_call_ids
-            ):
-                return RuleViolation(
-                    rule=self.RULE,
-                    code="CITED_RUN_STILL_RUNNING",
-                    message="引用的正式计算仍在后台运行，请等待系统通知计算完成后再提交报告。",
-                )
-        confirmed_by_id = {
-            str(row["tool_call_id"]): row
-            for row in context.confirmed_solve_runs
-            if isinstance(row, Mapping) and row.get("tool_call_id") is not None
-        }
-        for ref in run_refs:
-            tool_call_id = (
-                ref.get("tool_call_id") if isinstance(ref, Mapping) else None
+        confirmed = ConfirmedSolveIndex.from_rows(context.confirmed_solve_runs)
+        matched = [confirmed.resolve(ref) for ref in refs]
+        if any(record is None for record in matched):
+            return RuleViolation(
+                rule=self.RULE,
+                code="CITED_RUN_NOT_SUCCEEDED",
+                message=(
+                    "引用的记录不是本会话已完成的正式数值计算"
+                    "（草稿试跑、跨会话、未完成或失败记录均不计入），请重新核对引用。"
+                ),
             )
-            if not tool_call_id or str(tool_call_id) not in confirmed_by_id:
-                return RuleViolation(
-                    rule=self.RULE,
-                    code="CITED_RUN_NOT_SUCCEEDED",
-                    message=(
-                        "引用的记录不是本会话已完成的正式数值计算"
-                        "（草稿试跑、跨会话、未完成或失败记录均不计入），请重新核对引用。"
-                    ),
-                )
-        for ref in run_refs:
-            row = confirmed_by_id[str(ref["tool_call_id"])]
-            if str(ref.get("run_id") or "") != str(row.get("run_id") or ""):
-                return RuleViolation(
-                    rule=self.RULE,
-                    code="CITED_RUN_ID_MISMATCH",
-                    message="引用的运行编号与该次正式计算实际产出的编号不一致。",
-                )
+        if any(
+            record is not None and not record.matches_run(ref.run_id)
+            for ref, record in zip(refs, matched, strict=True)
+        ):
+            return RuleViolation(
+                rule=self.RULE,
+                code="CITED_RUN_ID_MISMATCH",
+                message="引用的运行编号与该次正式计算实际产出的编号不一致。",
+            )
         return None
 
     def _run_refs(self, args: Mapping[str, Any]) -> list[Any]:

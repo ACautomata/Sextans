@@ -59,7 +59,6 @@ class ArtifactPublisher:
         domain_candidate = card.artifact_type in {
             ArtifactType.FORMULATION_CANDIDATES,
             ArtifactType.MOLECULE_CANDIDATES,
-            ArtifactType.EXPERIMENT_PLANNING_REPORT,
         }
         if domain_candidate:
             return self._publish_domain_candidate(
