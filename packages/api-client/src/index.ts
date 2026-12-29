@@ -103,6 +103,7 @@ export interface Artifact {
   supersedes_artifact_id?: string | null;
   validation_state?: ArtifactValidationState;
   validation_report?: Record<string, unknown> | null;
+  tool_call_id?: string | null;
 }
 
 export interface HandoffDraftContextReport {
@@ -210,6 +211,7 @@ export interface InterfaceDescriptor {
   library_version: string;
   program: string;
   surface?: InterfaceSurface;
+  source_tool_call_ids?: string[];
 }
 
 export type PresentationDecision = "allow" | "downgrade" | "deny";
@@ -219,6 +221,12 @@ export interface PresentationRecord {
   reason: string;
   rule: string;
   code?: string | null;
+  rule_tier?: string;
+  rules_version?: string;
+  rules_source?: string;
+  source_tool_call_ids?: string[];
+  source?: string;
+  classifier?: string | null;
 }
 
 export interface InterfaceGeneratedData {
@@ -230,6 +238,12 @@ export interface InterfaceGeneratedData {
   reason: string;
   rule: string;
   code?: string | null;
+  rule_tier?: string;
+  rules_version?: string;
+  rules_source?: string;
+  source_tool_call_ids?: string[];
+  source?: string;
+  classifier?: string | null;
 }
 
 export type ReviewDecision = "allow" | "escalate" | "deny";

@@ -10,7 +10,6 @@ from sextans.contracts import (
     INTERFACE_PROGRAM_MAX_CHARS,
     INTERFACE_SCHEMA_VERSION,
     INTERFACE_TOOL_NAME,
-    InterfaceSurface,
 )
 
 
@@ -26,6 +25,8 @@ class ToolDefinition:
 class ToolCatalog:
     """Registry of MCP tools with their server name and argument JSON Schema."""
 
+    NON_MCP_SERVERS = frozenset({"runtime", "unknown"})
+
     def __init__(self, tools: list[ToolDefinition] | tuple[ToolDefinition, ...]) -> None:
         self._tools: dict[str, ToolDefinition] = {tool.name: tool for tool in tools}
 
@@ -36,13 +37,16 @@ class ToolCatalog:
                 ToolDefinition(
                     name=INTERFACE_TOOL_NAME,
                     description=(
-                        "生成只读的受控界面描述（OpenUI Lang 程序），把查询结果呈现为结果表格、"
-                        "对比、图表或 3D 分子视图，或用 surface 为热点笔记、记忆索引、活动时间线、"
-                        "团队看板、审核与核验明细生成只读明细界面；3D 分子视图使用自由视图并通过 "
-                        "dataRef 引用含权威构象的分子查询记录（调用 compute_properties 时设置 "
-                        "include_conformer=true）；当分子/化合物查询具有权威构象或用户讨论分子结构时，"
-                        "应主动生成 3D 分子自由视图，不要等待用户明确要求；"
-                        "程序必须遵循系统提示中的界面生成规范"
+                        "生成只读的受控界面描述（OpenUI Lang 程序）。查询记录的结果表、对比、图表与"
+                        "文献依据和产物（候选分子、候选配方、实验方案）的数值、结构、配比、工艺参数、"
+                        "步骤与物料清单，都由你从查询或产物记录逐字转写进受控组件"
+                        "（Table、Chart、Card、Quote 等），并在 source_tool_call_ids "
+                        "标注来源工具调用编号。"
+                        "三维分子视图用 Molecule3D（atoms、bonds 逐字转写自 include_conformer=true "
+                        "返回的 conformer.atoms 与 conformer.bonds），有权威构象或讨论分子结构时"
+                        "主动生成受控三维分子视图，不要等待用户明确要求。"
+                        "界面只在消息流展示，热点笔记、记忆索引、活动时间线、团队看板、审核与核验明细"
+                        "由工作台原生组件展示；程序遵循系统提示中的界面生成规范"
                     ),
                     mcp_server="runtime",
                     args_schema={
@@ -69,9 +73,12 @@ class ToolCatalog:
                                         "minLength": 1,
                                         "maxLength": INTERFACE_PROGRAM_MAX_CHARS,
                                     },
-                                    "surface": {
-                                        "type": "string",
-                                        "enum": [surface.value for surface in InterfaceSurface],
+                                    "source_tool_call_ids": {
+                                        "type": "array",
+                                        "items": {"type": "string"},
+                                        "description": (
+                                            "界面数值来源的 MCP 查询记录工具调用编号列表（必填）"
+                                        ),
                                     },
                                 },
                                 "required": ["program"],
@@ -392,9 +399,10 @@ class ToolCatalog:
                     name="compute_properties",
                     description=(
                         "计算给定 SMILES 列表的分子物性（如分子量、HOMO/LUMO 等），"
-                        "需要 3D 分子视图或准备主动为分子结构讨论生成 3D 视图时必须设置 "
-                        "include_conformer=true 获取确定性构象坐标，"
-                        "3D 展示只读取该查询记录中的权威坐标"
+                        "需要三维分子视图或准备主动为分子结构讨论生成三维视图时必须设置 "
+                        "include_conformer=true 获取确定性构象坐标，随后将返回的 "
+                        "conformer.atoms 与 conformer.bonds 逐字转写进受控组件 Molecule3D 参数"
+                        "并用 source_tool_call_ids 标注该查询记录"
                     ),
                     mcp_server="properties",
                     args_schema={
@@ -584,6 +592,16 @@ class ToolCatalog:
     def mcp_server_for(self, name: str) -> str:
         tool = self._tools.get(name)
         return tool.mcp_server if tool is not None else "unknown"
+
+    def is_mcp_tool(self, name: str) -> bool:
+        return self.mcp_server_for(name) not in self.NON_MCP_SERVERS
+
+    def mcp_tool_names(self) -> frozenset[str]:
+        return frozenset(
+            name
+            for name, tool in self._tools.items()
+            if tool.mcp_server not in self.NON_MCP_SERVERS
+        )
 
     def names(self) -> frozenset[str]:
         return frozenset(self._tools)

@@ -4,8 +4,8 @@ import { loadConformerSamples } from "../../test/conformer-fixture";
 import { HardenedHtmlView } from "./HtmlView";
 import { detectInlineFreeViewData } from "./inline-data";
 import { PINNED_LIBRARY_URLS } from "./policy";
-import { FREE_VIEW_3D_EXAMPLE_HTML, FREE_VIEW_3D_EXAMPLE_PROGRAM } from "../prompt";
-import { validateProgram } from "../validate";
+import { FREE_VIEW_3D_EXAMPLE_HTML, FREE_VIEW_3D_EXAMPLE_PROGRAM } from "./fixture";
+import { validateLegacyProgram } from "./validate";
 
 function injectedConformerData(sample: ReturnType<typeof loadConformerSamples>["ethanol"]) {
   return {
@@ -31,7 +31,7 @@ describe("3D molecular free view with real conformer data", () => {
     const { ethanol } = loadConformerSamples();
     const conformer = ethanol.results[0].conformer;
     expect(conformer).not.toBeNull();
-    expect(validateProgram(FREE_VIEW_3D_EXAMPLE_PROGRAM).ok).toBe(true);
+    expect(validateLegacyProgram(FREE_VIEW_3D_EXAMPLE_PROGRAM).ok).toBe(true);
     expect(detectInlineFreeViewData(FREE_VIEW_3D_EXAMPLE_HTML)).toBeNull();
     const { container } = render(
       <HardenedHtmlView

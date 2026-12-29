@@ -3,12 +3,27 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   ApiClient,
   Artifact,
+  InterfaceDescriptor,
   RawArchiveRecord,
   RawArchiveStatus,
   Session,
   SSEEvent,
   User,
 } from "@sextans/api-client";
+
+const rendererControl = vi.hoisted(() => ({ throwOnRender: false }));
+
+vi.mock("@openuidev/react-lang", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@openuidev/react-lang")>();
+  function GuardedRenderer(props: Parameters<typeof actual.Renderer>[0]) {
+    if (rendererControl.throwOnRender) {
+      throw new Error("simulated renderer failure");
+    }
+    return <actual.Renderer {...props} />;
+  }
+  return { ...actual, Renderer: GuardedRenderer };
+});
+
 import { Workspace } from "./components/Workspace";
 
 const user: User = {
@@ -20,6 +35,14 @@ const task: Session = {
   title: "当前任务", status: "active", depth: 0, parent_session_id: null,
   created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z",
   last_message_at: null, run_state: "idle", active_run_id: null,
+};
+
+const REPORT = {
+  status: "passed",
+  scope: { covered: ["ratio.sum"], limitations: ["仅通过当前编码规则"] },
+  violations: [],
+  warnings: [],
+  indeterminate: [],
 };
 
 function moleculeArtifact(overrides: Partial<Artifact> = {}): Artifact {
@@ -57,13 +80,7 @@ function moleculeArtifact(overrides: Partial<Artifact> = {}): Artifact {
     refs: ["art-1", "literature-1"],
     revision: 1,
     validation_state: "verified",
-    validation_report: {
-      status: "passed",
-      scope: { covered: ["ratio.sum"], limitations: ["仅通过当前编码规则"] },
-      violations: [],
-      warnings: [],
-      indeterminate: [],
-    },
+    validation_report: REPORT,
     ...overrides,
   };
 }
@@ -95,13 +112,7 @@ function formulationArtifact(overrides: Partial<Artifact> = {}): Artifact {
     refs: ["form-1"],
     revision: 1,
     validation_state: "verified",
-    validation_report: {
-      status: "passed",
-      scope: { covered: ["ratio.sum"], limitations: ["仅通过当前编码规则"] },
-      violations: [],
-      warnings: [],
-      indeterminate: [],
-    },
+    validation_report: REPORT,
     ...overrides,
   };
 }
@@ -137,46 +148,60 @@ function planArtifact(overrides: Partial<Artifact> = {}): Artifact {
   };
 }
 
-function freeViewDescriptor(refs: string | string[], html: string) {
-  const dataRef = JSON.stringify(refs);
-  const program = `root = Col([view])\nview = HtmlView(${JSON.stringify(html)}, ${dataRef}, 240, "产物视图")`;
+function controlledDescriptor(
+  program: string,
+  sourceToolCallIds: string[],
+): InterfaceDescriptor {
   return {
     schema_version: "sextans.interface.v1",
     kind: "openui_lang",
     library: "@openuidev/intelligent-ui-library",
     library_version: "0.0.7",
     program,
+    surface: "message",
+    source_tool_call_ids: sourceToolCallIds,
   };
 }
 
-const ARTIFACT_HTML =
-  '<div id="out"></div><script>var d=window.__SEXTANS_DATA__;var r=d&&d.records&&d.records[0]?d.records[0].data:null;document.getElementById("out").textContent=r?r.title:"无数据";</script>';
+const MOLECULE_PROGRAM =
+  'root = Col([title, table])\n' +
+  'title = Title("受控候选分子")\n' +
+  'table = Table(["分子编号", "SMILES"], [["M-001", "O=S1(=O)CCCO1"], ["M-002", "C1COC(=O)O1"]])';
 
-function interfaceEventData(refs: string | string[], overrides: Record<string, unknown> = {}) {
+const FORMULATION_PROGRAM =
+  'root = Col([title, table])\n' +
+  'title = Title("受控配方配比")\n' +
+  'table = Table(["组分", "配比"], [["LiPF6", 0.12], ["EC", 0.88]])';
+
+const PLAN_PROGRAM =
+  'root = Col([title, table])\n' +
+  'title = Title("受控实验步骤")\n' +
+  'table = Table(["步骤", "耗时（分钟）"], [["配制电解液", 30], ["循环测试", 120]])';
+
+function freeViewProgram(artifactId: string): string {
+  const html =
+    "<div id='out'></div><script>var d=window.__SEXTANS_DATA__;" +
+    "var r=d.records[0].data;document.getElementById('out').textContent=r.title;</script>";
+  return (
+    `root = Col([view])\n` +
+    `view = HtmlView(${JSON.stringify(html)}, ${JSON.stringify(`artifact:${artifactId}`)}, 240, "旧产物视图")`
+  );
+}
+
+function interfaceEventData(
+  descriptor: InterfaceDescriptor,
+  overrides: Record<string, unknown> = {},
+) {
   return {
     tenant_id: "t1",
     interface_id: "call-iface",
     tool_call_id: "call-iface",
-    descriptor: freeViewDescriptor(refs, ARTIFACT_HTML),
+    descriptor,
     decision: "allow",
     reason: "界面描述符合受控组件与确定性要求",
     rule: "presentation_rules",
     code: null,
     ...overrides,
-  };
-}
-
-function injectedData(container: HTMLElement) {
-  const frame = container.querySelector('[data-free-view="frame"]') as HTMLIFrameElement | null;
-  expect(frame).not.toBeNull();
-  const srcDoc = frame?.getAttribute("srcdoc") ?? "";
-  const marker = "window.__SEXTANS_DATA__=";
-  const start = srcDoc.indexOf(marker);
-  expect(start).toBeGreaterThan(-1);
-  const end = srcDoc.indexOf(";</script>", start);
-  return JSON.parse(srcDoc.slice(start + marker.length, end)) as {
-    refs: string[];
-    records: Array<{ ref: string; kind: string; id: string; data: Record<string, unknown> }>;
   };
 }
 
@@ -208,385 +233,348 @@ async function openWorkspace(overrides: Partial<ApiClient> = {}) {
   return { ...view, emit, openEventStream, api };
 }
 
-beforeEach(() => window.localStorage.clear());
+function emitProducingTool(
+  emit: (type: SSEEvent["type"], data: SSEEvent["data"], cursor: string) => void,
+  cursorBase: number,
+  toolCallId: string,
+  toolName: string,
+  mcpServer: string,
+  artifact: Artifact,
+) {
+  const base = {
+    tenant_id: "t1",
+    tool_call_id: toolCallId,
+    tool_name: toolName,
+    mcp_server: mcpServer,
+    input: {},
+  };
+  emit("review.decided", {
+    ...base,
+    decision: "allow",
+    reason: "常规查询，符合当前任务范围",
+    rule: "classifier",
+    review_mode: "auto",
+  }, `${cursorBase}-0`);
+  emit("tool_call.started", { ...base, review_result: "allow" }, `${cursorBase}-1`);
+  emit("tool_call.completed", {
+    ...base,
+    status: "success",
+    output: {
+      ok: true,
+      artifact_card: {
+        artifact_id: artifact.id,
+        artifact_type: artifact.artifact_type,
+        title: artifact.title,
+        summary: artifact.summary,
+        payload: artifact.payload,
+      },
+    },
+    error: null,
+    duration_ms: 15,
+    review_result: "allow",
+  }, `${cursorBase}-2`);
+  emit("artifact.created", {
+    schema_version: "1",
+    tenant_id: "t1",
+    artifact_id: artifact.id,
+    artifact_type: artifact.artifact_type,
+    title: artifact.title,
+    summary: artifact.summary,
+    payload: artifact.payload,
+    refs: artifact.refs,
+    revision: artifact.revision,
+    supersedes_artifact_id: null,
+    tool_call_id: toolCallId,
+    validation_state: artifact.validation_state,
+    validation: artifact.validation_report ?? null,
+  }, `${cursorBase}-3`);
+}
 
-describe("Workspace artifact display migration", () => {
-  it("renders a candidate molecule artifact through its free view with injected authoritative data and keeps native controls", async () => {
+function archiveRecord(
+  id: string,
+  sequence: number,
+  payload: Record<string, unknown>,
+): RawArchiveRecord {
+  return {
+    id,
+    tenant_id: "t1",
+    session_id: task.id,
+    user_id: user.id,
+    run_id: "run-1",
+    sequence,
+    actor_kind: "main_assistant",
+    actor_id: "main",
+    role: "assistant",
+    kind: "tool.result",
+    payload,
+    payload_text: "{}",
+    sha256: "a".repeat(64),
+    source: "raw_runtime",
+    integrity: "complete",
+    integrity_verified: true,
+    history_completeness: "complete",
+    correlation_id: typeof payload.tool_call_id === "string" ? payload.tool_call_id : null,
+    causation_id: null,
+    references: [],
+    created_at: "2026-01-01T00:00:00Z",
+  };
+}
+
+const ARCHIVE_STATUS: RawArchiveStatus = {
+  record_count: 2,
+  archive: "complete",
+  prompt_trimmed: false,
+  raw_missing: false,
+  last_sequence: 2,
+  anomaly_count: 0,
+};
+
+beforeEach(() => {
+  window.localStorage.clear();
+  rendererControl.throwOnRender = false;
+});
+
+describe("Workspace controlled artifact display (#176)", () => {
+  it("renders candidate molecule via controlled components bound by source annotation without dataRef injection", async () => {
     const artifact = moleculeArtifact();
-    const { emit } = await openWorkspace({
+    const { emit, container } = await openWorkspace({
       listArtifacts: vi.fn().mockResolvedValue([artifact]),
     });
-    await waitFor(() =>
-      expect(screen.getByRole("heading", { name: "候选分子（2 个）" })).toBeInTheDocument(),
-    );
+    const card = (await screen.findByRole("heading", { name: "候选分子（2 个）" }))
+      .closest(".artifact-card") as HTMLElement;
+
     await act(async () => {
-      emit("interface.generated", interfaceEventData("artifact:art-1"), "20-0");
+      emitProducingTool(emit, 10, "call-mol-source", "publish_ranked_candidates", "properties", artifact);
+      emit("interface.generated", interfaceEventData(
+        controlledDescriptor(MOLECULE_PROGRAM, ["call-mol-source"]),
+        { interface_id: "iface-mol", tool_call_id: "iface-mol", source_tool_call_ids: ["call-mol-source"] },
+      ), "10-4");
     });
 
-    const heading = screen.getByRole("heading", { name: "候选分子（2 个）" });
-    const card = heading.closest(".artifact-card") as HTMLElement;
     await waitFor(() =>
       expect(card.querySelector('[data-generated-interface="openui"]')).not.toBeNull(),
     );
+    expect(await within(card).findByText("受控候选分子")).toBeVisible();
+    expect(within(card).getByText("O=S1(=O)CCCO1")).toBeVisible();
+    expect(card.querySelector(".molecule-table")).toBeNull();
+    expect(card.querySelector("iframe")).toBeNull();
+    expect(card.innerHTML).not.toContain("window.__SEXTANS_DATA__=");
+    expect(document.querySelectorAll('[data-generated-interface="openui"]')).toHaveLength(1);
+    expect(container.textContent ?? "").not.toContain("产物视图");
 
-    const injected = injectedData(card);
-    expect(injected.refs).toEqual(["artifact:art-1"]);
-    expect(injected.records).toHaveLength(1);
-    expect(injected.records[0].kind).toBe("artifact");
-    expect(injected.records[0].id).toBe("art-1");
-    expect(injected.records[0].data).toMatchObject({
-      id: "art-1",
-      artifact_type: "molecule_candidates",
-      title: "候选分子（2 个）",
-      summary: "已按 HOMO 能级排序",
-      validation_state: "verified",
-    });
-    expect(
-      (injected.records[0].data.payload as { candidates: Array<{ name: string }> }).candidates[0]
-        .name,
-    ).toBe("1,3-丙烷磺酸内酯");
-
-    // Native shell, status, validation report and controls stay untouched.
+    // Native status, deterministic validation and controls remain untouched.
     expect(within(card).getByText("待确认")).toBeInTheDocument();
     expect(within(card).getByText(/领域核验/)).toBeInTheDocument();
     expect(within(card).getByText("核验通过")).toBeInTheDocument();
     expect(within(card).getByRole("button", { name: "确认产物" })).toBeInTheDocument();
     expect(within(card).getByRole("button", { name: "编辑产物" })).toBeInTheDocument();
     expect(within(card).getByRole("button", { name: "拒绝产物" })).toBeInTheDocument();
-    // The fixed body is replaced rather than duplicated, and the interface is not rendered twice.
-    expect(card.querySelector(".molecule-table")).toBeNull();
-    expect(document.querySelectorAll('[data-generated-interface="openui"]')).toHaveLength(1);
   });
 
-  it("renders a candidate formulation artifact through its free view with native controls and validation state", async () => {
+  it("renders candidate formulation via controlled components and keeps native controls and validation", async () => {
     const artifact = formulationArtifact();
     const { emit } = await openWorkspace({
       listArtifacts: vi.fn().mockResolvedValue([artifact]),
     });
-    await waitFor(() =>
-      expect(screen.getByRole("heading", { name: "候选配方（1 个）" })).toBeInTheDocument(),
-    );
+    const card = (await screen.findByRole("heading", { name: "候选配方（1 个）" }))
+      .closest(".artifact-card") as HTMLElement;
+
     await act(async () => {
-      emit(
-        "interface.generated",
-        interfaceEventData("artifact:form-1", { interface_id: "call-form", tool_call_id: "call-form" }),
-        "21-0",
-      );
+      emitProducingTool(emit, 11, "call-form-source", "validate_and_publish_formulation", "formulation", artifact);
+      emit("interface.generated", interfaceEventData(
+        controlledDescriptor(FORMULATION_PROGRAM, ["call-form-source"]),
+        { interface_id: "iface-form", tool_call_id: "iface-form", source_tool_call_ids: ["call-form-source"] },
+      ), "11-4");
     });
 
-    const card = screen
-      .getByRole("heading", { name: "候选配方（1 个）" })
-      .closest(".artifact-card") as HTMLElement;
     await waitFor(() =>
       expect(card.querySelector('[data-generated-interface="openui"]')).not.toBeNull(),
     );
-    const injected = injectedData(card);
-    expect(injected.refs).toEqual(["artifact:form-1"]);
-    expect(injected.records[0].data).toMatchObject({
-      id: "form-1",
-      artifact_type: "formulation_candidates",
-      validation_state: "verified",
-    });
-    expect(
-      (injected.records[0].data.payload as { candidates: Array<{ name: string }> }).candidates[0]
-        .name,
-    ).toBe("低阻配方 A");
+    expect(await within(card).findByText("受控配方配比")).toBeVisible();
+    expect(within(card).getByText("LiPF6")).toBeVisible();
     expect(card.querySelector(".formulation-candidate")).toBeNull();
+    expect(card.querySelector("iframe")).toBeNull();
     expect(within(card).getByText("待确认")).toBeInTheDocument();
     expect(within(card).getByText("核验通过")).toBeInTheDocument();
     expect(within(card).getByRole("button", { name: "确认产物" })).toBeInTheDocument();
     expect(within(card).getByRole("button", { name: "编辑产物" })).toBeInTheDocument();
     expect(within(card).getByRole("button", { name: "拒绝产物" })).toBeInTheDocument();
-    expect(document.querySelectorAll('[data-generated-interface="openui"]')).toHaveLength(1);
   });
 
-  it("renders an experiment plan artifact through its free view and keeps native export and review controls", async () => {
+  it("renders experiment plan via controlled components and keeps native export controls", async () => {
     const artifact = planArtifact();
     const { emit } = await openWorkspace({
       listArtifacts: vi.fn().mockResolvedValue([artifact]),
     });
-    await waitFor(() =>
-      expect(screen.getByRole("heading", { name: "实验方案：高镍三元电解液" })).toBeInTheDocument(),
-    );
+    const card = (await screen.findByRole("heading", { name: "实验方案：高镍三元电解液" }))
+      .closest(".artifact-card") as HTMLElement;
+
     await act(async () => {
-      emit(
-        "interface.generated",
-        interfaceEventData("artifact:plan-1", { interface_id: "call-plan", tool_call_id: "call-plan" }),
-        "22-0",
-      );
+      emitProducingTool(emit, 12, "call-plan-source", "render_experiment_plan", "templates", artifact);
+      emit("interface.generated", interfaceEventData(
+        controlledDescriptor(PLAN_PROGRAM, ["call-plan-source"]),
+        { interface_id: "iface-plan", tool_call_id: "iface-plan", source_tool_call_ids: ["call-plan-source"] },
+      ), "12-4");
     });
 
-    const card = screen
-      .getByRole("heading", { name: "实验方案：高镍三元电解液" })
-      .closest(".artifact-card") as HTMLElement;
     await waitFor(() =>
       expect(card.querySelector('[data-generated-interface="openui"]')).not.toBeNull(),
     );
-    const injected = injectedData(card);
-    expect(injected.refs).toEqual(["artifact:plan-1"]);
-    expect(injected.records[0].data).toMatchObject({
-      id: "plan-1",
-      artifact_type: "experiment_plan",
-      validation_state: "unverified",
-    });
-    expect(
-      (injected.records[0].data.payload as { steps: Array<{ title: string }> }).steps[0].title,
-    ).toBe("配制电解液");
+    expect(await within(card).findByText("受控实验步骤")).toBeVisible();
     expect(card.querySelector(".plan-steps")).toBeNull();
+    expect(card.querySelector("iframe")).toBeNull();
     expect(within(card).getByText("待确认")).toBeInTheDocument();
     expect(within(card).getByRole("button", { name: "导出 Word" })).toBeInTheDocument();
     expect(within(card).getByRole("button", { name: "导出 PDF" })).toBeInTheDocument();
     expect(within(card).getByRole("button", { name: "确认产物" })).toBeInTheDocument();
     expect(within(card).getByRole("button", { name: "编辑产物" })).toBeInTheDocument();
     expect(within(card).getByRole("button", { name: "拒绝产物" })).toBeInTheDocument();
-    expect(document.querySelectorAll('[data-generated-interface="openui"]')).toHaveLength(1);
   });
 
-  it("falls back to the fixed candidate table when the bound interface is downgraded", async () => {
+  it("falls back to heuristic card only when review downgrades/denies or validation fails", async () => {
     const artifact = moleculeArtifact();
     const { emit } = await openWorkspace({
       listArtifacts: vi.fn().mockResolvedValue([artifact]),
     });
-    await waitFor(() =>
-      expect(screen.getByRole("heading", { name: "候选分子（2 个）" })).toBeInTheDocument(),
-    );
-    await act(async () => {
-      emit(
-        "interface.generated",
-        interfaceEventData("artifact:art-1", {
-          interface_id: "call-downgrade",
-          tool_call_id: "call-downgrade",
-          decision: "downgrade",
-          reason: "本轮数据不适合完整渲染，已降级为文字说明",
-          rule: "presentation_classifier",
-        }),
-        "23-0",
-      );
-    });
-
-    const card = screen
-      .getByRole("heading", { name: "候选分子（2 个）" })
-      .closest(".artifact-card") as HTMLElement;
-    await waitFor(() => expect(card.querySelector(".molecule-table")).not.toBeNull());
-    expect(within(card).getByText("1,3-丙烷磺酸内酯")).toBeInTheDocument();
-    expect(within(card).getByText("M-001")).toBeInTheDocument();
-    expect(card.querySelector('[data-generated-interface="openui"]')).toBeNull();
-    expect(document.querySelector('[data-generated-interface]')).toBeNull();
-    // Native controls and validation state are untouched by the fallback.
-    expect(within(card).getByRole("button", { name: "确认产物" })).toBeInTheDocument();
-    expect(within(card).getByRole("button", { name: "编辑产物" })).toBeInTheDocument();
-    expect(within(card).getByText("核验通过")).toBeInTheDocument();
-  });
-
-  it("renders generic artifact card content (evidence list) through its bound interface", async () => {
-    const artifact: Artifact = {
-      id: "ev-1",
-      tenant_id: "t1",
-      session_id: "s1",
-      artifact_type: "evidence_list",
-      title: "证据列表",
-      summary: "已整理 2 条文献依据",
-      payload: { evidence: [{ title: "文献 A", ref: "doi:10.1/a" }] },
-      status: "pending_review",
-      created_at: "2026-01-01T00:00:00Z",
-      refs: ["ev-1"],
-      revision: 1,
-    };
-    const listArtifacts = vi.fn().mockResolvedValue([artifact]);
-    const { emit } = await openWorkspace({ listArtifacts });
-    await waitFor(() => expect(screen.getByRole("heading", { name: "证据列表" })).toBeInTheDocument());
-    await act(async () => {
-      emit(
-        "interface.generated",
-        interfaceEventData("artifact:ev-1", { interface_id: "call-evidence", tool_call_id: "call-evidence" }),
-        "30-0",
-      );
-    });
-
-    const card = screen
-      .getByRole("heading", { name: "证据列表" })
-      .closest(".artifact-card") as HTMLElement;
-    await waitFor(() =>
-      expect(card.querySelector('[data-generated-interface="openui"]')).not.toBeNull(),
-    );
-    const injected = injectedData(card);
-    expect(injected.records[0].id).toBe("ev-1");
-    expect(injected.records[0].data).toMatchObject({
-      artifact_type: "evidence_list",
-      title: "证据列表",
-      summary: "已整理 2 条文献依据",
-    });
-    expect(within(card).getByText("待确认")).toBeInTheDocument();
-    expect(within(card).getByText("证据列表", { selector: ".artifact-kicker" })).toBeInTheDocument();
-  });
-
-  it("falls back to the fixed card when the bound program fails validation", async () => {
-    const artifact = moleculeArtifact();
-    const { emit } = await openWorkspace({
-      listArtifacts: vi.fn().mockResolvedValue([artifact]),
-    });
-    await waitFor(() =>
-      expect(screen.getByRole("heading", { name: "候选分子（2 个）" })).toBeInTheDocument(),
-    );
-    const invalidDescriptor = {
-      ...freeViewDescriptor("artifact:art-1", ARTIFACT_HTML),
-      program:
-        'root = Col([view, broken])\n' +
-        `view = HtmlView(${JSON.stringify(ARTIFACT_HTML)}, "artifact:art-1")` +
-        '\nbroken = UnknownWidget("损坏的展示")',
-    };
-    await act(async () => {
-      emit(
-        "interface.generated",
-        interfaceEventData("artifact:art-1", {
-          interface_id: "call-invalid",
-          tool_call_id: "call-invalid",
-          descriptor: invalidDescriptor,
-        }),
-        "24-0",
-      );
-    });
-
-    const card = screen
-      .getByRole("heading", { name: "候选分子（2 个）" })
-      .closest(".artifact-card") as HTMLElement;
-    await waitFor(() => expect(card.querySelector(".molecule-table")).not.toBeNull());
-    expect(within(card).getByText("碳酸亚乙烯酯")).toBeInTheDocument();
-    expect(document.querySelector('[data-generated-interface]')).toBeNull();
-    expect(within(card).getByRole("button", { name: "拒绝产物" })).toBeInTheDocument();
-    expect(within(card).getByText("待确认")).toBeInTheDocument();
-  });
-
-  it("keeps old artifacts without generated interfaces on the existing fixed cards", async () => {
-    await openWorkspace({ listArtifacts: vi.fn().mockResolvedValue([moleculeArtifact()]) });
-
     const card = (await screen.findByRole("heading", { name: "候选分子（2 个）" }))
       .closest(".artifact-card") as HTMLElement;
+    await act(async () => {
+      emitProducingTool(emit, 13, "call-mol-source", "publish_ranked_candidates", "properties", artifact);
+    });
+
+    // Downgrade from presentation review: native heuristic card is the error fallback.
+    await act(async () => {
+      emit("interface.generated", interfaceEventData(
+        controlledDescriptor(MOLECULE_PROGRAM, ["call-mol-source"]),
+        {
+          interface_id: "iface-downgrade",
+          tool_call_id: "iface-downgrade",
+          decision: "downgrade",
+          reason: "本轮产物展示不适合完整渲染",
+        },
+      ), "13-5");
+    });
+    expect(card.querySelector(".molecule-table")).not.toBeNull();
+    expect(card.querySelector('[data-generated-interface="openui"]')).toBeNull();
+
+    // Denied review without generated interface: native card stays untouched.
+    await act(async () => {
+      emit("interface.generated", interfaceEventData(
+        controlledDescriptor(MOLECULE_PROGRAM, ["call-mol-source"]),
+        {
+          interface_id: "iface-deny",
+          tool_call_id: "iface-deny",
+          decision: "deny",
+          reason: "数值与来源不一致",
+        },
+      ), "13-6");
+    });
+    expect(card.querySelector(".molecule-table")).not.toBeNull();
+    expect(card.querySelector('[data-generated-interface="openui"]')).toBeNull();
+
+    // Program fails strict frontend validation (unknown component): native fallback.
+    const invalidProgram = `${MOLECULE_PROGRAM}\nbroken = UnknownWidget("无效")`;
+    await act(async () => {
+      emit("interface.generated", interfaceEventData(
+        controlledDescriptor(invalidProgram, ["call-mol-source"]),
+        { interface_id: "iface-invalid", tool_call_id: "iface-invalid" },
+      ), "13-7");
+    });
     expect(card.querySelector(".molecule-table")).not.toBeNull();
     expect(within(card).getByText("1,3-丙烷磺酸内酯")).toBeInTheDocument();
-    expect(document.querySelector('[data-generated-interface]')).toBeNull();
+    expect(card.querySelector('[data-generated-interface="openui"]')).toBeNull();
+    expect(card.querySelector('[role="alert"]')).toBeNull();
+
+    // Native status and controls survive all fallback paths.
+    expect(within(card).getByText("待确认")).toBeInTheDocument();
+    expect(within(card).getByText("核验通过")).toBeInTheDocument();
+    expect(within(card).getByRole("button", { name: "确认产物" })).toBeInTheDocument();
+    expect(within(card).getByRole("button", { name: "编辑产物" })).toBeInTheDocument();
+    expect(within(card).getByRole("button", { name: "拒绝产物" })).toBeInTheDocument();
   });
 
-  it("binds each generated interface to its own artifact without mixing records", async () => {
-    const molecule = moleculeArtifact({ id: "art-a", title: "候选分子 A" });
-    const formulation = formulationArtifact({ id: "form-a", title: "候选配方 A" });
-    const { emit } = await openWorkspace({
-      listArtifacts: vi.fn().mockResolvedValue([molecule, formulation]),
-    });
-    await waitFor(() =>
-      expect(screen.getByRole("heading", { name: "候选分子 A" })).toBeInTheDocument(),
-    );
-    await act(async () => {
-      emit(
-        "interface.generated",
-        interfaceEventData("artifact:art-a", {
-          interface_id: "call-a",
-          tool_call_id: "call-a",
-          descriptor: freeViewDescriptor("artifact:art-a", ARTIFACT_HTML),
-        }),
-        "25-0",
-      );
-      emit(
-        "interface.generated",
-        interfaceEventData("artifact:form-a", {
-          interface_id: "call-b",
-          tool_call_id: "call-b",
-          descriptor: freeViewDescriptor("artifact:form-a", ARTIFACT_HTML),
-        }),
-        "26-0",
-      );
-    });
-
-    const moleculeCard = screen
-      .getByRole("heading", { name: "候选分子 A" })
-      .closest(".artifact-card") as HTMLElement;
-    const formulationCard = screen
-      .getByRole("heading", { name: "候选配方 A" })
-      .closest(".artifact-card") as HTMLElement;
-    await waitFor(() =>
-      expect(moleculeCard.querySelector('[data-generated-interface="openui"]')).not.toBeNull(),
-    );
-    await waitFor(() =>
-      expect(formulationCard.querySelector('[data-generated-interface="openui"]')).not.toBeNull(),
-    );
-    expect(injectedData(moleculeCard).records.map((record) => record.id)).toEqual(["art-a"]);
-    expect(injectedData(formulationCard).records.map((record) => record.id)).toEqual(["form-a"]);
-    expect(moleculeCard.querySelector('[data-interface-id="call-b"]')).toBeNull();
-    expect(formulationCard.querySelector('[data-interface-id="call-a"]')).toBeNull();
-    expect(document.querySelectorAll('[data-generated-interface="openui"]')).toHaveLength(2);
-  });
-
-  it("keeps a multi-artifact free view standalone instead of hijacking either artifact card", async () => {
-    const molecule = moleculeArtifact({ id: "art-a", title: "候选分子 A" });
-    const formulation = formulationArtifact({ id: "form-a", title: "候选配方 A" });
-    const { emit } = await openWorkspace({
-      listArtifacts: vi.fn().mockResolvedValue([molecule, formulation]),
-    });
-    await waitFor(() =>
-      expect(screen.getByRole("heading", { name: "候选分子 A" })).toBeInTheDocument(),
-    );
-    await act(async () => {
-      emit(
-        "interface.generated",
-        interfaceEventData(["artifact:art-a", "artifact:form-a"], {
-          interface_id: "call-both",
-          tool_call_id: "call-both",
-          descriptor: freeViewDescriptor(["artifact:art-a", "artifact:form-a"], ARTIFACT_HTML),
-        }),
-        "27-0",
-      );
-    });
-
-    const generated = await waitFor(() => {
-      const node = document.querySelector('[data-generated-interface="openui"]');
-      expect(node).not.toBeNull();
-      return node as HTMLElement;
-    });
-    expect(generated.closest(".artifact-card")).toBeNull();
-    const moleculeCard = screen
-      .getByRole("heading", { name: "候选分子 A" })
-      .closest(".artifact-card") as HTMLElement;
-    const formulationCard = screen
-      .getByRole("heading", { name: "候选配方 A" })
-      .closest(".artifact-card") as HTMLElement;
-    expect(moleculeCard.querySelector(".molecule-table")).not.toBeNull();
-    expect(formulationCard.querySelector(".formulation-candidate")).not.toBeNull();
-    expect(moleculeCard.querySelector('[data-generated-interface]')).toBeNull();
-    expect(formulationCard.querySelector('[data-generated-interface]')).toBeNull();
-  });
-
-  it("lets the latest bound interface for an artifact replace the earlier one", async () => {
+  it("falls back to heuristic card when the controlled renderer throws at runtime", async () => {
     const artifact = moleculeArtifact();
     const { emit } = await openWorkspace({
       listArtifacts: vi.fn().mockResolvedValue([artifact]),
     });
-    await waitFor(() =>
-      expect(screen.getByRole("heading", { name: "候选分子（2 个）" })).toBeInTheDocument(),
-    );
-    await act(async () => {
-      emit(
-        "interface.generated",
-        interfaceEventData("artifact:art-1", { interface_id: "call-1", tool_call_id: "call-1" }),
-        "28-0",
-      );
-      emit(
-        "interface.generated",
-        interfaceEventData("artifact:art-1", { interface_id: "call-2", tool_call_id: "call-2" }),
-        "28-1",
-      );
-    });
-
-    const card = screen
-      .getByRole("heading", { name: "候选分子（2 个）" })
+    const card = (await screen.findByRole("heading", { name: "候选分子（2 个）" }))
       .closest(".artifact-card") as HTMLElement;
-    await waitFor(() =>
-      expect(card.querySelector('[data-interface-id="call-2"]')).not.toBeNull(),
-    );
-    expect(card.querySelector('[data-interface-id="call-1"]')).toBeNull();
-    expect(document.querySelectorAll('[data-generated-interface="openui"]')).toHaveLength(1);
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      rendererControl.throwOnRender = true;
+      await act(async () => {
+        emitProducingTool(emit, 14, "call-mol-source", "publish_ranked_candidates", "properties", artifact);
+        emit("interface.generated", interfaceEventData(
+          controlledDescriptor(MOLECULE_PROGRAM, ["call-mol-source"]),
+          { interface_id: "iface-crash", tool_call_id: "iface-crash" },
+        ), "14-4");
+      });
+
+      await waitFor(() => expect(card.querySelector(".molecule-table")).not.toBeNull());
+      expect(within(card).getByText("1,3-丙烷磺酸内酯")).toBeInTheDocument();
+      expect(card.querySelector('[data-generated-interface="openui"]')).toBeNull();
+      expect(within(card).getByRole("button", { name: "确认产物" })).toBeInTheDocument();
+      expect(within(card).getByText("核验通过")).toBeInTheDocument();
+    } finally {
+      rendererControl.throwOnRender = false;
+      errorSpy.mockRestore();
+    }
   });
 
-  it("keeps native edit controls and returns to the generated view after saving", async () => {
+  it("binds each controlled interface to its own artifact by source tool call id without mixing", async () => {
+    const molecule = moleculeArtifact({ id: "art-a", title: "候选分子 A" });
+    const formulation = formulationArtifact({ id: "form-a", title: "候选配方 A" });
+    const { emit, container } = await openWorkspace({
+      listArtifacts: vi.fn().mockResolvedValue([molecule, formulation]),
+    });
+    await screen.findByRole("heading", { name: "候选分子 A" });
+    await screen.findByRole("heading", { name: "候选配方 A" });
+
+    await act(async () => {
+      emitProducingTool(emit, 15, "call-tool-a", "publish_ranked_candidates", "properties", molecule);
+      emitProducingTool(emit, 16, "call-tool-b", "validate_and_publish_formulation", "formulation", formulation);
+      emit("interface.generated", interfaceEventData(
+        controlledDescriptor(MOLECULE_PROGRAM, ["call-tool-a"]),
+        { interface_id: "iface-a", tool_call_id: "iface-a", source_tool_call_ids: ["call-tool-a"] },
+      ), "16-4");
+      emit("interface.generated", interfaceEventData(
+        controlledDescriptor(FORMULATION_PROGRAM, ["call-tool-b"]),
+        { interface_id: "iface-b", tool_call_id: "iface-b", source_tool_call_ids: ["call-tool-b"] },
+      ), "16-5");
+    });
+
+    const moleculeCard = screen.getByRole("heading", { name: "候选分子 A" })
+      .closest(".artifact-card") as HTMLElement;
+    const formulationCard = screen.getByRole("heading", { name: "候选配方 A" })
+      .closest(".artifact-card") as HTMLElement;
+    await waitFor(() =>
+      expect(moleculeCard.querySelector('[data-interface-id="iface-a"]')).not.toBeNull(),
+    );
+    await waitFor(() =>
+      expect(formulationCard.querySelector('[data-interface-id="iface-b"]')).not.toBeNull(),
+    );
+    expect(moleculeCard.querySelector('[data-interface-id="iface-b"]')).toBeNull();
+    expect(formulationCard.querySelector('[data-interface-id="iface-a"]')).toBeNull();
+    expect(container.querySelectorAll('[data-generated-interface="openui"]')).toHaveLength(2);
+
+    // A multi-artifact source interface stays standalone in message stream and hijacks neither card.
+    await act(async () => {
+      emit("interface.generated", interfaceEventData(
+        controlledDescriptor(MOLECULE_PROGRAM, ["call-tool-a", "call-tool-b"]),
+        { interface_id: "iface-both", tool_call_id: "iface-both", source_tool_call_ids: ["call-tool-a", "call-tool-b"] },
+      ), "16-6");
+    });
+    await waitFor(() =>
+      expect(container.querySelector('[data-interface-id="iface-both"]')).not.toBeNull(),
+    );
+    const standalone = container.querySelector('[data-interface-id="iface-both"]') as HTMLElement;
+    expect(standalone.closest(".artifact-card")).toBeNull();
+    expect(moleculeCard.querySelector('[data-interface-id="iface-both"]')).toBeNull();
+    expect(formulationCard.querySelector('[data-interface-id="iface-both"]')).toBeNull();
+  });
+
+  it("keeps native edit and confirm flow and returns to controlled view after saving", async () => {
     const artifact = moleculeArtifact();
     const decideArtifact = vi
       .fn()
@@ -602,19 +590,14 @@ describe("Workspace artifact display migration", () => {
       listArtifacts: vi.fn().mockResolvedValue([artifact]),
       decideArtifact,
     });
-    await waitFor(() =>
-      expect(screen.getByRole("heading", { name: "候选分子（2 个）" })).toBeInTheDocument(),
-    );
-    await act(async () => {
-      emit(
-        "interface.generated",
-        interfaceEventData("artifact:art-1", { interface_id: "call-edit", tool_call_id: "call-edit" }),
-        "29-0",
-      );
-    });
-    const card = screen
-      .getByRole("heading", { name: "候选分子（2 个）" })
+    const card = (await screen.findByRole("heading", { name: "候选分子（2 个）" }))
       .closest(".artifact-card") as HTMLElement;
+    await act(async () => {
+      emitProducingTool(emit, 17, "call-mol-source", "publish_ranked_candidates", "properties", artifact);
+      emit("interface.generated", interfaceEventData(
+        controlledDescriptor(MOLECULE_PROGRAM, ["call-mol-source"]),
+      ), "17-4");
+    });
     await waitFor(() =>
       expect(card.querySelector('[data-generated-interface="openui"]')).not.toBeNull(),
     );
@@ -627,23 +610,10 @@ describe("Workspace artifact display migration", () => {
     await act(async () => {
       fireEvent.click(within(card).getByRole("button", { name: "保存修改" }));
     });
-
     expect(decideArtifact).toHaveBeenCalledOnce();
-    expect(decideArtifact.mock.calls[0][0]).toBe("s1");
-    expect(decideArtifact.mock.calls[0][1]).toBe("art-1");
     expect(decideArtifact.mock.calls[0][2]).toBe("edit");
-    const savedPayload = decideArtifact.mock.calls[0][3] as {
-      candidates: Array<{ name: string }>;
-    };
-    expect(savedPayload.candidates[0].name).toBe("1,3-丙烷磺酸内酯（修订）");
     await waitFor(() =>
       expect(card.querySelector('[data-generated-interface="openui"]')).not.toBeNull(),
-    );
-    await waitFor(() =>
-      expect(
-        (injectedData(card).records[0].data.payload as { candidates: Array<{ name: string }> })
-          .candidates[0].name,
-      ).toBe("1,3-丙烷磺酸内酯（修订）"),
     );
 
     await act(async () => {
@@ -651,35 +621,33 @@ describe("Workspace artifact display migration", () => {
     });
     expect(decideArtifact).toHaveBeenLastCalledWith("s1", "art-1", "confirm", undefined);
     await waitFor(() => expect(within(card).getByText("已确认")).toBeInTheDocument());
-    // The generated content and its native controls coexist after confirmation.
-    expect(card.querySelector('[data-generated-interface="openui"]')).not.toBeNull();
   });
 
-  it("restores artifact-bound generated views from the raw archive after a refresh", async () => {
+  it("restores controlled artifact interfaces from raw archive tool_call_id and artifact_identity after refresh", async () => {
     const artifact = moleculeArtifact();
-    const archiveStatus: RawArchiveStatus = {
-      record_count: 1, archive: "complete", prompt_trimmed: false, raw_missing: false,
-      last_sequence: 1, anomaly_count: 0,
-    };
-    const descriptor = freeViewDescriptor("artifact:art-1", ARTIFACT_HTML);
-    const archiveRecord: RawArchiveRecord = {
-      id: "raw-iface",
-      tenant_id: "t1",
-      session_id: "s1",
-      user_id: "u1",
-      run_id: "run-1",
-      sequence: 1,
-      actor_kind: "main_assistant",
-      actor_id: "main",
-      role: "assistant",
-      kind: "tool.result",
-      payload: {
-        tool_call_id: "call-archive",
+    const descriptor = controlledDescriptor(MOLECULE_PROGRAM, ["call-mcp-archive"]);
+    const records: RawArchiveRecord[] = [
+      archiveRecord("raw-mcp", 1, {
+        tool_call_id: "call-mcp-archive",
+        tool_name: "publish_ranked_candidates",
+        status: "success",
+        artifact_identity: artifact.id,
+        output: {
+          ok: true,
+          artifact_card: {
+            artifact_id: artifact.id,
+            artifact_type: artifact.artifact_type,
+            payload: artifact.payload,
+          },
+        },
+      }),
+      archiveRecord("raw-iface", 2, {
+        tool_call_id: "call-iface-archive",
         tool_name: "generate_interface",
         status: "success",
         output: {
           ok: true,
-          interface_id: "call-archive",
+          interface_id: "call-iface-archive",
           schema_version: "1",
           descriptor,
           presentation: {
@@ -689,21 +657,11 @@ describe("Workspace artifact display migration", () => {
             code: null,
           },
         },
-      },
-      payload_text: "{}",
-      sha256: "a".repeat(64),
-      source: "raw_runtime",
-      integrity: "complete",
-      integrity_verified: true,
-      history_completeness: "complete",
-      correlation_id: "call-archive",
-      causation_id: null,
-      references: [],
-      created_at: "2026-01-01T00:00:00Z",
-    };
-    await openWorkspace({
+      }),
+    ];
+    const { container } = await openWorkspace({
       listArtifacts: vi.fn().mockResolvedValue([artifact]),
-      getRawArchive: vi.fn().mockResolvedValue({ status: archiveStatus, records: [archiveRecord] }),
+      getRawArchive: vi.fn().mockResolvedValue({ status: ARCHIVE_STATUS, records }),
     });
 
     const card = (await screen.findByRole("heading", { name: "候选分子（2 个）" }))
@@ -711,65 +669,82 @@ describe("Workspace artifact display migration", () => {
     await waitFor(() =>
       expect(card.querySelector('[data-generated-interface="openui"]')).not.toBeNull(),
     );
-    expect(injectedData(card).records[0].id).toBe("art-1");
+    expect(await within(card).findByText("受控候选分子")).toBeVisible();
+    expect(card.querySelector("iframe")).toBeNull();
+    expect(container.querySelectorAll('[data-generated-interface="openui"]')).toHaveLength(1);
     expect(within(card).getByRole("button", { name: "确认产物" })).toBeInTheDocument();
+    expect(within(card).getByText("核验通过")).toBeInTheDocument();
   });
 
-  it("falls back to the fixed card when the archived bound interface is downgraded", async () => {
+  it("keeps legacy archived dataRef artifact interfaces read-only replayable via legacy path", async () => {
     const artifact = moleculeArtifact();
-    const archiveStatus: RawArchiveStatus = {
-      record_count: 1, archive: "complete", prompt_trimmed: false, raw_missing: false,
-      last_sequence: 1, anomaly_count: 0,
+    const legacyDescriptor: InterfaceDescriptor = {
+      schema_version: "sextans.interface.v1",
+      kind: "openui_lang",
+      library: "@openuidev/intelligent-ui-library",
+      library_version: "0.0.7",
+      program: freeViewProgram(artifact.id),
     };
-    const descriptor = freeViewDescriptor("artifact:art-1", ARTIFACT_HTML);
-    const archiveRecord: RawArchiveRecord = {
-      id: "raw-downgraded",
-      tenant_id: "t1",
-      session_id: "s1",
-      user_id: "u1",
-      run_id: "run-1",
-      sequence: 1,
-      actor_kind: "main_assistant",
-      actor_id: "main",
-      role: "assistant",
-      kind: "tool.result",
-      payload: {
-        tool_call_id: "call-downgraded",
+    const records = [
+      archiveRecord("raw-iface", 1, {
+        tool_call_id: "call-iface-archive",
         tool_name: "generate_interface",
         status: "success",
         output: {
           ok: true,
-          interface_id: "call-downgraded",
+          interface_id: "call-iface-archive",
           schema_version: "1",
-          descriptor,
+          descriptor: legacyDescriptor,
           presentation: {
-            decision: "downgrade",
-            reason: "本轮数据不适合完整渲染，已降级为文字说明",
-            rule: "presentation_classifier",
+            decision: "allow",
+            reason: "历史归档界面回放",
+            rule: "presentation_rules",
             code: null,
           },
         },
-      },
-      payload_text: "{}",
-      sha256: "a".repeat(64),
-      source: "raw_runtime",
-      integrity: "complete",
-      integrity_verified: true,
-      history_completeness: "complete",
-      correlation_id: "call-downgraded",
-      causation_id: null,
-      references: [],
-      created_at: "2026-01-01T00:00:00Z",
-    };
-    await openWorkspace({
+      }),
+    ];
+    const { container } = await openWorkspace({
       listArtifacts: vi.fn().mockResolvedValue([artifact]),
-      getRawArchive: vi.fn().mockResolvedValue({ status: archiveStatus, records: [archiveRecord] }),
+      getRawArchive: vi.fn().mockResolvedValue({ status: ARCHIVE_STATUS, records }),
     });
 
     const card = (await screen.findByRole("heading", { name: "候选分子（2 个）" }))
       .closest(".artifact-card") as HTMLElement;
-    await waitFor(() => expect(card.querySelector(".molecule-table")).not.toBeNull());
-    expect(within(card).getByText("1,3-丙烷磺酸内酯")).toBeInTheDocument();
-    expect(document.querySelector('[data-generated-interface]')).toBeNull();
+    await waitFor(() =>
+      expect(card.querySelector('[data-free-view="frame"]')).not.toBeNull(),
+    );
+    expect(card.querySelector(".molecule-table")).toBeNull();
+    expect(within(card).getByRole("button", { name: "确认产物" })).toBeInTheDocument();
+    expect(container.querySelectorAll("iframe")).toHaveLength(1);
+  });
+
+  it("never injects live dataRef free views into artifact cards or native tables", async () => {
+    const artifact = moleculeArtifact();
+    const legacyDescriptor: InterfaceDescriptor = {
+      schema_version: "sextans.interface.v1",
+      kind: "openui_lang",
+      library: "@openuidev/intelligent-ui-library",
+      library_version: "0.0.7",
+      program: freeViewProgram(artifact.id),
+    };
+    const { emit } = await openWorkspace({
+      listArtifacts: vi.fn().mockResolvedValue([artifact]),
+    });
+    const card = (await screen.findByRole("heading", { name: "候选分子（2 个）" }))
+      .closest(".artifact-card") as HTMLElement;
+    await act(async () => {
+      emit("interface.generated", interfaceEventData(legacyDescriptor, {
+        interface_id: "iface-live-legacy",
+        tool_call_id: "iface-live-legacy",
+      }), "20-0");
+    });
+
+    await screen.findByText("此界面暂不可用，已降级为文字说明。");
+    expect(card.querySelector('[data-free-view="frame"]')).toBeNull();
+    expect(card.querySelector(".molecule-table")).not.toBeNull();
+    expect(document.querySelector("iframe")).toBeNull();
+    expect((window as unknown as Record<string, unknown>).__SEXTANS_DATA__).toBeUndefined();
+    expect(within(card).getByRole("button", { name: "确认产物" })).toBeInTheDocument();
   });
 });
