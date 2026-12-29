@@ -686,8 +686,225 @@ class ToolCatalog:
                         "required": ["run_id"],
                     },
                 ),
+                ToolDefinition(
+                    name="submit_experiment_planning_report",
+                    mcp_server="planning",
+                    side_effecting=True,
+                    description=(
+                        "核验并提交实验规划报告：核验通过时发布正式产物卡片，未通过时仅保留提交审计。"
+                    ),
+                    args_schema={
+                        "type": "object",
+                        "additionalProperties": False,
+                        "properties": {
+                            "report": cls._experiment_planning_report_schema(),
+                            "operation_id": {
+                                "anyOf": [{"type": "string"}, {"type": "null"}],
+                                "default": None,
+                            },
+                            "tool_call_id": {
+                                "anyOf": [{"type": "string"}, {"type": "null"}],
+                                "default": None,
+                            },
+                        },
+                        "required": ["report"],
+                    },
+                ),
+                ToolDefinition(
+                    name="validate_experiment_planning_report",
+                    mcp_server="planning",
+                    side_effecting=False,
+                    description=(
+                        "预检实验规划报告能否通过核验；只留预检记录，不发布正式产物。"
+                    ),
+                    args_schema={
+                        "type": "object",
+                        "additionalProperties": False,
+                        "properties": {
+                            "report": cls._experiment_planning_report_schema(),
+                            "operation_id": {
+                                "anyOf": [{"type": "string"}, {"type": "null"}],
+                                "default": None,
+                            },
+                            "tool_call_id": {
+                                "anyOf": [{"type": "string"}, {"type": "null"}],
+                                "default": None,
+                            },
+                        },
+                        "required": ["report"],
+                    },
+                ),
+                ToolDefinition(
+                    name="search_experiment_planning_reports",
+                    mcp_server="planning",
+                    side_effecting=False,
+                    description=(
+                        "检索本租户已发布的实验规划报告，支持关键词、条数、偏移与产物编号。"
+                    ),
+                    args_schema={
+                        "type": "object",
+                        "additionalProperties": False,
+                        "properties": {
+                            "query": {
+                                "anyOf": [{"type": "string"}, {"type": "null"}],
+                                "default": None,
+                            },
+                            "limit": {"default": 10, "type": "integer"},
+                            "offset": {"default": 0, "type": "integer"},
+                            "artifact_id": {
+                                "anyOf": [{"type": "string"}, {"type": "null"}],
+                                "default": None,
+                            },
+                        },
+                    },
+                ),
             ]
         )
+
+    @staticmethod
+    def _experiment_planning_report_schema() -> dict[str, Any]:
+        return {
+            "additionalProperties": False,
+            "properties": {
+                "goal": {"minLength": 1, "title": "Goal", "type": "string"},
+                "model_rationale": {
+                    "minLength": 1,
+                    "title": "Model Rationale",
+                    "type": "string",
+                },
+                "parameters": {
+                    "additionalProperties": {"type": "number"},
+                    "title": "Parameters",
+                    "type": "object",
+                },
+                "quoted_metrics": {
+                    "items": {
+                        "additionalProperties": False,
+                        "properties": {
+                            "name": {"minLength": 1, "title": "Name", "type": "string"},
+                            "metric_key": {
+                                "minLength": 1,
+                                "title": "Metric Key",
+                                "type": "string",
+                            },
+                            "value": {"title": "Value", "type": "number"},
+                            "unit": {"minLength": 1, "title": "Unit", "type": "string"},
+                            "run_id": {
+                                "minLength": 1,
+                                "title": "Run Id",
+                                "type": "string",
+                            },
+                            "tool_call_id": {
+                                "minLength": 1,
+                                "title": "Tool Call Id",
+                                "type": "string",
+                            },
+                        },
+                        "required": [
+                            "name",
+                            "metric_key",
+                            "value",
+                            "unit",
+                            "run_id",
+                            "tool_call_id",
+                        ],
+                        "title": "QuotedMetric",
+                        "type": "object",
+                    },
+                    "minItems": 1,
+                    "title": "Quoted Metrics",
+                    "type": "array",
+                },
+                "run_refs": {
+                    "items": {
+                        "additionalProperties": False,
+                        "properties": {
+                            "tool_call_id": {
+                                "minLength": 1,
+                                "title": "Tool Call Id",
+                                "type": "string",
+                            },
+                            "run_id": {
+                                "minLength": 1,
+                                "title": "Run Id",
+                                "type": "string",
+                            },
+                            "purpose": {
+                                "minLength": 1,
+                                "title": "Purpose",
+                                "type": "string",
+                            },
+                        },
+                        "required": ["tool_call_id", "run_id", "purpose"],
+                        "title": "RunReference",
+                        "type": "object",
+                    },
+                    "minItems": 1,
+                    "title": "Run Refs",
+                    "type": "array",
+                },
+                "objective_constraints": {
+                    "items": {
+                        "additionalProperties": False,
+                        "properties": {
+                            "name": {"minLength": 1, "title": "Name", "type": "string"},
+                            "metric_key": {
+                                "minLength": 1,
+                                "title": "Metric Key",
+                                "type": "string",
+                            },
+                            "target": {"title": "Target", "type": "number"},
+                            "tolerance": {
+                                "minimum": 0,
+                                "title": "Tolerance",
+                                "type": "number",
+                            },
+                        },
+                        "required": [
+                            "name",
+                            "metric_key",
+                            "target",
+                            "tolerance",
+                        ],
+                        "title": "ObjectiveConstraint",
+                        "type": "object",
+                    },
+                    "title": "Objective Constraints",
+                    "type": "array",
+                },
+                "sections": {
+                    "items": {
+                        "additionalProperties": False,
+                        "properties": {
+                            "key": {"minLength": 1, "title": "Key", "type": "string"},
+                            "title": {
+                                "minLength": 1,
+                                "title": "Title",
+                                "type": "string",
+                            },
+                            "content": {
+                                "minLength": 1,
+                                "title": "Content",
+                                "type": "string",
+                            },
+                        },
+                        "required": ["key", "title", "content"],
+                        "title": "PlanningSection",
+                        "type": "object",
+                    },
+                    "title": "Sections",
+                    "type": "array",
+                },
+                "exploratory_notes": {
+                    "default": "",
+                    "title": "Exploratory Notes",
+                    "type": "string",
+                },
+            },
+            "required": ["goal", "model_rationale", "quoted_metrics", "run_refs"],
+            "title": "ExperimentPlanningReportPayload",
+            "type": "object",
+        }
 
     def get(self, name: str) -> ToolDefinition | None:
         return self._tools.get(name)
