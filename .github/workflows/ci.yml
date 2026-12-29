@@ -131,7 +131,7 @@ jobs:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
         ports:
-          - 5432:5432
+          - 55432:5432
         options: >-
           --health-cmd "pg_isready -U postgres -d sextans"
           --health-interval 5s
@@ -140,7 +140,7 @@ jobs:
       redis:
         image: redis:7-alpine
         ports:
-          - 6379:6379
+          - 56379:6379
         options: >-
           --health-cmd "redis-cli ping"
           --health-interval 5s
@@ -153,6 +153,10 @@ jobs:
           enable-cache: true
       - run: uv sync --frozen --all-packages
       - run: uv run pytest -q services/control-plane
+        env:
+          POSTGRES_PORT: "55432"
+          DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:55432/sextans
+          REDIS_URL: redis://127.0.0.1:56379/0
 
   agent-runtime:
     name: Agent-runtime tests
@@ -167,7 +171,7 @@ jobs:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
         ports:
-          - 5432:5432
+          - 55432:5432
         options: >-
           --health-cmd "pg_isready -U postgres -d sextans"
           --health-interval 5s
@@ -176,7 +180,7 @@ jobs:
       redis:
         image: redis:7-alpine
         ports:
-          - 6379:6379
+          - 56379:6379
         options: >-
           --health-cmd "redis-cli ping"
           --health-interval 5s
@@ -190,7 +194,9 @@ jobs:
       - run: uv sync --frozen --all-packages
       - run: uv run pytest -q services/agent-runtime
         env:
-          DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/sextans
+          POSTGRES_PORT: "55432"
+          DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:55432/sextans
+          REDIS_URL: redis://127.0.0.1:56379/0
 
   mcp-services:
     name: MCP service tests
@@ -255,7 +261,7 @@ jobs:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
         ports:
-          - 5432:5432
+          - 55432:5432
         options: >-
           --health-cmd "pg_isready -U postgres -d sextans"
           --health-interval 5s
@@ -264,7 +270,7 @@ jobs:
       redis:
         image: redis:7-alpine
         ports:
-          - 6379:6379
+          - 56379:6379
         options: >-
           --health-cmd "redis-cli ping"
           --health-interval 5s
@@ -278,7 +284,9 @@ jobs:
       - run: uv sync --frozen --all-packages
       - run: uv run pytest -q --cov --cov-fail-under=70
         env:
-          DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/sextans
+          POSTGRES_PORT: "55432"
+          DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:55432/sextans
+          REDIS_URL: redis://127.0.0.1:56379/0
 
   api-client:
     name: API client generated from OpenAPI schema
