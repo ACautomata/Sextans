@@ -495,3 +495,71 @@ class TestMemoryArchiveSqlPostgres:
             assert result.untrusted is True and result.provenance == "raw_fact"
         finally:
             await repo.close()
+
+
+class TestArchiveSqlAggregateExecution:
+    async def test_count_and_group_by_execute_scoped_on_read_only_role(
+        self, memory_database: MemoryDatabase  # noqa: F811
+    ) -> None:
+        db = memory_database
+        harness = TestMemoryArchiveSqlPostgres()
+        
+        for seq, kind, actor_kind, actor_id in (
+            (9101, "tool.result", "main_assistant", "main"),
+            (9102, "tool.result", "main_assistant", "main"),
+            (9103, "model.response", "main_assistant", "main"),
+        ):
+            harness._insert_pair(
+                db, uuid4(), db.session_id, db.tenant_id, db.owner_id, seq,
+                actor_kind, actor_id, kind, f"聚合探针内容 {seq}",
+            )
+        harness._insert_pair(
+            db, uuid4(), db.session_id, db.tenant_id, db.owner_id, 9104,
+            "main_assistant", "main", "tool.result", "未完成记录不得计入", complete=False,
+        )
+
+        service, repo = await harness.service(db)
+        try:
+            identity = harness.main_identity(db)
+            grouped = await service.execute(
+                identity,
+                ArchiveSqlQueryInput(
+                    session_id=db.session_id,
+                    sql="SELECT kind, COUNT(*) AS cnt FROM canonical_archive "
+                    "GROUP BY kind ORDER BY cnt DESC, kind ASC",
+                ),
+            )
+            counts = {row["kind"]: row["cnt"] for row in grouped.rows}
+            assert counts.get("tool.result") == 2
+            assert counts.get("model.response") == 1
+            assert "message.completed" not in counts
+
+            total = await service.execute(
+                identity,
+                ArchiveSqlQueryInput(
+                    session_id=db.session_id, sql="SELECT COUNT(*) FROM canonical_archive"
+                ),
+            )
+            assert total.row_count == 1
+            assert sum(row["cnt"] for row in grouped.rows) == total.rows[0]["count"]
+
+            by_column = await service.execute(
+                identity,
+                ArchiveSqlQueryInput(
+                    session_id=db.session_id,
+                    sql="SELECT COUNT(sequence) AS n FROM canonical_archive",
+                ),
+            )
+            assert by_column.rows[0]["n"] == total.rows[0]["count"]
+
+            for bad_sql in (
+                "SELECT COUNT(DISTINCT kind) FROM canonical_archive",
+                "SELECT kind, COUNT(*) FROM canonical_archive GROUP BY kind HAVING COUNT(*) > 1",
+            ):
+                with pytest.raises(SqlRejected):
+                    await service.execute(
+                        identity,
+                        ArchiveSqlQueryInput(session_id=db.session_id, sql=bad_sql),
+                    )
+        finally:
+            await repo.close()

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import random
+
 from sextans.common.search import CjkBigramTokenizer
 
 
@@ -27,6 +29,37 @@ class TestCjkBigramTokenizer:
     def test_document_text_is_bounded(self) -> None:
         tokenizer = CjkBigramTokenizer(max_document_chars=200)
         assert len(tokenizer.document_text("电解液电导率" * 200)) <= 200
+
+    def test_document_text_covers_beyond_60000_chars_and_keeps_whole_tokens(self) -> None:
+        tokenizer = CjkBigramTokenizer()
+        sentences = [
+            f"第{i}号电解液配方批次记录溶剂比例与电导率参数变化明细。"
+            for i in range(4000)
+        ]
+        text = "".join(sentences) + "末端独有晶界钝化证据"
+        assert len(text) > 90000
+        doc = tokenizer.document_text(text)
+        tokens = set(tokenizer.index_tokens(text))
+        for piece in doc.split(" "):
+            assert piece in tokens
+        for bigram in ("晶界", "界钝", "钝化"):
+            assert bigram in doc.split(" ")
+        assert tokenizer.document_text(text) == doc
+
+    def test_document_text_keeps_tail_probe_when_unique_tokens_overflow_budget(self) -> None:
+
+        rng = random.Random(12345)
+        alphabet = [chr(0x4E00 + i) for i in range(1500)]
+        body = "".join(rng.choice(alphabet) for _ in range(200_000))
+        tail_probe = "镥铪钽钨铼"
+        text = body + tail_probe
+        tokenizer = CjkBigramTokenizer()
+        doc = tokenizer.document_text(text)
+        assert len(doc) <= tokenizer.max_document_chars
+        pieces = set(doc.split(" "))
+        valid = set(tokenizer.index_tokens(text))
+        assert pieces <= valid
+        assert {"镥铪", "铪钽", "钽钨", "钨铼"} <= pieces
 
     def test_snippet_centers_match_and_marks_truncation(self) -> None:
         text = "前缀内容" * 200 + "关键参数是3.7V高压体系" + "后缀内容" * 200

@@ -53,8 +53,6 @@ class TestArchiveSqlPolicy:
             "SELECT record_id FROM public.canonical_archive",
             # Projection escapes and system functions
             "SELECT * FROM canonical_archive",
-            "SELECT count(*) FROM canonical_archive",
-            "SELECT count(sequence) FROM canonical_archive",
             "SELECT pg_read_file('/etc/passwd') FROM canonical_archive",
             "SELECT pg_sleep(20) FROM canonical_archive",
             "SELECT current_database() FROM canonical_archive",
@@ -164,6 +162,63 @@ class TestArchiveSqlPolicy:
         exact = policy.compile("SELECT record_id FROM canonical_archive LIMIT 7")
         assert exact.sql.rstrip().endswith("LIMIT 7")
 
+
+    @pytest.mark.parametrize(
+        "sql",
+        [
+            "SELECT count(*) FROM canonical_archive",
+            "SELECT count(sequence) FROM canonical_archive",
+            "SELECT kind, COUNT(*) AS cnt FROM canonical_archive GROUP BY kind ORDER BY cnt DESC",
+            "SELECT kind, count(sequence) AS n FROM canonical_archive WHERE sequence >= 1 "
+            "GROUP BY kind ORDER BY kind ASC LIMIT 10",
+            "SELECT kind, COUNT(*) FROM canonical_archive GROUP BY kind",
+        ],
+    )
+    def test_safe_count_and_group_by_are_compiled_to_scoped_view(self, policy, sql: str) -> None:
+        compiled = policy.compile(sql)
+        assert "mcp_memory" in compiled.sql and "raw_archive_canonical_scoped" in compiled.sql
+        assert "canonical_archive" not in compiled.sql.replace("raw_archive_canonical_scoped", "")
+        assert compiled.parameters == ()
+
+    @pytest.mark.parametrize(
+        "sql",
+        [
+            "SELECT COUNT(DISTINCT kind) FROM canonical_archive",
+            "SELECT COUNT(1) FROM canonical_archive",
+            "SELECT SUM(byte_length) FROM canonical_archive",
+            "SELECT AVG(byte_length) FROM canonical_archive",
+            "SELECT MIN(sequence) FROM canonical_archive",
+            "SELECT MAX(sequence) FROM canonical_archive",
+            "SELECT kind, COUNT(*) FROM canonical_archive GROUP BY kind HAVING COUNT(*) > 1",
+            "SELECT kind, COUNT(*) FROM canonical_archive GROUP BY ROLLUP(kind)",
+            "SELECT kind, COUNT(*) FROM canonical_archive GROUP BY CUBE(kind)",
+            "SELECT kind, COUNT(*) FROM canonical_archive GROUP BY content_text",
+            "SELECT kind, COUNT(*) FROM canonical_archive GROUP BY tenant_id",
+            "SELECT kind, COUNT(*) FROM canonical_archive",
+            "SELECT kind, COUNT(*) AS kind FROM canonical_archive GROUP BY kind",
+            "SELECT COUNT(*) OVER (ORDER BY sequence) FROM canonical_archive",
+            "SELECT COUNT(*) FILTER (WHERE kind = 'tool.result') FROM canonical_archive",
+            "SELECT kind, COUNT(*) AS cnt FROM canonical_archive GROUP BY kind ORDER BY random()",
+            "SELECT kind, COUNT(*) AS cnt FROM canonical_archive "
+            "GROUP BY kind ORDER BY content_text",
+            "SELECT COUNT(tenant_id) FROM canonical_archive",
+            "SELECT COUNT(session_id) FROM canonical_archive",
+            "SELECT COUNT(user_id) FROM canonical_archive",
+            "SELECT COUNT(*) FROM canonical_archive "
+            "WHERE sequence = (SELECT MAX(sequence) FROM canonical_archive)",
+            "SELECT kind, COUNT(*) FROM canonical_archive GROUP BY kind LIMIT 0",
+        ],
+    )
+    def test_unsafe_aggregates_are_rejected(self, policy, sql: str) -> None:
+        with pytest.raises(SqlRejected):
+            policy.compile(sql)
+
+    def test_safe_aggregate_limit_is_bounded_to_row_limit(self, policy) -> None:
+        bounded = policy.compile(
+            "SELECT kind, COUNT(*) FROM canonical_archive GROUP BY kind LIMIT 5000"
+        )
+        assert bounded.sql.rstrip().endswith("LIMIT 100")
+
     def test_memory_index_policy_rejection_surface_is_unchanged(self) -> None:
         index_policy = PostgresSelectPolicy(
             ActorIdentity(uuid4(), uuid4(), uuid4(), "member"), uuid4(), row_limit=100
@@ -175,6 +230,9 @@ class TestArchiveSqlPolicy:
             "SELECT content_text FROM memory_index",
             "SELECT byte_length FROM memory_index",
             "SELECT record_id FROM session.raw_archive_record",
+            "SELECT COUNT(*) FROM memory_index",
+            "SELECT COUNT(index_id) FROM memory_index",
+            "SELECT reason, COUNT(*) FROM memory_index GROUP BY reason",
         ):
             with pytest.raises(SqlRejected):
                 index_policy.compile(sql)

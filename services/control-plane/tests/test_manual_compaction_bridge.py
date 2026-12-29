@@ -21,9 +21,11 @@ from runtime.app.archive import InMemoryArchiveRecorder
 from runtime.app.archive.capture import ArchiveCapture
 from runtime.app.compaction.manual import ManualCompactionService
 from runtime.app.compaction.model import CompactionConfig
+from runtime.app.compaction.registry import AlgorithmRegistry
 from runtime.app.compaction.repository import (
     InMemoryProjectionRepository,
     RecorderArchiveSequenceLookup,
+    TrajectoryContentReader,
 )
 from runtime.app.compaction.use_case import ContextCompactor
 from runtime.app.config import Settings
@@ -124,6 +126,8 @@ class BridgeRuntime:
             sequence_lookup=RecorderArchiveSequenceLookup(self.archive),
             trajectory=capture,
             context_budget=budget,
+                   content_reader=TrajectoryContentReader(capture),
+                   algorithm_registry=AlgorithmRegistry.default(budget),
         )
 
     def gateway(self) -> HttpAgentRuntimeGateway:

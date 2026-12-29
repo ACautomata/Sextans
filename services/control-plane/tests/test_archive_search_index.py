@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 import importlib
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -11,7 +12,7 @@ import pytest
 from adapter.db.archive.repository import DjangoRawArchiveRepository
 from adapter.db.archive.search import DjangoRawArchiveSearchRepository
 from adapter.storage.archive import InMemoryRawObjectStore
-from application.archive.model import RawArchiveDraft
+from application.archive.model import RawArchiveDraft, RawArchiveSearchCandidate
 from application.archive.search import RawArchiveSearchIndexPolicy
 from application.archive.use_case import BackfillRawArchiveSearch
 from django.core.management import call_command
@@ -344,3 +345,43 @@ class TestArchiveSearchIndex:
             )
             cursor.execute("SELECT complete_raw_archive_record(%s)", [str(record_id)])
         return LegacyRecordRef(record_id=record_id, key=key)
+
+
+class TestRawArchiveSearchEntryComposition:
+    def test_entry_composes_candidate_without_duplicating_shared_fields(self) -> None:
+        candidate = RawArchiveSearchCandidate(
+            record_id=uuid4(),
+            tenant_id=uuid4(),
+            user_id=uuid4(),
+            session_id=uuid4(),
+            sequence=42,
+            actor_kind="main_assistant",
+            actor_id="main",
+            role="user",
+            kind="user.input",
+            object_key="raw/key",
+            sha256="a" * 64,
+            byte_length=12,
+            created_at=datetime.now(UTC),
+        )
+        entry = RawArchiveSearchIndexPolicy().entry_for(candidate, "完整原文")
+        assert entry is not None
+        assert entry.candidate is candidate
+        assert entry.content_text == "完整原文"
+        field_names = {f.name for f in dataclasses.fields(entry)}
+        assert field_names == {"candidate", "content_text", "document_tokens"}
+        for name in (
+            "record_id",
+            "tenant_id",
+            "user_id",
+            "session_id",
+            "actor_kind",
+            "actor_id",
+            "role",
+            "kind",
+            "sequence",
+            "sha256",
+            "byte_length",
+            "created_at",
+        ):
+            assert getattr(entry, name) == getattr(candidate, name)
