@@ -11,11 +11,12 @@ from knowledge.application.knowledge.tokenizer import SearchTokenizer
 from sextans.llm.provider import ChatChunk, ChatResponse
 
 TEST_DB = f"test_sextans_mcp_knowledge_{os.getpid()}"
-ADMIN_DSN = "host=127.0.0.1 port=5432 dbname=postgres user=postgres password=postgres"
-TEST_DATABASE_URL = f"postgresql://postgres:postgres@127.0.0.1:5432/{TEST_DB}"
+POSTGRES_PORT = os.environ.get("POSTGRES_PORT", "5432")
+ADMIN_DSN = f"host=127.0.0.1 port={POSTGRES_PORT} dbname=postgres user=postgres password=postgres"
+TEST_DATABASE_URL = f"postgresql://postgres:postgres@127.0.0.1:{POSTGRES_PORT}/{TEST_DB}"
 TEST_JWT_SECRET = "test-internal-jwt-secret-for-knowledge-library"
 TEST_CONNINFO = (
-    f"host=127.0.0.1 port=5432 dbname={TEST_DB} user=postgres password=postgres "
+    f"host=127.0.0.1 port={POSTGRES_PORT} dbname={TEST_DB} user=postgres password=postgres "
     "options='-c search_path=mcp_knowledge,public'"
 )
 

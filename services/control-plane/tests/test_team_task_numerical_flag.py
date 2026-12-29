@@ -176,6 +176,9 @@ class TestTeamTaskMigration0033:
             assert target in executor.loader.graph.nodes
             assert previous in executor.loader.graph.nodes[target].dependencies
 
+            # conftest 已在创建角色前执行过 migrate；先回退到 0032 确保 0033 的 GRANT 真正重放。
+            executor.migrate([previous])
+            executor = MigrationExecutor(connections["session"])
             executor.migrate([target])
             assert column_exists() is True
             assert privilege() is True
@@ -204,6 +207,9 @@ class TestTeamTaskMigration0033:
                 with psycopg.connect(admin_dsn, autocommit=True) as conn:
                     conn.execute(
                         "REVOKE ALL ON session.team_task FROM agent_runtime"
+                    )
+                    conn.execute(
+                        "REVOKE ALL ON SCHEMA session FROM agent_runtime"
                     )
                     conn.execute("DROP ROLE IF EXISTS agent_runtime")
 
