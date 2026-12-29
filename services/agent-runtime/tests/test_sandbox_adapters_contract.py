@@ -10,6 +10,7 @@ import signal
 import subprocess
 import sys
 from contextlib import suppress
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -335,19 +336,10 @@ class FakeMicrosandboxFactory:
         return vm
 
 
-class LocalBackgroundProcess:
-    def __init__(self, proc: asyncio.subprocess.Process) -> None:
-        self.proc = proc
-        self.stopped = False
-
-    async def stop(self) -> None:
-        self.stopped = True
-        if self.proc.returncode is None:
-            PROCESS_TREE.kill_all(self.proc.pid)
-        await self.proc.wait()
-
-    async def wait(self) -> int:
-        return await self.proc.wait()
+@dataclass
+class FakeCgroupFaultConfig:
+    missing_dir: bool = False
+    omitted_files: set[str] = field(default_factory=set)
 
 
 class FakeRunscRunner:
@@ -356,29 +348,14 @@ class FakeRunscRunner:
     def __init__(self, cgroup_mount: Path) -> None:
         self.cgroup_mount = cgroup_mount
         self.calls: list[list[str]] = []
-        self.spawned: list[list[str]] = []
         self.configs: dict[str, dict[str, Any]] = {}
         self.bundles: dict[str, str] = {}
         self.procs: dict[str, asyncio.subprocess.Process] = {}
         self.deleted: list[str] = []
         self.cgroup_dirs: dict[str, Path] = {}
         self.cgroup_snapshots: dict[str, dict[str, str]] = {}
-        self.scope_procs: list[LocalBackgroundProcess] = []
-
-    async def spawn(self, argv: list[str]) -> LocalBackgroundProcess:
-        self.spawned.append(list(argv))
-        assert argv[0] == "systemd-run"
-        proc = await asyncio.create_subprocess_exec(
-            "/bin/sleep",
-            str(argv[-1]),
-            stdin=asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.DEVNULL,
-            stderr=asyncio.subprocess.DEVNULL,
-            start_new_session=True,
-        )
-        handle = LocalBackgroundProcess(proc)
-        self.scope_procs.append(handle)
-        return handle
+        self.scoped_subcommands: list[str] = []
+        self.cgroup_faults = FakeCgroupFaultConfig()
 
     @staticmethod
     def _flag_value(argv: list[str], name: str) -> str | None:
@@ -394,11 +371,19 @@ class FakeRunscRunner:
         self, argv: list[str], timeout_seconds: float | None = None
     ) -> RunscOutcome:
         self.calls.append(list(argv))
+        is_scoped = argv[0] == "systemd-run"
+        inner = list(argv)
+        if is_scoped:
+            assert "--" in argv
+            inner = argv[argv.index("--") + 1 :]
+            assert inner and inner[0].endswith("runsc")
         sub_index = next(
-            i for i, tok in enumerate(argv[1:], start=1) if not tok.startswith("-")
+            i for i, tok in enumerate(inner[1:], start=1) if not tok.startswith("-")
         )
-        sub = argv[sub_index]
-        rest = argv[sub_index + 1 :]
+        sub = inner[sub_index]
+        rest = inner[sub_index + 1 :]
+        if is_scoped:
+            self.scoped_subcommands.append(sub)
         assert sub in {"create", "start", "wait", "kill", "delete"}
         if sub == "create":
             return self._create(rest)
@@ -417,31 +402,58 @@ class FakeRunscRunner:
         config = json.loads((Path(bundle) / "config.json").read_text())
         self.configs[cid] = config
         self.bundles[cid] = bundle
-        cg_rel = str(config["linux"]["cgroupsPath"]).lstrip("/")
-        cg_dir = self.cgroup_mount / cg_rel
-        cg_dir.mkdir(parents=True, exist_ok=True)
-        self.cgroup_dirs[cid] = cg_dir
+        if not self.cgroup_faults.missing_dir:
+            cg_rel = str(config["linux"]["cgroupsPath"]).lstrip("/")
+            cg_dir = self.cgroup_mount / cg_rel
+            cg_dir.mkdir(parents=True, exist_ok=True)
+            for name in ("cpu.max", "memory.max", "memory.swap.max", "pids.max"):
+                if name not in self.cgroup_faults.omitted_files:
+                    (cg_dir / name).touch()
+            self.cgroup_dirs[cid] = cg_dir
         return RunscOutcome(returncode=0)
 
     async def _start(self, rest: list[str]) -> RunscOutcome:
         cid = rest[-1]
         config = self.configs[cid]
-        mounts = {
-            m["destination"]: m["source"]
-            for m in config.get("mounts", [])
-            if m.get("source")
-        }
-        cg_dir = self.cgroup_dirs[cid]
-        self.cgroup_snapshots[cid] = {
-            name: (cg_dir / name).read_text()
-            for name in ("cpu.max", "memory.max", "memory.swap.max", "pids.max")
-            if (cg_dir / name).exists()
-        }
-        host_ws = mounts["/workspace"]
-        io_dir = mounts["/io"]
+        mount_sources: dict[str, str] = {}
+        for m in config.get("mounts", []):
+            dest = m["destination"]
+            if m.get("type") == "tmpfs":
+                if dest in ("/workspace", "/tmp"):
+                    ws_host = (
+                        self.cgroup_mount.parent / "gvisor-tmpfs" / f"{cid}-{dest[1:]}"
+                    )
+                    ws_host.mkdir(parents=True, exist_ok=True)
+                    mount_sources[dest] = str(ws_host)
+            elif m.get("type") == "bind" and m.get("source"):
+                mount_sources[dest] = m["source"]
+        ordered_mounts = sorted(
+            mount_sources.items(), key=lambda kv: len(kv[0]), reverse=True
+        )
+        cg_dir = self.cgroup_dirs.get(cid)
+        self.cgroup_snapshots[cid] = (
+            {
+                name: (cg_dir / name).read_text()
+                for name in ("cpu.max", "memory.max", "memory.swap.max", "pids.max")
+                if (cg_dir / name).exists()
+            }
+            if cg_dir is not None
+            else {}
+        )
 
         def map_text(text: str) -> str:
-            return text.replace("/io", io_dir).replace("/workspace", host_ws)
+            if " " in text or "\n" in text:
+                return text.replace(
+                    "/io/stdout", mount_sources.get("/io", "/io") + "/stdout"
+                ).replace(
+                    "/io/stderr", mount_sources.get("/io", "/io") + "/stderr"
+                )
+            for dest, src in ordered_mounts:
+                if text == dest:
+                    return src
+                if text.startswith(dest + "/"):
+                    return src + text[len(dest) :]
+            return text
 
         args = [
             sys.executable
@@ -500,6 +512,9 @@ class FakeRunscRunner:
         cg_dir = self.cgroup_dirs.pop(cid, None)
         if cg_dir is not None:
             shutil.rmtree(cg_dir, ignore_errors=True)
+        for suffix in ("workspace", "tmp"):
+            tmp_ws = self.cgroup_mount.parent / "gvisor-tmpfs" / f"{cid}-{suffix}"
+            shutil.rmtree(tmp_ws, ignore_errors=True)
         shutil.rmtree(self.bundles.get(cid, ""), ignore_errors=True)
         return RunscOutcome(returncode=0)
 
@@ -708,7 +723,7 @@ class TestSandboxProviderProtocolContract:
             await provider.read_file("ws-clean", "keep.txt")
         if bundle.kind == "gvisor":
             assert bundle.gvisor_runner.procs == {}
-            assert all(p.stopped for p in bundle.gvisor_runner.scope_procs)
+            assert all(call[0] == "systemd-run" for call in bundle.gvisor_runner.calls)
 
     async def test_path_traversal_and_symlink_escape_rejected(
         self, bundle: SandboxAdapterFactory
@@ -901,7 +916,7 @@ class TestGvisorCommandSecurity:
             builder.kill_argv(cid, 9),
             builder.delete_argv(cid),
             builder.delete_argv(cid, force=True),
-            builder.scope_argv(cid, 120),
+            builder.scope_argv(cid, 120, builder.wait_argv(cid)),
         ]
         for argv in vectors:
             assert "do" not in argv
@@ -912,6 +927,9 @@ class TestGvisorCommandSecurity:
         for argv in vectors[:-1]:
             assert "--platform=systrap" in argv
             assert "--network=none" in argv
+        assert "--platform=systrap" in scope
+        assert "--network=none" in scope
+        assert "/bin/sleep" not in scope
         create = vectors[0]
         sub_index = next(i for i, tok in enumerate(create) if tok == "create")
         assert "--bundle=" in create[sub_index + 1]
