@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import logging
 import os
 from datetime import UTC, datetime
+from typing import Any
 from uuid import UUID, uuid4
 
+import pytest
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from memory.adapter.db.postgres import PostgresHotNoteRepository
@@ -41,6 +44,7 @@ from sextans.contracts import (
 )
 from sextans.contracts.memory import HotNoteContent
 from test_memory_public_mcp import LiveMemoryServer
+from testsupport.compaction_fakes import ScriptedCompactionModel
 
 
 class TestPostgresHotNoteReader:
@@ -740,3 +744,161 @@ class TestHotNoteRuntimeInjection:
             assert await env.note_counts(tenant_id, session_id) == (2, 2, 0)
         finally:
             await env.close([session_id, other_session_id])
+
+class FaultingHotNoteReader:
+    """HotNoteReader test double raising or returning malformed content."""
+
+    def __init__(self, error: Exception | None = None, result: Any = None) -> None:
+        self._error = error
+        self._result = result
+
+    async def current(
+        self, tenant_id: UUID, session_id: UUID
+    ) -> HotNoteSnapshot | None:
+        if self._error is not None:
+            raise self._error
+        return self._result
+
+
+class TestHotNoteReaderErrorIsolation:
+    @staticmethod
+    def _assembler(reader: Any) -> PromptAssembler:
+        skills = SkillRegistry.default()
+        return PromptAssembler(
+            ToolCatalog([]),
+            SkillActivationCommands(skills),
+            AgentPromptBuilder(skills),
+            ContextBudget(max_tokens=8000, tool_output_max_chars=12000),
+            ArchiveCapture(InMemoryArchiveRecorder()),
+            hot_note_reader=reader,
+        )
+
+    @staticmethod
+    def _state() -> dict[str, Any]:
+        return {
+            "tenant_id": str(uuid4()),
+            "session_id": str(uuid4()),
+            "user_id": str(uuid4()),
+            "request_id": "req-hot-note-fault",
+            "run_id": "run-hot-note-fault",
+            "actor_kind": "main_assistant",
+            "actor_id": "main",
+            "active_skills": [],
+            "available_skills": [],
+            "messages": [HumanMessage(content="当前研发问题", id="msg-hn-fault")],
+        }
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            ConnectionError("database connection lost"),
+            PermissionError("permission denied for table hot_note_current"),
+            ValueError("invalid stored hot note JSON"),
+        ],
+    )
+    async def test_reader_exceptions_warn_and_omit_optional_l0(
+        self, error: Exception, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        assembler = self._assembler(FaultingHotNoteReader(error=error))
+        state = self._state()
+        schemas = assembler.schemas_for(state)
+
+        with caplog.at_level(logging.WARNING, logger="runtime.app.execution.model_turn"):
+            assembly = await assembler.assemble(state, schemas)
+
+        assert assembly.system_prompt == assembler.system_block(state)
+        assert "<hot_note_l0" not in assembly.system_prompt
+        assert any(record.levelno == logging.WARNING for record in caplog.records)
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            "not-a-snapshot",
+            {"goal": "raw dict instead of snapshot"},
+            HotNoteSnapshot(
+                version=1,
+                revision_id=UUID("11111111-2222-3333-4444-555555555555"),
+                content="unparseable-note-body",  # type: ignore[arg-type]
+                content_sha256="d" * 64,
+            ),
+        ],
+    )
+    async def test_invalid_reader_content_warns_and_omits_optional_l0(
+        self, payload: Any, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        assembler = self._assembler(FaultingHotNoteReader(result=payload))
+        state = self._state()
+        schemas = assembler.schemas_for(state)
+
+        with caplog.at_level(logging.WARNING, logger="runtime.app.execution.model_turn"):
+            assembly = await assembler.assemble(state, schemas)
+
+        assert assembly.system_prompt == assembler.system_block(state)
+        assert "<hot_note_l0" not in assembly.system_prompt
+        assert any(record.levelno == logging.WARNING for record in caplog.records)
+
+    @pytest.mark.parametrize(
+        "reader",
+        [
+            FaultingHotNoteReader(error=ConnectionError("memory db down")),
+            FaultingHotNoteReader(result={"unexpected": "mapping"}),
+        ],
+    )
+    async def test_model_turn_completes_with_base_prompt_and_no_l0_placeholder(
+        self, reader: FaultingHotNoteReader, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        session_id = uuid4()
+        tenant_id = uuid4()
+        state = {
+            "session_id": str(session_id),
+            "tenant_id": str(tenant_id),
+            "user_id": str(uuid4()),
+            "request_id": "req-hn-run-fault",
+            "run_id": "run-hn-run-fault",
+            "actor_kind": "main_assistant",
+            "actor_id": "main",
+            "active_skills": [],
+            "available_skills": [],
+            "messages": [HumanMessage(content="继续实验分析", id="msg-hn-run")],
+        }
+        control_model = ScriptedCompactionModel(default_reply="基准回复", reply_id_prefix="ai-hn-c")
+        control_graph = ReActGraph(
+            control_model,
+            tools={},
+            catalog=ToolCatalog([]),
+            checkpointer=InMemorySaver(),
+            context_budget=ContextBudget(max_tokens=8000),
+            archive=InMemoryArchiveRecorder(),
+            events=NullEventWriter(),
+            hot_note_reader=None,
+        ).compile()
+        control_result = await control_graph.ainvoke(
+            dict(state), config={"configurable": {"thread_id": str(session_id)}}
+        )
+        expected_system = control_model.seen[0][0].content
+        assert isinstance(expected_system, str) and "<hot_note_l0" not in expected_system
+
+        model = ScriptedCompactionModel(default_reply="容错完成", reply_id_prefix="ai-hn-ok")
+        graph = ReActGraph(
+            model,
+            tools={},
+            catalog=ToolCatalog([]),
+            checkpointer=InMemorySaver(),
+            context_budget=ContextBudget(max_tokens=8000),
+            archive=InMemoryArchiveRecorder(),
+            events=NullEventWriter(),
+            hot_note_reader=reader,
+        ).compile()
+
+        with caplog.at_level(logging.WARNING, logger="runtime.app.execution.model_turn"):
+            result = await graph.ainvoke(
+                dict(state), config={"configurable": {"thread_id": str(session_id)}}
+            )
+
+        assert len(model.seen) == 1
+        assert isinstance(model.seen[0][0], SystemMessage)
+        assert model.seen[0][0].content == expected_system
+        assert "<hot_note_l0" not in str(model.seen[0][0].content)
+        assert result["messages"][-1].content == "容错完成"
+        assert control_result["messages"][-1].content == "基准回复"
+        assert any(record.levelno == logging.WARNING for record in caplog.records)

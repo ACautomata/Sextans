@@ -329,6 +329,24 @@ class ContextBudget:
             )
         return tokens
 
+    def estimate_prompt_tokens(
+        self,
+        system_prompt: str,
+        schemas: Sequence[dict[str, Any]],
+        messages: Sequence[AnyMessage],
+    ) -> int:
+        """Estimate total input tokens including system block, tool schemas and body."""
+        extra = self.estimate_text(
+            json.dumps(list(schemas), ensure_ascii=False, default=str)
+        )
+        system = self._MESSAGE_OVERHEAD_TOKENS + self.estimate_text(system_prompt)
+        body = sum(
+            self.estimate_message(message)
+            for message in messages
+            if not isinstance(message, SystemMessage)
+        )
+        return system + extra + body
+
     def truncate_text(self, text: str, max_chars: int) -> str:
         return self._preview.truncate_text(text, max_chars)
 
