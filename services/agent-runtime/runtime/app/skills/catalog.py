@@ -37,16 +37,17 @@ class ToolCatalog:
                 ToolDefinition(
                     name=INTERFACE_TOOL_NAME,
                     description=(
-                        "生成只读的受控界面描述（OpenUI Lang 程序）。查询记录的结果表、对比、图表与"
-                        "文献依据和产物（候选分子、候选配方、实验方案）的数值、结构、配比、工艺参数、"
-                        "步骤与物料清单，都由你从查询或产物记录逐字转写进受控组件"
-                        "（Table、Chart、Card、Quote 等），并在 source_tool_call_ids "
-                        "标注来源工具调用编号。"
-                        "三维分子视图用 Molecule3D（atoms、bonds 逐字转写自 include_conformer=true "
-                        "返回的 conformer.atoms 与 conformer.bonds），有权威构象或讨论分子结构时"
-                        "主动生成受控三维分子视图，不要等待用户明确要求。"
-                        "界面只在消息流展示，热点笔记、记忆索引、活动时间线、团队看板、审核与核验明细"
-                        "由工作台原生组件展示；程序遵循系统提示中的界面生成规范"
+                        "生成只读的受控界面描述（OpenUI Lang 程序）。查询记录的结果表、对比、"
+                        "图表、文献依据与产物（候选分子、候选配方、实验方案）数值、结构、"
+                        "配比、步骤与物料清单由你逐字转写进受控组件（Table、Card、Quote 等）。"
+                        "三维分子视图用 Molecule3D（atoms、bonds 逐字取自 conformer），"
+                        "讨论分子结构或已有构象时主动生成。"
+                        "实验规划报告须在 submit_experiment_planning_report 返回 published=true "
+                        "后的后续单独一步生成（不与提交、求解、预检或其他工具同批并行）；"
+                        "source_tool_call_ids 只含该次提交 tool_call_id"
+                        "（不含 solve/validate 等编号）；只生成只读数据正文，"
+                        "不生成类型、状态、核验结论、确认/驳回或导出控件，"
+                        "不编造数值、引用或发布状态。界面只在消息流展示，六个明细区域由原生组件展示"
                     ),
                     mcp_server="runtime",
                     args_schema={

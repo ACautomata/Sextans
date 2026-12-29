@@ -1,6 +1,8 @@
 import type { Artifact, ExportFormat } from "@sextans/api-client";
 import { artifactValidationView, processParamLabel } from "../domain";
+import type { ArtifactGeneratedDisplay } from "../generative-ui/artifact-binding";
 import { ArtifactCardShell } from "./ArtifactCardShell";
+import { ArtifactDisplayBody } from "./ArtifactDisplayBody";
 import { ArtifactRevision } from "./ArtifactRevision";
 import type { ArtifactDecideHandler } from "./useArtifactEdit";
 
@@ -99,6 +101,7 @@ export function ExperimentPlanningReportCard({
   exporting = null,
   exportError = null,
   readOnly = false,
+  generated = null,
 }: {
   artifact: Artifact;
   onDecide?: ArtifactDecideHandler;
@@ -107,6 +110,7 @@ export function ExperimentPlanningReportCard({
   exporting?: ExportFormat | null;
   exportError?: string | null;
   readOnly?: boolean;
+  generated?: ArtifactGeneratedDisplay | null;
 }) {
   const payload = artifact.payload;
   const goal = textOf(payload.goal);
@@ -121,47 +125,38 @@ export function ExperimentPlanningReportCard({
   const view = artifactValidationView(artifact);
   const exportingAny = exporting !== null;
 
-  return (
-    <ArtifactCardShell
-      kind={artifact.artifact_type}
-      title={artifact.title}
-      status={artifact.status}
-      busy={busy}
-      readOnly={readOnly}
-      editable={false}
-      revision={<ArtifactRevision artifact={artifact} />}
-      footer={
-        <>
-          {!readOnly && onExport && (
-            <div className="artifact-actions artifact-export-actions">
-              <button
-                type="button"
-                className="btn btn-sm"
-                disabled={busy || exportingAny}
-                onClick={() => onExport("docx")}
-              >
-                {exporting === "docx" ? "正在导出…" : "导出 Word"}
-              </button>
-              <button
-                type="button"
-                className="btn btn-sm"
-                disabled={busy || exportingAny}
-                onClick={() => onExport("pdf")}
-              >
-                {exporting === "pdf" ? "正在导出…" : "导出 PDF"}
-              </button>
-            </div>
-          )}
-          {exportError && (
-            <div className="artifact-note danger" role="alert">
-              {exportError}
-            </div>
-          )}
-        </>
-      }
-      onConfirm={() => onDecide?.("confirm", undefined)}
-      onReject={() => onDecide?.("reject", undefined)}
-    >
+  const validation = (
+    <section className="artifact-validation validation-verified">
+      <h3 className="section-label">核验结论与警告</h3>
+      <p className="artifact-note">
+        确定性核验结论：<strong>{view?.statusLabel ?? "未核验"}</strong>
+      </p>
+      {view && view.warnings.length > 0 && (
+        <ul className="artifact-validation-issues">
+          {view.warnings.map((message, index) => (
+            <li key={`warning-${index}`}>警告：{message}</li>
+          ))}
+        </ul>
+      )}
+      {view && view.violations.length > 0 && (
+        <ul className="artifact-validation-issues">
+          {view.violations.map((message, index) => (
+            <li key={`violation-${index}`}>未通过项：{message}</li>
+          ))}
+        </ul>
+      )}
+      {view && view.limitations.length > 0 && (
+        <ul className="artifact-validation-issues">
+          {view.limitations.map((text, index) => (
+            <li key={`limitation-${index}`}>适用范围说明：{text}</li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+
+  const nativeBody = () => (
+    <>
       {artifact.summary && <p className="artifact-summary">{artifact.summary}</p>}
 
       <h3 className="section-label">目标</h3>
@@ -240,34 +235,6 @@ export function ExperimentPlanningReportCard({
         </div>
       )}
 
-      <section className="artifact-validation validation-verified">
-        <h3 className="section-label">核验结论与警告</h3>
-        <p className="artifact-note">
-          确定性核验结论：<strong>{view?.statusLabel ?? "未核验"}</strong>
-        </p>
-        {view && view.warnings.length > 0 && (
-          <ul className="artifact-validation-issues">
-            {view.warnings.map((message, index) => (
-              <li key={`warning-${index}`}>警告：{message}</li>
-            ))}
-          </ul>
-        )}
-        {view && view.violations.length > 0 && (
-          <ul className="artifact-validation-issues">
-            {view.violations.map((message, index) => (
-              <li key={`violation-${index}`}>未通过项：{message}</li>
-            ))}
-          </ul>
-        )}
-        {view && view.limitations.length > 0 && (
-          <ul className="artifact-validation-issues">
-            {view.limitations.map((text, index) => (
-              <li key={`limitation-${index}`}>适用范围说明：{text}</li>
-            ))}
-          </ul>
-        )}
-      </section>
-
       <details className="report-sources">
         <summary>来源证据</summary>
         {runRefs.length === 0 ? (
@@ -282,6 +249,52 @@ export function ExperimentPlanningReportCard({
           </ul>
         )}
       </details>
+    </>
+  );
+
+  return (
+    <ArtifactCardShell
+      kind={artifact.artifact_type}
+      title={artifact.title}
+      status={artifact.status}
+      busy={busy}
+      readOnly={readOnly}
+      editable={false}
+      revision={<ArtifactRevision artifact={artifact} />}
+      validation={validation}
+      footer={
+        <>
+          {!readOnly && onExport && (
+            <div className="artifact-actions artifact-export-actions">
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={busy || exportingAny}
+                onClick={() => onExport("docx")}
+              >
+                {exporting === "docx" ? "正在导出…" : "导出 Word"}
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={busy || exportingAny}
+                onClick={() => onExport("pdf")}
+              >
+                {exporting === "pdf" ? "正在导出…" : "导出 PDF"}
+              </button>
+            </div>
+          )}
+          {exportError && (
+            <div className="artifact-note danger" role="alert">
+              {exportError}
+            </div>
+          )}
+        </>
+      }
+      onConfirm={() => onDecide?.("confirm", undefined)}
+      onReject={() => onDecide?.("reject", undefined)}
+    >
+      <ArtifactDisplayBody display={generated} editing={false} renderNative={nativeBody} />
     </ArtifactCardShell>
   );
 }
