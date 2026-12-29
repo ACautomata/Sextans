@@ -9,7 +9,7 @@ from langchain_core.messages import AIMessage, AnyMessage, SystemMessage, ToolMe
 
 from runtime.app.compaction.model import CompactionConfig, TailSelection
 from runtime.app.compaction.ports import CompactionBudget
-from runtime.app.conversation import MessageText, ToolCallPairing
+from runtime.app.conversation import ToolCallPairing
 
 
 @dataclass(frozen=True)
@@ -49,6 +49,27 @@ class CompactionPolicy:
 
     def should_trigger(self, context_tokens: int) -> bool:
         return context_tokens > self._config.trigger_fraction * self._budget.input_budget_tokens
+
+    def should_compact(
+        self,
+        *,
+        trigger_source: str,
+        context_tokens: int,
+        force: bool = False,
+    ) -> bool:
+        return (
+            force
+            or trigger_source == "manual"
+            or self.should_trigger(context_tokens)
+        )
+
+    def body_within_input_budget(self, messages: Sequence[AnyMessage]) -> bool:
+        body = sum(
+            self._budget.estimate_message(message)
+            for message in messages
+            if not isinstance(message, SystemMessage)
+        )
+        return body + self._budget.message_overhead_tokens < self._budget.input_budget_tokens
 
     def fit_system(
         self, system_prompt: str, schemas: Sequence[dict[str, Any]]
@@ -92,30 +113,25 @@ class CompactionPolicy:
         )
         remaining = tail_budget - protected_tokens
 
-        selected: list[tuple[int, list[AnyMessage]]] = []
-        for start_index, block in reversed(candidates):
-            cost = sum(self._budget.estimate_message(m) for m in block)
-            if cost <= remaining:
-                selected.append((start_index, block))
-                remaining -= cost
-                continue
-            if not selected and remaining > 0:
-                selected.append(
-                    (start_index, self._shrink_block(block, remaining))
-                )
-            break
-        selected.reverse()
+        selected_start: int | None = None
+        for start_index, _block in reversed(candidates):
+            suffix_tail = self._budget.normalize_tool_outputs(messages[start_index:])
+            suffix_cost = sum(
+                self._budget.estimate_message(message) for message in suffix_tail
+            )
+            if suffix_cost > tail_budget:
+                break
+            selected_start = start_index
 
-        if selected:
-            tail_start_index = selected[0][0]
-            tail_messages = [
-                message for _, block in selected for message in block
-            ] + list(protected_tail)
+        if selected_start is not None:
+            tail_start_index = selected_start
+        elif candidates and remaining > 0:
+            tail_start_index = max(min_index, candidates[-1][0])
         else:
             tail_start_index = max(min_index, protected_start)
-            tail_messages = list(protected_tail)
         return TailSelection(
-            tail_start_index=tail_start_index, tail_messages=tail_messages
+            tail_start_index=tail_start_index,
+            tail_messages=self._budget.normalize_tool_outputs(messages[tail_start_index:]),
         )
 
     def _blocks(self, messages: Sequence[AnyMessage]) -> list[ConversationBlock]:
@@ -186,21 +202,3 @@ class CompactionPolicy:
         tail = list(group[1:])
         ordered = [turn.head, *(tail[index] for index in turn.result_indices)]
         return self._budget.normalize_tool_outputs(ordered)
-
-    def _shrink_block(
-        self, block: Sequence[AnyMessage], budget_tokens: int
-    ) -> list[AnyMessage]:
-        limit = max(1, budget_tokens)
-        total = sum(self._budget.estimate_message(m) for m in block)
-        if total <= limit:
-            return list(block)
-        shrunk: list[AnyMessage] = []
-        for message in block:
-            tokens = self._budget.estimate_message(message)
-            share = max(0, int(limit * tokens / total))
-            text = MessageText(message.content).value
-            non_text = max(0, tokens - self._budget.estimate_text(text))
-            allowed = max(0, share - non_text)
-            content = self._budget.truncate_text_to_tokens(text, allowed)
-            shrunk.append(message.model_copy(update={"content": content}))
-        return shrunk

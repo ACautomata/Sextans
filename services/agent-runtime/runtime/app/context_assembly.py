@@ -126,6 +126,10 @@ class PromptAssembler:
         )
         self._compaction = compaction
 
+    @property
+    def has_compaction(self) -> bool:
+        return self._compaction is not None
+
     def tool_schemas(self) -> list[dict[str, Any]]:
         return [*self._catalog.tool_schemas(), *self._skill_tools.tool_schemas()]
 
@@ -219,6 +223,8 @@ class PromptAssembler:
         self,
         state: dict[str, Any],
         schemas: list[dict[str, Any]],
+        *,
+        force_compaction: bool = False,
     ) -> PromptAssembly:
         hot_note_section = await self.hot_note_section(state)
         system_prompt = self.system_block(state, hot_note_section)
@@ -228,7 +234,11 @@ class PromptAssembler:
                 str(raw_thread_id) if raw_thread_id is not None else None
             )
             view = await self._compaction.view_for(
-                state, system_prompt, schemas, thread_id=thread_id
+                state,
+                system_prompt,
+                schemas,
+                thread_id=thread_id,
+                force=force_compaction,
             )
             if view is not None:
                 return PromptAssembly(

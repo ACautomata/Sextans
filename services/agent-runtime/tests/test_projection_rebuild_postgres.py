@@ -31,7 +31,7 @@ from runtime.app.compaction.model import (
 from runtime.app.compaction.projection import ProjectionBuilder
 from runtime.app.compaction.rebuild import ProjectionRebuilder
 from runtime.app.compaction.registry import AlgorithmRegistry
-from runtime.app.compaction.repository import InMemoryProjectionRepository
+from runtime.app.compaction.repository import InMemoryProjectionRepository, TrajectoryContentReader
 from runtime.app.compaction.timeline import CanonicalTimeline
 from runtime.app.compaction.use_case import ContextCompactor
 from runtime.app.compaction.validation import ProjectionValidator
@@ -382,6 +382,10 @@ class TestPostgresProjectionRebuild:
             sequence_lookup=sequence_lookup,
             trajectory=ArchiveCapture(recorder),
             context_budget=budget,
+            content_reader=TrajectoryContentReader(
+                ArchiveCapture(recorder)
+            ),
+            algorithm_registry=AlgorithmRegistry.default(budget),
         )
         session_id = uuid4()
         thread_id = f"pg-val-{session_id}"
@@ -443,7 +447,17 @@ class TestPostgresProjectionRebuild:
                 session_id, "main_assistant", "main"
             )
         ]
-        validator = ProjectionValidator(budget, sequence_lookup)
+        validator = ProjectionValidator(
+            budget,
+            sequence_lookup,
+            AlgorithmRegistry(
+                (
+                    ProjectionBuilder(budget),
+                    ProjectionBuilder(budget, algorithm_version="context-projection-v3"),
+                ),
+                default_version="context-projection-v2",
+            ),
+        )
         validation = await validator.validate(
             persisted,
             slots,
@@ -523,6 +537,7 @@ class TestPostgresProjectionRebuild:
             sequence_lookup=sequence_lookup,
             trajectory=capture,
             context_budget=budget,
+            content_reader=TrajectoryContentReader(capture),
             algorithm_registry=v3_only_registry,
         )
         recovered = await compactor_after_upgrade.view_for(
@@ -557,6 +572,10 @@ class TestPostgresProjectionRebuild:
             sequence_lookup=sequence_lookup,
             trajectory=ArchiveCapture(recorder),
             context_budget=budget,
+            content_reader=TrajectoryContentReader(
+                ArchiveCapture(recorder)
+            ),
+            algorithm_registry=AlgorithmRegistry.default(budget),
         )
         session_id = uuid4()
         thread_id = f"pg-focus-{session_id}"
@@ -641,7 +660,17 @@ class TestPostgresProjectionRebuild:
                 session_id, "main_assistant", "main"
             )
         ]
-        validator = ProjectionValidator(budget, sequence_lookup)
+        validator = ProjectionValidator(
+            budget,
+            sequence_lookup,
+            AlgorithmRegistry(
+                (
+                    ProjectionBuilder(budget),
+                    ProjectionBuilder(budget, algorithm_version="context-projection-v3"),
+                ),
+                default_version="context-projection-v2",
+            ),
+        )
         slots = await repo.slots_for(persisted.projection_id)
         validation = await validator.validate(
             persisted,

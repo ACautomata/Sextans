@@ -31,6 +31,12 @@ class TrajectoryRecorder(Protocol):
     def reference_for_message(self, state: dict[str, Any], message: Any) -> UUID | None: ...
 
 
+class OverflowDetector(Protocol):
+    """Domain policy deciding whether a provider failure is a context overflow."""
+
+    def is_context_overflow(self, exc: BaseException) -> bool: ...
+
+
 class DeclarationPublisher(Protocol):
     async def publish(
         self,

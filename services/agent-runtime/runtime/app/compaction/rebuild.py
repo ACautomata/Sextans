@@ -10,8 +10,8 @@ from runtime.app.compaction.model import (
 from runtime.app.compaction.ports import (
     ArchiveRecordLister,
     ProjectionAlgorithm,
+    ProjectionAlgorithmRegistry,
 )
-from runtime.app.compaction.registry import AlgorithmRegistry
 from runtime.app.compaction.repository import ProjectionRepository
 from runtime.app.compaction.timeline import CanonicalTimeline
 
@@ -24,7 +24,7 @@ class ProjectionRebuilder:
         *,
         repository: ProjectionRepository,
         archive: ArchiveRecordLister,
-        registry: AlgorithmRegistry,
+        registry: ProjectionAlgorithmRegistry,
     ) -> None:
         self._repository = repository
         self._archive = archive
@@ -42,11 +42,17 @@ class ProjectionRebuilder:
         )
         items = timeline.window_requests(request, algorithm.version)
         results = tuple(
-            [await self._rebuild_loaded(item, timeline, algorithm) for item in items]
+            [
+                await self._rebuild_loaded(
+                    item, timeline, algorithm, dry_run=request.dry_run
+                )
+                for item in items
+            ]
         )
         return RebuildBatchResult(
             algorithm_version=algorithm.version,
             results=results,
+            dry_run=request.dry_run,
         )
 
     async def _rebuild_loaded(
@@ -54,11 +60,20 @@ class ProjectionRebuilder:
         request: RebuildRequest,
         timeline: CanonicalTimeline,
         algorithm: ProjectionAlgorithm,
+        *,
+        dry_run: bool = False,
     ) -> RebuildResult:
         build_input = timeline.build_input(request)
         projection, slots = algorithm.build(build_input)
 
         existing = await self._repository.get_projection(projection.projection_id)
+        if dry_run:
+            return RebuildResult(
+                projection=projection,
+                inserted=False,
+                activated=False,
+                dry_run=True,
+            )
         stored = await self._repository.save_candidate(projection, slots)
         persisted = await self._repository.get_projection(stored.projection_id)
         if persisted is None or persisted.content_hash != projection.content_hash:

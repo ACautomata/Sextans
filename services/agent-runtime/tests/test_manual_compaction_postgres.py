@@ -18,9 +18,11 @@ from runtime.app.compaction.model import (
     CompactionConfig,
     CompactionSessionNotFound,
 )
+from runtime.app.compaction.registry import AlgorithmRegistry
 from runtime.app.compaction.repository import (
     InMemoryProjectionRepository,
     RecorderArchiveSequenceLookup,
+    TrajectoryContentReader,
 )
 from runtime.app.compaction.use_case import ContextCompactor
 from runtime.app.config import Settings
@@ -145,6 +147,7 @@ class TestManualCompactionPostgres:
             sequence_lookup=PostgresArchiveSequenceLookup(archive_pool),
             trajectory=trajectory,
             context_budget=budget,
+             algorithm_registry=AlgorithmRegistry.default(budget),
             content_reader=PostgresArchiveContentReader(archive_pool, objects),
         )
         state: dict[str, Any] = {
@@ -314,5 +317,9 @@ class TestManualCompactionPostgres:
             sequence_lookup=RecorderArchiveSequenceLookup(archive),
             trajectory=ArchiveCapture(archive, max_retries=0),
             context_budget=budget,
+            content_reader=TrajectoryContentReader(
+                ArchiveCapture(archive, max_retries=0)
+            ),
+            algorithm_registry=AlgorithmRegistry.default(budget),
         )
         return instance, archive, repo

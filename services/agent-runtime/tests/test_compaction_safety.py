@@ -8,17 +8,13 @@ from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
-from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import (
     AIMessage,
-    AIMessageChunk,
     BaseMessage,
     HumanMessage,
     ToolMessage,
 )
-from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
 from langgraph.checkpoint.memory import InMemorySaver
-from pydantic import Field
 from runtime.app.archive import InMemoryArchiveRecorder
 from runtime.app.archive.capture import ArchiveCapture
 from runtime.app.archive.model import (
@@ -35,9 +31,11 @@ from runtime.app.compaction.model import (
     ProjectionSlot,
 )
 from runtime.app.compaction.projection import ProjectionBuilder
+from runtime.app.compaction.registry import AlgorithmRegistry
 from runtime.app.compaction.repository import (
     InMemoryProjectionRepository,
     RecorderArchiveSequenceLookup,
+    TrajectoryContentReader,
 )
 from runtime.app.compaction.use_case import ContextCompactor
 from runtime.app.compaction.validation import ProjectionValidator
@@ -46,6 +44,7 @@ from runtime.app.graph import ReActGraph
 from runtime.app.runner import RunOrchestrator
 from runtime.app.skills.catalog import ToolCatalog
 from sextans.contracts import RuntimeMessage, RuntimeRunRequest, SSEEventType
+from testsupport.compaction_fakes import ScriptedCompactionModel
 
 
 class SafetyEventWriter:
@@ -55,52 +54,6 @@ class SafetyEventWriter:
     async def emit(self, session_id, event_type, data) -> str:
         self.events.append((str(session_id), event_type, data))
         return str(len(self.events))
-
-
-class SafetyScriptedModel(BaseChatModel):
-    turns: list[AIMessage] = Field(default_factory=list)
-    seen: list[list[BaseMessage]] = Field(default_factory=list)
-
-    @property
-    def _llm_type(self) -> str:
-        return "compaction-safety-model"
-
-    def bind_tools(self, tools: Any, **kwargs: Any) -> Any:
-        return self
-
-    def _next_message(self) -> AIMessage:
-        if self.turns:
-            return self.turns.pop(0)
-        return AIMessage(content=f"回答{len(self.seen)}", id=f"ai-safety-{len(self.seen)}")
-
-    def _generate(self, messages, stop=None, run_manager=None, **kwargs) -> ChatResult:
-        message = self._next_message()
-        self.seen.append(list(messages))
-        return ChatResult(generations=[ChatGeneration(message=message)])
-
-    async def _astream(self, messages, stop=None, run_manager=None, **kwargs):
-        message = self._next_message()
-        self.seen.append(list(messages))
-        if message.tool_calls:
-            for index, call in enumerate(message.tool_calls):
-                yield ChatGenerationChunk(
-                    message=AIMessageChunk(
-                        content="",
-                        tool_call_chunks=[
-                            {
-                                "name": call["name"],
-                                "args": json.dumps(call["args"], ensure_ascii=False),
-                                "id": call["id"],
-                                "index": index,
-                                "type": "tool_call_chunk",
-                            }
-                        ],
-                    )
-                )
-            return
-        yield ChatGenerationChunk(
-            message=AIMessageChunk(content=str(message.content), id=message.id)
-        )
 
 
 class FaultArchiveRecorder:
@@ -162,6 +115,15 @@ class FaultProjectionRepository:
         self._check("activate")
         await self.inner.activate(thread_id, projection_id)
 
+
+    async def restore_previous_active(
+        self,
+        thread_id: str,
+        projection_id,
+        previous,
+    ) -> None:
+        await self.inner.restore_previous_active(thread_id, projection_id, previous)
+
     async def list_projections(self, thread_id: str):
         self._check("list_projections")
         return await self.inner.list_projections(thread_id)
@@ -196,7 +158,7 @@ class SafetyHarness:
         self.repo = repo or FaultProjectionRepository()
         self.budget = ContextBudget(max_tokens=max_tokens, tool_output_max_chars=12000)
         self.failure_threshold = failure_threshold
-        self.model = SafetyScriptedModel()
+        self.model = ScriptedCompactionModel(default_reply="回答", reply_id_prefix="ai-safety")
         self.events = SafetyEventWriter()
         graph = ReActGraph(
             self.model,
@@ -228,7 +190,10 @@ class SafetyHarness:
             sequence_lookup=sequence_lookup or RecorderArchiveSequenceLookup(self.archive),
             trajectory=ArchiveCapture(self.archive, max_retries=0),
             context_budget=self.budget,
-            content_reader=content_reader,
+                   algorithm_registry=AlgorithmRegistry.default(self.budget),
+            content_reader=(
+                content_reader or TrajectoryContentReader(self.archive)
+            ),
         )
 
     @staticmethod
@@ -1202,7 +1167,9 @@ class TestProjectionV2LedgerAndReaderSafety:
         assert rid_tool in evidence_slot.record_ids
 
         healthy_lookup = FixedSequenceLookup(seq_by_record)
-        validator = ProjectionValidator(budget, healthy_lookup)
+        validator = ProjectionValidator(
+            budget, healthy_lookup, AlgorithmRegistry.default(budget)
+        )
         ok_result = await validator.validate(
             projection,
             slots,
@@ -1217,7 +1184,9 @@ class TestProjectionV2LedgerAndReaderSafety:
         partial_lookup = FixedSequenceLookup(
             {rid: seq for rid, seq in seq_by_record.items() if rid != rid_tool}
         )
-        failing_result = await ProjectionValidator(budget, partial_lookup).validate(
+        failing_result = await ProjectionValidator(
+                budget, partial_lookup, AlgorithmRegistry.default(budget)
+            ).validate(
             projection,
             slots,
             candidate=projection,

@@ -33,6 +33,7 @@ from runtime.app.compaction.registry import AlgorithmRegistry
 from runtime.app.compaction.repository import (
     InMemoryProjectionRepository,
     RecorderArchiveSequenceLookup,
+    TrajectoryContentReader,
 )
 from runtime.app.compaction.timeline import CanonicalTimeline
 from runtime.app.compaction.use_case import ContextCompactor
@@ -168,6 +169,8 @@ class TestProjectionRebuildFromArchive:
             sequence_lookup=RecorderArchiveSequenceLookup(archive),
             trajectory=capture,
             context_budget=budget,
+                        content_reader=TrajectoryContentReader(capture),
+                        algorithm_registry=AlgorithmRegistry.default(budget),
         )
         session_id = uuid4()
         messages: list[AnyMessage] = [
@@ -189,7 +192,7 @@ class TestProjectionRebuildFromArchive:
                 id="t-2",
             ),
             HumanMessage(
-                content="最新进展如何？请结合最新数据继续分析并给出下一步计划。" * 40,
+                content="最新进展如何？请结合最新数据继续分析。" * 14,
                 id="u-tail",
             ),
         ]
@@ -253,6 +256,8 @@ class RebuildRunHarness:
             sequence_lookup=RecorderArchiveSequenceLookup(self.archive),
             trajectory=self.capture,
             context_budget=self.budget,
+                             content_reader=TrajectoryContentReader(self.capture),
+                             algorithm_registry=AlgorithmRegistry.default(self.budget),
         )
 
     @staticmethod
@@ -276,7 +281,7 @@ class RebuildRunHarness:
                 id="t-2",
             ),
             HumanMessage(
-                content="最新进展如何？请结合最新数据继续分析。" * 60,
+                content="最新进展如何？请结合最新数据继续分析。" * 14,
                 id="u-tail",
             ),
         ]
@@ -407,7 +412,8 @@ class TestAlgorithmVersionBumpAndRecovery:
             sequence_lookup=RecorderArchiveSequenceLookup(harness.archive),
             trajectory=ArchiveCapture(harness.archive),
             context_budget=harness.budget,
-            algorithm_registry=v3_registry,
+                           content_reader=TrajectoryContentReader(ArchiveCapture(harness.archive)),
+                           algorithm_registry=v3_registry,
         )
         recovered_view = await compactor_v3.view_for(
             harness.state(session_id, first_messages),
@@ -685,6 +691,8 @@ class TestRebuildBoundariesAndErrors:
             sequence_lookup=RecorderArchiveSequenceLookup(harness.archive),
             trajectory=tm_capture,
             context_budget=harness.budget,
+                           content_reader=TrajectoryContentReader(tm_capture),
+                           algorithm_registry=AlgorithmRegistry.default(harness.budget),
         )
         tm_view = await tm_compactor.view_for(
             tm_state, "协作者系统提示。", [], thread_id=teammate_thread
@@ -985,7 +993,9 @@ class TestRebuildManualFocusCompatibility:
             for entry in timeline.for_actor(session_id, "main_assistant", "main")
         ]
         validator = ProjectionValidator(
-            harness.budget, RecorderArchiveSequenceLookup(harness.archive)
+            harness.budget,
+            RecorderArchiveSequenceLookup(harness.archive),
+            AlgorithmRegistry.default(harness.budget),
         )
         validation = await validator.validate(
             bare.projection,

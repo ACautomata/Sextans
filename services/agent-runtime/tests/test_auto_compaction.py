@@ -4,25 +4,23 @@ import json
 from typing import Any
 from uuid import UUID, uuid4
 
-from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import (
     AIMessage,
-    AIMessageChunk,
     BaseMessage,
     HumanMessage,
     SystemMessage,
     ToolMessage,
 )
-from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
 from langgraph.checkpoint.memory import InMemorySaver
-from pydantic import Field
 from runtime.app.archive import InMemoryArchiveRecorder
 from runtime.app.archive.capture import ArchiveCapture
 from runtime.app.collaboration import TeammateRunCoordinator
 from runtime.app.compaction.model import CompactionConfig
+from runtime.app.compaction.registry import AlgorithmRegistry
 from runtime.app.compaction.repository import (
     InMemoryProjectionRepository,
     RecorderArchiveSequenceLookup,
+    TrajectoryContentReader,
 )
 from runtime.app.compaction.use_case import ContextCompactor
 from runtime.app.context import ContextBudget
@@ -51,53 +49,7 @@ from sextans.contracts import (
     TeammateRunRequest,
 )
 from sextans.contracts.memory import HotNoteContent
-
-
-class CompactionScriptedModel(BaseChatModel):
-    """Scripted model that records every model-bound prompt and follows a turn script."""
-
-    turns: list[AIMessage] = Field(default_factory=list)
-    seen: list[list[BaseMessage]] = Field(default_factory=list)
-
-    @property
-    def _llm_type(self) -> str:
-        return "compaction-scripted-model"
-
-    def bind_tools(self, tools: Any, **kwargs: Any) -> Any:
-        return self
-
-    def _next_message(self, messages: list[BaseMessage]) -> AIMessage:
-        self.seen.append(list(messages))
-        if self.turns:
-            return self.turns.pop(0)
-        return AIMessage(content="已收到", id=f"ai-reply-{len(self.seen)}")
-
-    def _generate(self, messages, stop=None, run_manager=None, **kwargs) -> ChatResult:
-        message = self._next_message(messages)
-        return ChatResult(generations=[ChatGeneration(message=message)])
-
-    async def _astream(self, messages, stop=None, run_manager=None, **kwargs):
-        message = self._next_message(messages)
-        if message.tool_calls:
-            for index, call in enumerate(message.tool_calls):
-                yield ChatGenerationChunk(
-                    message=AIMessageChunk(
-                        content="",
-                        tool_call_chunks=[
-                            {
-                                "name": call["name"],
-                                "args": json.dumps(call["args"], ensure_ascii=False),
-                                "id": call["id"],
-                                "index": index,
-                                "type": "tool_call_chunk",
-                            }
-                        ],
-                    )
-                )
-            return
-        yield ChatGenerationChunk(
-            message=AIMessageChunk(content=str(message.content), id=message.id)
-        )
+from testsupport.compaction_fakes import ScriptedCompactionModel
 
 
 class CompactionHarness:
@@ -117,7 +69,7 @@ class CompactionHarness:
         self.budget = ContextBudget(
             max_tokens=max_tokens, tool_output_max_chars=tool_output_max_chars
         )
-        self.model = CompactionScriptedModel(turns=list(turns or []))
+        self.model = ScriptedCompactionModel(turns=list(turns or []))
         graph = ReActGraph(
             self.model,
             tools=tools,
@@ -504,6 +456,8 @@ class TestCompactionToolBoundaries:
             sequence_lookup=RecorderArchiveSequenceLookup(archive),
             trajectory=capture,
             context_budget=budget,
+                        content_reader=TrajectoryContentReader(capture),
+                        algorithm_registry=AlgorithmRegistry.default(budget),
         )
         skills = SkillRegistry.default()
         assembler = PromptAssembler(
@@ -578,6 +532,8 @@ class TestCompactionToolBoundaries:
             sequence_lookup=RecorderArchiveSequenceLookup(archive),
             trajectory=capture,
             context_budget=budget,
+                        content_reader=TrajectoryContentReader(capture),
+                        algorithm_registry=AlgorithmRegistry.default(budget),
         )
         skills = SkillRegistry.default()
         assembler = PromptAssembler(
@@ -638,6 +594,8 @@ class TestToolTailCutting:
             sequence_lookup=RecorderArchiveSequenceLookup(archive),
             trajectory=capture,
             context_budget=budget,
+                        content_reader=TrajectoryContentReader(capture),
+                        algorithm_registry=AlgorithmRegistry.default(budget),
         )
         skills = SkillRegistry.default()
         assembler = PromptAssembler(
@@ -729,7 +687,7 @@ class TestCompactionIsolationAndLifecycle:
         teammate_id = uuid4()
         archive = InMemoryArchiveRecorder()
         repo = InMemoryProjectionRepository()
-        model = CompactionScriptedModel()
+        model = ScriptedCompactionModel()
         skills = SkillRegistry.default()
         catalog = ToolCatalog.default()
         policy = ReviewPolicy(DeterministicReviewRules.default(skills, catalog))
@@ -873,7 +831,7 @@ class TestCompactionIsolationAndLifecycle:
             ),
             AIMessage(content="恢复后的最终结论", id="ir-ai-final"),
         ]
-        model = CompactionScriptedModel(turns=turns)
+        model = ScriptedCompactionModel(turns=turns)
         events = NullEventWriter()
         graph = ReActGraph(
             model,
@@ -1013,7 +971,7 @@ class TestCompactionPendingWaitsWake:
             ),
             AIMessage(content="异步结果已收到并总结", id="ai-after-wake"),
         ]
-        model = CompactionScriptedModel(turns=turns)
+        model = ScriptedCompactionModel(turns=turns)
         graph = ReActGraph(
             model,
             tools={"compute_properties": PendingComputeTool()},
@@ -1141,6 +1099,8 @@ class TestCompactionWithHotNote:
             sequence_lookup=RecorderArchiveSequenceLookup(archive),
             trajectory=capture,
             context_budget=budget,
+                        content_reader=TrajectoryContentReader(capture),
+                        algorithm_registry=AlgorithmRegistry.default(budget),
         )
         snapshot = HotNoteSnapshot(
             version=4,
@@ -1201,3 +1161,84 @@ class TestCompactionWithHotNote:
         )
         assert below.projection is None
         assert "<hot_note_l0" in str(below.input_messages[0].content)
+
+
+class TestCompactionVerbatimTailConsistency:
+    async def test_oversized_single_block_falls_back_without_projection_shrink_or_failure(
+        self,
+    ) -> None:
+        harness = CompactionHarness(
+            max_tokens=4000, tool_output_max_chars=12000, trigger_fraction=0.70, tail_fraction=0.20
+        )
+        session_id = uuid4()
+        thread_id = str(session_id)
+        big_text = "最新关键参数：" + "铂" * 3000
+        history: list[BaseMessage] = [
+            HumanMessage(
+                content="初始约束：水系体系，温度不超过 50 度。" + "开" * 100, id="vb-open"
+            ),
+            *[
+                msg
+                for index in range(10)
+                for msg in (
+                    HumanMessage(
+                        content=f"第{index}轮约束补充 " + "资" * 400, id=f"vb-h-{index}"
+                    ),
+                    AIMessage(
+                        content=f"第{index}轮结论 " + "答" * 200, id=f"vb-a-{index}"
+                    ),
+                )
+            ],
+            HumanMessage(content=big_text, id="vb-big-latest"),
+        ]
+        state = harness.base_state(session_id, history)
+
+        await harness.compiled.ainvoke(
+            state, config={"configurable": {"thread_id": thread_id}}
+        )
+
+        sent = harness.model.seen[0]
+        derived = [m for m in sent if m.additional_kwargs.get("derived_context")]
+        assert derived == [], "oversized single tail block must fall back instead of shrinking tail"
+        prompt_tokens = sum(harness.budget.estimate_message(m) for m in sent[1:])
+        assert 0 < prompt_tokens <= harness.budget.input_budget_tokens
+        records = await harness.archive.list_records(session_id)
+        assert [r for r in records if r.kind == "context.compacted"] == []
+        assert [r for r in records if r.kind == "context.compaction.failed"] == []
+        assert [r for r in records if r.kind == "context.trimmed"]
+        assert await harness.repo.get_active(thread_id) is None
+        circuit = await harness.repo.load_circuit(thread_id)
+        assert circuit is None or circuit.consecutive_failures == 0
+
+        snapshot = await harness.compiled.aget_state({"configurable": {"thread_id": thread_id}})
+        checkpoint_texts = [str(m.content) for m in snapshot.values["messages"]]
+        assert big_text in checkpoint_texts
+
+    async def test_same_watermark_followup_view_keeps_identical_verbatim_tail(self) -> None:
+        harness = CompactionHarness(max_tokens=4000, tool_output_max_chars=12000)
+        session_id = uuid4()
+        thread_id = str(session_id)
+        history = harness.build_history(100, 12, 120)
+
+        await harness.compiled.ainvoke(
+            harness.base_state(session_id, history),
+            config={"configurable": {"thread_id": thread_id}},
+        )
+        sent_first = harness.model.seen[0]
+        idx_first = next(
+            i for i, m in enumerate(sent_first) if m.additional_kwargs.get("derived_context")
+        )
+        tail_first = [(m.id, m.content) for m in sent_first[idx_first + 1 :]]
+        assert tail_first
+
+        await harness.compiled.ainvoke(
+            {"messages": [HumanMessage(content="短追问", id="vb-follow-short")]},
+            config={"configurable": {"thread_id": thread_id}},
+        )
+        sent_second = harness.model.seen[1]
+        idx_second = next(
+            i for i, m in enumerate(sent_second) if m.additional_kwargs.get("derived_context")
+        )
+        tail_second = [(m.id, m.content) for m in sent_second[idx_second + 1 :]]
+        assert tail_second[: len(tail_first)] == tail_first
+        assert tail_second[-1][0] == "vb-follow-short"

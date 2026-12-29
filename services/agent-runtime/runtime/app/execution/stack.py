@@ -8,14 +8,18 @@ from runtime.app.archive.capture import ArchiveCapture
 from runtime.app.archive.repository import ArchiveRecorder
 from runtime.app.artifacts import ArtifactPublisher
 from runtime.app.compaction.model import CompactionConfig
+from runtime.app.compaction.overflow import ProviderOverflowPolicy
 from runtime.app.compaction.ports import (
     ArchiveSequenceLookup,
     CanonicalContentReader,
+    ProjectionAlgorithmRegistry,
 )
+from runtime.app.compaction.registry import AlgorithmRegistry
 from runtime.app.compaction.repository import (
     InMemoryProjectionRepository,
     ProjectionRepository,
     RecorderArchiveSequenceLookup,
+    TrajectoryContentReader,
 )
 from runtime.app.compaction.use_case import ContextCompactor
 from runtime.app.context import ContextBudget, ToolResultRetention
@@ -25,6 +29,7 @@ from runtime.app.events import EventWriter
 from runtime.app.execution.emitter import SessionEventEmitter
 from runtime.app.execution.interface_review import InterfacePresentationReview
 from runtime.app.execution.model_turn import AgentModelCall
+from runtime.app.execution.ports import OverflowDetector
 from runtime.app.execution.review import ReviewCoordinator, ReviewJournal
 from runtime.app.execution.tool_calls import (
     OperationLedger,
@@ -69,6 +74,8 @@ class ExecutionStack:
         archive_sequence_lookup: ArchiveSequenceLookup | None = None,
         archive_content_reader: CanonicalContentReader | None = None,
         hot_note_reader: HotNoteReader | None = None,
+        algorithm_registry: ProjectionAlgorithmRegistry | None = None,
+        overflow_policy: OverflowDetector | None = None,
     ) -> None:
         skill_tools = SkillActivationCommands(skills)
         emitter = SessionEventEmitter(events)
@@ -84,7 +91,8 @@ class ExecutionStack:
                 or RecorderArchiveSequenceLookup(archive),
                 trajectory=capture,
                 context_budget=budget,
-                content_reader=archive_content_reader,
+                content_reader=archive_content_reader or TrajectoryContentReader(capture),
+                algorithm_registry=algorithm_registry or AlgorithmRegistry.default(budget),
             )
         self.compactor = compactor
         self.context_assembly = PromptAssembler(
@@ -104,7 +112,12 @@ class ExecutionStack:
         runner = ToolCallRunner(registry, ArtifactPublisher(), tool_timeout_seconds)
         reporter = ToolCompletionReporter(emitter, publisher)
         review_journal = ReviewJournal(capture, emitter)
-        self.model_call = AgentModelCall(llm, self.context_assembly, capture)
+        self.model_call = AgentModelCall(
+            llm,
+            self.context_assembly,
+            capture,
+            overflow_policy=overflow_policy or ProviderOverflowPolicy(),
+        )
         self.review = ReviewCoordinator(
             policy,
             catalog,
