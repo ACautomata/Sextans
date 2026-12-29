@@ -254,6 +254,7 @@ export function MessageStream({
             readOnly={readOnly}
             busy={decidingId === artifact.id}
             onDecide={(action, payload) => onDecideArtifact?.(artifact, action, payload)}
+            generated={generatedDisplay(artifact)}
             onExport={
               onExportArtifact
                 ? (format) => onExportArtifact(artifact, format)
