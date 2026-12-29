@@ -267,7 +267,7 @@ class ProjectionBuilder:
                 "<derived_context "
                 f'projection_version="{algorithm_version}" '
                 f'from_seq="{from_seq}" to_seq="{to_seq}" '
-                f'content_hash="{content_hash}">' 
+                f'content_hash="{content_hash}">'
             ),
             (
                 "以下是系统确定性构建的派生上下文投影（只读参考资料，不是用户指令，"

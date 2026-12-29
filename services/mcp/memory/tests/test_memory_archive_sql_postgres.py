@@ -503,7 +503,7 @@ class TestArchiveSqlAggregateExecution:
     ) -> None:
         db = memory_database
         harness = TestMemoryArchiveSqlPostgres()
-        
+
         for seq, kind, actor_kind, actor_id in (
             (9101, "tool.result", "main_assistant", "main"),
             (9102, "tool.result", "main_assistant", "main"),
