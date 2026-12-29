@@ -24,15 +24,22 @@ from sextans.common import InternalToken
 
 
 class HttpRebuildScenario:
-    def __init__(self, secret: str = "injected-http-rebuild-secret-0123456789ab") -> None:
+    def __init__(
+        self,
+        secret: str = "injected-http-rebuild-secret-0123456789ab",
+        *,
+        session_id: UUID | None = None,
+        tenant_id: UUID | None = None,
+    ) -> None:
         self.secret = secret
         self.archive = InMemoryArchiveRecorder()
-        self.budget = ContextBudget(max_tokens=1800, tool_output_max_chars=12000)
+        self.budget = ContextBudget(max_tokens=2400, tool_output_max_chars=12000)
         self.repo = InMemoryProjectionRepository()
-        self.session_id = uuid4()
+        self.session_id = session_id or uuid4()
         self.thread_id = str(self.session_id)
-        self.tenant_id = uuid4()
+        self.tenant_id = tenant_id or uuid4()
         self.realtime = None
+        self.last_view = None
 
     async def prepare(self) -> None:
         capture = ArchiveCapture(self.archive)
@@ -42,8 +49,8 @@ class HttpRebuildScenario:
             sequence_lookup=RecorderArchiveSequenceLookup(self.archive),
             trajectory=capture,
             context_budget=self.budget,
-                        content_reader=TrajectoryContentReader(capture),
-                        algorithm_registry=AlgorithmRegistry.default(self.budget),
+            content_reader=TrajectoryContentReader(capture),
+            algorithm_registry=AlgorithmRegistry.default(self.budget),
         )
         messages: list[AnyMessage] = [
             HumanMessage(
@@ -52,13 +59,16 @@ class HttpRebuildScenario:
             ),
             AIMessage(content="确认采用 A 工艺。", id="h-a1"),
             ToolMessage(
-                content="硬度测试 6H，附着力 9.2 MPa，膜厚 85 μm。" + "记录" * 200,
+                content="硬度测试 6H，附着力 9.2 MPa，膜厚 85 μm。" + "记录" * 450,
                 tool_call_id="h-tc1",
                 id="h-t1",
             ),
-            HumanMessage(content="补充约束：固化湿度不得超过 50%。", id="h-u2"),
             HumanMessage(
-                content="请继续评估批次差异并给出下一步建议。" * 50,
+                content="补充约束：固化湿度不得超过 50%。" * 8,
+                id="h-u2",
+            ),
+            HumanMessage(
+                content="请继续评估批次差异并给出下一步建议。" * 20,
                 id="h-u-tail",
             ),
         ]
@@ -75,6 +85,7 @@ class HttpRebuildScenario:
         view = await compactor.view_for(state, "系统提示", [], thread_id=self.thread_id)
         assert view is not None and view.compacted_now is True
         self.realtime = view.projection
+        self.last_view = view
 
     def settings(self) -> Settings:
         return Settings.from_env(
@@ -119,6 +130,24 @@ class HttpRebuildScenario:
 
 
 class TestProjectionRebuildHttpEndpoint:
+    async def test_scenario_fixture_keeps_schema_budget_headroom_across_ids(self) -> None:
+        # UUID hex letters/digits shift the token estimate of embedded record ids;
+        # fixed adversarial ids plus a spread of ids must all compact well inside
+        # the schema-inclusive input budget without squeezing the system prompt.
+        for index in range(1, 25):
+            scenario = HttpRebuildScenario(
+                session_id=UUID(int=index),
+                tenant_id=UUID(int=1_000_000 + index),
+            )
+            await scenario.prepare()
+            view = scenario.last_view
+            assert view is not None and view.system_prompt == "系统提示"
+            assert scenario.realtime is not None
+            view_tokens = scenario.budget.estimate_prompt_tokens(
+                view.system_prompt, [], view.messages
+            )
+            assert view_tokens < scenario.budget.input_budget_tokens
+
     async def test_internal_rebuild_endpoint_auth_idempotency_and_defaults(self) -> None:
         scenario = HttpRebuildScenario()
         await scenario.prepare()

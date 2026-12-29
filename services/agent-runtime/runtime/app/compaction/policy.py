@@ -58,10 +58,12 @@ class CompactionPolicy:
         schemas: Sequence[dict[str, Any]],
         messages: Sequence[AnyMessage],
     ) -> bool:
-        return (
+        return self.tokens_within_input_budget(
             self.estimate_prompt_tokens(system_prompt, schemas, messages)
-            <= self._budget.input_budget_tokens
         )
+
+    def tokens_within_input_budget(self, tokens: int) -> bool:
+        return tokens <= self._budget.input_budget_tokens
 
     def fit_system(
         self, system_prompt: str, schemas: Sequence[dict[str, Any]]

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+from collections import OrderedDict
 from collections.abc import Sequence
 from typing import Any
 from uuid import UUID
@@ -383,12 +385,20 @@ class PostgresArchiveSequenceLookup(ArchiveSequenceLookup):
 class PostgresArchiveContentReader(CanonicalContentReader):
     """Reads full canonical payloads from Postgres metadata plus verified objects."""
 
+    _OBJECT_CACHE_MAX_ITEMS = 512
+    _OBJECT_CACHE_MAX_CHARS = 32_000_000
+    _FETCH_CONCURRENCY = 8
+
     def __init__(
         self, pool: AsyncConnectionPool, objects: RawObjectStore
     ) -> None:
         self._pool = pool
         self._objects = objects
         self._filter = CanonicalRecordFilter()
+        self._object_cache: OrderedDict[
+            tuple[str, str], tuple[Any, str]
+        ] = OrderedDict()
+        self._object_cache_chars = 0
 
     async def content_records(
         self,
@@ -436,10 +446,33 @@ class PostgresArchiveContentReader(CanonicalContentReader):
                     },
                 )
                 rows = await cursor.fetchall()
+            payloads: dict[tuple[str, str], tuple[Any, str]] = {}
+            missing: dict[tuple[str, str], str] = {}
+            for row in rows:
+                cache_key = (row["object_key"], row["sha256"])
+                cached = self._cached_object(cache_key)
+                if cached is not None:
+                    payloads[cache_key] = cached
+                else:
+                    missing.setdefault(cache_key, row["object_key"])
+            missing_keys = list(missing)
+            for start in range(0, len(missing_keys), self._FETCH_CONCURRENCY):
+                batch_keys = missing_keys[start : start + self._FETCH_CONCURRENCY]
+                fetched = await asyncio.gather(
+                    *(self._objects.get(missing[key]) for key in batch_keys),
+                    return_exceptions=True,
+                )
+                for key, raw_result in zip(batch_keys, fetched, strict=True):
+                    if isinstance(raw_result, BaseException):
+                        raise raw_result
+                    raw = raw_result
+                    RawArchiveSerializer.verify(key[1], raw)
+                    value = (RawArchiveSerializer.decode(raw), raw.decode("utf-8"))
+                    self._store_object(key, value)
+                    payloads[key] = value
             records: list[ArchiveRecord] = []
             for row in rows:
-                raw = await self._objects.get(row["object_key"])
-                RawArchiveSerializer.verify(row["sha256"], raw)
+                payload, payload_text = payloads[(row["object_key"], row["sha256"])]
                 records.append(
                     ArchiveRecord(
                         id=row["id"],
@@ -454,8 +487,8 @@ class PostgresArchiveContentReader(CanonicalContentReader):
                             role=row["role"],
                         ),
                         kind=row["kind"],
-                        payload=RawArchiveSerializer.decode(raw),
-                        payload_text=raw.decode("utf-8"),
+                        payload=payload,
+                        payload_text=payload_text,
                         sha256=row["sha256"],
                         integrity=row["integrity"],
                         source=row["source"],
@@ -474,3 +507,28 @@ class PostgresArchiveContentReader(CanonicalContentReader):
             tool_call_ids=wanted_calls,
             to_seq=to_seq,
         )
+
+    def _cached_object(
+        self, key: tuple[str, str]
+    ) -> tuple[Any, str] | None:
+        value = self._object_cache.get(key)
+        if value is not None:
+            self._object_cache.move_to_end(key)
+        return value
+
+    def _store_object(
+        self, key: tuple[str, str], value: tuple[Any, str]
+    ) -> None:
+        # Archive objects are immutable once content-addressed by sha256, so
+        # verified decoded payloads can be reused across incremental compactions.
+        previous = self._object_cache.pop(key, None)
+        if previous is not None:
+            self._object_cache_chars -= len(previous[1])
+        self._object_cache[key] = value
+        self._object_cache_chars += len(value[1])
+        while self._object_cache and (
+            len(self._object_cache) > self._OBJECT_CACHE_MAX_ITEMS
+            or self._object_cache_chars > self._OBJECT_CACHE_MAX_CHARS
+        ):
+            _, evicted = self._object_cache.popitem(last=False)
+            self._object_cache_chars -= len(evicted[1])

@@ -117,9 +117,7 @@ class ContextCompactor:
         )
         if not triggered:
             if active is not None and current_view_messages is not None:
-                if self._policy.within_input_budget(
-                    fitted_system, schemas, current_view_messages
-                ):
+                if self._policy.tokens_within_input_budget(context_tokens):
                     return CompactionView(
                         system_prompt=fitted_system,
                         messages=current_view_messages,
@@ -176,6 +174,7 @@ class ContextCompactor:
                 fitted_system=fitted_system,
                 schemas=schemas,
                 trigger_source=trigger_source,
+                context_tokens=context_tokens,
                 focus=focus,
             )
         except CandidateBuildError as exc:
@@ -200,9 +199,7 @@ class ContextCompactor:
         tokens_after = self._policy.estimate_prompt_tokens(
             compacted_system, schemas, view_messages
         )
-        if not self._policy.within_input_budget(
-            compacted_system, schemas, view_messages
-        ):
+        if not self._policy.tokens_within_input_budget(tokens_after):
             return self._previous_view(fitted_system, active, messages, schemas)
         projection = replace(projection, tokens_after=tokens_after)
 
@@ -484,6 +481,7 @@ class ContextCompactor:
         fitted_system: str,
         schemas: list[dict[str, Any]],
         trigger_source: str,
+        context_tokens: int,
         focus: str | None = None,
     ) -> tuple[ContextProjection, tuple[ProjectionSlot, ...]]:
         covered_slice = messages[:tail_start_index]
@@ -561,9 +559,7 @@ class ContextCompactor:
             if opening_record_id is not None
             else None
         )
-        tokens_before = self._policy.estimate_prompt_tokens(
-            fitted_system, schemas, messages
-        )
+        tokens_before = context_tokens
         position_record_ids: dict[int, UUID] = {}
         non_system_index = 0
         for position in range(tail_start_index):
