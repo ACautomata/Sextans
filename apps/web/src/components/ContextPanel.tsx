@@ -23,11 +23,8 @@ import {
   handoffStatusLabel,
 } from "../domain";
 import { TeamPanel } from "./TeamPanel";
-import {
-  SurfaceInterface,
-  useSurfaceReplacement,
-} from "../generative-ui/SurfaceInterface";
-import type { FreeViewDataResolver } from "../generative-ui/free-view/data";
+import { LegacySurfaceReplay } from "../generative-ui/LegacySurfaceReplay";
+import type { FreeViewDataResolver } from "../generative-ui/legacy/data";
 import type { GeneratedInterfaceRecord } from "../generative-ui/types";
 
 export function ContextPanel({
@@ -47,7 +44,7 @@ export function ContextPanel({
   memoryIndexError = null,
   teammates = [],
   teamBoard = { tasks: [], messages: [] },
-  interfaces = [],
+  legacySurfaceInterfaces = [],
   resolveFreeViewData,
   onContinueAsking,
   onRequestTeamAdjustment,
@@ -70,7 +67,7 @@ export function ContextPanel({
   memoryIndexError?: string | null;
   teammates?: Teammate[];
   teamBoard?: TeamBoard;
-  interfaces?: readonly GeneratedInterfaceRecord[];
+  legacySurfaceInterfaces?: readonly GeneratedInterfaceRecord[];
   resolveFreeViewData?: FreeViewDataResolver;
   onContinueAsking?: (text: string) => void | boolean | Promise<void | boolean>;
   onRequestTeamAdjustment?: (
@@ -91,8 +88,6 @@ export function ContextPanel({
     : [];
   const hasHandoffs = parent !== null || children.length > 0;
   const sessionId = session?.id ?? null;
-  const hotNoteSurface = useSurfaceReplacement("hot_note", interfaces, sessionId);
-  const memoryIndexSurface = useSurfaceReplacement("memory_index", interfaces, sessionId);
   const sessionTitle = (id: string | null | undefined, fallback: string) => {
     if (!id) return fallback;
     return displayTitle(sessions.find((candidate) => candidate.id === id)?.title ?? fallback);
@@ -131,7 +126,7 @@ export function ContextPanel({
         <TeamPanel
           teammates={teammates}
           board={teamBoard}
-          interfaces={interfaces}
+          legacySurfaceInterfaces={legacySurfaceInterfaces}
           sessionId={session?.id ?? null}
           resolveFreeViewData={resolveFreeViewData}
           onContinueAsking={onContinueAsking}
@@ -233,42 +228,18 @@ export function ContextPanel({
         <h3 className="ctx-label">热点笔记</h3>
         {hotNoteError ? (
           <p className="ctx-empty" role="status">热点笔记暂不可用</p>
-        ) : hotNote?.note ? (() => {
-          return (
+        ) : hotNote?.note ? (
           <div className="ctx-hot-note">
             <p className="ctx-meta ctx-inline">
               <span>版本 {hotNote.version}</span>
               <span>作者：{hotNote.note.author_id}</span>
               <span>修订 {hotNote.note.revision_id}</span>
             </p>
-            {hotNoteSurface.replaced ? (
-              <SurfaceInterface
-                surface="hot_note"
-                interfaces={interfaces}
-                sessionId={sessionId}
-                onContinueAsking={onContinueAsking}
-                resolveFreeViewData={resolveFreeViewData}
-                onRenderError={hotNoteSurface.onRenderError}
-              />
-            ) : (
-              <>
-                {hotNote.note.content.goal && <p><strong>当前目标：</strong>{hotNote.note.content.goal}</p>}
-                {hotNote.note.content.hotspots.length > 0 && <p><strong>热点：</strong>{hotNote.note.content.hotspots.join("；")}</p>}
-                {hotNote.note.content.hypotheses.length > 0 && <p><strong>假设：</strong>{hotNote.note.content.hypotheses.join("；")}</p>}
-                {hotNote.note.content.unresolved_questions.length > 0 && <p><strong>未决问题：</strong>{hotNote.note.content.unresolved_questions.join("；")}</p>}
-                {hotNote.note.content.retrieval_manual && <details><summary>检索手册</summary><pre>{hotNote.note.content.retrieval_manual}</pre></details>}
-                {!hotNoteSurface.renderFailed && (
-                  <SurfaceInterface
-                    surface="hot_note"
-                    interfaces={interfaces}
-                    sessionId={sessionId}
-                    onContinueAsking={onContinueAsking}
-                    resolveFreeViewData={resolveFreeViewData}
-                    onRenderError={hotNoteSurface.onRenderError}
-                  />
-                )}
-              </>
-            )}
+            {hotNote.note.content.goal && <p><strong>当前目标：</strong>{hotNote.note.content.goal}</p>}
+            {hotNote.note.content.hotspots.length > 0 && <p><strong>热点：</strong>{hotNote.note.content.hotspots.join("；")}</p>}
+            {hotNote.note.content.hypotheses.length > 0 && <p><strong>假设：</strong>{hotNote.note.content.hypotheses.join("；")}</p>}
+            {hotNote.note.content.unresolved_questions.length > 0 && <p><strong>未决问题：</strong>{hotNote.note.content.unresolved_questions.join("；")}</p>}
+            {hotNote.note.content.retrieval_manual && <details><summary>检索手册</summary><pre>{hotNote.note.content.retrieval_manual}</pre></details>}
             {hotNote.note.content.source_refs.length > 0 ? (
               <div className="ctx-list">
                 {hotNote.note.content.source_refs.map((ref, index) => (
@@ -281,75 +252,47 @@ export function ContextPanel({
               <p className="ctx-meta">尚未引用原始事实</p>
             )}
           </div>
-          );
-        })() : (
+        ) : (
           <p className="ctx-empty">暂无主助手热点摘要</p>
         )}
+        <LegacySurfaceReplay
+          surface="hot_note"
+          interfaces={legacySurfaceInterfaces}
+          sessionId={sessionId}
+          onContinueAsking={onContinueAsking}
+          resolveFreeViewData={resolveFreeViewData}
+        />
       </section>
 
       <section className="ctx-block" aria-label="语义记忆索引">
         <h3 className="ctx-label">语义记忆索引</h3>
         {memoryIndexError ? <p className="ctx-empty" role="status">语义索引暂不可用</p> : memoryIndexes.length === 0 ? (
           <p className="ctx-empty">暂无记忆索引</p>
-        ) : (() => {
-          const generated = memoryIndexSurface.replaced;
-          const surface = memoryIndexSurface.renderFailed ? null : (
-            <SurfaceInterface
-              surface="memory_index"
-              interfaces={interfaces}
-              sessionId={sessionId}
-              onContinueAsking={onContinueAsking}
-              resolveFreeViewData={resolveFreeViewData}
-              onRenderError={memoryIndexSurface.onRenderError}
-            />
-          );
-          const fixed = (
-            <ul className="ctx-list">
-              {memoryIndexes.map((index) => (
-                <li className="ctx-item" key={index.index_id}>
-                  <strong>{index.reason}</strong>
-                  <span className="ctx-meta">版本 {index.version}</span>
-                  <p>{index.summary}</p>
-                  {index.tags.length > 0 && <span className="ctx-meta">标签：{index.tags.join("、")}</span>}
-                  {index.record_refs.map((ref) => (
-                    <a key={ref.record_id} href={`/api/sessions/${sessionId}/raw-records/${ref.record_id}`}>
-                      原始事实 #{ref.sequence}
-                    </a>
-                  ))}
-                  {index.record_refs.map((ref) => <span className="ctx-meta" key={`${ref.record_id}-kind`}>{ref.kind}</span>)}
-                </li>
-              ))}
-            </ul>
-          );
-          if (!generated) {
-            return (
-              <>
-                {fixed}
-                {surface}
-              </>
-            );
-          }
-          const referenced = memoryIndexes.flatMap((index) =>
-            index.record_refs.map((ref) => ({ index, ref })),
-          );
-          return (
-            <>
-              {surface}
-              {referenced.length > 0 && (
-                <div className="ctx-list">
-                  {referenced.map(({ index, ref }) => (
-                    <a
-                      key={`${index.index_id}-${ref.record_id}`}
-                      href={`/api/sessions/${sessionId}/raw-records/${ref.record_id}`}
-                    >
-                      原始事实 #{ref.sequence}
-                    </a>
-                  ))}
-                </div>
-              )}
-            </>
-          );
-        })()}
+        ) : (
+          <ul className="ctx-list">
+            {memoryIndexes.map((index) => (
+              <li className="ctx-item" key={index.index_id}>
+                <strong>{index.reason}</strong>
+                <span className="ctx-meta">版本 {index.version}</span>
+                <p>{index.summary}</p>
+                {index.tags.length > 0 && <span className="ctx-meta">标签：{index.tags.join("、")}</span>}
+                {index.record_refs.map((ref) => (
+                  <a key={ref.record_id} href={`/api/sessions/${sessionId}/raw-records/${ref.record_id}`}>
+                    原始事实 #{ref.sequence}
+                  </a>
+                ))}
+                {index.record_refs.map((ref) => <span className="ctx-meta" key={`${ref.record_id}-kind`}>{ref.kind}</span>)}
+              </li>
+            ))}
+          </ul>
+        )}
+        <LegacySurfaceReplay
+          surface="memory_index"
+          interfaces={legacySurfaceInterfaces}
+          sessionId={sessionId}
+          onContinueAsking={onContinueAsking}
+          resolveFreeViewData={resolveFreeViewData}
+        />
       </section>
 
       <section className="ctx-block">

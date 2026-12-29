@@ -1,19 +1,16 @@
 // Strict client-side validation before rendering a generated interface. The
-// backend only has a keyword check; the OpenUI parser is the authoritative
-// structural validator (root, component/function existence, required and typed
-// arguments, statements). Any failure degrades to plain text upstream.
+// OpenUI parser is the authoritative structural validator (root, component and
+// function existence, required and typed arguments, statements). New interfaces
+// reject the retired free view and dataRef outright; legacy archive replay uses
+// validateLegacyInterface from ./legacy/validate instead.
 import {
   createParser,
-  type ElementNode,
   type Library,
   type ParseResult,
 } from "@openuidev/react-lang";
 import type { InterfaceDescriptor, InterfaceSurface } from "@sextans/api-client";
-import { FREE_VIEW_COMPONENT, validateFreeViewHtml } from "./free-view/policy";
-import { normalizeDataRef, parseDataRef } from "./free-view/data";
 import { INTERFACE_SURFACES } from "./surface";
-import { detectInlineFreeViewData } from "./free-view/inline-data";
-import { splitProgram, walkElementNodes } from "./program-source";
+import { splitProgram } from "./program-source";
 import {
   ALLOWED_ACTIONS,
   BANNED_TERMS,
@@ -42,6 +39,7 @@ export type InterfaceFailureCode =
   | "no_root"
   | "unresolved"
   | "orphaned"
+  | "free_view_forbidden"
   | "missing_data_ref"
   | "invalid_data_ref"
   | "free_view_url"
@@ -63,53 +61,14 @@ const FORBIDDEN_STATEMENT = /\b(?:Query|Mutation)\s*\(/;
 const NON_DETERMINISTIC_CALL = new RegExp(
   `@?(${NON_DETERMINISTIC_FUNCTIONS.join("|")})\\s*\\(`,
 );
+const RETIRED_FREE_VIEW_CALL = /(?<![A-Za-z0-9_@.$])HtmlView\b/;
+const RETIRED_DATA_REF = /\bdataRef\b|\b__SEXTANS_DATA__\b/;
 
-function fail(code: InterfaceFailureCode, detail: string): InterfaceValidationFailure {
+export function fail(
+  code: InterfaceFailureCode,
+  detail: string,
+): InterfaceValidationFailure {
   return { ok: false, code, detail };
-}
-
-function validateFreeViewElements(root: ElementNode): {
-  failure: InterfaceValidationFailure | null;
-  dataRefs: string[];
-} {
-  let failure: InterfaceValidationFailure | null = null;
-  const dataRefs: string[] = [];
-  walkElementNodes(root, (element) => {
-    if (failure || element.typeName !== FREE_VIEW_COMPONENT) return;
-    const refs = normalizeDataRef(element.props.dataRef);
-    if (!refs) {
-      failure = fail("missing_data_ref", `${FREE_VIEW_COMPONENT} requires a non-empty dataRef`);
-      return;
-    }
-    for (const ref of refs) {
-      if (!parseDataRef(ref)) {
-        failure = fail(
-          "invalid_data_ref",
-          `${FREE_VIEW_COMPONENT} dataRef must be kind:record-id for a supported record kind`,
-        );
-        return;
-      }
-      if (!dataRefs.includes(ref)) dataRefs.push(ref);
-    }
-    const html = element.props.html;
-    if (typeof html !== "string") return;
-    const htmlCheck = validateFreeViewHtml(html);
-    if (!htmlCheck.ok) {
-      failure = fail(
-        "free_view_url",
-        `${FREE_VIEW_COMPONENT} uses an external URL outside the pinned allowlist: ${htmlCheck.url}`,
-      );
-      return;
-    }
-    const inlineData = detectInlineFreeViewData(html);
-    if (inlineData) {
-      failure = fail(
-        "inline_data",
-        `${FREE_VIEW_COMPONENT} must read task data from window.__SEXTANS_DATA__ instead of inlining it (${inlineData.kind})`,
-      );
-    }
-  });
-  return { failure, dataRefs };
 }
 
 function escapeRegExp(text: string): string {
@@ -126,13 +85,17 @@ function bannedTermPatterns(): Array<{ term: string; pattern: RegExp }> {
   }));
 }
 
-let cachedParser: { library: Library; parser: ReturnType<typeof createParser> } | null = null;
+const BANNED_PATTERNS = bannedTermPatterns();
+
+const parserCache = new WeakMap<Library, ReturnType<typeof createParser>>();
 
 function parserFor(library: Library) {
-  if (cachedParser?.library !== library) {
-    cachedParser = { library, parser: createParser(library.toJSONSchema(), library.root) };
+  let parser = parserCache.get(library);
+  if (!parser) {
+    parser = createParser(library.toJSONSchema(), library.root);
+    parserCache.set(library, parser);
   }
-  return cachedParser.parser;
+  return parser;
 }
 
 export function validateDescriptor(value: unknown): {
@@ -174,6 +137,22 @@ export function validateDescriptor(value: unknown): {
   if (program.length > PROGRAM_MAX_CHARS) {
     return fail("program_too_large", "program exceeds the size limit");
   }
+  const rawSourceIds = candidate.source_tool_call_ids;
+  if (
+    rawSourceIds !== undefined &&
+    (!Array.isArray(rawSourceIds) ||
+      rawSourceIds.some(
+        (item) => typeof item !== "string" || item.trim().length === 0,
+      ))
+  ) {
+    return fail(
+      "envelope_invalid",
+      "source_tool_call_ids must be an array of non-empty strings",
+    );
+  }
+  const sourceToolCallIds: string[] = Array.isArray(rawSourceIds)
+    ? (rawSourceIds as string[])
+    : [];
   return {
     ok: true,
     descriptor: {
@@ -183,13 +162,16 @@ export function validateDescriptor(value: unknown): {
       library_version,
       program,
       surface: surface as InterfaceSurface,
+      source_tool_call_ids: sourceToolCallIds,
     },
   };
 }
 
-export function validateProgram(
+/** Shared deterministic and parser structure checks for new and legacy paths. */
+export function validateProgramStructure(
   program: string,
-  library: Library = generativeLibrary,
+  library: Library,
+  options: { legacyFreeView?: boolean } = {},
 ): InterfaceValidation {
   if (program.length > PROGRAM_MAX_CHARS) {
     return fail("program_too_large", "program exceeds the size limit");
@@ -221,7 +203,7 @@ export function validateProgram(
       return fail("unknown_component", `program uses component ${name}`);
     }
   }
-  for (const { term, pattern } of bannedTermPatterns()) {
+  for (const { term, pattern } of BANNED_PATTERNS) {
     if (parts.literals.some((literal) => pattern.test(literal))) {
       return fail("banned_term", `visible text contains ${term}`);
     }
@@ -236,8 +218,11 @@ export function validateProgram(
   if (errors.some((error) => error.code === "no-root")) {
     return fail("no_root", "program does not define a root component");
   }
-  if (errors.some((error) => error.component === FREE_VIEW_COMPONENT && error.path === "/dataRef")) {
-    return fail("missing_data_ref", `${FREE_VIEW_COMPONENT} requires a non-empty dataRef`);
+  if (
+    options.legacyFreeView &&
+    errors.some((error) => error.component === "HtmlView" && error.path === "/dataRef")
+  ) {
+    return fail("missing_data_ref", "HtmlView requires a non-empty dataRef");
   }
   if (errors.length > 0) {
     const first = errors[0];
@@ -261,9 +246,24 @@ export function validateProgram(
   if ((result.queryStatements ?? []).length > 0 || (result.mutationStatements ?? []).length > 0) {
     return fail("statement_forbidden", "program contains Query or Mutation");
   }
-  const freeView = validateFreeViewElements(result.root);
-  if (freeView.failure) return freeView.failure;
-  return { ok: true, program, result, dataRefs: freeView.dataRefs };
+  return { ok: true, program, result, dataRefs: [] };
+}
+
+export function validateProgram(
+  program: string,
+  library: Library = generativeLibrary,
+): InterfaceValidation {
+  if (program.length > PROGRAM_MAX_CHARS) {
+    return fail("program_too_large", "program exceeds the size limit");
+  }
+  const code = splitProgram(program).code;
+  if (RETIRED_FREE_VIEW_CALL.test(code) || RETIRED_DATA_REF.test(code)) {
+    return fail(
+      "free_view_forbidden",
+      "free view and dataRef are retired for new interfaces",
+    );
+  }
+  return validateProgramStructure(program, library);
 }
 
 export function validateInterface(

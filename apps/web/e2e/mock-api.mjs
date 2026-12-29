@@ -970,6 +970,162 @@ async function runFreeViewScript(sessionId, runId, mode) {
   await runSimpleReplyScript(sessionId, runId, text);
 }
 
+
+
+async function runLiveRetiredFreeViewScript(sessionId, runId) {
+  emit(sessionId, "session.status", { tenant_id: "t1", run_id: runId, status: "running" });
+  const queryBase = {
+    tenant_id: "t1", tool_call_id: "call-live-fv-q",
+    tool_name: "search_literature", mcp_server: "literature",
+  };
+  emit(sessionId, "review.decided", {
+    ...queryBase, input: { query: "候选分子" }, decision: "allow",
+    reason: "常规查询，符合当前任务范围", rule: "presentation_rules", review_mode: "auto",
+  });
+  recordFreeViewQuery(sessionId, "call-live-fv-q", {
+    items: [{ name: "候选 A", smiles: "CCO", logP: -0.31 }], token: "sk-live-must-not-leak",
+  });
+  const freeViewDescriptor = {
+    schema_version: "sextans.interface.v1",
+    kind: "openui_lang",
+    library: "@openuidev/intelligent-ui-library",
+    library_version: "0.0.7",
+    program:
+      'root = Col([view])\nview = HtmlView("<div id="live-box">不应渲染的实时自由视图</div>", "query_record:call-live-fv-q", 260, "实时自由视图")',
+  };
+  const dataRefDescriptor = {
+    ...freeViewDescriptor,
+    program: 'root = Col([Text(dataRef("query_record:call-live-fv-q"))])',
+  };
+  for (const [interfaceId, descriptor] of [
+    ["iface-live-html", freeViewDescriptor],
+    ["iface-live-dataref", dataRefDescriptor],
+  ]) {
+    emit(sessionId, "interface.generated", {
+      tenant_id: "t1", interface_id: interfaceId, tool_call_id: interfaceId,
+      descriptor, decision: "allow", reason: "界面描述符合受控组件与确定性要求",
+      rule: "presentation_rules", code: null,
+    });
+  }
+  await runSimpleReplyScript(sessionId, runId, "已处理实时界面请求。");
+}
+
+function molecule3DProgram(atoms, bonds, message) {
+  const msgPart = message !== undefined ? `, ${JSON.stringify(message)}` : "";
+  return `root = Col([title, view])\ntitle = Title("乙醇三维构象")\nview = Molecule3D(${JSON.stringify(atoms)}, ${JSON.stringify(bonds)}, "乙醇（C2H6O）", 360${msgPart})`;
+}
+
+async function runMolecule3DScript(sessionId, runId, mode) {
+  emit(sessionId, "session.status", { tenant_id: "t1", run_id: runId, status: "running" });
+  const conformerId = `call-props-3d-${runId}`;
+  const ethanolItem = conformerFixture.ethanol.results[0];
+  const conformerOutput = {
+    schema_version: "1", ok: true, results: [ethanolItem],
+    valid_count: 1, invalid_count: 0, summary: "共计算 1 个分子，成功 1 个，无效 0 个",
+  };
+  let queryOutput = conformerOutput;
+  if (mode === "missing-conformer") {
+    queryOutput = {
+      ...conformerOutput,
+      results: [{ ...ethanolItem, conformer: null, conformer_error: null }],
+    };
+  } else if (mode === "conformer-error") {
+    queryOutput = {
+      ...conformerOutput,
+      results: [{
+        ...ethanolItem, conformer: null,
+        conformer_error: { code: "embedding_failed", message: "构象生成失败：结构无法嵌入三维空间" },
+      }],
+    };
+  }
+  const queryBase = {
+    tenant_id: "t1", tool_call_id: conformerId, tool_name: "compute_properties",
+    mcp_server: "properties",
+    input: { smiles: ["CCO"], properties: ["molecular_weight"], include_conformer: true },
+  };
+  emit(sessionId, "review.decided", {
+    ...queryBase, decision: "allow", reason: "常规物性计算，符合当前任务范围",
+    rule: "classifier", review_mode: "auto",
+  });
+  recordConformerQuery(sessionId, conformerId, queryOutput);
+
+  const conformer = ethanolItem.conformer;
+  let program;
+  if (mode === "missing-conformer") {
+    program = molecule3DProgram([], []);
+  } else if (mode === "conformer-error") {
+    program = molecule3DProgram([], [], "构象生成失败：结构无法嵌入三维空间");
+  } else if (mode === "mismatch") {
+    const tampered = conformer.atoms.map((atom, index) => index === 0 ? { ...atom, x: atom.x + 0.5 } : atom);
+    program = molecule3DProgram(tampered, conformer.bonds);
+  } else {
+    program = molecule3DProgram(conformer.atoms, conformer.bonds);
+  }
+  const descriptor = {
+    schema_version: "sextans.interface.v1",
+    kind: "openui_lang",
+    library: "@openuidev/intelligent-ui-library",
+    library_version: "0.0.7",
+    program,
+    source_tool_call_ids: [conformerId],
+  };
+  const toolCallId = `call-iface-3d-${runId}`;
+  const base = {
+    tenant_id: "t1", tool_call_id: toolCallId, tool_name: "generate_interface",
+    mcp_server: "runtime", input: { descriptor },
+  };
+
+  if (mode === "mismatch") {
+    const reason = "三维分子视图的构象坐标与来源查询记录中的权威构象不一致，请逐字转写来源结果中的原子与化学键";
+    const presentation = {
+      decision: "deny", reason, rule: "interface_conformer",
+      code: "CONFORMER_COORDINATE_MISMATCH", rule_tier: "hard_deny",
+      rules_version: "sextans-presentation-rules-2026-12-29.v2",
+      source_tool_call_ids: [conformerId], source: "rules",
+    };
+    emit(sessionId, "review.decided", {
+      ...base, decision: "deny", reason, rule: "interface_conformer",
+      code: "CONFORMER_COORDINATE_MISMATCH", review_mode: "auto", presentation,
+    });
+    appendRawArchive(sessionId, `raw-${toolCallId}`, {
+      tool_call_id: toolCallId, tool_name: "generate_interface", status: "denied", output: null,
+      decision: { decision: "deny", reason, rule: "interface_conformer", presentation },
+    });
+    await runSimpleReplyScript(sessionId, runId, "三维视图坐标未通过来源一致性核对，已保留原始查询记录。");
+    return;
+  }
+
+  const presentation = {
+    decision: "allow",
+    reason: "三维分子视图坐标与来源一致",
+    rule: "presentation_rules",
+    code: null,
+    rule_tier: "allow",
+    source_tool_call_ids: [conformerId],
+  };
+  const output = { ok: true, interface_id: toolCallId, schema_version: "1", descriptor, presentation };
+  emit(sessionId, "review.decided", {
+    ...base, decision: "allow", reason: presentation.reason,
+    rule: presentation.rule, review_mode: "auto", presentation,
+  });
+  emit(sessionId, "tool_call.started", { ...base, review_result: "allow" });
+  emit(sessionId, "tool_call.completed", {
+    ...base, status: "success", output, error: null, duration_ms: 6, review_result: "allow",
+  });
+  appendRawArchive(sessionId, `raw-${toolCallId}`, {
+    tool_call_id: toolCallId, tool_name: "generate_interface", status: "success", output,
+  });
+  emit(sessionId, "interface.generated", {
+    tenant_id: "t1", interface_id: toolCallId, tool_call_id: toolCallId, descriptor, ...presentation,
+  });
+  const replyText = mode === "missing-conformer"
+    ? "该分子暂无可用的权威构象数据，已显示中文说明。"
+    : mode === "conformer-error"
+      ? "构象生成未成功，已在三维视图中显示原因。"
+      : "已生成受控三维分子视图。";
+  await runSimpleReplyScript(sessionId, runId, replyText);
+}
+
 function displayValidationReport(artifactId) {
   return {
     validation_id: `validation-${artifactId}`,
@@ -982,21 +1138,6 @@ function displayValidationReport(artifactId) {
     warnings: [],
     indeterminate: [],
   };
-}
-
-function displayArtifactHtml() {
-  return (
-    '<div id="artifact-view">等待</div><script>' +
-    'var d=window.__SEXTANS_DATA__;' +
-    'var r=d&&d.records&&d.records[0]?d.records[0].data:null;' +
-    'var el=document.getElementById("artifact-view");' +
-    'if(r){var p=r.payload||{};' +
-    'var names=p.candidates?p.candidates.map(function(c){return c.name||c.molecule_id}).join(","):' +
-    '(p.steps?p.steps.map(function(s){return s.title}).join(","):r.summary);' +
-    'el.textContent="产物已展示:"+r.id+"|"+r.title+"|"+names;}' +
-    'else{el.textContent="无数据";}' +
-    '</script>'
-  );
 }
 
 function artifactRecord(sessionId, id, type, title, summary, payload, options = {}) {
@@ -1023,9 +1164,35 @@ function artifactRecord(sessionId, id, type, title, summary, payload, options = 
 }
 
 function emitArtifactCreatedEvent(sessionId, artifact) {
+  const toolCallId = artifact.tool_call_id ?? `call-${artifact.id}`;
+  artifact.tool_call_id = toolCallId;
   const list = artifacts.get(sessionId) || [];
   if (!list.some((item) => item.id === artifact.id)) list.push(artifact);
   artifacts.set(sessionId, list);
+  const toolName =
+    artifact.artifact_type === "experiment_plan"
+      ? "render_experiment_plan"
+      : artifact.artifact_type === "formulation_candidates"
+        ? "validate_and_publish_formulation"
+        : "publish_ranked_candidates";
+  const records = rawArchiveRecords.get(sessionId) || [];
+  const record = rawRecord(`raw-${toolCallId}`, sessionId, records.length + 1, "tool.result", {
+    tool_call_id: toolCallId,
+    tool_name: toolName,
+    status: "success",
+    output: {
+      artifact_card: {
+        artifact_id: artifact.id,
+        artifact_type: artifact.artifact_type,
+        title: artifact.title,
+        summary: artifact.summary,
+        payload: artifact.payload,
+      },
+    },
+    artifact_identity: artifact.id,
+  });
+  record.correlation_id = toolCallId;
+  pushArchiveRecord(sessionId, record);
   emit(sessionId, "artifact.created", {
     schema_version: "1.0",
     tenant_id: "t1",
@@ -1037,7 +1204,7 @@ function emitArtifactCreatedEvent(sessionId, artifact) {
     refs: artifact.refs,
     revision: artifact.revision,
     supersedes_artifact_id: null,
-    tool_call_id: `call-${artifact.id}`,
+    tool_call_id: toolCallId,
     validation_state: artifact.validation_state,
     validation: artifact.validation_report ?? null,
   });
@@ -1071,15 +1238,28 @@ function emitArchivedInterface(sessionId, toolCallId, descriptor, presentation) 
   });
 }
 
-function artifactDisplayDescriptor(ref, title = "产物视图") {
-  const program =
-    `root = Col([view])\nview = HtmlView(${JSON.stringify(displayArtifactHtml())}, ` +
-    `${JSON.stringify(ref)}, 280, ${JSON.stringify(title)})`;
+const MOLECULE_ARTIFACT_PROGRAM =
+  'root = Col([heading, table])\n' +
+  'heading = Title("受控候选分子")\n' +
+  'table = Table(["分子编号", "名称", "SMILES", "HOMO（eV）"], ' +
+  '[["M-001", "1,3-丙烷磺酸内酯", "O=S1(=O)CCCO1", -6.8], ' +
+  '["M-002", "碳酸亚乙烯酯", "C1COC(=O)O1", -7.3]])';
+
+const PLAN_ARTIFACT_PROGRAM =
+  'root = Col([heading, steps, bom])\n' +
+  'heading = Title("受控实验方案")\n' +
+  'steps = Table(["步骤", "内容", "时长（min）"], ' +
+  '[["配制电解液", "按配比称量并溶解", 30], ["循环测试", "0.5C 充放电 50 圈", 120]])\n' +
+  'bom = Table(["物料", "作用", "配比"], [["LiPF6", "锂盐", 0.12]])';
+
+function artifactDisplayDescriptor(sourceToolCallId, program) {
   return {
     schema_version: "sextans.interface.v1",
     kind: "openui_lang",
     library: "@openuidev/intelligent-ui-library",
     library_version: "0.0.7",
+    surface: "message",
+    source_tool_call_ids: [sourceToolCallId],
     program,
   };
 }
@@ -1124,7 +1304,7 @@ async function runArtifactDisplayScript(sessionId, runId, mode) {
 
   if (mode === "degraded") {
     emitArtifactCreatedEvent(sessionId, molecule);
-    emitArchivedInterface(sessionId, `call-${runId}`, artifactDisplayDescriptor("artifact:art-display-1"), {
+    emitArchivedInterface(sessionId, `call-${runId}`, artifactDisplayDescriptor("call-art-display-1", MOLECULE_ARTIFACT_PROGRAM), {
       decision: "downgrade",
       reason: "本轮数据不适合完整渲染，已降级为文字说明",
       rule: "presentation_classifier",
@@ -1135,7 +1315,7 @@ async function runArtifactDisplayScript(sessionId, runId, mode) {
   }
 
   emitArtifactCreatedEvent(sessionId, molecule);
-  emitArchivedInterface(sessionId, `call-${runId}`, artifactDisplayDescriptor("artifact:art-display-1"), allowPresentation);
+  emitArchivedInterface(sessionId, `call-${runId}`, artifactDisplayDescriptor("call-art-display-1", MOLECULE_ARTIFACT_PROGRAM), allowPresentation);
 
   if (mode === "multi") {
     const plan = artifactRecord(
@@ -1164,7 +1344,7 @@ async function runArtifactDisplayScript(sessionId, runId, mode) {
     emitArchivedInterface(
       sessionId,
       `call-${runId}-plan`,
-      artifactDisplayDescriptor("artifact:art-display-2"),
+      artifactDisplayDescriptor("call-art-display-2", PLAN_ARTIFACT_PROGRAM),
       allowPresentation,
     );
     await runSimpleReplyScript(sessionId, runId, "已分别按权威产物数据展示两个产物界面。");
@@ -1204,32 +1384,31 @@ function contextSurfaceDescriptor(surface, refKind, sessionId, expression) {
   };
 }
 
-function emitContextSurface(sessionId, surface, refKind, expression) {
-  const descriptor = contextSurfaceDescriptor(surface, refKind, sessionId, expression);
-  const toolCallId = `call-ctx-${surface}`;
+function emitContextSurfaceDenied(sessionId, surface, refKind) {
+  const descriptor = contextSurfaceDescriptor(surface, refKind, sessionId, '"不应出现"');
+  const toolCallId = `call-ctx-denied-${surface}`;
+  const reason = "生成界面仅在消息流中展示，热点笔记等右侧明细区域由原生组件呈现";
   const presentation = {
-    decision: "allow",
-    reason: "界面描述符合受控组件与确定性要求",
-    rule: "presentation_rules",
-    code: null,
+    decision: "deny",
+    reason,
+    rule: "interface_surface",
+    code: "INTERFACE_SURFACE_FORBIDDEN",
   };
   const base = {
     tenant_id: "t1", tool_call_id: toolCallId, tool_name: "generate_interface",
     mcp_server: "runtime", input: { descriptor },
   };
-  const output = { ok: true, interface_id: toolCallId, schema_version: "1", descriptor, presentation };
-  emit(sessionId, "review.decided", { ...base, decision: "allow", reason: presentation.reason,
-    rule: presentation.rule, review_mode: "auto", presentation });
-  emit(sessionId, "tool_call.started", { ...base, review_result: "allow" });
-  emit(sessionId, "tool_call.completed", { ...base, status: "success", output,
-    error: null, duration_ms: 5, review_result: "allow" });
+  emit(sessionId, "review.decided", { ...base, decision: "deny", reason,
+    rule: "interface_surface", code: "INTERFACE_SURFACE_FORBIDDEN",
+    review_mode: "auto", presentation });
   const records = rawArchiveRecords.get(sessionId) || [];
   pushArchiveRecord(sessionId, rawRecord(`raw-${toolCallId}`, sessionId, records.length + 1,
-    "tool.result", {
-      tool_call_id: toolCallId, tool_name: "generate_interface", status: "success", output,
+    "review.decided", {
+      tool_call_id: toolCallId, tool_name: "generate_interface", mcp_server: "runtime",
+      input: { descriptor }, decision: "deny", reason,
+      rule: "interface_surface", code: "INTERFACE_SURFACE_FORBIDDEN",
+      review_mode: "auto", presentation,
     }));
-  emit(sessionId, "interface.generated", { tenant_id: "t1", interface_id: toolCallId,
-    tool_call_id: toolCallId, descriptor, ...presentation });
 }
 
 function seedContextProjections(sessionId) {
@@ -1327,22 +1506,45 @@ function seedContextProjections(sessionId) {
   }));
 }
 
+function seedLegacyContextSurfaces(sessionId) {
+  const legacy = [
+    ["hot_note", "hot_note", '"注入热点:" + r.content.goal + ":" + r.version'],
+    ["memory_index", "memory_index", '"注入记忆:" + r.indexes[0].summary + ":" + r.indexes[0].version'],
+    ["activity_timeline", "activity_timeline",
+      '"注入活动:" + r.entries.some(function(e){return e.title==="团队任务更新"})'],
+    ["team_board", "team_board",
+      '"注入看板:" + r.tasks[0].title + ":" + r.tasks[0].status + ":" + r.messages.length'],
+    ["review_detail", "review_record", '"注入审核:" + r.reviews[0].tool_call_id + ":" + r.reviews[0].decision'],
+    ["validation_detail", "validation_report",
+      '"注入核验:" + r.artifacts.length'],
+  ];
+  for (const [surface, refKind, expression] of legacy) {
+    const descriptor = contextSurfaceDescriptor(surface, refKind, sessionId, expression);
+    const toolCallId = `call-legacy-${surface}`;
+    const records = rawArchiveRecords.get(sessionId) || [];
+    pushArchiveRecord(sessionId, rawRecord(`raw-${toolCallId}`, sessionId, records.length + 1,
+      "tool.result", {
+        tool_call_id: toolCallId, tool_name: "generate_interface", status: "success",
+        output: {
+          ok: true, interface_id: toolCallId, schema_version: "1", descriptor,
+          presentation: {
+            decision: "allow", reason: "历史界面描述符合当时规则", rule: "presentation_rules", code: null,
+          },
+        },
+      }));
+  }
+}
+
 async function runContextSurfaceScript(sessionId, runId, mode) {
   emit(sessionId, "session.status", { tenant_id: "t1", run_id: runId, status: "running" });
   seedContextProjections(sessionId);
   if (mode === "all") {
-    emitContextSurface(sessionId, "hot_note", "hot_note",
-      '"注入热点:" + r.content.goal + ":" + r.version');
-    emitContextSurface(sessionId, "memory_index", "memory_index",
-      '"注入记忆:" + r.indexes[0].summary + ":" + r.indexes[0].version');
-    emitContextSurface(sessionId, "activity_timeline", "activity_timeline",
-      '"注入活动:" + r.entries.some(function(e){return e.title==="团队任务更新"}) + ":" + r.entries.some(function(e){return e.title==="团队定向消息"})');
-    emitContextSurface(sessionId, "team_board", "team_board",
-      '"注入看板:" + r.tasks[0].title + ":" + r.tasks[0].status + ":" + r.messages.length');
-    emitContextSurface(sessionId, "review_detail", "review_record",
-      '"注入审核:" + r.reviews[0].tool_call_id + ":" + r.reviews[0].decision');
-    emitContextSurface(sessionId, "validation_detail", "validation_report",
-      '"注入核验:" + r.query_records[0].validation.status + ":" + r.artifacts.length');
+    emitContextSurfaceDenied(sessionId, "hot_note", "hot_note");
+    emitContextSurfaceDenied(sessionId, "memory_index", "memory_index");
+    emitContextSurfaceDenied(sessionId, "activity_timeline", "activity_timeline");
+    emitContextSurfaceDenied(sessionId, "team_board", "team_board");
+    emitContextSurfaceDenied(sessionId, "review_detail", "review_record");
+    emitContextSurfaceDenied(sessionId, "validation_detail", "validation_report");
   } else if (mode === "degraded") {
     const descriptor = contextSurfaceDescriptor("hot_note", "hot_note", sessionId,
       '"不应出现"');
@@ -1359,7 +1561,7 @@ async function runContextSurfaceScript(sessionId, runId, mode) {
       decision: "allow", reason: "界面描述符合受控组件与确定性要求",
       rule: "presentation_rules", code: null });
   }
-  await runSimpleReplyScript(sessionId, runId, "已生成上下文与协作明细界面。");
+  await runSimpleReplyScript(sessionId, runId, "右侧明细区域已由原生组件展示。");
 }
 
 async function runSimpleReplyScript(sessionId, runId, text) {
@@ -1843,6 +2045,11 @@ const server = http.createServer(async (req, res) => {
   if (method === "GET" && path === "/healthz") {
     return sendJson(res, 200, { status: "ok" });
   }
+  if (method === "POST" && path === "/__seed-legacy-surfaces") {
+    seedContextProjections("s1");
+    seedLegacyContextSurfaces("s1");
+    return sendJson(res, 200, { seeded: true });
+  }
   if (method === "POST" && path === "/__reset") {
     resetState();
     releaseAsync?.();
@@ -2017,6 +2224,8 @@ const server = http.createServer(async (req, res) => {
         void runInterfaceScript(sessionId, runId, "degraded");
       } else if (text.includes("生成界面")) {
         void runInterfaceScript(sessionId, runId, "valid");
+      } else if (text.includes("新路径禁用自由视图")) {
+        void runLiveRetiredFreeViewScript(sessionId, runId);
       } else if (text.includes("自由视图缺引用")) {
         void runFreeViewScript(sessionId, runId, "missing-ref");
       } else if (text.includes("自由视图缺记录")) {
@@ -2045,6 +2254,14 @@ const server = http.createServer(async (req, res) => {
         void runFreeViewScript(sessionId, runId, "3d-smiles-geometry");
       } else if (text.includes("自由视图 3D 分子")) {
         void runFreeViewScript(sessionId, runId, "3d");
+      } else if (text.includes("受控三维分子视图")) {
+        void runMolecule3DScript(sessionId, runId, "valid");
+      } else if (text.includes("受控三维缺构象")) {
+        void runMolecule3DScript(sessionId, runId, "missing-conformer");
+      } else if (text.includes("受控三维构象错误")) {
+        void runMolecule3DScript(sessionId, runId, "conformer-error");
+      } else if (text.includes("受控三维坐标不一致")) {
+        void runMolecule3DScript(sessionId, runId, "mismatch");
       } else if (text.includes("自由视图")) {
         void runFreeViewScript(sessionId, runId, "valid");
       } else if (text.includes("团队确认")) {

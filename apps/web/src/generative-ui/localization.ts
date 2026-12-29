@@ -2,7 +2,6 @@
 // Upstream packages stay unmodified; descriptions, group headers/notes and
 // function help are overridden here so the generated prompt and spec stay in
 // Chinese and never expose upstream or forbidden terminology.
-import { HTML_VIEW_DESCRIPTION } from "./free-view/HtmlView";
 
 export const COMPONENT_DESCRIPTIONS: Record<string, string> = {
   Col: "垂直布局；不指定 gap 时按文章段落方式留白。",
@@ -56,7 +55,6 @@ export const COMPONENT_DESCRIPTIONS: Record<string, string> = {
   Polyline: "points 形如 \"0,0 10,5 20,0\"。",
   Polygon: "闭合形状；points 形如 \"0,0 10,5 20,0\"。fill 默认使用文字颜色；只设置描边时保持不填充。",
   SvgText: "在 x、y 位置的文本标签；anchor 决定文本哪一端对齐 x。",
-  HtmlView: HTML_VIEW_DESCRIPTION,
 };
 
 export const COMPONENT_GROUP_NAMES: Record<string, string> = {

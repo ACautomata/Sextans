@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { GeneratedInterface } from "../generative-ui/GeneratedInterface";
 import { isGeneratedInterfaceUsable } from "../generative-ui/query-record";
-import type { FreeViewDataResolver } from "../generative-ui/free-view/data";
+import type { FreeViewDataResolver } from "../generative-ui/legacy/data";
 import type { GeneratedInterfaceRecord } from "../generative-ui/types";
 import type { ReviewRecord } from "../stream";
 import { QueryRecordCard } from "./QueryRecordCard";

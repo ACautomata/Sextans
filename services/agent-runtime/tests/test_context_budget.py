@@ -28,7 +28,7 @@ from runtime.app.review.model import ClassifierVerdict
 from runtime.app.review.policy import ReviewPolicy
 from runtime.app.review.rules import DeterministicReviewRules
 from runtime.app.runner import RunOrchestrator
-from runtime.app.skills.catalog import ToolCatalog
+from runtime.app.skills.catalog import ToolCatalog, ToolDefinition
 from runtime.app.skills.registry import SkillRegistry
 from sextans.contracts import (
     ReviewDecision,
@@ -61,6 +61,8 @@ class ToolCallingModel(BaseChatModel):
     """Emits one search_compounds call, then a final reply, recording every prompt."""
 
     seen: list[list[BaseMessage]] = Field(default_factory=list)
+    tool_name: str = "search_compounds"
+    tool_args: dict[str, Any] = Field(default_factory=lambda: {"query": "碳酸乙烯酯", "top_k": 3})
 
     @property
     def _llm_type(self) -> str:
@@ -77,8 +79,8 @@ class ToolCallingModel(BaseChatModel):
             content="",
             tool_calls=[
                 {
-                    "name": "search_compounds",
-                    "args": {"query": "碳酸乙烯酯", "top_k": 3},
+                    "name": self.tool_name,
+                    "args": self.tool_args,
                     "id": "call-1",
                 }
             ],
@@ -287,7 +289,9 @@ class TestContextBudget:
             model,
             catalog=ToolCatalog([]),
             checkpointer=InMemorySaver(),
-            context_budget=ContextBudget(max_tokens=2000, tool_output_max_chars=5000),
+            context_budget=ContextBudget(
+                max_tokens=2000, tool_output_max_chars=5000, mcp_tool_names=frozenset()
+            ),
         ).compile()
         huge = "数据" * 4000
         messages: list[BaseMessage] = [
@@ -330,7 +334,10 @@ class TestContextBudget:
     async def test_tool_output_longer_than_limit_is_retained_in_state_and_truncated_for_llm(
         self,
     ) -> None:
-        model = ToolCallingModel()
+        model = ToolCallingModel(
+            tool_name="local_summary",
+            tool_args={},
+        )
         model.seen = []
         huge_payload = {
             "ok": True,
@@ -343,14 +350,26 @@ class TestContextBudget:
             "total": 20,
         }
         writer = FakeEventWriter()
+        catalog = ToolCatalog(
+            [
+                ToolDefinition(
+                    name="local_summary", mcp_server="runtime", args_schema={"type": "object"}
+                )
+            ]
+        )
         graph = ReActGraph(
             model,
-            tools={"search_compounds": lambda args: huge_payload},
+            tools={"local_summary": lambda args: huge_payload},
+            catalog=catalog,
             checkpointer=InMemorySaver(),
             events=writer,
-            context_budget=ContextBudget(max_tokens=80000, tool_output_max_chars=600),
+            context_budget=ContextBudget(
+                max_tokens=80000,
+                tool_output_max_chars=600,
+                mcp_tool_names=frozenset({"search_compounds"}),
+            ),
         ).compile()
-        request = self.make_request()
+        request = self.make_request().model_copy(update={"allowed_tools": ["local_summary"]})
         await RunOrchestrator(graph, writer).run(request, "run-tool")
 
         snapshot = await graph.aget_state({"configurable": {"thread_id": str(request.session_id)}})
@@ -366,6 +385,181 @@ class TestContextBudget:
 
         completed = next(e for e in writer.events if e[1] == SSEEventType.TOOL_CALL_COMPLETED)
         assert completed[2]["output"] == huge_payload
+
+    async def test_mcp_tool_result_enters_model_prompt_complete_without_hidden_truncation(
+        self,
+    ) -> None:
+        model = ToolCallingModel(tool_name="search_compounds")
+        model.seen = []
+        huge_payload = {
+            "ok": True,
+            "schema_version": "1",
+            "query": "碳酸乙烯酯",
+            "items": [
+                {"compound_id": f"c{index}", "name": "碳酸乙烯酯", "note": "说明" * 200}
+                for index in range(40)
+            ],
+            "tail_marker": "尾部完整标记-END",
+        }
+        full = json.dumps(huge_payload, ensure_ascii=False)
+        assert len(full) > 12000
+        writer = FakeEventWriter()
+        graph = ReActGraph(
+            model,
+            tools={"search_compounds": lambda args: huge_payload},
+            checkpointer=InMemorySaver(),
+            events=writer,
+            context_budget=ContextBudget(
+                max_tokens=80000,
+                tool_output_max_chars=600,
+                mcp_tool_names=frozenset({"search_compounds"}),
+            ),
+        ).compile()
+        request = self.make_request()
+        await RunOrchestrator(graph, writer).run(request, "run-mcp-full-prompt")
+
+        snapshot = await graph.aget_state({"configurable": {"thread_id": str(request.session_id)}})
+        tool_message = next(m for m in snapshot.values["messages"] if isinstance(m, ToolMessage))
+        assert tool_message.content == full
+        sent_tool = next(m for m in model.seen[-1] if isinstance(m, ToolMessage))
+        assert sent_tool.content == full
+        assert json.loads(sent_tool.content)["tail_marker"] == "尾部完整标记-END"
+        assert "truncated" not in json.loads(sent_tool.content)
+
+    async def prompt_messages_for_budget(self, budget: ContextBudget) -> list[BaseMessage]:
+        catalog = ToolCatalog(
+            [
+                ToolDefinition(
+                    name="search_compounds",
+                    mcp_server="compound",
+                    args_schema={"type": "object"},
+                ),
+                ToolDefinition(
+                    name="local_summary",
+                    mcp_server="runtime",
+                    args_schema={"type": "object"},
+                ),
+            ]
+        )
+        payload = {
+            "ok": True,
+            "rows": [{"id": index, "note": "完整数据" * 30} for index in range(20)],
+            "tail_marker": "尾部完整标记-END",
+        }
+        seen: list[list[BaseMessage]] = []
+
+        def turn_builder(messages, _index, _session_id):
+            seen.append(list(messages))
+            tool_ids = {
+                message.tool_call_id
+                for message in messages
+                if isinstance(message, ToolMessage)
+            }
+            if "call-mcp" not in tool_ids:
+                return AIMessage(
+                    content="",
+                    tool_calls=[{"name": "search_compounds", "args": {}, "id": "call-mcp"}],
+                )
+            if "call-local" not in tool_ids:
+                return AIMessage(
+                    content="",
+                    tool_calls=[{"name": "local_summary", "args": {}, "id": "call-local"}],
+                )
+            return AIMessage(content="已整理完成")
+
+        writer = FakeEventWriter()
+        graph = ReActGraph(
+            ScriptedToolModel(turn_builder=turn_builder),
+            tools={
+                "search_compounds": lambda args: payload,
+                "local_summary": lambda args: payload,
+            },
+            catalog=catalog,
+            checkpointer=InMemorySaver(),
+            events=writer,
+            context_budget=budget,
+        ).compile()
+        request = self.make_request().model_copy(
+            update={"allowed_tools": ["search_compounds", "local_summary"]}
+        )
+        await RunOrchestrator(graph, writer).run(request, "run-mixed-mcp-names")
+        return seen[-1]
+
+    async def test_react_graph_supplies_catalog_mcp_names_when_budget_omits_them(self) -> None:
+        sent = await self.prompt_messages_for_budget(
+            ContextBudget(max_tokens=80000, tool_output_max_chars=600)
+        )
+        by_call_id = {
+            message.tool_call_id: message
+            for message in sent
+            if isinstance(message, ToolMessage)
+        }
+        mcp_content = str(by_call_id["call-mcp"].content)
+        local_payload = json.loads(str(by_call_id["call-local"].content))
+        assert len(mcp_content) > 600
+        assert json.loads(mcp_content)["tail_marker"] == "尾部完整标记-END"
+        assert "truncated" not in json.loads(mcp_content)
+        assert local_payload["truncated"] is True
+        assert local_payload["tool"] == "local_summary"
+        assert len(str(by_call_id["call-local"].content)) <= 600
+
+    async def test_react_graph_respects_explicit_empty_mcp_names_on_budget(self) -> None:
+        sent = await self.prompt_messages_for_budget(
+            ContextBudget(max_tokens=80000, tool_output_max_chars=600, mcp_tool_names=frozenset())
+        )
+        by_call_id = {
+            message.tool_call_id: message
+            for message in sent
+            if isinstance(message, ToolMessage)
+        }
+        assert json.loads(str(by_call_id["call-mcp"].content))["truncated"] is True
+        assert json.loads(str(by_call_id["call-local"].content))["truncated"] is True
+
+    def test_mcp_tool_result_not_truncated_under_token_pressure_but_non_mcp_is(self) -> None:
+        budget = ContextBudget(
+            max_tokens=6000,
+            tool_output_max_chars=500,
+            mcp_tool_names=frozenset({"search_compounds"}),
+        )
+        mcp_text = json.dumps(
+            {"ok": True, "rows": ["甲" * 100 for _ in range(300)]}, ensure_ascii=False
+        )
+        non_mcp_text = json.dumps(
+            {"ok": True, "rows": ["乙" * 100 for _ in range(300)]}, ensure_ascii=False
+        )
+        messages: list[BaseMessage] = [
+            HumanMessage(content="开始查询"),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"name": "search_compounds", "args": {}, "id": "call-mcp"},
+                ],
+            ),
+            ToolMessage(content=mcp_text, tool_call_id="call-mcp", name="search_compounds"),
+        ]
+        window = budget.fit("简短系统提示", messages)
+        sent_mcp = next(
+            m
+            for m in window.messages
+            if isinstance(m, ToolMessage) and m.tool_call_id == "call-mcp"
+        )
+        assert sent_mcp.content == mcp_text
+
+        non_mcp_window = budget.fit(
+            "简短系统提示",
+            [
+                AIMessage(
+                    content="",
+                    tool_calls=[{"name": "generate_interface", "args": {}, "id": "call-local"}],
+                ),
+                ToolMessage(
+                    content=non_mcp_text, tool_call_id="call-local", name="generate_interface"
+                ),
+            ],
+        )
+        sent_non_mcp = next(m for m in non_mcp_window.messages if isinstance(m, ToolMessage))
+        assert len(str(sent_non_mcp.content)) < len(non_mcp_text)
+        assert "截断" in str(sent_non_mcp.content)
 
     async def test_handoff_draft_trims_old_messages_to_budget(self) -> None:
         draft = {
@@ -750,9 +944,7 @@ class TestContextBudget:
                 assert cursor >= 0
                 owner = messages[cursor]
                 assert isinstance(owner, AIMessage)
-                assert message.tool_call_id in {
-                    call["id"] for call in owner.tool_calls
-                }
+                assert message.tool_call_id in {call["id"] for call in owner.tool_calls}
 
     def test_budget_trimming_preserves_tool_call_pairing(self) -> None:
         messages: list[BaseMessage] = [
@@ -789,9 +981,9 @@ class TestContextBudget:
         ]
 
         for max_tokens in (40, 80, 120, 200, 400, 800, 2000, 10000):
-            window = ContextBudget(
-                max_tokens=max_tokens, tool_output_max_chars=200
-            ).fit("系统提示", messages)
+            window = ContextBudget(max_tokens=max_tokens, tool_output_max_chars=200).fit(
+                "系统提示", messages
+            )
 
             self.assert_tool_call_pairing(window.messages)
             assert window.messages[-1].type == "human"
@@ -835,7 +1027,7 @@ class TestContextBudget:
             tools={"search_compounds": blocking_search},
             checkpointer=InMemorySaver(),
             events=writer,
-            context_budget=ContextBudget(max_tokens=10000, tool_output_max_chars=400),
+            context_budget=ContextBudget(max_tokens=20000, tool_output_max_chars=400),
         ).compile()
         orchestrator = RunOrchestrator(graph, writer)
         session_id = uuid4()
@@ -859,9 +1051,7 @@ class TestContextBudget:
 
         sent = seen[-1]
         self.assert_tool_call_pairing(sent)
-        assert not any(
-            isinstance(message, AIMessage) and message.tool_calls for message in sent
-        )
+        assert not any(isinstance(message, AIMessage) and message.tool_calls for message in sent)
         assert not any(isinstance(message, ToolMessage) for message in sent)
         assert "取消前的调用" not in str(sent)
         assert any(
@@ -869,8 +1059,7 @@ class TestContextBudget:
             for message in sent
         )
         assert any(
-            isinstance(message, HumanMessage) and message.content == "开始查询"
-            for message in sent
+            isinstance(message, HumanMessage) and message.content == "开始查询" for message in sent
         )
         resaved = (await graph.aget_state(config)).values["messages"]
         assert any(isinstance(message, AIMessage) and message.tool_calls for message in resaved)
@@ -918,13 +1107,11 @@ class TestContextBudget:
             skills=skills,
             catalog=catalog,
             events=writer,
-            context_budget=ContextBudget(max_tokens=10000, tool_output_max_chars=400),
+            context_budget=ContextBudget(max_tokens=20000, tool_output_max_chars=400),
         ).compile()
         orchestrator = RunOrchestrator(graph, writer)
         session_id = uuid4()
-        await orchestrator.run(
-            self.make_request("开始查询", session_id=session_id), "run-gate"
-        )
+        await orchestrator.run(self.make_request("开始查询", session_id=session_id), "run-gate")
         config = {"configurable": {"thread_id": str(session_id)}}
         snapshot = await graph.aget_state(config)
         assert snapshot.interrupts
@@ -939,9 +1126,7 @@ class TestContextBudget:
 
         sent = seen[-1]
         self.assert_tool_call_pairing(sent)
-        assert not any(
-            isinstance(message, AIMessage) and message.tool_calls for message in sent
-        )
+        assert not any(isinstance(message, AIMessage) and message.tool_calls for message in sent)
         assert not any(isinstance(message, ToolMessage) for message in sent)
         assert "等待确认的调用" not in str(sent)
         assert any(
@@ -1069,8 +1254,7 @@ class TestContextBudgetEstimator:
                         "tool": "search_compounds",
                         "original_chars": 12345,
                         "preview": (
-                            '{"ok": true, "items": [{"compound_id": "c0", '
-                            '"name": "碳酸乙烯酯"'
+                            '{"ok": true, "items": [{"compound_id": "c0", "name": "碳酸乙烯酯"'
                         ),
                     },
                     ensure_ascii=False,
@@ -1095,8 +1279,7 @@ class TestContextBudgetEstimator:
             ),
             (
                 "numeric_dense",
-                "homo_ev=-7.123, lumo_ev=-1.456, logp=2.345, tpsa=43.21, "
-                "mw=118.13, hbd=1, hba=3",
+                "homo_ev=-7.123, lumo_ev=-1.456, logp=2.345, tpsa=43.21, mw=118.13, hbd=1, hba=3",
                 46,
             ),
             (
@@ -1273,9 +1456,7 @@ class TestContextBudgetConfiguration:
             {"tool_output_max_chars": 0},
         ],
     )
-    def test_invalid_context_budget_construction_fails_fast(
-        self, kwargs: dict[str, Any]
-    ) -> None:
+    def test_invalid_context_budget_construction_fails_fast(self, kwargs: dict[str, Any]) -> None:
         with pytest.raises(ValueError):
             ContextBudget(**kwargs)
 
@@ -1284,3 +1465,26 @@ class TestContextBudgetConfiguration:
         assert budget.max_tokens == 1000
         assert budget.window_tokens == 1000 + budget.output_reserve_tokens
         assert budget.tool_output_max_chars == 400
+
+
+class TestContextBudgetMcpNamesInjection:
+    def test_default_does_not_resolve_concrete_catalog_and_only_truncates_non_mcp(self) -> None:
+        budget = ContextBudget(max_tokens=80000, tool_output_max_chars=200)
+        text = json.dumps({"ok": True, "items": ["甲" * 20 for _ in range(30)]}, ensure_ascii=False)
+        messages = [
+            HumanMessage(content="查询"),
+            AIMessage(
+                content="",
+                tool_calls=[{"name": "search_compounds", "args": {}, "id": "call-q1"}],
+            ),
+            ToolMessage(content=text, tool_call_id="call-q1", name="search_compounds"),
+        ]
+
+        window = budget.fit("系统提示", messages)
+
+        sent_tool = next(m for m in window.messages if isinstance(m, ToolMessage))
+        assert json.loads(sent_tool.content)["truncated"] is True
+        assert budget.is_mcp_tool_name("search_compounds") is False
+        assert ContextBudget(
+            max_tokens=80000, mcp_tool_names=frozenset({"search_compounds"})
+        ).is_mcp_tool_name("search_compounds") is True
