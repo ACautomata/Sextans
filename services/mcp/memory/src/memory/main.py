@@ -26,6 +26,7 @@ from memory.application.index.query import QueryMemoryIndex
 from memory.application.index.raw import ReadIndexedRawRecord
 from memory.application.index.use_case import MemoryIndexUseCase
 from memory.config import Settings
+from memory.metrics import ArchiveRetrievalMetrics
 from memory.server import MemoryMcpServer
 
 
@@ -106,6 +107,9 @@ class MemoryApplication:
             authorization,
         )
         self._server.bind_indexes(indexes, query, raw)
+        retrieval_metrics = ArchiveRetrievalMetrics(
+            self._metrics.registry, self._settings.archive_search_mode
+        )
         archive = SessionArchiveRetrieval(
             PostgresArchiveSearchRepository(
                 self._handle, mode=self._settings.archive_search_mode
@@ -113,12 +117,15 @@ class MemoryApplication:
             self._access,
             ArchiveScopePolicy(authorization),
             ArchiveResultProjector(CjkBigramTokenizer()),
+            metrics=retrieval_metrics,
+            search_mode=self._settings.archive_search_mode,
         )
         self._server.bind_archive(archive)
         archive_sql = QueryCanonicalArchive(
             PostgresArchiveSqlQuery(self._handle),
             self._access,
             ArchiveScopePolicy(authorization),
+            metrics=retrieval_metrics,
         )
         self._server.bind_archive_query(archive_sql)
 

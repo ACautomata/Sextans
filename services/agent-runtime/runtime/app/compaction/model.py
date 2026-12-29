@@ -265,6 +265,7 @@ class CompactionAttempt:
     schemas: list[dict[str, Any]]
     trigger_source: str = "auto"
     focus: str | None = None
+    started: float = 0.0
 
 
 @dataclass(frozen=True)

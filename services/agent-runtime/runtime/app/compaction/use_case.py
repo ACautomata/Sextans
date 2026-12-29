@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from dataclasses import replace
 from typing import Any
 from uuid import UUID, uuid5
@@ -33,6 +34,7 @@ from runtime.app.compaction.repository import (
     TrajectoryContentReader,
 )
 from runtime.app.compaction.validation import ProjectionValidator
+from runtime.app.metrics import RuntimeMetrics
 
 logger = logging.getLogger(__name__)
 
@@ -133,6 +135,9 @@ class ContextCompactor:
                 if not circuit.watermark_advanced(
                     current_watermark, current_input_count
                 ):
+                    RuntimeMetrics.record_compaction(
+                        trigger_source=trigger_source, outcome="circuit_open"
+                    )
                     return self._previous_view(
                         fitted_system, active, messages, schemas
                     )
@@ -152,6 +157,7 @@ class ContextCompactor:
             schemas=schemas,
             trigger_source=trigger_source,
             focus=focus,
+            started=time.monotonic(),
         )
         try:
             built = await self._build_candidate(
@@ -217,11 +223,14 @@ class ContextCompactor:
                 detail=validation.code,
             )
 
+        duration_ms = round(max(0.0, (time.monotonic() - attempt.started) * 1000), 3)
         try:
             archived = await self._trajectory.append(
                 state,
                 "context.compacted",
-                self._compacted_payload(persisted, tokens_after, trigger_source, focus),
+                self._compacted_payload(
+                    persisted, tokens_after, trigger_source, focus, duration_ms
+                ),
                 references=persisted.replaced_record_ids,
                 record_id=ProjectionBuilder.compacted_record_id(
                     persisted.projection_id, trigger_source, focus
@@ -247,6 +256,16 @@ class ContextCompactor:
                 detail="activate",
             )
         await self._save_circuit(circuit.record_success())
+        tokens_before = persisted.tokens_before
+        ratio = round(tokens_after / tokens_before, 6) if tokens_before else 0.0
+        RuntimeMetrics.record_compaction(
+            trigger_source=trigger_source,
+            outcome="success",
+            duration_seconds=duration_ms / 1000.0,
+            tokens_before=tokens_before,
+            tokens_after=tokens_after,
+            compression_ratio=ratio,
+        )
         return CompactionView(
             system_prompt=compacted_system,
             messages=view_messages,
@@ -341,6 +360,22 @@ class ContextCompactor:
             threshold=self._config.failure_threshold,
         )
         await self._save_circuit(updated)
+        tokens_before = self._policy.estimate_prompt_tokens(
+            attempt.fitted_system, attempt.schemas, attempt.messages
+        )
+        duration_ms = round(max(0.0, (time.monotonic() - attempt.started) * 1000), 3)
+        RuntimeMetrics.record_compaction(
+            trigger_source=attempt.trigger_source,
+            outcome=(
+                "fallback_previous"
+                if fallback_view == "previous_projection"
+                else "fallback_trim"
+            ),
+            duration_seconds=duration_ms / 1000.0,
+            tokens_before=tokens_before,
+            reason_code=reason_code,
+            circuit_opened=updated.circuit_open and not attempt.circuit.circuit_open,
+        )
         payload: dict[str, Any] = {
             "reason_code": reason_code,
             "detail": detail,
@@ -352,6 +387,9 @@ class ContextCompactor:
             "trigger_source": attempt.trigger_source,
             "focus": attempt.focus,
             "failure_watermark": watermark,
+            "tokens_before": tokens_before,
+            "duration_ms": duration_ms,
+            "sync_p95_target_ms": self._config.sync_p95_target_ms,
             "algorithm_version": (
                 candidate.algorithm_version
                 if candidate is not None
@@ -562,13 +600,19 @@ class ContextCompactor:
             )
         return replace(projection, tokens_before=tokens_before), slots
 
-    @staticmethod
     def _compacted_payload(
+        self,
         projection: ContextProjection,
         tokens_after: int,
         trigger_source: str | None = None,
         focus: str | None = None,
+        duration_ms: float = 0.0,
     ) -> dict[str, Any]:
+        ratio = (
+            round(tokens_after / projection.tokens_before, 6)
+            if projection.tokens_before
+            else 0.0
+        )
         return {
             "projection_id": str(projection.projection_id),
             "from_seq": projection.from_seq,
@@ -586,6 +630,10 @@ class ContextCompactor:
             ],
             "tokens_before": projection.tokens_before,
             "tokens_after": tokens_after,
+            "compression_ratio": ratio,
+            "duration_ms": duration_ms,
+            "from_fallback": False,
+            "sync_p95_target_ms": self._config.sync_p95_target_ms,
             "token_count": projection.token_count,
             "raw_records_retained": True,
             "checkpoint_rewritten": False,

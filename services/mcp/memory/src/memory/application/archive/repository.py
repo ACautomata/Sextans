@@ -41,6 +41,21 @@ class CanonicalArchiveRepository(Protocol):
     ) -> list[ArchiveRecordCandidate]: ...
 
 
+class ArchiveMetricsRecorder(Protocol):
+    """Inner-owned metric sink for archive retrieval latency and size."""
+
+    def record_retrieval(
+        self,
+        *,
+        operation: str,
+        mode: str,
+        outcome: str,
+        duration_seconds: float,
+        row_count: int = 0,
+        bytes_returned: int = 0,
+    ) -> None: ...
+
+
 class CanonicalArchiveSqlQuery(Protocol):
     async def execute(
         self,
