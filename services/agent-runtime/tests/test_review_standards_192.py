@@ -18,8 +18,8 @@ from runtime.app.review.rules import NumericalPlanReferenceRule
 
 class TestArtifactPublisherDeadBranchRemoved:
     def test_planning_report_not_in_generic_domain_candidate_branch(self) -> None:
-        source = Path(
-            "services/agent-runtime/runtime/app/artifacts.py"
+        source = (
+            Path(__file__).resolve().parents[1] / "runtime/app/artifacts.py"
         ).read_text(encoding="utf-8")
         tree = ast.parse(source)
         domain_candidate_assigns = [

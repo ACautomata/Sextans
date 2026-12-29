@@ -268,8 +268,9 @@ class TestSolveModelUseCase:
         assert conflict.value.details["category"] == "idempotency_conflict"
         assert insert_calls == ["op-single-owner"]
 
-        source_path = Path(
-            "services/mcp/numerics/src/numerics/application/solving/use_case.py"
+        source_path = (
+            Path(__file__).resolve().parents[1]
+            / "src/numerics/application/solving/use_case.py"
         )
         source = source_path.read_text(encoding="utf-8")
         tree = ast.parse(source)

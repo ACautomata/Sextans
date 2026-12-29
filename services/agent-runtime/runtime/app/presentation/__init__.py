@@ -22,6 +22,7 @@ from runtime.app.presentation.model import (
     SourceToolResult,
     SourceToolResultReader,
 )
+from runtime.app.presentation.planning_report import PlanningReportSourceRule
 from runtime.app.presentation.reason import PresentationReasonGuard
 from runtime.app.presentation.retry import PresentationDenialCounter
 from runtime.app.presentation.rules import (
@@ -52,6 +53,7 @@ __all__ = [
     "InterfaceSpec",
     "McpToolClassifier",
     "LlmPresentationClassifier",
+    "PlanningReportSourceRule",
     "MessageSurfaceRule",
     "NonDeterministicFunctionRule",
     "PresentationClassifier",

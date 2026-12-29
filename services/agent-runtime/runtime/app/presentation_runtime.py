@@ -12,6 +12,7 @@ from runtime.app.presentation import (
     InterfaceSpec,
     MessageSurfaceRule,
     NonDeterministicFunctionRule,
+    PlanningReportSourceRule,
     PresentationClassifier,
     PresentationGate,
     PresentationReasonGuard,
@@ -65,7 +66,9 @@ class PresentationGateFactory:
         source_rules: Sequence[PresentationRule] | None = None,
     ) -> PresentationGate:
         source_rule_items = (
-            tuple(source_rules) if source_rules is not None else (ConformerCoordinateRule(),)
+            tuple(source_rules)
+            if source_rules is not None
+            else (ConformerCoordinateRule(), PlanningReportSourceRule())
         )
         resolved_rules = (
             rules_config if rules_config is not None else PresentationRulesConfigLoader().load()
