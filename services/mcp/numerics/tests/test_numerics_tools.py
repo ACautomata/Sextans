@@ -14,7 +14,6 @@ from http_harness import LiveHttpServer
 from numerics.application.solving.model import (
     JobSnapshot,
     ResourcePolicy,
-    RunLifecycle,
     RunStatus,
 )
 from numerics.application.solving.use_case import (
@@ -45,9 +44,9 @@ class NumericsToolHarness:
         succeed_after_polls: int | None = 2,
         succeed_delay_seconds: float | None = None,
     ) -> None:
-        lifecycle = RunLifecycle()
-        self.repo = InMemoryRunRepository(lifecycle)
+        self.repo = InMemoryRunRepository()
         self.backend = ScriptedSolverBackend(
+            self.repo,
             succeed_after_polls=succeed_after_polls,
             succeed_delay_seconds=succeed_delay_seconds,
         )
@@ -56,10 +55,9 @@ class NumericsToolHarness:
             self.repo,
             self.backend,
             policy,
-            lifecycle,
             SolveRunOptions(poll_interval_seconds=0.02),
         )
-        get_result = GetRunResultUseCase(self.repo, lifecycle)
+        get_result = GetRunResultUseCase(self.repo)
         self.toolbox = NumericsToolbox(solve, get_result)
         self.settings = Settings(
             database_url="postgresql://mcp_numerics:unused@127.0.0.1:5432/unused",
@@ -315,7 +313,7 @@ class TestSolveModelMcpContract:
 
                 await h_slow.repo.complete_from_worker(
                     claimed.id,
-                    claimed.lease_id or "",
+                    claimed.lease.lease_id or "",
                     "worker-a",
                     JobSnapshot(
                         job_id=claimed.id,

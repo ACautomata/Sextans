@@ -10,13 +10,13 @@ from typing import Any, Protocol
 from uuid import uuid4
 
 from numerics.application.solving.model import (
+    DEFAULT_INLINE_RESULT_MAX_BYTES,
     ERROR_INFRASTRUCTURE,
     VALID_ACTOR_KINDS,
     CompletionEvent,
     InvalidSolveInput,
     NumericalRun,
     ResourcePolicy,
-    RunLifecycle,
     RunNotFoundError,
     SolveIdentity,
 )
@@ -35,6 +35,7 @@ class SolveRunOptions:
     image_digest: str = ""
     environment_lock_hash: str = ""
     solver_backend: str = "worker_pool"
+    inline_result_max_bytes: int = DEFAULT_INLINE_RESULT_MAX_BYTES
 
 
 @dataclass(frozen=True)
@@ -75,13 +76,11 @@ class SolveModelUseCase:
         repository: RunRepository,
         backend: SolverBackend,
         policy: ResourcePolicy,
-        lifecycle: RunLifecycle | None = None,
         options: SolveRunOptions | None = None,
     ) -> None:
         self._repo = repository
         self._backend = backend
         self._policy = policy
-        self._lifecycle = lifecycle or RunLifecycle()
         self._options = options or SolveRunOptions()
         self._submit_lock = asyncio.Lock()
 
@@ -106,61 +105,42 @@ class SolveModelUseCase:
             code, params, resources, timeout, run_in_background
         )
         req_hash = validated.request_hash()
-        requested_raw = dict(resources) if isinstance(resources, dict) else {}
 
         async with self._submit_lock:
             existing = await self._repo.get_by_operation(identity.tenant_id, op_id)
             if existing is not None:
-                if existing.request_hash != req_hash:
-                    raise InvalidSolveInput(
-                        "相同 operation_id 已对应不同的代码、参数或资源配置",
-                        "idempotency_conflict",
-                        details={"operation_id": op_id},
-                    )
+                existing.ensure_request_matches(req_hash)
                 row = existing
             else:
-                now = datetime.now(UTC)
-                candidate = NumericalRun(
-                    id=str(uuid4()),
+                spec = validated.to_job_spec(
+                    identity,
+                    job_id=str(uuid4()),
                     operation_id=op_id,
-                    tenant_id=identity.tenant_id,
-                    session_id=identity.session_id,
-                    user_id=identity.user_id,
-                    actor_kind=identity.actor_kind,
-                    actor_id=identity.actor_id,
-                    tool_call_id=identity.tool_call_id,
-                    code=validated.code,
-                    code_sha256=validated.code_sha256(),
-                    params=validated.params,
-                    params_sha256=validated.params_sha256(),
-                    request_hash=req_hash,
-                    requested_resources=requested_raw,
-                    resources=validated.effective_resources,
-                    walltime_seconds=validated.effective_resources.walltime_seconds,
-                    detached=validated.run_in_background,
-                    solver_backend=self._options.solver_backend,
                     image_digest=self._options.image_digest,
                     environment_lock_hash=self._options.environment_lock_hash,
-                    created_at=now,
-                    updated_at=now,
+                    solver_backend=self._options.solver_backend,
                 )
-                await self._backend.submit_job(self._lifecycle.to_job_spec(candidate))
-                row, created = await self._repo.insert_idempotent(candidate)
-                if not created and row.request_hash != req_hash:
-                    raise InvalidSolveInput(
-                        "相同 operation_id 已对应不同的代码、参数或资源配置",
-                        "idempotency_conflict",
-                        details={"operation_id": op_id},
-                    )
+                handle = await self._backend.submit_job(spec)
+                persisted = await self._repo.get_by_id(handle.run_id)
+                if persisted is None:
+                    persisted = await self._repo.get_by_operation(identity.tenant_id, op_id)
+                if persisted is None:
+                    raise RuntimeError("数值计算作业已提交但运行记录未落库")
+                persisted.ensure_request_matches(req_hash)
+                row = persisted
 
-        if self._lifecycle.is_terminal(row):
-            return self._lifecycle.terminal_data(row, "solve_model")
+        if row.is_terminal():
+            return row.terminal_data(
+                "solve_model", self._options.inline_result_max_bytes
+            )
 
         if validated.run_in_background:
             detached_row = await self._ensure_detached(row)
-            if self._lifecycle.is_terminal(detached_row):
-                return self._lifecycle.terminal_data(detached_row, "solve_model")
-            return self._lifecycle.pending_data(detached_row)
+            if detached_row.is_terminal():
+                return detached_row.terminal_data(
+                    "solve_model", self._options.inline_result_max_bytes
+                )
+            return detached_row.pending_data()
 
         deadline = time.monotonic() + float(validated.timeout)
         while True:
@@ -168,17 +148,21 @@ class SolveModelUseCase:
             saved = await self._repo.save_snapshot(row.id, snapshot)
             if saved is not None:
                 row = saved
-            if self._lifecycle.is_terminal(row):
-                return self._lifecycle.terminal_data(row, "solve_model")
+            if row.is_terminal():
+                return row.terminal_data(
+                    "solve_model", self._options.inline_result_max_bytes
+                )
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
             await asyncio.sleep(min(self._options.poll_interval_seconds, remaining))
 
         final_row = await self._ensure_detached(row)
-        if self._lifecycle.is_terminal(final_row):
-            return self._lifecycle.terminal_data(final_row, "solve_model")
-        return self._lifecycle.pending_data(final_row)
+        if final_row.is_terminal():
+            return final_row.terminal_data(
+                "solve_model", self._options.inline_result_max_bytes
+            )
+        return final_row.pending_data()
 
     async def _ensure_detached(self, row: NumericalRun) -> NumericalRun:
         updated = await self._repo.mark_detached(row.id, datetime.now(UTC))
@@ -209,10 +193,12 @@ class GetRunResultUseCase:
     """Single-shot non-blocking scoped read of one numerical run."""
 
     def __init__(
-        self, repository: RunRepository, lifecycle: RunLifecycle | None = None
+        self,
+        repository: RunRepository,
+        inline_result_max_bytes: int = DEFAULT_INLINE_RESULT_MAX_BYTES,
     ) -> None:
         self._repo = repository
-        self._lifecycle = lifecycle or RunLifecycle()
+        self._inline_result_max_bytes = inline_result_max_bytes
 
     async def execute(
         self, claims: Mapping[str, Any], run_id: Any
@@ -225,7 +211,9 @@ class GetRunResultUseCase:
         )
         if row is None:
             raise RunNotFoundError("未找到指定的数值计算运行，或无权访问该运行")
-        return self._lifecycle.view_data(row, "get_run_result")
+        return row.view_data(
+            "get_run_result", inline_result_max_bytes=self._inline_result_max_bytes
+        )
 
 
 class DeliveryCoordinator:
@@ -235,31 +223,31 @@ class DeliveryCoordinator:
         self,
         repository: RunRepository,
         publisher: CompletionPublisher,
-        lifecycle: RunLifecycle | None = None,
         policy: DeliveryPolicy | None = None,
+        inline_result_max_bytes: int = DEFAULT_INLINE_RESULT_MAX_BYTES,
     ) -> None:
         self._repo = repository
         self._publisher = publisher
-        self._lifecycle = lifecycle or RunLifecycle()
         self._policy = policy or DeliveryPolicy()
+        self._inline_result_max_bytes = inline_result_max_bytes
 
     def build_event(self, run: NumericalRun) -> CompletionEvent:
         actor_kind = (
             run.actor_kind if run.actor_kind in VALID_ACTOR_KINDS else "main_assistant"
         )
-        is_infra = run.error_kind == ERROR_INFRASTRUCTURE
+        is_infra = run.outcome.error_kind == ERROR_INFRASTRUCTURE
         event_type = "mcp.operation.failed" if is_infra else "mcp.operation.completed"
         output = (
             None
             if is_infra
-            else self._lifecycle.terminal_data(run, tool_name="solve_model")
+            else run.terminal_data("solve_model", self._inline_result_max_bytes)
         )
         error = (
             {
                 "code": "UPSTREAM_UNAVAILABLE",
-                "message": run.error_message or "数值计算基础设施故障",
+                "message": run.outcome.error_message or "数值计算基础设施故障",
                 "retryable": False,
-                "details": {"run_id": run.id, "error_kind": run.error_kind},
+                "details": {"run_id": run.id, "error_kind": run.outcome.error_kind},
             }
             if is_infra
             else None

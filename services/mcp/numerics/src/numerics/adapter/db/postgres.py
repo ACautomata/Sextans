@@ -14,8 +14,10 @@ from numerics.application.solving.model import (
     EffectiveResources,
     JobSnapshot,
     NumericalRun,
-    RunLifecycle,
+    RunLease,
+    RunOutcome,
     RunStatus,
+    StreamCapture,
 )
 
 COLUMNS = (
@@ -101,14 +103,12 @@ class PostgresRunRepository:
     def __init__(
         self,
         dsn: str,
-        lifecycle: RunLifecycle | None = None,
         *,
         min_size: int = 0,
         max_size: int = 10,
         connect_timeout_seconds: float = 5.0,
     ) -> None:
         self._dsn = dsn
-        self._lifecycle = lifecycle or RunLifecycle()
         self._min_size = min_size
         self._max_size = max_size
         self._connect_timeout_seconds = connect_timeout_seconds
@@ -168,27 +168,33 @@ class PostgresRunRepository:
             result_kind=row["result_kind"],
             detached=bool(row["detached"]),
             solver_backend=row["solver_backend"],
-            worker_id=row["worker_id"],
-            lease_id=row["lease_id"],
-            lease_expires_at=row["lease_expires_at"],
-            heartbeat_at=row["heartbeat_at"],
+            lease=RunLease(
+                worker_id=row["worker_id"],
+                lease_id=row["lease_id"],
+                lease_expires_at=row["lease_expires_at"],
+                heartbeat_at=row["heartbeat_at"],
+            ),
+            outcome=RunOutcome(
+                exit_code=row["exit_code"],
+                error_kind=row["error_kind"],
+                error_message=row["error_message"],
+                result=row["result"],
+                result_sha256=row["result_sha256"],
+                result_truncated=bool(row["result_truncated"]),
+                metrics=row["metrics"],
+                streams=StreamCapture(
+                    stdout=row["stdout"] or "",
+                    stderr=row["stderr"] or "",
+                    stdout_truncated=bool(row["stdout_truncated"]),
+                    stderr_truncated=bool(row["stderr_truncated"]),
+                    stdout_sha256=row["stdout_sha256"],
+                    stderr_sha256=row["stderr_sha256"],
+                    stdout_ref=row["stdout_ref"],
+                    stderr_ref=row["stderr_ref"],
+                ),
+            ),
             image_digest=row["image_digest"],
             environment_lock_hash=row["environment_lock_hash"],
-            exit_code=row["exit_code"],
-            error_kind=row["error_kind"],
-            error_message=row["error_message"],
-            result=row["result"],
-            result_sha256=row["result_sha256"],
-            result_truncated=bool(row["result_truncated"]),
-            metrics=row["metrics"],
-            stdout=row["stdout"] or "",
-            stderr=row["stderr"] or "",
-            stdout_truncated=bool(row["stdout_truncated"]),
-            stderr_truncated=bool(row["stderr_truncated"]),
-            stdout_sha256=row["stdout_sha256"],
-            stderr_sha256=row["stderr_sha256"],
-            stdout_ref=row["stdout_ref"],
-            stderr_ref=row["stderr_ref"],
             started_at=row["started_at"],
             finished_at=row["finished_at"],
             duration_ms=row["duration_ms"],
@@ -228,27 +234,27 @@ class PostgresRunRepository:
             "run_status": run.run_status.value,
             "detached": run.detached,
             "solver_backend": run.solver_backend,
-            "worker_id": run.worker_id,
-            "lease_id": run.lease_id,
-            "lease_expires_at": run.lease_expires_at,
-            "heartbeat_at": run.heartbeat_at,
+            "worker_id": run.lease.worker_id,
+            "lease_id": run.lease.lease_id,
+            "lease_expires_at": run.lease.lease_expires_at,
+            "heartbeat_at": run.lease.heartbeat_at,
             "image_digest": run.image_digest,
             "environment_lock_hash": run.environment_lock_hash,
-            "exit_code": run.exit_code,
-            "error_kind": run.error_kind,
-            "error_message": run.error_message,
-            "result": Jsonb(run.result) if run.result is not None else None,
-            "result_sha256": run.result_sha256,
-            "result_truncated": run.result_truncated,
-            "metrics": Jsonb(run.metrics) if run.metrics is not None else None,
-            "stdout": run.stdout,
-            "stdout_truncated": run.stdout_truncated,
-            "stdout_sha256": run.stdout_sha256,
-            "stderr": run.stderr,
-            "stderr_truncated": run.stderr_truncated,
-            "stderr_sha256": run.stderr_sha256,
-            "stdout_ref": run.stdout_ref,
-            "stderr_ref": run.stderr_ref,
+            "exit_code": run.outcome.exit_code,
+            "error_kind": run.outcome.error_kind,
+            "error_message": run.outcome.error_message,
+            "result": Jsonb(run.outcome.result) if run.outcome.result is not None else None,
+            "result_sha256": run.outcome.result_sha256,
+            "result_truncated": run.outcome.result_truncated,
+            "metrics": Jsonb(run.outcome.metrics) if run.outcome.metrics is not None else None,
+            "stdout": run.outcome.streams.stdout,
+            "stdout_truncated": run.outcome.streams.stdout_truncated,
+            "stdout_sha256": run.outcome.streams.stdout_sha256,
+            "stderr": run.outcome.streams.stderr,
+            "stderr_truncated": run.outcome.streams.stderr_truncated,
+            "stderr_sha256": run.outcome.streams.stderr_sha256,
+            "stdout_ref": run.outcome.streams.stdout_ref,
+            "stderr_ref": run.outcome.streams.stderr_ref,
             "started_at": run.started_at,
             "finished_at": run.finished_at,
             "duration_ms": run.duration_ms,
@@ -367,7 +373,7 @@ class PostgresRunRepository:
             row = await self._lock_row(conn, run_id)
             if row is None:
                 return None
-            updated = self._lifecycle.apply_snapshot(row, snapshot)
+            updated = row.apply_snapshot(snapshot)
             if updated == row:
                 return row
             return await self._persist_state(conn, updated)
@@ -378,7 +384,7 @@ class PostgresRunRepository:
             row = await self._lock_row(conn, run_id)
             if row is None:
                 return None
-            updated = self._lifecycle.detach(row)
+            updated = row.detach(now)
             if updated == row:
                 return row
             return await self._persist_state(conn, updated)
@@ -408,9 +414,7 @@ class PostgresRunRepository:
             if candidate_row is None:
                 return None
             row = self._from_row(candidate_row)
-            updated = self._lifecycle.mark_running(
-                row, worker_id, str(uuid4()), expires_at, now, now
-            )
+            updated = row.mark_running(worker_id, str(uuid4()), expires_at, now)
             return await self._persist_state(conn, updated)
 
     async def heartbeat(
@@ -467,11 +471,11 @@ class PostgresRunRepository:
             row = await self._lock_row(conn, run_id)
             if row is None:
                 return None, "not_found"
-            if self._lifecycle.is_terminal(row):
-                if lease_id and row.lease_id == lease_id:
+            if row.is_terminal():
+                if lease_id and row.lease.lease_id == lease_id:
                     return row, "already_terminal"
                 return row, "lease_lost"
-            if not lease_id or row.lease_id != lease_id or row.worker_id != worker_id:
+            if not row.lease.held_by(worker_id, lease_id or ""):
                 return row, "lease_lost"
             snapshot_started = snapshot.started_at or row.started_at
             aligned = JobSnapshot(
@@ -496,11 +500,11 @@ class PostgresRunRepository:
                 duration_ms=snapshot.duration_ms,
                 error_kind=snapshot.error_kind,
                 error_message=snapshot.error_message,
-                worker_id=row.worker_id,
+                worker_id=row.lease.worker_id,
                 image_digest=snapshot.image_digest,
                 environment_lock_hash=snapshot.environment_lock_hash,
             )
-            updated = self._lifecycle.apply_snapshot(row, aligned)
+            updated = row.apply_snapshot(aligned, now)
             persisted = await self._persist_state(conn, updated)
             return persisted, "applied"
 
@@ -525,16 +529,14 @@ class PostgresRunRepository:
                 row = await self._lock_row(conn, str(row_id))
                 if row is None:
                     continue
-                if row.lease_expires_at is None:
-                    updated = self._lifecycle.mark_lost(
-                        row,
+                if row.lease.lease_expires_at is None:
+                    updated = row.mark_lost(
                         now,
                         error_kind=missing_lease_kind,
                         message="运行缺少有效租约，服务端对账后终止本次运行",
                     )
                 else:
-                    updated = self._lifecycle.mark_lost(
-                        row,
+                    updated = row.mark_lost(
                         now,
                         error_kind=ERROR_WORKER_LOST,
                         message="求解工作进程失联或租约超时，本次运行已终止",
@@ -546,10 +548,9 @@ class PostgresRunRepository:
         pool = self._require_pool()
         async with pool.connection() as conn, conn.transaction():
             row = await self._lock_row(conn, run_id)
-            if row is None or self._lifecycle.is_terminal(row):
+            if row is None or row.is_terminal():
                 return
-            updated = self._lifecycle.mark_lost(
-                row,
+            updated = row.mark_lost(
                 now,
                 error_kind=ERROR_INTERRUPTED,
                 message="本次运行已在计算池内部终止",

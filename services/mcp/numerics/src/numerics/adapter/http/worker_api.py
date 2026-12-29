@@ -318,9 +318,9 @@ class WorkerCoordinationApi:
         return {
             "job_id": row.id,
             "run_id": row.id,
-            "lease_id": row.lease_id,
+            "lease_id": row.lease.lease_id,
             "lease_expires_at": (
-                row.lease_expires_at.isoformat() if row.lease_expires_at else None
+                row.lease.lease_expires_at.isoformat() if row.lease.lease_expires_at else None
             ),
             "lease_seconds": lease_seconds,
             "code": row.code,

@@ -11,17 +11,16 @@ from numerics.application.solving.model import (
     JobHandle,
     JobSnapshot,
     NumericalRun,
-    RunLifecycle,
     RunStatus,
     SolverJobSpec,
 )
+from numerics.application.solving.repository import RunRepository
 
 
 class InMemoryRunRepository:
     """In-memory RunRepository double mirroring transactional queue semantics."""
 
-    def __init__(self, lifecycle: RunLifecycle | None = None) -> None:
-        self._lifecycle = lifecycle or RunLifecycle()
+    def __init__(self) -> None:
         self._rows: dict[str, NumericalRun] = {}
         self._lock = asyncio.Lock()
 
@@ -60,9 +59,8 @@ class InMemoryRunRepository:
     async def cancel(self, run_id: str, now: datetime) -> None:
         async with self._lock:
             row = self._rows.get(run_id)
-            if row is not None and not self._lifecycle.is_terminal(row):
-                self._rows[run_id] = self._lifecycle.mark_lost(
-                    row,
+            if row is not None and not row.is_terminal():
+                self._rows[run_id] = row.mark_lost(
                     now,
                     error_kind="interrupted",
                     message="本次运行已在计算池内部终止",
@@ -80,7 +78,7 @@ class InMemoryRunRepository:
             row = self._rows.get(run_id)
             if row is None:
                 return None
-            updated = self._lifecycle.apply_snapshot(row, snapshot)
+            updated = row.apply_snapshot(snapshot)
             self._rows[run_id] = updated
             return updated
 
@@ -89,7 +87,7 @@ class InMemoryRunRepository:
             row = self._rows.get(run_id)
             if row is None:
                 return None
-            updated = self._lifecycle.detach(row)
+            updated = row.detach(now)
             self._rows[run_id] = updated
             return updated
 
@@ -98,7 +96,7 @@ class InMemoryRunRepository:
     ) -> NumericalRun | None:
         async with self._lock:
             busy = any(
-                r.worker_id == worker_id and r.run_status == RunStatus.RUNNING
+                r.lease.worker_id == worker_id and r.run_status == RunStatus.RUNNING
                 for r in self._rows.values()
             )
             if busy:
@@ -110,9 +108,7 @@ class InMemoryRunRepository:
             if not queued:
                 return None
             expires = now + timedelta(seconds=max(1.0, float(lease_seconds)))
-            updated = self._lifecycle.mark_running(
-                queued[0], worker_id, str(uuid4()), expires, now, now
-            )
+            updated = queued[0].mark_running(worker_id, str(uuid4()), expires, now)
             self._rows[updated.id] = updated
             return updated
 
@@ -129,13 +125,15 @@ class InMemoryRunRepository:
             if (
                 row is None
                 or row.run_status != RunStatus.RUNNING
-                or row.lease_id != lease_id
-                or row.worker_id != worker_id
+                or row.lease.lease_id != lease_id
+                or row.lease.worker_id != worker_id
             ):
                 return None
             expires = now + timedelta(seconds=max(1.0, float(lease_seconds)))
             self._rows[run_id] = replace(
-                row, lease_expires_at=expires, heartbeat_at=now, updated_at=now
+                row,
+                lease=replace(row.lease, lease_expires_at=expires, heartbeat_at=now),
+                updated_at=now,
             )
             return expires
 
@@ -157,13 +155,13 @@ class InMemoryRunRepository:
                 RunStatus.TIMEOUT,
             ):
                 return row, "invalid_status"
-            if self._lifecycle.is_terminal(row):
-                if lease_id and row.lease_id == lease_id:
+            if row.is_terminal():
+                if lease_id and row.lease.lease_id == lease_id:
                     return row, "already_terminal"
                 return row, "lease_lost"
-            if not lease_id or row.lease_id != lease_id or row.worker_id != worker_id:
+            if not row.lease.held_by(worker_id, lease_id or ""):
                 return row, "lease_lost"
-            updated = self._lifecycle.apply_snapshot(row, snapshot)
+            updated = row.apply_snapshot(snapshot)
             self._rows[run_id] = updated
             return updated, "applied"
 
@@ -175,16 +173,14 @@ class InMemoryRunRepository:
             for key, row in list(self._rows.items()):
                 if row.run_status != RunStatus.RUNNING:
                     continue
-                if row.lease_expires_at is None:
-                    updated = self._lifecycle.mark_lost(
-                        row,
+                if row.lease.lease_expires_at is None:
+                    updated = row.mark_lost(
                         now,
                         error_kind=missing_lease_kind,
                         message="运行缺少有效租约，服务端对账后终止本次运行",
                     )
-                elif row.lease_expires_at <= now:
-                    updated = self._lifecycle.mark_lost(
-                        row,
+                elif row.lease.lease_expires_at <= now:
+                    updated = row.mark_lost(
                         now,
                         error_kind=ERROR_WORKER_LOST,
                         message="求解工作进程失联或租约超时，本次运行已终止",
@@ -262,12 +258,14 @@ class ScriptedSolverBackend:
 
     def __init__(
         self,
+        repository: RunRepository,
         succeed_after_polls: int | None = None,
         succeed_delay_seconds: float | None = None,
         result: Any = None,
         metrics: dict[str, float] | None = None,
         fail_kind: str | None = None,
     ) -> None:
+        self._repository = repository
         self._script = SolverScript(
             succeed_after_polls=succeed_after_polls,
             succeed_delay_seconds=succeed_delay_seconds,
@@ -320,7 +318,10 @@ class ScriptedSolverBackend:
     async def submit_job(self, spec: SolverJobSpec) -> JobHandle:
         if self.fail_submit_with is not None:
             raise self.fail_submit_with
-        self.submitted_specs.append(spec)
+        candidate = NumericalRun.from_job_spec(spec, now=datetime.now(UTC))
+        row, created = await self._repository.insert_idempotent(candidate)
+        if created:
+            self.submitted_specs.append(spec)
         self.get_job_calls[spec.job_id] = 0
         self._created_monotonic[spec.job_id] = asyncio.get_running_loop().time()
         self._images[spec.job_id] = (
@@ -333,7 +334,12 @@ class ScriptedSolverBackend:
             run_status=RunStatus.QUEUED,
             worker_id=None,
         )
-        return JobHandle(job_id=spec.job_id, run_id=spec.run_id, backend="worker_pool")
+        return JobHandle(
+            job_id=row.id,
+            run_id=row.id,
+            backend=row.solver_backend,
+            run_status=row.run_status,
+        )
 
     async def get_job(self, job_id: str) -> JobSnapshot:
         current = self.get_job_calls.get(job_id, 0) + 1

@@ -14,7 +14,6 @@ from numerics.application.solving.model import (
     EffectiveResources,
     NumericalRun,
     ResourcePolicy,
-    RunLifecycle,
     RunStatus,
     ValidatedRequest,
 )
@@ -37,12 +36,11 @@ WORKER_TOKEN = "worker-coord-shared-secret-0123456789abcdef"
 class WorkerApiHarness:
     def __init__(self, token: str = WORKER_TOKEN) -> None:
         self.repo = InMemoryRunRepository()
-        lifecycle = RunLifecycle()
-        backend = WorkerPoolSolverBackend(self.repo, lifecycle=lifecycle)
+        backend = WorkerPoolSolverBackend(self.repo)
         solve = SolveModelUseCase(
-            self.repo, backend, ResourcePolicy(), lifecycle
+            self.repo, backend, ResourcePolicy()
         )
-        get_result = GetRunResultUseCase(self.repo, lifecycle)
+        get_result = GetRunResultUseCase(self.repo)
         self.settings = Settings(
             database_url="postgresql://mcp_numerics:unused@127.0.0.1:5432/unused",
             internal_jwt_secret=SECRET,
@@ -310,8 +308,8 @@ class TestWorkerAgentAgainstLiveApi:
             saved = await h.repo.get_by_id(row.id)
             assert saved is not None
             assert saved.run_status == RunStatus.SUCCEEDED
-            assert saved.metrics == {"squared": 9.0}
-            assert saved.result["value"] == 3
+            assert saved.outcome.metrics == {"squared": 9.0}
+            assert saved.outcome.result["value"] == 3
             assert list(tmp_path.iterdir()) == []
         finally:
             await server.stop()
@@ -352,6 +350,6 @@ class TestWorkerAgentAgainstLiveApi:
             saved = await h.repo.get_by_id(row.id)
             assert saved is not None
             assert saved.run_status == RunStatus.FAILED
-            assert saved.error_kind == "worker_lost"
+            assert saved.outcome.error_kind == "worker_lost"
         finally:
             await server.stop()
