@@ -53,8 +53,8 @@ class Repository:
             "labels": [],
             "body": "Closes #9",
             "title": "Importer",
-            "base": {"sha": base},
-            "head": {"repo": {"full_name": REPO}, "sha": base},
+            "base": {"sha": base, "ref": "develop"},
+            "head": {"repo": {"full_name": REPO}, "sha": base, "ref": "feature/importer"},
         }
         self.comments = []
         self.writes = []
@@ -373,6 +373,20 @@ class ReviewEvents(unittest.TestCase):
         self.event(command="/review restart")
         self.assertFalse(self.calls)
         self.assertFalse(self.repo.writes)
+
+    def test_release_pr_to_main_skips_review(self):
+        self.repo.pr["base"]["ref"] = "main"
+        self.repo.pr["head"]["ref"] = "release/0.4.0"
+        self.event()
+        self.event(command="/review restart")
+        self.assertFalse(self.calls)
+        self.assertFalse(self.repo.writes)
+
+    def test_hotfix_pr_to_main_is_still_reviewed(self):
+        self.repo.pr["base"]["ref"] = "main"
+        self.repo.pr["head"]["ref"] = "hotfix/0.4.1"
+        self.event()
+        self.assertTrue(self.calls)
 
     def test_lost_label_write_is_reconciled_without_reviewing_twice(self):
         self.repo.fail_once = ("POST", "issues/7/labels")

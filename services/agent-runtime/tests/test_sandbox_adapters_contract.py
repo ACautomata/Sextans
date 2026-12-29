@@ -688,7 +688,9 @@ class TestSandboxProviderProtocolContract:
 
         saw_early_line = False
         saw_marker = False
-        for _ in range(60):
+        text = ""
+        deadline = asyncio.get_running_loop().time() + 20.0
+        while asyncio.get_running_loop().time() < deadline:
             await asyncio.sleep(0.1)
             try:
                 raw = await provider.read_file("ws-bg", "logs/background.log")
@@ -702,6 +704,11 @@ class TestSandboxProviderProtocolContract:
                 break
         assert saw_early_line or saw_marker
         assert saw_marker, "background timeout marker was never written to log"
+        await asyncio.sleep(1.0)
+        text = (await provider.read_file("ws-bg", "logs/background.log")).decode(
+            "utf-8", errors="replace"
+        )
+        assert "超时" in text, "background timeout marker was cleared by host sync"
         assert "未唤醒" in text
         await provider.destroy_workspace("ws-bg")
         if bundle.kind == "microsandbox":
