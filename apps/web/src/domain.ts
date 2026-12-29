@@ -98,6 +98,7 @@ export const CAPABILITY_LABELS: Record<string, string> = {
   "formulation-rules": "配方规则校验",
   "experiment-writing": "实验材料撰写",
   "experiment-templates": "实验模板",
+  numerical_modeling: "数值建模与实验规划",
 };
 
 export const PROPERTY_LABELS: Record<string, string> = {
@@ -122,6 +123,9 @@ export const SERVICE_LABELS: Record<string, string> = {
   "formulation-rules": "配方规则库",
   templates: "实验模板库",
   "experiment-templates": "实验模板库",
+  "sandbox-bash": "代码沙箱",
+  numerics: "数值计算",
+  planning: "实验规划",
 };
 
 export const QUERY_LABELS: Record<string, string> = {
@@ -140,6 +144,12 @@ export const QUERY_LABELS: Record<string, string> = {
   check_formulation_constraints: "配方约束校验",
   list_templates: "模板列表",
   render_experiment_plan: "实验方案生成",
+  Bash: "草稿试跑",
+  solve_model: "数值计算求解",
+  get_run_result: "数值计算结果查询",
+  submit_experiment_planning_report: "提交实验规划报告",
+  validate_experiment_planning_report: "核验实验规划方案",
+  search_experiment_planning_reports: "检索历史实验规划报告",
 };
 
 export const FORMULATION_ROLE_LABELS: Record<string, string> = {
@@ -188,6 +198,7 @@ export const ARTIFACT_KIND_LABELS: Record<string, string> = {
   formulation_candidates: "候选配方",
   experiment_plan: "实验方案",
   evidence_list: "证据列表",
+  experiment_planning_report: "实验规划报告",
 };
 
 export const ARTIFACT_STATUS_LABELS: Record<string, string> = {
@@ -623,7 +634,34 @@ export function artifactValidationView(artifact: Artifact): ValidationView {
   return validationView(artifact.validation_report, fallback) as ValidationView;
 }
 
+export function isExploratoryDraft(service: string, query: string, output: unknown): boolean {
+  if (service === "sandbox-bash" || query === "Bash") return true;
+  if (typeof output !== "object" || output === null) return false;
+  const record = output as { kind?: unknown; exploratory?: unknown };
+  return record.kind === "draft_smoke" || record.exploratory === true;
+}
+
+export function draftSmokeOutcomeLabel(output: unknown): string | undefined {
+  if (typeof output !== "object" || output === null) return undefined;
+  const record = output as {
+    kind?: unknown;
+    exploratory?: unknown;
+    timed_out?: unknown;
+    background?: unknown;
+    exit_code?: unknown;
+  };
+  if (record.kind !== "draft_smoke" && record.exploratory !== true) return undefined;
+  if (record.background === true) return "草稿后台试跑已启动，结果仅供探索参考";
+  if (record.timed_out === true) return "草稿试跑已超时终止，结果仅供探索参考";
+  if (typeof record.exit_code === "number" && record.exit_code !== 0) {
+    return "草稿试跑非零退出，结果仅供探索参考";
+  }
+  return "草稿试跑已完成，结果仅供探索参考";
+}
+
 export function queryOutcomeLabel(output: unknown): string | undefined {
+  const draftLabel = draftSmokeOutcomeLabel(output);
+  if (draftLabel) return draftLabel;
   if (typeof output !== "object" || output === null) return undefined;
   const envelope = output as {
     ok?: boolean;

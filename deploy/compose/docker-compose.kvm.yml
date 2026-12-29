@@ -1,0 +1,8 @@
+# Linux KVM device overlay for agent-runtime draft microsandbox execution (D9 / ADR-0010).
+# Usage: docker compose -f docker-compose.yml -f deploy/compose/docker-compose.kvm.yml up -d
+services:
+  agent-runtime:
+    devices:
+      - /dev/kvm:/dev/kvm
+    group_add:
+      - "${KVM_GID:?Set KVM_GID to the host kvm group id (getent group kvm)}"

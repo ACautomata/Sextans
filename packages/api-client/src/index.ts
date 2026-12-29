@@ -60,7 +60,8 @@ export type ArtifactType =
   | "molecule_candidates"
   | "formulation_candidates"
   | "evidence_list"
-  | "experiment_plan";
+  | "experiment_plan"
+  | "experiment_planning_report";
 
 export type ArtifactStatus = "pending_review" | "approved" | "rejected";
 export type ArtifactValidationState = "verified" | "failed" | "indeterminate" | "unverified";
@@ -103,6 +104,7 @@ export interface Artifact {
   supersedes_artifact_id?: string | null;
   validation_state?: ArtifactValidationState;
   validation_report?: Record<string, unknown> | null;
+  tool_call_id?: string | null;
 }
 
 export interface HandoffDraftContextReport {
@@ -181,7 +183,8 @@ export type SSEEventType =
   | "operation.started"
   | "operation.waiting"
   | "operation.completed"
-  | "team.board.updated";
+  | "team.board.updated"
+  | "interface.generated";
 
 export interface SSEEvent {
   schema_version: string;
@@ -191,6 +194,57 @@ export interface SSEEvent {
   data: Record<string, unknown>;
   created_at: string;
   cursor?: string;
+}
+
+export type InterfaceSurface =
+  | "message"
+  | "hot_note"
+  | "memory_index"
+  | "activity_timeline"
+  | "team_board"
+  | "review_detail"
+  | "validation_detail";
+
+export interface InterfaceDescriptor {
+  schema_version: string;
+  kind: string;
+  library: string;
+  library_version: string;
+  program: string;
+  surface?: InterfaceSurface;
+  source_tool_call_ids?: string[];
+}
+
+export type PresentationDecision = "allow" | "downgrade" | "deny";
+
+export interface PresentationRecord {
+  decision: PresentationDecision;
+  reason: string;
+  rule: string;
+  code?: string | null;
+  rule_tier?: string;
+  rules_version?: string;
+  rules_source?: string;
+  source_tool_call_ids?: string[];
+  source?: string;
+  classifier?: string | null;
+}
+
+export interface InterfaceGeneratedData {
+  tenant_id: string;
+  interface_id: string;
+  tool_call_id: string;
+  descriptor: InterfaceDescriptor;
+  decision: PresentationDecision;
+  reason: string;
+  rule: string;
+  code?: string | null;
+  rule_tier?: string;
+  rules_version?: string;
+  rules_source?: string;
+  source_tool_call_ids?: string[];
+  source?: string;
+  classifier?: string | null;
 }
 
 export type ReviewDecision = "allow" | "escalate" | "deny";

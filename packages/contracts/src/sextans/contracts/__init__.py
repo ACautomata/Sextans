@@ -23,6 +23,13 @@ from sextans.contracts.artifacts import (
     ArtifactPayloadRules,
     ArtifactPayloadViolation,
     ArtifactType,
+    ExperimentPlanningReportPayload,
+    ObjectiveConstraint,
+    PlanningSection,
+    QuotedMetric,
+    RunReference,
+    SubmitExperimentPlanningReportOutput,
+    ValidateExperimentPlanningReportOutput,
 )
 from sextans.contracts.collaboration import (
     CreateTeammateInput,
@@ -41,6 +48,7 @@ from sextans.contracts.collaboration import (
     TeamTaskView,
     UpdateTeamTaskInput,
 )
+from sextans.contracts.compaction import ManualCompactRequest, ManualCompactResponse
 from sextans.contracts.events import (
     ActorKind,
     EventActor,
@@ -66,6 +74,22 @@ from sextans.contracts.formulation import (
     ValidateFormulationInput,
     ValidateFormulationOutput,
     ValidationFinding,
+)
+from sextans.contracts.generative_ui import (
+    INTERFACE_KIND,
+    INTERFACE_LIBRARY,
+    INTERFACE_LIBRARY_VERSION,
+    INTERFACE_PROGRAM_DOWNGRADE_CHARS,
+    INTERFACE_PROGRAM_MAX_CHARS,
+    INTERFACE_SCHEMA_VERSION,
+    INTERFACE_TOOL_NAME,
+    GenerateInterfaceInput,
+    GenerateInterfaceOutput,
+    InterfaceDescriptor,
+    InterfaceGeneratedData,
+    InterfaceSurface,
+    PresentationDecision,
+    PresentationRecord,
 )
 from sextans.contracts.handoff import (
     MAX_HANDOFF_DEPTH,
@@ -114,6 +138,15 @@ from sextans.contracts.mcp import (
     SearchCompoundsOutput,
 )
 from sextans.contracts.memory import (
+    ArchiveReadInput,
+    ArchiveReadOutput,
+    ArchiveRecordHit,
+    ArchiveSearchInput,
+    ArchiveSearchOutput,
+    ArchiveSqlQueryInput,
+    ArchiveSqlQueryOutput,
+    ArchiveWindowInput,
+    ArchiveWindowOutput,
     DeclarativeMemoryEvent,
     HotNoteContent,
     HotNoteHistoryInput,
@@ -136,7 +169,11 @@ from sextans.contracts.properties import (
     SUPPORTED_PROPERTIES,
     ComputePropertiesInput,
     ComputePropertiesOutput,
+    ConformerAtom,
+    ConformerBond,
+    ConformerError,
     ExcludedCandidate,
+    MoleculeConformer,
     MoleculeProperties,
     PropertySource,
     RankCandidate,
@@ -213,6 +250,7 @@ class SSEEventType(StrEnum):
     OPERATION_WAITING = "operation.waiting"
     OPERATION_COMPLETED = "operation.completed"
     TEAM_BOARD_UPDATED = "team.board.updated"
+    INTERFACE_GENERATED = "interface.generated"
 
 
 class ReviewDecision(StrEnum):
@@ -478,6 +516,8 @@ class ContractSchemaExporter:
             "run_completed_data.schema.json": RunCompletedData.model_json_schema(),
             "error_event_data.schema.json": ErrorEventData.model_json_schema(),
             "runtime_cancel_request.schema.json": RuntimeCancelRequest.model_json_schema(),
+            "manual_compact_request.schema.json": ManualCompactRequest.model_json_schema(),
+            "manual_compact_response.schema.json": ManualCompactResponse.model_json_schema(),
             "run_cancelled.schema.json": RunCancelled.model_json_schema(),
             "error_response.schema.json": ErrorResponse.model_json_schema(),
             "artifact_card.schema.json": ArtifactCard.model_json_schema(),
@@ -498,6 +538,14 @@ class ContractSchemaExporter:
             "memory_index_query_input.schema.json": MemoryIndexQueryInput.model_json_schema(),
             "memory_index_query_output.schema.json": MemoryIndexQueryOutput.model_json_schema(),
             "declarative_memory_event.schema.json": DeclarativeMemoryEvent.model_json_schema(),
+            "archive_search_input.schema.json": ArchiveSearchInput.model_json_schema(),
+            "archive_search_output.schema.json": ArchiveSearchOutput.model_json_schema(),
+            "archive_read_input.schema.json": ArchiveReadInput.model_json_schema(),
+            "archive_read_output.schema.json": ArchiveReadOutput.model_json_schema(),
+            "archive_window_input.schema.json": ArchiveWindowInput.model_json_schema(),
+            "archive_window_output.schema.json": ArchiveWindowOutput.model_json_schema(),
+            "archive_sql_query_input.schema.json": ArchiveSqlQueryInput.model_json_schema(),
+            "archive_sql_query_output.schema.json": ArchiveSqlQueryOutput.model_json_schema(),
             "team_task.schema.json": TeamTaskView.model_json_schema(),
             "team_message.schema.json": TeamMessageView.model_json_schema(),
             "team_board.schema.json": TeamBoardView.model_json_schema(),
@@ -560,6 +608,16 @@ class ContractSchemaExporter:
                 RenderExperimentPlanOutput.model_json_schema()
             ),
             "experiment_plan_payload.schema.json": (ExperimentPlanPayload.model_json_schema()),
+            "experiment_planning_payload.schema.json": (
+                ExperimentPlanningReportPayload.model_json_schema()
+            ),
+            "interface_descriptor.schema.json": InterfaceDescriptor.model_json_schema(),
+            "presentation_record.schema.json": PresentationRecord.model_json_schema(),
+            "generate_interface_input.schema.json": GenerateInterfaceInput.model_json_schema(),
+            "generate_interface_output.schema.json": GenerateInterfaceOutput.model_json_schema(),
+            "interface_generated_data.schema.json": (
+                InterfaceGeneratedData.model_json_schema()
+            ),
         }
 
 
@@ -574,6 +632,15 @@ __all__ = [
     "ToolResultEnvelope",
     "ValidationCompleted",
     "DeclarativeMemoryEvent",
+    "ArchiveReadInput",
+    "ArchiveReadOutput",
+    "ArchiveRecordHit",
+    "ArchiveSearchInput",
+    "ArchiveSearchOutput",
+    "ArchiveSqlQueryInput",
+    "ArchiveSqlQueryOutput",
+    "ArchiveWindowInput",
+    "ArchiveWindowOutput",
     "MemoryIndexCreateInput",
     "MemoryIndexListOutput",
     "MemoryIndexOutput",
@@ -619,6 +686,13 @@ __all__ = [
     "ArtifactPayloadRules",
     "ArtifactPayloadViolation",
     "ArtifactType",
+    "ExperimentPlanningReportPayload",
+    "ObjectiveConstraint",
+    "PlanningSection",
+    "QuotedMetric",
+    "RunReference",
+    "SubmitExperimentPlanningReportOutput",
+    "ValidateExperimentPlanningReportOutput",
     "AMOUNT_MIN",
     "CANDIDATE_RANK_MIN",
     "DURATION_MIN_FLOOR",
@@ -629,7 +703,11 @@ __all__ = [
     "TOP_K_MIN",
     "ComputePropertiesInput",
     "ComputePropertiesOutput",
+    "ConformerAtom",
+    "ConformerBond",
+    "ConformerError",
     "ExcludedCandidate",
+    "MoleculeConformer",
     "MoleculeProperties",
     "RankCandidate",
     "RankCandidatesInput",
@@ -712,6 +790,8 @@ __all__ = [
     "RunCompletedData",
     "RunState",
     "RunStatus",
+    "ManualCompactRequest",
+    "ManualCompactResponse",
     "RuntimeCancelRequest",
     "RuntimeMessage",
     "RuntimeResumeRequest",
@@ -737,4 +817,18 @@ __all__ = [
     "RenderExperimentPlanOutput",
     "TemplateParameter",
     "TemplateSummary",
+    "INTERFACE_KIND",
+    "INTERFACE_LIBRARY",
+    "INTERFACE_LIBRARY_VERSION",
+    "INTERFACE_PROGRAM_DOWNGRADE_CHARS",
+    "INTERFACE_PROGRAM_MAX_CHARS",
+    "INTERFACE_SCHEMA_VERSION",
+    "INTERFACE_TOOL_NAME",
+    "GenerateInterfaceInput",
+    "GenerateInterfaceOutput",
+    "InterfaceDescriptor",
+    "InterfaceSurface",
+    "InterfaceGeneratedData",
+    "PresentationDecision",
+    "PresentationRecord",
 ]

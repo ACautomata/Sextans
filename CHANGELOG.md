@@ -8,6 +8,31 @@ Upgrades only make backward-compatible database changes (add column / dual write
 switch reads, drop later), so rolling back to the previous image package does not
 require down migrations.
 
+## [0.4.0] - 2026-12-29
+
+### Added
+
+- 数值计算 MCP（`numerics`）：`solve_model` / `get_run_result` 正式求解工具，`SOLVER_BACKEND=worker_pool` 通过内部 `solver-worker` 池执行，操作账本与 Redis Streams 事件唤醒，前台超时转后台 pending 且不终止正式作业（#194、#196、#198）。
+- 实验规划 MCP（`planning`）：基于 `session.tool_call` 只读 SQL 与 `PlanVerificationPolicy` 核验实验规划报告，经证据门禁、人工确认、服务端独立 SQL 核验与权威卡片回查后发布 `session.artifact`（#197、#199、#200）。
+- `Bash` 草稿代码沙箱：`microsandbox` 与 `gVisor` 双适配器，断网、非 root、只读根、tmpfs 配额与 cgroup 约束，进程树与微虚拟机有界回收；离线包强制收录并校验 `runsc`、gVisor rootfs 与沙箱 OCI 归档三类物料，安装时校验哈希并通过 `msb load` 装载到共享 `MSB_HOME` 缓存（#195）。
+- 受控生成式界面方案 A：实验规划报告卡片正文由 `generate_interface` 生成只读数据正文，原生外壳保留状态、核验结论、确认/驳回与 control-plane Word/PDF 导出（#179、#199、#200）。
+- 会话 auto mode 门禁层：正式求解前置门禁与数值团队任务完成证据（#201）。
+- 会话自动压缩确定性投影与原始档案检索（词法 `bigram` 或可选 `pg_trgm`，`MEMORY_ARCHIVE_SEARCH_MODE`）（#203）。
+
+### Fixed
+
+- CI 测试隔离：控制面、runtime、coverage job 使用非共享宿主端口（PostgreSQL `55432`、Redis `56379`），MCP 测试 harness 读取 `POSTGRES_PORT`，保留测试对共享端口的拒绝断言。
+- 0033 团队任务权限测试改为真实重放迁移 `GRANT`，并收紧临时角色清理。
+- 修复沙箱宿主同步读取可被 guest 巨型文件触发 OOM 的问题：以 `O_NOFOLLOW | O_NONBLOCK` 打开后 `fstat` 校验并限制读取字节数，收紧 manifest 与路径预算及标准输出上限。
+
+### Upgrade notes
+
+- 数据库迁移：`upgrade.sh` 在同步部署定义后先对 `default` 与 `session` 数据库执行控制面 `python manage.py migrate`，再对各 MCP 服务执行 `alembic upgrade head`。本版本新增控制面 session 迁移 `0030_authoritative_read_grants`、`0031_raw_archive_search`、`0031_numerical_planning_roles`、`0032_raw_archive_search_trgm`、`0032_experiment_planning_report_type`、`0033_team_task_requires_numerical`，memory 迁移 `0003_authoritative_read_grants`、`0004_archive_canonical_sql`，以及新服务 `numerics`（`0001_numerics_schema`、`0002_numerical_run`）与 `planning`（`0001_planning_schema`、`0002_report_tables`）。`MEMORY_ARCHIVE_SEARCH_MODE=pg_trgm` 需要数据库可用 `pg_trgm` 扩展；默认 `bigram` 无需额外扩展。
+- 新增 Compose 服务 `numerics`、`planning` 与 `solver-worker`（仅接入内部 `solver-net`）；`upgrade.sh` / `rollback.sh` 的迁移与滚动重启顺序已包含三者。部署定义同步会更新 `docker-compose.yml`，但既有 `.env` 不会被覆盖，须对照同步后的 `.env.example` 手工补入新增变量。
+- 新增环境变量：`MCP_NUMERICS_*`、`MCP_PLANNING_*`、`NUMERICS_INTERNAL_URL`、`CONTROL_PLANE_INTERNAL_URL`、`SOLVER_BACKEND`、`SOLVER_MAX_WALLTIME_SECONDS`、`SOLVER_WORKER_TOKEN`（非开发部署须替换默认值）、`SOLVER_WORKER_REPLICAS`、`SOLVER_WORKER_CPUS`、`SOLVER_WORKER_MEM_LIMIT`、`SOLVER_WORKER_PIDS_LIMIT`、`SOLVER_LEASE_SECONDS`、`DRAFT_SANDBOX_PROVIDER`、`DRAFT_SANDBOX_IMAGE`、`KVM_GID`、`DRAFT_GVISOR_RUNSC_PATH`、`DRAFT_GVISOR_RUNSC_SHA256`、`DRAFT_GVISOR_TEMPLATE_ROOTFS`、`DRAFT_GVISOR_BUNDLE_ROOT`、`DRAFT_GVISOR_CGROUP_PARENT`、`COMPACT_TRIGGER_FRACTION`、`COMPACT_TAIL_FRACTION`、`COMPACT_FAILURE_THRESHOLD`、各用途模型覆盖 `*_PROVIDER`/`*_BASE_URL`/`*_API_KEY`/`*_MODEL`、`PRESENTATION_CLASSIFIER_ENABLED`、`PRESENTATION_CLASSIFIER_TIMEOUT_SECONDS` 与 `MEMORY_ARCHIVE_SEARCH_MODE`；其中 `DRAFT_SANDBOX_IMAGE`、`DRAFT_GVISOR_RUNSC_SHA256` 等由 `install.sh` 在安装时写入 `.env`。
+- 离线包物料：`build_package.sh` 构建时调用 `deploy/offline/sandbox_materials.py stage`，构建机须通过 `DRAFT_MSB_OCI_ARCHIVE`、`DRAFT_GVISOR_RUNSC`、`DRAFT_GVISOR_TEMPLATE_ROOTFS`（或默认 `deploy/sandbox/dist` 路径）提供三类物料，缺失即失败，不再允许 `bundled=false`。`install.sh` 校验 `sandbox-materials/` 清单、SHA-256 与 `manifest.json`，Linux 上还校验 `msb doctor` 与可用 `/dev/kvm`。
+- 草稿沙箱宿主：默认 `DRAFT_SANDBOX_PROVIDER=microsandbox`，macOS 通过 Hypervisor.framework 运行；Linux 主机启用 KVM 微虚拟机须叠加 `-f deploy/compose/docker-compose.kvm.yml` 并设置 `KVM_GID`。选用 `DRAFT_SANDBOX_PROVIDER=gvisor` 时须安装 `deploy/sandbox/apparmor/sextans-draft-sandbox` AppArmor profile 并准备 `/dev/kvm` 与 `sextans-draft` cgroup；缺少 cgroup 控制文件时沙箱 fail-closed 拒绝执行。详见 [部署与运维手册](deploy/README.md)。
+
 ## [0.3.2] - 2026-12-28
 
 ### Added

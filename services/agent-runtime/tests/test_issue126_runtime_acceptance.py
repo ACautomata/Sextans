@@ -63,6 +63,8 @@ from test_mcp_http import (
 )
 from testsupport.rbac_fixtures import tenants, users
 
+from services.control_plane_test_database import ControlPlaneTestDatabase
+
 SECRET = "issue126-runtime-acceptance-secret"
 INITIAL_COMPONENTS = [
     {"name": "碳酸乙烯酯", "role": "solvent", "ratio": 0.20},
@@ -298,6 +300,7 @@ class TestIssue126RuntimeAcceptance:
             catalog=ToolCatalog.default(),
             events=events,
             archive=InMemoryArchiveRecorder(),
+            context_budget=ContextBudget(max_tokens=200000, tool_output_max_chars=12000),
         ).compile()
         orchestrator = RunOrchestrator(graph, events, skills=SkillRegistry.default())
         base_request = RuntimeRunRequest(
@@ -413,7 +416,9 @@ class TestIssue126RuntimeAcceptance:
         secret = settings.INTERNAL_JWT_SECRET
         db = settings.DATABASES["default"]
         memory_url = (
-            f"postgresql://mcp_memory_test:mcp_memory_test@{db['HOST']}:{db['PORT']}/{db['NAME']}"
+            f"postgresql://{ControlPlaneTestDatabase.memory_role}:"
+            f"{ControlPlaneTestDatabase.memory_role_password}"
+            f"@{db['HOST']}:{db['PORT']}/{db['NAME']}"
         )
         cp = LiveHttpService(control_plane, lifespan="off")
         started: list[LiveHttpService] = []
@@ -638,12 +643,9 @@ class TestIssue126RuntimeAcceptance:
                 for message in model_messages
                 if isinstance(message, ToolMessage) and message.tool_call_id == "call-large"
             )
-            assert len(prompt_result.content) <= 12000
-            truncated = json.loads(prompt_result.content)
-            assert truncated["truncated"] is True
-            assert long_report not in prompt_result.content
-            declaration_refs = truncated["mcp_declarations"][0]["raw_record_refs"]
-            assert result_record["id"] in declaration_refs
+            assert long_report in prompt_result.content
+            assert '"truncated": true' not in prompt_result.content
+            assert result_record["id"] in prompt_result.content
 
             before_note = await memory_client.call_tool(
                 "memory_hot_note_read", {"session_id": str(task_id)}, context

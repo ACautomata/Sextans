@@ -51,6 +51,10 @@ services:
       MCP_TEMPLATES_DB_PASSWORD: ${MCP_TEMPLATES_DB_PASSWORD:-mcp_templates}
       MCP_MEMORY_DB_USER: ${MCP_MEMORY_DB_USER:-mcp_memory}
       MCP_MEMORY_DB_PASSWORD: ${MCP_MEMORY_DB_PASSWORD:-mcp_memory}
+      MCP_NUMERICS_DB_USER: ${MCP_NUMERICS_DB_USER:-mcp_numerics}
+      MCP_NUMERICS_DB_PASSWORD: ${MCP_NUMERICS_DB_PASSWORD:-mcp_numerics}
+      MCP_PLANNING_DB_USER: ${MCP_PLANNING_DB_USER:-mcp_planning}
+      MCP_PLANNING_DB_PASSWORD: ${MCP_PLANNING_DB_PASSWORD:-mcp_planning}
     volumes:
       - pgdata:/var/lib/postgresql/data
       - pgbackrest-repo:/var/lib/pgbackrest
@@ -327,6 +331,10 @@ services:
       TOOL_OUTPUT_MAX_CHARS: ${TOOL_OUTPUT_MAX_CHARS:-12000}
       TOOL_RESULT_CHECKPOINT_MAX_CHARS: ${TOOL_RESULT_CHECKPOINT_MAX_CHARS:-64000}
       TOOL_RESULT_SESSION_MAX_CHARS: ${TOOL_RESULT_SESSION_MAX_CHARS:-256000}
+      COMPACT_TRIGGER_FRACTION: ${COMPACT_TRIGGER_FRACTION:-0.70}
+      COMPACT_TAIL_FRACTION: ${COMPACT_TAIL_FRACTION:-0.20}
+      COMPACT_SYNC_P95_TARGET_MS: ${COMPACT_SYNC_P95_TARGET_MS:-500}
+      COMPACT_FAILURE_THRESHOLD: ${COMPACT_FAILURE_THRESHOLD:-3}
       MINIO_ENDPOINT: ${MINIO_ENDPOINT:-minio:9000}
       MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-minioadmin}
       MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-minioadmin}
@@ -339,9 +347,32 @@ services:
       VLLM_BASE_URL: ${VLLM_BASE_URL:-http://vllm:8000/v1}
       MODEL_NAME: ${MODEL_NAME:-Qwen/Qwen2.5-72B-Instruct}
       API_KEY: ${API_KEY:-}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-https://api.openai.com/v1}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_MODEL: ${OPENAI_MODEL:-}
+      ANTHROPIC_BASE_URL: ${ANTHROPIC_BASE_URL:-https://api.anthropic.com}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      ANTHROPIC_MODEL: ${ANTHROPIC_MODEL:-}
+      AGENT_MAIN_PROVIDER: ${AGENT_MAIN_PROVIDER:-}
+      AGENT_MAIN_BASE_URL: ${AGENT_MAIN_BASE_URL:-}
+      AGENT_MAIN_API_KEY: ${AGENT_MAIN_API_KEY:-}
+      AUTO_REVIEW_PROVIDER: ${AUTO_REVIEW_PROVIDER:-}
+      AUTO_REVIEW_BASE_URL: ${AUTO_REVIEW_BASE_URL:-}
+      AUTO_REVIEW_API_KEY: ${AUTO_REVIEW_API_KEY:-}
+      PRESENTATION_REVIEW_PROVIDER: ${PRESENTATION_REVIEW_PROVIDER:-}
+      PRESENTATION_REVIEW_BASE_URL: ${PRESENTATION_REVIEW_BASE_URL:-}
+      PRESENTATION_REVIEW_API_KEY: ${PRESENTATION_REVIEW_API_KEY:-}
+      KNOWLEDGE_SEARCH_PROVIDER: ${KNOWLEDGE_SEARCH_PROVIDER:-}
+      KNOWLEDGE_SEARCH_BASE_URL: ${KNOWLEDGE_SEARCH_BASE_URL:-}
+      KNOWLEDGE_SEARCH_API_KEY: ${KNOWLEDGE_SEARCH_API_KEY:-}
+      EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-}
+      EMBEDDING_API_KEY: ${EMBEDDING_API_KEY:-}
       AGENT_MAIN_MODEL: ${AGENT_MAIN_MODEL:-}
       AUTO_REVIEW_MODEL: ${AUTO_REVIEW_MODEL:-}
+      PRESENTATION_REVIEW_MODEL: ${PRESENTATION_REVIEW_MODEL:-}
       KNOWLEDGE_SEARCH_MODEL: ${KNOWLEDGE_SEARCH_MODEL:-}
+      PRESENTATION_CLASSIFIER_ENABLED: ${PRESENTATION_CLASSIFIER_ENABLED:-true}
+      PRESENTATION_CLASSIFIER_TIMEOUT_SECONDS: ${PRESENTATION_CLASSIFIER_TIMEOUT_SECONDS:-15}
       EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:-http://vllm-embedding:8000/v1}
       EMBEDDING_MODEL: ${EMBEDDING_MODEL:-bge-m3}
       LLM_CONFIG_FILE: ${LLM_CONFIG_FILE:-}
@@ -365,6 +396,21 @@ services:
       SKILLS_DIR: ${SKILLS_DIR:-}
       MCP_MEMORY_URL: ${MCP_MEMORY_URL:-http://memory:8007/mcp}
       MCP_MEMORY_SCOPE: ${MCP_MEMORY_SCOPE:-mcp:memory}
+      MCP_NUMERICS_URL: ${MCP_NUMERICS_URL:-http://numerics:8014/mcp}
+      MCP_NUMERICS_SCOPE: ${MCP_NUMERICS_SCOPE:-mcp:numerics}
+      MCP_NUMERICS_TIMEOUT_SECONDS: ${MCP_NUMERICS_TIMEOUT_SECONDS:-125}
+      MCP_NUMERICS_CALL_BUDGET_SECONDS: ${MCP_NUMERICS_CALL_BUDGET_SECONDS:-130}
+      MCP_PLANNING_URL: ${MCP_PLANNING_URL:-http://planning:8015/mcp}
+      MCP_PLANNING_SCOPE: ${MCP_PLANNING_SCOPE:-mcp:planning}
+      MCP_PLANNING_TIMEOUT_SECONDS: ${MCP_PLANNING_TIMEOUT_SECONDS:-10}
+      DRAFT_SANDBOX_PROVIDER: ${DRAFT_SANDBOX_PROVIDER:-microsandbox}
+      DRAFT_SANDBOX_IMAGE: ${DRAFT_SANDBOX_IMAGE:-sextans-numerics:${SEXTANS_VERSION:-0.1.0}}
+      DRAFT_GVISOR_RUNSC_PATH: ${DRAFT_GVISOR_RUNSC_PATH:-/opt/sextans-sandbox/bin/runsc}
+      DRAFT_GVISOR_RUNSC_SHA256: ${DRAFT_GVISOR_RUNSC_SHA256:-}
+      DRAFT_GVISOR_TEMPLATE_ROOTFS: ${DRAFT_GVISOR_TEMPLATE_ROOTFS:-/opt/sextans-sandbox/rootfs}
+      DRAFT_GVISOR_BUNDLE_ROOT: ${DRAFT_GVISOR_BUNDLE_ROOT:-/var/lib/sextans/draft-sandbox}
+      DRAFT_GVISOR_CGROUP_PARENT: ${DRAFT_GVISOR_CGROUP_PARENT:-sextans-draft}
+      MSB_HOME: /var/lib/sextans/msb-home
       MCP_TIMEOUT_SECONDS: ${MCP_TIMEOUT_SECONDS:-10}
       MCP_MAX_RETRIES: ${MCP_MAX_RETRIES:-2}
       MCP_CALL_BUDGET_SECONDS: ${MCP_CALL_BUDGET_SECONDS:-40}
@@ -392,6 +438,10 @@ services:
         condition: service_healthy
       memory:
         condition: service_healthy
+      numerics:
+        condition: service_healthy
+      planning:
+        condition: service_healthy
       control-plane:
         condition: service_healthy
       vllm:
@@ -402,6 +452,11 @@ services:
         required: false
     logging: *default-logging
     networks: [edge, internal]
+    volumes:
+      - ./sandbox/bin:/opt/sextans-sandbox/bin:ro
+      - ./sandbox/rootfs:/opt/sextans-sandbox/rootfs:ro
+      - ./sandbox/msb-home:/var/lib/sextans/msb-home
+      - ./sandbox/draft-bundles:/var/lib/sextans/draft-sandbox
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8001/readyz')"]
       interval: 5s
@@ -526,6 +581,7 @@ services:
       INTERNAL_JWT_SECRET: ${INTERNAL_JWT_SECRET:-dev-internal-jwt-secret}
       ALLOW_DEV_DEFAULTS: ${ALLOW_DEV_DEFAULTS:-true}
       MCP_MEMORY_SCOPE: ${MCP_MEMORY_SCOPE:-mcp:memory}
+      MEMORY_ARCHIVE_SEARCH_MODE: ${MEMORY_ARCHIVE_SEARCH_MODE:-bigram}
       PORT: "8007"
     depends_on:
       postgres:
@@ -563,6 +619,107 @@ services:
       timeout: 3s
       retries: 20
 
+  numerics:
+    build:
+      context: .
+      dockerfile: services/mcp/numerics/Dockerfile
+    image: sextans-numerics:${SEXTANS_VERSION:-0.1.0}
+    restart: unless-stopped
+    environment:
+      SERVICE_NAME: numerics
+      SEXTANS_VERSION: ${SEXTANS_VERSION:-0.1.0}
+      DATABASE_URL: postgresql://${MCP_NUMERICS_DB_USER:-mcp_numerics}:${MCP_NUMERICS_DB_PASSWORD:-mcp_numerics}@postgres:5432/sextans
+      INTERNAL_JWT_SECRET: ${INTERNAL_JWT_SECRET:-dev-internal-jwt-secret}
+      ALLOW_DEV_DEFAULTS: ${ALLOW_DEV_DEFAULTS:-true}
+      MCP_NUMERICS_SCOPE: ${MCP_NUMERICS_SCOPE:-mcp:numerics}
+      CONTROL_PLANE_INTERNAL_URL: ${CONTROL_PLANE_INTERNAL_URL:-http://control-plane:8000}
+      SOLVER_BACKEND: ${SOLVER_BACKEND:-worker_pool}
+      SOLVER_MAX_WALLTIME_SECONDS: ${SOLVER_MAX_WALLTIME_SECONDS:-600}
+      SOLVER_WORKER_TOKEN: ${SOLVER_WORKER_TOKEN:-dev-solver-worker-token}
+      SOLVER_WORKER_CPUS: ${SOLVER_WORKER_CPUS:-2.0}
+      SOLVER_WORKER_MEM_LIMIT: ${SOLVER_WORKER_MEM_LIMIT:-2g}
+      SOLVER_LEASE_SECONDS: ${SOLVER_LEASE_SECONDS:-30}
+      PORT: "8014"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    logging: *default-logging
+    networks: [edge, solver-net]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8014/healthz')"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  planning:
+    build:
+      context: .
+      dockerfile: services/mcp/planning/Dockerfile
+    image: sextans-planning:${SEXTANS_VERSION:-0.1.0}
+    restart: unless-stopped
+    environment:
+      SERVICE_NAME: planning
+      SEXTANS_VERSION: ${SEXTANS_VERSION:-0.1.0}
+      DATABASE_URL: postgresql://${MCP_PLANNING_DB_USER:-mcp_planning}:${MCP_PLANNING_DB_PASSWORD:-mcp_planning}@postgres:5432/sextans
+      INTERNAL_JWT_SECRET: ${INTERNAL_JWT_SECRET:-dev-internal-jwt-secret}
+      ALLOW_DEV_DEFAULTS: ${ALLOW_DEV_DEFAULTS:-true}
+      MCP_PLANNING_SCOPE: ${MCP_PLANNING_SCOPE:-mcp:planning}
+      PORT: "8015"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    logging: *default-logging
+    networks: [edge]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8015/healthz')"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  # solver-worker shares the numerics image (no build section; no alembic entrypoint).
+  # Only attached to internal solver-net, with zero DB/Redis/JWT/cloud credentials.
+  solver-worker:
+    image: sextans-numerics:${SEXTANS_VERSION:-0.1.0}
+    restart: unless-stopped
+    user: "10001:10001"
+    read_only: true
+    entrypoint: []
+    command: ["uvicorn", "numerics.worker:app", "--host", "0.0.0.0", "--port", "8016"]
+    environment:
+      SERVICE_NAME: solver-worker
+      SEXTANS_VERSION: ${SEXTANS_VERSION:-0.1.0}
+      SOLVER_WORKER_TOKEN: ${SOLVER_WORKER_TOKEN:-dev-solver-worker-token}
+      PORT: "8016"
+      SOLVER_MAX_WALLTIME_SECONDS: ${SOLVER_MAX_WALLTIME_SECONDS:-600}
+      NUMERICS_INTERNAL_URL: ${NUMERICS_INTERNAL_URL:-http://numerics:8014}
+      SOLVER_LEASE_SECONDS: ${SOLVER_LEASE_SECONDS:-30}
+      OMP_NUM_THREADS: ${SOLVER_OMP_NUM_THREADS:-1}
+      OPENBLAS_NUM_THREADS: ${SOLVER_OMP_NUM_THREADS:-1}
+      MKL_NUM_THREADS: ${SOLVER_OMP_NUM_THREADS:-1}
+      NUMEXPR_NUM_THREADS: ${SOLVER_OMP_NUM_THREADS:-1}
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    cpus: "${SOLVER_WORKER_CPUS:-2.0}"
+    mem_limit: ${SOLVER_WORKER_MEM_LIMIT:-2g}
+    pids_limit: ${SOLVER_WORKER_PIDS_LIMIT:-256}
+    tmpfs:
+      - /scratch:rw,nosuid,nodev,size=268435456,uid=10001,gid=10001,mode=1777
+      - /tmp:rw,nosuid,nodev,size=67108864,mode=1777
+    deploy:
+      replicas: ${SOLVER_WORKER_REPLICAS:-4}
+    depends_on:
+      numerics:
+        condition: service_healthy
+    logging: *default-logging
+    networks: [solver-net]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8016/healthz')"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
   knowledge:
     build:
       context: .
@@ -577,7 +734,18 @@ services:
       ALLOW_DEV_DEFAULTS: ${ALLOW_DEV_DEFAULTS:-true}
       LLM_PROVIDER: ${LLM_PROVIDER:-scripted}
       VLLM_BASE_URL: ${VLLM_BASE_URL:-http://vllm:8000/v1}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-https://api.openai.com/v1}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_MODEL: ${OPENAI_MODEL:-}
+      ANTHROPIC_BASE_URL: ${ANTHROPIC_BASE_URL:-https://api.anthropic.com}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      ANTHROPIC_MODEL: ${ANTHROPIC_MODEL:-}
+      KNOWLEDGE_SEARCH_PROVIDER: ${KNOWLEDGE_SEARCH_PROVIDER:-}
+      KNOWLEDGE_SEARCH_BASE_URL: ${KNOWLEDGE_SEARCH_BASE_URL:-}
+      KNOWLEDGE_SEARCH_API_KEY: ${KNOWLEDGE_SEARCH_API_KEY:-}
+      EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-}
       EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:-http://vllm-embedding:8000/v1}
+      EMBEDDING_API_KEY: ${EMBEDDING_API_KEY:-}
       EMBEDDING_MODEL: ${EMBEDDING_MODEL:-bge-m3}
       API_KEY: ${API_KEY:-}
       KNOWLEDGE_SEARCH_MODEL: ${KNOWLEDGE_SEARCH_MODEL:-}
@@ -630,7 +798,18 @@ services:
       ALLOW_DEV_DEFAULTS: ${ALLOW_DEV_DEFAULTS:-true}
       LLM_PROVIDER: ${LLM_PROVIDER:-scripted}
       VLLM_BASE_URL: ${VLLM_BASE_URL:-http://vllm:8000/v1}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-https://api.openai.com/v1}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_MODEL: ${OPENAI_MODEL:-}
+      ANTHROPIC_BASE_URL: ${ANTHROPIC_BASE_URL:-https://api.anthropic.com}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      ANTHROPIC_MODEL: ${ANTHROPIC_MODEL:-}
+      KNOWLEDGE_SEARCH_PROVIDER: ${KNOWLEDGE_SEARCH_PROVIDER:-}
+      KNOWLEDGE_SEARCH_BASE_URL: ${KNOWLEDGE_SEARCH_BASE_URL:-}
+      KNOWLEDGE_SEARCH_API_KEY: ${KNOWLEDGE_SEARCH_API_KEY:-}
+      EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-}
       EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:-http://vllm-embedding:8000/v1}
+      EMBEDDING_API_KEY: ${EMBEDDING_API_KEY:-}
       EMBEDDING_MODEL: ${EMBEDDING_MODEL:-bge-m3}
       API_KEY: ${API_KEY:-}
       KNOWLEDGE_SEARCH_MODEL: ${KNOWLEDGE_SEARCH_MODEL:-}
@@ -710,6 +889,8 @@ services:
       MCP_PROPERTIES_SCOPE: ${MCP_PROPERTIES_SCOPE:-mcp:properties}
       MCP_FORMULATION_URL: ${MCP_FORMULATION_URL:-http://formulation-rules:8005/mcp}
       MCP_FORMULATION_SCOPE: ${MCP_FORMULATION_SCOPE:-mcp:formulation}
+      MCP_PLANNING_URL: ${MCP_PLANNING_URL:-http://planning:8015/mcp}
+      MCP_PLANNING_SCOPE: ${MCP_PLANNING_SCOPE:-mcp:planning}
       MINIO_ENDPOINT: ${MINIO_ENDPOINT:-minio:9000}
       MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-minioadmin}
       MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-minioadmin}
@@ -725,6 +906,8 @@ services:
         condition: service_healthy
       minio-init:
         condition: service_completed_successfully
+      planning:
+        condition: service_healthy
     ports:
       - "127.0.0.1:${CONTROL_PLANE_HOST_PORT:-8000}:8000"
     logging: *default-logging
@@ -840,10 +1023,14 @@ services:
       EVENT_MAX_DELIVERIES: ${EVENT_MAX_DELIVERIES:-5}
       EVENT_DEAD_LETTER_STREAM: ${EVENT_DEAD_LETTER_STREAM:-events:dead-letter}
       DB_CONN_MAX_AGE: "0"
+      MCP_PLANNING_URL: ${MCP_PLANNING_URL:-http://planning:8015/mcp}
+      MCP_PLANNING_SCOPE: ${MCP_PLANNING_SCOPE:-mcp:planning}
     depends_on:
       control-plane:
         condition: service_healthy
       redis:
+        condition: service_healthy
+      planning:
         condition: service_healthy
     logging: *default-logging
     networks: [edge, internal]
@@ -942,6 +1129,10 @@ services:
         condition: service_healthy
       experiment-templates:
         condition: service_healthy
+      numerics:
+        condition: service_healthy
+      planning:
+        condition: service_healthy
       knowledge-ingest:
         condition: service_healthy
       control-plane-consumer:
@@ -990,6 +1181,8 @@ networks:
         - subnet: ${COMPOSE_SUBNET:-172.28.0.0/24}
           ip_range: ${COMPOSE_IP_RANGE:-172.28.0.128/25}
   internal:
+    internal: true
+  solver-net:
     internal: true
 
 volumes:

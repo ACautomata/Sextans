@@ -21,6 +21,8 @@ from sextans.contracts import SSEEvent, SSEEventType
 from sextans.contracts.memory import HotNoteContent
 from testsupport.rbac_fixtures import tenants, users
 
+from services.control_plane_test_database import ControlPlaneTestDatabase
+
 
 class TestHotNoteApi:
     def create_session_row(self, user):
@@ -34,7 +36,8 @@ class TestHotNoteApi:
         db = settings.DATABASES["session"]
         conninfo = (
             f"host={db['HOST']} port={db['PORT']} dbname={db['NAME']} "
-            "user=mcp_memory_test password=mcp_memory_test "
+            f"user={ControlPlaneTestDatabase.memory_role} "
+            f"password={ControlPlaneTestDatabase.memory_role_password} "
             "options='-c search_path=mcp_memory'"
         )
         repository = await PostgresHotNoteRepository.connect(conninfo)

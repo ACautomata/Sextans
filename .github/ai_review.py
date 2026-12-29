@@ -25,6 +25,12 @@ class Workflow:
     github: GitHub
     directory: Path
 
+    @staticmethod
+    def is_release_to_main(pr: dict) -> bool:
+        base = (pr.get("base") or {}).get("ref") or ""
+        head = (pr.get("head") or {}).get("ref") or ""
+        return base == "main" and head.startswith("release/")
+
     def prepare(self, event: dict) -> bool:
         sender = event["sender"]
         if sender["type"] != "User":
@@ -44,6 +50,9 @@ class Workflow:
             return False
 
         pr = self.github.pull()
+        if self.is_release_to_main(pr):
+            print("release PR to main: AI review skipped")
+            return False
         head = pr["head"]["sha"]
         if not self.github.eligible(pr) or (
             not message and event["pull_request"]["head"]["sha"] != head

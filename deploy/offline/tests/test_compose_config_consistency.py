@@ -35,6 +35,8 @@ ROLE_DEFAULTS = {
     "MCP_FORMULATION": "mcp_formulation",
     "MCP_TEMPLATES": "mcp_templates",
     "MCP_MEMORY": "mcp_memory",
+    "MCP_NUMERICS": "mcp_numerics",
+    "MCP_PLANNING": "mcp_planning",
 }
 
 DATABASE_URL_SERVICES = {
@@ -44,6 +46,8 @@ DATABASE_URL_SERVICES = {
     "formulation-rules": "MCP_FORMULATION",
     "experiment-templates": "MCP_TEMPLATES",
     "memory": "MCP_MEMORY",
+    "numerics": "MCP_NUMERICS",
+    "planning": "MCP_PLANNING",
     "knowledge": "MCP_KNOWLEDGE",
     "knowledge-ingest": "MCP_KNOWLEDGE",
 }

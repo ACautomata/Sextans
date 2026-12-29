@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import hashlib
+import io
 import json
 import os
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
 from pathlib import Path
 
@@ -51,6 +54,36 @@ class TestDeployArtifacts:
                     sources.add(volume.split(":", 1)[0].removeprefix("./"))
         return sorted(sources)
 
+    def make_sandbox_sources(self, root: Path) -> dict[str, str]:
+        src = root / "sandbox-sources"
+        src.mkdir(parents=True, exist_ok=True)
+        runsc = src / "runsc"
+        runsc.write_bytes(b"#!/bin/sh\necho fake-runsc\n")
+        runsc.chmod(0o755)
+        rootfs = src / "rootfs.tar.gz"
+        with tarfile.open(rootfs, "w:gz") as archive:
+            data = b"#!/bin/sh\n"
+            info = tarfile.TarInfo("bin/python3.12")
+            info.size = len(data)
+            info.mode = 0o755
+            archive.addfile(info, io.BytesIO(data))
+            link = tarfile.TarInfo("bin/python")
+            link.type = tarfile.SYMTYPE
+            link.linkname = "python3.12"
+            archive.addfile(link)
+        msb_tar = src / "sandbox-image.tar"
+        with tarfile.open(msb_tar, "w") as archive:
+            payload = b'{"schemaVersion":2}\n'
+            info = tarfile.TarInfo("manifest.json")
+            info.size = len(payload)
+            archive.addfile(info, io.BytesIO(payload))
+        return {
+            "DRAFT_RUNSC_BINARY": str(runsc),
+            "DRAFT_GVISOR_ROOTFS_ARCHIVE": str(rootfs),
+            "DRAFT_MSB_OCI_ARCHIVE": str(msb_tar),
+            "DRAFT_RUNSC_SHA256": hashlib.sha256(runsc.read_bytes()).hexdigest(),
+        }
+
     def build_offline_package(self, root: Path, version: str = "0.1.0") -> Path:
         package = root / f"sextans-offline-{version}"
         package.mkdir(parents=True)
@@ -64,6 +97,22 @@ class TestDeployArtifacts:
             ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "._*"),
         )
         (package / "images.tar").write_bytes(b"offline images")
+        staged = subprocess.run(
+            [
+                sys.executable,
+                str(ROOT / "deploy/offline/sandbox_materials.py"),
+                "stage",
+                "--package-dir",
+                str(package),
+                "--image-ref",
+                f"sextans-numerics:{version}",
+            ],
+            env={**os.environ, **self.make_sandbox_sources(root)},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert staged.returncode == 0, staged.stderr
         manifest = PackageManifest.generate(version=version, images=[], directory=package)
         manifest.write(package / "manifest.json")
         manifest.write_checksums(package / "SHA256SUMS")
@@ -71,6 +120,9 @@ class TestDeployArtifacts:
 
     def make_docker_stub(self, bin_dir: Path, existing_ipam: str | None = None) -> Path:
         bin_dir.mkdir(parents=True, exist_ok=True)
+        msb = bin_dir / "msb"
+        msb.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+        msb.chmod(0o755)
         log = bin_dir / "docker.log"
         env_log = bin_dir / "docker-env.log"
         docker = bin_dir / "docker"
@@ -138,6 +190,8 @@ class TestDeployArtifacts:
             "formulation-rules",
             "experiment-templates",
             "memory",
+            "numerics",
+            "planning",
             "collaboration",
             "control-plane-celery-worker",
         ):
@@ -240,6 +294,8 @@ class TestDeployArtifacts:
             "formulation-rules",
             "experiment-templates",
             "memory",
+            "numerics",
+            "planning",
         ):
             assert runtime_deps[dependency]["condition"] == "service_healthy"
         assert (
@@ -316,6 +372,9 @@ class TestDeployArtifacts:
             "knowledge",
             "formulation-rules",
             "experiment-templates",
+            "numerics",
+            "planning",
+            "solver-worker",
             "knowledge-ingest",
         ):
             env = services[name]["environment"]
@@ -623,7 +682,11 @@ class TestDeployArtifacts:
     def test_build_package_stamps_version_in_env_example(self, tmp_path) -> None:
         stub_bin = tmp_path / "bin"
         self.make_docker_stub(stub_bin)
-        env = {**os.environ, "PATH": f"{stub_bin}:{os.environ['PATH']}"}
+        env = {
+            **os.environ,
+            "PATH": f"{stub_bin}:{os.environ['PATH']}",
+            **self.make_sandbox_sources(tmp_path / "mat"),
+        }
         dist = tmp_path / "dist"
         result = self.run_script(
             ROOT / "deploy/offline/build_package.sh",
@@ -739,6 +802,8 @@ class TestDeployArtifacts:
             "formulation-rules:8005",
             "experiment-templates:8006",
             "memory:8007",
+            "numerics:8014",
+            "planning:8015",
             "collaboration:8008",
             "knowledge-ingest:8010",
             "control-plane-outbox-relay:8011",
@@ -804,7 +869,7 @@ class TestDeployArtifacts:
 
     def test_version_file_matches_changelog(self) -> None:
         version = VersionFile(ROOT / "VERSION").read()
-        assert version == SemanticVersion.parse("0.3.2")
+        assert version == SemanticVersion.parse("0.4.0")
         assert Changelog(ROOT / "CHANGELOG.md").has_version(version)
 
     def test_deploy_docs_describe_persistent_tarball_install(self) -> None:
@@ -954,7 +1019,11 @@ class TestDeployArtifacts:
             encoding="utf-8",
         )
         docker.chmod(0o755)
-        env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"}
+        env = {
+            **os.environ,
+            "PATH": f"{bin_dir}:{os.environ['PATH']}",
+            **self.make_sandbox_sources(tmp_path / "mat"),
+        }
         result = self.run_script(
             ROOT / "deploy/offline/build_package.sh",
             "--version",

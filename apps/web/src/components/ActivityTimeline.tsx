@@ -1,4 +1,7 @@
 import type { ActivityEntry, ActivityKind } from "../stream";
+import { LegacySurfaceReplay } from "../generative-ui/LegacySurfaceReplay";
+import type { FreeViewDataResolver } from "../generative-ui/legacy/data";
+import type { GeneratedInterfaceRecord } from "../generative-ui/types";
 
 const KIND_LABELS: Record<ActivityKind, string> = {
   team: "团队任务",
@@ -45,12 +48,25 @@ function ActivityCard({ entry }: { entry: ActivityEntry }) {
 export function ActivityTimeline({
   activities,
   teammateStreaming,
+  legacySurfaceInterfaces = [],
+  sessionId = null,
+  resolveFreeViewData,
+  onContinueAsking,
 }: {
   activities: ActivityEntry[];
   teammateStreaming: Record<string, string>;
+  legacySurfaceInterfaces?: readonly GeneratedInterfaceRecord[];
+  sessionId?: string | null;
+  resolveFreeViewData?: FreeViewDataResolver;
+  onContinueAsking?: (text: string) => void | boolean | Promise<void | boolean>;
 }) {
   const streaming = Object.entries(teammateStreaming);
-  if (activities.length === 0 && streaming.length === 0) return null;
+  const legacyTimelineInterfaces = legacySurfaceInterfaces.filter(
+    (record) => record.descriptor.surface === "activity_timeline",
+  );
+  if (activities.length === 0 && streaming.length === 0 && legacyTimelineInterfaces.length === 0) {
+    return null;
+  }
   return (
     <section className="activity-timeline" aria-label="统一事件流">
       <h3 className="section-label">团队与过程动态</h3>
@@ -63,6 +79,13 @@ export function ActivityTimeline({
           <div className="collaborator-text">{text || "…"}</div>
         </article>
       ))}
+      <LegacySurfaceReplay
+        surface="activity_timeline"
+        interfaces={legacySurfaceInterfaces}
+        sessionId={sessionId}
+        onContinueAsking={onContinueAsking}
+        resolveFreeViewData={resolveFreeViewData}
+      />
     </section>
   );
 }

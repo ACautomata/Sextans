@@ -56,6 +56,28 @@ describe("artifact and skill events", () => {
     expect(replayed.artifacts).toHaveLength(1);
   });
 
+  it("keeps the deterministic validation state and report from artifact.created for native display and free views", () => {
+    const report = {
+      status: "passed",
+      passed: true,
+      scope: { covered: ["ratio.sum"], limitations: ["仅通过当前编码规则"] },
+      violations: [],
+      warnings: [],
+      indeterminate: [],
+    };
+    const state = applyStreamEvent(
+      emptyStreamState,
+      event("artifact.created", {
+        ...artifactData(),
+        validation_state: "verified",
+        validation: report,
+      }, "2-0"),
+    );
+    expect(state.artifacts).toHaveLength(1);
+    expect(state.artifacts[0].validation_state).toBe("verified");
+    expect(state.artifacts[0].validation_report).toEqual(report);
+  });
+
   it("keeps an approved edited artifact intact when artifact.created is replayed", () => {
     const editedPayload = {
       candidates: [
@@ -82,7 +104,7 @@ describe("artifact and skill events", () => {
       state,
       event("artifact.created", artifactData(), "1-0"),
     );
-    expect(replayed.artifacts).toEqual([existing]);
+    expect(replayed.artifacts).toEqual([{ ...existing, tool_call_id: "call-rank" }]);
   });
 
   it("tracks skill.activated and skill.deactivated events", () => {

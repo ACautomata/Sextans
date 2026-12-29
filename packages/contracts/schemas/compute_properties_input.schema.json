@@ -1,6 +1,11 @@
 {
   "additionalProperties": false,
   "properties": {
+    "include_conformer": {
+      "default": false,
+      "title": "Include Conformer",
+      "type": "boolean"
+    },
     "properties": {
       "items": {
         "type": "string"

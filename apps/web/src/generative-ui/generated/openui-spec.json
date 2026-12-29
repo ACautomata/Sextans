@@ -1,0 +1,4295 @@
+{
+  "schema_version": "sextans.openui-spec.v1",
+  "generator": "apps/web/src/generative-ui/generate-openui.node.ts",
+  "library": "@openuidev/intelligent-ui-library",
+  "library_version": "0.0.7",
+  "react_lang_version": "1.4.2",
+  "lang_core_version": "1.4.2",
+  "interface": {
+    "schema_version": "sextans.interface.v1",
+    "kind": "openui_lang",
+    "program_max_chars": 12000,
+    "program_downgrade_chars": 8000,
+    "source_annotation_field": "source_tool_call_ids"
+  },
+  "root": "Col",
+  "components": [
+    "Badge",
+    "Box",
+    "Button",
+    "Caption",
+    "Card",
+    "Carousel",
+    "Celebration",
+    "Chart",
+    "Checkbox",
+    "Circle",
+    "Code",
+    "Col",
+    "DatePicker",
+    "Divider",
+    "Ellipse",
+    "Flashcard",
+    "Form",
+    "G",
+    "Grid",
+    "Icon",
+    "IconButton",
+    "Image",
+    "Input",
+    "Label",
+    "Line",
+    "Link",
+    "List",
+    "ListItem",
+    "Markdown",
+    "Math",
+    "Molecule3D",
+    "Path",
+    "Polygon",
+    "Polyline",
+    "Popover",
+    "Pressable",
+    "Quote",
+    "RadioGroup",
+    "Rect",
+    "Row",
+    "SegmentedControl",
+    "Select",
+    "Slider",
+    "Spacer",
+    "Svg",
+    "SvgText",
+    "Table",
+    "Text",
+    "TextArea",
+    "Timer",
+    "Title",
+    "YouTube"
+  ],
+  "component_groups": [
+    {
+      "name": "布局",
+      "components": [
+        "Col",
+        "Row",
+        "Box",
+        "Grid",
+        "Card",
+        "Carousel",
+        "Popover",
+        "Divider",
+        "Spacer"
+      ]
+    },
+    {
+      "name": "文本",
+      "components": [
+        "Title",
+        "Text",
+        "Caption",
+        "Label",
+        "Badge",
+        "Link",
+        "List",
+        "ListItem",
+        "Markdown",
+        "Quote",
+        "Code",
+        "Math"
+      ]
+    },
+    {
+      "name": "输入",
+      "components": [
+        "Button",
+        "IconButton",
+        "Pressable",
+        "Input",
+        "TextArea",
+        "Select",
+        "SegmentedControl",
+        "Slider",
+        "Checkbox",
+        "RadioGroup",
+        "DatePicker",
+        "Timer",
+        "Form"
+      ]
+    },
+    {
+      "name": "媒体与数据",
+      "components": [
+        "Image",
+        "Icon",
+        "Table",
+        "Chart",
+        "YouTube",
+        "Molecule3D"
+      ]
+    },
+    {
+      "name": "互动",
+      "components": [
+        "Flashcard",
+        "Celebration"
+      ]
+    },
+    {
+      "name": "绘图",
+      "components": [
+        "Svg",
+        "G",
+        "Circle",
+        "Ellipse",
+        "Rect",
+        "Line",
+        "Path",
+        "Polyline",
+        "Polygon",
+        "SvgText"
+      ]
+    }
+  ],
+  "functions": [
+    "AddDays",
+    "AddMonths",
+    "Allocate",
+    "Append",
+    "Between",
+    "Bucket",
+    "Capitalize",
+    "Change",
+    "Chunk",
+    "Clamp",
+    "Concat",
+    "Convert",
+    "Cumulative",
+    "DaysBetween",
+    "Default",
+    "Duration",
+    "Find",
+    "Flatten",
+    "Format",
+    "FormatDate",
+    "GroupBy",
+    "Histogram",
+    "Includes",
+    "IndexOf",
+    "Join",
+    "Lerp",
+    "Lower",
+    "MixColor",
+    "MonthsBetween",
+    "MovingAvg",
+    "Pad",
+    "Payment",
+    "Percent",
+    "Pivot",
+    "Plural",
+    "Pow",
+    "Prepend",
+    "Range",
+    "Remove",
+    "RemoveAt",
+    "Replace",
+    "Reverse",
+    "Slice",
+    "Split",
+    "Sqrt",
+    "StartOf",
+    "Stats",
+    "Take",
+    "Toggle",
+    "Top",
+    "Trim",
+    "Unique",
+    "Update",
+    "Upper"
+  ],
+  "builtin_functions": [
+    "Abs",
+    "Avg",
+    "Ceil",
+    "Count",
+    "Each",
+    "Filter",
+    "First",
+    "Floor",
+    "Last",
+    "Max",
+    "Min",
+    "Round",
+    "Sort",
+    "Sum"
+  ],
+  "allowed_actions": [
+    "OpenUrl",
+    "Reset",
+    "Set",
+    "ToAssistant"
+  ],
+  "denied_actions": [
+    "Run"
+  ],
+  "non_deterministic_functions": [
+    "Now",
+    "Pick",
+    "Random",
+    "Shuffle",
+    "Today"
+  ],
+  "removed_components": [
+    "HtmlView"
+  ],
+  "banned_terms": [
+    "A2UI",
+    "Open Generative UI",
+    "CopilotKit",
+    "HtmlView",
+    "Agent",
+    "Skill",
+    "LLM",
+    "MCP",
+    "Loop",
+    "HITL",
+    "Copilot"
+  ],
+  "localized_defaults": {
+    "Select": {
+      "placeholder": "请选择…"
+    },
+    "Input": {
+      "placeholder": "请输入"
+    },
+    "TextArea": {
+      "placeholder": "请输入"
+    },
+    "Flashcard": {
+      "hint": "点击翻转"
+    },
+    "Timer": {
+      "label": "计时器"
+    },
+    "YouTube": {
+      "title": "视频"
+    }
+  },
+  "prompt_version": "sextans-openui-prompt-2026-12-29.v14",
+  "spec_sha256": "496c95aaa204e7515708485973d453de22ecd7ba1fa9f5947ff594158f6af232",
+  "prompt_sha256": "c85080f2278ea58d029a963c5ab8c5dd3c54f905f5c3fd1e0dace982a3b50d2a",
+  "spec": {
+    "root": "Col",
+    "components": {
+      "Col": {
+        "signature": "Col(children: Node[], gap?: number, align?: \"start\" | \"center\" | \"end\" | \"stretch\")",
+        "description": "垂直布局；不指定 gap 时按文章段落方式留白。"
+      },
+      "Row": {
+        "signature": "Row(children: Node[], gap?: number, align?: \"start\" | \"center\" | \"end\" | \"stretch\", justify?: \"start\" | \"center\" | \"end\" | \"between\", wrap?: boolean)",
+        "description": "水平布局；子项垂直居中。"
+      },
+      "Box": {
+        "signature": "Box(children?: Node[], direction?: \"row\" | \"col\", gap?: number, padding?: number, background?: Color, radius?: Radius, border?: boolean, width?: Length, height?: Length, flex?: number, align?: \"start\" | \"center\" | \"end\" | \"stretch\", justify?: \"start\" | \"center\" | \"end\" | \"between\", wrap?: boolean)",
+        "description": "弹性容器，默认纵向排列；radius 也会裁剪内容。注意参数位置：width 是第 8 个参数，例如 220px 宽的盒子写作 Box([...], null, null, null, null, null, null, \"220px\")，56px 圆形写作 Box([...], null, null, null, \"purple\", \"full\", null, 56, 56, null, \"center\", \"center\")。"
+      },
+      "Grid": {
+        "signature": "Grid(children: Node[], columns?: number, minChildWidth?: number, gap?: number)",
+        "description": "等宽列，1 到 12 列（默认 2 列）。设置 minChildWidth（px）后窄屏会自动减少列数。"
+      },
+      "Card": {
+        "signature": "Card(children: Node[], variant?: \"outline\" | \"soft\", gap?: number, padding?: number)",
+        "description": "带边框的面板；soft 是用于摘要的填充面板。"
+      },
+      "Carousel": {
+        "signature": "Carousel(children: Node[], itemWidth?: number, gap?: number)",
+        "description": "可横向滚动并自动吸附的横向行，每个子项宽 itemWidth 像素（默认 240），适合照片、卡片、选项或日期。"
+      },
+      "Popover": {
+        "signature": "Popover(trigger: string | Node[], content: string | Node[])",
+        "description": "点击触发器时在小型面板中显示内容：适合定义、来源或 Icon(\"info\", \"sm\") 背后的详情。触发器是文本或图标，不要用 Button（它本身已是按钮）。"
+      },
+      "Divider": {
+        "signature": "Divider()",
+        "description": "区块之间的细横线。"
+      },
+      "Spacer": {
+        "signature": "Spacer()",
+        "description": "填满 Row 中的剩余空间。"
+      },
+      "Title": {
+        "signature": "Title(text: string | number, size?: \"sm\" | \"md\" | \"lg\" | \"xl\" | \"2xl\" | \"3xl\", color?: Color)",
+        "description": "标题；卡片标题用 md，小节标题用 lg，大数字用 2xl。"
+      },
+      "Text": {
+        "signature": "Text(text: string | number | Node[], size?: \"xs\" | \"sm\" | \"md\" | \"lg\", color?: Color, weight?: \"normal\" | \"medium\" | \"semibold\", italic?: boolean, lineThrough?: boolean, tabularNums?: boolean, maxLines?: number)",
+        "description": "段落；支持 **粗体**、*斜体*、`代码` 与 [链接](https://…)。text 可以是字符串与内联组件混排的列表，例如 [Icon(\"clock\", \"sm\"), \" 25 分钟 · \", Badge(\"简单\")]。"
+      },
+      "Caption": {
+        "signature": "Caption(text: string | number, color?: Color)",
+        "description": "小号辅助文字。"
+      },
+      "Label": {
+        "signature": "Label(text: string | number)",
+        "description": "字段或分组标签。"
+      },
+      "Badge": {
+        "signature": "Badge(text: string | number, color?: \"neutral\" | \"info\" | \"success\" | \"warning\" | \"danger\" | \"purple\" | \"pink\", icon?: string)",
+        "description": "胶囊标签；icon 是可选的前置 lucide 图标名。"
+      },
+      "Link": {
+        "signature": "Link(text: string, url: string)",
+        "description": "在新标签页打开 http(s) URL。"
+      },
+      "List": {
+        "signature": "List(items: (string | ListItem)[], marker?: \"bullet\" | \"number\" | \"none\", timeline?: boolean)",
+        "description": "timeline 会用线连接各标记。"
+      },
+      "ListItem": {
+        "signature": "ListItem(title: string, description?: string, marker?: string, children?: Node[])",
+        "description": "marker 用精确的小写 Lucide 图标名（如 \"globe\"）或短文本（如时间 \"09:00\"、\"✓\" 或表情）替换项目符号或编号。"
+      },
+      "Markdown": {
+        "signature": "Markdown(text: string | number)",
+        "description": "支持标题、列表、引用、代码和表格的富文本。"
+      },
+      "Quote": {
+        "signature": "Quote(text: string | number, cite?: string)",
+        "description": "带侧边线的引用或提示框；cite 标注来源。"
+      },
+      "Code": {
+        "signature": "Code(code: string, language?: string)",
+        "description": "带复制按钮的代码块。"
+      },
+      "Math": {
+        "signature": "Math(tex: string, inline?: boolean)",
+        "description": "LaTeX 公式，例如 Math(\"E = mc^2\")；inline 为 true 时可嵌入 Text 列表。每个反斜杠写两次：Math(\"\\\\frac{1}{2}\")。"
+      },
+      "Button": {
+        "signature": "Button(label: string, action?: ActionExpression, variant?: \"solid\" | \"outline\" | \"soft\" | \"ghost\", color?: \"primary\" | \"danger\" | \"success\", size?: \"sm\" | \"md\" | \"lg\", icon?: string, disabled?: boolean, block?: boolean)",
+        "description": "icon 是 lucide 图标名。没有 action 时点击会把按钮文字发送给助手。"
+      },
+      "IconButton": {
+        "signature": "IconButton(icon: string, action?: ActionExpression, label?: string, variant?: \"outline\" | \"ghost\" | \"solid\")",
+        "description": "圆形纯图标按钮；label 会读给屏幕阅读器听。必须提供 action。"
+      },
+      "Pressable": {
+        "signature": "Pressable(children: Node[], action?: ActionExpression, selected?: boolean, padding?: number, background?: Color, radius?: Radius)",
+        "description": "让任意内容可点击，例如磁贴或色块。必须提供 action。"
+      },
+      "Input": {
+        "signature": "Input(value?: $binding<string | number>, label?: string, type?: \"text\" | \"number\", placeholder?: string, rules?: Rules)",
+        "description": "文本或数字输入框；数字输入框保存数字，清空后为 null。"
+      },
+      "TextArea": {
+        "signature": "TextArea(value: $binding<string>, label?: string, placeholder?: string, rows?: number, rules?: Rules)",
+        "description": "多行文本输入框；rows 为 2 到 20（默认 3）。"
+      },
+      "Select": {
+        "signature": "Select(value?: $binding<string>, options: (string | {value: string, label: string})[], label?: string, placeholder?: string, rules?: Rules)",
+        "description": "下拉选择，适合较长选项列表。"
+      },
+      "SegmentedControl": {
+        "signature": "SegmentedControl(value: $binding<string>, options: (string | {value: string, label: string})[], block?: boolean, onChange?: ActionExpression, label?: string)",
+        "description": "2 到 4 个简短选项；选择后执行 onChange；label 是读屏器读取的分组名称。"
+      },
+      "Slider": {
+        "signature": "Slider(value?: $binding<number>, min: number, max: number, step?: number, label?: string, unit?: string, marks?: {value: number, label: string}[])",
+        "description": "显示标签与数值；unit 如 \"%\" 或 \"$\" 用于格式化数值。"
+      },
+      "Checkbox": {
+        "signature": "Checkbox(checked?: $binding<boolean>, label: string, lineThrough?: boolean, rules?: Rules)",
+        "description": "勾选后 lineThrough 会划掉标签，适合待办列表；rules 只支持 required。"
+      },
+      "RadioGroup": {
+        "signature": "RadioGroup(value?: $binding<string>, options: (string | {value: string, label: string, description?: string})[], label?: string, variant?: \"list\" | \"pills\" | \"cards\", rules?: Rules)",
+        "description": "pills 用于简短选项；cards 用于需要描述行的选项。"
+      },
+      "DatePicker": {
+        "signature": "DatePicker(value?: $binding<string>, label?: string, min?: string, max?: string, rules?: Rules)",
+        "description": "日期，min 与 max 为 \"YYYY-MM-DD\"；rules 只支持 required。"
+      },
+      "Timer": {
+        "signature": "Timer(seconds?: $binding<number>, label?: string)",
+        "description": "带开始、暂停和重置的倒计时；会把绑定的秒数倒数到 0，其他语句可据此反应，例如 $left == 0。"
+      },
+      "Form": {
+        "signature": "Form(children: Node[] | string, fields?: Node[])",
+        "description": "Form([fields]) 或 Form(\"contact\", [fields]) 用于分组字段；所有字段规则通过后，字段值会随其中任意 @ToAssistant 一起发送。"
+      },
+      "Image": {
+        "signature": "Image(src: string, alt?: string, aspectRatio?: number, radius?: Radius, fit?: \"cover\" | \"contain\")",
+        "description": "只能使用用户或工具给出的 URL 照片，不要编造 URL；非装饰性图片要提供替代文本；加载失败时显示空图片占位。aspectRatio 为 0.2 到 5（默认 1.5）。"
+      },
+      "Icon": {
+        "signature": "Icon(name: string, size?: \"sm\" | \"md\" | \"lg\" | \"xl\", color?: Color)",
+        "description": "按名称引用 Lucide 图标，例如 \"map-pin\"。"
+      },
+      "Table": {
+        "signature": "Table(columns: string[], rows: any[][])",
+        "description": "每行按列顺序列出单元格；单元格可以是组件。数字列右对齐：把单位写在列标题中，单元格只写数字，例如列标题 \"时间（分钟）\" 配单元格 35，而不是 \"35 分钟\"。"
+      },
+      "Chart": {
+        "signature": "Chart(type: \"bar\" | \"line\" | \"area\" | \"pie\" | \"donut\" | \"scatter\", data: Record<string, string | number>[], x?: string, series?: string[], format?: \"number\" | \"percent\", stacked?: boolean, height?: number)",
+        "description": "数据行；x 是分类键（散点图为数字键），series 是数值键（默认所有数字键）。format 仅适用于饼图与环形图：\"percent\" 显示占总数的比例，\"number\" 显示数值。stacked 堆叠柱状图与面积图序列。height 设置绘图区高度（px）；饼图和环形图忽略该值并自适应大小。"
+      },
+      "YouTube": {
+        "signature": "YouTube(video: string, title?: string)",
+        "description": "只能嵌入用户或工具给出的 id 或 URL 对应的 YouTube 视频，不要编造或凭记忆填写 id；没有提供时不要使用 YouTube，改为说明搜索关键词。"
+      },
+      "Flashcard": {
+        "signature": "Flashcard(front: string | Node[], back: string | Node[], hint?: string)",
+        "description": "点击时在正面和背面之间翻转的卡片；可将多张放入 Carousel 或 Grid。"
+      },
+      "Celebration": {
+        "signature": "Celebration(when: boolean)",
+        "description": "条件变为 true 时撒彩带，例如测验结束时 Celebration($score == 5)。"
+      },
+      "Svg": {
+        "signature": "Svg(children: (Circle | Ellipse | Rect | Line | Path | Polyline | Polygon | SvgText | G)[], viewBox: string, label?: string, width?: Length, height?: Length)",
+        "description": "用于步骤、零件、机构、示意图与布局的绘图；随宽度缩放，形状可接受表达式，因此状态可驱动图形。label 用几句话说明图的内容供读屏器读取：必须提供。"
+      },
+      "Circle": {
+        "signature": "Circle(cx: number, cy: number, r: number, fill?: Color, stroke?: Color, strokeWidth?: number, opacity?: number)",
+        "description": "fill 默认使用文字颜色；只设置描边时保持不填充。"
+      },
+      "Ellipse": {
+        "signature": "Ellipse(cx: number, cy: number, rx: number, ry: number, fill?: Color, stroke?: Color, strokeWidth?: number, opacity?: number)",
+        "description": "fill 默认使用文字颜色；只设置描边时保持不填充。"
+      },
+      "Rect": {
+        "signature": "Rect(x: number, y: number, width: number, height: number, fill?: Color, stroke?: Color, strokeWidth?: number, opacity?: number, rx?: number)",
+        "description": "rx 为圆角；fill 默认使用文字颜色，只设置描边时保持不填充。"
+      },
+      "Line": {
+        "signature": "Line(x1: number, y1: number, x2: number, y2: number, stroke?: Color, strokeWidth?: number, opacity?: number)",
+        "description": "默认使用文字颜色、线宽 2，除非设置了 stroke 与 strokeWidth。"
+      },
+      "Path": {
+        "signature": "Path(d: string, fill?: Color, stroke?: Color, strokeWidth?: number, opacity?: number)",
+        "description": "d 只能是 SVG 路径数据（M、L、C、A、Z……），否则不会绘制；未设置 fill 时不填充。"
+      },
+      "Polyline": {
+        "signature": "Polyline(points: string, fill?: Color, stroke?: Color, strokeWidth?: number, opacity?: number)",
+        "description": "points 形如 \"0,0 10,5 20,0\"。"
+      },
+      "Polygon": {
+        "signature": "Polygon(points: string, fill?: Color, stroke?: Color, strokeWidth?: number, opacity?: number)",
+        "description": "闭合形状；points 形如 \"0,0 10,5 20,0\"。fill 默认使用文字颜色；只设置描边时保持不填充。"
+      },
+      "SvgText": {
+        "signature": "SvgText(text: string, x: number, y: number, size?: number, fill?: Color, anchor?: \"start\" | \"middle\" | \"end\", weight?: \"normal\" | \"medium\" | \"semibold\")",
+        "description": "在 x、y 位置的文本标签；anchor 决定文本哪一端对齐 x。"
+      },
+      "G": {
+        "signature": "G(children: (Circle | Ellipse | Rect | Line | Path | Polyline | Polygon | SvgText)[], transform?: string, opacity?: number)",
+        "description": "分组；transform 如 \"rotate(30 50 50)\" 或 \"translate(10 0)\"；参数个数错误的会被丢弃。"
+      },
+      "Molecule3D": {
+        "signature": "Molecule3D(atoms?: {element: string, x: number, y: number, z: number}[], bonds?: {a: number, b: number, order: number, aromatic?: boolean}[], title?: string, height?: number, message?: string)",
+        "description": "受控三维分子视图：参数 atoms 为原子构象数组（每项含 element、x、y、z，坐标单位埃，取自来源查询记录 conformer.atoms），bonds 为化学键数组（每项含 a、b、order、可选 aromatic，取自 conformer.bonds），title 为可选中文标题或分子式，height 为可选视图高度（200 到 720 像素），message 为可选中文说明。atoms 与 bonds 必须从 include_conformer=true 的物性计算结果逐字转写，并在 descriptor.source_tool_call_ids 标注来源查询记录；不得改写、四舍五入、由结构文本推导或使用示意几何。组件只做本地只读旋转、缩放与重置视角，只读取参数数据、不发起网络请求。当查询记录没有构象或带 conformer_error 时，atoms 传空数组并在 message 填入 conformer_error.message 或中文原因说明；此时组件只显示中文说明，不绘制任何分子几何。"
+      }
+    },
+    "componentGroups": [
+      {
+        "name": "布局",
+        "components": [
+          "Col",
+          "Row",
+          "Box",
+          "Grid",
+          "Card",
+          "Carousel",
+          "Popover",
+          "Divider",
+          "Spacer"
+        ],
+        "notes": [
+          "- gap 与 padding 以 4px 步进。Length 是 px 或 CSS 长度（如 \"50%\"）。Radius 是 \"sm\"、\"md\"、\"lg\"、\"xl\"、\"full\" 或 px。",
+          "- Color 是 \"ink\"、\"muted\"、\"faint\"、\"surface\"、\"info\"、\"success\"、\"warning\"、\"danger\"、\"purple\"、\"pink\"、\"chart1\" 到 \"chart6\" 或 CSS 颜色。作为背景时，状态色是浅色调；\"info\" 是蓝色强调色；\"surface\" 是半透明浅色，只能作背景或填充，不能用于文字、图标或需要覆盖其他内容的形状。有彩色背景的 Box 中的文字无需指定颜色，系统会自动选择可读颜色。"
+        ]
+      },
+      {
+        "name": "文本",
+        "components": [
+          "Title",
+          "Text",
+          "Caption",
+          "Label",
+          "Badge",
+          "Link",
+          "List",
+          "ListItem",
+          "Markdown",
+          "Quote",
+          "Code",
+          "Math"
+        ]
+      },
+      {
+        "name": "输入",
+        "components": [
+          "Button",
+          "IconButton",
+          "Pressable",
+          "Input",
+          "TextArea",
+          "Select",
+          "SegmentedControl",
+          "Slider",
+          "Checkbox",
+          "RadioGroup",
+          "DatePicker",
+          "Timer",
+          "Form"
+        ],
+        "notes": [
+          "- 输入项的第一个参数是它的值，通常是其他语句读取的 $variable。",
+          "- 每个输入项要么改变页面上显示的内容，要么位于 Form 中且其提交 Button 发送简短的 @ToAssistant 消息（如“帮我选一辆自行车”）；表单值会随消息一起发送。不要放置无效输入。",
+          "- 在 Form 中，字段的最后一个参数 rules 会在表单发送前校验，错误显示在字段下方。Rules 为 {required?, min?, max?, minLength?, maxLength?, email?, url?, numeric?, pattern?}：例如 Input($email, \"邮箱\", \"text\", null, {required: true, email: true})。"
+        ]
+      },
+      {
+        "name": "媒体与数据",
+        "components": [
+          "Image",
+          "Icon",
+          "Table",
+          "Chart",
+          "YouTube",
+          "Molecule3D"
+        ]
+      },
+      {
+        "name": "互动",
+        "components": [
+          "Flashcard",
+          "Celebration"
+        ]
+      },
+      {
+        "name": "绘图",
+        "components": [
+          "Svg",
+          "G",
+          "Circle",
+          "Ellipse",
+          "Rect",
+          "Line",
+          "Path",
+          "Polyline",
+          "Polygon",
+          "SvgText"
+        ]
+      }
+    ],
+    "functions": {
+      "Append": {
+        "signature": "Append(list: any[], item: any) → any[]",
+        "description": "在列表末尾添加 item 后返回副本"
+      },
+      "Prepend": {
+        "signature": "Prepend(list: any[], item: any) → any[]",
+        "description": "在列表开头添加 item 后返回副本"
+      },
+      "Concat": {
+        "signature": "Concat(list: any[], more: any[]) → any[]",
+        "description": "拼接两个列表"
+      },
+      "Remove": {
+        "signature": "Remove(list: any[], field: string, value: any) → any[]",
+        "description": "去掉字段等于 value 的项后返回副本；field 为 \"\" 时直接比较元素本身"
+      },
+      "RemoveAt": {
+        "signature": "RemoveAt(list: any[], index: number) → any[]",
+        "description": "去掉指定索引处的项（从 0 开始；负数从末尾计数）后返回副本"
+      },
+      "Update": {
+        "signature": "Update(list: any[], field: string, value: any, setField: string, setValue: any) → any[]",
+        "description": "把字段等于 value 的项的 setField 设为 setValue 后返回副本"
+      },
+      "Toggle": {
+        "signature": "Toggle(list: any[], item: any) → any[]",
+        "description": "item 不存在则添加，存在则移除（适合字符串或数字集合）"
+      },
+      "Includes": {
+        "signature": "Includes(list: any[] | string, item: any) → boolean",
+        "description": "列表包含 item 或文本包含该子串时为 true"
+      },
+      "Find": {
+        "signature": "Find(list: any[], field: string, value: any) → any",
+        "description": "第一个字段等于 value 的项，找不到时为 null"
+      },
+      "IndexOf": {
+        "signature": "IndexOf(list: any[], item: any) → number",
+        "description": "item 在列表中的索引，找不到时为 -1"
+      },
+      "Take": {
+        "signature": "Take(list: any[], n: number) → any[]",
+        "description": "前 n 项；n 为负数时取后 n 项"
+      },
+      "Slice": {
+        "signature": "Slice(list: any[] | string, start: number, end?: number) → any[] | string",
+        "description": "取列表项或文本字符，从 start 到 end（不含 end）；负数从末尾计数"
+      },
+      "Unique": {
+        "signature": "Unique(list: any[]) → any[]",
+        "description": "按首次出现顺序去重"
+      },
+      "Reverse": {
+        "signature": "Reverse(list: any[]) → any[]",
+        "description": "逆序副本"
+      },
+      "Range": {
+        "signature": "Range(start: number, end: number, step?: number) → number[]",
+        "description": "从 start 到 end（不含 end）按 step（默认 1）生成数字，例如 @Range(0, 3) 为 [0, 1, 2]"
+      },
+      "Flatten": {
+        "signature": "Flatten(list: any[]) → any[]",
+        "description": "把嵌套列表展平为一层，例如 [[1, 2], [3]] 变为 [1, 2, 3]"
+      },
+      "Chunk": {
+        "signature": "Chunk(list: any[], size: number) → any[][]",
+        "description": "按 size 把列表切分为子列表，适合按 7 天一周或分页"
+      },
+      "Pow": {
+        "signature": "Pow(base: number, exponent: number) → number",
+        "description": "base 的 exponent 次幂"
+      },
+      "Sqrt": {
+        "signature": "Sqrt(number: number) → number | null",
+        "description": "平方根；负数返回 null"
+      },
+      "Clamp": {
+        "signature": "Clamp(number: number, min: number, max: number) → number",
+        "description": "把数值限制在 min 与 max 之间"
+      },
+      "Percent": {
+        "signature": "Percent(part: number, total: number) → number",
+        "description": "part / total * 100，例如 @Percent(3, 4) 为 75；total 为 0 时返回 0"
+      },
+      "Lerp": {
+        "signature": "Lerp(a: number, b: number, t: number) → number",
+        "description": "从 a 到 b 按比例 t 插值的结果"
+      },
+      "Allocate": {
+        "signature": "Allocate(total: number, weights: number[], decimals?: number) → number[]",
+        "description": "按 weights 比例拆分 total 并四舍五入到 decimals 位（默认 2），使各部分之和恰好等于 total，例如 @Allocate(100, [1, 1, 1]) 为 [33.34, 33.33, 33.33]"
+      },
+      "Payment": {
+        "signature": "Payment(principal: number, rate: number, periods: number, rateUnit?: \"percent\" | \"decimal\") → number",
+        "description": "每期偿还 principal、共 periods 期时的每期还款额；使用每期利率，第四参数为 \"decimal\" 时利率为小数（0.065 / 12），否则按百分数（6.5 / 12）。例如 40 万本金、年利率 6.5%、30 年：@Payment(400000, 6.5 / 12, 360, \"percent\") = 2528.27"
+      },
+      "Convert": {
+        "signature": "Convert(value: number, from: string, to: string) → number",
+        "description": "数值单位换算：长度 mm cm m km in ft yd mi；质量 mg g kg oz lb st；体积 ml l tsp tbsp floz cup pt qt gal（美制）；速度 m/s km/h mph kn；面积 m2 km2 ft2 ha acre；温度 c f k"
+      },
+      "Format": {
+        "signature": "Format(value: number, kind?: \"number\" | \"currency\" | \"percent\" | \"compact\", decimals?: number, currency?: string) → string",
+        "description": "数字转文本（中文区域格式）：\"number\" 12,345.6，\"currency\" US$12,345.68（currency 是如 \"EUR\" 的代码），\"percent\" 45 -> 45%，\"compact\" 1.2万（带币种时如 US$1.2万）"
+      },
+      "Join": {
+        "signature": "Join(list: any[], sep?: string, field?: string) → string",
+        "description": "用 sep（默认 \", \"）把元素或其 field 拼接为文本，跳过 null"
+      },
+      "Plural": {
+        "signature": "Plural(n: number, word: string, plural?: string) → string",
+        "description": "数量与词组合：@Plural(1, \"guest\") 为 \"1 guest\"，3 为 \"3 guests\"；plural 默认为 word + \"s\""
+      },
+      "Pad": {
+        "signature": "Pad(value: string | number, length: number, char?: string) → string",
+        "description": "用 char（默认 \"0\"）在 value 开头补齐到 length，例如 7 -> \"07\""
+      },
+      "Upper": {
+        "signature": "Upper(text: string) → string",
+        "description": "文本转大写"
+      },
+      "Lower": {
+        "signature": "Lower(text: string) → string",
+        "description": "文本转小写"
+      },
+      "Trim": {
+        "signature": "Trim(text: string) → string",
+        "description": "去掉文本首尾空白"
+      },
+      "Capitalize": {
+        "signature": "Capitalize(text: string) → string",
+        "description": "每个单词首字母大写，例如 \"new york\" 变为 \"New York\""
+      },
+      "Split": {
+        "signature": "Split(text: string, sep?: string) → string[]",
+        "description": "按 sep（默认 \",\"）切分文本，去除各项空白并丢弃空项，例如 @Split(\"a, b,,c\") 为 [\"a\", \"b\", \"c\"]"
+      },
+      "Replace": {
+        "signature": "Replace(text: string, find: string, replacement: string) → string",
+        "description": "把文本中所有 find 替换为 replacement"
+      },
+      "Duration": {
+        "signature": "Duration(seconds: number, style?: \"short\" | \"clock\") → string",
+        "description": "秒数转文本：\"short\" 为 1h 20m、4m 05s、45s（默认）；\"clock\" 为 1:20:00、4:05"
+      },
+      "Default": {
+        "signature": "Default(value?: any, fallback: any) → any",
+        "description": "value 为 null、\"\" 或非数字时返回 fallback，否则返回 value，例如空数字输入：@Default($weight, 0)"
+      },
+      "MixColor": {
+        "signature": "MixColor(from: string, to: string, t: number) → string",
+        "description": "在两个十六进制颜色之间按比例 t 混合，例如 @MixColor(\"#ffffff\", \"#0285ff\", 0.5)，可用于热力图或浅色填充"
+      },
+      "FormatDate": {
+        "signature": "FormatDate(date: string | number, style?: \"date\" | \"short\" | \"long\" | \"weekday\" | \"month\" | \"time\" | \"datetime\" | \"iso\") → string",
+        "description": "日期转文本（输出为中文格式）：\"date\" 2026年10月9日（默认），\"short\" 10月9日，\"long\" 2026年10月9日 星期五，\"weekday\" 周五，\"month\" 2026年10月，\"time\" 09:30，\"datetime\" 2026年10月9日 09:30，\"iso\" 2026-10-09；日期可为 \"YYYY-MM-DD\"、ISO 或时间戳，\"time\" 与 \"datetime\" 需要时间戳或 ISO 日期时间。"
+      },
+      "AddDays": {
+        "signature": "AddDays(date: string | number, days: number) → string",
+        "description": "返回 date 之后 days 天（负数表示之前）的日期，格式 \"YYYY-MM-DD\""
+      },
+      "AddMonths": {
+        "signature": "AddMonths(date: string | number, months: number) → string",
+        "description": "返回 date 之后 months 个月（负数表示之前）的日期，保持在月内（1 月 31 日 + 1 个月为 2 月 28 日），格式 \"YYYY-MM-DD\"；12 个月为一年"
+      },
+      "DaysBetween": {
+        "signature": "DaysBetween(from: string | number, to: string | number) → number",
+        "description": "两个日期之间的日历天数（to 更早时为负数）"
+      },
+      "MonthsBetween": {
+        "signature": "MonthsBetween(from: string | number, to: string | number) → number",
+        "description": "两个日期之间的整月数（to 更早时为负数）"
+      },
+      "StartOf": {
+        "signature": "StartOf(date: string | number, unit: \"week\" | \"month\" | \"year\") → string",
+        "description": "返回 date 所在 \"week\"（周一）、\"month\" 或 \"year\" 的第一天，格式 \"YYYY-MM-DD\""
+      },
+      "GroupBy": {
+        "signature": "GroupBy(rows: any[], key: string, field?: string, agg?: \"sum\" | \"avg\" | \"count\" | \"min\" | \"max\") → {key: string | number, value: number}[]",
+        "description": "每个不同键生成一行，按首次出现顺序；value 为 field 的聚合（默认 \"sum\"），不提供 field 时为行数"
+      },
+      "Pivot": {
+        "signature": "Pivot(rows: any[], rowKey: string, colKey: string, field?: string, agg?: \"sum\" | \"avg\" | \"count\" | \"min\" | \"max\") → Record<string, string | number>[]",
+        "description": "每个 rowKey 值生成一行（键名为 key），每个 colKey 值生成一列并保存 field 的聚合，用于堆叠或分组图表"
+      },
+      "Top": {
+        "signature": "Top(rows: any[], field: string, n: number, direction?: \"desc\" | \"asc\") → any[]",
+        "description": "field 最大的 n 行（\"asc\" 时为最小）"
+      },
+      "Between": {
+        "signature": "Between(rows: any[], field: string, min?: any, max?: any) → any[]",
+        "description": "field 在 min 到 max 之间（含两端）的行；可比较数字、按天比较的日期（\"YYYY-MM-DD\"、ISO 或时间戳）或文本；min 或 max 为 null 表示该端不限"
+      },
+      "Bucket": {
+        "signature": "Bucket(rows: any[], dateField: string, unit: \"day\" | \"week\" | \"month\", field?: string, agg?: \"sum\" | \"avg\" | \"count\" | \"min\" | \"max\") → {key: string | number, value: number}[]",
+        "description": "按 dateField 的日、周（从周一开始）或月分组行并按日期排序，空周期对 sum 与 count 为 0；key 为 \"YYYY-MM-DD\"，按月时为 \"YYYY-MM\""
+      },
+      "Cumulative": {
+        "signature": "Cumulative(rows: any[], field: string) → any[]",
+        "description": "把 rows 的 field 替换为累计值后返回副本（field 为 \"\" 时用于数字列表）"
+      },
+      "MovingAvg": {
+        "signature": "MovingAvg(rows: any[], field: string, window: number) → any[]",
+        "description": "把 rows 的 field 替换为最近 window 个值的平均值后返回副本（field 为 \"\" 时用于数字列表）"
+      },
+      "Change": {
+        "signature": "Change(current: number, previous: number) → number | null",
+        "description": "从前一个值到当前值的百分比变化，例如 @Change(120, 100) 为 20；previous 为 0 时为 null"
+      },
+      "Histogram": {
+        "signature": "Histogram(values: number[], bins: number, min?: number, max?: number) → {key: string, value: number}[]",
+        "description": "把数字统计到等宽分箱中，返回 {key, value} 行：key 为分箱起点，value 为计数；min 与 max 固定范围，默认取数据范围"
+      },
+      "Stats": {
+        "signature": "Stats(values: number[]) → {count: number, min: number, max: number, mean: number, median: number, stdev: number}",
+        "description": "数字汇总，空列表时各项为 0"
+      }
+    },
+    "schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "Col": {
+          "$ref": "#/$defs/Col"
+        },
+        "Row": {
+          "$ref": "#/$defs/Row"
+        },
+        "Box": {
+          "$ref": "#/$defs/Box"
+        },
+        "Grid": {
+          "$ref": "#/$defs/Grid"
+        },
+        "Card": {
+          "$ref": "#/$defs/Card"
+        },
+        "Carousel": {
+          "$ref": "#/$defs/Carousel"
+        },
+        "Popover": {
+          "$ref": "#/$defs/Popover"
+        },
+        "Divider": {
+          "$ref": "#/$defs/Divider"
+        },
+        "Spacer": {
+          "$ref": "#/$defs/Spacer"
+        },
+        "Title": {
+          "$ref": "#/$defs/Title"
+        },
+        "Text": {
+          "$ref": "#/$defs/Text"
+        },
+        "Caption": {
+          "$ref": "#/$defs/Caption"
+        },
+        "Label": {
+          "$ref": "#/$defs/Label"
+        },
+        "Badge": {
+          "$ref": "#/$defs/Badge"
+        },
+        "Link": {
+          "$ref": "#/$defs/Link"
+        },
+        "List": {
+          "$ref": "#/$defs/List"
+        },
+        "ListItem": {
+          "$ref": "#/$defs/ListItem"
+        },
+        "Markdown": {
+          "$ref": "#/$defs/Markdown"
+        },
+        "Quote": {
+          "$ref": "#/$defs/Quote"
+        },
+        "Code": {
+          "$ref": "#/$defs/Code"
+        },
+        "Math": {
+          "$ref": "#/$defs/Math"
+        },
+        "Button": {
+          "$ref": "#/$defs/Button"
+        },
+        "IconButton": {
+          "$ref": "#/$defs/IconButton"
+        },
+        "Pressable": {
+          "$ref": "#/$defs/Pressable"
+        },
+        "Input": {
+          "$ref": "#/$defs/Input"
+        },
+        "TextArea": {
+          "$ref": "#/$defs/TextArea"
+        },
+        "Select": {
+          "$ref": "#/$defs/Select"
+        },
+        "SegmentedControl": {
+          "$ref": "#/$defs/SegmentedControl"
+        },
+        "Slider": {
+          "$ref": "#/$defs/Slider"
+        },
+        "Checkbox": {
+          "$ref": "#/$defs/Checkbox"
+        },
+        "RadioGroup": {
+          "$ref": "#/$defs/RadioGroup"
+        },
+        "DatePicker": {
+          "$ref": "#/$defs/DatePicker"
+        },
+        "Timer": {
+          "$ref": "#/$defs/Timer"
+        },
+        "Form": {
+          "$ref": "#/$defs/Form"
+        },
+        "Image": {
+          "$ref": "#/$defs/Image"
+        },
+        "Icon": {
+          "$ref": "#/$defs/Icon"
+        },
+        "Table": {
+          "$ref": "#/$defs/Table"
+        },
+        "Chart": {
+          "$ref": "#/$defs/Chart"
+        },
+        "YouTube": {
+          "$ref": "#/$defs/YouTube"
+        },
+        "Flashcard": {
+          "$ref": "#/$defs/Flashcard"
+        },
+        "Celebration": {
+          "$ref": "#/$defs/Celebration"
+        },
+        "Svg": {
+          "$ref": "#/$defs/Svg"
+        },
+        "Circle": {
+          "$ref": "#/$defs/Circle"
+        },
+        "Ellipse": {
+          "$ref": "#/$defs/Ellipse"
+        },
+        "Rect": {
+          "$ref": "#/$defs/Rect"
+        },
+        "Line": {
+          "$ref": "#/$defs/Line"
+        },
+        "Path": {
+          "$ref": "#/$defs/Path"
+        },
+        "Polyline": {
+          "$ref": "#/$defs/Polyline"
+        },
+        "Polygon": {
+          "$ref": "#/$defs/Polygon"
+        },
+        "SvgText": {
+          "$ref": "#/$defs/SvgText"
+        },
+        "G": {
+          "$ref": "#/$defs/G"
+        },
+        "Molecule3D": {
+          "$ref": "#/$defs/Molecule3D"
+        }
+      },
+      "required": [
+        "Col",
+        "Row",
+        "Box",
+        "Grid",
+        "Card",
+        "Carousel",
+        "Popover",
+        "Divider",
+        "Spacer",
+        "Title",
+        "Text",
+        "Caption",
+        "Label",
+        "Badge",
+        "Link",
+        "List",
+        "ListItem",
+        "Markdown",
+        "Quote",
+        "Code",
+        "Math",
+        "Button",
+        "IconButton",
+        "Pressable",
+        "Input",
+        "TextArea",
+        "Select",
+        "SegmentedControl",
+        "Slider",
+        "Checkbox",
+        "RadioGroup",
+        "DatePicker",
+        "Timer",
+        "Form",
+        "Image",
+        "Icon",
+        "Table",
+        "Chart",
+        "YouTube",
+        "Flashcard",
+        "Celebration",
+        "Svg",
+        "Circle",
+        "Ellipse",
+        "Rect",
+        "Line",
+        "Path",
+        "Polyline",
+        "Polygon",
+        "SvgText",
+        "G",
+        "Molecule3D"
+      ],
+      "additionalProperties": false,
+      "$defs": {
+        "Col": {
+          "type": "object",
+          "properties": {
+            "children": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Node"
+              }
+            },
+            "gap": {
+              "type": "number"
+            },
+            "align": {
+              "type": "string",
+              "enum": [
+                "start",
+                "center",
+                "end",
+                "stretch"
+              ]
+            }
+          },
+          "required": [
+            "children"
+          ],
+          "additionalProperties": false,
+          "description": "垂直布局；不指定 gap 时按文章段落方式留白。"
+        },
+        "Node": {},
+        "Row": {
+          "type": "object",
+          "properties": {
+            "children": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Node"
+              }
+            },
+            "gap": {
+              "type": "number"
+            },
+            "align": {
+              "type": "string",
+              "enum": [
+                "start",
+                "center",
+                "end",
+                "stretch"
+              ]
+            },
+            "justify": {
+              "type": "string",
+              "enum": [
+                "start",
+                "center",
+                "end",
+                "between"
+              ]
+            },
+            "wrap": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "children"
+          ],
+          "additionalProperties": false,
+          "description": "水平布局；子项垂直居中。"
+        },
+        "Box": {
+          "type": "object",
+          "properties": {
+            "children": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Node"
+              }
+            },
+            "direction": {
+              "type": "string",
+              "enum": [
+                "row",
+                "col"
+              ]
+            },
+            "gap": {
+              "type": "number"
+            },
+            "padding": {
+              "type": "number"
+            },
+            "background": {
+              "$ref": "#/$defs/Color"
+            },
+            "radius": {
+              "$ref": "#/$defs/Radius"
+            },
+            "border": {
+              "type": "boolean"
+            },
+            "width": {
+              "$ref": "#/$defs/Length"
+            },
+            "height": {
+              "$ref": "#/$defs/Length"
+            },
+            "flex": {
+              "type": "number"
+            },
+            "align": {
+              "type": "string",
+              "enum": [
+                "start",
+                "center",
+                "end",
+                "stretch"
+              ]
+            },
+            "justify": {
+              "type": "string",
+              "enum": [
+                "start",
+                "center",
+                "end",
+                "between"
+              ]
+            },
+            "wrap": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false,
+          "description": "弹性容器，默认纵向排列；radius 也会裁剪内容。注意参数位置：width 是第 8 个参数，例如 220px 宽的盒子写作 Box([...], null, null, null, null, null, null, \"220px\")，56px 圆形写作 Box([...], null, null, null, \"purple\", \"full\", null, 56, 56, null, \"center\", \"center\")。"
+        },
+        "Color": {
+          "type": "string"
+        },
+        "Radius": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "sm",
+                "md",
+                "lg",
+                "xl",
+                "full"
+              ]
+            },
+            {
+              "type": "number"
+            }
+          ]
+        },
+        "Length": {
+          "type": [
+            "number",
+            "string"
+          ]
+        },
+        "Grid": {
+          "type": "object",
+          "properties": {
+            "children": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Node"
+              }
+            },
+            "columns": {
+              "type": "number"
+            },
+            "minChildWidth": {
+              "type": "number"
+            },
+            "gap": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "children"
+          ],
+          "additionalProperties": false,
+          "description": "等宽列，1 到 12 列（默认 2 列）。设置 minChildWidth（px）后窄屏会自动减少列数。"
+        },
+        "Card": {
+          "type": "object",
+          "properties": {
+            "children": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Node"
+              }
+            },
+            "variant": {
+              "type": "string",
+              "enum": [
+                "outline",
+                "soft"
+              ]
+            },
+            "gap": {
+              "type": "number"
+            },
+            "padding": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "children"
+          ],
+          "additionalProperties": false,
+          "description": "带边框的面板；soft 是用于摘要的填充面板。"
+        },
+        "Carousel": {
+          "type": "object",
+          "properties": {
+            "children": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Node"
+              }
+            },
+            "itemWidth": {
+              "type": "number"
+            },
+            "gap": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "children"
+          ],
+          "additionalProperties": false,
+          "description": "可横向滚动并自动吸附的横向行，每个子项宽 itemWidth 像素（默认 240），适合照片、卡片、选项或日期。"
+        },
+        "Popover": {
+          "type": "object",
+          "properties": {
+            "trigger": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/Node"
+                  }
+                }
+              ]
+            },
+            "content": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/Node"
+                  }
+                }
+              ]
+            }
+          },
+          "required": [
+            "trigger",
+            "content"
+          ],
+          "additionalProperties": false,
+          "description": "点击触发器时在小型面板中显示内容：适合定义、来源或 Icon(\"info\", \"sm\") 背后的详情。触发器是文本或图标，不要用 Button（它本身已是按钮）。"
+        },
+        "Divider": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": false,
+          "description": "区块之间的细横线。"
+        },
+        "Spacer": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": false,
+          "description": "填满 Row 中的剩余空间。"
+        },
+        "Title": {
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": [
+                "string",
+                "number"
+              ]
+            },
+            "size": {
+              "type": "string",
+              "enum": [
+                "sm",
+                "md",
+                "lg",
+                "xl",
+                "2xl",
+                "3xl"
+              ]
+            },
+            "color": {
+              "$ref": "#/$defs/Color"
+            }
+          },
+          "required": [
+            "text"
+          ],
+          "additionalProperties": false,
+          "description": "标题；卡片标题用 md，小节标题用 lg，大数字用 2xl。"
+        },
+        "Text": {
+          "type": "object",
+          "properties": {
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/Node"
+                  }
+                }
+              ]
+            },
+            "size": {
+              "type": "string",
+              "enum": [
+                "xs",
+                "sm",
+                "md",
+                "lg"
+              ]
+            },
+            "color": {
+              "$ref": "#/$defs/Color"
+            },
+            "weight": {
+              "type": "string",
+              "enum": [
+                "normal",
+                "medium",
+                "semibold"
+              ]
+            },
+            "italic": {
+              "type": "boolean"
+            },
+            "lineThrough": {
+              "type": "boolean"
+            },
+            "tabularNums": {
+              "type": "boolean"
+            },
+            "maxLines": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "text"
+          ],
+          "additionalProperties": false,
+          "description": "段落；支持 **粗体**、*斜体*、`代码` 与 [链接](https://…)。text 可以是字符串与内联组件混排的列表，例如 [Icon(\"clock\", \"sm\"), \" 25 分钟 · \", Badge(\"简单\")]。"
+        },
+        "Caption": {
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": [
+                "string",
+                "number"
+              ]
+            },
+            "color": {
+              "$ref": "#/$defs/Color"
+            }
+          },
+          "required": [
+            "text"
+          ],
+          "additionalProperties": false,
+          "description": "小号辅助文字。"
+        },
+        "Label": {
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": [
+                "string",
+                "number"
+              ]
+            }
+          },
+          "required": [
+            "text"
+          ],
+          "additionalProperties": false,
+          "description": "字段或分组标签。"
+        },
+        "Badge": {
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": [
+                "string",
+                "number"
+              ]
+            },
+            "color": {
+              "type": "string",
+              "enum": [
+                "neutral",
+                "info",
+                "success",
+                "warning",
+                "danger",
+                "purple",
+                "pink"
+              ]
+            },
+            "icon": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "text"
+          ],
+          "additionalProperties": false,
+          "description": "胶囊标签；icon 是可选的前置 lucide 图标名。"
+        },
+        "Link": {
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": "string"
+            },
+            "url": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "text",
+            "url"
+          ],
+          "additionalProperties": false,
+          "description": "在新标签页打开 http(s) URL。"
+        },
+        "List": {
+          "type": "object",
+          "properties": {
+            "items": {
+              "type": "array",
+              "items": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "$ref": "#/$defs/ListItem"
+                  }
+                ]
+              }
+            },
+            "marker": {
+              "type": "string",
+              "enum": [
+                "bullet",
+                "number",
+                "none"
+              ]
+            },
+            "timeline": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "items"
+          ],
+          "additionalProperties": false,
+          "description": "timeline 会用线连接各标记。"
+        },
+        "ListItem": {
+          "type": "object",
+          "properties": {
+            "title": {
+              "type": "string"
+            },
+            "description": {
+              "type": "string"
+            },
+            "marker": {
+              "type": "string"
+            },
+            "children": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Node"
+              }
+            }
+          },
+          "required": [
+            "title"
+          ],
+          "additionalProperties": false,
+          "description": "marker 用精确的小写 Lucide 图标名（如 \"globe\"）或短文本（如时间 \"09:00\"、\"✓\" 或表情）替换项目符号或编号。"
+        },
+        "Markdown": {
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": [
+                "string",
+                "number"
+              ]
+            }
+          },
+          "required": [
+            "text"
+          ],
+          "additionalProperties": false,
+          "description": "支持标题、列表、引用、代码和表格的富文本。"
+        },
+        "Quote": {
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": [
+                "string",
+                "number"
+              ]
+            },
+            "cite": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "text"
+          ],
+          "additionalProperties": false,
+          "description": "带侧边线的引用或提示框；cite 标注来源。"
+        },
+        "Code": {
+          "type": "object",
+          "properties": {
+            "code": {
+              "type": "string"
+            },
+            "language": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "code"
+          ],
+          "additionalProperties": false,
+          "description": "带复制按钮的代码块。"
+        },
+        "Math": {
+          "type": "object",
+          "properties": {
+            "tex": {
+              "type": "string"
+            },
+            "inline": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "tex"
+          ],
+          "additionalProperties": false,
+          "description": "LaTeX 公式，例如 Math(\"E = mc^2\")；inline 为 true 时可嵌入 Text 列表。每个反斜杠写两次：Math(\"\\\\frac{1}{2}\")。"
+        },
+        "Button": {
+          "type": "object",
+          "properties": {
+            "label": {
+              "type": "string"
+            },
+            "action": {
+              "$ref": "#/$defs/ActionExpression"
+            },
+            "variant": {
+              "type": "string",
+              "enum": [
+                "solid",
+                "outline",
+                "soft",
+                "ghost"
+              ]
+            },
+            "color": {
+              "type": "string",
+              "enum": [
+                "primary",
+                "danger",
+                "success"
+              ]
+            },
+            "size": {
+              "type": "string",
+              "enum": [
+                "sm",
+                "md",
+                "lg"
+              ]
+            },
+            "icon": {
+              "type": "string"
+            },
+            "disabled": {
+              "type": "boolean"
+            },
+            "block": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "label"
+          ],
+          "additionalProperties": false,
+          "description": "icon 是 lucide 图标名。没有 action 时点击会把按钮文字发送给助手。"
+        },
+        "ActionExpression": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "open_url"
+                },
+                "url": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "url"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "continue_conversation"
+                },
+                "context": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "params": {
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "additionalProperties": {}
+                }
+              },
+              "required": [
+                "type"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        },
+        "IconButton": {
+          "type": "object",
+          "properties": {
+            "icon": {
+              "type": "string"
+            },
+            "action": {
+              "$ref": "#/$defs/ActionExpression"
+            },
+            "label": {
+              "type": "string"
+            },
+            "variant": {
+              "type": "string",
+              "enum": [
+                "outline",
+                "ghost",
+                "solid"
+              ]
+            }
+          },
+          "required": [
+            "icon"
+          ],
+          "additionalProperties": false,
+          "description": "圆形纯图标按钮；label 会读给屏幕阅读器听。必须提供 action。"
+        },
+        "Pressable": {
+          "type": "object",
+          "properties": {
+            "children": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Node"
+              }
+            },
+            "action": {
+              "$ref": "#/$defs/ActionExpression"
+            },
+            "selected": {
+              "type": "boolean"
+            },
+            "padding": {
+              "type": "number"
+            },
+            "background": {
+              "$ref": "#/$defs/Color"
+            },
+            "radius": {
+              "$ref": "#/$defs/Radius"
+            }
+          },
+          "required": [
+            "children"
+          ],
+          "additionalProperties": false,
+          "description": "让任意内容可点击，例如磁贴或色块。必须提供 action。"
+        },
+        "Input": {
+          "type": "object",
+          "properties": {
+            "value": {
+              "type": [
+                "string",
+                "number"
+              ]
+            },
+            "label": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "text",
+                "number"
+              ]
+            },
+            "placeholder": {
+              "type": "string"
+            },
+            "rules": {
+              "$ref": "#/$defs/Rules"
+            }
+          },
+          "additionalProperties": false,
+          "description": "文本或数字输入框；数字输入框保存数字，清空后为 null。"
+        },
+        "Rules": {
+          "type": "object",
+          "properties": {
+            "required": {
+              "type": "boolean"
+            },
+            "email": {
+              "type": "boolean"
+            },
+            "url": {
+              "type": "boolean"
+            },
+            "numeric": {
+              "type": "boolean"
+            },
+            "min": {
+              "type": "number"
+            },
+            "max": {
+              "type": "number"
+            },
+            "minLength": {
+              "type": "number"
+            },
+            "maxLength": {
+              "type": "number"
+            },
+            "pattern": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        "TextArea": {
+          "type": "object",
+          "properties": {
+            "value": {
+              "type": "string"
+            },
+            "label": {
+              "type": "string"
+            },
+            "placeholder": {
+              "type": "string"
+            },
+            "rows": {
+              "type": "number"
+            },
+            "rules": {
+              "$ref": "#/$defs/Rules"
+            }
+          },
+          "required": [
+            "value"
+          ],
+          "additionalProperties": false,
+          "description": "多行文本输入框；rows 为 2 到 20（默认 3）。"
+        },
+        "Select": {
+          "type": "object",
+          "properties": {
+            "value": {
+              "type": "string"
+            },
+            "options": {
+              "type": "array",
+              "items": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "value": {
+                        "type": "string"
+                      },
+                      "label": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "value",
+                      "label"
+                    ],
+                    "additionalProperties": false
+                  }
+                ]
+              }
+            },
+            "label": {
+              "type": "string"
+            },
+            "placeholder": {
+              "type": "string"
+            },
+            "rules": {
+              "$ref": "#/$defs/Rules"
+            }
+          },
+          "required": [
+            "options"
+          ],
+          "additionalProperties": false,
+          "description": "下拉选择，适合较长选项列表。"
+        },
+        "SegmentedControl": {
+          "type": "object",
+          "properties": {
+            "value": {
+              "type": "string"
+            },
+            "options": {
+              "type": "array",
+              "items": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "value": {
+                        "type": "string"
+                      },
+                      "label": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "value",
+                      "label"
+                    ],
+                    "additionalProperties": false
+                  }
+                ]
+              }
+            },
+            "block": {
+              "type": "boolean"
+            },
+            "onChange": {
+              "$ref": "#/$defs/ActionExpression"
+            },
+            "label": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "value",
+            "options"
+          ],
+          "additionalProperties": false,
+          "description": "2 到 4 个简短选项；选择后执行 onChange；label 是读屏器读取的分组名称。"
+        },
+        "Slider": {
+          "type": "object",
+          "properties": {
+            "value": {
+              "type": "number"
+            },
+            "min": {
+              "type": "number"
+            },
+            "max": {
+              "type": "number"
+            },
+            "step": {
+              "type": "number"
+            },
+            "label": {
+              "type": "string"
+            },
+            "unit": {
+              "type": "string"
+            },
+            "marks": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "value": {
+                    "type": "number"
+                  },
+                  "label": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "value",
+                  "label"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": [
+            "min",
+            "max"
+          ],
+          "additionalProperties": false,
+          "description": "显示标签与数值；unit 如 \"%\" 或 \"$\" 用于格式化数值。"
+        },
+        "Checkbox": {
+          "type": "object",
+          "properties": {
+            "checked": {
+              "type": "boolean"
+            },
+            "label": {
+              "type": "string"
+            },
+            "lineThrough": {
+              "type": "boolean"
+            },
+            "rules": {
+              "$ref": "#/$defs/Rules"
+            }
+          },
+          "required": [
+            "label"
+          ],
+          "additionalProperties": false,
+          "description": "勾选后 lineThrough 会划掉标签，适合待办列表；rules 只支持 required。"
+        },
+        "RadioGroup": {
+          "type": "object",
+          "properties": {
+            "value": {
+              "type": "string"
+            },
+            "options": {
+              "type": "array",
+              "items": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "value": {
+                        "type": "string"
+                      },
+                      "label": {
+                        "type": "string"
+                      },
+                      "description": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "value",
+                      "label"
+                    ],
+                    "additionalProperties": false
+                  }
+                ]
+              }
+            },
+            "label": {
+              "type": "string"
+            },
+            "variant": {
+              "type": "string",
+              "enum": [
+                "list",
+                "pills",
+                "cards"
+              ]
+            },
+            "rules": {
+              "$ref": "#/$defs/Rules"
+            }
+          },
+          "required": [
+            "options"
+          ],
+          "additionalProperties": false,
+          "description": "pills 用于简短选项；cards 用于需要描述行的选项。"
+        },
+        "DatePicker": {
+          "type": "object",
+          "properties": {
+            "value": {
+              "type": "string"
+            },
+            "label": {
+              "type": "string"
+            },
+            "min": {
+              "type": "string"
+            },
+            "max": {
+              "type": "string"
+            },
+            "rules": {
+              "$ref": "#/$defs/Rules"
+            }
+          },
+          "additionalProperties": false,
+          "description": "日期，min 与 max 为 \"YYYY-MM-DD\"；rules 只支持 required。"
+        },
+        "Timer": {
+          "type": "object",
+          "properties": {
+            "seconds": {
+              "type": "number"
+            },
+            "label": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "description": "带开始、暂停和重置的倒计时；会把绑定的秒数倒数到 0，其他语句可据此反应，例如 $left == 0。"
+        },
+        "Form": {
+          "type": "object",
+          "properties": {
+            "children": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/Node"
+                  }
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            },
+            "fields": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Node"
+              }
+            }
+          },
+          "required": [
+            "children"
+          ],
+          "additionalProperties": false,
+          "description": "Form([fields]) 或 Form(\"contact\", [fields]) 用于分组字段；所有字段规则通过后，字段值会随其中任意 @ToAssistant 一起发送。"
+        },
+        "Image": {
+          "type": "object",
+          "properties": {
+            "src": {
+              "type": "string"
+            },
+            "alt": {
+              "type": "string"
+            },
+            "aspectRatio": {
+              "type": "number"
+            },
+            "radius": {
+              "$ref": "#/$defs/Radius"
+            },
+            "fit": {
+              "type": "string",
+              "enum": [
+                "cover",
+                "contain"
+              ]
+            }
+          },
+          "required": [
+            "src"
+          ],
+          "additionalProperties": false,
+          "description": "只能使用用户或工具给出的 URL 照片，不要编造 URL；非装饰性图片要提供替代文本；加载失败时显示空图片占位。aspectRatio 为 0.2 到 5（默认 1.5）。"
+        },
+        "Icon": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "size": {
+              "type": "string",
+              "enum": [
+                "sm",
+                "md",
+                "lg",
+                "xl"
+              ]
+            },
+            "color": {
+              "$ref": "#/$defs/Color"
+            }
+          },
+          "required": [
+            "name"
+          ],
+          "additionalProperties": false,
+          "description": "按名称引用 Lucide 图标，例如 \"map-pin\"。"
+        },
+        "Table": {
+          "type": "object",
+          "properties": {
+            "columns": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "rows": {
+              "type": "array",
+              "items": {
+                "type": "array",
+                "items": {}
+              }
+            }
+          },
+          "required": [
+            "columns",
+            "rows"
+          ],
+          "additionalProperties": false,
+          "description": "每行按列顺序列出单元格；单元格可以是组件。数字列右对齐：把单位写在列标题中，单元格只写数字，例如列标题 \"时间（分钟）\" 配单元格 35，而不是 \"35 分钟\"。"
+        },
+        "Chart": {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "bar",
+                "line",
+                "area",
+                "pie",
+                "donut",
+                "scatter"
+              ]
+            },
+            "data": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {
+                  "type": [
+                    "string",
+                    "number"
+                  ]
+                }
+              }
+            },
+            "x": {
+              "type": "string"
+            },
+            "series": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "format": {
+              "type": "string",
+              "enum": [
+                "number",
+                "percent"
+              ]
+            },
+            "stacked": {
+              "type": "boolean"
+            },
+            "height": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "type",
+            "data"
+          ],
+          "additionalProperties": false,
+          "description": "数据行；x 是分类键（散点图为数字键），series 是数值键（默认所有数字键）。format 仅适用于饼图与环形图：\"percent\" 显示占总数的比例，\"number\" 显示数值。stacked 堆叠柱状图与面积图序列。height 设置绘图区高度（px）；饼图和环形图忽略该值并自适应大小。"
+        },
+        "YouTube": {
+          "type": "object",
+          "properties": {
+            "video": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "video"
+          ],
+          "additionalProperties": false,
+          "description": "只能嵌入用户或工具给出的 id 或 URL 对应的 YouTube 视频，不要编造或凭记忆填写 id；没有提供时不要使用 YouTube，改为说明搜索关键词。"
+        },
+        "Flashcard": {
+          "type": "object",
+          "properties": {
+            "front": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/Node"
+                  }
+                }
+              ]
+            },
+            "back": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/Node"
+                  }
+                }
+              ]
+            },
+            "hint": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "front",
+            "back"
+          ],
+          "additionalProperties": false,
+          "description": "点击时在正面和背面之间翻转的卡片；可将多张放入 Carousel 或 Grid。"
+        },
+        "Celebration": {
+          "type": "object",
+          "properties": {
+            "when": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "when"
+          ],
+          "additionalProperties": false,
+          "description": "条件变为 true 时撒彩带，例如测验结束时 Celebration($score == 5)。"
+        },
+        "Svg": {
+          "type": "object",
+          "properties": {
+            "children": {
+              "type": "array",
+              "items": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Circle"
+                  },
+                  {
+                    "$ref": "#/$defs/Ellipse"
+                  },
+                  {
+                    "$ref": "#/$defs/Rect"
+                  },
+                  {
+                    "$ref": "#/$defs/Line"
+                  },
+                  {
+                    "$ref": "#/$defs/Path"
+                  },
+                  {
+                    "$ref": "#/$defs/Polyline"
+                  },
+                  {
+                    "$ref": "#/$defs/Polygon"
+                  },
+                  {
+                    "$ref": "#/$defs/SvgText"
+                  },
+                  {
+                    "$ref": "#/$defs/G"
+                  }
+                ]
+              }
+            },
+            "viewBox": {
+              "type": "string"
+            },
+            "label": {
+              "type": "string"
+            },
+            "width": {
+              "$ref": "#/$defs/Length"
+            },
+            "height": {
+              "$ref": "#/$defs/Length"
+            }
+          },
+          "required": [
+            "children",
+            "viewBox"
+          ],
+          "additionalProperties": false,
+          "description": "用于步骤、零件、机构、示意图与布局的绘图；随宽度缩放，形状可接受表达式，因此状态可驱动图形。label 用几句话说明图的内容供读屏器读取：必须提供。"
+        },
+        "Circle": {
+          "type": "object",
+          "properties": {
+            "cx": {
+              "type": "number"
+            },
+            "cy": {
+              "type": "number"
+            },
+            "r": {
+              "type": "number"
+            },
+            "fill": {
+              "$ref": "#/$defs/Color"
+            },
+            "stroke": {
+              "$ref": "#/$defs/Color"
+            },
+            "strokeWidth": {
+              "type": "number"
+            },
+            "opacity": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "cx",
+            "cy",
+            "r"
+          ],
+          "additionalProperties": false,
+          "description": "fill 默认使用文字颜色；只设置描边时保持不填充。"
+        },
+        "Ellipse": {
+          "type": "object",
+          "properties": {
+            "cx": {
+              "type": "number"
+            },
+            "cy": {
+              "type": "number"
+            },
+            "rx": {
+              "type": "number"
+            },
+            "ry": {
+              "type": "number"
+            },
+            "fill": {
+              "$ref": "#/$defs/Color"
+            },
+            "stroke": {
+              "$ref": "#/$defs/Color"
+            },
+            "strokeWidth": {
+              "type": "number"
+            },
+            "opacity": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "cx",
+            "cy",
+            "rx",
+            "ry"
+          ],
+          "additionalProperties": false,
+          "description": "fill 默认使用文字颜色；只设置描边时保持不填充。"
+        },
+        "Rect": {
+          "type": "object",
+          "properties": {
+            "x": {
+              "type": "number"
+            },
+            "y": {
+              "type": "number"
+            },
+            "width": {
+              "type": "number"
+            },
+            "height": {
+              "type": "number"
+            },
+            "fill": {
+              "$ref": "#/$defs/Color"
+            },
+            "stroke": {
+              "$ref": "#/$defs/Color"
+            },
+            "strokeWidth": {
+              "type": "number"
+            },
+            "opacity": {
+              "type": "number"
+            },
+            "rx": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "x",
+            "y",
+            "width",
+            "height"
+          ],
+          "additionalProperties": false,
+          "description": "rx 为圆角；fill 默认使用文字颜色，只设置描边时保持不填充。"
+        },
+        "Line": {
+          "type": "object",
+          "properties": {
+            "x1": {
+              "type": "number"
+            },
+            "y1": {
+              "type": "number"
+            },
+            "x2": {
+              "type": "number"
+            },
+            "y2": {
+              "type": "number"
+            },
+            "stroke": {
+              "$ref": "#/$defs/Color"
+            },
+            "strokeWidth": {
+              "type": "number"
+            },
+            "opacity": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "x1",
+            "y1",
+            "x2",
+            "y2"
+          ],
+          "additionalProperties": false,
+          "description": "默认使用文字颜色、线宽 2，除非设置了 stroke 与 strokeWidth。"
+        },
+        "Path": {
+          "type": "object",
+          "properties": {
+            "d": {
+              "type": "string"
+            },
+            "fill": {
+              "$ref": "#/$defs/Color"
+            },
+            "stroke": {
+              "$ref": "#/$defs/Color"
+            },
+            "strokeWidth": {
+              "type": "number"
+            },
+            "opacity": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "d"
+          ],
+          "additionalProperties": false,
+          "description": "d 只能是 SVG 路径数据（M、L、C、A、Z……），否则不会绘制；未设置 fill 时不填充。"
+        },
+        "Polyline": {
+          "type": "object",
+          "properties": {
+            "points": {
+              "type": "string"
+            },
+            "fill": {
+              "$ref": "#/$defs/Color"
+            },
+            "stroke": {
+              "$ref": "#/$defs/Color"
+            },
+            "strokeWidth": {
+              "type": "number"
+            },
+            "opacity": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "points"
+          ],
+          "additionalProperties": false,
+          "description": "points 形如 \"0,0 10,5 20,0\"。"
+        },
+        "Polygon": {
+          "type": "object",
+          "properties": {
+            "points": {
+              "type": "string"
+            },
+            "fill": {
+              "$ref": "#/$defs/Color"
+            },
+            "stroke": {
+              "$ref": "#/$defs/Color"
+            },
+            "strokeWidth": {
+              "type": "number"
+            },
+            "opacity": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "points"
+          ],
+          "additionalProperties": false,
+          "description": "闭合形状；points 形如 \"0,0 10,5 20,0\"。fill 默认使用文字颜色；只设置描边时保持不填充。"
+        },
+        "SvgText": {
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": "string"
+            },
+            "x": {
+              "type": "number"
+            },
+            "y": {
+              "type": "number"
+            },
+            "size": {
+              "type": "number"
+            },
+            "fill": {
+              "$ref": "#/$defs/Color"
+            },
+            "anchor": {
+              "type": "string",
+              "enum": [
+                "start",
+                "middle",
+                "end"
+              ]
+            },
+            "weight": {
+              "type": "string",
+              "enum": [
+                "normal",
+                "medium",
+                "semibold"
+              ]
+            }
+          },
+          "required": [
+            "text",
+            "x",
+            "y"
+          ],
+          "additionalProperties": false,
+          "description": "在 x、y 位置的文本标签；anchor 决定文本哪一端对齐 x。"
+        },
+        "G": {
+          "type": "object",
+          "properties": {
+            "children": {
+              "type": "array",
+              "items": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Circle"
+                  },
+                  {
+                    "$ref": "#/$defs/Ellipse"
+                  },
+                  {
+                    "$ref": "#/$defs/Rect"
+                  },
+                  {
+                    "$ref": "#/$defs/Line"
+                  },
+                  {
+                    "$ref": "#/$defs/Path"
+                  },
+                  {
+                    "$ref": "#/$defs/Polyline"
+                  },
+                  {
+                    "$ref": "#/$defs/Polygon"
+                  },
+                  {
+                    "$ref": "#/$defs/SvgText"
+                  }
+                ]
+              }
+            },
+            "transform": {
+              "type": "string"
+            },
+            "opacity": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "children"
+          ],
+          "additionalProperties": false,
+          "description": "分组；transform 如 \"rotate(30 50 50)\" 或 \"translate(10 0)\"；参数个数错误的会被丢弃。"
+        },
+        "Molecule3D": {
+          "type": "object",
+          "properties": {
+            "atoms": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "element": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "x": {
+                    "type": "number"
+                  },
+                  "y": {
+                    "type": "number"
+                  },
+                  "z": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "element",
+                  "x",
+                  "y",
+                  "z"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "bonds": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "a": {
+                    "type": "number"
+                  },
+                  "b": {
+                    "type": "number"
+                  },
+                  "order": {
+                    "type": "number"
+                  },
+                  "aromatic": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "a",
+                  "b",
+                  "order"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "title": {
+              "type": "string"
+            },
+            "height": {
+              "type": "number"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "description": "受控三维分子视图：参数 atoms 为原子构象数组（每项含 element、x、y、z，坐标单位埃，取自来源查询记录 conformer.atoms），bonds 为化学键数组（每项含 a、b、order、可选 aromatic，取自 conformer.bonds），title 为可选中文标题或分子式，height 为可选视图高度（200 到 720 像素），message 为可选中文说明。atoms 与 bonds 必须从 include_conformer=true 的物性计算结果逐字转写，并在 descriptor.source_tool_call_ids 标注来源查询记录；不得改写、四舍五入、由结构文本推导或使用示意几何。组件只做本地只读旋转、缩放与重置视角，只读取参数数据、不发起网络请求。当查询记录没有构象或带 conformer_error 时，atoms 传空数组并在 message 填入 conformer_error.message 或中文原因说明；此时组件只显示中文说明，不绘制任何分子几何。"
+        }
+      },
+      "functions": {
+        "Append": {
+          "description": "在列表末尾添加 item 后返回副本",
+          "params": {
+            "type": "object",
+            "properties": {
+              "list": {
+                "type": "array",
+                "items": {}
+              },
+              "item": {}
+            },
+            "required": [
+              "list",
+              "item"
+            ],
+            "additionalProperties": false
+          },
+          "returns": {
+            "type": "array",
+            "items": {}
+          }
+        },
+        "Prepend": {
+          "description": "在列表开头添加 item 后返回副本",
+          "params": {
+            "type": "object",
+            "properties": {
+              "list": {
+                "type": "array",
+                "items": {}
+              },
+              "item": {}
+            },
+            "required": [
+              "list",
+              "item"
+            ],
+            "additionalProperties": false
+          },
+          "returns": {
+            "type": "array",
+            "items": {}
+          }
+        },
+        "Concat": {
+          "description": "拼接两个列表",
+          "params": {
+            "type": "object",
+            "properties": {
+              "list": {
+                "type": "array",
+                "items": {}
+              },
+              "more": {
+                "type": "array",
+                "items": {}
+              }
+            },
+            "required": [
+              "list",
+              "more"
+            ],
+            "additionalProperties": false
+          },
+          "returns": {
+            "type": "array",
+            "items": {}
+          }
+        },
+        "Remove": {
+          "description": "去掉字段等于 value 的项后返回副本；field 为 \"\" 时直接比较元素本身",
+          "params": {
+            "type": "object",
+            "properties": {
+              "list": {
+                "type": "array",
+                "items": {}
+              },
+              "field": {
+                "type": "string"
+              },
+              "value": {}
+            },
+            "required": [
+              "list",
+              "field",
+              "value"
+            ],
+            "additionalProperties": false
+          },
+          "returns": {
+            "type": "array",
+            "items": {}
+          }
+        },
+        "RemoveAt": {
+          "description": "去掉指定索引处的项（从 0 开始；负数从末尾计数）后返回副本",
+          "params": {
+            "type": "object",
+            "properties": {
+              "list": {
+                "type": "array",
+                "items": {}
+              },
+              "index": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "list",
+              "index"
+            ],
+            "additionalProperties": false
+          },
+          "returns": {
+            "type": "array",
+            "items": {}
+          }
+        },
+        "Update": {
+          "description": "把字段等于 value 的项的 setField 设为 setValue 后返回副本",
+          "params": {
+            "type": "object",
+            "properties": {
+              "list": {
+                "type": "array",
+                "items": {}
+              },
+              "field": {
+                "type": "string"
+              },
+              "value": {},
+              "setField": {
+                "type": "string"
+              },
+              "setValue": {}
+            },
+            "required": [
+              "list",
+              "field",
+              "value",
+              "setField",
+              "setValue"
+            ],
+            "additionalProperties": false
+          },
+          "returns": {
+            "type": "array",
+            "items": {}
+          }
+        },
+        "Toggle": {
+          "description": "item 不存在则添加，存在则移除（适合字符串或数字集合）",
+          "params": {
+            "type": "object",
+            "properties": {
+              "list": {
+                "type": "array",
+                "items": {}
+              },
+              "item": {}
+            },
+            "required": [
+              "list",
+              "item"
+            ],
+            "additionalProperties": false
+          },
+          "returns": {
+            "type": "array",
+            "items": {}
+          }
+        },
+        "Includes": {
+          "description": "列表包含 item 或文本包含该子串时为 true",
+          "params": {
+            "type": "object",
+            "properties": {
+              "list": {
+                "anyOf": [
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "string"
+                  }
+                ]
+              },
+              "item": {}
+            },
+            "required": [
+              "list",
+              "item"
+            ],
+            "additionalProperties": false
+          },
+          "returns": {
+            "type": "boolean"
+          }
+        },
+        "Find": {
+          "description": "第一个字段等于 value 的项，找不到时为 null",
+          "params": {
+            "type": "object",
+            "properties": {
+              "list": {
+                "type": "array",
+                "items": {}
+              },
+              "field": {
+                "type": "string"
+              },
+              "value": {}
+            },
+            "required": [
+              "list",
+              "field",
+              "value"
+            ],
+            "additionalProperties": false
+          },
+          "returns": {}
+        },
+        "IndexOf": {
+          "description": "item 在列表中的索引，找不到时为 -1",
+          "params": {
+            "type": "object",
+            "properties": {
+              "list": {
+                "type": "array",
+                "items": {}
+              },
+              "item": {}
+            },
+            "required": [
+              "list",
+              "item"
+            ],
+            "additionalProperties": false
+          },
+          "returns": {
+            "type": "number"
+          }
+        },
+        "Take": {
+          "description": "前 n 项；n 为负数时取后 n 项",
+          "params": {
+            "type": "object",
+            "properties": {
+              "list": {
+                "type": "array",
+                "items": {}
+              },
+              "n": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "list",
+              "n"
+            ],
+            "additionalProperties": false
+          },
+          "returns": {
+            "type": "array",
+            "items": {}
+          }
+        },
+        "Slice": {
+          "description": "取列表项或文本字符，从 start 到 end（不含 end）；负数从末尾计数",
+          "params": {
+            "type": "object",
+            "properties": {
+              "list": {
+                "anyOf": [
+                  {
+                    "type": "array",
+                    "items": {}
+                  },
+                  {
+                    "type": "string"
+                  }
+                ]
+              },
+              "start": {
+                "type": "number"
+              },
+              "end": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "list",
+              "start"
+            ],
+            "additionalProperties": false
+          },
+          "returns": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {}
+              },
+              {
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "Unique": {
+          "description": "按首次出现顺序去重",
+          "params": {
+            "type": "object",
+            "properties": {
+              "list": {
+                "type": "array",
+                "items": {}
+              }
+            },
+            "required": [
+              "list"
+            ],
+            "additionalProperties": false
+          },
+          "returns": {
+            "type": "array",
+            "items": {}
+          }
+        },
+        "Reverse": {
+          "description": "逆序副本",
+          "params": {
+            "type": "object",
+            "properties": {
+              "list": {
+                "type": "array",
+                "items": {}
+              }
+            },
+            "required": [
+              "list"
+            ],
+            "additionalProperties": false
+          },
+          "returns": {
+            "type": "array",
+            "items": {}
+          }
+        },
+        "Range": {
+          "description": "从 start 到 end（不含 end）按 step（默认 1）生成数字，例如 @Range(0, 3) 为 [0, 1, 2]",
+          "params": {
+            "type": "object",
+            "properties": {
+              "start": {
+                "type": "number"
+              },
+              "end": {
+                "type": "number"
+              },
+              "step": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "start",
+              "end"
+            ],
+            "additionalProperties": false
+          },
+          "returns": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            }
+          }
+        },
+        "Flatten": {
+          "description": "把嵌套列表展平为一层，例如 [[1, 2], [3]] 变为 [1, 2, 3]",
+          "params": {
+            "type": "object",
+            "properties": {
+              "list": {
+                "type": "array",
+                "items": {}
+              }
+            },
+            "required": [
+              "list"
+            ],
+            "additionalProperties": false
+          },
+          "returns": {
+            "type": "array",
+            "items": {}
+          }
+        },
+        "Chunk": {
+          "description": "按 size 把列表切分为子列表，适合按 7 天一周或分页",
+          "params": {
+            "type": "object",
+            "properties": {
+              "list": {
+                "type": "array",
+                "items": {}
+              },
+              "size": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "list",
+              "size"
+            ],
+            "additionalProperties": false
+          },
+          "returns": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {}
+            }
+          }
+        },
+        "Pow": {
+          "description": "base 的 exponent 次幂",
+          "params": {
+            "type": "object",
+            "properties": {
+              "base": {
+                "type": "number"
+              },
+              "exponent": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "base",
+              "exponent"
+            ],
+            "additionalProperties": false
+          },
+          "returns": {
+            "type": "number"
+          }
+        },
+        "Sqrt": {
+          "description": "平方根；负数返回 null",
+          "params": {
+            "type": "object",
+            "properties": {
+              "number": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "number"
+            ],
+            "additionalProperties": false
+          },
+          "returns": {
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "Clamp": {
+          "description": "把数值限制在 min 与 max 之间",
+          "params": {
+            "type": "object",
+            "properties": {
+              "number": {
+                "type": "number"
+              },
+              "min": {
+                "type": "number"
+              },
+              "max": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "number",
+              "min",
+              "max"
+            ],
+            "additionalProperties": false
+          },
+          "returns": {
+            "type": "number"
+          }
+        },
+        "Percent": {
+          "description": "part / total * 100，例如 @Percent(3, 4) 为 75；total 为 0 时返回 0",
+          "params": {
+            "type": "object",
+            "properties": {
+              "part": {
+                "type": "number"
+              },
+              "total": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "part",
+              "total"
+            ],
+            "additionalProperties": false
+          },
+          "returns": {
+            "type": "number"
+          }
+        },
+        "Lerp": {
+          "description": "从 a 到 b 按比例 t 插值的结果",
+          "params": {
+            "type": "object",
+            "properties": {
+              "a": {
+                "type": "number"
+              },
+              "b": {
+                "type": "number"
+              },
+              "t": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "a",
+              "b",
+              "t"
+            ],
+            "additionalProperties": false
+          },
+          "returns": {
+            "type": "number"
+          }
+        },
+        "Allocate": {
+          "description": "按 weights 比例拆分 total 并四舍五入到 decimals 位（默认 2），使各部分之和恰好等于 total，例如 @Allocate(100, [1, 1, 1]) 为 [33.34, 33.33, 33.33]",
+          "params": {
+            "type": "object",
+            "properties": {
+              "total": {
+                "type": "number"
+              },
+              "weights": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                }
+              },
+              "decimals": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "total",
+              "weights"
+            ],
+            "additionalProperties": false
+          },
+          "returns": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            }
+          }
+        },
+        "Payment": {
+          "description": "每期偿还 principal、共 periods 期时的每期还款额；使用每期利率，第四参数为 \"decimal\" 时利率为小数（0.065 / 12），否则按百分数（6.5 / 12）。例如 40 万本金、年利率 6.5%、30 年：@Payment(400000, 6.5 / 12, 360, \"percent\") = 2528.27",
+          "params": {
+            "type": "object",
+            "properties": {
+              "principal": {
+                "type": "number"
+              },
+              "rate": {
+                "type": "number"
+              },
+              "periods": {
+                "type": "number"
+              },
+              "rateUnit": {
+                "type": "string",
+                "enum": [
+                  "percent",
+                  "decimal"
+                ]
+              }
+            },
+            "required": [
+              "principal",
+              "rate",
+              "periods"
+            ],
+            "additionalProperties": false
+          },
+          "returns": {
+            "type": "number"
+          }
+        },
+        "Convert": {
+          "description": "数值单位换算：长度 mm cm m km in ft yd mi；质量 mg g kg oz lb st；体积 ml l tsp tbsp floz cup pt qt gal（美制）；速度 m/s km/h mph kn；面积 m2 km2 ft2 ha acre；温度 c f k",
+          "params": {
+            "type": "object",
+            "properties": {
+              "value": {
+                "type": "number"
+              },
+              "from": {
+                "type": "string"
+              },
+              "to": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "value",
+              "from",
+              "to"
+            ],
+            "additionalProperties": false
+          },
+          "returns": {
+            "type": "number"
+          }
+        },
+        "Format": {
+          "description": "数字转文本（中文区域格式）：\"number\" 12,345.6，\"currency\" US$12,345.68（currency 是如 \"EUR\" 的代码），\"percent\" 45 -> 45%，\"compact\" 1.2万（带币种时如 US$1.2万）",
+          "params": {
+            "type": "object",
+            "properties": {
+              "value": {
+                "type": "number"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "number",
+                  "currency",
+                  "percent",
+                  "compact"
+                ]
+              },
+              "decimals": {
+                "type": "number"
+              },
+              "currency": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "value"
+            ],
+            "additionalProperties": false
+          },
+          "returns": {
+            "type": "string"
+          }
+        },
+        "Join": {
+          "description": "用 sep（默认 \", \"）把元素或其 field 拼接为文本，跳过 null",
+          "params": {
+            "type": "object",
+            "properties": {
+              "list": {
+                "type": "array",
+                "items": {}
+              },
+              "sep": {
+                "type": "string"
+              },
+              "field": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "list"
+            ],
+            "additionalProperties": false
+          },
+          "returns": {
+            "type": "string"
+          }
+        },
+        "Plural": {
+          "description": "数量与词组合：@Plural(1, \"guest\") 为 \"1 guest\"，3 为 \"3 guests\"；plural 默认为 word + \"s\"",
+          "params": {
+            "type": "object",
+            "properties": {
+              "n": {
+                "type": "number"
+              },
+              "word": {
+                "type": "string"
+              },
+              "plural": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "n",
+              "word"
+            ],
+            "additionalProperties": false
+          },
+          "returns": {
+            "type": "string"
+          }
+        },
+        "Pad": {
+          "description": "用 char（默认 \"0\"）在 value 开头补齐到 length，例如 7 -> \"07\"",
+          "params": {
+            "type": "object",
+            "properties": {
+              "value": {
+                "type": [
+                  "string",
+                  "number"
+                ]
+              },
+              "length": {
+                "type": "number"
+              },
+              "char": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "value",
+              "length"
+            ],
+            "additionalProperties": false
+          },
+          "returns": {
+            "type": "string"
+          }
+        },
+        "Upper": {
+          "description": "文本转大写",
+          "params": {
+            "type": "object",
+            "properties": {
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "text"
+            ],
+            "additionalProperties": false
+          },
+          "returns": {
+            "type": "string"
+          }
+        },
+        "Lower": {
+          "description": "文本转小写",
+          "params": {
+            "type": "object",
+            "properties": {
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "text"
+            ],
+            "additionalProperties": false
+          },
+          "returns": {
+            "type": "string"
+          }
+        },
+        "Trim": {
+          "description": "去掉文本首尾空白",
+          "params": {
+            "type": "object",
+            "properties": {
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "text"
+            ],
+            "additionalProperties": false
+          },
+          "returns": {
+            "type": "string"
+          }
+        },
+        "Capitalize": {
+          "description": "每个单词首字母大写，例如 \"new york\" 变为 \"New York\"",
+          "params": {
+            "type": "object",
+            "properties": {
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "text"
+            ],
+            "additionalProperties": false
+          },
+          "returns": {
+            "type": "string"
+          }
+        },
+        "Split": {
+          "description": "按 sep（默认 \",\"）切分文本，去除各项空白并丢弃空项，例如 @Split(\"a, b,,c\") 为 [\"a\", \"b\", \"c\"]",
+          "params": {
+            "type": "object",
+            "properties": {
+              "text": {
+                "type": "string"
+              },
+              "sep": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "text"
+            ],
+            "additionalProperties": false
+          },
+          "returns": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "Replace": {
+          "description": "把文本中所有 find 替换为 replacement",
+          "params": {
+            "type": "object",
+            "properties": {
+              "text": {
+                "type": "string"
+              },
+              "find": {
+                "type": "string"
+              },
+              "replacement": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "text",
+              "find",
+              "replacement"
+            ],
+            "additionalProperties": false
+          },
+          "returns": {
+            "type": "string"
+          }
+        },
+        "Duration": {
+          "description": "秒数转文本：\"short\" 为 1h 20m、4m 05s、45s（默认）；\"clock\" 为 1:20:00、4:05",
+          "params": {
+            "type": "object",
+            "properties": {
+              "seconds": {
+                "type": "number"
+              },
+              "style": {
+                "type": "string",
+                "enum": [
+                  "short",
+                  "clock"
+                ]
+              }
+            },
+            "required": [
+              "seconds"
+            ],
+            "additionalProperties": false
+          },
+          "returns": {
+            "type": "string"
+          }
+        },
+        "Default": {
+          "description": "value 为 null、\"\" 或非数字时返回 fallback，否则返回 value，例如空数字输入：@Default($weight, 0)",
+          "params": {
+            "type": "object",
+            "properties": {
+              "value": {},
+              "fallback": {}
+            },
+            "required": [
+              "fallback"
+            ],
+            "additionalProperties": false
+          },
+          "returns": {}
+        },
+        "MixColor": {
+          "description": "在两个十六进制颜色之间按比例 t 混合，例如 @MixColor(\"#ffffff\", \"#0285ff\", 0.5)，可用于热力图或浅色填充",
+          "params": {
+            "type": "object",
+            "properties": {
+              "from": {
+                "type": "string"
+              },
+              "to": {
+                "type": "string"
+              },
+              "t": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "from",
+              "to",
+              "t"
+            ],
+            "additionalProperties": false
+          },
+          "returns": {
+            "type": "string"
+          }
+        },
+        "FormatDate": {
+          "description": "日期转文本（输出为中文格式）：\"date\" 2026年10月9日（默认），\"short\" 10月9日，\"long\" 2026年10月9日 星期五，\"weekday\" 周五，\"month\" 2026年10月，\"time\" 09:30，\"datetime\" 2026年10月9日 09:30，\"iso\" 2026-10-09；日期可为 \"YYYY-MM-DD\"、ISO 或时间戳，\"time\" 与 \"datetime\" 需要时间戳或 ISO 日期时间。",
+          "params": {
+            "type": "object",
+            "properties": {
+              "date": {
+                "type": [
+                  "string",
+                  "number"
+                ]
+              },
+              "style": {
+                "type": "string",
+                "enum": [
+                  "date",
+                  "short",
+                  "long",
+                  "weekday",
+                  "month",
+                  "time",
+                  "datetime",
+                  "iso"
+                ]
+              }
+            },
+            "required": [
+              "date"
+            ],
+            "additionalProperties": false
+          },
+          "returns": {
+            "type": "string"
+          }
+        },
+        "AddDays": {
+          "description": "返回 date 之后 days 天（负数表示之前）的日期，格式 \"YYYY-MM-DD\"",
+          "params": {
+            "type": "object",
+            "properties": {
+              "date": {
+                "type": [
+                  "string",
+                  "number"
+                ]
+              },
+              "days": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "date",
+              "days"
+            ],
+            "additionalProperties": false
+          },
+          "returns": {
+            "type": "string"
+          }
+        },
+        "AddMonths": {
+          "description": "返回 date 之后 months 个月（负数表示之前）的日期，保持在月内（1 月 31 日 + 1 个月为 2 月 28 日），格式 \"YYYY-MM-DD\"；12 个月为一年",
+          "params": {
+            "type": "object",
+            "properties": {
+              "date": {
+                "type": [
+                  "string",
+                  "number"
+                ]
+              },
+              "months": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "date",
+              "months"
+            ],
+            "additionalProperties": false
+          },
+          "returns": {
+            "type": "string"
+          }
+        },
+        "DaysBetween": {
+          "description": "两个日期之间的日历天数（to 更早时为负数）",
+          "params": {
+            "type": "object",
+            "properties": {
+              "from": {
+                "type": [
+                  "string",
+                  "number"
+                ]
+              },
+              "to": {
+                "type": [
+                  "string",
+                  "number"
+                ]
+              }
+            },
+            "required": [
+              "from",
+              "to"
+            ],
+            "additionalProperties": false
+          },
+          "returns": {
+            "type": "number"
+          }
+        },
+        "MonthsBetween": {
+          "description": "两个日期之间的整月数（to 更早时为负数）",
+          "params": {
+            "type": "object",
+            "properties": {
+              "from": {
+                "type": [
+                  "string",
+                  "number"
+                ]
+              },
+              "to": {
+                "type": [
+                  "string",
+                  "number"
+                ]
+              }
+            },
+            "required": [
+              "from",
+              "to"
+            ],
+            "additionalProperties": false
+          },
+          "returns": {
+            "type": "number"
+          }
+        },
+        "StartOf": {
+          "description": "返回 date 所在 \"week\"（周一）、\"month\" 或 \"year\" 的第一天，格式 \"YYYY-MM-DD\"",
+          "params": {
+            "type": "object",
+            "properties": {
+              "date": {
+                "type": [
+                  "string",
+                  "number"
+                ]
+              },
+              "unit": {
+                "type": "string",
+                "enum": [
+                  "week",
+                  "month",
+                  "year"
+                ]
+              }
+            },
+            "required": [
+              "date",
+              "unit"
+            ],
+            "additionalProperties": false
+          },
+          "returns": {
+            "type": "string"
+          }
+        },
+        "GroupBy": {
+          "description": "每个不同键生成一行，按首次出现顺序；value 为 field 的聚合（默认 \"sum\"），不提供 field 时为行数",
+          "params": {
+            "type": "object",
+            "properties": {
+              "rows": {
+                "type": "array",
+                "items": {}
+              },
+              "key": {
+                "type": "string"
+              },
+              "field": {
+                "type": "string"
+              },
+              "agg": {
+                "type": "string",
+                "enum": [
+                  "sum",
+                  "avg",
+                  "count",
+                  "min",
+                  "max"
+                ]
+              }
+            },
+            "required": [
+              "rows",
+              "key"
+            ],
+            "additionalProperties": false
+          },
+          "returns": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "key": {
+                  "type": [
+                    "string",
+                    "number"
+                  ]
+                },
+                "value": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "key",
+                "value"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "Pivot": {
+          "description": "每个 rowKey 值生成一行（键名为 key），每个 colKey 值生成一列并保存 field 的聚合，用于堆叠或分组图表",
+          "params": {
+            "type": "object",
+            "properties": {
+              "rows": {
+                "type": "array",
+                "items": {}
+              },
+              "rowKey": {
+                "type": "string"
+              },
+              "colKey": {
+                "type": "string"
+              },
+              "field": {
+                "type": "string"
+              },
+              "agg": {
+                "type": "string",
+                "enum": [
+                  "sum",
+                  "avg",
+                  "count",
+                  "min",
+                  "max"
+                ]
+              }
+            },
+            "required": [
+              "rows",
+              "rowKey",
+              "colKey"
+            ],
+            "additionalProperties": false
+          },
+          "returns": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "type": [
+                  "string",
+                  "number"
+                ]
+              }
+            }
+          }
+        },
+        "Top": {
+          "description": "field 最大的 n 行（\"asc\" 时为最小）",
+          "params": {
+            "type": "object",
+            "properties": {
+              "rows": {
+                "type": "array",
+                "items": {}
+              },
+              "field": {
+                "type": "string"
+              },
+              "n": {
+                "type": "number"
+              },
+              "direction": {
+                "type": "string",
+                "enum": [
+                  "desc",
+                  "asc"
+                ]
+              }
+            },
+            "required": [
+              "rows",
+              "field",
+              "n"
+            ],
+            "additionalProperties": false
+          },
+          "returns": {
+            "type": "array",
+            "items": {}
+          }
+        },
+        "Between": {
+          "description": "field 在 min 到 max 之间（含两端）的行；可比较数字、按天比较的日期（\"YYYY-MM-DD\"、ISO 或时间戳）或文本；min 或 max 为 null 表示该端不限",
+          "params": {
+            "type": "object",
+            "properties": {
+              "rows": {
+                "type": "array",
+                "items": {}
+              },
+              "field": {
+                "type": "string"
+              },
+              "min": {},
+              "max": {}
+            },
+            "required": [
+              "rows",
+              "field"
+            ],
+            "additionalProperties": false
+          },
+          "returns": {
+            "type": "array",
+            "items": {}
+          }
+        },
+        "Bucket": {
+          "description": "按 dateField 的日、周（从周一开始）或月分组行并按日期排序，空周期对 sum 与 count 为 0；key 为 \"YYYY-MM-DD\"，按月时为 \"YYYY-MM\"",
+          "params": {
+            "type": "object",
+            "properties": {
+              "rows": {
+                "type": "array",
+                "items": {}
+              },
+              "dateField": {
+                "type": "string"
+              },
+              "unit": {
+                "type": "string",
+                "enum": [
+                  "day",
+                  "week",
+                  "month"
+                ]
+              },
+              "field": {
+                "type": "string"
+              },
+              "agg": {
+                "type": "string",
+                "enum": [
+                  "sum",
+                  "avg",
+                  "count",
+                  "min",
+                  "max"
+                ]
+              }
+            },
+            "required": [
+              "rows",
+              "dateField",
+              "unit"
+            ],
+            "additionalProperties": false
+          },
+          "returns": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "key": {
+                  "type": [
+                    "string",
+                    "number"
+                  ]
+                },
+                "value": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "key",
+                "value"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "Cumulative": {
+          "description": "把 rows 的 field 替换为累计值后返回副本（field 为 \"\" 时用于数字列表）",
+          "params": {
+            "type": "object",
+            "properties": {
+              "rows": {
+                "type": "array",
+                "items": {}
+              },
+              "field": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "rows",
+              "field"
+            ],
+            "additionalProperties": false
+          },
+          "returns": {
+            "type": "array",
+            "items": {}
+          }
+        },
+        "MovingAvg": {
+          "description": "把 rows 的 field 替换为最近 window 个值的平均值后返回副本（field 为 \"\" 时用于数字列表）",
+          "params": {
+            "type": "object",
+            "properties": {
+              "rows": {
+                "type": "array",
+                "items": {}
+              },
+              "field": {
+                "type": "string"
+              },
+              "window": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "rows",
+              "field",
+              "window"
+            ],
+            "additionalProperties": false
+          },
+          "returns": {
+            "type": "array",
+            "items": {}
+          }
+        },
+        "Change": {
+          "description": "从前一个值到当前值的百分比变化，例如 @Change(120, 100) 为 20；previous 为 0 时为 null",
+          "params": {
+            "type": "object",
+            "properties": {
+              "current": {
+                "type": "number"
+              },
+              "previous": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "current",
+              "previous"
+            ],
+            "additionalProperties": false
+          },
+          "returns": {
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "Histogram": {
+          "description": "把数字统计到等宽分箱中，返回 {key, value} 行：key 为分箱起点，value 为计数；min 与 max 固定范围，默认取数据范围",
+          "params": {
+            "type": "object",
+            "properties": {
+              "values": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                }
+              },
+              "bins": {
+                "type": "number"
+              },
+              "min": {
+                "type": "number"
+              },
+              "max": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "values",
+              "bins"
+            ],
+            "additionalProperties": false
+          },
+          "returns": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "key": {
+                  "type": "string"
+                },
+                "value": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "key",
+                "value"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "Stats": {
+          "description": "数字汇总，空列表时各项为 0",
+          "params": {
+            "type": "object",
+            "properties": {
+              "values": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                }
+              }
+            },
+            "required": [
+              "values"
+            ],
+            "additionalProperties": false
+          },
+          "returns": {
+            "type": "object",
+            "properties": {
+              "count": {
+                "type": "number"
+              },
+              "min": {
+                "type": "number"
+              },
+              "max": {
+                "type": "number"
+              },
+              "mean": {
+                "type": "number"
+              },
+              "median": {
+                "type": "number"
+              },
+              "stdev": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "count",
+              "min",
+              "max",
+              "mean",
+              "median",
+              "stdev"
+            ],
+            "additionalProperties": false
+          }
+        }
+      }
+    }
+  }
+}

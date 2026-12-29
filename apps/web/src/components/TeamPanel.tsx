@@ -1,6 +1,9 @@
 import { useState } from "react";
 import { ApiError, type TeamBoard, type Teammate } from "@sextans/api-client";
 import { actorLabel, apiErrorMessage, displayTitle } from "../domain";
+import { LegacySurfaceReplay } from "../generative-ui/LegacySurfaceReplay";
+import type { FreeViewDataResolver } from "../generative-ui/legacy/data";
+import type { GeneratedInterfaceRecord } from "../generative-ui/types";
 
 const statusLabels: Record<Teammate["status"], string> = {
   created: "已创建",
@@ -24,12 +27,20 @@ const TASK_STATUS_LABELS: Record<string, string> = {
 export function TeamPanel({
   teammates,
   board = { tasks: [], messages: [] },
+  legacySurfaceInterfaces = [],
+  sessionId = null,
+  resolveFreeViewData,
+  onContinueAsking,
   onCancel,
   onRequestAdjustment,
   readOnly = false,
 }: {
   teammates: Teammate[];
   board?: TeamBoard;
+  legacySurfaceInterfaces?: readonly GeneratedInterfaceRecord[];
+  sessionId?: string | null;
+  resolveFreeViewData?: FreeViewDataResolver;
+  onContinueAsking?: (text: string) => void | boolean | Promise<void | boolean>;
   onCancel: (teammate: Teammate) => Promise<void>;
   onRequestAdjustment?: (
     content: string,
@@ -89,8 +100,13 @@ export function TeamPanel({
   const hasCollaborators = teammates.length > 0;
   const hasTasks = board.tasks.length > 0;
   const hasMessages = board.messages.length > 0;
+  const hasLegacyReplay = legacySurfaceInterfaces.some(
+    (record) => record.descriptor.surface === "team_board",
+  );
   const canRequestAdjustment = Boolean(onRequestAdjustment && !readOnly);
-  if (!hasCollaborators && !hasTasks && !hasMessages && !canRequestAdjustment) return null;
+  if (!hasCollaborators && !hasTasks && !hasMessages && !hasLegacyReplay && !canRequestAdjustment) {
+    return null;
+  }
 
   return (
     <section className="ctx-block" aria-label="协作者团队">
@@ -144,8 +160,12 @@ export function TeamPanel({
                 {task.dependencies.length > 0 && (
                   <span className="ctx-meta">依赖：{task.dependencies.join("、")}</span>
                 )}
-                {task.detail && <span className="ctx-handoff-prompt">{task.detail}</span>}
-                {task.result && <span className="ctx-handoff-prompt">{task.result}</span>}
+                {task.detail && (
+                  <span className="ctx-handoff-prompt">{task.detail}</span>
+                )}
+                {task.result && (
+                  <span className="ctx-handoff-prompt">{task.result}</span>
+                )}
                 {task.blocked_reason && <span className="error">{task.blocked_reason}</span>}
               </li>
             ))}
@@ -187,6 +207,13 @@ export function TeamPanel({
           <button type="submit" className="btn btn-sm" disabled={adjusting || !adjustment.trim()}>{adjusting ? "发送中…" : "请求调整"}</button>
         </form>
       )}
+      <LegacySurfaceReplay
+        surface="team_board"
+        interfaces={legacySurfaceInterfaces}
+        sessionId={sessionId}
+        onContinueAsking={onContinueAsking}
+        resolveFreeViewData={resolveFreeViewData}
+      />
     </section>
   );
 }

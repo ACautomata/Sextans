@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import json
-import math
-from collections.abc import Sequence
+import re
+from collections import OrderedDict
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -76,9 +77,7 @@ class ToolOutputPreview:
         if len(serialized) <= limit:
             return serialized
         payload_dict = payload if isinstance(payload, dict) else None
-        already_truncated = (
-            payload_dict is not None and payload_dict.get("truncated") is True
-        )
+        already_truncated = payload_dict is not None and payload_dict.get("truncated") is True
         ok = payload_dict.get("ok", True) if payload_dict is not None else True
         original_chars = (
             payload_dict.get("original_chars", len(serialized))
@@ -100,9 +99,7 @@ class ToolOutputPreview:
         if pinned:
             base.update(pinned)
         prior_preview = (
-            payload_dict.get("preview")
-            if already_truncated and payload_dict is not None
-            else None
+            payload_dict.get("preview") if already_truncated and payload_dict is not None else None
         )
         source = prior_preview if isinstance(prior_preview, str) else serialized
         probe = json.dumps({**base, "preview": ""}, ensure_ascii=False, default=str)
@@ -113,9 +110,7 @@ class ToolOutputPreview:
                 if prefix_len > 0
                 else self._PREVIEW_MARKER
             )
-            text = json.dumps(
-                {**base, "preview": preview}, ensure_ascii=False, default=str
-            )
+            text = json.dumps({**base, "preview": preview}, ensure_ascii=False, default=str)
             if len(text) <= limit:
                 return text
             if prefix_len == 0:
@@ -158,8 +153,12 @@ class ContextBudget:
     keeps structured content (SMILES, JSON, numeric property tables, serialized
     tool calls) at or above a strong reference tokenizer (OpenAI ``o200k_base``).
     The budget trims oldest conversation blocks first, keeps tool call/result
-    pairs together, and truncates oversized tool outputs in prompt copies only;
-    the checkpoint messages are never modified in place.
+    pairs together, and truncates oversized non-MCP tool outputs in prompt copies
+    only; MCP tool names (``mcp_tool_names``) are supplied by the composition
+    root so MCP tool results enter the model prompt complete without hidden
+    preview or content truncation; checkpoint messages are never modified in place.
+    Omitting ``mcp_tool_names`` (``None``) leaves MCP classification to the main
+    assistant composition root; an explicit empty collection disables MCP exemptions.
     """
 
     _MESSAGE_OVERHEAD_TOKENS = 4
@@ -171,6 +170,16 @@ class ContextBudget:
     _SYMBOL_TOKENS = 1.0
     _JSON_STRUCTURAL_TOKENS = 0.5
     _JSON_STRUCTURAL_SYMBOLS = frozenset('{}[]":,')
+    _ESTIMATE_CACHE_MAX_ITEMS = 4096
+    _ESTIMATE_CACHE_MAX_CHARS = 32_000_000
+    # Homogeneous character-class runs so CJK/punctuation runs are matched in one
+    # C-level pass instead of stepping character by character in Python.
+    _ESTIMATE_RUN_RE = re.compile(
+        r'[A-Za-z]+|[0-9]+|[\x09-\x0d\x1c-\x20]+|[{}\[\]":,]+|'
+        r'[^{}\[\]":,A-Za-z0-9\x09-\x0d\x1c-\x20]+'
+    )
+    _UPPER_AFTER_LOWER_RE = re.compile(r"[a-z][A-Z]")
+    _JSON_STRUCTURAL_CODES = frozenset(ord(char) for char in '{}[]":,')
 
     def __init__(
         self,
@@ -179,6 +188,7 @@ class ContextBudget:
         *,
         window_tokens: int | None = None,
         output_reserve_tokens: int | None = None,
+        mcp_tool_names: Collection[str] | None = None,
     ) -> None:
         input_budget = BudgetAmount("CONTEXT_MAX_TOKENS", max_tokens).value
         reserve = BudgetAmount(
@@ -205,6 +215,28 @@ class ContextBudget:
         ).value
         self._preview = ToolOutputPreview()
         self._pairing = ToolCallPairing()
+        self._mcp_tool_names = None if mcp_tool_names is None else frozenset(mcp_tool_names)
+        self._estimate_cache: OrderedDict[str, int] = OrderedDict()
+        self._estimate_cache_chars = 0
+
+    def is_mcp_tool_name(self, name: str | None) -> bool:
+        return (
+            name is not None
+            and self._mcp_tool_names is not None
+            and name in self._mcp_tool_names
+        )
+
+    def resolve_mcp_tool_names(self, default_names: Collection[str]) -> ContextBudget:
+        """Supply composition-root MCP names when ``mcp_tool_names`` was omitted."""
+        if self._mcp_tool_names is not None:
+            return self
+        return ContextBudget(
+            max_tokens=self._max_tokens,
+            tool_output_max_chars=self._tool_output_max_chars,
+            window_tokens=self._window_tokens,
+            output_reserve_tokens=self._output_reserve_tokens,
+            mcp_tool_names=default_names,
+        )
 
     @classmethod
     def check_limits(
@@ -257,48 +289,45 @@ class ContextBudget:
     def estimate_text(self, text: str) -> int:
         if not text:
             return 0
-        units = 0.0
-        index = 0
-        length = len(text)
-        while index < length:
-            char = text[index]
-            code = ord(char)
-            if self._is_wide_char(code):
-                units += 1.0
-                index += 1
-            elif code < 0x80 and char.isalpha():
-                end = index + 1
-                while end < length and ord(text[end]) < 0x80 and text[end].isalpha():
-                    end += 1
-                units += math.ceil((end - index) / self._letter_divisor(text[index:end]))
-                index = end
-            elif code < 0x80 and char.isdigit():
-                end = index + 1
-                while end < length and ord(text[end]) < 0x80 and text[end].isdigit():
-                    end += 1
-                units += math.ceil((end - index) / self._DIGIT_DIVISOR)
-                index = end
-            elif code < 0x80 and char.isspace():
-                units += self._WHITESPACE_TOKENS
-                index += 1
-            elif char in self._JSON_STRUCTURAL_SYMBOLS:
-                units += self._JSON_STRUCTURAL_TOKENS
-                index += 1
-            else:
-                units += self._SYMBOL_TOKENS
-                index += 1
-        return max(1, math.ceil(units))
+        cached = self._estimate_cache.get(text)
+        if cached is not None:
+            self._estimate_cache.move_to_end(text)
+            return cached
+        tokens = self._estimate_text_uncached(text)
+        self._estimate_cache[text] = tokens
+        self._estimate_cache_chars += len(text)
+        while self._estimate_cache and (
+            len(self._estimate_cache) > self._ESTIMATE_CACHE_MAX_ITEMS
+            or self._estimate_cache_chars > self._ESTIMATE_CACHE_MAX_CHARS
+        ):
+            evicted_text, _ = self._estimate_cache.popitem(last=False)
+            self._estimate_cache_chars -= len(evicted_text)
+        return tokens
 
-    def _letter_divisor(self, run: str) -> float:
-        if not any(char.isupper() for char in run):
-            return self._LOWERCASE_LETTER_DIVISOR
-        upper_after_lower = any(
-            run[position].isupper() and run[position - 1].islower()
-            for position in range(1, len(run))
-        )
-        if upper_after_lower:
-            return self._MIXED_CASE_LETTER_DIVISOR
-        return self._UPPERCASE_LETTER_DIVISOR
+    def _estimate_text_uncached(self, text: str) -> int:
+        # Quarter-token integer units avoid floating-point drift and mirror the
+        # documented divisors (3.5 = 7/2, 1.5 = 3/2, 2.3 = 23/10, 0.5 = 1/2, 0.25 = 1/4).
+        quarters = 0
+        for match in self._ESTIMATE_RUN_RE.finditer(text):
+            run = match.group(0)
+            code = ord(run[0])
+            length = len(run)
+            if 65 <= code <= 90 or 97 <= code <= 122:
+                if run.islower():
+                    quarters += 4 * ((2 * length + 6) // 7)
+                elif self._UPPER_AFTER_LOWER_RE.search(run) is not None:
+                    quarters += 4 * ((2 * length + 2) // 3)
+                else:
+                    quarters += 4 * ((10 * length + 22) // 23)
+            elif 48 <= code <= 57:
+                quarters += 4 * ((2 * length + 2) // 3)
+            elif code in self._JSON_STRUCTURAL_CODES:
+                quarters += 2 * length
+            elif code == 32 or 9 <= code <= 13 or 28 <= code <= 31:
+                quarters += length
+            else:
+                quarters += 4 * length
+        return max(1, (quarters + 3) // 4)
 
     def estimate_message(self, message: AnyMessage) -> int:
         tokens = self._MESSAGE_OVERHEAD_TOKENS + self.estimate_text(
@@ -309,6 +338,24 @@ class ContextBudget:
                 json.dumps(message.tool_calls, ensure_ascii=False, default=str)
             )
         return tokens
+
+    def estimate_prompt_tokens(
+        self,
+        system_prompt: str,
+        schemas: Sequence[dict[str, Any]],
+        messages: Sequence[AnyMessage],
+    ) -> int:
+        """Estimate total input tokens including system block, tool schemas and body."""
+        extra = self.estimate_text(
+            json.dumps(list(schemas), ensure_ascii=False, default=str)
+        )
+        system = self._MESSAGE_OVERHEAD_TOKENS + self.estimate_text(system_prompt)
+        body = sum(
+            self.estimate_message(message)
+            for message in messages
+            if not isinstance(message, SystemMessage)
+        )
+        return system + extra + body
 
     def truncate_text(self, text: str, max_chars: int) -> str:
         return self._preview.truncate_text(text, max_chars)
@@ -346,8 +393,10 @@ class ContextBudget:
             if not selected:
                 block_tokens = self._block_tokens(block)
                 if block_tokens > remaining:
-                    selected.append(self._truncate_block(block, remaining))
-                    truncated += 1
+                    adjusted = self._truncate_block(block, remaining)
+                    selected.append(adjusted)
+                    if adjusted != block:
+                        truncated += 1
                     break
                 selected.append(block)
                 remaining -= block_tokens
@@ -368,19 +417,13 @@ class ContextBudget:
             truncated_messages=truncated,
         )
 
-    @staticmethod
-    def _is_wide_char(code: int) -> bool:
-        return (
-            0x3000 <= code <= 0x303F
-            or 0x3400 <= code <= 0x4DBF
-            or 0x4E00 <= code <= 0x9FFF
-            or 0xF900 <= code <= 0xFAFF
-            or 0xFF00 <= code <= 0xFFEF
-        )
-
-    def _normalize(
+    def normalize_tool_outputs(
         self, messages: Sequence[AnyMessage]
-    ) -> tuple[list[AnyMessage], int]:
+    ) -> list[AnyMessage]:
+        """Return prompt copies with oversized non-MCP tool outputs shortened."""
+        return self._normalize(messages)[0]
+
+    def _normalize(self, messages: Sequence[AnyMessage]) -> tuple[list[AnyMessage], int]:
         normalized: list[AnyMessage] = []
         truncated = 0
         for message in messages:
@@ -395,6 +438,8 @@ class ContextBudget:
         return normalized, truncated
 
     def _prompt_tool_content(self, message: ToolMessage, text: str) -> str:
+        if self.is_mcp_tool_name(message.name):
+            return text
         if len(text) <= self._tool_output_max_chars:
             return text
         try:
@@ -461,11 +506,11 @@ class ContextBudget:
                 high = mid - 1
         return best
 
-    def _truncate_block(
-        self, block: list[AnyMessage], token_limit: int
-    ) -> list[AnyMessage]:
+    def _truncate_block(self, block: list[AnyMessage], token_limit: int) -> list[AnyMessage]:
         head = block[0]
         if len(block) == 1:
+            if isinstance(head, ToolMessage) and self.is_mcp_tool_name(head.name):
+                return [head]
             budget = max(0, token_limit - self._MESSAGE_OVERHEAD_TOKENS)
             if isinstance(head, AIMessage) and head.tool_calls:
                 metadata = self.estimate_text(
@@ -478,13 +523,14 @@ class ContextBudget:
         per_tool = remaining // max(1, len(tools))
         truncated: list[AnyMessage] = [head]
         for tool_message in tools:
+            if isinstance(tool_message, ToolMessage) and self.is_mcp_tool_name(tool_message.name):
+                truncated.append(tool_message)
+                continue
             budget = max(0, per_tool - self._MESSAGE_OVERHEAD_TOKENS)
             truncated.append(self._with_truncated_content(tool_message, budget))
         return truncated
 
-    def _with_truncated_content(
-        self, message: AnyMessage, token_budget: int
-    ) -> AnyMessage:
+    def _with_truncated_content(self, message: AnyMessage, token_budget: int) -> AnyMessage:
         text = MessageText(message.content).value
         shortened = self.truncate_text_to_tokens(text, token_budget)
         if shortened == text:

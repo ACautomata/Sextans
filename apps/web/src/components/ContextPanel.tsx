@@ -23,6 +23,9 @@ import {
   handoffStatusLabel,
 } from "../domain";
 import { TeamPanel } from "./TeamPanel";
+import { LegacySurfaceReplay } from "../generative-ui/LegacySurfaceReplay";
+import type { FreeViewDataResolver } from "../generative-ui/legacy/data";
+import type { GeneratedInterfaceRecord } from "../generative-ui/types";
 
 export function ContextPanel({
   session,
@@ -41,6 +44,9 @@ export function ContextPanel({
   memoryIndexError = null,
   teammates = [],
   teamBoard = { tasks: [], messages: [] },
+  legacySurfaceInterfaces = [],
+  resolveFreeViewData,
+  onContinueAsking,
   onRequestTeamAdjustment,
   onCancelTeammate,
   readOnly = false,
@@ -61,6 +67,9 @@ export function ContextPanel({
   memoryIndexError?: string | null;
   teammates?: Teammate[];
   teamBoard?: TeamBoard;
+  legacySurfaceInterfaces?: readonly GeneratedInterfaceRecord[];
+  resolveFreeViewData?: FreeViewDataResolver;
+  onContinueAsking?: (text: string) => void | boolean | Promise<void | boolean>;
   onRequestTeamAdjustment?: (
     content: string,
     taskId?: string,
@@ -78,6 +87,7 @@ export function ContextPanel({
     ? sessions.filter((candidate) => candidate.parent_session_id === session.id)
     : [];
   const hasHandoffs = parent !== null || children.length > 0;
+  const sessionId = session?.id ?? null;
   const sessionTitle = (id: string | null | undefined, fallback: string) => {
     if (!id) return fallback;
     return displayTitle(sessions.find((candidate) => candidate.id === id)?.title ?? fallback);
@@ -113,7 +123,17 @@ export function ContextPanel({
       <h2 className="pane-title">上下文面板</h2>
 
       {onCancelTeammate && (
-        <TeamPanel teammates={teammates} board={teamBoard} onCancel={onCancelTeammate} onRequestAdjustment={onRequestTeamAdjustment} readOnly={readOnly} />
+        <TeamPanel
+          teammates={teammates}
+          board={teamBoard}
+          legacySurfaceInterfaces={legacySurfaceInterfaces}
+          sessionId={session?.id ?? null}
+          resolveFreeViewData={resolveFreeViewData}
+          onContinueAsking={onContinueAsking}
+          onCancel={onCancelTeammate}
+          onRequestAdjustment={onRequestTeamAdjustment}
+          readOnly={readOnly}
+        />
       )}
 
       <section className="ctx-block" aria-label="原始档案状态">
@@ -235,6 +255,13 @@ export function ContextPanel({
         ) : (
           <p className="ctx-empty">暂无主助手热点摘要</p>
         )}
+        <LegacySurfaceReplay
+          surface="hot_note"
+          interfaces={legacySurfaceInterfaces}
+          sessionId={sessionId}
+          onContinueAsking={onContinueAsking}
+          resolveFreeViewData={resolveFreeViewData}
+        />
       </section>
 
       <section className="ctx-block" aria-label="语义记忆索引">
@@ -250,7 +277,7 @@ export function ContextPanel({
                 <p>{index.summary}</p>
                 {index.tags.length > 0 && <span className="ctx-meta">标签：{index.tags.join("、")}</span>}
                 {index.record_refs.map((ref) => (
-                  <a key={ref.record_id} href={`/api/sessions/${session?.id}/raw-records/${ref.record_id}`}>
+                  <a key={ref.record_id} href={`/api/sessions/${sessionId}/raw-records/${ref.record_id}`}>
                     原始事实 #{ref.sequence}
                   </a>
                 ))}
@@ -259,6 +286,13 @@ export function ContextPanel({
             ))}
           </ul>
         )}
+        <LegacySurfaceReplay
+          surface="memory_index"
+          interfaces={legacySurfaceInterfaces}
+          sessionId={sessionId}
+          onContinueAsking={onContinueAsking}
+          resolveFreeViewData={resolveFreeViewData}
+        />
       </section>
 
       <section className="ctx-block">

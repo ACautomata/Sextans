@@ -8,11 +8,20 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 from langgraph.types import interrupt
 
+from runtime.app.compaction.model import CompactionConfig
+from runtime.app.compaction.ports import (
+    ArchiveSequenceLookup,
+    CanonicalContentReader,
+)
+from runtime.app.compaction.repository import ProjectionRepository
 from runtime.app.context import ContextBudget, ToolResultRetention
 from runtime.app.events import EventWriter, NullEventWriter
 from runtime.app.execution.stack import ExecutionStack
+from runtime.app.hotnote.repository import HotNoteReader
 from runtime.app.operations import OperationStore
+from runtime.app.presentation import PresentationReviewer
 from runtime.app.review.policy import ReviewPolicy
+from runtime.app.review.ports import FormalSolveRecordSource, TeamTaskReviewSource
 from runtime.app.review.rules import DeterministicReviewRules
 from runtime.app.skills.catalog import ToolCatalog
 from runtime.app.skills.registry import SkillRegistry
@@ -38,6 +47,7 @@ class AgentState(TypedDict, total=False):
     handoff_context: dict[str, Any] | None
     handoff_init_status: str | None
     pending_waits: list[dict[str, Any]]
+    presentation_turn_aborted: bool
     actor_kind: str
     actor_id: str
     allowed_tools: list[str] | None
@@ -47,6 +57,7 @@ class AgentState(TypedDict, total=False):
     team_task_id: str | None
     work_id: str
     delivered_input_ids: list[str]
+    execution_id: str | None
 
 
 class ReActGraph:
@@ -75,6 +86,15 @@ class ReActGraph:
         archive: Any | None = None,
         declarations: Any | None = None,
         execution: ExecutionStack | None = None,
+        presentation: PresentationReviewer | None = None,
+        interface_prompt: str = "",
+        formal_solve_source: FormalSolveRecordSource | None = None,
+        team_task_source: TeamTaskReviewSource | None = None,
+        compaction_config: CompactionConfig | None = None,
+        projection_repository: ProjectionRepository | None = None,
+        archive_sequence_lookup: ArchiveSequenceLookup | None = None,
+        archive_content_reader: CanonicalContentReader | None = None,
+        hot_note_reader: HotNoteReader | None = None,
     ) -> None:
         self._checkpointer = checkpointer
         if execution is None:
@@ -95,7 +115,16 @@ class ReActGraph:
                 declarations=declarations,
                 tool_timeout_seconds=tool_timeout_seconds,
                 context_budget=context_budget,
+                presentation=presentation,
+                interface_prompt=interface_prompt,
                 tool_result_retention=tool_result_retention,
+                formal_solve_source=formal_solve_source,
+                team_task_source=team_task_source,
+                compaction_config=compaction_config,
+                projection_repository=projection_repository,
+                archive_sequence_lookup=archive_sequence_lookup,
+                archive_content_reader=archive_content_reader,
+                hot_note_reader=hot_note_reader,
             )
         self._execution = execution
 
@@ -117,7 +146,9 @@ class ReActGraph:
 
     @staticmethod
     def _route_after_tools(state: AgentState) -> str:
-        return END if state.get("pending_waits") else "agent"
+        if state.get("pending_waits") or state.get("presentation_turn_aborted"):
+            return END
+        return "agent"
 
     @staticmethod
     def _route_after_agent(state: AgentState) -> str:

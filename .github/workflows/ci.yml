@@ -86,9 +86,11 @@ jobs:
               - 'apps/web/**'
               - 'packages/api-client/**'
               - 'packages/contracts/schemas/**'
+              - 'services/agent-runtime/runtime/app/presentation/generated/**'
               - 'package.json'
               - 'pnpm-lock.yaml'
               - 'pnpm-workspace.yaml'
+              - 'Makefile'
 
   python-lint:
     name: Python lint (ruff)
@@ -129,7 +131,7 @@ jobs:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
         ports:
-          - 5432:5432
+          - 55432:5432
         options: >-
           --health-cmd "pg_isready -U postgres -d sextans"
           --health-interval 5s
@@ -138,7 +140,7 @@ jobs:
       redis:
         image: redis:7-alpine
         ports:
-          - 6379:6379
+          - 56379:6379
         options: >-
           --health-cmd "redis-cli ping"
           --health-interval 5s
@@ -151,6 +153,10 @@ jobs:
           enable-cache: true
       - run: uv sync --frozen --all-packages
       - run: uv run pytest -q services/control-plane
+        env:
+          POSTGRES_PORT: "55432"
+          DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:55432/sextans
+          REDIS_URL: redis://127.0.0.1:56379/0
 
   agent-runtime:
     name: Agent-runtime tests
@@ -165,7 +171,7 @@ jobs:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
         ports:
-          - 5432:5432
+          - 55432:5432
         options: >-
           --health-cmd "pg_isready -U postgres -d sextans"
           --health-interval 5s
@@ -174,7 +180,7 @@ jobs:
       redis:
         image: redis:7-alpine
         ports:
-          - 6379:6379
+          - 56379:6379
         options: >-
           --health-cmd "redis-cli ping"
           --health-interval 5s
@@ -188,7 +194,9 @@ jobs:
       - run: uv sync --frozen --all-packages
       - run: uv run pytest -q services/agent-runtime
         env:
-          DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/sextans
+          POSTGRES_PORT: "55432"
+          DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:55432/sextans
+          REDIS_URL: redis://127.0.0.1:56379/0
 
   mcp-services:
     name: MCP service tests
@@ -253,7 +261,7 @@ jobs:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
         ports:
-          - 5432:5432
+          - 55432:5432
         options: >-
           --health-cmd "pg_isready -U postgres -d sextans"
           --health-interval 5s
@@ -262,7 +270,7 @@ jobs:
       redis:
         image: redis:7-alpine
         ports:
-          - 6379:6379
+          - 56379:6379
         options: >-
           --health-cmd "redis-cli ping"
           --health-interval 5s
@@ -276,7 +284,9 @@ jobs:
       - run: uv sync --frozen --all-packages
       - run: uv run pytest -q --cov --cov-fail-under=70
         env:
-          DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/sextans
+          POSTGRES_PORT: "55432"
+          DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:55432/sextans
+          REDIS_URL: redis://127.0.0.1:56379/0
 
   api-client:
     name: API client generated from OpenAPI schema
@@ -296,6 +306,9 @@ jobs:
     needs: changes
     if: needs.changes.outputs.web == 'true'
     runs-on: ubuntu-latest
+    env:
+      OPENUI_TELEMETRY_DISABLED: "1"
+      DO_NOT_TRACK: "1"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
@@ -304,16 +317,21 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - run: make openui-check
       - run: pnpm lint
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm build
+      - run: make openui-build-verify
 
   e2e-smoke:
     name: Playwright smoke E2E
     needs: changes
     if: needs.changes.outputs.web == 'true'
     runs-on: ubuntu-latest
+    env:
+      OPENUI_TELEMETRY_DISABLED: "1"
+      DO_NOT_TRACK: "1"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0

@@ -35,6 +35,9 @@ ROLLBACK_ORDER=(
   agent-runtime
   collaboration
   control-plane
+  solver-worker
+  planning
+  numerics
   memory
   experiment-templates
   formulation-rules

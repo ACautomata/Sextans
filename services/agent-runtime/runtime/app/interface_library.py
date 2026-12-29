@@ -1,0 +1,100 @@
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+from typing import ClassVar
+
+from sextans.contracts import (
+    INTERFACE_KIND,
+    INTERFACE_LIBRARY,
+    INTERFACE_LIBRARY_VERSION,
+    INTERFACE_PROGRAM_DOWNGRADE_CHARS,
+    INTERFACE_PROGRAM_MAX_CHARS,
+    INTERFACE_SCHEMA_VERSION,
+)
+
+from runtime.app.presentation.library import InterfaceSpec
+
+WHITELIST_SCHEMA_VERSION = "sextans.openui-whitelist.v1"
+
+
+class InterfaceLibrary:
+    """Loads the build-time generated whitelist and prompt committed beside this package."""
+
+    _default: ClassVar[InterfaceSpec | None] = None
+    GENERATED_DIRNAME = "generated"
+    WHITELIST_FILENAME = "openui-library.json"
+    PROMPT_FILENAME = "system-prompt.zh.txt"
+
+    def __init__(self, generated_dir: Path | None = None) -> None:
+        self._generated_dir = generated_dir or (
+            Path(__file__).resolve().parent / "presentation" / self.GENERATED_DIRNAME
+        )
+
+    @classmethod
+    def default(cls) -> InterfaceSpec:
+        if cls._default is None:
+            cls._default = InterfaceLibrary().load()
+        return cls._default
+
+    def load(self) -> InterfaceSpec:
+        metadata = json.loads((self._generated_dir / self.WHITELIST_FILENAME).read_text("utf-8"))
+        prompt = (self._generated_dir / self.PROMPT_FILENAME).read_text("utf-8")
+        self._verify(metadata, prompt)
+        return InterfaceSpec(
+            library=str(metadata["library"]),
+            library_version=str(metadata["library_version"]),
+            interface_schema_version=str(metadata["interface"]["schema_version"]),
+            interface_kind=str(metadata["interface"]["kind"]),
+            root=str(metadata["root"]),
+            components=frozenset(str(item) for item in metadata["components"]),
+            functions=frozenset(str(item) for item in metadata["functions"]),
+            builtin_functions=frozenset(str(item) for item in metadata["builtin_functions"]),
+            allowed_actions=frozenset(str(item) for item in metadata["allowed_actions"]),
+            denied_actions=frozenset(str(item) for item in metadata["denied_actions"]),
+            non_deterministic_functions=frozenset(
+                str(item) for item in metadata["non_deterministic_functions"]
+            ),
+            banned_terms=tuple(str(item) for item in metadata["banned_terms"]),
+            program_max_chars=int(metadata["interface"]["program_max_chars"]),
+            program_downgrade_chars=int(metadata["interface"]["program_downgrade_chars"]),
+            spec_sha256=str(metadata["spec_sha256"]),
+            prompt_sha256=str(metadata["prompt_sha256"]),
+            prompt_version=str(metadata["prompt_version"]),
+            system_prompt=prompt,
+        )
+
+    def _verify(self, metadata: dict[str, object], prompt: str) -> None:
+        if metadata.get("schema_version") != WHITELIST_SCHEMA_VERSION:
+            raise RuntimeError("interface whitelist artifact has an unsupported schema version")
+        if metadata.get("library") != INTERFACE_LIBRARY:
+            raise RuntimeError("interface whitelist library does not match the contract")
+        if metadata.get("library_version") != INTERFACE_LIBRARY_VERSION:
+            raise RuntimeError("interface whitelist library version does not match the contract")
+        interface = metadata.get("interface")
+        if not isinstance(interface, dict):
+            raise RuntimeError("interface whitelist artifact is missing the interface envelope")
+        if interface.get("schema_version") != INTERFACE_SCHEMA_VERSION:
+            raise RuntimeError("interface whitelist envelope version does not match the contract")
+        if interface.get("kind") != INTERFACE_KIND:
+            raise RuntimeError("interface whitelist kind does not match the contract")
+        if interface.get("program_max_chars") != INTERFACE_PROGRAM_MAX_CHARS:
+            raise RuntimeError("interface whitelist program limit does not match the contract")
+        if interface.get("program_downgrade_chars") != INTERFACE_PROGRAM_DOWNGRADE_CHARS:
+            raise RuntimeError(
+                "interface whitelist downgrade limit does not match the contract"
+            )
+        self._verify_no_free_view(metadata)
+        digest = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
+        if digest != metadata.get("prompt_sha256"):
+            raise RuntimeError("interface system prompt does not match its recorded digest")
+
+    def _verify_no_free_view(self, metadata: dict[str, object]) -> None:
+        components = metadata.get("components")
+        if not isinstance(components, list):
+            raise RuntimeError("interface whitelist component list is missing")
+        if "HtmlView" in components:
+            raise RuntimeError("free view HtmlView must not be in the component whitelist")
+        if "free_view" in metadata:
+            raise RuntimeError("free view sandbox policy must not be in the whitelist")

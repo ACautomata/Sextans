@@ -11,6 +11,7 @@ BOOTSTRAP = $(PYTHON) .github/bootstrap_repo.py
 LIFECYCLE = $(PYTHON) .github/branch_lifecycle.py
 REVIEW = $(PYTHON) .github/ai_review.py
 AUTOFIX = $(PYTHON) .github/review_autofix.py
+HARD_BOUNDARIES = $(PYTHON) .github/hard_boundaries.py
 
 .PHONY: help hooks lint lint-git lint-python lint-python-staged lint-app \
 	test test-agent test-app check \
@@ -18,10 +19,13 @@ AUTOFIX = $(PYTHON) .github/review_autofix.py
 	bootstrap bootstrap-dry-run bootstrap-auto auto-mode template-manifest \
 	lifecycle-pr lifecycle-issue lifecycle-deleted-ref lifecycle-sweep \
 	review-prepare review-gate review-record review-publish \
-	review-autofix-tool review-autofix-session review-autofix-watch review-autofix-stop \
+	review-autofix-tool review-autofix-session review-autofix-watch review-autofix-stop hard-boundaries \
 	review-watch review-unwatch review-wait review-threads \
 	review-resolve review-dismiss review-restart \
-	up down logs coverage migrate schemas api-client api-client-check \
+	up down logs coverage migrate migrate-projections backfill-projections schemas \
+	backfill-archive-search \
+	openui openui-check openui-build-check openui-build-verify \
+	api-client api-client-check \
 	evals-validate evals evals-native evals-legacy evals-compare e2e e2e-smoke
 
 help:
@@ -43,7 +47,8 @@ help:
 	@echo "bootstrap              - reconcile GitHub settings, labels, rulesets, secrets and local hooks"
 	@echo "bootstrap-dry-run      - preview bootstrap actions"
 	@echo "bootstrap-auto         - non-interactive bootstrap (SessionStart)"
-	@echo "auto-mode              - sync auto mode soft-deny rules into ~/.claude/settings.json"
+	@echo "auto-mode              - sync auto mode soft-deny and hard-deny rules into ~/.claude/settings.json"
+	@echo "hard-boundaries        - run PreToolUse hard-boundary hook (PreToolUse JSON on stdin)"
 	@echo "template-manifest      - regenerate .github/template_manifest.json from template-only files"
 	@echo "lifecycle-pr           - close issues and clean branches for merged PR (env: PR)"
 	@echo "lifecycle-issue        - clean branches bound to closed issue (env: ISSUE)"
@@ -69,7 +74,14 @@ help:
 	@echo "logs                   - follow logs"
 	@echo "coverage               - pytest with core-module coverage gate (>= 70%)"
 	@echo "migrate                - make Django migrations"
+	@echo "migrate-projections      - apply/rollback versioned projection migrations (env: TARGET_VERSION, ROLLBACK_TARGET)"
+	@echo "backfill-projections     - controlled projection backfill from raw archive (env: SESSION_ID, RANGES, DRY_RUN)"
+	@echo "backfill-archive-search - backfill canonical raw archive bigram search projection"
 	@echo "schemas                - export contracts JSON Schema snapshots"
+	@echo "openui                 - regenerate OpenUI spec, runtime whitelist and Chinese prompt"
+	@echo "openui-check           - verify generated OpenUI artifacts are up to date"
+	@echo "openui-build-check     - build the web app and verify production excludes devtools"
+	@echo "openui-build-verify    - verify an existing web build excludes devtools"
 	@echo "api-client             - regenerate packages/api-client from control-plane OpenAPI"
 	@echo "api-client-check       - verify packages/api-client generated client is up to date"
 	@echo "evals-validate         - validate eval datasets schema and counts"
@@ -138,6 +150,9 @@ bootstrap-auto:
 
 auto-mode:
 	$(BOOTSTRAP) --auto-mode-only
+
+hard-boundaries:
+	$(HARD_BOUNDARIES)
 
 template-manifest:
 	$(BOOTSTRAP) --write-template-manifest
@@ -214,8 +229,30 @@ coverage:
 migrate:
 	cd services/control-plane && uv run python manage.py makemigrations identity_db session_db
 
+migrate-projections:
+	cd services/agent-runtime && uv run python -m runtime.app.projection_tasks migrate
+
+backfill-projections:
+	cd services/agent-runtime && uv run python -m runtime.app.projection_tasks backfill
+
+backfill-archive-search:
+	cd services/control-plane && uv run python manage.py backfill_raw_archive_search
+
 schemas:
 	uv run python -m sextans.contracts.schema_snapshots
+
+openui:
+	OPENUI_TELEMETRY_DISABLED=1 DO_NOT_TRACK=1 pnpm --filter @sextans/web generate:openui
+
+openui-check:
+	OPENUI_TELEMETRY_DISABLED=1 DO_NOT_TRACK=1 pnpm --filter @sextans/web generate:openui:check
+
+openui-build-check:
+	OPENUI_TELEMETRY_DISABLED=1 DO_NOT_TRACK=1 pnpm --filter @sextans/web build
+	OPENUI_TELEMETRY_DISABLED=1 DO_NOT_TRACK=1 pnpm --filter @sextans/web verify:openui-build
+
+openui-build-verify:
+	OPENUI_TELEMETRY_DISABLED=1 DO_NOT_TRACK=1 pnpm --filter @sextans/web verify:openui-build
 
 api-client:
 	uv run python packages/api-client/generator.py

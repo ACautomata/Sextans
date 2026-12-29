@@ -24,7 +24,7 @@ EDGE_IP_RANGE=""
 EDGE_ADDRESS=""
 PREVIOUS_DEPLOY_DIR="${ROOT_DIR}/.sextans-previous-deploy"
 
-MCP_MIGRATION_SERVICES=(compound-library molecule-properties knowledge formulation-rules experiment-templates memory)
+MCP_MIGRATION_SERVICES=(compound-library molecule-properties knowledge formulation-rules experiment-templates memory numerics planning)
 ROLLING_ORDER=(
   compound-library
   molecule-properties
@@ -32,6 +32,9 @@ ROLLING_ORDER=(
   formulation-rules
   experiment-templates
   memory
+  numerics
+  planning
+  solver-worker
   control-plane
   collaboration
   agent-runtime

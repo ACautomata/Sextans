@@ -17,6 +17,15 @@ COPY services/agent-runtime/pyproject.toml ./services/agent-runtime/pyproject.to
 COPY services/mcp/compound-library/pyproject.toml ./services/mcp/compound-library/pyproject.toml
 COPY services/mcp/molecule-properties/pyproject.toml ./services/mcp/molecule-properties/pyproject.toml
 COPY services/mcp/knowledge/pyproject.toml ./services/mcp/knowledge/pyproject.toml
+COPY packages/contracts/pyproject.toml ./packages/contracts/pyproject.toml
+COPY packages/common/pyproject.toml ./packages/common/pyproject.toml
+COPY packages/llm-provider/pyproject.toml ./packages/llm-provider/pyproject.toml
+COPY packages/evals/pyproject.toml ./packages/evals/pyproject.toml
+COPY services/mcp/experiment-templates/pyproject.toml ./services/mcp/experiment-templates/pyproject.toml
+COPY services/mcp/memory/pyproject.toml ./services/mcp/memory/pyproject.toml
+COPY services/mcp/collaboration/pyproject.toml ./services/mcp/collaboration/pyproject.toml
+COPY services/mcp/numerics/pyproject.toml ./services/mcp/numerics/pyproject.toml
+COPY services/mcp/planning/pyproject.toml ./services/mcp/planning/pyproject.toml
 COPY deploy/compose/entrypoint-formulation-rules.sh /usr/local/bin/entrypoint-formulation-rules.sh
 
 RUN uv sync --frozen --no-dev --package sextans-mcp-formulation-rules \

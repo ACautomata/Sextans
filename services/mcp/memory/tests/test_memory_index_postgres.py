@@ -38,7 +38,7 @@ class TestMemoryIndexPostgres:
         records = PostgresRawReferenceRepository(repo)
         use_case = MemoryIndexUseCase(PostgresMemoryIndexRepository(repo), access, records)
         query = QueryMemoryIndex(
-            PostgresMemoryQuery(repo, "mcp_memory_read_test"), access, MemoryAuthorization()
+            PostgresMemoryQuery(repo, memory_database.read_role), access, MemoryAuthorization()
         )
         raw = self.conn_rows(memory_database, "SELECT * FROM session.raw_archive_record")[0]
         try:
@@ -275,7 +275,7 @@ class TestMemoryIndexPostgres:
         )
         async with repo.pool.connection() as conn:
             await conn.execute("BEGIN")
-            await conn.execute("SET LOCAL ROLE mcp_memory_read_test")
+            await conn.execute(f'SET LOCAL ROLE "{db.read_role}"')
             await conn.execute(
                 "SELECT set_config('sextans.tenant_id',%s,true)", (str(db.tenant_id),)
             )
@@ -301,16 +301,16 @@ class TestMemoryIndexPostgres:
                     await conn.execute(statement)
                 await conn.rollback()
                 await conn.execute("BEGIN")
-                await conn.execute("SET LOCAL ROLE mcp_memory_read_test")
+                await conn.execute(f'SET LOCAL ROLE "{db.read_role}"')
                 assert (await (await conn.execute("SELECT current_user")).fetchone())[
                     "current_user"
-                ] == "mcp_memory_read_test"
+                ] == db.read_role
 
     async def test_database_statement_timeout_cancels_a_running_query(self, real_index) -> None:
-        _, repo, *_ = real_index
+        db, repo, *_ = real_index
         async with repo.pool.connection() as conn:
             await conn.execute("BEGIN")
-            await conn.execute("SET LOCAL ROLE mcp_memory_read_test")
+            await conn.execute(f'SET LOCAL ROLE "{db.read_role}"')
             await conn.execute("SELECT set_config('statement_timeout','20ms',true)")
             with pytest.raises(psycopg.errors.QueryCanceled):
                 await conn.execute("SELECT pg_sleep(1)")
@@ -380,7 +380,7 @@ class TestMemoryIndexPostgres:
             teammate, self.input_for(teammate, other_raw, "own-index")
         )
         query = QueryMemoryIndex(
-            PostgresMemoryQuery(repo, "mcp_memory_read_test"), access, authorization
+            PostgresMemoryQuery(repo, db.read_role), access, authorization
         )
         own_rows = await query.execute(
             teammate,

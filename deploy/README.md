@@ -27,6 +27,9 @@
 | `formulation-rules` | 8005 | 内部 | 配方规则库 MCP |
 | `experiment-templates` | 8006 | 内部 | 实验模板库 MCP |
 | `memory` | 8007 | 内部 | 独立记忆 MCP（显式、版本化热点笔记，无自动召回或 SQL 执行） |
+| `numerics` | 8014 | 内部 | 数值计算 MCP（`mcp:numerics` JWT，仅 `edge` 与 `solver-net`） |
+| `planning` | 8015 | 内部 | 实验规划 MCP（`mcp:planning` JWT，仅 `edge`） |
+| `solver-worker` | 8016 | 仅容器内（`solver-net`） | 数值求解 worker 池副本（复用 `sextans-numerics` 镜像，仅 `/healthz`，无 JWT/DB/宿主端口） |
 | `knowledge-ingest` | 8010 | 内部 | 知识库入库 worker（单副本） |
 | `control-plane-outbox-relay` | 8011 | 内部 | Outbox 中继 worker |
 | `control-plane-consumer` | 8012 | 内部 | 事件落库 worker |
@@ -103,13 +106,32 @@ TRUSTED_PROXY_CIDRS=172.28.0.2/32,10.8.0.10/32
 
 - **OIDC**：`OIDC_ISSUER`、`OIDC_CLIENT_ID`、`OIDC_CLIENT_SECRET`、`OIDC_REDIRECT_URI`、`OIDC_SCOPES`、`OIDC_PROVIDER_NAME`、`OIDC_POST_LOGIN_REDIRECT`、`OIDC_HTTP_TIMEOUT` 透传给 `control-plane`；全部留空时禁用 OIDC，仅使用本地账号。
 - **MinIO**：`MINIO_ACCESS_KEY` / `MINIO_SECRET_KEY` 同时用于 `minio` 根用户、`minio-init` bucket 初始化、`minio-mirror` / `minio-restore` 备份镜像，以及 `control-plane`、`knowledge`、`knowledge-ingest` 的读写。非开发部署请替换默认的 `minioadmin`（用户名至少 3 字符、密码至少 8 字符）。
+- **LLM 模型协议**：`LLM_PROVIDER` 选择默认协议（`scripted` / `openai_compatible` / `openai_responses` / `anthropic`）；对应协议凭据与端点使用 `API_KEY`（OpenAI-compatible）、`OPENAI_API_KEY` / `OPENAI_BASE_URL` / `OPENAI_MODEL`（Responses）或 `ANTHROPIC_API_KEY` / `ANTHROPIC_BASE_URL` / `ANTHROPIC_MODEL`（Anthropic），并可按用途用 `<PURPOSE>_PROVIDER` / `_BASE_URL` / `_API_KEY` / `_MODEL` 覆盖。默认部署仍为自托管 OpenAI-compatible 端点；选择 Responses / Anthropic 属于显式启用，需要配置密钥并完成出网评估。
 - **PostgreSQL**：
   - `POSTGRES_USER` / `POSTGRES_PASSWORD`：数据库超级用户（也通过 `PGBACKREST_PG1_USER` 传给 pgBackRest，`restore.sh` 使用容器内环境探测就绪）。
-  - 各业务角色：`CONTROL_PLANE_DB_USER` / `CONTROL_PLANE_DB_PASSWORD`、`AGENT_RUNTIME_DB_USER` / `AGENT_RUNTIME_DB_PASSWORD`、`MCP_COMPOUND_DB_USER` / `MCP_COMPOUND_DB_PASSWORD`、`MCP_KNOWLEDGE_DB_USER` / `MCP_KNOWLEDGE_DB_PASSWORD`、`MCP_FORMULATION_DB_USER` / `MCP_FORMULATION_DB_PASSWORD`、`MCP_TEMPLATES_DB_USER` / `MCP_TEMPLATES_DB_PASSWORD`、`MCP_MEMORY_DB_USER` / `MCP_MEMORY_DB_PASSWORD`，分别注入 `initdb/01-schemas.sql` 的角色创建与各服务的 `DATABASE_URL` / `POSTGRES_*` 环境变量。
+  - 各业务角色：`CONTROL_PLANE_DB_USER` / `CONTROL_PLANE_DB_PASSWORD`、`AGENT_RUNTIME_DB_USER` / `AGENT_RUNTIME_DB_PASSWORD`、`MCP_COMPOUND_DB_USER` / `MCP_COMPOUND_DB_PASSWORD`、`MCP_KNOWLEDGE_DB_USER` / `MCP_KNOWLEDGE_DB_PASSWORD`、`MCP_FORMULATION_DB_USER` / `MCP_FORMULATION_DB_PASSWORD`、`MCP_TEMPLATES_DB_USER` / `MCP_TEMPLATES_DB_PASSWORD`、`MCP_MEMORY_DB_USER` / `MCP_MEMORY_DB_PASSWORD`、`MCP_NUMERICS_DB_USER` / `MCP_NUMERICS_DB_PASSWORD`、`MCP_PLANNING_DB_USER` / `MCP_PLANNING_DB_PASSWORD`，分别注入 `initdb/01-schemas.sql` 的角色创建与各服务的 `DATABASE_URL` / `POSTGRES_*` 环境变量。
   - 这些凭据只在 `pgdata` 卷**首次初始化**时由 `initdb` 写入数据库；对已有数据卷修改 `.env` 不会自动更新角色口令，需要重建卷或手动执行 `ALTER ROLE ... PASSWORD`。
   - `.env` 中的 `*_DB_PASSWORD` 是**原始值**，不要预先做 URL 编码：`initdb/01-schemas.sql` 按原始值创建角色，`control-plane` 通过独立的 `POSTGRES_PASSWORD` 按原始值连接（不经过 URL 解析）。
   - 其他服务（`agent-runtime`、各 MCP 服务与 `knowledge-ingest`）的 `DATABASE_URL` 由 `docker-compose.yml` 把同一原始值直接拼入 `postgresql://用户:口令@postgres:5432/sextans`。因此 compose 部署的业务角色口令请仅使用 URL 非保留字符 `A-Z a-z 0-9 - . _ ~`（示例：`Sextans-Db_2026~acme`），不要使用 `@`、`:`、`/`、`?`、`#`、`%`、`[`、`]` 或空白。在 `.env` 里提前写成 `%40` 之类的编码值无效：`initdb` 会把 `%40` 当字面口令，而 URL 解析得到的却是 `@`，两边不一致。
   - 如果确实需要含保留字符的口令，请改用不使用 compose 模板拼装 `DATABASE_URL` 的独立部署：`.env`/initdb 与 `control-plane` 的 `POSTGRES_PASSWORD` 保持原始值，仅在**手动编写的完整 `DATABASE_URL`** 中对口令部分做 URL 编码（例如原始值 `p@ss:word` 写作 `DATABASE_URL=postgresql://agent_runtime:p%40ss%3Aword@postgres:5432/sextans`）。运行时解析器会解码该 URL；不要把原始值与编码值混用到同一变量。
+
+## 生成式界面与 CDN 出站
+
+自 #178 起，新生成的界面只使用本地 `web` 容器静态资源中的受控组件渲染（三维分子视图使用受控 `Molecule3D` 的纯本地内联 SVG 投影，不加载 three.js / 3Dmol / WebGL 脚本）。新界面：
+
+- **无 iframe 沙箱、无严格自由视图 CSP 依赖、无 `dataRef` 宿主数据注入**（从不创建 `window.__SEXTANS_DATA__`），**完全不依赖任何 CDN 白名单或 CDN 出网**，也无需为 CDN 出站配置代理或防火墙放行。
+- 程序中出现 `HtmlView` 或 `dataRef`/`__SEXTANS_DATA__` 会被后端 `FreeViewForbiddenRule` 与前端 `validateProgram` 确定性拒绝；拒绝、解析/校验失败或渲染异常时回退原生只读展示（启发式结果表或产物卡片）并附中文业务理由。
+- **安装/构建/运行时遥测**：镜像构建在 `apps/web/Dockerfile` 中设置 `OPENUI_TELEMETRY_DISABLED=1 DO_NOT_TRACK=1`，根 `package.json` 的 `pnpm.onlyBuiltDependencies` 为空不运行依赖安装脚本；生产构建不包含 OpenUI devtools 引导（`make openui-build-check` 扫描验证）；不需要为遥测开放任何出站。
+
+只有**历史归档中的旧自由视图界面**（`archived === true` 的旧 `HtmlView` 程序，走 `apps/web/src/generative-ui/legacy/` 只读回放）仍可能在其 `sandbox="allow-scripts"`（无同源）iframe 内访问用户浏览器到下列固定版本第三方库 URL 的请求（固定 URL、SRI 与 CSP 策略见 `legacy/policy.ts`；`agent-runtime`/`control-plane`/`web` 容器本身不访问这些 CDN）：
+
+  - `cdn.jsdelivr.net`：`three@0.160.0/build/three.module.js`、`3dmol@2.4.2/build/3Dmol-min.js`
+  - `unpkg.com`：`three@0.160.0/build/three.module.js`、`3dmol@2.4.2/build/3Dmol-min.js`
+  - `cdnjs.cloudflare.com`：`three.js/0.160.0/three.module.min.js`、`3Dmol/2.4.2/3Dmol-min.js`
+  - `esm.sh`：`three@0.160.0`、`three@0.160.0/es2022/three.mjs`（3Dmol 不在 esm.sh 白名单内）
+
+- 旧归档回放沿用精确 URL 匹配与 SRI 注入：SRI 只覆盖模型 HTML 中字面出现的 `<script src>` / `<link href>` 固定 URL 标签（自动加 `integrity`/`crossorigin`），内联 `ES module` `import ... from "<固定 URL>"` 的模块抓取不带 SRI（无 SRI），仅靠精确 URL 的 CSP `script-src` 白名单与前后端预检约束；旧回放同时沿用严格 CSP（`connect-src 'none'` 等）、Trusted Types 与受保护水槽护栏（详见 `docs/agents/generative-ui.md`「自由视图退役与旧归档只读回放」）。残余风险同前：CSP 源匹配忽略 query string，同源世界内运行时构造 URL 无法完全拦截，因此不宣称旧 iframe 具备“完整外联保证”；注入数据仅限用户本就可查看的当前任务权威记录且剥离凭据字段。
+- **无出站/被代理拦截时**：仅影响旧归档自由视图 iframe 内依赖外部 three.js/3Dmol 脚本的渲染（iframe 内显示失败状态或占位）；所有新受控界面、受控 `Molecule3D`、普通文本说明与原生降级展示完全不受影响。
 
 ## 健康检查、指标与日志
 
@@ -317,7 +339,7 @@ sudo ./deploy/backup/restore.sh --target-time "2026-12-19 08:30:00+00"
 3. `docker load -i images.tar` 加载新镜像。
 4. 在迁移与重启前，把已校验包中的部署定义同步到安装目录：`docker-compose.yml`、`deploy/`（nginx、initdb、pgBackRest 配置、entrypoint 等 bind mount 文件）、`VERSION`、`CHANGELOG.md`、`README.md`、`.env.example`。同步先写入安装目录内的临时目录并逐个校验 SHA256，再原子替换；旧部署定义保存在 `<install-dir>/.sextans-previous-deploy/`。`.env` 不会被包覆盖，生产值保持不变，只按现有规则更新 `SEXTANS_VERSION`；安装目录缺少 `.env` 时拒绝继续，避免回退到开发默认值。
 5. 若上一步前检测到 compose 网络拓扑变化：升级/回滚脚本已在同步与备份前用 `deploy/upgrade/network_topology.py web-address` 解析目标静态 `WEB_EDGE_IP` 与动态范围（优先采用目标 compose/`.env` 的显式 `COMPOSE_IP_RANGE`，否则计算排除该地址的半段并校验范围位于子网内且不含静态地址；回滚包为动态 `web` 的旧拓扑时退出码 4，跳过网络预建），并导出对应的 `COMPOSE_SUBNET`/`COMPOSE_IP_RANGE`/`WEB_EDGE_IP` 供后续 compose 调用使用。先用同步保存的旧定义 `<install-dir>/.sextans-previous-deploy/docker-compose.yml` 执行 `docker compose -p "$COMPOSE_PROJECT_NAME" -f ... down --remove-orphans`（不带 `-v`，命名数据卷保留；现有容器会停止，带来一次短暂停服），随后以 `docker network create --driver bridge --subnet <目标子网> --ip-range <生效动态范围> --label com.docker.compose.project="$COMPOSE_PROJECT_NAME" --label com.docker.compose.network=edge <project>_edge` 预建 Compose 将复用的 `edge` 网络，再用新 compose 执行 `up -d --no-build --pull never --no-deps postgres redis minio-permissions minio`（所有动态地址落在静态 `WEB_EDGE_IP` 之外；`web` 不放入基础设施批次；`minio-init` 也不放入该批，避免在 `minio` 健康前启动），再运行 `deploy/offline/healthcheck.py --services postgres,redis,minio` 等待基础设施健康，之后单独执行 `up -d --no-build --pull never --no-deps minio-init`。拓扑无变化时跳过本步，原有流程完全不变。
-6. 之后所有步骤（initdb SQL、数据库迁移、健康检查、operations preflight、冒烟）都使用同步后的 compose 与部署文件：控制面 `python manage.py migrate`（default + session），随后各 MCP 服务 `alembic upgrade head`（compound-library、molecule-properties、knowledge、formulation-rules、experiment-templates、memory）。
+6. 之后所有步骤（initdb SQL、数据库迁移、健康检查、operations preflight、冒烟）都使用同步后的 compose 与部署文件：控制面 `python manage.py migrate`（default + session），随后各 MCP 服务 `alembic upgrade head`（compound-library、molecule-properties、knowledge、formulation-rules、experiment-templates、memory、numerics、planning；`solver-worker` 复用 numerics 镜像但绝不执行迁移）。
 7. 按依赖顺序滚动重启应用服务（MCP → agent-runtime → control-plane → worker → web；基础设施保持运行）。若拓扑变化，滚动重启跳过 `web`，结束后再执行 `up -d --no-build --pull never --no-deps --force-recreate web`：此时 `control-plane` 已恢复，`web` 才以静态 `WEB_EDGE_IP` 启动并让 nginx 在启动时解析当前 `control-plane` 上游，正常代理 `/healthz`、`/readyz` 与 `/api/`。
 8. 等待全部服务健康（`deploy/offline/healthcheck.py`）。
 9. 冒烟验证（`deploy/upgrade/smoke.sh`：web `/healthz` `/readyz` `/`、控制面 `/metrics`）。
@@ -372,6 +394,33 @@ cd "<install-dir>" && ./deploy/upgrade/upgrade.sh --package /path/to/sextans-off
 ## 热点笔记与记忆 MCP
 
 - `memory` 使用独立 `mcp_memory` schema 与数据库角色；角色仅能修改自己的热点投影，读取 `identity.user` 与 `session.session` 以执行真实用户、租户、研发任务权限判断，无身份、主会话、产物或原始档案写权限。
-- 主助手只能显式调用 `memory_hot_note_read`、`memory_hot_note_update` 与 `memory_hot_note_history`。热点内容不进入系统提示，不自动召回、总结或注入；`retrieval_manual` 中的 SQL 只是不可执行笔记文本。
+- 当前热点笔记版本（带 version 与来源引用）由 runtime 在每次模型调用前只读自动注入系统/L0 块（主助手与协作者一致），系统绝不改写热点笔记、不自动创建记忆索引。`memory_hot_note_read` 供 Agent 主动重读核对，`memory_hot_note_update` 由 Agent 按 `expected_version` 主动修订；`retrieval_manual` 与 `sql_templates` 中的 SQL 只是不可自动执行的笔记文本。
 - 更新必须携带 `expected_version`，冲突返回 `VERSION_CONFLICT` 与当前版本。版本与 `memory.hot_note.updated` 事件同一 PostgreSQL 事务追加，历史不可修改；Redis 仅负责 SSE 传输和重放，记忆服务故障不影响原始档案。
 - 控制面 `GET /api/sessions/<id>/hot-note` 与 `/history` 只读展示 Agent 摘要，权限复用研发任务访问策略。
+
+## 数值计算、实验规划 MCP 与 solver-worker 沙箱（#194 / ADR-0010 / ADR-0017）
+
+- **服务与鉴权**：`numerics`（8014，scope `mcp:numerics`，schema `mcp_numerics`）与 `planning`（8015，scope `mcp:planning`，schema `mcp_planning`）均为带 `InternalJwtVerifier` 的 FastMCP Streamable HTTP 服务（`/mcp`），公开端点仅 `/healthz`、`/readyz`、`/metrics`。两个服务的独立 Alembic 迁移包含在 `install.sh` / `upgrade.sh` / `restore.sh` 的 `MCP_MIGRATION_SERVICES` 中，在最小权限 SQL 之前执行。
+- **网络隔离**：Compose 新增内部网络 `solver-net`（`internal: true`）。`solver-worker` 只接 `solver-net`、没有宿主 `ports`、以非 root（`10001:10001`）运行，`read_only: true`、`cap_drop: [ALL]`、`no-new-privileges:true`，配置 `cpus` / `mem_limit` / `pids_limit` 与 `tmpfs` scratch，副本数由 `SOLVER_WORKER_REPLICAS`（默认 4）控制；环境变量不含 `DATABASE_URL` / `REDIS_URL` / `INTERNAL_JWT_SECRET` / 云密钥，只含 `SOLVER_WORKER_TOKEN` 与非敏感配置。`solver-worker` 复用 `sextans-numerics:${SEXTANS_VERSION}` 镜像（离线包 `BUILT_IMAGES` 只打包 numerics 与 planning 镜像），镜像本身无 `ENTRYPOINT` 且 compose 显式 `entrypoint: []`，只启动 `numerics.worker:app` 的 8016 `/healthz` 服务。
+- **滚动/回滚与备份恢复清单**：`solver-worker` 纳入 `ROLLING_ORDER`、逆序 `ROLLBACK_ORDER`、`APP_SERVICES`（`restore.sh`）与 `DEFAULT_SERVICES`（`healthcheck.py`），但不纳入任何 `MCP_MIGRATION_SERVICES` 或 `MCP_SERVICES`。Prometheus 只抓取 `numerics:8014` 和 `planning:8015`（worker 不暴露 `/metrics`）。
+- **草稿代码沙箱与 Linux KVM（D9）**：`agent-runtime` 的 `DRAFT_SANDBOX_PROVIDER` 默认 `microsandbox`。macOS 上 microsandbox 使用宿主机 Hypervisor.framework 原生运行，因此默认 `docker-compose.yml` **不**写死 `/dev/kvm` 或 `devices`。Linux 主机需要 KVM 微虚拟机时：
+  1. 用 `getent group kvm` 查询宿主机 KVM 组 GID，在 `.env` 中设置 `KVM_GID=<gid>`（`kvm` 组用户读取权限由该 GID 决定）；
+  2. 叠加覆盖文件启动：`docker compose -f docker-compose.yml -f deploy/compose/docker-compose.kvm.yml up -d`（或离线脚本透传该 `-f`）。覆盖文件仅为 `agent-runtime` 增加 `/dev/kvm` 设备映射与 `group_add: ["${KVM_GID}"]`，不开启任何额外特权。
+- **离线安装/升级/恢复**：升级前安装目录中的旧 `docker-compose.yml` 不含 `numerics`/`planning`/`solver-worker` 与 `solver-net`；升级脚本检测到拓扑变化时会按既有流程重建网络，随后执行含 `numerics planning` 的 `alembic upgrade head` 并滚动重启（含 `solver-worker`）。
+
+### 草稿代码沙箱离线物料与宿主加固（#195）
+
+- **后端选择与失败关闭**：`DRAFT_SANDBOX_PROVIDER=microsandbox`（默认）或 `gvisor`，在 runtime 组合根显式选择适配器；所选后端初始化失败（如缺少本地离线镜像、runsc 哈希不符）会直接报错，绝不静默切换到另一后端。沙箱全部断网（`Network.none()` / `--network=none`）、非 root（`10001:10001`）、只读根、零业务凭据，镜像预装锁定 Python 3.12 科学栈，不支持运行时在线 `pip install`；`Bash` 草稿试跑结果标记为探索性数据，不作为正式证据。
+- **离线物料打包**：`build_package.sh` 在生成 `PackageManifest` 前调用 `deploy/offline/sandbox_materials.py stage`，把构建机上的三类离线物料收入包内 `sandbox-materials/`（并逐文件生成 `SHA256SUMS` 与 `sandbox-materials.json`，全部纳入 `manifest.json` 校验）：
+  - `DRAFT_RUNSC_BINARY`：固定版本静态 `runsc` 二进制；设置 `DRAFT_RUNSC_SHA256` 后若与实文件哈希不符会拒绝打包；
+  - `DRAFT_GVISOR_ROOTFS_ARCHIVE`：取自同一锁定 Python 3.12 科学栈镜像导出的 rootfs `.tar.gz`（只读模板）；
+  - `DRAFT_MSB_OCI_ARCHIVE`：预先在有镜像的机器上用 `msb image save <ref> --format oci`（或 docker 兼容格式）导出的沙箱 OCI 归档（`msb` 不依赖 `dockerd`，`sextans-numerics:${VERSION}` 镜像导出后供离线 `msb load` 使用）。
+  三类物料为离线包必需内容：构建机缺任一物料（环境变量或默认 `deploy/sandbox/dist` 路径无对应文件）时 `stage` 直接报错退出，`build_package.sh` 随之失败，绝不写入 `bundled=false` 或生成缺项清单。`sandbox-materials/` 下的物料文件、`sandbox-materials.json` 与 `sandbox-materials/SHA256SUMS` 全部纳入 `manifest.json`（`PackageManifest`）与包级 `SHA256SUMS` 校验。
+- **离线安装**：`install.sh` 在 `docker load` 之后、任何 `docker compose up` 之前执行 `sandbox_materials.py install`：
+  - 缺 `sandbox-materials/` 目录、清单缺项或 `bundled != true`、SHA-256 与清单不符，均在落盘前立即报错中止安装（绝不静默跳过）；
+  - 落盘 `runsc` 到 `<install_dir>/sandbox/bin/runsc`（`0755` 可执行权限，安装后再次校验哈希），安全解压 rootfs 到 `<install_dir>/sandbox/rootfs`（拒绝路径穿越与设备节点）；默认 `docker-compose.yml` 将 `./sandbox/bin` 与 `./sandbox/rootfs` 以只读 bind mount 挂载到容器 `/opt/sextans-sandbox/bin` 与 `/opt/sextans-sandbox/rootfs`；
+  - 经 `msb load -i <归档> -t <镜像引用>` 离线装载沙箱镜像到共享缓存目录 `<install_dir>/sandbox/msb-home`（子进程显式 `MSB_HOME` 指向该目录）：先以 `msb doctor`（Linux 另查 `/dev/kvm`）检测宿主虚拟机能力，找不到 `msb` 或宿主能力缺失时明确报错并中止安装（全程绝不联网下载或拉取、不静默返回成功）。容器内 `MSB_HOME=/var/lib/sextans/msb-home`，`agent-runtime` 将该目录挂载到同一容器 `MSB_HOME`，因此 `PullPolicy.NEVER` 的沙箱运行时直接命中离线 `msb load` 装载的缓存。安装器在装载后调整缓存目录权限（root 执行时属主设为 `10001:10001`，目录可写），并把 `DRAFT_GVISOR_RUNSC_PATH=/opt/sextans-sandbox/bin/runsc`、实测 `DRAFT_GVISOR_RUNSC_SHA256`、`DRAFT_GVISOR_TEMPLATE_ROOTFS=/opt/sextans-sandbox/rootfs` 与 `DRAFT_SANDBOX_IMAGE=<镜像标签>` 幂等写入 `<install_dir>/.env`，保证容器内路径、哈希、镜像标签与已落盘/已装载物料一致。
+- **gVisor 宿主配置（选 `DRAFT_SANDBOX_PROVIDER=gvisor` 时必做）**：绝不全局关闭 AppArmor/SELinux、不改全局用户命名空间 sysctl、不放开全局 cgroup：
+  1. 安装 `deploy/sandbox/apparmor/sextans-draft-sandbox` 到 `/etc/apparmor.d/sextans-draft-sandbox` 并用 `apparmor_parser -r` 加载；若 `runsc` 实际路径不同，同步调整 profile 首行的二进制路径附件（profile 默认绑定 `/opt/sextans-sandbox/bin/runsc`，与离线安装及默认 Compose 挂载一致）；
+  2. 创建专用低权限系统用户，确保 `runsc` 运行环境启用 cgroup v2 并配置 `systemd-run --scope --property=Delegate=yes` 委派（runtime 对每个容器全生命周期 `runsc` 调用都放入独立 `systemd-run --scope` 并校验 `cpu.max`、`memory.max`、`memory.swap.max=0`、`pids.max` 写入回读；cgroup 目录或控制器文件缺失即失败关闭，不降级无 cgroup 运行）。gVisor 在容器内运行还需宿主提供对应的 systemd/cgroup 委派执行环境，否则应在受限执行器形态下部署；
+  3. 离线安装默认把 `DRAFT_GVISOR_RUNSC_PATH`、`DRAFT_GVISOR_RUNSC_SHA256`、`DRAFT_GVISOR_TEMPLATE_ROOTFS` 写入 `.env`（对应容器内 `/opt/sextans-sandbox/...` 挂载路径），无需手工重算 SHA；工作区 bundle 目录默认位于容器 `DRAFT_GVISOR_BUNDLE_ROOT=/var/lib/sextans/draft-sandbox`（映射 `<install_dir>/sandbox/draft-bundles`）。

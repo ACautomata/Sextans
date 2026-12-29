@@ -3,6 +3,7 @@ import type { ArtifactStatus } from "@sextans/api-client";
 import {
   capabilityLabel,
   displayTitle,
+  isExploratoryDraft,
   queryLabel,
   reviewDecisionLabel,
   serviceLabel,
@@ -128,10 +129,58 @@ export interface QueryRecordProps {
   evidence?: EvidenceItem[];
   table?: ResultTable;
   defaultOpen?: boolean;
+  /** Validated generated interface replacing the heuristic evidence/table body. */
+  generated?: ReactNode;
+  /** Tool call id used to associate the record with its generated interface. */
+  recordId?: string;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Deterministic query validation status and detail always stay native. */
+export function QueryValidationStatus({ output }: { output: unknown }) {
+  const validation = isRecord(output) ? output.validation : undefined;
+  const outcome = queryOutcomeLabel(output);
+  const validationDetails = validationView(validation);
+  const scopeText = validationScopeText(validation);
+  if (!outcome && !validationDetails && !scopeText) return null;
+  return (
+    <>
+      {outcome && <div className="query-validation-outcome">{outcome}</div>}
+      {validationDetails?.uncovered && (
+        <div className="query-uncovered" role="status">
+          规则未覆盖，不能视为通过
+        </div>
+      )}
+      {validationDetails && validationDetails.covered.length > 0 && (
+        <div className="query-scope-note">核验结果仅适用于当前已编码规则范围</div>
+      )}
+      {validationDetails &&
+        (validationDetails.violations.length > 0 ||
+          validationDetails.warnings.length > 0 ||
+          validationDetails.indeterminate.length > 0) && (
+        <ul className="query-validation-issues">
+          {validationDetails.violations.map((message, index) => (
+            <li className="issue-violation" key={`violation-${index}`}>未通过：{message}</li>
+          ))}
+          {validationDetails.warnings.map((message, index) => (
+            <li className="issue-warning" key={`warning-${index}`}>提示：{message}</li>
+          ))}
+          {validationDetails.indeterminate.map((message, index) => (
+            <li className="issue-indeterminate" key={`indeterminate-${index}`}>无法判定：{message}</li>
+          ))}
+        </ul>
+      )}
+      {scopeText && (
+        <details className="query-validation-scope">
+          <summary>核验范围与依据</summary>
+          <pre>{scopeText}</pre>
+        </details>
+      )}
+    </>
+  );
 }
 
 export function QueryRecord({
@@ -145,15 +194,24 @@ export function QueryRecord({
   evidence,
   table,
   defaultOpen = false,
+  generated,
+  recordId,
 }: QueryRecordProps) {
   const [open, setOpen] = useState(defaultOpen);
-  const hasBody = params !== undefined || output !== undefined || (evidence && evidence.length > 0) || table;
-  const validation = isRecord(output) ? output.validation : undefined;
-  const outcome = queryOutcomeLabel(output);
-  const validationDetails = validationView(validation);
-  const scopeText = validationScopeText(validation);
+  const exploratory = isExploratoryDraft(service, query, output);
+  const stdoutPreview =
+    exploratory && isRecord(output) && typeof output.stdout === "string" && output.stdout.trim()
+      ? output.stdout.slice(0, 600)
+      : undefined;
+  const hasBody =
+    !generated &&
+    (params !== undefined || output !== undefined || (evidence && evidence.length > 0) || table);
   return (
-    <article className="msg msg-query">
+    <article
+      className="msg msg-query"
+      data-query-record={recordId}
+      data-query-record-display={generated ? "generated" : "heuristic"}
+    >
       <div className="query-card">
         <button
           type="button"
@@ -167,42 +225,27 @@ export function QueryRecord({
           </span>
           <span className="service-badge">{serviceLabel(service)}</span>
           <span className="query-name">{queryLabel(query)}</span>
+          {exploratory && (
+            <span
+              className="exploratory-badge"
+              data-exploratory="true"
+              title="探索性数据，不作正式依据"
+            >
+              探索性试跑
+            </span>
+          )}
           <span className={`query-status ${status}`}>{QUERY_STATUS_LABELS[status]}</span>
           {duration && <span className="query-duration">{duration}</span>}
         </button>
-        {outcome && <div className="query-validation-outcome">{outcome}</div>}
-        {validationDetails?.uncovered && (
-          <div className="query-uncovered" role="status">
-            规则未覆盖，不能视为通过
+        <QueryValidationStatus output={output} />
+        {exploratory && (
+          <div className="exploratory-note" data-exploratory="true">
+            <span>探索性数据，不作正式依据</span>
+            {stdoutPreview && <pre className="code-block draft-stdout">{stdoutPreview}</pre>}
           </div>
         )}
-        {validationDetails && validationDetails.covered.length > 0 && (
-          <div className="query-scope-note">核验结果仅适用于当前已编码规则范围</div>
-        )}
-        {validationDetails && (
-          validationDetails.violations.length > 0 ||
-          validationDetails.warnings.length > 0 ||
-          validationDetails.indeterminate.length > 0
-        ) && (
-          <ul className="query-validation-issues">
-            {validationDetails.violations.map((message, index) => (
-              <li className="issue-violation" key={`violation-${index}`}>未通过：{message}</li>
-            ))}
-            {validationDetails.warnings.map((message, index) => (
-              <li className="issue-warning" key={`warning-${index}`}>提示：{message}</li>
-            ))}
-            {validationDetails.indeterminate.map((message, index) => (
-              <li className="issue-indeterminate" key={`indeterminate-${index}`}>无法判定：{message}</li>
-            ))}
-          </ul>
-        )}
-        {scopeText && (
-          <details className="query-validation-scope">
-            <summary>核验范围与依据</summary>
-            <pre>{scopeText}</pre>
-          </details>
-        )}
         {summary && <p className="query-summary">{summary}</p>}
+        {generated && <div className="query-generated">{generated}</div>}
         {open && hasBody && (
           <div className="query-body">
             {params !== undefined && (

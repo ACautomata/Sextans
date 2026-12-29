@@ -43,11 +43,19 @@ class ArtifactPublisher:
             return PublishedArtifact(payload=payload)
         if (
             card.artifact_type
-            in {ArtifactType.FORMULATION_CANDIDATES, ArtifactType.MOLECULE_CANDIDATES}
+            in {
+                ArtifactType.FORMULATION_CANDIDATES,
+                ArtifactType.MOLECULE_CANDIDATES,
+                ArtifactType.EXPERIMENT_PLANNING_REPORT,
+            }
             and card.validation is None
         ):
             logger.warning("rejecting unverified candidate card from %s", tool_call_id)
             return PublishedArtifact(payload=payload)
+        if card.artifact_type is ArtifactType.EXPERIMENT_PLANNING_REPORT:
+            return self._publish_planning_report(
+                payload, card, tenant_id=tenant_id, tool_call_id=tool_call_id
+            )
         domain_candidate = card.artifact_type in {
             ArtifactType.FORMULATION_CANDIDATES,
             ArtifactType.MOLECULE_CANDIDATES,
@@ -74,6 +82,28 @@ class ArtifactPublisher:
             }
         )
         return self._result(payload, card, tenant_id, tool_call_id)
+
+    @staticmethod
+    def _publish_planning_report(
+        payload: dict[str, Any],
+        card: ArtifactCard,
+        *,
+        tenant_id: str,
+        tool_call_id: str,
+    ) -> PublishedArtifact:
+        """Forward only verified, published planning cards verbatim; never mint or rewrite."""
+        report = card.validation
+        verified = (
+            report is not None
+            and report.passed is True
+            and card.validation_state is ArtifactValidationState.VERIFIED
+        )
+        if payload.get("published") is not True or not verified or card.artifact_id is None:
+            logger.warning(
+                "rejecting unpublished or unverified planning report card from %s", tool_call_id
+            )
+            return PublishedArtifact(payload=payload)
+        return ArtifactPublisher._result(payload, card, tenant_id, tool_call_id)
 
     @staticmethod
     def _publish_domain_candidate(

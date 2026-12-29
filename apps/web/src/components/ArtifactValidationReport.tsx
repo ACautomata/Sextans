@@ -36,7 +36,9 @@ export function ArtifactValidationReport({ artifact }: { artifact: Artifact }) {
           ))}
         </ul>
       )}
-      {view.scopeText && <p className="artifact-note" style={{ whiteSpace: "pre-wrap" }}>{view.scopeText}</p>}
+      {view.scopeText && (
+        <p className="artifact-note" style={{ whiteSpace: "pre-wrap" }}>{view.scopeText}</p>
+      )}
       {report && (
         <details>
           <summary>查看完整原始核验报告</summary>

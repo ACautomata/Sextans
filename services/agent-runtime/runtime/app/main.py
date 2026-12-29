@@ -22,6 +22,8 @@ from sextans.contracts import (
     ErrorCode,
     HandoffDraft,
     HandoffDraftRequest,
+    ManualCompactRequest,
+    ManualCompactResponse,
     RunAccepted,
     RunCancelled,
     RuntimeCancelRequest,
@@ -30,13 +32,23 @@ from sextans.contracts import (
     TeammateCancelRequest,
     TeammateRunRequest,
 )
-from sextans.llm.provider import LLMProvider, ModelPurpose
+from sextans.llm.provider import LLMProvider, ModelPurpose, ProviderKind
 
 from runtime.app.archive.capacity import ArchiveCapacityPolicy
 from runtime.app.archive.postgres import PostgresArchiveRecorder
 from runtime.app.archive.readiness import ArchiveReadinessProbe
 from runtime.app.archive.storage import MinioArchiveObjectStore
+from runtime.app.authoritative_records import PostgresSourceToolResultReader
 from runtime.app.collaboration import ActorCheckpointGateway, TeammateRunCoordinator
+from runtime.app.compaction.manual import ManualCompactionService
+from runtime.app.compaction.model import (
+    CompactionConfig,
+    CompactionForbidden,
+    CompactionSessionNotFound,
+    CompactionTargetNotFound,
+)
+from runtime.app.compaction.rebuild import ProjectionRebuilder
+from runtime.app.compaction.registry import AlgorithmRegistry
 from runtime.app.config import Settings
 from runtime.app.context import ContextBudget, ToolResultRetention
 from runtime.app.declaration_store import PostgresDeclarationReceiptStore
@@ -54,6 +66,8 @@ from runtime.app.handoff.draft import (
     HandoffDraftRunner,
     HandoffDraftUnavailable,
 )
+from runtime.app.hotnote.postgres import PostgresHotNoteReader
+from runtime.app.interface_library import InterfaceLibrary
 from runtime.app.llm import LangChainChatModel, ScriptedToolModel
 from runtime.app.mcp import McpToolClient, McpToolRegistry
 from runtime.app.metrics import RuntimeMetrics
@@ -64,9 +78,35 @@ from runtime.app.operation_events import (
 )
 from runtime.app.operations.repository import OperationStore
 from runtime.app.postgres_operations import PostgresOperationStore
+from runtime.app.presentation import (
+    GenerateInterfaceTool,
+    PresentationClassifier,
+)
+from runtime.app.presentation.classifier import (
+    LlmPresentationClassifier,
+    ScriptedPresentationClassifier,
+)
+from runtime.app.presentation_rules import PresentationRulesConfigLoader
+from runtime.app.presentation_runtime import PresentationGateFactory
+from runtime.app.projection_api import (
+    BackfillProjectionHttpRequest,
+    BackfillProjectionHttpResponse,
+    RebuildProjectionHttpRequest,
+    RebuildProjectionHttpResponse,
+)
+from runtime.app.projection_store import (
+    PostgresArchiveContentReader,
+    PostgresArchiveSequenceLookup,
+    PostgresProjectionRepository,
+    PostgresSessionExistenceLookup,
+)
 from runtime.app.review.classifier import LlmReviewClassifier, ScriptedReviewClassifier
 from runtime.app.review.policy import ReviewPolicy
 from runtime.app.review.rules import DeterministicReviewRules
+from runtime.app.review_records import (
+    PostgresFormalSolveRecordSource,
+    PostgresTeamTaskReviewSource,
+)
 from runtime.app.runner import RunOrchestrator
 from runtime.app.runs import RunBusy, RunCapacityExceeded, RunRegistry
 from runtime.app.runtime_state import (
@@ -77,6 +117,14 @@ from runtime.app.runtime_state import (
     RunRegistries,
     RuntimeInfrastructure,
 )
+from runtime.app.sandbox.gvisor import GvisorConfig, GvisorSandboxProvider
+from runtime.app.sandbox.invoker import SandboxBashInvoker
+from runtime.app.sandbox.microsandbox import (
+    MicrosandboxConfig,
+    MicrosandboxSandboxProvider,
+)
+from runtime.app.sandbox.repository import SandboxProvider
+from runtime.app.sandbox.use_case import DraftSandboxService
 from runtime.app.skills.catalog import ToolCatalog
 from runtime.app.skills.registry import SkillRegistry
 
@@ -91,6 +139,8 @@ class RuntimeApplication:
     SCOPE_CANCEL = "runtime:cancel"
     SCOPE_HANDOFF_DRAFT = "runtime:handoff_draft"
     SCOPE_TEAMMATE = "runtime:teammate"
+    SCOPE_PROJECTION_REBUILD = "runtime:projection_rebuild"
+    SCOPE_COMPACT = "runtime:compact"
 
     def __init__(self, settings: Settings | None = None) -> None:
         self._settings = settings or Settings.from_env()
@@ -102,10 +152,13 @@ class RuntimeApplication:
                 self.SCOPE_CANCEL,
                 self.SCOPE_HANDOFF_DRAFT,
                 self.SCOPE_TEAMMATE,
+                self.SCOPE_PROJECTION_REBUILD,
+                self.SCOPE_COMPACT,
             ),
         )
         self._models = ModelAccess(self._settings)
         self._infrastructure = RuntimeInfrastructure()
+        self._projection_rebuilder: ProjectionRebuilder | None = None
         self._execution_runtime = ExecutionRuntime()
         self._operations_runtime = OperationRuntime()
         self._run_registries = RunRegistries(
@@ -143,6 +196,12 @@ class RuntimeApplication:
             methods=["POST"],
             response_model=HandoffDraft,
         )
+        self.app.add_api_route(
+            "/internal/sessions/{session_id}/compact",
+            self.compact_session,
+            methods=["POST"],
+            response_model=ManualCompactResponse,
+        )
 
         self.app.add_api_route(
             "/internal/research-tasks/{task_id}/teammates/{teammate_id}/runs",
@@ -152,6 +211,18 @@ class RuntimeApplication:
             response_model=RunAccepted,
         )
         self.app.add_api_route(
+            "/internal/sessions/{session_id}/projections/rebuild",
+            self.rebuild_projection,
+            methods=["POST"],
+            response_model=RebuildProjectionHttpResponse,
+        )
+        self.app.add_api_route(
+            "/internal/sessions/{session_id}/projections/backfill",
+            self.backfill_projections,
+            methods=["POST"],
+            response_model=BackfillProjectionHttpResponse,
+        )
+        self.app.add_api_route(
             "/internal/research-tasks/{task_id}/teammates/{teammate_id}/cancel",
             self.cancel_teammate,
             methods=["POST"],
@@ -159,6 +230,14 @@ class RuntimeApplication:
         )
 
     # Internal accessors kept for tests that wire focused collaborators directly.
+    @property
+    def projection_rebuilder(self) -> ProjectionRebuilder | None:
+        return self._projection_rebuilder
+
+    @projection_rebuilder.setter
+    def projection_rebuilder(self, value: ProjectionRebuilder | None) -> None:
+        self._projection_rebuilder = value
+
     @property
     def _orchestrator(self) -> RunOrchestrator | None:
         return self._execution_runtime.orchestrator
@@ -174,6 +253,14 @@ class RuntimeApplication:
     @_teammates.setter
     def _teammates(self, value: TeammateRunCoordinator | None) -> None:
         self._execution_runtime.teammates = value
+
+    @property
+    def _manual_compaction(self) -> ManualCompactionService | None:
+        return self._execution_runtime.manual_compaction
+
+    @_manual_compaction.setter
+    def _manual_compaction(self, value: ManualCompactionService | None) -> None:
+        self._execution_runtime.manual_compaction = value
 
     @property
     def _handoff_runner(self) -> HandoffDraftRunner | None:
@@ -231,6 +318,17 @@ class RuntimeApplication:
     def _teammate_runs(self, value: RunRegistry) -> None:
         self._run_registries.teammate_runs = value
 
+    def _build_presentation_classifier(self) -> PresentationClassifier | None:
+        if not self._settings.presentation_classifier_enabled:
+            return None
+        turns = DemoScript.turns_for(self._settings.fake_llm_script)
+        if turns is not None or self._settings.llm.provider is ProviderKind.SCRIPTED:
+            return ScriptedPresentationClassifier()
+        provider = self._ensure_llm_provider()
+        return LlmPresentationClassifier(
+            LangChainChatModel(provider.chat_model(ModelPurpose.PRESENTATION_REVIEW))
+        )
+
     def _build_llm_and_classifier(self) -> tuple[Any, Any]:
         turns = DemoScript.turns_for(self._settings.fake_llm_script)
         if turns is not None:
@@ -256,6 +354,46 @@ class RuntimeApplication:
             if server.url
         ]
         return McpToolRegistry(clients, catalog)
+
+    def build_sandbox_provider(self) -> SandboxProvider:
+        """Explicitly construct the configured SandboxProvider without fallback."""
+        settings = self._settings
+        if settings.draft_sandbox_provider == "microsandbox":
+            return MicrosandboxSandboxProvider(
+                MicrosandboxConfig(
+                    image=settings.draft_sandbox_image,
+                    image_digest=settings.draft_sandbox_image_digest,
+                    memory_bytes=settings.draft_sandbox_memory_bytes,
+                    cpus=settings.draft_sandbox_cpus,
+                )
+            )
+        if settings.draft_sandbox_provider == "gvisor":
+            return GvisorSandboxProvider(
+                GvisorConfig(
+                    runsc_path=settings.draft_gvisor_runsc_path,
+                    runsc_sha256=settings.draft_gvisor_runsc_sha256,
+                    template_rootfs=settings.draft_gvisor_template_rootfs,
+                    bundle_root=settings.draft_gvisor_bundle_root,
+                    cgroup_parent=settings.draft_gvisor_cgroup_parent,
+                )
+            )
+        raise ValueError(
+            f"DRAFT_SANDBOX_PROVIDER 配置无效: {settings.draft_sandbox_provider}"
+        )
+
+    def build_sandbox_service(self) -> DraftSandboxService:
+        return DraftSandboxService(
+            self.build_sandbox_provider(), self._settings.draft_sandbox_config()
+        )
+
+    async def draft_sandbox_reaper_loop(self, service: DraftSandboxService) -> None:
+        interval = self._settings.draft_sandbox_reap_interval_seconds
+        while True:
+            await asyncio.sleep(interval)
+            try:
+                await service.reap_expired()
+            except Exception:
+                logger.warning("草稿沙箱闲置工作区回收失败", exc_info=True)
 
     def _ensure_llm_provider(self) -> LLMProvider:
         return self._models.provider()
@@ -360,6 +498,7 @@ class RuntimeApplication:
         provider = self._ensure_llm_provider()
         pool: AsyncConnectionPool | None = None
         archive_pool: AsyncConnectionPool | None = None
+        sandbox_service: DraftSandboxService | None = None
         try:
             await provider.validate_startup()
             conninfo = self._settings.conninfo("runtime_checkpoint")
@@ -379,6 +518,8 @@ class RuntimeApplication:
             await operations.setup()
             declarations = PostgresDeclarationReceiptStore(pool)
             await declarations.setup()
+            projection_repository = PostgresProjectionRepository(pool)
+            await projection_repository.setup()
             async with await psycopg.AsyncConnection.connect(
                 self._settings.conninfo("session"), autocommit=True
             ) as archive_connection:
@@ -400,6 +541,8 @@ class RuntimeApplication:
                 kwargs={"autocommit": True, "prepare_threshold": 0},
             )
             await archive_pool.open()
+            archive_sequence_lookup = PostgresArchiveSequenceLookup(archive_pool)
+            archive_content_reader = PostgresArchiveContentReader(archive_pool, objects)
             archive = PostgresArchiveRecorder(
                 archive_pool,
                 objects,
@@ -424,6 +567,7 @@ class RuntimeApplication:
             skills.validate_bound_tools(catalog)
             mcp_registry = self.build_mcp_registry(catalog)
             await mcp_registry.discover()
+            sandbox_service = self.build_sandbox_service()
             operation_publisher = HttpOperationEventPublisher(
                 self._settings.control_plane_url, self._settings.internal_jwt_secret
             )
@@ -437,6 +581,8 @@ class RuntimeApplication:
             tools = {
                 **DemoScript.tools_for(script),
                 **mcp_registry.invokers(),
+                "generate_interface": GenerateInterfaceTool(),
+                "Bash": SandboxBashInvoker(sandbox_service),
                 **({"compute_properties": demo_operation} if script == "async_demo" else {}),
                 # The delivery drill exercises one deterministic async operation so
                 # backup/restore acceptance covers a delivered actor-operation lease.
@@ -460,6 +606,7 @@ class RuntimeApplication:
                 tool_output_max_chars=self._settings.tool_output_max_chars,
                 window_tokens=self._settings.context_window_tokens,
                 output_reserve_tokens=self._settings.llm.max_output_tokens,
+                mcp_tool_names=catalog.mcp_tool_names(),
             )
             tool_result_retention = ToolResultRetention(
                 max_result_chars=self._settings.tool_result_checkpoint_max_chars,
@@ -470,6 +617,16 @@ class RuntimeApplication:
                 tool_output_max_chars=self._settings.tool_output_max_chars,
                 window_tokens=self._settings.context_window_tokens,
                 output_reserve_tokens=self._settings.llm.max_output_tokens,
+                mcp_tool_names=frozenset(),
+            )
+            interface_spec = InterfaceLibrary.default()
+            rules_config = PresentationRulesConfigLoader().load()
+            gate_factory = PresentationGateFactory(interface_spec)
+            presentation = gate_factory.build(
+                classifier=self._build_presentation_classifier(),
+                timeout_seconds=(self._settings.presentation_classifier_timeout_seconds),
+                source_reader=PostgresSourceToolResultReader(archive_pool, objects, catalog),
+                rules_config=rules_config,
             )
             execution = ExecutionStack(
                 llm=llm,
@@ -482,10 +639,31 @@ class RuntimeApplication:
                 declarations=declarations,
                 archive=archive,
                 context_budget=context_budget,
+                presentation=presentation,
+                interface_prompt=interface_spec.system_prompt,
                 tool_result_retention=tool_result_retention,
+                formal_solve_source=PostgresFormalSolveRecordSource(archive_pool),
+                team_task_source=PostgresTeamTaskReviewSource(archive_pool),
+                compaction_config=CompactionConfig(
+                    trigger_fraction=self._settings.compact_trigger_fraction,
+                    tail_fraction=self._settings.compact_tail_fraction,
+                    sync_p95_target_ms=self._settings.compact_sync_p95_target_ms,
+                    failure_threshold=self._settings.compact_failure_threshold,
+                ),
+                projection_repository=projection_repository,
+                archive_sequence_lookup=archive_sequence_lookup,
+                archive_content_reader=archive_content_reader,
+                hot_note_reader=PostgresHotNoteReader(archive_pool),
             )
             graph = ReActGraph(llm, checkpointer=checkpointer, execution=execution).compile()
+            self._projection_rebuilder = ProjectionRebuilder(
+                repository=projection_repository,
+                archive=archive,
+                registry=AlgorithmRegistry.default(context_budget),
+            )
         except Exception:
+            if sandbox_service is not None:
+                await sandbox_service.close()
             if archive_pool is not None:
                 await archive_pool.close()
             if pool is not None:
@@ -516,6 +694,13 @@ class RuntimeApplication:
             tool_result_retention=tool_result_retention,
         )
         teammates = TeammateRunCoordinator(orchestrator)
+        assert execution.compactor is not None
+        manual_compaction = ManualCompactionService(
+            compactor=execution.compactor,
+            checkpoints=orchestrator,
+            prompts=execution.context_assembly,
+            sessions=PostgresSessionExistenceLookup(archive_pool),
+        )
         handoff_runner = HandoffDraftRunner(
             graph,
             HandoffDraftGraph(llm, context_budget=handoff_draft_budget).compile(),
@@ -533,6 +718,7 @@ class RuntimeApplication:
             teammates=teammates,
             handoff_runner=handoff_runner,
             handoff_consumer=handoff_consumer,
+            manual_compaction=manual_compaction,
         )
         self._run_registries.enable_durable_inflight()
         await self.reconcile_inflight_runs()
@@ -544,9 +730,17 @@ class RuntimeApplication:
             else None
         )
         reconcile_task = asyncio.create_task(self._reconcile_inflight_loop())
+        draft_sandbox_reaper_task = asyncio.create_task(
+            self.draft_sandbox_reaper_loop(sandbox_service)
+        )
         try:
             yield
         finally:
+            draft_sandbox_reaper_task.cancel()
+            await asyncio.gather(
+                draft_sandbox_reaper_task, return_exceptions=True
+            )
+            await sandbox_service.close()
             operation_recovery_task.cancel()
             await asyncio.gather(operation_recovery_task, return_exceptions=True)
             reconcile_task.cancel()
@@ -558,6 +752,7 @@ class RuntimeApplication:
             await self._operations_runtime.close()
             await self._run_registries.close()
             await self._infrastructure.close()
+            self._projection_rebuilder = None
             self._execution_runtime.clear_orchestrator()
             await self.aclose_llm()
 
@@ -661,6 +856,52 @@ class RuntimeApplication:
         if started is None:
             raise HTTPException(status_code=409, detail="actor run is cancelled")
 
+    async def rebuild_projection(
+        self,
+        session_id: str,
+        payload: RebuildProjectionHttpRequest,
+        authorization: Annotated[str | None, Header()] = None,
+    ) -> RebuildProjectionHttpResponse:
+        claims = self.verify_token(self.SCOPE_PROJECTION_REBUILD, authorization)
+        if claims.get("tenant_id") != str(payload.tenant_id):
+            raise HTTPException(status_code=403, detail="tenant mismatch")
+        self.verify_actor(claims, payload.actor_kind, payload.actor_id)
+        try:
+            request = payload.to_domain(UUID(session_id))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        rebuilder = self._projection_rebuilder
+        if rebuilder is None:
+            raise HTTPException(status_code=503, detail="projection rebuild not ready")
+        try:
+            result = await rebuilder.rebuild(request)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return RebuildProjectionHttpResponse.from_result(result)
+
+    async def backfill_projections(
+        self,
+        session_id: str,
+        payload: BackfillProjectionHttpRequest,
+        authorization: Annotated[str | None, Header()] = None,
+    ) -> BackfillProjectionHttpResponse:
+        claims = self.verify_token(self.SCOPE_PROJECTION_REBUILD, authorization)
+        if claims.get("tenant_id") != str(payload.tenant_id):
+            raise HTTPException(status_code=403, detail="tenant mismatch")
+        self.verify_actor(claims, payload.actor_kind, payload.actor_id)
+        try:
+            request = payload.to_domain(UUID(session_id))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        rebuilder = self._projection_rebuilder
+        if rebuilder is None:
+            raise HTTPException(status_code=503, detail="projection rebuild not ready")
+        try:
+            batch = await rebuilder.backfill(request)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return BackfillProjectionHttpResponse.from_batch(batch)
+
     async def start_run(
         self,
         session_id: str,
@@ -697,7 +938,9 @@ class RuntimeApplication:
                     accepted = await orchestrator.begin_resume(
                         resume,
                         run_id,
-                        actor_is_cancelled=self._run_registries.teammate_runs.is_cancelled(execution_id),
+                        actor_is_cancelled=self._run_registries.teammate_runs.is_cancelled(
+                            execution_id
+                        ),
                     )
                 except InterruptNotPending as exc:
                     raise HTTPException(status_code=409, detail="interrupt not pending") from exc
@@ -838,7 +1081,9 @@ class RuntimeApplication:
                 accepted = await orchestrator.begin_resume(
                     payload,
                     run_id,
-                    actor_is_cancelled=self._run_registries.teammate_runs.is_cancelled(execution_id),
+                    actor_is_cancelled=self._run_registries.teammate_runs.is_cancelled(
+                        execution_id
+                    ),
                 )
             except InterruptNotPending as exc:
                 raise HTTPException(status_code=409, detail="interrupt not pending") from exc
@@ -882,12 +1127,49 @@ class RuntimeApplication:
         with LogContext.bound(tenant_id=str(payload.tenant_id), session_id=session_id):
             try:
                 return await self._execution_runtime.handoff_runner.draft(
-                UUID(session_id), payload.instruction
-            )
+                    UUID(session_id), payload.instruction
+                )
             except HandoffDraftUnavailable as exc:
                 raise HTTPException(status_code=409, detail=str(exc)) from exc
             except HandoffDraftError as exc:
                 raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    async def compact_session(
+        self,
+        session_id: str,
+        payload: ManualCompactRequest,
+        authorization: Annotated[str | None, Header()] = None,
+    ) -> ManualCompactResponse:
+        claims = self.verify_token(self.SCOPE_COMPACT, authorization)
+        if str(payload.session_id) != session_id:
+            raise HTTPException(status_code=400, detail="session_id mismatch")
+        if claims.get("tenant_id") != str(payload.tenant_id):
+            raise HTTPException(status_code=403, detail="tenant mismatch")
+        claim_session = claims.get("session_id")
+        if claim_session is not None and str(claim_session) != session_id:
+            raise HTTPException(status_code=403, detail="session scope mismatch")
+        if claims.get("actor_kind") == "teammate":
+            claim_teammate = claims.get("teammate_id")
+            if payload.teammate_id is None or (
+                claim_teammate is not None and str(payload.teammate_id) != str(claim_teammate)
+            ):
+                raise HTTPException(status_code=403, detail="actor scope mismatch")
+        service = self._execution_runtime.manual_compaction
+        if service is None or self._execution_runtime.orchestrator is None:
+            raise HTTPException(status_code=503, detail="runtime not ready")
+        with LogContext.bound(tenant_id=str(payload.tenant_id), session_id=session_id):
+            try:
+                result = await service.execute(payload)
+            except (CompactionSessionNotFound, CompactionTargetNotFound) as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
+            except CompactionForbidden as exc:
+                raise HTTPException(status_code=403, detail=str(exc)) from exc
+        if (
+            claims.get("actor_kind") == "teammate"
+            and result.actor_id != claims.get("actor_id")
+        ):
+            raise HTTPException(status_code=403, detail="actor scope mismatch")
+        return result
 
     async def cancel_run(
         self,

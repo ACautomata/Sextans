@@ -1,11 +1,17 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 from uuid import UUID
 
 import httpx
 import pytest
 from mcp.shared.exceptions import MCPError
+from properties.application.properties.conformer import ConformerUnavailable
+from properties.application.properties.publication import InMemoryPublicationRepository
+from properties.config import Settings
+from properties.main import PropertiesApplication
+from properties.server import PropertiesToolbox
 from sextans.common import InternalToken
 from sextans.contracts import (
     ArtifactPayloadRules,
@@ -30,6 +36,22 @@ CANDIDATES = [
 ]
 
 
+class BlockingConformerGenerator:
+    """Holds the first conformer call until the test releases it."""
+
+    def __init__(self) -> None:
+        self.started = threading.Event()
+        self.release = threading.Event()
+        self.calls = 0
+
+    def generate(self, smiles: str) -> None:
+        self.calls += 1
+        if self.calls == 1:
+            self.started.set()
+            self.release.wait(timeout=3.0)
+        raise ConformerUnavailable("embedding_failed", "构象生成暂不可用")
+
+
 class TestPropertiesToolHandlers:
     """Molecule properties MCP tool behavior."""
 
@@ -46,8 +68,13 @@ class TestPropertiesToolHandlers:
         assert {"compute_properties", "rank_candidates"} <= names
         compute = next(tool for tool in tools if tool.name == "compute_properties")
         assert compute.description
-        assert set(compute.input_schema["properties"]) == {"smiles", "properties"}
+        assert set(compute.input_schema["properties"]) == {
+            "smiles",
+            "properties",
+            "include_conformer",
+        }
         assert set(compute.input_schema["required"]) == {"smiles", "properties"}
+        assert compute.input_schema["properties"]["include_conformer"]["type"] == "boolean"
         rank = next(tool for tool in tools if tool.name == "rank_candidates")
         assert set(rank.input_schema["properties"]) == {"candidates", "criteria"}
         assert set(rank.input_schema["required"]) == {"candidates", "criteria"}
@@ -370,3 +397,77 @@ class TestPropertiesToolHandlers:
         async with open_client(mcp_server.base_url, viewer_token) as client:
             denied = await client.call_tool_mcp("publish_ranked_candidates", args)
         assert MCPErrorEnvelope.model_validate(self.payload(denied)).error.code == "FORBIDDEN"
+
+    async def test_compute_properties_conformer_is_deterministic_and_structured(
+        self, mcp_server, issue_token, open_client
+    ) -> None:
+        args = {
+            "smiles": ["CCO", "c1ccccc1", "not-a-smiles"],
+            "properties": ["molecular_weight"],
+            "include_conformer": True,
+        }
+        async with open_client(mcp_server.base_url, issue_token()) as client:
+            first = self.payload(await client.call_tool_mcp("compute_properties", args))
+            second = self.payload(await client.call_tool_mcp("compute_properties", args))
+        assert first == second
+        parsed = ComputePropertiesOutput.model_validate(first)
+        assert parsed.valid_count == 2
+        assert parsed.invalid_count == 1
+        ethanol = parsed.results[0]
+        assert ethanol.conformer is not None
+        assert ethanol.conformer_error is None
+        assert ethanol.conformer.method.startswith("rdkit-etkdg-v3")
+        assert len(ethanol.conformer.atoms) == 9
+        assert all(
+            isinstance(atom.x, float) and isinstance(atom.y, float) and isinstance(atom.z, float)
+            for atom in ethanol.conformer.atoms
+        )
+        assert len(parsed.results[1].conformer.atoms) == 12
+        invalid = parsed.results[2]
+        assert invalid.valid is False
+        assert invalid.error
+        assert invalid.error_code == "invalid_smiles"
+        assert invalid.conformer is None
+        assert invalid.conformer_error is None
+
+    async def test_large_conformer_batch_does_not_block_health_requests(self) -> None:
+        generator = BlockingConformerGenerator()
+        settings = Settings(
+            internal_jwt_secret="test-internal-jwt-secret-for-molecule-properties",
+            required_scope="mcp:properties",
+        )
+        app = PropertiesApplication(
+            settings,
+            repository=InMemoryPublicationRepository(),
+            conformer_generator=generator,
+        ).app
+        toolbox = PropertiesToolbox(conformer_generator=generator)
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            batch = asyncio.create_task(
+                toolbox.compute_properties(["CCO"] * 200, ["molecular_weight"], True)
+            )
+            try:
+                started = await asyncio.to_thread(generator.started.wait, 1.0)
+                assert started is True
+                response = await asyncio.wait_for(client.get("/healthz"), timeout=0.5)
+                assert response.status_code == 200
+                assert response.json() == {"status": "ok"}
+                assert generator.release.is_set() is False
+            finally:
+                generator.release.set()
+            result = await asyncio.wait_for(batch, timeout=5.0)
+        assert result["data"]["ok"] is True
+        assert result["data"]["valid_count"] == 200
+
+    async def test_compute_properties_without_conformer_flag_omits_coordinates(
+        self, mcp_server, issue_token, open_client
+    ) -> None:
+        async with open_client(mcp_server.base_url, issue_token()) as client:
+            result = await client.call_tool_mcp(
+                "compute_properties",
+                {"smiles": ["CCO"], "properties": ["molecular_weight"]},
+            )
+        parsed = ComputePropertiesOutput.model_validate(self.payload(result))
+        assert parsed.results[0].conformer is None
+        assert parsed.results[0].conformer_error is None

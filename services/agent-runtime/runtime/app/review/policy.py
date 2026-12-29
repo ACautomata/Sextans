@@ -39,7 +39,13 @@ class ReviewPolicy:
     def evaluate_rules(self, request: ReviewRequest, context: ReviewContext):
         return self._rules.evaluate(request, context)
 
-    async def review(self, request: ReviewRequest, context: ReviewContext) -> ReviewOutcome:
+    async def review(
+        self,
+        request: ReviewRequest,
+        context: ReviewContext,
+        *,
+        use_classifier: bool = True,
+    ) -> ReviewOutcome:
         evaluation = self._rules.evaluate(request, context)
         if not evaluation.allowed:
             primary = evaluation.primary
@@ -51,10 +57,19 @@ class ReviewPolicy:
                 code=primary.code,
                 source="rules",
             )
-        if request.tool_name in {"validate_and_publish_formulation", "publish_ranked_candidates"}:
+        if request.tool_name in {
+            "validate_and_publish_formulation",
+            "publish_ranked_candidates",
+            "submit_experiment_planning_report",
+        }:
+            reason = (
+                "提交实验规划报告会生成正式候选产物，自动核验不能替代独立人工确认，请核对报告依据与数值后再决定。"
+                if request.tool_name == "submit_experiment_planning_report"
+                else "发布正式候选具有后果；确定性核验不能替代独立人工确认"
+            )
             return ReviewOutcome(
                 decision=ReviewDecision.ESCALATE,
-                reason="发布正式候选具有后果；确定性核验不能替代独立人工确认",
+                reason=reason,
                 rule="consequential_publication",
                 code="PUBLICATION_CONFIRMATION_REQUIRED",
                 source="rules",
@@ -67,7 +82,7 @@ class ReviewPolicy:
                 code="MANUAL_MODE",
                 source="manual_mode",
             )
-        if self._classifier is None:
+        if not use_classifier or self._classifier is None:
             return ReviewOutcome(
                 decision=ReviewDecision.ALLOW,
                 reason="符合当前已启用能力与参数要求",

@@ -1,11 +1,16 @@
 from __future__ import annotations
 
 import fnmatch
+import importlib.util
 import re
 import subprocess
+import sys
 from pathlib import Path
+from types import ModuleType
 from typing import Any
+from urllib.parse import urlparse
 
+import pytest
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -394,6 +399,12 @@ class TestWorkflowActionPolicy:
                 assert "write-all" not in permission_map, f"{name}: write-all is forbidden"
                 assert "read-all" not in permission_map, f"{name}: read-all is forbidden"
 
+    def test_ai_review_skips_release_prs_to_main(self) -> None:
+        workflow = self.load_workflow(WORKFLOWS / "ai-review.yml")
+        condition = " ".join(str(workflow["jobs"]["prepare"]["if"]).split())
+        assert "github.event.pull_request.base.ref == 'main'" in condition
+        assert "startsWith(github.event.pull_request.head.ref, 'release/')" in condition
+
     def test_workflow_changes_run_the_workflow_policy_tests(self) -> None:
         workflow = self.load_workflow(CI_WORKFLOW)
         changes = workflow["jobs"]["changes"]
@@ -409,3 +420,103 @@ class TestWorkflowActionPolicy:
         assert "needs.changes.outputs.evals" in str(evals_job.get("if", ""))
         run = "\n".join(str(step.get("run", "")) for step in evals_job.get("steps", []))
         assert "packages/evals" in run
+
+
+class TestMcpTestDatabasePortConfig:
+    def load_module(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        rel_path: str,
+        module_name: str,
+    ) -> ModuleType:
+        path = REPO_ROOT / rel_path
+        spec = importlib.util.spec_from_file_location(module_name, path)
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        monkeypatch.setitem(sys.modules, module_name, module)
+        spec.loader.exec_module(module)
+        return module
+
+    @pytest.mark.parametrize(
+        "service",
+        [
+            "compound-library",
+            "experiment-templates",
+            "formulation-rules",
+            "molecule-properties",
+        ],
+    )
+    def test_mcp_conftest_dsns_follow_postgres_port(
+        self, monkeypatch: pytest.MonkeyPatch, service: str
+    ) -> None:
+        conftest_rel = f"services/mcp/{service}/tests/conftest.py"
+        slug = service.replace("-", "_")
+
+        monkeypatch.setenv("POSTGRES_PORT", "55432")
+        custom = self.load_module(monkeypatch, conftest_rel, f"{slug}_conftest_port_custom")
+        assert "port=55432" in custom.ADMIN_DSN
+        assert urlparse(custom.TEST_DATABASE_URL).port == 55432
+        if service != "molecule-properties":
+            assert "port=55432" in custom.DatabaseHarness().dsn()
+
+        monkeypatch.delenv("POSTGRES_PORT")
+        default = self.load_module(monkeypatch, conftest_rel, f"{slug}_conftest_port_default")
+        assert "port=5432" in default.ADMIN_DSN
+        assert urlparse(default.TEST_DATABASE_URL).port == 5432
+        if service != "molecule-properties":
+            assert "port=5432" in default.DatabaseHarness().dsn()
+
+    def test_knowledge_dsns_follow_postgres_port(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        tests_dir = REPO_ROOT / "services/mcp/knowledge/tests"
+        support_rel = "services/mcp/knowledge/tests/knowledge_support.py"
+        conftest_rel = "services/mcp/knowledge/tests/conftest.py"
+        monkeypatch.syspath_prepend(str(tests_dir))
+
+        monkeypatch.setenv("POSTGRES_PORT", "55432")
+        custom_support = self.load_module(
+            monkeypatch, support_rel, "knowledge_support_custom_port"
+        )
+        monkeypatch.setitem(sys.modules, "knowledge_support", custom_support)
+        custom = self.load_module(
+            monkeypatch, conftest_rel, "knowledge_conftest_custom_port"
+        )
+        for module in (custom_support, custom):
+            assert "port=55432" in module.ADMIN_DSN
+            assert urlparse(module.TEST_DATABASE_URL).port == 55432
+            assert "port=55432" in module.TEST_CONNINFO
+
+        monkeypatch.delenv("POSTGRES_PORT")
+        default_support = self.load_module(
+            monkeypatch, support_rel, "knowledge_support_default_port"
+        )
+        monkeypatch.setitem(sys.modules, "knowledge_support", default_support)
+        default = self.load_module(
+            monkeypatch, conftest_rel, "knowledge_conftest_default_port"
+        )
+        for module in (default_support, default):
+            assert "port=5432" in module.ADMIN_DSN
+            assert urlparse(module.TEST_DATABASE_URL).port == 5432
+            assert "port=5432" in module.TEST_CONNINFO
+
+    def test_non_shared_port_jobs_match_published_ports_and_step_env(self) -> None:
+        workflow = yaml.safe_load(CI_WORKFLOW.read_text(encoding="utf-8"))
+        jobs = workflow["jobs"]
+        for name in ("control-plane-api", "agent-runtime", "coverage"):
+            job = jobs[name]
+            pg_port = str(job["services"]["postgres"]["ports"][0]).split(":", 1)[0]
+            redis_port = str(job["services"]["redis"]["ports"][0]).split(":", 1)[0]
+            assert int(pg_port) != 5432, f"{name} must keep non-shared PostgreSQL port"
+            assert int(redis_port) != 6379, f"{name} must keep non-shared Redis port"
+            test_steps = [
+                step
+                for step in job["steps"]
+                if "pytest" in str(step.get("run", ""))
+            ]
+            assert test_steps, f"{name} must run pytest"
+            for step in test_steps:
+                env = step["env"]
+                assert str(env["POSTGRES_PORT"]) == pg_port
+                assert urlparse(env["DATABASE_URL"]).port == int(pg_port)
+                assert urlparse(env["REDIS_URL"]).port == int(redis_port)

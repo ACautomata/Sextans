@@ -3,7 +3,9 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Mapping, Sequence
 
+from sextans.llm.provider.anthropic import AnthropicChatProvider
 from sextans.llm.provider.config import (
+    CHAT_PURPOSES,
     ModelEndpoint,
     ModelPurpose,
     ProviderConfigError,
@@ -24,6 +26,7 @@ from sextans.llm.provider.openai_compatible import (
     OpenAICompatibleChatProvider,
     OpenAICompatibleEmbeddingProvider,
 )
+from sextans.llm.provider.openai_responses import OpenAIResponsesChatProvider
 from sextans.llm.provider.protocols import ChatProvider, EmbeddingProvider
 from sextans.llm.provider.scripted import ScriptedChatProvider, ScriptedEmbeddingProvider
 
@@ -163,24 +166,39 @@ class LLMProvider:
         settings: ProviderSettings,
         chat_provider: ChatProvider,
         embedding_provider: EmbeddingProvider,
+        chat_providers: Mapping[ProviderKind, ChatProvider] | None = None,
     ) -> None:
         self._settings = settings
         self._chat_provider = chat_provider
         self._embedding_provider = embedding_provider
+        self._chat_providers: dict[ProviderKind, ChatProvider] = dict(chat_providers or {})
 
     @classmethod
     def from_settings(cls, settings: ProviderSettings) -> LLMProvider:
-        if settings.provider is ProviderKind.SCRIPTED:
-            return cls(
-                settings,
-                ScriptedChatProvider(delay_seconds=settings.scripted_delay_seconds),
-                ScriptedEmbeddingProvider(),
-            )
-        return cls(
-            settings,
-            OpenAICompatibleChatProvider(),
-            OpenAICompatibleEmbeddingProvider(),
+        chat_kinds = {settings.endpoint(purpose).provider for purpose in CHAT_PURPOSES}
+        chat_providers = {
+            kind: cls._build_chat_provider(kind, settings) for kind in chat_kinds
+        }
+        fallback = chat_providers.get(settings.provider) or next(iter(chat_providers.values()))
+        embedding_kind = settings.endpoint(ModelPurpose.EMBEDDING).provider
+        embedding_provider: EmbeddingProvider = (
+            ScriptedEmbeddingProvider()
+            if embedding_kind is ProviderKind.SCRIPTED
+            else OpenAICompatibleEmbeddingProvider()
         )
+        return cls(settings, fallback, embedding_provider, chat_providers=chat_providers)
+
+    @classmethod
+    def _build_chat_provider(
+        cls, kind: ProviderKind, settings: ProviderSettings
+    ) -> ChatProvider:
+        if kind is ProviderKind.SCRIPTED:
+            return ScriptedChatProvider(delay_seconds=settings.scripted_delay_seconds)
+        if kind is ProviderKind.OPENAI_RESPONSES:
+            return OpenAIResponsesChatProvider()
+        if kind is ProviderKind.ANTHROPIC:
+            return AnthropicChatProvider()
+        return OpenAICompatibleChatProvider()
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None) -> LLMProvider:
@@ -190,10 +208,15 @@ class LLMProvider:
     def settings(self) -> ProviderSettings:
         return self._settings
 
+    def _chat_provider_for(self, purpose: ModelPurpose) -> ChatProvider:
+        endpoint = self._settings.endpoint(purpose)
+        provider = self._chat_providers.get(endpoint.provider)
+        return self._chat_provider if provider is None else provider
+
     def chat_model(self, purpose: ModelPurpose = ModelPurpose.AGENT_MAIN) -> ChatModel:
         if purpose is ModelPurpose.EMBEDDING:
             raise ProviderConfigError("purpose 'embedding' is not a chat purpose")
-        return ChatModel(self._chat_provider, self._settings.endpoint(purpose))
+        return ChatModel(self._chat_provider_for(purpose), self._settings.endpoint(purpose))
 
     def embedding_model(self, purpose: ModelPurpose = ModelPurpose.EMBEDDING) -> EmbeddingModel:
         if purpose is not ModelPurpose.EMBEDDING:
@@ -206,7 +229,7 @@ class LLMProvider:
             if purpose is ModelPurpose.EMBEDDING:
                 await self._embedding_provider.check_connectivity(endpoint)
             else:
-                await self._chat_provider.check_connectivity(endpoint)
+                await self._chat_provider_for(purpose).check_connectivity(endpoint)
         except Exception as exc:
             return ConnectivityCheck(
                 purpose=purpose,
@@ -233,5 +256,14 @@ class LLMProvider:
             raise ProviderStartupError(failures)
 
     async def aclose(self) -> None:
-        await self._chat_provider.aclose()
-        await self._embedding_provider.aclose()
+        providers: list[ChatProvider | EmbeddingProvider] = [
+            *self._chat_providers.values(),
+            self._chat_provider,
+            self._embedding_provider,
+        ]
+        closed: set[int] = set()
+        for provider in providers:
+            if id(provider) in closed:
+                continue
+            closed.add(id(provider))
+            await provider.aclose()

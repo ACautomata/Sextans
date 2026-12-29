@@ -12,6 +12,7 @@ from application.collaboration.model import (
 from application.events.model import EventInput
 from application.events.use_case import ReceiveEvent
 from django.db import transaction
+from django.db.models import Q
 from sextans.common import Uuid7
 from sextans.contracts import (
     ActorKind,
@@ -22,7 +23,7 @@ from sextans.contracts import (
 
 from adapter.db.archive.models import RawArchiveRecord
 from adapter.db.event_repository import DjangoEventRepository
-from adapter.db.session.models import Session, TaskEventOutbox, Teammate
+from adapter.db.session.models import Artifact, Session, TaskEventOutbox, Teammate, ToolCall
 from adapter.db.session.models import TeamTask as TeamTaskRow
 from adapter.events.team_stream import TeamStreamPublisher
 
@@ -36,6 +37,7 @@ class DjangoTeamBoardRepository:
             parent_task_id=row.parent_task_id,
             title=row.title,
             detail=row.detail,
+            requires_numerical=row.requires_numerical,
             creator_actor_id=row.creator_actor_id,
             assignee_actor_id=row.assignee_actor_id,
             status=row.status,
@@ -60,26 +62,69 @@ class DjangoTeamBoardRepository:
             raise CollaborationForbidden("research task scope mismatch")
         return task
 
-    @staticmethod
-    def _record_refs(scope, references: list[str]) -> None:
+    @classmethod
+    def _record_refs(cls, scope, row, references: list[str]) -> None:
         for reference in references:
-            try:
-                record_id = UUID(reference.removeprefix("raw:"))
-            except ValueError as exc:
-                raise CollaborationForbidden("invalid raw record reference") from exc
-            if (
-                not RawArchiveRecord.objects.using("session")
-                .filter(
-                    id=record_id,
-                    tenant_id=scope.tenant_id,
-                    session_id=scope.research_task_id,
-                    complete=True,
-                )
-                .exists()
-            ):
-                raise CollaborationForbidden(
-                    "record reference is outside the authorized research task"
-                )
+            if cls._raw_ref_allowed(scope, reference):
+                continue
+            if row.requires_numerical and cls._numerical_ref_allowed(scope, reference):
+                continue
+            raise CollaborationForbidden(
+                "record reference is outside the authorized research task"
+            )
+
+    @staticmethod
+    def _raw_ref_allowed(scope, reference: str) -> bool:
+        try:
+            record_id = UUID(reference.removeprefix("raw:"))
+        except ValueError:
+            return False
+        return (
+            RawArchiveRecord.objects.using("session")
+            .filter(
+                id=record_id,
+                tenant_id=scope.tenant_id,
+                session_id=scope.research_task_id,
+                complete=True,
+            )
+            .exists()
+        )
+
+    @staticmethod
+    def _numerical_ref_allowed(scope, reference: str) -> bool:
+        confirmed_solve = (
+            ToolCall.objects.using("session")
+            .filter(
+                tenant_id=scope.tenant_id,
+                session_id=scope.research_task_id,
+                tool_name="solve_model",
+                mcp_server="numerics",
+                status="success",
+                output__run_status="succeeded",
+            )
+            .exclude(output__contains={"pending": True})
+            .exclude(review_result__isnull=True)
+            .exclude(review_result="")
+            .exclude(review_result="deny")
+            .filter(Q(tool_call_id=reference) | Q(output__run_id=reference))
+            .exists()
+        )
+        if confirmed_solve:
+            return True
+        try:
+            report_id = UUID(reference)
+        except ValueError:
+            return False
+        return (
+            Artifact.objects.using("session")
+            .filter(
+                id=report_id,
+                tenant_id=scope.tenant_id,
+                artifact_type="experiment_planning_report",
+                validation_state="verified",
+            )
+            .exists()
+        )
 
     def _assignee(self, task, actor_id: str) -> None:
         if actor_id == "main":
@@ -150,6 +195,7 @@ class DjangoTeamBoardRepository:
                 parent_task_id=view.parent_task_id,
                 title=view.title,
                 detail=view.detail,
+                requires_numerical=view.requires_numerical,
                 creator_actor_id=view.creator_actor_id,
                 assignee_actor_id=view.assignee_actor_id,
                 status=view.status,
@@ -191,7 +237,7 @@ class DjangoTeamBoardRepository:
             )
             if row is None:
                 return None
-            self._record_refs(scope, request.record_refs)
+            self._record_refs(scope, row, request.record_refs)
             domain = TeamTask(self._view(row)).update(actor, request)
             self._save(row, domain)
             if request.assignee_actor_id is not None:

@@ -21,10 +21,12 @@ docker compose up --build
 
 ```bash
 uv sync
-pnpm install
+OPENUI_TELEMETRY_DISABLED=1 DO_NOT_TRACK=1 pnpm install
 uv run ruff check . && uv run pytest
 pnpm lint && pnpm test
 ```
+
+OpenUI 安装/CLI/运行时遥测默认关闭：根 `package.json` 不执行依赖 postinstall（`pnpm.onlyBuiltDependencies: []`），`apps/web` 的 Node 脚本与 `Makefile` 目标带 `OPENUI_TELEMETRY_DISABLED=1 DO_NOT_TRACK=1`；生成式界面产物检查用 `make openui-check`，生产构建与 devtools 排除验证用 `make openui-build-check`。自由视图的固定库 CDN 出站要求与离线部署说明见 [`deploy/README.md`](deploy/README.md#生成式界面与-cdn-出站)。
 
 目录结构见 `docs/adr/0002-service-boundaries.md`：`apps/web`、`services/control-plane`、`services/agent-runtime`、`services/mcp/compound-library`、`services/mcp/molecule-properties`、`services/mcp/knowledge`、`services/mcp/formulation-rules`、`services/mcp/experiment-templates`、`packages/contracts`、`packages/common`、`packages/llm-provider`、`packages/api-client`、`deploy/`。
 
@@ -56,13 +58,14 @@ Compose 默认使用开发配置（`DJANGO_DEBUG=true`、`ALLOW_DEV_DEFAULTS=tru
 
 ## LLM 模型配置
 
-`agent-runtime` 与后续知识库服务共用 `packages/llm-provider` 的 OpenAI 兼容 provider 抽象，默认指向内网 vLLM（`VLLM_BASE_URL`、`MODEL_NAME`，`API_KEY` 可空），按用途分别配置主模型、自动审核分类器、知识库检索与 embedding（`AGENT_MAIN_MODEL`、`AUTO_REVIEW_MODEL`、`KNOWLEDGE_SEARCH_MODEL`、`EMBEDDING_MODEL`），embedding 走 `/v1/embeddings`。配置可来自环境变量与 `LLM_CONFIG_FILE` 指定的 JSON 文件（环境变量优先），详见 `packages/llm-provider/README.md`。
+`agent-runtime` 与知识库服务共用 `packages/llm-provider` 的模型提供层，支持三种模型协议：OpenAI-compatible（默认，内网 vLLM：`VLLM_BASE_URL`、`MODEL_NAME`，`API_KEY` 可空）、OpenAI Responses（`OPENAI_BASE_URL`、`OPENAI_API_KEY`、`OPENAI_MODEL`）与 Anthropic（`ANTHROPIC_BASE_URL`、`ANTHROPIC_API_KEY`、`ANTHROPIC_MODEL`）。协议可由 `LLM_PROVIDER` 全局选择，或按用途用 `<PURPOSE>_PROVIDER` / `_BASE_URL` / `_API_KEY` / `_MODEL` 分别配置（用途：`AGENT_MAIN`、`AUTO_REVIEW`、`PRESENTATION_REVIEW`、`KNOWLEDGE_SEARCH`、`EMBEDDING`）；三种协议的流式文本、工具调用、错误与超时映射一致，embedding 仍走 OpenAI-compatible 的 `/v1/embeddings`。配置可来自环境变量与 `LLM_CONFIG_FILE` 指定的 JSON 文件（环境变量优先），详见 `packages/llm-provider/README.md`。
 
 开发默认 `LLM_PROVIDER=scripted`（脚本化假模型，无需模型服务）；接入真实 vLLM 时启动可选 profile 并切换 provider，无需改代码：
 
 ```bash
 docker compose --profile vllm up --build
 # .env 中设置 LLM_PROVIDER=openai_compatible
+# 或 LLM_PROVIDER=openai_responses / anthropic（并可设置 *_BASE_URL、*_API_KEY、*_MODEL 与按用途覆盖）
 ```
 
 服务启动时会校验 LLM 与 embedding 连通性，失败时给出包含用途、模型与端点的明确错误；`/readyz` 同时报告 `llm` 与 `embedding` 检查结果。
@@ -78,10 +81,11 @@ docker compose --profile vllm up --build
 
 ## 物性数据库（MCP 服务）
 
-`services/mcp/molecule-properties` 以 MCP Streamable HTTP（内部端口 8003，`/mcp`）暴露 `compute_properties(smiles[], properties[])` 与 `rank_candidates(candidates[], criteria)`，使用内部 JWT（scope `mcp:properties`）鉴权。服务无状态、不建表，可水平扩展。
+`services/mcp/molecule-properties` 以 MCP Streamable HTTP（内部端口 8003，`/mcp`）暴露 `compute_properties(smiles[], properties[], include_conformer?)` 与 `rank_candidates(candidates[], criteria)`，使用内部 JWT（scope `mcp:properties`）鉴权。服务无状态、不建表，可水平扩展。
 
-- 确定性计算：内置轻量 SMILES 解析与原子/基团加和模型，计算分子式、分子量、HOMO/LUMO 能级、logP、TPSA、氢键供体/受体数、可旋转键数与重原子数；结果可复现，不依赖外部模型或 RDKit。模型为工程近似（用于候选比较与排序），不替代量子化学计算。
-- `compute_properties`：批量计算，无效 SMILES 在结果中逐条标记 `valid: false` 与原因；不支持的物性名或空输入返回 `INVALID_INPUT` 错误信封。
+- 确定性计算：内置轻量 SMILES 解析与原子/基团加和模型，计算分子式、分子量、HOMO/LUMO 能级、logP、TPSA、氢键供体/受体数、可旋转键数与重原子数；结果可复现，不依赖外部模型。模型为工程近似（用于候选比较与排序），不替代量子化学计算。
+- 确定性 3D 构象：通过 RDKit ETKDGv3（固定随机种子、单线程嵌入、MMFF94/UFF 优化、坐标保留 4 位小数）生成含显式氢原子的原子坐标与键连接；`include_conformer` 默认为 `false`，设为 `true` 时随结果逐条返回 `conformer`（`method`、`seed`、`units: angstrom`、`atoms`、`bonds`）；无法生成构象时返回结构化 `conformer_error` 而不影响物性结果。RDKit 仅由 `adapter/chemistry` 适配层引入，领域层通过 `ConformerGenerator` 端口使用。
+- `compute_properties`：批量计算，无效 SMILES 在结果中逐条标记 `valid: false`、`error` 与 `error_code: invalid_smiles`；不支持的物性名或空输入返回 `INVALID_INPUT` 错误信封。
 - `rank_candidates`：按 `criteria.weights` 加权排序（正权重偏好高值、负权重偏好低值，按候选间 min-max 归一化），支持 `criteria.ranges` 硬过滤与 `top_k`；候选缺少性质时可用其 SMILES 现算。返回排序结果、排序理由与 `artifact_card`（`molecule_candidates` 产物卡片）；无满足条件候选时 `ok: true` 且 `artifact_card` 为空。
 - 契约与 JSON Schema 快照在 `packages/contracts`（`uv run python -m sextans.contracts.schema_snapshots` 更新快照）。
 

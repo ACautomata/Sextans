@@ -52,6 +52,8 @@ BUILT_IMAGES=(
   "sextans-experiment-templates:${VERSION}"
   "sextans-memory:${VERSION}"
   "sextans-collaboration:${VERSION}"
+  "sextans-numerics:${VERSION}"
+  "sextans-planning:${VERSION}"
   "sextans-web:${VERSION}"
   "sextans-operations:${VERSION}"
 )
@@ -101,6 +103,16 @@ else
   tar -C "${ROOT_DIR}" --exclude=__pycache__ --exclude='*.pyc' --exclude='._*' \
     --exclude='deploy/backups' --exclude='deploy/restore-snapshots' --exclude='deploy/dist' \
     -cf - deploy | tar -C "${STAGE_DIR}" -xf -
+fi
+if [ "$DRY_RUN" -eq 1 ]; then
+  python3 "${ROOT_DIR}/deploy/offline/sandbox_materials.py" stage \
+    --package-dir "${STAGE_DIR}" \
+    --image-ref "sextans-numerics:${VERSION}" \
+    --dry-run
+else
+  python3 "${STAGE_DIR}/deploy/offline/sandbox_materials.py" stage \
+    --package-dir "${STAGE_DIR}" \
+    --image-ref "sextans-numerics:${VERSION}"
 fi
 run python3 "${ROOT_DIR}/deploy/offline/manifest.py" generate \
   --version "${VERSION}" \

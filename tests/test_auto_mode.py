@@ -4,6 +4,7 @@ import importlib.util
 import io
 import json as jsonlib
 import os
+import shutil
 import sys
 import tempfile
 import tomllib
@@ -38,6 +39,10 @@ class AutoModeConfig:
     def soft_deny(self) -> list[str]:
         data = tomllib.loads(self.path.read_text(encoding="utf-8"))
         return list(data["auto_mode"]["soft_deny"])
+
+    def hard_deny(self) -> list[str]:
+        data = tomllib.loads(self.path.read_text(encoding="utf-8"))
+        return list(data["auto_mode"]["hard_deny"])
 
 
 class AutoModeEnvironment:
@@ -176,6 +181,8 @@ class AutoModeSettingsSyncTest(unittest.TestCase):
             jsonlib.dumps({"autoMode": "not-an-object"}),
             jsonlib.dumps({"autoMode": {"soft_deny": "not-a-list"}}),
             jsonlib.dumps({"autoMode": {"soft_deny": [1, "ok"]}}),
+            jsonlib.dumps({"autoMode": {"hard_deny": "not-a-list"}}),
+            jsonlib.dumps({"autoMode": {"hard_deny": ["ok", 1]}}),
         ]
         for content in cases:
             with self.subTest(content=content), tempfile.TemporaryDirectory() as tmp:
@@ -191,6 +198,8 @@ class AutoModeSettingsSyncTest(unittest.TestCase):
             "not = [toml",
             '[auto_mode]\nsoft_deny = [1, ""]\n',
             "[other]\nvalue = 1\n",
+            '[auto_mode]\nsoft_deny = ["$defaults"]\nhard_deny = ["ok", 2]\n',
+            '[auto_mode]\nsoft_deny = ["$defaults"]\nhard_deny = "bad"\n',
         ]
         for content in cases:
             with self.subTest(content=content), tempfile.TemporaryDirectory() as tmp:
@@ -352,6 +361,93 @@ class AutoModeSettingsSyncTest(unittest.TestCase):
             self.assertEqual(
                 AutoModeConfig().soft_deny(), env.read_settings()["autoMode"]["soft_deny"]
             )
+
+
+class AutoModeHardDenyTest(unittest.TestCase):
+    def test_repository_hard_deny_rules_are_official_shape_and_cover_both_boundaries(self) -> None:
+        rules = AutoModeConfig().hard_deny()
+        self.assertEqual("$defaults", rules[0])
+        self.assertEqual(len(rules), len(set(rules)))
+        self.assertEqual(2, len(rules) - 1)
+        worktree_rule, write_rule = rules[1], rules[2]
+        for needle in ("isolation=\"worktree\"", "merger", "integration worktree", "Explore"):
+            self.assertIn(needle, worktree_rule)
+        for needle in ("git repository", "linked git worktree", "TMPDIR", "project directory"):
+            self.assertIn(needle, write_rule)
+
+    def test_hard_deny_syncs_with_defaults_and_preserves_existing_entries(self) -> None:
+        rules = AutoModeConfig().hard_deny()[1:]
+        with tempfile.TemporaryDirectory() as tmp:
+            env = AutoModeEnvironment(Path(tmp))
+            env.write_settings(
+                {"autoMode": {"hard_deny": ["Org hard rule"], "allow": ["Keep allow"]}}
+            )
+            result = env.sync()
+            self.assertEqual([], result.warnings)
+            written = env.read_settings()["autoMode"]
+            self.assertEqual(["Org hard rule", *rules], written["hard_deny"])
+            self.assertEqual(["Keep allow"], written["allow"])
+            self.assertEqual(AutoModeConfig().soft_deny(), written["soft_deny"])
+            before = env.settings_path().read_text(encoding="utf-8")
+            second = env.sync()
+            self.assertEqual([], second.actions)
+            self.assertEqual(before, env.settings_path().read_text(encoding="utf-8"))
+
+    def test_soft_deny_only_config_does_not_create_hard_deny_key(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            env = AutoModeEnvironment(Path(tmp))
+            config = Path(tmp) / "auto-mode.toml"
+            config.write_text(
+                '[auto_mode]\nsoft_deny = ["$defaults", "Only soft"]\n', encoding="utf-8"
+            )
+            env.sync(rules_file=config)
+            self.assertNotIn("hard_deny", env.read_settings()["autoMode"])
+
+    def test_make_auto_mode_target_syncs_hard_deny(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            result = run(
+                ["make", "-s", "auto-mode"],
+                cwd=ROOT,
+                env={**os.environ, "CLAUDE_CONFIG_DIR": tmp},
+                text=True,
+                capture_output=True,
+            )
+            self.assertEqual(0, result.returncode, result.stderr)
+            written = jsonlib.loads((Path(tmp) / "settings.json").read_text(encoding="utf-8"))
+            self.assertEqual(AutoModeConfig().hard_deny(), written["autoMode"]["hard_deny"])
+
+    def test_hard_deny_dry_run_and_existing_defaults_position_respected(self) -> None:
+        rules = AutoModeConfig().hard_deny()[1:]
+        with tempfile.TemporaryDirectory() as tmp:
+            env = AutoModeEnvironment(Path(tmp))
+            env.write_settings({"autoMode": {"hard_deny": ["User rule", "$defaults"]}})
+            dry = env.sync(dry_run=True)
+            hard_after_dry = env.read_settings()["autoMode"]["hard_deny"]
+            self.assertEqual(["User rule", "$defaults"], hard_after_dry)
+            self.assertTrue(any("would add" in action for action in dry.actions))
+            env.sync()
+            written = env.read_settings()["autoMode"]["hard_deny"]
+            self.assertEqual(["User rule", "$defaults", *rules], written)
+
+    @unittest.skipUnless(shutil.which("claude"), "claude CLI not installed")
+    def test_real_claude_cli_reads_synced_hard_deny_from_user_settings(self) -> None:
+        claude_bin = shutil.which("claude")
+        self.assertIsNotNone(claude_bin)
+        with tempfile.TemporaryDirectory() as tmp:
+            env = AutoModeEnvironment(Path(tmp))
+            synced = env.sync()
+            self.assertEqual([], synced.warnings)
+            probe = run(
+                [str(claude_bin), "auto-mode", "config"],
+                env={**os.environ, "CLAUDE_CONFIG_DIR": tmp},
+                text=True,
+                capture_output=True,
+                timeout=30,
+                check=True,
+            )
+            effective = jsonlib.loads(probe.stdout)
+            for rule in AutoModeConfig().hard_deny()[1:]:
+                self.assertIn(rule, effective["hard_deny"])
 
 
 if __name__ == "__main__":

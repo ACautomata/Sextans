@@ -11,10 +11,16 @@ from typing import Any
 from uuid import UUID
 
 from langchain_core.messages import ToolMessage
+from pydantic import ValidationError
 from sextans.contracts import (
+    INTERFACE_TOOL_NAME,
     ActorKind,
     ArtifactValidationState,
+    InterfaceDescriptor,
+    InterfaceGeneratedData,
     OperationAcceptedData,
+    PresentationDecision,
+    PresentationRecord,
     ReviewDecision,
     SSEEventType,
     ToolCallCompletedData,
@@ -55,9 +61,19 @@ class ToolMessageBuilder:
     def session_used_chars(self, state: dict[str, Any]) -> int:
         return self._retention.used_chars(state.get("messages", []))
 
-    def denied(
-        self, decision: dict[str, Any], *, session_used_chars: int = 0
-    ) -> ToolMessage:
+    PRESENTATION_RETRY_HINT = (
+        "可根据上述业务理由调整界面内容或来源标注后重新生成；若仍不通过，请改用文字说明结果。"
+    )
+    PRESENTATION_RETRY_EXHAUSTED_HINT = (
+        "本次回复的界面生成已达到重试上限，请直接改用中文文字说明向用户汇报结果，不要再生成界面。"
+    )
+
+    def denied(self, decision: dict[str, Any], *, session_used_chars: int = 0) -> ToolMessage:
+        is_presentation = (
+            decision["tool_name"] == INTERFACE_TOOL_NAME
+            and isinstance(decision.get("presentation"), dict)
+        )
+        retryable = bool(decision.get("presentation_retryable", True)) if is_presentation else False
         payload = {
             "ok": False,
             "decision": "deny",
@@ -67,13 +83,22 @@ class ToolMessageBuilder:
             "error": {
                 "code": "REVIEW_DENIED",
                 "message": decision["reason"],
-                "retryable": False,
+                "retryable": retryable,
                 "details": {
                     "rule": decision["rule"],
                     "review_code": decision.get("code"),
                 },
             },
         }
+        if decision.get("presentation") is not None:
+            payload["presentation"] = decision["presentation"]
+        if is_presentation:
+            payload["retryable"] = retryable
+            payload["retry_hint"] = (
+                self.PRESENTATION_RETRY_HINT
+                if retryable
+                else self.PRESENTATION_RETRY_EXHAUSTED_HINT
+            )
         return self.message(decision, payload, session_used_chars=session_used_chars)
 
     def raw(self, decision: dict[str, Any], payload: Any) -> ToolMessage:
@@ -127,9 +152,7 @@ class ToolCallRunner:
             return fn.timeout_seconds
         return self._tool_timeout_seconds
 
-    async def run(
-        self, state: dict[str, Any], decision: dict[str, Any]
-    ) -> ToolExecution:
+    async def run(self, state: dict[str, Any], decision: dict[str, Any]) -> ToolExecution:
         started = time.monotonic()
         attempts: tuple[dict[str, Any], ...] = ()
         status = ToolCallStatus.SUCCESS
@@ -161,6 +184,11 @@ class ToolCallRunner:
                         if ActorKind.is_teammate(state.get("actor_kind"))
                         else None
                     ),
+                    execution_id=(
+                        str(state["execution_id"])
+                        if state.get("execution_id")
+                        else None
+                    ),
                 )
                 observed_invoke = getattr(fn, "invoke_observed", None)
                 if observed_invoke is None:
@@ -186,6 +214,12 @@ class ToolCallRunner:
                     if isinstance(error, dict) and error.get("code") == "TIMEOUT"
                     else ToolCallStatus.ERROR
                 )
+            if (
+                status == ToolCallStatus.SUCCESS
+                and decision.get("presentation") is not None
+                and isinstance(payload, dict)
+            ):
+                payload = {**payload, "presentation": decision["presentation"]}
         except TimeoutError:
             status = ToolCallStatus.TIMEOUT
             error = {
@@ -279,9 +313,7 @@ class ToolCallJournal:
         *,
         session_used_chars: int = 0,
     ) -> ToolMessage:
-        denied = self._messages.denied(
-            decision, session_used_chars=session_used_chars
-        )
+        denied = self._messages.denied(decision, session_used_chars=session_used_chars)
         archived = await self._trajectory.append(
             state,
             "tool.result",
@@ -363,12 +395,8 @@ class ToolCallJournal:
                 "duration_ms": execution.duration_ms,
                 "attempts": execution.attempts,
                 "artifact_identity": execution.artifact_id,
-                "deterministic_evidence": EvidenceClassifier().capture(
-                    decision, execution.payload
-                ),
-                "message": self._messages.raw(decision, execution.payload).model_dump(
-                    mode="json"
-                ),
+                "deterministic_evidence": EvidenceClassifier().capture(decision, execution.payload),
+                "message": self._messages.raw(decision, execution.payload).model_dump(mode="json"),
             },
             correlation_id=decision["tool_call_id"],
             references=[intent_id],
@@ -430,9 +458,7 @@ class OperationLedger:
             started[tool_call_id] = existing
         return started
 
-    async def record_outcome(
-        self, operation: Operation, execution: ToolExecution
-    ) -> ToolExecution:
+    async def record_outcome(self, operation: Operation, execution: ToolExecution) -> ToolExecution:
         if execution.accepts_operation:
             return execution
         payload = execution.payload
@@ -491,9 +517,7 @@ class OperationLedger:
                 or operation.tool_name != decision["tool_name"]
             ):
                 continue
-            internal_id = (
-                f"tool:{session_id}:{actor_id}:{work_id}:{decision['tool_call_id']}"
-            )
+            internal_id = f"tool:{session_id}:{actor_id}:{work_id}:{decision['tool_call_id']}"
             if operation.status == "pending" and operation.operation_id == internal_id:
                 # A pending placeholder for an internal tool call can only mean the
                 # runtime died before recording whether the side effect began.
@@ -701,12 +725,57 @@ class ToolCompletionReporter:
                             "provenance": "agent_summary",
                         },
                     )
+        if (
+            decision["tool_name"] == INTERFACE_TOOL_NAME
+            and execution.status == ToolCallStatus.SUCCESS
+            and isinstance(execution.payload, dict)
+            and execution.payload.get("ok") is True
+        ):
+            await self._emit_interface_generated(state, decision, execution.payload)
         if execution.artifact_event is not None:
             await self._emitter.emit(
                 state,
                 SSEEventType.ARTIFACT_CREATED,
                 execution.artifact_event.model_dump(mode="json"),
             )
+
+    async def _emit_interface_generated(
+        self, state: dict[str, Any], decision: dict[str, Any], payload: dict[str, Any]
+    ) -> None:
+        """Emits interface.generated only after the tool call fully completed and was archived."""
+        try:
+            descriptor = InterfaceDescriptor.model_validate(payload.get("descriptor"))
+            presentation = PresentationRecord.model_validate(payload.get("presentation"))
+        except ValidationError:
+            logger.warning(
+                "skipping interface.generated for malformed payload",
+                extra={
+                    "tool_call_id": decision["tool_call_id"],
+                    "session_id": str(state.get("session_id", "")),
+                },
+            )
+            return
+        if presentation.decision is PresentationDecision.DENY:
+            return
+        data = InterfaceGeneratedData(
+            tenant_id=str(state.get("tenant_id", "")),
+            interface_id=str(payload.get("interface_id") or decision["tool_call_id"]),
+            tool_call_id=str(decision["tool_call_id"]),
+            descriptor=descriptor,
+            decision=presentation.decision,
+            reason=presentation.reason,
+            rule=presentation.rule,
+            code=presentation.code,
+            rule_tier=presentation.rule_tier,
+            rules_version=presentation.rules_version,
+            rules_source=presentation.rules_source,
+            source_tool_call_ids=list(presentation.source_tool_call_ids),
+            source=presentation.source,
+            classifier=presentation.classifier,
+        )
+        await self._emitter.emit(
+            state, SSEEventType.INTERFACE_GENERATED, data.model_dump(mode="json")
+        )
 
 
 class ToolExecutionCoordinator:
