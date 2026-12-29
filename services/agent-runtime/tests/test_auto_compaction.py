@@ -697,7 +697,7 @@ class TestCompactionIsolationAndLifecycle:
         skills = SkillRegistry.default()
         catalog = ToolCatalog.default()
         policy = ReviewPolicy(DeterministicReviewRules.default(skills, catalog))
-        budget = ContextBudget(max_tokens=4000, tool_output_max_chars=12000)
+        budget = ContextBudget(max_tokens=12000, tool_output_max_chars=12000)
         graph = ReActGraph(
             model,
             tools={"search_compounds": lambda args: {"ok": True}},
@@ -739,7 +739,7 @@ class TestCompactionIsolationAndLifecycle:
                 f"run-main-{turn}",
             )
         for turn in (1, 2, 3):
-            tm_task = f"协作者专属头约束-{turn}：" + ("协" * (1700 if turn == 1 else 900))
+            tm_task = f"协作者专属头约束-{turn}：" + ("协" * (4200 if turn == 1 else 2000))
             await teammate_coordinator.execute(
                 TeammateRunRequest(
                     research_task_id=task_id,
@@ -821,7 +821,7 @@ class TestCompactionIsolationAndLifecycle:
         catalog = ToolCatalog.default()
         archive = InMemoryArchiveRecorder()
         repo = InMemoryProjectionRepository()
-        budget = ContextBudget(max_tokens=4000, tool_output_max_chars=12000)
+        budget = ContextBudget(max_tokens=12000, tool_output_max_chars=12000)
         policy = ReviewPolicy(DeterministicReviewRules.default(skills, catalog))
         turns = [
             AIMessage(

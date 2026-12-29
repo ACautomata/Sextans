@@ -29,6 +29,13 @@ class CompactionBudget(Protocol):
 
     def estimate_message(self, message: AnyMessage) -> int: ...
 
+    def estimate_prompt_tokens(
+        self,
+        system_prompt: str,
+        schemas: Sequence[dict[str, Any]],
+        messages: Sequence[AnyMessage],
+    ) -> int: ...
+
     def truncate_text_to_tokens(self, text: str, max_tokens: int) -> str: ...
 
     def fit_system_prompt(self, system_prompt: str, limit_tokens: int) -> str: ...

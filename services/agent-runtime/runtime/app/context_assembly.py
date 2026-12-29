@@ -10,7 +10,7 @@ from langchain_core.messages import AnyMessage, SystemMessage
 from langchain_core.runnables.config import ensure_config
 
 from runtime.app.archive.model import ArchiveUnavailable
-from runtime.app.compaction.model import ContextProjection
+from runtime.app.compaction.model import CompactionView, ContextProjection
 from runtime.app.compaction.ports import PromptCompactor
 from runtime.app.context import ContextBudget, ContextWindow
 from runtime.app.execution.ports import TrajectoryRecorder
@@ -159,10 +159,18 @@ class PromptAssembler:
             session_id = UUID(str(state.get("session_id", "")))
         except (TypeError, ValueError):
             return None
-        snapshot = await self._hot_note_reader.current(tenant_id, session_id)
-        if snapshot is None:
+        try:
+            snapshot = await self._hot_note_reader.current(tenant_id, session_id)
+            if snapshot is None:
+                return None
+            return self._hot_note_renderer.render(snapshot)
+        except Exception as exc:
+            logger.warning(
+                "optional hot note L0 omitted for session %s after read/render failure: %s",
+                session_id,
+                type(exc).__name__,
+            )
             return None
-        return self._hot_note_renderer.render(snapshot)
 
     def history_view(
         self,
@@ -195,11 +203,40 @@ class PromptAssembler:
         window: ContextWindow,
     ) -> TrimDecision:
         await self._trajectory.ensure_messages(state)
+        return await self._trim_decision_for(
+            state, list(state["messages"]), list(window.messages)
+        )
+
+    async def _projection_trim_decision(
+        self,
+        state: dict[str, Any],
+        view: CompactionView,
+    ) -> TrimDecision:
+        """Audit prompt-side tail changes in a projection view like deterministic trim."""
+        checkpoint_messages = list(state.get("messages") or [])
+        tail_start = view.projection.locate_tail(checkpoint_messages)
+        checkpoint_tail = (
+            checkpoint_messages[tail_start:] if tail_start is not None else []
+        )
+        sent_tail = [
+            message
+            for message in view.messages
+            if not message.additional_kwargs.get("derived_context")
+        ]
+        await self._trajectory.ensure_messages(state)
+        return await self._trim_decision_for(state, checkpoint_tail, sent_tail)
+
+    async def _trim_decision_for(
+        self,
+        state: dict[str, Any],
+        checkpoint_messages: list[AnyMessage],
+        sent_messages: list[AnyMessage],
+    ) -> TrimDecision:
         references: list[UUID] = []
         records: list[TrimmedRecord] = []
-        for message in state["messages"]:
+        for message in checkpoint_messages:
             sent = next(
-                (candidate for candidate in window.messages if candidate.id == message.id),
+                (candidate for candidate in sent_messages if candidate.id == message.id),
                 None,
             )
             if sent is not None and sent.content == message.content:
@@ -241,12 +278,17 @@ class PromptAssembler:
                 force=force_compaction,
             )
             if view is not None:
+                trim = await self._projection_trim_decision(state, view)
                 return PromptAssembly(
                     system_prompt=view.system_prompt,
                     messages=view.messages,
-                    dropped_messages=0,
-                    truncated_messages=0,
-                    trim=TrimDecision(references=(), records=()),
+                    dropped_messages=sum(
+                        1 for record in trim.records if record.omitted
+                    ),
+                    truncated_messages=sum(
+                        1 for record in trim.records if record.truncated
+                    ),
+                    trim=trim,
                     input_messages=[
                         SystemMessage(content=view.system_prompt),
                         *view.messages,

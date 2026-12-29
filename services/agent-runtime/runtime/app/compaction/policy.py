@@ -34,18 +34,7 @@ class CompactionPolicy:
         schemas: Sequence[dict[str, Any]],
         messages: Sequence[AnyMessage],
     ) -> int:
-        extra = self._budget.estimate_text(
-            json.dumps(list(schemas), ensure_ascii=False, default=str)
-        )
-        system = self._budget.message_overhead_tokens + self._budget.estimate_text(
-            system_prompt
-        )
-        body = sum(
-            self._budget.estimate_message(message)
-            for message in messages
-            if not isinstance(message, SystemMessage)
-        )
-        return system + extra + body
+        return self._budget.estimate_prompt_tokens(system_prompt, schemas, messages)
 
     def should_trigger(self, context_tokens: int) -> bool:
         return context_tokens > self._config.trigger_fraction * self._budget.input_budget_tokens
@@ -63,13 +52,16 @@ class CompactionPolicy:
             or self.should_trigger(context_tokens)
         )
 
-    def body_within_input_budget(self, messages: Sequence[AnyMessage]) -> bool:
-        body = sum(
-            self._budget.estimate_message(message)
-            for message in messages
-            if not isinstance(message, SystemMessage)
+    def within_input_budget(
+        self,
+        system_prompt: str,
+        schemas: Sequence[dict[str, Any]],
+        messages: Sequence[AnyMessage],
+    ) -> bool:
+        return (
+            self.estimate_prompt_tokens(system_prompt, schemas, messages)
+            <= self._budget.input_budget_tokens
         )
-        return body + self._budget.message_overhead_tokens < self._budget.input_budget_tokens
 
     def fit_system(
         self, system_prompt: str, schemas: Sequence[dict[str, Any]]

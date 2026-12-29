@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Any
 
 from langchain_core.messages import AnyMessage
 
@@ -49,6 +50,7 @@ class ProjectionValidator:
         tail_messages: Sequence[AnyMessage],
         system_prompt: str,
         previous_active: ContextProjection | None,
+        schemas: Sequence[dict[str, Any]] = (),
     ) -> ProjectionValidation:
         try:
             algorithm = self._algorithms.resolve(persisted.algorithm_version)
@@ -70,14 +72,10 @@ class ProjectionValidator:
             return reference_code
 
         limit = self._budget.input_budget_tokens
-        view_body_tokens = (
-            self._budget.message_overhead_tokens
-            + self._budget.estimate_text(system_prompt)
-            + sum(
-                self._budget.estimate_message(m) for m in (persisted.to_message(), *tail_messages)
-            )
+        view_prompt_tokens = self._budget.estimate_prompt_tokens(
+            system_prompt, schemas, (persisted.to_message(), *tail_messages)
         )
-        if view_body_tokens > limit or persisted.token_count > limit:
+        if view_prompt_tokens > limit or persisted.token_count > limit:
             return ProjectionValidation(False, "token_limit_exceeded")
 
         if (

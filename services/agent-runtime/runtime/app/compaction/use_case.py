@@ -117,11 +117,17 @@ class ContextCompactor:
         )
         if not triggered:
             if active is not None and current_view_messages is not None:
-                return CompactionView(
-                    system_prompt=fitted_system,
-                    messages=current_view_messages,
-                    projection=active,
-                    compacted_now=False,
+                if self._policy.within_input_budget(
+                    fitted_system, schemas, current_view_messages
+                ):
+                    return CompactionView(
+                        system_prompt=fitted_system,
+                        messages=current_view_messages,
+                        projection=active,
+                        compacted_now=False,
+                    )
+                return self._previous_view(
+                    fitted_system, active, messages, schemas
                 )
             return None
 
@@ -194,7 +200,9 @@ class ContextCompactor:
         tokens_after = self._policy.estimate_prompt_tokens(
             compacted_system, schemas, view_messages
         )
-        if not self._policy.body_within_input_budget(view_messages):
+        if not self._policy.within_input_budget(
+            compacted_system, schemas, view_messages
+        ):
             return self._previous_view(fitted_system, active, messages, schemas)
         projection = replace(projection, tokens_after=tokens_after)
 
@@ -222,6 +230,7 @@ class ContextCompactor:
             tail_messages=selection.tail_messages,
             system_prompt=compacted_system,
             previous_active=active,
+            schemas=schemas,
         )
         if not validation.ok:
             return await self._handle_failure(
@@ -304,9 +313,7 @@ class ContextCompactor:
         )
         limit = self._budget.input_budget_tokens
         overhead = self._budget.message_overhead_tokens
-        allowance = limit - schema_tokens - body_tokens - 2 * overhead
-        if allowance <= 0:
-            allowance = max(1, limit - body_tokens - 2 * overhead)
+        allowance = limit - schema_tokens - body_tokens - overhead
         return self._budget.fit_system_prompt(fitted_system, allowance)
 
     async def reset_circuit(self, thread_id: str) -> None:
@@ -667,26 +674,28 @@ class ContextCompactor:
         projection_message = active.to_message()
         tail = self._budget.normalize_tool_outputs(messages[offset:])
         view_messages = [projection_message, *tail]
-        tokens = self._policy.estimate_prompt_tokens(
-            system_prompt, schemas, view_messages
-        )
-        if tokens > self._budget.input_budget_tokens:
-            extra_tokens = (
-                self._budget.estimate_text(
-                    json.dumps(schemas, ensure_ascii=False, default=str)
-                )
-                + self._budget.estimate_message(projection_message)
-            )
-            fitted = self._budget.fit(system_prompt, tail, extra_tokens=extra_tokens)
+        if self._policy.within_input_budget(system_prompt, schemas, view_messages):
             return CompactionView(
-                system_prompt=fitted.system_prompt,
-                messages=[projection_message, *fitted.messages],
+                system_prompt=system_prompt,
+                messages=view_messages,
                 projection=active,
                 compacted_now=False,
             )
+        extra_tokens = (
+            self._budget.estimate_text(
+                json.dumps(schemas, ensure_ascii=False, default=str)
+            )
+            + self._budget.estimate_message(projection_message)
+        )
+        fitted = self._budget.fit(system_prompt, tail, extra_tokens=extra_tokens)
+        fitted_messages = [projection_message, *fitted.messages]
+        if not self._policy.within_input_budget(
+            fitted.system_prompt, schemas, fitted_messages
+        ):
+            return None
         return CompactionView(
-            system_prompt=system_prompt,
-            messages=view_messages,
+            system_prompt=fitted.system_prompt,
+            messages=fitted_messages,
             projection=active,
             compacted_now=False,
         )
