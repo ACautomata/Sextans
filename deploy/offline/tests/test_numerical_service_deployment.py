@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+import hashlib
+import io
 import json
 import os
 import re
 import shutil
 import subprocess
+import sys
+import tarfile
 from pathlib import Path
 
 import pytest
@@ -200,6 +204,154 @@ class TestNumericalServiceDeployment:
         for service_name in ("numerics", "planning", "solver-worker"):
             assert not merged["services"][service_name].get("ports"), service_name
         assert merged["networks"]["solver-net"]["internal"] is True
+
+    def test_agent_runtime_sandbox_env_and_mounts_close_offline_loop(self) -> None:
+        compose = self.compose()
+        runtime = compose["services"]["agent-runtime"]
+        env = runtime["environment"]
+        assert env["DRAFT_SANDBOX_PROVIDER"] == "${DRAFT_SANDBOX_PROVIDER:-microsandbox}"
+        assert "sextans-numerics:" in env["DRAFT_SANDBOX_IMAGE"]
+        assert "SEXTANS_VERSION" in env["DRAFT_SANDBOX_IMAGE"]
+        assert (
+            env["DRAFT_GVISOR_RUNSC_PATH"]
+            == "${DRAFT_GVISOR_RUNSC_PATH:-/opt/sextans-sandbox/bin/runsc}"
+        )
+        assert env["DRAFT_GVISOR_RUNSC_SHA256"] == "${DRAFT_GVISOR_RUNSC_SHA256:-}"
+        assert (
+            env["DRAFT_GVISOR_TEMPLATE_ROOTFS"]
+            == "${DRAFT_GVISOR_TEMPLATE_ROOTFS:-/opt/sextans-sandbox/rootfs}"
+        )
+        assert (
+            env["DRAFT_GVISOR_BUNDLE_ROOT"]
+            == "${DRAFT_GVISOR_BUNDLE_ROOT:-/var/lib/sextans/draft-sandbox}"
+        )
+        assert env["MSB_HOME"] == "/var/lib/sextans/msb-home"
+
+        volumes = runtime["volumes"]
+        assert "./sandbox/bin:/opt/sextans-sandbox/bin:ro" in volumes
+        assert "./sandbox/rootfs:/opt/sextans-sandbox/rootfs:ro" in volumes
+        assert "./sandbox/msb-home:/var/lib/sextans/msb-home" in volumes
+        assert not any("/dev/kvm" in str(v) or "docker.sock" in str(v) for v in volumes)
+        assert not runtime.get("privileged")
+        assert "devices" not in runtime
+
+        example = ENV_EXAMPLE_PATH.read_text(encoding="utf-8")
+        for key in (
+            "DRAFT_SANDBOX_IMAGE",
+            "DRAFT_GVISOR_RUNSC_PATH",
+            "DRAFT_GVISOR_RUNSC_SHA256",
+            "DRAFT_GVISOR_TEMPLATE_ROOTFS",
+            "DRAFT_GVISOR_BUNDLE_ROOT",
+        ):
+            assert re.search(rf"^{key}=", example, flags=re.M), key
+
+    def test_compose_config_matches_installed_materials_closed_loop(
+        self, tmp_path: Path
+    ) -> None:
+        if shutil.which("docker") is None:
+            pytest.skip("docker CLI not available")
+        script = ROOT / "deploy/offline/sandbox_materials.py"
+        src = tmp_path / "src"
+        src.mkdir()
+        runsc = src / "runsc"
+        runsc.write_bytes(b"#!/bin/sh\necho pinned\n")
+        runsc.chmod(0o755)
+        digest = hashlib.sha256(runsc.read_bytes()).hexdigest()
+        rootfs = src / "rootfs.tar.gz"
+        with tarfile.open(rootfs, "w:gz") as archive:
+            data = b"#!/bin/sh\n"
+            info = tarfile.TarInfo("bin/python3.12")
+            info.size = len(data)
+            info.mode = 0o755
+            archive.addfile(info, io.BytesIO(data))
+        msb_tar = src / "sandbox-image.tar"
+        with tarfile.open(msb_tar, "w") as archive:
+            payload = b'{"schemaVersion":2}\n'
+            info = tarfile.TarInfo("manifest.json")
+            info.size = len(payload)
+            archive.addfile(info, io.BytesIO(payload))
+
+        msb_bin = tmp_path / "msb"
+        msb_bin.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+        msb_bin.chmod(0o755)
+
+        install_dir = tmp_path / "deployed"
+        install_dir.mkdir()
+        shutil.copyfile(COMPOSE_PATH, install_dir / "docker-compose.yml")
+        image_ref = "sextans-numerics:7.7.7-test"
+        stage_env = {
+            **os.environ,
+            "DRAFT_RUNSC_BINARY": str(runsc),
+            "DRAFT_GVISOR_ROOTFS_ARCHIVE": str(rootfs),
+            "DRAFT_MSB_OCI_ARCHIVE": str(msb_tar),
+            "DRAFT_RUNSC_SHA256": digest,
+        }
+        staged = subprocess.run(
+            [
+                sys.executable,
+                str(script),
+                "stage",
+                "--package-dir",
+                str(install_dir),
+                "--image-ref",
+                image_ref,
+            ],
+            env=stage_env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert staged.returncode == 0, staged.stderr
+        installed = subprocess.run(
+            [
+                sys.executable,
+                str(script),
+                "install",
+                "--package-dir",
+                str(install_dir),
+                "--install-dir",
+                str(install_dir),
+                "--msb-bin",
+                str(msb_bin),
+            ],
+            env={**os.environ, "MSB_BIN": str(msb_bin)},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert installed.returncode == 0, installed.stderr
+
+        rendered = subprocess.run(
+            ["docker", "compose", "--env-file", ".env", "config"],
+            cwd=install_dir,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert rendered.returncode == 0, rendered.stderr
+        merged = yaml.safe_load(rendered.stdout)
+        runtime = merged["services"]["agent-runtime"]
+        assert "/dev/kvm" not in str(runtime)
+        env = runtime["environment"]
+        assert env["DRAFT_GVISOR_RUNSC_SHA256"] == digest
+        assert env["DRAFT_GVISOR_RUNSC_PATH"] == "/opt/sextans-sandbox/bin/runsc"
+        assert env["DRAFT_GVISOR_TEMPLATE_ROOTFS"] == "/opt/sextans-sandbox/rootfs"
+        assert env["DRAFT_SANDBOX_IMAGE"] == image_ref
+        assert env["MSB_HOME"] == "/var/lib/sextans/msb-home"
+
+        mounts = {
+            m["target"]: m for m in runtime.get("volumes", []) if isinstance(m, dict)
+        }
+        expected_mounts = {
+            str(install_dir / "sandbox/bin"): "/opt/sextans-sandbox/bin",
+            str(install_dir / "sandbox/rootfs"): "/opt/sextans-sandbox/rootfs",
+            str(install_dir / "sandbox/msb-home"): env["MSB_HOME"],
+        }
+        for host_path, container_path in expected_mounts.items():
+            assert container_path in mounts, (container_path, mounts)
+            assert Path(mounts[container_path]["source"]).resolve() == Path(host_path).resolve()
+        assert (install_dir / "sandbox/bin/runsc").is_file()
+        assert (install_dir / "sandbox/msb-home").is_dir()
 
     def test_offline_dry_runs_migrate_mcps_but_never_worker(self, tmp_path: Path) -> None:
         pkg = tmp_path / "pkg"

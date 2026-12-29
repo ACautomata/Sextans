@@ -67,7 +67,7 @@ class PackageManifest:
         relative = path.relative_to(root)
         return (
             path.is_file()
-            and path.name not in EXCLUDED_FILES
+            and relative.as_posix() not in EXCLUDED_FILES
             and not path.name.startswith("._")
             and path.suffix != ".pyc"
             and "__pycache__" not in relative.parts
@@ -147,7 +147,8 @@ class PackageManifest:
         actual = {
             path.relative_to(root).as_posix()
             for path in root.rglob("*")
-            if path.is_file() and path.name not in EXCLUDED_FILES
+            if path.is_file()
+            and path.relative_to(root).as_posix() not in EXCLUDED_FILES
         }
         for relative in sorted(actual - listed):
             problems.append(f"unlisted file: {relative}")

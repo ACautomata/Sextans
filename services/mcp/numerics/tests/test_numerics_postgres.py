@@ -12,7 +12,6 @@ from numerics.application.solving.model import (
     EffectiveResources,
     JobSnapshot,
     NumericalRun,
-    RunLifecycle,
     RunStatus,
     SolverJobSpec,
 )
@@ -298,9 +297,9 @@ class TestPostgresRunRepository:
         claimed = await repository.claim_next("w-1", 30.0, now)
         assert claimed is not None and claimed.id == first_row.id
         assert claimed.run_status == RunStatus.RUNNING
-        assert claimed.lease_id is not None
-        assert claimed.lease_expires_at is not None
-        assert claimed.lease_expires_at > now
+        assert claimed.lease.lease_id is not None
+        assert claimed.lease.lease_expires_at is not None
+        assert claimed.lease.lease_expires_at > now
         # Same worker cannot claim a second concurrent job.
         assert await repository.claim_next("w-1", 30.0, now) is None
 
@@ -309,9 +308,9 @@ class TestPostgresRunRepository:
         assert other is not None and other.id == second_row.id
 
         extended = await repository.heartbeat(
-            claimed.id, claimed.lease_id or "", "w-1", 60.0, now
+            claimed.id, claimed.lease.lease_id or "", "w-1", 60.0, now
         )
-        assert extended is not None and extended > claimed.lease_expires_at
+        assert extended is not None and extended > claimed.lease.lease_expires_at
         assert (
             await repository.heartbeat(claimed.id, "wrong-lease", "w-1", 60.0, now)
             is None
@@ -336,7 +335,7 @@ class TestPostgresRunRepository:
             finished_at=now + timedelta(milliseconds=10),
         )
         completed, outcome = await repository.complete_from_worker(
-            claimed.id, claimed.lease_id or "", "w-sync", snapshot, now + timedelta(seconds=1)
+            claimed.id, claimed.lease.lease_id or "", "w-sync", snapshot, now + timedelta(seconds=1)
         )
         assert outcome == "applied" and completed is not None
         # Foreground timeout arrived slightly after completion: detach sees terminal.
@@ -363,7 +362,7 @@ class TestPostgresRunRepository:
         assert len(reaped) == 1
         reaped_row = reaped[0]
         assert reaped_row.run_status == RunStatus.FAILED
-        assert reaped_row.error_kind == "worker_lost"
+        assert reaped_row.outcome.error_kind == "worker_lost"
         assert reaped_row.completion_event_id is not None
         assert reaped_row.next_delivery_at is not None
 
@@ -380,7 +379,7 @@ class TestPostgresRunRepository:
         )
         unchanged, late_outcome = await repository.complete_from_worker(
             claimed.id,
-            claimed.lease_id or "",
+            claimed.lease.lease_id or "",
             "w-crash",
             late_snapshot,
             expired_now + timedelta(seconds=1),
@@ -388,7 +387,7 @@ class TestPostgresRunRepository:
         assert late_outcome == "lease_lost"
         assert unchanged is not None
         assert unchanged.run_status == RunStatus.FAILED
-        assert unchanged.error_kind == "worker_lost"
+        assert unchanged.outcome.error_kind == "worker_lost"
 
         # Restart reconciliation preserves fixed completion_event_id on already-failed row.
         re_reconciled = await repository.reconcile_leases(expired_now + timedelta(minutes=5))
@@ -423,7 +422,7 @@ class TestPostgresRunRepository:
         reaped = await repository.reconcile_leases(now + timedelta(seconds=1))
         assert [r.id for r in reaped] == [claimed_missing.id]
         assert reaped[0].run_status == RunStatus.FAILED
-        assert reaped[0].error_kind == "interrupted"
+        assert reaped[0].outcome.error_kind == "interrupted"
         assert reaped[0].completion_event_id is not None
         assert (await repository.get_by_id(queued_row.id)).run_status == RunStatus.QUEUED
         assert (await repository.get_by_id(valid_row.id)).run_status == RunStatus.RUNNING
@@ -460,7 +459,7 @@ class TestPostgresRunRepository:
             duration_ms=2000,
         )
         terminal, outcome = await repository.complete_from_worker(
-            row.id, claimed.lease_id or "", "w-deliver", snapshot, now + timedelta(seconds=2)
+            row.id, claimed.lease.lease_id or "", "w-deliver", snapshot, now + timedelta(seconds=2)
         )
         assert outcome == "applied" and terminal is not None
         assert terminal.run_status == RunStatus.TIMEOUT
@@ -514,8 +513,7 @@ class TestWorkerPoolSolverBackend:
     async def test_worker_pool_implements_solver_backend_protocol(
         self, repository: PostgresRunRepository
     ) -> None:
-        lifecycle = RunLifecycle()
-        backend = WorkerPoolSolverBackend(repository, lifecycle)
+        backend = WorkerPoolSolverBackend(repository)
         now = datetime.now(UTC)
         row = builder.build()
         spec = SolverJobSpec(

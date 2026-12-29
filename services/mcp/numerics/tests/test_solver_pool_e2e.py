@@ -13,7 +13,7 @@ from fastmcp import Client
 from fastmcp.client.transports import StreamableHttpTransport
 from http_harness import LiveHttpServer
 from numerics.adapter.db.postgres import PostgresRunRepository
-from numerics.application.solving.model import RunLifecycle, RunStatus
+from numerics.application.solving.model import RunStatus
 from numerics.config import Settings
 from numerics.main import NumericsApplication
 from numerics.worker import WorkerHealthApplication
@@ -99,7 +99,7 @@ class TestSolverPoolEndToEnd:
         # fixture_factory uses private Postgres in system tmp when not overridden.
         with fixture_factory.migrated_database("solver_e2e") as database:
             repo = PostgresRunRepository(
-                database.owner_url, lifecycle=RunLifecycle(), min_size=0
+                database.owner_url, min_size=0
             )
             await repo.open()
             h = SolverPoolE2EHarness(database, repo)
@@ -287,20 +287,20 @@ class TestSolverPoolEndToEnd:
             await asyncio.sleep(0.1)
             row = await h.repo.get_by_id(run_id)
         assert row is not None and row.run_status == RunStatus.RUNNING
-        stale_lease = row.lease_id or ""
-        stale_worker = row.worker_id or ""
+        stale_lease = row.lease.lease_id or ""
+        stale_worker = row.lease.worker_id or ""
 
         # Simulate worker container crash (stop worker loop; no heartbeat/completion).
         await worker.stop()
 
         deadline = asyncio.get_running_loop().time() + 15.0
-        while (row is not None and not RunLifecycle.is_terminal(row)) and (
+        while (row is not None and not row.is_terminal()) and (
             asyncio.get_running_loop().time() < deadline
         ):
             await asyncio.sleep(0.2)
             row = await h.repo.get_by_id(run_id)
         assert row is not None and row.run_status == RunStatus.FAILED
-        assert row.error_kind == "worker_lost"
+        assert row.outcome.error_kind == "worker_lost"
         assert row.completion_event_id is not None
 
         async with httpx.AsyncClient(timeout=5.0) as http:
@@ -376,7 +376,7 @@ class TestSolverPoolEndToEnd:
         await receiver_server.start()
 
         repo = PostgresRunRepository(
-            h.database.owner_url, lifecycle=RunLifecycle(), min_size=0
+            h.database.owner_url, min_size=0
         )
         await repo.open()
         settings = dc_replace(

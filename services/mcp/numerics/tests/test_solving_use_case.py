@@ -1,16 +1,18 @@
 from __future__ import annotations
 
+import ast
 import asyncio
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
 import pytest
+from numerics.adapter.solver.pool import WorkerPoolSolverBackend
 from numerics.application.solving.model import (
     IdentityClaimError,
     InvalidSolveInput,
     ResourcePolicy,
-    RunLifecycle,
     RunNotFoundError,
     RunStatus,
     SolveForbidden,
@@ -48,9 +50,9 @@ class SolveUseCaseFixtureFactory:
         SolveModelUseCase,
         GetRunResultUseCase,
     ]:
-        lifecycle = RunLifecycle()
-        repo = InMemoryRunRepository(lifecycle)
+        repo = InMemoryRunRepository()
         backend = ScriptedSolverBackend(
+            repo,
             succeed_after_polls=succeed_after_polls,
             succeed_delay_seconds=succeed_delay_seconds,
             fail_kind=fail_kind,
@@ -61,9 +63,9 @@ class SolveUseCaseFixtureFactory:
             environment_lock_hash="lock-test",
         )
         solve = SolveModelUseCase(
-            repo, backend, policy or ResourcePolicy(), lifecycle, options
+            repo, backend, policy or ResourcePolicy(), options
         )
-        result = GetRunResultUseCase(repo, lifecycle)
+        result = GetRunResultUseCase(repo)
         return repo, backend, solve, result
 
 
@@ -105,7 +107,6 @@ class TestSolveModelUseCase:
 
     async def test_domain_failure_returns_ok_true_with_failed_status(self) -> None:
         _, backend, solve, _ = factory.use_cases(fail_kind="non_zero_exit")
-        backend._fail_kind = "non_zero_exit"
         data = await solve.execute(
             factory.claims(), code="raise SystemExit(3)", timeout=5, operation_id="op-f"
         )
@@ -227,6 +228,58 @@ class TestSolveModelUseCase:
         backend.fail_submit_with = ConnectionError("pool database down")
         with pytest.raises(ConnectionError):
             await solve.execute(factory.claims(), code="x=1", operation_id="op-infra")
+
+    async def test_pool_backend_is_single_write_owner_of_submission_row(self) -> None:
+        repo = InMemoryRunRepository()
+        insert_calls: list[str] = []
+        original_insert = repo.insert_idempotent
+
+        async def counting_insert(candidate):
+            insert_calls.append(candidate.operation_id)
+            return await original_insert(candidate)
+
+        repo.insert_idempotent = counting_insert  # type: ignore[method-assign]
+        backend = WorkerPoolSolverBackend(repo)
+        solve = SolveModelUseCase(
+            repo,
+            backend,
+            ResourcePolicy(),
+            options=SolveRunOptions(poll_interval_seconds=0.01),
+        )
+        claims = factory.claims()
+        first = await solve.execute(
+            claims, code="x=1", run_in_background=True, operation_id="op-single-owner"
+        )
+        assert first["pending"] is True
+        assert insert_calls == ["op-single-owner"]
+
+        second = await solve.execute(
+            claims, code="x=1", run_in_background=True, operation_id="op-single-owner"
+        )
+        assert second["run_id"] == first["run_id"]
+        assert insert_calls == ["op-single-owner"]
+
+        with pytest.raises(InvalidSolveInput) as conflict:
+            await solve.execute(
+                claims, code="x=2", run_in_background=True, operation_id="op-single-owner"
+            )
+        assert conflict.value.category == "idempotency_conflict"
+        assert conflict.value.code == "INVALID_INPUT"
+        assert conflict.value.details["category"] == "idempotency_conflict"
+        assert insert_calls == ["op-single-owner"]
+
+        source_path = (
+            Path(__file__).resolve().parents[1]
+            / "src/numerics/application/solving/use_case.py"
+        )
+        source = source_path.read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call):
+                if isinstance(node.func, ast.Name):
+                    assert node.func.id != "NumericalRun"
+                if isinstance(node.func, ast.Attribute):
+                    assert node.func.attr != "insert_idempotent"
 
 
 class TestGetRunResultUseCase:

@@ -21,7 +21,7 @@ from numerics.application.solving.model import (
     CompletionEvent,
     EffectiveResources,
     NumericalRun,
-    RunLifecycle,
+    RunOutcome,
     RunStatus,
 )
 from numerics.application.solving.use_case import DeliveryCoordinator, DeliveryPolicy
@@ -112,7 +112,6 @@ class CompletedRunFactory:
         actor_kind: str = "main_assistant",
         actor_id: str = "main",
     ) -> NumericalRun:
-        lifecycle = RunLifecycle()
         now = datetime.now(UTC)
         run = NumericalRun(
             id=str(uuid4()),
@@ -132,17 +131,17 @@ class CompletedRunFactory:
             resources=EffectiveResources(1.0, 1024, 60),
             walltime_seconds=60,
             detached=detached,
-            metrics={"v": 1.0} if status == RunStatus.SUCCEEDED else None,
         )
-        return lifecycle.complete_terminal(
-            run,
+        return run.complete(
             status,
+            RunOutcome(
+                exit_code=0 if status == RunStatus.SUCCEEDED else 1,
+                error_kind=error_kind
+                or (None if status == RunStatus.SUCCEEDED else ERROR_TIMEOUT),
+                result={"value": 1} if status == RunStatus.SUCCEEDED else None,
+                metrics={"v": 1.0} if status == RunStatus.SUCCEEDED else None,
+            ),
             now,
-            exit_code=0 if status == RunStatus.SUCCEEDED else 1,
-            error_kind=error_kind
-            or (None if status == RunStatus.SUCCEEDED else ERROR_TIMEOUT),
-            result={"value": 1} if status == RunStatus.SUCCEEDED else None,
-            metrics={"v": 1.0} if status == RunStatus.SUCCEEDED else None,
         )
 
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import inspect
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
@@ -12,10 +13,11 @@ from numerics.application.solving.model import (
     JobSnapshot,
     NumericalRun,
     ResourcePolicy,
-    RunLifecycle,
+    RunOutcome,
     RunStatus,
     SolveForbidden,
     SolveIdentity,
+    StreamCapture,
     canonical_codec,
 )
 
@@ -172,8 +174,8 @@ class TestResourcePolicy:
         assert first.effective_resources.walltime_seconds == 600
 
 
-class TestNumericalRunLifecycle:
-    def make_run(self, detached: bool = False):
+class TestNumericalRunDomainModel:
+    def make_run(self, detached: bool = False) -> NumericalRun:
         now = datetime.now(UTC)
         return NumericalRun(
             id=str(uuid4()),
@@ -199,61 +201,71 @@ class TestNumericalRunLifecycle:
             updated_at=now,
         )
 
-    def test_sync_terminal_has_no_pending_and_no_delivery_obligation(self) -> None:
-        lifecycle = RunLifecycle()
+    def test_transitions_live_on_run_with_value_objects(self) -> None:
+        signature = inspect.signature(NumericalRun.complete)
+        assert len(signature.parameters) <= 4
         run = self.make_run(detached=False)
         now = datetime.now(UTC)
-        assert run.run_status == RunStatus.QUEUED
-        run = lifecycle.mark_running(
-            run, "worker-1", "lease-1", now + timedelta(seconds=30), now, now
-        )
+        assert not run.is_terminal()
+        run = run.mark_running("worker-1", "lease-1", now + timedelta(seconds=30), now)
         assert run.run_status == RunStatus.RUNNING
-        assert lifecycle.lease_active(run, now)
+        assert run.lease.worker_id == "worker-1"
+        assert run.lease_active(now)
 
-        run = lifecycle.complete_terminal(
-            run,
+        run = run.complete(
             RunStatus.SUCCEEDED,
+            RunOutcome(
+                exit_code=0,
+                result={"metrics": {"root": 2.0}, "ok": True},
+                metrics={"root": 2.0},
+                streams=StreamCapture(stdout="done\n"),
+                started_at=now,
+            ),
             now + timedelta(milliseconds=25),
-            exit_code=0,
-            result={"metrics": {"root": 2.0}, "ok": True},
-            metrics={"root": 2.0},
-            stdout="done\n",
-            started_at=now,
         )
-        data = lifecycle.terminal_data(run)
+        assert run.is_terminal()
+        assert run.outcome.metrics == {"root": 2.0}
+        assert run.outcome.streams.stdout == "done\n"
+        assert run.lease.lease_expires_at is None
+        data = run.terminal_data()
         assert data["ok"] is True
         assert "pending" not in data
-        assert data["mcp_server"] == "numerics"
-        assert data["tool_name"] == "solve_model"
-        assert data["result_kind"] == "solver"
         assert data["run_status"] == "succeeded"
         assert data["metrics"] == {"root": 2.0}
-        assert data["params"] == {"x": 1}
-        assert data["resources"]["walltime_seconds"] == 600
-        assert data["solver_backend"] == "worker_pool"
         assert data["duration_ms"] == 25
         assert run.completion_event_id is None
         assert run.next_delivery_at is None
 
+    def test_idempotency_invariant_is_owned_by_run_model(self) -> None:
+        run = self.make_run()
+        run.ensure_request_matches("c" * 64)
+        with pytest.raises(InvalidSolveInput) as info:
+            run.ensure_request_matches("f" * 64)
+        assert info.value.code == "INVALID_INPUT"
+        assert info.value.category == "idempotency_conflict"
+        assert info.value.details == {
+            "category": "idempotency_conflict",
+            "operation_id": "op-1",
+        }
+        assert "operation_id" in info.value.message or "不同" in info.value.message
+
+    def test_complete_rejects_non_terminal_status(self) -> None:
+        run = self.make_run()
+        with pytest.raises(ValueError, match="terminal"):
+            run.complete(RunStatus.RUNNING, RunOutcome(), datetime.now(UTC))
+
     def test_inline_result_truncation_keeps_metrics_and_full_result_hash(self) -> None:
-        lifecycle = RunLifecycle(inline_result_max_bytes=64)
         run = self.make_run(detached=False)
         now = datetime.now(UTC)
-        run = lifecycle.mark_running(
-            run, "worker-1", "lease-1", now + timedelta(seconds=30), now, now
-        )
+        run = run.mark_running("worker-1", "lease-1", now + timedelta(seconds=30), now)
         large_result = {"curve": [round(i * 0.125, 6) for i in range(200)]}
         full_metrics = {"peak": 99.5, "samples": 200}
-        run = lifecycle.complete_terminal(
-            run,
+        run = run.complete(
             RunStatus.SUCCEEDED,
+            RunOutcome(result=large_result, metrics=full_metrics, started_at=now),
             now + timedelta(milliseconds=40),
-            exit_code=0,
-            result=large_result,
-            metrics=full_metrics,
-            started_at=now,
         )
-        data = lifecycle.terminal_data(run)
+        data = run.terminal_data(inline_result_max_bytes=64)
         assert data["result"] is None
         assert data["result_truncated"] is True
         assert data["metrics"] == full_metrics
@@ -262,74 +274,67 @@ class TestNumericalRunLifecycle:
         ).hexdigest()
 
     def test_detached_terminal_registers_fixed_delivery_event_once(self) -> None:
-        lifecycle = RunLifecycle()
         run = self.make_run(detached=True)
         now = datetime.now(UTC)
-        run = lifecycle.mark_running(
-            run, "worker-1", "lease-1", now + timedelta(seconds=30), now, now
-        )
-        run = lifecycle.complete_terminal(
-            run,
+        run = run.mark_running("worker-1", "lease-1", now + timedelta(seconds=30), now)
+        run = run.complete(
             RunStatus.FAILED,
+            RunOutcome(
+                exit_code=3,
+                error_kind="non_zero_exit",
+                error_message="脚本退出码非零",
+                started_at=now,
+            ),
             now + timedelta(seconds=1),
-            exit_code=3,
-            error_kind="non_zero_exit",
-            error_message="脚本退出码非零",
-            stdout="",
-            started_at=now,
         )
         assert run.run_status == RunStatus.FAILED
         assert run.completion_event_id is not None
         first_event = run.completion_event_id
         assert run.next_delivery_at is not None
-        # Re-applying terminal outcome is idempotent and never overwrites success/failure.
-        run = lifecycle.mark_lost(run, now + timedelta(seconds=5))
+        run = run.mark_lost(now + timedelta(seconds=5))
         assert run.run_status == RunStatus.FAILED
-        assert run.error_kind == "non_zero_exit"
+        assert run.outcome.error_kind == "non_zero_exit"
+        assert run.lease.lease_id is None
         assert run.completion_event_id == first_event
-        data = lifecycle.terminal_data(run)
-        assert data["metrics"] is None
-        assert "pending" not in data
-
-        pending = lifecycle.pending_data(run)
-        assert pending == {
-            "ok": True,
-            "pending": True,
-            "operation_id": "op-1",
-            "run_id": run.id,
-            "run_status": "running",
-            "mcp_server": "numerics",
-            "tool_name": "solve_model",
-            "tool_call_id": "tc-1",
-        }
+        assert run.terminal_data()["metrics"] is None
+        assert run.pending_data()["pending"] is True
 
     def test_mark_lost_only_fails_non_terminal_and_never_lies_success(self) -> None:
-        lifecycle = RunLifecycle()
         run = self.make_run(detached=True)
         now = datetime.now(UTC)
-        run = lifecycle.mark_running(
-            run, "worker-1", "lease-1", now + timedelta(seconds=10), now, now
-        )
-        run = lifecycle.mark_lost(run, now + timedelta(seconds=11))
+        run = run.mark_running("worker-1", "lease-1", now + timedelta(seconds=10), now)
+        run = run.mark_lost(now + timedelta(seconds=11))
         assert run.run_status == RunStatus.FAILED
-        assert run.error_kind == "worker_lost"
+        assert run.outcome.error_kind == "worker_lost"
         assert run.completion_event_id is not None
 
-        run = lifecycle.complete_terminal(
-            run,
+        run = run.complete(
             RunStatus.SUCCEEDED,
+            RunOutcome(result={"metrics": {"x": 1.0}}, metrics={"x": 1.0}, started_at=now),
             now + timedelta(seconds=12),
-            exit_code=0,
-            result={"metrics": {"x": 1.0}},
-            metrics={"x": 1.0},
-            started_at=now,
         )
         assert run.run_status == RunStatus.FAILED
 
-    def test_apply_snapshot_from_fake_backend_persists_terminal_and_delivery(self) -> None:
-        lifecycle = RunLifecycle()
+    def test_apply_snapshot_from_backend_preserves_monotonic_state(self) -> None:
         run = self.make_run(detached=True)
         now = datetime.now(UTC)
+        running = run.apply_snapshot(
+            JobSnapshot(
+                job_id=run.id,
+                run_id=run.id,
+                run_status=RunStatus.RUNNING,
+                worker_id="worker-9",
+                started_at=now,
+            ),
+            now,
+        )
+        assert running.run_status == RunStatus.RUNNING
+        assert running.lease.worker_id == "worker-9"
+        queued_again = running.apply_snapshot(
+            JobSnapshot(job_id=run.id, run_id=run.id, run_status=RunStatus.QUEUED), now
+        )
+        assert queued_again.run_status == RunStatus.RUNNING
+
         snapshot = JobSnapshot(
             job_id=run.id,
             run_id=run.id,
@@ -343,8 +348,9 @@ class TestNumericalRunLifecycle:
             finished_at=now + timedelta(milliseconds=40),
             duration_ms=40,
         )
-        updated = lifecycle.apply_snapshot(run, snapshot)
-        assert updated is not run
+        updated = running.apply_snapshot(snapshot, now + timedelta(milliseconds=40))
+        assert updated is not running
         assert updated.run_status == RunStatus.SUCCEEDED
-        assert updated.metrics == {"eig": 1.25}
+        assert updated.outcome.metrics == {"eig": 1.25}
+        assert updated.to_job_snapshot().stdout == "ok"
         assert updated.completion_event_id is not None

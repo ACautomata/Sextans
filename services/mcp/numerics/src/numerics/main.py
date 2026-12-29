@@ -18,7 +18,7 @@ from numerics.adapter.db.postgres import PostgresRunRepository
 from numerics.adapter.http.events import ControlPlaneEventPublisher
 from numerics.adapter.http.worker_api import WorkerCoordinationApi
 from numerics.adapter.solver.pool import WorkerPoolSolverBackend
-from numerics.application.solving.model import ResourcePolicy, RunLifecycle
+from numerics.application.solving.model import ResourcePolicy
 from numerics.application.solving.repository import RunRepository
 from numerics.application.solving.use_case import (
     DeliveryCoordinator,
@@ -52,15 +52,14 @@ class NumericsApplication:
         )
         self._owns_repository = repository is None
         resolved_repo: RunRepository | None = repository
-        lifecycle = RunLifecycle(settings.solver_inline_result_max_bytes)
         if toolbox is None or repository is not None:
             if resolved_repo is None:
                 resolved_repo = PostgresRunRepository(
-                    settings.conninfo(), lifecycle=lifecycle, min_size=0
+                    settings.conninfo(), min_size=0
                 )
             if toolbox is None:
                 toolbox = self._build_toolbox(
-                    settings, resolved_repo, lifecycle
+                    settings, resolved_repo
                 )
         self._repository = resolved_repo
         self._mcp = NumericsMcpServer(settings, toolbox=toolbox).build()
@@ -89,10 +88,9 @@ class NumericsApplication:
     def _build_toolbox(
         settings: Settings,
         repository: RunRepository,
-        lifecycle: RunLifecycle,
     ) -> NumericsToolbox:
         backend = WorkerPoolSolverBackend(
-            repository, lifecycle=lifecycle, backend_name="worker_pool"
+            repository, backend_name="worker_pool"
         )
         policy = ResourcePolicy(
             max_walltime_seconds=settings.solver_max_walltime_seconds,
@@ -107,9 +105,12 @@ class NumericsApplication:
             image_digest=settings.solver_image_digest,
             environment_lock_hash=settings.solver_environment_lock_hash,
             solver_backend=settings.solver_backend,
+            inline_result_max_bytes=settings.solver_inline_result_max_bytes,
         )
-        solve = SolveModelUseCase(repository, backend, policy, lifecycle, options)
-        get_result = GetRunResultUseCase(repository, lifecycle)
+        solve = SolveModelUseCase(repository, backend, policy, options)
+        get_result = GetRunResultUseCase(
+            repository, settings.solver_inline_result_max_bytes
+        )
         return NumericsToolbox(solve, get_result)
 
     @asynccontextmanager
@@ -135,6 +136,7 @@ class NumericsApplication:
                     base_backoff_seconds=self._settings.solver_delivery_base_backoff_seconds,
                     max_backoff_seconds=self._settings.solver_delivery_max_backoff_seconds,
                 ),
+                inline_result_max_bytes=self._settings.solver_inline_result_max_bytes,
             )
             tasks.append(asyncio.create_task(self._reaper_loop(repo, stop)))
             tasks.append(asyncio.create_task(self._delivery_loop(delivery, stop)))

@@ -120,6 +120,7 @@ class ValidatedRequest:
     effective_resources: EffectiveResources
     timeout: int
     run_in_background: bool
+    requested_resources: dict[str, Any] = field(default_factory=dict)
 
     def code_sha256(self) -> str:
         return hashlib.sha256(canonical_codec.encode(self.code).encode("utf-8")).hexdigest()
@@ -134,6 +135,42 @@ class ValidatedRequest:
             "resources": self.effective_resources.as_dict(),
         }
         return hashlib.sha256(canonical_codec.encode(payload).encode("utf-8")).hexdigest()
+
+    def to_job_spec(
+        self,
+        identity: SolveIdentity,
+        *,
+        job_id: str,
+        operation_id: str,
+        image_digest: str = "",
+        environment_lock_hash: str = "",
+        solver_backend: str = "worker_pool",
+        result_kind: str = "solver",
+    ) -> SolverJobSpec:
+        return SolverJobSpec(
+            job_id=job_id,
+            run_id=job_id,
+            code=self.code,
+            params=dict(self.params),
+            resources=self.effective_resources,
+            image_digest=image_digest,
+            environment_lock_hash=environment_lock_hash,
+            queue=self.effective_resources.queue,
+            tenant_id=identity.tenant_id,
+            session_id=identity.session_id,
+            user_id=identity.user_id,
+            actor_kind=identity.actor_kind,
+            actor_id=identity.actor_id,
+            operation_id=operation_id,
+            tool_call_id=identity.tool_call_id,
+            request_hash=self.request_hash(),
+            code_sha256=self.code_sha256(),
+            params_sha256=self.params_sha256(),
+            requested_resources=dict(self.requested_resources),
+            detached=self.run_in_background,
+            solver_backend=solver_backend,
+            result_kind=result_kind,
+        )
 
 
 class ResourcePolicy:
@@ -217,6 +254,7 @@ class ResourcePolicy:
             effective_resources=effective,
             timeout=timeout,
             run_in_background=run_in_background,
+            requested_resources=dict(resources) if isinstance(resources, dict) else {},
         )
 
     def _validate_resources(self, resources: Any) -> EffectiveResources:
@@ -373,6 +411,8 @@ class SolverJobSpec:
     result_kind: str = "solver"
 
 
+
+
 @dataclass(frozen=True)
 class JobHandle:
     job_id: str
@@ -410,9 +450,101 @@ class JobSnapshot:
     environment_lock_hash: str = ""
 
 
+DEFAULT_INLINE_RESULT_MAX_BYTES = 262144
+
+
+@dataclass(frozen=True)
+class StreamCapture:
+    """Bounded stdout/stderr capture with full-stream hashes and storage refs."""
+
+    stdout: str = ""
+    stderr: str = ""
+    stdout_truncated: bool = False
+    stderr_truncated: bool = False
+    stdout_sha256: str | None = None
+    stderr_sha256: str | None = None
+    stdout_ref: str | None = None
+    stderr_ref: str | None = None
+
+    @classmethod
+    def from_snapshot(cls, snapshot: JobSnapshot) -> StreamCapture:
+        return cls(
+            stdout=snapshot.stdout,
+            stderr=snapshot.stderr,
+            stdout_truncated=snapshot.stdout_truncated,
+            stderr_truncated=snapshot.stderr_truncated,
+            stdout_sha256=snapshot.stdout_sha256,
+            stderr_sha256=snapshot.stderr_sha256,
+            stdout_ref=snapshot.stdout_ref,
+            stderr_ref=snapshot.stderr_ref,
+        )
+
+    def evidence_fields(self) -> dict[str, Any]:
+        return {
+            "stdout": self.stdout,
+            "stdout_truncated": self.stdout_truncated,
+            "stdout_sha256": self.stdout_sha256,
+            "stdout_ref": self.stdout_ref,
+            "stderr": self.stderr,
+            "stderr_truncated": self.stderr_truncated,
+            "stderr_sha256": self.stderr_sha256,
+            "stderr_ref": self.stderr_ref,
+        }
+
+
+@dataclass(frozen=True)
+class RunOutcome:
+    """Domain value object for terminal or observed run outcome facts."""
+
+    exit_code: int | None = None
+    error_kind: str | None = None
+    error_message: str | None = None
+    result: Any = None
+    result_sha256: str | None = None
+    result_truncated: bool = False
+    metrics: dict[str, float] | None = None
+    streams: StreamCapture = field(default_factory=StreamCapture)
+    started_at: datetime | None = None
+    duration_ms: int | None = None
+
+    @classmethod
+    def from_snapshot(cls, snapshot: JobSnapshot) -> RunOutcome:
+        return cls(
+            exit_code=snapshot.exit_code,
+            error_kind=snapshot.error_kind,
+            error_message=snapshot.error_message,
+            result=snapshot.result,
+            result_sha256=snapshot.result_sha256,
+            result_truncated=snapshot.result_truncated,
+            metrics=snapshot.metrics,
+            streams=StreamCapture.from_snapshot(snapshot),
+            started_at=snapshot.started_at,
+            duration_ms=snapshot.duration_ms,
+        )
+
+    def metrics_for(self, run_status: RunStatus) -> dict[str, float] | None:
+        return self.metrics if run_status == RunStatus.SUCCEEDED else None
+
+
+@dataclass(frozen=True)
+class RunLease:
+    """Worker execution lease held by a non-terminal numerical run."""
+
+    worker_id: str | None = None
+    lease_id: str | None = None
+    lease_expires_at: datetime | None = None
+    heartbeat_at: datetime | None = None
+
+    def is_active(self, now: datetime) -> bool:
+        return self.lease_expires_at is not None and self.lease_expires_at > now
+
+    def held_by(self, worker_id: str, lease_id: str) -> bool:
+        return bool(lease_id) and self.lease_id == lease_id and self.worker_id == worker_id
+
+
 @dataclass
 class NumericalRun:
-    """Pure persistence state record; transitions belong to RunLifecycle."""
+    """Rich domain model owning numerical run invariants and state transitions."""
 
     id: str
     operation_id: str
@@ -434,27 +566,10 @@ class NumericalRun:
     result_kind: str = "solver"
     detached: bool = False
     solver_backend: str = "worker_pool"
-    worker_id: str | None = None
-    lease_id: str | None = None
-    lease_expires_at: datetime | None = None
-    heartbeat_at: datetime | None = None
+    lease: RunLease = field(default_factory=RunLease)
+    outcome: RunOutcome = field(default_factory=RunOutcome)
     image_digest: str = ""
     environment_lock_hash: str = ""
-    exit_code: int | None = None
-    error_kind: str | None = None
-    error_message: str | None = None
-    result: Any = None
-    result_sha256: str | None = None
-    result_truncated: bool = False
-    metrics: dict[str, float] | None = None
-    stdout: str = ""
-    stderr: str = ""
-    stdout_truncated: bool = False
-    stderr_truncated: bool = False
-    stdout_sha256: str | None = None
-    stderr_sha256: str | None = None
-    stdout_ref: str | None = None
-    stderr_ref: str | None = None
     started_at: datetime | None = None
     finished_at: datetime | None = None
     duration_ms: int | None = None
@@ -466,326 +581,329 @@ class NumericalRun:
     created_at: datetime | None = None
     updated_at: datetime | None = None
 
-
-class RunLifecycle:
-    """Domain model owning run status transitions, lease rules and payload contracts."""
-
-    def __init__(self, inline_result_max_bytes: int = 262144) -> None:
-        self._inline_result_max_bytes = inline_result_max_bytes
-
-    @staticmethod
-    def is_terminal(run: NumericalRun) -> bool:
-        return run.run_status in TERMINAL_STATUSES
-
-    @staticmethod
-    def lease_active(run: NumericalRun, now: datetime) -> bool:
-        return (
-            run.run_status not in TERMINAL_STATUSES
-            and run.lease_expires_at is not None
-            and run.lease_expires_at > now
+    @classmethod
+    def from_job_spec(
+        cls,
+        spec: SolverJobSpec,
+        now: datetime,
+        backend_name: str = "worker_pool",
+    ) -> NumericalRun:
+        code_sha = spec.code_sha256 or hashlib.sha256(
+            spec.code.encode("utf-8")
+        ).hexdigest()
+        params_sha = spec.params_sha256 or hashlib.sha256(
+            canonical_codec.encode(spec.params).encode("utf-8")
+        ).hexdigest()
+        run_id = spec.run_id or str(uuid4())
+        return cls(
+            id=run_id,
+            operation_id=spec.operation_id,
+            tenant_id=spec.tenant_id,
+            session_id=spec.session_id,
+            user_id=spec.user_id,
+            actor_kind=spec.actor_kind,
+            actor_id=spec.actor_id,
+            tool_call_id=spec.tool_call_id,
+            code=spec.code,
+            code_sha256=code_sha,
+            params=spec.params,
+            params_sha256=params_sha,
+            request_hash=spec.request_hash or code_sha,
+            requested_resources=spec.requested_resources,
+            resources=spec.resources,
+            walltime_seconds=spec.resources.walltime_seconds,
+            run_status=RunStatus.QUEUED,
+            result_kind=spec.result_kind,
+            detached=spec.detached,
+            solver_backend=spec.solver_backend or backend_name,
+            image_digest=spec.image_digest,
+            environment_lock_hash=spec.environment_lock_hash,
+            created_at=now,
+            updated_at=now,
         )
+
+    def is_terminal(self) -> bool:
+        return self.run_status in TERMINAL_STATUSES
+
+    def lease_active(self, now: datetime) -> bool:
+        return not self.is_terminal() and self.lease.is_active(now)
+
+    def ensure_request_matches(self, request_hash: str) -> None:
+        if self.request_hash != request_hash:
+            raise InvalidSolveInput(
+                "相同 operation_id 已对应不同的代码、参数或资源配置",
+                "idempotency_conflict",
+                details={"operation_id": self.operation_id},
+            )
 
     def mark_running(
         self,
-        run: NumericalRun,
         worker_id: str,
         lease_id: str,
         lease_expires_at: datetime,
-        heartbeat_at: datetime,
         now: datetime,
     ) -> NumericalRun:
-        if self.is_terminal(run):
-            return run
+        if self.is_terminal():
+            return self
         return replace(
-            run,
+            self,
             run_status=RunStatus.RUNNING,
-            worker_id=worker_id,
-            lease_id=lease_id,
-            lease_expires_at=lease_expires_at,
-            heartbeat_at=heartbeat_at,
-            started_at=run.started_at or now,
+            lease=RunLease(
+                worker_id=worker_id,
+                lease_id=lease_id,
+                lease_expires_at=lease_expires_at,
+                heartbeat_at=now,
+            ),
+            started_at=self.started_at or now,
             updated_at=now,
         )
 
-    def detach(self, run: NumericalRun) -> NumericalRun:
-        if self.is_terminal(run) or run.detached:
-            return run
-        return replace(run, detached=True)
+    def detach(self, now: datetime | None = None) -> NumericalRun:
+        if self.is_terminal() or self.detached:
+            return self
+        return replace(self, detached=True, updated_at=now or self.updated_at)
 
-    def complete_terminal(
+    def complete(
         self,
-        run: NumericalRun,
         run_status: RunStatus,
+        outcome: RunOutcome,
         now: datetime,
-        *,
-        exit_code: int | None = None,
-        error_kind: str | None = None,
-        error_message: str | None = None,
-        result: Any = None,
-        result_sha256: str | None = None,
-        result_truncated: bool = False,
-        metrics: dict[str, float] | None = None,
-        stdout: str = "",
-        stderr: str = "",
-        stdout_truncated: bool = False,
-        stderr_truncated: bool = False,
-        stdout_sha256: str | None = None,
-        stderr_sha256: str | None = None,
-        stdout_ref: str | None = None,
-        stderr_ref: str | None = None,
-        started_at: datetime | None = None,
-        worker_id: str | None = None,
-        duration_ms: int | None = None,
-        image_digest: str | None = None,
-        environment_lock_hash: str | None = None,
     ) -> NumericalRun:
-        if self.is_terminal(run):
-            return run
+        if self.is_terminal():
+            return self
         if run_status not in TERMINAL_STATUSES:
             raise ValueError("terminal transition requires a terminal status")
-        effective_started = started_at if started_at is not None else run.started_at
-        resolved_duration = duration_ms
+        effective_started = (
+            outcome.started_at if outcome.started_at is not None else self.started_at
+        )
+        resolved_duration = outcome.duration_ms
         if resolved_duration is None and effective_started is not None:
             resolved_duration = max(0, int((now - effective_started).total_seconds() * 1000))
-        resolved_result_sha = result_sha256
-        if resolved_result_sha is None and result is not None:
+        resolved_result_sha = outcome.result_sha256
+        if resolved_result_sha is None and outcome.result is not None:
             try:
                 resolved_result_sha = hashlib.sha256(
-                    canonical_codec.encode(result).encode("utf-8")
+                    canonical_codec.encode(outcome.result).encode("utf-8")
                 ).hexdigest()
             except (TypeError, ValueError):
                 resolved_result_sha = None
-        resolved_delivery_id = run.completion_event_id
-        next_delivery_at = run.next_delivery_at
-        if run.detached and resolved_delivery_id is None:
+        resolved_delivery_id = self.completion_event_id
+        next_delivery_at = self.next_delivery_at
+        if self.detached and resolved_delivery_id is None:
             resolved_delivery_id = str(uuid4())
             next_delivery_at = now
-        return replace(
-            run,
-            run_status=run_status,
-            exit_code=exit_code,
-            error_kind=error_kind,
-            error_message=error_message,
-            result=result,
+        completed_outcome = replace(
+            outcome,
             result_sha256=resolved_result_sha,
-            result_truncated=result_truncated,
-            metrics=metrics if run_status == RunStatus.SUCCEEDED else None,
-            stdout=stdout,
-            stderr=stderr,
-            stdout_truncated=stdout_truncated,
-            stderr_truncated=stderr_truncated,
-            stdout_sha256=stdout_sha256,
-            stderr_sha256=stderr_sha256,
-            stdout_ref=stdout_ref,
-            stderr_ref=stderr_ref,
+            metrics=outcome.metrics_for(run_status),
             started_at=effective_started,
-            worker_id=worker_id if worker_id is not None else run.worker_id,
-            image_digest=image_digest or run.image_digest,
-            environment_lock_hash=environment_lock_hash or run.environment_lock_hash,
+            duration_ms=resolved_duration,
+        )
+        return replace(
+            self,
+            run_status=run_status,
+            outcome=completed_outcome,
+            lease=replace(self.lease, lease_expires_at=None),
+            started_at=effective_started,
             finished_at=now,
             duration_ms=resolved_duration,
-            lease_expires_at=None,
-            updated_at=now,
             completion_event_id=resolved_delivery_id,
             next_delivery_at=next_delivery_at,
+            updated_at=now,
         )
 
     def mark_lost(
         self,
-        run: NumericalRun,
         now: datetime,
         error_kind: str = ERROR_WORKER_LOST,
         message: str = "求解工作进程失联或租约超时，本次运行已终止",
     ) -> NumericalRun:
-        failed = self.complete_terminal(
-            run,
+        failed = self.complete(
             RunStatus.FAILED,
+            RunOutcome(
+                error_kind=error_kind,
+                error_message=message,
+                started_at=self.started_at,
+            ),
             now,
-            exit_code=None,
-            error_kind=error_kind,
-            error_message=message,
         )
-        return replace(failed, lease_id=None)
+        return replace(failed, lease=replace(failed.lease, lease_id=None))
 
-    def apply_snapshot(self, run: NumericalRun, snapshot: JobSnapshot) -> NumericalRun:
-        if self.is_terminal(run):
-            return run
+    def apply_snapshot(
+        self, snapshot: JobSnapshot, now: datetime | None = None
+    ) -> NumericalRun:
+        if self.is_terminal():
+            return self
+        clock = now or datetime.now(UTC)
         if snapshot.run_status not in TERMINAL_STATUSES:
             next_status = snapshot.run_status
-            if run.run_status == RunStatus.RUNNING and next_status == RunStatus.QUEUED:
+            if self.run_status == RunStatus.RUNNING and next_status == RunStatus.QUEUED:
                 next_status = RunStatus.RUNNING
             return replace(
-                run,
+                self,
                 run_status=next_status,
-                worker_id=snapshot.worker_id or run.worker_id,
-                started_at=run.started_at or snapshot.started_at,
-                image_digest=snapshot.image_digest or run.image_digest,
-                environment_lock_hash=snapshot.environment_lock_hash or run.environment_lock_hash,
-                updated_at=snapshot.finished_at or datetime.now(UTC),
+                lease=replace(
+                    self.lease, worker_id=snapshot.worker_id or self.lease.worker_id
+                ),
+                started_at=self.started_at or snapshot.started_at,
+                image_digest=snapshot.image_digest or self.image_digest,
+                environment_lock_hash=snapshot.environment_lock_hash
+                or self.environment_lock_hash,
+                updated_at=snapshot.finished_at or clock,
             )
-        return self.complete_terminal(
-            run,
+        finished_at = snapshot.finished_at or clock
+        updated = self.complete(
             snapshot.run_status,
-            snapshot.finished_at or datetime.now(UTC),
-            exit_code=snapshot.exit_code,
-            error_kind=snapshot.error_kind,
-            error_message=snapshot.error_message,
-            result=snapshot.result,
-            result_sha256=snapshot.result_sha256,
-            result_truncated=snapshot.result_truncated,
-            metrics=snapshot.metrics,
-            stdout=snapshot.stdout,
-            stderr=snapshot.stderr,
-            stdout_truncated=snapshot.stdout_truncated,
-            stderr_truncated=snapshot.stderr_truncated,
-            stdout_sha256=snapshot.stdout_sha256,
-            stderr_sha256=snapshot.stderr_sha256,
-            stdout_ref=snapshot.stdout_ref,
-            stderr_ref=snapshot.stderr_ref,
-            started_at=snapshot.started_at,
-            worker_id=snapshot.worker_id,
-            duration_ms=snapshot.duration_ms,
-            image_digest=snapshot.image_digest,
-            environment_lock_hash=snapshot.environment_lock_hash,
+            RunOutcome.from_snapshot(snapshot),
+            finished_at,
+        )
+        return replace(
+            updated,
+            lease=replace(
+                updated.lease,
+                worker_id=snapshot.worker_id or updated.lease.worker_id,
+            ),
+            image_digest=snapshot.image_digest or updated.image_digest,
+            environment_lock_hash=snapshot.environment_lock_hash
+            or updated.environment_lock_hash,
         )
 
-    def to_job_spec(self, run: NumericalRun) -> SolverJobSpec:
+    def to_job_spec(self) -> SolverJobSpec:
         return SolverJobSpec(
-            job_id=run.id,
-            run_id=run.id,
-            code=run.code,
-            params=run.params,
-            resources=run.resources,
-            image_digest=run.image_digest,
-            environment_lock_hash=run.environment_lock_hash,
-            queue=run.resources.queue,
-            tenant_id=run.tenant_id,
-            session_id=run.session_id,
-            user_id=run.user_id,
-            actor_kind=run.actor_kind,
-            actor_id=run.actor_id,
-            operation_id=run.operation_id,
-            tool_call_id=run.tool_call_id,
-            request_hash=run.request_hash,
-            code_sha256=run.code_sha256,
-            params_sha256=run.params_sha256,
-            requested_resources=run.requested_resources,
-            detached=run.detached,
-            solver_backend=run.solver_backend,
-            result_kind=run.result_kind,
+            job_id=self.id,
+            run_id=self.id,
+            code=self.code,
+            params=self.params,
+            resources=self.resources,
+            image_digest=self.image_digest,
+            environment_lock_hash=self.environment_lock_hash,
+            queue=self.resources.queue,
+            tenant_id=self.tenant_id,
+            session_id=self.session_id,
+            user_id=self.user_id,
+            actor_kind=self.actor_kind,
+            actor_id=self.actor_id,
+            operation_id=self.operation_id,
+            tool_call_id=self.tool_call_id,
+            request_hash=self.request_hash,
+            code_sha256=self.code_sha256,
+            params_sha256=self.params_sha256,
+            requested_resources=self.requested_resources,
+            detached=self.detached,
+            solver_backend=self.solver_backend,
+            result_kind=self.result_kind,
         )
 
-    def to_job_snapshot(self, run: NumericalRun) -> JobSnapshot:
+    def to_job_snapshot(self) -> JobSnapshot:
+        streams = self.outcome.streams
         return JobSnapshot(
-            job_id=run.id,
-            run_id=run.id,
-            run_status=run.run_status,
-            exit_code=run.exit_code,
-            result=run.result,
-            metrics=run.metrics,
-            result_sha256=run.result_sha256,
-            result_truncated=run.result_truncated,
-            stdout=run.stdout,
-            stderr=run.stderr,
-            stdout_truncated=run.stdout_truncated,
-            stderr_truncated=run.stderr_truncated,
-            stdout_sha256=run.stdout_sha256 or "",
-            stderr_sha256=run.stderr_sha256 or "",
-            stdout_ref=run.stdout_ref,
-            stderr_ref=run.stderr_ref,
-            started_at=run.started_at,
-            finished_at=run.finished_at,
-            duration_ms=run.duration_ms,
-            error_kind=run.error_kind,
-            error_message=run.error_message,
-            worker_id=run.worker_id,
-            image_digest=run.image_digest,
-            environment_lock_hash=run.environment_lock_hash,
+            job_id=self.id,
+            run_id=self.id,
+            run_status=self.run_status,
+            exit_code=self.outcome.exit_code,
+            result=self.outcome.result,
+            metrics=self.outcome.metrics,
+            result_sha256=self.outcome.result_sha256,
+            result_truncated=self.outcome.result_truncated,
+            stdout=streams.stdout,
+            stderr=streams.stderr,
+            stdout_truncated=streams.stdout_truncated,
+            stderr_truncated=streams.stderr_truncated,
+            stdout_sha256=streams.stdout_sha256 or "",
+            stderr_sha256=streams.stderr_sha256 or "",
+            stdout_ref=streams.stdout_ref,
+            stderr_ref=streams.stderr_ref,
+            started_at=self.started_at,
+            finished_at=self.finished_at,
+            duration_ms=self.duration_ms,
+            error_kind=self.outcome.error_kind,
+            error_message=self.outcome.error_message,
+            worker_id=self.lease.worker_id,
+            image_digest=self.image_digest,
+            environment_lock_hash=self.environment_lock_hash,
         )
 
-    def pending_data(self, run: NumericalRun) -> dict[str, Any]:
+    def pending_data(self) -> dict[str, Any]:
         return {
             "ok": True,
             "pending": True,
-            "operation_id": run.operation_id,
-            "run_id": run.id,
+            "operation_id": self.operation_id,
+            "run_id": self.id,
             "run_status": "running",
             "mcp_server": "numerics",
             "tool_name": "solve_model",
-            "tool_call_id": run.tool_call_id,
+            "tool_call_id": self.tool_call_id,
         }
 
-    def _base_data(self, run: NumericalRun, tool_name: str) -> dict[str, Any]:
+    def _base_data(self, tool_name: str) -> dict[str, Any]:
         return {
             "ok": True,
             "mcp_server": "numerics",
             "tool_name": tool_name,
-            "result_kind": run.result_kind,
-            "operation_id": run.operation_id,
-            "run_id": run.id,
-            "tool_call_id": run.tool_call_id,
-            "run_status": run.run_status.value,
-            "params": run.params,
-            "params_sha256": run.params_sha256,
-            "code_sha256": run.code_sha256,
-            "resources": run.resources.as_dict(),
-            "solver_backend": run.solver_backend,
-            "image_digest": run.image_digest,
-            "environment_lock_hash": run.environment_lock_hash,
-            "started_at": run.started_at.isoformat() if run.started_at else None,
-            "finished_at": run.finished_at.isoformat() if run.finished_at else None,
-            "duration_ms": run.duration_ms,
+            "result_kind": self.result_kind,
+            "operation_id": self.operation_id,
+            "run_id": self.id,
+            "tool_call_id": self.tool_call_id,
+            "run_status": self.run_status.value,
+            "params": self.params,
+            "params_sha256": self.params_sha256,
+            "code_sha256": self.code_sha256,
+            "resources": self.resources.as_dict(),
+            "solver_backend": self.solver_backend,
+            "image_digest": self.image_digest,
+            "environment_lock_hash": self.environment_lock_hash,
+            "started_at": self.started_at.isoformat() if self.started_at else None,
+            "finished_at": self.finished_at.isoformat() if self.finished_at else None,
+            "duration_ms": self.duration_ms,
         }
 
-    def terminal_data(self, run: NumericalRun, tool_name: str = "solve_model") -> dict[str, Any]:
-        data = self._base_data(run, tool_name)
-        result_value: Any = run.result
-        truncated = bool(run.result_truncated)
-        if result_value is not None and self._inline_result_max_bytes > 0:
+    def terminal_data(
+        self,
+        tool_name: str = "solve_model",
+        inline_result_max_bytes: int = DEFAULT_INLINE_RESULT_MAX_BYTES,
+    ) -> dict[str, Any]:
+        data = self._base_data(tool_name)
+        outcome = self.outcome
+        result_value: Any = outcome.result
+        truncated = bool(outcome.result_truncated)
+        if result_value is not None and inline_result_max_bytes > 0:
             encoded = canonical_codec.encode(result_value).encode("utf-8")
-            if len(encoded) > self._inline_result_max_bytes:
+            if len(encoded) > inline_result_max_bytes:
                 result_value = None
                 truncated = True
-        result_sha = run.result_sha256
-        if result_sha is None and run.result is not None:
+        result_sha = outcome.result_sha256
+        if result_sha is None and outcome.result is not None:
             try:
                 result_sha = hashlib.sha256(
-                    canonical_codec.encode(run.result).encode("utf-8")
+                    canonical_codec.encode(outcome.result).encode("utf-8")
                 ).hexdigest()
             except (TypeError, ValueError):
                 result_sha = None
         data.update(
             {
-                "exit_code": run.exit_code,
-                "metrics": run.metrics if run.run_status == RunStatus.SUCCEEDED else None,
+                "exit_code": outcome.exit_code,
+                "metrics": outcome.metrics_for(self.run_status),
                 "result": result_value,
                 "result_sha256": result_sha,
                 "result_truncated": truncated,
-                "error_kind": run.error_kind,
-                "error_message": run.error_message,
-                "stdout": run.stdout,
-                "stdout_truncated": run.stdout_truncated,
-                "stdout_sha256": run.stdout_sha256,
-                "stdout_ref": run.stdout_ref,
-                "stderr": run.stderr,
-                "stderr_truncated": run.stderr_truncated,
-                "stderr_sha256": run.stderr_sha256,
-                "stderr_ref": run.stderr_ref,
-                "worker_id": run.worker_id,
+                "error_kind": outcome.error_kind,
+                "error_message": outcome.error_message,
+                **outcome.streams.evidence_fields(),
+                "worker_id": self.lease.worker_id,
             }
         )
         return data
 
     def view_data(
         self,
-        run: NumericalRun,
         tool_name: str = "get_run_result",
         now: datetime | None = None,
+        inline_result_max_bytes: int = DEFAULT_INLINE_RESULT_MAX_BYTES,
     ) -> dict[str, Any]:
-        if self.is_terminal(run):
-            return self.terminal_data(run, tool_name=tool_name)
-        data = self._base_data(run, tool_name)
-        started = run.started_at or run.created_at
+        if self.is_terminal():
+            return self.terminal_data(tool_name, inline_result_max_bytes)
+        data = self._base_data(tool_name)
+        started = self.started_at or self.created_at
         clock = now or datetime.now(UTC)
         elapsed = max(0, int((clock - started).total_seconds() * 1000)) if started else None
         data.update(
@@ -805,7 +923,7 @@ class RunLifecycle:
                 "stderr_truncated": False,
                 "stderr_sha256": None,
                 "stderr_ref": None,
-                "worker_id": run.worker_id,
+                "worker_id": self.lease.worker_id,
                 "duration_ms": elapsed,
             }
         )
