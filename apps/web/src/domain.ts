@@ -124,6 +124,8 @@ export const SERVICE_LABELS: Record<string, string> = {
   templates: "实验模板库",
   "experiment-templates": "实验模板库",
   "sandbox-bash": "代码沙箱",
+  numerics: "数值计算",
+  planning: "实验规划",
 };
 
 export const QUERY_LABELS: Record<string, string> = {
@@ -143,6 +145,11 @@ export const QUERY_LABELS: Record<string, string> = {
   list_templates: "模板列表",
   render_experiment_plan: "实验方案生成",
   Bash: "草稿试跑",
+  solve_model: "数值计算求解",
+  get_run_result: "数值计算结果查询",
+  submit_experiment_planning_report: "提交实验规划报告",
+  validate_experiment_planning_report: "核验实验规划方案",
+  search_experiment_planning_reports: "检索历史实验规划报告",
 };
 
 export const FORMULATION_ROLE_LABELS: Record<string, string> = {

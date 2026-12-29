@@ -21,6 +21,7 @@ from sextans.contracts import (
     OperationCompletedData,
     OperationWaitingData,
     PendingReviewItem,
+    ReviewDecision,
     RunCompletedData,
     RunState,
     RunStatus,
@@ -28,6 +29,8 @@ from sextans.contracts import (
     RuntimeRunRequest,
     SessionStatusData,
     SSEEventType,
+    ToolCallCompletedData,
+    ToolCallStatus,
 )
 
 from runtime.app.archive.capture import ArchiveCapture
@@ -809,6 +812,28 @@ class RunOrchestrator:
             )
             used += len(message.content)
             messages.append(message)
+            if wakeup.tool_name == "solve_model":
+                await self._events.emit(
+                    request.session_id,
+                    SSEEventType.TOOL_CALL_COMPLETED,
+                    EventActorEnvelope.from_state(
+                        snapshot.values,
+                        ToolCallCompletedData(
+                            tenant_id=str(request.tenant_id),
+                            tool_call_id=wakeup.tool_call_id,
+                            tool_name="solve_model",
+                            status=(
+                                ToolCallStatus.SUCCESS
+                                if wakeup.status == "completed"
+                                else ToolCallStatus.ERROR
+                            ),
+                            output=wakeup.output,
+                            error=wakeup.error,
+                            duration_ms=self._wake_duration_ms(wakeup.output),
+                            review_result=ReviewDecision.ALLOW,
+                        ).model_dump(mode="json"),
+                    ),
+                )
         if messages:
             await self._graph.aupdate_state(
                 config,
@@ -826,6 +851,15 @@ class RunOrchestrator:
             await self._execute_turn(None, config, request.session_id, request.tenant_id, run_id)
             return
         await self.run(request, run_id)
+
+    @staticmethod
+    def _wake_duration_ms(output: dict[str, Any] | None) -> int:
+        if not isinstance(output, dict):
+            return 0
+        value = output.get("duration_ms")
+        if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+            return value
+        return 0
 
     async def run(self, request: RuntimeRunRequest, run_id: str) -> None:
         session_id = request.session_id

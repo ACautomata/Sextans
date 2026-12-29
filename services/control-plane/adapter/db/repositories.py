@@ -764,7 +764,9 @@ class DjangoSessionRepository:
         review_result: str,
         now: datetime,
     ) -> ToolCall:
-        row, _created = ToolCallRow.objects.using("session").update_or_create(
+        mcp_server = output.get("mcp_server") if isinstance(output, dict) else None
+        has_mcp_server = isinstance(mcp_server, str) and bool(mcp_server.strip())
+        row, created = ToolCallRow.objects.using("session").update_or_create(
             session_id=session_id,
             tool_call_id=tool_call_id,
             defaults={
@@ -779,7 +781,7 @@ class DjangoSessionRepository:
             create_defaults={
                 "tenant_id": tenant_id,
                 "tool_name": tool_name,
-                "mcp_server": "unknown",
+                "mcp_server": mcp_server if has_mcp_server else "unknown",
                 "input": {},
                 "status": status,
                 "output": output,
@@ -789,6 +791,14 @@ class DjangoSessionRepository:
                 "created_at": now,
             },
         )
+        if not created and has_mcp_server:
+            backfilled = (
+                ToolCallRow.objects.using("session")
+                .filter(pk=row.pk, mcp_server="unknown")
+                .update(mcp_server=mcp_server)
+            )
+            if backfilled:
+                row.mcp_server = mcp_server
         return self._tool_call_from_row(row)
 
 

@@ -613,6 +613,79 @@ class ToolCatalog:
                         "additionalProperties": False,
                     },
                 ),
+                ToolDefinition(
+                    name="solve_model",
+                    mcp_server="numerics",
+                    side_effecting=True,
+                    description=(
+                        "在正式数值计算后端真实求解你定稿的 Python 数学模型脚本"
+                        "（传入代码内容字符串，不传草稿路径）。"
+                        "像 srun 前台附加一样默认在 timeout 秒（默认 60，最大 120）内等待："
+                        "窗口内完成直接返回 run_status 与结果；到点未完成或设置 "
+                        "run_in_background=true（像 sbatch 后台提交）会自动转后台"
+                        "并立即返回 pending=true、operation_id 和 run_id，"
+                        "不会判失败也不会终止计算。转入后台后，计算结束时系统会自动通知你"
+                        "并带回最终结果——等待期间不要反复调用 get_run_result 轮询，"
+                        "可先处理其他工作或向用户说明计算正在进行。"
+                        "get_run_result 仅供偶尔单次核对状态。"
+                        "草稿试跑请先用 Bash，Bash 试跑结果不能作为正式求解依据。"
+                    ),
+                    args_schema={
+                        "type": "object",
+                        "additionalProperties": False,
+                        "properties": {
+                            "code": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 100000,
+                                "description": "定稿 Python 模型脚本内容字符串（非草稿文件路径）",
+                            },
+                            "params": {"type": "object", "default": {}},
+                            "resources": {
+                                "type": "object",
+                                "additionalProperties": False,
+                                "properties": {
+                                    "cpus": {"type": "number", "exclusiveMinimum": 0},
+                                    "memory_mb": {"type": "integer", "exclusiveMinimum": 0},
+                                    "walltime_seconds": {
+                                        "type": "integer",
+                                        "exclusiveMinimum": 0,
+                                        "default": 600,
+                                    },
+                                    "queue": {"type": "string"},
+                                },
+                            },
+                            "timeout": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 120,
+                                "default": 60,
+                            },
+                            "run_in_background": {"type": "boolean", "default": False},
+                            "operation_id": {"type": "string"},
+                            "tool_call_id": {"type": "string"},
+                        },
+                        "required": ["code"],
+                    },
+                ),
+                ToolDefinition(
+                    name="get_run_result",
+                    mcp_server="numerics",
+                    side_effecting=False,
+                    description=(
+                        "单次即时核对正式数值求解运行的状态与结果（非阻塞、不长轮询）。"
+                        "后台作业完成后系统会自动通知并带回最终结果，无需反复轮询；本工具仅供偶尔单次确认。"
+                    ),
+                    args_schema={
+                        "type": "object",
+                        "additionalProperties": False,
+                        "properties": {
+                            "run_id": {"type": "string", "minLength": 1},
+                            "tool_call_id": {"type": "string"},
+                        },
+                        "required": ["run_id"],
+                    },
+                ),
             ]
         )
 

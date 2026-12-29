@@ -123,7 +123,7 @@ class TestSolveModelMcpContract:
         assert envelope is not None
         return envelope.data
 
-    async def test_schemas_descriptions_and_catalog_untouched(
+    async def test_schemas_descriptions_and_catalog_entries_match(
         self, harness: NumericsToolHarness
     ) -> None:
         async with harness.client(harness.token()) as client:
@@ -156,8 +156,19 @@ class TestSolveModelMcpContract:
         assert "wait_seconds" not in get_tool.input_schema["properties"]
 
         catalog = ToolCatalog.default()
-        assert catalog.get("solve_model") is None
-        assert catalog.get("get_run_result") is None
+        solve_entry = catalog.get("solve_model")
+        assert solve_entry is not None
+        assert solve_entry.mcp_server == "numerics"
+        assert solve_entry.side_effecting is True
+        assert solve_entry.description == solve_tool.description == SOLVE_MODEL_DESCRIPTION
+        assert solve_entry.args_schema == solve_tool.input_schema == SOLVE_MODEL_ARGS_SCHEMA
+
+        get_entry = catalog.get("get_run_result")
+        assert get_entry is not None
+        assert get_entry.mcp_server == "numerics"
+        assert get_entry.side_effecting is False
+        assert get_entry.description == get_tool.description == GET_RUN_RESULT_DESCRIPTION
+        assert get_entry.args_schema == get_tool.input_schema == GET_RUN_RESULT_ARGS_SCHEMA
         assert "cancel_job" not in catalog.names()
 
     async def test_wrong_scope_and_missing_token_return_401(
