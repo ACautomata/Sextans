@@ -25,8 +25,9 @@ from sextans.common import InternalToken  # noqa: E402
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 TEST_DB = f"test_sextans_mcp_formulation_{os.getpid()}"
-ADMIN_DSN = "host=127.0.0.1 port=5432 dbname=postgres user=postgres password=postgres"
-TEST_DATABASE_URL = f"postgresql://postgres:postgres@127.0.0.1:5432/{TEST_DB}"
+POSTGRES_PORT = os.environ.get("POSTGRES_PORT", "5432")
+ADMIN_DSN = f"host=127.0.0.1 port={POSTGRES_PORT} dbname=postgres user=postgres password=postgres"
+TEST_DATABASE_URL = f"postgresql://postgres:postgres@127.0.0.1:{POSTGRES_PORT}/{TEST_DB}"
 TEST_JWT_SECRET = "test-internal-jwt-secret-for-formulation-rules"
 
 TENANT_A = UUID("0190f000-0000-7000-8000-0000000000a1")
@@ -55,15 +56,15 @@ class DatabaseHarness:
             conn.execute(f'DROP DATABASE IF EXISTS "{self._name}" WITH (FORCE)')
 
     def truncate(self) -> None:
-        with psycopg.connect(self._dsn(), autocommit=True) as conn:
+        with psycopg.connect(self.dsn(), autocommit=True) as conn:
             conn.execute(
                 "TRUNCATE TABLE mcp_formulation.publication, "
                 "mcp_formulation.rule, mcp_formulation.formulation"
             )
 
-    def _dsn(self) -> str:
+    def dsn(self) -> str:
         return (
-            f"host=127.0.0.1 port=5432 dbname={self._name} "
+            f"host=127.0.0.1 port={POSTGRES_PORT} dbname={self._name} "
             "user=postgres password=postgres options='-c search_path=mcp_formulation'"
         )
 
@@ -120,8 +121,7 @@ class FormulationTestFixtures:
     @pytest.fixture
     async def repository(self, database_url: str, clean_database: None) -> AsyncIterator:
         repo = await PostgresFormulationRepository.connect(
-            "host=127.0.0.1 port=5432 dbname="
-            f"{TEST_DB} user=postgres password=postgres options='-c search_path=mcp_formulation'"
+            DatabaseHarness().dsn()
         )
         yield repo
         await repo.close()

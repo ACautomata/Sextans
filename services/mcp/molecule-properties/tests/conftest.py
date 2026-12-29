@@ -25,8 +25,9 @@ from sextans.common import InternalToken  # noqa: E402
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 TEST_DB = f"test_sextans_mcp_properties_{os.getpid()}"
-ADMIN_DSN = "host=127.0.0.1 port=5432 dbname=postgres user=postgres password=postgres"
-TEST_DATABASE_URL = f"postgresql://postgres:postgres@127.0.0.1:5432/{TEST_DB}"
+POSTGRES_PORT = os.environ.get("POSTGRES_PORT", "5432")
+ADMIN_DSN = f"host=127.0.0.1 port={POSTGRES_PORT} dbname=postgres user=postgres password=postgres"
+TEST_DATABASE_URL = f"postgresql://postgres:postgres@127.0.0.1:{POSTGRES_PORT}/{TEST_DB}"
 
 
 class DatabaseHarness:
