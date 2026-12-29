@@ -104,20 +104,27 @@ class TestSolverCatalogContract:
         assert get_tool.args_schema == fastmcp_tools["get_run_result"].input_schema
         assert get_tool.args_schema["required"] == ["run_id"]
 
-        # Report tools belong to #200 and internal lookup tools never enter the catalog.
+        # Report tools are published by #200; internal lookup tools never enter the catalog.
+        for name in ("get_validation_report", "cancel_job"):
+            assert catalog.get(name) is None
         for name in (
             "submit_experiment_planning_report",
             "validate_experiment_planning_report",
             "search_experiment_planning_reports",
-            "get_validation_report",
-            "cancel_job",
         ):
-            assert catalog.get(name) is None
+            assert catalog.get(name) is not None
 
     def test_skill_guidance_covers_smoke_formal_wakeup_and_no_polling(self) -> None:
         skill = SkillRegistry.default().get("numerical_modeling")
         assert skill is not None
-        assert skill.bound_tools == ("Bash", "solve_model", "get_run_result")
+        assert skill.bound_tools == (
+            "Bash",
+            "solve_model",
+            "get_run_result",
+            "validate_experiment_planning_report",
+            "search_experiment_planning_reports",
+            "submit_experiment_planning_report",
+        )
         text = skill.instructions
         for phrase in (
             "solve_model",
