@@ -39,6 +39,7 @@ class AgentState(TypedDict, total=False):
     handoff_context: dict[str, Any] | None
     handoff_init_status: str | None
     pending_waits: list[dict[str, Any]]
+    presentation_turn_aborted: bool
     actor_kind: str
     actor_id: str
     allowed_tools: list[str] | None
@@ -123,7 +124,9 @@ class ReActGraph:
 
     @staticmethod
     def _route_after_tools(state: AgentState) -> str:
-        return END if state.get("pending_waits") else "agent"
+        if state.get("pending_waits") or state.get("presentation_turn_aborted"):
+            return END
+        return "agent"
 
     @staticmethod
     def _route_after_agent(state: AgentState) -> str:

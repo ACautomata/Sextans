@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import logging
 import re
 from collections.abc import Sequence
 
@@ -10,24 +9,20 @@ from sextans.contracts import (
     PresentationDecision,
 )
 
-from runtime.app.presentation.inline_data import FreeViewInlineDataDetector
 from runtime.app.presentation.library import InterfaceSpec
 from runtime.app.presentation.model import (
-    AuthoritativeRecordQuery,
-    DataReferenceExtractor,
     PresentationRule,
     PresentationRuleContext,
     PresentationViolation,
     TermMatcher,
 )
-from runtime.app.presentation.program import ProgramCalls, ProgramText
+from runtime.app.presentation.program import ProgramText
 
 AT_SYMBOL = re.compile(r"@([A-Za-z_][A-Za-z0-9_]*)")
 COMPONENT_CALL = re.compile(r"(?<![A-Za-z0-9_@.$])([A-Z][A-Za-z0-9_]*)\s*\(")
 FORBIDDEN_STATEMENT = re.compile(r"\b(?:Query|Mutation)\s*\(")
 ROOT_ASSIGNMENT = re.compile(r"(?m)^\s*root\s*=")
 
-logger = logging.getLogger(__name__)
 
 
 class InterfaceEnvelopeRule:
@@ -49,6 +44,35 @@ class InterfaceEnvelopeRule:
                 rule="interface_envelope",
                 code="UNSUPPORTED_INTERFACE_VERSION",
                 message="界面描述版本与当前受支持的版本不一致",
+            )
+        return None
+
+
+class SourceAnnotationRule:
+    """New interfaces must annotate source query-record tool_call_ids."""
+
+    MAX_IDS = 16
+    ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
+
+    async def check(
+        self,
+        descriptor: InterfaceDescriptor,
+        context: PresentationRuleContext,
+    ) -> PresentationViolation | None:
+        ids = descriptor.source_tool_call_ids
+        if not ids:
+            return PresentationViolation(
+                rule="interface_source_annotation",
+                code="SOURCE_ANNOTATION_MISSING",
+                message="界面描述缺少来源标注，请标注来源查询记录的工具调用编号",
+            )
+        if len(ids) > self.MAX_IDS or any(
+            not isinstance(item, str) or self.ID_PATTERN.fullmatch(item) is None for item in ids
+        ):
+            return PresentationViolation(
+                rule="interface_source_annotation",
+                code="SOURCE_ANNOTATION_INVALID",
+                message="来源标注格式无效，请填写来源查询记录的工具调用编号",
             )
         return None
 
@@ -130,133 +154,40 @@ class SymbolWhitelistRule:
         return None
 
 
-class FreeViewRule:
-    """Free views need a dataRef and may only load pinned library URLs."""
+class FreeViewForbiddenRule:
+    """New interfaces never use the retired HtmlView free view or dataRef injection."""
 
-    URL_PATTERN = re.compile(r"(?:https?:)?//[^\s\"'`<>()\\]+", re.IGNORECASE)
-    NULL_LITERALS = frozenset({"null", "true", "false"})
-    NUMBER_PATTERN = re.compile(r"-?\d+(?:\.\d+)?")
+    RULE = "interface_free_view"
+    FREE_VIEW_PATTERN = re.compile(r"(?<![A-Za-z0-9_@.$])HtmlView\b")
+    DATA_REF_PATTERN = re.compile(r"\bdataRef\b|\b__SEXTANS_DATA__\b")
 
-    def __init__(self) -> None:
-        self._calls = ProgramCalls()
+    @classmethod
+    def free_view_violation(cls) -> PresentationViolation:
+        return PresentationViolation(
+            rule=cls.RULE,
+            code="FREE_VIEW_FORBIDDEN",
+            message="自由视图已停用，请使用受控组件呈现内容并标注来源查询记录",
+        )
 
-    async def check(
-        self,
-        descriptor: InterfaceDescriptor,
-        context: PresentationRuleContext,
-    ) -> PresentationViolation | None:
-        spec = context.spec
-        for arguments in self._calls.calls(descriptor.program, spec.free_view_component):
-            if not self._has_data_ref(arguments):
-                return PresentationViolation(
-                    rule="interface_free_view",
-                    code="FREE_VIEW_DATA_REF_MISSING",
-                    message="自由视图必须通过 dataRef 引用当前任务中的权威记录",
-                )
-            if not arguments:
-                continue
-            html = self._calls.string_literal(arguments[0])
-            if html is None:
-                continue
-            offending = self._first_disallowed_url(
-                html, spec.free_view_pinned_urls, spec.free_view_namespace_urls
-            )
-            if offending is not None:
-                return PresentationViolation(
-                    rule="interface_free_view",
-                    code="FREE_VIEW_URL_NOT_ALLOWED",
-                    message="自由视图使用了白名单之外的模块地址",
-                )
-        return None
-
-    def _has_data_ref(self, arguments: tuple[str, ...]) -> bool:
-        if len(arguments) < 2:
-            return False
-        value = arguments[1].strip()
-        if not value:
-            return False
-        literal = self._calls.string_literal(value)
-        if literal is not None:
-            return bool(literal.strip())
-        if value.startswith("["):
-            if not value.endswith("]"):
-                return False
-            inner = value[1:-1].strip()
-            if not inner:
-                return False
-            parts = self._calls.split_array_items(inner)
-            if not parts:
-                return False
-            for part in parts:
-                item = part.strip()
-                if not item or item in self.NULL_LITERALS:
-                    return False
-                item_literal = self._calls.string_literal(item)
-                if item_literal is not None and not item_literal.strip():
-                    return False
-                if item_literal is None and (
-                    item.startswith("{") or self.NUMBER_PATTERN.fullmatch(item)
-                ):
-                    return False
-            return True
-        if value in self.NULL_LITERALS or value.startswith("{"):
-            return False
-        return self.NUMBER_PATTERN.fullmatch(value) is None
-
-    def _first_disallowed_url(
-        self,
-        html: str,
-        pinned_urls: frozenset[str],
-        namespace_urls: frozenset[str],
-    ) -> str | None:
-        for match in self.URL_PATTERN.finditer(html):
-            url = match.group(0)
-            if url in namespace_urls:
-                continue
-            if url not in pinned_urls:
-                return url
-        return None
-
-
-class FreeViewInlineDataRule:
-    """Free views must read authoritative data from injected data, never inline it."""
-
-    MESSAGES = {
-        "coordinates": "自由视图不得内联分子坐标，3D 分子视图必须读取查询记录中的权威构象数据",
-        "atom_literal": "自由视图不得自行拼凑分子几何，3D 分子视图必须读取查询记录中的权威构象数据",
-        "smiles_geometry": (
-            "自由视图不得由结构文本在页面内生成分子几何，"
-            "3D 分子视图必须读取查询记录中的权威构象数据"
-        ),
-        "smiles": "自由视图不得内联分子结构文本，只能读取宿主注入的权威记录",
-        "inline_data": "自由视图不得内联任务数据，只能读取宿主注入的权威记录",
-        "scientific_value": "自由视图不得内联科学数值，只能读取宿主注入的权威记录",
-    }
-    DEFAULT_MESSAGE = "自由视图不得内联任务数据，只能读取宿主注入的权威记录"
-
-    def __init__(self) -> None:
-        self._calls = ProgramCalls()
-        self._detector = FreeViewInlineDataDetector()
+    @classmethod
+    def data_ref_violation(cls) -> PresentationViolation:
+        return PresentationViolation(
+            rule=cls.RULE,
+            code="DATA_REF_FORBIDDEN",
+            message="界面不支持数据引用注入，请将来源查询记录中的数据逐字转写到受控组件参数并标注来源",
+        )
 
     async def check(
         self,
         descriptor: InterfaceDescriptor,
         context: PresentationRuleContext,
     ) -> PresentationViolation | None:
-        spec = context.spec
-        for arguments in self._calls.calls(descriptor.program, spec.free_view_component):
-            if not arguments:
-                continue
-            html = self._calls.string_literal(arguments[0])
-            if html is None:
-                continue
-            finding = self._detector.detect(html)
-            if finding is not None:
-                return PresentationViolation(
-                    rule="interface_free_view",
-                    code="FREE_VIEW_INLINE_DATA",
-                    message=self.MESSAGES.get(finding.kind, self.DEFAULT_MESSAGE),
-                )
+        del context
+        code = ProgramText(descriptor.program).code
+        if self.FREE_VIEW_PATTERN.search(code) is not None:
+            return self.free_view_violation()
+        if self.DATA_REF_PATTERN.search(code) is not None:
+            return self.data_ref_violation()
         return None
 
 
@@ -316,91 +247,27 @@ class ProgramDowngradeRule:
         return None
 
 
-class AuthoritativeDataRule:
-    """Every referenced authoritative record must exist in the current research task."""
+class MessageSurfaceRule:
+    """New interfaces render only in the message stream; detail surfaces are retired."""
 
-    def __init__(
+    RULE = "interface_surface"
+    CODE = "INTERFACE_SURFACE_FORBIDDEN"
+    MESSAGE = "生成界面仅在消息流中展示，热点笔记等右侧明细区域由原生组件呈现"
+
+    @classmethod
+    def violation(cls) -> PresentationViolation:
+        return PresentationViolation(rule=cls.RULE, code=cls.CODE, message=cls.MESSAGE)
+
+    async def check(
         self,
-        extractor: DataReferenceExtractor,
-        records: AuthoritativeRecordQuery | None = None,
-    ) -> None:
-        self._extractor = extractor
-        self._records = records
-
-    async def check(
-        self, descriptor: InterfaceDescriptor, context: PresentationRuleContext
+        descriptor: InterfaceDescriptor,
+        context: PresentationRuleContext,
     ) -> PresentationViolation | None:
-        caller = context.presentation
-        for reference in self._extractor.extract(descriptor):
-            if not reference.is_valid:
-                return PresentationViolation(
-                    rule="authoritative_data",
-                    code="INVALID_DATA_REFERENCE",
-                    message="界面引用的数据格式无效",
-                )
-            if self._records is None:
-                return PresentationViolation(
-                    rule="authoritative_data",
-                    code="AUTHORITATIVE_DATA_UNAVAILABLE",
-                    message="暂无法核实界面引用的数据是否属于当前研发任务",
-                )
-            try:
-                found = await self._records.exists(reference, caller)
-            except Exception:
-                logger.exception(
-                    "authoritative record lookup failed for %s", reference.canonical
-                )
-                return PresentationViolation(
-                    rule="authoritative_data",
-                    code="AUTHORITATIVE_DATA_UNAVAILABLE",
-                    message="暂无法核实界面引用的数据是否属于当前研发任务",
-                )
-            if not found:
-                return PresentationViolation(
-                    rule="authoritative_data",
-                    code="AUTHORITATIVE_DATA_NOT_FOUND",
-                    message="界面引用的数据不存在于当前研发任务",
-                )
-        return None
-
-
-SURFACE_REFERENCE_KINDS: dict[str, str] = {
-    InterfaceSurface.HOT_NOTE.value: "hot_note",
-    InterfaceSurface.MEMORY_INDEX.value: "memory_index",
-    InterfaceSurface.ACTIVITY_TIMELINE.value: "activity_timeline",
-    InterfaceSurface.TEAM_BOARD.value: "team_board",
-    InterfaceSurface.REVIEW_DETAIL.value: "review_record",
-    InterfaceSurface.VALIDATION_DETAIL.value: "validation_report",
-}
-
-
-class SurfaceBindingRule:
-    """A detail-interface surface must reference its authoritative task record."""
-
-    def __init__(self, extractor: DataReferenceExtractor) -> None:
-        self._extractor = extractor
-
-    async def check(
-        self, descriptor: InterfaceDescriptor, context: PresentationRuleContext
-    ) -> PresentationViolation | None:
-        caller = context.presentation
         raw_surface = descriptor.surface
-        surface = raw_surface.value if hasattr(raw_surface, "value") else str(raw_surface)
-        kind = SURFACE_REFERENCE_KINDS.get(surface)
-        if kind is None:
-            return None
-        for reference in self._extractor.extract(descriptor):
-            if (
-                reference.is_valid
-                and reference.kind == kind
-                and reference.record_id == caller.session_id
-            ):
-                return None
-        return PresentationViolation(
-            rule="interface_surface",
-            code="SURFACE_DATA_REFERENCE_MISMATCH",
-            message="界面缺少对应当前研发任务权威记录的引用",
-        )
+        value = raw_surface.value if isinstance(raw_surface, InterfaceSurface) else str(raw_surface)
+        if value != InterfaceSurface.MESSAGE.value:
+            return MessageSurfaceRule.violation()
+        return None
 
 
 class DeterministicPresentationRules:

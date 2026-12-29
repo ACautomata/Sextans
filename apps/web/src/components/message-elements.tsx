@@ -13,7 +13,6 @@ import {
 } from "../domain";
 import { ArtifactCardShell } from "./ArtifactCardShell";
 
-import { useDetailReplacement } from "./DetailReplacement";
 export interface EvidenceItem {
   title: string;
   source: string | string[];
@@ -140,9 +139,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** Deterministic query validation status stays native even when details are generated. */
+/** Deterministic query validation status and detail always stay native. */
 export function QueryValidationStatus({ output }: { output: unknown }) {
-  const { validationReplaced } = useDetailReplacement();
   const validation = isRecord(output) ? output.validation : undefined;
   const outcome = queryOutcomeLabel(output);
   const validationDetails = validationView(validation);
@@ -159,11 +157,10 @@ export function QueryValidationStatus({ output }: { output: unknown }) {
       {validationDetails && validationDetails.covered.length > 0 && (
         <div className="query-scope-note">核验结果仅适用于当前已编码规则范围</div>
       )}
-      {!validationReplaced && validationDetails && (
-        validationDetails.violations.length > 0 ||
-        validationDetails.warnings.length > 0 ||
-        validationDetails.indeterminate.length > 0
-      ) && (
+      {validationDetails &&
+        (validationDetails.violations.length > 0 ||
+          validationDetails.warnings.length > 0 ||
+          validationDetails.indeterminate.length > 0) && (
         <ul className="query-validation-issues">
           {validationDetails.violations.map((message, index) => (
             <li className="issue-violation" key={`violation-${index}`}>未通过：{message}</li>
@@ -176,7 +173,7 @@ export function QueryValidationStatus({ output }: { output: unknown }) {
           ))}
         </ul>
       )}
-      {!validationReplaced && scopeText && (
+      {scopeText && (
         <details className="query-validation-scope">
           <summary>核验范围与依据</summary>
           <pre>{scopeText}</pre>
@@ -201,7 +198,6 @@ export function QueryRecord({
   recordId,
 }: QueryRecordProps) {
   const [open, setOpen] = useState(defaultOpen);
-  const { reviewReplaced } = useDetailReplacement();
   const exploratory = isExploratoryDraft(service, query, output);
   const stdoutPreview =
     exploratory && isRecord(output) && typeof output.stdout === "string" && output.stdout.trim()
@@ -209,7 +205,6 @@ export function QueryRecord({
       : undefined;
   const hasBody =
     !generated &&
-    !reviewReplaced &&
     (params !== undefined || output !== undefined || (evidence && evidence.length > 0) || table);
   return (
     <article
@@ -249,7 +244,7 @@ export function QueryRecord({
             {stdoutPreview && <pre className="code-block draft-stdout">{stdoutPreview}</pre>}
           </div>
         )}
-        {!reviewReplaced && summary && <p className="query-summary">{summary}</p>}
+        {summary && <p className="query-summary">{summary}</p>}
         {generated && <div className="query-generated">{generated}</div>}
         {open && hasBody && (
           <div className="query-body">

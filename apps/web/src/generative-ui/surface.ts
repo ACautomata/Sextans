@@ -1,9 +1,9 @@
-// Display surfaces for generated interfaces: message stream by default, or one
-// of the context/collaboration detail regions. Every detail surface is bound to
-// a task-scoped authoritative dataRef so an interface cannot cross regions or
-// tasks, and native status/conclusions stay rendered by the host components.
+// Deprecated display surfaces. New interfaces always render in the message
+// stream; these values are retained only to parse and replay archived surface
+// records read-only. `surfaceBindingMatched` is a legacy replay task-isolation
+// check, not a presentation rule for new interfaces.
 import type { InterfaceDescriptor, InterfaceSurface } from "@sextans/api-client";
-import { parseDataRef, type FreeViewDataRefKind } from "./free-view/data";
+import { parseDataRef, type FreeViewDataRefKind } from "./legacy/data";
 
 export const INTERFACE_SURFACES: readonly InterfaceSurface[] = [
   "message",
@@ -15,8 +15,7 @@ export const INTERFACE_SURFACES: readonly InterfaceSurface[] = [
   "validation_detail",
 ];
 
-/** The authoritative record kind each detail surface must reference (by task id). */
-export const SURFACE_REFERENCE_KINDS: Partial<Record<InterfaceSurface, FreeViewDataRefKind>> = {
+const SURFACE_REFERENCE_KINDS: Partial<Record<InterfaceSurface, FreeViewDataRefKind>> = {
   hot_note: "hot_note",
   memory_index: "memory_index",
   activity_timeline: "activity_timeline",
@@ -35,11 +34,7 @@ export function descriptorSurface(
   return descriptor && isInterfaceSurface(descriptor.surface) ? descriptor.surface : "message";
 }
 
-export function surfaceRequiresBinding(surface: InterfaceSurface): boolean {
-  return SURFACE_REFERENCE_KINDS[surface] !== undefined;
-}
-
-/** True when one dataRef set names this surface's authoritative record of the current task. */
+/** Legacy replay only: an archived detail surface must not cross task boundaries. */
 export function surfaceBindingMatched(
   surface: InterfaceSurface,
   dataRefs: readonly string[],

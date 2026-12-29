@@ -1,9 +1,6 @@
 import type { ActivityEntry, ActivityKind } from "../stream";
-import {
-  SurfaceInterface,
-  useSurfaceReplacement,
-} from "../generative-ui/SurfaceInterface";
-import type { FreeViewDataResolver } from "../generative-ui/free-view/data";
+import { LegacySurfaceReplay } from "../generative-ui/LegacySurfaceReplay";
+import type { FreeViewDataResolver } from "../generative-ui/legacy/data";
 import type { GeneratedInterfaceRecord } from "../generative-ui/types";
 
 const KIND_LABELS: Record<ActivityKind, string> = {
@@ -51,45 +48,29 @@ function ActivityCard({ entry }: { entry: ActivityEntry }) {
 export function ActivityTimeline({
   activities,
   teammateStreaming,
-  interfaces = [],
+  legacySurfaceInterfaces = [],
   sessionId = null,
   resolveFreeViewData,
   onContinueAsking,
 }: {
   activities: ActivityEntry[];
   teammateStreaming: Record<string, string>;
-  interfaces?: readonly GeneratedInterfaceRecord[];
+  legacySurfaceInterfaces?: readonly GeneratedInterfaceRecord[];
   sessionId?: string | null;
   resolveFreeViewData?: FreeViewDataResolver;
   onContinueAsking?: (text: string) => void | boolean | Promise<void | boolean>;
 }) {
-  const timelineSurface = useSurfaceReplacement(
-    "activity_timeline",
-    interfaces,
-    sessionId,
-  );
   const streaming = Object.entries(teammateStreaming);
-  if (activities.length === 0 && streaming.length === 0) return null;
-  const replaced = timelineSurface.replaced;
-  // A validated timeline interface replaces the native activity list, while
-  // native failure alerts stay visible as audit-critical error states.
-  const nativeActivities = replaced
-    ? activities.filter((entry) => entry.kind === "failure")
-    : activities;
+  const legacyTimelineInterfaces = legacySurfaceInterfaces.filter(
+    (record) => record.descriptor.surface === "activity_timeline",
+  );
+  if (activities.length === 0 && streaming.length === 0 && legacyTimelineInterfaces.length === 0) {
+    return null;
+  }
   return (
     <section className="activity-timeline" aria-label="统一事件流">
       <h3 className="section-label">团队与过程动态</h3>
-      {!timelineSurface.renderFailed && (
-        <SurfaceInterface
-          surface="activity_timeline"
-          interfaces={interfaces}
-          sessionId={sessionId}
-          onContinueAsking={onContinueAsking}
-          resolveFreeViewData={resolveFreeViewData}
-          onRenderError={timelineSurface.onRenderError}
-        />
-      )}
-      {nativeActivities.map((entry) => (
+      {activities.map((entry) => (
         <ActivityCard key={entry.id} entry={entry} />
       ))}
       {streaming.map(([actorId, text]) => (
@@ -98,6 +79,13 @@ export function ActivityTimeline({
           <div className="collaborator-text">{text || "…"}</div>
         </article>
       ))}
+      <LegacySurfaceReplay
+        surface="activity_timeline"
+        interfaces={legacySurfaceInterfaces}
+        sessionId={sessionId}
+        onContinueAsking={onContinueAsking}
+        resolveFreeViewData={resolveFreeViewData}
+      />
     </section>
   );
 }
