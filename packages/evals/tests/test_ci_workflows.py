@@ -399,6 +399,12 @@ class TestWorkflowActionPolicy:
                 assert "write-all" not in permission_map, f"{name}: write-all is forbidden"
                 assert "read-all" not in permission_map, f"{name}: read-all is forbidden"
 
+    def test_ai_review_skips_release_prs_to_main(self) -> None:
+        workflow = self.load_workflow(WORKFLOWS / "ai-review.yml")
+        condition = " ".join(str(workflow["jobs"]["prepare"]["if"]).split())
+        assert "github.event.pull_request.base.ref == 'main'" in condition
+        assert "startsWith(github.event.pull_request.head.ref, 'release/')" in condition
+
     def test_workflow_changes_run_the_workflow_policy_tests(self) -> None:
         workflow = self.load_workflow(CI_WORKFLOW)
         changes = workflow["jobs"]["changes"]
