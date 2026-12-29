@@ -12,6 +12,7 @@ from memory.application.index.access import MemoryAuthorization
 from memory.config import Settings
 from memory.main import MemoryApplication
 from memory.server import MemoryMcpServer
+from psycopg import sql
 from runtime.app.mcp.client import McpServerConfig, McpToolClient
 from runtime.app.tools import ToolContext
 from sextans.contracts.memory import ArchiveSqlQueryOutput
@@ -78,7 +79,11 @@ class TestMemoryArchiveSqlPublic:
                 "rolname = 'mcp_memory_read') THEN CREATE ROLE mcp_memory_read NOLOGIN; "
                 "END IF; END $$"
             )
-            conn.execute("GRANT mcp_memory_read TO mcp_memory_test WITH INHERIT FALSE")
+            conn.execute(
+                sql.SQL("GRANT mcp_memory_read TO {} WITH INHERIT FALSE").format(
+                    sql.Identifier(db.role)
+                )
+            )
             conn.execute("GRANT USAGE ON SCHEMA mcp_memory TO mcp_memory_read")
             conn.execute(
                 "GRANT SELECT ON mcp_memory.raw_archive_canonical_scoped TO mcp_memory_read"
@@ -131,7 +136,7 @@ class TestMemoryArchiveSqlPublic:
         self, mcp_database
     ) -> None:
         db, other_session, ids = mcp_database
-        dsn_url = f"postgresql://{db.role}:{db.role}@{db.host}:{db.port}/{db.name}"
+        dsn_url = f"postgresql://{db.role}:{db.role_password}@{db.host}:{db.port}/{db.name}"
         application = MemoryApplication(
             Settings(database_url=dsn_url, internal_jwt_secret=SECRET)
         )
@@ -213,7 +218,7 @@ class TestMemoryArchiveSqlPublic:
             db.dsn(role=db.role) + " options='-c search_path=mcp_memory'"
         )
         service = QueryCanonicalArchive(
-            PostgresArchiveSqlQuery(repo, "mcp_memory_read_test"),
+            PostgresArchiveSqlQuery(repo, db.read_role),
             PostgresTaskAccessRepository(repo),
             ArchiveScopePolicy(MemoryAuthorization()),
         )

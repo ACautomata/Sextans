@@ -27,6 +27,7 @@ class TeamTask:
                 parent_task_id=request.parent_task_id,
                 title=request.title.strip(),
                 detail=request.detail,
+                requires_numerical=request.requires_numerical,
                 creator_actor_id=actor_id,
                 assignee_actor_id=request.assignee_actor_id,
                 status="pending",

@@ -60,7 +60,7 @@
 
 ## 初始化新仓库
 
-首次 `SessionStart` 自动运行 `make bootstrap-auto`（`.github/bootstrap_repo.py --auto`，幂等）：启用本地 hooks、创建 `develop`、关闭 `delete_branch_on_merge`、补齐标签/rulesets/`ANTHROPIC_API_KEY` secret/auto mode soft deny 同步/Claude 插件。由模板创建的新仓库还会删除与仓库内模板清单（`.github/template_manifest.json`）完全一致且无额外文件的模板专用 `tests/`、`.env.example`（用户改动或新增文件、浅克隆或提交内容与清单不一致时保留并告警；模板仓库自身跳过）；清单由 `make template-manifest` 在模板仓库中重新生成（非模板仓库会拒绝并告警、清单保持不变），清单同步检查仅在模板仓库中运行；无 `tests/` 时 `make test-agent` 输出提示并跳过。本仓库不是 Ordo 模板仓库，不携带 `.github/template_manifest.json`，自举直接跳过模板专用文件清理且不告警。也可手动 `make bootstrap` 或 `make bootstrap-dry-run`。凭证与套餐要求见 `README.md`。
+首次 `SessionStart` 自动运行 `make bootstrap-auto`（`.github/bootstrap_repo.py --auto`，幂等）：启用本地 hooks、创建 `develop`、关闭 `delete_branch_on_merge`、补齐标签/rulesets/`ANTHROPIC_API_KEY` secret/auto mode soft/hard deny 同步/Claude 插件。由模板创建的新仓库还会删除与仓库内模板清单（`.github/template_manifest.json`）完全一致且无额外文件的模板专用 `tests/`、`.env.example`（用户改动或新增文件、浅克隆或提交内容与清单不一致时保留并告警；模板仓库自身跳过）；清单由 `make template-manifest` 在模板仓库中重新生成（非模板仓库会拒绝并告警、清单保持不变），清单同步检查仅在模板仓库中运行；无 `tests/` 时 `make test-agent` 输出提示并跳过。本仓库不是 Ordo 模板仓库，不携带 `.github/template_manifest.json`，自举直接跳过模板专用文件清理且不告警。也可手动 `make bootstrap` 或 `make bootstrap-dry-run`。凭证与套餐要求见 `README.md`。
 
 ## 修改规则
 

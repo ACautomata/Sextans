@@ -11,9 +11,12 @@ from sextans.contracts import ArtifactPayloadRules as SharedArtifactPayloadRules
 from sextans.contracts import (
     ArtifactPayloadViolation,
     BillOfMaterialsItem,
+    ExperimentPlanningReportPayload,
     ExperimentPlanPayload,
     ExperimentPlanSection,
     ExperimentStep,
+    PlanningSection,
+    ValidationReport,
 )
 
 from application.artifact.model import (
@@ -33,6 +36,8 @@ from application.session.access import SessionAccessGuard
 from application.session.repository import SessionRepository
 
 EXPERIMENT_PLAN_TYPE = "experiment_plan"
+EXPERIMENT_PLANNING_REPORT_TYPE = "experiment_planning_report"
+EXPORTABLE_ARTIFACT_TYPES = (EXPERIMENT_PLAN_TYPE, EXPERIMENT_PLANNING_REPORT_TYPE)
 
 
 class ExportFormat(StrEnum):
@@ -58,15 +63,31 @@ class ExportFormat(StrEnum):
 
     @staticmethod
     def object_key(
-        tenant_id: UUID, session_id: UUID, artifact_id: UUID, fmt: ExportFormat
+        tenant_id: UUID,
+        session_id: UUID,
+        artifact_id: UUID,
+        fmt: ExportFormat,
+        artifact_type: str = EXPERIMENT_PLAN_TYPE,
     ) -> str:
-        return (
-            f"artifacts/{tenant_id}/{session_id}/{artifact_id}/experiment_plan.{fmt.value}"
+        stem = (
+            "experiment_planning_report"
+            if artifact_type == EXPERIMENT_PLANNING_REPORT_TYPE
+            else "experiment_plan"
         )
+        return f"artifacts/{tenant_id}/{session_id}/{artifact_id}/{stem}.{fmt.value}"
 
     @staticmethod
-    def filename(artifact_id: UUID, fmt: ExportFormat) -> str:
-        return f"experiment-plan-{artifact_id}.{fmt.value}"
+    def filename(
+        artifact_id: UUID,
+        fmt: ExportFormat,
+        artifact_type: str = EXPERIMENT_PLAN_TYPE,
+    ) -> str:
+        stem = (
+            "experiment-planning-report"
+            if artifact_type == EXPERIMENT_PLANNING_REPORT_TYPE
+            else "experiment-plan"
+        )
+        return f"{stem}-{artifact_id}.{fmt.value}"
 
 
 @dataclass(frozen=True)
@@ -255,8 +276,134 @@ class ExperimentPlanDocument:
         return [str(item) for item in value if str(item).strip()]
 
 
+@dataclass(frozen=True)
+class PlanningMetricComparison:
+    """One quoted metric aligned with its objective constraint for export."""
+
+    name: str
+    value: float | None
+    unit: str
+    target: float | None
+    tolerance: float | None
+
+
+@dataclass(frozen=True)
+class PlanningValidationSummary:
+    """Deterministic verification conclusion shown in exported reports."""
+
+    status_label: str
+    warnings: tuple[str, ...]
+    limitations: tuple[str, ...]
+    issues: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        for name in ("warnings", "limitations", "issues"):
+            value = getattr(self, name)
+            if not isinstance(value, tuple):
+                object.__setattr__(self, name, tuple(value))
+
+    @classmethod
+    def from_artifact(cls, artifact: Artifact) -> PlanningValidationSummary:
+        labels = {
+            "passed": "核验通过",
+            "passed_with_warnings": "带警告通过",
+            "failed": "未通过",
+            "indeterminate": "无法判定",
+            "unverified": "未核验",
+        }
+        raw = artifact.validation_report
+        if isinstance(raw, dict):
+            try:
+                report = ValidationReport.model_validate(raw)
+            except ValidationError:
+                report = None
+            if report is not None:
+                issues = [issue.message for issue in report.violations]
+                issues.extend(issue.message for issue in report.indeterminate)
+                return cls(
+                    status_label=labels.get(report.status.value, "未核验"),
+                    warnings=tuple(issue.message for issue in report.warnings),
+                    limitations=tuple(report.scope.limitations),
+                    issues=tuple(issues),
+                )
+        fallback = "核验通过" if artifact.validation_state == "verified" else "未核验"
+        return cls(status_label=fallback, warnings=(), limitations=(), issues=())
+
+
+@dataclass(frozen=True)
+class ExperimentPlanningReportDocument:
+    """Format-independent view of an experiment_planning_report artifact."""
+
+    title: str
+    summary: str
+    goal: str
+    model_rationale: str
+    parameters: tuple[tuple[str, float], ...]
+    metrics: tuple[PlanningMetricComparison, ...]
+    sections: tuple[PlanningSection, ...]
+    validation: PlanningValidationSummary
+    created_at: datetime
+
+    def __post_init__(self) -> None:
+        for name in ("parameters", "metrics", "sections"):
+            value = getattr(self, name)
+            if not isinstance(value, tuple):
+                object.__setattr__(self, name, tuple(value))
+
+    @classmethod
+    def from_artifact(cls, artifact: Artifact) -> ExperimentPlanningReportDocument:
+        raw = artifact.payload if isinstance(artifact.payload, dict) else {}
+        ArtifactPayloadRules().validate(EXPERIMENT_PLANNING_REPORT_TYPE, raw)
+        try:
+            report = ExperimentPlanningReportPayload.model_validate(raw)
+        except ValidationError as exc:
+            raise InvalidArtifactInput(str(exc)) from exc
+        return cls(
+            title=artifact.title,
+            summary=artifact.summary,
+            goal=report.goal,
+            model_rationale=report.model_rationale,
+            parameters=tuple(sorted(report.parameters.items())),
+            metrics=tuple(cls._metric_rows(report)),
+            sections=tuple(report.sections),
+            validation=PlanningValidationSummary.from_artifact(artifact),
+            created_at=artifact.created_at,
+        )
+
+    @staticmethod
+    def _metric_rows(
+        report: ExperimentPlanningReportPayload,
+    ) -> list[PlanningMetricComparison]:
+        remaining = {item.metric_key: item for item in report.objective_constraints}
+        rows: list[PlanningMetricComparison] = []
+        for metric in report.quoted_metrics:
+            constraint = remaining.pop(metric.metric_key, None)
+            rows.append(
+                PlanningMetricComparison(
+                    name=metric.name,
+                    value=metric.value,
+                    unit=metric.unit,
+                    target=constraint.target if constraint is not None else None,
+                    tolerance=constraint.tolerance if constraint is not None else None,
+                )
+            )
+        for constraint in remaining.values():
+            rows.append(
+                PlanningMetricComparison(
+                    name=constraint.name,
+                    value=None,
+                    unit="",
+                    target=constraint.target,
+                    tolerance=constraint.tolerance,
+                )
+            )
+        return rows
+
+
 class PlanDocumentRenderer(Protocol):
-    def render(self, document: ExperimentPlanDocument) -> bytes: ...
+    def render(
+        self, document: ExperimentPlanDocument | ExperimentPlanningReportDocument
+    ) -> bytes: ...
 
 
 class PlanRendererRegistry:
@@ -311,14 +458,14 @@ class ExportArtifact:
         artifact = self._artifacts.get(session.tenant_id, session.id, artifact_id)
         if artifact is None:
             raise ArtifactNotFound(str(artifact_id))
-        if artifact.artifact_type != EXPERIMENT_PLAN_TYPE:
+        if artifact.artifact_type not in EXPORTABLE_ARTIFACT_TYPES:
             raise UnsupportedArtifactType(
                 f"artifact type {artifact.artifact_type} cannot be exported"
             )
-        document = ExperimentPlanDocument.from_artifact(artifact)
+        document = self._document_for(artifact)
         data = self._renderers.renderer_for(export_format).render(document)
         object_key = ExportFormat.object_key(
-            session.tenant_id, session.id, artifact.id, export_format
+            session.tenant_id, session.id, artifact.id, export_format, artifact.artifact_type
         )
         self._store.put(object_key, data, export_format.content_type)
         updated = self._artifacts.update(
@@ -328,7 +475,7 @@ class ExportArtifact:
             artifact_id=artifact.id,
             format=export_format,
             object_key=object_key,
-            filename=ExportFormat.filename(artifact.id, export_format),
+            filename=ExportFormat.filename(artifact.id, export_format, artifact.artifact_type),
             content_type=export_format.content_type,
             size=len(data),
         )
@@ -347,6 +494,14 @@ class ExportArtifact:
                 },
             )
         return updated, export
+
+    @staticmethod
+    def _document_for(
+        artifact: Artifact,
+    ) -> ExperimentPlanDocument | ExperimentPlanningReportDocument:
+        if artifact.artifact_type == EXPERIMENT_PLANNING_REPORT_TYPE:
+            return ExperimentPlanningReportDocument.from_artifact(artifact)
+        return ExperimentPlanDocument.from_artifact(artifact)
 
 
 class DownloadArtifactExport:
@@ -373,12 +528,12 @@ class DownloadArtifactExport:
         artifact = self._artifacts.get(session.tenant_id, session.id, artifact_id)
         if artifact is None:
             raise ArtifactNotFound(str(artifact_id))
-        if artifact.artifact_type != EXPERIMENT_PLAN_TYPE:
+        if artifact.artifact_type not in EXPORTABLE_ARTIFACT_TYPES:
             raise UnsupportedArtifactType(
                 f"artifact type {artifact.artifact_type} cannot be exported"
             )
         object_key = ExportFormat.object_key(
-            session.tenant_id, session.id, artifact.id, export_format
+            session.tenant_id, session.id, artifact.id, export_format, artifact.artifact_type
         )
         if not self._store.exists(object_key):
             raise ExportNotFound(f"{artifact_id}:{export_format.value}")
@@ -387,7 +542,7 @@ class DownloadArtifactExport:
             artifact_id=artifact.id,
             format=export_format,
             object_key=object_key,
-            filename=ExportFormat.filename(artifact.id, export_format),
+            filename=ExportFormat.filename(artifact.id, export_format, artifact.artifact_type),
             content_type=export_format.content_type,
             size=len(data),
         )

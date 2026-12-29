@@ -23,6 +23,7 @@ from memory.application.index.access import MemoryAuthorization
 from memory.application.index.model import MemoryIndexForbidden, MemoryIndexNotFound
 from memory.config import ArchiveSearchMode, Settings
 from memory.main import MemoryApplication
+from psycopg import sql
 from psycopg.rows import dict_row
 from runtime.app.mcp.client import McpServerConfig, McpToolClient
 from runtime.app.tools import ToolContext
@@ -241,7 +242,7 @@ class TestMemoryArchivePostgres:
             conn.rollback()
             assert "raw_archive_search_bigram_gin" in " ".join(p[0] for p in plan)
             conn.execute("BEGIN")
-            conn.execute("SET LOCAL ROLE mcp_memory_read_test")
+            conn.execute(sql.SQL("SET LOCAL ROLE {}").format(sql.Identifier(db.read_role)))
             with pytest.raises(psycopg.errors.InsufficientPrivilege):
                 conn.execute("SELECT count(*) FROM session.raw_archive_search_entry")
             conn.rollback()
@@ -768,7 +769,7 @@ class TestMemoryArchivePostgres:
     ) -> None:
         db, seed = archive_seed
         url = (
-            f"postgresql://{db.role}:{db.role}"
+            f"postgresql://{db.role}:{db.role_password}"
             f"@{db.host}:{db.port}/{db.name}"
         )
         application = MemoryApplication(

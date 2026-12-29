@@ -695,9 +695,10 @@ class TestCompactionIsolationAndLifecycle:
         repo = InMemoryProjectionRepository()
         model = ScriptedCompactionModel()
         skills = SkillRegistry.default()
-        catalog = ToolCatalog.default()
+        full_catalog = ToolCatalog.default()
+        catalog = ToolCatalog([full_catalog.get("search_compounds")])
         policy = ReviewPolicy(DeterministicReviewRules.default(skills, catalog))
-        budget = ContextBudget(max_tokens=12000, tool_output_max_chars=12000)
+        budget = ContextBudget(max_tokens=6000, tool_output_max_chars=12000)
         graph = ReActGraph(
             model,
             tools={"search_compounds": lambda args: {"ok": True}},
@@ -821,7 +822,7 @@ class TestCompactionIsolationAndLifecycle:
         catalog = ToolCatalog.default()
         archive = InMemoryArchiveRecorder()
         repo = InMemoryProjectionRepository()
-        budget = ContextBudget(max_tokens=12000, tool_output_max_chars=12000)
+        budget = ContextBudget(max_tokens=16000, tool_output_max_chars=12000)
         policy = ReviewPolicy(DeterministicReviewRules.default(skills, catalog))
         turns = [
             AIMessage(

@@ -19,7 +19,12 @@ from runtime.app.context import (
     ContextBudgetConfigError,
     ToolResultRetention,
 )
-from runtime.app.mcp.client import McpCallBudgetConfigError, McpServerConfig
+from runtime.app.mcp.client import (
+    CALL_BUDGET_GRACE_SECONDS,
+    McpCallBudgetConfigError,
+    McpServerConfig,
+)
+from runtime.app.sandbox.model import DraftSandboxConfig
 
 
 @dataclass(frozen=True)
@@ -55,6 +60,13 @@ class Settings:
     mcp_memory_scope: str = "mcp:memory"
     mcp_collaboration_url: str = "http://localhost:8008/mcp"
     mcp_collaboration_scope: str = "mcp:collaboration"
+    mcp_numerics_url: str = "http://localhost:8014/mcp"
+    mcp_numerics_scope: str = "mcp:numerics"
+    mcp_numerics_timeout_seconds: float = 125.0
+    mcp_numerics_call_budget_seconds: float = 130.0
+    mcp_planning_url: str = "http://localhost:8015/mcp"
+    mcp_planning_scope: str = "mcp:planning"
+    mcp_planning_timeout_seconds: float = 10.0
     mcp_timeout_seconds: float = 10.0
     mcp_max_retries: int = 2
     mcp_retry_backoff_seconds: float = 0.2
@@ -79,6 +91,20 @@ class Settings:
     raw_archive_bucket: str = "runtime-archive"
     archive_warning_bytes: int = 1024**3
     archive_fail_closed_bytes: int = 2 * 1024**3
+    draft_sandbox_provider: str = "microsandbox"
+    draft_sandbox_image: str = "sextans-numerics:0.1.0"
+    draft_sandbox_image_digest: str = ""
+    draft_sandbox_ttl_seconds: float = 24 * 60 * 60
+    draft_sandbox_background_seconds: int = 120
+    draft_sandbox_memory_bytes: int = 1024**3
+    draft_sandbox_cpus: int = 2
+    draft_sandbox_disk_quota_bytes: int = 512 * 1024**2
+    draft_sandbox_reap_interval_seconds: float = 60.0
+    draft_gvisor_runsc_path: str = "/opt/sextans-sandbox/bin/runsc"
+    draft_gvisor_runsc_sha256: str = ""
+    draft_gvisor_template_rootfs: str = "/opt/sextans-sandbox/rootfs"
+    draft_gvisor_bundle_root: str = "/var/lib/sextans/draft-sandbox"
+    draft_gvisor_cgroup_parent: str = "sextans-draft"
     compact_trigger_fraction: float = 0.70
     compact_tail_fraction: float = 0.20
     compact_sync_p95_target_ms: int = 500
@@ -112,6 +138,50 @@ class Settings:
             input_name="HANDOFF_DRAFT_MAX_TOKENS",
         )
         self._validate_mcp_call_budget()
+        self._validate_sandbox()
+
+    def _validate_sandbox(self) -> None:
+        if self.draft_sandbox_provider not in {"microsandbox", "gvisor"}:
+            raise ValueError("DRAFT_SANDBOX_PROVIDER 只能是 microsandbox 或 gvisor")
+        if (
+            not isinstance(self.draft_sandbox_ttl_seconds, (int, float))
+            or not math.isfinite(self.draft_sandbox_ttl_seconds)
+            or self.draft_sandbox_ttl_seconds <= 0
+        ):
+            raise ValueError("DRAFT_SANDBOX_TTL_SECONDS 必须为正数")
+        if (
+            isinstance(self.draft_sandbox_background_seconds, bool)
+            or not isinstance(self.draft_sandbox_background_seconds, int)
+            or not 1 <= self.draft_sandbox_background_seconds <= 120
+        ):
+            raise ValueError("DRAFT_SANDBOX_BACKGROUND_SECONDS 必须在 1 到 120 秒之间")
+        for label, value in (
+            ("内存上限", self.draft_sandbox_memory_bytes),
+            ("CPU 上限", self.draft_sandbox_cpus),
+            ("磁盘配额", self.draft_sandbox_disk_quota_bytes),
+        ):
+            if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+                raise ValueError(f"草稿沙箱{label}必须为正整数")
+        if (
+            not math.isfinite(self.draft_sandbox_reap_interval_seconds)
+            or self.draft_sandbox_reap_interval_seconds <= 0
+        ):
+            raise ValueError("草稿沙箱回收间隔必须为正数")
+        if self.draft_sandbox_provider == "gvisor":
+            digest = self.draft_gvisor_runsc_sha256.lower()
+            if len(digest) != 64 or any(
+                ch not in "0123456789abcdef" for ch in digest
+            ):
+                raise ValueError("gVisor 后端必须配置有效的 runsc SHA-256 校验值")
+
+    def draft_sandbox_config(self) -> DraftSandboxConfig:
+        return DraftSandboxConfig(
+            ttl_seconds=self.draft_sandbox_ttl_seconds,
+            background_hard_seconds=self.draft_sandbox_background_seconds,
+            memory_bytes=self.draft_sandbox_memory_bytes,
+            cpus=self.draft_sandbox_cpus,
+            disk_quota_bytes=self.draft_sandbox_disk_quota_bytes,
+        )
 
     def mcp_server_configs(self) -> tuple[McpServerConfig, ...]:
         """Per-server MCP client settings; each config owns its own limit checks."""
@@ -170,6 +240,22 @@ class Settings:
                 timeout_seconds=self.mcp_timeout_seconds,
                 **shared,
             ),
+            McpServerConfig(
+                name="numerics",
+                url=self.mcp_numerics_url,
+                scope=self.mcp_numerics_scope,
+                timeout_seconds=self.mcp_numerics_timeout_seconds,
+                call_budget_seconds=self.mcp_numerics_call_budget_seconds,
+                max_retries=self.mcp_max_retries,
+                retry_backoff_seconds=self.mcp_retry_backoff_seconds,
+            ),
+            McpServerConfig(
+                name="planning",
+                url=self.mcp_planning_url,
+                scope=self.mcp_planning_scope,
+                timeout_seconds=self.mcp_planning_timeout_seconds,
+                **shared,
+            ),
         )
 
     def _validate_mcp_call_budget(self) -> None:
@@ -184,6 +270,14 @@ class Settings:
             raise McpCallBudgetConfigError(
                 "MCP_CALL_BUDGET_SECONDS must be less than RUN_TIMEOUT_SECONDS "
                 f"({self.mcp_call_budget_seconds} >= {self.run_timeout_seconds})"
+            )
+        numerics_outer = (
+            self.mcp_numerics_call_budget_seconds + CALL_BUDGET_GRACE_SECONDS
+        )
+        if not math.isfinite(numerics_outer) or numerics_outer >= self.run_timeout_seconds:
+            raise McpCallBudgetConfigError(
+                "MCP_NUMERICS_CALL_BUDGET_SECONDS plus outer grace must be less than "
+                f"RUN_TIMEOUT_SECONDS ({numerics_outer} >= {self.run_timeout_seconds})"
             )
 
     @property
@@ -269,6 +363,15 @@ class Settings:
             mcp_memory_scope=env.get("MCP_MEMORY_SCOPE", "mcp:memory"),
             mcp_collaboration_url=env.get("MCP_COLLABORATION_URL", "http://localhost:8008/mcp"),
             mcp_collaboration_scope=env.get("MCP_COLLABORATION_SCOPE", "mcp:collaboration"),
+            mcp_numerics_url=env.get("MCP_NUMERICS_URL", "http://localhost:8014/mcp"),
+            mcp_numerics_scope=env.get("MCP_NUMERICS_SCOPE", "mcp:numerics"),
+            mcp_numerics_timeout_seconds=float(env.get("MCP_NUMERICS_TIMEOUT_SECONDS", "125")),
+            mcp_numerics_call_budget_seconds=float(
+                env.get("MCP_NUMERICS_CALL_BUDGET_SECONDS", "130")
+            ),
+            mcp_planning_url=env.get("MCP_PLANNING_URL", "http://localhost:8015/mcp"),
+            mcp_planning_scope=env.get("MCP_PLANNING_SCOPE", "mcp:planning"),
+            mcp_planning_timeout_seconds=float(env.get("MCP_PLANNING_TIMEOUT_SECONDS", "10")),
             mcp_timeout_seconds=float(env.get("MCP_TIMEOUT_SECONDS", "10")),
             mcp_max_retries=int(env.get("MCP_MAX_RETRIES", "2")),
             mcp_retry_backoff_seconds=float(env.get("MCP_RETRY_BACKOFF_SECONDS", "0.2")),
@@ -303,6 +406,41 @@ class Settings:
             raw_archive_bucket=env.get("MINIO_RAW_ARCHIVE_BUCKET", "runtime-archive"),
             archive_warning_bytes=int(env.get("ARCHIVE_WARNING_BYTES", str(1024**3))),
             archive_fail_closed_bytes=int(env.get("ARCHIVE_FAIL_CLOSED_BYTES", str(2 * 1024**3))),
+            draft_sandbox_provider=env.get("DRAFT_SANDBOX_PROVIDER", "microsandbox"),
+            draft_sandbox_image=env.get(
+                "DRAFT_SANDBOX_IMAGE",
+                f"sextans-numerics:{env.get('SEXTANS_VERSION', '0.1.0')}",
+            ),
+            draft_sandbox_image_digest=env.get("DRAFT_SANDBOX_IMAGE_DIGEST", ""),
+            draft_sandbox_ttl_seconds=float(
+                env.get("DRAFT_SANDBOX_TTL_SECONDS", str(24 * 60 * 60))
+            ),
+            draft_sandbox_background_seconds=cls._int_env(
+                env, "DRAFT_SANDBOX_BACKGROUND_SECONDS", 120
+            ),
+            draft_sandbox_memory_bytes=cls._int_env(
+                env, "DRAFT_SANDBOX_MEMORY_BYTES", 1024**3
+            ),
+            draft_sandbox_cpus=cls._int_env(env, "DRAFT_SANDBOX_CPUS", 2),
+            draft_sandbox_disk_quota_bytes=cls._int_env(
+                env, "DRAFT_SANDBOX_DISK_QUOTA_BYTES", 512 * 1024**2
+            ),
+            draft_sandbox_reap_interval_seconds=float(
+                env.get("DRAFT_SANDBOX_REAP_INTERVAL_SECONDS", "60")
+            ),
+            draft_gvisor_runsc_path=env.get(
+                "DRAFT_GVISOR_RUNSC_PATH", "/opt/sextans-sandbox/bin/runsc"
+            ),
+            draft_gvisor_runsc_sha256=env.get("DRAFT_GVISOR_RUNSC_SHA256", ""),
+            draft_gvisor_template_rootfs=env.get(
+                "DRAFT_GVISOR_TEMPLATE_ROOTFS", "/opt/sextans-sandbox/rootfs"
+            ),
+            draft_gvisor_bundle_root=env.get(
+                "DRAFT_GVISOR_BUNDLE_ROOT", "/var/lib/sextans/draft-sandbox"
+            ),
+            draft_gvisor_cgroup_parent=env.get(
+                "DRAFT_GVISOR_CGROUP_PARENT", "sextans-draft"
+            ),
             compact_trigger_fraction=cls._float_env(env, "COMPACT_TRIGGER_FRACTION", 0.70),
             compact_tail_fraction=cls._float_env(env, "COMPACT_TAIL_FRACTION", 0.20),
             compact_sync_p95_target_ms=cls._int_env(env, "COMPACT_SYNC_P95_TARGET_MS", 500),

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import timedelta
 from typing import Any, Protocol
 
@@ -10,10 +10,12 @@ from jsonschema.exceptions import SchemaError
 from sextans.contracts import INTERFACE_TOOL_NAME, ActorKind
 
 from runtime.app.review.model import (
+    ConfirmedSolveIndex,
     ReviewContext,
     ReviewRequest,
     RuleEvaluation,
     RuleViolation,
+    SolveRunReference,
 )
 from runtime.app.skills.catalog import ToolCatalog
 from runtime.app.skills.registry import SkillRegistry
@@ -220,6 +222,232 @@ class SensitiveFieldRule:
         return False
 
 
+class BashCommandPolicyRule:
+    """Rejects high-risk draft Bash patterns targeting host escapes or control sockets."""
+
+    FORBIDDEN_GROUPS = (
+        (
+            re.compile(r"(?:docker|containerd|crio|podman|buildkitd)\.sock", re.IGNORECASE),
+            "草稿试跑命令涉及容器控制套接字访问，存在逃逸风险，已拒绝",
+        ),
+        (
+            re.compile(
+                r"/proc/(?:self|[0-9]+)/(?:root|cwd|exe|environ|mem|fd)\b"
+                r"|/proc/(?:sys\b|kcore|kmem|kmsg|modules)"
+                r"|/sys/(?:kernel|fs|module)"
+            ),
+            "草稿试跑命令试图访问宿主敏感内核或进程路径，已拒绝",
+        ),
+        (
+            re.compile(
+                r"/dev/(?:sd[a-z]|nvme[0-9]|vd[a-z]|hd[a-z]|xvd[a-z]|mapper|disk|md[0-9]"
+                r"|dm-[0-9]|kvm|mem\b|kmem|port)"
+            ),
+            "草稿试跑命令试图访问宿主块设备或虚拟化设备，已拒绝",
+        ),
+        (
+            re.compile(
+                r"/host(?:fs)?(?:/|\b)|/rootfs(?:/|\b)|/var/lib/(?:docker|containerd)"
+                r"|\b(?:nsenter|unshare)\b|chroot\s+/|mount\s+[^;&|]*--bind"
+            ),
+            "草稿试跑命令包含宿主目录挂载或命名空间逃逸模式，已拒绝",
+        ),
+    )
+
+    def check(self, request: ReviewRequest, context: ReviewContext) -> RuleViolation | None:
+        if request.tool_name != "Bash":
+            return None
+        command = request.args.get("command")
+        if not isinstance(command, str) or not command.strip():
+            return RuleViolation(
+                rule="bash_command_policy",
+                code="BASH_COMMAND_FORBIDDEN",
+                message="草稿试跑命令不能为空，请提供有效的命令内容",
+            )
+        for pattern, message in self.FORBIDDEN_GROUPS:
+            if pattern.search(command):
+                return RuleViolation(
+                    rule="bash_command_policy",
+                    code="BASH_COMMAND_FORBIDDEN",
+                    message=message,
+                )
+        return None
+
+
+class NumericalPlanReferenceRule:
+    """Only allows report submission from a single call citing confirmed formal solves."""
+
+    RULE = "numerical_plan_reference"
+    TOOL = "submit_experiment_planning_report"
+
+    def check(self, request: ReviewRequest, context: ReviewContext) -> RuleViolation | None:
+        if request.tool_name != self.TOOL:
+            return None
+        if self._is_parallel(context, request):
+            return RuleViolation(
+                rule=self.RULE,
+                code="NUMERICAL_PLAN_PARALLEL_SOLVE",
+                message=(
+                    "提交实验规划报告需要引用已完成的正式计算结果，"
+                    "请与本轮其他操作分开，在单独一轮提交。"
+                ),
+            )
+        if not context.solve_records_loaded:
+            return RuleViolation(
+                rule=self.RULE,
+                code="NUMERICAL_SOLVE_RECORDS_UNAVAILABLE",
+                message="暂时无法核对正式计算记录，本次提交已被拦截，请稍后重试。",
+            )
+        if not context.confirmed_solve_runs:
+            return RuleViolation(
+                rule=self.RULE,
+                code="NUMERICAL_SOLVE_REQUIRED",
+                message=(
+                    "还没有已完成的正式数值计算结果；"
+                    "草稿试跑不能作为正式依据，请先完成正式数值计算。"
+                ),
+            )
+        run_refs = self._run_refs(request.args)
+        if not run_refs:
+            return RuleViolation(
+                rule=self.RULE,
+                code="NUMERICAL_PLAN_REFERENCE_EMPTY",
+                message="请提供至少一条正式计算引用。",
+            )
+        refs = [SolveRunReference.from_raw(item) for item in run_refs]
+        if any(ref.in_flight(context.in_flight_solve_tool_call_ids) for ref in refs):
+            return RuleViolation(
+                rule=self.RULE,
+                code="CITED_RUN_STILL_RUNNING",
+                message="引用的正式计算仍在后台运行，请等待系统通知计算完成后再提交报告。",
+            )
+        confirmed = ConfirmedSolveIndex.from_rows(context.confirmed_solve_runs)
+        matched = [confirmed.resolve(ref) for ref in refs]
+        if any(record is None for record in matched):
+            return RuleViolation(
+                rule=self.RULE,
+                code="CITED_RUN_NOT_SUCCEEDED",
+                message=(
+                    "引用的记录不是本会话已完成的正式数值计算"
+                    "（草稿试跑、跨会话、未完成或失败记录均不计入），请重新核对引用。"
+                ),
+            )
+        if any(
+            record is not None and not record.matches_run(ref.run_id)
+            for ref, record in zip(refs, matched, strict=True)
+        ):
+            return RuleViolation(
+                rule=self.RULE,
+                code="CITED_RUN_ID_MISMATCH",
+                message="引用的运行编号与该次正式计算实际产出的编号不一致。",
+            )
+        return None
+
+    def _run_refs(self, args: Mapping[str, Any]) -> list[Any]:
+        direct = args.get("run_refs")
+        if not isinstance(direct, list):
+            report = args.get("report")
+            direct = report.get("run_refs") if isinstance(report, Mapping) else None
+        return direct if isinstance(direct, list) else []
+
+    def _is_parallel(self, context: ReviewContext, request: ReviewRequest) -> bool:
+        if len(context.batch_tool_calls) > 1:
+            return True
+        if context.batch_tool_calls:
+            only = context.batch_tool_calls[0]
+            if isinstance(only, Mapping):
+                other_id = only.get("tool_call_id") or only.get("id")
+                if other_id and str(other_id) != request.tool_call_id:
+                    return True
+                other_tool = only.get("tool_name") or only.get("name")
+                if other_tool and other_tool != request.tool_name:
+                    return True
+        return False
+
+
+class NumericalTeamTaskCompletionRule:
+    """Checks formal solve or verified report evidence for numerical team tasks."""
+
+    RULE = "numerical_team_task_completion"
+    TOOL = "update_team_task"
+
+    def check(self, request: ReviewRequest, context: ReviewContext) -> RuleViolation | None:
+        if request.tool_name != self.TOOL or request.args.get("status") != "completed":
+            return None
+        if not context.team_tasks_loaded:
+            return self._scope_unavailable()
+        task_id = request.args.get("task_id")
+        task = self._find_task(context.team_tasks, task_id)
+        if task is None or task.get("requires_numerical") is not True:
+            return None
+        if not context.solve_records_loaded:
+            return self._scope_unavailable()
+        refs = self._merged_refs(request.args, task)
+        if not refs:
+            return RuleViolation(
+                rule=self.RULE,
+                code="NUMERICAL_TASK_EVIDENCE_REQUIRED",
+                message=(
+                    "完成该数值类团队任务需要附上正式计算标识或已核验的实验规划报告标识，"
+                    "当前未提供证据。"
+                ),
+            )
+        if not (refs & self._valid_evidence(context)):
+            return RuleViolation(
+                rule=self.RULE,
+                code="NUMERICAL_TASK_EVIDENCE_INVALID",
+                message=(
+                    "所附标识不属于本会话已完成的正式数值计算或本租户已核验的实验规划报告，"
+                    "草稿试跑与未核验标识不予采信。"
+                ),
+            )
+        return None
+
+    def _scope_unavailable(self) -> RuleViolation:
+        return RuleViolation(
+            rule=self.RULE,
+            code="NUMERICAL_TASK_SCOPE_UNAVAILABLE",
+            message="暂时无法核对团队任务或正式计算记录，本次完成操作已被拦截，请稍后重试。",
+        )
+
+    def _find_task(
+        self, tasks: tuple[Mapping[str, Any], ...], task_id: Any
+    ) -> Mapping[str, Any] | None:
+        if task_id is None or str(task_id) == "":
+            return None
+        for item in tasks:
+            if not isinstance(item, Mapping):
+                continue
+            candidate = item.get("id") or item.get("task_id")
+            if candidate is not None and str(candidate) == str(task_id):
+                return item
+        return None
+
+    def _merged_refs(
+        self, args: Mapping[str, Any], task: Mapping[str, Any]
+    ) -> set[str]:
+        incoming = args.get("record_refs")
+        existing = task.get("record_refs")
+        incoming_items = incoming if isinstance(incoming, list) else []
+        existing_items = existing if isinstance(existing, list) else []
+        return {
+            str(item)
+            for item in (*existing_items, *incoming_items)
+            if item is not None and str(item) != ""
+        }
+
+    def _valid_evidence(self, context: ReviewContext) -> set[str]:
+        valid: set[str] = {str(item) for item in context.verified_planning_report_ids}
+        for row in context.confirmed_solve_runs:
+            if not isinstance(row, Mapping):
+                continue
+            for key in ("tool_call_id", "run_id"):
+                value = row.get(key)
+                if value is not None and str(value) != "":
+                    valid.add(str(value))
+        return valid
+
+
 class CallRateRule:
     """Sliding-window cap on tool calls per session."""
 
@@ -273,6 +501,9 @@ class DeterministicReviewRules:
                 ArgumentSchemaRule(catalog),
                 DataScopeRule(),
                 SensitiveFieldRule(),
+                BashCommandPolicyRule(),
+                NumericalPlanReferenceRule(),
+                NumericalTeamTaskCompletionRule(),
                 CallRateRule(),
             ]
         )

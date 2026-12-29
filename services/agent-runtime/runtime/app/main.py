@@ -103,6 +103,10 @@ from runtime.app.projection_store import (
 from runtime.app.review.classifier import LlmReviewClassifier, ScriptedReviewClassifier
 from runtime.app.review.policy import ReviewPolicy
 from runtime.app.review.rules import DeterministicReviewRules
+from runtime.app.review_records import (
+    PostgresFormalSolveRecordSource,
+    PostgresTeamTaskReviewSource,
+)
 from runtime.app.runner import RunOrchestrator
 from runtime.app.runs import RunBusy, RunCapacityExceeded, RunRegistry
 from runtime.app.runtime_state import (
@@ -113,6 +117,14 @@ from runtime.app.runtime_state import (
     RunRegistries,
     RuntimeInfrastructure,
 )
+from runtime.app.sandbox.gvisor import GvisorConfig, GvisorSandboxProvider
+from runtime.app.sandbox.invoker import SandboxBashInvoker
+from runtime.app.sandbox.microsandbox import (
+    MicrosandboxConfig,
+    MicrosandboxSandboxProvider,
+)
+from runtime.app.sandbox.repository import SandboxProvider
+from runtime.app.sandbox.use_case import DraftSandboxService
 from runtime.app.skills.catalog import ToolCatalog
 from runtime.app.skills.registry import SkillRegistry
 
@@ -343,6 +355,46 @@ class RuntimeApplication:
         ]
         return McpToolRegistry(clients, catalog)
 
+    def build_sandbox_provider(self) -> SandboxProvider:
+        """Explicitly construct the configured SandboxProvider without fallback."""
+        settings = self._settings
+        if settings.draft_sandbox_provider == "microsandbox":
+            return MicrosandboxSandboxProvider(
+                MicrosandboxConfig(
+                    image=settings.draft_sandbox_image,
+                    image_digest=settings.draft_sandbox_image_digest,
+                    memory_bytes=settings.draft_sandbox_memory_bytes,
+                    cpus=settings.draft_sandbox_cpus,
+                )
+            )
+        if settings.draft_sandbox_provider == "gvisor":
+            return GvisorSandboxProvider(
+                GvisorConfig(
+                    runsc_path=settings.draft_gvisor_runsc_path,
+                    runsc_sha256=settings.draft_gvisor_runsc_sha256,
+                    template_rootfs=settings.draft_gvisor_template_rootfs,
+                    bundle_root=settings.draft_gvisor_bundle_root,
+                    cgroup_parent=settings.draft_gvisor_cgroup_parent,
+                )
+            )
+        raise ValueError(
+            f"DRAFT_SANDBOX_PROVIDER 配置无效: {settings.draft_sandbox_provider}"
+        )
+
+    def build_sandbox_service(self) -> DraftSandboxService:
+        return DraftSandboxService(
+            self.build_sandbox_provider(), self._settings.draft_sandbox_config()
+        )
+
+    async def draft_sandbox_reaper_loop(self, service: DraftSandboxService) -> None:
+        interval = self._settings.draft_sandbox_reap_interval_seconds
+        while True:
+            await asyncio.sleep(interval)
+            try:
+                await service.reap_expired()
+            except Exception:
+                logger.warning("草稿沙箱闲置工作区回收失败", exc_info=True)
+
     def _ensure_llm_provider(self) -> LLMProvider:
         return self._models.provider()
 
@@ -446,6 +498,7 @@ class RuntimeApplication:
         provider = self._ensure_llm_provider()
         pool: AsyncConnectionPool | None = None
         archive_pool: AsyncConnectionPool | None = None
+        sandbox_service: DraftSandboxService | None = None
         try:
             await provider.validate_startup()
             conninfo = self._settings.conninfo("runtime_checkpoint")
@@ -514,6 +567,7 @@ class RuntimeApplication:
             skills.validate_bound_tools(catalog)
             mcp_registry = self.build_mcp_registry(catalog)
             await mcp_registry.discover()
+            sandbox_service = self.build_sandbox_service()
             operation_publisher = HttpOperationEventPublisher(
                 self._settings.control_plane_url, self._settings.internal_jwt_secret
             )
@@ -528,6 +582,7 @@ class RuntimeApplication:
                 **DemoScript.tools_for(script),
                 **mcp_registry.invokers(),
                 "generate_interface": GenerateInterfaceTool(),
+                "Bash": SandboxBashInvoker(sandbox_service),
                 **({"compute_properties": demo_operation} if script == "async_demo" else {}),
                 # The delivery drill exercises one deterministic async operation so
                 # backup/restore acceptance covers a delivered actor-operation lease.
@@ -587,6 +642,8 @@ class RuntimeApplication:
                 presentation=presentation,
                 interface_prompt=interface_spec.system_prompt,
                 tool_result_retention=tool_result_retention,
+                formal_solve_source=PostgresFormalSolveRecordSource(archive_pool),
+                team_task_source=PostgresTeamTaskReviewSource(archive_pool),
                 compaction_config=CompactionConfig(
                     trigger_fraction=self._settings.compact_trigger_fraction,
                     tail_fraction=self._settings.compact_tail_fraction,
@@ -605,6 +662,8 @@ class RuntimeApplication:
                 registry=AlgorithmRegistry.default(context_budget),
             )
         except Exception:
+            if sandbox_service is not None:
+                await sandbox_service.close()
             if archive_pool is not None:
                 await archive_pool.close()
             if pool is not None:
@@ -671,9 +730,17 @@ class RuntimeApplication:
             else None
         )
         reconcile_task = asyncio.create_task(self._reconcile_inflight_loop())
+        draft_sandbox_reaper_task = asyncio.create_task(
+            self.draft_sandbox_reaper_loop(sandbox_service)
+        )
         try:
             yield
         finally:
+            draft_sandbox_reaper_task.cancel()
+            await asyncio.gather(
+                draft_sandbox_reaper_task, return_exceptions=True
+            )
+            await sandbox_service.close()
             operation_recovery_task.cancel()
             await asyncio.gather(operation_recovery_task, return_exceptions=True)
             reconcile_task.cancel()

@@ -11,6 +11,12 @@ const TOOL_LABELS: Record<string, string> = {
   list_templates: "实验模板列表",
   render_experiment_plan: "实验方案渲染",
   generate_interface: "生成界面",
+  Bash: "草稿试跑",
+  solve_model: "数值计算求解",
+  get_run_result: "数值计算结果查询",
+  submit_experiment_planning_report: "提交实验规划报告",
+  validate_experiment_planning_report: "核验实验规划方案",
+  search_experiment_planning_reports: "检索历史实验规划报告",
 };
 
 export function toolLabel(toolName: string): string {
@@ -31,6 +37,12 @@ const TOOL_SERVERS: Record<string, string> = {
   list_templates: "templates",
   render_experiment_plan: "templates",
   generate_interface: "runtime",
+  Bash: "sandbox-bash",
+  solve_model: "numerics",
+  get_run_result: "numerics",
+  submit_experiment_planning_report: "planning",
+  validate_experiment_planning_report: "planning",
+  search_experiment_planning_reports: "planning",
 };
 
 export function mcpServerForTool(toolName: string): string {

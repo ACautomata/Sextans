@@ -556,7 +556,7 @@ class TestControlPlaneRoleProvisioning:
             "DJANGO_DEBUG": "true",
             "POSTGRES_HOST": str(db["HOST"]),
             "POSTGRES_PORT": str(db["PORT"]),
-            "POSTGRES_DB": db_name,
+            "POSTGRES_DB": "sextans",
             "POSTGRES_USER": str(db["USER"]),
             "POSTGRES_PASSWORD": str(db["PASSWORD"]),
             "POSTGRES_TEST_DB": db_name,
@@ -572,6 +572,10 @@ class TestControlPlaneRoleProvisioning:
             "connections.close_all()"
         )
         try:
+            # Pre-create the database so the preparer does not own it and drop it on
+            # subprocess exit before the assertions below inspect its grants.
+            with psycopg.connect(admin_dsn, autocommit=True) as admin:
+                admin.execute(f'CREATE DATABASE "{db_name}"')
             subprocess.run([sys.executable, "-c", script], env=env, check=True, timeout=120)
             with psycopg.connect(db_dsn, autocommit=True) as conn:
                 roles = {

@@ -61,11 +61,20 @@ class RecordArtifact:
             if card is not None and existing.validation_report != card.get("validation"):
                 raise InvalidArtifactInput("重复产物身份不能绑定另一份核验报告")
             return existing
+        if (
+            artifact_type == ArtifactType.EXPERIMENT_PLANNING_REPORT
+            and card is None
+        ):
+            raise InvalidArtifactInput("实验规划报告缺少权威核验卡片，不能发布")
         if card is not None:
             parsed = ArtifactCard.model_validate(card)
             if (
                 parsed.artifact_type
-                in {ArtifactType.FORMULATION_CANDIDATES, ArtifactType.MOLECULE_CANDIDATES}
+                in {
+                    ArtifactType.FORMULATION_CANDIDATES,
+                    ArtifactType.MOLECULE_CANDIDATES,
+                    ArtifactType.EXPERIMENT_PLANNING_REPORT,
+                }
                 and parsed.validation is None
             ):
                 raise InvalidArtifactInput("候选产物缺少权威核验报告，不能发布")

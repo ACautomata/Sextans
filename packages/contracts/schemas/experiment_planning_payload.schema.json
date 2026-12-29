@@ -1,0 +1,197 @@
+{
+  "$defs": {
+    "ObjectiveConstraint": {
+      "additionalProperties": false,
+      "properties": {
+        "metric_key": {
+          "minLength": 1,
+          "title": "Metric Key",
+          "type": "string"
+        },
+        "name": {
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "target": {
+          "title": "Target",
+          "type": "number"
+        },
+        "tolerance": {
+          "minimum": 0,
+          "title": "Tolerance",
+          "type": "number"
+        }
+      },
+      "required": [
+        "name",
+        "metric_key",
+        "target",
+        "tolerance"
+      ],
+      "title": "ObjectiveConstraint",
+      "type": "object"
+    },
+    "PlanningSection": {
+      "additionalProperties": false,
+      "properties": {
+        "content": {
+          "minLength": 1,
+          "title": "Content",
+          "type": "string"
+        },
+        "key": {
+          "minLength": 1,
+          "title": "Key",
+          "type": "string"
+        },
+        "title": {
+          "minLength": 1,
+          "title": "Title",
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "title",
+        "content"
+      ],
+      "title": "PlanningSection",
+      "type": "object"
+    },
+    "QuotedMetric": {
+      "additionalProperties": false,
+      "properties": {
+        "metric_key": {
+          "minLength": 1,
+          "title": "Metric Key",
+          "type": "string"
+        },
+        "name": {
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "run_id": {
+          "minLength": 1,
+          "title": "Run Id",
+          "type": "string"
+        },
+        "tool_call_id": {
+          "minLength": 1,
+          "title": "Tool Call Id",
+          "type": "string"
+        },
+        "unit": {
+          "minLength": 1,
+          "title": "Unit",
+          "type": "string"
+        },
+        "value": {
+          "title": "Value",
+          "type": "number"
+        }
+      },
+      "required": [
+        "name",
+        "metric_key",
+        "value",
+        "unit",
+        "run_id",
+        "tool_call_id"
+      ],
+      "title": "QuotedMetric",
+      "type": "object"
+    },
+    "RunReference": {
+      "additionalProperties": false,
+      "properties": {
+        "purpose": {
+          "minLength": 1,
+          "title": "Purpose",
+          "type": "string"
+        },
+        "run_id": {
+          "minLength": 1,
+          "title": "Run Id",
+          "type": "string"
+        },
+        "tool_call_id": {
+          "minLength": 1,
+          "title": "Tool Call Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "tool_call_id",
+        "run_id",
+        "purpose"
+      ],
+      "title": "RunReference",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "exploratory_notes": {
+      "default": "",
+      "title": "Exploratory Notes",
+      "type": "string"
+    },
+    "goal": {
+      "minLength": 1,
+      "title": "Goal",
+      "type": "string"
+    },
+    "model_rationale": {
+      "minLength": 1,
+      "title": "Model Rationale",
+      "type": "string"
+    },
+    "objective_constraints": {
+      "items": {
+        "$ref": "#/$defs/ObjectiveConstraint"
+      },
+      "title": "Objective Constraints",
+      "type": "array"
+    },
+    "parameters": {
+      "additionalProperties": {
+        "type": "number"
+      },
+      "title": "Parameters",
+      "type": "object"
+    },
+    "quoted_metrics": {
+      "items": {
+        "$ref": "#/$defs/QuotedMetric"
+      },
+      "minItems": 1,
+      "title": "Quoted Metrics",
+      "type": "array"
+    },
+    "run_refs": {
+      "items": {
+        "$ref": "#/$defs/RunReference"
+      },
+      "minItems": 1,
+      "title": "Run Refs",
+      "type": "array"
+    },
+    "sections": {
+      "items": {
+        "$ref": "#/$defs/PlanningSection"
+      },
+      "title": "Sections",
+      "type": "array"
+    }
+  },
+  "required": [
+    "goal",
+    "model_rationale",
+    "quoted_metrics",
+    "run_refs"
+  ],
+  "title": "ExperimentPlanningReportPayload",
+  "type": "object"
+}

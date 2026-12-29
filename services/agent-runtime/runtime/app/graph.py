@@ -21,6 +21,7 @@ from runtime.app.hotnote.repository import HotNoteReader
 from runtime.app.operations import OperationStore
 from runtime.app.presentation import PresentationReviewer
 from runtime.app.review.policy import ReviewPolicy
+from runtime.app.review.ports import FormalSolveRecordSource, TeamTaskReviewSource
 from runtime.app.review.rules import DeterministicReviewRules
 from runtime.app.skills.catalog import ToolCatalog
 from runtime.app.skills.registry import SkillRegistry
@@ -56,6 +57,7 @@ class AgentState(TypedDict, total=False):
     team_task_id: str | None
     work_id: str
     delivered_input_ids: list[str]
+    execution_id: str | None
 
 
 class ReActGraph:
@@ -86,6 +88,8 @@ class ReActGraph:
         execution: ExecutionStack | None = None,
         presentation: PresentationReviewer | None = None,
         interface_prompt: str = "",
+        formal_solve_source: FormalSolveRecordSource | None = None,
+        team_task_source: TeamTaskReviewSource | None = None,
         compaction_config: CompactionConfig | None = None,
         projection_repository: ProjectionRepository | None = None,
         archive_sequence_lookup: ArchiveSequenceLookup | None = None,
@@ -114,6 +118,8 @@ class ReActGraph:
                 presentation=presentation,
                 interface_prompt=interface_prompt,
                 tool_result_retention=tool_result_retention,
+                formal_solve_source=formal_solve_source,
+                team_task_source=team_task_source,
                 compaction_config=compaction_config,
                 projection_repository=projection_repository,
                 archive_sequence_lookup=archive_sequence_lookup,

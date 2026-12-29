@@ -5,7 +5,8 @@
         "molecule_candidates",
         "formulation_candidates",
         "evidence_list",
-        "experiment_plan"
+        "experiment_plan",
+        "experiment_planning_report"
       ],
       "title": "ArtifactType",
       "type": "string"

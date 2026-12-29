@@ -196,7 +196,7 @@ export interface components {
       format: components["schemas"]["FormatEnum"];
     };
     "ArtifactStatusEnum": "pending_review" | "approved" | "rejected";
-    "ArtifactTypeEnum": "molecule_candidates" | "formulation_candidates" | "evidence_list" | "experiment_plan";
+    "ArtifactTypeEnum": "molecule_candidates" | "formulation_candidates" | "evidence_list" | "experiment_plan" | "experiment_planning_report";
     "ArtifactsEnvelope": {
       artifacts: components["schemas"]["Artifact"][];
     };
@@ -585,6 +585,7 @@ export interface components {
       id: string;
       parent_task_id: string | null;
       record_refs: string[];
+      requires_numerical?: boolean;
       research_task_id: string;
       result: string | null;
       status: components["schemas"]["TeamTaskStatusEnum"];

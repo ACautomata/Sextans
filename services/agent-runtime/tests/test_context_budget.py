@@ -1027,7 +1027,7 @@ class TestContextBudget:
             tools={"search_compounds": blocking_search},
             checkpointer=InMemorySaver(),
             events=writer,
-            context_budget=ContextBudget(max_tokens=10000, tool_output_max_chars=400),
+            context_budget=ContextBudget(max_tokens=20000, tool_output_max_chars=400),
         ).compile()
         orchestrator = RunOrchestrator(graph, writer)
         session_id = uuid4()
@@ -1107,7 +1107,7 @@ class TestContextBudget:
             skills=skills,
             catalog=catalog,
             events=writer,
-            context_budget=ContextBudget(max_tokens=10000, tool_output_max_chars=400),
+            context_budget=ContextBudget(max_tokens=20000, tool_output_max_chars=400),
         ).compile()
         orchestrator = RunOrchestrator(graph, writer)
         session_id = uuid4()

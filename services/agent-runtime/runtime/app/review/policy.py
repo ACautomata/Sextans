@@ -57,10 +57,19 @@ class ReviewPolicy:
                 code=primary.code,
                 source="rules",
             )
-        if request.tool_name in {"validate_and_publish_formulation", "publish_ranked_candidates"}:
+        if request.tool_name in {
+            "validate_and_publish_formulation",
+            "publish_ranked_candidates",
+            "submit_experiment_planning_report",
+        }:
+            reason = (
+                "提交实验规划报告会生成正式候选产物，自动核验不能替代独立人工确认，请核对报告依据与数值后再决定。"
+                if request.tool_name == "submit_experiment_planning_report"
+                else "发布正式候选具有后果；确定性核验不能替代独立人工确认"
+            )
             return ReviewOutcome(
                 decision=ReviewDecision.ESCALATE,
-                reason="发布正式候选具有后果；确定性核验不能替代独立人工确认",
+                reason=reason,
                 rule="consequential_publication",
                 code="PUBLICATION_CONFIRMATION_REQUIRED",
                 source="rules",

@@ -68,6 +68,8 @@ from sextans.contracts import (
 from test_collaboration_mcp import LiveHttpService
 from testsupport.rbac_fixtures import tenants, users
 
+from services.control_plane_test_database import ControlPlaneTestDatabase
+
 LEDGER_UPDATE_OLD = "固化温度不得超过 60 度。"
 LEDGER_UPDATE_NEW = "固化温度上限调整为 85 度。"
 
@@ -646,7 +648,8 @@ class RigFactory:
 
         if with_memory:
             memory_url = (
-                f"postgresql://mcp_memory_test:mcp_memory_test@"
+                f"postgresql://{ControlPlaneTestDatabase.memory_role}:"
+                f"{ControlPlaneTestDatabase.memory_role_password}@"
                 f"{self.host}:{self.port}/{self.dbname}"
             )
             memory_app = MemoryApplication(

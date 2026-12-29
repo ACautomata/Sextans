@@ -28,4 +28,4 @@ Short-lived branches (`feature/*`, `release/*`, `hotfix/*`) are deleted **only**
 
 Every task runs through the root `Makefile` (`make help`); run `make check` before pushing. Governance checks (`make lint-git`, `make lint-python`, `make test-agent`) follow the Ordo template; product checks run with `make lint-app` and `make test-app`.
 
-Judgment-only rules from `~/.claude/rules/` are enforced as auto mode soft deny in `auto-mode.toml` (`make auto-mode` syncs them; see `docs/agents/auto-mode.md`).
+Judgment-only rules from `~/.claude/rules/` are enforced as auto mode soft deny in `auto-mode.toml` (`make auto-mode` syncs them; see `docs/agents/auto-mode.md`). Hard agent boundaries (implementer subagents require native `isolation="worktree"`, merger runs in the integration worktree; file writes only inside git repos/worktrees, project dir, and system tmp) are configured as `autoMode.hard_deny` in `auto-mode.toml` and deterministically enforced by a `PreToolUse` hook (`make hard-boundaries`; see `docs/agents/auto-mode.md`).

@@ -1,0 +1,34 @@
+abi <abi/4.0>,
+
+include <tunables/global>
+
+# 代码沙箱专用用户命名空间限制策略：仅约束草稿沙箱解释器二进制本身，
+# 不修改全局内核参数，也不影响宿主其他进程的隔离策略。
+profile sextans-draft-sandbox /opt/sextans-sandbox/bin/runsc flags=(attach_disconnected, mediate_deleted) {
+  include <abstractions/base>
+
+  # 允许在本策略内创建隔离的用户命名空间
+  userns,
+
+  # 沙箱解释器本体与固定的沙箱运行目录
+  /opt/sextans-sandbox/bin/runsc r,
+  owner /var/lib/sextans/draft-sandbox/ rw,
+  owner /var/lib/sextans/draft-sandbox/** rwkl,
+  owner /run/sextans-draft/ rw,
+  owner /run/sextans-draft/** rwkl,
+
+  # 沙箱内部文件系统命名空间挂载与只读资源信息查询
+  mount,
+  umount,
+  pivot_root,
+  /proc/ r,
+  /sys/fs/cgroup/ r,
+  /sys/fs/cgroup/** r,
+
+  # 显式拒绝宿主容器守护接口、宿主块设备与虚拟机加速设备直通
+  deny /run/docker.sock rwklx,
+  deny /var/run/docker.sock rwklx,
+  deny /dev/kvm rwklx,
+  deny /dev/sd* rwklx,
+  deny /dev/nvme* rwklx,
+}

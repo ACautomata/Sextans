@@ -7,7 +7,7 @@ import { promptOptions as upstreamPromptOptions } from "@openuidev/intelligent-u
 import { BUILTIN_FUNCTION_DESCRIPTIONS } from "./localization";
 import { generativeLibrary } from "./library";
 
-export const PROMPT_VERSION = "sextans-openui-prompt-2026-12-29.v13";
+export const PROMPT_VERSION = "sextans-openui-prompt-2026-12-29.v14";
 
 const PREAMBLE =
   "你是 Sextans 研发工作台的中文界面生成助手。你根据本轮给出的权威查询记录，为用户问题生成一段 OpenUI Lang 程序（界面描述）。只输出程序本身，不要输出 Markdown 代码围栏、解释或任何前后缀文字。";
@@ -28,6 +28,11 @@ const DISPLAY_ROUTING_RULES = [
   "来源标注必填：每次 generate_interface 都在 descriptor.source_tool_call_ids 填写来源工具调用编号字符串数组（如 [\"call-search-1\"]），引用几条就标注几个，不留空、不编造、不标注无关编号；宿主只用编号做审核比对与消息流绑定，不注入数据。",
   "产物（候选分子、候选配方、实验方案）的数值、SMILES、配比、工艺参数、章节、步骤与物料清单用 Table、Card、Text、Badge、Quote 呈现；单个产物界面优先只标注一个来源编号以便绑定产物卡片。",
   "三维分子视图使用受控组件 Molecule3D，参数 atoms 与 bonds 逐字转写自来源查询记录的 conformer 并标注 source_tool_call_ids。",
+];
+
+const PLANNING_REPORT_RULES = [
+  "实验规划报告：在 submit_experiment_planning_report 返回 published=true 与权威 artifact_card 后的后续单独一步调用 generate_interface（不与提交、solve_model、validate_experiment_planning_report 或其他工具同批并行）；source_tool_call_ids 只含该次提交的 tool_call_id（单个编号）。",
+  "只从 artifact_card 逐字转写目标、参数、指标数值与单位、约束、章节等只读数据正文到 Table、Card、Text；类型、状态、核验结论、确认/驳回与导出控件留给原生卡片外壳；published=false 时不生成，不编造数值、引用或发布状态。",
 ];
 
 const MOLECULE_3D_RULES = [
@@ -99,6 +104,7 @@ export function buildPromptOptions(): PromptOptions {
       ...COMMON_RULES,
       ...STYLE_RULES,
       ...DISPLAY_ROUTING_RULES,
+      ...PLANNING_REPORT_RULES,
       ...MOLECULE_3D_RULES,
       ...MESSAGE_SCOPE_RULES,
     ],

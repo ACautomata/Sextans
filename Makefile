@@ -11,6 +11,7 @@ BOOTSTRAP = $(PYTHON) .github/bootstrap_repo.py
 LIFECYCLE = $(PYTHON) .github/branch_lifecycle.py
 REVIEW = $(PYTHON) .github/ai_review.py
 AUTOFIX = $(PYTHON) .github/review_autofix.py
+HARD_BOUNDARIES = $(PYTHON) .github/hard_boundaries.py
 
 .PHONY: help hooks lint lint-git lint-python lint-python-staged lint-app \
 	test test-agent test-app check \
@@ -18,7 +19,7 @@ AUTOFIX = $(PYTHON) .github/review_autofix.py
 	bootstrap bootstrap-dry-run bootstrap-auto auto-mode template-manifest \
 	lifecycle-pr lifecycle-issue lifecycle-deleted-ref lifecycle-sweep \
 	review-prepare review-gate review-record review-publish \
-	review-autofix-tool review-autofix-session review-autofix-watch review-autofix-stop \
+	review-autofix-tool review-autofix-session review-autofix-watch review-autofix-stop hard-boundaries \
 	review-watch review-unwatch review-wait review-threads \
 	review-resolve review-dismiss review-restart \
 	up down logs coverage migrate migrate-projections backfill-projections schemas \
@@ -46,7 +47,8 @@ help:
 	@echo "bootstrap              - reconcile GitHub settings, labels, rulesets, secrets and local hooks"
 	@echo "bootstrap-dry-run      - preview bootstrap actions"
 	@echo "bootstrap-auto         - non-interactive bootstrap (SessionStart)"
-	@echo "auto-mode              - sync auto mode soft-deny rules into ~/.claude/settings.json"
+	@echo "auto-mode              - sync auto mode soft-deny and hard-deny rules into ~/.claude/settings.json"
+	@echo "hard-boundaries        - run PreToolUse hard-boundary hook (PreToolUse JSON on stdin)"
 	@echo "template-manifest      - regenerate .github/template_manifest.json from template-only files"
 	@echo "lifecycle-pr           - close issues and clean branches for merged PR (env: PR)"
 	@echo "lifecycle-issue        - clean branches bound to closed issue (env: ISSUE)"
@@ -148,6 +150,9 @@ bootstrap-auto:
 
 auto-mode:
 	$(BOOTSTRAP) --auto-mode-only
+
+hard-boundaries:
+	$(HARD_BOUNDARIES)
 
 template-manifest:
 	$(BOOTSTRAP) --write-template-manifest

@@ -38,6 +38,14 @@ scrape_configs:
     metrics_path: /metrics
     static_configs:
       - targets: ["memory:8007"]
+  - job_name: numerics
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["numerics:8014"]
+  - job_name: planning
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["planning:8015"]
   - job_name: collaboration
     metrics_path: /metrics
     static_configs:

@@ -3,6 +3,7 @@ import type { ArtifactStatus } from "@sextans/api-client";
 import {
   capabilityLabel,
   displayTitle,
+  isExploratoryDraft,
   queryLabel,
   reviewDecisionLabel,
   serviceLabel,
@@ -197,6 +198,11 @@ export function QueryRecord({
   recordId,
 }: QueryRecordProps) {
   const [open, setOpen] = useState(defaultOpen);
+  const exploratory = isExploratoryDraft(service, query, output);
+  const stdoutPreview =
+    exploratory && isRecord(output) && typeof output.stdout === "string" && output.stdout.trim()
+      ? output.stdout.slice(0, 600)
+      : undefined;
   const hasBody =
     !generated &&
     (params !== undefined || output !== undefined || (evidence && evidence.length > 0) || table);
@@ -219,10 +225,25 @@ export function QueryRecord({
           </span>
           <span className="service-badge">{serviceLabel(service)}</span>
           <span className="query-name">{queryLabel(query)}</span>
+          {exploratory && (
+            <span
+              className="exploratory-badge"
+              data-exploratory="true"
+              title="探索性数据，不作正式依据"
+            >
+              探索性试跑
+            </span>
+          )}
           <span className={`query-status ${status}`}>{QUERY_STATUS_LABELS[status]}</span>
           {duration && <span className="query-duration">{duration}</span>}
         </button>
         <QueryValidationStatus output={output} />
+        {exploratory && (
+          <div className="exploratory-note" data-exploratory="true">
+            <span>探索性数据，不作正式依据</span>
+            {stdoutPreview && <pre className="code-block draft-stdout">{stdoutPreview}</pre>}
+          </div>
+        )}
         {summary && <p className="query-summary">{summary}</p>}
         {generated && <div className="query-generated">{generated}</div>}
         {open && hasBody && (

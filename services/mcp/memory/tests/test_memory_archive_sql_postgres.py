@@ -13,6 +13,7 @@ from memory.application.archive.use_case import QueryCanonicalArchive
 from memory.application.hotnote.model import ActorIdentity, HotNoteForbidden, HotNoteNotFound
 from memory.application.index.access import MemoryAuthorization
 from memory.application.index.model import MemoryIndexForbidden
+from psycopg import sql
 from psycopg.rows import dict_row
 from sextans.contracts.memory import ArchiveSqlQueryInput
 from test_memory_infrastructure import (
@@ -194,7 +195,7 @@ class TestMemoryArchiveSqlPostgres:
             db.dsn(role=db.role) + " options='-c search_path=mcp_memory'"
         )
         service = QueryCanonicalArchive(
-            PostgresArchiveSqlQuery(repo, "mcp_memory_read_test"),
+            PostgresArchiveSqlQuery(repo, db.read_role),
             PostgresTaskAccessRepository(repo),
             ArchiveScopePolicy(MemoryAuthorization()),
         )
@@ -211,7 +212,7 @@ class TestMemoryArchiveSqlPostgres:
             ).fetchone()
             assert view is not None and "security_barrier=true" in (view["reloptions"] or [])
             conn.execute("BEGIN")
-            conn.execute("SET LOCAL ROLE mcp_memory_read_test")
+            conn.execute(sql.SQL("SET LOCAL ROLE {}").format(sql.Identifier(db.read_role)))
             for table in (
                 "session.raw_archive_record",
                 "session.raw_archive_search_entry",
@@ -221,7 +222,9 @@ class TestMemoryArchiveSqlPostgres:
                     conn.execute(f"SELECT * FROM {table} LIMIT 1")
                 conn.rollback()
                 conn.execute("BEGIN")
-                conn.execute("SET LOCAL ROLE mcp_memory_read_test")
+                conn.execute(
+                    sql.SQL("SET LOCAL ROLE {}").format(sql.Identifier(db.read_role))
+                )
             for key, value in (
                 ("sextans.tenant_id", str(db.tenant_id)),
                 ("sextans.session_id", str(db.session_id)),
@@ -454,7 +457,7 @@ class TestMemoryArchiveSqlPostgres:
             await repo.close()
 
         with psycopg.connect(db.dsn(), autocommit=False) as conn:
-            conn.execute("SET LOCAL ROLE mcp_memory_read_test")
+            conn.execute(sql.SQL("SET LOCAL ROLE {}").format(sql.Identifier(db.read_role)))
             conn.execute("SET LOCAL transaction_read_only = on")
             mode = conn.execute("SELECT current_setting('transaction_read_only')").fetchone()[0]
             assert mode == "on"

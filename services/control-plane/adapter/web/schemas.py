@@ -95,6 +95,7 @@ class ArtifactSerializer(serializers.Serializer):
             "formulation_candidates",
             "evidence_list",
             "experiment_plan",
+            "experiment_planning_report",
         ]
     )
     title = serializers.CharField()
@@ -491,6 +492,7 @@ class TeamTaskSerializer(serializers.Serializer):
     parent_task_id = serializers.UUIDField(allow_null=True)
     title = serializers.CharField()
     detail = serializers.CharField()
+    requires_numerical = serializers.BooleanField(default=False)
     creator_actor_id = serializers.CharField()
     assignee_actor_id = serializers.CharField()
     status = serializers.ChoiceField(
