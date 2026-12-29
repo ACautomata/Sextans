@@ -12,30 +12,53 @@ import pytest
 from memory.adapter.db.postgres import PostgresHotNoteRepository, PostgresTaskAccessRepository
 from memory.application.hotnote.model import ActorIdentity, HotNoteConflict
 from memory.application.hotnote.use_case import HotNoteUseCase
+from psycopg import sql
 from sextans.contracts.memory import HotNoteContent
 
 
 class MemoryDatabase:
     def __init__(self) -> None:
-        self.name = f"test_sextans_memory_{os.getpid()}_{uuid4().hex[:8]}"
+        self.token = uuid4().hex
+        self.name = f"test_sextans_memory_{os.getpid()}_{self.token[:8]}"
         self.host = os.environ.get("POSTGRES_HOST", "127.0.0.1")
         self.port = os.environ.get("POSTGRES_PORT", "5432")
         self.user = os.environ.get("POSTGRES_USER", "postgres")
         self.password = os.environ.get("POSTGRES_PASSWORD", "postgres")
-        self.role = "mcp_memory_test"
         self.tenant_id = uuid4()
         self.owner_id = uuid4()
         self.session_id = uuid4()
 
+    @property
+    def role(self) -> str:
+        return f"mcp_memory_test_{self.token[:12]}"
+
+    @property
+    def read_role(self) -> str:
+        return f"mcp_memory_read_test_{self.token[:12]}"
+
+    @property
+    def role_password(self) -> str:
+        return self.token[12:]
+
     def dsn(self, database: str | None = None, role: str | None = None) -> str:
+        password = self.password if role is None else self.role_password
         return (
             f"host={self.host} port={self.port} dbname={database or self.name} "
-            f"user={role or self.user} password={self.password if role is None else self.role}"
+            f"user={role or self.user} password={password}"
         )
 
     def prepare(self) -> None:
+        try:
+            self._prepare_database()
+        except BaseException:
+            self.drop()
+            raise
+
+    def _prepare_database(self) -> None:
         with psycopg.connect(self.dsn("postgres"), autocommit=True) as conn:
-            conn.execute(f'CREATE DATABASE "{self.name}"')
+            conn.execute(
+                sql.SQL("CREATE DATABASE {}").format(sql.Identifier(self.name))
+            )
         with psycopg.connect(self.dsn(), autocommit=True) as conn:
             conn.execute("CREATE SCHEMA identity")
             conn.execute("CREATE SCHEMA session")
@@ -77,13 +100,26 @@ class MemoryDatabase:
                 (uuid4(), self.tenant_id, self.session_id, self.owner_id, "a" * 64),
             )
             conn.execute(
-                "DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE "
-                f"rolname = '{self.role}') THEN CREATE ROLE {self.role} "
-                f"LOGIN PASSWORD '{self.role}'; END IF; END $$"
+                sql.SQL("CREATE ROLE {} LOGIN PASSWORD {}").format(
+                    sql.Identifier(self.role), sql.Literal(self.role_password)
+                )
             )
-            conn.execute(f'GRANT CONNECT ON DATABASE "{self.name}" TO {self.role}')
-            conn.execute(f"GRANT USAGE ON SCHEMA identity, session, mcp_memory TO {self.role}")
-            conn.execute(f"GRANT SELECT ON identity.user, session.session TO {self.role}")
+            conn.execute(sql.SQL("CREATE ROLE {} NOLOGIN").format(sql.Identifier(self.read_role)))
+            conn.execute(
+                sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(
+                    sql.Identifier(self.name), sql.Identifier(self.role)
+                )
+            )
+            conn.execute(
+                sql.SQL("GRANT USAGE ON SCHEMA identity, session, mcp_memory TO {}").format(
+                    sql.Identifier(self.role)
+                )
+            )
+            conn.execute(
+                sql.SQL("GRANT SELECT ON identity.user, session.session TO {}").format(
+                    sql.Identifier(self.role)
+                )
+            )
         env = dict(os.environ)
         env["MEMORY_DATABASE_URL"] = (
             f"postgresql://{self.user}:{self.password}@{self.host}:{self.port}/{self.name}"
@@ -94,31 +130,78 @@ class MemoryDatabase:
         )
         with psycopg.connect(self.dsn(), autocommit=True) as conn:
             conn.execute(
-                "GRANT SELECT, INSERT, UPDATE ON "
-                "mcp_memory.hot_note_current, mcp_memory.hot_note_revision, "
-                f"mcp_memory.memory_event TO {self.role}"
+                sql.SQL(
+                    "GRANT SELECT, INSERT, UPDATE ON "
+                    "mcp_memory.hot_note_current, mcp_memory.hot_note_revision, "
+                    "mcp_memory.memory_event TO {}"
+                ).format(sql.Identifier(self.role))
             )
-            conn.execute(f"GRANT SELECT, INSERT ON mcp_memory.memory_index_revision TO {self.role}")
-            conn.execute(f"GRANT SELECT ON mcp_memory.memory_index_scoped TO {self.role}")
-            conn.execute(f"GRANT SELECT ON session.raw_archive_record TO {self.role}")
-            conn.execute("DROP ROLE IF EXISTS mcp_memory_read_test")
-            conn.execute("CREATE ROLE mcp_memory_read_test NOLOGIN")
-            conn.execute(f"GRANT mcp_memory_read_test TO {self.role} WITH INHERIT FALSE")
-            conn.execute("GRANT USAGE ON SCHEMA mcp_memory TO mcp_memory_read_test")
-            conn.execute("GRANT SELECT ON mcp_memory.memory_index_scoped TO mcp_memory_read_test")
+            conn.execute(
+                sql.SQL("GRANT SELECT, INSERT ON mcp_memory.memory_index_revision TO {}").format(
+                    sql.Identifier(self.role)
+                )
+            )
+            conn.execute(
+                sql.SQL("GRANT SELECT ON mcp_memory.memory_index_scoped TO {}").format(
+                    sql.Identifier(self.role)
+                )
+            )
+            conn.execute(
+                sql.SQL("GRANT SELECT ON session.raw_archive_record TO {}").format(
+                    sql.Identifier(self.role)
+                )
+            )
+            conn.execute(
+                sql.SQL("GRANT {} TO {} WITH INHERIT FALSE").format(
+                    sql.Identifier(self.read_role), sql.Identifier(self.role)
+                )
+            )
+            conn.execute(
+                sql.SQL("GRANT USAGE ON SCHEMA mcp_memory TO {}").format(
+                    sql.Identifier(self.read_role)
+                )
+            )
+            conn.execute(
+                sql.SQL("GRANT SELECT ON mcp_memory.memory_index_scoped TO {}").format(
+                    sql.Identifier(self.read_role)
+                )
+            )
+            # Migration 0002 transfers memory_index_revision ownership to mcp_memory when that
+            # role pre-exists on the cluster; grant it schema USAGE like initdb AUTHORIZATION does.
+            conn.execute(
+                "DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'mcp_memory') "
+                "THEN GRANT USAGE ON SCHEMA mcp_memory TO mcp_memory; END IF; END $$"
+            )
 
     def drop(self) -> None:
-        with psycopg.connect(self.dsn("postgres"), autocommit=True) as conn:
-            conn.execute(f'DROP DATABASE IF EXISTS "{self.name}" WITH (FORCE)')
+        try:
+            with psycopg.connect(self.dsn("postgres"), autocommit=True) as conn:
+                conn.execute(
+                    sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(
+                        sql.Identifier(self.name)
+                    )
+                )
+        finally:
+            with psycopg.connect(self.dsn("postgres"), autocommit=True) as conn:
+                try:
+                    conn.execute(
+                        sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(self.read_role))
+                    )
+                finally:
+                    conn.execute(
+                        sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(self.role))
+                    )
 
 
 class MemoryDatabaseFixtures:
     @pytest.fixture
     def memory_database(self):
         database = MemoryDatabase()
-        database.prepare()
-        yield database
-        database.drop()
+        try:
+            database.prepare()
+            yield database
+        finally:
+            database.drop()
 
 
 _fixtures = MemoryDatabaseFixtures()

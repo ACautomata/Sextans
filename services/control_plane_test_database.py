@@ -1,27 +1,54 @@
 from __future__ import annotations
 
+import atexit
 import os
 import subprocess
 import sys
+from contextlib import suppress
 from pathlib import Path
+from uuid import uuid4
 
 import psycopg
 from django.conf import settings
 from django.core.management import call_command
 from django.db import connections
+from psycopg import sql
 
 
 class ControlPlaneTestDatabasePreparer:
     """Explicit, unique PostgreSQL test database for runtime/API integration tests."""
 
+    def __init__(self) -> None:
+        self._token = uuid4().hex
+        self._database_name: str | None = None
+        atexit.register(self.cleanup)
+
+    @property
+    def memory_role(self) -> str:
+        return f"cp_mcp_memory_{self._token[:12]}"
+
+    @property
+    def memory_role_password(self) -> str:
+        return self._token[12:]
+
     def prepare(self, *, include_memory: bool = False) -> None:
+        try:
+            self._prepare(include_memory=include_memory)
+        except BaseException:
+            self.cleanup()
+            raise
+
+    def _prepare(self, *, include_memory: bool) -> None:
         connections.close_all()
         db = settings.DATABASES["default"]
         name = settings.DATABASES["default"]["TEST"]["NAME"]
+        self._database_name = name
         dsn = f"host={db['HOST']} port={db['PORT']} user={db['USER']} password={db['PASSWORD']}"
         with psycopg.connect(f"{dsn} dbname=postgres", autocommit=True) as conn:
-            conn.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
-            conn.execute(f'CREATE DATABASE "{name}"')
+            conn.execute(
+                sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(sql.Identifier(name))
+            )
+            conn.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
         with psycopg.connect(f"{dsn} dbname={name}", autocommit=True) as conn:
             conn.execute("CREATE SCHEMA IF NOT EXISTS identity")
             conn.execute("CREATE SCHEMA IF NOT EXISTS session")
@@ -36,23 +63,40 @@ class ControlPlaneTestDatabasePreparer:
 
     def prepare_memory(self) -> None:
         db = settings.DATABASES["default"]
-        env = dict(os.environ)
-        env["MEMORY_DATABASE_URL"] = (
-            f"postgresql://{db['USER']}:{db['PASSWORD']}@{db['HOST']}:{db['PORT']}/{db['NAME']}"
+        self._database_name = db["NAME"]
+        admin_dsn = (
+            f"host={db['HOST']} port={db['PORT']} user={db['USER']} "
+            f"password={db['PASSWORD']} dbname=postgres"
         )
+        # Provision the NOLOGIN read role before alembic, matching initdb (migration 0002
+        # requires mcp_memory_read whenever mcp_memory pre-exists on the cluster).
+        # DuplicateObject suppression makes concurrent first-time creation on one cluster safe.
+        with (
+            psycopg.connect(admin_dsn, autocommit=True) as conn,
+            suppress(psycopg.errors.DuplicateObject),
+        ):
+            conn.execute("CREATE ROLE mcp_memory_read NOLOGIN")
+        with psycopg.connect(admin_dsn, autocommit=True) as conn:
+            existing = conn.execute(
+                "SELECT 1 FROM pg_roles WHERE rolname = %s", (self.memory_role,)
+            ).fetchone()
+            if existing is None:
+                conn.execute(
+                    sql.SQL("CREATE ROLE {} LOGIN PASSWORD {}").format(
+                        sql.Identifier(self.memory_role),
+                        sql.Literal(self.memory_role_password),
+                    )
+                )
         dsn = (
             f"host={db['HOST']} port={db['PORT']} dbname={db['NAME']} "
             f"user={db['USER']} password={db['PASSWORD']}"
         )
         with psycopg.connect(dsn, autocommit=True) as conn:
             conn.execute("CREATE SCHEMA IF NOT EXISTS mcp_memory")
-            conn.execute(
-                "DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE "
-                "rolname = 'mcp_memory_test') THEN CREATE ROLE mcp_memory_test "
-                "LOGIN PASSWORD 'mcp_memory_test'; END IF; END $$"
-            )
-            conn.execute("GRANT USAGE ON SCHEMA mcp_memory, session, identity TO mcp_memory_test")
-            conn.execute("GRANT SELECT ON session.session, identity.user TO mcp_memory_test")
+        env = dict(os.environ)
+        env["MEMORY_DATABASE_URL"] = (
+            f"postgresql://{db['USER']}:{db['PASSWORD']}@{db['HOST']}:{db['PORT']}/{db['NAME']}"
+        )
         root = Path(__file__).parent / "mcp/memory"
         subprocess.run(
             [sys.executable, "-m", "alembic", "upgrade", "head"],
@@ -60,26 +104,66 @@ class ControlPlaneTestDatabasePreparer:
             env=env,
             check=True,
         )
+        role_id = sql.Identifier(self.memory_role)
         with psycopg.connect(dsn, autocommit=True) as conn:
             conn.execute(
-                "GRANT SELECT, INSERT, UPDATE ON "
-                "mcp_memory.hot_note_current, mcp_memory.hot_note_revision, "
-                "mcp_memory.memory_event TO mcp_memory_test"
+                sql.SQL("GRANT {} TO {} WITH INHERIT FALSE").format(
+                    sql.Identifier("mcp_memory_read"), role_id
+                )
             )
-            conn.execute("GRANT DELETE ON mcp_memory.hot_note_current TO mcp_memory_test")
             conn.execute(
-                "GRANT SELECT, INSERT ON mcp_memory.memory_index_revision TO mcp_memory_test"
+                sql.SQL("GRANT USAGE ON SCHEMA mcp_memory, session, identity TO {}").format(role_id)
             )
-            conn.execute("GRANT SELECT ON mcp_memory.memory_index_scoped TO mcp_memory_test")
-            conn.execute("GRANT SELECT ON session.raw_archive_record TO mcp_memory_test")
             conn.execute(
-                "DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE "
-                "rolname = 'mcp_memory_read') THEN CREATE ROLE mcp_memory_read NOLOGIN; "
-                "END IF; END $$"
+                sql.SQL("GRANT SELECT ON session.session, identity.user TO {}").format(role_id)
+            )
+            conn.execute(
+                sql.SQL(
+                    "GRANT SELECT, INSERT, UPDATE ON "
+                    "mcp_memory.hot_note_current, mcp_memory.hot_note_revision, "
+                    "mcp_memory.memory_event TO {}"
+                ).format(role_id)
+            )
+            conn.execute(
+                sql.SQL("GRANT DELETE ON mcp_memory.hot_note_current TO {}").format(role_id)
+            )
+            conn.execute(
+                sql.SQL("GRANT SELECT, INSERT ON mcp_memory.memory_index_revision TO {}").format(
+                    role_id
+                )
+            )
+            conn.execute(
+                sql.SQL("GRANT SELECT ON mcp_memory.memory_index_scoped TO {}").format(role_id)
+            )
+            conn.execute(
+                sql.SQL("GRANT SELECT ON session.raw_archive_record TO {}").format(role_id)
             )
             conn.execute("GRANT USAGE ON SCHEMA mcp_memory TO mcp_memory_read")
             conn.execute("GRANT SELECT ON mcp_memory.memory_index_scoped TO mcp_memory_read")
-            conn.execute("GRANT mcp_memory_read TO mcp_memory_test WITH INHERIT FALSE")
+            # Migration 0002 sets memory_index_revision OWNER TO mcp_memory when that cluster
+            # role exists; initdb makes mcp_memory the schema owner, so grant USAGE here too.
+            conn.execute(
+                "DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'mcp_memory') "
+                "THEN GRANT USAGE ON SCHEMA mcp_memory TO mcp_memory; END IF; END $$"
+            )
+
+    def cleanup(self) -> None:
+        name = self._database_name
+        self._database_name = None
+        with suppress(Exception):
+            connections.close_all()
+        db = settings.DATABASES["default"]
+        admin_dsn = (
+            f"host={db['HOST']} port={db['PORT']} dbname=postgres "
+            f"user={db['USER']} password={db['PASSWORD']}"
+        )
+        if name:
+            with suppress(Exception), psycopg.connect(admin_dsn, autocommit=True) as conn:
+                conn.execute(
+                    sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(sql.Identifier(name))
+                )
+        with suppress(Exception), psycopg.connect(admin_dsn, autocommit=True) as conn:
+            conn.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(self.memory_role)))
 
 
 ControlPlaneTestDatabase = ControlPlaneTestDatabasePreparer()
