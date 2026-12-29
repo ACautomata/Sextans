@@ -41,6 +41,7 @@ from runtime.app.graph import ReActGraph
 from runtime.app.llm import ScriptedToolModel
 from runtime.app.mcp.client import McpServerConfig, McpToolClient, McpToolRegistry
 from runtime.app.review.policy import ReviewPolicy
+from runtime.app.review.ports import FormalSolveEvidence
 from runtime.app.review.rules import DeterministicReviewRules
 from runtime.app.runner import RunOrchestrator
 from runtime.app.skills.catalog import ToolCatalog
@@ -174,8 +175,7 @@ class PlanningPublicationEnvironment:
     def owner_url(self) -> str:
         cfg = settings.DATABASES["default"]
         return (
-            f"postgresql://mcp_planning:{ROLE_PASSWORD}@"
-            f"{cfg['HOST']}:{cfg['PORT']}/{cfg['NAME']}"
+            f"postgresql://mcp_planning:{ROLE_PASSWORD}@{cfg['HOST']}:{cfg['PORT']}/{cfg['NAME']}"
         )
 
     def start_live_planning(self) -> LivePlanningHttpServer:
@@ -257,6 +257,36 @@ class PlanningPublicationEnvironment:
             ],
         }
 
+    def solve_evidence_source(self, workspace: Workspace) -> Any:
+        rows = list(
+            ToolCallRow.objects.using("session")
+            .filter(
+                session_id=workspace.session_id,
+                tenant_id=workspace.tenant_id,
+                tool_name="solve_model",
+            )
+            .values("tool_call_id", "mcp_server", "status", "review_result", "input", "output")
+        )
+        confirmed: list[dict[str, Any]] = []
+        for row in rows:
+            out = row["output"] if isinstance(row["output"], dict) else {}
+            inp = row["input"] if isinstance(row["input"], dict) else {}
+            if (
+                row["mcp_server"] == "numerics"
+                and row["review_result"] not in (None, "", "deny")
+                and row["status"] == "success"
+                and not out.get("pending")
+                and out.get("run_status") == "succeeded"
+            ):
+                confirmed.append(
+                    {
+                        "tool_call_id": row["tool_call_id"],
+                        "run_id": str(out.get("run_id") or ""),
+                        "params": inp.get("params") or out.get("params") or {},
+                    }
+                )
+        return DbProjectedSolveSource(tuple(confirmed))
+
     def make_graph(
         self,
         workspace: Workspace,
@@ -287,6 +317,7 @@ class PlanningPublicationEnvironment:
             catalog=catalog,
             events=events,
             archive=InMemoryArchiveRecorder(),
+            formal_solve_source=self.solve_evidence_source(workspace),
         ).compile()
         orchestrator = RunOrchestrator(
             graph, events, idempotency=InMemoryIdempotencyStore(), skills=skills
@@ -450,9 +481,7 @@ class PlanningPublicationEnvironment:
 
     @staticmethod
     def artifact_row_count(workspace: Workspace) -> int:
-        return ArtifactRow.objects.using("session").filter(
-            session_id=workspace.session_id
-        ).count()
+        return ArtifactRow.objects.using("session").filter(session_id=workspace.session_id).count()
 
     def settings_overrides(self, workspace: Workspace) -> Any:
         return override_settings(
@@ -462,7 +491,14 @@ class PlanningPublicationEnvironment:
         )
 
 
+class DbProjectedSolveSource:
+    """FormalSolveRecordSource double fed by projected session.tool_call rows."""
 
+    def __init__(self, runs: tuple[dict[str, Any], ...]) -> None:
+        self._runs = runs
+
+    async def fetch_solve_records(self, tenant_id: str, session_id: str) -> FormalSolveEvidence:
+        return FormalSolveEvidence(confirmed_runs=self._runs)
 
 
 @dataclass(frozen=True)
@@ -589,9 +625,10 @@ class TestPlanningPublicationEndToEnd:
             )
             asyncio.run(orch.run(self.env.run_request(workspace), "run-rej"))
             assert len(events.of_type(SSEEventType.INTERRUPT_REQUESTED)) == 1
-            assert events.of_type(SSEEventType.INTERRUPT_REQUESTED)[0]["reviews"][0][
-                "tool_name"
-            ] == "submit_experiment_planning_report"
+            assert (
+                events.of_type(SSEEventType.INTERRUPT_REQUESTED)[0]["reviews"][0]["tool_name"]
+                == "submit_experiment_planning_report"
+            )
             # Only validate_only audit exists; submit never reached planning before confirm.
             assert self.env.submission_counts(workspace) == (0, 1, 0)
             assert self.env.artifact_row_count(workspace) == 0
@@ -613,18 +650,21 @@ class TestPlanningPublicationEndToEnd:
             with self.env.settings_overrides(workspace):
                 harness.push_and_consume(events.sse_events())
             assert self.env.artifact_row_count(workspace) == 0
-            assert ToolCallRow.objects.using("session").filter(
-                session_id=workspace.session_id, tool_name="validate_experiment_planning_report"
-            ).count() == 1
+            assert (
+                ToolCallRow.objects.using("session")
+                .filter(
+                    session_id=workspace.session_id, tool_name="validate_experiment_planning_report"
+                )
+                .count()
+                == 1
+            )
         finally:
             harness.close()
             live.stop()
 
     @pytest.mark.django_db(databases=["default", "session"], transaction=True)
     @pytest.mark.parametrize("case", ["bash_evidence", "tampered_metric"])
-    def test_confirmed_submit_sql_failure_publishes_no_artifact(
-        self, case: str
-    ) -> None:
+    def test_confirmed_submit_sql_failure_publishes_no_artifact(self, case: str) -> None:
         live = self.env.start_live_planning()
         harness = ConsumerHarness(f"fail-{case}")
         try:
@@ -651,6 +691,22 @@ class TestPlanningPublicationEndToEnd:
             )
             asyncio.run(orch.run(self.env.run_request(workspace), f"run-f-{case}"))
             interrupts = events.of_type(SSEEventType.INTERRUPT_REQUESTED)
+            if case == "bash_evidence":
+                # #201 gate DENYs Bash draft citations before human gate or planning MCP;
+                # SQL-level Bash rejection is covered by planning policy/MCP tests.
+                assert interrupts == []
+                denied = [
+                    item
+                    for item in events.of_type(SSEEventType.REVIEW_DECIDED)
+                    if item["tool_name"] == "submit_experiment_planning_report"
+                ]
+                assert len(denied) == 1
+                assert denied[0]["decision"] == "deny"
+                assert denied[0]["rule"] == "numerical_plan_reference"
+                assert self.env.submission_counts(workspace) == (0, 0, 0)
+                assert self.env.artifact_row_count(workspace) == 0
+                assert events.of_type(SSEEventType.ARTIFACT_CREATED) == []
+                return
             assert len(interrupts) == 1
             assert self.env.submission_counts(workspace) == (0, 0, 0)
             assert self.env.artifact_row_count(workspace) == 0
@@ -692,11 +748,16 @@ class TestPlanningPublicationEndToEnd:
             with self.env.settings_overrides(workspace):
                 harness.push_and_consume(events.sse_events())
             # Consumer really processed the submit tool_call rows, but no artifact row exists.
-            assert ToolCallRow.objects.using("session").filter(
-                session_id=workspace.session_id,
-                tool_name="submit_experiment_planning_report",
-                status="success",
-            ).count() == 1
+            assert (
+                ToolCallRow.objects.using("session")
+                .filter(
+                    session_id=workspace.session_id,
+                    tool_name="submit_experiment_planning_report",
+                    status="success",
+                )
+                .count()
+                == 1
+            )
             assert self.env.artifact_row_count(workspace) == 0
         finally:
             harness.close()

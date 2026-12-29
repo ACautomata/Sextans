@@ -41,6 +41,11 @@
       "default": null,
       "title": "Parent Task Id"
     },
+    "requires_numerical": {
+      "default": false,
+      "title": "Requires Numerical",
+      "type": "boolean"
+    },
     "title": {
       "maxLength": 200,
       "minLength": 1,

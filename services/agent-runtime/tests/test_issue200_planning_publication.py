@@ -27,6 +27,7 @@ from runtime.app.mcp.client import McpServerConfig, McpTool, McpToolClient, McpT
 from runtime.app.review.classifier import ScriptedReviewClassifier
 from runtime.app.review.model import ClassifierVerdict, ReviewContext, ReviewRequest
 from runtime.app.review.policy import ReviewPolicy
+from runtime.app.review.ports import FormalSolveEvidence
 from runtime.app.review.rules import DeterministicReviewRules
 from runtime.app.runner import RunOrchestrator
 from runtime.app.skills.catalog import ToolCatalog
@@ -169,12 +170,8 @@ class TestPlanningReportCatalogContract:
         assert submit is not None
         assert submit.mcp_server == "planning"
         assert submit.side_effecting is True
-        assert submit.description == fastmcp_tools[
-            "submit_experiment_planning_report"
-        ].description
-        assert submit.args_schema == fastmcp_tools[
-            "submit_experiment_planning_report"
-        ].input_schema
+        assert submit.description == fastmcp_tools["submit_experiment_planning_report"].description
+        assert submit.args_schema == fastmcp_tools["submit_experiment_planning_report"].input_schema
         assert submit.args_schema["required"] == ["report"]
         assert submit.args_schema["additionalProperties"] is False
         report_schema = submit.args_schema["properties"]["report"]
@@ -190,24 +187,23 @@ class TestPlanningReportCatalogContract:
         assert validate is not None
         assert validate.mcp_server == "planning"
         assert validate.side_effecting is False
-        assert validate.description == fastmcp_tools[
-            "validate_experiment_planning_report"
-        ].description
-        assert validate.args_schema == fastmcp_tools[
-            "validate_experiment_planning_report"
-        ].input_schema
+        assert (
+            validate.description == fastmcp_tools["validate_experiment_planning_report"].description
+        )
+        assert (
+            validate.args_schema
+            == fastmcp_tools["validate_experiment_planning_report"].input_schema
+        )
         assert validate.args_schema["required"] == ["report"]
 
         search = catalog.get("search_experiment_planning_reports")
         assert search is not None
         assert search.mcp_server == "planning"
         assert search.side_effecting is False
-        assert search.description == fastmcp_tools[
-            "search_experiment_planning_reports"
-        ].description
-        assert search.args_schema == fastmcp_tools[
-            "search_experiment_planning_reports"
-        ].input_schema
+        assert search.description == fastmcp_tools["search_experiment_planning_reports"].description
+        assert (
+            search.args_schema == fastmcp_tools["search_experiment_planning_reports"].input_schema
+        )
         assert not search.args_schema.get("required")
         assert set(search.args_schema["properties"]) == {
             "query",
@@ -252,6 +248,16 @@ class TestPlanningReportCatalogContract:
             live.stop()
 
 
+class SessionSolveEvidenceSource:
+    """Static FormalSolveRecordSource double returning confirmed solve runs."""
+
+    def __init__(self, runs: tuple[dict[str, Any], ...]) -> None:
+        self._runs = runs
+
+    async def fetch_solve_records(self, tenant_id: str, session_id: str) -> FormalSolveEvidence:
+        return FormalSolveEvidence(confirmed_runs=self._runs)
+
+
 class TestPlanningPublicationReviewPolicy:
     def make_policy(self) -> ReviewPolicy:
         skills = SkillRegistry.default()
@@ -280,6 +286,7 @@ class TestPlanningPublicationReviewPolicy:
             review_mode=ReviewMode.AUTO.value,
             active_skills=active_skills,
             allowed_tools=allowed_tools if allowed_tools is not None else list(BOUND_TOOLS),
+            confirmed_solve_runs=tuple(dict(ref) for ref in _samples.report()["run_refs"]),
         )
 
     async def test_submit_escalates_with_chinese_consequential_reason(self) -> None:
@@ -318,9 +325,7 @@ class TestPlanningPublicationReviewPolicy:
             )
             assert outcome.decision == ReviewDecision.ESCALATE
             assert outcome.rule == "consequential_publication"
-            assert outcome.reason == (
-                "发布正式候选具有后果；确定性核验不能替代独立人工确认"
-            )
+            assert outcome.reason == ("发布正式候选具有后果；确定性核验不能替代独立人工确认")
 
     async def test_validate_and_search_never_escalate_in_auto_mode(self) -> None:
         policy = self.make_policy()
@@ -397,9 +402,7 @@ class TestPlanningArtifactPublisher:
             return report.bind_artifact(bind_to, payload)
         return report
 
-    def verified_card(
-        self, status: ValidationStatus = ValidationStatus.PASSED
-    ) -> ArtifactCard:
+    def verified_card(self, status: ValidationStatus = ValidationStatus.PASSED) -> ArtifactCard:
         payload = self.report_model()
         artifact_id = str(uuid4())
         bound = self.validation_report(payload, status, bind_to=artifact_id)
@@ -648,6 +651,7 @@ class TestNumericalModelingSkillContract:
             session_id=str(uuid4()),
             review_mode=ReviewMode.AUTO.value,
             active_skills=("numerical_modeling",),
+            confirmed_solve_runs=tuple(dict(ref) for ref in _samples.report()["run_refs"]),
         )
         for name, args in (
             ("validate_experiment_planning_report", {"report": _samples.report()}),
@@ -723,8 +727,7 @@ class TestNumericalModelingSkillContract:
         assert "submit_experiment_planning_report" in skill.input_conventions
         assert "validate_experiment_planning_report" in skill.input_conventions
         assert (
-            "artifact_card" in skill.output_conventions
-            or "published" in skill.output_conventions
+            "artifact_card" in skill.output_conventions or "published" in skill.output_conventions
         )
 
 
@@ -753,9 +756,13 @@ class SpyMcpTransport:
 
     async def call_tool_mcp(self, name: str, args: dict[str, Any]) -> Any:
         self.calls.append((name, dict(args)))
-        item = self.responses.pop(0) if self.responses else ToolResultEnvelope.wrap(
-            {"ok": True, "items": [], "total": 0}
-        ).model_dump(mode="json")
+        item = (
+            self.responses.pop(0)
+            if self.responses
+            else ToolResultEnvelope.wrap({"ok": True, "items": [], "total": 0}).model_dump(
+                mode="json"
+            )
+        )
         return SimpleNamespace(
             is_error=False,
             structured_content=item,
@@ -813,6 +820,9 @@ class TestPlanningPublicationGateGraph:
             catalog=catalog,
             events=events,
             archive=InMemoryArchiveRecorder(),
+            formal_solve_source=SessionSolveEvidenceSource(
+                tuple(dict(ref) for ref in _samples.report()["run_refs"])
+            ),
         ).compile()
         orchestrator = RunOrchestrator(
             graph, events, idempotency=InMemoryIdempotencyStore(), skills=skills
@@ -1038,9 +1048,9 @@ class TestPlanningPublicationGateGraph:
         transport = SpyMcpTransport(
             [
                 DomainDeclarations().validation(validate_data).model_dump(mode="json"),
-                ToolResultEnvelope.wrap(
-                    {"ok": True, "items": [], "total": 0}
-                ).model_dump(mode="json"),
+                ToolResultEnvelope.wrap({"ok": True, "items": [], "total": 0}).model_dump(
+                    mode="json"
+                ),
             ]
         )
         _graph, events, orchestrator, calls = self.build(

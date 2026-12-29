@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -21,6 +23,7 @@ from runtime.app.presentation import PresentationContext, PresentationTranscript
 from runtime.app.presentation.retry import PresentationDenialCounter
 from runtime.app.review.model import ReviewContext, ReviewRequest
 from runtime.app.review.policy import ReviewPolicy
+from runtime.app.review.ports import FormalSolveRecordSource, TeamTaskReviewSource
 from runtime.app.skills.activation import SkillActivationCommands
 from runtime.app.skills.catalog import ToolCatalog
 
@@ -78,12 +81,17 @@ class ReviewCoordinator:
         skill_tools: SkillActivationCommands,
         journal: ReviewJournal,
         interface_review: InterfacePresentationReview,
+        *,
+        formal_solve_source: FormalSolveRecordSource | None = None,
+        team_task_source: TeamTaskReviewSource | None = None,
     ) -> None:
         self._policy = policy
         self._catalog = catalog
         self._skill_tools = skill_tools
         self._journal = journal
         self._interface_review = interface_review
+        self._formal_solve_source = formal_solve_source
+        self._team_task_source = team_task_source
 
     def _review_context(self, state: dict[str, Any], now: datetime) -> ReviewContext:
         recent = tuple(datetime.fromisoformat(stamp) for stamp in state.get("tool_call_times", []))
@@ -108,6 +116,89 @@ class ReviewCoordinator:
             ),
         )
 
+    async def _build_review_context(
+        self,
+        state: dict[str, Any],
+        now: datetime,
+        batch_calls: list[dict[str, Any]] | tuple[dict[str, Any], ...],
+    ) -> ReviewContext:
+        base = self._review_context(state, now)
+        batch_entries = tuple(
+            {
+                "tool_call_id": str(call.get("id") or call.get("tool_call_id") or ""),
+                "tool_name": str(call.get("name") or call.get("tool_name") or ""),
+                "args": dict(call.get("args") or {}),
+            }
+            for call in batch_calls
+        )
+        context = replace(base, batch_tool_calls=batch_entries)
+        complete_team_tasks = any(
+            entry["tool_name"] == "update_team_task"
+            and entry["args"].get("status") == "completed"
+            for entry in batch_entries
+        )
+        needs_solve = complete_team_tasks or any(
+            entry["tool_name"] == "submit_experiment_planning_report"
+            for entry in batch_entries
+        )
+        if needs_solve:
+            context = await self._with_solve_records(context, state)
+        if complete_team_tasks:
+            context = await self._with_team_task_records(context)
+        return context
+
+    async def _with_solve_records(
+        self, context: ReviewContext, state: dict[str, Any]
+    ) -> ReviewContext:
+        if self._formal_solve_source is None:
+            return context
+        try:
+            evidence = await self._formal_solve_source.fetch_solve_records(
+                context.tenant_id, context.session_id
+            )
+        except Exception:
+            return replace(
+                context,
+                confirmed_solve_runs=(),
+                in_flight_solve_tool_call_ids=frozenset(),
+                solve_records_loaded=False,
+            )
+        in_flight = {str(item) for item in evidence.in_flight_tool_call_ids}
+        for wait in state.get("pending_waits") or []:
+            if (
+                isinstance(wait, Mapping)
+                and wait.get("tool_name") == "solve_model"
+                and wait.get("tool_call_id")
+            ):
+                in_flight.add(str(wait["tool_call_id"]))
+        return replace(
+            context,
+            confirmed_solve_runs=tuple(evidence.confirmed_runs),
+            in_flight_solve_tool_call_ids=frozenset(in_flight),
+            solve_records_loaded=True,
+        )
+
+    async def _with_team_task_records(self, context: ReviewContext) -> ReviewContext:
+        if self._team_task_source is None:
+            return context
+        try:
+            evidence = await self._team_task_source.fetch_team_task_evidence(
+                context.tenant_id, context.session_id
+            )
+        except Exception:
+            return replace(
+                context,
+                team_tasks=(),
+                verified_planning_report_ids=frozenset(),
+                team_tasks_loaded=False,
+            )
+        return replace(
+            context,
+            team_tasks=tuple(evidence.team_tasks),
+            verified_planning_report_ids=frozenset(evidence.verified_report_ids),
+            team_tasks_loaded=True,
+        )
+
     def _presentation_context(
         self, state: dict[str, Any], context: ReviewContext
     ) -> PresentationContext:
@@ -124,7 +215,7 @@ class ReviewCoordinator:
         last = state["messages"][-1]
         calls = getattr(last, "tool_calls", None) or []
         now = datetime.now(UTC)
-        context = self._review_context(state, now)
+        context = await self._build_review_context(state, now, calls)
         decisions: list[dict[str, Any]] = []
         reviewed_calls = 0
         denials = PresentationDenialCounter.from_messages(state.get("messages", ()))
@@ -348,13 +439,24 @@ class ReviewCoordinator:
                 new_args = args_override
             new_args = new_args or decision["args"]
             decision["args"] = dict(new_args)
+            edit_context = await self._build_review_context(
+                state,
+                datetime.now(UTC),
+                [
+                    {
+                        "id": decision["tool_call_id"],
+                        "name": decision["tool_name"],
+                        "args": decision["args"],
+                    }
+                ],
+            )
             evaluation = self._policy.evaluate_rules(
                 ReviewRequest(
                     tool_call_id=decision["tool_call_id"],
                     tool_name=decision["tool_name"],
                     args=decision["args"],
                 ),
-                context,
+                edit_context,
             )
             if not evaluation.allowed:
                 primary = evaluation.primary
@@ -369,7 +471,9 @@ class ReviewCoordinator:
                 decision["rule"] = "human_edit"
                 decision["code"] = None
                 await self._interface_review.recheck_after_gate(
-                    decision, self._presentation_context(state, context), recheck_args=True
+                    decision,
+                    self._presentation_context(state, edit_context),
+                    recheck_args=True,
                 )
             return
         decision["decision"] = ReviewDecision.DENY.value

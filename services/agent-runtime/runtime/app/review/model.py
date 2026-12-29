@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -32,6 +33,13 @@ class ReviewContext:
     max_calls_per_window: int = 30
     window_seconds: int = 60
     max_tool_calls: int | None = None
+    batch_tool_calls: tuple[Mapping[str, Any], ...] = ()
+    confirmed_solve_runs: tuple[Mapping[str, Any], ...] = ()
+    in_flight_solve_tool_call_ids: frozenset[str] = frozenset()
+    solve_records_loaded: bool = True
+    team_tasks: tuple[Mapping[str, Any], ...] = ()
+    team_tasks_loaded: bool = True
+    verified_planning_report_ids: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)

@@ -25,6 +25,7 @@ from runtime.app.execution.tool_calls import (
 from runtime.app.operations import InMemoryOperationStore, OperationStore
 from runtime.app.presentation import PresentationReviewer
 from runtime.app.review.policy import ReviewPolicy
+from runtime.app.review.ports import FormalSolveRecordSource, TeamTaskReviewSource
 from runtime.app.skills.activation import SkillActivationCommands
 from runtime.app.skills.catalog import ToolCatalog
 from runtime.app.skills.registry import SkillRegistry
@@ -50,6 +51,8 @@ class ExecutionStack:
         presentation: PresentationReviewer | None = None,
         interface_prompt: str = "",
         tool_result_retention: ToolResultRetention | None = None,
+        formal_solve_source: FormalSolveRecordSource | None = None,
+        team_task_source: TeamTaskReviewSource | None = None,
     ) -> None:
         skill_tools = SkillActivationCommands(skills)
         emitter = SessionEventEmitter(events)
@@ -78,6 +81,8 @@ class ExecutionStack:
             skill_tools,
             review_journal,
             InterfacePresentationReview(presentation),
+            formal_solve_source=formal_solve_source,
+            team_task_source=team_task_source,
         )
         self.tools = ToolExecutionCoordinator(
             skill_tools, runner, journal, ledger, reporter, messages

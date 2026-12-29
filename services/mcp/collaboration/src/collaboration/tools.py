@@ -52,17 +52,22 @@ class CollaborationBoardAdapter:
         title: str,
         assignee_actor_id: str,
         detail: str = "",
+        requires_numerical: bool = False,
         parent_task_id: str | None = None,
         dependency_ids: list[str] | None = None,
         idempotency_key: str = "",
     ) -> dict:
-        """创建团队任务；协作者必须提供自己任务的 parent_task_id。"""
+        """创建团队任务。
+
+        requires_numerical 标记数值任务且创建后不可修改；协作者须提供 parent_task_id。
+        """
         _, _, request_id = self._identity()
         return await self._call(
             "team-tasks",
             {
                 "title": title,
                 "detail": detail,
+                "requires_numerical": requires_numerical,
                 "assignee_actor_id": assignee_actor_id,
                 "parent_task_id": parent_task_id,
                 "dependency_ids": dependency_ids or [],
