@@ -43,7 +43,7 @@
 
 ## AI 检查
 
-需要 Actions secret `ANTHROPIC_API_KEY`；工作流由 `pull_request` 与维护者评论触发，使用默认分支上的脚本与 `REVIEW.md`，只处理本仓库、非草稿、由用户触发的开放 PR，不检出或运行 PR 代码。写权限只授予准备与发布 job，运行模型的审查 job 只有只读 token 且不写 GitHub。每轮先由 PR-Agent 快审，无阻塞再由 Claude Code 深审；两者共用一条持续更新的摘要评论，PR 描述也由发布 job 统一更新。
+需要 Actions secret `ANTHROPIC_API_KEY`；工作流由 `pull_request` 与维护者评论触发，使用默认分支上的脚本与 `REVIEW.md`，只处理本仓库、非草稿、由用户触发的开放 PR，不检出或运行 PR 代码。写权限只授予准备与发布 job，运行模型的审查 job 只有只读 token 且不写 GitHub。每轮先由 PR-Agent 快审，无阻塞再由 Claude Code 深审；两者共用一条持续更新的摘要评论，PR 描述也由发布 job 统一更新。`release/*` → `main` 的发布 PR 不运行 AI 审查（其变更已在各功能 PR 审查），`prepare` 在 workflow 条件与脚本两处跳过；`hotfix/*` → `main` 与同步 PR 仍照常审查。
 
 - 第 1、2 轮审完整 PR；第 3 轮起只审增量（强推后历史不连续时回退完整 PR）。
 - 第 3 轮或之后仍有阻塞问题时暂停（`review:rethink`）；暂停期间推送不触发审查，需作者或有写权限的维护者评论 `/review restart` 开新周期。

@@ -167,7 +167,7 @@ BACKGROUND_SUPERVISOR_SCRIPT = _SUPERVISOR_RUNTIME + _BACKGROUND_SUPERVISOR_BODY
 # continuously into /io/workspace-out (survives abrupt SIGKILL of the container),
 # and writes seeded/synced manifests for host-side quota-safe reconciliation.
 # argv: seed_dir ws_dir io_dir work_rel max_file disk_bytes inode_quota bg_flag
-#       log_guest_path hard command
+#       log_guest_path hard log_ws_rel command
 _WORKSPACE_WRAPPER_BODY = (
     "import json, os, shutil, stat, subprocess, sys, time\n"
     "seed_dir = sys.argv[1]\n"
@@ -180,11 +180,14 @@ _WORKSPACE_WRAPPER_BODY = (
     "background = sys.argv[8] == '1'\n"
     "log_guest_path = sys.argv[9]\n"
     "hard = float(sys.argv[10])\n"
-    "command = sys.argv[11]\n"
+    "log_ws_rel = sys.argv[11]\n"
+    "command = sys.argv[12]\n"
     "sync_dir = os.path.join(io_dir, 'workspace-out')\n"
     "base_rel = '' if work_rel in ('', '.') else work_rel\n"
     "work_dir = ws_dir if not base_rel else os.path.normpath(os.path.join(ws_dir, base_rel))\n"
     "known = {}\n"
+    "def excluded(rel):\n"
+    "    return bool(log_ws_rel) and rel == log_ws_rel\n"
     "def write_json(path, payload):\n"
     "    tmp = path + '.tmp'\n"
     "    with open(tmp, 'w', encoding='utf-8') as fh:\n"
@@ -223,6 +226,8 @@ _WORKSPACE_WRAPPER_BODY = (
     "seeded = []\n"
     "total = 0\n"
     "for rel, full, size, _mt in candidates_in(seed_dir):\n"
+    "    if excluded(rel):\n"
+    "        continue\n"
     "    if len(seeded) >= inode_quota or size > max_file or total + size > disk_bytes:\n"
     "        continue\n"
     "    try:\n"
@@ -237,6 +242,8 @@ _WORKSPACE_WRAPPER_BODY = (
     "    seen = []\n"
     "    total = 0\n"
     "    for rel, full, size, mt in candidates_in(ws_dir):\n"
+    "        if excluded(rel):\n"
+    "            continue\n"
     "        seen.append(rel)\n"
     "        if len(wanted) >= inode_quota or size > max_file or total + size > disk_bytes:\n"
     "            continue\n"
