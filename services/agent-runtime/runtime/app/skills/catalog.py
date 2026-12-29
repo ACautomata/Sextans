@@ -115,13 +115,17 @@ class ToolCatalog:
                 ToolDefinition(
                     name="create_team_task",
                     side_effecting=True,
-                    description="创建有依赖和负责人的共享团队任务",
+                    description=(
+                        "创建有依赖和负责人的共享团队任务；"
+                        "requires_numerical 标记数值团队任务，创建后不可修改"
+                    ),
                     mcp_server="collaboration",
                     args_schema={
                         "type": "object",
                         "properties": {
                             "title": {"type": "string"},
                             "detail": {"type": "string"},
+                            "requires_numerical": {"type": "boolean", "default": False},
                             "assignee_actor_id": {"type": "string"},
                             "parent_task_id": {"type": "string"},
                             "dependency_ids": {"type": "array", "items": {"type": "string"}},
