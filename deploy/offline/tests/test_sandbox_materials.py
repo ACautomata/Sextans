@@ -11,6 +11,7 @@ import tarfile
 from pathlib import Path
 
 import pytest
+import yaml
 from offline.manifest import PackageManifest
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -86,6 +87,11 @@ class OfflineMaterialBuilder:
             '  exit "${MSB_STUB_DOCTOR_RC:-0}"\n'
             "fi\n"
             'if [[ "$1" == load ]]; then\n'
+            '  if [[ -n "${MSB_HOME:-}" ]]; then\n'
+            '    mkdir -p "$MSB_HOME/cache"\n'
+            '    printf "%s\\n" "${MSB_HOME}" > "$MSB_HOME/cache/msb-home.txt"\n'
+            f'    printf \'MSB_HOME=%s\\n\' "${{MSB_HOME}}" >> "{log}"\n'
+            "  fi\n"
             '  exit "${MSB_STUB_LOAD_RC:-0}"\n'
             "fi\n"
             "exit 0\n",
@@ -183,6 +189,71 @@ class TestSandboxOfflineMaterials:
         )
         assert f"{digest}  bin/runsc" in checksum_lines
         assert (package / "deploy/sandbox/apparmor/sextans-draft-sandbox").is_file()
+
+        manifest_paths = {entry.path for entry in manifest.files}
+        expected_material_files = {
+            "sandbox-materials/bin/runsc",
+            "sandbox-materials/gvisor/rootfs.tar.gz",
+            "sandbox-materials/microsandbox/sandbox-image.tar",
+            "sandbox-materials/sandbox-materials.json",
+            "sandbox-materials/SHA256SUMS",
+        }
+        assert expected_material_files <= manifest_paths
+        root_sums = (package / "SHA256SUMS").read_text(encoding="utf-8")
+        for rel in expected_material_files:
+            assert rel in root_sums
+
+        staged_archive = package / "sandbox-materials/microsandbox/sandbox-image.tar"
+        staged_archive.unlink()
+        problems = manifest.verify(package)
+        assert any("microsandbox" in problem for problem in problems)
+
+    def test_build_package_fails_explicitly_when_materials_missing(
+        self, builder: OfflineMaterialBuilder, tmp_path: Path
+    ) -> None:
+        missing = tmp_path / "missing"
+        env = {
+            **builder.make_docker_stub(tmp_path / "bin"),
+            "DRAFT_RUNSC_BINARY": str(missing / "runsc"),
+            "DRAFT_GVISOR_ROOTFS_ARCHIVE": str(missing / "rootfs.tar.gz"),
+            "DRAFT_MSB_OCI_ARCHIVE": str(missing / "sandbox-image.tar"),
+            "DRAFT_RUNSC_SHA256": "",
+        }
+        result = builder.run_bash(
+            BUILD_SCRIPT,
+            "--version",
+            "9.9.9-test",
+            "--skip-build",
+            "--output",
+            str(tmp_path / "dist"),
+            env=env,
+        )
+        assert result.returncode != 0
+        assert not (tmp_path / "dist/sextans-offline-9.9.9-test.tar.gz").exists()
+        assert "msb_archive" in result.stderr + result.stdout or "物料" in (
+            result.stderr + result.stdout
+        )
+
+    @pytest.mark.parametrize(
+        "missing_key,env_name",
+        [
+            ("runsc", "DRAFT_RUNSC_BINARY"),
+            ("rootfs_archive", "DRAFT_GVISOR_ROOTFS_ARCHIVE"),
+            ("msb_archive", "DRAFT_MSB_OCI_ARCHIVE"),
+        ],
+    )
+    def test_stage_fails_explicitly_when_any_material_missing(
+        self, builder: OfflineMaterialBuilder, tmp_path: Path, missing_key: str, env_name: str
+    ) -> None:
+        env, _digest = builder.material_env(tmp_path)
+        env[env_name] = str(tmp_path / f"absent-{missing_key}")
+        package = tmp_path / "pkg"
+        package.mkdir()
+        result = builder.run_python("stage", "--package-dir", str(package), env=env)
+        assert result.returncode != 0
+        assert missing_key in result.stdout + result.stderr
+        manifest_file = package / "sandbox-materials/sandbox-materials.json"
+        assert not manifest_file.exists()
 
     def test_build_package_rejects_runsc_hash_mismatch(
         self, builder: OfflineMaterialBuilder, tmp_path: Path
@@ -299,7 +370,7 @@ class TestSandboxOfflineMaterials:
         assert not (target / "sandbox/bin/runsc").exists()
         assert not log.exists() or "load " not in log.read_text(encoding="utf-8")
 
-    def test_install_missing_host_capability_skips_msb_load_without_network(
+    def test_install_fails_explicitly_on_missing_host_capability_without_network(
         self, builder: OfflineMaterialBuilder, tmp_path: Path
     ) -> None:
         env, _digest = builder.material_env(tmp_path)
@@ -321,15 +392,39 @@ class TestSandboxOfflineMaterials:
             str(msb),
             env={**os.environ, "MSB_STUB_DOCTOR_RC": "1", "MSB_BIN": str(msb)},
         )
-        assert result.returncode == 0, result.stderr
-        assert (target / "sandbox/bin/runsc").is_file()
+        assert result.returncode != 0
         calls = log.read_text(encoding="utf-8")
         assert "load " not in calls
         combined = result.stdout + result.stderr
         assert "能力" in combined
         assert "pull" not in combined
+        assert "pull" not in calls
 
-    def test_install_without_sandbox_materials_dir_is_clean_noop(
+    def test_install_fails_explicitly_when_msb_tool_unavailable(
+        self, builder: OfflineMaterialBuilder, tmp_path: Path
+    ) -> None:
+        env, _digest = builder.material_env(tmp_path)
+        package = tmp_path / "pkg"
+        package.mkdir()
+        assert (
+            builder.run_python("stage", "--package-dir", str(package), env=env).returncode == 0
+        )
+        absent = str(tmp_path / "no-msb" / "msb")
+        result = builder.run_python(
+            "install",
+            "--package-dir",
+            str(package),
+            "--install-dir",
+            str(tmp_path / "install"),
+            "--msb-bin",
+            absent,
+            env={**os.environ, "MSB_BIN": absent},
+        )
+        assert result.returncode != 0
+        assert "msb" in (result.stdout + result.stderr)
+        assert "pull" not in (result.stdout + result.stderr)
+
+    def test_install_fails_explicitly_without_sandbox_materials_dir(
         self, builder: OfflineMaterialBuilder, tmp_path: Path
     ) -> None:
         package = tmp_path / "pkg"
@@ -338,9 +433,118 @@ class TestSandboxOfflineMaterials:
         result = builder.run_python(
             "install", "--package-dir", str(package), "--install-dir", str(target)
         )
-        assert result.returncode == 0, result.stderr
-        assert not target.exists()
-        assert "沙箱" in result.stdout + result.stderr
+        assert result.returncode != 0
+        assert not (target / "sandbox").exists()
+        combined = result.stdout + result.stderr
+        assert "沙箱" in combined and "物料" in combined
+
+    def test_install_rejects_unbundled_manifest_entry_without_silent_skip(
+        self, builder: OfflineMaterialBuilder, tmp_path: Path
+    ) -> None:
+        env, _digest = builder.material_env(tmp_path)
+        package = tmp_path / "pkg"
+        package.mkdir()
+        assert (
+            builder.run_python("stage", "--package-dir", str(package), env=env).returncode == 0
+        )
+        manifest_path = package / "sandbox-materials/sandbox-materials.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest["materials"]["msb_archive"] = {
+            "bundled": False,
+            "path": None,
+            "sha256": None,
+            "size": 0,
+        }
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+        msb, log = builder.make_msb_stub(tmp_path / "msb-bin")
+        target = tmp_path / "install"
+        result = builder.run_python(
+            "install",
+            "--package-dir",
+            str(package),
+            "--install-dir",
+            str(target),
+            "--msb-bin",
+            str(msb),
+            env={**os.environ, "MSB_BIN": str(msb)},
+        )
+        assert result.returncode != 0
+        assert not log.exists() or "load " not in log.read_text(encoding="utf-8")
+        assert not (target / "sandbox").exists()
+
+    def test_install_closes_container_paths_sha_env_and_msb_home_cache_loop(
+        self, builder: OfflineMaterialBuilder, tmp_path: Path
+    ) -> None:
+        env, digest = builder.material_env(tmp_path)
+        env["DRAFT_SANDBOX_IMAGE"] = "sextans-numerics:9.9.9-test"
+        package = tmp_path / "pkg"
+        package.mkdir()
+        assert (
+            builder.run_python("stage", "--package-dir", str(package), env=env).returncode == 0
+        )
+
+        msb, log = builder.make_msb_stub(tmp_path / "msb-bin")
+        target = tmp_path / "install"
+        target.mkdir()
+        env_file = target / ".env"
+        env_file.write_text("CUSTOM_KEEP=preserved\nSEXTANS_VERSION=0.1.0\n", encoding="utf-8")
+        env_install = {**os.environ, "MSB_BIN": str(msb), "MSB_HOME": str(tmp_path / "wrong-home")}
+        installed = builder.run_python(
+            "install",
+            "--package-dir",
+            str(package),
+            "--install-dir",
+            str(target),
+            "--msb-bin",
+            str(msb),
+            env=env_install,
+        )
+        assert installed.returncode == 0, installed.stderr
+
+        expected_msb_home = target / "sandbox/msb-home"
+        marker = expected_msb_home / "cache/msb-home.txt"
+        assert marker.is_file()
+        marker_home = Path(marker.read_text(encoding="utf-8").strip()).resolve()
+        assert marker_home == expected_msb_home.resolve()
+        assert f"MSB_HOME={expected_msb_home}" in log.read_text(encoding="utf-8")
+        assert not (tmp_path / "wrong-home").exists()
+
+        env_lines = (target / ".env").read_text(encoding="utf-8").splitlines()
+        assert "CUSTOM_KEEP=preserved" in env_lines
+        assert "DRAFT_GVISOR_RUNSC_SHA256=" + digest in env_lines
+        assert "DRAFT_GVISOR_RUNSC_PATH=/opt/sextans-sandbox/bin/runsc" in env_lines
+        assert "DRAFT_GVISOR_TEMPLATE_ROOTFS=/opt/sextans-sandbox/rootfs" in env_lines
+        assert "DRAFT_SANDBOX_IMAGE=sextans-numerics:9.9.9-test" in env_lines
+        assert not any(line.startswith("MSB_HOME=") for line in env_lines)
+
+        compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
+        runtime = compose["services"]["agent-runtime"]
+        assert runtime["environment"]["MSB_HOME"] == "/var/lib/sextans/msb-home"
+        volumes = runtime["volumes"]
+        assert any(v.startswith("./sandbox/bin:/opt/sextans-sandbox/bin") for v in volumes)
+        assert any(v.startswith("./sandbox/rootfs:/opt/sextans-sandbox/rootfs") for v in volumes)
+        assert any(
+            v.startswith("./sandbox/msb-home:/var/lib/sextans/msb-home") for v in volumes
+        )
+
+        # Idempotent reinstall must not duplicate managed keys or lose custom keys.
+        assert (
+            builder.run_python(
+                "install",
+                "--package-dir",
+                str(package),
+                "--install-dir",
+                str(target),
+                "--msb-bin",
+                str(msb),
+                env=env_install,
+            ).returncode
+            == 0
+        )
+        second_lines = (target / ".env").read_text(encoding="utf-8").splitlines()
+        assert second_lines.count("CUSTOM_KEEP=preserved") == 1
+        assert sum(line.startswith("DRAFT_GVISOR_RUNSC_SHA256=") for line in second_lines) == 1
 
     def test_install_rejects_unsafe_rootfs_archive_member(
         self, builder: OfflineMaterialBuilder, tmp_path: Path

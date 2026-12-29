@@ -404,6 +404,13 @@ services:
       MCP_PLANNING_SCOPE: ${MCP_PLANNING_SCOPE:-mcp:planning}
       MCP_PLANNING_TIMEOUT_SECONDS: ${MCP_PLANNING_TIMEOUT_SECONDS:-10}
       DRAFT_SANDBOX_PROVIDER: ${DRAFT_SANDBOX_PROVIDER:-microsandbox}
+      DRAFT_SANDBOX_IMAGE: ${DRAFT_SANDBOX_IMAGE:-sextans-numerics:${SEXTANS_VERSION:-0.1.0}}
+      DRAFT_GVISOR_RUNSC_PATH: ${DRAFT_GVISOR_RUNSC_PATH:-/opt/sextans-sandbox/bin/runsc}
+      DRAFT_GVISOR_RUNSC_SHA256: ${DRAFT_GVISOR_RUNSC_SHA256:-}
+      DRAFT_GVISOR_TEMPLATE_ROOTFS: ${DRAFT_GVISOR_TEMPLATE_ROOTFS:-/opt/sextans-sandbox/rootfs}
+      DRAFT_GVISOR_BUNDLE_ROOT: ${DRAFT_GVISOR_BUNDLE_ROOT:-/var/lib/sextans/draft-sandbox}
+      DRAFT_GVISOR_CGROUP_PARENT: ${DRAFT_GVISOR_CGROUP_PARENT:-sextans-draft}
+      MSB_HOME: /var/lib/sextans/msb-home
       MCP_TIMEOUT_SECONDS: ${MCP_TIMEOUT_SECONDS:-10}
       MCP_MAX_RETRIES: ${MCP_MAX_RETRIES:-2}
       MCP_CALL_BUDGET_SECONDS: ${MCP_CALL_BUDGET_SECONDS:-40}
@@ -445,6 +452,11 @@ services:
         required: false
     logging: *default-logging
     networks: [edge, internal]
+    volumes:
+      - ./sandbox/bin:/opt/sextans-sandbox/bin:ro
+      - ./sandbox/rootfs:/opt/sextans-sandbox/rootfs:ro
+      - ./sandbox/msb-home:/var/lib/sextans/msb-home
+      - ./sandbox/draft-bundles:/var/lib/sextans/draft-sandbox
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8001/readyz')"]
       interval: 5s
