@@ -27,8 +27,6 @@ EXISTING_SERVERS = (
 )
 
 NEW_TOOL_NAMES = (
-    "solve_model",
-    "get_run_result",
     "submit_experiment_planning_report",
     "validate_experiment_planning_report",
     "search_experiment_planning_reports",
@@ -151,11 +149,19 @@ class TestNumericalMcpBudgetConfig:
         with pytest.raises(McpCallBudgetConfigError, match=expected):
             self.settings(environ)
 
-    def test_tool_catalog_does_not_register_new_tools_yet(self) -> None:
+    def test_tool_catalog_registers_only_solver_tools_from_numerics(self) -> None:
         catalog = ToolCatalog.default()
         names = catalog.names()
         for tool_name in NEW_TOOL_NAMES:
             assert tool_name not in names
+        solve = catalog.get("solve_model")
+        assert solve is not None
+        assert solve.mcp_server == "numerics"
+        assert solve.side_effecting is True
+        get_result = catalog.get("get_run_result")
+        assert get_result is not None
+        assert get_result.mcp_server == "numerics"
+        assert get_result.side_effecting is False
         servers = {catalog.mcp_server_for(name) for name in names}
-        assert "numerics" not in servers
+        assert "numerics" in servers
         assert "planning" not in servers

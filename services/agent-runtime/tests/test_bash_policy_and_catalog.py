@@ -103,14 +103,14 @@ class TestBashToolCatalog:
 
 
 class TestNumericalModelingSkill:
-    def test_skill_has_exact_five_frontmatter_keys_and_bash_binding(self) -> None:
+    def test_skill_has_exact_five_frontmatter_keys_and_numerical_binding(self) -> None:
         registry = SkillRegistry.default()
         catalog = ToolCatalog.default()
         registry.validate_bound_tools(catalog)
         skill = registry.get("numerical_modeling")
         assert skill is not None
         assert skill.name == "数值建模与实验规划"
-        assert skill.bound_tools == ("Bash",)
+        assert skill.bound_tools == ("Bash", "solve_model", "get_run_result")
         raw = (SKILLS_DIRECTORY / "numerical_modeling" / "SKILL.md").read_text(
             encoding="utf-8"
         )
@@ -122,11 +122,12 @@ class TestNumericalModelingSkill:
             "input_conventions",
             "output_conventions",
         }
-        assert metadata["bound_tools"] == ["Bash"]
+        assert metadata["bound_tools"] == ["Bash", "solve_model", "get_run_result"]
         assert "探索" in skill.instructions
         assert "正式" in skill.instructions
-        assert "Bash" in registry.tools_for(["numerical_modeling"])
-        assert "solve_model" not in registry.tools_for(["numerical_modeling"])
+        tools = registry.tools_for(["numerical_modeling"])
+        assert {"Bash", "solve_model", "get_run_result"} <= tools
+        assert "submit_experiment_planning_report" not in tools
 
     def test_capability_whitelist_gates_bash_by_active_skill_or_scope(self) -> None:
         rule = CapabilityWhitelistRule(SkillRegistry.default())
