@@ -26,6 +26,14 @@ class TestCjkBigramTokenizer:
         capped = self.tokenizer.tsquery(" ".join(f"词{i}" for i in range(100)))
         assert capped is not None and capped.count(" | ") <= 39
 
+    def test_ascii_tokens_split_on_separators_for_parser_symmetry(self) -> None:
+        assert self.tokenizer.index_tokens("12.5 mS/cm a+b W/ 2024-01-15") == [
+            "12", "5", "ms", "cm", "a", "b", "w", "2024", "01", "15",
+        ]
+        assert self.tokenizer.query_tokens("mS/cm 2024-01-15 mS") == [
+            "ms", "cm", "2024", "01", "15",
+        ]
+
     def test_document_text_is_bounded(self) -> None:
         tokenizer = CjkBigramTokenizer(max_document_chars=200)
         assert len(tokenizer.document_text("电解液电导率" * 200)) <= 200

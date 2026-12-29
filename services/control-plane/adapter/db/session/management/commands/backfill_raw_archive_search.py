@@ -22,5 +22,14 @@ class Command(BaseCommand):
             policy=RawArchiveSearchIndexPolicy(),
             batch_size=options["batch_size"],
         )
-        indexed = use_case.execute(max_records=options["max_records"])
-        self.stdout.write(f"indexed {indexed} canonical raw archive records")
+        report = use_case.execute(max_records=options["max_records"])
+        self.stdout.write(
+            f"indexed {report.indexed} canonical raw archive records; "
+            f"skipped {report.skipped}"
+        )
+        for anomaly in report.anomalies:
+            self.stderr.write(
+                f"skipped record_id={anomaly.record_id} "
+                f"object_key={anomaly.object_key} reason={anomaly.kind} "
+                f"detail={anomaly.detail}"
+            )

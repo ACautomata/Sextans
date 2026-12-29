@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
@@ -19,6 +20,8 @@ from runtime.app.archive.model import (
     ArchiveUnavailable,
 )
 from runtime.app.archive.storage import MinioArchiveObjectStore
+
+logger = logging.getLogger(__name__)
 
 
 class PostgresArchiveRecorder:
@@ -151,28 +154,10 @@ class PostgresArchiveRecorder:
                     "SELECT * FROM complete_raw_archive_record(%s)", (draft.id,)
                 )
                 completed = await cursor.fetchone()
-                if completed is not None and draft.kind != "model.request":
-                    await connection.execute(
-                        self._SEARCH_INSERT,
-                        {
-                            "id": draft.id,
-                            "tenant_id": UUID(draft.actor.tenant_id),
-                            "user_id": UUID(draft.actor.user_id),
-                            "session_id": UUID(draft.actor.session_id),
-                            "actor_kind": draft.actor.kind,
-                            "actor_id": draft.actor.id,
-                            "role": draft.actor.role,
-                            "kind": draft.kind,
-                            "sequence": row[1],
-                            "content_text": draft.payload_text,
-                            "tokens": self._tokenizer.document_text(draft.payload_text),
-                            "sha256": draft.sha256,
-                            "byte_length": len(draft.payload_bytes),
-                            "created_at": datetime.now(UTC),
-                        },
-                    )
             if completed is None:
                 raise ArchiveUnavailable("archive completion metadata is missing")
+            if draft.kind != "model.request":
+                await self._index_search(draft, row[1])
             discard = getattr(self._objects, "discard_staging", None)
             if discard is not None:
                 await discard(staging)
@@ -183,6 +168,36 @@ class PostgresArchiveRecorder:
             raise
         except Exception as exc:
             raise ArchiveUnavailable("raw archive persistence unavailable") from exc
+
+    async def _index_search(self, draft: ArchiveDraft, sequence: int) -> None:
+        """Best-effort derived index write; gaps are logged and filled by backfill."""
+        try:
+            async with self._pool.connection() as connection, connection.transaction():
+                await connection.execute(
+                    self._SEARCH_INSERT,
+                    {
+                        "id": draft.id,
+                        "tenant_id": UUID(draft.actor.tenant_id),
+                        "user_id": UUID(draft.actor.user_id),
+                        "session_id": UUID(draft.actor.session_id),
+                        "actor_kind": draft.actor.kind,
+                        "actor_id": draft.actor.id,
+                        "role": draft.actor.role,
+                        "kind": draft.kind,
+                        "sequence": sequence,
+                        "content_text": draft.payload_text,
+                        "tokens": self._tokenizer.document_text(draft.payload_text),
+                        "sha256": draft.sha256,
+                        "byte_length": len(draft.payload_bytes),
+                        "created_at": datetime.now(UTC),
+                    },
+                )
+        except Exception as exc:
+            logger.warning(
+                "raw archive search index write deferred to backfill record_id=%s: %s",
+                draft.id,
+                exc,
+            )
 
     async def _verify(self, key: str, draft: ArchiveDraft) -> None:
         raw = await self._objects.get(key)

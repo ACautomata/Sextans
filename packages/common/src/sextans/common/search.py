@@ -5,7 +5,7 @@ import unicodedata
 
 CJK_RUN = re.compile(r"[㐀-䶿一-鿿豈-﫿]+")
 TOKEN_PATTERN = re.compile(
-    r"[㐀-䶿一-鿿豈-﫿]+|[A-Za-z0-9][A-Za-z0-9_./+\-]*"
+    r"[㐀-䶿一-鿿豈-﫿]+|[A-Za-z0-9_]+"
 )
 
 
