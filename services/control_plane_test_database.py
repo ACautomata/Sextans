@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+from contextlib import suppress
 from pathlib import Path
 
 import psycopg
@@ -22,6 +23,7 @@ class ControlPlaneTestDatabasePreparer:
         with psycopg.connect(f"{dsn} dbname=postgres", autocommit=True) as conn:
             conn.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
             conn.execute(f'CREATE DATABASE "{name}"')
+        self._provision_initdb_roles(dsn)
         with psycopg.connect(f"{dsn} dbname={name}", autocommit=True) as conn:
             conn.execute("CREATE SCHEMA IF NOT EXISTS identity")
             conn.execute("CREATE SCHEMA IF NOT EXISTS session")
@@ -33,6 +35,26 @@ class ControlPlaneTestDatabasePreparer:
         call_command("migrate", database="session", verbosity=0, interactive=False)
         if include_memory:
             self.prepare_memory()
+
+    def _provision_initdb_roles(self, dsn: str) -> None:
+        # CI service containers do not run deploy/compose/initdb: create the shared
+        # initdb roles before migrations so IF EXISTS role grants apply. Never drop or
+        # alter pre-existing roles; schema/table grants below stay scoped to this database.
+        role_statements = (
+            "DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE "
+            "rolname = 'agent_runtime') THEN CREATE ROLE agent_runtime LOGIN; "
+            "END IF; END $$",
+            "DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE "
+            "rolname = 'mcp_memory') THEN CREATE ROLE mcp_memory LOGIN; "
+            "END IF; END $$",
+            "DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE "
+            "rolname = 'mcp_memory_read') THEN CREATE ROLE mcp_memory_read NOLOGIN; "
+            "END IF; END $$",
+        )
+        with psycopg.connect(f"{dsn} dbname=postgres", autocommit=True) as conn:
+            for statement in role_statements:
+                with suppress(psycopg.errors.DuplicateObject):
+                    conn.execute(statement)
 
     def prepare_memory(self) -> None:
         db = settings.DATABASES["default"]

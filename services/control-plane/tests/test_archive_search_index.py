@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import dataclasses
 import importlib
+import os
+import subprocess
+import sys
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from unittest.mock import patch
@@ -345,6 +348,85 @@ class TestArchiveSearchIndex:
             )
             cursor.execute("SELECT complete_raw_archive_record(%s)", [str(record_id)])
         return LegacyRecordRef(record_id=record_id, key=key)
+
+
+class TestControlPlaneRoleProvisioning:
+    def test_preparer_provisions_initdb_roles_before_migrations(self) -> None:
+        db = connections["default"].settings_dict
+        db_name = f"test_sextans_role_prep_{uuid4().hex[:12]}"
+        admin_dsn = (
+            f"host={db['HOST']} port={db['PORT']} dbname=postgres "
+            f"user={db['USER']} password={db['PASSWORD']}"
+        )
+        db_dsn = (
+            f"host={db['HOST']} port={db['PORT']} dbname={db_name} "
+            f"user={db['USER']} password={db['PASSWORD']}"
+        )
+        env = {
+            **os.environ,
+            "DJANGO_SETTINGS_MODULE": "config.settings",
+            "DJANGO_DEBUG": "true",
+            "POSTGRES_HOST": str(db["HOST"]),
+            "POSTGRES_PORT": str(db["PORT"]),
+            "POSTGRES_DB": db_name,
+            "POSTGRES_USER": str(db["USER"]),
+            "POSTGRES_PASSWORD": str(db["PASSWORD"]),
+            "POSTGRES_TEST_DB": db_name,
+            "PYTHONPATH": os.pathsep.join(sys.path),
+        }
+        script = (
+            "import django; "
+            "django.setup(); "
+            "from django.db import connections; "
+            "from services.control_plane_test_database import "
+            "ControlPlaneTestDatabasePreparer; "
+            "ControlPlaneTestDatabasePreparer().prepare(include_memory=True); "
+            "connections.close_all()"
+        )
+        try:
+            subprocess.run([sys.executable, "-c", script], env=env, check=True, timeout=120)
+            with psycopg.connect(db_dsn, autocommit=True) as conn:
+                roles = {
+                    row[0]
+                    for row in conn.execute(
+                        "SELECT rolname FROM pg_roles WHERE rolname = ANY(%s)",
+                        (["agent_runtime", "mcp_memory", "mcp_memory_read"],),
+                    ).fetchall()
+                }
+                assert roles == {"agent_runtime", "mcp_memory", "mcp_memory_read"}
+
+                conn.execute("BEGIN")
+                conn.execute("SET LOCAL ROLE agent_runtime")
+                conn.execute(
+                    "INSERT INTO session.raw_archive_search_entry ("
+                    "record_id,tenant_id,user_id,session_id,actor_kind,actor_id,role,kind,"
+                    "sequence,content_text,tsv_bigram,sha256,byte_length,created_at) VALUES ("
+                    "gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),"
+                    "'main_assistant','main','member','tool.result',"
+                    "1,'role prep',to_tsvector('simple','role'),%s,4,now())",
+                    ("d" * 64,),
+                )
+                with pytest.raises(psycopg.errors.InsufficientPrivilege):
+                    conn.execute("DELETE FROM session.raw_archive_search_entry")
+                conn.execute("ROLLBACK")
+
+                conn.execute("BEGIN")
+                conn.execute("SET LOCAL ROLE mcp_memory")
+                conn.execute("SELECT count(*) FROM session.raw_archive_search_entry").fetchone()
+                with pytest.raises(psycopg.errors.InsufficientPrivilege):
+                    conn.execute(
+                        "INSERT INTO session.raw_archive_search_entry DEFAULT VALUES"
+                    )
+                conn.execute("ROLLBACK")
+
+                conn.execute("BEGIN")
+                conn.execute("SET LOCAL ROLE mcp_memory_read")
+                with pytest.raises(psycopg.errors.InsufficientPrivilege):
+                    conn.execute("SELECT count(*) FROM session.raw_archive_search_entry")
+                conn.execute("ROLLBACK")
+        finally:
+            with psycopg.connect(admin_dsn, autocommit=True) as admin:
+                admin.execute(f'DROP DATABASE IF EXISTS "{db_name}" WITH (FORCE)')
 
 
 class TestRawArchiveSearchEntryComposition:
