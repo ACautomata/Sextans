@@ -110,7 +110,15 @@ class TestNumericalModelingSkill:
         skill = registry.get("numerical_modeling")
         assert skill is not None
         assert skill.name == "数值建模与实验规划"
-        assert skill.bound_tools == ("Bash", "solve_model", "get_run_result")
+        bound = [
+            "Bash",
+            "solve_model",
+            "get_run_result",
+            "validate_experiment_planning_report",
+            "search_experiment_planning_reports",
+            "submit_experiment_planning_report",
+        ]
+        assert skill.bound_tools == tuple(bound)
         raw = (SKILLS_DIRECTORY / "numerical_modeling" / "SKILL.md").read_text(
             encoding="utf-8"
         )
@@ -122,12 +130,12 @@ class TestNumericalModelingSkill:
             "input_conventions",
             "output_conventions",
         }
-        assert metadata["bound_tools"] == ["Bash", "solve_model", "get_run_result"]
+        assert metadata["bound_tools"] == bound
         assert "探索" in skill.instructions
         assert "正式" in skill.instructions
         tools = registry.tools_for(["numerical_modeling"])
-        assert {"Bash", "solve_model", "get_run_result"} <= tools
-        assert "submit_experiment_planning_report" not in tools
+        assert set(bound) <= tools
+        assert "get_validation_report" not in tools
 
     def test_capability_whitelist_gates_bash_by_active_skill_or_scope(self) -> None:
         rule = CapabilityWhitelistRule(SkillRegistry.default())

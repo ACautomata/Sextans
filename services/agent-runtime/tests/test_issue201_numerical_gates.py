@@ -26,7 +26,6 @@ from runtime.app.llm import ScriptedToolModel
 from runtime.app.review.model import (
     ClassifierVerdict,
     ReviewContext,
-    ReviewOutcome,
     ReviewRequest,
 )
 from runtime.app.review.policy import ReviewPolicy
@@ -39,7 +38,7 @@ from runtime.app.review.rules import (
     NumericalTeamTaskCompletionRule,
 )
 from runtime.app.runner import RunOrchestrator
-from runtime.app.skills.catalog import ToolCatalog, ToolDefinition
+from runtime.app.skills.catalog import ToolCatalog
 from runtime.app.skills.registry import SkillDefinition, SkillRegistry
 from sextans.contracts import (
     InterruptAction,
@@ -69,84 +68,10 @@ FORBIDDEN_TOKENS = (
 
 
 class GateFixtures:
-    """Self-built tool catalog and skill registry including report submission."""
-
-    def submit_definition(self) -> ToolDefinition:
-        return ToolDefinition(
-            name="submit_experiment_planning_report",
-            mcp_server="planning",
-            side_effecting=True,
-            description="提交实验规划报告",
-            args_schema={
-                "type": "object",
-                "properties": {
-                    "report": {
-                        "type": "object",
-                        "properties": {
-                            "goal": {"type": "string", "minLength": 1},
-                            "model_rationale": {"type": "string", "minLength": 1},
-                            "quoted_metrics": {"type": "array"},
-                            "run_refs": {
-                                "type": "array",
-                                "items": {
-                                    "type": "object",
-                                    "properties": {
-                                        "tool_call_id": {"type": "string"},
-                                        "run_id": {"type": "string"},
-                                        "purpose": {"type": "string"},
-                                    },
-                                },
-                            },
-                        },
-                        "required": ["goal", "model_rationale", "quoted_metrics", "run_refs"],
-                        "additionalProperties": False,
-                    },
-                    "operation_id": {"type": "string"},
-                    "tool_call_id": {"type": "string"},
-                },
-                "required": ["report"],
-                "additionalProperties": False,
-            },
-        )
+    """Real tool catalog and skill registry including report submission."""
 
     def catalog(self) -> ToolCatalog:
-        base = ToolCatalog.default()
-        names = (
-            "Bash",
-            "solve_model",
-            "get_run_result",
-            "create_team_task",
-            "update_team_task",
-            "list_team_tasks",
-        )
-        tools = [base.get(name) for name in names]
-        return ToolCatalog(
-            [
-                *(item for item in tools if item is not None),
-                self.submit_definition(),
-                ToolDefinition(
-                    name="validate_experiment_planning_report",
-                    mcp_server="planning",
-                    description="核验实验规划方案",
-                    args_schema={
-                        "type": "object",
-                        "properties": {"report": {"type": "object"}},
-                        "required": ["report"],
-                        "additionalProperties": False,
-                    },
-                ),
-                ToolDefinition(
-                    name="search_experiment_planning_reports",
-                    mcp_server="planning",
-                    description="检索历史实验规划报告",
-                    args_schema={
-                        "type": "object",
-                        "properties": {"query": {"type": "string"}},
-                        "additionalProperties": False,
-                    },
-                ),
-            ]
-        )
+        return ToolCatalog.default()
 
     def skills(self) -> SkillRegistry:
         return SkillRegistry(
@@ -180,16 +105,42 @@ class GateFixtures:
         return ReviewContext(**values)
 
     def report_args(self, refs: Any = None) -> dict[str, Any]:
-        resolved = (
+        source = (
             [{"tool_call_id": "tc-1", "run_id": "run-1", "purpose": "主计算"}]
             if refs is None
             else refs
         )
+        resolved: Any = source
+        first_tc = "tc-unknown"
+        first_run = "run-unknown"
+        if isinstance(source, list):
+            normalized: list[Any] = []
+            for item in source:
+                if isinstance(item, dict):
+                    entry = dict(item)
+                    entry.setdefault("purpose", "正式计算依据")
+                    normalized.append(entry)
+                    if item.get("tool_call_id") and first_tc == "tc-unknown":
+                        first_tc = str(item["tool_call_id"])
+                    if item.get("run_id") and first_run == "run-unknown":
+                        first_run = str(item["run_id"])
+                else:
+                    normalized.append(item)
+            resolved = normalized
         return {
             "report": {
                 "goal": "优化吸附自由能",
                 "model_rationale": "基于已求解模型",
-                "quoted_metrics": [{"name": "能量", "metric_key": "e", "value": 1.0, "unit": "eV"}],
+                "quoted_metrics": [
+                    {
+                        "name": "能量",
+                        "metric_key": "e",
+                        "value": 1.0,
+                        "unit": "eV",
+                        "run_id": first_run,
+                        "tool_call_id": first_tc,
+                    }
+                ],
                 "run_refs": resolved,
             }
         }
@@ -312,7 +263,7 @@ class TestNumericalPlanReferenceRule:
         assert bash_only.code == "NUMERICAL_SOLVE_REQUIRED"
         assert "草稿试跑" in bash_only.message
 
-    async def test_valid_evidence_is_not_denied_and_skips_classifier_when_rules_allow(
+    async def test_valid_evidence_reaches_consequential_publication_skipping_classifier(
         self,
     ) -> None:
         fixtures = GateFixtures()
@@ -337,9 +288,10 @@ class TestNumericalPlanReferenceRule:
             ReviewRequest("tc-sub", "submit_experiment_planning_report", fixtures.report_args()),
             context,
         )
-        assert outcome.decision != ReviewDecision.DENY
-        assert outcome.rule != "numerical_plan_reference"
-        assert len(classifier.calls) == 1
+        assert outcome.decision == ReviewDecision.ESCALATE
+        assert outcome.rule == "consequential_publication"
+        assert outcome.code == "PUBLICATION_CONFIRMATION_REQUIRED"
+        assert len(classifier.calls) == 0
 
     def test_remaining_reference_branches_in_specified_order(self) -> None:
         fixtures = GateFixtures()
@@ -688,50 +640,6 @@ class GateEventWriter:
         return [data for _sid, kind, data in self.events if kind == event_type]
 
 
-class EscalateSubmitReviewPolicy:
-    """Test double emulating consequential_publication by wrapping ReviewPolicy."""
-
-    def __init__(self, inner: ReviewPolicy) -> None:
-        self._inner = inner
-        self.escalate_calls: list[str] = []
-
-    @property
-    def max_calls_per_window(self) -> int:
-        return self._inner.max_calls_per_window
-
-    @property
-    def window_seconds(self) -> int:
-        return self._inner.window_seconds
-
-    def evaluate_rules(self, request: ReviewRequest, context: ReviewContext) -> Any:
-        return self._inner.evaluate_rules(request, context)
-
-    async def review(
-        self,
-        request: ReviewRequest,
-        context: ReviewContext,
-        *,
-        use_classifier: bool = True,
-    ) -> ReviewOutcome:
-        outcome = await self._inner.review(request, context, use_classifier=False)
-        if (
-            outcome.decision == ReviewDecision.ALLOW
-            and request.tool_name == "submit_experiment_planning_report"
-        ):
-            self.escalate_calls.append(request.tool_call_id)
-            return ReviewOutcome(
-                decision=ReviewDecision.ESCALATE,
-                reason=(
-                    "提交实验规划报告会生成正式候选产物，"
-                    "自动核验不能替代独立人工确认，请核对报告依据与数值后再决定。"
-                ),
-                rule="consequential_publication",
-                code="PUBLICATION_CONFIRMATION_REQUIRED",
-                source="rules",
-            )
-        return await self._inner.review(request, context, use_classifier=use_classifier)
-
-
 @dataclass(frozen=True)
 class GraphRunResult:
     graph: Any
@@ -1048,11 +956,11 @@ class TestNumericalGatesGraphFlow:
             ("in_flight", "CITED_RUN_STILL_RUNNING"),
             ("cross_session_or_missing", "CITED_RUN_NOT_SUCCEEDED"),
             ("bash_ref", "CITED_RUN_NOT_SUCCEEDED"),
-            ("empty_refs", "NUMERICAL_PLAN_REFERENCE_EMPTY"),
+            ("empty_refs", None),
             ("run_id_mismatch", "CITED_RUN_ID_MISMATCH"),
         ],
     )
-    async def test_graph_denial_scenarios(self, scenario: str, expected_code: str) -> None:
+    async def test_graph_denial_scenarios(self, scenario: str, expected_code: str | None) -> None:
         support = ReviewGraphSessionRunner()
         solve_evidence = FormalSolveEvidence(
             confirmed_runs=({"tool_call_id": "tc-ok", "run_id": "run-ok", "params": {}},),
@@ -1103,8 +1011,14 @@ class TestNumericalGatesGraphFlow:
         expected_count = 2 if scenario == "parallel_submit" else 1
         assert len(reviews) == expected_count
         assert all(r["decision"] == "deny" for r in reviews)
-        assert all(r["rule"] == "numerical_plan_reference" for r in reviews)
-        assert all(r["code"] == expected_code for r in reviews)
+        # Real report.run_refs schema has minItems=1, so empty refs hit ArgumentSchemaRule first;
+        # pure rule tests cover NUMERICAL_PLAN_REFERENCE_EMPTY directly.
+        expected_rule = (
+            "argument_schema" if scenario == "empty_refs" else "numerical_plan_reference"
+        )
+        assert all(r["rule"] == expected_rule for r in reviews)
+        if expected_code is not None:
+            assert all(r["code"] == expected_code for r in reviews)
         for review in reviews:
             self.assert_deny_forbidden_tokens(review["reason"])
         submit_tcids = {r["tool_call_id"] for r in reviews}
@@ -1155,7 +1069,7 @@ class TestNumericalGatesGraphFlow:
         assert decision["code"] == "CITED_RUN_STILL_RUNNING"
         assert updates["pending_gate"] is None
 
-    async def test_valid_evidence_non_deny_and_escalate_gate_integration_fixture(self) -> None:
+    async def test_real_policy_escalate_and_deny_short_circuit(self) -> None:
         support = ReviewGraphSessionRunner()
         evidence = FormalSolveEvidence(
             confirmed_runs=({"tool_call_id": "tc-ok", "run_id": "run-ok", "params": {}},)
@@ -1171,42 +1085,64 @@ class TestNumericalGatesGraphFlow:
             != "numerical_plan_reference"
         )
 
-        # Emulated consequential_publication ESCALATE (D6): non-DENY reaches human gate.
-        escalate_policy = EscalateSubmitReviewPolicy(
-            ReviewPolicy(
-                DeterministicReviewRules.default(GateFixtures().skills(), GateFixtures().catalog())
-            )
+        assert plain.reviews_for("submit_experiment_planning_report")[0]["decision"] == ("escalate")
+        assert plain.reviews_for("submit_experiment_planning_report")[0]["rule"] == (
+            "consequential_publication"
         )
+        assert plain.snapshot.values.get("pending_gate") is not None
+        assert plain.spies["submit_experiment_planning_report"].calls == []
+        assert len(plain.classifier.calls) == 0
+
+        # Real ReviewPolicy consequential_publication ESCALATE reaches human gate.
         escalated = await support.run(
             [[self.submit_call(call_id="tc-escalate")]],
             solve_source=FakeFormalSolveSource(evidence),
-            policy=escalate_policy,
         )
         assert escalated.spies["submit_experiment_planning_report"].calls == []
         assert escalated.snapshot.values.get("pending_gate") is not None
         assert escalated.snapshot.interrupts
-        assert len(escalate_policy.escalate_calls) == 1
+        assert escalated.classifier.calls == []
         reviews = escalated.reviews_for("submit_experiment_planning_report")
         assert reviews[0]["decision"] == "escalate"
         assert reviews[0]["rule"] == "consequential_publication"
+        assert reviews[0]["reason"] == (
+            "提交实验规划报告会生成正式候选产物，"
+            "自动核验不能替代独立人工确认，请核对报告依据与数值后再决定。"
+        )
 
-        # DENY short-circuits before publication ESCALATE even when fixture would escalate.
+        # Real DENY short-circuits before publication ESCALATE with 0 classifier and 0 MCP.
         blocked = await support.run(
-            [[self.submit_call(refs=[], call_id="tc-block-before-esc")]],
-            solve_source=FakeFormalSolveSource(evidence),
-            policy=EscalateSubmitReviewPolicy(
-                ReviewPolicy(
-                    DeterministicReviewRules.default(
-                        GateFixtures().skills(), GateFixtures().catalog()
+            [
+                [
+                    self.submit_call(
+                        refs=[{"tool_call_id": "tc-ok", "run_id": "run-other"}],
+                        call_id="tc-block-before-esc",
                     )
-                ),
-            ),
+                ]
+            ],
+            solve_source=FakeFormalSolveSource(evidence),
         )
         assert blocked.snapshot.values.get("pending_gate") is None
         assert not blocked.snapshot.interrupts
+        assert blocked.classifier.calls == []
+        assert blocked.spies["submit_experiment_planning_report"].calls == []
         assert blocked.reviews_for("submit_experiment_planning_report")[0]["rule"] == (
             "numerical_plan_reference"
         )
+        assert blocked.reviews_for("submit_experiment_planning_report")[0]["code"] == (
+            "CITED_RUN_ID_MISMATCH"
+        )
+
+        empty_blocked = await support.run(
+            [[self.submit_call(refs=[], call_id="tc-block-empty")]],
+            solve_source=FakeFormalSolveSource(evidence),
+        )
+        assert (
+            empty_blocked.reviews_for("submit_experiment_planning_report")[0]["decision"] == "deny"
+        )
+        assert empty_blocked.classifier.calls == []
+        assert empty_blocked.spies["submit_experiment_planning_report"].calls == []
+        assert empty_blocked.snapshot.values.get("pending_gate") is None
 
         # validate tool is neither gated by NumericalPlanReferenceRule nor escalated.
         validated = await support.run(
@@ -1214,7 +1150,9 @@ class TestNumericalGatesGraphFlow:
                 [
                     {
                         "name": "validate_experiment_planning_report",
-                        "args": {"report": {"goal": "预检"}},
+                        "args": GateFixtures().report_args(
+                            refs=[{"tool_call_id": "tc-ok", "run_id": "run-ok"}]
+                        ),
                         "id": "tc-validate-1",
                     }
                 ]
@@ -1357,7 +1295,12 @@ class TestNumericalGatesGraphFlow:
             solve_source=fresh_solve2,
         )
         assert (
-            submit_only.reviews_for("submit_experiment_planning_report")[0]["decision"] == "allow"
+            submit_only.reviews_for("submit_experiment_planning_report")[0]["decision"]
+            == "escalate"
+        )
+        assert (
+            submit_only.reviews_for("submit_experiment_planning_report")[0]["rule"]
+            == "consequential_publication"
         )
         assert fresh_team.calls == []
         assert len(fresh_solve2.calls) == 1
@@ -1402,13 +1345,6 @@ class TestNumericalGatesHumanGate:
             "id": call_id,
         }
 
-    def policy(self) -> EscalateSubmitReviewPolicy:
-        return EscalateSubmitReviewPolicy(
-            ReviewPolicy(
-                DeterministicReviewRules.default(GateFixtures().skills(), GateFixtures().catalog())
-            )
-        )
-
     async def test_edit_reevaluates_with_prefetch_and_executes_valid_args(self) -> None:
         support = ReviewGraphSessionRunner()
         evidence = FormalSolveEvidence(
@@ -1418,9 +1354,13 @@ class TestNumericalGatesHumanGate:
         single_initial = await support.run(
             [[self.submit_call([{"tool_call_id": "tc-ok", "run_id": "run-ok"}], "tc-g-single")]],
             solve_source=solve_source,
-            policy=self.policy(),
         )
         assert single_initial.snapshot.values.get("pending_gate") is not None
+        assert (
+            single_initial.reviews_for("submit_experiment_planning_report")[0]["rule"]
+            == "consequential_publication"
+        )
+        assert single_initial.classifier.calls == []
         assert single_initial.spies["submit_experiment_planning_report"].calls == []
         solve_calls_before = len(solve_source.calls)
 
@@ -1430,6 +1370,7 @@ class TestNumericalGatesHumanGate:
             args=GateFixtures().report_args(refs=[{"tool_call_id": "tc-ok", "run_id": "run-ok"}]),
         )
         assert len(solve_source.calls) > solve_calls_before
+        assert single_edit.classifier.calls == []
         assert len(single_edit.spies["submit_experiment_planning_report"].calls) == 1
         assert single_edit.snapshot.values.get("pending_gate") is None
         assert not single_edit.snapshot.interrupts
@@ -1437,7 +1378,6 @@ class TestNumericalGatesHumanGate:
         mismatch_initial = await support.run(
             [[self.submit_call([{"tool_call_id": "tc-ok", "run_id": "run-ok"}], "tc-g-mis")]],
             solve_source=solve_source,
-            policy=self.policy(),
         )
         mismatch_edit = await support.resume(
             mismatch_initial,
@@ -1446,6 +1386,7 @@ class TestNumericalGatesHumanGate:
                 refs=[{"tool_call_id": "tc-ok", "run_id": "wrong-run"}]
             ),
         )
+        assert mismatch_edit.classifier.calls == []
         assert mismatch_edit.spies["submit_experiment_planning_report"].calls == []
         assert mismatch_edit.snapshot.values.get("pending_gate") is None
         denied = next(
@@ -1556,17 +1497,20 @@ class TestNumericalGatesHumanGate:
         initial = await support.run(
             [[self.submit_call([{"tool_call_id": "tc-ok", "run_id": "run-ok"}], "tc-confirm-1")]],
             solve_source=solve_source,
-            policy=EscalateSubmitReviewPolicy(
-                ReviewPolicy(
-                    DeterministicReviewRules.default(
-                        GateFixtures().skills(), GateFixtures().catalog()
-                    )
-                ),
-            ),
         )
+        assert (
+            initial.reviews_for("submit_experiment_planning_report")[0]["rule"]
+            == "consequential_publication"
+        )
+        assert initial.reviews_for("submit_experiment_planning_report")[0]["reason"] == (
+            "提交实验规划报告会生成正式候选产物，"
+            "自动核验不能替代独立人工确认，请核对报告依据与数值后再决定。"
+        )
+        assert initial.classifier.calls == []
         # Change evidence so any rule re-run would DENY.
         solve_source.evidence = FormalSolveEvidence()
         confirmed = await support.resume(initial, InterruptAction.CONFIRM)
+        assert confirmed.classifier.calls == []
         assert len(confirmed.spies["submit_experiment_planning_report"].calls) == 1
         assert confirmed.snapshot.values.get("pending_gate") is None
 

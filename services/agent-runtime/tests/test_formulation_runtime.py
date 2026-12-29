@@ -17,6 +17,7 @@ from langchain_core.messages import AIMessage, BaseMessage, SystemMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from pydantic import PrivateAttr
 from runtime.app.config import Settings
+from runtime.app.context import ContextBudget
 from runtime.app.demo import DemoScript
 from runtime.app.graph import ReActGraph
 from runtime.app.handoff.consumer import HandoffConsumer, RuntimeHandoffInitializer
@@ -474,6 +475,7 @@ class TestFormulationRuntime:
                 checkpointer=InMemorySaver(),
                 skills=SkillRegistry.default(),
                 catalog=ToolCatalog.default(),
+                context_budget=ContextBudget(max_tokens=32000),
                 events=writer,
             ).compile()
             orchestrator = RunOrchestrator(graph, writer, skills=SkillRegistry.default())

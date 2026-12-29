@@ -267,9 +267,9 @@ class TestNumericalServiceDeployment:
             "submit_experiment_planning_report",
             "validate_experiment_planning_report",
             "search_experiment_planning_reports",
-            "get_validation_report",
         }
-        assert names.isdisjoint(report_tool_names)
+        assert report_tool_names <= names
+        assert "get_validation_report" not in names
         assert catalog.get("Bash").mcp_server == "sandbox-bash"
         solve = catalog.get("solve_model")
         assert solve is not None and solve.mcp_server == "numerics"
@@ -277,9 +277,13 @@ class TestNumericalServiceDeployment:
         get_result = catalog.get("get_run_result")
         assert get_result is not None and get_result.mcp_server == "numerics"
         assert get_result.side_effecting is False
+        planning_tools = {
+            name for name in names if catalog.mcp_server_for(name) == "planning"
+        }
+        assert planning_tools == report_tool_names
         other_servers = {
             catalog.get(name).mcp_server
-            for name in names - {"Bash", "solve_model", "get_run_result"}
+            for name in names - {"Bash", "solve_model", "get_run_result"} - report_tool_names
         }
         assert "numerics" not in other_servers
         assert "planning" not in other_servers

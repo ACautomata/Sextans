@@ -152,8 +152,12 @@ class TestNumericalMcpBudgetConfig:
     def test_tool_catalog_registers_only_solver_tools_from_numerics(self) -> None:
         catalog = ToolCatalog.default()
         names = catalog.names()
-        for tool_name in NEW_TOOL_NAMES:
-            assert tool_name not in names
+        for tool_name in NEW_TOOL_NAMES[:3]:
+            assert tool_name in names
+            definition = catalog.get(tool_name)
+            assert definition is not None
+            assert definition.mcp_server == "planning"
+        assert catalog.get("get_validation_report") is None
         solve = catalog.get("solve_model")
         assert solve is not None
         assert solve.mcp_server == "numerics"
@@ -162,6 +166,8 @@ class TestNumericalMcpBudgetConfig:
         assert get_result is not None
         assert get_result.mcp_server == "numerics"
         assert get_result.side_effecting is False
+        numerics_tools = {name for name in names if catalog.mcp_server_for(name) == "numerics"}
+        assert numerics_tools == {"solve_model", "get_run_result"}
         servers = {catalog.mcp_server_for(name) for name in names}
         assert "numerics" in servers
-        assert "planning" not in servers
+        assert "planning" in servers

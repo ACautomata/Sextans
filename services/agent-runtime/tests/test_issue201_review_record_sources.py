@@ -11,12 +11,22 @@ from adapter.db.session.models import TeamTask as TeamTaskRow
 from adapter.db.session.models import ToolCall as ToolCallRow
 from asgiref.sync import sync_to_async
 from django.conf import settings
+from langchain_core.messages import AIMessage
 from psycopg import sql
 from psycopg_pool import AsyncConnectionPool
+from runtime.app.archive.memory import InMemoryArchiveRecorder
+from runtime.app.events import NullEventWriter
+from runtime.app.execution.stack import ExecutionStack
+from runtime.app.llm import ScriptedToolModel
+from runtime.app.review.policy import ReviewPolicy
+from runtime.app.review.rules import DeterministicReviewRules
 from runtime.app.review_records import (
     PostgresFormalSolveRecordSource,
     PostgresTeamTaskReviewSource,
 )
+from runtime.app.skills.catalog import ToolCatalog
+from runtime.app.skills.registry import SkillRegistry
+from sextans.contracts import ReviewMode
 
 
 class SolveRecordSeed:
@@ -282,3 +292,210 @@ class TestPostgresReviewRecordSources:
             with psycopg.connect(admin_dsn, autocommit=True) as admin:
                 admin.execute(sql.SQL("DROP OWNED BY {}").format(sql.Identifier(role_name)))
                 admin.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(role_name)))
+
+
+@pytest.mark.django_db(databases=["default", "session"], transaction=True)
+class TestRealAdaptersInExecutionStack:
+    def populate(self, tenant_id, user_id) -> tuple[str, str]:
+        seed = SolveRecordSeed()
+        session = seed.create_session(tenant_id, user_id)
+        seed.add_tool_call(
+            session,
+            tool_call_id="tc-stack-solve",
+            input_data={"params": {"t": 300}},
+            output={"run_status": "succeeded", "run_id": "run-stack-1", "params": {"t": 300}},
+        )
+        seed.add_tool_call(
+            session,
+            tool_call_id="tc-stack-bash",
+            tool_name="Bash",
+            mcp_server="sandbox-bash",
+            output={"exit_code": 0, "run_id": "draft-run"},
+        )
+        task = seed.add_task(
+            session, requires_numerical=True, record_refs=[]
+        )
+        return str(session.id), str(task.id)
+
+    def report_args(self, tool_call_id: str, run_id: str) -> dict:
+        return {
+            "report": {
+                "goal": "验证催化温度对收率的影响",
+                "model_rationale": "基于本会话正式数值求解结果",
+                "quoted_metrics": [
+                    {
+                        "name": "收率",
+                        "metric_key": "yield_rate",
+                        "value": 1.2,
+                        "unit": "1",
+                        "run_id": run_id,
+                        "tool_call_id": tool_call_id,
+                    }
+                ],
+                "run_refs": [
+                    {
+                        "tool_call_id": tool_call_id,
+                        "run_id": run_id,
+                        "purpose": "正式收率依据",
+                    }
+                ],
+            }
+        }
+
+    def stack(self, pool: AsyncConnectionPool) -> ExecutionStack:
+        skills = SkillRegistry.default()
+        catalog = ToolCatalog.default()
+        return ExecutionStack(
+            llm=ScriptedToolModel(turns=[AIMessage(content="好的")]),
+            tools={},
+            skills=skills,
+            catalog=catalog,
+            policy=ReviewPolicy(DeterministicReviewRules.default(skills, catalog)),
+            events=NullEventWriter(),
+            operations=None,
+            archive=InMemoryArchiveRecorder(),
+            declarations=None,
+            formal_solve_source=PostgresFormalSolveRecordSource(pool),
+            team_task_source=PostgresTeamTaskReviewSource(pool),
+        )
+
+    def review_state(
+        self, tenant_id: str, session_id: str, calls: list[dict]
+    ) -> dict:
+        return {
+            "tenant_id": tenant_id,
+            "user_id": str(uuid4()),
+            "session_id": session_id,
+            "request_id": "req-stack-pg",
+            "run_id": "run-stack-pg",
+            "active_skills": ["numerical_modeling"],
+            "review_mode": ReviewMode.AUTO.value,
+            "messages": [AIMessage(content="", tool_calls=calls)],
+        }
+
+    async def test_real_postgres_sources_drive_review_policy_outcomes(self) -> None:
+        tenant_id = uuid4()
+        session_id, task_id = await sync_to_async(self.populate)(tenant_id, uuid4())
+        pool = AsyncConnectionPool(
+            conninfo=SolveRecordSeed().dsn(), open=False, kwargs={"autocommit": True}
+        )
+        await pool.open()
+        try:
+            stack = self.stack(pool)
+            valid_submit = await stack.review.auto_review(
+                self.review_state(
+                    str(tenant_id),
+                    session_id,
+                    [
+                        {
+                            "name": "submit_experiment_planning_report",
+                            "args": self.report_args("tc-stack-solve", "run-stack-1"),
+                            "id": "tc-sub-ok",
+                        }
+                    ],
+                )
+            )
+            decision = valid_submit["pending_review"]["decisions"][0]
+            assert decision["decision"] == "escalate"
+            assert decision["rule"] == "consequential_publication"
+            assert valid_submit["pending_gate"] is not None
+
+            bash_ref = await stack.review.auto_review(
+                self.review_state(
+                    str(tenant_id),
+                    session_id,
+                    [
+                        {
+                            "name": "submit_experiment_planning_report",
+                            "args": self.report_args("tc-stack-bash", "draft-run"),
+                            "id": "tc-sub-bash",
+                        }
+                    ],
+                )
+            )
+            denied = bash_ref["pending_review"]["decisions"][0]
+            assert denied["decision"] == "deny"
+            assert denied["rule"] == "numerical_plan_reference"
+            assert denied["code"] == "CITED_RUN_NOT_SUCCEEDED"
+            assert bash_ref["pending_gate"] is None
+
+            task_ok = await stack.review.auto_review(
+                self.review_state(
+                    str(tenant_id),
+                    session_id,
+                    [
+                        {
+                            "name": "update_team_task",
+                            "args": {
+                                "task_id": task_id,
+                                "expected_version": 1,
+                                "status": "completed",
+                                "record_refs": ["tc-stack-solve"],
+                            },
+                            "id": "tc-task-ok",
+                        }
+                    ],
+                )
+            )
+            assert task_ok["pending_review"]["decisions"][0]["decision"] != "deny"
+
+            task_bad = await stack.review.auto_review(
+                self.review_state(
+                    str(tenant_id),
+                    session_id,
+                    [
+                        {
+                            "name": "update_team_task",
+                            "args": {
+                                "task_id": task_id,
+                                "expected_version": 1,
+                                "status": "completed",
+                                "record_refs": ["tc-stack-bash"],
+                            },
+                            "id": "tc-task-bad",
+                        }
+                    ],
+                )
+            )
+            task_decision = task_bad["pending_review"]["decisions"][0]
+            assert task_decision["decision"] == "deny"
+            assert task_decision["rule"] == "numerical_team_task_completion"
+        finally:
+            await pool.close()
+
+    async def test_agent_runtime_role_executes_both_postgres_adapters(self) -> None:
+        tenant_id, user_id = uuid4(), uuid4()
+        session_id, _task_id = await sync_to_async(self.populate)(tenant_id, user_id)
+        has_role = await sync_to_async(self.role_exists)("agent_runtime")
+        if not has_role:
+            pytest.skip("agent_runtime role not provisioned in test cluster")
+        pool = AsyncConnectionPool(
+            conninfo=SolveRecordSeed().dsn() + " options='-c role=agent_runtime'",
+            open=False,
+            kwargs={"autocommit": True},
+        )
+        await pool.open()
+        try:
+            solve = await PostgresFormalSolveRecordSource(pool).fetch_solve_records(
+                str(tenant_id), session_id
+            )
+            team = await PostgresTeamTaskReviewSource(pool).fetch_team_task_evidence(
+                str(tenant_id), session_id
+            )
+            assert [r["tool_call_id"] for r in solve.confirmed_runs] == ["tc-stack-solve"]
+            assert len(team.team_tasks) == 1
+            assert all(r["task_id"] for r in team.team_tasks)
+            with pytest.raises(psycopg.errors.InsufficientPrivilege):
+                async with pool.connection() as conn:
+                    await conn.execute(
+                        "UPDATE session.team_task SET title = title WHERE false"
+                    )
+        finally:
+            await pool.close()
+
+    @staticmethod
+    def role_exists(name: str) -> bool:
+        with psycopg.connect(SolveRecordSeed().dsn("postgres")) as conn:
+            return conn.execute(
+                "SELECT 1 FROM pg_roles WHERE rolname = %s", (name,)
+            ).fetchone() is not None
