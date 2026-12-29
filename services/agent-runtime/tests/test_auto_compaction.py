@@ -316,13 +316,14 @@ class TestAutoCompactionMainPath:
 
 
 class LargeSearchTool:
-    def __init__(self, marker: str) -> None:
+    def __init__(self, marker: str, *, data_repeat: int = 5000) -> None:
         self._marker = marker
+        self._data_repeat = data_repeat
         self.calls: list[dict[str, Any]] = []
 
     async def invoke(self, args: dict[str, Any], context: Any) -> dict[str, Any]:
         self.calls.append(dict(args))
-        return {"ok": True, "marker": self._marker, "data": self._marker * 5000}
+        return {"ok": True, "marker": self._marker, "data": self._marker * self._data_repeat}
 
 
 class TestCompactionToolBoundaries:
@@ -371,8 +372,10 @@ class TestCompactionToolBoundaries:
     async def test_tool_loop_after_tool_result_compacts_without_splitting_pairs(
         self,
     ) -> None:
-        marker = "埋点参数X=0.85，温度上限45度。" * 12
-        tool = LargeSearchTool(marker)
+        # ADR-0016 exempts MCP results from hidden prompt truncation, so keep the
+        # complete MCP result small enough to fit whole inside the tail budget.
+        marker = "埋点参数X=0.85，温度上限45度。"
+        tool = LargeSearchTool(marker, data_repeat=8)
         catalog = self.make_search_catalog()
         turns = [
             AIMessage(
@@ -396,7 +399,7 @@ class TestCompactionToolBoundaries:
         )
         session_id = uuid4()
         thread_id = str(session_id)
-        older = harness.build_history(20, 6, 60)
+        older = harness.build_history(20, 35, 80)
         state = harness.base_state(session_id, older)
         state["allowed_tools"] = ["search_compounds"]
         await harness.compiled.aupdate_state(
@@ -435,6 +438,9 @@ class TestCompactionToolBoundaries:
         ]
         assert len(checkpoint_tool_msgs) == 1
         assert "埋点参数X=0.85" in str(checkpoint_tool_msgs[0].content)
+        prompt_tool_msgs = [m for m in second_prompt if isinstance(m, ToolMessage)]
+        assert len(prompt_tool_msgs) == 1
+        assert prompt_tool_msgs[0].content == checkpoint_tool_msgs[0].content
 
         records = await harness.archive.list_records(session_id)
         compacted = [r for r in records if r.kind == "context.compacted"]

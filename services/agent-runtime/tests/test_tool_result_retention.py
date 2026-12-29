@@ -59,27 +59,23 @@ class TestPromptTimeToolTruncation:
     def tool_call(self, call_id: str = "call-1") -> AIMessage:
         return AIMessage(
             content="",
-            tool_calls=[
-                {"name": "search_compounds", "args": {"query": "大结果"}, "id": call_id}
-            ],
+            tool_calls=[{"name": "search_compounds", "args": {"query": "大结果"}, "id": call_id}],
         )
 
     def large_payload(self) -> dict[str, Any]:
         return {
             "ok": True,
-            "items": [
-                {"compound_id": f"c{index:03d}", "note": "说明" * 40} for index in range(80)
-            ],
+            "items": [{"compound_id": f"c{index:03d}", "note": "说明" * 40} for index in range(80)],
             "tail": "尾部标记-END",
         }
 
     def test_fit_truncates_a_prompt_copy_without_mutating_checkpoint_messages(self) -> None:
         original = json.dumps(self.large_payload(), ensure_ascii=False)
-        tool_message = ToolMessage(
-            content=original, tool_call_id="call-1", name="search_compounds"
-        )
+        tool_message = ToolMessage(content=original, tool_call_id="call-1", name="search_compounds")
         messages: list[BaseMessage] = [self.tool_call(), tool_message]
-        budget = ContextBudget(max_tokens=100000, tool_output_max_chars=500)
+        budget = ContextBudget(
+            max_tokens=100000, tool_output_max_chars=500, mcp_tool_names=frozenset()
+        )
 
         window = budget.fit("系统提示", messages)
 
@@ -100,12 +96,12 @@ class TestPromptTimeToolTruncation:
             ToolMessage(content=original, tool_call_id="call-1", name="search_compounds"),
         ]
 
-        small = ContextBudget(max_tokens=2000, tool_output_max_chars=300).fit(
-            "系统提示", messages
-        )
-        large = ContextBudget(max_tokens=100000, tool_output_max_chars=20000).fit(
-            "系统提示", messages
-        )
+        small = ContextBudget(
+            max_tokens=2000, tool_output_max_chars=300, mcp_tool_names=frozenset()
+        ).fit("系统提示", messages)
+        large = ContextBudget(
+            max_tokens=100000, tool_output_max_chars=20000, mcp_tool_names=frozenset()
+        ).fit("系统提示", messages)
 
         small_tool = next(message for message in small.messages if isinstance(message, ToolMessage))
         large_tool = next(message for message in large.messages if isinstance(message, ToolMessage))
@@ -134,9 +130,9 @@ class TestPromptTimeToolTruncation:
             ToolMessage(content=stored, tool_call_id="call-1", name="search_compounds"),
         ]
 
-        window = ContextBudget(max_tokens=100000, tool_output_max_chars=2000).fit(
-            "系统提示", messages
-        )
+        window = ContextBudget(
+            max_tokens=100000, tool_output_max_chars=2000, mcp_tool_names=frozenset()
+        ).fit("系统提示", messages)
 
         sent = next(message for message in window.messages if isinstance(message, ToolMessage))
         assert len(sent.content) <= 2000
@@ -233,9 +229,7 @@ class TestCheckpointToolResultRetention:
         retention = ToolResultRetention(max_result_chars=400, max_session_chars=400)
         payload = {"ok": True, "data": "c" * 500}
 
-        stored = retention.stored_content(
-            payload, tool="search_compounds", session_used_chars=400
-        )
+        stored = retention.stored_content(payload, tool="search_compounds", session_used_chars=400)
 
         parsed = json.loads(stored)
         assert parsed["truncated"] is True
@@ -293,8 +287,7 @@ class TestCheckpointToolResultRetention:
         oversized = {
             "ok": True,
             "items": [
-                {"compound_id": f"cmp-{index:04d}", "note": "说明" * 100}
-                for index in range(4200)
+                {"compound_id": f"cmp-{index:04d}", "note": "说明" * 100} for index in range(4200)
             ],
         }
         stored = retention.stored_content(oversized, tool="search_compounds")
@@ -347,9 +340,7 @@ class TestToolResultRetentionConfiguration:
 
 
 class TestGraphToolResultRetention:
-    def make_request(
-        self, text: str = "读取完整实验数据", session_id=None
-    ) -> RuntimeRunRequest:
+    def make_request(self, text: str = "读取完整实验数据", session_id=None) -> RuntimeRunRequest:
         return RuntimeRunRequest(
             session_id=session_id or uuid4(),
             tenant_id=uuid4(),
@@ -385,9 +376,7 @@ class TestGraphToolResultRetention:
             return AIMessage(content="异步结果已读取")
         return AIMessage(
             content="",
-            tool_calls=[
-                {"name": "compute_properties", "args": {}, "id": "call-1"}
-            ],
+            tool_calls=[{"name": "compute_properties", "args": {}, "id": "call-1"}],
         )
 
     async def test_graph_keeps_complete_tool_result_in_checkpoint_and_truncates_prompt(
@@ -406,25 +395,21 @@ class TestGraphToolResultRetention:
             tools={"search_compounds": lambda args: payload},
             checkpointer=InMemorySaver(),
             events=writer,
-            context_budget=ContextBudget(max_tokens=80000, tool_output_max_chars=600),
+            context_budget=ContextBudget(
+                max_tokens=80000, tool_output_max_chars=600, mcp_tool_names=frozenset()
+            ),
         ).compile()
         request = self.make_request()
 
         await RunOrchestrator(graph, writer).run(request, "run-retention")
 
-        snapshot = await graph.aget_state(
-            {"configurable": {"thread_id": str(request.session_id)}}
-        )
+        snapshot = await graph.aget_state({"configurable": {"thread_id": str(request.session_id)}})
         stored = next(
-            message
-            for message in snapshot.values["messages"]
-            if isinstance(message, ToolMessage)
+            message for message in snapshot.values["messages"] if isinstance(message, ToolMessage)
         )
         assert stored.content == full
         prompt_tool = next(
-            message
-            for message in recorder.seen[-1]
-            if isinstance(message, ToolMessage)
+            message for message in recorder.seen[-1] if isinstance(message, ToolMessage)
         )
         assert len(prompt_tool.content) <= 600
         parsed = json.loads(prompt_tool.content)
@@ -447,7 +432,9 @@ class TestGraphToolResultRetention:
             tools={"search_compounds": lambda args: payload},
             checkpointer=checkpointer,
             events=writer,
-            context_budget=ContextBudget(max_tokens=2000, tool_output_max_chars=300),
+            context_budget=ContextBudget(
+                max_tokens=2000, tool_output_max_chars=300, mcp_tool_names=frozenset()
+            ),
         ).compile()
         session_id = uuid4()
         first = self.make_request("读取完整实验数据", session_id=session_id)
@@ -462,7 +449,9 @@ class TestGraphToolResultRetention:
             tools={"search_compounds": lambda args: payload},
             checkpointer=checkpointer,
             events=writer,
-            context_budget=ContextBudget(max_tokens=80000, tool_output_max_chars=20000),
+            context_budget=ContextBudget(
+                max_tokens=80000, tool_output_max_chars=20000, mcp_tool_names=frozenset()
+            ),
         ).compile()
         second = first.model_copy(
             update={
@@ -474,13 +463,9 @@ class TestGraphToolResultRetention:
         )
         await RunOrchestrator(second_graph, writer).run(second, "run-large-budget")
 
-        snapshot = await first_graph.aget_state(
-            {"configurable": {"thread_id": str(session_id)}}
-        )
+        snapshot = await first_graph.aget_state({"configurable": {"thread_id": str(session_id)}})
         stored = next(
-            message
-            for message in snapshot.values["messages"]
-            if isinstance(message, ToolMessage)
+            message for message in snapshot.values["messages"] if isinstance(message, ToolMessage)
         )
         assert stored.content == full
         small_tool = first_tool
@@ -510,21 +495,15 @@ class TestGraphToolResultRetention:
             events=writer,
             archive=archive,
             context_budget=ContextBudget(max_tokens=80000, tool_output_max_chars=12000),
-            tool_result_retention=ToolResultRetention(
-                max_result_chars=500, max_session_chars=2000
-            ),
+            tool_result_retention=ToolResultRetention(max_result_chars=500, max_session_chars=2000),
         ).compile()
         request = self.make_request()
 
         await RunOrchestrator(graph, writer, archive=archive).run(request, "run-capped")
 
-        snapshot = await graph.aget_state(
-            {"configurable": {"thread_id": str(request.session_id)}}
-        )
+        snapshot = await graph.aget_state({"configurable": {"thread_id": str(request.session_id)}})
         stored = next(
-            message
-            for message in snapshot.values["messages"]
-            if isinstance(message, ToolMessage)
+            message for message in snapshot.values["messages"] if isinstance(message, ToolMessage)
         )
         assert len(stored.content) <= 500
         parsed = json.loads(stored.content)
@@ -555,9 +534,7 @@ class TestGraphToolResultRetention:
         def build_turn(messages, _index, _thread_id):
             seen.append(list(messages))
             tool_ids = {
-                message.tool_call_id
-                for message in messages
-                if isinstance(message, ToolMessage)
+                message.tool_call_id for message in messages if isinstance(message, ToolMessage)
             }
             if "first-call" not in tool_ids:
                 return AIMessage(
@@ -585,21 +562,15 @@ class TestGraphToolResultRetention:
             checkpointer=InMemorySaver(),
             events=writer,
             context_budget=ContextBudget(max_tokens=80000, tool_output_max_chars=12000),
-            tool_result_retention=ToolResultRetention(
-                max_result_chars=600, max_session_chars=1000
-            ),
+            tool_result_retention=ToolResultRetention(max_result_chars=600, max_session_chars=1000),
         ).compile()
         request = self.make_request()
 
         await RunOrchestrator(graph, writer).run(request, "run-session-cap")
 
-        snapshot = await graph.aget_state(
-            {"configurable": {"thread_id": str(request.session_id)}}
-        )
+        snapshot = await graph.aget_state({"configurable": {"thread_id": str(request.session_id)}})
         tools = [
-            message
-            for message in snapshot.values["messages"]
-            if isinstance(message, ToolMessage)
+            message for message in snapshot.values["messages"] if isinstance(message, ToolMessage)
         ]
         assert len(tools) == 2
         first = json.loads(tools[0].content)
@@ -627,7 +598,9 @@ class TestGraphToolResultRetention:
             catalog=ToolCatalog(
                 [ToolDefinition("compute_properties", "properties", {"type": "object"})]
             ),
-            context_budget=ContextBudget(max_tokens=80000, tool_output_max_chars=300),
+            context_budget=ContextBudget(
+                max_tokens=80000, tool_output_max_chars=300, mcp_tool_names=frozenset()
+            ),
             tool_result_retention=retention,
         ).compile()
         orchestrator = RunOrchestrator(
@@ -648,9 +621,7 @@ class TestGraphToolResultRetention:
         )
         assert await orchestrator.complete_operation(request.session_id, completed) is True
 
-        snapshot = await graph.aget_state(
-            {"configurable": {"thread_id": str(request.session_id)}}
-        )
+        snapshot = await graph.aget_state({"configurable": {"thread_id": str(request.session_id)}})
         stored = next(
             message for message in snapshot.values["messages"] if isinstance(message, ToolMessage)
         )

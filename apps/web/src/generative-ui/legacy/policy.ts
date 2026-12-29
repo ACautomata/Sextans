@@ -1,3 +1,4 @@
+import { CONTINUE_ASKING_MAX_CHARS } from "../continue-asking";
 // Adapter-owned policy for the free view (HtmlView override). Nothing here is
 // imported from upstream: the pinned library URL allowlist, strict CSP, SRI
 // metadata, Trusted Types policy and injected guard scripts live in the adapter
@@ -19,7 +20,7 @@ export const FREE_VIEW_HEIGHT_MESSAGE = "sextans-free-view-height";
 export const FREE_VIEW_MEASURE_MESSAGE = "sextans-free-view-measure";
 export const FREE_VIEW_SCHEME_MESSAGE = "sextans-free-view-scheme";
 export const FREE_VIEW_CONTINUE_MESSAGE = "sextans-free-view-continue-asking";
-export const FREE_VIEW_CONTINUE_MAX_CHARS = 2000;
+export const FREE_VIEW_CONTINUE_MAX_CHARS = CONTINUE_ASKING_MAX_CHARS;
 
 export interface PinnedLibraryAsset {
   host: string;

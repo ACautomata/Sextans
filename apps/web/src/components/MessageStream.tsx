@@ -5,6 +5,7 @@ import type {
   HandoffDocument,
   InterruptAction,
   Message,
+  RawArchiveRecord,
 } from "@sextans/api-client";
 import { displayTitle } from "../domain";
 import {
@@ -31,20 +32,16 @@ import { FormulationCandidatesCard } from "./FormulationCandidatesCard";
 import { MoleculeCandidatesCard } from "./MoleculeCandidatesCard";
 import { hasQueryRecord, QueryRecordCard } from "./QueryRecordCard";
 import { GeneratedQueryRecord } from "./GeneratedQueryRecord";
-import { QueryValidationStatus } from "./message-elements";
-import { DetailReplacementProvider } from "./DetailReplacement";
 import { ReviewBar } from "./ReviewBar";
 import { GeneratedInterface } from "../generative-ui/GeneratedInterface";
-import {
-  SurfaceInterface,
-  useSurfaceReplacement,
-} from "../generative-ui/SurfaceInterface";
+import { LegacySurfaceReplay } from "../generative-ui/LegacySurfaceReplay";
 import { descriptorSurface } from "../generative-ui/surface";
 import { bindQueryRecordInterfaces } from "../generative-ui/query-record";
 import type { GeneratedInterfaceRecord } from "../generative-ui/types";
-import type { FreeViewDataResolver } from "../generative-ui/free-view/data";
+import type { FreeViewDataResolver } from "../generative-ui/legacy/data";
 import {
   bindArtifactInterfaces,
+  buildArtifactToolCallMap,
   type ArtifactGeneratedDisplay,
 } from "../generative-ui/artifact-binding";
 import type { ArtifactDecisionHandler } from "./useArtifactEdit";
@@ -71,9 +68,11 @@ export function MessageStream({
   activities = [],
   teammateStreaming = {},
   interfaces = [],
+  legacySurfaceInterfaces = [],
   sessionId = null,
   onContinueAsking,
   resolveFreeViewData,
+  rawArchiveRecords = null,
 }: {
   messages: Message[];
   streamingText: string | null;
@@ -96,29 +95,51 @@ export function MessageStream({
   activities?: ActivityEntry[];
   teammateStreaming?: Record<string, string>;
   interfaces?: GeneratedInterfaceRecord[];
+  legacySurfaceInterfaces?: readonly GeneratedInterfaceRecord[];
   sessionId?: string | null;
   onContinueAsking?: (text: string) => void | boolean | Promise<void | boolean>;
-  /** Authoritative record resolver for free views (issue #153 wires it from task state). */
+  /** Authoritative record resolver for legacy free views. */
   resolveFreeViewData?: FreeViewDataResolver;
+  rawArchiveRecords?: RawArchiveRecord[] | null;
 }) {
   const messageInterfaces = useMemo(
     () => interfaces.filter((record) => descriptorSurface(record.descriptor) === "message"),
     [interfaces],
   );
+  const toolCallArtifactIds = useMemo(
+    () => buildArtifactToolCallMap({ reviews, rawArchiveRecords, artifacts }),
+    [reviews, rawArchiveRecords, artifacts],
+  );
+  const interfaceBinding = useMemo(
+    () => bindArtifactInterfaces(messageInterfaces, artifacts, { toolCallArtifactIds }),
+    [messageInterfaces, artifacts, toolCallArtifactIds],
+  );
+  const artifactBoundInterfaceIds = useMemo(
+    () =>
+      new Set(
+        Array.from(interfaceBinding.byArtifactId.values()).map((record) => record.interfaceId),
+      ),
+    [interfaceBinding],
+  );
   const bindings = useMemo(
-    () => bindQueryRecordInterfaces(messageInterfaces),
-    [messageInterfaces],
+    () =>
+      bindQueryRecordInterfaces(
+        messageInterfaces.filter(
+          (record) => !artifactBoundInterfaceIds.has(record.interfaceId),
+        ),
+      ),
+    [messageInterfaces, artifactBoundInterfaceIds],
   );
   const reviewIds = new Set(reviews.filter(hasQueryRecord).map((review) => review.toolCallId));
   const claimedInterfaces = new Set<string>();
   for (const [recordId, record] of bindings.byRecord) {
     if (reviewIds.has(recordId)) claimedInterfaces.add(record.interfaceId);
   }
-  const artifactCandidates = messageInterfaces.filter(
-    (record) => !claimedInterfaces.has(record.interfaceId),
+  const standaloneInterfaces = messageInterfaces.filter(
+    (record) =>
+      !artifactBoundInterfaceIds.has(record.interfaceId) &&
+      !claimedInterfaces.has(record.interfaceId),
   );
-  const interfaceBinding = bindArtifactInterfaces(artifactCandidates, artifacts);
-  const standaloneInterfaces = interfaceBinding.standalone;
   const empty =
     messages.length === 0 &&
     streamingText === null &&
@@ -132,25 +153,11 @@ export function MessageStream({
     messageInterfaces.length === 0 &&
     Object.keys(teammateStreaming).length === 0;
   const referencedTitles = referencedArtifacts.map((artifact) => displayTitle(artifact.title));
-  const reviewDetailSurface = useSurfaceReplacement("review_detail", interfaces, sessionId);
-  const validationDetailSurface = useSurfaceReplacement(
-    "validation_detail",
-    interfaces,
-    sessionId,
-  );
-  const reviewDetailReplaced = reviewDetailSurface.replaced;
-  const validationDetailReplaced = validationDetailSurface.replaced;
   const generatedDisplay = (artifact: Artifact): ArtifactGeneratedDisplay | null => {
     const record = interfaceBinding.byArtifactId.get(artifact.id);
     return record ? { record, onContinueAsking, resolveFreeViewData } : null;
   };
   return (
-    <DetailReplacementProvider
-      value={{
-        reviewReplaced: reviewDetailReplaced,
-        validationReplaced: validationDetailReplaced,
-      }}
-    >
     <section className="message-stream" aria-label="消息流">
       {empty && <p className="empty">描述你的研发目标，助手将自动推进并产出结果。</p>}
       {handoffDocument && (
@@ -267,10 +274,6 @@ export function MessageStream({
                   onContinueAsking={onContinueAsking}
                   resolveFreeViewData={resolveFreeViewData}
                 />
-              ) : reviewDetailReplaced ? (
-                <div className="query-validation-native" data-review-detail-replaced="">
-                  <QueryValidationStatus output={review.output} />
-                </div>
               ) : (
                 <QueryRecordCard review={review} />
               ))}
@@ -285,30 +288,24 @@ export function MessageStream({
           resolveFreeViewData={resolveFreeViewData}
         />
       ))}
-      {!reviewDetailSurface.renderFailed && (
-        <SurfaceInterface
-          surface="review_detail"
-          interfaces={interfaces}
-          sessionId={sessionId}
-          onContinueAsking={onContinueAsking}
-          resolveFreeViewData={resolveFreeViewData}
-          onRenderError={reviewDetailSurface.onRenderError}
-        />
-      )}
-      {!validationDetailSurface.renderFailed && (
-        <SurfaceInterface
-          surface="validation_detail"
-          interfaces={interfaces}
-          sessionId={sessionId}
-          onContinueAsking={onContinueAsking}
-          resolveFreeViewData={resolveFreeViewData}
-          onRenderError={validationDetailSurface.onRenderError}
-        />
-      )}
+      <LegacySurfaceReplay
+        surface="review_detail"
+        interfaces={legacySurfaceInterfaces}
+        sessionId={sessionId}
+        onContinueAsking={onContinueAsking}
+        resolveFreeViewData={resolveFreeViewData}
+      />
+      <LegacySurfaceReplay
+        surface="validation_detail"
+        interfaces={legacySurfaceInterfaces}
+        sessionId={sessionId}
+        onContinueAsking={onContinueAsking}
+        resolveFreeViewData={resolveFreeViewData}
+      />
       <ActivityTimeline
         activities={activities}
         teammateStreaming={teammateStreaming}
-        interfaces={interfaces}
+        legacySurfaceInterfaces={legacySurfaceInterfaces}
         sessionId={sessionId}
         onContinueAsking={onContinueAsking}
         resolveFreeViewData={resolveFreeViewData}
@@ -334,6 +331,5 @@ export function MessageStream({
         </p>
       )}
     </section>
-    </DetailReplacementProvider>
   );
 }

@@ -1,5 +1,6 @@
-// Deterministic inline-data detection for free views, mirrored by the runtime
-// gate in services/agent-runtime/runtime/app/presentation/inline_data.py.
+// Deterministic inline-data detection for legacy free views, used only by the
+// legacy frontend validator (legacy/validate.ts) for archived interfaces.
+// New interfaces and the backend presentation gate never call it.
 // It flags task data / scientific values / SMILES / coordinates embedded in the
 // model HTML instead of read from window.__SEXTANS_DATA__, while staying narrow
 // enough that layout CSS and rendering scripts pass.

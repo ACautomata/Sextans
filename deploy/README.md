@@ -114,17 +114,21 @@ TRUSTED_PROXY_CIDRS=172.28.0.2/32,10.8.0.10/32
 
 ## 生成式界面与 CDN 出站
 
-生成式界面的受控组件完全在本地 `web` 容器静态资源中渲染；只有自由视图（沙箱 iframe）中的模型生成脚本可能加载固定版本的第三方库。自由视图的固定库 URL 与 SRI 固定在 `apps/web/src/generative-ui/free-view/policy.ts`，部署时需注意：
+自 #178 起，新生成的界面只使用本地 `web` 容器静态资源中的受控组件渲染（三维分子视图使用受控 `Molecule3D` 的纯本地内联 SVG 投影，不加载 three.js / 3Dmol / WebGL 脚本）。新界面：
 
-- **客户端浏览器出站**：页面会从用户浏览器访问以下四个 HTTPS 主机（仅用于加载固定库文件，`agent-runtime`/`control-plane`/`web` 容器本身不访问这些 CDN）：
+- **无 iframe 沙箱、无严格自由视图 CSP 依赖、无 `dataRef` 宿主数据注入**（从不创建 `window.__SEXTANS_DATA__`），**完全不依赖任何 CDN 白名单或 CDN 出网**，也无需为 CDN 出站配置代理或防火墙放行。
+- 程序中出现 `HtmlView` 或 `dataRef`/`__SEXTANS_DATA__` 会被后端 `FreeViewForbiddenRule` 与前端 `validateProgram` 确定性拒绝；拒绝、解析/校验失败或渲染异常时回退原生只读展示（启发式结果表或产物卡片）并附中文业务理由。
+- **安装/构建/运行时遥测**：镜像构建在 `apps/web/Dockerfile` 中设置 `OPENUI_TELEMETRY_DISABLED=1 DO_NOT_TRACK=1`，根 `package.json` 的 `pnpm.onlyBuiltDependencies` 为空不运行依赖安装脚本；生产构建不包含 OpenUI devtools 引导（`make openui-build-check` 扫描验证）；不需要为遥测开放任何出站。
+
+只有**历史归档中的旧自由视图界面**（`archived === true` 的旧 `HtmlView` 程序，走 `apps/web/src/generative-ui/legacy/` 只读回放）仍可能在其 `sandbox="allow-scripts"`（无同源）iframe 内访问用户浏览器到下列固定版本第三方库 URL 的请求（固定 URL、SRI 与 CSP 策略见 `legacy/policy.ts`；`agent-runtime`/`control-plane`/`web` 容器本身不访问这些 CDN）：
+
   - `cdn.jsdelivr.net`：`three@0.160.0/build/three.module.js`、`3dmol@2.4.2/build/3Dmol-min.js`
   - `unpkg.com`：`three@0.160.0/build/three.module.js`、`3dmol@2.4.2/build/3Dmol-min.js`
   - `cdnjs.cloudflare.com`：`three.js/0.160.0/three.module.min.js`、`3Dmol/2.4.2/3Dmol-min.js`
   - `esm.sh`：`three@0.160.0`、`three@0.160.0/es2022/three.mjs`（3Dmol 不在 esm.sh 白名单内）
-- 每个 URL 精确匹配；字面出现的固定 URL `<script src>` / `<link href>` 标签会在注入前自动加上 `integrity`（sha384）与 `crossorigin="anonymous"`，而内联 ES module `import ... from "<固定 URL>"` 的模块抓取不带 SRI，仅由精确 URL 的 CSP `script-src` 白名单约束；追加 query/fragment/额外路径或使用其他 CDN 都会被前后端预检、Trusted Types 与运行时水槽拒绝。
-- **无出站/被代理拦截时**：自由视图中依赖 three.js/3Dmol 的 3D 分子或图表脚本无法加载对应库（iframe 内显示相应缺失/失败状态），受控组件界面、普通 HTML/CSS 自由视图与既有启发式/原生降级展示不受影响；不会回退到其他外部源。需要完全离线的部署必须在 adapter 层把 `free-view` 的固定库替换为本地打包资源并同步更新 `policy.ts` 的白名单/CSP/SRI（当前仓库未包含本地库包，属于 adapter 替换项）。
-- **安装/构建/运行时遥测**：镜像构建在 `apps/web/Dockerfile` 中设置 `OPENUI_TELEMETRY_DISABLED=1 DO_NOT_TRACK=1`，根 `package.json` 的 `pnpm.onlyBuiltDependencies` 为空不运行依赖安装脚本；生产构建不包含 OpenUI devtools 引导（`make openui-build-check` 扫描验证）；不需要为遥测开放任何出站。
-- **残余外联风险（如实）**：自由视图沙箱使用严格 CSP（`connect-src 'none'`、`frame-src 'none'`、`form-action 'none'` 等）、固定 URL 白名单与运行时 Trusted Types/水槽护栏，但 CSP 源匹配忽略 query string，同源世界内的运行时脚本构造 URL 无法完全拦截。因此不宣称“完整外联保证”：自由视图脚本仍可能尝试向固定白名单主机发送带额外数据的请求；注入数据仅限用户本就可查看的当前任务权威记录。详见 `docs/agents/generative-ui.md`「自由视图」与 ADR-0012。
+
+- 旧归档回放沿用精确 URL 匹配与 SRI 注入：SRI 只覆盖模型 HTML 中字面出现的 `<script src>` / `<link href>` 固定 URL 标签（自动加 `integrity`/`crossorigin`），内联 `ES module` `import ... from "<固定 URL>"` 的模块抓取不带 SRI（无 SRI），仅靠精确 URL 的 CSP `script-src` 白名单与前后端预检约束；旧回放同时沿用严格 CSP（`connect-src 'none'` 等）、Trusted Types 与受保护水槽护栏（详见 `docs/agents/generative-ui.md`「自由视图退役与旧归档只读回放」）。残余风险同前：CSP 源匹配忽略 query string，同源世界内运行时构造 URL 无法完全拦截，因此不宣称旧 iframe 具备“完整外联保证”；注入数据仅限用户本就可查看的当前任务权威记录且剥离凭据字段。
+- **无出站/被代理拦截时**：仅影响旧归档自由视图 iframe 内依赖外部 three.js/3Dmol 脚本的渲染（iframe 内显示失败状态或占位）；所有新受控界面、受控 `Molecule3D`、普通文本说明与原生降级展示完全不受影响。
 
 ## 健康检查、指标与日志
 

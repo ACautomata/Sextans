@@ -639,12 +639,9 @@ class TestIssue126RuntimeAcceptance:
                 for message in model_messages
                 if isinstance(message, ToolMessage) and message.tool_call_id == "call-large"
             )
-            assert len(prompt_result.content) <= 12000
-            truncated = json.loads(prompt_result.content)
-            assert truncated["truncated"] is True
-            assert long_report not in prompt_result.content
-            declaration_refs = truncated["mcp_declarations"][0]["raw_record_refs"]
-            assert result_record["id"] in declaration_refs
+            assert long_report in prompt_result.content
+            assert '"truncated": true' not in prompt_result.content
+            assert result_record["id"] in prompt_result.content
 
             before_note = await memory_client.call_tool(
                 "memory_hot_note_read", {"session_id": str(task_id)}, context

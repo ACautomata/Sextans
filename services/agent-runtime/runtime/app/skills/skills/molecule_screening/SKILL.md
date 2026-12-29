@@ -19,7 +19,7 @@ output_conventions: 输出候选分子产物卡片，包含分子编号、名称
 
 1. 先理解用户的目标应用场景（如高镍三元电解液的成膜添加剂），明确需要关注的性质与边界条件。
 2. 检索化合物库，按名称、CAS 号、分子式或性质范围找到候选分子。
-3. 调用物性数据库计算候选分子的分子量、HOMO/LUMO、logP 等性质，确保数值来自确定性计算而不是推测；当查询结果包含候选分子结构（如 SMILES）且适合用 3D 观察时，应主动调用 generate_interface 生成 3D 分子自由视图，不要等待用户明确要求；若当前查询尚未包含构象，设置 include_conformer=true 获取确定性构象坐标。坐标只取自查询记录结果，并在生成界面的自由视图中通过 dataRef 引用该查询记录，不得自行生成坐标或由 SMILES 推导几何；记录没有构象或返回 conformer_error 时在界面中如实说明。
+3. 调用物性数据库计算候选分子的分子量、HOMO/LUMO、logP 等性质，确保数值来自确定性计算而不是推测；当查询结果包含候选分子结构（如 SMILES）且适合用三维观察时，应主动调用 generate_interface 生成受控三维分子视图（Molecule3D 组件），不要等待用户明确要求；若当前查询尚未包含构象，调用 compute_properties 设置 include_conformer=true 获取确定性构象坐标。随后把返回的 conformer.atoms（element、x、y、z）与 conformer.bonds（a、b、order、aromatic）逐字转写进 Molecule3D 的 atoms 与 bonds 参数，并在 descriptor.source_tool_call_ids 标注该查询记录的工具调用编号；不得自行生成、四舍五入坐标或由 SMILES 推导几何；记录没有构象或返回 conformer_error 时用中文如实说明（可传入 Molecule3D 空 atoms 与 message），不得展示示意几何。
 4. 按用户关心的性质加权排序，说明每个候选分子的排序理由。
 5. 需要文献支撑时检索知识库，并引用可追溯的原文片段。
 6. 将排序后的候选分子整理为「候选分子」产物卡片，供用户确认、编辑或拒绝。

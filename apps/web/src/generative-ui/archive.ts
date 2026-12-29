@@ -16,6 +16,14 @@ function asDescriptor(value: unknown): InterfaceDescriptor | null {
   const surface: InterfaceSurface = isInterfaceSurface(candidate.surface)
     ? candidate.surface
     : "message";
+  const rawSourceIds = candidate.source_tool_call_ids;
+  const sourceToolCallIds =
+    Array.isArray(rawSourceIds) &&
+    rawSourceIds.every(
+      (item) => typeof item === "string" && item.trim().length > 0,
+    )
+      ? (rawSourceIds as string[])
+      : [];
   return {
     schema_version: typeof candidate.schema_version === "string" ? candidate.schema_version : "",
     kind: typeof candidate.kind === "string" ? candidate.kind : "",
@@ -24,6 +32,7 @@ function asDescriptor(value: unknown): InterfaceDescriptor | null {
       typeof candidate.library_version === "string" ? candidate.library_version : "",
     program: candidate.program,
     surface,
+    source_tool_call_ids: sourceToolCallIds,
   };
 }
 
@@ -67,6 +76,7 @@ export function interfacesFromArchive(
       reason: typeof presentation.reason === "string" ? presentation.reason : "",
       rule: typeof presentation.rule === "string" ? presentation.rule : undefined,
       code: typeof presentation.code === "string" ? presentation.code : null,
+      archived: true,
     });
   }
   return interfaces;
@@ -80,6 +90,12 @@ export function mergeInterfaces(
   if (live.length === 0) return archived;
   const merged = new Map<string, GeneratedInterfaceRecord>();
   for (const record of archived) merged.set(record.interfaceId, record);
-  for (const record of live) merged.set(record.interfaceId, record);
+  for (const record of live) {
+    const existing = merged.get(record.interfaceId);
+    merged.set(
+      record.interfaceId,
+      existing?.archived && !record.archived ? { ...record, archived: true } : record,
+    );
+  }
   return [...merged.values()];
 }

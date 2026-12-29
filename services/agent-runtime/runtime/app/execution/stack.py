@@ -81,7 +81,9 @@ class ExecutionStack:
         emitter = SessionEventEmitter(events)
         capture = ArchiveCapture(archive)
         publisher = McpDeclarationPublisher(events, capture, decisions=declarations)
-        budget = context_budget or ContextBudget()
+        budget = (context_budget or ContextBudget()).resolve_mcp_tool_names(
+            catalog.mcp_tool_names()
+        )
         compactor = None
         if compaction_config is not None:
             compactor = ContextCompactor(

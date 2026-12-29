@@ -41,7 +41,7 @@ import {
 } from "../stream";
 import { hydrateStream, loadProjections, watchSession } from "../workspaceRecovery";
 import { interfacesFromArchive, mergeInterfaces } from "../generative-ui/archive";
-import { createFreeViewDataResolver } from "../generative-ui/free-view/data";
+import { createFreeViewDataResolver } from "../generative-ui/legacy/data";
 import { Composer } from "./Composer";
 import { ContextPanel } from "./ContextPanel";
 import { HandoffDialog } from "./HandoffDialog";
@@ -914,9 +914,11 @@ export function Workspace({
                 activities={stream.collaboration.activities}
                 teammateStreaming={stream.collaboration.teammateStreaming}
                 interfaces={streamInterfaces}
+                legacySurfaceInterfaces={archivedInterfaces}
                 sessionId={activeId}
                 onContinueAsking={readOnly ? undefined : sendContinueAsking}
                 resolveFreeViewData={freeViewDataResolver}
+                rawArchiveRecords={rawArchiveRecords}
               />
               <Composer
                 value={input}
@@ -955,7 +957,7 @@ export function Workspace({
           memoryIndexError={memoryIndexError}
           teammates={teammates}
           teamBoard={teamBoard}
-          interfaces={streamInterfaces}
+          legacySurfaceInterfaces={archivedInterfaces}
           resolveFreeViewData={freeViewDataResolver}
           onContinueAsking={readOnly ? undefined : sendContinueAsking}
           onRequestTeamAdjustment={async (content, taskId, expectedTaskVersion) => {
