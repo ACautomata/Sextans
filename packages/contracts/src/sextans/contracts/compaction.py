@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class ManualCompactRequest(BaseModel):
@@ -15,22 +15,11 @@ class ManualCompactRequest(BaseModel):
     request_id: str = Field(min_length=1, max_length=128)
     focus: str | None = Field(default=None, max_length=2000)
     teammate_id: UUID | None = None
-    execution_id: str | None = Field(default=None, min_length=1, max_length=200)
 
-    @model_validator(mode="after")
-    def validate_target(self) -> ManualCompactRequest:
-        if (
-            self.teammate_id is not None
-            and self.execution_id is not None
-            and self.execution_id != f"teammate:{self.teammate_id}"
-        ):
-            raise ValueError("execution_id does not match teammate_id")
-        return self
+    model_config = ConfigDict(extra="forbid")
 
     @property
     def target_thread_id(self) -> str:
-        if self.execution_id:
-            return self.execution_id
         if self.teammate_id is not None:
             return f"teammate:{self.teammate_id}"
         return str(self.session_id)
