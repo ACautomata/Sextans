@@ -175,6 +175,10 @@ class Artifact:
     def decide(self, action: str, payload: dict[str, Any] | None, now: datetime) -> Artifact:
         if action not in ARTIFACT_ACTIONS:
             raise InvalidArtifactInput(f"unknown artifact action: {action}")
+        if self.artifact_type == "experiment_planning_report" and action == "edit":
+            raise InvalidArtifactInput(
+                "实验规划报告不支持编辑；如需修改请重新核验并发布新版本"
+            )
         rules = ArtifactPayloadRules()
         if action == "reject":
             return replace(self, status="rejected", updated_at=now)

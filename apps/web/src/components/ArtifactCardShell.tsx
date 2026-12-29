@@ -12,6 +12,7 @@ export interface ArtifactCardShellProps {
   validation?: ReactNode;
   footer?: ReactNode;
   confirmable?: boolean;
+  editable?: boolean;
   busy?: boolean;
   editing?: boolean;
   saving?: boolean;
@@ -34,6 +35,7 @@ export function ArtifactCardShell({
   validation,
   footer,
   confirmable = true,
+  editable = true,
   busy = false,
   editing = false,
   saving = false,
@@ -69,9 +71,11 @@ export function ArtifactCardShell({
             >
               确认产物
             </button>
-            <button type="button" className="btn btn-sm" disabled={busy} onClick={onEdit}>
-              编辑产物
-            </button>
+            {editable && (
+              <button type="button" className="btn btn-sm" disabled={busy} onClick={onEdit}>
+                编辑产物
+              </button>
+            )}
             <button
               type="button"
               className="btn btn-danger btn-sm"

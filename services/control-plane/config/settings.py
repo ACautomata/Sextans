@@ -285,6 +285,8 @@ MCP_PROPERTIES_URL = os.environ.get("MCP_PROPERTIES_URL", "http://localhost:8003
 MCP_PROPERTIES_SCOPE = os.environ.get("MCP_PROPERTIES_SCOPE", "mcp:properties")
 MCP_FORMULATION_URL = os.environ.get("MCP_FORMULATION_URL", "http://localhost:8005/mcp")
 MCP_FORMULATION_SCOPE = os.environ.get("MCP_FORMULATION_SCOPE", "mcp:formulation")
+MCP_PLANNING_URL = os.environ.get("MCP_PLANNING_URL", "http://planning:8015/mcp")
+MCP_PLANNING_SCOPE = os.environ.get("MCP_PLANNING_SCOPE", "mcp:planning")
 REDIS_URL = os.environ.get("REDIS_URL", "redis://localhost:6379/0")
 # Celery (Redis broker) runs handoff/background tasks: audit retention purge and
 # periodic outbox flushing. Workers are started with `celery -A config worker`.

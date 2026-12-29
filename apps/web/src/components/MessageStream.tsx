@@ -27,6 +27,7 @@ import {
 } from "./message-elements";
 import { ArtifactDisplayBody } from "./ArtifactDisplayBody";
 import { ExperimentPlanCard } from "./ExperimentPlanCard";
+import { ExperimentPlanningReportCard } from "./ExperimentPlanningReportCard";
 import { FormulationCandidatesCard } from "./FormulationCandidatesCard";
 import { MoleculeCandidatesCard } from "./MoleculeCandidatesCard";
 import { hasQueryRecord, QueryRecordCard } from "./QueryRecordCard";
@@ -170,6 +171,12 @@ export function MessageStream({
           <FormulationCandidatesCard key={`ref-${artifact.id}`} artifact={artifact} readOnly />
         ) : artifact.artifact_type === "experiment_plan" ? (
           <ExperimentPlanCard key={`ref-${artifact.id}`} artifact={artifact} readOnly />
+        ) : artifact.artifact_type === "experiment_planning_report" ? (
+          <ExperimentPlanningReportCard
+            key={`ref-${artifact.id}`}
+            artifact={artifact}
+            readOnly
+          />
         ) : (
           <ArtifactCard
             key={`ref-${artifact.id}`}
@@ -223,6 +230,23 @@ export function MessageStream({
             busy={decidingId === artifact.id}
             onDecide={(action, payload) => onDecideArtifact?.(artifact, action, payload)}
             generated={generatedDisplay(artifact)}
+            onExport={
+              onExportArtifact
+                ? (format) => onExportArtifact(artifact, format)
+                : undefined
+            }
+            exporting={exporting?.artifactId === artifact.id ? exporting.format : null}
+            exportError={
+              exportError?.artifactId === artifact.id ? exportError.message : null
+            }
+          />
+        ) : artifact.artifact_type === "experiment_planning_report" ? (
+          <ExperimentPlanningReportCard
+            key={artifact.id}
+            artifact={artifact}
+            readOnly={readOnly}
+            busy={decidingId === artifact.id}
+            onDecide={(action, payload) => onDecideArtifact?.(artifact, action, payload)}
             onExport={
               onExportArtifact
                 ? (format) => onExportArtifact(artifact, format)
