@@ -25,6 +25,9 @@ from runtime.app.sandbox.process import (
 
 MIB = 1024 * 1024
 MAX_HASHED_FILES = 10_000
+MAX_MANIFEST_BYTES = 8 * MIB
+MAX_SYNC_MANIFEST_ENTRIES = 65_536
+MAX_SYNC_PATH_CHARS = 1024
 CAPABILITY_KEYS = ("bounding", "effective", "inheritable", "permitted", "ambient")
 PRIVATE_NAMESPACES = ("pid", "mount", "network", "ipc", "uts")
 
@@ -237,13 +240,13 @@ class GvisorCommandBuilder:
                 "destination": "/seed",
                 "type": "bind",
                 "source": os.path.abspath(workspace_dir),
-                "options": ["rbind", "ro", "nosuid", "nodev"],
+                "options": ["bind", "ro", "nosuid", "nodev"],
             },
             {
                 "destination": "/io",
                 "type": "bind",
                 "source": io_dir,
-                "options": ["rbind", "rw", "nosuid", "nodev", "noexec"],
+                "options": ["bind", "rw", "nosuid", "nodev", "noexec"],
             },
             {
                 "destination": "/tmp",
@@ -422,7 +425,14 @@ class WorkspaceFileStore:
                     os.close(leaf_fd)
             self._close_fds(fds)
 
-    def read(self, root_dir: str, path: str) -> bytes:
+    def read(self, root_dir: str, path: str, max_bytes: int | None = None) -> bytes:
+        limit = (
+            self._max_file_bytes
+            if max_bytes is None
+            else min(max_bytes, self._max_file_bytes)
+        )
+        if limit < 0:
+            raise ValueError("读取字节上限不能为负")
         relative = WorkspacePath(path).value
         if not os.path.isdir(root_dir):
             raise FileNotFoundError(path)
@@ -433,7 +443,7 @@ class WorkspaceFileStore:
             try:
                 leaf_fd = os.open(
                     parts[-1],
-                    os.O_RDONLY | os.O_NOFOLLOW,
+                    os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
                     dir_fd=fds[-1],
                 )
             except OSError as exc:
@@ -443,12 +453,18 @@ class WorkspaceFileStore:
             st = os.fstat(leaf_fd)
             if not stat.S_ISREG(st.st_mode):
                 raise ValueError("只允许读取常规文件")
+            if st.st_size > limit:
+                raise ValueError("文件超过读取字节上限，拒绝分配或读取")
             chunks: list[bytes] = []
-            while True:
-                chunk = os.read(leaf_fd, 65536)
+            total = 0
+            while total <= limit:
+                chunk = os.read(leaf_fd, min(65536, limit + 1 - total))
                 if not chunk:
                     break
                 chunks.append(chunk)
+                total += len(chunk)
+                if total > limit:
+                    raise ValueError("文件在读取期间增长并超过字节上限")
             return b"".join(chunks)
         finally:
             if leaf_fd is not None:
@@ -844,28 +860,39 @@ class GvisorSandboxProvider:
             await self._cleanup_container(cid)
 
     def _manifest_paths(
-        self, path: str, *, key: str | None
+        self, io_dir: str, name: str, *, key: str | None, max_entries: int
     ) -> tuple[list[str], list[str], bool]:
         """Reads bounded (files, seen, complete) manifest lists from sync dir."""
-        if not os.path.isfile(path) or os.path.getsize(path) > 8 * MIB:
-            return [], [], False
         try:
-            data = json.loads(Path(path).read_text(encoding="utf-8"))
+            raw = self._store.read(io_dir, name, max_bytes=MAX_MANIFEST_BYTES)
         except (OSError, ValueError):
             return [], [], False
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except ValueError:
+            return [], [], False
+        cap = max(0, min(max_entries, MAX_SYNC_MANIFEST_ENTRIES))
+
+        def clean_paths(value: object) -> list[str]:
+            if not isinstance(value, list):
+                return []
+            return [
+                item
+                for item in value[:cap]
+                if isinstance(item, str) and len(item) <= MAX_SYNC_PATH_CHARS
+            ]
+
         if key is None:
             if not isinstance(data, list):
                 return [], [], False
-            return [item for item in data if isinstance(item, str)], [], True
+            return clean_paths(data), [], True
         if not isinstance(data, dict):
             return [], [], False
-        files = data.get(key)
-        seen = data.get("seen")
-        if not isinstance(files, list) or not isinstance(seen, list):
+        if not isinstance(data.get(key), list) or not isinstance(data.get("seen"), list):
             return [], [], False
         return (
-            [item for item in files if isinstance(item, str)],
-            [item for item in seen if isinstance(item, str)],
+            clean_paths(data[key]),
+            clean_paths(data["seen"]),
             data.get("complete") is True,
         )
 
@@ -875,10 +902,11 @@ class GvisorSandboxProvider:
         sync_dir = os.path.join(io_dir, "workspace-out")
         if not os.path.isdir(sync_dir):
             return
+        max_entries = min(max(limits.inode_quota, 1), MAX_SYNC_MANIFEST_ENTRIES)
         files, seen, complete = self._manifest_paths(
-            os.path.join(io_dir, "synced.json"), key="files"
+            io_dir, "synced.json", key="files", max_entries=max_entries
         )
-        if not files and not seen and not os.path.isdir(sync_dir):
+        if not files and not seen and not complete:
             return
         existing_sizes: dict[str, int] = {}
         for dirpath, dirnames, filenames in os.walk(
@@ -909,17 +937,18 @@ class GvisorSandboxProvider:
             if rel in applied_paths:
                 continue
             applied_paths.add(rel)
-            try:
-                data = self._store.read(sync_dir, rel)
-            except (ValueError, OSError):
+            in_existing = rel in existing_sizes
+            old_size = existing_sizes.get(rel, 0) if in_existing else 0
+            new_count = used_count if in_existing else used_count + 1
+            if new_count > limits.inode_quota:
                 continue
-            old_size = existing_sizes.get(rel, 0)
-            new_count = used_count + (0 if rel in existing_sizes else 1)
-            if (
-                len(data) > limits.max_file_bytes
-                or new_count > limits.inode_quota
-                or used_bytes - old_size + len(data) > limits.disk_quota_bytes
-            ):
+            remaining_disk = limits.disk_quota_bytes - (used_bytes - old_size)
+            if remaining_disk < 0:
+                continue
+            read_cap = min(limits.max_file_bytes, remaining_disk)
+            try:
+                data = self._store.read(sync_dir, rel, max_bytes=read_cap)
+            except (ValueError, OSError):
                 continue
             try:
                 self._store.write(ws_dir, rel, data)
@@ -931,7 +960,7 @@ class GvisorSandboxProvider:
         if not complete:
             return
         seeded, _s, _c = self._manifest_paths(
-            os.path.join(io_dir, "seeded.json"), key=None
+            io_dir, "seeded.json", key=None, max_entries=max_entries
         )
         seen_set = {
             WorkspacePath(item).value

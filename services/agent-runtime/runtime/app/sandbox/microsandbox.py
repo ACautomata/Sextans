@@ -513,10 +513,7 @@ class MicrosandboxSandboxProvider:
         try:
             await asyncio.wait_for(asyncio.shield(task), timeout=budget)
         except Exception:
-            if not task.done():
-                task.cancel()
-                with suppress(Exception):
-                    await asyncio.gather(task, return_exceptions=True)
+            await self._cancel_task(task)
         return dict(hashes)
 
     async def _collect_file_hashes(

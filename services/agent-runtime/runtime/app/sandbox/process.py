@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import hashlib
 import os
+import stat
+from contextlib import suppress
 
 SANDBOX_ENV: dict[str, str] = {
     "PATH": "/app/.venv/bin:/usr/local/bin:/usr/bin:/bin",
@@ -306,15 +308,25 @@ class StreamAccumulator:
         if remaining > 0:
             self._buffer.extend(data[:remaining])
 
-    def feed_file(self, path: str) -> StreamAccumulator:
-        if not os.path.isfile(path):
+    def feed_file(self, path: str, max_read_bytes: int = 64 * 1024 * 1024) -> StreamAccumulator:
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except OSError:
             return self
-        with open(path, "rb") as handle:
-            while True:
-                chunk = handle.read(65536)
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
+                return self
+            budget = max(0, min(max_read_bytes, st.st_size))
+            while budget > 0:
+                chunk = os.read(fd, min(65536, budget))
                 if not chunk:
                     break
                 self.add(chunk)
+                budget -= len(chunk)
+        finally:
+            with suppress(OSError):
+                os.close(fd)
         return self
 
     @property
