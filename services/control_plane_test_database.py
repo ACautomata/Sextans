@@ -13,14 +13,18 @@ from django.conf import settings
 from django.core.management import call_command
 from django.db import connections
 from psycopg import sql
+from psycopg.conninfo import make_conninfo
 
 
 class ControlPlaneTestDatabasePreparer:
     """Explicit, unique PostgreSQL test database for runtime/API integration tests."""
 
+    RESERVED_DATABASE_NAMES = frozenset({"postgres", "template0", "template1"})
+
     def __init__(self) -> None:
         self._token = uuid4().hex
-        self._database_name: str | None = None
+        self._owned_databases: set[str] = set()
+        self._granted_databases: set[str] = set()
         atexit.register(self.cleanup)
 
     @property
@@ -38,17 +42,33 @@ class ControlPlaneTestDatabasePreparer:
             self.cleanup()
             raise
 
+    def _is_reserved_database(self, name: str) -> bool:
+        business_db = os.environ.get("POSTGRES_DB", "sextans")
+        return name in self.RESERVED_DATABASE_NAMES or name == business_db
+
     def _prepare(self, *, include_memory: bool) -> None:
         connections.close_all()
         db = settings.DATABASES["default"]
         name = settings.DATABASES["default"]["TEST"]["NAME"]
-        self._database_name = name
+        if not name or self._is_reserved_database(name):
+            raise ValueError(
+                f"Refusing to prepare reserved/default database {name!r} as a test database"
+            )
         dsn = f"host={db['HOST']} port={db['PORT']} user={db['USER']} password={db['PASSWORD']}"
         with psycopg.connect(f"{dsn} dbname=postgres", autocommit=True) as conn:
-            conn.execute(
-                sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(sql.Identifier(name))
+            owned = name in self._owned_databases
+            exists = (
+                conn.execute("SELECT 1 FROM pg_database WHERE datname = %s", (name,)).fetchone()
+                is not None
             )
-            conn.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
+            # Never DROP a pre-existing database this preparer did not create itself.
+            if owned:
+                conn.execute(
+                    sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(sql.Identifier(name))
+                )
+            if owned or not exists:
+                conn.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
+                self._owned_databases.add(name)
         with psycopg.connect(f"{dsn} dbname={name}", autocommit=True) as conn:
             conn.execute("CREATE SCHEMA IF NOT EXISTS identity")
             conn.execute("CREATE SCHEMA IF NOT EXISTS session")
@@ -63,7 +83,6 @@ class ControlPlaneTestDatabasePreparer:
 
     def prepare_memory(self) -> None:
         db = settings.DATABASES["default"]
-        self._database_name = db["NAME"]
         admin_dsn = (
             f"host={db['HOST']} port={db['PORT']} user={db['USER']} "
             f"password={db['PASSWORD']} dbname=postgres"
@@ -105,6 +124,7 @@ class ControlPlaneTestDatabasePreparer:
             check=True,
         )
         role_id = sql.Identifier(self.memory_role)
+        self._granted_databases.add(db["NAME"])
         with psycopg.connect(dsn, autocommit=True) as conn:
             conn.execute(
                 sql.SQL("GRANT {} TO {} WITH INHERIT FALSE").format(
@@ -148,21 +168,42 @@ class ControlPlaneTestDatabasePreparer:
             )
 
     def cleanup(self) -> None:
-        name = self._database_name
-        self._database_name = None
+        owned_databases = [
+            name
+            for name in sorted(self._owned_databases)
+            if not self._is_reserved_database(name)
+        ]
+        granted_databases = sorted(self._granted_databases - set(owned_databases))
+        self._owned_databases.clear()
+        self._granted_databases.clear()
         with suppress(Exception):
             connections.close_all()
         db = settings.DATABASES["default"]
-        admin_dsn = (
-            f"host={db['HOST']} port={db['PORT']} dbname=postgres "
-            f"user={db['USER']} password={db['PASSWORD']}"
+        base_conninfo = make_conninfo(
+            host=db["HOST"],
+            port=db["PORT"],
+            user=db["USER"],
+            password=db["PASSWORD"],
         )
-        if name:
-            with suppress(Exception), psycopg.connect(admin_dsn, autocommit=True) as conn:
+        admin_conninfo = make_conninfo(base_conninfo, dbname="postgres")
+        for name in owned_databases:
+            with (
+                suppress(Exception),
+                psycopg.connect(admin_conninfo, autocommit=True) as conn,
+            ):
                 conn.execute(
                     sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(sql.Identifier(name))
                 )
-        with suppress(Exception), psycopg.connect(admin_dsn, autocommit=True) as conn:
+        for name in granted_databases:
+            conninfo = make_conninfo(base_conninfo, dbname=name)
+            with suppress(Exception), psycopg.connect(conninfo, autocommit=True) as conn:
+                conn.execute(
+                    sql.SQL("DROP OWNED BY {}").format(sql.Identifier(self.memory_role))
+                )
+        with (
+            suppress(Exception),
+            psycopg.connect(admin_conninfo, autocommit=True) as conn,
+        ):
             conn.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(self.memory_role)))
 
 
