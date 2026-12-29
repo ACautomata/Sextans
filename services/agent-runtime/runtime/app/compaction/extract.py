@@ -3,7 +3,8 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Sequence
+from collections import OrderedDict
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
@@ -141,6 +142,10 @@ class LedgerExtractor:
         for source in sorted(
             sources, key=lambda item: (item.record.sequence, str(item.record.id))
         ):
+            if source.origin == "tool":
+                # Ledger slots cover goals, decisions and user constraints only;
+                # tool records never yield ledger entries (category_of -> None).
+                continue
             text = self.source_text(source)
             for segment in self._segments(text):
                 category = self.category_of(segment, source.origin)
@@ -289,6 +294,16 @@ class EvidenceExtractor:
     EDGE_STRIP_RE = re.compile(r'^[\s{}\[\]",:：]+|[\s{}\[\]",]+$')
     NOISE_RE = LedgerExtractor.NOISE_RE
     ORIGIN_LABELS = {"tool": "工具结果", "message": "消息"}
+    _SENTENCE_RE = re.compile(r"[^。\n；;！!]+[。；;！!]?")
+    _ANCHOR_RE = re.compile(STRONG_RE.pattern + "|" + UNIT_RE.pattern)
+    _SOURCE_CACHE_MAX_ITEMS = 256
+    _SOURCE_CACHE_MAX_CANDIDATES = 4096
+
+    def __init__(self) -> None:
+        self._source_cache: OrderedDict[
+            tuple[str, str, int, str],
+            tuple[tuple[str, EvidenceCandidate], ...],
+        ] = OrderedDict()
 
     def extract(
         self,
@@ -364,25 +379,51 @@ class EvidenceExtractor:
     def _candidates(
         self, source: CoveredSource, excluded: set[str]
     ) -> list[EvidenceCandidate]:
+        cached = self._source_candidates(source)
+        return [
+            candidate
+            for norm, candidate in cached
+            if norm not in excluded
+        ][: self.MAX_CANDIDATES_PER_SOURCE]
+
+    def _source_candidates(
+        self, source: CoveredSource
+    ) -> tuple[tuple[str, EvidenceCandidate], ...]:
+        key = (
+            source.origin,
+            str(source.record.id),
+            source.record.sequence,
+            source.record.sha256,
+        )
+        cached = self._source_cache.get(key)
+        if cached is not None:
+            self._source_cache.move_to_end(key)
+            return cached
+        extracted = tuple(self._extract_source_candidates(source))
+        self._source_cache[key] = extracted
+        while len(self._source_cache) > self._SOURCE_CACHE_MAX_ITEMS:
+            self._source_cache.popitem(last=False)
+        return extracted
+
+    def _extract_source_candidates(
+        self, source: CoveredSource
+    ) -> list[tuple[str, EvidenceCandidate]]:
+        # Candidate scores, normalized dedup and positions depend only on the
+        # immutable source content, not on cross-source excluded ledger segments.
         blocks = self._text_blocks(source)
         best_by_norm: dict[str, EvidenceCandidate] = {}
         position_cursor = 0
         for block in blocks:
             for piece in self._pieces(block):
+                position_cursor += 1
                 excerpt = self.EDGE_STRIP_RE.sub("", piece).strip()
                 if not (8 <= len(excerpt) <= self.MAX_EXCERPT_CHARS):
-                    position_cursor += 1
-                    continue
-                norm = self.NOISE_RE.sub("", excerpt)
-                if norm in excluded or len(norm) < 6:
-                    position_cursor += 1
-                    continue
-                if self._is_repetitive_noise(excerpt):
-                    position_cursor += 1
                     continue
                 score = self._score(excerpt)
-                position_cursor += 1
-                if score < 3:
+                if score < 3 or self._is_repetitive_noise(excerpt):
+                    continue
+                norm = self.NOISE_RE.sub("", excerpt)
+                if len(norm) < 6:
                     continue
                 existing = best_by_norm.get(norm)
                 if existing is None or score > existing.score:
@@ -392,9 +433,10 @@ class EvidenceExtractor:
                         position=position_cursor,
                     )
         ordered = sorted(
-            best_by_norm.values(), key=lambda item: (-item.score, item.position)
+            best_by_norm.items(),
+            key=lambda item: (-item[1].score, item[1].position),
         )
-        return ordered[: self.MAX_CANDIDATES_PER_SOURCE]
+        return ordered[: self._SOURCE_CACHE_MAX_CANDIDATES]
 
     @staticmethod
     def _is_repetitive_noise(text: str) -> bool:
@@ -420,20 +462,13 @@ class EvidenceExtractor:
             score += 2
         return score
 
-    def _pieces(self, block: str) -> list[str]:
-        found: list[str] = []
-        for match in re.finditer(r"[^。\n；;！!]+[。；;！!]?", block):
+    def _pieces(self, block: str) -> Iterator[str]:
+        for match in self._SENTENCE_RE.finditer(block):
             chunk = match.group(0)
             if len(chunk) <= self.MAX_EXCERPT_CHARS:
-                found.append(chunk)
+                yield chunk
                 continue
-            anchors = [
-                m.start()
-                for m in re.finditer(
-                    self.STRONG_RE.pattern + "|" + self.UNIT_RE.pattern,
-                    chunk,
-                )
-            ]
+            anchors = [m.start() for m in self._ANCHOR_RE.finditer(chunk)]
             if not anchors:
                 continue
             last_start = -self.MAX_EXCERPT_CHARS
@@ -443,12 +478,11 @@ class EvidenceExtractor:
                     continue
                 start = max(0, anchor - 20)
                 end = min(len(chunk), start + self.MAX_EXCERPT_CHARS)
-                found.append(chunk[start:end])
+                yield chunk[start:end]
                 last_start = start
                 emitted += 1
                 if emitted >= self.MAX_CANDIDATES_PER_SOURCE:
                     break
-        return found
 
     def _text_blocks(self, source: CoveredSource) -> list[str]:
         if source.origin != "tool":

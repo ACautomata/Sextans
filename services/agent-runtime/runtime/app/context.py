@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import json
-import math
+import re
+from collections import OrderedDict
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -169,6 +170,16 @@ class ContextBudget:
     _SYMBOL_TOKENS = 1.0
     _JSON_STRUCTURAL_TOKENS = 0.5
     _JSON_STRUCTURAL_SYMBOLS = frozenset('{}[]":,')
+    _ESTIMATE_CACHE_MAX_ITEMS = 4096
+    _ESTIMATE_CACHE_MAX_CHARS = 32_000_000
+    # Homogeneous character-class runs so CJK/punctuation runs are matched in one
+    # C-level pass instead of stepping character by character in Python.
+    _ESTIMATE_RUN_RE = re.compile(
+        r'[A-Za-z]+|[0-9]+|[\x09-\x0d\x1c-\x20]+|[{}\[\]":,]+|'
+        r'[^{}\[\]":,A-Za-z0-9\x09-\x0d\x1c-\x20]+'
+    )
+    _UPPER_AFTER_LOWER_RE = re.compile(r"[a-z][A-Z]")
+    _JSON_STRUCTURAL_CODES = frozenset(ord(char) for char in '{}[]":,')
 
     def __init__(
         self,
@@ -205,6 +216,8 @@ class ContextBudget:
         self._preview = ToolOutputPreview()
         self._pairing = ToolCallPairing()
         self._mcp_tool_names = None if mcp_tool_names is None else frozenset(mcp_tool_names)
+        self._estimate_cache: OrderedDict[str, int] = OrderedDict()
+        self._estimate_cache_chars = 0
 
     def is_mcp_tool_name(self, name: str | None) -> bool:
         return (
@@ -276,48 +289,45 @@ class ContextBudget:
     def estimate_text(self, text: str) -> int:
         if not text:
             return 0
-        units = 0.0
-        index = 0
-        length = len(text)
-        while index < length:
-            char = text[index]
-            code = ord(char)
-            if self._is_wide_char(code):
-                units += 1.0
-                index += 1
-            elif code < 0x80 and char.isalpha():
-                end = index + 1
-                while end < length and ord(text[end]) < 0x80 and text[end].isalpha():
-                    end += 1
-                units += math.ceil((end - index) / self._letter_divisor(text[index:end]))
-                index = end
-            elif code < 0x80 and char.isdigit():
-                end = index + 1
-                while end < length and ord(text[end]) < 0x80 and text[end].isdigit():
-                    end += 1
-                units += math.ceil((end - index) / self._DIGIT_DIVISOR)
-                index = end
-            elif code < 0x80 and char.isspace():
-                units += self._WHITESPACE_TOKENS
-                index += 1
-            elif char in self._JSON_STRUCTURAL_SYMBOLS:
-                units += self._JSON_STRUCTURAL_TOKENS
-                index += 1
-            else:
-                units += self._SYMBOL_TOKENS
-                index += 1
-        return max(1, math.ceil(units))
+        cached = self._estimate_cache.get(text)
+        if cached is not None:
+            self._estimate_cache.move_to_end(text)
+            return cached
+        tokens = self._estimate_text_uncached(text)
+        self._estimate_cache[text] = tokens
+        self._estimate_cache_chars += len(text)
+        while self._estimate_cache and (
+            len(self._estimate_cache) > self._ESTIMATE_CACHE_MAX_ITEMS
+            or self._estimate_cache_chars > self._ESTIMATE_CACHE_MAX_CHARS
+        ):
+            evicted_text, _ = self._estimate_cache.popitem(last=False)
+            self._estimate_cache_chars -= len(evicted_text)
+        return tokens
 
-    def _letter_divisor(self, run: str) -> float:
-        if not any(char.isupper() for char in run):
-            return self._LOWERCASE_LETTER_DIVISOR
-        upper_after_lower = any(
-            run[position].isupper() and run[position - 1].islower()
-            for position in range(1, len(run))
-        )
-        if upper_after_lower:
-            return self._MIXED_CASE_LETTER_DIVISOR
-        return self._UPPERCASE_LETTER_DIVISOR
+    def _estimate_text_uncached(self, text: str) -> int:
+        # Quarter-token integer units avoid floating-point drift and mirror the
+        # documented divisors (3.5 = 7/2, 1.5 = 3/2, 2.3 = 23/10, 0.5 = 1/2, 0.25 = 1/4).
+        quarters = 0
+        for match in self._ESTIMATE_RUN_RE.finditer(text):
+            run = match.group(0)
+            code = ord(run[0])
+            length = len(run)
+            if 65 <= code <= 90 or 97 <= code <= 122:
+                if run.islower():
+                    quarters += 4 * ((2 * length + 6) // 7)
+                elif self._UPPER_AFTER_LOWER_RE.search(run) is not None:
+                    quarters += 4 * ((2 * length + 2) // 3)
+                else:
+                    quarters += 4 * ((10 * length + 22) // 23)
+            elif 48 <= code <= 57:
+                quarters += 4 * ((2 * length + 2) // 3)
+            elif code in self._JSON_STRUCTURAL_CODES:
+                quarters += 2 * length
+            elif code == 32 or 9 <= code <= 13 or 28 <= code <= 31:
+                quarters += length
+            else:
+                quarters += 4 * length
+        return max(1, (quarters + 3) // 4)
 
     def estimate_message(self, message: AnyMessage) -> int:
         tokens = self._MESSAGE_OVERHEAD_TOKENS + self.estimate_text(
@@ -405,16 +415,6 @@ class ContextBudget:
             messages=sent,
             dropped_messages=max(0, total - kept),
             truncated_messages=truncated,
-        )
-
-    @staticmethod
-    def _is_wide_char(code: int) -> bool:
-        return (
-            0x3000 <= code <= 0x303F
-            or 0x3400 <= code <= 0x4DBF
-            or 0x4E00 <= code <= 0x9FFF
-            or 0xF900 <= code <= 0xFAFF
-            or 0xFF00 <= code <= 0xFFEF
         )
 
     def normalize_tool_outputs(
