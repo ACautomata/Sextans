@@ -199,6 +199,9 @@ class GvisorCommandBuilder:
             if limits.run_in_background
             else ""
         )
+        background_log_rel = (
+            limits.background_log_path if limits.run_in_background else ""
+        )
         inner_args = [
             "/usr/local/bin/python3",
             "-c",
@@ -213,6 +216,7 @@ class GvisorCommandBuilder:
             "1" if limits.run_in_background else "0",
             log_guest_file,
             str(limits.background_hard_seconds),
+            background_log_rel,
             command,
         ]
         process_args = [
@@ -929,10 +933,13 @@ class GvisorSandboxProvider:
         used_bytes = sum(existing_sizes.values())
         used_count = len(existing_sizes)
         applied_paths: set[str] = set()
+        reserved_log = limits.background_log_path if limits.run_in_background else None
         for raw_rel in sorted(files):
             try:
                 rel = WorkspacePath(raw_rel).value
             except ValueError:
+                continue
+            if reserved_log is not None and rel == reserved_log:
                 continue
             if rel in applied_paths:
                 continue
