@@ -48,7 +48,7 @@ END $$;
 
 
 class Migration(migrations.Migration):
-    dependencies = [("session_db", "0030_authoritative_read_grants")]
+    dependencies = [("session_db", "0032_raw_archive_search_trgm")]
     operations = [
         migrations.RunSQL(ROLES_AND_GRANTS_SQL, reverse_sql=REVERSE_SQL),
     ]

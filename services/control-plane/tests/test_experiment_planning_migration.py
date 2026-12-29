@@ -355,6 +355,20 @@ class TestExperimentPlanningMigrations:
                     f"CREATE TABLE IF NOT EXISTS mcp_memory.{table} (id integer)"
                 )
                 conn.execute(f"ALTER TABLE mcp_memory.{table} OWNER TO mcp_memory")
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS session.raw_archive_search_entry ("
+                "record_id uuid PRIMARY KEY, content_text text)"
+            )
+            conn.execute(
+                "ALTER TABLE session.raw_archive_search_entry OWNER TO control_plane"
+            )
+            conn.execute(
+                "CREATE OR REPLACE VIEW mcp_memory.raw_archive_canonical_scoped "
+                "AS SELECT record_id FROM session.raw_archive_search_entry"
+            )
+            conn.execute(
+                "ALTER VIEW mcp_memory.raw_archive_canonical_scoped OWNER TO mcp_memory"
+            )
 
         three_sql = (INITDB_DIR / "03-existing-database-provisioning.sql").read_text(
             encoding="utf-8"

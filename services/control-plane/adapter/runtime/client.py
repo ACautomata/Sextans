@@ -25,6 +25,8 @@ from sextans.common import InternalToken
 from sextans.contracts import (
     HandoffDraft,
     HandoffDraftRequest,
+    ManualCompactRequest,
+    ManualCompactResponse,
     RunAccepted,
     RunCancelled,
     RuntimeCancelRequest,
@@ -209,6 +211,28 @@ class HttpAgentRuntimeGateway:
             return RunCancelled.model_validate(response.json()).cancelled
         except ValueError as exc:
             logger.warning("agent runtime cancel returned an invalid response: %s", exc)
+            raise RuntimeUnavailable(str(exc)) from exc
+
+    def compact(self, request: ManualCompactRequest) -> ManualCompactResponse:
+        token = InternalToken.issue(
+            secret=self._secret,
+            tenant_id=str(request.tenant_id),
+            user_id=str(request.user_id),
+            request_id=request.request_id,
+            scope="runtime:compact",
+            session_id=str(request.session_id),
+        )
+        response = self._send(
+            f"{self._base_url}/internal/sessions/{request.session_id}/compact",
+            payload=request.model_dump(mode="json"),
+            headers={"Authorization": f"Bearer {token}", "X-Request-ID": request.request_id},
+            timeout=30.0,
+            errors=self.SESSION_ERRORS,
+        )
+        try:
+            return ManualCompactResponse.model_validate(response.json())
+        except ValueError as exc:
+            logger.warning("agent runtime compact returned an invalid response: %s", exc)
             raise RuntimeUnavailable(str(exc)) from exc
 
     def _send(

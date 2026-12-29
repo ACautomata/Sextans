@@ -45,6 +45,9 @@ export interface paths {
   "/api/sessions/{session_id}/artifacts/{artifact_id}/export/{export_format}": {
     get: operations["api_sessions_artifacts_export_retrieve"];
   };
+  "/api/sessions/{session_id}/compact": {
+    post: operations["api_sessions_compact_create"];
+  };
   "/api/sessions/{session_id}/confirmations": {
     get: operations["api_sessions_confirmations_retrieve"];
   };
@@ -355,6 +358,25 @@ export interface components {
       password: string;
       username: string;
     };
+    "ManualCompactRequest": {
+      focus?: string | null;
+      teammate_id?: string | null;
+    };
+    "ManualCompactResponse": {
+      actor_id: string;
+      actor_kind: string;
+      algorithm_version: string | null;
+      compacted: boolean;
+      content_hash: string | null;
+      fallback_view: string | null;
+      focus: string | null;
+      from_seq: number | null;
+      projection_id: string | null;
+      tail_start_message_id: string | null;
+      thread_id: string;
+      to_seq: number | null;
+      trigger_source: components["schemas"]["TriggerSourceEnum"];
+    };
     "MemoryIndexListEnvelope": {
       indexes: components["schemas"]["MemoryIndexRevision"][];
       ok: boolean;
@@ -596,6 +618,7 @@ export interface components {
       teammates: components["schemas"]["Teammate"][];
     };
     "ToStageEnum": "molecule" | "formulation" | "material";
+    "TriggerSourceEnum": "manual";
     "User": {
       display_name: string | null;
       id: string;
@@ -757,6 +780,27 @@ export interface operations {
       200: {
         content: {
           "application/json": components["schemas"]["ArtifactsEnvelope"];
+        };
+      };
+    };
+  };
+  "api_sessions_compact_create": {
+    parameters: {
+      path: {
+        session_id: string;
+      };
+    };
+    requestBody?: {
+      content: {
+        "application/json": components["schemas"]["ManualCompactRequest"];
+        "application/x-www-form-urlencoded": components["schemas"]["ManualCompactRequest"];
+        "multipart/form-data": components["schemas"]["ManualCompactRequest"];
+      };
+    };
+    responses: {
+      200: {
+        content: {
+          "application/json": components["schemas"]["ManualCompactResponse"];
         };
       };
     };

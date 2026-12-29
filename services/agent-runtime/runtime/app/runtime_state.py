@@ -10,6 +10,7 @@ from sextans.llm.provider import LLMProvider
 from runtime.app.archive.readiness import ArchiveReadinessProbe
 from runtime.app.auth import InternalTokenVerifier
 from runtime.app.collaboration import TeammateRunCoordinator
+from runtime.app.compaction.manual import ManualCompactionService
 from runtime.app.config import Settings
 from runtime.app.events import RedisEventWriter
 from runtime.app.handoff.consumer import HandoffConsumer
@@ -122,6 +123,7 @@ class ExecutionRuntime:
         self.teammates: TeammateRunCoordinator | None = None
         self.handoff_runner: HandoffDraftRunner | None = None
         self.handoff_consumer: HandoffConsumer | None = None
+        self.manual_compaction: ManualCompactionService | None = None
 
     def install(
         self,
@@ -130,11 +132,13 @@ class ExecutionRuntime:
         teammates: TeammateRunCoordinator,
         handoff_runner: HandoffDraftRunner,
         handoff_consumer: HandoffConsumer,
+        manual_compaction: ManualCompactionService | None = None,
     ) -> None:
         self.orchestrator = orchestrator
         self.teammates = teammates
         self.handoff_runner = handoff_runner
         self.handoff_consumer = handoff_consumer
+        self.manual_compaction = manual_compaction
 
     async def close_handoff(self) -> None:
         if self.handoff_consumer is not None:

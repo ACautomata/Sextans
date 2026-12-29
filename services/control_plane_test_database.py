@@ -69,6 +69,7 @@ class ControlPlaneTestDatabasePreparer:
             if owned or not exists:
                 conn.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
                 self._owned_databases.add(name)
+        self._provision_initdb_roles(dsn)
         with psycopg.connect(f"{dsn} dbname={name}", autocommit=True) as conn:
             conn.execute("CREATE SCHEMA IF NOT EXISTS identity")
             conn.execute("CREATE SCHEMA IF NOT EXISTS session")
@@ -80,6 +81,26 @@ class ControlPlaneTestDatabasePreparer:
         call_command("migrate", database="session", verbosity=0, interactive=False)
         if include_memory:
             self.prepare_memory()
+
+    def _provision_initdb_roles(self, dsn: str) -> None:
+        # CI service containers do not run deploy/compose/initdb: create the shared
+        # initdb roles before migrations so IF EXISTS role grants apply. Never drop or
+        # alter pre-existing roles; schema/table grants below stay scoped to this database.
+        role_statements = (
+            "DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE "
+            "rolname = 'agent_runtime') THEN CREATE ROLE agent_runtime LOGIN; "
+            "END IF; END $$",
+            "DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE "
+            "rolname = 'mcp_memory') THEN CREATE ROLE mcp_memory LOGIN; "
+            "END IF; END $$",
+            "DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE "
+            "rolname = 'mcp_memory_read') THEN CREATE ROLE mcp_memory_read NOLOGIN; "
+            "END IF; END $$",
+        )
+        with psycopg.connect(f"{dsn} dbname=postgres", autocommit=True) as conn:
+            for statement in role_statements:
+                with suppress(psycopg.errors.DuplicateObject):
+                    conn.execute(statement)
 
     def prepare_memory(self) -> None:
         db = settings.DATABASES["default"]
@@ -158,6 +179,9 @@ class ControlPlaneTestDatabasePreparer:
             conn.execute(
                 sql.SQL("GRANT SELECT ON session.raw_archive_record TO {}").format(role_id)
             )
+            conn.execute(
+                sql.SQL("GRANT SELECT ON session.raw_archive_search_entry TO {}").format(role_id)
+            )
             conn.execute("GRANT USAGE ON SCHEMA mcp_memory TO mcp_memory_read")
             conn.execute("GRANT SELECT ON mcp_memory.memory_index_scoped TO mcp_memory_read")
             # Migration 0002 sets memory_index_revision OWNER TO mcp_memory when that cluster
@@ -165,6 +189,13 @@ class ControlPlaneTestDatabasePreparer:
             conn.execute(
                 "DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'mcp_memory') "
                 "THEN GRANT USAGE ON SCHEMA mcp_memory TO mcp_memory; END IF; END $$"
+            )
+            conn.execute(
+                "GRANT SELECT ON mcp_memory.raw_archive_canonical_scoped TO mcp_memory_read"
+            )
+            conn.execute(
+                "REVOKE ALL ON session.raw_archive_record, session.raw_archive_search_entry "
+                "FROM mcp_memory_read"
             )
 
     def cleanup(self) -> None:

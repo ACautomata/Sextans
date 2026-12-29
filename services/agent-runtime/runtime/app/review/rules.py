@@ -39,6 +39,10 @@ class CapabilityWhitelistRule:
             "memory_index_query",
             "memory_index_ignore",
             "memory_raw_record_read",
+            "memory_archive_search",
+            "memory_archive_read",
+            "memory_archive_window",
+            "memory_archive_query",
         }
     )
 

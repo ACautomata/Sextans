@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import logging
 from uuid import UUID, uuid4
 
 from adapter.db.archive.models import RawArchiveRecord as RawArchiveRecordRow
+from adapter.db.archive.search import DjangoRawArchiveSearchRepository
 from adapter.storage.archive import MinioRawArchiveStore
 from application.archive.exceptions import (
     RawArchiveUnavailable,
@@ -15,18 +17,26 @@ from application.archive.model import (
     RawArchiveRecord,
     RawArchiveStatus,
 )
+from application.archive.repository import RawArchiveSearchRepository
 from application.archive.serialization import RawArchiveSerializer
 from application.archive.storage import RawObjectStore
 from django.conf import settings
 from django.db import DatabaseError, connections, transaction
 from django.db.models import Max, Q
 
+logger = logging.getLogger(__name__)
+
 
 class DjangoRawArchiveRepository:
     """Control-plane reader and integration writer for the permanent append-only archive."""
 
-    def __init__(self, objects: RawObjectStore | None = None) -> None:
+    def __init__(
+        self,
+        objects: RawObjectStore | None = None,
+        search: RawArchiveSearchRepository | None = None,
+    ) -> None:
         self._objects = objects
+        self._search = search
 
     def _store(self) -> RawObjectStore:
         if self._objects is not None:
@@ -59,13 +69,14 @@ class DjangoRawArchiveRepository:
                     session_id=draft.session_id
                 )
                 last = rows.order_by("-sequence").first()
+                sequence = (last.sequence if last else 0) + 1
                 RawArchiveRecordRow.objects.using("session").create(
                     id=record_id,
                     tenant_id=draft.tenant_id,
                     user_id=draft.user_id,
                     session_id=draft.session_id,
                     run_id=draft.run_id,
-                    sequence=(last.sequence if last else 0) + 1,
+                    sequence=sequence,
                     actor_kind=draft.actor_kind,
                     actor_id=draft.actor_id,
                     role=draft.role,
@@ -85,16 +96,35 @@ class DjangoRawArchiveRepository:
                 )
             store.promote(staging, final)
             RawArchiveSerializer.verify(draft.sha256, store.get(final))
-            with connections["session"].cursor() as cursor:
+            with (
+                transaction.atomic(using="session"),
+                connections["session"].cursor() as cursor,
+            ):
                 cursor.execute("SELECT complete_raw_archive_record(%s)", [record_id])
                 if cursor.fetchone() is None:
                     raise RawArchiveUnavailable("archive completion metadata is missing")
+            self._index_search(draft, record_id, sequence, final)
             store.discard_staging(staging)
         except (RawArchiveUnavailable, RawRecordIntegrityError):
             raise
         except Exception as exc:
             raise RawArchiveUnavailable("raw archive metadata unavailable") from exc
         return self.get(draft.tenant_id, draft.session_id, record_id)
+
+    def _index_search(
+        self, draft: RawArchiveDraft, record_id: UUID, sequence: int, object_key: str
+    ) -> None:
+        """Best-effort derived search write; gaps are logged and filled by backfill."""
+        try:
+            search = self._search or DjangoRawArchiveSearchRepository()
+            with transaction.atomic(using="session"):
+                search.index_draft(draft, record_id, sequence, object_key)
+        except Exception as exc:
+            logger.warning(
+                "raw archive search index write deferred to backfill record_id=%s: %s",
+                record_id,
+                exc,
+            )
 
     @staticmethod
     def _read(row: RawArchiveRecordRow, store: RawObjectStore) -> RawArchiveRecord:
