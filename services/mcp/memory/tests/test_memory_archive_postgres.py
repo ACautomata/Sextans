@@ -247,6 +247,42 @@ class TestMemoryArchivePostgres:
             conn.rollback()
 
     @pytest.mark.parametrize("mode", ["bigram", "pg_trgm"])
+    async def test_ascii_separator_tokens_match_indexed_records(
+        self, archive_seed, mode: ArchiveSearchMode
+    ) -> None:
+        db, seed = archive_seed
+        unit_id = uuid4()
+        date_id = uuid4()
+        self._row(
+            db, seed, unit_id, db.session_id, db.tenant_id, db.owner_id, 40,
+            "tool.result", "溶液电导率为 12.5 mS/cm，热导率 W/(m·K)，实验反应 a+b",
+        )
+        self._row(
+            db, seed, date_id, db.session_id, db.tenant_id, db.owner_id, 41,
+            "tool.result", "实验日期 2024-01-15 的溶液电导率记录",
+        )
+        repo = await PostgresHotNoteRepository.connect(db.dsn(role=db.role))
+        try:
+            service = await self._service(repo, mode)
+            identity = self.main_identity(db)
+            for query in ("mS/cm", "mS", "cm", "W/(m·K)", "a+b"):
+                found = await service.search(
+                    identity, ArchiveSearchInput(session_id=db.session_id, query=query)
+                )
+                assert unit_id in {hit.record_id for hit in found.results}, query
+            for query in ("2024-01-15", "01-15"):
+                found = await service.search(
+                    identity, ArchiveSearchInput(session_id=db.session_id, query=query)
+                )
+                assert date_id in {hit.record_id for hit in found.results}, query
+            cjk = await service.search(
+                identity, ArchiveSearchInput(session_id=db.session_id, query="溶液电导率")
+            )
+            assert {unit_id, date_id} <= {hit.record_id for hit in cjk.results}
+        finally:
+            await repo.close()
+
+    @pytest.mark.parametrize("mode", ["bigram", "pg_trgm"])
     async def test_chinese_search_canonical_provenance_and_no_memory_index(
         self, archive_seed, mode: ArchiveSearchMode
     ) -> None:

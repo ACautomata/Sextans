@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import dataclasses
 import importlib
+import io
+import logging
 import os
 import subprocess
 import sys
@@ -190,13 +192,13 @@ class TestArchiveSearchIndex:
             first = backfill.execute()
             first_keys = {call.args[0] for call in get_spy.call_args_list}
         live_key = f"raw/{tenant.id}/{session.id}/{live.id}/{live.sha256}.json"
-        assert first == 2
+        assert first.indexed == 2
         assert canonical_a.key in first_keys and canonical_b.key in first_keys
         assert live_key not in first_keys
 
         with patch.object(archive_store, "get", wraps=archive_store.get) as second_spy:
             second = backfill.execute()
-            assert second == 0
+            assert second.indexed == 0
             assert second_spy.call_count == 0
 
         with connections["session"].cursor() as cursor:
@@ -315,6 +317,192 @@ class TestArchiveSearchIndex:
                 [str(session.id)],
             )
             assert cursor.fetchone()[0] == 0
+
+    @pytest.mark.django_db(databases=["default", "session"], transaction=True)
+    def test_live_append_search_failure_keeps_canonical_and_backfills(
+        self, archive_store, caplog
+    ) -> None:
+        tenant = create_tenant()
+        user = create_user("member", tenant)
+        session = create_session_row(user)
+        repository = DjangoRawArchiveRepository()
+        missing_sql = (
+            "INSERT INTO session.raw_archive_search_entry_missing DEFAULT VALUES"
+        )
+        with (
+            patch("adapter.db.archive.search.INSERT_ENTRY_SQL", missing_sql),
+            caplog.at_level(logging.WARNING, logger="adapter.db.archive.repository"),
+            transaction.atomic(using="session"),
+        ):
+            record = repository.append(
+                RawArchiveDraft.create(
+                    tenant_id=tenant.id,
+                    user_id=user.id,
+                    session_id=session.id,
+                    run_id="run-cp-search-fail",
+                    actor_kind="main_assistant",
+                    role="member",
+                    kind="tool.result",
+                    payload={"result": "控制面搜索失败仍可回读的正交实验证据"},
+                    now=datetime.now(UTC),
+                )
+            )
+        assert any(
+            rec.levelno == logging.WARNING and "backfill" in rec.getMessage()
+            for rec in caplog.records
+        )
+        loaded = repository.get(tenant.id, session.id, record.id)
+        assert loaded.payload == {"result": "控制面搜索失败仍可回读的正交实验证据"}
+        with connections["session"].cursor() as cursor:
+            cursor.execute(
+                "SELECT complete, integrity FROM session.raw_archive_record WHERE id=%s",
+                [str(record.id)],
+            )
+            assert cursor.fetchone() == (True, "complete")
+            cursor.execute(
+                "SELECT count(*) FROM session.raw_archive_search_entry WHERE record_id=%s",
+                [str(record.id)],
+            )
+            assert cursor.fetchone()[0] == 0
+
+        backfill = BackfillRawArchiveSearch(
+            repository=DjangoRawArchiveSearchRepository(),
+            objects=archive_store,
+            policy=RawArchiveSearchIndexPolicy(),
+        )
+        backfill.execute()
+        with connections["session"].cursor() as cursor:
+            cursor.execute(
+                "SELECT count(*) FROM session.raw_archive_search_entry "
+                "WHERE record_id=%s AND tsv_bigram @@ to_tsquery('simple', %s)",
+                [str(record.id), "'正交' | '证据'"],
+            )
+            assert cursor.fetchone()[0] == 1
+
+    @pytest.mark.django_db(databases=["default", "session"], transaction=True)
+    def test_backfill_skips_missing_and_corrupt_without_blocking_later(
+        self, archive_store
+    ) -> None:
+        self._index_existing_search_entries()
+        tenant = create_tenant()
+        user = create_user("member", tenant)
+        session = create_session_row(user)
+        later_session = create_session_row(user)
+        good_a = self._legacy_record(
+            archive_store, tenant.id, user.id, session.id, 1, "tool.result",
+            {"text": "第一条合法记录的正极克容量证据"},
+        )
+        missing = self._legacy_record(
+            archive_store, tenant.id, user.id, session.id, 2, "tool.result",
+            {"text": "对象丢失的中间记录"},
+        )
+        del archive_store.objects[missing.key]
+        corrupt = self._legacy_record(
+            archive_store, tenant.id, user.id, session.id, 3, "tool.result",
+            {"text": "哈希损坏的中间记录"},
+        )
+        archive_store.objects[corrupt.key] = b'{"tampered": true}'
+        good_b = self._legacy_record(
+            archive_store, tenant.id, user.id, session.id, 4, "tool.result",
+            {"text": "第四条合法记录的电解液电导率证据"},
+        )
+        good_c = self._legacy_record(
+            archive_store, tenant.id, user.id, later_session.id, 1, "tool.result",
+            {"text": "后续会话的合法约束记录"},
+        )
+
+        backfill = BackfillRawArchiveSearch(
+            repository=DjangoRawArchiveSearchRepository(),
+            objects=archive_store,
+            policy=RawArchiveSearchIndexPolicy(),
+            batch_size=2,
+        )
+        report = backfill.execute()
+        assert report.indexed == 3
+        assert report.skipped == 2
+        assert {item.record_id for item in report.anomalies} == {
+            missing.record_id, corrupt.record_id,
+        }
+        by_id = {item.record_id: item for item in report.anomalies}
+        assert by_id[missing.record_id].kind == "missing_final_object"
+        assert by_id[corrupt.record_id].kind == "hash_mismatch"
+
+        with connections["session"].cursor() as cursor:
+            cursor.execute(
+                "SELECT record_id FROM session.raw_archive_search_entry "
+                "WHERE session_id = ANY(%s) ORDER BY record_id",
+                [[str(session.id), str(later_session.id)]],
+            )
+            indexed_ids = {row[0] for row in cursor.fetchall()}
+        assert indexed_ids == {good_a.record_id, good_b.record_id, good_c.record_id}
+
+        second = backfill.execute()
+        assert second.indexed == 0 and second.skipped == 2
+
+    @pytest.mark.django_db(databases=["default", "session"], transaction=True)
+    def test_backfill_max_records_bounds_indexed_despite_skips(self, archive_store) -> None:
+        self._index_existing_search_entries()
+        tenant = create_tenant()
+        user = create_user("member", tenant)
+        session = create_session_row(user)
+        bad = self._legacy_record(
+            archive_store, tenant.id, user.id, session.id, 1, "tool.result",
+            {"text": "排在最前面的坏对象"},
+        )
+        del archive_store.objects[bad.key]
+        for seq in (2, 3, 4):
+            self._legacy_record(
+                archive_store, tenant.id, user.id, session.id, seq, "tool.result",
+                {"text": f"第{seq}条待索引记录"},
+            )
+        report = BackfillRawArchiveSearch(
+            repository=DjangoRawArchiveSearchRepository(),
+            objects=archive_store,
+            policy=RawArchiveSearchIndexPolicy(),
+            batch_size=1,
+        ).execute(max_records=2)
+        assert report.indexed == 2 and report.skipped == 1
+
+    @pytest.mark.django_db(databases=["default", "session"], transaction=True)
+    def test_management_command_reports_skipped_records(self, archive_store) -> None:
+        self._index_existing_search_entries()
+        tenant = create_tenant()
+        user = create_user("member", tenant)
+        session = create_session_row(user)
+        self._legacy_record(
+            archive_store, tenant.id, user.id, session.id, 1, "tool.result",
+            {"text": "命令回填的第一条合法记录"},
+        )
+        missing = self._legacy_record(
+            archive_store, tenant.id, user.id, session.id, 2, "tool.result",
+            {"text": "命令回填丢失对象"},
+        )
+        del archive_store.objects[missing.key]
+        self._legacy_record(
+            archive_store, tenant.id, user.id, session.id, 3, "tool.result",
+            {"text": "命令回填的第三条合法记录"},
+        )
+        out, err = io.StringIO(), io.StringIO()
+        call_command("backfill_raw_archive_search", batch_size=1, stdout=out, stderr=err)
+        assert "indexed 2" in out.getvalue()
+        assert "skipped 1" in out.getvalue()
+        assert str(missing.record_id) in err.getvalue()
+        assert "missing_final_object" in err.getvalue()
+
+    @staticmethod
+    def _index_existing_search_entries() -> None:
+        with connections["session"].cursor() as cursor:
+            cursor.execute(
+                "INSERT INTO session.raw_archive_search_entry ("
+                "record_id,tenant_id,user_id,session_id,actor_kind,actor_id,role,kind,"
+                "sequence,content_text,tsv_bigram,sha256,byte_length,created_at) "
+                "SELECT r.id, r.tenant_id, r.user_id, r.session_id, r.actor_kind, "
+                "r.actor_id, r.role, r.kind, r.sequence, '', "
+                "to_tsvector('simple', ''), r.sha256, r.byte_length, r.created_at "
+                "FROM session.raw_archive_record r "
+                "WHERE r.complete = TRUE AND r.completed_at IS NOT NULL "
+                "AND r.kind <> 'model.request' ON CONFLICT (record_id) DO NOTHING"
+            )
 
     def _legacy_record(
         self, store, tenant_id, user_id, session_id, sequence, kind, payload

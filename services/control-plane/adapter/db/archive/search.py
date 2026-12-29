@@ -36,6 +36,20 @@ ORDER BY r.session_id, r.sequence
 LIMIT %s
 """
 
+MISSING_CANDIDATES_AFTER_SQL = """
+SELECT r.id, r.tenant_id, r.user_id, r.session_id, r.sequence, r.actor_kind, r.actor_id,
+       r.role, r.kind, r.object_key, r.sha256, r.byte_length, r.created_at
+FROM session.raw_archive_record r
+WHERE r.complete = TRUE AND r.completed_at IS NOT NULL AND r.object_key IS NOT NULL
+  AND r.kind <> 'model.request'
+  AND (r.session_id, r.sequence) > (%s, %s)
+  AND NOT EXISTS (
+      SELECT 1 FROM session.raw_archive_search_entry e WHERE e.record_id = r.id
+  )
+ORDER BY r.session_id, r.sequence
+LIMIT %s
+"""
+
 
 class DjangoRawArchiveSearchRepository:
     """Derived canonical search projection in Postgres; raw archive stays append-only."""
@@ -69,9 +83,17 @@ class DjangoRawArchiveSearchRepository:
             )
             return cursor.rowcount == 1
 
-    def missing_candidates(self, limit: int) -> list[RawArchiveSearchCandidate]:
+    def missing_candidates(
+        self, limit: int, after: tuple[UUID, int] | None = None
+    ) -> list[RawArchiveSearchCandidate]:
         with connections["session"].cursor() as cursor:
-            cursor.execute(MISSING_CANDIDATES_SQL, [limit])
+            if after is None:
+                cursor.execute(MISSING_CANDIDATES_SQL, [limit])
+            else:
+                cursor.execute(
+                    MISSING_CANDIDATES_AFTER_SQL,
+                    [str(after[0]), after[1], limit],
+                )
             rows = cursor.fetchall()
         return [self._candidate(row) for row in rows]
 

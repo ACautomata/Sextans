@@ -142,6 +142,13 @@ class RawArchiveAnomaly:
 
 
 @dataclass(frozen=True)
+class RawArchiveSearchBackfillReport:
+    indexed: int
+    skipped: int
+    anomalies: tuple[RawArchiveAnomaly, ...] = ()
+
+
+@dataclass(frozen=True)
 class RawArchiveStatus:
     record_count: int
     archive: str
