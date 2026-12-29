@@ -55,11 +55,12 @@ class ExecutionStack:
         emitter = SessionEventEmitter(events)
         capture = ArchiveCapture(archive)
         publisher = McpDeclarationPublisher(events, capture, decisions=declarations)
+        budget = context_budget or ContextBudget()
         prompts = PromptComposer(
             skills,
             catalog,
             skill_tools,
-            context_budget or ContextBudget(mcp_tool_names=catalog.mcp_tool_names()),
+            budget.resolve_mcp_tool_names(catalog.mcp_tool_names()),
             interface_prompt,
         )
         registry = dict(tools or {})

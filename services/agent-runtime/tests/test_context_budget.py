@@ -426,6 +426,95 @@ class TestContextBudget:
         assert json.loads(sent_tool.content)["tail_marker"] == "尾部完整标记-END"
         assert "truncated" not in json.loads(sent_tool.content)
 
+    async def prompt_messages_for_budget(self, budget: ContextBudget) -> list[BaseMessage]:
+        catalog = ToolCatalog(
+            [
+                ToolDefinition(
+                    name="search_compounds",
+                    mcp_server="compound",
+                    args_schema={"type": "object"},
+                ),
+                ToolDefinition(
+                    name="local_summary",
+                    mcp_server="runtime",
+                    args_schema={"type": "object"},
+                ),
+            ]
+        )
+        payload = {
+            "ok": True,
+            "rows": [{"id": index, "note": "完整数据" * 30} for index in range(20)],
+            "tail_marker": "尾部完整标记-END",
+        }
+        seen: list[list[BaseMessage]] = []
+
+        def turn_builder(messages, _index, _session_id):
+            seen.append(list(messages))
+            tool_ids = {
+                message.tool_call_id
+                for message in messages
+                if isinstance(message, ToolMessage)
+            }
+            if "call-mcp" not in tool_ids:
+                return AIMessage(
+                    content="",
+                    tool_calls=[{"name": "search_compounds", "args": {}, "id": "call-mcp"}],
+                )
+            if "call-local" not in tool_ids:
+                return AIMessage(
+                    content="",
+                    tool_calls=[{"name": "local_summary", "args": {}, "id": "call-local"}],
+                )
+            return AIMessage(content="已整理完成")
+
+        writer = FakeEventWriter()
+        graph = ReActGraph(
+            ScriptedToolModel(turn_builder=turn_builder),
+            tools={
+                "search_compounds": lambda args: payload,
+                "local_summary": lambda args: payload,
+            },
+            catalog=catalog,
+            checkpointer=InMemorySaver(),
+            events=writer,
+            context_budget=budget,
+        ).compile()
+        request = self.make_request().model_copy(
+            update={"allowed_tools": ["search_compounds", "local_summary"]}
+        )
+        await RunOrchestrator(graph, writer).run(request, "run-mixed-mcp-names")
+        return seen[-1]
+
+    async def test_react_graph_supplies_catalog_mcp_names_when_budget_omits_them(self) -> None:
+        sent = await self.prompt_messages_for_budget(
+            ContextBudget(max_tokens=80000, tool_output_max_chars=600)
+        )
+        by_call_id = {
+            message.tool_call_id: message
+            for message in sent
+            if isinstance(message, ToolMessage)
+        }
+        mcp_content = str(by_call_id["call-mcp"].content)
+        local_payload = json.loads(str(by_call_id["call-local"].content))
+        assert len(mcp_content) > 600
+        assert json.loads(mcp_content)["tail_marker"] == "尾部完整标记-END"
+        assert "truncated" not in json.loads(mcp_content)
+        assert local_payload["truncated"] is True
+        assert local_payload["tool"] == "local_summary"
+        assert len(str(by_call_id["call-local"].content)) <= 600
+
+    async def test_react_graph_respects_explicit_empty_mcp_names_on_budget(self) -> None:
+        sent = await self.prompt_messages_for_budget(
+            ContextBudget(max_tokens=80000, tool_output_max_chars=600, mcp_tool_names=frozenset())
+        )
+        by_call_id = {
+            message.tool_call_id: message
+            for message in sent
+            if isinstance(message, ToolMessage)
+        }
+        assert json.loads(str(by_call_id["call-mcp"].content))["truncated"] is True
+        assert json.loads(str(by_call_id["call-local"].content))["truncated"] is True
+
     def test_mcp_tool_result_not_truncated_under_token_pressure_but_non_mcp_is(self) -> None:
         budget = ContextBudget(
             max_tokens=6000,
