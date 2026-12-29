@@ -142,6 +142,13 @@ class RawArchiveAnomaly:
 
 
 @dataclass(frozen=True)
+class RawArchiveSearchBackfillReport:
+    indexed: int
+    skipped: int
+    anomalies: tuple[RawArchiveAnomaly, ...] = ()
+
+
+@dataclass(frozen=True)
 class RawArchiveStatus:
     record_count: int
     archive: str
@@ -153,3 +160,75 @@ class RawArchiveStatus:
     limited_count: int = 0
     object_incomplete: bool = False
     historical_limited: bool = False
+
+
+@dataclass(frozen=True)
+class RawArchiveSearchCandidate:
+    record_id: UUID
+    tenant_id: UUID
+    user_id: UUID
+    session_id: UUID
+    sequence: int
+    actor_kind: str
+    actor_id: str
+    role: str
+    kind: str
+    object_key: str
+    sha256: str
+    byte_length: int
+    created_at: datetime
+
+
+@dataclass(frozen=True)
+class RawArchiveSearchEntry:
+    candidate: RawArchiveSearchCandidate
+    content_text: str
+    document_tokens: str
+
+    @property
+    def record_id(self) -> UUID:
+        return self.candidate.record_id
+
+    @property
+    def tenant_id(self) -> UUID:
+        return self.candidate.tenant_id
+
+    @property
+    def user_id(self) -> UUID:
+        return self.candidate.user_id
+
+    @property
+    def session_id(self) -> UUID:
+        return self.candidate.session_id
+
+    @property
+    def actor_kind(self) -> str:
+        return self.candidate.actor_kind
+
+    @property
+    def actor_id(self) -> str:
+        return self.candidate.actor_id
+
+    @property
+    def role(self) -> str:
+        return self.candidate.role
+
+    @property
+    def kind(self) -> str:
+        return self.candidate.kind
+
+    @property
+    def sequence(self) -> int:
+        return self.candidate.sequence
+
+    @property
+    def sha256(self) -> str:
+        return self.candidate.sha256
+
+    @property
+    def byte_length(self) -> int:
+        return self.candidate.byte_length
+
+    @property
+    def created_at(self) -> datetime:
+        return self.candidate.created_at

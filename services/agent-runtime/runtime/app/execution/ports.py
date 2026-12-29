@@ -21,6 +21,7 @@ class TrajectoryRecorder(Protocol):
         *,
         correlation_id: str | None = None,
         references: list[UUID] | tuple[UUID, ...] = (),
+        record_id: UUID | None = None,
     ) -> Any | None: ...
 
     async def ensure_messages(self, state: dict[str, Any]) -> None: ...
@@ -28,6 +29,12 @@ class TrajectoryRecorder(Protocol):
     def bind_message(self, state: dict[str, Any], message: Any, record_id: UUID) -> None: ...
 
     def reference_for_message(self, state: dict[str, Any], message: Any) -> UUID | None: ...
+
+
+class OverflowDetector(Protocol):
+    """Domain policy deciding whether a provider failure is a context overflow."""
+
+    def is_context_overflow(self, exc: BaseException) -> bool: ...
 
 
 class DeclarationPublisher(Protocol):

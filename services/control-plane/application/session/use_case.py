@@ -9,6 +9,8 @@ from sextans.common import Uuid7
 from sextans.contracts import (
     InterruptAction,
     InterruptResponse,
+    ManualCompactRequest,
+    ManualCompactResponse,
     ReviewMode,
     RuntimeCancelRequest,
     RuntimeMessage,
@@ -46,7 +48,12 @@ from application.session.model import (
     SessionNotFound,
     ToolCall,
 )
-from application.session.repository import AgentRuntimeGateway, EventStreamReader, SessionRepository
+from application.session.repository import (
+    AgentRuntimeGateway,
+    ContextCompactionGateway,
+    EventStreamReader,
+    SessionRepository,
+)
 
 
 class CreateSession:
@@ -319,6 +326,41 @@ class ArchiveSession:
                 detail={"stage": archived.stage},
             )
         return archived
+
+
+class CompactSessionContext:
+    """Authorize and forward a user-triggered manual compaction to the runtime."""
+
+    def __init__(
+        self,
+        sessions: SessionRepository,
+        runtime: ContextCompactionGateway,
+        audit: AuditSink | None = None,
+    ) -> None:
+        self._runtime = runtime
+        self._access = SessionAccessGuard(sessions, audit)
+
+    def execute(
+        self,
+        user: User,
+        session_id: UUID,
+        *,
+        focus: str | None = None,
+        teammate_id: UUID | None = None,
+        request_id: str | None = None,
+    ) -> ManualCompactResponse:
+        session = self._access.load(user, session_id)
+        self._access.require_write(user, session)
+        session.require_writable()
+        request = ManualCompactRequest(
+            session_id=session.id,
+            tenant_id=session.tenant_id,
+            user_id=user.id,
+            request_id=request_id or str(Uuid7.new()),
+            focus=focus,
+            teammate_id=teammate_id,
+        )
+        return self._runtime.compact(request)
 
 
 class RecordAssistantMessage:
@@ -870,6 +912,7 @@ class StreamSessionEvents:
 
 __all__ = [
     "ArchiveSession",
+    "CompactSessionContext",
     "CreateSession",
     "GetLineage",
     "GetSession",

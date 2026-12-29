@@ -8,9 +8,16 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 from langgraph.types import interrupt
 
+from runtime.app.compaction.model import CompactionConfig
+from runtime.app.compaction.ports import (
+    ArchiveSequenceLookup,
+    CanonicalContentReader,
+)
+from runtime.app.compaction.repository import ProjectionRepository
 from runtime.app.context import ContextBudget, ToolResultRetention
 from runtime.app.events import EventWriter, NullEventWriter
 from runtime.app.execution.stack import ExecutionStack
+from runtime.app.hotnote.repository import HotNoteReader
 from runtime.app.operations import OperationStore
 from runtime.app.presentation import PresentationReviewer
 from runtime.app.review.policy import ReviewPolicy
@@ -79,6 +86,11 @@ class ReActGraph:
         execution: ExecutionStack | None = None,
         presentation: PresentationReviewer | None = None,
         interface_prompt: str = "",
+        compaction_config: CompactionConfig | None = None,
+        projection_repository: ProjectionRepository | None = None,
+        archive_sequence_lookup: ArchiveSequenceLookup | None = None,
+        archive_content_reader: CanonicalContentReader | None = None,
+        hot_note_reader: HotNoteReader | None = None,
     ) -> None:
         self._checkpointer = checkpointer
         if execution is None:
@@ -102,6 +114,11 @@ class ReActGraph:
                 presentation=presentation,
                 interface_prompt=interface_prompt,
                 tool_result_retention=tool_result_retention,
+                compaction_config=compaction_config,
+                projection_repository=projection_repository,
+                archive_sequence_lookup=archive_sequence_lookup,
+                archive_content_reader=archive_content_reader,
+                hot_note_reader=hot_note_reader,
             )
         self._execution = execution
 

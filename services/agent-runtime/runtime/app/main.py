@@ -22,6 +22,8 @@ from sextans.contracts import (
     ErrorCode,
     HandoffDraft,
     HandoffDraftRequest,
+    ManualCompactRequest,
+    ManualCompactResponse,
     RunAccepted,
     RunCancelled,
     RuntimeCancelRequest,
@@ -38,6 +40,15 @@ from runtime.app.archive.readiness import ArchiveReadinessProbe
 from runtime.app.archive.storage import MinioArchiveObjectStore
 from runtime.app.authoritative_records import PostgresSourceToolResultReader
 from runtime.app.collaboration import ActorCheckpointGateway, TeammateRunCoordinator
+from runtime.app.compaction.manual import ManualCompactionService
+from runtime.app.compaction.model import (
+    CompactionConfig,
+    CompactionForbidden,
+    CompactionSessionNotFound,
+    CompactionTargetNotFound,
+)
+from runtime.app.compaction.rebuild import ProjectionRebuilder
+from runtime.app.compaction.registry import AlgorithmRegistry
 from runtime.app.config import Settings
 from runtime.app.context import ContextBudget, ToolResultRetention
 from runtime.app.declaration_store import PostgresDeclarationReceiptStore
@@ -55,6 +66,7 @@ from runtime.app.handoff.draft import (
     HandoffDraftRunner,
     HandoffDraftUnavailable,
 )
+from runtime.app.hotnote.postgres import PostgresHotNoteReader
 from runtime.app.interface_library import InterfaceLibrary
 from runtime.app.llm import LangChainChatModel, ScriptedToolModel
 from runtime.app.mcp import McpToolClient, McpToolRegistry
@@ -76,6 +88,18 @@ from runtime.app.presentation.classifier import (
 )
 from runtime.app.presentation_rules import PresentationRulesConfigLoader
 from runtime.app.presentation_runtime import PresentationGateFactory
+from runtime.app.projection_api import (
+    BackfillProjectionHttpRequest,
+    BackfillProjectionHttpResponse,
+    RebuildProjectionHttpRequest,
+    RebuildProjectionHttpResponse,
+)
+from runtime.app.projection_store import (
+    PostgresArchiveContentReader,
+    PostgresArchiveSequenceLookup,
+    PostgresProjectionRepository,
+    PostgresSessionExistenceLookup,
+)
 from runtime.app.review.classifier import LlmReviewClassifier, ScriptedReviewClassifier
 from runtime.app.review.policy import ReviewPolicy
 from runtime.app.review.rules import DeterministicReviewRules
@@ -103,6 +127,8 @@ class RuntimeApplication:
     SCOPE_CANCEL = "runtime:cancel"
     SCOPE_HANDOFF_DRAFT = "runtime:handoff_draft"
     SCOPE_TEAMMATE = "runtime:teammate"
+    SCOPE_PROJECTION_REBUILD = "runtime:projection_rebuild"
+    SCOPE_COMPACT = "runtime:compact"
 
     def __init__(self, settings: Settings | None = None) -> None:
         self._settings = settings or Settings.from_env()
@@ -114,10 +140,13 @@ class RuntimeApplication:
                 self.SCOPE_CANCEL,
                 self.SCOPE_HANDOFF_DRAFT,
                 self.SCOPE_TEAMMATE,
+                self.SCOPE_PROJECTION_REBUILD,
+                self.SCOPE_COMPACT,
             ),
         )
         self._models = ModelAccess(self._settings)
         self._infrastructure = RuntimeInfrastructure()
+        self._projection_rebuilder: ProjectionRebuilder | None = None
         self._execution_runtime = ExecutionRuntime()
         self._operations_runtime = OperationRuntime()
         self._run_registries = RunRegistries(
@@ -155,6 +184,12 @@ class RuntimeApplication:
             methods=["POST"],
             response_model=HandoffDraft,
         )
+        self.app.add_api_route(
+            "/internal/sessions/{session_id}/compact",
+            self.compact_session,
+            methods=["POST"],
+            response_model=ManualCompactResponse,
+        )
 
         self.app.add_api_route(
             "/internal/research-tasks/{task_id}/teammates/{teammate_id}/runs",
@@ -164,6 +199,18 @@ class RuntimeApplication:
             response_model=RunAccepted,
         )
         self.app.add_api_route(
+            "/internal/sessions/{session_id}/projections/rebuild",
+            self.rebuild_projection,
+            methods=["POST"],
+            response_model=RebuildProjectionHttpResponse,
+        )
+        self.app.add_api_route(
+            "/internal/sessions/{session_id}/projections/backfill",
+            self.backfill_projections,
+            methods=["POST"],
+            response_model=BackfillProjectionHttpResponse,
+        )
+        self.app.add_api_route(
             "/internal/research-tasks/{task_id}/teammates/{teammate_id}/cancel",
             self.cancel_teammate,
             methods=["POST"],
@@ -171,6 +218,14 @@ class RuntimeApplication:
         )
 
     # Internal accessors kept for tests that wire focused collaborators directly.
+    @property
+    def projection_rebuilder(self) -> ProjectionRebuilder | None:
+        return self._projection_rebuilder
+
+    @projection_rebuilder.setter
+    def projection_rebuilder(self, value: ProjectionRebuilder | None) -> None:
+        self._projection_rebuilder = value
+
     @property
     def _orchestrator(self) -> RunOrchestrator | None:
         return self._execution_runtime.orchestrator
@@ -186,6 +241,14 @@ class RuntimeApplication:
     @_teammates.setter
     def _teammates(self, value: TeammateRunCoordinator | None) -> None:
         self._execution_runtime.teammates = value
+
+    @property
+    def _manual_compaction(self) -> ManualCompactionService | None:
+        return self._execution_runtime.manual_compaction
+
+    @_manual_compaction.setter
+    def _manual_compaction(self, value: ManualCompactionService | None) -> None:
+        self._execution_runtime.manual_compaction = value
 
     @property
     def _handoff_runner(self) -> HandoffDraftRunner | None:
@@ -402,6 +465,8 @@ class RuntimeApplication:
             await operations.setup()
             declarations = PostgresDeclarationReceiptStore(pool)
             await declarations.setup()
+            projection_repository = PostgresProjectionRepository(pool)
+            await projection_repository.setup()
             async with await psycopg.AsyncConnection.connect(
                 self._settings.conninfo("session"), autocommit=True
             ) as archive_connection:
@@ -423,6 +488,8 @@ class RuntimeApplication:
                 kwargs={"autocommit": True, "prepare_threshold": 0},
             )
             await archive_pool.open()
+            archive_sequence_lookup = PostgresArchiveSequenceLookup(archive_pool)
+            archive_content_reader = PostgresArchiveContentReader(archive_pool, objects)
             archive = PostgresArchiveRecorder(
                 archive_pool,
                 objects,
@@ -520,8 +587,23 @@ class RuntimeApplication:
                 presentation=presentation,
                 interface_prompt=interface_spec.system_prompt,
                 tool_result_retention=tool_result_retention,
+                compaction_config=CompactionConfig(
+                    trigger_fraction=self._settings.compact_trigger_fraction,
+                    tail_fraction=self._settings.compact_tail_fraction,
+                    sync_p95_target_ms=self._settings.compact_sync_p95_target_ms,
+                    failure_threshold=self._settings.compact_failure_threshold,
+                ),
+                projection_repository=projection_repository,
+                archive_sequence_lookup=archive_sequence_lookup,
+                archive_content_reader=archive_content_reader,
+                hot_note_reader=PostgresHotNoteReader(archive_pool),
             )
             graph = ReActGraph(llm, checkpointer=checkpointer, execution=execution).compile()
+            self._projection_rebuilder = ProjectionRebuilder(
+                repository=projection_repository,
+                archive=archive,
+                registry=AlgorithmRegistry.default(context_budget),
+            )
         except Exception:
             if archive_pool is not None:
                 await archive_pool.close()
@@ -553,6 +635,13 @@ class RuntimeApplication:
             tool_result_retention=tool_result_retention,
         )
         teammates = TeammateRunCoordinator(orchestrator)
+        assert execution.compactor is not None
+        manual_compaction = ManualCompactionService(
+            compactor=execution.compactor,
+            checkpoints=orchestrator,
+            prompts=execution.context_assembly,
+            sessions=PostgresSessionExistenceLookup(archive_pool),
+        )
         handoff_runner = HandoffDraftRunner(
             graph,
             HandoffDraftGraph(llm, context_budget=handoff_draft_budget).compile(),
@@ -570,6 +659,7 @@ class RuntimeApplication:
             teammates=teammates,
             handoff_runner=handoff_runner,
             handoff_consumer=handoff_consumer,
+            manual_compaction=manual_compaction,
         )
         self._run_registries.enable_durable_inflight()
         await self.reconcile_inflight_runs()
@@ -595,6 +685,7 @@ class RuntimeApplication:
             await self._operations_runtime.close()
             await self._run_registries.close()
             await self._infrastructure.close()
+            self._projection_rebuilder = None
             self._execution_runtime.clear_orchestrator()
             await self.aclose_llm()
 
@@ -697,6 +788,52 @@ class RuntimeApplication:
             raise HTTPException(status_code=409, detail="main run already active") from exc
         if started is None:
             raise HTTPException(status_code=409, detail="actor run is cancelled")
+
+    async def rebuild_projection(
+        self,
+        session_id: str,
+        payload: RebuildProjectionHttpRequest,
+        authorization: Annotated[str | None, Header()] = None,
+    ) -> RebuildProjectionHttpResponse:
+        claims = self.verify_token(self.SCOPE_PROJECTION_REBUILD, authorization)
+        if claims.get("tenant_id") != str(payload.tenant_id):
+            raise HTTPException(status_code=403, detail="tenant mismatch")
+        self.verify_actor(claims, payload.actor_kind, payload.actor_id)
+        try:
+            request = payload.to_domain(UUID(session_id))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        rebuilder = self._projection_rebuilder
+        if rebuilder is None:
+            raise HTTPException(status_code=503, detail="projection rebuild not ready")
+        try:
+            result = await rebuilder.rebuild(request)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return RebuildProjectionHttpResponse.from_result(result)
+
+    async def backfill_projections(
+        self,
+        session_id: str,
+        payload: BackfillProjectionHttpRequest,
+        authorization: Annotated[str | None, Header()] = None,
+    ) -> BackfillProjectionHttpResponse:
+        claims = self.verify_token(self.SCOPE_PROJECTION_REBUILD, authorization)
+        if claims.get("tenant_id") != str(payload.tenant_id):
+            raise HTTPException(status_code=403, detail="tenant mismatch")
+        self.verify_actor(claims, payload.actor_kind, payload.actor_id)
+        try:
+            request = payload.to_domain(UUID(session_id))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        rebuilder = self._projection_rebuilder
+        if rebuilder is None:
+            raise HTTPException(status_code=503, detail="projection rebuild not ready")
+        try:
+            batch = await rebuilder.backfill(request)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return BackfillProjectionHttpResponse.from_batch(batch)
 
     async def start_run(
         self,
@@ -929,6 +1066,43 @@ class RuntimeApplication:
                 raise HTTPException(status_code=409, detail=str(exc)) from exc
             except HandoffDraftError as exc:
                 raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    async def compact_session(
+        self,
+        session_id: str,
+        payload: ManualCompactRequest,
+        authorization: Annotated[str | None, Header()] = None,
+    ) -> ManualCompactResponse:
+        claims = self.verify_token(self.SCOPE_COMPACT, authorization)
+        if str(payload.session_id) != session_id:
+            raise HTTPException(status_code=400, detail="session_id mismatch")
+        if claims.get("tenant_id") != str(payload.tenant_id):
+            raise HTTPException(status_code=403, detail="tenant mismatch")
+        claim_session = claims.get("session_id")
+        if claim_session is not None and str(claim_session) != session_id:
+            raise HTTPException(status_code=403, detail="session scope mismatch")
+        if claims.get("actor_kind") == "teammate":
+            claim_teammate = claims.get("teammate_id")
+            if payload.teammate_id is None or (
+                claim_teammate is not None and str(payload.teammate_id) != str(claim_teammate)
+            ):
+                raise HTTPException(status_code=403, detail="actor scope mismatch")
+        service = self._execution_runtime.manual_compaction
+        if service is None or self._execution_runtime.orchestrator is None:
+            raise HTTPException(status_code=503, detail="runtime not ready")
+        with LogContext.bound(tenant_id=str(payload.tenant_id), session_id=session_id):
+            try:
+                result = await service.execute(payload)
+            except (CompactionSessionNotFound, CompactionTargetNotFound) as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
+            except CompactionForbidden as exc:
+                raise HTTPException(status_code=403, detail=str(exc)) from exc
+        if (
+            claims.get("actor_kind") == "teammate"
+            and result.actor_id != claims.get("actor_id")
+        ):
+            raise HTTPException(status_code=403, detail="actor scope mismatch")
+        return result
 
     async def cancel_run(
         self,

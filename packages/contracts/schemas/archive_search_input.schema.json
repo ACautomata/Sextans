@@ -1,0 +1,43 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "byte_limit": {
+      "default": 65536,
+      "maximum": 1048576,
+      "minimum": 1024,
+      "title": "Byte Limit",
+      "type": "integer"
+    },
+    "query": {
+      "maxLength": 500,
+      "minLength": 1,
+      "title": "Query",
+      "type": "string"
+    },
+    "row_limit": {
+      "default": 10,
+      "maximum": 100,
+      "minimum": 1,
+      "title": "Row Limit",
+      "type": "integer"
+    },
+    "session_id": {
+      "format": "uuid",
+      "title": "Session Id",
+      "type": "string"
+    },
+    "snippet_chars": {
+      "default": 600,
+      "maximum": 4000,
+      "minimum": 40,
+      "title": "Snippet Chars",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "session_id",
+    "query"
+  ],
+  "title": "ArchiveSearchInput",
+  "type": "object"
+}

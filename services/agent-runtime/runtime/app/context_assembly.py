@@ -1,0 +1,307 @@
+from __future__ import annotations
+
+import json
+import logging
+from dataclasses import dataclass
+from typing import Any
+from uuid import UUID
+
+from langchain_core.messages import AnyMessage, SystemMessage
+from langchain_core.runnables.config import ensure_config
+
+from runtime.app.archive.model import ArchiveUnavailable
+from runtime.app.compaction.model import CompactionView, ContextProjection
+from runtime.app.compaction.ports import PromptCompactor
+from runtime.app.context import ContextBudget, ContextWindow
+from runtime.app.execution.ports import TrajectoryRecorder
+from runtime.app.hotnote.renderer import HotNotePromptRenderer
+from runtime.app.hotnote.repository import HotNoteReader
+from runtime.app.skills.activation import SkillActivationCommands
+from runtime.app.skills.catalog import ToolCatalog
+from runtime.app.skills.prompt import AgentPromptBuilder
+
+logger = logging.getLogger("runtime.app.execution.model_turn")
+
+
+@dataclass(frozen=True)
+class TrimmedRecord:
+    """Archive reference and disposition of one message omitted or shortened in the prompt."""
+
+    record_id: UUID
+    message_id: str | None
+    omitted: bool
+    truncated: bool
+    original_chars: int
+
+    def to_payload(self) -> dict[str, Any]:
+        return {
+            "record_id": str(self.record_id),
+            "message_id": self.message_id,
+            "omitted": self.omitted,
+            "truncated": self.truncated,
+            "original_chars": self.original_chars,
+        }
+
+
+@dataclass(frozen=True)
+class TrimDecision:
+    """Archive-backed references and audit details for prompt trimming."""
+
+    references: tuple[UUID, ...]
+    records: tuple[TrimmedRecord, ...]
+
+
+@dataclass(frozen=True)
+class PromptAssembly:
+    """Complete model-bound prompt and its trim decision from the pre-model seam."""
+
+    system_prompt: str
+    messages: list[AnyMessage]
+    dropped_messages: int
+    truncated_messages: int
+    trim: TrimDecision
+    input_messages: list[AnyMessage]
+    projection: ContextProjection | None = None
+
+    @property
+    def prompt_trimmed(self) -> bool:
+        return bool(self.dropped_messages or self.truncated_messages)
+
+    @property
+    def trim_references(self) -> tuple[UUID, ...]:
+        return self.trim.references
+
+    def trimmed_payload(self) -> dict[str, Any]:
+        return {
+            "dropped_messages": self.dropped_messages,
+            "truncated_messages": self.truncated_messages,
+            "prompt_trimmed": True,
+            "raw_records_retained": True,
+            "omitted_records": [record.to_payload() for record in self.trim.records],
+            "omitted_record_ids": [str(ref) for ref in self.trim.references],
+        }
+
+    def request_payload(self, schemas: list[dict[str, Any]]) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "messages": [message.model_dump(mode="json") for message in self.input_messages],
+            "tools": schemas,
+            "prompt_trimmed": self.prompt_trimmed,
+            "context_trim_record_ids": [str(ref) for ref in self.trim.references],
+        }
+        if self.projection is not None:
+            payload["context_projection"] = {
+                "projection_id": str(self.projection.projection_id),
+                "content_hash": self.projection.content_hash,
+                "algorithm_version": self.projection.algorithm_version,
+                "from_seq": self.projection.from_seq,
+                "to_seq": self.projection.to_seq,
+                "tail_start_message_id": self.projection.tail_start_message_id,
+            }
+        return payload
+
+
+class PromptAssembler:
+    """Single pre-model assembly seam composing system block, history view and trim decision."""
+
+    def __init__(
+        self,
+        catalog: ToolCatalog,
+        skill_tools: SkillActivationCommands,
+        prompt: AgentPromptBuilder,
+        context_budget: ContextBudget,
+        trajectory: TrajectoryRecorder,
+        *,
+        hot_note_reader: HotNoteReader | None = None,
+        hot_note_renderer: HotNotePromptRenderer | None = None,
+        compaction: PromptCompactor | None = None,
+    ) -> None:
+        self._catalog = catalog
+        self._skill_tools = skill_tools
+        self._prompt = prompt
+        self._context = context_budget
+        self._trajectory = trajectory
+        self._hot_note_reader = hot_note_reader
+        self._hot_note_renderer = hot_note_renderer or HotNotePromptRenderer(
+            context_budget
+        )
+        self._compaction = compaction
+
+    @property
+    def has_compaction(self) -> bool:
+        return self._compaction is not None
+
+    def tool_schemas(self) -> list[dict[str, Any]]:
+        return [*self._catalog.tool_schemas(), *self._skill_tools.tool_schemas()]
+
+    def schemas_for(self, state: dict[str, Any]) -> list[dict[str, Any]]:
+        allowed = state.get("allowed_tools")
+        schemas = self.tool_schemas()
+        if allowed is None:
+            return schemas
+        permitted = {*allowed, "suggest_teammate"}
+        return [schema for schema in schemas if schema["name"] in permitted]
+
+    def system_block(
+        self, state: dict[str, Any], hot_note_section: str | None = None
+    ) -> str:
+        """Compose system prompt, placing the L0 hot note first to avoid tail cuts."""
+        base = self._prompt.build(state)
+        if not hot_note_section:
+            return base
+        return f"{hot_note_section}\n\n{base}"
+
+    async def hot_note_section(self, state: dict[str, Any]) -> str | None:
+        """Read the current committed hot note for the task L0 block, if present."""
+        if self._hot_note_reader is None:
+            return None
+        try:
+            tenant_id = UUID(str(state.get("tenant_id", "")))
+            session_id = UUID(str(state.get("session_id", "")))
+        except (TypeError, ValueError):
+            return None
+        try:
+            snapshot = await self._hot_note_reader.current(tenant_id, session_id)
+            if snapshot is None:
+                return None
+            return self._hot_note_renderer.render(snapshot)
+        except Exception as exc:
+            logger.warning(
+                "optional hot note L0 omitted for session %s after read/render failure: %s",
+                session_id,
+                type(exc).__name__,
+            )
+            return None
+
+    def history_view(
+        self,
+        state: dict[str, Any],
+        system_prompt: str,
+        schemas: list[dict[str, Any]],
+    ) -> ContextWindow:
+        extra_tokens = self._context.estimate_text(
+            json.dumps(schemas, ensure_ascii=False, default=str)
+        )
+        window = self._context.fit(
+            system_prompt, state["messages"], extra_tokens=extra_tokens
+        )
+        if window.dropped_messages or window.truncated_messages:
+            session_id = str(state.get("session_id", ""))
+            logger.info(
+                "context window trimmed conversation history for session %s",
+                session_id,
+                extra={
+                    "session_id": session_id,
+                    "dropped_messages": window.dropped_messages,
+                    "truncated_messages": window.truncated_messages,
+                },
+            )
+        return window
+
+    async def trim_decision(
+        self,
+        state: dict[str, Any],
+        window: ContextWindow,
+    ) -> TrimDecision:
+        await self._trajectory.ensure_messages(state)
+        return await self._trim_decision_for(
+            state, list(state["messages"]), list(window.messages)
+        )
+
+    async def _projection_trim_decision(
+        self,
+        state: dict[str, Any],
+        view: CompactionView,
+    ) -> TrimDecision:
+        """Audit prompt-side tail changes in a projection view like deterministic trim."""
+        checkpoint_messages = list(state.get("messages") or [])
+        tail_start = view.projection.locate_tail(checkpoint_messages)
+        checkpoint_tail = (
+            checkpoint_messages[tail_start:] if tail_start is not None else []
+        )
+        sent_tail = [
+            message
+            for message in view.messages
+            if not message.additional_kwargs.get("derived_context")
+        ]
+        await self._trajectory.ensure_messages(state)
+        return await self._trim_decision_for(state, checkpoint_tail, sent_tail)
+
+    async def _trim_decision_for(
+        self,
+        state: dict[str, Any],
+        checkpoint_messages: list[AnyMessage],
+        sent_messages: list[AnyMessage],
+    ) -> TrimDecision:
+        references: list[UUID] = []
+        records: list[TrimmedRecord] = []
+        for message in checkpoint_messages:
+            sent = next(
+                (candidate for candidate in sent_messages if candidate.id == message.id),
+                None,
+            )
+            if sent is not None and sent.content == message.content:
+                continue
+            reference = self._trajectory.reference_for_message(state, message)
+            if reference is None:
+                raise ArchiveUnavailable("trimmed message has no permanent raw record")
+            references.append(reference)
+            records.append(
+                TrimmedRecord(
+                    record_id=reference,
+                    message_id=message.id,
+                    omitted=sent is None,
+                    truncated=sent is not None,
+                    original_chars=len(str(message.content)),
+                )
+            )
+        return TrimDecision(references=tuple(references), records=tuple(records))
+
+    async def assemble(
+        self,
+        state: dict[str, Any],
+        schemas: list[dict[str, Any]],
+        *,
+        force_compaction: bool = False,
+    ) -> PromptAssembly:
+        hot_note_section = await self.hot_note_section(state)
+        system_prompt = self.system_block(state, hot_note_section)
+        if self._compaction is not None:
+            raw_thread_id = ensure_config().get("configurable", {}).get("thread_id")
+            thread_id = (
+                str(raw_thread_id) if raw_thread_id is not None else None
+            )
+            view = await self._compaction.view_for(
+                state,
+                system_prompt,
+                schemas,
+                thread_id=thread_id,
+                force=force_compaction,
+            )
+            if view is not None:
+                trim = await self._projection_trim_decision(state, view)
+                return PromptAssembly(
+                    system_prompt=view.system_prompt,
+                    messages=view.messages,
+                    dropped_messages=sum(
+                        1 for record in trim.records if record.omitted
+                    ),
+                    truncated_messages=sum(
+                        1 for record in trim.records if record.truncated
+                    ),
+                    trim=trim,
+                    input_messages=[
+                        SystemMessage(content=view.system_prompt),
+                        *view.messages,
+                    ],
+                    projection=view.projection,
+                )
+        window = self.history_view(state, system_prompt, schemas)
+        trim = await self.trim_decision(state, window)
+        return PromptAssembly(
+            system_prompt=window.system_prompt,
+            messages=window.messages,
+            dropped_messages=window.dropped_messages,
+            truncated_messages=window.truncated_messages,
+            trim=trim,
+            input_messages=[SystemMessage(content=window.system_prompt), *window.messages],
+        )

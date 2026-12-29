@@ -5,22 +5,28 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 from sextans.common import InternalToken, LoggingSetup, RequestIdMiddleware, ServiceMetrics
+from sextans.common.search import CjkBigramTokenizer
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Mount, Route
 
+from memory.adapter.db.archive import PostgresArchiveSearchRepository
 from memory.adapter.db.index import PostgresMemoryIndexRepository, PostgresRawReferenceRepository
 from memory.adapter.db.postgres import PostgresHotNoteRepository, PostgresTaskAccessRepository
 from memory.adapter.http.raw_archive import ControlPlaneRawReader
+from memory.adapter.sql.archive import PostgresArchiveSqlQuery
 from memory.adapter.sql.postgres import PostgresMemoryQuery
+from memory.application.archive.model import ArchiveResultProjector, ArchiveScopePolicy
+from memory.application.archive.use_case import QueryCanonicalArchive, SessionArchiveRetrieval
 from memory.application.hotnote.repository import RepositoryHandle
 from memory.application.index.access import MemoryAuthorization
 from memory.application.index.query import QueryMemoryIndex
 from memory.application.index.raw import ReadIndexedRawRecord
 from memory.application.index.use_case import MemoryIndexUseCase
 from memory.config import Settings
+from memory.metrics import ArchiveRetrievalMetrics
 from memory.server import MemoryMcpServer
 
 
@@ -76,6 +82,12 @@ class MemoryApplication:
             lifespan=self.lifespan,
         )
 
+    def bind_archive(self, archive) -> None:
+        self._server.bind_archive(archive)
+
+    def bind_archive_query(self, archive_query) -> None:
+        self._server.bind_archive_query(archive_query)
+
     def _bind_postgres(self, repository) -> None:
         authorization = MemoryAuthorization()
         indexes = MemoryIndexUseCase(
@@ -95,6 +107,27 @@ class MemoryApplication:
             authorization,
         )
         self._server.bind_indexes(indexes, query, raw)
+        retrieval_metrics = ArchiveRetrievalMetrics(
+            self._metrics.registry, self._settings.archive_search_mode
+        )
+        archive = SessionArchiveRetrieval(
+            PostgresArchiveSearchRepository(
+                self._handle, mode=self._settings.archive_search_mode
+            ),
+            self._access,
+            ArchiveScopePolicy(authorization),
+            ArchiveResultProjector(CjkBigramTokenizer()),
+            metrics=retrieval_metrics,
+            search_mode=self._settings.archive_search_mode,
+        )
+        self._server.bind_archive(archive)
+        archive_sql = QueryCanonicalArchive(
+            PostgresArchiveSqlQuery(self._handle),
+            self._access,
+            ArchiveScopePolicy(authorization),
+            metrics=retrieval_metrics,
+        )
+        self._server.bind_archive_query(archive_sql)
 
     @asynccontextmanager
     async def lifespan(self, app: Starlette):
