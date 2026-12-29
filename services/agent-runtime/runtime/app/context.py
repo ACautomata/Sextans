@@ -156,6 +156,8 @@ class ContextBudget:
     only; MCP tool names (``mcp_tool_names``) are supplied by the composition
     root so MCP tool results enter the model prompt complete without hidden
     preview or content truncation; checkpoint messages are never modified in place.
+    Omitting ``mcp_tool_names`` (``None``) leaves MCP classification to the main
+    assistant composition root; an explicit empty collection disables MCP exemptions.
     """
 
     _MESSAGE_OVERHEAD_TOKENS = 4
@@ -175,7 +177,7 @@ class ContextBudget:
         *,
         window_tokens: int | None = None,
         output_reserve_tokens: int | None = None,
-        mcp_tool_names: Collection[str] = (),
+        mcp_tool_names: Collection[str] | None = None,
     ) -> None:
         input_budget = BudgetAmount("CONTEXT_MAX_TOKENS", max_tokens).value
         reserve = BudgetAmount(
@@ -202,10 +204,26 @@ class ContextBudget:
         ).value
         self._preview = ToolOutputPreview()
         self._pairing = ToolCallPairing()
-        self._mcp_tool_names = frozenset(mcp_tool_names)
+        self._mcp_tool_names = None if mcp_tool_names is None else frozenset(mcp_tool_names)
 
     def is_mcp_tool_name(self, name: str | None) -> bool:
-        return name is not None and name in self._mcp_tool_names
+        return (
+            name is not None
+            and self._mcp_tool_names is not None
+            and name in self._mcp_tool_names
+        )
+
+    def resolve_mcp_tool_names(self, default_names: Collection[str]) -> ContextBudget:
+        """Supply composition-root MCP names when ``mcp_tool_names`` was omitted."""
+        if self._mcp_tool_names is not None:
+            return self
+        return ContextBudget(
+            max_tokens=self._max_tokens,
+            tool_output_max_chars=self._tool_output_max_chars,
+            window_tokens=self._window_tokens,
+            output_reserve_tokens=self._output_reserve_tokens,
+            mcp_tool_names=default_names,
+        )
 
     @classmethod
     def check_limits(
