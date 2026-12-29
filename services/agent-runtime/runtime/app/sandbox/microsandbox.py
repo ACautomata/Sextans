@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import posixpath
+import signal
 import time
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
@@ -25,6 +26,7 @@ from microsandbox import (
 from runtime.app.sandbox.model import CommandLimits, CommandResult, WorkspacePath
 from runtime.app.sandbox.process import (
     BACKGROUND_SUPERVISOR_SCRIPT,
+    FOREGROUND_SUPERVISOR_SCRIPT,
     SANDBOX_ENV,
     ExitState,
     StreamAccumulator,
@@ -33,7 +35,14 @@ from runtime.app.sandbox.process import (
 GUEST_USER = "10001:10001"
 MIB = 1024 * 1024
 MAX_HASHED_FILES = 10_000
-KILL_GRACE_SECONDS = 5.0
+KILL_GRACE_SECONDS = 1.5
+KILL_BUDGET_SECONDS = 3.0
+VM_CLEANUP_BUDGET_SECONDS = 1.5
+HANDLE_SIGNAL_TIMEOUT_SECONDS = 0.8
+HANDLE_KILL_TIMEOUT_SECONDS = 0.8
+HASH_BUDGET_SECONDS = 3.0
+POST_WALLTIME_BUDGET_SECONDS = 5.0
+DESTROY_STEP_TIMEOUT_SECONDS = 2.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,7 +72,11 @@ class MicrosandboxSandboxProvider:
     PullPolicy.NEVER, read-only image layer with bounded managed root disk, zero
     host bind mounts, VM cpus/memory caps plus rlimits, env whitelist only, and
     exec_stream capture truncated at 64 KiB with full-stream SHA-256 and pipe
-    draining. Never calls pause; destroys VMs on destroy_workspace / close.
+    draining. Foreground and background commands run under an in-guest tree
+    supervisor (killpg + subreaper /proc descendant reaping); timeout escalates
+    bounded handle signal/kill to bounded VM kill+destroy so orphan processes or
+    leftover VMs cannot survive. File hashing has an independent deadline inside
+    the overall walltime budget, and cleanup errors never mask command results.
 
     Supply-chain note: pinned microsandbox==0.8.7; ADR-0017 advisory re-check is
     part of the Beta release gate. Explicit top-level microsandbox import.
@@ -105,6 +118,10 @@ class MicrosandboxSandboxProvider:
         relative = WorkspacePath(path).value
         base = self._config.workdir.rstrip("/") or "/tmp"
         return posixpath.join(base, relative)
+
+    @staticmethod
+    def _remaining(deadline: float) -> float:
+        return max(0.0, deadline - time.monotonic())
 
     async def _get_sandbox(self, workspace_id: str, limits: CommandLimits) -> Any:
         existing = self._sandboxes.get(workspace_id)
@@ -168,6 +185,96 @@ class MicrosandboxSandboxProvider:
                 state.code = event.code if event.code is not None else 1
                 return
 
+    async def _cancel_task(self, task: asyncio.Task[Any]) -> None:
+        if task.done():
+            with suppress(Exception):
+                await task
+            return
+        task.cancel()
+        with suppress(Exception):
+            await asyncio.wait_for(
+                asyncio.gather(task, return_exceptions=True), timeout=0.5
+            )
+
+    async def _wait_pump(self, pump_task: asyncio.Task[Any], budget: float) -> bool:
+        if pump_task.done():
+            return True
+        if budget <= 0:
+            return False
+        try:
+            await asyncio.wait_for(asyncio.shield(pump_task), timeout=budget)
+            return True
+        except Exception:
+            return pump_task.done()
+
+    async def _signal_handle(self, handle: Any, budget: float) -> None:
+        if budget <= 0:
+            return
+        with suppress(Exception):
+            await asyncio.wait_for(handle.signal(signal.SIGTERM), timeout=budget)
+
+    async def _kill_handle(self, handle: Any, budget: float) -> None:
+        if budget <= 0:
+            return
+        with suppress(Exception):
+            await asyncio.wait_for(handle.kill(), timeout=budget)
+
+    async def _discard_vm(
+        self, workspace_id: str, sandbox: Any, budget: float = VM_CLEANUP_BUDGET_SECONDS
+    ) -> None:
+        """Kills and force-destroys a VM within a bounded budget, never raising.
+
+        Both kill and destroy are attempted independently so a failing kill does
+        not skip destroy; the VM is always removed from the cache first.
+        """
+        if self._sandboxes.get(workspace_id) is sandbox:
+            self._sandboxes.pop(workspace_id, None)
+        deadline = time.monotonic() + max(0.05, budget)
+        kill_budget = min(budget * 0.5, self._remaining(deadline))
+        if kill_budget > 0:
+            with suppress(Exception):
+                await asyncio.wait_for(
+                    sandbox.kill(timeout=kill_budget), timeout=kill_budget
+                )
+        destroy_budget = self._remaining(deadline)
+        if destroy_budget <= 0:
+            destroy_budget = min(0.05, budget * 0.25)
+        with suppress(Exception):
+            await asyncio.wait_for(
+                sandbox.destroy(force=True, timeout=destroy_budget),
+                timeout=destroy_budget,
+            )
+
+    async def _reap_or_discard(
+        self,
+        handle: Any,
+        pump_task: asyncio.Task[Any],
+        kill_deadline: float,
+        workspace_id: str,
+        sandbox: Any,
+    ) -> bool:
+        """Signals supervisor, then handle.kill, then bounded VM teardown.
+
+        Returns True when the stream pump terminated cleanly without needing
+        VM-level destruction.
+        """
+        await self._signal_handle(
+            handle, min(HANDLE_SIGNAL_TIMEOUT_SECONDS, self._remaining(kill_deadline))
+        )
+        if await self._wait_pump(
+            pump_task, min(KILL_GRACE_SECONDS, self._remaining(kill_deadline))
+        ):
+            return True
+        await self._kill_handle(
+            handle, min(HANDLE_KILL_TIMEOUT_SECONDS, self._remaining(kill_deadline))
+        )
+        if await self._wait_pump(pump_task, self._remaining(kill_deadline)):
+            return True
+        await self._cancel_task(pump_task)
+        with suppress(Exception):
+            await self._discard_vm(workspace_id, sandbox)
+        return False
+
     async def _run_simple(
         self,
         sandbox: Any,
@@ -191,9 +298,9 @@ class MicrosandboxSandboxProvider:
         task = asyncio.create_task(self._pump(handle, out, err, state))
         try:
             await asyncio.wait_for(task, timeout=timeout)
-        except TimeoutError:
-            with suppress(Exception):
-                await handle.kill()
+        except BaseException:
+            await self._kill_handle(handle, HANDLE_KILL_TIMEOUT_SECONDS)
+            await self._cancel_task(task)
             raise
         return state.code
 
@@ -248,7 +355,9 @@ class MicrosandboxSandboxProvider:
             stdin=None,
         )
         budget = float(limits.background_hard_seconds) + KILL_GRACE_SECONDS * 2
-        task = asyncio.create_task(self._drain_background(handle, budget))
+        task = asyncio.create_task(
+            self._drain_background(handle, budget, workspace_id, sandbox)
+        )
         tasks = self._background.setdefault(workspace_id, set())
         tasks.add(task)
         task.add_done_callback(tasks.discard)
@@ -267,15 +376,28 @@ class MicrosandboxSandboxProvider:
             file_hashes={},
         )
 
-    async def _drain_background(self, handle: Any, budget: float) -> None:
+    async def _drain_background(
+        self,
+        handle: Any,
+        budget: float,
+        workspace_id: str,
+        sandbox: Any,
+    ) -> None:
         out = StreamAccumulator(1024)
         err = StreamAccumulator(1024)
         state = ExitState()
+        pump_task = asyncio.create_task(self._pump(handle, out, err, state))
         try:
-            await asyncio.wait_for(self._pump(handle, out, err, state), timeout=budget)
+            await asyncio.wait_for(asyncio.shield(pump_task), timeout=budget)
         except Exception:
+            kill_deadline = time.monotonic() + KILL_BUDGET_SECONDS
             with suppress(Exception):
-                await handle.kill()
+                await self._reap_or_discard(
+                    handle, pump_task, kill_deadline, workspace_id, sandbox
+                )
+        finally:
+            if not pump_task.done():
+                await self._cancel_task(pump_task)
 
     async def _run_foreground(
         self,
@@ -287,8 +409,13 @@ class MicrosandboxSandboxProvider:
         started: float,
     ) -> CommandResult:
         handle = await sandbox.exec_stream(
-            "/bin/sh",
-            ["-c", "exec </dev/null\n" + command],
+            "/usr/local/bin/python3",
+            [
+                "-c",
+                FOREGROUND_SUPERVISOR_SCRIPT,
+                str(limits.walltime_seconds),
+                command,
+            ],
             cwd=guest_cwd,
             user=GUEST_USER,
             env=dict(SANDBOX_ENV),
@@ -301,6 +428,9 @@ class MicrosandboxSandboxProvider:
         err = StreamAccumulator(limits.max_stderr_bytes)
         state = ExitState()
         pump_task = asyncio.create_task(self._pump(handle, out, err, state))
+        overall_deadline = (
+            started + limits.walltime_seconds + POST_WALLTIME_BUDGET_SECONDS
+        )
         timed_out = False
         try:
             await asyncio.wait_for(
@@ -308,18 +438,26 @@ class MicrosandboxSandboxProvider:
             )
         except TimeoutError:
             timed_out = True
+            kill_deadline = min(
+                time.monotonic() + KILL_BUDGET_SECONDS, overall_deadline - 0.2
+            )
             with suppress(Exception):
-                await handle.kill()
-            try:
-                await asyncio.wait_for(
-                    asyncio.shield(pump_task), timeout=KILL_GRACE_SECONDS
+                await self._reap_or_discard(
+                    handle, pump_task, kill_deadline, workspace_id, sandbox
                 )
-            except TimeoutError:
-                pump_task.cancel()
-        except Exception:
-            pump_task.cancel()
+            if not pump_task.done():
+                await self._cancel_task(pump_task)
+        except BaseException:
             with suppress(Exception):
-                await handle.kill()
+                await self._reap_or_discard(
+                    handle,
+                    pump_task,
+                    time.monotonic() + KILL_BUDGET_SECONDS,
+                    workspace_id,
+                    sandbox,
+                )
+            if not pump_task.done():
+                await self._cancel_task(pump_task)
             raise
         if timed_out:
             exit_code: int | None = None
@@ -332,7 +470,10 @@ class MicrosandboxSandboxProvider:
             else:
                 exit_code = raw_code
                 signal_code = None
-        hashes = await self._collect_file_hashes(sandbox, self._config.workdir, limits)
+        hash_budget = min(HASH_BUDGET_SECONDS, self._remaining(overall_deadline))
+        hashes = await self._collect_file_hashes_bounded(
+            sandbox, self._config.workdir, limits, hash_budget
+        )
         duration_ms = int((time.monotonic() - started) * 1000)
         return CommandResult(
             exit_code=exit_code,
@@ -356,14 +497,39 @@ class MicrosandboxSandboxProvider:
             },
         )
 
-    async def _collect_file_hashes(
-        self, sandbox: Any, guest_root: str, limits: CommandLimits
+    async def _collect_file_hashes_bounded(
+        self,
+        sandbox: Any,
+        guest_root: str,
+        limits: CommandLimits,
+        budget: float,
     ) -> dict[str, str]:
         hashes: dict[str, str] = {}
+        if budget <= 0:
+            return hashes
+        task = asyncio.create_task(
+            self._collect_file_hashes(sandbox, guest_root, limits, hashes)
+        )
+        try:
+            await asyncio.wait_for(asyncio.shield(task), timeout=budget)
+        except Exception:
+            if not task.done():
+                task.cancel()
+                with suppress(Exception):
+                    await asyncio.gather(task, return_exceptions=True)
+        return dict(hashes)
+
+    async def _collect_file_hashes(
+        self,
+        sandbox: Any,
+        guest_root: str,
+        limits: CommandLimits,
+        hashes: dict[str, str],
+    ) -> None:
         stack = [guest_root]
         max_files = min(limits.inode_quota, MAX_HASHED_FILES)
         byte_budget = limits.disk_quota_bytes
-        while stack and len(hashes) < max_files:
+        while stack and len(hashes) < max_files and byte_budget > 0:
             current = stack.pop()
             try:
                 entries = await sandbox.fs.list(current)
@@ -380,11 +546,13 @@ class MicrosandboxSandboxProvider:
                     continue
                 if entry.size > byte_budget:
                     continue
-                data = await sandbox.fs.read(entry.path)
+                try:
+                    data = await sandbox.fs.read(entry.path)
+                except Exception:
+                    continue
                 byte_budget -= len(data)
                 rel = posixpath.relpath(entry.path, guest_root)
                 hashes[rel] = hashlib.sha256(data).hexdigest()
-        return hashes
 
     async def write_file(self, workspace_id: str, path: str, content: bytes) -> None:
         relative = WorkspacePath(path).value
@@ -411,13 +579,23 @@ class MicrosandboxSandboxProvider:
             err = StreamAccumulator(1024)
             state = ExitState()
             pump_task = asyncio.create_task(self._pump(handle, out, err, state))
-            sink = handle.take_stdin()
-            if sink is None:
-                pump_task.cancel()
-                raise RuntimeError("sandbox stdin pipe is unavailable")
-            await sink.write(content)
-            await sink.close()
-            await asyncio.wait_for(pump_task, timeout=60.0)
+            try:
+                sink = handle.take_stdin()
+                if sink is None:
+                    raise RuntimeError("sandbox stdin pipe is unavailable")
+                await sink.write(content)
+                await sink.close()
+                await asyncio.wait_for(pump_task, timeout=60.0)
+            except BaseException:
+                with suppress(Exception):
+                    await self._reap_or_discard(
+                        handle,
+                        pump_task,
+                        time.monotonic() + KILL_BUDGET_SECONDS,
+                        workspace_id,
+                        sandbox,
+                    )
+                raise
             if state.code != 0:
                 raise RuntimeError("sandbox write_file failed in guest")
 
@@ -439,15 +617,20 @@ class MicrosandboxSandboxProvider:
         for task in tasks:
             task.cancel()
         if tasks:
-            await asyncio.gather(*tasks, return_exceptions=True)
-        if sandbox is not None:
             with suppress(Exception):
-                await sandbox.kill()
-            await sandbox.destroy(force=True)
+                await asyncio.wait_for(
+                    asyncio.gather(*tasks, return_exceptions=True),
+                    timeout=DESTROY_STEP_TIMEOUT_SECONDS,
+                )
+        if sandbox is not None:
+            await self._discard_vm(
+                workspace_id, sandbox, budget=DESTROY_STEP_TIMEOUT_SECONDS * 2
+            )
 
     async def close(self) -> None:
         for workspace_id in tuple(set(self._sandboxes) | set(self._background)):
-            await self.destroy_workspace(workspace_id)
+            with suppress(Exception):
+                await self.destroy_workspace(workspace_id)
 
     def _image_digest(self) -> str:
         return self._config.image_digest or f"ref:{self._config.image}"

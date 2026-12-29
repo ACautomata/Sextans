@@ -840,7 +840,7 @@ class TestMicrosandboxSecurityConstruction:
         for mount in volumes.values():
             assert mount.kind != MountKind.BIND
         exec_calls = [
-            call for call in factory.vms[0].exec_calls if call["cmd"] == "/bin/sh"
+            call for call in factory.vms[0].exec_calls if call["cmd"] != "/bin/mkdir"
         ]
         assert exec_calls
         call = exec_calls[-1]
