@@ -771,6 +771,8 @@ class DjangoEventRepository:
                 should_deliver = owner.filter(~Exists(pending_stop)).exists()
             if owner is not None and request.goal:
                 current = Goal.current_data(row.tenant_id, row.task_id)
+                if current and current["id"] == request.goal["id"]:
+                    request.goal.update(used=current["used"], budget=current["budget"])
                 if current != request.goal:
                     same = current and current["id"] == request.goal["id"]
                     if request.wakeups or resume or request.message is None:

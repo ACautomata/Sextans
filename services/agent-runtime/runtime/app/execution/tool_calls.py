@@ -37,6 +37,7 @@ from runtime.app.declarations import McpDeclarationPublisher, ToolResultReader
 from runtime.app.execution.emitter import SessionEventEmitter
 from runtime.app.execution.model import ToolExecution
 from runtime.app.execution.ports import TrajectoryRecorder
+from runtime.app.goal_budget import GoalAccount, current_account
 from runtime.app.memory import MemoryEventTranslator
 from runtime.app.metrics import RuntimeMetrics
 from runtime.app.operations import Operation, OperationStore
@@ -833,6 +834,7 @@ class ToolExecutionCoordinator:
                 results[index] = denied
                 session_used += len(denied.content)
                 continue
+            await GoalAccount.refresh(state.get("goal"))
             intent_id = await self._journal.record_intent(state, decision)
             intents[decision["tool_call_id"]] = intent_id
             if decision["tool_call_id"] in recovered:
@@ -958,6 +960,8 @@ class ToolExecutionCoordinator:
                     and execution.payload.get("ok")
                     and state.get("goal")
                 ):
+                    if account := current_account.get():
+                        account.finished = True
                     state["goal"] = (
                         None if decision["tool_name"] == "complete_goal"
                         else {**state["goal"], "status": "blocked"}

@@ -23,7 +23,7 @@ from application.events.model import EventInput
 from application.session.use_case import RecordSessionStatus
 from django.conf import settings
 from rest_framework.test import APIClient
-from sextans.common import Uuid7
+from sextans.common import InternalToken, Uuid7
 from sextans.contracts import SSEEvent, SSEEventType
 from testsupport.rbac_fixtures import tenants, users
 
@@ -375,6 +375,46 @@ class TestCollaborationApi:
         assert row.status == "failed"
         assert row.error["code"] == "TIMEOUT"
         assert TaskEvent.objects.using("session").filter(event_type="teammate.failed").count() == 1
+
+    @pytest.mark.django_db(databases=["default", "session"], transaction=True)
+    def test_call_ids_are_scoped_to_the_goal_and_teammate_usage_is_shared(self):
+        owner = users.create(tenant=tenants.create())
+        client = APIClient()
+        users.login(client, owner)
+        call_id = str(uuid4())
+        for _ in range(2):
+            task_id = client.post("/api/sessions", {}, format="json").json()["session"]["id"]
+            url = f"/api/sessions/{task_id}/goals"
+            goal = client.post(
+                url, {"objective": "比较", "request_id": str(uuid4()), "budget": 50}, format="json"
+            ).json()["goal"]
+            DjangoEventRepository().dispatch(task_id, str(uuid4()))
+            self.call_create(task_id, owner.tenant_id, owner.id)
+            runtime = RecordingTeammateRuntime()
+            assert DispatchTeammateRuns(DjangoTeammateDispatcher(), runtime).execute() == 1
+            request = runtime.started[0]
+            token = InternalToken.issue(
+                secret=settings.INTERNAL_JWT_SECRET,
+                tenant_id=str(owner.tenant_id),
+                user_id=str(owner.id),
+                session_id=task_id,
+                request_id=request.run_id,
+                actor_id=request.actor_id,
+                actor_kind="teammate",
+                scope="runtime:goal-budget",
+            )
+            for payload in [{}, {"tokens": 52}, {"tokens": 52}]:
+                result = APIClient().post(
+                    f"/internal/research-tasks/{task_id}/goal-budget",
+                    {"id": goal["id"], "call_id": call_id, **payload},
+                    format="json",
+                    HTTP_AUTHORIZATION=f"Bearer {token}",
+                )
+                assert result.status_code == 200
+            saved = client.get(url).json()["goals"][0]
+            assert saved["used"] == 52 and saved["status"] == "paused"
+            assert DispatchTeammateRuns(DjangoTeammateDispatcher(), runtime).execute() == 0
+            assert runtime.cancelled[-1].teammate_id == request.teammate_id
 
     @pytest.mark.django_db(databases=["default", "session"], transaction=True)
     def test_goal_pause_interrupts_main_and_team_and_retires_queued_work(self, monkeypatch):

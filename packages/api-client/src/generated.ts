@@ -58,6 +58,9 @@ export interface paths {
     get: operations["api_sessions_goals_retrieve"];
     post: operations["api_sessions_goals_create"];
   };
+  "/api/sessions/{session_id}/goals/{goal_id}/budget": {
+    post: operations["api_sessions_goals_budget_create"];
+  };
   "/api/sessions/{session_id}/goals/{goal_id}/cancel": {
     post: operations["api_sessions_goals_cancel_create"];
   };
@@ -242,6 +245,7 @@ export interface components {
       type: string;
     };
     "CreateGoal": {
+      budget?: number;
       objective: string;
       request_id: string;
     };
@@ -257,6 +261,7 @@ export interface components {
     };
     "FormatEnum": "docx" | "pdf";
     "Goal": {
+      budget?: number | null;
       created_at: string;
       id: string;
       objective: string;
@@ -265,8 +270,10 @@ export interface components {
       revision: number;
       status: string;
       updated_at: string;
+      used?: number;
     };
     "GoalControl": {
+      budget?: number;
       supplement?: string;
     };
     "GoalEnvelope": {
@@ -920,6 +927,28 @@ export interface operations {
       200: {
         content: {
           "text/event-stream": string;
+        };
+      };
+    };
+  };
+  "api_sessions_goals_budget_create": {
+    parameters: {
+      path: {
+        goal_id: string;
+        session_id: string;
+      };
+    };
+    requestBody?: {
+      content: {
+        "application/json": components["schemas"]["GoalControl"];
+        "application/x-www-form-urlencoded": components["schemas"]["GoalControl"];
+        "multipart/form-data": components["schemas"]["GoalControl"];
+      };
+    };
+    responses: {
+      200: {
+        content: {
+          "application/json": components["schemas"]["GoalEnvelope"];
         };
       };
     };

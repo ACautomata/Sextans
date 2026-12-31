@@ -14,12 +14,14 @@ export function useGoals(api: ApiClient, sessionId: string | null, goalVersion: 
   const [snapshot, setSnapshot] = useState<{ sessionId: string; goals: Goal[] }>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [limit, setLimit] = useState("");
   const generation = useRef(0);
   const retry = useRef<{ text: string; id: string } | null>(null);
 
   useEffect(() => {
     const version = ++generation.current;
     setSnapshot(undefined);
+    setLimit("");
     setError("");
     setBusy(false);
     retry.current = null;
@@ -46,10 +48,10 @@ export function useGoals(api: ApiClient, sessionId: string | null, goalVersion: 
     return () => { stale = true; };
   }, [api, sessionId, goalVersion, busy]);
 
-  async function submit(text: string) {
+  async function submit(text: string, raise = false) {
     if (!goals || !sessionId || busy) return false;
     const resume = /^resume(?:\s+([\s\S]+))?$/.exec(text);
-    const control = resume || text === "pause" || text === "cancel";
+    const control = raise || resume || text === "pause" || text === "cancel";
     if (resume && current?.status === "blocked" && !resume[1]?.trim()) {
       setError("请先补充缺失条件");
       return false;
@@ -62,6 +64,13 @@ export function useGoals(api: ApiClient, sessionId: string | null, goalVersion: 
       setError("请先结束当前自主目标");
       return false;
     }
+    const budget = Number(limit);
+    if ((!control && limit) || raise) {
+      if (!Number.isInteger(budget) || budget <= (current?.budget ?? 0) || budget > 1e12) {
+        setError("请输入更高的正整数总额度（最多 1 万亿 Token）");
+        return false;
+      }
+    }
     const version = generation.current;
     setBusy(true);
     setError("");
@@ -69,14 +78,18 @@ export function useGoals(api: ApiClient, sessionId: string | null, goalVersion: 
       if (!control && retry.current?.text !== text) retry.current = { text, id: crypto.randomUUID() };
       let goal: Goal;
       if (control && current) {
-        if (resume) goal = await api.resumeGoal(sessionId, current.id, resume[1]?.trim());
+        if (raise) goal = await api.raiseGoalBudget(sessionId, current.id, budget);
+        else if (resume) goal = await api.resumeGoal(sessionId, current.id, resume[1]?.trim());
         else if (text === "pause") goal = await api.pauseGoal(sessionId, current.id);
         else goal = await api.cancelGoal(sessionId, current.id);
       } else {
-        goal = await api.createGoal(sessionId, text, retry.current!.id);
+        goal = limit
+          ? await api.createGoal(sessionId, text, retry.current!.id, budget)
+          : await api.createGoal(sessionId, text, retry.current!.id);
       }
       if (generation.current !== version) return false;
       retry.current = null;
+      setLimit("");
       setSnapshot({ sessionId, goals: [goal, ...goals.filter((item) => item.id !== goal.id)] });
       return true;
     } catch {
@@ -87,13 +100,17 @@ export function useGoals(api: ApiClient, sessionId: string | null, goalVersion: 
     }
   }
 
-  return { current, history: goals?.filter(ended), busy, error, submit };
+  return { current, history: goals?.filter(ended), limit, setLimit, busy, error, submit };
 }
 
 function GoalDetails({ goal }: { goal: Goal }) {
   const { progress, report } = goal;
   return (
     <div className="goal-details">
+      <div>团队累计 {goal.used ?? 0} / {goal.budget ?? "不限"} Token
+        {goal.budget && (goal.used ?? 0) >= goal.budget &&
+          ` · 额度耗尽（超出 ${(goal.used ?? 0) - goal.budget} Token）`}
+      </div>
       {progress?.at(-1) && <div>{progress.at(-1)}</div>}
       {progress && progress.length > 1 && (
         <details><summary>此前进展</summary>
@@ -132,7 +149,7 @@ function GoalAction({ goal, busy, submit }: {
     <>
       {blocked && <input aria-label="补充条件" placeholder="补充条件" value={supplement}
         onChange={(event) => setSupplement(event.target.value)} />}
-      <button className="btn btn-sm" disabled={busy || (blocked && !supplement.trim())}
+      <button className="btn btn-sm" disabled={busy || (goal.used ?? 0) >= (goal.budget ?? Infinity) || (blocked && !supplement.trim())}
         onClick={() => void submit(blocked ? `resume ${supplement.trim()}` : "resume")}>
         恢复目标
       </button>
@@ -145,7 +162,7 @@ export function GoalBar({ goals, readOnly, onSet }: {
   readOnly: boolean;
   onSet: () => void;
 }) {
-  const { current, history, error, busy, submit } = goals;
+  const { current, history, limit, setLimit, error, busy, submit } = goals;
   if (!history && !error) return null;
   if (readOnly && !current && !history?.length && !error) return null;
   return (
@@ -163,6 +180,16 @@ export function GoalBar({ goals, readOnly, onSet }: {
         </div>
       ) : !readOnly && history && (
         <button className="btn btn-sm" disabled={busy} onClick={onSet}>设置自主目标</button>
+      )}
+      {!readOnly && history && (
+        <div className="goal-row">
+          <label>{current ? "新总额度" : "Token 总额度（可选）"}
+            <input type="number" min="1" max="1000000000000" value={limit}
+              disabled={busy} onChange={(event) => setLimit(event.target.value)} />
+          </label>
+          {current && <button className="btn btn-sm" disabled={busy || !limit}
+            onClick={() => void submit("", true)}>追加额度</button>}
+        </div>
       )}
       {current && <GoalDetails goal={current} />}
       {!!history?.length && (

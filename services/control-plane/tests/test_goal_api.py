@@ -284,3 +284,61 @@ class TestGoalApi:
                 url, {**payload, "request_id": str(uuid4())}, content_type="application/json"
             )
             assert not events.dispatch(task["id"], "replacement").request.wakeups
+
+    def test_budget_follows_goal_on_refresh_and_dispatch(self):
+        owner = users.create(tenant=tenants.create())
+        client = Client()
+        users.login(client, owner)
+        task = client.post("/api/sessions", {}, content_type="application/json").json()["session"]
+        url = f"/api/sessions/{task['id']}/goals"
+        payload = {"objective": "检索", "request_id": str(uuid4()), "budget": 100}
+        goal = client.post(url, payload, content_type="application/json").json()["goal"]
+        assert goal["budget"] == 100 and goal["used"] == 0
+        assert client.get(url).json()["goals"] == [goal]
+        request = DjangoEventRepository().dispatch(task["id"], "goal-run").request
+        assert request.goal["budget"] == 100
+
+    def test_late_calls_charge_once_and_only_explicit_funded_resume_restarts(self):
+        owner = users.create(tenant=tenants.create())
+        client = Client()
+        users.login(client, owner)
+        task = client.post("/api/sessions", {}, content_type="application/json").json()["session"]
+        url = f"/api/sessions/{task['id']}/goals"
+        payload = {"objective": "检索", "request_id": str(uuid4()), "budget": 100}
+        goal = client.post(url, payload, content_type="application/json").json()["goal"]
+        controls = f"{url}/{goal['id']}"
+        request = DjangoEventRepository().dispatch(task["id"], "goal-run").request
+        token = InternalToken.issue(
+            secret=settings.INTERNAL_JWT_SECRET,
+            tenant_id=str(request.tenant_id),
+            user_id=str(owner.id),
+            session_id=task["id"],
+            request_id="goal-run",
+            actor_id="main",
+            actor_kind="main_assistant",
+            scope="runtime:goal-budget",
+        )
+
+        def meter(call, **data):
+            return Client().post(
+                f"/internal/research-tasks/{task['id']}/goal-budget",
+                {"id": goal["id"], "call_id": str(call), **data},
+                content_type="application/json",
+                HTTP_AUTHORIZATION=f"Bearer {token}",
+            )
+
+        first, late = uuid4(), uuid4()
+        assert meter(first).status_code == meter(late).status_code == 200
+        assert meter(first, tokens=100).status_code == 200
+        assert meter(uuid4()).status_code == 409
+        assert meter(late, tokens=25).status_code == meter(late, tokens=25).status_code == 200
+        saved = client.get(url).json()["goals"][0]
+        assert saved["used"] == 125 and saved["status"] == "paused"
+        assert client.post(f"{controls}/resume").status_code == 409
+        top_up = {"budget": 150}
+        for _ in range(2):
+            saved = client.post(
+                f"{controls}/budget", top_up, content_type="application/json"
+            ).json()["goal"]
+            assert saved["budget"] == 150 and saved["status"] == "paused"
+        assert client.post(f"{controls}/resume").json()["goal"]["status"] == "running"

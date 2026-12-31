@@ -46,6 +46,7 @@ from runtime.app.gate.idempotency import (
     ResumeReservation,
 )
 from runtime.app.gate.model import InterruptNotPending
+from runtime.app.goal_budget import GoalMeter, current_account
 from runtime.app.graph import AgentState
 from runtime.app.handoff.consumer import HandoffInitializationError
 from runtime.app.operations import (
@@ -82,7 +83,9 @@ class RunOrchestrator:
         archive: ArchiveRecorder | None = None,
         declarations: Any | None = None,
         tool_result_retention: ToolResultRetention | None = None,
+        goal_meter: GoalMeter | None = None,
     ) -> None:
+        self._goal_meter = goal_meter
         self._graph = graph
         self._events = events
         self._idempotency = idempotency or InMemoryIdempotencyStore()
@@ -484,6 +487,8 @@ class RunOrchestrator:
                 "team_task_id": actor_values.get("team_task_id"),
             }
         await self._emit_status(session_id, tenant_id, run_id, RunState.RUNNING, actor)
+        account = self._goal_meter.bind(actor_values, run_id) if self._goal_meter else None
+        token = current_account.set(account)
         try:
             await asyncio.wait_for(
                 self._stream(graph_input, config, session_id, run_id, reply, actor),
@@ -528,6 +533,9 @@ class RunOrchestrator:
                 actor=actor,
             )
             return False
+
+        finally:
+            current_account.reset(token)
 
     async def checkpoint_for(self, session_id: UUID, execution_id: str | None = None) -> Any:
         return await self._graph.aget_state(self._config(session_id, execution_id))

@@ -60,6 +60,7 @@ from runtime.app.gate.idempotency import ResumeInProgress
 from runtime.app.gate.model import InterruptNotPending
 from runtime.app.gate.postgres_idempotency import OperationResumeReceiptStore
 from runtime.app.goal import GoalCommandTool
+from runtime.app.goal_budget import GoalMeter
 from runtime.app.graph import ReActGraph
 from runtime.app.handoff.consumer import HandoffConsumer, RuntimeHandoffInitializer
 from runtime.app.handoff.draft import (
@@ -692,6 +693,9 @@ class RuntimeApplication:
         orchestrator = RunOrchestrator(
             graph,
             events,
+            goal_meter=GoalMeter(
+                self._settings.control_plane_url, self._settings.internal_jwt_secret
+            ),
             idempotency=OperationResumeReceiptStore(operations),
             skills=skills,
             run_timeout_seconds=self._settings.run_timeout_seconds,

@@ -672,6 +672,8 @@ GOAL_TERMINAL = ("completed", "cancelled")
 
 
 class Goal(models.Model):
+    budget = models.PositiveBigIntegerField(null=True)
+    used = models.PositiveBigIntegerField(default=0)
     generation = models.PositiveIntegerField(default=0)
     id = models.UUIDField(primary_key=True, default=Uuid7.new, editable=False)
     session = models.ForeignKey(Session, on_delete=models.CASCADE)
@@ -707,5 +709,21 @@ class Goal(models.Model):
             "generation": goal.generation,
             "report": goal.report,
             "id": str(goal.id), "objective": goal.objective, "original": goal.objective,
-            "revision": goal.revision, "status": goal.status, "budget": None, "used": 0,
+            "revision": goal.revision, "status": goal.status,
+            "budget": goal.budget, "used": goal.used,
         }
+
+
+class GoalCall(models.Model):
+    call_id = models.UUIDField()
+    goal = models.ForeignKey(Goal, on_delete=models.CASCADE)
+    run_id = models.TextField()
+    actor_id = models.TextField()
+    tokens = models.PositiveBigIntegerField(null=True)
+
+    class Meta:
+        app_label = "session_db"
+        db_table = "goal_call"
+        constraints = [
+            models.UniqueConstraint(fields=["goal", "call_id"], name="goal_call_unique")
+        ]

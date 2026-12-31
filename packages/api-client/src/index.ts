@@ -448,10 +448,18 @@ export class ApiClient {
     return data.goals;
   }
 
-  async createGoal(sessionId: string, objective: string, requestId: string): Promise<Goal> {
+  async createGoal(sessionId: string, objective: string, requestId: string, budget?: number): Promise<Goal> {
     const data = await this.request<ApiSchemas["GoalEnvelope"]>(`/api/sessions/${sessionId}/goals`, {
-      method: "POST", body: JSON.stringify({ objective, request_id: requestId }),
+      method: "POST", body: JSON.stringify({ objective, request_id: requestId, budget }),
     });
+    return data.goal;
+  }
+
+  async raiseGoalBudget(sessionId: string, goalId: string, budget: number): Promise<Goal> {
+    const data = await this.request<ApiSchemas["GoalEnvelope"]>(
+      `/api/sessions/${sessionId}/goals/${goalId}/budget`,
+      { method: "POST", body: JSON.stringify({ budget }) },
+    );
     return data.goal;
   }
 

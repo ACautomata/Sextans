@@ -9,6 +9,7 @@ import pytest
 from langgraph.checkpoint.memory import InMemorySaver
 from runtime.app.config import Settings
 from runtime.app.context import ContextBudget
+from runtime.app.goal_budget import GoalMeter
 from runtime.app.graph import ReActGraph
 from runtime.app.llm import LangChainChatModel
 from runtime.app.main import RuntimeApplication
@@ -61,6 +62,59 @@ class TestLlmProviderRuntime:
         )
         lines.append("data: [DONE]\n\n")
         return "".join(lines)
+
+    async def test_only_active_goal_calls_are_admitted_and_charged(self):
+
+        calls = []
+
+        def handler(request):
+            if request.url.host == "control":
+                calls.append(json.loads(request.content))
+                return httpx.Response(200, json={"used": 0, "budget": 100})
+            calls.append("provider")
+            body = self.sse_body(["结果"]).replace(
+                "data: [DONE]",
+                'data: {"choices":[],"usage":{"prompt_tokens":40,"completion_tokens":9}}\n\n'
+                "data: [DONE]",
+            )
+            return httpx.Response(200, text=body, headers={"Content-Type": "text/event-stream"})
+
+        transport = httpx.MockTransport(handler)
+        settings = ProviderSettings.from_env(
+            {
+                "LLM_PROVIDER": "openai_compatible",
+                "VLLM_BASE_URL": "http://vllm:8000",
+                "MODEL_NAME": "main-model",
+            }
+        )
+        provider = LLMProvider(
+            settings,
+            OpenAICompatibleChatProvider(transport=transport),
+            ScriptedEmbeddingProvider(),
+        )
+        try:
+            model = LangChainChatModel(provider.chat_model(ModelPurpose.AGENT_MAIN))
+            graph = ReActGraph(model, checkpointer=InMemorySaver()).compile()
+            runner = RunOrchestrator(
+                graph,
+                FakeEventWriter(),
+                goal_meter=GoalMeter("http://control", "x" * 32, transport),
+            )
+            goal_id = str(uuid4())
+            for status in ["running", "paused"]:
+                request = self.make_request()
+                request.goal = {"id": goal_id, "status": status}
+                await runner.run(request, status)
+        finally:
+            await provider.aclose()
+        admission = {"id": goal_id, "call_id": calls[1]["call_id"]}
+        assert calls == [
+            {"id": goal_id},
+            admission,
+            "provider",
+            {**admission, "tokens": 49},
+            "provider",
+        ]
 
     async def test_langchain_adapter_streams_scripted_provider_through_graph(self) -> None:
         settings = ProviderSettings.from_env(

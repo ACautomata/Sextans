@@ -106,6 +106,25 @@ describe("Workspace teammate team view", () => {
 });
 
 describe("Workspace goals", () => {
+  it("shows team overage and requires a separate resume after raising the limit", async () => {
+    const goal = {
+      id: "g", objective: "寻找候选", status: "paused", used: 125, budget: 100,
+    };
+    const api = fakeApi({
+      listGoals: vi.fn().mockResolvedValue([goal]),
+      raiseGoalBudget: vi.fn().mockResolvedValue({ ...goal, budget: 150 }),
+      resumeGoal: vi.fn(),
+    });
+    render(<Workspace api={api} user={user} onLogout={vi.fn()} />);
+    expect(await screen.findByText(/超出 25 Token/)).toBeVisible();
+    expect(screen.getByText("恢复目标")).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("新总额度"), { target: { value: "150" } });
+    fireEvent.click(screen.getByText("追加额度"));
+    expect(await screen.findByText(/125 \/ 150 Token/)).toBeVisible();
+    expect(screen.getByText("恢复目标")).toBeEnabled();
+    expect(api.resumeGoal).not.toHaveBeenCalled();
+  });
+
   it("restores merged progress, blockers and completion evidence", async () => {
     const api = fakeApi({ listGoals: vi.fn().mockResolvedValue([
       { id: "g2", objective: "整理样品", status: "blocked", progress: ["找到三种样品"],

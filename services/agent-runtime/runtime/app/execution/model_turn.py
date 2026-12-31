@@ -7,6 +7,7 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from runtime.app.archive.model import ArchiveUnavailable
 from runtime.app.context_assembly import PromptAssembler
 from runtime.app.execution.ports import OverflowDetector, TrajectoryRecorder
+from runtime.app.goal_budget import GoalAccount
 
 
 class AgentModelCall:
@@ -31,6 +32,7 @@ class AgentModelCall:
         max_attempts = 2 if self._assembly.has_compaction else 1
         drain = getattr(llm, "drain_observed_interactions", None)
         for attempt_index in range(max_attempts):
+            await GoalAccount.refresh(state.get("goal"))
             if attempt_index == 0:
                 assembly = await self._assembly.assemble(state, schemas)
             else:

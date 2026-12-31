@@ -26,7 +26,7 @@ class TeammateRunRequests:
 
     def from_row(self, row: Teammate, outbox: TaskEventOutbox) -> TeammateRunRequest:
         return TeammateRunRequest(
-            goal=Goal.current_data(row.tenant_id, row.task_id),
+            goal=Goal.current_data(row.tenant_id, row.task_id) if row.goal_id else None,
             research_task_id=row.task_id,
             teammate_id=row.id,
             actor_id=row.actor_id,

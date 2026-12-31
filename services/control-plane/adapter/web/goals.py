@@ -37,6 +37,8 @@ class GoalReportSerializer(serializers.Serializer):
 
 
 class GoalSerializer(serializers.Serializer):
+    used = serializers.IntegerField(required=False)
+    budget = serializers.IntegerField(required=False, allow_null=True)
     progress = serializers.ListField(child=serializers.CharField(), required=False)
     report = GoalReportSerializer(required=False)
     id = serializers.UUIDField()
@@ -56,6 +58,7 @@ class GoalsEnvelopeSerializer(serializers.Serializer):
 
 
 class CreateGoalSerializer(serializers.Serializer):
+    budget = serializers.IntegerField(required=False, min_value=1, max_value=10**12)
     objective = serializers.CharField(max_length=10000)
     request_id = serializers.UUIDField()
 
@@ -123,6 +126,7 @@ class GoalAccess:
 
 
 class GoalControlSerializer(serializers.Serializer):
+    budget = serializers.IntegerField(required=False, min_value=1, max_value=10**12)
     supplement = serializers.CharField(required=False, max_length=10000)
 
 
@@ -141,7 +145,20 @@ class GoalControlView(APIView):
         )
         if goal is None:
             raise SessionNotFound(str(goal_id))
-        if self.action == "resume":
+        if self.action == "budget":
+            payload = GoalControlSerializer(data=request.data)
+            payload.is_valid(raise_exception=True)
+            limit = payload.validated_data.get("budget")
+            if goal.status in GOAL_TERMINAL or not limit or limit < (goal.budget or 0):
+                raise SessionNotWritable("只能提高未结束目标的额度")
+            if limit != goal.budget:
+                goal.budget = limit
+                goal.save(update_fields=["budget", "updated_at"])
+                if goal.used >= limit and goal.status in {"running", "waiting"}:
+                    DjangoEventRepository.halt_goal(goal, "paused")
+        elif self.action == "resume":
+            if goal.budget and goal.used >= goal.budget:
+                raise SessionNotWritable("请先追加额度")
             if goal.status in GOAL_TERMINAL:
                 raise SessionNotWritable("已结束的目标无法恢复")
             if goal.status == "blocked":
