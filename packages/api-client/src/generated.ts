@@ -272,6 +272,7 @@ export interface components {
       status: string;
       updated_at: string;
       used?: number;
+      waiting_for: string[];
     };
     "GoalControl": {
       budget?: number;

@@ -145,6 +145,7 @@ describe("Workspace goals", () => {
   it("preserves the draft when entering goal mode and keeps viewers read-only", async () => {
     const api = fakeApi({ listGoals: vi.fn().mockResolvedValueOnce([]).mockResolvedValue([{
       id: "goal-1", objective: "检索论文", revision: 1, status: "waiting",
+      waiting_for: ["协作者 文献调查员", "计算 op"],
       created_at: task.created_at, updated_at: task.updated_at,
     }]) });
     const first = render(<Workspace api={api} user={user} onLogout={vi.fn()} />);
@@ -157,6 +158,7 @@ describe("Workspace goals", () => {
     first.unmount();
     render(<Workspace api={api} user={{ ...user, role: "viewer" }} onLogout={vi.fn()} />);
     expect(await screen.findByText("检索论文")).toBeVisible();
+    expect(screen.getByText("等待：协作者 文献调查员、计算 op")).toBeVisible();
     expect(screen.queryByRole("button", { name: "取消目标" })).toBeNull();
     expect(screen.queryByRole("button", { name: "设置自主目标" })).toBeNull();
   });

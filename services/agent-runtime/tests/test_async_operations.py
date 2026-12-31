@@ -375,6 +375,48 @@ class IndeterminateRecoveryOrchestrator:
 
 
 class TestAsyncOperations:
+    async def test_goal_interjection_answers_without_forgetting_the_pending_tool(self):
+        request = RuntimeRunRequest(
+            session_id=uuid4(), tenant_id=uuid4(), user_id=uuid4(), session_kind="research_task",
+            request_id="start", active_skills=["molecule_screening"],
+            goal={"id": str(uuid4()), "status": "running", "objective": "计算"},
+        )
+        events = RecordingEvents()
+        operations = InMemoryOperationStore()
+        model = ScriptedToolModel(turns=[
+            AIMessage(content="", tool_calls=[
+                {"name": "compute_properties", "args": {}, "id": "call-1"}
+            ]),
+            AIMessage(content="仍在计算"),
+            AIMessage(content="核验完成"),
+        ])
+        graph = ReActGraph(
+            model, tools={"compute_properties": OperationTool()}, checkpointer=InMemorySaver(),
+            events=events, operations=operations, catalog=ToolCatalog([
+                ToolDefinition("compute_properties", "properties", {"type": "object"})
+            ]),
+        ).compile()
+        runtime = RunOrchestrator(graph, events, operations=operations)
+        await runtime.run(request, "start")
+        question = request.model_copy(update={
+            "goal": {**request.goal, "status": "waiting"},
+            "message": RuntimeMessage(
+                id=uuid4(), seq=1, content=[{"type": "text", "text": "进展如何？"}]
+            ),
+        })
+        await runtime.run(question, "question")
+        assert [data["content"][0]["text"] for kind, data in events.events
+                if kind == SSEEventType.MESSAGE_COMPLETED] == ["仍在计算"]
+        result = request.model_copy(update={"wakeups": [OperationWakeup(
+            operation_id="operation-1", event_id="done", tool_call_id="call-1",
+            tool_name="compute_properties", correlation_id="call-1", status="completed",
+            output={"value": 42},
+        )]})
+        await runtime.wake(result, "done")
+        await runtime.wake(result, "retry")
+        assert [data["content"][0]["text"] for kind, data in events.events
+                if kind == SSEEventType.MESSAGE_COMPLETED] == ["仍在计算", "核验完成"]
+
     async def test_async_tool_persists_wait_ends_turn_and_completion_resumes(self) -> None:
         request = RuntimeRunRequest(
             session_id=uuid4(),

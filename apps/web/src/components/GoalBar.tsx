@@ -111,6 +111,7 @@ function GoalDetails({ goal }: { goal: Goal }) {
         {goal.budget && (goal.used ?? 0) >= goal.budget &&
           ` · 额度耗尽（超出 ${(goal.used ?? 0) - goal.budget} Token）`}
       </div>
+      {!!goal.waiting_for?.length && <div>等待：{goal.waiting_for.join("、")}</div>}
       {!!goal.previous_objectives?.length && (
         <details>
           <summary>修订记录 · 当前第 {goal.revision} 版</summary>

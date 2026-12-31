@@ -147,12 +147,28 @@ class DjangoEventRepository:
             )
             return received
 
+    @classmethod
+    def outstanding_operations(cls, task: Session) -> list[str]:
+        pending = task.waiting_for
+        if not pending:
+            return []
+        received = InboxReceipt.objects.filter(task=task, status="received").select_related("event")
+        done = {
+            row.event.payload["operation_id"]
+            for row in received
+            if MainRunPolicy.matching_wait(pending, cls._envelope(row.event))
+        }
+        return [item["operation_id"] for item in pending if item["operation_id"] not in done]
+
     def wait_for_operations(self, task_id: UUID, run_id: str, event: EventInput) -> ReceivedEvent:
         """Release the run lease and record its durable wait in one local transaction."""
         with transaction.atomic(using="session"):
             received = self.receive(event)
             task = Session.objects.using("session").select_for_update().get(id=task_id)
             if task.active_run_id == run_id and task.run_state == "running":
+                Goal.objects.filter(session=task, status="running").update(
+                    status="waiting", updated_at=datetime.now(UTC)
+                )
                 task.run_state = "waiting"
                 task.active_run_id = None
                 task.run_claimed_at = None
@@ -377,6 +393,20 @@ class DjangoEventRepository:
             ):
                 return DispatchDecision(run_id=run_id)
             selected = self._selected(receipts, task.run_state, pending)
+            if goal and goal.status == "waiting" and pending and task.run_state == "waiting":
+                # The runtime resumes a tool batch as one turn. Keep partial results
+                # in the inbox until every pending tool has a matching receipt.
+                matches = {
+                    item.event_id: item.event.payload["operation_id"]
+                    for item in receipts
+                    if MainRunPolicy.matching_wait(pending, self._envelope(item.event))
+                }
+                selected = [
+                    item.event_id for item in receipts
+                    if item.event.event_type == "user.message.received"
+                ]
+                if {item["operation_id"] for item in pending} == set(matches.values()):
+                    selected.extend(matches)
             if not selected:
                 return DispatchDecision(run_id=run_id)
             if goal and goal.status == "waiting" and any(

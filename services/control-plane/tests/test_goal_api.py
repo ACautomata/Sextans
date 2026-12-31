@@ -7,11 +7,13 @@ import pytest
 from adapter.db.event_repository import DjangoEventRepository
 from adapter.db.repositories import DjangoSessionRepository
 from application.events.model import EventInput
+from application.session.use_case import RecordSessionStatus
 from django.conf import settings
 from django.db import connections
 from django.test import Client
 from sextans.common import InternalToken
 from test_artifact_api import TestArtifactApi as ArtifactFixtures
+from test_collaboration_api import TestCollaborationApi as CollaborationFixtures
 from testsupport.rbac_fixtures import tenants, users
 
 
@@ -268,6 +270,9 @@ class TestGoalApi:
                 **scope, type="main.wait_requested", payload={"operation_ids": ["op"]},
             )
         )
+        waiting = client.get(url).json()["goals"][0]
+        assert waiting["status"] == "waiting"
+        assert waiting["waiting_for"] == ["计算 op"]
         if action == "stop":
             client.post(f"/api/sessions/{task['id']}/stop")
         else:
@@ -296,63 +301,84 @@ class TestGoalApi:
             )
             assert not events.dispatch(task["id"], "replacement").request.wakeups
 
-    def test_budget_follows_goal_on_refresh_and_dispatch(self):
+    def test_goal_waits_for_both_compute_and_teammate_once(self):
+
         owner = users.create(tenant=tenants.create())
         client = Client()
         users.login(client, owner)
         task = client.post("/api/sessions", {}, content_type="application/json").json()["session"]
         url = f"/api/sessions/{task['id']}/goals"
-        payload = {"objective": "检索", "request_id": str(uuid4()), "budget": 100}
-        goal = client.post(url, payload, content_type="application/json").json()["goal"]
-        assert goal["budget"] == 100 and goal["used"] == 0
-        assert client.get(url).json()["goals"] == [goal]
-        request = DjangoEventRepository().dispatch(task["id"], "goal-run").request
-        assert request.goal["budget"] == 100
-
-    def test_late_calls_charge_once_and_only_explicit_funded_resume_restarts(self):
-        owner = users.create(tenant=tenants.create())
-        client = Client()
-        users.login(client, owner)
-        task = client.post("/api/sessions", {}, content_type="application/json").json()["session"]
-        url = f"/api/sessions/{task['id']}/goals"
-        payload = {"objective": "检索", "request_id": str(uuid4()), "budget": 100}
-        goal = client.post(url, payload, content_type="application/json").json()["goal"]
-        controls = f"{url}/{goal['id']}"
-        request = DjangoEventRepository().dispatch(task["id"], "goal-run").request
-        token = InternalToken.issue(
-            secret=settings.INTERNAL_JWT_SECRET,
-            tenant_id=str(request.tenant_id),
-            user_id=str(owner.id),
-            session_id=task["id"],
-            request_id="goal-run",
-            actor_id="main",
-            actor_kind="main_assistant",
-            scope="runtime:goal-budget",
-        )
-
-        def meter(call, **data):
-            return Client().post(
-                f"/internal/research-tasks/{task['id']}/goal-budget",
-                {"id": goal["id"], "call_id": str(call), **data},
-                content_type="application/json",
-                HTTP_AUTHORIZATION=f"Bearer {token}",
+        client.post(url, {"objective": "比较", "request_id": str(uuid4())},
+                    content_type="application/json")
+        events = DjangoEventRepository()
+        request = events.dispatch(task["id"], "research").request
+        assert events.deliver_pending_run("research", lambda _: None)
+        teammate = CollaborationFixtures().call_create(
+            request.session_id, request.tenant_id, request.user_id
+        ).json()["operation_id"]
+        scope = dict(research_task_id=request.session_id, actor_kind="main_assistant",
+                     actor_id="main", correlation_id="research")
+        events.wait_for_operations(
+            request.session_id, "research", EventInput(
+                **scope, type="main.wait_requested", payload={"operation_ids": ["op", teammate]},
             )
-
-        first, late = uuid4(), uuid4()
-        assert meter(first).status_code == meter(late).status_code == 200
-        assert meter(first, tokens=100).status_code == 200
-        assert meter(uuid4()).status_code == 409
-        assert meter(late, tokens=25).status_code == meter(late, tokens=25).status_code == 200
-        saved = client.get(url).json()["goals"][0]
-        assert saved["used"] == 125 and saved["status"] == "paused"
-        assert client.post(f"{controls}/resume").status_code == 409
-        top_up = {"budget": 150}
+        )
+        assert client.get(url).json()["goals"][0]["waiting_for"] == [
+            "计算 op", "协作者 文献调查员",
+        ]
+        events.receive(EventInput(
+            **scope, type="collaboration.message.received",
+            payload={"message_id": str(uuid4()), "content": "无关消息"},
+        ))
+        for operation in ["other", "op"]:
+            events.receive(EventInput(
+                **scope, type="mcp.operation.completed",
+                payload={"operation_id": operation, "tool_call_id": "call", "output": {}},
+            ))
+            assert events.dispatch(task["id"], "early").request is None
+        assert client.get(url).json()["goals"][0]["waiting_for"] == ["协作者 文献调查员"]
         for _ in range(2):
-            saved = client.post(
-                f"{controls}/budget", top_up, content_type="application/json"
-            ).json()["goal"]
-            assert saved["budget"] == 150 and saved["status"] == "paused"
-        assert client.post(f"{controls}/resume").json()["goal"]["status"] == "running"
+            events.receive(EventInput(
+                **scope, type="teammate.completed",
+                payload={"operation_id": teammate, "tool_call_id": "team", "output": {}},
+            ))
+        wake = events.dispatch(task["id"], "wake").request
+        assert wake.goal["status"] == "running"
+        assert [item.operation_id for item in wake.wakeups] == ["op", teammate]
+
+    def test_goal_waiting_for_approval_only_resumes_the_matching_rejection(self):
+
+        owner = users.create(tenant=tenants.create())
+        client = Client()
+        users.login(client, owner)
+        task = client.post("/api/sessions", {}, content_type="application/json").json()["session"]
+        url = f"/api/sessions/{task['id']}/goals"
+        client.post(url, {"objective": "比较", "request_id": str(uuid4())},
+                    content_type="application/json")
+        events = DjangoEventRepository()
+        request = events.dispatch(task["id"], "approval").request
+        assert events.deliver_pending_run("approval", lambda _: None)
+        RecordSessionStatus(DjangoSessionRepository()).execute(
+            request.tenant_id, request.session_id, "interrupted", "approval"
+        )
+        events.release_run(request.session_id, "approval")
+        goal = client.get(url).json()["goals"][0]
+        assert goal["status"] == "waiting"
+        assert goal["waiting_for"] == ["人工确认"]
+        for run in ["old", "approval"]:
+            decision = EventInput(
+                research_task_id=request.session_id, actor_kind="user", actor_id=str(owner.id),
+                type="interrupt.rejected", causal_id=run, correlation_id="gate",
+                payload={"run_id": run, "interrupt_id": "gate", "idempotency_key": run,
+                         "response": {"action": "reject"}},
+            )
+            events.receive(decision)
+            events.receive(decision)
+            resumed = events.dispatch(task["id"], "review").request
+            if run == "old":
+                assert resumed is None
+        assert resumed.goal["status"] == "running"
+        assert resumed.resume.response.action == "reject"
 
     def test_explicit_user_goal_and_revision_at_next_dispatch(self):
         client = Client()
@@ -444,3 +470,61 @@ class TestGoalApi:
         ).json()
         assert "goal_reply" not in question
         assert not client.get(f"{url}/goals").json()["goals"]
+
+    def test_budget_follows_goal_on_refresh_and_dispatch(self):
+        owner = users.create(tenant=tenants.create())
+        client = Client()
+        users.login(client, owner)
+        task = client.post("/api/sessions", {}, content_type="application/json").json()["session"]
+        url = f"/api/sessions/{task['id']}/goals"
+        payload = {"objective": "检索", "request_id": str(uuid4()), "budget": 100}
+        goal = client.post(url, payload, content_type="application/json").json()["goal"]
+        assert goal["budget"] == 100 and goal["used"] == 0
+        assert client.get(url).json()["goals"] == [goal]
+        request = DjangoEventRepository().dispatch(task["id"], "goal-run").request
+        assert request.goal["budget"] == 100
+
+    def test_late_calls_charge_once_and_only_explicit_funded_resume_restarts(self):
+        owner = users.create(tenant=tenants.create())
+        client = Client()
+        users.login(client, owner)
+        task = client.post("/api/sessions", {}, content_type="application/json").json()["session"]
+        url = f"/api/sessions/{task['id']}/goals"
+        payload = {"objective": "检索", "request_id": str(uuid4()), "budget": 100}
+        goal = client.post(url, payload, content_type="application/json").json()["goal"]
+        controls = f"{url}/{goal['id']}"
+        request = DjangoEventRepository().dispatch(task["id"], "goal-run").request
+        token = InternalToken.issue(
+            secret=settings.INTERNAL_JWT_SECRET,
+            tenant_id=str(request.tenant_id),
+            user_id=str(owner.id),
+            session_id=task["id"],
+            request_id="goal-run",
+            actor_id="main",
+            actor_kind="main_assistant",
+            scope="runtime:goal-budget",
+        )
+
+        def meter(call, **data):
+            return Client().post(
+                f"/internal/research-tasks/{task['id']}/goal-budget",
+                {"id": goal["id"], "call_id": str(call), **data},
+                content_type="application/json",
+                HTTP_AUTHORIZATION=f"Bearer {token}",
+            )
+
+        first, late = uuid4(), uuid4()
+        assert meter(first).status_code == meter(late).status_code == 200
+        assert meter(first, tokens=100).status_code == 200
+        assert meter(uuid4()).status_code == 409
+        assert meter(late, tokens=25).status_code == meter(late, tokens=25).status_code == 200
+        saved = client.get(url).json()["goals"][0]
+        assert saved["used"] == 125 and saved["status"] == "paused"
+        assert client.post(f"{controls}/resume").status_code == 409
+        top_up = {"budget": 150}
+        for _ in range(2):
+            saved = client.post(
+                f"{controls}/budget", top_up, content_type="application/json"
+            ).json()["goal"]
+            assert saved["budget"] == 150 and saved["status"] == "paused"
+        assert client.post(f"{controls}/resume").json()["goal"]["status"] == "running"

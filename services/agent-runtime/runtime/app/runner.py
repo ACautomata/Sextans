@@ -263,6 +263,16 @@ class RunOrchestrator:
             "team_task_id": actor_values.get("team_task_id"),
         }
         if waits:
+            messages = snapshot.values.get("messages", [])
+            if (
+                snapshot.values.get("goal") and messages
+                and isinstance(messages[-1], AIMessage) and not messages[-1].tool_calls
+            ):
+                await self._archive.ensure_messages(dict(snapshot.values))
+                await self._emit_message_completed(
+                    session_id, tenant_id, run_id, self._text_of(messages[-1].content),
+                    MessageStatus.COMPLETED, snapshot_actor,
+                )
             await self._events.emit(
                 session_id,
                 SSEEventType.OPERATION_WAITING,
@@ -681,6 +691,7 @@ class RunOrchestrator:
                 session_used_chars=used,
                 status="error" if item.status != "completed" else "success",
             )
+            message.id = str(uuid5(session_id, item.operation_id))
             used += len(message.content)
             messages.append(message)
         wakeup_run_id = f"wakeup-{Uuid7.new()}"
@@ -818,6 +829,7 @@ class RunOrchestrator:
                 session_used_chars=used,
                 status="error" if wakeup.status != "completed" else "success",
             )
+            message.id = str(uuid5(request.session_id, wakeup.operation_id))
             used += len(message.content)
             messages.append(message)
             if wakeup.tool_name == "solve_model":
@@ -929,6 +941,17 @@ class RunOrchestrator:
             ),
         }
         state["run_id"] = run_id
+        if request.message and request.goal and previous.get("pending_waits"):
+            # Close tool-call pairs before the question. LangGraph replaces each
+            # pending acknowledgement in place when its actual result arrives.
+            state["messages"] = [
+                ToolMessage(
+                    id=str(uuid5(session_id, wait["operation_id"])),
+                    tool_call_id=wait["tool_call_id"], name=wait["tool_name"],
+                    content='{"pending":true}',
+                )
+                for wait in previous["pending_waits"]
+            ] + state["messages"]
         if request.message is not None:
             await self._archive.append(state, "user.input", request.message.model_dump(mode="json"))
         await self._execute_turn(state, config, session_id, request.tenant_id, run_id)

@@ -13,7 +13,7 @@ from sextans.contracts import RuntimeCancelRequest
 
 from adapter.db.event_repository import DjangoEventRepository
 from adapter.db.repositories import DjangoSessionRepository
-from adapter.db.session.models import GOAL_TERMINAL, Goal, Session
+from adapter.db.session.models import GOAL_TERMINAL, Goal, Session, Teammate
 from adapter.runtime.client import HttpAgentRuntimeGateway
 from adapter.web.audit import RequestAudit
 
@@ -39,6 +39,27 @@ class GoalReportSerializer(serializers.Serializer):
 class GoalSerializer(serializers.Serializer):
     used = serializers.IntegerField(required=False)
     budget = serializers.IntegerField(required=False, allow_null=True)
+    waiting_for = serializers.SerializerMethodField()
+
+    def get_waiting_for(self, goal) -> list[str]:
+        if goal.status not in {"waiting", "paused"}:
+            return []
+        session = goal.session
+        waits = ["人工确认"] if session.run_state == "interrupted" else []
+        pending = DjangoEventRepository.outstanding_operations(session)
+        if not pending:
+            return waits
+        names = {
+            str(pk): name for pk, name in Teammate.objects.filter(
+                task=session, tenant_id=goal.tenant_id
+            ).values_list("pk", "name")
+        }
+        for operation in pending:
+            waits.append(
+                f"协作者 {names[operation]}" if operation in names else f"计算 {operation}"
+            )
+        return waits
+
     previous_objectives = serializers.ListField(child=serializers.CharField(), required=False)
     progress = serializers.ListField(child=serializers.CharField(), required=False)
     report = GoalReportSerializer(required=False)
