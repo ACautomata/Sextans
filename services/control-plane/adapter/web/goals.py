@@ -1,5 +1,6 @@
 from uuid import UUID
 
+from application.events.model import EventInput
 from application.session.access import SessionAccessGuard
 from application.session.model import SessionNotFound, SessionNotWritable
 from django.db import transaction
@@ -9,12 +10,32 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from adapter.db.event_repository import DjangoEventRepository
 from adapter.db.repositories import DjangoSessionRepository
 from adapter.db.session.models import GOAL_TERMINAL, Goal, Session
 from adapter.web.audit import RequestAudit
 
 
+class RequirementSerializer(serializers.Serializer):
+    requirement = serializers.CharField()
+    satisfied = serializers.BooleanField()
+    evidence = serializers.CharField()
+    limitations = serializers.CharField()
+    artifact_ids = serializers.ListField(child=serializers.UUIDField())
+    tool_call_ids = serializers.ListField(child=serializers.CharField())
+
+
+class GoalReportSerializer(serializers.Serializer):
+    summary = serializers.CharField(required=False)
+    requirements = RequirementSerializer(many=True, required=False)
+    attempts = serializers.CharField(required=False)
+    partial_results = serializers.CharField(required=False)
+    missing = serializers.CharField(required=False)
+
+
 class GoalSerializer(serializers.Serializer):
+    progress = serializers.ListField(child=serializers.CharField(), required=False)
+    report = GoalReportSerializer(required=False)
     id = serializers.UUIDField()
     objective = serializers.CharField()
     revision = serializers.IntegerField()
@@ -63,6 +84,17 @@ class GoalsView(APIView):
         if goals.exclude(status__in=GOAL_TERMINAL).exists():
             raise SessionNotWritable("请先结束当前自主目标")
         goal = Goal.objects.create(tenant_id=session.tenant_id, session_id=session.id, **data)
+        DjangoEventRepository().receive(
+            EventInput(
+                research_task_id=session.id,
+                actor_kind="user",
+                actor_id=str(session.user_id),
+                type="goal.started",
+                event_id=f"goal-start:{goal.id}",
+                correlation_id=str(goal.id),
+                payload={"goal_id": str(goal.id)},
+            )
+        )
         return Response({"goal": GoalSerializer(goal).data}, status=201)
 
 

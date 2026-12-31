@@ -319,6 +319,7 @@ class RuntimeMessage(BaseModel):
 
 
 class RuntimeRunRequest(BaseModel):
+    goal: dict[str, Any] | None = None
     session_id: UUID
     tenant_id: UUID
     user_id: UUID

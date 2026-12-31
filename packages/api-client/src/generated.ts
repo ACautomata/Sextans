@@ -254,12 +254,21 @@ export interface components {
       created_at: string;
       id: string;
       objective: string;
+      progress?: string[];
+      report?: components["schemas"]["GoalReport"];
       revision: number;
       status: string;
       updated_at: string;
     };
     "GoalEnvelope": {
       goal: components["schemas"]["Goal"];
+    };
+    "GoalReport": {
+      attempts?: string;
+      missing?: string;
+      partial_results?: string;
+      requirements?: components["schemas"]["Requirement"][];
+      summary?: string;
     };
     "GoalsEnvelope": {
       goals: components["schemas"]["Goal"][];
@@ -527,6 +536,14 @@ export interface components {
       prompt_trimmed: boolean;
       raw_missing: boolean;
       record_count: number;
+    };
+    "Requirement": {
+      artifact_ids: string[];
+      evidence: string;
+      limitations: string;
+      requirement: string;
+      satisfied: boolean;
+      tool_call_ids: string[];
     };
     "ResearchTaskEventRequest": {
       actor: Record<string, unknown>;

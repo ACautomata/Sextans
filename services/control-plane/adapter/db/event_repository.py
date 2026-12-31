@@ -34,6 +34,7 @@ from sextans.contracts import (
 
 from adapter.db.identity.models import User
 from adapter.db.session.models import (
+    Goal,
     InboxReceipt,
     Session,
     TaskEvent,
@@ -279,6 +280,11 @@ class DjangoEventRepository:
         owner = self.interrupted_owner(task)
         for receipt in receipts:
             event = receipt.event
+            if event.event_type == "goal.started" and not Goal.objects.filter(
+                session_id=task.id, tenant_id=task.tenant_id, status="running",
+                id=event.payload["goal_id"],
+            ).exists():
+                discarded.add(event.event_id)
             if event.event_type not in {"interrupt.confirmed", "interrupt.rejected"}:
                 continue
             # Legacy ownerless gates have no causal ID. A named interruption
@@ -316,7 +322,7 @@ class DjangoEventRepository:
             pending = list(task.waiting_for or [])
             if task.run_state == "cancelled" and not any(
                 receipt.event.event_type
-                in {"user.message.received", "collaboration.message.received"}
+                in {"user.message.received", "collaboration.message.received", "goal.started"}
                 for receipt in receipts
             ):
                 return DispatchDecision(run_id=run_id)
@@ -601,6 +607,7 @@ class DjangoEventRepository:
                 content=content,
             )
         return RuntimeRunRequest(
+            goal=Goal.current_data(task.tenant_id, task.id),
             session_id=task.id,
             tenant_id=task.tenant_id,
             user_id=task.user_id,
@@ -703,6 +710,16 @@ class DjangoEventRepository:
                     event__causal_id=run_id,
                 )
                 should_deliver = owner.filter(~Exists(pending_stop)).exists()
+            if should_deliver and owner is not None and request.goal:
+                current = Goal.current_data(row.tenant_id, row.task_id)
+                if current != request.goal:
+                    if request.message is None and not request.wakeups and resume is None:
+                        should_deliver = False
+                        owner.update(run_state="idle", active_run_id=None, run_claimed_at=None)
+                    else:
+                        request.goal = (
+                            current if current and current["id"] == request.goal["id"] else None
+                        )
             if should_deliver:
                 deliver(request)
             now = datetime.now(UTC)

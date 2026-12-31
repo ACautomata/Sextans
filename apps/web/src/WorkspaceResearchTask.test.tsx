@@ -106,6 +106,23 @@ describe("Workspace teammate team view", () => {
 });
 
 describe("Workspace goals", () => {
+  it("restores merged progress, blockers and completion evidence", async () => {
+    const api = fakeApi({ listGoals: vi.fn().mockResolvedValue([
+      { id: "g2", objective: "整理样品", status: "blocked", progress: ["找到三种样品"],
+        report: { partial_results: "部分数据", attempts: "重复测量", missing: "缺少对照组" } },
+      { id: "g1", objective: "筛查", status: "completed",
+        report: { summary: "检索结束", requirements: [{ requirement: "比较", satisfied: true,
+          evidence: "文献支持", limitations: "仅供定性分析" }] } },
+    ]) });
+    render(<Workspace api={api} user={user} onLogout={vi.fn()} />);
+    expect(await screen.findByText("找到三种样品")).toBeVisible();
+    expect(screen.getByText(/缺少对照组/)).toBeVisible();
+    fireEvent.click(screen.getByText(/历史目标/));
+    expect(screen.getByText("检索结束")).toBeVisible();
+    expect(screen.getByText(/文献支持/)).toBeVisible();
+    expect(screen.getByText(/仅供定性分析/)).toBeVisible();
+  });
+
   it("preserves the draft when entering goal mode and keeps viewers read-only", async () => {
     const api = fakeApi({ listGoals: vi.fn().mockResolvedValueOnce([]).mockResolvedValue([{
       id: "goal-1", objective: "检索论文", revision: 1, status: "waiting",

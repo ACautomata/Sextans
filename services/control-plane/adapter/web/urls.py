@@ -12,9 +12,11 @@ from adapter.web.collaboration import (
     UserTeammateCancelView,
     UserTeammateCollectionView,
 )
+from adapter.web.goal_commands import GoalCommandsView
 from adapter.web.goals import CancelGoalView, GoalsView
 
 urlpatterns = [
+    path("internal/research-tasks/<uuid:task_id>/goal", GoalCommandsView.as_view()),
     path("api/sessions/<uuid:session_id>/goals/<uuid:goal_id>/cancel", CancelGoalView.as_view()),
     path("api/sessions/<uuid:session_id>/goals", GoalsView.as_view()),
     path("healthz", views.HealthzView.as_view()),

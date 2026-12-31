@@ -19,6 +19,8 @@ class ToolContext:
     allowed_tools: tuple[str, ...] | None = None
     teammate_id: str | None = None
     execution_id: str | None = None
+    goal: dict[str, Any] | None = None
+    run_id: str | None = None
 
 
 @runtime_checkable

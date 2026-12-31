@@ -57,6 +57,7 @@ class CreateTeammateOutput(BaseModel):
 
 
 class TeammateRunRequest(BaseModel):
+    goal: dict[str, Any] | None = None
     model_config = ConfigDict(extra="forbid")
 
     research_task_id: UUID

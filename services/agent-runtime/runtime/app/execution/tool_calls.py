@@ -27,6 +27,7 @@ from sextans.contracts import (
     ToolCallStartedData,
     ToolCallStatus,
 )
+from sextans.contracts.goals import GOAL_TOOLS
 
 from runtime.app.archive.evidence import EvidenceClassifier
 from runtime.app.archive.model import ArchiveUnavailable
@@ -159,12 +160,27 @@ class ToolCallRunner:
         error: dict[str, Any] | None = None
         timeout_seconds = self._tool_timeout_seconds
         try:
-            fn = self._registry.get(decision["tool_name"])
+            name = decision["tool_name"]
+            goal = state.get("goal")
+            fn = self._registry.get(name)
+            if name == "get_goal":
+                return ToolExecution(
+                    status=ToolCallStatus.SUCCESS, payload={"ok":True,"goal":goal},
+                    error=None, duration_ms=0,
+                )
+            if name in GOAL_TOOLS and (
+                not goal or goal["status"] != "running" or state.get("actor_id") != "main"
+                or not ActorKind.is_main_assistant(state.get("actor_kind"))
+            ):
+                raise PermissionError("only active main goal runs may report")
+
             if fn is None:
                 raise LookupError(f"tool not registered: {decision['tool_name']}")
             timeout_seconds = self.timeout_for(fn)
             if isinstance(fn, ToolInvoker):
                 context = ToolContext(
+                    goal=goal if name in GOAL_TOOLS else None,
+                    run_id=state.get("run_id"),
                     tenant_id=str(state.get("tenant_id", "")),
                     user_id=str(state.get("user_id", "")),
                     session_id=str(state.get("session_id", "")),
@@ -936,7 +952,18 @@ class ToolExecutionCoordinator:
                     # Failed and indeterminate explorations remain visible, but are
                     # not candidates available to downstream verified work.
                     artifacts.append(execution.artifact_id)
+                if (
+                    decision["tool_name"] in {"complete_goal", "block_goal"}
+                    and execution.status == ToolCallStatus.SUCCESS
+                    and execution.payload.get("ok")
+                    and state.get("goal")
+                ):
+                    state["goal"] = (
+                        None if decision["tool_name"] == "complete_goal"
+                        else {**state["goal"], "status": "blocked"}
+                    )
         return {
+            "goal": state.get("goal"),
             "messages": [message for message in results if message is not None],
             "pending_review": None,
             "active_skills": active_skills,

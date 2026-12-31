@@ -11,6 +11,7 @@ from sextans.contracts import (
     INTERFACE_SCHEMA_VERSION,
     INTERFACE_TOOL_NAME,
 )
+from sextans.contracts.goals import GOAL_TOOLS
 
 
 @dataclass(frozen=True)
@@ -34,6 +35,12 @@ class ToolCatalog:
     def default(cls) -> ToolCatalog:
         return cls(
             [
+                *[
+                    ToolDefinition(
+                        name, "runtime", schema.model_json_schema(), schema.__doc__ or ""
+                    )
+                    for name, schema in GOAL_TOOLS.items()
+                ],
                 ToolDefinition(
                     name=INTERFACE_TOOL_NAME,
                     description=(

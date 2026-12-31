@@ -10,7 +10,7 @@ function ended(goal: Goal) {
   return goal.status === "completed" || goal.status === "cancelled";
 }
 
-export function useGoals(api: ApiClient, sessionId: string | null) {
+export function useGoals(api: ApiClient, sessionId: string | null, goalVersion: number) {
   const [snapshot, setSnapshot] = useState<{ sessionId: string; goals: Goal[] }>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -34,6 +34,17 @@ export function useGoals(api: ApiClient, sessionId: string | null) {
 
   const goals = snapshot?.sessionId === sessionId ? snapshot.goals : undefined;
   const current = goals?.find((goal) => !ended(goal));
+
+  useEffect(() => {
+    if (!sessionId || !goalVersion || busy) return;
+    let stale = false;
+    api.listGoals?.(sessionId).then((updated) => {
+      if (!stale) setSnapshot({ sessionId, goals: updated });
+    }).catch(() => {
+      if (!stale) setError("无法刷新自主目标");
+    });
+    return () => { stale = true; };
+  }, [api, sessionId, goalVersion, busy]);
 
   async function submit(text: string) {
     if (!goals || !sessionId || busy) return false;
@@ -69,6 +80,33 @@ export function useGoals(api: ApiClient, sessionId: string | null) {
   return { current, history: goals?.filter(ended), busy, error, submit };
 }
 
+function GoalDetails({ goal }: { goal: Goal }) {
+  const { progress, report } = goal;
+  return (
+    <div className="goal-details">
+      {progress?.at(-1) && <div>{progress.at(-1)}</div>}
+      {progress && progress.length > 1 && (
+        <details><summary>此前进展</summary>
+          {progress.slice(0, -1).map((item) => <div key={item}>{item}</div>)}
+        </details>
+      )}
+      {report?.partial_results && <div>部分成果：{report.partial_results}</div>}
+      {report?.attempts && <div>已尝试：{report.attempts}</div>}
+      {report?.missing && <div>仍需：{report.missing}</div>}
+      {report?.summary && <strong>{report.summary}</strong>}
+      {report?.requirements?.map((item, index) => (
+        <div key={index}>
+          <div>{item.satisfied ? "已满足" : "未满足"} · {item.requirement}</div>
+          <div>依据：{item.evidence}</div>
+          <div>局限：{item.limitations}</div>
+          {!!item.artifact_ids?.length && <div>产物：{item.artifact_ids.join("、")}</div>}
+          {!!item.tool_call_ids?.length && <div>查询：{item.tool_call_ids.join("、")}</div>}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export function GoalBar({ goals, readOnly, onSet }: {
   goals: ReturnType<typeof useGoals>;
   readOnly: boolean;
@@ -92,13 +130,14 @@ export function GoalBar({ goals, readOnly, onSet }: {
       ) : !readOnly && history && (
         <button className="btn btn-sm" disabled={busy} onClick={onSet}>设置自主目标</button>
       )}
+      {current && <GoalDetails goal={current} />}
       {!!history?.length && (
         <details>
           <summary>历史目标（{history.length}）</summary>
           {history.map((goal) => (
             <div className="goal-row" key={goal.id}>
               <strong>{labels[goal.status]}</strong>
-              <span>{goal.objective}</span>
+              <div>{goal.objective}<GoalDetails goal={goal} /></div>
               <time dateTime={goal.updated_at}>{new Date(goal.updated_at).toLocaleString()}</time>
             </div>
           ))}

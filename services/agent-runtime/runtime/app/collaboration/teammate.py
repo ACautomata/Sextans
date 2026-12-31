@@ -12,6 +12,7 @@ class TeammateRunRequests:
 
     def runtime(self, request: TeammateRunRequest) -> RuntimeRunRequest:
         return RuntimeRunRequest(
+            goal=request.goal,
             session_id=request.research_task_id,
             tenant_id=request.tenant_id,
             user_id=request.user_id,

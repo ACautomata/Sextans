@@ -372,6 +372,19 @@
       "default": null,
       "title": "Execution Id"
     },
+    "goal": {
+      "anyOf": [
+        {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Goal"
+    },
     "max_tool_calls": {
       "default": 30,
       "title": "Max Tool Calls",

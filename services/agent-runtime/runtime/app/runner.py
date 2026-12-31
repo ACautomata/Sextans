@@ -841,6 +841,7 @@ class RunOrchestrator:
                     "messages": messages,
                     "pending_waits": [],
                     "run_id": run_id,
+                    "goal": request.goal,
                     "request_id": request.request_id,
                     "tenant_id": str(request.tenant_id),
                     "user_id": str(request.user_id),
@@ -880,6 +881,7 @@ class RunOrchestrator:
             "".join(block.text for block in request.message.content) if request.message else ""
         )
         state: AgentState = {
+            "goal": request.goal,
             "delivered_input_ids": [
                 *previous.get("delivered_input_ids", []),
                 *([str(request.message.id)] if request.message is not None else []),
@@ -919,7 +921,8 @@ class RunOrchestrator:
             ),
         }
         state["run_id"] = run_id
-        await self._archive.append(state, "user.input", request.message.model_dump(mode="json"))
+        if request.message is not None:
+            await self._archive.append(state, "user.input", request.message.model_dump(mode="json"))
         await self._execute_turn(state, config, session_id, request.tenant_id, run_id)
 
     async def run_handoff_init(
@@ -1124,7 +1127,7 @@ class RunOrchestrator:
         completed = await self._execute_turn(
             Command(
                 resume=request.response.model_dump(mode="json"),
-                update={"request_id": request.request_id},
+                update={"request_id": request.request_id, "run_id": run_id},
             ),
             config,
             session_id,

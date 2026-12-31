@@ -32,6 +32,7 @@ from sextans.contracts import (
     TeammateCancelRequest,
     TeammateRunRequest,
 )
+from sextans.contracts.goals import GOAL_TOOLS
 from sextans.llm.provider import LLMProvider, ModelPurpose, ProviderKind
 
 from runtime.app.archive.capacity import ArchiveCapacityPolicy
@@ -58,6 +59,7 @@ from runtime.app.execution import ExecutionStack
 from runtime.app.gate.idempotency import ResumeInProgress
 from runtime.app.gate.model import InterruptNotPending
 from runtime.app.gate.postgres_idempotency import OperationResumeReceiptStore
+from runtime.app.goal import GoalCommandTool
 from runtime.app.graph import ReActGraph
 from runtime.app.handoff.consumer import HandoffConsumer, RuntimeHandoffInitializer
 from runtime.app.handoff.draft import (
@@ -580,6 +582,11 @@ class RuntimeApplication:
             )
             tools = {
                 **DemoScript.tools_for(script),
+                **{
+                    name: GoalCommandTool(
+                        self._settings.control_plane_url,self._settings.internal_jwt_secret,name
+                    ) for name in GOAL_TOOLS if name != "get_goal"
+                },
                 **mcp_registry.invokers(),
                 "generate_interface": GenerateInterfaceTool(),
                 "Bash": SandboxBashInvoker(sandbox_service),

@@ -3,8 +3,13 @@ from threading import Barrier
 from uuid import uuid4
 
 import pytest
+from adapter.db.event_repository import DjangoEventRepository
+from adapter.db.repositories import DjangoSessionRepository
+from django.conf import settings
 from django.db import connections
 from django.test import Client
+from sextans.common import InternalToken
+from test_artifact_api import TestArtifactApi as ArtifactFixtures
 from testsupport.rbac_fixtures import tenants, users
 
 
@@ -88,3 +93,118 @@ class TestGoalApi:
             client.post(url, payload, content_type="application/json").json()["goal"] == cancelled
         )
         assert client.get(url).json()["goals"] == [second, cancelled]
+
+    def test_creating_goal_dispatches_once_without_fabricating_input(self):
+        owner = users.create(tenant=tenants.create())
+        client = Client()
+        users.login(client, owner)
+        task = client.post("/api/sessions", {}, content_type="application/json").json()["session"]
+        url = f"/api/sessions/{task['id']}/goals"
+        payload = {"objective": "寻找五个候选", "request_id": str(uuid4())}
+        goal = client.post(url, payload, content_type="application/json").json()["goal"]
+        client.post(url, payload, content_type="application/json")
+        events = DjangoEventRepository()
+        request = events.dispatch(task["id"], "goal-run").request
+        assert request is not None
+        assert request.message is None
+        assert request.goal["id"] == goal["id"]
+        events.release_run(task["id"], "goal-run")
+        assert events.dispatch(task["id"], "second-run").request is None
+
+    @pytest.mark.parametrize("action", ["block_goal", "complete_goal"])
+    def test_only_current_main_can_report_and_conclude(self, action):
+        owner = users.create(tenant=tenants.create())
+        client = Client()
+        users.login(client, owner)
+        task = client.post("/api/sessions", {}, content_type="application/json").json()["session"]
+        url = f"/api/sessions/{task['id']}/goals"
+        payload = {"objective": "解释现象", "request_id": str(uuid4())}
+        goal = client.post(url, payload, content_type="application/json").json()["goal"]
+        request = DjangoEventRepository().dispatch(task["id"], "goal-run").request
+
+        def invoke(name, args, actor="main", revision=1):
+            token = InternalToken.issue(
+                secret=settings.INTERNAL_JWT_SECRET,
+                tenant_id=str(request.tenant_id),
+                user_id=str(owner.id),
+                session_id=task["id"],
+                request_id="goal-run",
+                actor_id=actor,
+                actor_kind="main_assistant" if actor == "main" else "teammate",
+                scope="runtime:goal",
+            )
+            return Client().post(
+                f"/internal/research-tasks/{task['id']}/goal",
+                {
+                    "id": goal["id"],
+                    "revision": revision,
+                    "tool": name,
+                    "args": args,
+                },
+                content_type="application/json",
+                HTTP_AUTHORIZATION=f"Bearer {token}",
+            )
+
+        assert invoke("update_goal_progress", {"progress": "检索"}, "teammate:x").status_code == 403
+        for text in ["检索", " 检索 "]:
+            assert invoke("update_goal_progress", {"progress": text}).json()["ok"]
+        assert client.get(url).json()["goals"][0]["progress"] == ["检索"]
+        result = {
+            "summary": "定性判断",
+            "requirements": [
+                {
+                    "requirement": "解释现象",
+                    "satisfied": True,
+                    "evidence": "浓度升高导致黏度升高",
+                    "limitations": "缺少重复实验",
+                }
+            ],
+        }
+        assert not invoke("complete_goal", result, revision=2).json()["ok"]
+        assert not invoke(
+            "complete_goal",
+            {
+                **result,
+                "requirements": [{**result["requirements"][0], "artifact_ids": [str(uuid4())]}],
+            },
+        ).json()["ok"]
+        session = DjangoSessionRepository().get(request.tenant_id, request.session_id)
+        artifact = ArtifactFixtures().seed_artifact(session)
+        cited = {
+            **result,
+            "requirements": [{**result["requirements"][0], "artifact_ids": [str(artifact.id)]}],
+        }
+        assert not invoke("complete_goal", cited).json()["ok"]
+        approved = client.patch(
+            f"/api/sessions/{task['id']}/artifacts/{artifact.id}",
+            {"action": "confirm"},
+            content_type="application/json",
+        )
+        assert approved.status_code == 200
+        assert not invoke("complete_goal", cited).json()["ok"]
+        if action == "block_goal":
+            result = {"partial_results": "一条记录", "attempts": "查看文献", "missing": "原始数据"}
+        assert invoke(action, result).json()["ok"]
+        saved = client.get(url).json()["goals"][0]
+        assert saved["status"] == ("blocked" if action == "block_goal" else "completed")
+        assert saved["report"]["summary" if action == "complete_goal" else "missing"] in (
+            "定性判断",
+            "原始数据",
+        )
+
+    def test_cancel_between_dispatch_and_delivery_retires_pending_start(self):
+        owner = users.create(tenant=tenants.create())
+        client = Client()
+        users.login(client, owner)
+        task = client.post("/api/sessions", {}, content_type="application/json").json()["session"]
+        url = f"/api/sessions/{task['id']}/goals"
+        payload = {"objective": "比较", "request_id": str(uuid4())}
+        goal = client.post(url, payload, content_type="application/json").json()["goal"]
+        events = DjangoEventRepository()
+        assert events.dispatch(task["id"], "old").request
+        client.post(f"{url}/{goal['id']}/cancel")
+        starts = []
+        assert not events.deliver_pending_run("old", starts.append)
+        assert not starts
+        client.post(url, {**payload, "request_id": str(uuid4())}, content_type="application/json")
+        assert events.dispatch(task["id"], "next").request

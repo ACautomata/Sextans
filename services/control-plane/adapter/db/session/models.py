@@ -675,6 +675,8 @@ class Goal(models.Model):
     session = models.ForeignKey(Session, on_delete=models.CASCADE)
     tenant_id = models.UUIDField()
     request_id = models.UUIDField()
+    progress = models.JSONField(default=list)
+    report = models.JSONField(default=dict)
     objective = models.TextField()
     status = models.TextField(default="running")
     revision = models.PositiveIntegerField(default=1)
@@ -691,3 +693,15 @@ class Goal(models.Model):
             ),
             models.UniqueConstraint(fields=["session", "request_id"], name="goal_request_unique"),
         ]
+
+    @classmethod
+    def current_data(cls, tenant_id, session_id):
+        goal = cls.objects.filter(tenant_id=tenant_id, session_id=session_id).exclude(
+            status__in=GOAL_TERMINAL
+        ).first()
+        if goal is None:
+            return None
+        return {
+            "id": str(goal.id), "objective": goal.objective, "original": goal.objective,
+            "revision": goal.revision, "status": goal.status, "budget": None, "used": 0,
+        }

@@ -173,7 +173,8 @@ export function Workspace({
   const writeAccess = sessionWriteAccess(activeSession, user);
   const readOnly = !writeAccess.canWrite;
   const goalSession = activeSession?.kind === "research_task" ? activeSession.id : null;
-  const goals = useGoals(api, goalSession);
+  const [goalVersion, setGoalVersion] = useState(0);
+  const goals = useGoals(api, goalSession, goalVersion);
   const sessionActive = activeSession?.status === "active";
   const composerDisabled = readOnly || !sessionActive;
   const readOnlyReason = writeAccessReason(writeAccess) || "会话初始化中";
@@ -318,6 +319,10 @@ export function Workspace({
           }
           setConnectionNotice(null);
           setStream((current) => applyStreamEvent(current, event, coveredByHistory));
+          if (!coveredByHistory && event.type === "tool_call.completed" &&
+            ["update_goal_progress", "complete_goal", "block_goal"].includes(String(event.data.tool_name))) {
+            setGoalVersion((version) => version + 1);
+          }
           if (event.type === "team.board.updated") {
             const message = event.data.message as TeamMessage | undefined;
             setTeamBoard((current) => ({
