@@ -305,6 +305,10 @@ export function Workspace({
           ].includes(event.type);
           const confirmationChanged = event.type === "interrupt.requested" || event.type === "interrupt.resolved";
           if (!coveredByHistory && (mainStateChanged || confirmationChanged)) {
+            if (confirmationChanged || event.type === "run.completed" ||
+              ["interrupted", "waiting"].includes(String(event.data.status))) {
+              setGoalVersion((version) => version + 1);
+            }
             const read = confirmationReadRef.current;
             // A decision on this very gate supersedes the in-flight snapshot.
             // Other actors and run transitions only invalidate its contents.

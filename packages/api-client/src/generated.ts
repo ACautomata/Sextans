@@ -265,6 +265,7 @@ export interface components {
       revision: number;
       status: string;
       updated_at: string;
+      waiting_for: string[];
     };
     "GoalControl": {
       supplement?: string;

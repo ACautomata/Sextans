@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from uuid import UUID
 
 from application.audit.model import AuditEntry
@@ -24,11 +24,11 @@ from adapter.db.identity.models import Tenant as TenantRow
 from adapter.db.identity.models import User as UserRow
 from adapter.db.identity.models import UserIdentity as UserIdentityRow
 from adapter.db.session.models import AuditLog as AuditLogRow
+from adapter.db.session.models import Goal, TaskEvent
 from adapter.db.session.models import HandoffDocument as HandoffDocumentRow
 from adapter.db.session.models import InterruptResume as InterruptResumeRow
 from adapter.db.session.models import Message as MessageRow
 from adapter.db.session.models import Session as SessionRow
-from adapter.db.session.models import TaskEvent
 from adapter.db.session.models import ToolCall as ToolCallRow
 
 
@@ -408,6 +408,10 @@ class DjangoSessionRepository:
         with transaction.atomic(using="session"):
             if not owned.update(**updates):
                 return None
+            if updates.get("run_state") == "interrupted":
+                Goal.objects.filter(session_id=session_id, status="running").update(
+                    status="waiting", updated_at=datetime.now(UTC)
+                )
             return self._session_from_row(sessions.get())
 
     def set_active_run(

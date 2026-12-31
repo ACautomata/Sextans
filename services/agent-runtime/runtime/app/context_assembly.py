@@ -136,6 +136,8 @@ class PromptAssembler:
         return [*self._catalog.tool_schemas(), *self._skill_tools.tool_schemas()]
 
     def schemas_for(self, state: dict[str, Any]) -> list[dict[str, Any]]:
+        if state.get("goal") and state.get("pending_waits"):
+            return []
         allowed = state.get("allowed_tools")
         goal = state.get("goal")
         main = state.get("actor_kind") == "main_assistant"

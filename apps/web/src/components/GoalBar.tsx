@@ -94,6 +94,7 @@ function GoalDetails({ goal }: { goal: Goal }) {
   const { progress, report } = goal;
   return (
     <div className="goal-details">
+      {!!goal.waiting_for?.length && <div>等待：{goal.waiting_for.join("、")}</div>}
       {progress?.at(-1) && <div>{progress.at(-1)}</div>}
       {progress && progress.length > 1 && (
         <details><summary>此前进展</summary>
