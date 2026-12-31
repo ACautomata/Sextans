@@ -33,6 +33,9 @@ class RecordingPool:
             "archive" if kwargs.get("kwargs", {}).get("row_factory") is None else "checkpoint"
         )
 
+    def connection(self) -> FakeConnection:
+        return FakeConnection()
+
     async def open(self) -> None:
         return None
 
