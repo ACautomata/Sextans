@@ -455,6 +455,21 @@ export class ApiClient {
     return data.goal;
   }
 
+  async pauseGoal(sessionId: string, goalId: string): Promise<Goal> {
+    const data = await this.request<ApiSchemas["GoalEnvelope"]>(
+      `/api/sessions/${sessionId}/goals/${goalId}/pause`, { method: "POST" },
+    );
+    return data.goal;
+  }
+
+  async resumeGoal(sessionId: string, goalId: string, supplement?: string): Promise<Goal> {
+    const data = await this.request<ApiSchemas["GoalEnvelope"]>(
+      `/api/sessions/${sessionId}/goals/${goalId}/resume`,
+      { method: "POST", body: JSON.stringify({ supplement }) },
+    );
+    return data.goal;
+  }
+
   async cancelGoal(sessionId: string, goalId: string): Promise<Goal> {
     const data = await this.request<ApiSchemas["GoalEnvelope"]>(
       `/api/sessions/${sessionId}/goals/${goalId}/cancel`, { method: "POST" },

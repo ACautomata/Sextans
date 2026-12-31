@@ -634,6 +634,7 @@ export function Workspace({
     try {
       const result = await api.stopRun(activeId);
       if (seq !== selectionSeqRef.current) return;
+      if (goalSession) setGoalVersion((version) => version + 1);
       if (result && result.cancelled === false) {
         // The runtime may not have started the claimed run yet. A negative
         // acknowledgement alone says nothing about the current session state.

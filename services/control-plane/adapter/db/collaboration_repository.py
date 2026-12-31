@@ -29,7 +29,7 @@ from sextans.contracts import (
 from adapter.db.archive.models import RawArchiveRecord
 from adapter.db.board_repository import DjangoTeamBoardRepository
 from adapter.db.event_repository import DjangoEventRepository
-from adapter.db.session.models import Session, TaskEventOutbox, TeamTask
+from adapter.db.session.models import Goal, Session, TaskEventOutbox, TeamTask
 from adapter.db.session.models import Teammate as TeammateRow
 
 
@@ -125,7 +125,11 @@ class DjangoTeammateRepository:
             if active >= 8:
                 raise CollaborationConflict("the team permits at most eight active teammates")
             teammate = Teammate.create(scope, request)
+            goal = Goal.current_data(task.tenant_id, task.id)
+            if goal and goal["status"] in {"paused", "blocked"}:
+                raise CollaborationConflict("goal is not running")
             row = TeammateRow.objects.using("session").create(
+                goal_id=goal["id"] if goal else None,
                 id=teammate.identity.id,
                 tenant_id=scope.tenant_id,
                 user_id=scope.user_id,

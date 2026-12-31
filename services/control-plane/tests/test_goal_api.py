@@ -5,6 +5,7 @@ from uuid import uuid4
 import pytest
 from adapter.db.event_repository import DjangoEventRepository
 from adapter.db.repositories import DjangoSessionRepository
+from application.events.model import EventInput
 from django.conf import settings
 from django.db import connections
 from django.test import Client
@@ -192,6 +193,13 @@ class TestGoalApi:
             "原始数据",
         )
 
+        resume = f"{url}/{goal['id']}/resume"
+        assert client.post(resume).status_code == 409
+        if action == "block_goal":
+            resumed = client.post(resume, {"supplement": "原始数据见附件"})
+            assert resumed.json()["goal"]["status"] == "running"
+            assert not invoke("complete_goal", result).json()["ok"]
+
     def test_cancel_between_dispatch_and_delivery_retires_pending_start(self):
         owner = users.create(tenant=tenants.create())
         client = Client()
@@ -208,3 +216,71 @@ class TestGoalApi:
         assert not starts
         client.post(url, {**payload, "request_id": str(uuid4())}, content_type="application/json")
         assert events.dispatch(task["id"], "next").request
+
+    def test_pause_and_resume_once(self):
+        owner = users.create(tenant=tenants.create())
+        client = Client()
+        users.login(client, owner)
+        task = client.post("/api/sessions", {}, content_type="application/json").json()["session"]
+        url = f"/api/sessions/{task['id']}/goals"
+        payload = {"objective": "比较", "request_id": str(uuid4())}
+        goal = client.post(url, payload, content_type="application/json").json()["goal"]
+        control = f"{url}/{goal['id']}"
+        events = DjangoEventRepository()
+        assert client.post(f"{control}/pause").json()["goal"]["status"] == "paused"
+        assert events.dispatch(task["id"], "paused").request is None
+        for _ in range(2):
+            assert client.post(f"{control}/resume").json()["goal"]["status"] == "running"
+        assert events.dispatch(task["id"], "resumed").request.goal["id"] == goal["id"]
+        client.post(f"{control}/cancel")
+        assert client.post(f"{control}/resume").status_code == 409
+
+    @pytest.mark.parametrize("action", ["stop", "pause", "cancel"])
+    def test_late_result_only_wakes_on_authorized_resume(self, action):
+        owner = users.create(tenant=tenants.create())
+        client = Client()
+        users.login(client, owner)
+        task = client.post("/api/sessions", {}, content_type="application/json").json()["session"]
+        url = f"/api/sessions/{task['id']}/goals"
+        payload = {"objective": "比较", "request_id": str(uuid4())}
+        goal = client.post(url, payload, content_type="application/json").json()["goal"]
+        control = f"{url}/{goal['id']}"
+        events = DjangoEventRepository()
+        request = events.dispatch(task["id"], "compute").request
+        assert events.deliver_pending_run("compute", lambda _: None)
+        scope = dict(
+            research_task_id=request.session_id, actor_kind="mcp",
+            actor_id="properties", correlation_id="compute",
+        )
+        events.wait_for_operations(
+            request.session_id, "compute", EventInput(
+                **scope, type="main.wait_requested", payload={"operation_ids": ["op"]},
+            )
+        )
+        if action == "stop":
+            client.post(f"/api/sessions/{task['id']}/stop")
+        else:
+            client.post(f"{control}/{action}")
+        expected = "cancelled" if action == "cancel" else "paused"
+        assert client.get(url).json()["goals"][0]["status"] == expected
+        events.receive(EventInput(
+            **scope, type="mcp.operation.completed",
+            payload={"operation_id": "op", "tool_call_id": "call", "output": {"result": 3}},
+        ))
+        assert events.dispatch(task["id"], "late").request is None
+        if action != "cancel":
+            client.post(f"{control}/resume")
+            resumed = events.dispatch(task["id"], "resume").request
+            assert [item.output for item in resumed.wakeups] == [{"result": 3}]
+            client.post(f"{control}/pause")
+            starts = []
+            assert not events.deliver_pending_run("resume", starts.append)
+            assert not starts
+            client.post(f"{control}/resume")
+            retried = events.dispatch(task["id"], "retried").request
+            assert [item.output for item in retried.wakeups] == [{"result": 3}]
+        else:
+            client.post(
+                url, {**payload, "request_id": str(uuid4())}, content_type="application/json"
+            )
+            assert not events.dispatch(task["id"], "replacement").request.wakeups

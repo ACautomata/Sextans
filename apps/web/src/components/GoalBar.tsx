@@ -48,12 +48,17 @@ export function useGoals(api: ApiClient, sessionId: string | null, goalVersion: 
 
   async function submit(text: string) {
     if (!goals || !sessionId || busy) return false;
-    const cancel = text === "cancel";
-    if (cancel && !current) {
-      setError("当前没有可取消的自主目标");
+    const resume = /^resume(?:\s+([\s\S]+))?$/.exec(text);
+    const control = resume || text === "pause" || text === "cancel";
+    if (resume && current?.status === "blocked" && !resume[1]?.trim()) {
+      setError("请先补充缺失条件");
       return false;
     }
-    if (!cancel && current) {
+    if (control && !current) {
+      setError("当前没有自主目标");
+      return false;
+    }
+    if (!control && current) {
       setError("请先结束当前自主目标");
       return false;
     }
@@ -61,10 +66,15 @@ export function useGoals(api: ApiClient, sessionId: string | null, goalVersion: 
     setBusy(true);
     setError("");
     try {
-      if (!cancel && retry.current?.text !== text) retry.current = { text, id: crypto.randomUUID() };
-      const goal = cancel && current
-        ? await api.cancelGoal(sessionId, current.id)
-        : await api.createGoal(sessionId, text, retry.current!.id);
+      if (!control && retry.current?.text !== text) retry.current = { text, id: crypto.randomUUID() };
+      let goal: Goal;
+      if (control && current) {
+        if (resume) goal = await api.resumeGoal(sessionId, current.id, resume[1]?.trim());
+        else if (text === "pause") goal = await api.pauseGoal(sessionId, current.id);
+        else goal = await api.cancelGoal(sessionId, current.id);
+      } else {
+        goal = await api.createGoal(sessionId, text, retry.current!.id);
+      }
       if (generation.current !== version) return false;
       retry.current = null;
       setSnapshot({ sessionId, goals: [goal, ...goals.filter((item) => item.id !== goal.id)] });
@@ -92,7 +102,8 @@ function GoalDetails({ goal }: { goal: Goal }) {
       )}
       {report?.partial_results && <div>部分成果：{report.partial_results}</div>}
       {report?.attempts && <div>已尝试：{report.attempts}</div>}
-      {report?.missing && <div>仍需：{report.missing}</div>}
+      {report?.supplement && <div>已补充：{report.supplement}</div>}
+      {!report?.supplement && report?.missing && <div>仍需：{report.missing}</div>}
       {report?.summary && <strong>{report.summary}</strong>}
       {report?.requirements?.map((item, index) => (
         <div key={index}>
@@ -104,6 +115,28 @@ function GoalDetails({ goal }: { goal: Goal }) {
         </div>
       ))}
     </div>
+  );
+}
+
+function GoalAction({ goal, busy, submit }: {
+  goal: Goal;
+  busy: boolean;
+  submit: (command: string) => Promise<boolean>;
+}) {
+  const [supplement, setSupplement] = useState("");
+  const blocked = goal.status === "blocked";
+  if (!blocked && goal.status !== "paused") {
+    return <button className="btn btn-sm" disabled={busy} onClick={() => void submit("pause")}>暂停目标</button>;
+  }
+  return (
+    <>
+      {blocked && <input aria-label="补充条件" placeholder="补充条件" value={supplement}
+        onChange={(event) => setSupplement(event.target.value)} />}
+      <button className="btn btn-sm" disabled={busy || (blocked && !supplement.trim())}
+        onClick={() => void submit(blocked ? `resume ${supplement.trim()}` : "resume")}>
+        恢复目标
+      </button>
+    </>
   );
 }
 
@@ -121,6 +154,7 @@ export function GoalBar({ goals, readOnly, onSet }: {
         <div className="goal-row">
           <strong>自主目标 · {labels[current.status]}</strong>
           <span>{current.objective}</span>
+          {!readOnly && <GoalAction key={current.id + current.status} goal={current} busy={busy} submit={submit} />}
           {!readOnly && (
             <button className="btn btn-sm" disabled={busy} onClick={() => void submit("cancel")}>
               取消目标

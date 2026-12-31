@@ -430,6 +430,7 @@ class TaskEventOutbox(models.Model):
 
 
 class Teammate(models.Model):
+    goal_id = models.UUIDField(null=True)
     id = models.UUIDField(primary_key=True, default=Uuid7.new, editable=False)
     tenant_id = models.UUIDField()
     user_id = models.UUIDField()
@@ -671,6 +672,7 @@ GOAL_TERMINAL = ("completed", "cancelled")
 
 
 class Goal(models.Model):
+    generation = models.PositiveIntegerField(default=0)
     id = models.UUIDField(primary_key=True, default=Uuid7.new, editable=False)
     session = models.ForeignKey(Session, on_delete=models.CASCADE)
     tenant_id = models.UUIDField()
@@ -702,6 +704,8 @@ class Goal(models.Model):
         if goal is None:
             return None
         return {
+            "generation": goal.generation,
+            "report": goal.report,
             "id": str(goal.id), "objective": goal.objective, "original": goal.objective,
             "revision": goal.revision, "status": goal.status, "budget": None, "used": 0,
         }

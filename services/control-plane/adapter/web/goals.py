@@ -9,10 +9,12 @@ from rest_framework import serializers
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
+from sextans.contracts import RuntimeCancelRequest
 
 from adapter.db.event_repository import DjangoEventRepository
 from adapter.db.repositories import DjangoSessionRepository
 from adapter.db.session.models import GOAL_TERMINAL, Goal, Session
+from adapter.runtime.client import HttpAgentRuntimeGateway
 from adapter.web.audit import RequestAudit
 
 
@@ -30,6 +32,7 @@ class GoalReportSerializer(serializers.Serializer):
     requirements = RequirementSerializer(many=True, required=False)
     attempts = serializers.CharField(required=False)
     partial_results = serializers.CharField(required=False)
+    supplement = serializers.CharField(required=False)
     missing = serializers.CharField(required=False)
 
 
@@ -119,10 +122,15 @@ class GoalAccess:
         return session
 
 
-class CancelGoalView(APIView):
+class GoalControlSerializer(serializers.Serializer):
+    supplement = serializers.CharField(required=False, max_length=10000)
+
+
+class GoalControlView(APIView):
+    action = ""
     permission_classes = [IsAuthenticated]
 
-    @extend_schema(request=None, responses=GoalEnvelopeSerializer)
+    @extend_schema(request=GoalControlSerializer, responses=GoalEnvelopeSerializer)
     @transaction.atomic(using="session")
     def post(self, request, session_id: UUID, goal_id: UUID):
         session = GoalAccess(request).lock(session_id)
@@ -133,7 +141,57 @@ class CancelGoalView(APIView):
         )
         if goal is None:
             raise SessionNotFound(str(goal_id))
-        if goal.status not in GOAL_TERMINAL:
-            goal.status = "cancelled"
-            goal.save(update_fields=["status", "updated_at"])
+        if self.action == "resume":
+            if goal.status in GOAL_TERMINAL:
+                raise SessionNotWritable("已结束的目标无法恢复")
+            if goal.status == "blocked":
+                payload = GoalControlSerializer(data=request.data)
+                payload.is_valid(raise_exception=True)
+                supplement = payload.validated_data.get("supplement")
+                if not supplement:
+                    raise SessionNotWritable("请先补足缺失条件")
+                goal.report["supplement"] = supplement
+                goal.generation += 1
+            if goal.status in {"blocked", "paused"}:
+                waiting = session.waiting_for or session.run_state == "interrupted"
+                goal.status = "waiting" if waiting else "running"
+                goal.save(update_fields=["status", "report", "generation", "updated_at"])
+                if waiting:
+                    return Response({"goal": GoalSerializer(goal).data})
+                DjangoEventRepository().receive(
+                    EventInput(
+                        research_task_id=session.id,
+                        actor_kind="user",
+                        actor_id=str(session.user_id),
+                        type="goal.started",
+                        event_id=f"goal-resume:{goal.id}:{goal.generation}",
+                        correlation_id=str(goal.id),
+                        payload={"goal_id": str(goal.id), "generation": goal.generation},
+                    )
+                )
+        elif goal.status not in GOAL_TERMINAL and (
+            self.action == "cancel" or goal.status in {"running", "waiting"}
+        ):
+            events = DjangoEventRepository()
+            run = session.active_run_id
+            row = events.outbox_for_run(run) if run else None
+            bound = row.payload["request"].get("goal") if row else None
+            if (
+                bound and bound["id"] == str(goal.id)
+                and bound.get("generation", 0) == goal.generation
+                and bound["status"] == "running"
+                and session.run_state == "running"
+            ):
+                cancellation = RuntimeCancelRequest(
+                    session_id=session.id, tenant_id=session.tenant_id, user_id=session.user_id,
+                    run_id=run, request_id=request.request_id,
+                )
+                transaction.on_commit(
+                    lambda: HttpAgentRuntimeGateway().cancel(cancellation),
+                    using="session", robust=True,
+                )
+            events.halt_goal(goal, "cancelled" if self.action == "cancel" else "paused")
+            if goal.status == "cancelled" and session.waiting_for:
+                Session.objects.filter(pk=session.id).update(waiting_for=[])
+                Session.objects.filter(pk=session.id, run_state="waiting").update(run_state="idle")
         return Response({"goal": GoalSerializer(goal).data})

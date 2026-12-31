@@ -34,11 +34,13 @@ from sextans.contracts import (
 
 from adapter.db.identity.models import User
 from adapter.db.session.models import (
+    GOAL_TERMINAL,
     Goal,
     InboxReceipt,
     Session,
     TaskEvent,
     TaskEventOutbox,
+    Teammate,
 )
 
 
@@ -227,15 +229,44 @@ class DjangoEventRepository:
         rows = TaskEvent.objects.using("session").filter(task_id=task_id).order_by("sequence")
         return [self._envelope(row) for row in rows]
 
+    @staticmethod
+    def halt_goal(goal: Goal, status: str) -> None:
+        goal.status = status
+        goal.generation += 1
+        goal.save(update_fields=["status", "generation", "updated_at"])
+        for teammate in Teammate.objects.filter(goal_id=goal.id, status="executing"):
+            TaskEventOutbox.objects.get_or_create(
+                idempotency_key=f"goal-stop:{goal.id}:{teammate.run_id}",
+                defaults={
+                    "id": Uuid7.new(),
+                    "tenant_id": goal.tenant_id,
+                    "task_id": goal.session_id,
+                    "event_type": "teammate.cancel.requested",
+                    "payload": {"teammate_id": str(teammate.id), "run_id": teammate.run_id},
+                    "created_at": datetime.now(UTC),
+                },
+            )
+
     def accept_stop(
         self, event: EventInput, local_stop: Callable[[], DomainSession | None] | None
     ) -> ReceivedEvent:
         """Commit ownerless cancellation and its receipt together under receive's task lock."""
         with transaction.atomic(using="session"):
             if event.causal_id is not None:
-                return self.receive(event)
-            received = self.receive_notification(event)
-            if not received.duplicate and local_stop is not None:
+                received = self.receive(event)
+            else:
+                received = self.receive_notification(event)
+            if received.duplicate:
+                return received
+            task = Session.objects.get(pk=event.research_task_id)
+            if task.active_run_id != event.causal_id:
+                return received
+            goal = Goal.objects.filter(
+                session=task, status__in=["running", "waiting"]
+            ).first()
+            if goal:
+                self.halt_goal(goal, "paused")
+            elif event.causal_id is None and local_stop is not None:
                 local_stop()
             return received
 
@@ -278,11 +309,23 @@ class DjangoEventRepository:
         """Acknowledge independent actor decisions and superseded main gates."""
         discarded = set()
         owner = self.interrupted_owner(task)
+        actors = {
+            r.event.actor_id for r in receipts if ActorKind.is_teammate(r.event.actor_kind)
+        }
+        retired = set(
+            Teammate.objects.filter(
+                task=task, actor_id__in=actors,
+                goal_id__in=Goal.objects.filter(session=task, status__in=GOAL_TERMINAL),
+            ).values_list("actor_id", flat=True)
+        )
         for receipt in receipts:
             event = receipt.event
+            if event.actor_id in retired:
+                discarded.add(event.event_id)
+                continue
             if event.event_type == "goal.started" and not Goal.objects.filter(
                 session_id=task.id, tenant_id=task.tenant_id, status="running",
-                id=event.payload["goal_id"],
+                id=event.payload["goal_id"], generation=event.payload.get("generation", 0),
             ).exists():
                 discarded.add(event.event_id)
             if event.event_type not in {"interrupt.confirmed", "interrupt.rejected"}:
@@ -320,6 +363,13 @@ class DjangoEventRepository:
             if not receipts or not MainRunPolicy.can_start(task.run_state):
                 return DispatchDecision(run_id=run_id)
             pending = list(task.waiting_for or [])
+            goal = Goal.objects.filter(
+                session=task, status__in=["paused", "blocked", "waiting"]
+            ).first()
+            if goal and goal.status in {"paused", "blocked"}:
+                receipts = [
+                    item for item in receipts if item.event.event_type == "user.message.received"
+                ]
             if task.run_state == "cancelled" and not any(
                 receipt.event.event_type
                 in {"user.message.received", "collaboration.message.received", "goal.started"}
@@ -329,6 +379,15 @@ class DjangoEventRepository:
             selected = self._selected(receipts, task.run_state, pending)
             if not selected:
                 return DispatchDecision(run_id=run_id)
+            if goal and goal.status == "waiting" and any(
+                receipt.event_id in selected and (
+                    MainRunPolicy.matching_wait(pending, self._envelope(receipt.event))
+                    or receipt.event.event_type in {"interrupt.confirmed", "interrupt.rejected"}
+                )
+                for receipt in receipts
+            ):
+                goal.status = "running"
+                goal.save(update_fields=["status", "updated_at"])
             by_id = {receipt.event_id: receipt for receipt in receipts}
             consumed = set(selected)
             if task.run_state not in {"waiting", "interrupted"}:
@@ -710,16 +769,36 @@ class DjangoEventRepository:
                     event__causal_id=run_id,
                 )
                 should_deliver = owner.filter(~Exists(pending_stop)).exists()
-            if should_deliver and owner is not None and request.goal:
+            if owner is not None and request.goal:
                 current = Goal.current_data(row.tenant_id, row.task_id)
                 if current != request.goal:
-                    if request.message is None and not request.wakeups and resume is None:
+                    same = current and current["id"] == request.goal["id"]
+                    if request.wakeups or resume or request.message is None:
                         should_deliver = False
-                        owner.update(run_state="idle", active_run_id=None, run_claimed_at=None)
+                        # A pause can arrive after claim but before transport. Restore
+                        # the exact dependency and receipt, never rerun its producer.
+                        task = owner.select_for_update().first()
+                        if task:
+                            state = "idle"
+                            if same and (request.wakeups or resume):
+                                state = "interrupted" if resume else "waiting"
+                                task.waiting_for.extend(
+                                    {"operation_id": wake.operation_id}
+                                    for wake in request.wakeups
+                                )
+                                InboxReceipt.objects.filter(
+                                    task=task, claim_token=run_id,
+                                ).update(status="received", processed_at=None, claim_token=None)
+                                InboxReceipt.objects.filter(
+                                    task=task, event__event_type="goal.started",
+                                    status="received", event__payload__goal_id=current["id"],
+                                ).update(status="processed", processed_at=datetime.now(UTC))
+                            owner.update(
+                                run_state=state, active_run_id=None,
+                                run_claimed_at=None, waiting_for=task.waiting_for,
+                            )
                     else:
-                        request.goal = (
-                            current if current and current["id"] == request.goal["id"] else None
-                        )
+                        request.goal = current if same else None
             if should_deliver:
                 deliver(request)
             now = datetime.now(UTC)

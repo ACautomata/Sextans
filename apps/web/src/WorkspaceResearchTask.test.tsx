@@ -171,4 +171,38 @@ describe("Workspace goals", () => {
     expect(screen.getByText("已取消")).toBeVisible();
     expect(screen.getByText(goal.objective)).toBeVisible();
   });
+
+  it("pauses by command and resumes by button, requiring missing data after a block", async () => {
+    const goal = {
+      id: "goal-1", objective: "寻找五个候选", revision: 1, status: "running",
+      created_at: task.created_at, updated_at: task.updated_at,
+    };
+    const api = fakeApi({
+      listGoals: vi.fn().mockResolvedValueOnce([goal]).mockResolvedValue([{
+        ...goal, status: "blocked",
+        report: { partial_results: "三个候选", attempts: "查阅记录", missing: "样本" },
+      }]),
+      pauseGoal: vi.fn().mockResolvedValue({ ...goal, status: "paused" }),
+      resumeGoal: vi.fn().mockResolvedValue(goal),
+    });
+    const workspace = <Workspace api={api} user={user} onLogout={vi.fn()} />;
+    const first = render(workspace);
+    await screen.findByRole("button", { name: "暂停目标" });
+    fireEvent.change(screen.getByLabelText("研发目标"), { target: { value: "/goal pause" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    fireEvent.click(await screen.findByRole("button", { name: "恢复目标" }));
+    await screen.findByRole("button", { name: "暂停目标" });
+    expect(api.pauseGoal).toHaveBeenCalledWith(task.id, goal.id);
+    first.unmount();
+    render(workspace);
+    expect(await screen.findByText("部分成果：三个候选")).toBeVisible();
+    expect(screen.getByText("已尝试：查阅记录")).toBeVisible();
+    expect(screen.getByText("仍需：样本")).toBeVisible();
+    const resume = screen.getByRole("button", { name: "恢复目标" });
+    expect(resume).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("补充条件"), { target: { value: "样本 A" } });
+    fireEvent.click(resume);
+    await screen.findByRole("button", { name: "暂停目标" });
+    expect(api.resumeGoal).toHaveBeenLastCalledWith(task.id, goal.id, "样本 A");
+  });
 });

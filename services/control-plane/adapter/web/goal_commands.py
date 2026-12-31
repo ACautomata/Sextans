@@ -83,6 +83,7 @@ class GoalCommandsView(APIView):
             or data.get("id") != str(goal.id)
             or data.get("revision") != goal.revision
             or bound["id"] != str(goal.id)
+            or bound.get("generation", 0) != goal.generation
             or bound["revision"] != goal.revision
         ):
             return self.reject("目标或修订已失效，请重新读取")

@@ -56,6 +56,14 @@ class DjangoTeammateDispatcher:
             )
             if row is None:
                 return None
+            if row.goal_id:
+                goal = Goal.objects.get(pk=row.goal_id)
+                if goal.status in {"paused", "blocked"}:
+                    return None
+                if goal.status in {"completed", "cancelled"}:
+                    outbox.published_at = datetime.now(UTC)
+                    outbox.save(using="session", update_fields=["published_at"])
+                    return None
             if row.status in {"failed", "cancelled"}:
                 outbox.published_at = datetime.now(UTC)
                 outbox.save(using="session", update_fields=["published_at"])
@@ -107,7 +115,9 @@ class DjangoTeammateDispatcher:
                 .filter(id=outbox.payload.get("teammate_id"))
                 .first()
             )
-            if row is None or row.run_id is None:
+            if row is None or row.run_id is None or (
+                outbox.payload.get("run_id") and row.run_id != outbox.payload["run_id"]
+            ):
                 outbox.published_at = datetime.now(UTC)
                 outbox.save(using="session", update_fields=["published_at"])
                 return None
