@@ -20,6 +20,7 @@ from django.db.models import Max, Q
 from django.db.models.functions import Greatest, Lower
 from sextans.contracts import InterruptResponse
 
+from adapter.db.event_repository import DjangoEventRepository
 from adapter.db.goal_safety import GoalSafety
 from adapter.db.identity.models import Tenant as TenantRow
 from adapter.db.identity.models import User as UserRow
@@ -408,6 +409,17 @@ class DjangoSessionRepository:
         # Keep the UPDATE row lock through the read so a later claim cannot
         # appear as the result of this write. A conflict never reads back.
         with transaction.atomic(using="session"):
+            # A question can borrow the main lease while a goal waits for tools.
+            # Its idle reply must return the lease without clearing that wait.
+            if (
+                updates.get("run_state") == "idle"
+                and owned.select_for_update().exclude(waiting_for=[]).exists()
+                and Goal.objects.filter(
+                    session_id=session_id, status__in=["waiting", "paused"]
+                ).exists()
+            ):
+                updates["run_state"] = "waiting"
+                updates.pop("waiting_for", None)
             if not owned.update(**updates):
                 return None
             if updates.get("run_state") == "interrupted":
@@ -416,7 +428,9 @@ class DjangoSessionRepository:
                 )
             session = self._session_from_row(sessions.get())
             if updates.get("run_state") == "idle" and updates.get("last_run_id"):
-                GoalSafety(session, updates["last_run_id"]).finish(failure=failure)
+                run_id = updates["last_run_id"]
+                GoalSafety(session, run_id).finish(failure=failure)
+                DjangoEventRepository().continue_goal(session, run_id)
             return session
 
     def set_active_run(

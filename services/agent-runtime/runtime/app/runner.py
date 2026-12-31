@@ -728,6 +728,20 @@ class RunOrchestrator:
         await self._emit_status(session_id, tenant_id, run_id, RunState.IDLE, actor)
         await self._emit_run_completed(session_id, run_id, RunStatus.COMPLETED, actor)
 
+    async def _record_inputs(self, request, state):
+        inputs = [*request.preceding_messages]
+        if request.message:
+            inputs.append(request.message)
+        delivered = list(state.get("delivered_input_ids", []))
+        messages = []
+        for item in inputs:
+            await self._archive.append(state, "user.input", item.model_dump(mode="json"))
+            delivered.append(str(item.id))
+            messages.append(HumanMessage(
+                id=str(item.id), content="".join(block.text for block in item.content)
+            ))
+        return delivered, messages
+
     async def wake(self, request: RuntimeRunRequest, run_id: str) -> None:
         """Apply only completions for waits in the saved checkpoint, then resume once."""
         config = self._config(request.session_id)
@@ -855,10 +869,14 @@ class RunOrchestrator:
                     ),
                 )
         if messages:
+            delivered, inputs = await self._record_inputs(
+                request, {**snapshot.values, "run_id": run_id, "request_id": request.request_id}
+            )
             await self._graph.aupdate_state(
                 config,
                 {
-                    "messages": messages,
+                    "messages": [*messages, *inputs],
+                    "delivered_input_ids": delivered,
                     "pending_waits": [],
                     "run_id": run_id,
                     "goal": request.goal,
@@ -897,16 +915,10 @@ class RunOrchestrator:
                 not snapshot.next and not snapshot.interrupts and request.message is None
             ):
                 return
-        user_text = (
-            "".join(block.text for block in request.message.content) if request.message else ""
-        )
         state: AgentState = {
             "goal": request.goal,
-            "delivered_input_ids": [
-                *previous.get("delivered_input_ids", []),
-                *([str(request.message.id)] if request.message is not None else []),
-            ],
-            "messages": ([HumanMessage(content=user_text)] if request.message else []),
+            "delivered_input_ids": previous.get("delivered_input_ids", []),
+            "messages": [],
             "session_id": str(session_id),
             "stage": request.stage,
             "session_kind": request.session_kind,
@@ -941,6 +953,7 @@ class RunOrchestrator:
             ),
         }
         state["run_id"] = run_id
+        state["delivered_input_ids"], state["messages"] = await self._record_inputs(request, state)
         if request.message and request.goal and previous.get("pending_waits"):
             # Close tool-call pairs before the question. LangGraph replaces each
             # pending acknowledgement in place when its actual result arrives.
@@ -952,8 +965,6 @@ class RunOrchestrator:
                 )
                 for wait in previous["pending_waits"]
             ] + state["messages"]
-        if request.message is not None:
-            await self._archive.append(state, "user.input", request.message.model_dump(mode="json"))
         await self._execute_turn(state, config, session_id, request.tenant_id, run_id)
 
     async def run_handoff_init(

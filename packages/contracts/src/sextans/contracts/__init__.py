@@ -326,6 +326,7 @@ class RuntimeRunRequest(BaseModel):
     stage: Literal["molecule", "formulation", "material"] | None = None
     session_kind: Literal["research_task", "legacy_stage"] = "legacy_stage"
     message: RuntimeMessage | None = None
+    preceding_messages: list[RuntimeMessage] = Field(default_factory=list)
     wakeups: list[OperationWakeup] = Field(default_factory=list)
     resume: RuntimeResumeRequest | None = None
     request_id: str

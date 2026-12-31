@@ -439,6 +439,7 @@ class TestSolverPendingWakeE2E:
                     ],
                 )
             assert index == 2
+            state["inputs"] = [m.content for m in messages if m.type == "human"]
             tool_msgs = [m for m in messages if isinstance(m, ToolMessage)]
             wake_msgs = [m for m in tool_msgs if m.tool_call_id == "call-solve"]
             assert len(wake_msgs) == 1
@@ -531,7 +532,19 @@ class TestSolverPendingWakeE2E:
             output=final_data,
         )
 
+        for text in ["先解释误差", "再给出结论"]:
+            await sync_to_async(DjangoEventRepository().receive)(
+                EventInput(
+                    research_task_id=world.session_id,
+                    actor_kind="user",
+                    actor_id=str(world.user_id),
+                    type="user.message.received",
+                    correlation_id=str(uuid4()),
+                    payload={"content": [{"type": "text", "text": text}]},
+                )
+            )
         captured = await world.dispatch_and_wake()
+        assert state["inputs"][-2:] == ["先解释误差", "再给出结论"]
         assert len(captured.wakeups) == 1
         wakeup = captured.wakeups[0]
         assert wakeup.operation_id == op_id

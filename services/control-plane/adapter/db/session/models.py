@@ -714,7 +714,7 @@ class Goal(models.Model):
             return None
         return {
             "generation": goal.generation, "notice": goal.notice,
-            "report": goal.report,
+            "report": goal.report, "progress": goal.progress[-1:],
             "id": str(goal.id), "objective": goal.objective,
             "original": goal.previous_objectives[0] if goal.previous_objectives else goal.objective,
             "revision": goal.revision, "status": goal.status,

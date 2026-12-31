@@ -26,6 +26,7 @@ class InMemoryRunState:
         expected_claimed_at: datetime | None = None,
         expected_updated_at: datetime | None = None,
         activate: bool = False,
+        failure: str | None = None,
     ) -> Session | None:
         session = self.sessions.get(session_id)
         if session is None or session.tenant_id != tenant_id or session.kind != "research_task":

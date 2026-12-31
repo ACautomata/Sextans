@@ -273,3 +273,27 @@ it("restores the reason for an automatic pause and allows explicit resume", asyn
   await screen.findByRole("button", { name: "暂停目标" });
   expect(screen.queryByText(goal.notice)).toBeNull();
 });
+
+it("restores a single completed goal and its evidence after an offline continuation", async () => {
+  const goal = {
+    id: "g", objective: "寻找五个候选", revision: 1, status: "running",
+    progress: ["已找到 A、B、C"], updated_at: "2026-12-31T10:00:00Z",
+  };
+  const api = fakeApi({
+    listGoals: vi.fn().mockResolvedValueOnce([goal]).mockResolvedValue([{
+      ...goal, status: "completed",
+      report: { summary: "五个候选已齐", requirements: [{
+        requirement: "五个候选", satisfied: true, evidence: "A、B、C、D、E", limitations: "尚未实验验证",
+      }] },
+    }]),
+  });
+  const workspace = <Workspace api={api} user={user} onLogout={vi.fn()} />;
+  const first = render(workspace);
+  expect(await screen.findByText(goal.progress[0])).toBeVisible();
+  first.unmount();
+  render(workspace);
+  fireEvent.click(await screen.findByText("历史目标（1）"));
+  expect(screen.getByText("五个候选已齐")).toBeVisible();
+  expect(screen.getByText("依据：A、B、C、D、E")).toBeVisible();
+  expect(screen.queryByRole("button", { name: "恢复目标" })).toBeNull();
+});

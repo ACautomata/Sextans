@@ -29,18 +29,6 @@ class TestGoalSafety:
         ).json()["goal"]
         self.events = DjangoEventRepository()
 
-    def wake(self):
-        self.events.receive(
-            EventInput(
-                research_task_id=self.task,
-                actor_kind="user",
-                actor_id=str(self.owner.id),
-                type="goal.started",
-                correlation_id=self.goal["id"],
-                payload={"goal_id": self.goal["id"]},
-            )
-        )
-
     def start(self):
         self.run = str(uuid4())
         request = self.events.dispatch(self.task, self.run).request
@@ -61,8 +49,6 @@ class TestGoalSafety:
 
     def test_warn_then_pause_unbudgeted_goal_and_resume(self):
         for turn in range(1, 6):
-            if turn > 1:
-                self.wake()
             request = self.start()
             if turn == 4:
                 assert "调整策略" in request.goal["notice"]
@@ -109,7 +95,6 @@ class TestGoalSafety:
         self.start()
         self.query(["A"])
         assert not self.finish()["notice"]
-        self.wake()
         self.start()
         self.query(["A"], " candidate ")
         assert "调整策略" in self.finish()["notice"]
@@ -125,7 +110,6 @@ class TestGoalSafety:
         )
         assert self.start().message
         assert self.finish()["status"] == "running"
-        self.wake()
         self.start()
         self.query(["A", "B"])
         saved = self.finish()
@@ -137,7 +121,6 @@ class TestGoalSafety:
         settings.GOAL_RETRY_LIMIT = 1
         self.start()
         self.fail()
-        self.wake()
         assert not self.events.dispatch(self.task, "too-early").request
         assert "重试" in self.client.get(self.url).json()["goals"][0]["notice"]
 
@@ -163,7 +146,6 @@ class TestGoalSafety:
         settings.GOAL_RETRY_LIMIT = 1
         self.start()
         assert self.fail()["status"] == "running"
-        self.wake()
         self.start()
         saved = self.fail()
         assert saved["status"] == "paused"
@@ -175,17 +157,14 @@ class TestGoalSafety:
         self.start()
         call = self.query(["A"])
         self.finish()
-        self.wake()
         self.start()
         assert self.report({"progress": "仍在查找"})["ok"]
         assert "调整策略" in self.finish()["notice"]
-        self.wake()
         self.start()
         assert not self.report({"progress": "无效依据", "tool_call_ids": ["missing"]})["ok"]
         claim = {"progress": "只有 A 符合条件", "tool_call_ids": [call]}
         assert self.report(claim)["ok"]
         assert not self.finish()["notice"]
-        self.wake()
         self.start()
         assert self.report(claim)["ok"]
         assert self.report({"progress": "仍在查找"})["ok"]
@@ -237,3 +216,75 @@ class TestGoalSafety:
         assert saved["status"] == "waiting"
         assert not saved["notice"]
         assert not self.events.dispatch(self.task, "poll").request
+
+    def test_user_overtakes_undelivered_continuation_after_restart(self):
+        self.start()
+        self.finish()
+        claimed = self.events.dispatch(self.task, "delayed").request
+        assert claimed and not claimed.message
+        restarted = DjangoEventRepository()
+        restarted.receive(
+            EventInput(
+                research_task_id=self.task,
+                actor_kind="user",
+                actor_id=str(self.owner.id),
+                type="user.message.received",
+                correlation_id="chat",
+                payload={"content": [{"type": "text", "text": "先解释限制"}]},
+            )
+        )
+        delivered = []
+        assert not restarted.deliver_pending_run("delayed", delivered.append)
+        assert not delivered
+        assert self.start().message.content[0].text == "先解释限制"
+        assert not restarted.dispatch(self.task, "parallel").request
+        self.finish()
+        assert not self.start().message
+
+    def test_question_while_waiting_preserves_the_dependency_after_idle(self):
+        self.start()
+        scope = {"research_task_id": self.task, "correlation_id": self.run}
+        self.events.wait_for_operations(
+            self.task, self.run, EventInput(
+                **scope, actor_kind="main_assistant", actor_id="main",
+                type="main.wait_requested", payload={"operation_ids": ["calc"]},
+            ),
+        )
+        self.events.receive(EventInput(
+            **scope, actor_kind="user", actor_id=str(self.owner.id),
+            type="user.message.received", payload={"content": [{"type": "text", "text": "进度？"}]},
+        ))
+        assert self.start().goal["status"] == "waiting"
+        assert self.finish()["waiting_for"] == ["计算 calc"]
+        assert not self.events.dispatch(self.task, "poll").request
+        self.events.receive(EventInput(
+            **scope, actor_kind="mcp", actor_id="compute", type="mcp.operation.completed",
+            payload={"operation_id": "calc", "tool_call_id": "call", "output": {"n": 5}},
+        ))
+        request = self.start()
+        assert request.goal["status"] == "running"
+        assert request.wakeups[0].output == {"n": 5}
+
+    def test_cancel_retires_claimed_results_but_keeps_the_question(self):
+        self.start()
+        scope = {"research_task_id": self.task, "correlation_id": self.run}
+        self.events.wait_for_operations(
+            self.task, self.run, EventInput(
+                **scope, actor_kind="main_assistant", actor_id="main",
+                type="main.wait_requested", payload={"operation_ids": ["calc"]},
+            ),
+        )
+        self.events.receive(EventInput(
+            **scope, actor_kind="mcp", actor_id="compute", type="mcp.operation.completed",
+            payload={"operation_id": "calc", "tool_call_id": "call", "output": {"n": 5}},
+        ))
+        self.events.receive(EventInput(
+            **scope, actor_kind="user", actor_id=str(self.owner.id),
+            type="user.message.received", payload={"content": [{"type": "text", "text": "进度？"}]},
+        ))
+        assert self.events.dispatch(self.task, "pending").request.wakeups
+        self.client.post(f"{self.url}/{self.goal['id']}/cancel")
+        assert not self.events.deliver_pending_run("pending", lambda _: None)
+        request = self.start()
+        assert not request.goal and not request.wakeups
+        assert request.message.content[0].text == "进度？"
