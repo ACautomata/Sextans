@@ -674,6 +674,12 @@ GOAL_TERMINAL = ("completed", "cancelled")
 class Goal(models.Model):
     budget = models.PositiveBigIntegerField(null=True)
     used = models.PositiveBigIntegerField(default=0)
+    safety = models.JSONField(default=dict)
+
+    @property
+    def notice(self):
+        return self.safety.get("notice", "")
+
     previous_objectives = models.JSONField(default=list)
     generation = models.PositiveIntegerField(default=0)
     id = models.UUIDField(primary_key=True, default=Uuid7.new, editable=False)
@@ -707,7 +713,7 @@ class Goal(models.Model):
         if goal is None:
             return None
         return {
-            "generation": goal.generation,
+            "generation": goal.generation, "notice": goal.notice,
             "report": goal.report,
             "id": str(goal.id), "objective": goal.objective,
             "original": goal.previous_objectives[0] if goal.previous_objectives else goal.objective,

@@ -380,9 +380,12 @@ class DjangoEventRepository:
                 return DispatchDecision(run_id=run_id)
             pending = list(task.waiting_for or [])
             goal = Goal.objects.filter(
-                session=task, status__in=["paused", "blocked", "waiting"]
+                session=task, status__in=["paused", "blocked", "waiting", "running"]
             ).first()
-            if goal and goal.status in {"paused", "blocked"}:
+            if goal and (
+                goal.status in {"paused", "blocked"}
+                or goal.safety.get("retry_at", 0) > datetime.now(UTC).timestamp()
+            ):
                 receipts = [
                     item for item in receipts if item.event.event_type == "user.message.received"
                 ]

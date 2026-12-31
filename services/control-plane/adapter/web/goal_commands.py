@@ -9,6 +9,7 @@ from sextans.common import InternalToken
 from sextans.contracts import ValidationReport
 from sextans.contracts.goals import GOAL_TOOLS, GoalBlock, GoalCompletion, GoalProgress
 
+from adapter.db.goal_safety import GoalSafety
 from adapter.db.identity.models import User
 from adapter.db.session.models import (
     Artifact,
@@ -95,6 +96,14 @@ class GoalCommandsView(APIView):
         except ValidationError as exc:
             return self.reject(str(exc))
         if isinstance(command, GoalProgress):
+            if command.tool_call_ids:
+                refs = set(command.tool_call_ids)
+                calls = ToolCall.objects.filter(
+                    **scope, tool_call_id__in=refs, status="success"
+                ).exclude(tool_name__in=GOAL_TOOLS).exclude(output__isnull=True)
+                if calls.count() != len(refs):
+                    return self.reject("请引用本任务中成功的查询")
+                GoalSafety.record_conclusion(goal, run, command.progress)
             if command.progress not in goal.progress:
                 goal.progress.append(command.progress)
                 goal.save(update_fields=["progress", "updated_at"])

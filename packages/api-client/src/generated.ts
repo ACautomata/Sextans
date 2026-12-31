@@ -264,6 +264,7 @@ export interface components {
       budget?: number | null;
       created_at: string;
       id: string;
+      notice?: string;
       objective: string;
       previous_objectives?: string[];
       progress?: string[];

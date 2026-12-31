@@ -107,6 +107,7 @@ function GoalDetails({ goal }: { goal: Goal }) {
   const { progress, report } = goal;
   return (
     <div className="goal-details">
+      {goal.notice && <div role="status">{goal.notice}</div>}
       <div>团队累计 {goal.used ?? 0} / {goal.budget ?? "不限"} Token
         {goal.budget && (goal.used ?? 0) >= goal.budget &&
           ` · 额度耗尽（超出 ${(goal.used ?? 0) - goal.budget} Token）`}

@@ -39,6 +39,7 @@ class GoalReportSerializer(serializers.Serializer):
 class GoalSerializer(serializers.Serializer):
     used = serializers.IntegerField(required=False)
     budget = serializers.IntegerField(required=False, allow_null=True)
+    notice = serializers.CharField(required=False)
     waiting_for = serializers.SerializerMethodField()
 
     def get_waiting_for(self, goal) -> list[str]:
@@ -202,7 +203,8 @@ class GoalControlView(APIView):
             if goal.status in {"blocked", "paused"}:
                 waiting = session.waiting_for or session.run_state == "interrupted"
                 goal.status = "waiting" if waiting else "running"
-                goal.save(update_fields=["status", "report", "generation", "updated_at"])
+                goal.safety = {"seen": goal.safety.get("seen", [])}
+                goal.save(update_fields=["status", "report", "generation", "safety", "updated_at"])
                 if waiting:
                     return Response({"goal": GoalSerializer(goal).data})
                 DjangoEventRepository().receive(

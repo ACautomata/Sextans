@@ -145,7 +145,10 @@ class GoalMessages:
         goal.previous_objectives.append(goal.objective)
         goal.objective = objective
         goal.revision += 1
-        goal.save(update_fields=["objective", "previous_objectives", "revision", "updated_at"])
+        goal.safety = {}
+        goal.save(
+            update_fields=["safety", "objective", "previous_objectives", "revision", "updated_at"]
+        )
         if goal.status == "running":
             DjangoEventRepository().receive(
                 EventInput(

@@ -17,6 +17,9 @@ class GoalProgress(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     progress: Text
+    tool_call_ids: list[Text] = Field(
+        default_factory=list, description="新结论所依据的本任务成功查询编号"
+    )
 
 
 class GoalBlock(BaseModel):

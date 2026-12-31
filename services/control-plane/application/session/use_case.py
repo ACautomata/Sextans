@@ -409,6 +409,7 @@ class RecordSessionStatus:
         run_id: str | None = None,
         *,
         occurred_at: datetime | None = None,
+        failure: str | None = None,
     ) -> Session | None:
         """Apply a status event only when it belongs to the session's active run.
 
@@ -454,6 +455,7 @@ class RecordSessionStatus:
             expected_states=(session.run_state,),
             expected_claimed_at=session.run_claimed_at if session.active_run_id is None else None,
             activate=session.status == "initializing",
+            failure=failure,
         )
 
     @staticmethod

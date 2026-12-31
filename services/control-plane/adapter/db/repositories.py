@@ -20,6 +20,7 @@ from django.db.models import Max, Q
 from django.db.models.functions import Greatest, Lower
 from sextans.contracts import InterruptResponse
 
+from adapter.db.goal_safety import GoalSafety
 from adapter.db.identity.models import Tenant as TenantRow
 from adapter.db.identity.models import User as UserRow
 from adapter.db.identity.models import UserIdentity as UserIdentityRow
@@ -388,6 +389,7 @@ class DjangoSessionRepository:
         expected_claimed_at: datetime | None = None,
         expected_updated_at: datetime | None = None,
         activate: bool = False,
+        failure: str | None = None,
         **updates: object,
     ) -> Session | None:
         """Compare the observed owner and state in the write, returning only that write."""
@@ -412,7 +414,10 @@ class DjangoSessionRepository:
                 Goal.objects.filter(session_id=session_id, status="running").update(
                     status="waiting", updated_at=datetime.now(UTC)
                 )
-            return self._session_from_row(sessions.get())
+            session = self._session_from_row(sessions.get())
+            if updates.get("run_state") == "idle" and updates.get("last_run_id"):
+                GoalSafety(session, updates["last_run_id"]).finish(failure=failure)
+            return session
 
     def set_active_run(
         self,
@@ -467,6 +472,7 @@ class DjangoSessionRepository:
         expected_claimed_at: datetime | None = None,
         expected_updated_at: datetime | None = None,
         activate: bool = False,
+        failure: str | None = None,
     ) -> Session | None:
         updates: dict = {
             "run_state": run_state,
@@ -489,6 +495,7 @@ class DjangoSessionRepository:
             expected_claimed_at=expected_claimed_at,
             expected_updated_at=expected_updated_at,
             activate=activate,
+            failure=failure,
             **updates,
         )
 

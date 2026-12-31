@@ -259,3 +259,17 @@ it("shows the goal reply and restores earlier revisions without resuming a pause
   expect(screen.getByText(/第 1 版.*寻找五个候选/)).toBeVisible();
   expect(screen.getByRole("button", { name: "恢复目标" })).toBeVisible();
 });
+
+it("restores the reason for an automatic pause and allows explicit resume", async () => {
+  const goal = { id: "g", objective: "检索论文", revision: 1, status: "paused",
+    notice: "连续 5 轮没有新证据或结论，目标已暂停。请调整策略后恢复。" };
+  const api = fakeApi({
+    listGoals: vi.fn().mockResolvedValue([goal]),
+    resumeGoal: vi.fn().mockResolvedValue({ ...goal, status: "running", notice: "" }),
+  });
+  render(<Workspace api={api} user={user} onLogout={vi.fn()} />);
+  expect(await screen.findByText(goal.notice)).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "恢复目标" }));
+  await screen.findByRole("button", { name: "暂停目标" });
+  expect(screen.queryByText(goal.notice)).toBeNull();
+});
