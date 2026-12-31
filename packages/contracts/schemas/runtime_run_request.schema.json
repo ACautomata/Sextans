@@ -19,6 +19,88 @@
       "title": "ContentBlock",
       "type": "object"
     },
+    "GoalSnapshot": {
+      "properties": {
+        "budget": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Budget"
+        },
+        "generation": {
+          "title": "Generation",
+          "type": "integer"
+        },
+        "id": {
+          "maxLength": 10000,
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "notice": {
+          "title": "Notice",
+          "type": "string"
+        },
+        "objective": {
+          "maxLength": 10000,
+          "minLength": 1,
+          "title": "Objective",
+          "type": "string"
+        },
+        "original": {
+          "maxLength": 10000,
+          "minLength": 1,
+          "title": "Original",
+          "type": "string"
+        },
+        "progress": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Progress",
+          "type": "array"
+        },
+        "report": {
+          "additionalProperties": true,
+          "title": "Report",
+          "type": "object"
+        },
+        "revision": {
+          "minimum": 1,
+          "title": "Revision",
+          "type": "integer"
+        },
+        "status": {
+          "enum": [
+            "running",
+            "waiting",
+            "paused",
+            "blocked",
+            "completed",
+            "cancelled"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "used": {
+          "title": "Used",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "objective",
+        "revision",
+        "status"
+      ],
+      "title": "GoalSnapshot",
+      "type": "object"
+    },
     "InterruptAction": {
       "enum": [
         "confirm",
@@ -375,15 +457,13 @@
     "goal": {
       "anyOf": [
         {
-          "additionalProperties": true,
-          "type": "object"
+          "$ref": "#/$defs/GoalSnapshot"
         },
         {
           "type": "null"
         }
       ],
-      "default": null,
-      "title": "Goal"
+      "default": null
     },
     "max_tool_calls": {
       "default": 30,
@@ -400,6 +480,13 @@
         }
       ],
       "default": null
+    },
+    "preceding_messages": {
+      "items": {
+        "$ref": "#/$defs/RuntimeMessage"
+      },
+      "title": "Preceding Messages",
+      "type": "array"
     },
     "request_id": {
       "title": "Request Id",
