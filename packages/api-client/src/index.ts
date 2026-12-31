@@ -7,6 +7,7 @@ export type ApiErrorResponse = ApiSchemas["ErrorResponse"];
 export type HotNote = ApiSchemas["HotNoteEnvelope"];
 export type HotNoteRevision = ApiSchemas["HotNoteRevision"];
 export type MemoryIndexRevision = ApiSchemas["MemoryIndexRevision"];
+export type Goal = ApiSchemas["Goal"];
 export type User = ApiSchemas["User"];
 export type Teammate = ApiSchemas["Teammate"];
 export type TeamBoard = ApiSchemas["TeamBoardEnvelope"];
@@ -440,6 +441,25 @@ export class ApiClient {
       { method: "POST" },
     );
     return data.session;
+  }
+
+  async listGoals(sessionId: string): Promise<Goal[]> {
+    const data = await this.request<ApiSchemas["GoalsEnvelope"]>(`/api/sessions/${sessionId}/goals`);
+    return data.goals;
+  }
+
+  async createGoal(sessionId: string, objective: string, requestId: string): Promise<Goal> {
+    const data = await this.request<ApiSchemas["GoalEnvelope"]>(`/api/sessions/${sessionId}/goals`, {
+      method: "POST", body: JSON.stringify({ objective, request_id: requestId }),
+    });
+    return data.goal;
+  }
+
+  async cancelGoal(sessionId: string, goalId: string): Promise<Goal> {
+    const data = await this.request<ApiSchemas["GoalEnvelope"]>(
+      `/api/sessions/${sessionId}/goals/${goalId}/cancel`, { method: "POST" },
+    );
+    return data.goal;
   }
 
   async getSession(sessionId: string): Promise<Session> {

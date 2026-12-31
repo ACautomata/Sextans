@@ -42,6 +42,7 @@ import {
 import { hydrateStream, loadProjections, watchSession } from "../workspaceRecovery";
 import { interfacesFromArchive, mergeInterfaces } from "../generative-ui/archive";
 import { createFreeViewDataResolver } from "../generative-ui/legacy/data";
+import { GoalBar, useGoals } from "./GoalBar";
 import { Composer } from "./Composer";
 import { ContextPanel } from "./ContextPanel";
 import { HandoffDialog } from "./HandoffDialog";
@@ -171,6 +172,8 @@ export function Workspace({
   );
   const writeAccess = sessionWriteAccess(activeSession, user);
   const readOnly = !writeAccess.canWrite;
+  const goalSession = activeSession?.kind === "research_task" ? activeSession.id : null;
+  const goals = useGoals(api, goalSession);
   const sessionActive = activeSession?.status === "active";
   const composerDisabled = readOnly || !sessionActive;
   const readOnlyReason = writeAccessReason(writeAccess) || "会话初始化中";
@@ -720,6 +723,19 @@ export function Workspace({
   }
 
   async function sendMessage() {
+    if (goalSession && /^\/goal(?:\s|$)/.test(input.trim())) {
+      if (readOnly) return;
+      const command = input.trim().slice(5).trim();
+      if (!command) {
+        setInput(goals.current ? "" : "/goal ");
+        return;
+      }
+      const seq = selectionSeqRef.current;
+      if (await goals.submit(command) && seq === selectionSeqRef.current) {
+        setInput((draft) => draft === input ? "" : draft);
+      }
+      return;
+    }
     await sendText(input, true);
   }
 
@@ -838,6 +854,12 @@ export function Workspace({
             </>
           ) : (
             <>
+              {goalSession && (
+                <GoalBar goals={goals} readOnly={readOnly} onSet={() => {
+                  setInput((draft) => /^\/goal(?:\s|$)/.test(draft) ? draft : `/goal ${draft}`);
+                  document.querySelector<HTMLTextAreaElement>(".composer-input")?.focus();
+                }} />
+              )}
               {activeSession?.status === "initializing_failed" && (
                 <div className="init-failed" role="alert">
                   <p>下游会话初始化失败，交接文档已保留。</p>

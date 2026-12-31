@@ -665,3 +665,29 @@ class ReviewConfirmation(models.Model):
                 condition=models.Q(version__gte=1), name="review_confirmation_version_positive"
             ),
         ]
+
+
+GOAL_TERMINAL = ("completed", "cancelled")
+
+
+class Goal(models.Model):
+    id = models.UUIDField(primary_key=True, default=Uuid7.new, editable=False)
+    session = models.ForeignKey(Session, on_delete=models.CASCADE)
+    tenant_id = models.UUIDField()
+    request_id = models.UUIDField()
+    objective = models.TextField()
+    status = models.TextField(default="running")
+    revision = models.PositiveIntegerField(default=1)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        app_label = "session_db"
+        db_table = "goal"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["session"], condition=~models.Q(status__in=GOAL_TERMINAL),
+                name="goal_one_unfinished",
+            ),
+            models.UniqueConstraint(fields=["session", "request_id"], name="goal_request_unique"),
+        ]

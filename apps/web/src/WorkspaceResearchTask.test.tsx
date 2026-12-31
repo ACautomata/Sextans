@@ -104,3 +104,54 @@ describe("Workspace teammate team view", () => {
     expect(within(pane).getByText("已取消")).toBeInTheDocument();
   });
 });
+
+describe("Workspace goals", () => {
+  it("preserves the draft when entering goal mode and keeps viewers read-only", async () => {
+    const api = fakeApi({ listGoals: vi.fn().mockResolvedValueOnce([]).mockResolvedValue([{
+      id: "goal-1", objective: "检索论文", revision: 1, status: "waiting",
+      created_at: task.created_at, updated_at: task.updated_at,
+    }]) });
+    const first = render(<Workspace api={api} user={user} onLogout={vi.fn()} />);
+    const setup = await screen.findByRole("button", { name: "设置自主目标" });
+    const input = screen.getByLabelText("研发目标");
+    fireEvent.change(input, { target: { value: "比较电解液" } });
+    fireEvent.click(setup);
+    expect(input).toHaveValue("/goal 比较电解液");
+    expect(input).toHaveFocus();
+    first.unmount();
+    render(<Workspace api={api} user={{ ...user, role: "viewer" }} onLogout={vi.fn()} />);
+    expect(await screen.findByText("检索论文")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "取消目标" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "设置自主目标" })).toBeNull();
+  });
+
+  it("sets a goal from the composer, restores it and keeps cancellation history", async () => {
+    const goal = {
+      id: "goal-1", objective: "寻找五个候选", revision: 1, status: "running",
+      created_at: task.created_at, updated_at: task.updated_at,
+    };
+    const api = fakeApi({
+      listGoals: vi.fn().mockResolvedValueOnce([]).mockResolvedValue([goal]),
+      createGoal: vi.fn().mockResolvedValue(goal),
+      cancelGoal: vi.fn().mockResolvedValue({ ...goal, status: "cancelled" }),
+      sendMessage: vi.fn(),
+    });
+    const workspace = <Workspace api={api} user={user} onLogout={vi.fn()} />;
+    const first = render(workspace);
+    await screen.findByRole("button", { name: "设置自主目标" });
+    fireEvent.change(screen.getByLabelText("研发目标"), { target: { value: "/goal 寻找五个候选" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    expect(await screen.findByText(goal.objective)).toBeVisible();
+    expect(api.createGoal).toHaveBeenCalledWith(task.id, goal.objective, expect.any(String));
+    expect(api.sendMessage).not.toHaveBeenCalled();
+    first.unmount();
+    render(workspace);
+    expect(await screen.findByText(goal.objective)).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "取消目标" }));
+    await screen.findByRole("button", { name: "设置自主目标" });
+    expect(api.cancelGoal).toHaveBeenCalledWith(task.id, goal.id);
+    fireEvent.click(screen.getByText(/历史目标/));
+    expect(screen.getByText("已取消")).toBeVisible();
+    expect(screen.getByText(goal.objective)).toBeVisible();
+  });
+});

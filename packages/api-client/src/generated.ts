@@ -54,6 +54,13 @@ export interface paths {
   "/api/sessions/{session_id}/events": {
     get: operations["api_sessions_events_retrieve"];
   };
+  "/api/sessions/{session_id}/goals": {
+    get: operations["api_sessions_goals_retrieve"];
+    post: operations["api_sessions_goals_create"];
+  };
+  "/api/sessions/{session_id}/goals/{goal_id}/cancel": {
+    post: operations["api_sessions_goals_cancel_create"];
+  };
   "/api/sessions/{session_id}/handoff-context": {
     get: operations["api_sessions_handoff_context_retrieve"];
   };
@@ -228,6 +235,10 @@ export interface components {
       text: string;
       type: string;
     };
+    "CreateGoal": {
+      objective: string;
+      request_id: string;
+    };
     "CreateSessionRequest": {
       stage?: components["schemas"]["ToStageEnum"];
       title?: string | null;
@@ -239,6 +250,20 @@ export interface components {
       request_id?: string | null;
     };
     "FormatEnum": "docx" | "pdf";
+    "Goal": {
+      created_at: string;
+      id: string;
+      objective: string;
+      revision: number;
+      status: string;
+      updated_at: string;
+    };
+    "GoalEnvelope": {
+      goal: components["schemas"]["Goal"];
+    };
+    "GoalsEnvelope": {
+      goals: components["schemas"]["Goal"][];
+    };
     "Handoff": {
       artifact_refs: string[];
       confirmed_at: string | null;
@@ -868,6 +893,61 @@ export interface operations {
       200: {
         content: {
           "text/event-stream": string;
+        };
+      };
+    };
+  };
+  "api_sessions_goals_cancel_create": {
+    parameters: {
+      path: {
+        goal_id: string;
+        session_id: string;
+      };
+    };
+    responses: {
+      200: {
+        content: {
+          "application/json": components["schemas"]["GoalEnvelope"];
+        };
+      };
+    };
+  };
+  "api_sessions_goals_create": {
+    parameters: {
+      path: {
+        session_id: string;
+      };
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["CreateGoal"];
+        "application/x-www-form-urlencoded": components["schemas"]["CreateGoal"];
+        "multipart/form-data": components["schemas"]["CreateGoal"];
+      };
+    };
+    responses: {
+      200: {
+        content: {
+          "application/json": components["schemas"]["GoalEnvelope"];
+        };
+      };
+      201: {
+        content: {
+          "application/json": components["schemas"]["GoalEnvelope"];
+        };
+      };
+    };
+  };
+  "api_sessions_goals_retrieve": {
+    parameters: {
+      path: {
+        session_id: string;
+      };
+    };
+    responses: {
+      200: {
+        content: {
+          "application/json": components["schemas"]["GoalsEnvelope"];
         };
       };
     };
