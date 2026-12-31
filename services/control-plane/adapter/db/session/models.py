@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from django.contrib.postgres.fields import ArrayField
 from django.db import models
+from django.utils import timezone
 from sextans.common import Uuid7
 from sextans.contracts import SCHEMA_VERSION
 
@@ -94,6 +95,43 @@ class Message(models.Model):
     event_id = models.TextField(null=True, blank=True)
     status = models.TextField(default="completed")
     created_at = models.DateTimeField()
+
+    @classmethod
+    def append(
+        cls, *, tenant_id, session_id, role, content, now, event_id,
+        status="completed", stream_id=None, skill_activations=None,
+    ):
+        """Serialize sequence allocation under the caller's session transaction."""
+        session_row = (
+            Session.objects.using("session")
+            .select_for_update()
+            .get(tenant_id=tenant_id, id=session_id)
+        )
+        current_max = (
+            cls.objects.using("session")
+            .filter(session_id=session_id)
+            .aggregate(max_seq=models.Max("seq"))["max_seq"]
+            or 0
+        )
+        row = cls.objects.using("session").create(
+            tenant_id=tenant_id,
+            session=session_row,
+            seq=current_max + 1,
+            role=role,
+            content=content,
+            created_at=now,
+            event_id=event_id,
+            status=status,
+            skill_activations=skill_activations or [],
+        )
+        session_row.last_message_at = now
+        session_row.updated_at = now
+        update_fields = ["last_message_at", "updated_at"]
+        if stream_id is not None:
+            session_row.last_event_id = stream_id
+            update_fields.append("last_event_id")
+        session_row.save(using="session", update_fields=update_fields)
+        return row
 
     class Meta:
         app_label = "session_db"
@@ -723,6 +761,14 @@ class Goal(models.Model):
 
 
 class GoalCall(models.Model):
+    UNMETERED = "调用用量尚未核实，请等待结算后再恢复。"
+    admitted_at = models.DateTimeField(default=timezone.now)
+    missing_usage = models.BooleanField(default=False)
+
+    @classmethod
+    def unresolved(cls, goal):
+        return cls.objects.filter(goal=goal, tokens=None, missing_usage=True).exists()
+
     call_id = models.UUIDField()
     goal = models.ForeignKey(Goal, on_delete=models.CASCADE)
     run_id = models.TextField()

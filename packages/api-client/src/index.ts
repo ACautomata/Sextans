@@ -184,6 +184,7 @@ export type SSEEventType =
   | "operation.started"
   | "operation.waiting"
   | "operation.completed"
+  | "goal.changed"
   | "team.board.updated"
   | "interface.generated";
 

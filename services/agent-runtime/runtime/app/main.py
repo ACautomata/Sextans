@@ -517,6 +517,10 @@ class RuntimeApplication:
             await pool.open()
             checkpointer = AsyncPostgresSaver(pool)
             await checkpointer.setup()
+            meter = GoalMeter(
+                self._settings.control_plane_url, self._settings.internal_jwt_secret, pool=pool
+            )
+            await meter.setup()
             operations = PostgresOperationStore(pool)
             await operations.setup()
             declarations = PostgresDeclarationReceiptStore(pool)
@@ -693,9 +697,7 @@ class RuntimeApplication:
         orchestrator = RunOrchestrator(
             graph,
             events,
-            goal_meter=GoalMeter(
-                self._settings.control_plane_url, self._settings.internal_jwt_secret
-            ),
+            goal_meter=meter,
             idempotency=OperationResumeReceiptStore(operations),
             skills=skills,
             run_timeout_seconds=self._settings.run_timeout_seconds,
@@ -734,6 +736,7 @@ class RuntimeApplication:
         self._run_registries.enable_durable_inflight()
         await self.reconcile_inflight_runs()
         await self.recover_waiting_operations()
+        settlement_task = asyncio.create_task(meter.recover())
         operation_recovery_task = asyncio.create_task(self._recover_waiting_operations_loop())
         handoff_task = (
             asyncio.create_task(handoff_consumer.run_forever())
@@ -752,6 +755,8 @@ class RuntimeApplication:
                 draft_sandbox_reaper_task, return_exceptions=True
             )
             await sandbox_service.close()
+            settlement_task.cancel()
+            await asyncio.gather(settlement_task, return_exceptions=True)
             operation_recovery_task.cancel()
             await asyncio.gather(operation_recovery_task, return_exceptions=True)
             reconcile_task.cancel()
@@ -979,7 +984,9 @@ class RuntimeApplication:
                         tenant_id,
                         run_id,
                         lambda: (
-                            orchestrator.execute_resume(resume, run_id)
+                            orchestrator.execute_resume(
+                                resume, run_id, goal=payload.goal, refresh_goal=True
+                            )
                             if resume is not None
                             else orchestrator.wake(payload, run_id)
                             if payload.wakeups

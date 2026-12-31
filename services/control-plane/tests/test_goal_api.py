@@ -6,6 +6,7 @@ from uuid import uuid4
 import pytest
 from adapter.db.event_repository import DjangoEventRepository
 from adapter.db.repositories import DjangoSessionRepository
+from adapter.db.session.models import ToolCall
 from application.events.model import EventInput
 from application.session.use_case import RecordSessionStatus
 from django.conf import settings
@@ -153,6 +154,8 @@ class TestGoalApi:
         for text in ["检索", " 检索 "]:
             assert invoke("update_goal_progress", {"progress": text}).json()["ok"]
         assert client.get(url).json()["goals"][0]["progress"] == ["检索"]
+        history = client.get(f"/api/sessions/{task['id']}/messages").json()["messages"]
+        assert [row["content"][0]["text"] for row in history].count("自主目标进展：检索") == 1
         result = {
             "summary": "定性判断",
             "requirements": [
@@ -174,6 +177,23 @@ class TestGoalApi:
         ).json()["ok"]
         session = DjangoSessionRepository().get(request.tenant_id, request.session_id)
         artifact = ArtifactFixtures().seed_artifact(session)
+        for name, output in [
+            ("get_goal", {"objective": "解释现象"}),
+            ("query", None),
+            ("query", {}),
+            ("query", {"ok": True}),
+            ("query", {"pending": True, "operation_id": "op"}),
+            ("publish", {"artifact_card": {"title": "未保存"}}),
+            ("query", {"artifact_id": str(artifact.id)}),
+        ]:
+            ref = str(uuid4())
+            ToolCall.objects.create(
+                session_id=session.id, tenant_id=session.tenant_id, tool_call_id=ref,
+                tool_name=name, output=output, status="success", created_at=datetime.now(UTC),
+            )
+            requirement = {**result["requirements"][0], "tool_call_ids": [ref]}
+            cited = {**result, "requirements": [requirement]}
+            assert not invoke("complete_goal", cited).json()["ok"]
         cited = {
             **result,
             "requirements": [{**result["requirements"][0], "artifact_ids": [str(artifact.id)]}],
@@ -244,6 +264,9 @@ class TestGoalApi:
         assert events.dispatch(task["id"], "paused").request is None
         for _ in range(2):
             assert client.post(f"{control}/resume").json()["goal"]["status"] == "running"
+        history = client.get(f"/api/sessions/{task['id']}/messages").json()["messages"]
+        texts = [message["content"][0]["text"] for message in history]
+        assert texts.count("自主目标已暂停。") == texts.count("自主目标已恢复。") == 1
         assert events.dispatch(task["id"], "resumed").request.goal["id"] == goal["id"]
         client.post(f"{control}/cancel")
         assert client.post(f"{control}/resume").status_code == 409
@@ -484,7 +507,8 @@ class TestGoalApi:
         request = DjangoEventRepository().dispatch(task["id"], "goal-run").request
         assert request.goal["budget"] == 100
 
-    def test_late_calls_charge_once_and_only_explicit_funded_resume_restarts(self):
+    @pytest.mark.parametrize("missing", [False, True])
+    def test_late_calls_charge_once_and_only_explicit_funded_resume_restarts(self, missing):
         owner = users.create(tenant=tenants.create())
         client = Client()
         users.login(client, owner)
@@ -515,11 +539,18 @@ class TestGoalApi:
 
         first, late = uuid4(), uuid4()
         assert meter(first).status_code == meter(late).status_code == 200
+        if missing:
+            assert meter(first, tokens=None).status_code == 200
+            paused = client.get(url).json()["goals"][0]
+            assert "用量" in paused["notice"] and paused["status"] == "paused"
+            assert meter(uuid4()).status_code == 409
+            assert client.post(f"{controls}/resume").status_code == 409
         assert meter(first, tokens=100).status_code == 200
         assert meter(uuid4()).status_code == 409
         assert meter(late, tokens=25).status_code == meter(late, tokens=25).status_code == 200
         saved = client.get(url).json()["goals"][0]
         assert saved["used"] == 125 and saved["status"] == "paused"
+        assert "尚未核实" not in saved["notice"]
         assert client.post(f"{controls}/resume").status_code == 409
         top_up = {"budget": 150}
         for _ in range(2):

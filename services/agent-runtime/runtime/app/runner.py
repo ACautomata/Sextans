@@ -32,6 +32,7 @@ from sextans.contracts import (
     ToolCallCompletedData,
     ToolCallStatus,
 )
+from sextans.contracts.goals import GoalSnapshot
 
 from runtime.app.archive.capture import ArchiveCapture
 from runtime.app.archive.model import ArchiveUnavailable
@@ -490,6 +491,8 @@ class RunOrchestrator:
             actor_values = graph_input
         else:
             actor_values = (await self._graph.aget_state(config)).values
+            if isinstance(graph_input, Command) and isinstance(graph_input.update, dict):
+                actor_values = {**actor_values, **graph_input.update}
         if ActorKind.is_teammate(actor_values.get("actor_kind")):
             actor = {
                 "actor_kind": "teammate",
@@ -1163,13 +1166,19 @@ class RunOrchestrator:
             str(request.session_id), request.idempotency_key, request.actor_id, attempt_id
         )
 
-    async def execute_resume(self, request: RuntimeResumeRequest, run_id: str) -> None:
+    async def execute_resume(
+        self, request: RuntimeResumeRequest, run_id: str, *, goal: GoalSnapshot | None = None,
+        refresh_goal: bool = False,
+    ) -> None:
         session_id = request.session_id
         config = self._resume_config(request)
         completed = await self._execute_turn(
             Command(
                 resume=request.response.model_dump(mode="json"),
-                update={"request_id": request.request_id, "run_id": run_id},
+                update={
+                    "request_id": request.request_id, "run_id": run_id,
+                    **({"goal": goal} if refresh_goal or goal is not None else {}),
+                },
             ),
             config,
             session_id,

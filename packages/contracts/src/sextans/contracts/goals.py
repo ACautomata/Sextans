@@ -1,9 +1,24 @@
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal, NotRequired
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from typing_extensions import TypedDict
 
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=10000)]
+
+
+class GoalSnapshot(TypedDict):
+    id: Text
+    objective: Text
+    revision: Annotated[int, Field(ge=1)]
+    status: Literal["running", "waiting", "paused", "blocked", "completed", "cancelled"]
+    original: NotRequired[Text]
+    generation: NotRequired[int]
+    notice: NotRequired[str]
+    report: NotRequired[dict[str, Any]]
+    progress: NotRequired[list[str]]
+    budget: NotRequired[int | None]
+    used: NotRequired[int]
 
 
 class ReadGoal(BaseModel):

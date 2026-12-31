@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ApiClient, Session, User } from "@sextans/api-client";
 import { Workspace } from "./components/Workspace";
@@ -111,18 +111,33 @@ describe("Workspace goals", () => {
       id: "g", objective: "寻找候选", status: "paused", used: 125, budget: 100,
     };
     const api = fakeApi({
-      listGoals: vi.fn().mockResolvedValue([goal]),
+      listGoals: vi.fn().mockResolvedValueOnce([{ ...goal, status: "waiting", used: 20 }])
+        .mockResolvedValueOnce([goal]).mockResolvedValue([{ ...goal, budget: 150 }]),
       raiseGoalBudget: vi.fn().mockResolvedValue({ ...goal, budget: 150 }),
-      resumeGoal: vi.fn(),
+      resumeGoal: vi.fn().mockResolvedValue({ ...goal, budget: 150, status: "running" }),
     });
     render(<Workspace api={api} user={user} onLogout={vi.fn()} />);
+    expect(await screen.findByText(/20 \/ 100 Token/)).toBeVisible();
+    await waitFor(() => expect(api.openEventStream).toHaveBeenCalled());
+    const emit = vi.mocked(api.openEventStream).mock.calls[0][1];
+    act(() => {
+      for (let i = 0; i < 2; i++) emit({
+        id: "goal-change", type: "goal.changed", session_id: task.id, schema_version: "1",
+        created_at: task.created_at,
+        data: { goal_id: goal.id, message_id: "pause", seq: 1,
+          content: [{ type: "text", text: "自主目标已暂停。" }] },
+      });
+    });
     expect(await screen.findByText(/超出 25 Token/)).toBeVisible();
+    expect(screen.getAllByText("自主目标已暂停。")).toHaveLength(1);
     expect(screen.getByText("恢复目标")).toBeDisabled();
     fireEvent.change(screen.getByLabelText("新总额度"), { target: { value: "150" } });
     fireEvent.click(screen.getByText("追加额度"));
     expect(await screen.findByText(/125 \/ 150 Token/)).toBeVisible();
     expect(screen.getByText("恢复目标")).toBeEnabled();
     expect(api.resumeGoal).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText("恢复目标"));
+    expect(api.resumeGoal).toHaveBeenCalledWith(task.id, goal.id, undefined);
   });
 
   it("restores merged progress, blockers and completion evidence", async () => {

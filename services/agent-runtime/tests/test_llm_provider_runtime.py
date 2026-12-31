@@ -7,6 +7,7 @@ from uuid import uuid4
 import httpx
 import pytest
 from langgraph.checkpoint.memory import InMemorySaver
+from psycopg_pool import AsyncConnectionPool
 from runtime.app.config import Settings
 from runtime.app.context import ContextBudget
 from runtime.app.goal_budget import GoalMeter
@@ -24,6 +25,7 @@ from sextans.llm.provider import (
     ProviderStartupError,
     ScriptedEmbeddingProvider,
 )
+from test_auto_compaction_postgres import CompactionPostgresFixtures
 
 
 class FakeEventWriter:
@@ -63,13 +65,18 @@ class TestLlmProviderRuntime:
         lines.append("data: [DONE]\n\n")
         return "".join(lines)
 
-    async def test_only_active_goal_calls_are_admitted_and_charged(self):
+    @pytest.mark.parametrize("mode", ["normal", "missing", "outage"])
+    async def test_only_active_goal_calls_are_admitted_and_charged(self, mode):
+        offline = mode == "outage"
 
         calls = []
 
         def handler(request):
             if request.url.host == "control":
-                calls.append(json.loads(request.content))
+                payload = json.loads(request.content)
+                calls.append(payload)
+                if "tokens" in payload and offline:
+                    return httpx.Response(503)
                 return httpx.Response(200, json={"used": 0, "budget": 100})
             calls.append("provider")
             body = self.sse_body(["结果"]).replace(
@@ -77,6 +84,8 @@ class TestLlmProviderRuntime:
                 'data: {"choices":[],"usage":{"prompt_tokens":40,"completion_tokens":9}}\n\n'
                 "data: [DONE]",
             )
+            if mode == "missing":
+                body = self.sse_body(["结果"])
             return httpx.Response(200, text=body, headers={"Content-Type": "text/event-stream"})
 
         transport = httpx.MockTransport(handler)
@@ -95,24 +104,44 @@ class TestLlmProviderRuntime:
         try:
             model = LangChainChatModel(provider.chat_model(ModelPurpose.AGENT_MAIN))
             graph = ReActGraph(model, checkpointer=InMemorySaver()).compile()
+            pool = AsyncConnectionPool(
+                CompactionPostgresFixtures.make_dsn("runtime_checkpoint"), open=False,
+                kwargs={"autocommit": True},
+            )
+            await pool.open()
+            async with pool.connection() as conn:
+                await conn.execute("CREATE SCHEMA IF NOT EXISTS runtime_checkpoint")
+            meter = GoalMeter("http://control", "x" * 32, transport, pool)
+            await meter.setup()
             runner = RunOrchestrator(
                 graph,
                 FakeEventWriter(),
-                goal_meter=GoalMeter("http://control", "x" * 32, transport),
+                goal_meter=meter,
             )
             goal_id = str(uuid4())
             for status in ["running", "paused"]:
                 request = self.make_request()
                 request.goal = {"id": goal_id, "status": status}
                 await runner.run(request, status)
+            if offline:
+                offline = False
+                recovered = GoalMeter("http://control", "x" * 32, transport, pool)
+                await recovered.replay()
+                await recovered.replay()
         finally:
+            await pool.close()
             await provider.aclose()
         admission = {"id": goal_id, "call_id": calls[1]["call_id"]}
+        if mode == "outage":
+            assert calls.count("provider") == 2
+            assert calls[-1] == {**admission, "tokens": 49}
+            assert calls.count(calls[-1]) == 4
+            return
         assert calls == [
             {"id": goal_id},
             admission,
             "provider",
-            {**admission, "tokens": 49},
+            {**admission, "tokens": None if mode == "missing" else 49},
             "provider",
         ]
 

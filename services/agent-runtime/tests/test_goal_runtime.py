@@ -1,12 +1,21 @@
 from uuid import uuid4
 
+import pytest
 from langchain_core.messages import AIMessage, HumanMessage
+from pydantic import ValidationError
 from runtime.app.skills.catalog import ToolCatalog
 from sextans.contracts import RuntimeRunRequest
 from test_auto_compaction import CompactionHarness
 
 
 class TestGoalRuntime:
+    def test_incomplete_goal_cannot_enter_a_run(self):
+        with pytest.raises(ValidationError):
+            RuntimeRunRequest(
+                session_id=uuid4(), tenant_id=uuid4(), user_id=uuid4(), request_id="run",
+                goal={"id": str(uuid4()), "status": "running"},
+            )
+
     async def test_fixed_instructions_survive_tools_compaction_and_revision(self):
         harness = CompactionHarness(
             max_tokens=5000,

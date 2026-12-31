@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
@@ -36,7 +36,9 @@ from adapter.db.identity.models import User
 from adapter.db.session.models import (
     GOAL_TERMINAL,
     Goal,
+    GoalCall,
     InboxReceipt,
+    Message,
     Session,
     TaskEvent,
     TaskEventOutbox,
@@ -135,6 +137,32 @@ class DjangoEventRepository:
             )
         return ReceivedEvent(envelope)
 
+    @classmethod
+    def goal_changed(cls, goal, text=None):
+        change = EventInput(
+            research_task_id=goal.session_id, actor_kind="system", actor_id="goal",
+            type="goal.changed", correlation_id=str(goal.id),
+            payload={"goal_id": str(goal.id), "status": goal.status, "used": goal.used},
+        )
+        if text:
+            message = Message.append(
+                tenant_id=goal.tenant_id, session_id=goal.session_id, role="assistant",
+                content=[{"type": "text", "text": text}], now=change.occurred_at,
+                event_id=change.event_id,
+            )
+            change.payload.update(
+                message_id=str(message.id), seq=message.seq, content=message.content
+            )
+        cls().receive_notification(change)
+
+    @classmethod
+    def wait_goal(cls, session_id):
+        goal = Goal.objects.filter(session_id=session_id, status="running").first()
+        if goal:
+            goal.status = "waiting"
+            goal.save(update_fields=["status", "updated_at"])
+            cls.goal_changed(goal, "自主目标等待结果或人工确认。")
+
     def continue_goal(self, task: DomainSession, run_id: str) -> None:
         """Called under the session lock after the idle transition and safety checks."""
         goal = Goal.objects.filter(
@@ -194,9 +222,7 @@ class DjangoEventRepository:
             received = self.receive(event)
             task = Session.objects.using("session").select_for_update().get(id=task_id)
             if task.active_run_id == run_id and task.run_state == "running":
-                Goal.objects.filter(session=task, status="running").update(
-                    status="waiting", updated_at=datetime.now(UTC)
-                )
+                self.wait_goal(task.id)
                 task.run_state = "waiting"
                 task.active_run_id = None
                 task.run_claimed_at = None
@@ -273,11 +299,30 @@ class DjangoEventRepository:
         rows = TaskEvent.objects.using("session").filter(task_id=task_id).order_by("sequence")
         return [self._envelope(row) for row in rows]
 
+    @classmethod
+    def pause_unmetered(cls, goal):
+        if goal.budget and goal.status not in GOAL_TERMINAL:
+            goal.safety["notice"] = GoalCall.UNMETERED
+            goal.save(update_fields=["safety", "updated_at"])
+            if goal.status in {"running", "waiting"}:
+                cls.halt_goal(goal, "paused")
+
+    @classmethod
+    def expire_calls(cls, goal):
+        cutoff = datetime.now(UTC) - timedelta(seconds=settings.RUN_TIMEOUT_SECONDS)
+        GoalCall.objects.filter(
+            goal=goal, tokens=None, admitted_at__lt=cutoff, missing_usage=False
+        ).update(missing_usage=True)
+        if goal.budget and GoalCall.unresolved(goal):
+            cls.pause_unmetered(goal)
+
     @staticmethod
-    def halt_goal(goal: Goal, status: str) -> None:
+    def halt_goal(goal: Goal, status: str, *, announce=True) -> None:
         goal.status = status
         goal.generation += 1
         goal.save(update_fields=["status", "generation", "updated_at"])
+        text = "自主目标已取消。" if status == "cancelled" else "自主目标已暂停。" + goal.notice
+        DjangoEventRepository.goal_changed(goal, text if announce else None)
         for teammate in Teammate.objects.filter(goal_id=goal.id, status="executing"):
             TaskEventOutbox.objects.get_or_create(
                 idempotency_key=f"goal-stop:{goal.id}:{teammate.run_id}",
@@ -450,6 +495,7 @@ class DjangoEventRepository:
             ):
                 goal.status = "running"
                 goal.save(update_fields=["status", "updated_at"])
+                self.goal_changed(goal, "自主目标已恢复。")
             by_id = {receipt.event_id: receipt for receipt in receipts}
             consumed = set(selected)
             if task.run_state not in {"waiting", "interrupted"}:

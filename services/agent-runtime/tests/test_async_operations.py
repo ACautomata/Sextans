@@ -379,7 +379,7 @@ class TestAsyncOperations:
         request = RuntimeRunRequest(
             session_id=uuid4(), tenant_id=uuid4(), user_id=uuid4(), session_kind="research_task",
             request_id="start", active_skills=["molecule_screening"],
-            goal={"id": str(uuid4()), "status": "running", "objective": "计算"},
+            goal={"id": str(uuid4()), "status": "running", "objective": "计算", "revision": 1},
         )
         events = RecordingEvents()
         operations = InMemoryOperationStore()

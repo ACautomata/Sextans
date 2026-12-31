@@ -14,7 +14,9 @@ from adapter.db.session.models import Goal, GoalCall, Session, TaskEventOutbox, 
 class GoalMeterSerializer(serializers.Serializer):
     id = serializers.UUIDField()
     call_id = serializers.UUIDField(required=False)
-    tokens = serializers.IntegerField(required=False, min_value=0, max_value=10**12)
+    tokens = serializers.IntegerField(
+        required=False, allow_null=True, min_value=0, max_value=10**12
+    )
 
 
 class GoalBudgetView(APIView):
@@ -66,9 +68,18 @@ class GoalBudgetView(APIView):
             call = GoalCall.objects.filter(**identity).first()
             if not call:
                 return Response(status=403)
+            if call.tokens is None and data["tokens"] is None:
+                call.missing_usage = True
+                call.save(update_fields=["missing_usage"])
+                DjangoEventRepository.pause_unmetered(goal)
+                return Response({"used": goal.used})
             if call.tokens is None:
                 call.tokens = data["tokens"]
-                call.save(update_fields=["tokens"])
+                call.missing_usage = False
+                call.save(update_fields=["tokens", "missing_usage"])
+                if goal.notice == GoalCall.UNMETERED and not GoalCall.unresolved(goal):
+                    goal.safety.pop("notice")
+                    goal.save(update_fields=["safety"])
                 goal.used += call.tokens
                 goal.save(update_fields=["used", "updated_at"])
                 if (
@@ -77,7 +88,10 @@ class GoalBudgetView(APIView):
                     and goal.status in {"running", "waiting"}
                 ):
                     DjangoEventRepository.halt_goal(goal, "paused")
+                else:
+                    DjangoEventRepository.goal_changed(goal)
             return Response({"used": goal.used})
+        DjangoEventRepository.expire_calls(goal)
         if task.status != "active" or goal.status not in {"running", "waiting"}:
             return Response(status=409)
         if claims["actor_kind"] == "main_assistant" and actor == "main":

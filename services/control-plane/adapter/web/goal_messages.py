@@ -2,17 +2,15 @@ import re
 from datetime import UTC, datetime
 from uuid import uuid5
 
-from application.events.model import EventInput
 from application.session.model import Message, SessionNotWritable
 from django.conf import settings
 from django.db import transaction
 from rest_framework.response import Response
 
-from adapter.db.event_repository import DjangoEventRepository
 from adapter.db.repositories import DjangoSessionRepository
 from adapter.db.session.models import GOAL_TERMINAL, Goal
 from adapter.db.session.models import Message as StoredMessage
-from adapter.web.goals import GoalAccess, GoalControlView, GoalsView
+from adapter.web.goals import GoalAccess, GoalControl, GoalsView
 from adapter.web.serializers import ApiSerializer
 
 
@@ -126,7 +124,7 @@ class GoalMessages:
                 {
                     "objective": objective,
                     "request_id": uuid5(session.id, key),
-                },
+                }, announce=False,
             )
             return "已设置自主目标。"
         if not goal:
@@ -134,7 +132,7 @@ class GoalMessages:
         if action != "revise":
             if action == "resume" and goal.status == "blocked":
                 return "请先补充缺失条件，再点击恢复目标。"
-            GoalControlView(action=action).control(session, goal, {}, self.request.request_id)
+            GoalControl(action, announce=False).apply(session, goal, {}, self.request.request_id)
             return {
                 "paused": "自主目标已暂停。",
                 "running": "自主目标执行中。",
@@ -142,23 +140,7 @@ class GoalMessages:
                 "waiting": "自主目标仍在等待。",
                 "blocked": "自主目标仍有阻塞。",
             }[goal.status]
-        goal.previous_objectives.append(goal.objective)
-        goal.objective = objective
-        goal.revision += 1
-        goal.safety = {}
-        goal.save(
-            update_fields=["safety", "objective", "previous_objectives", "revision", "updated_at"]
+        GoalControl(action, announce=False).apply(
+            session, goal, {"objective": objective}, self.request.request_id
         )
-        if goal.status == "running":
-            DjangoEventRepository().receive(
-                EventInput(
-                    research_task_id=session.id,
-                    actor_kind="user",
-                    actor_id=str(session.user_id),
-                    type="goal.started",
-                    event_id=f"goal-revision:{goal.id}:{goal.revision}",
-                    correlation_id=str(goal.id),
-                    payload={"goal_id": str(goal.id), "generation": goal.generation},
-                )
-            )
         return f"自主目标已更新至第 {goal.revision} 版，下次执行时生效。"

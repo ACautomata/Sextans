@@ -323,8 +323,7 @@ export function Workspace({
           }
           setConnectionNotice(null);
           setStream((current) => applyStreamEvent(current, event, coveredByHistory));
-          if (!coveredByHistory && event.type === "tool_call.completed" &&
-            ["update_goal_progress", "complete_goal", "block_goal"].includes(String(event.data.tool_name))) {
+          if (event.type === "goal.changed") {
             setGoalVersion((version) => version + 1);
           }
           if (event.type === "team.board.updated") {

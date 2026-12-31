@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import datetime
 from uuid import UUID
 
 from application.audit.model import AuditEntry
@@ -16,7 +16,7 @@ from application.session.model import (
 )
 from django.contrib.auth.hashers import check_password, make_password
 from django.db import IntegrityError, connections, transaction
-from django.db.models import Max, Q
+from django.db.models import Q
 from django.db.models.functions import Greatest, Lower
 from sextans.contracts import InterruptResponse
 
@@ -423,9 +423,7 @@ class DjangoSessionRepository:
             if not owned.update(**updates):
                 return None
             if updates.get("run_state") == "interrupted":
-                Goal.objects.filter(session_id=session_id, status="running").update(
-                    status="waiting", updated_at=datetime.now(UTC)
-                )
+                DjangoEventRepository.wait_goal(session_id)
             session = self._session_from_row(sessions.get())
             if updates.get("run_state") == "idle" and updates.get("last_run_id"):
                 run_id = updates["last_run_id"]
@@ -613,35 +611,11 @@ class DjangoSessionRepository:
                 return existing
         try:
             with transaction.atomic(using="session"):
-                session_row = (
-                    SessionRow.objects.using("session")
-                    .select_for_update()
-                    .get(tenant_id=tenant_id, id=session_id)
+                row = MessageRow.append(
+                    tenant_id=tenant_id, session_id=session_id, role=role, content=content,
+                    now=now, event_id=event_id, status=status, stream_id=stream_id,
+                    skill_activations=skill_activations,
                 )
-                current_max = (
-                    MessageRow.objects.using("session")
-                    .filter(session_id=session_id)
-                    .aggregate(max_seq=Max("seq"))["max_seq"]
-                    or 0
-                )
-                row = MessageRow.objects.using("session").create(
-                    tenant_id=tenant_id,
-                    session=session_row,
-                    seq=current_max + 1,
-                    role=role,
-                    content=content,
-                    created_at=now,
-                    event_id=event_id,
-                    status=status,
-                    skill_activations=skill_activations or [],
-                )
-                session_row.last_message_at = now
-                session_row.updated_at = now
-                update_fields = ["last_message_at", "updated_at"]
-                if stream_id is not None:
-                    session_row.last_event_id = stream_id
-                    update_fields.append("last_event_id")
-                session_row.save(using="session", update_fields=update_fields)
         except IntegrityError:
             if event_id is None:
                 raise

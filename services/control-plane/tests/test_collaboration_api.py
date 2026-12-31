@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
@@ -16,7 +17,8 @@ from adapter.db.session.models import (
     TaskEventOutbox,
     Teammate,
 )
-from adapter.events.task_events import TaskEventProjection
+from adapter.events.redis_stream import RedisEventStreamReader
+from adapter.events.task_events import TaskEventOutboxRelay, TaskEventProjection
 from application.collaboration.dispatch import DispatchTeammateRuns
 from application.collaboration.model import CollaborationScope
 from application.events.model import EventInput
@@ -413,6 +415,23 @@ class TestCollaborationApi:
                 assert result.status_code == 200
             saved = client.get(url).json()["goals"][0]
             assert saved["used"] == 52 and saved["status"] == "paused"
+            TaskEventOutboxRelay().poll_once()
+
+            async def replay(session_id):
+                stream = RedisEventStreamReader().read_after(session_id, "0-0", block_ms=100)
+                try:
+                    async for frame in stream:
+                        if frame is None:
+                            return None
+                        event = frame[1]
+                        if event.type == "goal.changed" and event.data["status"] == "paused":
+                            return event
+                finally:
+                    await stream.aclose()
+
+            change = asyncio.run(replay(task_id))
+            assert change and change.data["used"] == 52
+            assert asyncio.run(replay(task_id)).id == change.id
             assert DispatchTeammateRuns(DjangoTeammateDispatcher(), runtime).execute() == 0
             assert runtime.cancelled[-1].teammate_id == request.teammate_id
 

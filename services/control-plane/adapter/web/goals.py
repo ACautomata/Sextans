@@ -13,7 +13,7 @@ from sextans.contracts import RuntimeCancelRequest
 
 from adapter.db.event_repository import DjangoEventRepository
 from adapter.db.repositories import DjangoSessionRepository
-from adapter.db.session.models import GOAL_TERMINAL, Goal, Session, Teammate
+from adapter.db.session.models import GOAL_TERMINAL, Goal, GoalCall, Session, Teammate
 from adapter.runtime.client import HttpAgentRuntimeGateway
 from adapter.web.audit import RequestAudit
 
@@ -104,7 +104,7 @@ class GoalsView(APIView):
         return self.create(session, request.data)
 
     @staticmethod
-    def create(session, data):
+    def create(session, data, *, announce=True):
         payload = CreateGoalSerializer(data=data)
         payload.is_valid(raise_exception=True)
         goals = Goal.objects.filter(tenant_id=session.tenant_id, session_id=session.id)
@@ -118,17 +118,8 @@ class GoalsView(APIView):
         if goals.exclude(status__in=GOAL_TERMINAL).exists():
             raise SessionNotWritable("请先结束当前自主目标")
         goal = Goal.objects.create(tenant_id=session.tenant_id, session_id=session.id, **data)
-        DjangoEventRepository().receive(
-            EventInput(
-                research_task_id=session.id,
-                actor_kind="user",
-                actor_id=str(session.user_id),
-                type="goal.started",
-                event_id=f"goal-start:{goal.id}",
-                correlation_id=str(goal.id),
-                payload={"goal_id": str(goal.id)},
-            )
-        )
+        GoalControl.start(session, goal, f"goal-start:{goal.id}")
+        DjangoEventRepository.goal_changed(goal, "已设置自主目标。" if announce else None)
         return Response({"goal": GoalSerializer(goal).data}, status=201)
 
 
@@ -173,9 +164,38 @@ class GoalControlView(APIView):
         )
         if goal is None:
             raise SessionNotFound(str(goal_id))
-        return self.control(session, goal, request.data, request.request_id)
+        GoalControl(self.action).apply(session, goal, request.data, request.request_id)
+        return Response({"goal": GoalSerializer(goal).data})
 
-    def control(self, session, goal, data, request_id):
+
+class GoalControl:
+    def __init__(self, action, *, announce=True):
+        self.action = action
+        self.announce = announce
+
+    @staticmethod
+    def start(session, goal, key):
+        DjangoEventRepository().receive(
+            EventInput(
+                research_task_id=session.id, actor_kind="user", actor_id=str(session.user_id),
+                type="goal.started", event_id=key, correlation_id=str(goal.id),
+                payload={"goal_id": str(goal.id), "generation": goal.generation},
+            )
+        )
+
+    def apply(self, session, goal, data, request_id):
+        if self.action == "revise":
+            goal.previous_objectives.append(goal.objective)
+            goal.objective = data["objective"]
+            goal.revision += 1
+            goal.safety = {"notice": goal.notice} if GoalCall.unresolved(goal) else {}
+            goal.save(update_fields=[
+                "safety", "objective", "previous_objectives", "revision", "updated_at"
+            ])
+            DjangoEventRepository.goal_changed(goal)
+            if goal.status == "running":
+                self.start(session, goal, f"goal-revision:{goal.id}:{goal.revision}")
+            return
         if self.action == "budget":
             payload = GoalControlSerializer(data=data)
             payload.is_valid(raise_exception=True)
@@ -185,9 +205,12 @@ class GoalControlView(APIView):
             if limit != goal.budget:
                 goal.budget = limit
                 goal.save(update_fields=["budget", "updated_at"])
+                DjangoEventRepository.expire_calls(goal)
                 if goal.used >= limit and goal.status in {"running", "waiting"}:
                     DjangoEventRepository.halt_goal(goal, "paused")
         elif self.action == "resume":
+            if goal.budget and GoalCall.unresolved(goal):
+                raise SessionNotWritable("调用用量尚未核实")
             if goal.budget and goal.used >= goal.budget:
                 raise SessionNotWritable("请先追加额度")
             if goal.status in GOAL_TERMINAL:
@@ -205,19 +228,10 @@ class GoalControlView(APIView):
                 goal.status = "waiting" if waiting else "running"
                 goal.safety = {"seen": goal.safety.get("seen", [])}
                 goal.save(update_fields=["status", "report", "generation", "safety", "updated_at"])
-                if waiting:
-                    return Response({"goal": GoalSerializer(goal).data})
-                DjangoEventRepository().receive(
-                    EventInput(
-                        research_task_id=session.id,
-                        actor_kind="user",
-                        actor_id=str(session.user_id),
-                        type="goal.started",
-                        event_id=f"goal-resume:{goal.id}:{goal.generation}",
-                        correlation_id=str(goal.id),
-                        payload={"goal_id": str(goal.id), "generation": goal.generation},
-                    )
-                )
+                notice = "自主目标仍在等待。" if waiting else "自主目标已恢复。"
+                DjangoEventRepository.goal_changed(goal, notice if self.announce else None)
+                if not waiting:
+                    self.start(session, goal, f"goal-resume:{goal.id}:{goal.generation}")
         elif goal.status not in GOAL_TERMINAL and (
             self.action == "cancel" or goal.status in {"running", "waiting"}
         ):
@@ -239,8 +253,9 @@ class GoalControlView(APIView):
                     lambda: HttpAgentRuntimeGateway().cancel(cancellation),
                     using="session", robust=True,
                 )
-            events.halt_goal(goal, "cancelled" if self.action == "cancel" else "paused")
+            events.halt_goal(
+                goal, "cancelled" if self.action == "cancel" else "paused", announce=self.announce
+            )
             if goal.status == "cancelled" and session.waiting_for:
                 Session.objects.filter(pk=session.id).update(waiting_for=[])
                 Session.objects.filter(pk=session.id, run_state="waiting").update(run_state="idle")
-        return Response({"goal": GoalSerializer(goal).data})
