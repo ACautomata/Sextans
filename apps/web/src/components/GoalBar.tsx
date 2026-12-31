@@ -52,6 +52,10 @@ export function useGoals(api: ApiClient, sessionId: string | null, goalVersion: 
     if (!goals || !sessionId || busy) return false;
     const resume = /^resume(?:\s+([\s\S]+))?$/.exec(text);
     const control = raise || resume || text === "pause" || text === "cancel";
+    if ((resume || raise) && current?.usage_unresolved) {
+      setError(current.notice || "用量尚未核实");
+      return false;
+    }
     if (resume && current?.status === "blocked" && !resume[1]?.trim()) {
       setError("请先补充缺失条件");
       return false;
@@ -181,7 +185,7 @@ export function GoalBar({ goals, readOnly, onSet }: {
         <div className="goal-row">
           <strong>自主目标 · {labels[current.status]}</strong>
           <span>{current.objective}</span>
-          {!readOnly && <GoalAction key={current.id + current.status} goal={current} busy={busy} submit={submit} />}
+          {!readOnly && !current.usage_unresolved && <GoalAction key={current.id + current.status} goal={current} busy={busy} submit={submit} />}
           {!readOnly && (
             <button className="btn btn-sm" disabled={busy} onClick={() => void submit("cancel")}>
               取消目标
@@ -191,7 +195,7 @@ export function GoalBar({ goals, readOnly, onSet }: {
       ) : !readOnly && history && (
         <button className="btn btn-sm" disabled={busy} onClick={onSet}>设置自主目标</button>
       )}
-      {!readOnly && history && (
+      {!readOnly && history && !current?.usage_unresolved && (
         <div className="goal-row">
           <label>{current ? "新总额度" : "Token 总额度（可选）"}
             <input type="number" min="1" max="1000000000000" value={limit}

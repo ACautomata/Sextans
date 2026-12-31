@@ -715,6 +715,10 @@ class Goal(models.Model):
     safety = models.JSONField(default=dict)
 
     @property
+    def usage_unresolved(self):
+        return bool(self.budget and self.status not in GOAL_TERMINAL and GoalCall.unresolved(self))
+
+    @property
     def notice(self):
         return self.safety.get("notice", "")
 
@@ -761,7 +765,10 @@ class Goal(models.Model):
 
 
 class GoalCall(models.Model):
-    UNMETERED = "调用用量尚未核实，请等待结算后再恢复。"
+    UNMETERED = (
+        "调用用量尚未核实，追加额度无法恢复。若服务商始终未返回用量，"
+        "请取消目标后重新设置。已有成果会保留。"
+    )
     admitted_at = models.DateTimeField(default=timezone.now)
     missing_usage = models.BooleanField(default=False)
 

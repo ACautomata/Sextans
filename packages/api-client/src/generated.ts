@@ -272,6 +272,7 @@ export interface components {
       revision: number;
       status: string;
       updated_at: string;
+      usage_unresolved?: boolean;
       used?: number;
       waiting_for: string[];
     };

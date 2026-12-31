@@ -39,6 +39,7 @@ class GoalReportSerializer(serializers.Serializer):
 class GoalSerializer(serializers.Serializer):
     used = serializers.IntegerField(required=False)
     budget = serializers.IntegerField(required=False, allow_null=True)
+    usage_unresolved = serializers.BooleanField(required=False)
     notice = serializers.CharField(required=False)
     waiting_for = serializers.SerializerMethodField()
 
@@ -184,6 +185,8 @@ class GoalControl:
         )
 
     def apply(self, session, goal, data, request_id):
+        if self.action in {"budget", "resume"} and goal.usage_unresolved:
+            raise SessionNotWritable(GoalCall.UNMETERED)
         if self.action == "revise":
             goal.previous_objectives.append(goal.objective)
             goal.objective = data["objective"]
@@ -209,8 +212,6 @@ class GoalControl:
                 if goal.used >= limit and goal.status in {"running", "waiting"}:
                     DjangoEventRepository.halt_goal(goal, "paused")
         elif self.action == "resume":
-            if goal.budget and GoalCall.unresolved(goal):
-                raise SessionNotWritable("调用用量尚未核实")
             if goal.budget and goal.used >= goal.budget:
                 raise SessionNotWritable("请先追加额度")
             if goal.status in GOAL_TERMINAL:

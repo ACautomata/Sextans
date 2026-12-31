@@ -106,6 +106,23 @@ describe("Workspace teammate team view", () => {
 });
 
 describe("Workspace goals", () => {
+  it("explains missing usage and lets the owner cancel and start over", async () => {
+    const goal = {
+      id: "g", objective: "寻找候选", status: "paused", budget: 100, usage_unresolved: true,
+      notice: "追加额度无法恢复。若服务商始终未返回用量，请取消目标后重新设置。",
+    };
+    const api = fakeApi({
+      listGoals: vi.fn().mockResolvedValue([goal]),
+      cancelGoal: vi.fn().mockResolvedValue({ ...goal, status: "cancelled", notice: "" }),
+    });
+    render(<Workspace api={api} user={user} onLogout={vi.fn()} />);
+    expect(await screen.findByText(goal.notice)).toBeVisible();
+    expect(screen.queryByText("恢复目标")).toBeNull();
+    expect(screen.queryByText("追加额度")).toBeNull();
+    fireEvent.click(screen.getByText("取消目标"));
+    expect(await screen.findByText("设置自主目标")).toBeVisible();
+  });
+
   it("shows team overage and requires a separate resume after raising the limit", async () => {
     const goal = {
       id: "g", objective: "寻找候选", status: "paused", used: 125, budget: 100,

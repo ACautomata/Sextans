@@ -542,7 +542,9 @@ class TestGoalApi:
         if missing:
             assert meter(first, tokens=None).status_code == 200
             paused = client.get(url).json()["goals"][0]
-            assert "用量" in paused["notice"] and paused["status"] == "paused"
+            assert paused["usage_unresolved"] and paused["status"] == "paused"
+            assert "追加额度" in paused["notice"] and "取消目标后重新设置" in paused["notice"]
+            assert client.post(f"{controls}/budget", {"budget": 200}).status_code == 409
             assert meter(uuid4()).status_code == 409
             assert client.post(f"{controls}/resume").status_code == 409
         assert meter(first, tokens=100).status_code == 200
@@ -551,6 +553,7 @@ class TestGoalApi:
         saved = client.get(url).json()["goals"][0]
         assert saved["used"] == 125 and saved["status"] == "paused"
         assert "尚未核实" not in saved["notice"]
+        assert not saved["usage_unresolved"]
         assert client.post(f"{controls}/resume").status_code == 409
         top_up = {"budget": 150}
         for _ in range(2):
