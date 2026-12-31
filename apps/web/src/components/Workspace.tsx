@@ -678,7 +678,7 @@ export function Workspace({
 
   async function sendText(rawText: string, clearInput: boolean): Promise<boolean> {
     const text = rawText.trim();
-    if (!activeId || !text || sending || readOnly || !sessionActive || interrupted) return false;
+    if (!activeId || !text || sending || readOnly || !sessionActive || (interrupted && !goals.current)) return false;
     const seq = selectionSeqRef.current;
     setSending(true);
     setError(null);
@@ -703,14 +703,16 @@ export function Workspace({
       : { ...current, messages: [...current.messages, optimistic] });
     if (clearInput) setInput("");
     try {
-      const { message } = await api.sendMessage(activeId, text, idempotencyKey);
+      const { message, goal_reply: reply } = await api.sendMessage(activeId, text, idempotencyKey);
       if (seq !== selectionSeqRef.current) return false;
       retryDraftRef.current = null;
+      if (reply) setGoalVersion((version) => version + 1);
       setStream((current) => ({
         ...current,
         messages: [
-          ...current.messages.filter((m) => m.id !== tempId && m.id !== message.id),
+          ...current.messages.filter((m) => m.id !== tempId && m.id !== message.id && m.id !== reply?.id),
           message,
+          ...(reply ? [reply] : []),
         ].sort((a, b) => a.seq - b.seq),
       }));
       return true;
@@ -966,7 +968,7 @@ export function Workspace({
                 running={running && !composerDisabled}
                 interrupted={interrupted && !composerDisabled}
                 waiting={waiting && !composerDisabled}
-                busy={activeSession?.kind === "research_task" && !composerDisabled && (running || waiting)}
+                busy={activeSession?.kind === "research_task" && !composerDisabled && (running || waiting || (interrupted && !!goals.current))}
                 stopping={stopping}
               />
             </>

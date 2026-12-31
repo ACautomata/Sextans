@@ -206,6 +206,7 @@ class LineageEnvelopeSerializer(serializers.Serializer):
 
 
 class MessageEnvelopeSerializer(serializers.Serializer):
+    goal_reply = MessageSerializer(required=False)
     message = MessageSerializer()
     run_id = serializers.CharField()
 

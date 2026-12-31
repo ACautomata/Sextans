@@ -672,6 +672,7 @@ GOAL_TERMINAL = ("completed", "cancelled")
 
 
 class Goal(models.Model):
+    previous_objectives = models.JSONField(default=list)
     generation = models.PositiveIntegerField(default=0)
     id = models.UUIDField(primary_key=True, default=Uuid7.new, editable=False)
     session = models.ForeignKey(Session, on_delete=models.CASCADE)
@@ -706,6 +707,7 @@ class Goal(models.Model):
         return {
             "generation": goal.generation,
             "report": goal.report,
-            "id": str(goal.id), "objective": goal.objective, "original": goal.objective,
+            "id": str(goal.id), "objective": goal.objective,
+            "original": goal.previous_objectives[0] if goal.previous_objectives else goal.objective,
             "revision": goal.revision, "status": goal.status, "budget": None, "used": 0,
         }

@@ -260,6 +260,7 @@ export interface components {
       created_at: string;
       id: string;
       objective: string;
+      previous_objectives?: string[];
       progress?: string[];
       report?: components["schemas"]["GoalReport"];
       revision: number;
@@ -466,6 +467,7 @@ export interface components {
       status: components["schemas"]["MessageStatusEnum"];
     };
     "MessageEnvelope": {
+      goal_reply?: components["schemas"]["Message"];
       message: components["schemas"]["Message"];
       run_id: string;
     };
