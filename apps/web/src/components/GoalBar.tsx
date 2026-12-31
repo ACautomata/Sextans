@@ -111,6 +111,14 @@ function GoalDetails({ goal }: { goal: Goal }) {
         {goal.budget && (goal.used ?? 0) >= goal.budget &&
           ` · 额度耗尽（超出 ${(goal.used ?? 0) - goal.budget} Token）`}
       </div>
+      {!!goal.previous_objectives?.length && (
+        <details>
+          <summary>修订记录 · 当前第 {goal.revision} 版</summary>
+          {goal.previous_objectives.map((text, index) => (
+            <div key={index}>第 {index + 1} 版 · {text}</div>
+          ))}
+        </details>
+      )}
       {progress?.at(-1) && <div>{progress.at(-1)}</div>}
       {progress && progress.length > 1 && (
         <details><summary>此前进展</summary>

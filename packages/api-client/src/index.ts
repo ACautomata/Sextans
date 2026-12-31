@@ -623,7 +623,7 @@ export class ApiClient {
     return { blob: await response.blob(), filename };
   }
 
-  async sendMessage(sessionId: string, content: string, idempotencyKey = `message-${crypto.randomUUID()}`): Promise<{ message: Message; run_id: string }> {
+  async sendMessage(sessionId: string, content: string, idempotencyKey = `message-${crypto.randomUUID()}`): Promise<{ message: Message; goal_reply?: Message; run_id: string }> {
     return this.request(`/api/sessions/${sessionId}/messages`, {
       method: "POST", headers: { "Idempotency-Key": idempotencyKey },
       body: JSON.stringify({ content }),

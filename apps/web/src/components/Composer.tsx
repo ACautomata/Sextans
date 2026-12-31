@@ -35,7 +35,7 @@ export function Composer({
         ? "助手正在处理…"
         : "描述你的研发目标…";
   const hint = interrupted
-    ? "请先处理上方确认事项"
+    ? busy ? "可以留言，仍需确认后继续" : "请先处理上方确认事项"
     : waiting
       ? "新输入将在恢复后处理"
       : busy

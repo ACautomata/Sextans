@@ -39,6 +39,7 @@ class GoalReportSerializer(serializers.Serializer):
 class GoalSerializer(serializers.Serializer):
     used = serializers.IntegerField(required=False)
     budget = serializers.IntegerField(required=False, allow_null=True)
+    previous_objectives = serializers.ListField(child=serializers.CharField(), required=False)
     progress = serializers.ListField(child=serializers.CharField(), required=False)
     report = GoalReportSerializer(required=False)
     id = serializers.UUIDField()
@@ -78,13 +79,18 @@ class GoalsView(APIView):
     @transaction.atomic(using="session")
     def post(self, request, session_id: UUID):
         session = GoalAccess(request).lock(session_id)
-        payload = CreateGoalSerializer(data=request.data)
+        return self.create(session, request.data)
+
+    @staticmethod
+    def create(session, data):
+        payload = CreateGoalSerializer(data=data)
         payload.is_valid(raise_exception=True)
         goals = Goal.objects.filter(tenant_id=session.tenant_id, session_id=session.id)
         data = payload.validated_data
         previous = goals.filter(request_id=data["request_id"]).first()
         if previous:
-            if previous.objective != data["objective"]:
+            original = (previous.previous_objectives or [previous.objective])[0]
+            if original != data["objective"]:
                 raise SessionNotWritable("同一请求不能修改目标")
             return Response({"goal": GoalSerializer(previous).data})
         if goals.exclude(status__in=GOAL_TERMINAL).exists():
@@ -145,8 +151,11 @@ class GoalControlView(APIView):
         )
         if goal is None:
             raise SessionNotFound(str(goal_id))
+        return self.control(session, goal, request.data, request.request_id)
+
+    def control(self, session, goal, data, request_id):
         if self.action == "budget":
-            payload = GoalControlSerializer(data=request.data)
+            payload = GoalControlSerializer(data=data)
             payload.is_valid(raise_exception=True)
             limit = payload.validated_data.get("budget")
             if goal.status in GOAL_TERMINAL or not limit or limit < (goal.budget or 0):
@@ -162,7 +171,7 @@ class GoalControlView(APIView):
             if goal.status in GOAL_TERMINAL:
                 raise SessionNotWritable("已结束的目标无法恢复")
             if goal.status == "blocked":
-                payload = GoalControlSerializer(data=request.data)
+                payload = GoalControlSerializer(data=data)
                 payload.is_valid(raise_exception=True)
                 supplement = payload.validated_data.get("supplement")
                 if not supplement:
@@ -201,7 +210,7 @@ class GoalControlView(APIView):
             ):
                 cancellation = RuntimeCancelRequest(
                     session_id=session.id, tenant_id=session.tenant_id, user_id=session.user_id,
-                    run_id=run, request_id=request.request_id,
+                    run_id=run, request_id=request_id,
                 )
                 transaction.on_commit(
                     lambda: HttpAgentRuntimeGateway().cancel(cancellation),
