@@ -197,11 +197,7 @@ class TestTeamTaskMigration0033:
         finally:
             connections.close_all()
             restore_executor = MigrationExecutor(connections["session"])
-            restore_executor.migrate(
-                [
-                    ("session_db", "0033_team_task_requires_numerical"),
-                ]
-            )
+            restore_executor.migrate(restore_executor.loader.graph.leaf_nodes("session_db"))
             connections.close_all()
             if created_role:
                 with psycopg.connect(admin_dsn, autocommit=True) as conn:
