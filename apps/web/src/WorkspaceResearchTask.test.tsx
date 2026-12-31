@@ -206,3 +206,35 @@ describe("Workspace goals", () => {
     expect(api.resumeGoal).toHaveBeenLastCalledWith(task.id, goal.id, "样本 A");
   });
 });
+
+it("shows the goal reply and restores earlier revisions without resuming a paused goal", async () => {
+  const updated = {
+    id: "g", objective: "寻找七个候选", previous_objectives: ["寻找五个候选"],
+    revision: 2, status: "paused", created_at: task.created_at, updated_at: task.updated_at,
+  };
+  const text = "把自主目标改为：寻找七个候选";
+  const message = {
+    id: "m", role: "user", seq: 1, session_id: task.id, created_at: task.created_at,
+    content: [{ type: "text", text }], artifact_refs: [], skill_activations: [],
+  };
+  const api = fakeApi({
+    listGoals: vi.fn().mockResolvedValueOnce([{ ...updated, objective: "寻找五个候选",
+      previous_objectives: [], revision: 1 }]).mockResolvedValue([updated]),
+    sendMessage: vi.fn().mockResolvedValue({
+      message, run_id: "queued", goal_reply: { ...message, id: "reply", seq: 2,
+        role: "assistant", content: [{ type: "text", text: "已更新目标" }] },
+    }),
+  });
+  const workspace = <Workspace api={api} user={user} onLogout={vi.fn()} />;
+  const first = render(workspace);
+  await screen.findByText("寻找五个候选");
+  fireEvent.change(screen.getByLabelText("研发目标"), { target: { value: text } });
+  fireEvent.click(screen.getByRole("button", { name: "发送" }));
+  expect(await screen.findByText("已更新目标")).toBeVisible();
+  expect(await screen.findByText("寻找七个候选")).toBeVisible();
+  first.unmount();
+  render(workspace);
+  fireEvent.click(await screen.findByText(/修订记录/));
+  expect(screen.getByText(/第 1 版.*寻找五个候选/)).toBeVisible();
+  expect(screen.getByRole("button", { name: "恢复目标" })).toBeVisible();
+});

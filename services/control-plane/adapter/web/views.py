@@ -92,6 +92,7 @@ from adapter.storage.minio import MinioArtifactStore
 from adapter.web.audit import RequestAudit
 from adapter.web.auth import CsrfEnforcer, DomainSessionAuthentication
 from adapter.web.errors import ApiErrorResponse
+from adapter.web.goal_messages import GoalMessages
 from adapter.web.health import ReadinessProbe
 from adapter.web.metrics import ControlPlaneMetrics
 from adapter.web.renderers import EventStreamRenderer
@@ -689,6 +690,10 @@ class MessageListCreateView(APIView):
             return ApiErrorResponse.build(
                 ErrorCode.INVALID_INPUT, "content is required", 400, request
             )
+        key = request.headers.get("Idempotency-Key") or request.request_id
+        reply = GoalMessages(request).handle(session_id, content, key)
+        if reply:
+            return reply
         use_case = SendMessage(
             DjangoSessionRepository(),
             HttpAgentRuntimeGateway(),
@@ -701,7 +706,7 @@ class MessageListCreateView(APIView):
             request.user,
             session_id,
             content,
-            request.headers.get("Idempotency-Key") or request.request_id,
+            key,
         )
         return Response(
             {"message": ApiSerializer.message(message), "run_id": run_id},
