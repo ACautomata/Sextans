@@ -77,7 +77,7 @@ GRANT USAGE ON SCHEMA identity, session TO :"mcp_memory_user";
 -- Control-plane receives a projection grant after the memory migration creates the table.
 GRANT USAGE ON SCHEMA mcp_memory TO :"control_plane_user";
 
--- Numerical compute and experiment planning owner roles (NOINHERIT) plus scoped read group.
+-- Numerical compute and experiment planning owner roles (NOINHERIT).
 \set mcp_numerics_user mcp_numerics
 \getenv mcp_numerics_user MCP_NUMERICS_DB_USER
 \set mcp_numerics_password mcp_numerics
@@ -86,23 +86,16 @@ GRANT USAGE ON SCHEMA mcp_memory TO :"control_plane_user";
 \getenv mcp_planning_user MCP_PLANNING_DB_USER
 \set mcp_planning_password mcp_planning
 \getenv mcp_planning_password MCP_PLANNING_DB_PASSWORD
-\set mcp_planning_read mcp_planning_read
-\getenv mcp_planning_read MCP_PLANNING_READ_ROLE
 
 SELECT format('CREATE ROLE %I LOGIN PASSWORD %L', :'mcp_numerics_user', :'mcp_numerics_password')
 WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'mcp_numerics_user') \gexec
 SELECT format('CREATE ROLE %I LOGIN PASSWORD %L', :'mcp_planning_user', :'mcp_planning_password')
 WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'mcp_planning_user') \gexec
-SELECT format('CREATE ROLE %I NOLOGIN', :'mcp_planning_read')
-WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'mcp_planning_read') \gexec
 ALTER ROLE :"mcp_numerics_user" NOINHERIT;
 ALTER ROLE :"mcp_planning_user" NOINHERIT;
-GRANT :"mcp_planning_read" TO :"mcp_planning_user";
 CREATE SCHEMA IF NOT EXISTS mcp_numerics AUTHORIZATION :"mcp_numerics_user";
 CREATE SCHEMA IF NOT EXISTS mcp_planning AUTHORIZATION :"mcp_planning_user";
 GRANT CONNECT ON DATABASE sextans TO :"mcp_numerics_user", :"mcp_planning_user";
 GRANT CREATE ON DATABASE sextans TO :"mcp_numerics_user", :"mcp_planning_user";
 GRANT USAGE ON SCHEMA public TO :"mcp_numerics_user", :"mcp_planning_user";
-GRANT USAGE ON SCHEMA session TO :"mcp_planning_read";
--- Table SELECT on session.tool_call is granted after migrations by 0031 and
--- 02-runtime-least-privilege.sql; mcp_numerics receives no session schema grants.
+-- Neither mcp_numerics nor mcp_planning receives session schema grants.

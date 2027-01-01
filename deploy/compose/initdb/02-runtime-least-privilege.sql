@@ -16,12 +16,8 @@ BEGIN
         IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'mcp_planning') THEN
             CREATE ROLE mcp_planning NOINHERIT LOGIN;
         END IF;
-        IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'mcp_planning_read') THEN
-            CREATE ROLE mcp_planning_read NOLOGIN;
-        END IF;
         ALTER ROLE mcp_numerics NOINHERIT;
         ALTER ROLE mcp_planning NOINHERIT;
-        GRANT mcp_planning_read TO mcp_planning;
     END IF;
 END $$;
 
@@ -50,9 +46,6 @@ GRANT UPDATE ON session.raw_archive_record TO control_plane;
 GRANT EXECUTE ON FUNCTION session.complete_raw_archive_record(uuid) TO agent_runtime;
 GRANT SELECT ON session.raw_archive_record TO mcp_memory;
 REVOKE ALL ON session.raw_archive_record FROM mcp_memory_read;
--- Experiment planning evidence reads: tool_call SELECT only, activated via SET LOCAL ROLE.
-GRANT USAGE ON SCHEMA session TO mcp_planning_read;
-GRANT SELECT ON session.tool_call TO mcp_planning_read;
 GRANT SELECT, INSERT ON session.raw_archive_search_entry TO agent_runtime;
 GRANT SELECT ON session.raw_archive_search_entry TO mcp_memory;
 REVOKE ALL ON session.raw_archive_record, session.raw_archive_search_entry FROM mcp_memory_read;

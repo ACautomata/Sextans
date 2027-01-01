@@ -190,33 +190,24 @@ class TestExperimentPlanningBaseline:
             assert roles == {
                 "mcp_numerics": (True, False),
                 "mcp_planning": (True, False),
-                "mcp_planning_read": (False, True),
             }
-            member = conn.execute(
-                "SELECT pg_has_role('mcp_planning', 'mcp_planning_read', 'MEMBER')"
+            members = conn.execute(
+                "SELECT count(*) FROM pg_auth_members m"
+                " JOIN pg_roles r ON r.oid = m.roleid"
+                " WHERE r.rolname = 'mcp_planning_read'"
             ).fetchone()[0]
-            assert member is True
+            assert members == 0
 
-        rows = database.run_sql_as_role(
-            "mcp_planning_read", ["SELECT tool_call_id FROM session.tool_call"], fetch=True
-        )
-        assert isinstance(rows[0], list)
-        for denied_sql in (
-            "UPDATE session.tool_call SET status = status",
-            "DELETE FROM session.tool_call",
-            "SELECT count(*) FROM session.session",
-            "SELECT count(*) FROM session.artifact",
-        ):
-            with pytest.raises(InsufficientPrivilege):
-                database.run_sql_as_role("mcp_planning_read", [denied_sql])
-        with pytest.raises(InsufficientPrivilege):
-            database.run_sql_as_role(
-                "mcp_numerics", ["SELECT count(*) FROM session.tool_call"]
-            )
-        with pytest.raises(InsufficientPrivilege):
-            database.run_sql_as_role(
-                "mcp_planning", ["SELECT count(*) FROM session.tool_call"]
-            )
+        for role in ("mcp_numerics", "mcp_planning"):
+            for denied_sql in (
+                "SELECT count(*) FROM session.tool_call",
+                "SELECT count(*) FROM session.session",
+                "SELECT count(*) FROM session.artifact",
+                "UPDATE session.tool_call SET status = status",
+                "DELETE FROM session.tool_call",
+            ):
+                with pytest.raises(InsufficientPrivilege):
+                    database.run_sql_as_role(role, [denied_sql])
 
     def assert_invalid_artifact_type_rejected(self, database: PlanningDatabase) -> None:
         self.assert_artifact_type_rejected(database, "bogus_type")
@@ -273,34 +264,42 @@ class TestExperimentPlanningBaseline:
         database.run_psql_sql("02-grants.sql", two_text, tmp_path)
         database.run_psql_sql("02-grants.sql", two_text, tmp_path)
 
-        rows = database.run_sql_as_role(
-            "mcp_planning_read", ["SELECT count(*) FROM session.tool_call"], fetch=True
-        )
-        assert isinstance(rows[0], list)
-        for denied_sql in (
-            "SELECT count(*) FROM session.session",
-            "UPDATE session.tool_call SET status = status",
-            "CREATE TABLE mcp_planning.forbidden_table (id int)",
-        ):
-            with pytest.raises(InsufficientPrivilege):
-                database.run_sql_as_role("mcp_planning_read", [denied_sql])
+        for role in ("mcp_planning", "mcp_numerics"):
+            for denied_sql in (
+                "SELECT count(*) FROM session.tool_call",
+                "SELECT count(*) FROM session.session",
+                "UPDATE session.tool_call SET status = status",
+                "CREATE TABLE session.forbidden_table (id int)",
+            ):
+                with pytest.raises(InsufficientPrivilege):
+                    database.run_sql_as_role(role, [denied_sql])
 
 
 class TestInitSqlStaticContracts:
-    def test_01_roles_parameterized_and_read_role_minimal(self) -> None:
+    def test_01_roles_parameterized_without_planning_session_grants(self) -> None:
         sql = (INITDB_DIR / "01-schemas.sql").read_text(encoding="utf-8")
         assert "MCP_NUMERICS_DB_USER" in sql and "MCP_NUMERICS_DB_PASSWORD" in sql
         assert "MCP_PLANNING_DB_USER" in sql and "MCP_PLANNING_DB_PASSWORD" in sql
         assert "CREATE ROLE mcp_numerics" not in sql
         assert "CREATE ROLE mcp_planning" not in sql
+        assert "mcp_planning_read" not in sql
+        assert "MCP_PLANNING_READ_ROLE" not in sql
         assert "GRANT SELECT ON session.tool_call TO :" not in sql
+        assert "GRANT USAGE ON SCHEMA session TO" not in sql
 
-    def test_02_and_baseline_only_grant_tool_call_select_to_read_role(self) -> None:
-        two = " ".join((INITDB_DIR / "02-runtime-least-privilege.sql").read_text().split())
-        assert "GRANT SELECT ON session.tool_call TO mcp_planning_read;" in two
-        assert "session.session TO mcp_planning_read" not in two
-        assert "TO mcp_numerics" not in two
+    def test_02_and_baseline_do_not_grant_planning_session_reads(self) -> None:
+        two = " ".join(
+            (INITDB_DIR / "02-runtime-least-privilege.sql").read_text().split()
+        )
+        assert "mcp_planning_read" not in two
+        assert "MCP_PLANNING_READ_ROLE" not in two
+        assert "GRANT SELECT ON session.tool_call TO mcp_planning" not in two
+        three = " ".join(
+            (INITDB_DIR / "03-existing-database-provisioning.sql").read_text().split()
+        )
+        assert "mcp_planning_read" not in three
+        assert "MCP_PLANNING_READ_ROLE" not in three
         baseline = importlib.import_module(BASELINE_MODULE)
         migration = " ".join(baseline.NUMERICAL_PLANNING_ROLES_SQL.split())
-        assert "GRANT SELECT ON session.tool_call TO mcp_planning_read" in migration
-        assert "session.session TO mcp_planning_read" not in migration
+        assert "mcp_planning_read" not in migration
+        assert "session.tool_call" not in migration
