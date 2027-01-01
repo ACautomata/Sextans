@@ -10,13 +10,11 @@ from fastmcp.tools import FunctionTool
 from sextans.common.mcp_auth import InternalJwtVerifier
 from sextans.common.mcp_declarations import DeclarativeToolResultMiddleware
 from sextans.contracts import (
-    DomainDeclarations,
     ExperimentPlanningReportPayload,
     MCPErrorCode,
     MCPErrorEnvelope,
     SubmitExperimentPlanningReportOutput,
     ToolResultEnvelope,
-    ValidateExperimentPlanningReportOutput,
 )
 
 from planning.application.reporting.model import (
@@ -41,15 +39,6 @@ class SubmitReportUseCase(Protocol):
     ) -> SubmitExperimentPlanningReportOutput: ...
 
 
-class ValidateReportUseCase(Protocol):
-    async def execute(
-        self,
-        actor: PlanningActor,
-        report: dict[str, Any],
-        tool_call_id: str | None = None,
-    ) -> ValidateExperimentPlanningReportOutput: ...
-
-
 class SearchReportsUseCase(Protocol):
     async def execute(
         self,
@@ -61,25 +50,16 @@ class SearchReportsUseCase(Protocol):
     ) -> SearchPage: ...
 
 
-class ReadValidationReportUseCase(Protocol):
-    async def execute(self, actor: PlanningActor, validation_id: str) -> dict[str, Any] | None: ...
-
-
 class PlanningToolbox:
-    """MCP controller for the four experiment-planning report tools."""
+    """MCP controller for the two experiment-planning report tools."""
 
     def __init__(
         self,
         submit: SubmitReportUseCase | None = None,
-        validate: ValidateReportUseCase | None = None,
         search: SearchReportsUseCase | None = None,
-        get_report: ReadValidationReportUseCase | None = None,
     ) -> None:
         self._submit = submit
-        self._validate = validate
         self._search = search
-        self._get_report = get_report
-        self._declarations = DomainDeclarations()
 
     @staticmethod
     def _actor() -> PlanningActor:
@@ -115,7 +95,7 @@ class PlanningToolbox:
     def _not_ready(self) -> dict[str, Any]:
         return MCPErrorEnvelope.failure(
             MCPErrorCode.UPSTREAM_UNAVAILABLE,
-            "实验规划核验服务尚未就绪，请稍后重试",
+            "实验规划服务尚未就绪，请稍后重试",
             retryable=True,
         )
 
@@ -125,7 +105,7 @@ class PlanningToolbox:
         operation_id: str | None = None,
         tool_call_id: str | None = None,
     ) -> dict[str, Any]:
-        """核验并提交实验规划报告；通过时发布产物卡片，未通过只留审计记录。"""
+        """预检并提交实验规划报告；结构校验通过后保存提交记录并发布普通产物卡片。"""
         if self._submit is None:
             return self._not_ready()
         try:
@@ -137,22 +117,7 @@ class PlanningToolbox:
             )
         except Exception as exc:
             return self._failure(exc)
-        return self._declarations.validation(output.model_dump(mode="json")).model_dump(mode="json")
-
-    async def validate_experiment_planning_report(
-        self,
-        report: dict[str, Any],
-        operation_id: str | None = None,
-        tool_call_id: str | None = None,
-    ) -> dict[str, Any]:
-        """预检实验规划报告；只写预检审计，不发布正式产物，也不做幂等返回。"""
-        if self._validate is None:
-            return self._not_ready()
-        try:
-            output = await self._validate.execute(self._actor(), report, tool_call_id=tool_call_id)
-        except Exception as exc:
-            return self._failure(exc)
-        return self._declarations.validation(output.model_dump(mode="json")).model_dump(mode="json")
+        return ToolResultEnvelope.wrap(output.model_dump(mode="json")).model_dump(mode="json")
 
     async def search_experiment_planning_reports(
         self,
@@ -161,7 +126,7 @@ class PlanningToolbox:
         offset: int = 0,
         artifact_id: str | None = None,
     ) -> dict[str, Any]:
-        """检索本租户已发布的实验规划报告；仅供思路参考，不能替代本会话正式求解。"""
+        """检索本租户已发布的实验规划报告，供思路参考。"""
         if self._search is None:
             return self._not_ready()
         try:
@@ -177,20 +142,6 @@ class PlanningToolbox:
         return ToolResultEnvelope.wrap(
             {"ok": True, "items": page.items, "total": page.total}
         ).model_dump(mode="json")
-
-    async def get_validation_report(self, validation_id: str) -> dict[str, Any]:
-        """读取当前租户已发布的权威核验产物卡片，供控制面回查。"""
-        if self._get_report is None:
-            return self._not_ready()
-        try:
-            card = await self._get_report.execute(self._actor(), validation_id)
-        except Exception as exc:
-            return self._failure(exc)
-        if card is None:
-            return MCPErrorEnvelope.failure(
-                MCPErrorCode.NOT_FOUND, "核验报告不存在或不属于当前租户"
-            )
-        return {"ok": True, "artifact_card": card}
 
 
 class PlanningMcpServer:
@@ -212,15 +163,9 @@ class PlanningMcpServer:
             mcp,
             name="submit_experiment_planning_report",
             description=(
-                "核验并提交实验规划报告：核验通过时发布正式产物卡片，未通过时仅保留提交审计。"
+                "按结构规则预检并提交实验规划报告，通过后发布普通产物卡片。"
             ),
             handler=self._toolbox.submit_experiment_planning_report,
-        )
-        self._add_report_tool(
-            mcp,
-            name="validate_experiment_planning_report",
-            description="预检实验规划报告能否通过核验；只留预检记录，不发布正式产物。",
-            handler=self._toolbox.validate_experiment_planning_report,
         )
         search_tool = FunctionTool.from_function(
             self._toolbox.search_experiment_planning_reports,
@@ -231,16 +176,6 @@ class PlanningMcpServer:
         search_params["additionalProperties"] = False
         search_tool.parameters = search_params
         mcp.add_tool(search_tool)
-
-        get_tool = FunctionTool.from_function(
-            self._toolbox.get_validation_report,
-            name="get_validation_report",
-            description="读取当前租户的权威核验产物卡片，仅供控制面回查。",
-        )
-        get_params = copy.deepcopy(get_tool.parameters)
-        get_params["additionalProperties"] = False
-        get_tool.parameters = get_params
-        mcp.add_tool(get_tool)
         self._mcp = mcp
         return mcp
 

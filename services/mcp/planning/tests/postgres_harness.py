@@ -222,9 +222,6 @@ class PlanningPostgresCluster:
                     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'mcp_numerics') THEN
                         CREATE ROLE mcp_numerics NOINHERIT LOGIN;
                     END IF;
-                    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'mcp_planning_read') THEN
-                        CREATE ROLE mcp_planning_read NOLOGIN;
-                    END IF;
                 END $$;
                 """
             )
@@ -234,8 +231,6 @@ class PlanningPostgresCluster:
                         Identifier(role), Literal(ROLE_PASSWORD)
                     )
                 )
-            conn.execute("GRANT mcp_planning_read TO mcp_planning")
-
     def _prepare_planning_owner_and_roles(self, name: str) -> None:
         self._ensure_cluster_roles()
         with psycopg.connect(self.dsn(name), autocommit=True) as conn:
@@ -244,8 +239,6 @@ class PlanningPostgresCluster:
             conn.execute(
                 SQL("GRANT CREATE ON DATABASE {} TO mcp_planning").format(Identifier(name))
             )
-            conn.execute("GRANT USAGE ON SCHEMA session TO mcp_planning_read")
-            conn.execute("GRANT SELECT ON session.tool_call TO mcp_planning_read")
 
     def _alembic(self, name: str, *args: str) -> subprocess.CompletedProcess[str]:
         url = self.owner_url(name)
@@ -375,10 +368,6 @@ class LiveAppServer:
             await self._task
 
 
-DEFAULT_INPUT = '{"params": {"x": 1}}'
-DEFAULT_OUTPUT = '{"run_status": "succeeded", "run_id": "r-1", "metrics": {"m": 2}}'
-
-
 @dataclass(frozen=True)
 class DbHandle:
     cluster: PlanningPostgresCluster
@@ -408,46 +397,12 @@ class ToolCallSeeder:
                 (session_id, tenant_id, user_id),
             )
 
-    def seed_tool_call(
-        self,
-        db: DbHandle,
-        tenant_id: str,
-        session_id: str,
-        tool_call_id: str,
-        *,
-        tool_name: str = "solve_model",
-        mcp_server: str = "numerics",
-        status: str = "success",
-        review_result: str | None = "allow",
-        input_json: str = DEFAULT_INPUT,
-        output_json: str | None = DEFAULT_OUTPUT,
-    ) -> None:
-        with psycopg.connect(db.admin_dsn()) as conn:
-            conn.execute(
-                "INSERT INTO session.tool_call (id, tenant_id, session_id, tool_call_id, "
-                "mcp_server, tool_name, input, output, status, review_result, created_at) "
-                "VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s, %s, now())",
-                (
-                    str(uuid4()),
-                    tenant_id,
-                    session_id,
-                    tool_call_id,
-                    mcp_server,
-                    tool_name,
-                    input_json,
-                    output_json,
-                    status,
-                    review_result,
-                ),
-            )
-
     def insert_submission_sql(self, suffix: str = "1") -> str:
         sub_id = uuid4()
         return (
             "INSERT INTO mcp_planning.report_submission ("
-            "id, tenant_id, session_id, user_id, submission_kind, payload, input_hash, "
-            "validation, validation_status, passed, rule_set_version, implementation_version, "
-            "evidence_snapshot, evidence_hash, reason) VALUES ("
-            f"'{sub_id}', gen_random_uuid(), gen_random_uuid(), 'user-1', 'submit', '{{}}', "
-            f"'h{suffix}', '{{}}', 'failed', false, 'v1', 'i1', '[]', 'eh{suffix}', '未通过')"
+            "id, tenant_id, session_id, user_id, report_id, payload, input_hash, reason) "
+            "VALUES ("
+            f"'{sub_id}', gen_random_uuid(), gen_random_uuid(), 'user-1', "
+            f"'{uuid4()}', '{{}}', 'h{suffix}', '预检通过')"
         )
