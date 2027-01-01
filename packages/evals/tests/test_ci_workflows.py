@@ -18,6 +18,22 @@ WORKFLOWS = REPO_ROOT / ".github" / "workflows"
 CI_WORKFLOW = WORKFLOWS / "ci.yml"
 CLAUDE_WORKFLOW = WORKFLOWS / "claude.yml"
 COMMIT_SHA_ACTION_REF = re.compile(r"^[^@\s]+@[0-9a-f]{40}$")
+# Deployed verbatim by the Sagittarius plugin (`/sagittarius:init`); never hand-edited,
+# so they are outside this repo's own action pinning and permission policy.
+SAGITTARIUS_WORKFLOWS = frozenset(
+    {
+        "git-flow-lint.yml",
+        "issue-branch-lifecycle.yml",
+        "claude-review.yml",
+    }
+)
+SAGITTARIUS_RUNNER_ASSETS = (
+    "flowrules.py",
+    "gitflow.toml",
+    "lifecycle.py",
+    "lifecycle_core.py",
+    "pr_lint.py",
+)
 
 
 class TestCiWorkflows:
@@ -264,6 +280,11 @@ ACTION_COMMENT_EXCEPTIONS = {"ACautomata/claude-code-action": "main"}
 
 class TestWorkflowActionPolicy:
     def workflow_files(self) -> list[Path]:
+        return sorted(
+            path for path in WORKFLOWS.glob("*.yml") if path.name not in SAGITTARIUS_WORKFLOWS
+        )
+
+    def all_workflow_files(self) -> list[Path]:
         return sorted(WORKFLOWS.glob("*.yml"))
 
     def load_workflow(self, path: Path) -> dict[str, Any]:
@@ -339,14 +360,6 @@ class TestWorkflowActionPolicy:
                 "top": {"contents": "read", "pull-requests": "read"},
                 "jobs": {},
             },
-            "git-flow-lint.yml": {
-                "top": {"contents": "read"},
-                "jobs": {},
-            },
-            "issue-branch-lifecycle.yml": {
-                "top": {"contents": "write", "issues": "write", "pull-requests": "read"},
-                "jobs": {},
-            },
             "claude.yml": {
                 "top": {},
                 "jobs": {
@@ -358,17 +371,9 @@ class TestWorkflowActionPolicy:
                     }
                 },
             },
-            "ai-review.yml": {
-                "top": {},
-                "jobs": {
-                    "prepare": {"contents": "read", "issues": "write", "pull-requests": "write"},
-                    "review": {"contents": "read", "issues": "read", "pull-requests": "read"},
-                    "publish": {"contents": "read", "issues": "write", "pull-requests": "write"},
-                },
-            },
         }
-        actual_files = {path.name for path in self.workflow_files()}
-        assert actual_files == set(expected), (
+        actual_files = {path.name for path in self.all_workflow_files()}
+        assert actual_files == set(expected) | SAGITTARIUS_WORKFLOWS, (
             "new or removed workflows must update the permission policy test"
         )
         for name, spec in expected.items():
@@ -399,11 +404,12 @@ class TestWorkflowActionPolicy:
                 assert "write-all" not in permission_map, f"{name}: write-all is forbidden"
                 assert "read-all" not in permission_map, f"{name}: read-all is forbidden"
 
-    def test_ai_review_skips_release_prs_to_main(self) -> None:
-        workflow = self.load_workflow(WORKFLOWS / "ai-review.yml")
-        condition = " ".join(str(workflow["jobs"]["prepare"]["if"]).split())
-        assert "github.event.pull_request.base.ref == 'main'" in condition
-        assert "startsWith(github.event.pull_request.head.ref, 'release/')" in condition
+    def test_sagittarius_plugin_assets_are_deployed_verbatim(self) -> None:
+        for name in sorted(SAGITTARIUS_WORKFLOWS):
+            assert (WORKFLOWS / name).is_file(), f"missing Sagittarius workflow asset: {name}"
+        runner = REPO_ROOT / ".github" / "sagittarius"
+        for name in SAGITTARIUS_RUNNER_ASSETS:
+            assert (runner / name).is_file(), f"missing Sagittarius runner asset: {name}"
 
     def test_workflow_changes_run_the_workflow_policy_tests(self) -> None:
         workflow = self.load_workflow(CI_WORKFLOW)
