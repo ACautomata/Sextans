@@ -1,0 +1,67 @@
+# Git Flow + Conventional Commits rules bundled with the Sagittarius plugin.
+# This is the single source of truth; target repositories never provide or override it.
+
+[branches]
+protected = ["main", "develop"]
+max_length = 72
+
+[[branches.types]]
+name = "feature"
+pattern = '^feature/[a-z0-9]+(?:-[a-z0-9]+)*$'
+from = "develop"
+target = "develop"
+short_lived = true
+hint = "feature/<kebab-case-name> (e.g. feature/add-result-cache or feature/issue-42-login)"
+
+[[branches.types]]
+name = "release"
+pattern = '^release/\d+\.\d+\.\d+$'
+from = "develop"
+target = "main"
+short_lived = true
+hint = "release/<major>.<minor>.<patch> (e.g. release/0.2.0)"
+
+[[branches.types]]
+name = "hotfix"
+pattern = '^hotfix/\d+\.\d+\.\d+$'
+from = "main"
+target = "main"
+short_lived = true
+hint = "hotfix/<major>.<minor>.<patch> (e.g. hotfix/0.2.1)"
+
+[[branches.types]]
+name = "support"
+pattern = '^support/\d+\.x$'
+from = "main"
+hint = "support/<major>.x (e.g. support/0.x)"
+
+[commits]
+types = ["feat", "fix", "docs", "style", "refactor", "perf", "test", "build", "ci", "chore", "revert"]
+scope_pattern = '[a-z0-9][a-z0-9._/-]*'
+max_header_length = 100
+forbid_trailing_period = true
+allow_merge_commits = true
+allow_revert_commits = true
+
+[pull_request]
+require_issue_link = true
+issue_link_patterns = [
+  '(?i)(?<![A-Za-z0-9_])(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s+(?:(?:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#\d+|https?://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/issues/\d+)(?!\w)',
+  'https?://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/issues/\d+\b',
+]
+closing_patterns = [
+  '(?i)(?<![A-Za-z0-9_])(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s+(?P<ref>(?:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#\d+|https?://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/issues/\d+)(?!\w)',
+]
+sync_prs = [
+  { head = "main", base = "develop" },
+]
+squash_types = ["feature", "release", "hotfix"]
+
+[lifecycle]
+branch_issue_patterns = [
+  '(?:^|[-/])issue-(?P<ref>\d+)(?:$|[-/])',
+]
+
+[worktree]
+local_patterns = ['^worktree-', '^worktree/']
+remote_target_hint = "feature/issue-<N>-<slug>"
