@@ -1,6 +1,6 @@
 # Sextans — 电池化工智能工作台
 
-研发任务主会话：登录 → 新建无固定阶段的研发任务 → 连续对话与按需组合活动 → SSE 流式回复 → 刷新后消息、产物版本和历史阶段会话仍可查看。
+研发任务主会话：登录 → 新建无固定阶段的研发任务 → 连续对话与按需组合活动 → SSE 流式回复 → 刷新后消息与产物版本仍可查看。
 
 ## 快速开始
 
@@ -15,7 +15,7 @@ docker compose up --build
 | `demo` | `demo1234` | member |
 | `admin` | `admin1234` | admin |
 
-服务：`web`（nginx，8080）、`control-plane`（Django，8000）、`agent-runtime`（FastAPI + LangGraph，内部 8001）、`compound-library`（化合物库 MCP，内部 8002）、`molecule-properties`（物性数据库 MCP，内部 8003）、`knowledge`（知识库 MCP，内部 8004）、`formulation-rules`（配方规则库 MCP，内部 8005）、`experiment-templates`（实验模板库 MCP，内部 8006）、`knowledge-ingest`（知识库入库 worker，单副本）、`control-plane-consumer`（事件落库）、`control-plane-outbox-relay`（Outbox 中继到 Redis Streams）、PostgreSQL（pgvector/pgvector:pg16）、Redis、MinIO。
+服务：`web`（nginx，8080）、`control-plane`（Django，8000）、`agent-runtime`（FastAPI + LangGraph，内部 8001）、`compound-library`（化合物库 MCP，内部 8002）、`molecule-properties`（物性数据库 MCP，内部 8003）、`knowledge`（知识库 MCP，内部 8004）、`formulation-rules`（配方规则库 MCP，内部 8005）、`experiment-templates`（实验模板库 MCP，内部 8006）、`knowledge-ingest`（知识库入库 worker，单副本）、`control-plane-consumer`（事件落库）、PostgreSQL（pgvector/pgvector:pg16）、Redis、MinIO。
 
 ## 本地开发
 
@@ -53,7 +53,7 @@ Compose 默认使用开发配置（`DJANGO_DEBUG=true`、`ALLOW_DEV_DEFAULTS=tru
 - 单次 LLM 请求：`LLM_TIMEOUT_SECONDS`（默认 60s，单次 HTTP 请求超时，可由各用途 `<PURPOSE>_TIMEOUT_SECONDS` 覆盖）。
 - `RUN_TIMEOUT_SECONDS` 是 `agent-runtime` 一轮 ReAct 的总预算，覆盖多轮 LLM 调用和全部工具调用，默认 300 秒，可设为有限正数。超时后发出 `error(TIMEOUT)` 事件并回到 idle。
 - `SESSION_RUN_LEASE_SECONDS` 是控制面的运行租约，默认 600 秒，取正整数。控制面启动时要求 `SESSION_RUN_LEASE_SECONDS > RUN_TIMEOUT_SECONDS > 0`。Compose 把同一份整轮超时传给运行时与所有控制面进程。调大超时时请同步检查租约，为启动调度和状态事件投递预留时间，默认余量为 300 秒。
-- 上下文预算：`CONTEXT_WINDOW_TOKENS`（默认 32000，模型总上下文窗口）、`LLM_MAX_OUTPUT_TOKENS`（默认 8000，输出预留，同时作为 LLM 请求的 `max_tokens` 发送）、`CONTEXT_MAX_TOKENS`（默认 24000，单次 LLM 调用的输入 token 上限；未设置时按 `CONTEXT_WINDOW_TOKENS - LLM_MAX_OUTPUT_TOKENS` 推导）。三者需满足 `CONTEXT_MAX_TOKENS + LLM_MAX_OUTPUT_TOKENS <= CONTEXT_WINDOW_TOKENS`，否则配置构造或启动时明确报错；默认 32k 配置为输出与估算误差预留 25%（8000/32000）。常见窗口推荐设置（窗口 / 输出预留 / 输入预算）：8k → 8192 / 2048 / 6144，32k → 32000 / 8000 / 24000，64k → 64000 / 16000 / 48000，128k → 128000 / 32000 / 96000。输入超出时保留系统提示与最近的消息块并丢弃更早历史，工具调用与结果成对保留，单个超大工具输出按预算截断。token 用量采用保守的字符分类启发式估算，不是精确 tokenizer：CJK 与全角字符每字 1 token，空白 0.25；ASCII 字母串按 3.5（小写文本）/ 2.3（含大写）/ 1.5（混合大小写）字符每 token 取整，数字串按 1.5，JSON 结构符（`{}[]":,`）每个 0.5 token，其余标点与符号每个 1 token；测试记录了 SMILES、JSON、物性表和工具调用序列化对照 OpenAI `o200k_base` 参考 tokenizer 的计数，估算不偏低。`TOOL_OUTPUT_MAX_CHARS`（默认 12000）只限制单个工具输出在本次 prompt 截断视图中的最大字符数：构造 prompt 时按当前预算为超限结果生成 JSON 预览信封（`truncated: true`、`tool`、`original_chars`、`preview`），不原地修改 checkpoint 消息。checkpoint 的 `ToolMessage` 保留完整工具结果，受 `TOOL_RESULT_CHECKPOINT_MAX_CHARS`（默认 64000，单结果上限）与 `TOOL_RESULT_SESSION_MAX_CHARS`（默认 256000，单会话 checkpoint 内工具结果字符数总和，须不小于单结果上限）约束：未超限时增大预算后再次构造 prompt 可直接使用更多原内容；超单结果上限保存 `reason=checkpoint_result_limit` 的预览信封，超会话上限保存受剩余额度约束的 `reason=checkpoint_session_limit` 预览信封（额度耗尽后仅保留元数据信封），可用时附带 `raw_record_id`。旧版本已写入 checkpoint 的截断消息不会恢复，完整原文只保留在原始运行档案中，可通过原始运行档案 API 读取；本改动不承诺恢复历史截断内容。SSE `TOOL_CALL_COMPLETED` 事件、控制面查询记录与原始运行档案仍携带完整输出，Redis 重放流按 `EVENT_STREAM_MAXLEN` / `EVENT_STREAM_TTL_SECONDS` 有界保留。上限测量、取舍与接口边界见 [ADR-0015](docs/adr/0015-tool-result-checkpoint-retention.md)。历史阶段交接草稿使用独立输入预算 `HANDOFF_DRAFT_MAX_TOKENS`（未设置时默认取 `CONTEXT_WINDOW_TOKENS - LLM_MAX_OUTPUT_TOKENS`，默认 24000，必须满足其与 `LLM_MAX_OUTPUT_TOKENS` 之和不超过 `CONTEXT_WINDOW_TOKENS`，否则启动时明确报错；显式调低 `CONTEXT_MAX_TOKENS` 不影响草稿预算）：草稿始终保留最早与最新的对话轮次（工具调用与结果成对），超出预算的中间讨论压缩为由用户/助手文本构成、明确标注不完整的摘录，超大轮次按配额截断；草稿 API 与预览通过 `context_report` 报告纳入、压缩、未纳入与截断的消息数，信息有损失时提醒用户核对，无报告的历史记录不会声称完整覆盖；确认后的交接文档仍是下游唯一上下文载体。阶段评测工具仍复用普通预算，仅用于历史兼容与回归，不用于新研发任务。
+- 上下文预算：`CONTEXT_WINDOW_TOKENS`（默认 32000，模型总上下文窗口）、`LLM_MAX_OUTPUT_TOKENS`（默认 8000，输出预留，同时作为 LLM 请求的 `max_tokens` 发送）、`CONTEXT_MAX_TOKENS`（默认 24000，单次 LLM 调用的输入 token 上限；未设置时按 `CONTEXT_WINDOW_TOKENS - LLM_MAX_OUTPUT_TOKENS` 推导）。三者需满足 `CONTEXT_MAX_TOKENS + LLM_MAX_OUTPUT_TOKENS <= CONTEXT_WINDOW_TOKENS`，否则配置构造或启动时明确报错；默认 32k 配置为输出与估算误差预留 25%（8000/32000）。常见窗口推荐设置（窗口 / 输出预留 / 输入预算）：8k → 8192 / 2048 / 6144，32k → 32000 / 8000 / 24000，64k → 64000 / 16000 / 48000，128k → 128000 / 32000 / 96000。输入超出时保留系统提示与最近的消息块并丢弃更早历史，工具调用与结果成对保留，单个超大工具输出按预算截断。token 用量采用保守的字符分类启发式估算，不是精确 tokenizer：CJK 与全角字符每字 1 token，空白 0.25；ASCII 字母串按 3.5（小写文本）/ 2.3（含大写）/ 1.5（混合大小写）字符每 token 取整，数字串按 1.5，JSON 结构符（`{}[]":,`）每个 0.5 token，其余标点与符号每个 1 token；测试记录了 SMILES、JSON、物性表和工具调用序列化对照 OpenAI `o200k_base` 参考 tokenizer 的计数，估算不偏低。`TOOL_OUTPUT_MAX_CHARS`（默认 12000）只限制单个工具输出在本次 prompt 截断视图中的最大字符数：构造 prompt 时按当前预算为超限结果生成 JSON 预览信封（`truncated: true`、`tool`、`original_chars`、`preview`），不原地修改 checkpoint 消息。checkpoint 的 `ToolMessage` 保留完整工具结果，受 `TOOL_RESULT_CHECKPOINT_MAX_CHARS`（默认 64000，单结果上限）与 `TOOL_RESULT_SESSION_MAX_CHARS`（默认 256000，单会话 checkpoint 内工具结果字符数总和，须不小于单结果上限）约束：未超限时增大预算后再次构造 prompt 可直接使用更多原内容；超单结果上限保存 `reason=checkpoint_result_limit` 的预览信封，超会话上限保存受剩余额度约束的 `reason=checkpoint_session_limit` 预览信封（额度耗尽后仅保留元数据信封），可用时附带 `raw_record_id`。旧版本已写入 checkpoint 的截断消息不会恢复，完整原文只保留在原始运行档案中，可通过原始运行档案 API 读取；本改动不承诺恢复历史截断内容。SSE `TOOL_CALL_COMPLETED` 事件、控制面查询记录与原始运行档案仍携带完整输出，Redis 重放流按 `EVENT_STREAM_MAXLEN` / `EVENT_STREAM_TTL_SECONDS` 有界保留。上限测量、取舍与接口边界见 [ADR-0015](docs/adr/0015-tool-result-checkpoint-retention.md)。
 - 工具调用：每次 MCP 工具调用受 `MCP_CALL_BUDGET_SECONDS`（默认 40s）的整次 deadline 约束，覆盖全部尝试与退避；配置需满足 `MCP_CALL_BUDGET_SECONDS >= 各 server 单次超时` 且 `< RUN_TIMEOUT_SECONDS`，否则启动时报错。单次尝试超时取 `MCP_TIMEOUT_SECONDS`（默认 10s）、`MCP_PROPERTIES_TIMEOUT_SECONDS`（默认 30s）、`MCP_KNOWLEDGE_TIMEOUT_SECONDS`（默认 35s）与剩余预算的较小值。`MCP_MAX_RETRIES`（默认 2，取值 0–10）是首次尝试之外的最大重试次数；`MCP_RETRY_BACKOFF_SECONDS`（默认 0.2s）是指数退避基数，第 n 次重试前等待 `基数 × 2^(n-1)` 秒。只有退避后剩余预算不少于单次超时的一半（一次合理尝试）时才重试，否则不睡眠并立即返回最后一次失败的错误信封（超时为 `TIMEOUT`）。连接失败与连接超时（请求尚未送达）在预算内可重试；读取超时、5xx 与服务端可重试错误仅对只读工具或携带 `idempotency_key`/`operation_id` 的调用重试，带副作用的非幂等调用（如 `update_team_task`、`memory_hot_note_update`）不会被盲目重放。成功、首次失败重试成功和永久失败均保持既有工具信封 `{ok, error: {code, message, retryable, details}}`。最坏耗时上界：客户端单次调用 ≤ `MCP_CALL_BUDGET_SECONDS`（默认 40s），`agent-runtime` 外层工具超时另加 1s 调度余量，即 ≤ 41s。默认配置下知识库兜底预算 `KNOWLEDGE_FALLBACK_BUDGET_SECONDS`（30s）< `MCP_KNOWLEDGE_TIMEOUT_SECONDS`（35s）≤ `MCP_CALL_BUDGET_SECONDS`（40s）；一次 35s 超时后剩余约 5s，小于最小重试尝试 17.5s，因此不重试、约 35s 返回。其他 server 默认最坏耗时 10s × 3 + 0.2s + 0.4s = 30.6s（外层 31.6s），同样小于默认 `RUN_TIMEOUT_SECONDS` 300s。
 
 ## LLM 模型配置
@@ -115,19 +115,17 @@ docker compose --profile vllm up --build
 实验材料编写是统一研发任务中可自由组合的研究活动，不是固定阶段、会话边界或交接目标。
 
 - 能力与活动：在统一研发任务中可按需启用「实验材料撰写」（`material_writing`），绑定实验模板库工具 `list_templates` 与 `render_experiment_plan`，与其他领域能力在同一主会话中自由组合并按新约束修订。
-- 历史交接（只读）：旧版“配方筛查→实验材料编写”使用类型化 payload `{ formulation: { components: [{ name, role, ratio }], process_params }, validation_report, evidence_refs[] }`，并在确认后初始化下游会话、预置 `material_writing`。这些行为仅用于历史阶段会话的只读审计与回归，新研发任务不再创建交接或下游会话。
 - 实验方案产物卡片：前端按 `artifact_type=experiment_plan` 渲染实验方案卡片，展示章节、步骤与物料清单，支持确认、编辑（标题、章节、步骤、物料清单）与拒绝，复用 `PATCH /api/sessions/{id}/artifacts/{artifact_id}` 与审计。
 - 导出与下载：`POST /api/sessions/{id}/artifacts/{artifact_id}/export`（body `{ "format": "docx" | "pdf" }`）将实验方案渲染为 Word（python-docx）或 PDF（reportlab，内置中文字体，确定性输出），存入 MinIO `artifacts` bucket 并把 `object_key` 写回 `artifact`（`artifacts/<tenant>/<session>/<artifact>/experiment_plan.<ext>`）；`GET /api/sessions/{id}/artifacts/{artifact_id}/export/{format}` 下载文件。导出需写权限（`admin`/`member` 本人会话），下载按会话访问权限校验并做租户隔离；导出与下载写入审计（`artifact.exported` / `artifact.downloaded`）。前端实验方案卡片提供「导出 Word」「导出 PDF」按钮。
-- 演示：设置 `FAKE_LLM_SCRIPT=material_demo`（脚本化假模型调用 `list_templates`、`render_experiment_plan`）可复现实验方案渲染与导出；这是显式演示/回归脚本，不代表新研发任务需要阶段或交接。
+- 演示：设置 `FAKE_LLM_SCRIPT=material_demo`（脚本化假模型调用 `list_templates`、`render_experiment_plan`）可复现实验方案渲染与导出。
 
 ## 配方筛查与候选配方
 
 配方筛查同样是统一研发任务中可自由组合的研究活动，不存在固定阶段或下游会话。
 
 - 能力与活动：在统一研发任务中可按需启用「配方筛查」（`formulation_screening`）、「配方规则校验」（`formulation_rules`）与「文献检索」（`literature_search`），调用配方规则库与知识库工具并显示可追溯的文献依据；文献、分子、配方与材料工具可在同一主会话中自由顺序组合，并按新约束反向修订计划。
-- 历史交接（只读）：旧版下游会话会从交接文档的 `suggested_skills` 预置能力，草稿未给出建议能力时按目标阶段默认能力回退（配方筛查为上述三项）。这些行为仅用于历史阶段会话与回归，新研发任务不再创建交接或下游会话。
 - 候选配方产物卡片：前端按 `artifact_type=formulation_candidates` 渲染候选配方卡片，展示配方组成、配比、工艺参数与规则校验报告（每条规则的类别、严重级别、通过情况与说明），支持确认、编辑（配方名称、组分比例、工艺参数）与拒绝，复用 `PATCH /api/sessions/{id}/artifacts/{artifact_id}` 与审计。
-- 演示：设置 `FAKE_LLM_SCRIPT=formulation_demo`（脚本化假模型调用 `validate_formulation`、`find_similar_formulations`、`search_knowledge`）可复现候选配方产物卡片与规则校验报告；这是显式演示/回归脚本，不要求新研发任务经历阶段或交接。
+- 演示：设置 `FAKE_LLM_SCRIPT=formulation_demo`（脚本化假模型调用 `validate_formulation`、`find_similar_formulations`、`search_knowledge`）可复现候选配方产物卡片与规则校验报告。
 
 ## 能力（SKILL.md）与产物
 
@@ -153,13 +151,11 @@ docker compose --profile vllm up --build
 - 契约与 JSON Schema 快照在 `packages/contracts`（`uv run python -m sextans.contracts.schema_snapshots` 更新快照）。检索黄金集测试位于 `services/mcp/knowledge/tests/test_golden_set.py`（`fixtures/golden/`）。
 - 演示：设置 `FAKE_LLM_SCRIPT=knowledge_demo`（脚本化假模型调用 `search_knowledge`），导入文档后消息流查询记录显示「文献依据」。
 
-## 研发任务与历史阶段会话
+## 研发任务
 
-新研发任务只有一个持续主会话，`POST /api/sessions` 不传 `stage`；响应以 `kind=research_task`、`stage=null` 明确标识。文献、分子、配方和实验材料是可自由组合的活动与产物类型，不是会话边界。用户可按新约束继续修订计划，工具仍受能力白名单、人工确认和取消规则约束。
+新研发任务只有一个持续主会话，`POST /api/sessions` 创建 `kind=research_task` 的会话（响应不含 `stage` 与 `handoff_id`）。文献、分子、配方和实验材料是可自由组合的活动与产物类型，不是会话边界。用户可按新约束继续修订计划，工具仍受能力白名单、人工确认和取消规则约束。
 
-显式传入 `stage` 的创建请求会返回 `400 INVALID_INPUT`；研发任务的交接草稿/确认请求返回 `409 CONFLICT`，不创建下游会话。历史阶段会话以 `kind=legacy_stage` 标识，保留原 ID、阶段、消息、产物、父子关系、分叉及已确认交接文档；可读取会话脉络、`GET /api/sessions/{id}/handoffs`、`GET /api/sessions/{id}/handoff-context` 和按引用访问的产物，但消息、产物、归档、停止、审核、交接与初始化重试等写入均返回 `409 CONFLICT`。迟到运行事件也不能改写历史记录。
-
-历史消息表与 SSE 副本不宣称是完整原始执行档案。`history_completeness=not_declared` 表示本次未声明全量轨迹完整性；完整原始归档由 ADR-0009 的后续切片负责。升级与回滚步骤见 [`deploy/README.md`](deploy/README.md#统一研发任务升级与回滚)。
+历史消息表与 SSE 副本不宣称是完整原始执行档案。`history_completeness=not_declared` 表示本次未声明全量轨迹完整性；完整原始归档由 ADR-0009 的后续切片负责。升级与回滚步骤见 [`deploy/README.md`](deploy/README.md#研发任务数据库升级与回滚)。
 
 ## 工程流程与 AI 检查
 

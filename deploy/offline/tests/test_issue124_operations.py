@@ -170,7 +170,7 @@ class TestIssue124Operations:
         control_plane_grants = (
             ROOT
             / "services/control-plane/adapter/db/session/migrations"
-            / "0029_runtime_least_privilege_grants.py"
+            / "0001_initial.py"
         ).read_text()
         assert "EXECUTE 'GRANT SELECT ON identity.user TO mcp_memory'" in control_plane_grants
         assert "EXECUTE 'GRANT SELECT ON session.session TO mcp_memory'" in control_plane_grants

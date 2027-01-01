@@ -31,7 +31,6 @@ APP_SERVICES=(
   web
   control-plane
   control-plane-consumer
-  control-plane-outbox-relay
   control-plane-celery-beat
   control-plane-celery-worker
   collaboration

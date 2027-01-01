@@ -70,21 +70,6 @@ export interface paths {
   "/api/sessions/{session_id}/goals/{goal_id}/resume": {
     post: operations["api_sessions_goals_resume_create"];
   };
-  "/api/sessions/{session_id}/handoff-context": {
-    get: operations["api_sessions_handoff_context_retrieve"];
-  };
-  "/api/sessions/{session_id}/handoff/drafts": {
-    post: operations["api_sessions_handoff_drafts_create"];
-  };
-  "/api/sessions/{session_id}/handoff/retry": {
-    post: operations["api_sessions_handoff_retry_create"];
-  };
-  "/api/sessions/{session_id}/handoffs": {
-    get: operations["api_sessions_handoffs_retrieve"];
-  };
-  "/api/sessions/{session_id}/handoffs/{handoff_id}/confirm": {
-    post: operations["api_sessions_handoffs_confirm_create"];
-  };
   "/api/sessions/{session_id}/hot-note": {
     get: operations["api_sessions_hot_note_retrieve"];
   };
@@ -112,9 +97,6 @@ export interface paths {
   };
   "/api/sessions/{session_id}/raw-records/{record_id}/raw": {
     get: operations["api_sessions_raw_records_raw_retrieve"];
-  };
-  "/api/sessions/{session_id}/referenced-artifacts/{artifact_id}": {
-    get: operations["api_sessions_referenced_artifacts_retrieve"];
   };
   "/api/sessions/{session_id}/review-mode": {
     patch: operations["api_sessions_review_mode_partial_update"];
@@ -250,7 +232,6 @@ export interface components {
       request_id: string;
     };
     "CreateSessionRequest": {
-      stage?: components["schemas"]["ToStageEnum"];
       title?: string | null;
     };
     "ErrorResponse": {
@@ -293,53 +274,6 @@ export interface components {
     };
     "GoalsEnvelope": {
       goals: components["schemas"]["Goal"][];
-    };
-    "Handoff": {
-      artifact_refs: string[];
-      confirmed_at: string | null;
-      context_report: Record<string, unknown>;
-      created_at: string;
-      created_by: string | null;
-      from_session_id: string;
-      from_stage: components["schemas"]["ToStageEnum"];
-      handoff_id: string;
-      id: string;
-      idempotency_key: string | null;
-      instruction: string;
-      payload: Record<string, unknown>;
-      prompt: string;
-      redaction_notes: string[];
-      schema_version: string;
-      status: components["schemas"]["HandoffStatusEnum"];
-      suggested_skills: string[];
-      tenant_id: string;
-      to_session_id: string | null;
-      to_stage: components["schemas"]["ToStageEnum"];
-    };
-    "HandoffConfirmEnvelope": {
-      handoff: components["schemas"]["Handoff"];
-      session: components["schemas"]["Session"];
-    };
-    "HandoffConfirmRequest": {
-      artifact_refs?: string[];
-      payload?: Record<string, unknown>;
-      prompt?: string;
-      suggested_skills?: string[];
-    };
-    "HandoffContextEnvelope": {
-      artifacts: components["schemas"]["Artifact"][];
-      handoff: components["schemas"]["Handoff"] | null;
-    };
-    "HandoffDraftRequest": {
-      instruction?: string;
-    };
-    "HandoffEnvelope": {
-      handoff: components["schemas"]["Handoff"];
-    };
-    "HandoffStatusEnum": "draft" | "confirmed" | "failed";
-    "HandoffsEnvelope": {
-      handoffs: components["schemas"]["Handoff"][];
-      incoming: components["schemas"]["Handoff"] | null;
     };
     "Health": {
       checks: Record<string, string>;
@@ -388,7 +322,7 @@ export interface components {
       edits?: Record<string, Record<string, unknown>> | null;
       expected_version?: number;
     };
-    "KindEnum": "research_task" | "legacy_stage";
+    "KindEnum": "research_task";
     "LineageEnvelope": {
       roots: components["schemas"]["LineageNode"][];
     };
@@ -400,7 +334,6 @@ export interface components {
       kind: components["schemas"]["KindEnum"];
       parent_session_id: string | null;
       read_only: boolean;
-      stage: components["schemas"]["ToStageEnum"] | components["schemas"]["NullEnum"] | null;
       status: components["schemas"]["StatusBd8Enum"];
       tenant_id: string;
       title: string | null;
@@ -486,7 +419,6 @@ export interface components {
       messages: components["schemas"]["Message"][];
     };
     "ModeEnum": "auto" | "manual";
-    "NullEnum": null;
     "OutcomeEnum": "success" | "denied" | "error";
     "PatchedArtifactDecisionRequest": {
       action?: components["schemas"]["ActionEnum"];
@@ -591,7 +523,6 @@ export interface components {
       active_run_id: string | null;
       created_at: string;
       depth: number;
-      handoff_id: string | null;
       history_completeness: components["schemas"]["HistoryCompleteness5ceEnum"];
       id: string;
       kind: components["schemas"]["KindEnum"];
@@ -601,7 +532,6 @@ export interface components {
       read_only: boolean;
       review_mode: components["schemas"]["ReviewModeEnum"];
       run_state: components["schemas"]["RunStateEnum"];
-      stage: components["schemas"]["ToStageEnum"] | components["schemas"]["NullEnum"] | null;
       status: components["schemas"]["StatusBd8Enum"];
       tenant_id: string;
       title: string | null;
@@ -681,7 +611,6 @@ export interface components {
     "TeammatesEnvelope": {
       teammates: components["schemas"]["Teammate"][];
     };
-    "ToStageEnum": "molecule" | "formulation" | "material";
     "TriggerSourceEnum": "manual";
     "User": {
       display_name: string | null;
@@ -1064,91 +993,6 @@ export interface operations {
       };
     };
   };
-  "api_sessions_handoff_context_retrieve": {
-    parameters: {
-      path: {
-        session_id: string;
-      };
-    };
-    responses: {
-      200: {
-        content: {
-          "application/json": components["schemas"]["HandoffContextEnvelope"];
-        };
-      };
-    };
-  };
-  "api_sessions_handoff_drafts_create": {
-    parameters: {
-      path: {
-        session_id: string;
-      };
-    };
-    requestBody?: {
-      content: {
-        "application/json": components["schemas"]["HandoffDraftRequest"];
-        "application/x-www-form-urlencoded": components["schemas"]["HandoffDraftRequest"];
-        "multipart/form-data": components["schemas"]["HandoffDraftRequest"];
-      };
-    };
-    responses: {
-      201: {
-        content: {
-          "application/json": components["schemas"]["HandoffEnvelope"];
-        };
-      };
-    };
-  };
-  "api_sessions_handoff_retry_create": {
-    parameters: {
-      path: {
-        session_id: string;
-      };
-    };
-    responses: {
-      202: {
-        content: {
-          "application/json": components["schemas"]["SessionEnvelope"];
-        };
-      };
-    };
-  };
-  "api_sessions_handoffs_confirm_create": {
-    parameters: {
-      path: {
-        handoff_id: string;
-        session_id: string;
-      };
-    };
-    requestBody?: {
-      content: {
-        "application/json": components["schemas"]["HandoffConfirmRequest"];
-        "application/x-www-form-urlencoded": components["schemas"]["HandoffConfirmRequest"];
-        "multipart/form-data": components["schemas"]["HandoffConfirmRequest"];
-      };
-    };
-    responses: {
-      200: {
-        content: {
-          "application/json": components["schemas"]["HandoffConfirmEnvelope"];
-        };
-      };
-    };
-  };
-  "api_sessions_handoffs_retrieve": {
-    parameters: {
-      path: {
-        session_id: string;
-      };
-    };
-    responses: {
-      200: {
-        content: {
-          "application/json": components["schemas"]["HandoffsEnvelope"];
-        };
-      };
-    };
-  };
   "api_sessions_hot_note_history_retrieve": {
     parameters: {
       path: {
@@ -1321,21 +1165,6 @@ export interface operations {
       200: {
         content: {
           "application/json": components["schemas"]["RawArchiveRecordEnvelope"];
-        };
-      };
-    };
-  };
-  "api_sessions_referenced_artifacts_retrieve": {
-    parameters: {
-      path: {
-        artifact_id: string;
-        session_id: string;
-      };
-    };
-    responses: {
-      200: {
-        content: {
-          "application/json": components["schemas"]["ArtifactEnvelope"];
         };
       };
     };

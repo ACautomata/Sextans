@@ -36,7 +36,7 @@ class TestUpgradeChangelog:
             "0015_interrupt_resume",
         ):
             assert migration in section, f"0.2.0 CHANGELOG must document {migration}"
-            assert (SESSION_MIGRATIONS / f"{migration}.py").is_file()
+        assert (SESSION_MIGRATIONS / "0001_initial.py").is_file()
         assert "upgrade" in section.lower() or "升级" in section
 
     def test_released_version_documents_manual_compose_and_env_sync(self) -> None:

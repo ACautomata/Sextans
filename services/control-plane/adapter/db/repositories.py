@@ -27,7 +27,6 @@ from adapter.db.identity.models import User as UserRow
 from adapter.db.identity.models import UserIdentity as UserIdentityRow
 from adapter.db.session.models import AuditLog as AuditLogRow
 from adapter.db.session.models import Goal, TaskEvent
-from adapter.db.session.models import HandoffDocument as HandoffDocumentRow
 from adapter.db.session.models import InterruptResume as InterruptResumeRow
 from adapter.db.session.models import Message as MessageRow
 from adapter.db.session.models import Session as SessionRow
@@ -159,12 +158,11 @@ class DjangoPasswordHasher:
 
 class DjangoSessionRepository:
     @staticmethod
-    def _session_from_row(row: SessionRow, read_only: bool = False) -> Session:
+    def _session_from_row(row: SessionRow) -> Session:
         return Session(
             id=row.id,
             tenant_id=row.tenant_id,
             user_id=row.user_id,
-            stage=row.stage,
             kind=row.kind,
             title=row.title,
             status=row.status,
@@ -173,7 +171,6 @@ class DjangoSessionRepository:
             updated_at=row.updated_at,
             last_message_at=row.last_message_at,
             parent_session_id=row.parent_session_id,
-            handoff_id=row.handoff_id,
             review_mode=row.review_mode,
             run_state=row.run_state,
             active_run_id=row.active_run_id,
@@ -181,21 +178,6 @@ class DjangoSessionRepository:
             waiting_for=list(row.waiting_for or []),
             last_event_id=row.last_event_id,
             run_claimed_at=row.run_claimed_at,
-            read_only=read_only or row.kind == "legacy_stage",
-        )
-
-    @staticmethod
-    def _confirmed_from_ids(tenant_id: UUID, session_ids: list[UUID]) -> set[UUID]:
-        if not session_ids:
-            return set()
-        return set(
-            HandoffDocumentRow.objects.using("session")
-            .filter(
-                tenant_id=tenant_id,
-                status="confirmed",
-                from_session_id__in=session_ids,
-            )
-            .values_list("from_session_id", flat=True)
         )
 
     @staticmethod
@@ -239,11 +221,9 @@ class DjangoSessionRepository:
             id=session.id,
             tenant_id=session.tenant_id,
             user_id=session.user_id,
-            stage=session.stage,
             kind=session.kind,
             title=session.title,
             parent_session_id=session.parent_session_id,
-            handoff_id=session.handoff_id,
             status=session.status,
             review_mode=session.review_mode,
             run_state=session.run_state,
@@ -261,16 +241,14 @@ class DjangoSessionRepository:
         row = SessionRow.objects.using("session").filter(tenant_id=tenant_id, id=session_id).first()
         if row is None:
             return None
-        read_only = bool(self._confirmed_from_ids(tenant_id, [row.id]))
-        return self._session_from_row(row, read_only=read_only)
+        return self._session_from_row(row)
 
     def list_for_user(self, tenant_id: UUID, user_id: UUID, include_all: bool) -> list[Session]:
         qs = SessionRow.objects.using("session").filter(tenant_id=tenant_id)
         if not include_all:
             qs = qs.filter(user_id=user_id)
         rows = list(qs.order_by("-updated_at"))
-        read_only_ids = self._confirmed_from_ids(tenant_id, [row.id for row in rows])
-        return [self._session_from_row(row, read_only=row.id in read_only_ids) for row in rows]
+        return [self._session_from_row(row) for row in rows]
 
     def lineage_for_user(self, tenant_id: UUID, user_id: UUID, include_all: bool) -> list[Session]:
         """Return the session lineage tree via a recursive CTE, ordered parents first."""
@@ -305,9 +283,8 @@ class DjangoSessionRepository:
                 tenant_id=tenant_id, id__in=ordered_ids
             )
         }
-        read_only_ids = self._confirmed_from_ids(tenant_id, ordered_ids)
         return [
-            self._session_from_row(rows[session_id], read_only=session_id in read_only_ids)
+            self._session_from_row(rows[session_id])
             for session_id in ordered_ids
             if session_id in rows
         ]
@@ -318,14 +295,6 @@ class DjangoSessionRepository:
         SessionRow.objects.using("session").filter(tenant_id=tenant_id, id=session_id).update(
             status=status, updated_at=now
         )
-        return self.get(tenant_id, session_id)
-
-    def reopen_handoff_initialization(
-        self, tenant_id: UUID, session_id: UUID, now: datetime
-    ) -> Session | None:
-        SessionRow.objects.using("session").filter(
-            tenant_id=tenant_id, id=session_id
-        ).update(status="initializing", last_run_id=None, updated_at=now)
         return self.get(tenant_id, session_id)
 
     def archive(self, tenant_id: UUID, session_id: UUID, now: datetime) -> Session:

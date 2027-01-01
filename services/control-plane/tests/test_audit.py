@@ -135,10 +135,9 @@ class TestAudit:
         assert "prompt" not in entry.detail
         assert "input" not in entry.detail
 
-    def test_audit_actions_cover_handoff_and_tool_review(self) -> None:
-        assert AuditAction.HANDOFF_DRAFT_CREATED == "handoff.draft_created"
-        assert AuditAction.HANDOFF_CONFIRMED == "handoff.confirmed"
+    def test_audit_actions_cover_tool_review_without_retired_handoff_actions(self) -> None:
         assert AuditAction.TOOL_CALL_REVIEWED == "tool_call.reviewed"
+        assert not any(action.name.startswith("HANDOFF_") for action in AuditAction)
 
     def test_list_audit_logs_requires_admin_role(self) -> None:
         repo = InMemoryAuditRepository()

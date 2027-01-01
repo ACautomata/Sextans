@@ -39,7 +39,6 @@ ROLLING_ORDER=(
   collaboration
   agent-runtime
   control-plane-consumer
-  control-plane-outbox-relay
   control-plane-celery-beat
   control-plane-celery-worker
   knowledge-ingest

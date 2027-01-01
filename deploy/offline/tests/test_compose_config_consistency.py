@@ -57,7 +57,6 @@ CONTROL_PLANE_SERVICES = (
     "control-plane-celery-worker",
     "control-plane-celery-beat",
     "control-plane-consumer",
-    "control-plane-outbox-relay",
 )
 
 

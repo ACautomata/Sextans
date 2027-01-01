@@ -255,10 +255,10 @@ class TestManualCompactionPostgres:
         try:
             async with session_pool.connection() as conn:
                 await conn.execute(
-                    "INSERT INTO session (id, tenant_id, user_id, kind, stage, "
+                    "INSERT INTO session (id, tenant_id, user_id, kind, "
                     "title, status, review_mode, run_state, waiting_for, depth, "
                     "created_at, updated_at) VALUES "
-                    "(%s, %s, %s, 'research_task', NULL, 'pg-manual', 'active', "
+                    "(%s, %s, %s, 'research_task', 'pg-manual', 'active', "
                     "'auto', 'idle', '[]'::jsonb, 0, now(), now())",
                     (session_id, tenant_id, uuid4()),
                 )

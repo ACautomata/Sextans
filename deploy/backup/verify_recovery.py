@@ -59,8 +59,6 @@ class ConsumerRecoveryProbe:
             SELECT json_build_object(
                 'inbox_processed', (SELECT count(*) FROM session.event_inbox
                     WHERE status='processed'),
-                'outbox_published', (SELECT count(*) FROM session.outbox_event
-                    WHERE published_at IS NOT NULL),
                 'task_outbox_published', (SELECT count(*) FROM session.task_event_outbox
                     WHERE published_at IS NOT NULL),
                 'terminal_operations', (SELECT count(*) FROM runtime_checkpoint.mcp_operation

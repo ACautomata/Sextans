@@ -15,7 +15,6 @@ from application.artifact.validation import AuthoritativeArtifactValidation
 from application.audit.model import AuditAction, AuditError, AuditOutcome
 from application.audit.repository import AuditSink
 from application.audit.use_case import AuditRecorder
-from application.handoff.model import HandoffError
 from application.identity.model import IdentityError
 from application.session.confirmation import ConfirmationRepository
 from application.session.model import SessionError
@@ -106,7 +105,6 @@ class EventStreamRegistry:
 PERMANENT_ERRORS = (
     ValidationError,
     SessionError,
-    HandoffError,
     ArtifactError,
     AuditError,
     IdentityError,

@@ -4,27 +4,8 @@ import urllib.error
 import urllib.request
 
 import pytest
-from adapter.events.outbox_relay import OutboxRelay
-from adapter.events.worker_health import (
-    EventConsumerReadiness,
-    OutboxRelayReadiness,
-    WorkerHealthEndpoint,
-)
+from adapter.events.worker_health import EventConsumerReadiness, WorkerHealthEndpoint
 from sextans.common import ServiceMetrics
-
-
-class FakeOutbox:
-    def __init__(self, pending: int = 0, fail: bool = False) -> None:
-        self.pending = pending
-        self.fail = fail
-
-    def list_pending(self, limit: int):
-        return []
-
-    def pending_count(self) -> int:
-        if self.fail:
-            raise ConnectionError("postgres down")
-        return self.pending
 
 
 class FakeRedis:
@@ -45,20 +26,6 @@ class TestControlPlaneWorkerHealth:
         except urllib.error.HTTPError as exc:
             return exc.code, exc.read().decode("utf-8")
 
-    def test_outbox_relay_updates_backlog_metric_after_poll(self) -> None:
-        relay = OutboxRelay(outbox=FakeOutbox(pending=4), client=FakeRedis())
-        assert relay.poll_once() == 0
-        assert (
-            'sextans_outbox_backlog{service="control-plane-outbox-relay"} 4.0'
-            in relay.metrics.render()
-        )
-
-    def test_outbox_relay_readiness_checks_postgres_and_redis(self) -> None:
-        healthy = OutboxRelayReadiness(FakeOutbox(pending=1), FakeRedis())
-        assert healthy.checks() == {"postgres": "ok", "redis": "ok"}
-        failing = OutboxRelayReadiness(FakeOutbox(fail=True), FakeRedis(healthy=False))
-        assert failing.checks() == {"postgres": "error", "redis": "error"}
-
     @pytest.mark.django_db(databases=["default", "session"])
     def test_event_consumer_readiness_checks_postgres_and_redis(self) -> None:
         readiness = EventConsumerReadiness(FakeRedis())
@@ -67,9 +34,9 @@ class TestControlPlaneWorkerHealth:
         assert failing.checks() == {"postgres": "ok", "redis": "error"}
 
     def test_worker_health_endpoint_serves_health_ready_and_metrics(self) -> None:
-        metrics = ServiceMetrics(service="outbox-relay")
+        metrics = ServiceMetrics(service="control-plane-consumer")
         endpoint = WorkerHealthEndpoint(
-            service="outbox-relay",
+            service="control-plane-consumer",
             port=0,
             readiness=lambda: {"postgres": "ok", "redis": "ok"},
             metrics=metrics,
@@ -81,13 +48,13 @@ class TestControlPlaneWorkerHealth:
             assert "postgres" in body
             code, body = self.get(f"{endpoint.base_url}/metrics")
             assert code == 200
-            assert 'sextans_build_info{service="outbox-relay"' in body
+            assert 'sextans_build_info{service="control-plane-consumer"' in body
         finally:
             endpoint.stop()
 
     def test_worker_health_endpoint_reports_degraded_readiness(self) -> None:
         endpoint = WorkerHealthEndpoint(
-            service="outbox-relay",
+            service="control-plane-consumer",
             port=0,
             readiness=lambda: {"postgres": "ok", "redis": "error"},
         ).start()

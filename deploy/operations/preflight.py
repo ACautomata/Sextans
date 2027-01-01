@@ -145,8 +145,7 @@ class DatabaseProbe:
             cursor.execute("SELECT count(*) FROM session.event_inbox WHERE status <> 'processed'")
             inbox = cursor.fetchone()[0]
             cursor.execute("""
-                SELECT (SELECT count(*) FROM session.outbox_event WHERE published_at IS NULL)
-                    + (SELECT count(*) FROM session.task_event_outbox WHERE published_at IS NULL)
+                SELECT count(*) FROM session.task_event_outbox WHERE published_at IS NULL
             """)
             outbox = cursor.fetchone()[0]
             # `received` also represents a durable asynchronous wait. Only an event

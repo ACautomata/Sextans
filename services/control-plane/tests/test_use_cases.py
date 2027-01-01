@@ -178,18 +178,6 @@ class InMemorySessions:
         self.sessions[session_id] = updated
         return updated
 
-    def reopen_handoff_initialization(
-        self, tenant_id: UUID, session_id: UUID, now: datetime
-    ) -> Session | None:
-        session = self.sessions.get(session_id)
-        if session is None or session.tenant_id != tenant_id:
-            return None
-        updated = Session(
-            **{**session.__dict__, "status": "initializing", "last_run_id": None, "updated_at": now}
-        )
-        self.sessions[session_id] = updated
-        return updated
-
     def append_message(
         self,
         *,
@@ -353,64 +341,26 @@ class TestUseCases:
         session = CreateSession(repo).execute(member, title=" ")
         assert session.title == "新会话"
         assert session.status == "active"
-        with pytest.raises(InvalidSessionInput):
-            CreateSession(repo).execute(member, stage="unknown")
+        assert session.kind == "research_task"
 
-    def test_user_title_is_rejected_over_limit_while_derived_handoff_title_is_truncated(
-        self,
-    ) -> None:
+    def test_user_title_is_rejected_over_limit(self) -> None:
         user = self.make_user()
         with pytest.raises(InvalidSessionInput):
             Session.create(
                 tenant_id=user.tenant_id,
                 user_id=user.id,
-                stage="molecule",
                 title="x" * 11,
                 now=NOW,
                 max_title_length=10,
             )
-        parent = Session(
-            id=uuid4(),
+        session = Session.create(
             tenant_id=user.tenant_id,
             user_id=user.id,
-            stage="molecule",
-            title="x" * 8,
-            status="active",
-            depth=0,
-            created_at=NOW,
-            updated_at=NOW,
-        )
-        derived_title = "x" * 8 + " · 配方设计"
-        downstream = Session.create_downstream(
-            parent=parent,
-            handoff_id=uuid4(),
-            stage="formulation",
-            title=derived_title,
+            title="x" * 10,
             now=NOW,
             max_title_length=10,
         )
-        assert downstream.title == derived_title[:10]
-        assert len(downstream.title) == 10
-
-        full_parent = Session(
-            id=uuid4(),
-            tenant_id=user.tenant_id,
-            user_id=user.id,
-            stage="molecule",
-            title="x" * 200,
-            status="active",
-            depth=0,
-            created_at=NOW,
-            updated_at=NOW,
-        )
-        full_downstream = Session.create_downstream(
-            parent=full_parent,
-            handoff_id=uuid4(),
-            stage="formulation",
-            title="x" * 200 + " · 配方设计",
-            now=NOW,
-        )
-        assert len(full_downstream.title) == 200
+        assert len(session.title) == 10
 
     def test_tenant_isolation_hides_sessions(self) -> None:
         repo = InMemorySessions()

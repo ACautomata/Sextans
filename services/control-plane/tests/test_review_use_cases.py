@@ -127,16 +127,6 @@ class InMemorySessions:
         self.sessions[session_id] = updated
         return updated
 
-    def reopen_handoff_initialization(
-        self, tenant_id: UUID, session_id: UUID, now: datetime
-    ) -> Session | None:
-        session = self.sessions.get(session_id)
-        if session is None or session.tenant_id != tenant_id:
-            return None
-        updated = replace(session, status="initializing", last_run_id=None, updated_at=now)
-        self.sessions[session_id] = updated
-        return updated
-
     def restore_interrupted(
         self,
         tenant_id: UUID,

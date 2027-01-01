@@ -31,7 +31,6 @@
 | `planning` | 8015 | 内部 | 实验规划 MCP（`mcp:planning` JWT，仅 `edge`） |
 | `solver-worker` | 8016 | 仅容器内（`solver-net`） | 数值求解 worker 池副本（复用 `sextans-numerics` 镜像，仅 `/healthz`，无 JWT/DB/宿主端口） |
 | `knowledge-ingest` | 8010 | 内部 | 知识库入库 worker（单副本） |
-| `control-plane-outbox-relay` | 8011 | 内部 | Outbox 中继 worker |
 | `control-plane-consumer` | 8012 | 内部 | 事件落库 worker |
 | `postgres` | 5432 | `127.0.0.1:5432` | PostgreSQL 16 + pgvector + pgBackRest |
 | `redis` | 6379 | `127.0.0.1:6379` | Redis 7（AOF） |
@@ -143,7 +142,7 @@ TRUSTED_PROXY_CIDRS=172.28.0.2/32,10.8.0.10/32
     - `sextans_sse_connections{service}`
     - `sextans_tool_call_duration_seconds{service,status,tool}`
     - `sextans_llm_tokens_total{service,model,purpose,kind}`（只记 token 用量与模型名）
-    - `sextans_queue_depth{service,queue}`（`handoff_events` 为历史阶段交接流兼容指标，`knowledge_ingest` 为知识入库队列）
+    - `sextans_queue_depth{service,queue}`（`knowledge_ingest` 为知识入库队列）
     - `sextans_outbox_backlog{service}`
     - `sextans_build_info{service,version}`
 - 日志：全部服务向 stdout 输出单行 JSON（`timestamp`、`level`、`service`、`logger`、`message`，以及请求上下文 `request_id`、`tenant_id`、`session_id`），统一经过 `sextans.common.RedactingFilter` 脱敏（凭据、Bearer token、数据库 URL 密码、邮箱、手机号）。nginx 访问日志同样为 JSON 格式。审计日志在 PostgreSQL `audit_log` 表，与运行日志分离。
@@ -322,7 +321,7 @@ sudo ./deploy/backup/restore.sh --target-time "2026-12-19 08:30:00+00"
 
 ## 升级与回滚
 
-版本号遵循语义化版本（`VERSION` 文件），每次发布在 [`CHANGELOG.md`](../CHANGELOG.md) 记录条目与升级注意事项（迁移、部署配置同步、备份恢复和人工步骤）。升级前请先阅读目标版本的「Upgrade notes」，并按其中的步骤同步部署配置。迁移通常只做向后兼容变更（先加列/双写、再切换、后删列），因此这类发布的回滚只需切回上一版镜像，无需 down migration；#115 的会话模型切换属于例外，必须遵循下方「统一研发任务升级与回滚」。以下命令在安装目录（默认 `/opt/sextans/<version>`，见「离线交付包」）下执行；安装目录中的 bind mount 目标与 `.env` 会持续保留。
+版本号遵循语义化版本（`VERSION` 文件），每次发布在 [`CHANGELOG.md`](../CHANGELOG.md) 记录条目与升级注意事项（迁移、部署配置同步、备份恢复和人工步骤）。升级前请先阅读目标版本的「Upgrade notes」，并按其中的步骤同步部署配置。迁移通常只做向后兼容变更（先加列/双写、再切换、后删列），因此这类发布的回滚只需切回上一版镜像，无需 down migration；#115 的会话模型切换属于例外，必须遵循下方「研发任务数据库升级与回滚」。以下命令在安装目录（默认 `/opt/sextans/<version>`，见「离线交付包」）下执行；安装目录中的 bind mount 目标与 `.env` 会持续保留。
 
 ```bash
 # 升级到新离线包
@@ -371,25 +370,22 @@ cd "<install-dir>" && ./deploy/upgrade/upgrade.sh --package /path/to/sextans-off
 
 真实 Docker 升级与回滚演练步骤及最近一次记录见 [`deploy/upgrade/upgrade-drill.md`](upgrade/upgrade-drill.md)。
 
-## 统一研发任务升级与回滚
+## 研发任务数据库升级与回滚
 
-#115 只修改控制面 `session` 数据库。`session_db.0016_research_task_kind` 增加会话 `kind`、允许新任务 `stage=NULL`，并把已有行全部标识为 `legacy_stage`；`0017_artifact_revision` 为产物增加依据、正数版本号和前版指针，历史产物初始版本为 `1`。迁移不改写旧 ID、消息、父子关系、阶段、已确认交接文档或产物 payload。
+控制面 `session` 数据库的迁移链只有干净基线迁移 `session_db.0001_initial`：空库执行一次 `python manage.py migrate --database=session` 即可得到研发任务基线 schema，不含阶段会话、交接文档或交接专用 Outbox 表。
 
 ### 升级
 
 1. 先完成可恢复的数据库备份，并记录当前版本与迁移状态。备份与 PITR 操作沿用本文前述 `backup/` 流程。
-2. 停止 `control-plane`、`control-plane-consumer`、`control-plane-outbox-relay` 与 `agent-runtime` 的写入流量。不要只停 Web 后继续消费迟到事件。
+2. 停止 `control-plane`、`control-plane-consumer` 与 `agent-runtime` 的写入流量。不要只停 Web 后继续消费迟到事件。
 3. 使用新版本镜像执行 `python manage.py migrate`，确认 `default` 与 `session` 两个数据库均完成；不需要 MCP 数据库迁移。
 4. 部署新版 runtime、控制面、consumer 与 Web，再恢复流量。
-5. 验证空 body 的研发任务创建、同一 `session_id` 连续消息、产物新版本及历史阶段会话只读。历史 `kind=legacy_stage` 与 `history_completeness=not_declared` 应原样可见。
-
-仓库中的 `test_research_task_migration.py` 在独立 PostgreSQL 数据库执行空库升级/回滚/再升级，以及从 `0015_interrupt_resume` 写入含分子、配方、材料、分叉交接、消息和产物的非空库后执行同样的往返。它验证的是 `0015 ↔ 0016 ↔ 0017` 的数据库行为，不是生产部署或备份恢复演练。
+5. 验证空 body 的研发任务创建、同一 `session_id` 连续消息与产物新版本；`history_completeness=not_declared` 应原样可见。
 
 ### 回滚
 
-- **尚未创建任何 `research_task`，且尚无修订产物**：停写后，先部署仍能识别旧响应的客户端，再执行 `python manage.py migrate session_db 0015_interrupt_resume --database=session`，最后恢复旧版控制面、runtime 与 worker。执行前必须由运维核对没有新任务或 `revision > 1` 的数据。
-- **已经创建 `research_task` 或修订产物**：不要直接降级数据库或让旧版代码接管。`0016` 会删除新任务所依赖的 `kind` 列，`0017` 会删除版本链，旧代码也不能理解 `stage=NULL`。保持停写，使用升级前备份做 PITR/恢复；恢复后只启动与该备份匹配的旧版服务，并核对备份时间点之后写入的处置。
-- 回滚不会恢复升级前不存在的原始运行轨迹，也不应把消息表或 Redis 副本当作完整档案。Redis/进程内 checkpoint 的兼容性与备份恢复不在本迁移测试的验证范围，回滚前应按部署环境另行处理。
+- 控制面 `session` 迁移链没有兼容阶段的回退路径：停写后使用升级前备份做 PITR/恢复，只启动与备份时间点匹配的旧版服务，并核对备份时间点之后写入的处置。
+- 回滚不会恢复升级前不存在的原始运行轨迹，也不应把消息表或 Redis 副本当作完整档案。Redis/进程内 checkpoint 的兼容性与备份恢复不在本手册的验证范围，回滚前应按部署环境另行处理。
 
 ## 热点笔记与记忆 MCP
 

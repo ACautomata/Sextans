@@ -1,7 +1,7 @@
 # Handoff draft retains early constraints and reports information loss
 
 ---
-status: accepted
+status: superseded by ADR-0022 (historical stage handoff path removed)
 extends: ADR-0004, ADR-0008
 ---
 

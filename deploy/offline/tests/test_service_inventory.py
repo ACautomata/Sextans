@@ -69,7 +69,6 @@ class TestServiceInventory:
             "control-plane-celery-worker",
             "control-plane-celery-beat",
             "control-plane-consumer",
-            "control-plane-outbox-relay",
             "web",
             "operations-exporter",
         }

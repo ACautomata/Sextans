@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib
 import os
 import subprocess
 from collections.abc import Iterator
@@ -18,13 +19,11 @@ from django.test import override_settings
 from psycopg.errors import CheckViolation, InsufficientPrivilege
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-MIGRATIONS_DIR = REPO_ROOT / "services/control-plane/adapter/db/session/migrations"
 INITDB_DIR = REPO_ROOT / "deploy/compose/initdb"
-BASE_MIGRATION = "0030_authoritative_read_grants"
-TARGET_MIGRATION = "0032_experiment_planning_report_type"
+BASELINE_MODULE = "adapter.db.session.migrations.0001_initial"
 
 
-class PlanningMigrationDatabase:
+class PlanningDatabase:
     def __init__(self) -> None:
         self.name = f"test_sextans_193_{uuid4().hex}"
         config = settings.DATABASES["default"]
@@ -81,10 +80,10 @@ class PlanningMigrationDatabase:
             with conn.cursor() as cur:
                 cur.execute(
                     "INSERT INTO session.session"
-                    " (id, tenant_id, user_id, stage, status, depth, created_at, updated_at,"
-                    " review_mode, run_state, kind, waiting_for)"
-                    " VALUES (%s, %s, %s, NULL, 'active', 0, %s, %s,"
-                    " 'auto', 'idle', 'research_task', '[]'::jsonb)",
+                    " (id, tenant_id, user_id, kind, status, depth, created_at, updated_at,"
+                    " review_mode, run_state, waiting_for)"
+                    " VALUES (%s, %s, %s, 'research_task', 'active', 0, %s, %s,"
+                    " 'auto', 'idle', '[]'::jsonb)",
                     (session_id, uuid4(), uuid4(), now, now),
                 )
                 for index, artifact_type in enumerate(types):
@@ -138,21 +137,16 @@ class PlanningMigrationDatabase:
         assert completed.returncode == 0, completed.stderr
 
 
-class TestExperimentPlanningMigrations:
+class TestExperimentPlanningBaseline:
     @pytest.mark.django_db(databases=["default", "session"], transaction=True)
-    def test_clean_database_roles_grants_and_five_value_constraint(self, tmp_path) -> None:
-        database = PlanningMigrationDatabase()
+    def test_clean_database_migrates_planning_roles_and_five_artifact_types(
+        self, tmp_path
+    ) -> None:
+        database = PlanningDatabase()
         database.create()
         try:
             with database.context():
-                call_command(
-                    "migrate",
-                    "session_db",
-                    TARGET_MIGRATION,
-                    database="session",
-                    verbosity=0,
-                    interactive=False,
-                )
+                call_command("migrate", database="session", verbosity=0, interactive=False)
                 database.seed_session_and_artifacts(
                     [
                         "molecule_candidates",
@@ -168,111 +162,8 @@ class TestExperimentPlanningMigrations:
         finally:
             database.drop()
 
-    @pytest.mark.django_db(databases=["default", "session"], transaction=True)
-    def test_upgrade_from_0030_preserves_legacy_rows_and_reverses(self) -> None:
-        database = PlanningMigrationDatabase()
-        database.create()
-        try:
-            with database.context():
-                call_command(
-                    "migrate",
-                    "session_db",
-                    BASE_MIGRATION,
-                    database="session",
-                    verbosity=0,
-                    interactive=False,
-                )
-                legacy_types = [
-                    "molecule_candidates",
-                    "formulation_candidates",
-                    "evidence_list",
-                    "experiment_plan",
-                ]
-                database.seed_session_and_artifacts(legacy_types)
-            self.assert_artifact_type_rejected(database, "experiment_planning_report")
-
-            with database.context():
-                call_command(
-                    "migrate",
-                    "session_db",
-                    TARGET_MIGRATION,
-                    database="session",
-                    verbosity=0,
-                    interactive=False,
-                )
-                database.seed_session_and_artifacts(["experiment_planning_report"])
-                with psycopg.connect(database.db_dsn(), autocommit=True) as conn:
-                    rows = conn.execute(
-                        "SELECT artifact_type, count(*) FROM session.artifact "
-                        "GROUP BY artifact_type"
-                    ).fetchall()
-                    counts = dict(rows)
-                    assert all(counts[item] == 1 for item in legacy_types)
-                    assert counts["experiment_planning_report"] == 1
-
-                with psycopg.connect(database.db_dsn(), autocommit=True) as conn:
-                    conn.execute(
-                        "DELETE FROM session.artifact "
-                        "WHERE artifact_type = 'experiment_planning_report'"
-                    )
-                call_command(
-                    "migrate",
-                    "session_db",
-                    BASE_MIGRATION,
-                    database="session",
-                    verbosity=0,
-                    interactive=False,
-                )
-                call_command(
-                    "migrate",
-                    "session_db",
-                    TARGET_MIGRATION,
-                    database="session",
-                    verbosity=0,
-                    interactive=False,
-                )
-            self.assert_roles_and_least_privilege(database)
-        finally:
-            database.drop()
-
-    @pytest.mark.django_db(databases=["default", "session"], transaction=True)
-    def test_0031_runs_under_non_superuser_owner_role(self) -> None:
-        database = PlanningMigrationDatabase()
-        database.create()
-        role_name = f"planning_migrator_{uuid4().hex[:12]}"
-        try:
-            with database.context():
-                call_command(
-                    "migrate",
-                    "session_db",
-                    BASE_MIGRATION,
-                    database="session",
-                    verbosity=0,
-                    interactive=False,
-                )
-            with psycopg.connect(database.db_dsn(), autocommit=True) as admin:
-                admin.execute(f'CREATE ROLE "{role_name}" NOLOGIN NOCREATEROLE')
-            sql_0031 = TestExperimentPlanningMigrations.migration_sql(
-                "0031_numerical_planning_roles.py"
-            )
-            with psycopg.connect(database.db_dsn(), autocommit=False) as conn:
-                with conn.cursor() as cur:
-                    cur.execute(f'ALTER SCHEMA session OWNER TO "{role_name}"')
-                    cur.execute(f'ALTER TABLE session.tool_call OWNER TO "{role_name}"')
-                    cur.execute(f'SET LOCAL ROLE "{role_name}"')
-                    cur.execute(sql_0031)
-                conn.commit()
-            rows = database.run_sql_as_role(
-                "mcp_planning_read", ["SELECT count(*) FROM session.tool_call"], fetch=True
-            )
-            assert isinstance(rows[0], list)
-        finally:
-            database.drop()
-            with psycopg.connect(database.dsn + " dbname=postgres", autocommit=True) as admin:
-                admin.execute(f'DROP ROLE IF EXISTS "{role_name}"')
-
     def assert_artifact_type_rejected(
-        self, database: PlanningMigrationDatabase, value: str
+        self, database: PlanningDatabase, value: str
     ) -> None:
         with psycopg.connect(database.db_dsn(), autocommit=False) as conn:
             with pytest.raises(CheckViolation), conn.cursor() as cur:
@@ -287,7 +178,7 @@ class TestExperimentPlanningMigrations:
                 )
             conn.rollback()
 
-    def assert_roles_and_least_privilege(self, database: PlanningMigrationDatabase) -> None:
+    def assert_roles_and_least_privilege(self, database: PlanningDatabase) -> None:
         with psycopg.connect(database.db_dsn()) as conn:
             roles = {
                 row[0]: (row[1], row[2])
@@ -327,11 +218,11 @@ class TestExperimentPlanningMigrations:
                 "mcp_planning", ["SELECT count(*) FROM session.tool_call"]
             )
 
-    def assert_invalid_artifact_type_rejected(self, database: PlanningMigrationDatabase) -> None:
+    def assert_invalid_artifact_type_rejected(self, database: PlanningDatabase) -> None:
         self.assert_artifact_type_rejected(database, "bogus_type")
 
     def assert_init_scripts_idempotent_and_least_privilege(
-        self, database: PlanningMigrationDatabase, tmp_path: Path
+        self, database: PlanningDatabase, tmp_path: Path
     ) -> None:
         with psycopg.connect(database.db_dsn(), autocommit=True) as conn:
             for role in ("control_plane", "agent_runtime", "mcp_memory", "mcp_memory_read"):
@@ -394,12 +285,6 @@ class TestExperimentPlanningMigrations:
             with pytest.raises(InsufficientPrivilege):
                 database.run_sql_as_role("mcp_planning_read", [denied_sql])
 
-    @staticmethod
-    def migration_sql(filename: str) -> str:
-        namespace: dict = {}
-        exec((MIGRATIONS_DIR / filename).read_text(encoding="utf-8"), namespace)
-        return namespace["Migration"].operations[0].sql
-
 
 class TestInitSqlStaticContracts:
     def test_01_roles_parameterized_and_read_role_minimal(self) -> None:
@@ -410,16 +295,12 @@ class TestInitSqlStaticContracts:
         assert "CREATE ROLE mcp_planning" not in sql
         assert "GRANT SELECT ON session.tool_call TO :" not in sql
 
-    def test_02_and_0031_only_grant_tool_call_select_to_read_role(self) -> None:
+    def test_02_and_baseline_only_grant_tool_call_select_to_read_role(self) -> None:
         two = " ".join((INITDB_DIR / "02-runtime-least-privilege.sql").read_text().split())
         assert "GRANT SELECT ON session.tool_call TO mcp_planning_read;" in two
         assert "session.session TO mcp_planning_read" not in two
         assert "TO mcp_numerics" not in two
-        namespace: dict = {}
-        exec(
-            (MIGRATIONS_DIR / "0031_numerical_planning_roles.py").read_text(encoding="utf-8"),
-            namespace,
-        )
-        migration = " ".join(namespace["Migration"].operations[0].sql.split())
+        baseline = importlib.import_module(BASELINE_MODULE)
+        migration = " ".join(baseline.NUMERICAL_PLANNING_ROLES_SQL.split())
         assert "GRANT SELECT ON session.tool_call TO mcp_planning_read" in migration
         assert "session.session TO mcp_planning_read" not in migration
