@@ -161,10 +161,10 @@ class TestArchiveCapacityDelivery:
         assert [call["name"] for call in calls] == [
             "activate_skill",
             "search_compounds",
-            "memory_hot_note_update",
+            "memory_write",
             "create_teammate",
             "create_teammate",
-            "memory_index_create",
+            "memory_write",
             "get_teammate",
             "get_teammate",
             "create_team_task",
@@ -175,18 +175,22 @@ class TestArchiveCapacityDelivery:
             "memory_index_ignore",
             "get_compound",
         ]
-        assert calls[2]["args"]["session_id"] == session
-        assert calls[2]["args"]["content"]["goal"]
+        assert calls[2]["args"]["key"] == "goal/delivery-recovery"
+        assert calls[2]["args"]["kind"] == "goal"
+        assert "离线部署" in calls[2]["args"]["value"]
+        assert calls[2]["args"]["refs"] == ["01a2a6db-f4c9-7f68-b0e2-15d0e52c3004"]
+        assert calls[2]["args"]["pinned"] is True
         assert calls[3]["args"]["tools"] == [
             "search_compounds",
             "list_team_tasks",
             "update_team_task",
             "send_team_message",
         ]
-        assert calls[5]["args"]["record_refs"] == ["01a2a6db-f4c9-7f68-b0e2-15d0e52c3004"]
+        assert calls[5]["args"]["kind"] == "note"
+        assert calls[5]["args"]["refs"] == ["01a2a6db-f4c9-7f68-b0e2-15d0e52c3004"]
         assert calls[5]["args"]["idempotency_key"] == f"issue-124:{session}:input"
         catalog = ToolCatalog.default()
-        for index in (8, 10, 14):
+        for index in (2, 5, 8, 10, 14):
             name = calls[index]["name"]
             Draft202012Validator(catalog.schema_for(name)).validate(calls[index]["args"])
         assert calls[8]["args"]["assignee_actor_id"] == "teammate:actor-1"

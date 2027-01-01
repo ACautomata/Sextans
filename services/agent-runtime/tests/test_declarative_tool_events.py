@@ -82,12 +82,12 @@ class TestDeclarativeToolEvents:
         catalog = ToolCatalog(
             [
                 ToolDefinition("compute_properties", "properties", {"type": "object"}),
-                ToolDefinition("memory_index_create", "memory", {"type": "object"}),
+                ToolDefinition("memory_write", "memory", {"type": "object"}),
             ]
         )
         graph = ReActGraph(
             model,
-            tools={"compute_properties": properties, "memory_index_create": memory},
+            tools={"compute_properties": properties, "memory_write": memory},
             checkpointer=InMemorySaver(),
             events=events,
             archive=archive,
@@ -148,14 +148,14 @@ class TestDeclarativeToolEvents:
                     content="",
                     tool_calls=[
                         {
-                            "name": "memory_index_create",
+                            "name": "memory_write",
                             "args": {
-                                "session_id": str(task_id),
-                                "idempotency_key": f"memory-suggestion:{suggestion_id}",
-                                "reason": "保存确定性依据",
-                                "summary": "answer=42",
+                                "key": str(suggestion_id),
+                                "kind": "note",
+                                "value": "answer=42",
+                                "refs": [],
                                 "tags": ["properties"],
-                                "record_refs": [],
+                                "idempotency_key": f"memory-suggestion:{suggestion_id}",
                             },
                             "id": "memory-call",
                         }
@@ -169,12 +169,12 @@ class TestDeclarativeToolEvents:
         catalog = ToolCatalog(
             [
                 ToolDefinition("compute_properties", "properties", {"type": "object"}),
-                ToolDefinition("memory_index_create", "memory", {"type": "object"}),
+                ToolDefinition("memory_write", "memory", {"type": "object"}),
             ]
         )
         graph = ReActGraph(
             model,
-            tools={"compute_properties": properties, "memory_index_create": memory},
+            tools={"compute_properties": properties, "memory_write": memory},
             checkpointer=InMemorySaver(),
             events=events,
             archive=archive,
@@ -294,12 +294,12 @@ class TestDeclarativeToolEvents:
         catalog = ToolCatalog(
             [
                 ToolDefinition("compute_properties", "properties", {"type": "object"}),
-                ToolDefinition("memory_index_create", "memory", {"type": "object"}),
+                ToolDefinition("memory_write", "memory", {"type": "object"}),
             ]
         )
         graph = ReActGraph(
             model,
-            tools={"compute_properties": properties, "memory_index_create": memory},
+            tools={"compute_properties": properties, "memory_write": memory},
             checkpointer=InMemorySaver(),
             events=events,
             archive=archive,
@@ -379,14 +379,14 @@ class TestDeclarativeToolEvents:
                             content="",
                             tool_calls=[
                                 {
-                                    "name": "memory_index_create",
+                                    "name": "memory_write",
                                     "args": {
-                                        "session_id": str(task_id),
-                                        "idempotency_key": "memory-suggestion:placeholder",
-                                        "reason": "接受",
-                                        "summary": "乙醇",
+                                        "key": "placeholder",
+                                        "kind": "note",
+                                        "value": "乙醇",
+                                        "refs": [],
                                         "tags": ["properties"],
-                                        "record_refs": [],
+                                        "idempotency_key": "memory-suggestion:placeholder",
                                     },
                                     "id": "memory-http-call",
                                 }
@@ -398,7 +398,7 @@ class TestDeclarativeToolEvents:
                     ScriptedToolModel(turns=turns),
                     tools={
                         "compute_properties": McpTool(client, "compute_properties"),
-                        "memory_index_create": memory,
+                        "memory_write": memory,
                     },
                     checkpointer=InMemorySaver(),
                     events=events,
@@ -406,7 +406,7 @@ class TestDeclarativeToolEvents:
                     catalog=ToolCatalog(
                         [
                             ToolDefinition("compute_properties", "properties", {"type": "object"}),
-                            ToolDefinition("memory_index_create", "memory", {"type": "object"}),
+                            ToolDefinition("memory_write", "memory", {"type": "object"}),
                         ]
                     ),
                 ).compile()
@@ -628,13 +628,13 @@ class TestDeclarativeToolEvents:
         catalog = ToolCatalog(
             [
                 ToolDefinition("compute_properties", "properties", {"type": "object"}),
-                ToolDefinition("memory_index_create", "memory", {"type": "object"}),
+                ToolDefinition("memory_write", "memory", {"type": "object"}),
                 ToolDefinition("memory_index_ignore", "memory", {"type": "object"}),
             ]
         )
         graph = ReActGraph(
             model,
-            tools={"compute_properties": properties, "memory_index_create": memory},
+            tools={"compute_properties": properties, "memory_write": memory},
             checkpointer=InMemorySaver(),
             events=events,
             archive=archive,
@@ -672,7 +672,7 @@ class TestDeclarativeToolEvents:
             "run_id": "run",
         }
         decision = {
-            "tool_name": "memory_index_create",
+            "tool_name": "memory_write",
             "tool_call_id": "accept-call",
             "args": {"idempotency_key": "memory-suggestion:suggestion-1"},
         }
