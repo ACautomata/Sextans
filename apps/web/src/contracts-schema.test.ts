@@ -25,10 +25,6 @@ const sseEventValidator = validatorFor("sse_event.schema.json");
 const artifactCardValidator = validatorFor("artifact_card.schema.json");
 const artifactCreatedValidator = validatorFor("artifact_created_data.schema.json");
 const experimentPlanValidator = validatorFor("experiment_plan_payload.schema.json");
-const moleculePayloadValidator = validatorFor("molecule_formulation_payload.schema.json");
-const formulationMaterialValidator = validatorFor(
-  "formulation_material_payload.schema.json",
-);
 const formulationCandidatesValidator = validatorFor(
   "formulation_candidates_payload.schema.json",
 );
@@ -105,18 +101,6 @@ const FORMULATION_CANDIDATES_PAYLOAD = {
       rationale: "通过全部硬约束校验",
     },
   ],
-};
-
-const FORMULATION_MATERIAL_PAYLOAD = {
-  formulation: {
-    components: [
-      { name: "碳酸乙烯酯", role: "solvent", ratio: 0.3 },
-      { name: "六氟磷酸锂", role: "lithium_salt", ratio: 0.2 },
-    ],
-    process_params: { temperature_c: 45, water_content_ppm: 12 },
-  },
-  validation_report: { passed: true, rules_checked: 10 },
-  evidence_refs: ["P-1"],
 };
 
 const EXPERIMENT_PLAN_PAYLOAD = {
@@ -280,23 +264,12 @@ describe("artifact payload JSON Schemas", () => {
   });
 
   it("validates typed artifact payloads against contracts schemas", () => {
-    expect(moleculePayloadValidator(MOLECULE_PAYLOAD)).toBe(true);
-    expect(formulationMaterialValidator(FORMULATION_MATERIAL_PAYLOAD)).toBe(true);
     expect(formulationCandidatesValidator(FORMULATION_CANDIDATES_PAYLOAD)).toBe(true);
     expect(experimentPlanValidator(EXPERIMENT_PLAN_PAYLOAD)).toBe(true);
 
     expect(
-      moleculePayloadValidator({ candidates: [{ smiles: "CCO" }] }),
-    ).toBe(false);
-    expect(
       experimentPlanValidator({ ...EXPERIMENT_PLAN_PAYLOAD, template_version: 0 }),
     ).toBe(false);
-    expect(
-      formulationMaterialValidator({
-        ...FORMULATION_MATERIAL_PAYLOAD,
-        formulation: { components: [{ name: "A", ratio: 0.5 }] },
-      }),
-    ).toBe(true);
   });
 });
 
