@@ -47,7 +47,7 @@ from runtime.app.gate.idempotency import (
     ResumeReservation,
 )
 from runtime.app.gate.model import InterruptNotPending
-from runtime.app.goal_budget import GoalMeter, current_account
+from runtime.app.goal_budget import GoalMeter, GoalStopped, current_account
 from runtime.app.graph import AgentState
 from runtime.app.handoff.consumer import HandoffInitializationError
 from runtime.app.operations import (
@@ -509,6 +509,9 @@ class RunOrchestrator:
             )
             await self._finish(session_id, tenant_id, run_id, reply.text, config, graph_input)
             return True
+        except GoalStopped:
+            await self._emit_cancelled(session_id, tenant_id, run_id, reply, actor)
+            return False
         except asyncio.CancelledError:
             await self._emit_cancelled(session_id, tenant_id, run_id, reply, actor)
             raise
@@ -957,14 +960,18 @@ class RunOrchestrator:
         }
         state["run_id"] = run_id
         state["delivered_input_ids"], state["messages"] = await self._record_inputs(request, state)
-        if request.message and request.goal and previous.get("pending_waits"):
+        prior_goal = previous.get("goal")
+        retired = prior_goal and (not request.goal or prior_goal["id"] != request.goal["id"])
+        if previous.get("pending_waits") and (retired or (request.message and request.goal)):
+            if retired:
+                state["pending_waits"] = []
             # Close tool-call pairs before the question. LangGraph replaces each
             # pending acknowledgement in place when its actual result arrives.
             state["messages"] = [
                 ToolMessage(
                     id=str(uuid5(session_id, wait["operation_id"])),
                     tool_call_id=wait["tool_call_id"], name=wait["tool_name"],
-                    content='{"pending":true}',
+                    content='{"cancelled":true}' if retired else '{"pending":true}',
                 )
                 for wait in previous["pending_waits"]
             ] + state["messages"]

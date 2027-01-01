@@ -32,7 +32,7 @@ class AgentModelCall:
         max_attempts = 2 if self._assembly.has_compaction else 1
         drain = getattr(llm, "drain_observed_interactions", None)
         for attempt_index in range(max_attempts):
-            await GoalAccount.refresh(state.get("goal"))
+            await GoalAccount.refresh(state.get("goal"), for_model=True)
             if attempt_index == 0:
                 assembly = await self._assembly.assemble(state, schemas)
             else:
@@ -86,7 +86,7 @@ class AgentModelCall:
         if archived_response is None:
             raise ArchiveUnavailable("model response archive barrier is not configured")
         self._trajectory.bind_message(state, response, archived_response.record_id)
-        return {"messages": [response]}
+        return {"messages": [response], "goal": state.get("goal")}
 
     @staticmethod
     def interaction_payload(interaction: Any) -> dict[str, Any]:

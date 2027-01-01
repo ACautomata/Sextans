@@ -288,3 +288,51 @@ class TestGoalSafety:
         request = self.start()
         assert not request.goal and not request.wakeups
         assert request.message.content[0].text == "进度？"
+
+    @pytest.mark.parametrize("output", [{}, {"hits": ["A"]}])
+    def test_repeating_compute_wait_warns_then_pauses(self, settings, output):
+        settings.GOAL_WARN_AFTER = 1
+        settings.GOAL_PAUSE_AFTER_WARNING = 1
+        # A first result is new evidence, subsequent identical results are not.
+        warning = 2 if output else 1
+        for index in range(warning + 2):
+            self.start()
+            call = str(uuid4())
+            operation = str(uuid4())
+            scope = {"research_task_id": self.task, "correlation_id": self.run}
+            details = {
+                "operation_id": operation, "tool_call_id": call,
+                "tool_name": "compute_properties",
+            }
+            EventConsumer().handle_event(SSEEvent(
+                id=str(uuid4()), session_id=self.task, type="tool_call.started",
+                created_at=datetime.now(UTC),
+                data={
+                    "tenant_id": str(self.owner.tenant_id), "tool_call_id": call,
+                    "tool_name": "compute_properties", "review_result": "allow",
+                    "mcp_server": "compute", "input": {"q": "A", "request_id": call},
+                },
+            ))
+            self.events.receive(EventInput(
+                **scope, actor_kind="main_assistant", actor_id="main",
+                type="mcp.operation.started", payload={**details, "run_id": self.run},
+            ))
+            self.events.wait_for_operations(self.task, self.run, EventInput(
+                **scope, actor_kind="main_assistant", actor_id="main",
+                type="main.wait_requested", payload={"operation_ids": [operation]},
+            ))
+            saved = self.client.get(self.url).json()["goals"][0]
+            if index < warning:
+                assert not saved["notice"]
+            elif index == warning:
+                assert "调整策略" in saved["notice"] and saved["status"] == "waiting"
+            else:
+                assert saved["status"] == "paused"
+            self.events.receive(EventInput(
+                **scope, actor_kind="mcp", actor_id="compute", type="mcp.operation.completed",
+                payload={**details, "output": output},
+            ))
+        assert not self.events.dispatch(self.task, "paused").request
+        resumed = self.client.post(f"{self.url}/{self.goal['id']}/resume")
+        assert resumed.json()["goal"]["status"] == "waiting"
+        assert self.start().wakeups[0].operation_id == operation

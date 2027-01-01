@@ -12,9 +12,15 @@ from application.collaboration.dispatch import DispatchTeammateRuns
 from asgiref.sync import async_to_sync, sync_to_async
 from django.conf import settings
 from django.test import Client
+from langgraph.checkpoint.memory import InMemorySaver
 from psycopg_pool import AsyncConnectionPool
+from runtime.app.archive import InMemoryArchiveRecorder
 from runtime.app.goal_budget import GoalMeter, current_account
+from runtime.app.graph import ReActGraph
 from runtime.app.llm import LangChainChatModel
+from runtime.app.runner import RunOrchestrator
+from runtime.app.skills.catalog import ToolCatalog
+from sextans.common import InternalToken
 from sextans.contracts import SSEEvent
 from sextans.llm.provider import (
     LLMProvider,
@@ -39,12 +45,12 @@ class TestGoalStream:
             "session"
         ]["id"]
         self.url = f"/api/sessions/{self.task}/goals"
-        self.goal = self.client.post(
+        goal = self.client.post(
             self.url,
             {"objective": "检索", "request_id": str(uuid4()), "budget": 100},
             content_type="application/json",
         ).json()["goal"]
-        self.control = f"{self.url}/{self.goal['id']}"
+        self.control = f"{self.url}/{goal['id']}"
         self.events = DjangoEventRepository()
 
     async def hanging_stream(self):
@@ -68,14 +74,14 @@ class TestGoalStream:
         self.run = str(uuid4())
         request = self.events.dispatch(self.task, self.run).request
         assert request and self.events.deliver_pending_run(self.run, lambda _: None)
+        self.request = request
         meter = GoalMeter(
             "http://control", settings.INTERNAL_JWT_SECRET, httpx.MockTransport(self.handle)
         )
         return meter.bind(request.model_dump(mode="json"), self.run)
 
-    @async_to_sync
-    async def interrupt(self, account, action):
-        provider = LLMProvider(
+    def provider(self, handler):
+        return LLMProvider(
             ProviderSettings.from_env(
                 {
                     "LLM_PROVIDER": "openai_compatible",
@@ -83,9 +89,13 @@ class TestGoalStream:
                     "MODEL_NAME": "main-model",
                 }
             ),
-            OpenAICompatibleChatProvider(transport=httpx.MockTransport(self.handle)),
+            OpenAICompatibleChatProvider(transport=httpx.MockTransport(handler)),
             ScriptedEmbeddingProvider(),
         )
+
+    @async_to_sync
+    async def interrupt(self, account, action):
+        provider = self.provider(self.handle)
         model = LangChainChatModel(provider.chat_model(ModelPurpose.AGENT_MAIN))
         started = asyncio.Event()
 
@@ -206,3 +216,111 @@ class TestGoalStream:
             finally:
                 release.set()
                 await delivery
+
+    async def emit(self, session_id, event_type, data):
+        self.stream.append((event_type, data))
+        return str(len(self.stream))
+
+    @async_to_sync
+    async def read_goal(self, account, mode):
+        self.stream = []
+        self.prompts = []
+
+        async def handler(request):
+            self.prompts.append(json.loads(request.content)["messages"])
+            delta = {"content": "已读取"}
+            if len(self.prompts) == 1:
+                if mode == "revise":
+                    await sync_to_async(self.client.post)(
+                        f"/api/sessions/{self.task}/messages",
+                        {"content": "请修改自主目标为给出实验依据"},
+                        content_type="application/json",
+                    )
+                delta = {
+                    "tool_calls": [
+                        {
+                            "index": 0,
+                            "id": "read",
+                            "type": "function",
+                            "function": {"name": "get_goal", "arguments": "{}"},
+                        }
+                    ]
+                }
+            chunks = [{"choices": [{"index": 0, "delta": delta, "finish_reason": None}]}]
+            if mode != "missing":
+                chunks.append(
+                    {
+                        "choices": [],
+                        "usage": {
+                            "prompt_tokens": 100 if mode == "exhaust" else 1,
+                            "completion_tokens": 1,
+                        },
+                    }
+                )
+            body = (
+                "".join(f"data: {json.dumps(chunk)}\n\n" for chunk in chunks) + "data: [DONE]\n\n"
+            )
+            return httpx.Response(200, text=body, headers={"Content-Type": "text/event-stream"})
+
+        provider = self.provider(handler)
+        try:
+            model = LangChainChatModel(provider.chat_model(ModelPurpose.AGENT_MAIN))
+            archive = InMemoryArchiveRecorder()
+            graph = ReActGraph(
+                model,
+                checkpointer=InMemorySaver(),
+                archive=archive,
+                catalog=ToolCatalog([ToolCatalog.default().get("get_goal")]),
+            ).compile()
+            runtime = RunOrchestrator(graph, self, goal_meter=account.meter, archive=archive)
+            await runtime.run(self.request, self.run)
+        finally:
+            await provider.aclose()
+
+    @pytest.mark.parametrize("mode", ["missing", "exhaust"])
+    def test_settlement_pauses_before_next_call_without_error(self, mode):
+        self.read_goal(self.start(), mode)
+        assert self.client.get(self.url).json()["goals"][0]["status"] == "paused"
+        assert len(self.prompts) == 1
+        assert not [data for kind, data in self.stream if kind == "error"]
+        assert any(
+            kind == "session.status" and data["status"] == "idle" for kind, data in self.stream
+        )
+
+    def test_revision_reaches_get_goal_and_next_prompt(self):
+        self.read_goal(self.start(), "revise")
+        assert len(self.prompts) == 2
+        prompt = self.prompts[-1]
+        result = next(m for m in prompt if m["role"] == "tool")
+        goal = json.loads(result["content"])["goal"]
+        assert goal["revision"] == 2 and goal["objective"] == "给出实验依据"
+        assert any("给出实验依据" in m["content"] for m in prompt if m["role"] == "user")
+        assert not self.report(1)["ok"]
+        assert self.report(2)["ok"]
+
+    def report(self, revision):
+        token = InternalToken.issue(
+            secret=settings.INTERNAL_JWT_SECRET,
+            tenant_id=str(self.owner.tenant_id),
+            user_id=str(self.owner.id),
+            session_id=self.task,
+            request_id=self.run,
+            actor_id="main",
+            actor_kind="main_assistant",
+            scope="runtime:goal",
+        )
+        return (
+            Client()
+            .post(
+                f"/internal/research-tasks/{self.task}/goal",
+                {
+                    "id": self.request.goal["id"],
+                    "revision": revision,
+                    "tool": "update_goal_progress",
+                    "args": {"progress": "实验依据已核查"},
+                },
+                content_type="application/json",
+                HTTP_AUTHORIZATION=f"Bearer {token}",
+            )
+            .json()
+        )

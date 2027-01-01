@@ -32,6 +32,7 @@ from sextans.contracts import (
     RuntimeRunRequest,
 )
 
+from adapter.db.goal_safety import GoalSafety
 from adapter.db.identity.models import User
 from adapter.db.session.models import (
     GOAL_TERMINAL,
@@ -222,6 +223,7 @@ class DjangoEventRepository:
             received = self.receive(event)
             task = Session.objects.using("session").select_for_update().get(id=task_id)
             if task.active_run_id == run_id and task.run_state == "running":
+                GoalSafety(task, run_id, self).finish(waits=event.payload.get("operation_ids", []))
                 self.wait_goal(task.id)
                 task.run_state = "waiting"
                 task.active_run_id = None

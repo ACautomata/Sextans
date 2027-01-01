@@ -13,7 +13,7 @@ import psycopg
 import pytest
 from django.db import connections
 from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, ToolMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from psycopg.conninfo import make_conninfo
 from psycopg.rows import dict_row
@@ -375,6 +375,59 @@ class IndeterminateRecoveryOrchestrator:
 
 
 class TestAsyncOperations:
+    @pytest.mark.parametrize("replacement", [False, True])
+    async def test_cancelled_wait_closes_tool_pair_before_next_turn(self, replacement):
+        prompts = []
+
+        def turn(messages, index, session):
+            prompts.append(messages)
+            if not index:
+                return AIMessage(content="", tool_calls=[
+                    {"name": "compute_properties", "args": {}, "id": "call-1"}
+                ])
+            return AIMessage(content="可以继续")
+
+        request = RuntimeRunRequest(
+            session_id=uuid4(), tenant_id=uuid4(), user_id=uuid4(), session_kind="research_task",
+            request_id="start", active_skills=["molecule_screening"],
+            goal={"id": str(uuid4()), "status": "running", "objective": "计算", "revision": 1},
+        )
+        events = RecordingEvents()
+        operations = InMemoryOperationStore()
+        model = ScriptedToolModel(turn_builder=turn)
+        graph = ReActGraph(
+            model, tools={"compute_properties": OperationTool()}, checkpointer=InMemorySaver(),
+            events=events, operations=operations, catalog=ToolCatalog([
+                ToolDefinition("compute_properties", "properties", {"type": "object"})
+            ]),
+        ).compile()
+        runtime = RunOrchestrator(graph, events, operations=operations)
+        await runtime.run(request, "start")
+        following = request.model_copy(update={
+            "goal": {**request.goal, "id": str(uuid4())} if replacement else None,
+            "message": None if replacement else RuntimeMessage(
+                id=uuid4(), seq=1, content=[{"type": "text", "text": "继续？"}]
+            ),
+        })
+        await runtime.run(following, "following")
+        assert len(prompts) == 2
+        prompt = prompts[-1]
+        index = next(
+            i for i, msg in enumerate(prompt) if isinstance(msg, AIMessage) and msg.tool_calls
+        )
+        assert isinstance(prompt[index + 1], ToolMessage)
+        assert prompt[index + 1].tool_call_id == prompt[index].tool_calls[0]["id"]
+        assert not any(kind == SSEEventType.ERROR for kind, _ in events.events)
+        snapshot = await runtime.checkpoint_for(request.session_id)
+        assert not snapshot.values["pending_waits"]
+        late = request.model_copy(update={"wakeups": [OperationWakeup(
+            operation_id="operation-1", event_id="late", tool_call_id="call-1",
+            tool_name="compute_properties", correlation_id="call-1", status="completed",
+            output={"value": 42},
+        )]})
+        await runtime.wake(late, "late")
+        assert len(prompts) == 2
+
     async def test_goal_interjection_answers_without_forgetting_the_pending_tool(self):
         request = RuntimeRunRequest(
             session_id=uuid4(), tenant_id=uuid4(), user_id=uuid4(), session_kind="research_task",

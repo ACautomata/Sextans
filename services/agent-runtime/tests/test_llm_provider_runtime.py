@@ -143,7 +143,7 @@ class TestLlmProviderRuntime:
             assert calls.count(calls[-1]) == 4
             return
         assert calls == [
-            {"id": goal_id},
+            {"id": goal_id, "for_model": True},
             admission,
             "provider",
             {**admission, "tokens": {"zero": 0, "missing": None}.get(mode, 49)},

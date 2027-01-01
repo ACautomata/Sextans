@@ -13,6 +13,7 @@ from adapter.db.session.models import Goal, GoalCall, Session, TaskEventOutbox, 
 
 class GoalMeterSerializer(serializers.Serializer):
     id = serializers.UUIDField()
+    for_model = serializers.BooleanField(required=False)
     call_id = serializers.UUIDField(required=False)
     tokens = serializers.IntegerField(
         required=False, allow_null=True, min_value=0, max_value=10**12
@@ -121,7 +122,15 @@ class GoalBudgetView(APIView):
         ):
             return Response(status=403)
         if "call_id" not in data:
-            return Response({"used": goal.used, "budget": goal.budget})
+            if (
+                claims["actor_kind"] == "main_assistant"
+                and data.get("for_model")
+                and row.payload.get("model_revision", bound["revision"]) != goal.revision
+            ):
+                # A tool read alone must never authorize a decision from an older prompt.
+                row.payload["model_revision"] = goal.revision
+                row.save(update_fields=["payload"])
+            return Response(Goal.current_data(task.tenant_id, task.id))
         if GoalCall.objects.filter(goal=goal, call_id=data["call_id"]).exists():
             return Response(status=409)
         GoalCall.objects.create(**identity)

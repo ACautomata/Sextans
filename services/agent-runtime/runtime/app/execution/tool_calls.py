@@ -166,7 +166,8 @@ class ToolCallRunner:
             fn = self._registry.get(name)
             if name == "get_goal":
                 return ToolExecution(
-                    status=ToolCallStatus.SUCCESS, payload={"ok":True,"goal":goal},
+                    status=ToolCallStatus.SUCCESS,
+                    payload={"ok": True, "goal": decision.get("current_goal", goal)},
                     error=None, duration_ms=0,
                 )
             if name in GOAL_TOOLS and (
@@ -834,7 +835,9 @@ class ToolExecutionCoordinator:
                 results[index] = denied
                 session_used += len(denied.content)
                 continue
-            await GoalAccount.refresh(state.get("goal"))
+            snapshot = await GoalAccount.refresh(state.get("goal"))
+            if decision["tool_name"] == "get_goal":
+                decision = {**decision, "current_goal": snapshot}
             intent_id = await self._journal.record_intent(state, decision)
             intents[decision["tool_call_id"]] = intent_id
             if decision["tool_call_id"] in recovered:

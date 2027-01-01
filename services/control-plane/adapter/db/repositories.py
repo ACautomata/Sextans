@@ -427,8 +427,9 @@ class DjangoSessionRepository:
             session = self._session_from_row(sessions.get())
             if updates.get("run_state") == "idle" and updates.get("last_run_id"):
                 run_id = updates["last_run_id"]
-                GoalSafety(session, run_id).finish(failure=failure)
-                DjangoEventRepository().continue_goal(session, run_id)
+                events = DjangoEventRepository()
+                GoalSafety(session, run_id, events).finish(failure=failure)
+                events.continue_goal(session, run_id)
             return session
 
     def set_active_run(

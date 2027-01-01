@@ -7,19 +7,19 @@ from django.conf import settings
 from sextans.contracts import ErrorCode
 from sextans.contracts.goals import GOAL_TOOLS
 
-from adapter.db.event_repository import DjangoEventRepository
-from adapter.db.session.models import Artifact, Goal, ToolCall
+from adapter.db.session.models import Artifact, Goal, TaskEvent, ToolCall
 
 
 class GoalSafety:
     """Evaluate an autonomous round under the lock that released its session lease."""
 
-    def __init__(self, session, run_id):
+    def __init__(self, session, run_id, events):
+        self.events = events
         self.session = session
         self.run_id = run_id
 
-    def finish(self, *, failure=None):
-        row = DjangoEventRepository().outbox_for_run(self.run_id)
+    def finish(self, *, failure=None, waits=None):
+        row = self.events.outbox_for_run(self.run_id)
         if not row or row.task_id != self.session.id:
             return
         request = row.payload["request"]
@@ -34,7 +34,7 @@ class GoalSafety:
                 id=bound["id"],
                 status="running",
                 generation=bound["generation"],
-                revision=bound["revision"],
+                revision=row.payload.get("model_revision", bound["revision"]),
             )
             .first()
         )
@@ -48,9 +48,13 @@ class GoalSafety:
             goal.safety.pop("notice", None)
             goal.safety.pop("retries", None)
         grounded = goal.safety.pop("grounded_run", None) == self.run_id
+        repeated = self.repeated_wait(goal, waits) if waits else False
         if self.new_evidence(goal, row.created_at, request) or grounded:
             goal.safety.pop("notice", None)
             goal.safety["stalled"] = 0
+            goal.save(update_fields=["safety", "updated_at"])
+            return
+        if waits is not None and not repeated:
             goal.save(update_fields=["safety", "updated_at"])
             return
         count = goal.safety.get("stalled", 0) + 1
@@ -60,10 +64,25 @@ class GoalSafety:
             goal.safety["notice"] = (
                 f"连续 {count} 轮没有新证据或结论，目标已暂停。请调整策略后恢复。"
             )
-            DjangoEventRepository.halt_goal(goal, "paused")
+            self.events.halt_goal(goal, "paused")
         elif count == warn:
             goal.safety["notice"] = f"连续 {count} 轮没有新证据或结论，请调整策略。"
         goal.save(update_fields=["safety", "updated_at"])
+
+    def repeated_wait(self, goal, waits):
+        started = TaskEvent.objects.filter(
+            task_id=goal.session_id, tenant_id=goal.tenant_id,
+            event_type="mcp.operation.started", payload__run_id=self.run_id,
+            payload__operation_id__in=waits,
+        )
+        calls = ToolCall.objects.filter(
+            session_id=goal.session_id, tenant_id=goal.tenant_id,
+            tool_call_id__in=[event.payload.get("tool_call_id") for event in started],
+        )
+        keys = {self.fingerprint("wait", call.tool_name, call.input) for call in calls}
+        seen = set(goal.safety.get("seen", []))
+        goal.safety["seen"] = sorted(seen | keys)
+        return bool(keys) and keys <= seen
 
     @classmethod
     def record_conclusion(cls, goal, run_id, progress):
@@ -112,8 +131,7 @@ class GoalSafety:
         goal.safety["seen"] = sorted(seen | evidence)
         return bool(evidence - seen)
 
-    @staticmethod
-    def fail(goal, failure):
+    def fail(self, goal, failure):
         retries = goal.safety.get("retries", 0)
         if failure not in {
             ErrorCode.TIMEOUT,
@@ -132,4 +150,4 @@ class GoalSafety:
                 notice=f"运行失败（{failure}），{delay} 秒后第 {retries + 1} 次重试。",
             )
             return
-        DjangoEventRepository.halt_goal(goal, "paused")
+        self.events.halt_goal(goal, "paused")

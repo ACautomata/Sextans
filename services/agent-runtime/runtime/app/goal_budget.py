@@ -14,6 +14,10 @@ from psycopg_pool import AsyncConnectionPool
 from sextans.common import InternalToken
 
 
+class GoalStopped(Exception):
+    """The control plane retired the goal before the next model or tool call."""
+
+
 @dataclass(frozen=True)
 class GoalMeter:
     base_url: str
@@ -92,6 +96,8 @@ class GoalAccount:
                 headers={"Authorization": f"Bearer {token}"},
                 json={"id": self.state["goal"]["id"], **payload},
             )
+            if response.status_code == 409 and "tokens" not in payload:
+                raise GoalStopped
             response.raise_for_status()
             return response.json()
 
@@ -139,12 +145,14 @@ class GoalAccount:
                 )
 
     @classmethod
-    async def refresh(cls, goal):
+    async def refresh(cls, goal, *, for_model=False):
         account = current_account.get()
         if account and not account.finished:
-            balance = await account.post()
-            if goal:
-                goal.update(balance)
+            snapshot = await account.post(for_model=for_model)
+            if goal and for_model:
+                goal.update(snapshot)
+            return snapshot
+        return goal
 
     @classmethod
     @asynccontextmanager

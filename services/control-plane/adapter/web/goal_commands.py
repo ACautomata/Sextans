@@ -88,7 +88,7 @@ class GoalCommandsView(APIView):
             or data.get("revision") != goal.revision
             or bound["id"] != str(goal.id)
             or bound.get("generation", 0) != goal.generation
-            or bound["revision"] != goal.revision
+            or outbox.payload.get("model_revision", bound["revision"]) != goal.revision
         ):
             return self.reject("目标或修订已失效，请重新读取")
         schema = GOAL_TOOLS.get(data.get("tool"))
