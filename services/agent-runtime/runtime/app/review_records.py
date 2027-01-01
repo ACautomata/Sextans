@@ -31,10 +31,7 @@ class PostgresFormalSolveRecordSource:
             await cursor.execute(self.SQL, params)
             rows = await cursor.fetchall()
         confirmed: list[dict[str, Any]] = []
-        in_flight: set[str] = set()
         for tool_call_id, mcp_server, status, review_result, input_data, output in rows:
-            if status == "pending":
-                in_flight.add(str(tool_call_id))
             if self._is_confirmed(mcp_server, status, review_result, output):
                 out = output if isinstance(output, dict) else {}
                 run_id = out.get("run_id")
@@ -45,10 +42,7 @@ class PostgresFormalSolveRecordSource:
                         "params": self._params(input_data, out),
                     }
                 )
-        return FormalSolveEvidence(
-            confirmed_runs=tuple(confirmed),
-            in_flight_tool_call_ids=frozenset(in_flight),
-        )
+        return FormalSolveEvidence(confirmed_runs=tuple(confirmed))
 
     def _is_confirmed(self, mcp_server: Any, status: Any, review_result: Any, output: Any) -> bool:
         return (

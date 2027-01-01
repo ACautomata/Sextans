@@ -55,8 +55,6 @@ class PlanningReportFixture:
                     "metric_key": "yield_rate",
                     "value": 0.873,
                     "unit": "1",
-                    "run_id": "run-9001",
-                    "tool_call_id": "tc-solve-9001",
                 }
             ],
             "objective_constraints": [
@@ -65,13 +63,6 @@ class PlanningReportFixture:
             "sections": [
                 {"key": "plan", "title": "验证安排", "content": "开展三组平行实验验证模型预测"}
             ],
-            "run_refs": [
-                {
-                    "tool_call_id": "tc-solve-9001",
-                    "run_id": "run-9001",
-                    "purpose": "提供目标产物收率的正式求解值",
-                }
-            ],
         }
 
     def card(self, artifact_id: str = "019b0000-0000-7000-8000-00000000ab01") -> dict[str, Any]:
@@ -79,10 +70,10 @@ class PlanningReportFixture:
             "artifact_id": artifact_id,
             "artifact_type": "experiment_planning_report",
             "title": "实验规划报告：收率窗口验证",
-            "summary": "已核对正式求解结果的实验规划报告",
+            "summary": "包含 1 项引用指标与 1 个规划章节。",
             "status": "pending_review",
             "revision": 1,
-            "validation_state": "verified",
+            "validation_state": "unverified",
             "payload": self.report_payload(),
         }
 
@@ -93,7 +84,11 @@ class PlanningReportFixture:
                 "published": published,
                 "artifact_card": self.card() if published else None,
                 "report_id": "rep-1" if published else None,
-                "reason": "发布成功" if published else "核验未通过，未发布正式产物",
+                "reason": (
+                    "结构预检通过，实验规划报告已作为产物卡片发布。"
+                    if published
+                    else "提交未通过结构预检"
+                ),
             },
         }
 
@@ -172,7 +167,7 @@ class TestPlanningReportPromptAndSkillSync:
         assert "published=true" in desc
         assert "source_tool_call_ids" in desc
         assert "单独一步" in desc or "单独一轮" in desc
-        for native_word in ("核验", "导出"):
+        for native_word in ("确认", "导出"):
             assert native_word in desc
         assert len(desc) < 450
         assert "自由视图" not in desc and "dataRef" not in desc
@@ -206,8 +201,7 @@ class TestPlanningReportPromptAndSkillSync:
             "source_tool_call_ids",
             "tool_call_id",
             "solve_model",
-            "validate_experiment_planning_report",
-            "核验结论",
+            "artifact_card",
             "导出",
             "published=false",
         ):
@@ -222,7 +216,7 @@ class TestPlanningReportPromptAndSkillSync:
         skill = SkillRegistry.default().get("numerical_modeling")
         assert skill is not None
         assert "generate_interface" not in skill.bound_tools
-        assert len(skill.bound_tools) == 6
+        assert len(skill.bound_tools) == 5
 
         skill_path = (
             Path(__file__).resolve().parents[1]
@@ -247,17 +241,18 @@ class TestPlanningReportPromptAndSkillSync:
             "tool_call_id",
             "submit_experiment_planning_report",
             "solve_model",
-            "validate_experiment_planning_report",
-            "核验结论",
+            "artifact_card",
             "导出",
         ):
             assert marker in instructions, marker
+        assert "validate_experiment_planning_report" not in instructions
+        assert "run_refs" not in instructions
         assert "数据正文" in instructions
         assert (
             "artifact_card" in skill.output_conventions or "published" in skill.output_conventions
         )
 
-    async def test_review_gates_allow_separate_generate_and_block_parallel_submit(self) -> None:
+    async def test_review_gates_allow_separate_generate_and_escalate_submit(self) -> None:
         skills = SkillRegistry.default()
         catalog = ToolCatalog.default()
         policy = ReviewPolicy(DeterministicReviewRules.default(skills, catalog))
@@ -267,7 +262,6 @@ class TestPlanningReportPromptAndSkillSync:
             session_id=str(uuid4()),
             active_skills=("numerical_modeling",),
             review_mode=ReviewMode.AUTO.value,
-            confirmed_solve_runs=({"run_id": "run-9001", "tool_call_id": "tc-solve-9001"},),
         )
         report = {
             "goal": "验证目标收率",
@@ -278,12 +272,7 @@ class TestPlanningReportPromptAndSkillSync:
                     "metric_key": "yield_rate",
                     "value": 0.873,
                     "unit": "1",
-                    "run_id": "run-9001",
-                    "tool_call_id": "tc-solve-9001",
                 }
-            ],
-            "run_refs": [
-                {"tool_call_id": "tc-solve-9001", "run_id": "run-9001", "purpose": "依据"}
             ],
         }
 
@@ -297,7 +286,7 @@ class TestPlanningReportPromptAndSkillSync:
         )
         assert separate.decision is not ReviewDecision.DENY
 
-        # Parallel submit + generate_interface in one batch is still rejected by #201 gate.
+        # Parallel submit + generate_interface now escalates to the human publication gate.
         parallel_context = ReviewContext(
             **{
                 **context.__dict__,
@@ -318,8 +307,9 @@ class TestPlanningReportPromptAndSkillSync:
             ),
             parallel_context,
         )
-        assert parallel_submit.decision is ReviewDecision.DENY
-        assert parallel_submit.code == "NUMERICAL_PLAN_PARALLEL_SOLVE"
+        assert parallel_submit.decision is ReviewDecision.ESCALATE
+        assert parallel_submit.rule == "consequential_publication"
+        assert parallel_submit.code == "PUBLICATION_CONFIRMATION_REQUIRED"
 
         # Consequential publication manual gate for submit itself stays intact.
         solo_submit = await policy.review(

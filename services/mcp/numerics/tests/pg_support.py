@@ -147,9 +147,6 @@ class NumericsPostgresCluster:
                     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'mcp_planning') THEN
                         CREATE ROLE mcp_planning NOINHERIT LOGIN PASSWORD 'mcp_planning';
                     END IF;
-                    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'mcp_planning_read') THEN
-                        CREATE ROLE mcp_planning_read NOLOGIN;
-                    END IF;
                     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'control_plane') THEN
                         CREATE ROLE control_plane NOLOGIN;
                     END IF;
@@ -214,8 +211,6 @@ class NumericsPostgresCluster:
                 "(tool_call_id text PRIMARY KEY, tenant_id text, status text)"
             )
             conn.execute("ALTER TABLE session.tool_call OWNER TO control_plane")
-            conn.execute("GRANT USAGE ON SCHEMA session TO mcp_planning_read")
-            conn.execute("GRANT SELECT ON session.tool_call TO mcp_planning_read")
         auth_user = quote(self._user)
         auth_pass = f":{quote(self._password)}" if self._password else ""
         super_url = f"postgresql://{auth_user}{auth_pass}@{self._host}:{self._port}/{name}"

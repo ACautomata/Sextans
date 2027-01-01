@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
@@ -137,19 +136,13 @@ class ReviewCoordinator:
             and entry["args"].get("status") == "completed"
             for entry in batch_entries
         )
-        needs_solve = complete_team_tasks or any(
-            entry["tool_name"] == "submit_experiment_planning_report"
-            for entry in batch_entries
-        )
-        if needs_solve:
-            context = await self._with_solve_records(context, state)
+        if complete_team_tasks:
+            context = await self._with_solve_records(context)
         if complete_team_tasks:
             context = await self._with_team_task_records(context)
         return context
 
-    async def _with_solve_records(
-        self, context: ReviewContext, state: dict[str, Any]
-    ) -> ReviewContext:
+    async def _with_solve_records(self, context: ReviewContext) -> ReviewContext:
         if self._formal_solve_source is None:
             return context
         try:
@@ -160,21 +153,11 @@ class ReviewCoordinator:
             return replace(
                 context,
                 confirmed_solve_runs=(),
-                in_flight_solve_tool_call_ids=frozenset(),
                 solve_records_loaded=False,
             )
-        in_flight = {str(item) for item in evidence.in_flight_tool_call_ids}
-        for wait in state.get("pending_waits") or []:
-            if (
-                isinstance(wait, Mapping)
-                and wait.get("tool_name") == "solve_model"
-                and wait.get("tool_call_id")
-            ):
-                in_flight.add(str(wait["tool_call_id"]))
         return replace(
             context,
             confirmed_solve_runs=tuple(evidence.confirmed_runs),
-            in_flight_solve_tool_call_ids=frozenset(in_flight),
             solve_records_loaded=True,
         )
 

@@ -1,4 +1,4 @@
-"""Append-only submission audit and authoritative publication tables for planning."""
+"""Append-only submission audit and publication tables for planning."""
 
 from __future__ import annotations
 
@@ -24,27 +24,11 @@ class ReportTablesMigration:
                 user_id text NOT NULL,
                 tool_call_id text NULL,
                 operation_id text NULL,
-                submission_kind text NOT NULL,
-                report_id uuid NULL,
+                report_id uuid NOT NULL,
                 payload jsonb NOT NULL,
                 input_hash text NOT NULL,
-                validation jsonb NOT NULL,
-                validation_status text NOT NULL,
-                passed boolean NOT NULL,
-                rule_set_version text NOT NULL,
-                implementation_version text NOT NULL,
-                evidence_snapshot jsonb NOT NULL,
-                evidence_hash text NOT NULL,
                 reason text NOT NULL,
-                created_at timestamptz NOT NULL DEFAULT now(),
-                CONSTRAINT report_submission_kind_check CHECK (
-                    submission_kind IN ('submit', 'validate_only')
-                ),
-                CONSTRAINT report_submission_status_check CHECK (
-                    validation_status IN (
-                        'passed', 'passed_with_warnings', 'failed', 'indeterminate'
-                    )
-                )
+                created_at timestamptz NOT NULL DEFAULT now()
             )
             """
         )
@@ -52,12 +36,6 @@ class ReportTablesMigration:
             """
             CREATE INDEX IF NOT EXISTS report_submission_tenant_session_idx
             ON mcp_planning.report_submission (tenant_id, session_id, created_at)
-            """
-        )
-        op.execute(
-            """
-            CREATE INDEX IF NOT EXISTS report_submission_tenant_input_hash_idx
-            ON mcp_planning.report_submission (tenant_id, input_hash)
             """
         )
         op.execute(
@@ -80,13 +58,7 @@ class ReportTablesMigration:
                 goal text NOT NULL,
                 card jsonb NOT NULL,
                 payload jsonb NOT NULL,
-                validation_id text NOT NULL,
-                validation jsonb NOT NULL,
-                rule_set_version text NOT NULL,
-                implementation_version text NOT NULL,
                 created_at timestamptz NOT NULL DEFAULT now(),
-                CONSTRAINT report_publication_tenant_validation_unique
-                    UNIQUE (tenant_id, validation_id),
                 CONSTRAINT report_publication_tenant_report_unique
                     UNIQUE (tenant_id, report_id)
             )

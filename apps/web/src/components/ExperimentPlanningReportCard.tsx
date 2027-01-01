@@ -1,5 +1,5 @@
 import type { Artifact, ExportFormat } from "@sextans/api-client";
-import { artifactValidationView, processParamLabel } from "../domain";
+import { processParamLabel } from "../domain";
 import type { ArtifactGeneratedDisplay } from "../generative-ui/artifact-binding";
 import { ArtifactCardShell } from "./ArtifactCardShell";
 import { ArtifactDisplayBody } from "./ArtifactDisplayBody";
@@ -24,12 +24,6 @@ interface SectionEntry {
   key?: string;
   title?: string;
   content?: string;
-}
-
-interface RunRefEntry {
-  tool_call_id?: string;
-  run_id?: string;
-  purpose?: string;
 }
 
 interface MetricRow {
@@ -121,39 +115,7 @@ export function ExperimentPlanningReportCard({
       : [];
   const metricRows = metricRowsOf(payload);
   const sections = recordsOf<SectionEntry>(payload.sections);
-  const runRefs = recordsOf<RunRefEntry>(payload.run_refs);
-  const view = artifactValidationView(artifact);
   const exportingAny = exporting !== null;
-
-  const validation = (
-    <section className="artifact-validation validation-verified">
-      <h3 className="section-label">核验结论与警告</h3>
-      <p className="artifact-note">
-        确定性核验结论：<strong>{view?.statusLabel ?? "未核验"}</strong>
-      </p>
-      {view && view.warnings.length > 0 && (
-        <ul className="artifact-validation-issues">
-          {view.warnings.map((message, index) => (
-            <li key={`warning-${index}`}>警告：{message}</li>
-          ))}
-        </ul>
-      )}
-      {view && view.violations.length > 0 && (
-        <ul className="artifact-validation-issues">
-          {view.violations.map((message, index) => (
-            <li key={`violation-${index}`}>未通过项：{message}</li>
-          ))}
-        </ul>
-      )}
-      {view && view.limitations.length > 0 && (
-        <ul className="artifact-validation-issues">
-          {view.limitations.map((text, index) => (
-            <li key={`limitation-${index}`}>适用范围说明：{text}</li>
-          ))}
-        </ul>
-      )}
-    </section>
-  );
 
   const nativeBody = () => (
     <>
@@ -235,20 +197,6 @@ export function ExperimentPlanningReportCard({
         </div>
       )}
 
-      <details className="report-sources">
-        <summary>来源证据</summary>
-        {runRefs.length === 0 ? (
-          <p className="ctx-empty">暂无来源记录</p>
-        ) : (
-          <ul className="plan-evidence">
-            {runRefs.map((ref, index) => (
-              <li key={`${index}`}>
-                来源 {index + 1}：{textOf(ref.purpose) || "当前会话正式求解记录"}
-              </li>
-            ))}
-          </ul>
-        )}
-      </details>
     </>
   );
 
@@ -261,7 +209,6 @@ export function ExperimentPlanningReportCard({
       readOnly={readOnly}
       editable={false}
       revision={<ArtifactRevision artifact={artifact} />}
-      validation={validation}
       footer={
         <>
           {!readOnly && onExport && (

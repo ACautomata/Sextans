@@ -25,15 +25,6 @@ class TestExperimentPlanningArtifactModel:
                     "metric_key": "ads_gibbs",
                     "value": 4.21,
                     "unit": "eV",
-                    "run_id": "run-1",
-                    "tool_call_id": "tc-1",
-                }
-            ],
-            "run_refs": [
-                {
-                    "tool_call_id": "tc-1",
-                    "run_id": "run-1",
-                    "purpose": "提供正式求解自由能",
                 }
             ],
             "objective_constraints": [],

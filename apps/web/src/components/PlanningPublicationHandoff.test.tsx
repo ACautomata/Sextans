@@ -3,13 +3,13 @@ import process from "node:process";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { Artifact } from "@sextans/api-client";
-import { artifactKindLabel, artifactValidationView } from "../domain";
+import { artifactKindLabel } from "../domain";
 import { ExperimentPlanningReportCard } from "./ExperimentPlanningReportCard";
 import { MessageStream } from "./MessageStream";
 
 interface PlanningHandoff {
   artifact: Record<string, unknown>;
-  authoritative_card: Record<string, unknown> & {
+  publication_card: Record<string, unknown> & {
     artifact_id: string;
     artifact_type: string;
     title: string;
@@ -24,9 +24,8 @@ interface PlanningHandoff {
       quoted_metrics: Array<{ name: string; value: number; unit: string; [key: string]: unknown }>;
       objective_constraints?: Array<{ target: number; tolerance: number; [key: string]: unknown }>;
       sections?: Array<{ title: string; content: string; [key: string]: unknown }>;
-      run_refs: Array<{ purpose: string; [key: string]: unknown }>;
     };
-    validation: Record<string, unknown>;
+    validation: Record<string, unknown> | null;
   };
 }
 
@@ -37,11 +36,11 @@ const DEFAULT_HANDOFF: PlanningHandoff = {
     session_id: "019b0000-0000-7000-8000-000000000002",
     artifact_type: "experiment_planning_report",
     title: "实验规划报告：催化温度窗口验证",
-    summary: "已核对正式求解结果的实验规划报告",
+    summary: "实验规划报告，包含 1 项引用指标与 1 个规划章节。",
     status: "pending_review",
     revision: 1,
-    validation_state: "verified",
-    refs: [],
+    validation_state: "unverified",
+    refs: ["019b0000-0000-7000-8000-00000000aa01"],
     supersedes_artifact_id: null,
     payload: {
       goal: "在催化温度 300.5 K 下提高目标产物收率并保持稳定区间",
@@ -53,15 +52,6 @@ const DEFAULT_HANDOFF: PlanningHandoff = {
           metric_key: "yield_rate",
           value: 1.25,
           unit: "1",
-          run_id: "run-1",
-          tool_call_id: "tc-1",
-        },
-      ],
-      run_refs: [
-        {
-          tool_call_id: "tc-1",
-          run_id: "run-1",
-          purpose: "提供目标产物收率的正式求解实测值",
         },
       ],
       objective_constraints: [
@@ -71,23 +61,15 @@ const DEFAULT_HANDOFF: PlanningHandoff = {
         { key: "procedure", title: "后续实验安排", content: "在恒温条件下开展三组平行验证实验。" },
       ],
     },
-    validation_report: {
-      validation_id: "val-default-1",
-      domain: "experiment_planning_report",
-      status: "passed",
-      passed: true,
-      scope: { domain: "实验规划报告", limitations: ["核验不证明模型物理假设本身正确"] },
-      warnings: [],
-    },
   },
-  authoritative_card: {
+  publication_card: {
     artifact_id: "019b0000-0000-7000-8000-00000000aa01",
     artifact_type: "experiment_planning_report",
     title: "实验规划报告：催化温度窗口验证",
-    summary: "已核对正式求解结果的实验规划报告",
-    refs: [],
+    summary: "实验规划报告，包含 1 项引用指标与 1 个规划章节。",
+    refs: ["019b0000-0000-7000-8000-00000000aa01"],
     revision: 1,
-    validation_state: "verified",
+    validation_state: "unverified",
     payload: {
       goal: "在催化温度 300.5 K 下提高目标产物收率并保持稳定区间",
       model_rationale: "基于当前会话正式数值求解结果拟合的热力学稳定模型。",
@@ -98,15 +80,6 @@ const DEFAULT_HANDOFF: PlanningHandoff = {
           metric_key: "yield_rate",
           value: 1.25,
           unit: "1",
-          run_id: "run-1",
-          tool_call_id: "tc-1",
-        },
-      ],
-      run_refs: [
-        {
-          tool_call_id: "tc-1",
-          run_id: "run-1",
-          purpose: "提供目标产物收率的正式求解实测值",
         },
       ],
       objective_constraints: [
@@ -116,14 +89,7 @@ const DEFAULT_HANDOFF: PlanningHandoff = {
         { key: "procedure", title: "后续实验安排", content: "在恒温条件下开展三组平行验证实验。" },
       ],
     },
-    validation: {
-      validation_id: "val-default-1",
-      domain: "experiment_planning_report",
-      status: "passed",
-      passed: true,
-      scope: { domain: "实验规划报告", limitations: ["核验不证明模型物理假设本身正确"] },
-      warnings: [],
-    },
+    validation: null,
   },
 };
 
@@ -138,8 +104,8 @@ function loadHandoff(): PlanningHandoff {
 const FORBIDDEN_VISIBLE = ["MCP", "planning", "numerics", "solve_model", "Bash"];
 
 describe("Planning publication E2E handoff into workbench card", () => {
-  it("serialized session.artifact fields equal the authoritative card field by field", () => {
-    const { artifact, authoritative_card: card } = loadHandoff();
+  it("serialized session.artifact fields equal the publication card field by field", () => {
+    const { artifact, publication_card: card } = loadHandoff();
     expect(artifact.id).toBe(card.artifact_id);
     expect(artifact.artifact_type).toBe(card.artifact_type);
     expect(artifact.title).toBe(card.title);
@@ -148,11 +114,11 @@ describe("Planning publication E2E handoff into workbench card", () => {
     expect(artifact.refs).toEqual(card.refs);
     expect(artifact.revision).toBe(card.revision);
     expect(artifact.validation_state).toBe(card.validation_state);
-    expect(artifact.validation_report).toEqual(card.validation);
+    expect(artifact.validation_report ?? null).toEqual(card.validation);
   });
 
-  it("renders every authoritative card section and metric in the native card without edit", () => {
-    const { artifact, authoritative_card: card } = loadHandoff();
+  it("renders every publication card section and metric in the native card without edit", () => {
+    const { artifact, publication_card: card } = loadHandoff();
     const model = artifact as unknown as Artifact;
     const onDecide = vi.fn();
     const onExport = vi.fn();
@@ -184,15 +150,8 @@ describe("Planning publication E2E handoff into workbench card", () => {
       expect(text).toContain(section.title);
       expect(text).toContain(section.content);
     }
-    for (const ref of card.payload.run_refs) {
-      expect(text).toContain(ref.purpose);
-    }
-    const view = artifactValidationView(model);
-    expect(view).not.toBeNull();
-    expect(text).toContain(view?.statusLabel);
-    for (const limitation of view?.limitations ?? []) {
-      expect(text).toContain(limitation);
-    }
+    expect(container.querySelector(".artifact-validation")).toBeNull();
+    expect(text).not.toContain("核验结论与警告");
 
     expect(screen.queryByRole("button", { name: "编辑产物" })).not.toBeInTheDocument();
     expect(container.querySelector("input, textarea")).toBeNull();
