@@ -16,7 +16,6 @@ const session: Session = {
   tenant_id: "t1",
   user_id: "u1",
   kind: "research_task",
-  stage: null,
   title: "高镍三元电解液实验材料编写",
   status: "active",
   depth: 2,
