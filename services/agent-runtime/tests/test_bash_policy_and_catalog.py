@@ -114,7 +114,6 @@ class TestNumericalModelingSkill:
             "Bash",
             "solve_model",
             "get_run_result",
-            "validate_experiment_planning_report",
             "search_experiment_planning_reports",
             "submit_experiment_planning_report",
         ]

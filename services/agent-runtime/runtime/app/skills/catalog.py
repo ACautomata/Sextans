@@ -50,10 +50,10 @@ class ToolCatalog:
                         "三维分子视图用 Molecule3D（atoms、bonds 逐字取自 conformer），"
                         "讨论分子结构或已有构象时主动生成。"
                         "实验规划报告须在 submit_experiment_planning_report 返回 published=true "
-                        "后的后续单独一步生成（不与提交、求解、预检或其他工具同批并行）；"
+                        "后的后续单独一步生成（不与提交、求解或其他工具同批并行）；"
                         "source_tool_call_ids 只含该次提交 tool_call_id"
-                        "（不含 solve/validate 等编号）；只生成只读数据正文，"
-                        "不生成类型、状态、核验结论、确认/驳回或导出控件，"
+                        "（不含 solve_model 等编号）；只生成只读数据正文，"
+                        "不生成类型、状态、确认/驳回或导出控件，"
                         "不编造数值、引用或发布状态。界面只在消息流展示，六个明细区域由原生组件展示"
                     ),
                     mcp_server="runtime",
@@ -752,31 +752,7 @@ class ToolCatalog:
                     mcp_server="planning",
                     side_effecting=True,
                     description=(
-                        "核验并提交实验规划报告：核验通过时发布正式产物卡片，未通过时仅保留提交审计。"
-                    ),
-                    args_schema={
-                        "type": "object",
-                        "additionalProperties": False,
-                        "properties": {
-                            "report": cls._experiment_planning_report_schema(),
-                            "operation_id": {
-                                "anyOf": [{"type": "string"}, {"type": "null"}],
-                                "default": None,
-                            },
-                            "tool_call_id": {
-                                "anyOf": [{"type": "string"}, {"type": "null"}],
-                                "default": None,
-                            },
-                        },
-                        "required": ["report"],
-                    },
-                ),
-                ToolDefinition(
-                    name="validate_experiment_planning_report",
-                    mcp_server="planning",
-                    side_effecting=False,
-                    description=(
-                        "预检实验规划报告能否通过核验；只留预检记录，不发布正式产物。"
+                        "按结构规则预检并提交实验规划报告，通过后发布普通产物卡片。"
                     ),
                     args_schema={
                         "type": "object",
@@ -850,58 +826,13 @@ class ToolCatalog:
                             },
                             "value": {"title": "Value", "type": "number"},
                             "unit": {"minLength": 1, "title": "Unit", "type": "string"},
-                            "run_id": {
-                                "minLength": 1,
-                                "title": "Run Id",
-                                "type": "string",
-                            },
-                            "tool_call_id": {
-                                "minLength": 1,
-                                "title": "Tool Call Id",
-                                "type": "string",
-                            },
                         },
-                        "required": [
-                            "name",
-                            "metric_key",
-                            "value",
-                            "unit",
-                            "run_id",
-                            "tool_call_id",
-                        ],
+                        "required": ["name", "metric_key", "value", "unit"],
                         "title": "QuotedMetric",
                         "type": "object",
                     },
                     "minItems": 1,
                     "title": "Quoted Metrics",
-                    "type": "array",
-                },
-                "run_refs": {
-                    "items": {
-                        "additionalProperties": False,
-                        "properties": {
-                            "tool_call_id": {
-                                "minLength": 1,
-                                "title": "Tool Call Id",
-                                "type": "string",
-                            },
-                            "run_id": {
-                                "minLength": 1,
-                                "title": "Run Id",
-                                "type": "string",
-                            },
-                            "purpose": {
-                                "minLength": 1,
-                                "title": "Purpose",
-                                "type": "string",
-                            },
-                        },
-                        "required": ["tool_call_id", "run_id", "purpose"],
-                        "title": "RunReference",
-                        "type": "object",
-                    },
-                    "minItems": 1,
-                    "title": "Run Refs",
                     "type": "array",
                 },
                 "objective_constraints": {
@@ -962,7 +893,7 @@ class ToolCatalog:
                     "type": "string",
                 },
             },
-            "required": ["goal", "model_rationale", "quoted_metrics", "run_refs"],
+            "required": ["goal", "model_rationale", "quoted_metrics"],
             "title": "ExperimentPlanningReportPayload",
             "type": "object",
         }

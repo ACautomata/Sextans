@@ -316,7 +316,6 @@ class TestNumericalTeamTaskEvidenceRefs:
                 },
             ),
             confirmed_solve_runs=solve.confirmed_runs,
-            in_flight_solve_tool_call_ids=solve.in_flight_tool_call_ids,
             solve_records_loaded=True,
             team_tasks=team.team_tasks,
             team_tasks_loaded=True,

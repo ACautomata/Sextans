@@ -8,14 +8,12 @@ import {
   fallbackErrorMessage,
   artifactStatusLabel,
   buildLineage,
-  canHandoff,
   capabilityLabel,
   collectArtifactRefs,
   displayTitle,
   formatRatio,
   formulationRoleLabel,
   collectCapabilities,
-  handoffTargetLabel,
   processParamLabel,
   queryLabel,
   reviewDecisionLabel,
@@ -23,7 +21,6 @@ import {
   ruleSeverityLabel,
   serviceLabel,
   sessionStatusLabel,
-  stageLabel,
   queryOutcomeLabel,
 } from "./domain";
 
@@ -32,8 +29,7 @@ function session(overrides: Partial<Session>): Session {
     id: "s1",
     tenant_id: "t1",
     user_id: "u1",
-    kind: "legacy_stage",
-    stage: "molecule",
+    kind: "research_task",
     title: "会话",
     status: "active",
     depth: 0,
@@ -68,13 +64,6 @@ describe("domain labels", () => {
     expect(displayTitle("A · B · C")).toBe("A：B：C");
     expect(actorLabel("main")).toBe("主助手");
     expect(actorLabel("teammate:tm1")).toBe("teammate:tm1");
-  });
-
-  it("maps stages to Chinese business names", () => {
-    expect(stageLabel("molecule")).toBe("分子筛查");
-    expect(stageLabel("formulation")).toBe("配方筛查");
-    expect(stageLabel("material")).toBe("实验材料编写");
-    expect(stageLabel("unknown")).toBe("阶段");
   });
 
   it("maps formulation capabilities, roles, process params and rule categories", () => {
@@ -181,35 +170,17 @@ describe("domain labels", () => {
   });
 });
 
-describe("handoff rules", () => {
-  it("does not allow new handoffs from research tasks or historical stage sessions", () => {
-    expect(canHandoff(session({ kind: "research_task", stage: null }))).toBe(false);
-    expect(canHandoff(session({ kind: "legacy_stage", stage: "molecule", depth: 0 }))).toBe(false);
-    expect(canHandoff(session({ kind: "legacy_stage", stage: "formulation", depth: 1 }))).toBe(false);
-    expect(canHandoff(session({ kind: "legacy_stage", stage: "material", depth: 2 }))).toBe(false);
-    expect(canHandoff(session({ kind: "research_task", stage: null, status: "archived" }))).toBe(false);
-  });
-
-  it("names the original next stage for historical handoff presentation only", () => {
-    expect(handoffTargetLabel(session({ kind: "research_task", stage: null }))).toBeNull();
-    expect(handoffTargetLabel(session({ kind: "legacy_stage", stage: "molecule" }))).toBe("配方筛查");
-    expect(handoffTargetLabel(session({ kind: "legacy_stage", stage: "formulation" }))).toBe("实验材料编写");
-    expect(handoffTargetLabel(session({ kind: "legacy_stage", stage: "material" }))).toBeNull();
-  });
-});
-
 describe("lineage and context data", () => {
   it("builds a tree from flat sessions including forks", () => {
     const root = session({ id: "s1" });
-    const childA = session({ id: "s2", parent_session_id: "s1", stage: "formulation", depth: 1 });
+    const childA = session({ id: "s2", parent_session_id: "s1", depth: 1 });
     const childB = session({
       id: "s3",
       parent_session_id: "s1",
-      stage: "formulation",
       depth: 1,
       status: "archived",
     });
-    const grandchild = session({ id: "s4", parent_session_id: "s2", stage: "material", depth: 2 });
+    const grandchild = session({ id: "s4", parent_session_id: "s2", depth: 2 });
     const tree = buildLineage([grandchild, childB, root, childA]);
     expect(tree).toHaveLength(1);
     expect(tree[0].session.id).toBe("s1");

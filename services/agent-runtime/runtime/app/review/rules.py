@@ -11,12 +11,10 @@ from sextans.contracts import INTERFACE_TOOL_NAME, ActorKind
 from sextans.contracts.goals import GOAL_TOOLS
 
 from runtime.app.review.model import (
-    ConfirmedSolveIndex,
     ReviewContext,
     ReviewRequest,
     RuleEvaluation,
     RuleViolation,
-    SolveRunReference,
 )
 from runtime.app.skills.catalog import ToolCatalog
 from runtime.app.skills.registry import SkillRegistry
@@ -262,97 +260,6 @@ class BashCommandPolicyRule:
         return None
 
 
-class NumericalPlanReferenceRule:
-    """Only allows report submission from a single call citing confirmed formal solves."""
-
-    RULE = "numerical_plan_reference"
-    TOOL = "submit_experiment_planning_report"
-
-    def check(self, request: ReviewRequest, context: ReviewContext) -> RuleViolation | None:
-        if request.tool_name != self.TOOL:
-            return None
-        if self._is_parallel(context, request):
-            return RuleViolation(
-                rule=self.RULE,
-                code="NUMERICAL_PLAN_PARALLEL_SOLVE",
-                message=(
-                    "提交实验规划报告需要引用已完成的正式计算结果，"
-                    "请与本轮其他操作分开，在单独一轮提交。"
-                ),
-            )
-        if not context.solve_records_loaded:
-            return RuleViolation(
-                rule=self.RULE,
-                code="NUMERICAL_SOLVE_RECORDS_UNAVAILABLE",
-                message="暂时无法核对正式计算记录，本次提交已被拦截，请稍后重试。",
-            )
-        if not context.confirmed_solve_runs:
-            return RuleViolation(
-                rule=self.RULE,
-                code="NUMERICAL_SOLVE_REQUIRED",
-                message=(
-                    "还没有已完成的正式数值计算结果；"
-                    "草稿试跑不能作为正式依据，请先完成正式数值计算。"
-                ),
-            )
-        run_refs = self._run_refs(request.args)
-        if not run_refs:
-            return RuleViolation(
-                rule=self.RULE,
-                code="NUMERICAL_PLAN_REFERENCE_EMPTY",
-                message="请提供至少一条正式计算引用。",
-            )
-        refs = [SolveRunReference.from_raw(item) for item in run_refs]
-        if any(ref.in_flight(context.in_flight_solve_tool_call_ids) for ref in refs):
-            return RuleViolation(
-                rule=self.RULE,
-                code="CITED_RUN_STILL_RUNNING",
-                message="引用的正式计算仍在后台运行，请等待系统通知计算完成后再提交报告。",
-            )
-        confirmed = ConfirmedSolveIndex.from_rows(context.confirmed_solve_runs)
-        matched = [confirmed.resolve(ref) for ref in refs]
-        if any(record is None for record in matched):
-            return RuleViolation(
-                rule=self.RULE,
-                code="CITED_RUN_NOT_SUCCEEDED",
-                message=(
-                    "引用的记录不是本会话已完成的正式数值计算"
-                    "（草稿试跑、跨会话、未完成或失败记录均不计入），请重新核对引用。"
-                ),
-            )
-        if any(
-            record is not None and not record.matches_run(ref.run_id)
-            for ref, record in zip(refs, matched, strict=True)
-        ):
-            return RuleViolation(
-                rule=self.RULE,
-                code="CITED_RUN_ID_MISMATCH",
-                message="引用的运行编号与该次正式计算实际产出的编号不一致。",
-            )
-        return None
-
-    def _run_refs(self, args: Mapping[str, Any]) -> list[Any]:
-        direct = args.get("run_refs")
-        if not isinstance(direct, list):
-            report = args.get("report")
-            direct = report.get("run_refs") if isinstance(report, Mapping) else None
-        return direct if isinstance(direct, list) else []
-
-    def _is_parallel(self, context: ReviewContext, request: ReviewRequest) -> bool:
-        if len(context.batch_tool_calls) > 1:
-            return True
-        if context.batch_tool_calls:
-            only = context.batch_tool_calls[0]
-            if isinstance(only, Mapping):
-                other_id = only.get("tool_call_id") or only.get("id")
-                if other_id and str(other_id) != request.tool_call_id:
-                    return True
-                other_tool = only.get("tool_name") or only.get("name")
-                if other_tool and other_tool != request.tool_name:
-                    return True
-        return False
-
-
 class NumericalTeamTaskCompletionRule:
     """Checks formal solve or verified report evidence for numerical team tasks."""
 
@@ -490,7 +397,6 @@ class DeterministicReviewRules:
                 DataScopeRule(),
                 SensitiveFieldRule(),
                 BashCommandPolicyRule(),
-                NumericalPlanReferenceRule(),
                 NumericalTeamTaskCompletionRule(),
                 CallRateRule(),
             ]

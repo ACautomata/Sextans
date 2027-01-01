@@ -18,8 +18,6 @@ class McpValidationAuthorizer:
     def endpoint(domain: str) -> tuple[str, str]:
         if domain == "molecule_candidates":
             return settings.MCP_PROPERTIES_SCOPE, settings.MCP_PROPERTIES_URL
-        if domain == "experiment_planning_report":
-            return settings.MCP_PLANNING_SCOPE, settings.MCP_PLANNING_URL
         return settings.MCP_FORMULATION_SCOPE, settings.MCP_FORMULATION_URL
 
     async def read_report(

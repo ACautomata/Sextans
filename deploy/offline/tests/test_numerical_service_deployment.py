@@ -417,10 +417,10 @@ class TestNumericalServiceDeployment:
         names = set(catalog.names())
         report_tool_names = {
             "submit_experiment_planning_report",
-            "validate_experiment_planning_report",
             "search_experiment_planning_reports",
         }
         assert report_tool_names <= names
+        assert "validate_experiment_planning_report" not in names
         assert "get_validation_report" not in names
         assert catalog.get("Bash").mcp_server == "sandbox-bash"
         solve = catalog.get("solve_model")

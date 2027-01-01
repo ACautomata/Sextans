@@ -36,10 +36,10 @@ function reportArtifact(overrides: Partial<Artifact> = {}): Artifact {
     session_id: "s1",
     artifact_type: "experiment_planning_report",
     title: "催化吸附自由能实验规划",
-    summary: "已核对正式求解记录并附带一条提示的实验规划报告",
+    summary: "包含引用指标与规划章节的实验规划报告",
     status: "pending_review",
     revision: 1,
-    validation_state: "verified",
+    validation_state: "unverified",
     payload: {
       goal: "优化目标催化吸附自由能接近 4.2 eV",
       model_rationale: "基于当前会话正式数值求解结果建立的显式位点吸附模型。",
@@ -50,15 +50,6 @@ function reportArtifact(overrides: Partial<Artifact> = {}): Artifact {
           metric_key: "ads_gibbs",
           value: 4.21,
           unit: "eV",
-          run_id: "run-1001",
-          tool_call_id: "tc-solve-1001",
-        },
-      ],
-      run_refs: [
-        {
-          tool_call_id: "tc-solve-1001",
-          run_id: "run-1001",
-          purpose: "提供目标吸附自由能的正式求解实测值",
         },
       ],
       objective_constraints: [
@@ -82,30 +73,7 @@ function reportArtifact(overrides: Partial<Artifact> = {}): Artifact {
         },
       ],
     },
-    validation_report: {
-      validation_id: "val-1",
-      artifact_id: "art-report-1",
-      domain: "experiment_planning_report",
-      status: "passed_with_warnings",
-      passed: true,
-      scope: {
-        domain: "实验规划报告",
-        covered: ["引用记录来自当前会话正式数值求解"],
-        limitations: ["核验不证明模型物理假设本身完全正确"],
-      },
-      input: {},
-      input_hash: "sha256:abc",
-      rule_set_version: "experiment-planning.evaluator-v1",
-      implementation_version: "experiment-planning.policy-v1",
-      warnings: [
-        {
-          code: "extra_check",
-          kind: "warning",
-          message: "建议核对表面覆盖度后再放大实验规模",
-          input_ref: "goal",
-        },
-      ],
-    },
+    exploratory_notes: "",
     ...overrides,
   } as Artifact;
 }
@@ -169,7 +137,7 @@ describe("ExperimentPlanningReportCard", () => {
     expect(artifactKindLabel("experiment_planning_report")).toBe("实验规划报告");
   });
 
-  it("renders all Chinese sections, metrics comparison, warnings and collapsible sources", () => {
+  it("renders all Chinese sections and metrics comparison without verification slot", () => {
     const { container } = render(<ExperimentPlanningReportCard artifact={reportArtifact()} />);
     expect(screen.getByText("实验规划报告")).toBeInTheDocument();
     expect(screen.getByText("待确认")).toBeInTheDocument();
@@ -194,11 +162,9 @@ describe("ExperimentPlanningReportCard", () => {
     expect(screen.getByText("围绕用户给定的吸附自由能目标开展模型验证。")).toBeInTheDocument();
     expect(screen.getByText("实验安排建议")).toBeInTheDocument();
 
-    expect(screen.getByText("带警告通过")).toBeInTheDocument();
-    expect(screen.getByText(/建议核对表面覆盖度后再放大实验规模/)).toBeInTheDocument();
-    expect(screen.getByText(/核验不证明模型物理假设本身完全正确/)).toBeInTheDocument();
-    expect(screen.getByText("来源证据")).toBeInTheDocument();
-    expect(screen.getByText(/提供目标吸附自由能的正式求解实测值/)).toBeInTheDocument();
+    expect(container.querySelector(".artifact-validation")).toBeNull();
+    expect(screen.queryByText("核验结论与警告")).not.toBeInTheDocument();
+    expect(screen.queryByText("来源证据")).not.toBeInTheDocument();
 
     expect(screen.queryByRole("button", { name: "编辑产物" })).not.toBeInTheDocument();
     expect(container.querySelector("input, textarea")).toBeNull();
@@ -270,11 +236,8 @@ describe("ExperimentPlanningReportCard", () => {
     expect(screen.getByText("待确认")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "编辑产物" })).not.toBeInTheDocument();
 
-    const validationSlot = card.querySelector(".artifact-validation");
-    expect(validationSlot).not.toBeNull();
-    expect(validationSlot?.closest(".artifact-body")).toBeNull();
-    expect(validationSlot?.textContent).toContain("带警告通过");
-    expect(validationSlot?.textContent).toContain("建议核对表面覆盖度后再放大实验规模");
+    expect(card.querySelector(".artifact-validation")).toBeNull();
+    expect(screen.queryByText("核验结论与警告")).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "确认产物" }));
     expect(onDecide).toHaveBeenCalledWith("confirm", undefined);
@@ -316,21 +279,6 @@ describe("MessageStream planning report integration", () => {
     );
   });
 
-  it("renders referenced planning reports read-only without edit button", () => {
-    render(
-      <MessageStream
-        messages={[]}
-        streamingText={null}
-        error={null}
-        referencedArtifacts={[reportArtifact()]}
-      />,
-    );
-    expect(screen.getByText("实验规划报告")).toBeInTheDocument();
-    expect(screen.getByText("来自上级会话，只读")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "确认产物" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "编辑产物" })).not.toBeInTheDocument();
-  });
-
   it("binds source_tool_call_ids from submit tool call into report card instead of swallowing interface", () => {
     const { container } = render(
       <MessageStream
@@ -362,7 +310,7 @@ describe("MessageStream planning report integration", () => {
     expect(screen.getByText("受控规划数据正文")).toBeInTheDocument();
     expect(screen.queryByText("基于当前会话正式数值求解结果建立的显式位点吸附模型。")).toBeNull();
     expect(container.querySelectorAll('[data-generated-interface]')).toHaveLength(1);
-    expect(screen.getByText("带警告通过")).toBeInTheDocument();
+    expect(container.querySelector(".artifact-validation")).toBeNull();
   });
 
   it("shows native body when no generated display is bound", () => {
@@ -371,7 +319,7 @@ describe("MessageStream planning report integration", () => {
     );
     expect(screen.getByText("基于当前会话正式数值求解结果建立的显式位点吸附模型。")).toBeVisible();
     expect(screen.getByText("4.21")).toBeInTheDocument();
-    expect(screen.getByText("带警告通过")).toBeInTheDocument();
+    expect(container.querySelector(".artifact-validation")).toBeNull();
     expect(container.querySelector('[data-generated-interface]')).toBeNull();
     expect(container.querySelector(".generated-interface-fallback-reason")).toBeNull();
   });
@@ -392,7 +340,7 @@ describe("MessageStream planning report integration", () => {
     expect(container.querySelector('[data-generated-interface="openui"]')).toBeNull();
     expect(screen.getByText("基于当前会话正式数值求解结果建立的显式位点吸附模型。")).toBeVisible();
     expect(screen.getByText("4.21")).toBeInTheDocument();
-    expect(screen.getByText("带警告通过")).toBeInTheDocument();
+    expect(container.querySelector(".artifact-validation")).toBeNull();
     expect(screen.getByText(reason)).toBeInTheDocument();
     expect(container.querySelector(".generated-interface-fallback-reason")).not.toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "导出 PDF" }));
@@ -416,7 +364,7 @@ describe("MessageStream planning report integration", () => {
     expect(container.querySelector('[data-generated-interface="openui"]')).toBeNull();
     expect(container.querySelector("iframe")).toBeNull();
     expect(screen.getByText("基于当前会话正式数值求解结果建立的显式位点吸附模型。")).toBeVisible();
-    expect(screen.getByText("带警告通过")).toBeInTheDocument();
+    expect(container.querySelector(".artifact-validation")).toBeNull();
     expect(container.querySelector(".generated-interface-fallback-reason")).not.toBeNull();
     expect(container.textContent).not.toContain("ForgedWidget");
     expect(container.textContent).not.toContain("HtmlView");
@@ -429,7 +377,7 @@ describe("MessageStream planning report integration", () => {
     );
     expect(screen.getByText("基于当前会话正式数值求解结果建立的显式位点吸附模型。")).toBeVisible();
     expect(screen.getByText("4.21")).toBeInTheDocument();
-    expect(screen.getByText("带警告通过")).toBeInTheDocument();
+    expect(container.querySelector(".artifact-validation")).toBeNull();
     expect(container.querySelector('[data-generated-interface="openui"]')).toBeNull();
     expect(container.querySelector(".generated-interface-fallback-reason")).not.toBeNull();
   });
@@ -459,10 +407,8 @@ describe("ExperimentPlanningReportCard generated boundary", () => {
 
     expect(container.querySelector(".artifact-status")?.textContent).toBe("待确认");
     expect(container.querySelector(".artifact-card.status-pending_review")).not.toBeNull();
-    const validation = container.querySelector(".artifact-validation") as HTMLElement;
-    expect(validation.textContent).toContain("带警告通过");
-    expect(validation.textContent).toContain("建议核对表面覆盖度后再放大实验规模");
-    expect(within(validation).queryByText("全部通过无警告")).toBeNull();
+    expect(container.querySelector(".artifact-validation")).toBeNull();
+    expect(within(container).queryByText("带警告通过")).toBeNull();
     expect(screen.queryByRole("button", { name: "编辑产物" })).toBeNull();
 
     const confirmButtons = screen.getAllByRole("button", { name: "确认产物" });
@@ -535,14 +481,14 @@ describe("ExperimentPlanningReportCard generated boundary", () => {
     expect(screen.queryByRole("button", { name: "确认产物" })).toBeNull();
     expect(screen.queryByRole("button", { name: "导出 PDF" })).toBeNull();
     expect(screen.getByText("来自上级会话，只读")).toBeInTheDocument();
-    expect(container.querySelector(".artifact-validation")).not.toBeNull();
+    expect(container.querySelector(".artifact-validation")).toBeNull();
   });
 
-  it("keeps multi-artifact interfaces standalone and referenced report cards native", () => {
+  it("keeps multi-artifact interfaces standalone", () => {
     const first = reportArtifact({ id: "art-a", tool_call_id: "tc-a" });
     const second = reportArtifact({ id: "art-b", title: "第二份实验规划报告", tool_call_id: "tc-b" });
     const bothIdsProgram = REPORT_PROGRAM;
-    const { container, rerender } = render(
+    const { container } = render(
       <MessageStream
         messages={[]}
         streamingText={null}
@@ -560,29 +506,6 @@ describe("ExperimentPlanningReportCard generated boundary", () => {
       expect(card.querySelector('[data-generated-interface]')).toBeNull();
       expect(card.textContent).toContain("基于当前会话正式数值求解结果建立的显式位点吸附模型。");
     }
-
-    const liveArtifact = reportArtifact({ id: "art-live", tool_call_id: "tc-live" });
-    const referenced = reportArtifact({ id: "art-ref", title: "上级引用报告", tool_call_id: "tc-ref" });
-    rerender(
-      <MessageStream
-        messages={[]}
-        streamingText={null}
-        error={null}
-        artifacts={[liveArtifact]}
-        referencedArtifacts={[referenced]}
-        interfaces={[
-          generatedRecord(REPORT_PROGRAM, {}, { source_tool_call_ids: ["tc-live"] }),
-        ]}
-      />,
-    );
-    const cards = Array.from(container.querySelectorAll(".artifact-card"));
-    expect(cards).toHaveLength(2);
-    const liveCard = cards.find((el) => el.textContent?.includes("催化吸附自由能实验规划"))!;
-    const refCard = cards.find((el) => el.textContent?.includes("上级引用报告"))!;
-    expect(liveCard.querySelector('[data-generated-interface="openui"]')).not.toBeNull();
-    expect(refCard.querySelector('[data-generated-interface]')).toBeNull();
-    expect(refCard.textContent).toContain("基于当前会话正式数值求解结果建立的显式位点吸附模型。");
-    expect(refCard.textContent).toContain("来自上级会话，只读");
   });
 });
 
@@ -599,7 +522,6 @@ const WS_TASK: Session = {
   tenant_id: "t1",
   user_id: WS_USER.id,
   kind: "research_task",
-  stage: null,
   title: "当前任务",
   status: "active",
   depth: 0,
@@ -714,7 +636,7 @@ describe("Workspace planning report generated interface flow", () => {
     );
     expect(within(card).getByText("受控规划数据正文")).toBeVisible();
     expect(container.querySelectorAll('[data-generated-interface]')).toHaveLength(1);
-    expect(card.querySelector(".artifact-validation")?.textContent).toContain("带警告通过");
+    expect(card.querySelector(".artifact-validation")).toBeNull();
     expect(within(card).queryByRole("button", { name: "编辑产物" })).toBeNull();
     expect(within(card).getByRole("button", { name: "确认产物" })).toBeInTheDocument();
     expect(within(card).getByRole("button", { name: "导出 Word" })).toBeInTheDocument();
@@ -767,7 +689,7 @@ describe("Workspace planning report generated interface flow", () => {
     expect(card.querySelector('[data-generated-interface="openui"]')).not.toBeNull();
     expect(within(card).getByText("受控规划数据正文")).toBeVisible();
     expect(container.querySelectorAll('[data-generated-interface]')).toHaveLength(1);
-    expect(card.querySelector(".artifact-validation")?.textContent).toContain("带警告通过");
+    expect(card.querySelector(".artifact-validation")).toBeNull();
     expect(within(card).getByRole("button", { name: "确认产物" })).toBeInTheDocument();
     expect(within(card).getByRole("button", { name: "导出 PDF" })).toBeInTheDocument();
   });

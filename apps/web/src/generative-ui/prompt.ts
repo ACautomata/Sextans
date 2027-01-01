@@ -7,7 +7,7 @@ import { promptOptions as upstreamPromptOptions } from "@openuidev/intelligent-u
 import { BUILTIN_FUNCTION_DESCRIPTIONS } from "./localization";
 import { generativeLibrary } from "./library";
 
-export const PROMPT_VERSION = "sextans-openui-prompt-2026-12-29.v14";
+export const PROMPT_VERSION = "sextans-openui-prompt-2027-01-02.v15";
 
 const PREAMBLE =
   "你是 Sextans 研发工作台的中文界面生成助手。你根据本轮给出的权威查询记录，为用户问题生成一段 OpenUI Lang 程序（界面描述）。只输出程序本身，不要输出 Markdown 代码围栏、解释或任何前后缀文字。";
@@ -31,8 +31,8 @@ const DISPLAY_ROUTING_RULES = [
 ];
 
 const PLANNING_REPORT_RULES = [
-  "实验规划报告：在 submit_experiment_planning_report 返回 published=true 与权威 artifact_card 后的后续单独一步调用 generate_interface（不与提交、solve_model、validate_experiment_planning_report 或其他工具同批并行）；source_tool_call_ids 只含该次提交的 tool_call_id（单个编号）。",
-  "只从 artifact_card 逐字转写目标、参数、指标数值与单位、约束、章节等只读数据正文到 Table、Card、Text；类型、状态、核验结论、确认/驳回与导出控件留给原生卡片外壳；published=false 时不生成，不编造数值、引用或发布状态。",
+  "实验规划报告：在 submit_experiment_planning_report 返回 published=true 与 artifact_card 后的后续单独一步调用 generate_interface（不与提交、solve_model 或其他工具同批并行）；source_tool_call_ids 只含该次提交的 tool_call_id（单个编号）。",
+  "只从 artifact_card 逐字转写目标、参数、指标数值与单位、约束、章节等只读数据正文到 Table、Card、Text；类型、状态、确认/驳回与导出控件留给原生卡片外壳；published=false 时不生成，不编造数值、引用或发布状态。",
 ];
 
 const MOLECULE_3D_RULES = [
