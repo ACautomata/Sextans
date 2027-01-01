@@ -163,7 +163,22 @@ docker compose --profile vllm up --build
 
 ## 工程流程与 AI 检查
 
-仓库采用 Git Flow + Conventional Commits（规则见 `gitflow.toml`，流程见 `docs/agents/git-flow.md`）。所有任务统一通过根目录 `Makefile` 运行（`make help`），本地 git hooks 由 `make hooks` 启用；PR 的 AI 审查（PR-Agent + Claude Code 深审）与 review autofix 见 `docs/agents/git-flow.md`，首次会话会通过 `make bootstrap-auto` 幂等补齐 `develop` 分支、rulesets、标签、hooks 与 auto mode soft deny。`~/.claude/rules/` 中无法确定性化的判断性规则写在 `auto-mode.toml`，由 `make auto-mode` 或 `make bootstrap-auto` 合并进用户级 `~/.claude/settings.json`，详见 `docs/agents/auto-mode.md`。
+本仓库与 Git Flow 规范、Conventional Commits、Python OOP 静态检查、auto mode 权限规则、短期分支生命周期和 PR AI 审查重合的仓库内工具链已全部移除，统一改由已安装的 **Sagittarius** Claude Code 插件（`sagittarius@sagittarius`）提供：
+
+- **本地规则与门禁**：Sagittarius 的 SessionStart / PreToolUse / PostToolUse hooks 直接生效，规则只读取插件内置的 `config/gitflow.toml` 与 `config/python-rules.toml`，不读取仓库根目录的规则文件，也不写入仓库 `.claude/settings.json` 或 `.githooks/`。
+- **云端 CI 与分支回收**：以下文件是 Sagittarius `init` 部署的原样资产，请勿手工编辑（升级或补齐时运行 `/sagittarius:init`）：
+  - `.github/workflows/git-flow-lint.yml`（提供必需的 `git-flow` PR 检查）
+  - `.github/workflows/issue-branch-lifecycle.yml`
+  - `.github/workflows/claude-review.yml`（只读 AI Reviewer；需你在 GitHub 仓库 Settings → Secrets and variables → Actions 自行配置 `ANTHROPIC_API_KEY` 后才会启用模型调用）
+  - `.github/sagittarius/`（`flowrules.py`、`lifecycle.py`、`lifecycle_core.py`、`pr_lint.py`、`gitflow.toml`）
+- **分支与权限规则入口**：
+  - `/sagittarius:gitflow`：查看 Git Flow、Conventional Commits、worktree 分支映射与 review 循环规则。
+  - `/sagittarius:lint`：手动运行 Python OOP 与 Git Flow 检查。
+  - `/sagittarius:doctor`：只读诊断权限规则同步状态、Git Flow 与 AI review 就绪状态。
+  - `/sagittarius:sync`（仅用户本人显式调用）：把插件的 7 条 `soft_deny`、1 条 `hard_deny` 和 13 条 `permissions.deny` 同步到用户级 `~/.claude/settings.json`，并清理早期 Ordo 遗留的旧 soft deny 条目。
+  - PR AI 审查循环：通过 `review attach` / `review stop` / `review status` / `review resume`（由 `/sagittarius:gitflow` 指引调用插件 `cli.py review ...`）接管、停止或恢复。
+
+所有任务统一通过根目录 `Makefile` 运行（`make help`）；推送前运行 `make check`。产品检查分别用 `make lint-app` 与 `make test-app`。
 
 ## 评测与 CI 分层
 

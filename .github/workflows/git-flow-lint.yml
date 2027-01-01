@@ -11,24 +11,18 @@ jobs:
   git-flow:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+      - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - name: Lint branch name, PR target, issue link and commit messages
         env:
-          HEAD_BRANCH: ${{ github.head_ref }}
-          BASE_BRANCH: ${{ github.base_ref }}
+          HEAD_BRANCH: ${{ github.event.pull_request.head.ref }}
+          BASE_BRANCH: ${{ github.event.pull_request.base.ref }}
           PR_BODY: ${{ github.event.pull_request.body }}
         run: |
           git fetch origin "$BASE_BRANCH:refs/remotes/origin/$BASE_BRANCH"
-          make lint-pull-request
-      - name: Lint Python OOP rules
-        run: make lint-python
-      - name: Run governance unit tests
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: make test-agent
+          python3 .github/sagittarius/pr_lint.py --head "$HEAD_BRANCH" --base "$BASE_BRANCH"
