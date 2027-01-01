@@ -33,12 +33,15 @@ class GoalMessages:
     @classmethod
     def parse(cls, text):
         text = text.removeprefix("请").removeprefix("帮我").rstrip("。！!")
-        if re.search(r"是什么意思|是什么|有何作用|有什么用|怎么设置|有什么区别", text):
+        if re.match(
+            r"(?:设置|创建|修改|启动|暂停|恢复|取消)?(?:一个)?自主目标 *"
+            r"(?:是什么意思|是什么|有何作用|有什么用|怎么设置|有什么区别)", text,
+        ):
             return None
         for action, pattern in cls.instructions:
             if found := pattern.fullmatch(text):
                 objective = found[1].lstrip("：: ").strip() if found.groups() else ""
-                if re.search(r"[？?]|[吗呢吧]$|是否|要不要|也许|可能要|试试看", text) or (
+                if re.search(r"[？?吗呢吧]$", text) or (
                     found.groups() and not 0 < len(objective) <= 10000
                 ):
                     return "clarify", ""

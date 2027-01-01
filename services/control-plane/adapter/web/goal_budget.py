@@ -8,7 +8,14 @@ from rest_framework.views import APIView
 from sextans.common import InternalToken
 
 from adapter.db.event_repository import DjangoEventRepository
-from adapter.db.session.models import Goal, GoalCall, Session, TaskEventOutbox, Teammate
+from adapter.db.session.models import (
+    Goal,
+    GoalCall,
+    InboxReceipt,
+    Session,
+    TaskEventOutbox,
+    Teammate,
+)
 
 
 class GoalMeterSerializer(serializers.Serializer):
@@ -88,12 +95,12 @@ class GoalBudgetView(APIView):
                     and goal.used >= goal.budget
                     and goal.status in {"running", "waiting"}
                 ):
-                    DjangoEventRepository.halt_goal(goal, "paused")
+                    DjangoEventRepository.pause_for_budget(goal)
                 else:
                     DjangoEventRepository.goal_changed(goal)
             return Response({"used": goal.used})
         DjangoEventRepository.check_missing_usage(goal)
-        if task.status != "active" or goal.status not in {"running", "waiting"}:
+        if task.status != "active":
             return Response(status=409)
         if claims["actor_kind"] == "main_assistant" and actor == "main":
             row = TaskEventOutbox.objects.filter(
@@ -106,10 +113,23 @@ class GoalBudgetView(APIView):
                 or not bound
                 or bound["status"] != "running"
                 or bound["id"] != str(goal.id)
-                or bound["generation"] != goal.generation
-                or goal.status != "running"
             ):
                 return Response(status=409)
+            if (
+                goal.status == "paused" and goal.safety.get("budget_pause")
+                and bound["generation"] + 1 == goal.generation
+                and row.payload["request"].get("message")
+                and not row.payload["request"].get("resume")
+                and InboxReceipt.objects.filter(
+                    task=task, claim_token=run, status="processed",
+                    event__event_type="user.message.received", event__actor_kind="user",
+                ).exists()
+            ):
+                return Response(status=409, headers={"X-Goal-Stop": "answer-only"})
+            if bound["generation"] != goal.generation or goal.status != "running":
+                return Response(status=409)
+        elif goal.status not in {"running", "waiting"}:
+            return Response(status=409)
         elif (
             claims["actor_kind"] != "teammate"
             or not Teammate.objects.filter(

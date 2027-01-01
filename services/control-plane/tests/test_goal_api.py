@@ -7,6 +7,7 @@ import pytest
 from adapter.db.event_repository import DjangoEventRepository
 from adapter.db.repositories import DjangoSessionRepository
 from adapter.db.session.models import ToolCall
+from adapter.web.goal_messages import GoalMessages
 from application.events.model import EventInput
 from application.session.use_case import RecordSessionStatus
 from django.conf import settings
@@ -16,6 +17,22 @@ from sextans.common import InternalToken
 from test_artifact_api import TestArtifactApi as ArtifactFixtures
 from test_collaboration_api import TestCollaborationApi as CollaborationFixtures
 from testsupport.rbac_fixtures import tenants, users
+
+
+class TestGoalIntent:
+    @pytest.mark.parametrize(("text", "expected"), [
+        ("设置自主目标：判断样品是否合格", ("start", "判断样品是否合格")),
+        ("设置自主目标：解释 X 是什么", ("start", "解释 X 是什么")),
+        ("把自主目标改为：验证是否可行", ("revise", "验证是否可行")),
+        ("请把分析也许存在的风险设为自主目标", ("start", "分析也许存在的风险")),
+        ("设置自主目标：解释自主目标是什么", ("start", "解释自主目标是什么")),
+        ("设置自主目标是什么意思", None),
+        ("设置自主目标 是什么意思", None),
+        ("要不要设置自主目标？", ("clarify", "")),
+        ("请设置自主目标：寻找五个候选？", ("clarify", "")),
+    ])
+    def test_question_words_inside_objective_are_not_command_ambiguity(self, text, expected):
+        assert GoalMessages.parse(text) == expected
 
 
 @pytest.mark.django_db(databases=["default", "session"])

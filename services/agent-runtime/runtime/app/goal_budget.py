@@ -75,6 +75,7 @@ class GoalAccount:
     state: dict
     run: str
     finished: bool = False
+    answer_only: bool = False
 
     async def post(self, **payload):
         session = self.state["session_id"]
@@ -97,6 +98,7 @@ class GoalAccount:
                 json={"id": self.state["goal"]["id"], **payload},
             )
             if response.status_code == 409 and "tokens" not in payload:
+                self.answer_only = response.headers.get("X-Goal-Stop") == "answer-only"
                 raise GoalStopped
             response.raise_for_status()
             return response.json()

@@ -307,7 +307,13 @@ class DjangoEventRepository:
             goal.safety["notice"] = GoalCall.UNMETERED
             goal.save(update_fields=["safety", "updated_at"])
             if goal.status in {"running", "waiting"}:
-                cls.halt_goal(goal, "paused")
+                cls.pause_for_budget(goal)
+
+    @classmethod
+    def pause_for_budget(cls, goal):
+        goal.safety["budget_pause"] = True
+        goal.save(update_fields=["safety"])
+        cls.halt_goal(goal, "paused")
 
     @classmethod
     def check_missing_usage(cls, goal):

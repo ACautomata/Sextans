@@ -70,7 +70,9 @@ class TestGoalStream:
             content_type="application/json",
             HTTP_AUTHORIZATION=request.headers["Authorization"],
         )
-        return httpx.Response(response.status_code, content=response.content)
+        return httpx.Response(
+            response.status_code, content=response.content, headers=response.headers
+        )
 
     def start(self):
         self.run = str(uuid4())
@@ -265,9 +267,14 @@ class TestGoalStream:
         self.prompts = []
 
         async def handler(request):
-            self.prompts.append(json.loads(request.content)["messages"])
+            payload = json.loads(request.content)
+            if self.request.message and self.request.goal and self.prompts:
+                assert not payload.get("tools")
+            self.prompts.append(payload["messages"])
             delta = {"content": "已读取"}
-            if len(self.prompts) == 1:
+            if len(self.prompts) == 1 or (mode == "unexpected_tool" and len(self.prompts) == 2):
+                if mode == "manual":
+                    await sync_to_async(self.client.post)(f"{self.control}/pause")
                 if mode == "revise":
                     await sync_to_async(self.client.post)(
                         f"/api/sessions/{self.task}/messages",
@@ -290,7 +297,7 @@ class TestGoalStream:
                     {
                         "choices": [],
                         "usage": {
-                            "prompt_tokens": 100 if mode == "exhaust" else 1,
+                            "prompt_tokens": 100 if mode in {"exhaust", "unexpected_tool"} else 1,
                             "completion_tokens": 1,
                         },
                     }
@@ -400,3 +407,33 @@ class TestGoalStream:
         assert result["role"] == "tool"
         assert result["tool_call_id"] == prompt[head]["tool_calls"][0]["id"]
         assert any(kind == "message.completed" for kind, _ in self.stream)
+
+    @pytest.mark.parametrize("mode", ["exhaust", "missing", "manual", "unexpected_tool"])
+    def test_budget_pause_preserves_question_without_continuing_goal(self, mode):
+        self.events.receive(
+            EventInput(
+                research_task_id=self.task,
+                actor_kind="user",
+                actor_id=str(self.owner.id),
+                type="user.message.received",
+                correlation_id="chat",
+                payload={"content": [{"type": "text", "text": "进展如何？"}]},
+            )
+        )
+        self.read_goal(self.start(), mode)
+        assert self.request.message and self.request.goal
+        assert self.client.get(self.url).json()["goals"][0]["status"] == "paused"
+        assert not [data for kind, data in self.stream if kind == "error"]
+        if mode == "manual":
+            assert len(self.prompts) == 1
+            return
+        assert len(self.prompts) == 2
+        assert sum(m["content"] == "进展如何？" for m in self.prompts[1]) == 1
+        assert not any("自主目标（只读）" in str(m) for m in self.prompts[1])
+        replies = [data for kind, data in self.stream if kind == "message.completed"]
+        assert len(replies) == 1
+        if mode == "unexpected_tool":
+            assert "未继续调用工具" in replies[0]["content"][0]["text"]
+        else:
+            assert replies[0]["content"][0]["text"] == "已读取"
+        assert replies[0]["status"] == "completed"

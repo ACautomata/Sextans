@@ -504,10 +504,29 @@ class RunOrchestrator:
         account = self._goal_meter.bind(actor_values, run_id) if self._goal_meter else None
         token = current_account.set(account)
         try:
-            await asyncio.wait_for(
-                self._stream(graph_input, config, session_id, run_id, reply, actor),
-                timeout=self._run_timeout_seconds,
-            )
+            async with asyncio.timeout(self._run_timeout_seconds):
+                try:
+                    await self._stream(graph_input, config, session_id, run_id, reply, actor)
+                except GoalStopped:
+                    if (
+                        not account or not account.answer_only or actor
+                        or isinstance(graph_input, Command)
+                    ):
+                        raise
+                    saved = await self._graph.aget_state(config)
+                    if saved.interrupts or saved.values.get("pending_waits"):
+                        raise
+                    # Keep the checkpointed user input exactly once. Close interrupted calls
+                    # without executing them and allow a single text-only response.
+                    account.finished = True
+                    answer = {
+                        "goal": None,
+                        "messages": ToolCallPairing.interrupted_results(
+                            saved.values["messages"], []
+                        ),
+                        "pending_review": None,
+                    }
+                    await self._stream(answer, config, session_id, run_id, reply, actor)
             await self._finish(session_id, tenant_id, run_id, reply.text, config, graph_input)
             return True
         except GoalStopped:
