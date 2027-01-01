@@ -2,12 +2,10 @@ import { Fragment, useMemo } from "react";
 import type {
   Artifact,
   ExportFormat,
-  HandoffDocument,
   InterruptAction,
   Message,
   RawArchiveRecord,
 } from "@sextans/api-client";
-import { displayTitle } from "../domain";
 import {
   messageText,
   type ActivityEntry,
@@ -22,7 +20,6 @@ import { ConfirmCard } from "./ConfirmCard";
 import {
   ArtifactCard,
   AssistantReply,
-  HandoffDocumentCard,
   SystemNote,
   UserInstructionBlock,
 } from "./message-elements";
@@ -59,9 +56,6 @@ export function MessageStream({
   artifacts = [],
   onDecideArtifact,
   decidingId = null,
-  handoffDocument = null,
-  handoffFromTitle = "上级会话",
-  referencedArtifacts = [],
   onExportArtifact,
   exporting = null,
   exportError = null,
@@ -86,9 +80,6 @@ export function MessageStream({
   artifacts?: Artifact[];
   onDecideArtifact?: ArtifactDecisionHandler;
   decidingId?: string | null;
-  handoffDocument?: HandoffDocument | null;
-  handoffFromTitle?: string;
-  referencedArtifacts?: Artifact[];
   onExportArtifact?: (artifact: Artifact, format: ExportFormat) => void;
   exporting?: { artifactId: string; format: ExportFormat } | null;
   exportError?: { artifactId: string; message: string } | null;
@@ -148,12 +139,9 @@ export function MessageStream({
     reviews.length === 0 &&
     declarations.length === 0 &&
     pendingInterrupt === null &&
-    handoffDocument === null &&
-    referencedArtifacts.length === 0 &&
     activities.length === 0 &&
     messageInterfaces.length === 0 &&
     Object.keys(teammateStreaming).length === 0;
-  const referencedTitles = referencedArtifacts.map((artifact) => displayTitle(artifact.title));
   const generatedDisplay = (artifact: Artifact): ArtifactGeneratedDisplay | null => {
     const record = interfaceBinding.byArtifactId.get(artifact.id);
     return record ? { record, onContinueAsking, resolveFreeViewData } : null;
@@ -161,41 +149,6 @@ export function MessageStream({
   return (
     <section className="message-stream" aria-label="消息流">
       {empty && <p className="empty">描述你的研发目标，助手将自动推进并产出结果。</p>}
-      {handoffDocument && (
-        <HandoffDocumentCard
-          fromTitle={handoffFromTitle}
-          summary={handoffDocument.prompt}
-          artifactRefs={
-            referencedTitles.length > 0 ? referencedTitles : handoffDocument.artifact_refs
-          }
-          suggestedCapabilities={handoffDocument.suggested_skills}
-        />
-      )}
-      {referencedArtifacts.map((artifact) =>
-        artifact.artifact_type === "molecule_candidates" ? (
-          <MoleculeCandidatesCard key={`ref-${artifact.id}`} artifact={artifact} readOnly />
-        ) : artifact.artifact_type === "formulation_candidates" ? (
-          <FormulationCandidatesCard key={`ref-${artifact.id}`} artifact={artifact} readOnly />
-        ) : artifact.artifact_type === "experiment_plan" ? (
-          <ExperimentPlanCard key={`ref-${artifact.id}`} artifact={artifact} readOnly />
-        ) : artifact.artifact_type === "experiment_planning_report" ? (
-          <ExperimentPlanningReportCard
-            key={`ref-${artifact.id}`}
-            artifact={artifact}
-            readOnly
-          />
-        ) : (
-          <ArtifactCard
-            key={`ref-${artifact.id}`}
-            kind={artifact.artifact_type}
-            title={artifact.title}
-            status={artifact.status}
-            readOnly
-          >
-            <p>{artifact.summary}</p>
-          </ArtifactCard>
-        ),
-      )}
       {messages.map((message) => {
         const text = messageText(message);
         if (message.role === "user") {

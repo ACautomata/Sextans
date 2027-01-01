@@ -1,7 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 
 const FINAL_REPLY = "issue-124 离线部署、多协作者 board、协作记忆与原始档案验收数据已写入。";
-const LEGACY_TITLE = "历史阶段会话：分子筛查（只读示例）";
 const TRIGGER = "执行真实多服务团队研发流程";
 
 function uniqueTitle(prefix: string): string {
@@ -503,7 +502,7 @@ test.describe("统一研发工作台 #125 真实多服务 API", () => {
     await second.close();
   });
 
-  test("角色权限在 UI 与 API 同时生效，历史阶段会话只读且工作台可访问", async ({ page }) => {
+  test("角色权限在 UI 与 API 同时生效且工作台可访问", async ({ page }) => {
     await login(page, "demo", "demo1234");
     const createdResponse = page.waitForResponse(
       (response) =>
@@ -515,19 +514,10 @@ test.describe("统一研发工作台 #125 真实多服务 API", () => {
     await expect(page.getByRole("heading", { name: "新会话" })).toBeVisible();
     const lineage = page.getByRole("complementary", { name: "会话脉络" });
     const research = lineage.getByRole("region", { name: "研发任务与会话" });
-    const historical = lineage.getByRole("region", { name: "历史阶段会话（只读）" });
-    await expect(historical).toBeVisible();
-    await expect(historical.getByText(LEGACY_TITLE)).toBeVisible();
     await expect(research.getByText("新会话").first()).toBeVisible();
-    await historical.getByRole("button").filter({ hasText: LEGACY_TITLE }).click();
-    await expect(page.getByRole("heading", { name: LEGACY_TITLE })).toBeVisible();
-    await expect(page.getByText("筛查高镍三元电解液成膜添加剂候选分子。")).toBeVisible();
-    await expect(page.getByText("历史阶段会话仅保留只读消息与证据，不能继续写入。")).toBeVisible();
-    await expect(
-      page.getByPlaceholder("历史阶段会话只读，可浏览消息、脉络、交接与产物"),
-    ).toBeDisabled();
+    await expect(lineage.getByRole("region", { name: /历史阶段/ })).toHaveCount(0);
     await expect(page.getByRole("button", { name: /交接/ })).toHaveCount(0);
-    await expect(page.getByRole("banner").getByText("只读", { exact: true })).toBeVisible();
+    await expect(page.getByText("交接记录")).toHaveCount(0);
 
     await research.getByRole("button").first().click();
     await expect(page.getByRole("heading", { name: "新会话" }).or(page.getByRole("heading", { name: /真实 E2E/ })).first())
@@ -566,7 +556,7 @@ test.describe("统一研发工作台 #125 真实多服务 API", () => {
 
     await logout(page);
     await login(page, "viewer", "viewer1234");
-    // The default selection can be a legacy session with its own read-only reason.
+    // The default selection may differ from the task created above.
     await selectTask(page, "新会话");
     await expect(page.getByRole("button", { name: "新建研发任务" })).toHaveCount(0);
     await expect(page.getByText("查看者", { exact: true })).toBeVisible();

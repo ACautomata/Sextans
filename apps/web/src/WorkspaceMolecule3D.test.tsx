@@ -25,7 +25,6 @@ const task: Session = {
   tenant_id: "t1",
   user_id: user.id,
   kind: "research_task",
-  stage: null,
   title: "当前任务",
   status: "active",
   depth: 0,

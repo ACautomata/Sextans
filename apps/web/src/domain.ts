@@ -1,4 +1,4 @@
-import { ApiError, type Artifact, type HandoffDocument, type LineageTreeNode, type Message, type RawArchiveStatus, type Session, type User } from "@sextans/api-client";
+import { ApiError, type Artifact, type LineageTreeNode, type Message, type RawArchiveStatus, type Session, type User } from "@sextans/api-client";
 
 function retryHint(retryAfter: number | null, action = "重试"): string {
   return retryAfter && Number.isFinite(retryAfter) && retryAfter > 0
@@ -77,14 +77,6 @@ export function artifactFieldMessage(error: unknown): string | null {
   if (violation.path && violation.message) return `${violation.path}：${violation.message}`;
   return violation.path || violation.message || null;
 }
-
-export const STAGE_ORDER = ["molecule", "formulation", "material"] as const;
-
-export const STAGE_LABELS: Record<string, string> = {
-  molecule: "分子筛查",
-  formulation: "配方筛查",
-  material: "实验材料编写",
-};
 
 export const CAPABILITY_LABELS: Record<string, string> = {
   molecule_screening: "分子筛查",
@@ -213,14 +205,6 @@ export const REVIEW_DECISION_LABELS: Record<string, string> = {
   deny: "拒绝",
 };
 
-export function stageLabel(stage: string | null): string {
-  return stage ? (STAGE_LABELS[stage] ?? "阶段") : "研发任务";
-}
-
-export function sessionKindLabel(session: Session): string {
-  return session.kind === "legacy_stage" ? "历史阶段会话" : "研发任务";
-}
-
 export function displayTitle(title: string): string {
   return title.replaceAll(" · ", "：");
 }
@@ -282,35 +266,9 @@ export function formatRatio(ratio: number): string {
   return `${Number.isInteger(rounded) ? rounded.toFixed(0) : rounded.toFixed(1)}%`;
 }
 
-export function nextStage(stage: string | null): string | null {
-  const index = STAGE_ORDER.indexOf(stage as (typeof STAGE_ORDER)[number]);
-  if (index < 0 || index >= STAGE_ORDER.length - 1) return null;
-  return STAGE_ORDER[index + 1];
-}
-
-export function handoffTargetLabel(session: Session | null): string | null {
-  if (!session || session.kind !== "legacy_stage") return null;
-  const next = nextStage(session.stage);
-  return next ? stageLabel(next) : null;
-}
-
-export function canHandoff(session: Session | null): boolean {
-  // Historical stage sessions are readable but cannot create further handoffs.
-  if (!session || session.kind !== "legacy_stage" || isSessionReadOnly(session)) return false;
-  if (session.status !== "active") return false;
-  if (session.depth >= 2) return false;
-  return nextStage(session.stage) !== null;
-}
-
-export function isSessionReadOnly(session: Session | null): boolean {
-  if (!session) return false;
-  return session.kind === "legacy_stage" || session.status === "archived" || session.read_only === true;
-}
-
 export type WriteAccessReason =
   | "viewer"
   | "not_owner"
-  | "legacy_stage"
   | "archived"
   | "read_only"
   | "not_active";
@@ -332,7 +290,6 @@ export function userRoleLabel(role: string): string {
 
 export function sessionWriteAccess(session: Session | null, user: User): SessionWriteAccess {
   if (!session) return { canWrite: false, reason: "not_active" };
-  if (session.kind === "legacy_stage") return { canWrite: false, reason: "legacy_stage" };
   if (session.status === "archived") return { canWrite: false, reason: "archived" };
   if (session.read_only === true) return { canWrite: false, reason: "read_only" };
   if (!canCreateSession(user)) return { canWrite: false, reason: "viewer" };
@@ -345,8 +302,6 @@ export function sessionWriteAccess(session: Session | null, user: User): Session
 
 export function writeAccessReason(access: SessionWriteAccess): string {
   switch (access.reason) {
-    case "legacy_stage":
-      return "历史阶段会话只读，可浏览消息、脉络、交接与产物";
     case "archived":
       return "归档会话只读";
     case "read_only":
@@ -360,16 +315,6 @@ export function writeAccessReason(access: SessionWriteAccess): string {
     default:
       return "";
   }
-}
-
-export const HANDOFF_STATUS_LABELS: Record<string, string> = {
-  draft: "草稿",
-  confirmed: "已确认",
-  failed: "失败",
-};
-
-export function handoffStatusLabel(status: string): string {
-  return HANDOFF_STATUS_LABELS[status] ?? "草稿";
 }
 
 export function flattenLineage(roots: LineageTreeNode[]): Session[] {
@@ -461,83 +406,14 @@ export function collectArtifactRefs(messages: Message[]): string[] {
   return [...seen];
 }
 
-export interface HandoffPayloadItem {
-  key: string;
-  label: string;
-  detail: string;
-}
-
 function asRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : null;
 }
 
-function asArray(value: unknown): unknown[] {
-  return Array.isArray(value) ? value : [];
-}
-
 function textOf(value: unknown): string {
   return typeof value === "string" ? value : value === undefined || value === null ? "" : String(value);
-}
-
-export function handoffPayloadItems(draft: HandoffDocument): HandoffPayloadItem[] {
-  if (draft.from_stage === "molecule" && draft.to_stage === "formulation") {
-    return asArray(draft.payload.candidates).map((raw, index) => {
-      const item = asRecord(raw) ?? {};
-      const name = textOf(item.name) || textOf(item.molecule_id) || "候选分子";
-      const moleculeId = textOf(item.molecule_id);
-      const rationale = textOf(item.rationale);
-      return {
-        key: `candidate-${index}`,
-        label: moleculeId ? `${name}（${moleculeId}）` : name,
-        detail: rationale,
-      };
-    });
-  }
-  if (draft.from_stage === "formulation" && draft.to_stage === "material") {
-    const formulation = asRecord(draft.payload.formulation) ?? {};
-    return asArray(formulation.components).map((raw, index) => {
-      const item = asRecord(raw) ?? {};
-      const name = textOf(item.name) || "配方组分";
-      const role = textOf(item.role);
-      const ratio = textOf(item.ratio);
-      const parts = [role, ratio ? `配比 ${ratio}` : ""].filter(Boolean);
-      return {
-        key: `component-${index}`,
-        label: name,
-        detail: parts.join("，"),
-      };
-    });
-  }
-  return [];
-}
-
-export function buildHandoffPayload(
-  draft: HandoffDocument,
-  selectedKeys: string[],
-): Record<string, unknown> {
-  const selected = new Set(selectedKeys);
-  if (draft.from_stage === "molecule" && draft.to_stage === "formulation") {
-    const candidates = asArray(draft.payload.candidates).filter((_raw, index) =>
-      selected.has(`candidate-${index}`),
-    );
-    return { ...draft.payload, candidates };
-  }
-  if (draft.from_stage === "formulation" && draft.to_stage === "material") {
-    const formulation = asRecord(draft.payload.formulation) ?? {};
-    const components = asArray(formulation.components).filter((_raw, index) =>
-      selected.has(`component-${index}`),
-    );
-    return { ...draft.payload, formulation: { ...formulation, components } };
-  }
-  return draft.payload;
-}
-
-export function handoffPayloadSummary(draft: HandoffDocument): string {
-  const items = handoffPayloadItems(draft);
-  if (items.length === 0) return "无结构化条目";
-  return items.map((item) => item.label).join("、");
 }
 
 export type ValidationStatusView =

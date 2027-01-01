@@ -19,7 +19,7 @@ const user: User = {
 };
 
 const task: Session = {
-  id: "s1", tenant_id: "t1", user_id: user.id, kind: "research_task", stage: null,
+  id: "s1", tenant_id: "t1", user_id: user.id, kind: "research_task",
   title: "当前任务", status: "active", depth: 0, parent_session_id: null,
   created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z",
   last_message_at: null, run_state: "idle", active_run_id: null,

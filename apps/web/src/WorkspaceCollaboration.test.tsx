@@ -22,7 +22,7 @@ const viewer: User = { ...member, id: "v1", username: "view", display_name: "访
 const admin: User = { ...member, id: "a1", username: "admin", display_name: "管理账号", role: "admin" };
 
 const task: Session = {
-  id: "s1", tenant_id: "t1", user_id: "u1", kind: "research_task", stage: null,
+  id: "s1", tenant_id: "t1", user_id: "u1", kind: "research_task",
   title: "低阻抗电解液研发", status: "active", depth: 0, parent_session_id: null,
   read_only: false, run_state: "idle", created_at: "2026-01-01T00:00:00Z",
   updated_at: "2026-01-01T00:00:00Z", last_message_at: null,
@@ -336,7 +336,7 @@ describe("Workspace collaborative stream", () => {
 });
 
 describe("Workspace active session restoration", () => {
-  it("restores the last selected task after reload instead of falling back to a legacy session", async () => {
+  it("restores the last selected task after reload instead of falling back to the first task", async () => {
     const store = new Map<string, string>();
     Object.defineProperty(window, "localStorage", {
       configurable: true,
@@ -346,9 +346,8 @@ describe("Workspace active session restoration", () => {
         setItem: (key: string, value: string) => store.set(key, String(value)),
       },
     });
-    const legacy: Session = {
-      ...task, id: "legacy-1", user_id: "u1", kind: "legacy_stage", stage: "molecule",
-      title: "历史阶段会话：分子筛查（只读示例）", read_only: true,
+    const other: Session = {
+      ...task, id: "s2", title: "另一研发任务",
     };
     const firstApi = fakeApi();
     const first = render(<Workspace api={firstApi} user={member} onLogout={vi.fn()} />);
@@ -358,9 +357,9 @@ describe("Workspace active session restoration", () => {
     first.unmount();
 
     const secondApi = fakeApi({
-      listSessions: vi.fn().mockResolvedValue([legacy, task]),
+      listSessions: vi.fn().mockResolvedValue([other, task]),
       getSession: vi.fn().mockImplementation(async (id: string) =>
-        id === legacy.id ? legacy : task),
+        id === other.id ? other : task),
     });
     render(<Workspace api={secondApi} user={member} onLogout={vi.fn()} />);
     const restoredLineage = await screen.findByRole("complementary", { name: "会话脉络" });

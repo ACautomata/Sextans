@@ -20,7 +20,6 @@ const rootSession: Session = {
   tenant_id: "t1",
   user_id: "u1",
   kind: "research_task",
-  stage: null,
   title: "高镍三元电解液添加剂筛查",
   status: "active",
   depth: 0,
@@ -33,7 +32,6 @@ const rootSession: Session = {
 const childSession: Session = {
   ...rootSession,
   id: "s2",
-  stage: "formulation",
   title: "NCM811 电解液配方筛查（PS 路线）",
   depth: 1,
   parent_session_id: "s1",
@@ -124,9 +122,7 @@ describe("Workspace workbench", () => {
     expect(within(context).getByText("分子筛查")).toBeInTheDocument();
     expect(within(context).getByText("文献检索")).toBeInTheDocument();
     expect(within(context).getByText("产物 1")).toBeInTheDocument();
-    expect(
-      within(context).getByText("下游会话「NCM811 电解液配方筛查（PS 路线）」"),
-    ).toBeInTheDocument();
+    expect(within(context).queryByText("交接记录")).not.toBeInTheDocument();
 
     // Composer
     expect(within(center).getByPlaceholderText("描述你的研发目标…")).toBeInTheDocument();
