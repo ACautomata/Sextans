@@ -366,18 +366,4 @@ describe("MessageStream experiment plan", () => {
     expect(screen.queryByRole("button", { name: "拒绝产物" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "导出 Word" })).not.toBeInTheDocument();
   });
-
-  it("renders referenced experiment plans read-only", () => {
-    render(
-      <MessageStream
-        messages={[]}
-        streamingText={null}
-        error={null}
-        referencedArtifacts={[artifact({ status: "approved" })]}
-      />,
-    );
-    expect(screen.getByText("来自上级会话，只读")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "确认产物" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "导出 Word" })).not.toBeInTheDocument();
-  });
 });

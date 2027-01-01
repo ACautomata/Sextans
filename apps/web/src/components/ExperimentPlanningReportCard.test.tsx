@@ -279,21 +279,6 @@ describe("MessageStream planning report integration", () => {
     );
   });
 
-  it("renders referenced planning reports read-only without edit button", () => {
-    render(
-      <MessageStream
-        messages={[]}
-        streamingText={null}
-        error={null}
-        referencedArtifacts={[reportArtifact()]}
-      />,
-    );
-    expect(screen.getByText("实验规划报告")).toBeInTheDocument();
-    expect(screen.getByText("来自上级会话，只读")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "确认产物" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "编辑产物" })).not.toBeInTheDocument();
-  });
-
   it("binds source_tool_call_ids from submit tool call into report card instead of swallowing interface", () => {
     const { container } = render(
       <MessageStream
@@ -499,11 +484,11 @@ describe("ExperimentPlanningReportCard generated boundary", () => {
     expect(container.querySelector(".artifact-validation")).toBeNull();
   });
 
-  it("keeps multi-artifact interfaces standalone and referenced report cards native", () => {
+  it("keeps multi-artifact interfaces standalone", () => {
     const first = reportArtifact({ id: "art-a", tool_call_id: "tc-a" });
     const second = reportArtifact({ id: "art-b", title: "第二份实验规划报告", tool_call_id: "tc-b" });
     const bothIdsProgram = REPORT_PROGRAM;
-    const { container, rerender } = render(
+    const { container } = render(
       <MessageStream
         messages={[]}
         streamingText={null}
@@ -521,29 +506,6 @@ describe("ExperimentPlanningReportCard generated boundary", () => {
       expect(card.querySelector('[data-generated-interface]')).toBeNull();
       expect(card.textContent).toContain("基于当前会话正式数值求解结果建立的显式位点吸附模型。");
     }
-
-    const liveArtifact = reportArtifact({ id: "art-live", tool_call_id: "tc-live" });
-    const referenced = reportArtifact({ id: "art-ref", title: "上级引用报告", tool_call_id: "tc-ref" });
-    rerender(
-      <MessageStream
-        messages={[]}
-        streamingText={null}
-        error={null}
-        artifacts={[liveArtifact]}
-        referencedArtifacts={[referenced]}
-        interfaces={[
-          generatedRecord(REPORT_PROGRAM, {}, { source_tool_call_ids: ["tc-live"] }),
-        ]}
-      />,
-    );
-    const cards = Array.from(container.querySelectorAll(".artifact-card"));
-    expect(cards).toHaveLength(2);
-    const liveCard = cards.find((el) => el.textContent?.includes("催化吸附自由能实验规划"))!;
-    const refCard = cards.find((el) => el.textContent?.includes("上级引用报告"))!;
-    expect(liveCard.querySelector('[data-generated-interface="openui"]')).not.toBeNull();
-    expect(refCard.querySelector('[data-generated-interface]')).toBeNull();
-    expect(refCard.textContent).toContain("基于当前会话正式数值求解结果建立的显式位点吸附模型。");
-    expect(refCard.textContent).toContain("来自上级会话，只读");
   });
 });
 
@@ -560,7 +522,6 @@ const WS_TASK: Session = {
   tenant_id: "t1",
   user_id: WS_USER.id,
   kind: "research_task",
-  stage: null,
   title: "当前任务",
   status: "active",
   depth: 0,

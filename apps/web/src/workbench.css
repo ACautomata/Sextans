@@ -627,31 +627,6 @@
   color: var(--red);
 }
 
-/* handoff document card */
-.handoff-card {
-  border: 1px solid var(--rule);
-  background: var(--card);
-  padding: 12px 14px;
-}
-
-.handoff-kicker {
-  font-family: var(--sans);
-  font-size: 12px;
-  color: var(--muted);
-  margin-bottom: 5px;
-}
-
-.handoff-summary {
-  margin: 0 0 8px;
-  font-size: 16px;
-}
-
-.handoff-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0 4px;
-}
-
 /* ---------- composer ---------- */
 .composer {
   border-top: 1px solid var(--ink);
@@ -807,139 +782,10 @@
   font-size: 12.5px;
 }
 
-/* ---------- handoff dialogs ---------- */
-.dialog-backdrop {
-  position: fixed;
-  inset: 0;
-  background: rgba(25, 25, 25, 0.45);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 24px;
-  z-index: 40;
-}
-
-.dialog {
-  background: var(--card);
-  border: 1px solid var(--ink);
-  padding: 20px 22px;
-  width: min(520px, 100%);
-  max-height: 90vh;
-  overflow-y: auto;
-}
-
-.dialog-wide {
-  width: min(720px, 100%);
-}
-
-.dialog-title {
-  margin: 0 0 8px;
-  font-size: 20px;
-}
-
-.dialog-label {
-  display: block;
-  font-family: var(--sans);
-  font-size: 12px;
-  color: var(--muted);
-  margin: 12px 0 4px;
-}
-
-.dialog-textarea {
-  width: 100%;
-  border: 1px solid var(--ink);
-  background: var(--paper);
-  padding: 8px 10px;
-  font-size: 15px;
-  line-height: 1.6;
-  resize: vertical;
-}
-
-.dialog-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  margin-top: 16px;
-}
-
-.handoff-preview-meta {
-  display: grid;
-  gap: 6px;
-  margin: 0 0 8px;
-}
-
-.handoff-preview-meta > div {
-  display: grid;
-  grid-template-columns: 110px 1fr;
-  gap: 8px;
-}
-
-.handoff-preview-meta dt {
-  font-family: var(--sans);
-  font-size: 12px;
-  color: var(--muted);
-}
-
-.handoff-preview-meta dd {
-  margin: 0;
-}
-
-.handoff-context-note {
-  font-size: 13px;
-}
-
-.handoff-context-loss {
-  color: #7a5c12;
-}
-
-.handoff-payload {
-  border: 0;
-  padding: 0;
-  margin: 12px 0 0;
-}
-
-.handoff-payload-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.handoff-payload-item {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  font-size: 15px;
-}
-
 .ctx-handoff-prompt {
   display: block;
   font-size: 13px;
   color: var(--muted);
-}
-
-.init-failed {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 10px 16px;
-  border-bottom: 1px solid var(--red);
-  background: var(--red-wash);
-  color: var(--red);
-}
-
-.init-failed p {
-  margin: 0;
-}
-
-.init-note {
-  margin: 0;
-  padding: 10px 16px;
-  border-bottom: 1px solid var(--rule);
-  color: var(--muted);
-  font-size: 14px;
 }
 
 /* 候选配方卡片 */
@@ -1267,7 +1113,6 @@
 .lineage-pane,
 .context-pane,
 .message-stream,
-.dialog,
 .code-block,
 .activity-evidence pre,
 .activity-full-detail,

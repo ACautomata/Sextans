@@ -15,7 +15,7 @@ function user(overrides: Partial<User> = {}): User {
 
 function session(overrides: Partial<Session> = {}): Session {
   return {
-    id: "s1", tenant_id: "t1", user_id: "u1", kind: "research_task", stage: null,
+    id: "s1", tenant_id: "t1", user_id: "u1", kind: "research_task",
     title: "研发任务", status: "active", depth: 0, parent_session_id: null,
     created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z", last_message_at: null,
     ...overrides,
@@ -32,8 +32,6 @@ describe("session and role write access", () => {
     const adminOther = sessionWriteAccess(session({ user_id: "u2" }), user({ role: "admin" }));
     expect(adminOther.canWrite).toBe(false);
     expect(adminOther.reason).toBe("not_owner");
-    expect(sessionWriteAccess(session({ kind: "legacy_stage", stage: "molecule" }), user()).reason)
-      .toBe("legacy_stage");
     expect(sessionWriteAccess(session({ read_only: true }), user()).reason).toBe("read_only");
     expect(sessionWriteAccess(session({ status: "initializing" }), user()).reason).toBe("not_active");
   });

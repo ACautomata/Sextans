@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { Artifact } from "@sextans/api-client";
 import { FormulationCandidatesCard } from "./FormulationCandidatesCard";
@@ -296,21 +296,5 @@ describe("MessageStream formulation candidates", () => {
       "confirm",
       undefined,
     );
-  });
-
-  it("renders referenced formulation candidates read-only", () => {
-    render(
-      <MessageStream
-        messages={[]}
-        streamingText={null}
-        error={null}
-        referencedArtifacts={[artifact({ status: "approved" })]}
-      />,
-    );
-    const card = screen.getByText("来自上级会话，只读");
-    expect(card).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "确认产物" })).not.toBeInTheDocument();
-    const table = screen.getByRole("table");
-    expect(within(table).getByText("碳酸乙烯酯")).toBeInTheDocument();
   });
 });

@@ -359,29 +359,6 @@ test.describe("统一研发工作台 #125", () => {
     await expect(page.getByText("已根据新增约束修订同一研发任务的计划。")).toBeVisible();
   });
 
-  test("左侧区分研发任务与历史阶段会话，历史会话只读浏览", async ({ page }) => {
-    await login(page);
-    const lineage = page.getByRole("complementary", { name: "会话脉络" });
-    const research = lineage.getByRole("region", { name: "研发任务与会话" });
-    const historical = lineage.getByRole("region", { name: "历史阶段会话（只读）" });
-    await expect(research.getByText("高镍三元电解液添加剂筛查")).toBeVisible();
-    await expect(historical.getByText("历史高镍三元电解液添加剂筛查：配方筛查")).toBeVisible();
-    await historical
-      .getByRole("button", { name: /历史高镍三元电解液添加剂筛查：配方筛查/ })
-      .click();
-    await expect(
-      page.getByRole("heading", { name: "历史高镍三元电解液添加剂筛查：配方筛查" }),
-    ).toBeVisible();
-    await expect(page.getByText("来自「历史高镍三元电解液添加剂筛查」的交接文档")).toBeVisible();
-    await expect(page.getByText("已根据交接文档开始配方筛查。")).toBeVisible();
-    await expect(page.getByText("来自上级会话，只读").first()).toBeVisible();
-    await expect(
-      page.getByPlaceholder("历史阶段会话只读，可浏览消息、脉络、交接与产物"),
-    ).toBeDisabled();
-    await expect(page.getByRole("button", { name: /交接/ })).toHaveCount(0);
-    await expect(page.getByRole("banner").getByText("只读", { exact: true })).toBeVisible();
-  });
-
   test("工作台无障碍语义、键盘操作、对比度与三栏视觉布局", async ({ page }) => {
     await login(page);
     await expect(page.getByRole("heading", { name: "高镍三元电解液添加剂筛查" })).toBeVisible();

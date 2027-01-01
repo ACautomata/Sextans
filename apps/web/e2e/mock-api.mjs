@@ -64,7 +64,6 @@ let sessionSeq = 1;
 const sessions = new Map();
 const messages = new Map();
 const artifacts = new Map();
-const handoffs = [];
 const events = new Map();
 const sseClients = new Map();
 const hotNotes = new Map();
@@ -91,7 +90,6 @@ function createSessionRecord(overrides = {}) {
     tenant_id: "t1",
     user_id: overrides.user_id || currentUser?.id || "u1",
     kind: "research_task",
-    stage: null,
     history_completeness: "not_declared",
     title: "高镍三元电解液添加剂筛查",
     status: "active",
@@ -102,7 +100,6 @@ function createSessionRecord(overrides = {}) {
     last_event_id: null,
     depth: 0,
     parent_session_id: null,
-    handoff_id: null,
     read_only: false,
     created_at: now(),
     updated_at: now(),
@@ -216,7 +213,6 @@ function resetState() {
   messages.clear();
   artifacts.clear();
   events.clear();
-  handoffs.length = 0;
   eventSeq = 0;
   messageSeq = 0;
   sessionSeq = 1;
@@ -283,48 +279,6 @@ function resetState() {
     revision: 1,
     supersedes_artifact_id: null,
   });
-  const legacyRoot = createSessionRecord({
-    id: "legacy-root",
-    kind: "legacy_stage",
-    stage: "molecule",
-    title: "历史高镍三元电解液添加剂筛查",
-    read_only: true,
-  });
-  const legacyChild = createSessionRecord({
-    id: "legacy-child",
-    kind: "legacy_stage",
-    stage: "formulation",
-    title: "历史高镍三元电解液添加剂筛查 · 配方筛查",
-    read_only: true,
-    parent_session_id: legacyRoot.id,
-    depth: 1,
-    handoff_id: "history-handoff",
-  });
-  const legacyFailed = createSessionRecord({
-    ...legacyChild,
-    id: "legacy-failed",
-    title: "历史初始化失败的配方筛查",
-    status: "initializing_failed",
-    handoff_id: "history-failed-handoff",
-  });
-  artifacts.set(legacyRoot.id, artifacts.get("s1").map((item) => ({
-    ...item, id: "history-artifact", session_id: legacyRoot.id,
-  })));
-  for (const [id, child, instruction] of [
-    ["history-handoff", legacyChild, "历史交接"],
-    ["history-failed-handoff", legacyFailed, "历史初始化失败"],
-  ]) {
-    handoffs.push({
-      id, handoff_id: id, tenant_id: "t1", from_session_id: legacyRoot.id,
-      to_session_id: child.id, from_stage: "molecule", to_stage: "formulation",
-      instruction, prompt: "基于历史候选分子筛选配方。",
-      payload: { candidates: [], criteria: {}, evidence_refs: [] },
-      artifact_refs: ["history-artifact"], suggested_skills: ["formulation_screening"],
-      redaction_notes: [], status: "confirmed", created_by: "u1", created_at: now(),
-      confirmed_at: now(), idempotency_key: `idem-${id}`, schema_version: "1",
-    });
-  }
-  appendAssistantMessage(legacyChild.id, "已根据交接文档开始配方筛查。");
 }
 
 resetState();
@@ -2020,23 +1974,6 @@ function findSession(id) {
   return sessions.get(id) || null;
 }
 
-function incomingHandoff(sessionId) {
-  return (
-    handoffs.find((item) => item.to_session_id === sessionId && item.status === "confirmed") ||
-    null
-  );
-}
-
-function handoffContext(sessionId) {
-  const handoff = incomingHandoff(sessionId);
-  if (!handoff) return { handoff: null, artifacts: [] };
-  const sourceArtifacts = artifacts.get(handoff.from_session_id) || [];
-  const referenced = handoff.artifact_refs
-    .map((ref) => sourceArtifacts.find((item) => item.id === ref))
-    .filter(Boolean);
-  return { handoff, artifacts: referenced };
-}
-
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://127.0.0.1:${PORT}`);
   const path = url.pathname;
@@ -2096,7 +2033,6 @@ const server = http.createServer(async (req, res) => {
     const body = await readBody(req);
     const created = createSessionRecord({
       kind: "research_task",
-      stage: null,
       title: body.title || "新会话",
     });
     return sendJson(res, 201, { session: created });
@@ -2186,9 +2122,6 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { messages: messages.get(sessionId) || [] });
     }
     if (method === "POST" && rest === "messages") {
-      if (session.kind === "legacy_stage") {
-        return sendJson(res, 409, { code: "CONFLICT", message: "historical stage session is read-only" });
-      }
       const body = await readBody(req);
       const text = String(body.content || "");
       const message = appendUserMessage(sessionId, text);
@@ -2278,10 +2211,8 @@ const server = http.createServer(async (req, res) => {
         void runDenyScript(sessionId, runId);
       } else if (text.includes("修订")) {
         void runSimpleReplyScript(sessionId, runId, "已根据新增约束修订同一研发任务的计划。");
-      } else if (session.kind === "research_task") {
-        void runEscalateScript(sessionId, runId);
       } else {
-        void runSimpleReplyScript(sessionId, runId, "已根据交接文档开始配方筛查。");
+        void runEscalateScript(sessionId, runId);
       }
       return;
     }
@@ -2327,9 +2258,6 @@ const server = http.createServer(async (req, res) => {
       if (!artifact) {
         return sendJson(res, 404, { code: "NOT_FOUND", message: "artifact not found" });
       }
-      if (session.kind === "legacy_stage") {
-        return sendJson(res, 409, { code: "CONFLICT", message: "historical stage session is read-only" });
-      }
       if (body.action === "edit") {
         const revision = {
           ...artifact,
@@ -2348,22 +2276,6 @@ const server = http.createServer(async (req, res) => {
       if (body.action === "reject") artifact.status = "rejected";
       artifact.updated_at = now();
       return sendJson(res, 200, { artifact });
-    }
-    if (method === "GET" && rest === "handoffs") {
-      const outgoing = handoffs.filter((item) => item.from_session_id === sessionId);
-      return sendJson(res, 200, { handoffs: outgoing, incoming: incomingHandoff(sessionId) });
-    }
-    if (method === "GET" && rest === "handoff-context") {
-      return sendJson(res, 200, handoffContext(sessionId));
-    }
-    if (method === "POST" && rest === "handoff/drafts") {
-      return sendJson(res, 409, { code: "CONFLICT", message: "handoffs are not available" });
-    }
-    if (method === "POST" && rest.match(/^handoffs\/([^/]+)\/confirm$/)) {
-      return sendJson(res, 409, { code: "CONFLICT", message: "handoffs are not available" });
-    }
-    if (method === "POST" && rest === "handoff/retry") {
-      return sendJson(res, 409, { code: "CONFLICT", message: "historical stage session is read-only" });
     }
     if (method === "PATCH" && rest === "review-mode") {
       const body = await readBody(req);

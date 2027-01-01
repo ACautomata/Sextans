@@ -3,7 +3,6 @@ import {
   buildLineage,
   displayTitle,
   sessionStatusLabel,
-  stageLabel,
   type LineageNode,
 } from "../domain";
 
@@ -56,11 +55,8 @@ function LineageBranch({
               <span className="lineage-text">
                 <span className="lineage-title">{displayTitle(session.title ?? "新会话")}</span>
                 <span className="lineage-meta">
-                  {session.stage && <span>{stageLabel(session.stage)}</span>}
                   <span>{sessionStatusLabel(session.status)}</span>
-                  {(session.read_only || session.kind === "legacy_stage") && session.status === "active" && (
-                    <span>只读</span>
-                  )}
+                  {session.read_only && session.status === "active" && <span>只读</span>}
                 </span>
                 {relation && <span className="lineage-relation">{relation}</span>}
                 {children.length > 1 && <span className="lineage-relation">分叉</span>}
@@ -90,9 +86,7 @@ export function LineagePane({
   canCreate = true,
 }: LineagePaneProps) {
   const active = sessions.find((session) => session.id === activeId) ?? null;
-  const researchRoots = buildLineage(sessions.filter((session) => session.kind !== "legacy_stage"));
-  const historical = sessions.filter((session) => session.kind === "legacy_stage");
-  const historicalRoots = buildLineage(historical);
+  const researchRoots = buildLineage(sessions);
   return (
     <aside className="lineage-pane" aria-label="会话脉络">
       <div className="pane-head">
@@ -111,12 +105,6 @@ export function LineagePane({
           <LineageBranch nodes={researchRoots} depth={0} active={active} onSelect={onSelect} />
         )}
       </section>
-      {historicalRoots.length > 0 && (
-        <section aria-label="历史阶段会话（只读）">
-          <h3 className="ctx-label">历史阶段会话（只读）</h3>
-          <LineageBranch nodes={historicalRoots} depth={0} active={active} onSelect={onSelect} />
-        </section>
-      )}
       <div className="pane-foot">
         <button type="button" className="link-btn" onClick={onLogout}>
           退出登录

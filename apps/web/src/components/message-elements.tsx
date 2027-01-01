@@ -1,8 +1,6 @@
 import { useState, type ReactNode } from "react";
 import type { ArtifactStatus } from "@sextans/api-client";
 import {
-  capabilityLabel,
-  displayTitle,
   isExploratoryDraft,
   queryLabel,
   reviewDecisionLabel,
@@ -375,40 +373,5 @@ export function ArtifactCard({
     >
       {children}
     </ArtifactCardShell>
-  );
-}
-
-export interface HandoffDocumentCardProps {
-  fromTitle: string;
-  summary: string;
-  artifactRefs?: string[];
-  suggestedCapabilities?: string[];
-}
-
-export function HandoffDocumentCard({
-  fromTitle,
-  summary,
-  artifactRefs = [],
-  suggestedCapabilities = [],
-}: HandoffDocumentCardProps) {
-  return (
-    <article className="msg msg-handoff">
-      <div className="handoff-card">
-        <div className="handoff-kicker">来自「{displayTitle(fromTitle)}」的交接文档</div>
-        <p className="handoff-summary">{summary}</p>
-        {(artifactRefs.length > 0 || suggestedCapabilities.length > 0) && (
-          <div className="handoff-meta">
-            {artifactRefs.length > 0 && (
-              <span className="chip">引用产物：{artifactRefs.map(displayTitle).join("、")}</span>
-            )}
-            {suggestedCapabilities.map((capability) => (
-              <span className="chip" key={capability}>
-                {capabilityLabel(capability)}
-              </span>
-            ))}
-          </div>
-        )}
-      </div>
-    </article>
   );
 }
