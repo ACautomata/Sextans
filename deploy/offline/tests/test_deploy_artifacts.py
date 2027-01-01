@@ -303,7 +303,7 @@ class TestDeployArtifacts:
             == "service_healthy"
         )
         assert services["web"]["depends_on"]["control-plane"]["condition"] == "service_healthy"
-        for worker in ("control-plane-consumer", "control-plane-outbox-relay"):
+        for worker in ("control-plane-consumer",):
             assert services[worker]["depends_on"]["control-plane"]["condition"] == "service_healthy"
             assert services[worker]["depends_on"]["redis"]["condition"] == "service_healthy"
 
@@ -312,12 +312,7 @@ class TestDeployArtifacts:
         services = compose["services"]
         assert services["knowledge-ingest"]["environment"]["WORKER_PORT"] == "8010"
         assert "8010/healthz" in " ".join(services["knowledge-ingest"]["healthcheck"]["test"])
-        assert services["control-plane-outbox-relay"]["environment"]["RELAY_PORT"] == "8011"
-        assert services["control-plane-outbox-relay"]["environment"]["DB_CONN_MAX_AGE"] == "0"
-        assert (
-            "8011/healthz"
-            in " ".join(services["control-plane-outbox-relay"]["healthcheck"]["test"])
-        )
+        assert "control-plane-outbox-relay" not in services
         assert services["control-plane-consumer"]["environment"]["CONSUMER_PORT"] == "8012"
         assert services["control-plane-consumer"]["environment"]["DB_CONN_MAX_AGE"] == "0"
         assert "8012/healthz" in " ".join(services["control-plane-consumer"]["healthcheck"]["test"])
@@ -365,7 +360,6 @@ class TestDeployArtifacts:
             "control-plane-celery-worker",
             "control-plane-celery-beat",
             "control-plane-consumer",
-            "control-plane-outbox-relay",
             "agent-runtime",
             "compound-library",
             "molecule-properties",
@@ -806,7 +800,6 @@ class TestDeployArtifacts:
             "planning:8015",
             "collaboration:8008",
             "knowledge-ingest:8010",
-            "control-plane-outbox-relay:8011",
             "control-plane-consumer:8012",
             "operations-exporter:8013",
         }

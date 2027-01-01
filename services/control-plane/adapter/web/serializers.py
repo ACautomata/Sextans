@@ -4,7 +4,6 @@ from application.archive.model import RawArchiveAnomaly, RawArchiveRecord, RawAr
 from application.artifact.export import ArtifactExport
 from application.artifact.model import Artifact
 from application.audit.model import AuditEntry
-from application.handoff.model import HandoffDocument
 from application.identity.model import User
 from application.session.model import Message, Session
 
@@ -26,7 +25,6 @@ class ApiPayloadSerializer:
             "id": str(session.id),
             "tenant_id": str(session.tenant_id),
             "user_id": str(session.user_id),
-            "stage": session.stage,
             "kind": session.kind,
             "history_completeness": session.history_completeness,
             "title": session.title,
@@ -40,7 +38,6 @@ class ApiPayloadSerializer:
             "parent_session_id": (
                 str(session.parent_session_id) if session.parent_session_id else None
             ),
-            "handoff_id": str(session.handoff_id) if session.handoff_id else None,
             "read_only": session.read_only,
             "created_at": session.created_at.isoformat(),
             "updated_at": session.updated_at.isoformat(),
@@ -140,30 +137,6 @@ class ApiPayloadSerializer:
             "filename": export.filename,
             "content_type": export.content_type,
             "size": export.size,
-        }
-
-    def handoff(self, document: HandoffDocument) -> dict:
-        return {
-            "id": str(document.id),
-            "handoff_id": str(document.id),
-            "schema_version": document.schema_version,
-            "tenant_id": str(document.tenant_id),
-            "from_session_id": str(document.from_session_id),
-            "to_session_id": (str(document.to_session_id) if document.to_session_id else None),
-            "from_stage": document.from_stage,
-            "to_stage": document.to_stage,
-            "instruction": document.instruction,
-            "prompt": document.prompt,
-            "payload": document.payload,
-            "artifact_refs": document.artifact_refs,
-            "suggested_skills": document.suggested_skills,
-            "redaction_notes": document.redaction_notes,
-            "context_report": document.context_report,
-            "status": document.status,
-            "created_by": str(document.created_by) if document.created_by else None,
-            "created_at": document.created_at.isoformat(),
-            "confirmed_at": (document.confirmed_at.isoformat() if document.confirmed_at else None),
-            "idempotency_key": document.idempotency_key,
         }
 
     def lineage(self, sessions: list[Session]) -> list[dict]:

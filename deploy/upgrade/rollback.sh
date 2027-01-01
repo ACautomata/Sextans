@@ -30,7 +30,6 @@ ROLLBACK_ORDER=(
   knowledge-ingest
   control-plane-celery-worker
   control-plane-celery-beat
-  control-plane-outbox-relay
   control-plane-consumer
   agent-runtime
   collaboration

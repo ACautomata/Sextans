@@ -60,7 +60,6 @@ PAYLOAD_KEYS = frozenset(
         "input",
         "output",
         "artifact_payload",
-        "handoff_payload",
     }
 )
 PII_KEYS = frozenset(

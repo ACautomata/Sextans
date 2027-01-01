@@ -777,7 +777,6 @@ class DjangoEventRepository:
             session_id=task.id,
             tenant_id=task.tenant_id,
             user_id=task.user_id,
-            stage=task.stage,
             session_kind=task.kind,
             message=messages[-1] if messages else None,
             preceding_messages=messages[:-1],

@@ -10,7 +10,6 @@ from adapter.runtime.client import (
     HttpAgentRuntimeGateway,
     RuntimeUnavailable,
 )
-from application.handoff.model import HandoffDraftUnavailable, InvalidHandoffInput
 from application.session.model import (
     InterruptNotPending,
     InvalidSessionInput,
@@ -20,7 +19,6 @@ from application.session.model import (
     SessionNotFound,
 )
 from sextans.contracts import (
-    HandoffDraftRequest,
     RuntimeCancelRequest,
     RuntimeMessage,
     RuntimeResumeRequest,
@@ -69,7 +67,6 @@ class TestRuntimeClient:
             session_id=SESSION_ID,
             tenant_id=TENANT_ID,
             user_id=uuid4(),
-            stage="molecule",
             message=RuntimeMessage(id=uuid4(), seq=1, content=[{"type": "text", "text": "你好"}]),
             request_id="req-1",
         )
@@ -159,33 +156,6 @@ class TestRuntimeClient:
         )
         with pytest.raises(RuntimeRateLimited):
             limited.resume(request, "idem-1")
-
-    def test_draft_handoff_maps_client_errors_to_handoff_domain_errors(self) -> None:
-        request = HandoffDraftRequest(
-            session_id=str(SESSION_ID),
-            tenant_id=str(TENANT_ID),
-            user_id=str(uuid4()),
-            instruction="",
-            request_id="req-1",
-        )
-        invalid = self.make_gateway(
-            StubClient(self.make_response(400, {"detail": "bad instruction"}))
-        )
-        with pytest.raises(InvalidHandoffInput):
-            invalid.draft_handoff(request)
-
-        conflict = self.make_gateway(
-            StubClient(self.make_response(409, {"detail": "no candidates"}))
-        )
-        with pytest.raises(HandoffDraftUnavailable) as exc:
-            conflict.draft_handoff(request)
-        assert "no candidates" in str(exc.value)
-
-        forbidden = self.make_gateway(
-            StubClient(self.make_response(403, {"detail": "tenant mismatch"}))
-        )
-        with pytest.raises(SessionForbidden):
-            forbidden.draft_handoff(request)
 
     def test_cancel_maps_client_errors_to_domain_errors(self) -> None:
         request = RuntimeCancelRequest(

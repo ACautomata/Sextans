@@ -16,7 +16,6 @@ from application.artifact.use_case import RecordArtifact
 from application.session.model import Session
 from django.contrib.auth.hashers import make_password
 from django.test import Client
-from testsupport.historical_stage_fixture import HistoricalStageFixture
 
 PLAN_PAYLOAD = {
     "template_id": "electrolyte_preparation",
@@ -62,13 +61,10 @@ class TestArtifactApi:
         session["user_id"] = str(user.id)
         session.save()
 
-    def create_session_row(
-        self, user: UserRow, status: str = "active", *, legacy: bool = True
-    ) -> Session:
+    def create_session_row(self, user: UserRow, status: str = "active") -> Session:
         session = Session(
             id=uuid4(), tenant_id=user.tenant_id, user_id=user.id,
-            stage="molecule" if legacy else None,
-            kind="legacy_stage" if legacy else "research_task",
+            kind="research_task",
             title="会话", status=status, depth=0,
             created_at=datetime.now(UTC), updated_at=datetime.now(UTC),
         )
@@ -107,10 +103,7 @@ class TestArtifactApi:
         member = self.create_user("member", tenant)
         viewer = self.create_user("viewer", tenant)
         session = self.create_session_row(member)
-        artifact = HistoricalStageFixture(session).artifact(
-            session, title="候选分子（2 个）", summary="已按 2 个候选分子排序",
-            payload={"candidates": [{"molecule_id": "M-002", "name": "碳酸乙烯酯"}]},
-        )
+        artifact = self.seed_artifact(session)
 
         client = Client()
         self.login_client(client, member)
@@ -136,7 +129,7 @@ class TestArtifactApi:
     def test_confirm_edit_and_reject_artifact_persist_decision_and_audit(self) -> None:
         tenant = self.create_tenant()
         member = self.create_user("member", tenant)
-        session = self.create_session_row(member, legacy=False)
+        session = self.create_session_row(member)
         artifact = self.seed_artifact(session)
         client = Client()
         self.login_client(client, member)
@@ -192,7 +185,7 @@ class TestArtifactApi:
         member = self.create_user("member", tenant)
         other = self.create_user("member", tenant)
         viewer = self.create_user("viewer", tenant)
-        session = self.create_session_row(member, legacy=False)
+        session = self.create_session_row(member)
         artifact = self.seed_artifact(session)
         url = f"/api/sessions/{session.id}/artifacts/{artifact.id}"
 
@@ -226,7 +219,7 @@ class TestArtifactApi:
     def test_edit_and_confirm_reject_negative_or_out_of_range_numbers(self) -> None:
         tenant = self.create_tenant()
         member = self.create_user("member", tenant)
-        session = self.create_session_row(member, legacy=False)
+        session = self.create_session_row(member)
         artifact = self.seed_plan_artifact(session)
         client = Client()
         self.login_client(client, member)
@@ -284,7 +277,7 @@ class TestArtifactApi:
     def test_artifact_decision_rejected_on_archived_session(self) -> None:
         tenant = self.create_tenant()
         member = self.create_user("member", tenant)
-        session = self.create_session_row(member, status="archived", legacy=False)
+        session = self.create_session_row(member, status="archived")
         artifact = self.seed_artifact(session)
         client = Client()
         self.login_client(client, member)
@@ -300,7 +293,7 @@ class TestArtifactApi:
     def test_historical_non_compliant_plan_reports_field_errors_and_can_be_remediated(self) -> None:
         tenant = self.create_tenant()
         member = self.create_user("member", tenant)
-        session = self.create_session_row(member, legacy=False)
+        session = self.create_session_row(member)
         non_compliant = {
             **PLAN_PAYLOAD,
             "bill_of_materials": [
@@ -369,7 +362,7 @@ class TestArtifactApi:
     def test_legal_three_artifact_types_keep_content_through_edit_and_confirm(self) -> None:
         tenant = self.create_tenant()
         member = self.create_user("member", tenant)
-        session = self.create_session_row(member, legacy=False)
+        session = self.create_session_row(member)
         client = Client()
         self.login_client(client, member)
         payloads = {

@@ -16,8 +16,8 @@ from memory.application.hotnote.use_case import HotNoteUseCase
 from psycopg import sql
 from sextans.contracts.memory import HotNoteContent
 
-_migration_0032 = importlib.import_module(
-    "adapter.db.session.migrations.0032_raw_archive_search_trgm"
+_session_baseline = importlib.import_module(
+    "adapter.db.session.migrations.0001_initial"
 )
 
 
@@ -108,7 +108,7 @@ class MemoryDatabase:
                 "CREATE INDEX raw_archive_search_bigram_gin "
                 "ON session.raw_archive_search_entry USING gin (tsv_bigram)"
             )
-            conn.execute(_migration_0032.FORWARD_SQL)
+            conn.execute(_session_baseline.RAW_ARCHIVE_SEARCH_TRGM_SQL)
             conn.execute("INSERT INTO identity.tenant VALUES (%s, 'tenant')", (self.tenant_id,))
             conn.execute(
                 "INSERT INTO identity.user VALUES (%s,%s,'member',true)",

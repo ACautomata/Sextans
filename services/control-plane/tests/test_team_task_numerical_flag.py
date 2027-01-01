@@ -15,8 +15,6 @@ from adapter.db.session.models import TeamTask as TeamTaskRow
 from adapter.db.session.models import ToolCall as ToolCallRow
 from django.conf import settings
 from django.core.management import call_command
-from django.db import connections
-from django.db.migrations.executor import MigrationExecutor
 from drf_spectacular.generators import SchemaGenerator
 from psycopg_pool import AsyncConnectionPool
 from rest_framework.test import APIClient
@@ -126,88 +124,26 @@ class TestTeamTaskRequiresNumericalApi:
 
 
 @pytest.mark.django_db(databases=["default", "session"], transaction=True)
-class TestTeamTaskMigration0033:
-    def test_0033_depends_on_0032_and_up_down_grants_select(self) -> None:
-        admin_dsn = (
-            f"host={settings.DATABASES['session']['HOST']} "
-            f"port={settings.DATABASES['session']['PORT']} "
-            f"user={settings.DATABASES['session']['USER']} "
-            f"password={settings.DATABASES['session']['PASSWORD']} dbname=postgres"
-        )
-        created_role = False
-        with psycopg.connect(admin_dsn, autocommit=True) as conn:
-            exists = conn.execute(
-                "SELECT 1 FROM pg_roles WHERE rolname = 'agent_runtime'"
-            ).fetchone()
-            if exists is None:
-                conn.execute("CREATE ROLE agent_runtime NOLOGIN")
-                created_role = True
-
+class TestTeamTaskBaselineSchema:
+    def test_baseline_declares_requires_numerical_and_grants_team_task_select(self) -> None:
         db = settings.DATABASES["session"]
         db_dsn = (
             f"host={db['HOST']} port={db['PORT']} user={db['USER']} "
             f"password={db['PASSWORD']} dbname={db['NAME']}"
         )
-
-        def privilege() -> bool:
-            with psycopg.connect(db_dsn) as conn:
-                row = conn.execute(
-                    "SELECT has_table_privilege(%s, 'session.team_task', 'SELECT')",
-                    ("agent_runtime",),
-                ).fetchone()
-                return bool(row and row[0])
-
-        def column_exists() -> bool:
-            with psycopg.connect(db_dsn) as conn:
-                row = conn.execute(
-                    "SELECT 1 FROM information_schema.columns "
-                    "WHERE table_schema = 'session' AND table_name = 'team_task' "
-                    "AND column_name = 'requires_numerical'"
-                ).fetchone()
-                return row is not None
-
-        leaf = connections["session"]
-        try:
-            connections.close_all()
-            leaf = connections["session"]
-            executor = MigrationExecutor(leaf)
-            target = ("session_db", "0033_team_task_requires_numerical")
-            previous = ("session_db", "0032_experiment_planning_report_type")
-            assert target in executor.loader.graph.nodes
-            assert previous in executor.loader.graph.nodes[target].dependencies
-
-            # conftest 已在创建角色前执行过 migrate；先回退到 0032 确保 0033 的 GRANT 真正重放。
-            executor.migrate([previous])
-            executor = MigrationExecutor(connections["session"])
-            executor.migrate([target])
-            assert column_exists() is True
-            assert privilege() is True
-
-            reverse_executor = MigrationExecutor(connections["session"])
-            reverse_executor.migrate([previous])
-            assert column_exists() is False
-            assert privilege() is False
-
-            forward_executor = MigrationExecutor(connections["session"])
-            forward_executor.migrate([target])
-            assert column_exists() is True
-            assert privilege() is True
-
-            call_command("makemigrations", "session_db", dry_run=True, check=True, verbosity=0)
-        finally:
-            connections.close_all()
-            restore_executor = MigrationExecutor(connections["session"])
-            restore_executor.migrate(restore_executor.loader.graph.leaf_nodes("session_db"))
-            connections.close_all()
-            if created_role:
-                with psycopg.connect(admin_dsn, autocommit=True) as conn:
-                    conn.execute(
-                        "REVOKE ALL ON session.team_task FROM agent_runtime"
-                    )
-                    conn.execute(
-                        "REVOKE ALL ON SCHEMA session FROM agent_runtime"
-                    )
-                    conn.execute("DROP ROLE IF EXISTS agent_runtime")
+        with psycopg.connect(db_dsn) as conn:
+            column = conn.execute(
+                "SELECT 1 FROM information_schema.columns "
+                "WHERE table_schema = 'session' AND table_name = 'team_task' "
+                "AND column_name = 'requires_numerical'"
+            ).fetchone()
+            assert column is not None
+            privilege = conn.execute(
+                "SELECT has_table_privilege(%s, 'session.team_task', 'SELECT')",
+                ("agent_runtime",),
+            ).fetchone()
+            assert bool(privilege and privilege[0]) is True
+        call_command("makemigrations", "session_db", dry_run=True, check=True, verbosity=0)
 
     def test_initdb_least_privilege_sql_grants_team_task_select(self) -> None:
         sql_text = (

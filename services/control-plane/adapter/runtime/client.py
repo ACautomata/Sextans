@@ -7,11 +7,6 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 import httpx
-from application.handoff.model import (
-    HandoffDraftUnavailable,
-    HandoffNotFound,
-    InvalidHandoffInput,
-)
 from application.session.model import (
     InterruptNotPending,
     InvalidSessionInput,
@@ -23,8 +18,6 @@ from application.session.model import (
 from django.conf import settings
 from sextans.common import InternalToken
 from sextans.contracts import (
-    HandoffDraft,
-    HandoffDraftRequest,
     ManualCompactRequest,
     ManualCompactResponse,
     RunAccepted,
@@ -64,11 +57,6 @@ class HttpAgentRuntimeGateway:
         invalid=InvalidSessionInput,
         not_found=SessionNotFound,
         conflict=InterruptNotPending,
-    )
-    HANDOFF_ERRORS = ClientErrorMapping(
-        invalid=InvalidHandoffInput,
-        not_found=HandoffNotFound,
-        conflict=HandoffDraftUnavailable,
     )
 
     def __init__(
@@ -169,27 +157,6 @@ class HttpAgentRuntimeGateway:
             return RunAccepted.model_validate(response.json()).run_id
         except ValueError as exc:
             logger.warning("agent runtime resume returned an invalid response: %s", exc)
-            raise RuntimeUnavailable(str(exc)) from exc
-
-    def draft_handoff(self, request: HandoffDraftRequest) -> HandoffDraft:
-        token = InternalToken.issue(
-            secret=self._secret,
-            tenant_id=request.tenant_id,
-            user_id=request.user_id,
-            request_id=request.request_id,
-            scope="runtime:handoff_draft",
-        )
-        response = self._send(
-            f"{self._base_url}/internal/sessions/{request.session_id}/handoff-draft",
-            payload=request.model_dump(mode="json"),
-            headers={"Authorization": f"Bearer {token}", "X-Request-ID": request.request_id},
-            timeout=60.0,
-            errors=self.HANDOFF_ERRORS,
-        )
-        try:
-            return HandoffDraft.model_validate(response.json())
-        except ValueError as exc:
-            logger.warning("agent runtime draft_handoff returned an invalid response: %s", exc)
             raise RuntimeUnavailable(str(exc)) from exc
 
     def cancel(self, request: RuntimeCancelRequest) -> bool:

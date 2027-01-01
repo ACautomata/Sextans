@@ -16,17 +16,15 @@ class TestSessionLineageGuard:
         session_id=None,
         parent_session_id=None,
         depth: int = 0,
-        stage: str = "molecule",
     ) -> dict:
         now = datetime.now(UTC)
         return {
             "id": session_id or uuid4(),
             "tenant_id": tenant_id or uuid4(),
             "user_id": uuid4(),
-            "stage": stage,
+            "kind": "research_task",
             "title": "lineage",
             "parent_session_id": parent_session_id,
-            "handoff_id": None,
             "status": "active",
             "review_mode": "auto",
             "run_state": "idle",
@@ -56,7 +54,6 @@ class TestSessionLineageGuard:
                     tenant_id=tenant_id,
                     parent_session_id=root.id,
                     depth=2,
-                    stage="formulation",
                 )
             )
         child = self.insert(
@@ -64,7 +61,6 @@ class TestSessionLineageGuard:
                 tenant_id=tenant_id,
                 parent_session_id=root.id,
                 depth=1,
-                stage="formulation",
             )
         )
         assert child.depth == 1
@@ -80,7 +76,6 @@ class TestSessionLineageGuard:
                     tenant_id=tenant_id,
                     parent_session_id=foreign_root.id,
                     depth=1,
-                    stage="formulation",
                 )
             )
         with pytest.raises(DatabaseError), transaction.atomic(using="session"):
@@ -89,7 +84,6 @@ class TestSessionLineageGuard:
                     tenant_id=tenant_id,
                     parent_session_id=uuid4(),
                     depth=1,
-                    stage="formulation",
                 )
             )
 
@@ -102,7 +96,6 @@ class TestSessionLineageGuard:
                 tenant_id=tenant_id,
                 parent_session_id=root.id,
                 depth=1,
-                stage="formulation",
             )
         )
         grandchild = self.insert(
@@ -110,7 +103,6 @@ class TestSessionLineageGuard:
                 tenant_id=tenant_id,
                 parent_session_id=child.id,
                 depth=2,
-                stage="material",
             )
         )
         with pytest.raises(DatabaseError), transaction.atomic(using="session"):

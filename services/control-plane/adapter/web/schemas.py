@@ -36,10 +36,7 @@ class SessionSerializer(serializers.Serializer):
     id = serializers.CharField()
     tenant_id = serializers.CharField()
     user_id = serializers.CharField()
-    stage = serializers.ChoiceField(
-        choices=["molecule", "formulation", "material"], allow_null=True
-    )
-    kind = serializers.ChoiceField(choices=["research_task", "legacy_stage"])
+    kind = serializers.ChoiceField(choices=["research_task"])
     history_completeness = serializers.ChoiceField(choices=["complete", "not_declared"])
     title = serializers.CharField(allow_null=True)
     status = serializers.ChoiceField(
@@ -60,7 +57,6 @@ class SessionSerializer(serializers.Serializer):
     last_event_id = serializers.CharField(allow_null=True)
     depth = serializers.IntegerField()
     parent_session_id = serializers.CharField(allow_null=True)
-    handoff_id = serializers.CharField(allow_null=True)
     read_only = serializers.BooleanField()
     created_at = serializers.DateTimeField()
     updated_at = serializers.DateTimeField()
@@ -123,29 +119,6 @@ class ArtifactExportSerializer(serializers.Serializer):
     size = serializers.IntegerField()
 
 
-class HandoffSerializer(serializers.Serializer):
-    id = serializers.CharField()
-    handoff_id = serializers.CharField()
-    schema_version = serializers.CharField()
-    tenant_id = serializers.CharField()
-    from_session_id = serializers.CharField()
-    to_session_id = serializers.CharField(allow_null=True)
-    from_stage = serializers.ChoiceField(choices=["molecule", "formulation", "material"])
-    to_stage = serializers.ChoiceField(choices=["molecule", "formulation", "material"])
-    instruction = serializers.CharField()
-    prompt = serializers.CharField()
-    payload = serializers.DictField()
-    artifact_refs = serializers.ListField(child=serializers.CharField())
-    suggested_skills = serializers.ListField(child=serializers.CharField())
-    redaction_notes = serializers.ListField(child=serializers.CharField())
-    context_report = serializers.DictField()
-    status = serializers.ChoiceField(choices=["draft", "confirmed", "failed"])
-    created_by = serializers.CharField(allow_null=True)
-    created_at = serializers.DateTimeField()
-    confirmed_at = serializers.DateTimeField(allow_null=True)
-    idempotency_key = serializers.CharField(allow_null=True)
-
-
 class AuditEntrySerializer(serializers.Serializer):
     id = serializers.CharField()
     tenant_id = serializers.CharField()
@@ -165,10 +138,7 @@ class LineageNodeSerializer(serializers.Serializer):
     id = serializers.CharField()
     tenant_id = serializers.CharField()
     user_id = serializers.CharField()
-    stage = serializers.ChoiceField(
-        choices=["molecule", "formulation", "material"], allow_null=True
-    )
-    kind = serializers.ChoiceField(choices=["research_task", "legacy_stage"])
+    kind = serializers.ChoiceField(choices=["research_task"])
     history_completeness = serializers.ChoiceField(choices=["complete", "not_declared"])
     title = serializers.CharField(allow_null=True)
     status = serializers.ChoiceField(
@@ -228,25 +198,6 @@ class ArtifactExportEnvelopeSerializer(serializers.Serializer):
     export = ArtifactExportSerializer()
 
 
-class HandoffEnvelopeSerializer(serializers.Serializer):
-    handoff = HandoffSerializer()
-
-
-class HandoffsEnvelopeSerializer(serializers.Serializer):
-    handoffs = HandoffSerializer(many=True)
-    incoming = HandoffSerializer(allow_null=True)
-
-
-class HandoffConfirmEnvelopeSerializer(serializers.Serializer):
-    handoff = HandoffSerializer()
-    session = SessionSerializer()
-
-
-class HandoffContextEnvelopeSerializer(serializers.Serializer):
-    handoff = HandoffSerializer(allow_null=True)
-    artifacts = ArtifactSerializer(many=True)
-
-
 class AuditEntriesEnvelopeSerializer(serializers.Serializer):
     entries = AuditEntrySerializer(many=True)
 
@@ -265,7 +216,6 @@ class HealthSerializer(serializers.Serializer):
 
 
 class CreateSessionRequestSerializer(serializers.Serializer):
-    stage = serializers.ChoiceField(choices=["molecule", "formulation", "material"], required=False)
     title = serializers.CharField(required=False, allow_null=True)
 
 
@@ -316,17 +266,6 @@ class ArtifactDecisionRequestSerializer(serializers.Serializer):
 
 class ArtifactExportRequestSerializer(serializers.Serializer):
     format = serializers.ChoiceField(choices=["docx", "pdf"])
-
-
-class HandoffDraftRequestSerializer(serializers.Serializer):
-    instruction = serializers.CharField(required=False, allow_blank=True)
-
-
-class HandoffConfirmRequestSerializer(serializers.Serializer):
-    prompt = serializers.CharField(required=False)
-    payload = serializers.DictField(required=False)
-    artifact_refs = serializers.ListField(child=serializers.CharField(), required=False)
-    suggested_skills = serializers.ListField(child=serializers.CharField(), required=False)
 
 
 class RawArchiveRecordSerializer(serializers.Serializer):

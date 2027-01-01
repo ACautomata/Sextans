@@ -11,11 +11,9 @@ class Session(models.Model):
     id = models.UUIDField(primary_key=True, default=Uuid7.new, editable=False)
     tenant_id = models.UUIDField()
     user_id = models.UUIDField()
-    stage = models.TextField(null=True, blank=True)
-    kind = models.TextField(default="legacy_stage")
+    kind = models.TextField(default="research_task")
     title = models.TextField(null=True, blank=True)
     parent_session_id = models.UUIDField(null=True, blank=True)
-    handoff_id = models.UUIDField(null=True, blank=True)
     status = models.TextField(default="active")
     review_mode = models.TextField(default="auto")
     run_state = models.TextField(default="idle")
@@ -42,14 +40,8 @@ class Session(models.Model):
         ]
         constraints = [
             models.CheckConstraint(
-                condition=(
-                    models.Q(kind="research_task", stage__isnull=True)
-                    | models.Q(
-                        kind="legacy_stage",
-                        stage__in=["molecule", "formulation", "material"],
-                    )
-                ),
-                name="session_kind_stage_valid",
+                condition=models.Q(kind="research_task"),
+                name="session_kind_valid",
             ),
             models.CheckConstraint(
                 condition=models.Q(
@@ -292,55 +284,6 @@ class Artifact(models.Model):
         ]
 
 
-class HandoffDocument(models.Model):
-    id = models.UUIDField(primary_key=True, default=Uuid7.new, editable=False)
-    schema_version = models.TextField(default=SCHEMA_VERSION)
-    tenant_id = models.UUIDField()
-    from_session_id = models.UUIDField()
-    to_session_id = models.UUIDField(null=True, blank=True)
-    from_stage = models.TextField()
-    to_stage = models.TextField()
-    instruction = models.TextField(default="")
-    prompt = models.TextField()
-    payload = models.JSONField(default=dict)
-    artifact_refs = ArrayField(models.UUIDField(), default=list)
-    suggested_skills = ArrayField(models.TextField(), default=list)
-    redaction_notes = ArrayField(models.TextField(), default=list)
-    context_report = models.JSONField(default=dict)
-    status = models.TextField(default="draft")
-    created_by = models.UUIDField(null=True, blank=True)
-    created_at = models.DateTimeField()
-    confirmed_at = models.DateTimeField(null=True, blank=True)
-    idempotency_key = models.TextField(null=True, blank=True)
-
-    class Meta:
-        app_label = "session_db"
-        db_table = "handoff_document"
-        indexes = [
-            models.Index(fields=["tenant_id", "from_session_id"], name="handoff_tenant_from_idx"),
-            models.Index(fields=["tenant_id", "to_session_id"], name="handoff_tenant_to_idx"),
-        ]
-        constraints = [
-            models.UniqueConstraint(
-                fields=["tenant_id", "from_session_id", "idempotency_key"],
-                condition=models.Q(idempotency_key__isnull=False),
-                name="handoff_tenant_session_idempotency_unique",
-            ),
-            models.CheckConstraint(
-                condition=models.Q(status__in=["draft", "confirmed", "failed"]),
-                name="handoff_status_valid",
-            ),
-            models.CheckConstraint(
-                condition=models.Q(from_stage__in=["molecule", "formulation", "material"]),
-                name="handoff_from_stage_valid",
-            ),
-            models.CheckConstraint(
-                condition=models.Q(to_stage__in=["molecule", "formulation", "material"]),
-                name="handoff_to_stage_valid",
-            ),
-        ]
-
-
 class InterruptResume(models.Model):
     """Completed interrupt resume receipt keyed by session + Idempotency-Key."""
 
@@ -361,39 +304,6 @@ class InterruptResume(models.Model):
                 fields=["session", "idempotency_key"],
                 name="interrupt_resume_session_key_unique",
             )
-        ]
-
-
-class OutboxEvent(models.Model):
-    id = models.UUIDField(primary_key=True, default=Uuid7.new, editable=False)
-    tenant_id = models.UUIDField()
-    aggregate_type = models.TextField()
-    aggregate_id = models.UUIDField()
-    event_type = models.TextField()
-    payload = models.JSONField(default=dict)
-    status = models.TextField(default="pending")
-    attempts = models.IntegerField(default=0)
-    created_at = models.DateTimeField()
-    published_at = models.DateTimeField(null=True, blank=True)
-
-    class Meta:
-        app_label = "session_db"
-        db_table = "outbox_event"
-        indexes = [
-            models.Index(
-                fields=["status", "created_at"],
-                name="outbox_pending_idx",
-                condition=models.Q(status="pending"),
-            )
-        ]
-        constraints = [
-            models.CheckConstraint(
-                condition=models.Q(status__in=["pending", "published", "failed"]),
-                name="outbox_status_valid",
-            ),
-            models.CheckConstraint(
-                condition=models.Q(attempts__gte=0), name="outbox_attempts_valid"
-            ),
         ]
 
 

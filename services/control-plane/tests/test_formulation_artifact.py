@@ -13,14 +13,12 @@ from adapter.db.identity.models import User as UserRow
 from adapter.db.repositories import DjangoSessionRepository
 from adapter.db.session.models import Artifact as ArtifactRow
 from adapter.db.session.models import AuditLog as AuditLogRow
-from adapter.db.session.models import Session as SessionRow
 from adapter.events.consumer import EventConsumer
 from application.artifact.use_case import RecordArtifact
 from application.session.model import Session
 from django.contrib.auth.hashers import make_password
 from django.test import Client
-from sextans.contracts import HandoffDraft, SSEEvent, SSEEventType
-from testsupport.historical_stage_fixture import HistoricalStageFixture
+from sextans.contracts import SSEEvent, SSEEventType
 
 
 class FakeRedis:
@@ -137,11 +135,6 @@ class TestFormulationArtifact:
         self,
         user: UserRow,
         *,
-        legacy: bool = True,
-        stage: str = "formulation",
-        depth: int = 0,
-        parent_session_id: UUID | None = None,
-        handoff_id: UUID | None = None,
         status: str = "active",
         title: str = "高镍三元电解液配方筛查",
     ) -> Session:
@@ -149,28 +142,15 @@ class TestFormulationArtifact:
             id=uuid4(),
             tenant_id=user.tenant_id,
             user_id=user.id,
-            stage=stage if legacy else None,
-            kind="legacy_stage" if legacy else "research_task",
+            kind="research_task",
             title=title,
             status=status,
-            depth=depth,
+            depth=0,
             created_at=datetime.now(UTC),
             updated_at=datetime.now(UTC),
-            parent_session_id=parent_session_id,
-            handoff_id=handoff_id,
         )
         DjangoSessionRepository().add(session)
         return session
-
-    def seed_formulation_artifact(self, session: Session) -> UUID:
-        artifact = HistoricalStageFixture(session).artifact(
-            session,
-            artifact_type="formulation_candidates",
-            title="候选配方：高镍三元电解液候选配方 A",
-            summary="高镍三元电解液候选配方 A 通过 10 条规则校验",
-            payload=FORMULATION_PAYLOAD,
-        )
-        return artifact.id
 
     def patch_json(self, client: Client, url: str, payload: dict):
         return client.patch(url, data=json.dumps(payload), content_type="application/json")
@@ -187,7 +167,7 @@ class TestFormulationArtifact:
     def test_formulation_candidates_event_persists_artifact_with_rule_report(self) -> None:
         tenant = self.create_tenant()
         member = self.create_user("member", tenant)
-        session = self.create_session_row(member, legacy=False)
+        session = self.create_session_row(member)
         artifact_id = uuid4()
         redis = FakeRedis()
         audit = FakeAudit()
@@ -228,7 +208,7 @@ class TestFormulationArtifact:
     def test_formulation_artifact_confirm_edit_reject_through_api(self) -> None:
         tenant = self.create_tenant()
         member = self.create_user("member", tenant)
-        session = self.create_session_row(member, legacy=False)
+        session = self.create_session_row(member)
         artifact_id = (
             RecordArtifact(DjangoArtifactRepository())
             .execute(
@@ -289,7 +269,7 @@ class TestFormulationArtifact:
     def test_formulation_edit_rejects_ratio_outside_unit_interval(self) -> None:
         tenant = self.create_tenant()
         member = self.create_user("member", tenant)
-        session = self.create_session_row(member, legacy=False)
+        session = self.create_session_row(member)
         artifact_id = (
             RecordArtifact(DjangoArtifactRepository())
             .execute(
@@ -321,51 +301,3 @@ class TestFormulationArtifact:
         payload["candidates"][0]["components"][0]["ratio"] = 0
         ok = self.patch_json(client, url, {"action": "edit", "payload": payload})
         assert ok.status_code == 200
-
-    @pytest.mark.django_db(databases=["default", "session"])
-    def test_formulation_artifact_is_read_only_for_downstream_material_session(self) -> None:
-        tenant = self.create_tenant()
-        member = self.create_user("member", tenant)
-        upstream = self.create_session_row(member, stage="formulation")
-        artifact_id = self.seed_formulation_artifact(upstream)
-        client = Client()
-        self.login_client(client, member)
-
-        draft = HandoffDraft(
-            from_stage="formulation",
-            to_stage="material",
-            prompt="基于上游候选配方编写实验方案。",
-            payload={
-                "formulation": {
-                    "components": FORMULATION_PAYLOAD["candidates"][0]["components"],
-                    "process_params": FORMULATION_PAYLOAD["candidates"][0]["process_params"],
-                },
-                "validation_report": FORMULATION_PAYLOAD["candidates"][0]["validation_report"],
-                "evidence_refs": ["P-1"],
-            },
-            artifact_refs=[str(artifact_id)],
-            suggested_skills=["material_writing"],
-        )
-        handoff, downstream = HistoricalStageFixture(upstream).handoff(upstream, draft)
-        downstream_id = downstream.id
-        assert handoff.status == "confirmed"
-        assert downstream.stage == "material"
-
-        context = client.get(f"/api/sessions/{downstream_id}/handoff-context")
-        assert context.status_code == 200
-        artifacts = context.json()["artifacts"]
-        assert [a["id"] for a in artifacts] == [str(artifact_id)]
-        assert artifacts[0]["artifact_type"] == "formulation_candidates"
-        assert artifacts[0]["payload"]["candidates"][0]["validation_report"]["passed"] is True
-
-        referenced = client.get(f"/api/sessions/{downstream_id}/referenced-artifacts/{artifact_id}")
-        assert referenced.status_code == 200
-        assert referenced.json()["artifact"]["id"] == str(artifact_id)
-
-        SessionRow.objects.using("session").filter(id=downstream_id).update(status="active")
-        read_only = self.patch_json(
-            client,
-            f"/api/sessions/{downstream_id}/artifacts/{artifact_id}",
-            {"action": "confirm"},
-        )
-        assert read_only.status_code == 409

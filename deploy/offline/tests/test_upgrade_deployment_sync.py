@@ -60,7 +60,6 @@ APP_SERVICES = (
     "collaboration",
     "agent-runtime",
     "control-plane-consumer",
-    "control-plane-outbox-relay",
     "control-plane-celery-beat",
     "control-plane-celery-worker",
     "knowledge-ingest",
@@ -125,7 +124,6 @@ class DeploymentFixture:
             "control-plane-celery-worker",
             "control-plane-celery-beat",
             "control-plane-consumer",
-            "control-plane-outbox-relay",
             "knowledge-ingest",
             "web",
         ]

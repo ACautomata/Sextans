@@ -21,7 +21,6 @@ from django.contrib.auth.hashers import make_password
 from django.test import Client
 from docx import Document
 from minio.error import S3Error
-from testsupport.historical_stage_fixture import HistoricalStageFixture
 
 COMPONENTS = [
     {"name": "碳酸乙烯酯", "role": "solvent", "ratio": 0.30},
@@ -163,25 +162,15 @@ class TestExperimentPlanExport:
         session["user_id"] = str(user.id)
         session.save()
 
-    def create_session_row(
-        self,
-        user: UserRow,
-        *,
-        legacy: bool = True,
-        stage: str = "material",
-        depth: int = 0,
-        parent_session_id: UUID | None = None,
-    ) -> Session:
+    def create_session_row(self, user: UserRow) -> Session:
         session = Session(
             id=uuid4(),
             tenant_id=user.tenant_id,
             user_id=user.id,
-            stage=stage if legacy else None,
-            kind="legacy_stage" if legacy else "research_task",
+            kind="research_task",
             title="高镍三元电解液实验材料编写",
             status="active",
-            depth=depth,
-            parent_session_id=parent_session_id,
+            depth=0,
             created_at=datetime.now(UTC),
             updated_at=datetime.now(UTC),
         )
@@ -189,8 +178,10 @@ class TestExperimentPlanExport:
         return session
 
     def seed_plan_artifact(self, session: Session, artifact_type: str = "experiment_plan"):
-        return HistoricalStageFixture(session).artifact(
-            session,
+        return RecordArtifact(DjangoArtifactRepository()).execute(
+            tenant_id=session.tenant_id,
+            session_id=session.id,
+            artifact_id=uuid4(),
             artifact_type=artifact_type,
             title=PLAN_PAYLOAD["title"],
             summary="电解液配制实验方案（v2），含 3 个章节、2 个步骤、2 项物料",
@@ -250,7 +241,7 @@ class TestExperimentPlanExport:
     def test_export_experiment_plan_to_docx_and_pdf_and_download(self) -> None:
         tenant = self.create_tenant()
         member = self.create_user("member", tenant)
-        session = self.create_session_row(member, legacy=False)
+        session = self.create_session_row(member)
         artifact = RecordArtifact(DjangoArtifactRepository()).execute(
             tenant_id=session.tenant_id, session_id=session.id, artifact_id=uuid4(),
             artifact_type="experiment_plan", title=PLAN_PAYLOAD["title"],
@@ -341,7 +332,7 @@ class TestExperimentPlanExport:
     def test_download_before_export_returns_404_and_invalid_format_returns_400(self) -> None:
         tenant = self.create_tenant()
         member = self.create_user("member", tenant)
-        session = self.create_session_row(member, legacy=False)
+        session = self.create_session_row(member)
         artifact = RecordArtifact(DjangoArtifactRepository()).execute(
             tenant_id=session.tenant_id, session_id=session.id, artifact_id=uuid4(),
             artifact_type="experiment_plan", title=PLAN_PAYLOAD["title"],
@@ -369,7 +360,7 @@ class TestExperimentPlanExport:
     def test_storage_outage_returns_503_instead_of_404(self) -> None:
         tenant = self.create_tenant()
         member = self.create_user("member", tenant)
-        session = self.create_session_row(member, legacy=False)
+        session = self.create_session_row(member)
         artifact = RecordArtifact(DjangoArtifactRepository()).execute(
             tenant_id=session.tenant_id, session_id=session.id, artifact_id=uuid4(),
             artifact_type="experiment_plan", title=PLAN_PAYLOAD["title"],
@@ -392,7 +383,7 @@ class TestExperimentPlanExport:
     def test_download_returns_404_when_export_object_is_missing(self) -> None:
         tenant = self.create_tenant()
         member = self.create_user("member", tenant)
-        session = self.create_session_row(member, legacy=False)
+        session = self.create_session_row(member)
         artifact = RecordArtifact(DjangoArtifactRepository()).execute(
             tenant_id=session.tenant_id, session_id=session.id, artifact_id=uuid4(),
             artifact_type="experiment_plan", title=PLAN_PAYLOAD["title"],
@@ -415,7 +406,7 @@ class TestExperimentPlanExport:
         other_member = self.create_user("member", tenant)
         viewer = self.create_user("viewer", tenant)
         outsider = self.create_user("member")
-        session = self.create_session_row(member, legacy=False)
+        session = self.create_session_row(member)
         artifact = RecordArtifact(DjangoArtifactRepository()).execute(
             tenant_id=session.tenant_id, session_id=session.id, artifact_id=uuid4(),
             artifact_type="experiment_plan", title=PLAN_PAYLOAD["title"],
@@ -448,7 +439,7 @@ class TestExperimentPlanExport:
             assert exported.status_code == 200
 
             # A viewer who owns a session may download an already-exported file (read-only).
-            viewer_session = self.create_session_row(viewer, legacy=False)
+            viewer_session = self.create_session_row(viewer)
             viewer_artifact = self.seed_plan_artifact(viewer_session)
             viewer_key = ExportFormat.object_key(
                 viewer_session.tenant_id, viewer_session.id, viewer_artifact.id, ExportFormat.DOCX
@@ -493,13 +484,17 @@ class TestExperimentPlanExport:
     def test_end_to_end_formulation_to_material_plan_export_in_one_research_task(self) -> None:
         tenant = self.create_tenant()
         member = self.create_user("member", tenant)
-        task = self.create_session_row(member, legacy=False)
+        task = self.create_session_row(member)
         client = Client()
         self.login_client(client, member)
 
-        formulation = HistoricalStageFixture(task).artifact(
-            task, artifact_type="formulation_candidates",
+        formulation = RecordArtifact(DjangoArtifactRepository()).execute(
+            tenant_id=task.tenant_id,
+            session_id=task.id,
+            artifact_id=uuid4(),
+            artifact_type="formulation_candidates",
             title="高镍三元电解液候选配方 A",
+            summary="候选配方",
             payload={
                 "candidates": [{"components": COMPONENTS, "validation_report": {"passed": True}}]
             },
@@ -536,7 +531,7 @@ class TestExperimentPlanExport:
     def test_edit_plan_title_updates_authoritative_title_and_export(self) -> None:
         tenant = self.create_tenant()
         member = self.create_user("member", tenant)
-        session = self.create_session_row(member, legacy=False)
+        session = self.create_session_row(member)
         artifact = RecordArtifact(DjangoArtifactRepository()).execute(
             tenant_id=session.tenant_id, session_id=session.id, artifact_id=uuid4(),
             artifact_type="experiment_plan", title=PLAN_PAYLOAD["title"],
@@ -612,7 +607,7 @@ class TestExperimentPlanExport:
     def test_export_rejects_stored_artifact_with_invalid_steps(self) -> None:
         tenant = self.create_tenant()
         member = self.create_user("member", tenant)
-        session = self.create_session_row(member, legacy=False)
+        session = self.create_session_row(member)
         artifact = RecordArtifact(DjangoArtifactRepository()).execute(
             tenant_id=session.tenant_id, session_id=session.id, artifact_id=uuid4(),
             artifact_type="experiment_plan", title=PLAN_PAYLOAD["title"],
@@ -693,7 +688,7 @@ class TestExperimentPlanExport:
     def test_export_rejects_non_compliant_or_unparseable_materials_without_writing(self) -> None:
         tenant = self.create_tenant()
         member = self.create_user("member", tenant)
-        session = self.create_session_row(member, legacy=False)
+        session = self.create_session_row(member)
         client = Client()
         self.login_client(client, member)
         store = FakeArtifactStore()
