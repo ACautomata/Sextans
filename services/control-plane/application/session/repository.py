@@ -86,6 +86,7 @@ class SessionRepository(Protocol):
         expected_claimed_at: datetime | None = None,
         expected_updated_at: datetime | None = None,
         activate: bool = False,
+        failure: str | None = None,
     ) -> Session | None: ...
 
     def restore_interrupted(

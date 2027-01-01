@@ -111,8 +111,8 @@ class TaskEventOutboxRelay:
         count = 0
         for row in self._events.list_pending_task_events(50):
             self._redis.xadd(self.STREAM, {"event": row.event.model_dump_json()})
-            if row.event.type.startswith("team.task.") or row.event.type.startswith(
-                "collaboration.message."
+            if row.event.type == "goal.changed" or row.event.type.startswith(
+                ("team.task.", "collaboration.message.")
             ):
                 self._team_stream.publish(row.event)
             self._events.mark_task_event_published(row.event.event_id)

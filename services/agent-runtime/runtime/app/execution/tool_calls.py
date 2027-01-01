@@ -27,6 +27,7 @@ from sextans.contracts import (
     ToolCallStartedData,
     ToolCallStatus,
 )
+from sextans.contracts.goals import GOAL_TOOLS
 
 from runtime.app.archive.evidence import EvidenceClassifier
 from runtime.app.archive.model import ArchiveUnavailable
@@ -36,6 +37,7 @@ from runtime.app.declarations import McpDeclarationPublisher, ToolResultReader
 from runtime.app.execution.emitter import SessionEventEmitter
 from runtime.app.execution.model import ToolExecution
 from runtime.app.execution.ports import TrajectoryRecorder
+from runtime.app.goal_budget import GoalAccount, current_account
 from runtime.app.memory import MemoryEventTranslator
 from runtime.app.metrics import RuntimeMetrics
 from runtime.app.operations import Operation, OperationStore
@@ -159,12 +161,28 @@ class ToolCallRunner:
         error: dict[str, Any] | None = None
         timeout_seconds = self._tool_timeout_seconds
         try:
-            fn = self._registry.get(decision["tool_name"])
+            name = decision["tool_name"]
+            goal = state.get("goal")
+            fn = self._registry.get(name)
+            if name == "get_goal":
+                return ToolExecution(
+                    status=ToolCallStatus.SUCCESS,
+                    payload={"ok": True, "goal": decision.get("current_goal", goal)},
+                    error=None, duration_ms=0,
+                )
+            if name in GOAL_TOOLS and (
+                not goal or goal["status"] != "running" or state.get("actor_id") != "main"
+                or not ActorKind.is_main_assistant(state.get("actor_kind"))
+            ):
+                raise PermissionError("only active main goal runs may report")
+
             if fn is None:
                 raise LookupError(f"tool not registered: {decision['tool_name']}")
             timeout_seconds = self.timeout_for(fn)
             if isinstance(fn, ToolInvoker):
                 context = ToolContext(
+                    goal=goal if name in GOAL_TOOLS else None,
+                    run_id=state.get("run_id"),
                     tenant_id=str(state.get("tenant_id", "")),
                     user_id=str(state.get("user_id", "")),
                     session_id=str(state.get("session_id", "")),
@@ -817,6 +835,9 @@ class ToolExecutionCoordinator:
                 results[index] = denied
                 session_used += len(denied.content)
                 continue
+            snapshot = await GoalAccount.refresh(state.get("goal"))
+            if decision["tool_name"] == "get_goal":
+                decision = {**decision, "current_goal": snapshot}
             intent_id = await self._journal.record_intent(state, decision)
             intents[decision["tool_call_id"]] = intent_id
             if decision["tool_call_id"] in recovered:
@@ -936,7 +957,20 @@ class ToolExecutionCoordinator:
                     # Failed and indeterminate explorations remain visible, but are
                     # not candidates available to downstream verified work.
                     artifacts.append(execution.artifact_id)
+                if (
+                    decision["tool_name"] in {"complete_goal", "block_goal"}
+                    and execution.status == ToolCallStatus.SUCCESS
+                    and execution.payload.get("ok")
+                    and state.get("goal")
+                ):
+                    if account := current_account.get():
+                        account.finished = True
+                    state["goal"] = (
+                        None if decision["tool_name"] == "complete_goal"
+                        else {**state["goal"], "status": "blocked"}
+                    )
         return {
+            "goal": state.get("goal"),
             "messages": [message for message in results if message is not None],
             "pending_review": None,
             "active_skills": active_skills,

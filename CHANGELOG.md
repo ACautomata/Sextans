@@ -8,6 +8,18 @@ Upgrades only make backward-compatible database changes (add column / dual write
 switch reads, drop later), so rolling back to the previous image package does not
 require down migrations.
 
+## [0.5.0] - 2027-01-01
+
+### Added
+
+- 研发任务主会话支持自主目标。通过输入框或 `/goal` 设置目标后，助手可以跨轮次继续执行，等待计算结果或人工审批，并按要求列出结案证据。用户可以插话、修订、暂停、恢复或取消目标，刷新后仍可查看进度和历史（#210、#219）。
+- 主助手与协作者共享可选的累计 Token 预算。预算耗尽、连续空转或重试达到上限时自动暂停，并在工作台说明原因（#216、#217）。
+
+### Upgrade notes
+
+- 升级时执行控制面 `session` 数据库迁移 `0034_goal` 至 `0040_goal_call_accounting`，包含两条 0037 迁移及其合并迁移。同步升级控制面、运行时和工作台。
+- 若服务商对成功的调用未返回用量，设有预算的目标会暂停。若始终无法核算，需取消并重新设置目标。
+
 ## [0.4.0] - 2026-12-29
 
 ### Added

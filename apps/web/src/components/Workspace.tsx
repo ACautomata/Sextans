@@ -42,6 +42,7 @@ import {
 import { hydrateStream, loadProjections, watchSession } from "../workspaceRecovery";
 import { interfacesFromArchive, mergeInterfaces } from "../generative-ui/archive";
 import { createFreeViewDataResolver } from "../generative-ui/legacy/data";
+import { GoalBar, useGoals } from "./GoalBar";
 import { Composer } from "./Composer";
 import { ContextPanel } from "./ContextPanel";
 import { HandoffDialog } from "./HandoffDialog";
@@ -171,6 +172,9 @@ export function Workspace({
   );
   const writeAccess = sessionWriteAccess(activeSession, user);
   const readOnly = !writeAccess.canWrite;
+  const goalSession = activeSession?.kind === "research_task" ? activeSession.id : null;
+  const [goalVersion, setGoalVersion] = useState(0);
+  const goals = useGoals(api, goalSession, goalVersion);
   const sessionActive = activeSession?.status === "active";
   const composerDisabled = readOnly || !sessionActive;
   const readOnlyReason = writeAccessReason(writeAccess) || "会话初始化中";
@@ -301,6 +305,10 @@ export function Workspace({
           ].includes(event.type);
           const confirmationChanged = event.type === "interrupt.requested" || event.type === "interrupt.resolved";
           if (!coveredByHistory && (mainStateChanged || confirmationChanged)) {
+            if (confirmationChanged || event.type === "run.completed" ||
+              ["interrupted", "waiting"].includes(String(event.data.status))) {
+              setGoalVersion((version) => version + 1);
+            }
             const read = confirmationReadRef.current;
             // A decision on this very gate supersedes the in-flight snapshot.
             // Other actors and run transitions only invalidate its contents.
@@ -315,6 +323,9 @@ export function Workspace({
           }
           setConnectionNotice(null);
           setStream((current) => applyStreamEvent(current, event, coveredByHistory));
+          if (event.type === "goal.changed") {
+            setGoalVersion((version) => version + 1);
+          }
           if (event.type === "team.board.updated") {
             const message = event.data.message as TeamMessage | undefined;
             setTeamBoard((current) => ({
@@ -626,6 +637,7 @@ export function Workspace({
     try {
       const result = await api.stopRun(activeId);
       if (seq !== selectionSeqRef.current) return;
+      if (goalSession) setGoalVersion((version) => version + 1);
       if (result && result.cancelled === false) {
         // The runtime may not have started the claimed run yet. A negative
         // acknowledgement alone says nothing about the current session state.
@@ -665,7 +677,7 @@ export function Workspace({
 
   async function sendText(rawText: string, clearInput: boolean): Promise<boolean> {
     const text = rawText.trim();
-    if (!activeId || !text || sending || readOnly || !sessionActive || interrupted) return false;
+    if (!activeId || !text || sending || readOnly || !sessionActive || (interrupted && !goals.current)) return false;
     const seq = selectionSeqRef.current;
     setSending(true);
     setError(null);
@@ -690,14 +702,16 @@ export function Workspace({
       : { ...current, messages: [...current.messages, optimistic] });
     if (clearInput) setInput("");
     try {
-      const { message } = await api.sendMessage(activeId, text, idempotencyKey);
+      const { message, goal_reply: reply } = await api.sendMessage(activeId, text, idempotencyKey);
       if (seq !== selectionSeqRef.current) return false;
       retryDraftRef.current = null;
+      if (reply) setGoalVersion((version) => version + 1);
       setStream((current) => ({
         ...current,
         messages: [
-          ...current.messages.filter((m) => m.id !== tempId && m.id !== message.id),
+          ...current.messages.filter((m) => m.id !== tempId && m.id !== message.id && m.id !== reply?.id),
           message,
+          ...(reply ? [reply] : []),
         ].sort((a, b) => a.seq - b.seq),
       }));
       return true;
@@ -720,6 +734,19 @@ export function Workspace({
   }
 
   async function sendMessage() {
+    if (goalSession && /^\/goal(?:\s|$)/.test(input.trim())) {
+      if (readOnly) return;
+      const command = input.trim().slice(5).trim();
+      if (!command) {
+        setInput(goals.current ? "" : "/goal ");
+        return;
+      }
+      const seq = selectionSeqRef.current;
+      if (await goals.submit(command) && seq === selectionSeqRef.current) {
+        setInput((draft) => draft === input ? "" : draft);
+      }
+      return;
+    }
     await sendText(input, true);
   }
 
@@ -838,6 +865,12 @@ export function Workspace({
             </>
           ) : (
             <>
+              {goalSession && (
+                <GoalBar goals={goals} readOnly={readOnly} onSet={() => {
+                  setInput((draft) => /^\/goal(?:\s|$)/.test(draft) ? draft : `/goal ${draft}`);
+                  document.querySelector<HTMLTextAreaElement>(".composer-input")?.focus();
+                }} />
+              )}
               {activeSession?.status === "initializing_failed" && (
                 <div className="init-failed" role="alert">
                   <p>下游会话初始化失败，交接文档已保留。</p>
@@ -934,7 +967,7 @@ export function Workspace({
                 running={running && !composerDisabled}
                 interrupted={interrupted && !composerDisabled}
                 waiting={waiting && !composerDisabled}
-                busy={activeSession?.kind === "research_task" && !composerDisabled && (running || waiting)}
+                busy={activeSession?.kind === "research_task" && !composerDisabled && (running || waiting || (interrupted && !!goals.current))}
                 stopping={stopping}
               />
             </>

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
@@ -8,6 +9,7 @@ import pytest
 from adapter.db.collaboration_dispatch import DjangoTeammateDispatcher
 from adapter.db.collaboration_repository import DjangoTeammateRepository
 from adapter.db.event_repository import DjangoEventRepository
+from adapter.db.repositories import DjangoSessionRepository
 from adapter.db.session.models import (
     ReviewConfirmation,
     Session,
@@ -15,12 +17,15 @@ from adapter.db.session.models import (
     TaskEventOutbox,
     Teammate,
 )
-from adapter.events.task_events import TaskEventProjection
+from adapter.events.redis_stream import RedisEventStreamReader
+from adapter.events.task_events import TaskEventOutboxRelay, TaskEventProjection
 from application.collaboration.dispatch import DispatchTeammateRuns
 from application.collaboration.model import CollaborationScope
+from application.events.model import EventInput
+from application.session.use_case import RecordSessionStatus
 from django.conf import settings
 from rest_framework.test import APIClient
-from sextans.common import Uuid7
+from sextans.common import InternalToken, Uuid7
 from sextans.contracts import SSEEvent, SSEEventType
 from testsupport.rbac_fixtures import tenants, users
 
@@ -372,6 +377,108 @@ class TestCollaborationApi:
         assert row.status == "failed"
         assert row.error["code"] == "TIMEOUT"
         assert TaskEvent.objects.using("session").filter(event_type="teammate.failed").count() == 1
+
+    @pytest.mark.django_db(databases=["default", "session"], transaction=True)
+    def test_call_ids_are_scoped_to_the_goal_and_teammate_usage_is_shared(self):
+        owner = users.create(tenant=tenants.create())
+        client = APIClient()
+        users.login(client, owner)
+        call_id = str(uuid4())
+        for _ in range(2):
+            task_id = client.post("/api/sessions", {}, format="json").json()["session"]["id"]
+            url = f"/api/sessions/{task_id}/goals"
+            goal = client.post(
+                url, {"objective": "比较", "request_id": str(uuid4()), "budget": 50}, format="json"
+            ).json()["goal"]
+            DjangoEventRepository().dispatch(task_id, str(uuid4()))
+            self.call_create(task_id, owner.tenant_id, owner.id)
+            runtime = RecordingTeammateRuntime()
+            assert DispatchTeammateRuns(DjangoTeammateDispatcher(), runtime).execute() == 1
+            request = runtime.started[0]
+            token = InternalToken.issue(
+                secret=settings.INTERNAL_JWT_SECRET,
+                tenant_id=str(owner.tenant_id),
+                user_id=str(owner.id),
+                session_id=task_id,
+                request_id=request.run_id,
+                actor_id=request.actor_id,
+                actor_kind="teammate",
+                scope="runtime:goal-budget",
+            )
+            for payload in [{}, {"tokens": 52}, {"tokens": 52}]:
+                result = APIClient().post(
+                    f"/internal/research-tasks/{task_id}/goal-budget",
+                    {"id": goal["id"], "call_id": call_id, **payload},
+                    format="json",
+                    HTTP_AUTHORIZATION=f"Bearer {token}",
+                )
+                assert result.status_code == 200
+            saved = client.get(url).json()["goals"][0]
+            assert saved["used"] == 52 and saved["status"] == "paused"
+            TaskEventOutboxRelay().poll_once()
+
+            async def replay(session_id):
+                stream = RedisEventStreamReader().read_after(session_id, "0-0", block_ms=100)
+                try:
+                    async for frame in stream:
+                        if frame is None:
+                            return None
+                        event = frame[1]
+                        if event.type == "goal.changed" and event.data["status"] == "paused":
+                            return event
+                finally:
+                    await stream.aclose()
+
+            change = asyncio.run(replay(task_id))
+            assert change and change.data["used"] == 52
+            assert asyncio.run(replay(task_id)).id == change.id
+            assert DispatchTeammateRuns(DjangoTeammateDispatcher(), runtime).execute() == 0
+            assert runtime.cancelled[-1].teammate_id == request.teammate_id
+
+    @pytest.mark.django_db(databases=["default", "session"], transaction=True)
+    def test_goal_pause_interrupts_main_and_team_and_retires_queued_work(self, monkeypatch):
+        owner = users.create(tenant=tenants.create())
+        client = APIClient()
+        users.login(client, owner)
+        task = client.post("/api/sessions", {}, format="json").json()["session"]
+        task_id = task["id"]
+        url = f"/api/sessions/{task_id}/goals"
+        goal = client.post(
+            url, {"objective": "比较", "request_id": str(uuid4())}, format="json"
+        ).json()["goal"]
+        events = DjangoEventRepository()
+        events.dispatch(task_id, "main-goal-run")
+        assert events.deliver_pending_run("main-goal-run", lambda _: None)
+        stops = []
+        monkeypatch.setattr(
+            "adapter.runtime.client.HttpAgentRuntimeGateway.cancel",
+            lambda self, request: stops.append(request.run_id),
+        )
+        first = self.call_create(task_id, owner.tenant_id, owner.id)
+        runtime = RecordingTeammateRuntime()
+        dispatch = DispatchTeammateRuns(DjangoTeammateDispatcher(), runtime)
+        assert dispatch.execute() == 1
+        self.call_create(task_id, owner.tenant_id, owner.id, key="queued")
+        client.post(f"{url}/{goal['id']}/pause")
+        assert stops == ["main-goal-run"]
+        assert dispatch.execute() == 0
+        assert [str(r.teammate_id) for r in runtime.cancelled] == [first.json()["teammate"]["id"]]
+        client.post(f"{url}/{goal['id']}/cancel")
+        assert dispatch.execute() == 0
+        events.receive(EventInput(
+            research_task_id=UUID(task_id),
+            actor_kind="teammate",
+            actor_id=first.json()["teammate"]["actor_id"],
+            type="collaboration.message.received",
+            correlation_id="late",
+            payload={"message_id": str(uuid4()), "content": "迟到的回报"},
+        ))
+        client.post(url, {"objective": "新任务", "request_id": str(uuid4())}, format="json")
+        RecordSessionStatus(DjangoSessionRepository()).execute(
+            owner.tenant_id, UUID(task_id), "idle", "main-goal-run"
+        )
+        assert events.dispatch(task_id, "next").request.message is None
+        assert events.deliver_pending_run("next", lambda _: None)
 
 
 _collab_api = TestCollaborationApi()

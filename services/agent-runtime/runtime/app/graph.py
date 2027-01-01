@@ -29,6 +29,7 @@ from runtime.app.skills.registry import SkillRegistry
 
 class AgentState(TypedDict, total=False):
     messages: Annotated[list[AnyMessage], add_messages]
+    goal: dict[str, Any] | None
     session_id: str
     stage: str | None
     session_kind: str

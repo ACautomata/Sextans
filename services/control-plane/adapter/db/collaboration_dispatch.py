@@ -11,6 +11,7 @@ from sextans.contracts import TeammateBudget, TeammateCancelRequest, TeammateRun
 
 from adapter.db.event_repository import DjangoEventRepository
 from adapter.db.session.models import (
+    Goal,
     ReviewConfirmation,
     Session,
     TaskEventOutbox,
@@ -25,6 +26,7 @@ class TeammateRunRequests:
 
     def from_row(self, row: Teammate, outbox: TaskEventOutbox) -> TeammateRunRequest:
         return TeammateRunRequest(
+            goal=Goal.current_data(row.tenant_id, row.task_id) if row.goal_id else None,
             research_task_id=row.task_id,
             teammate_id=row.id,
             actor_id=row.actor_id,
@@ -54,6 +56,14 @@ class DjangoTeammateDispatcher:
             )
             if row is None:
                 return None
+            if row.goal_id:
+                goal = Goal.objects.get(pk=row.goal_id)
+                if goal.status in {"paused", "blocked"}:
+                    return None
+                if goal.status in {"completed", "cancelled"}:
+                    outbox.published_at = datetime.now(UTC)
+                    outbox.save(using="session", update_fields=["published_at"])
+                    return None
             if row.status in {"failed", "cancelled"}:
                 outbox.published_at = datetime.now(UTC)
                 outbox.save(using="session", update_fields=["published_at"])
@@ -105,7 +115,9 @@ class DjangoTeammateDispatcher:
                 .filter(id=outbox.payload.get("teammate_id"))
                 .first()
             )
-            if row is None or row.run_id is None:
+            if row is None or row.run_id is None or (
+                outbox.payload.get("run_id") and row.run_id != outbox.payload["run_id"]
+            ):
                 outbox.published_at = datetime.now(UTC)
                 outbox.save(using="session", update_fields=["published_at"])
                 return None

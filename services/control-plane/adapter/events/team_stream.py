@@ -19,7 +19,10 @@ class TeamEventStream:
     def publish(self, envelope) -> None:
         event = SSEEvent(
             id=envelope.event_id,
-            type=SSEEventType.TEAM_BOARD_UPDATED,
+            type=(
+                SSEEventType.GOAL_CHANGED if envelope.type == "goal.changed"
+                else SSEEventType.TEAM_BOARD_UPDATED
+            ),
             session_id=str(envelope.research_task_id),
             data={**envelope.payload, "sequence": envelope.sequence},
             created_at=datetime.now(UTC),

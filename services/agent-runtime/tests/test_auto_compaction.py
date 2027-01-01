@@ -836,6 +836,7 @@ class TestCompactionIsolationAndLifecycle:
                 ],
                 id="ir-ai-gated",
             ),
+            AIMessage(content="", tool_calls=[{"name": "get_goal", "args": {}, "id": "new"}]),
             AIMessage(content="恢复后的最终结论", id="ir-ai-final"),
         ]
         model = ScriptedCompactionModel(turns=turns)
@@ -885,6 +886,7 @@ class TestCompactionIsolationAndLifecycle:
             message=RuntimeMessage(
                 id=uuid4(), seq=1, content=[{"type": "text", "text": "继续执行筛查工具"}]
             ),
+            goal={"id": str(uuid4()), "revision": 1, "objective": "旧要求", "status": "running"},
             request_id="req-ir-1",
             review_mode=ReviewMode.MANUAL,
             active_skills=["molecule_screening"],
@@ -912,7 +914,16 @@ class TestCompactionIsolationAndLifecycle:
             response=InterruptResponse(action=InterruptAction.CONFIRM),
             request_id="req-ir-resume",
         )
-        await orchestrator.execute_resume(resume, "run-ir-resume")
+        revised = {**request.goal, "revision": 2, "objective": "只筛选低温添加剂"}
+        await orchestrator.execute_resume(resume, "run-ir-resume", goal=revised)
+        assert "只筛选低温添加剂" in model.seen[1][2].content
+        read_gate = (await graph.aget_state(config)).values["pending_gate"]
+        await orchestrator.execute_resume(
+            resume.model_copy(update={
+                "interrupt_id": read_gate["interrupt_id"], "idempotency_key": "idem-ir-2"
+            }), "run-ir-read", goal=revised,
+        )
+        assert "只筛选低温添加剂" in model.seen[-1][-1].content
 
         after = await graph.aget_state(config)
         assert not after.interrupts

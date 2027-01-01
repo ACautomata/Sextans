@@ -1107,6 +1107,17 @@ function applyStreamEventInner(state: StreamState, event: SSEEvent, coveredByHis
     case "skill.activated":
     case "skill.deactivated":
       return applySkillEvent(state, event.type, event.data);
+    case "goal.changed": {
+      const { message_id, content, seq } = event.data;
+      if (typeof message_id !== "string" || typeof seq !== "number" || !Array.isArray(content) ||
+          state.messages.some((item) => item.event_id === event.id || item.id === message_id)) return state;
+      const message: Message = {
+        id: message_id, session_id: event.session_id, seq, role: "assistant",
+        content, artifact_refs: [], skill_activations: [], status: "completed",
+        event_id: event.id, created_at: event.created_at,
+      };
+      return { ...state, messages: [...state.messages, message].sort((a, b) => a.seq - b.seq) };
+    }
     case "team.board.updated":
       return teamBoardActivity(state, event);
     case "interface.generated":

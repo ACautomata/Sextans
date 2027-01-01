@@ -64,6 +64,7 @@ class MainRunSchedulingPolicy:
 
     MAIN_RUN_TRIGGERS = frozenset(
         {
+            "goal.started",
             "user.message.received",
             "collaboration.message.received",
             "mcp.operation.completed",

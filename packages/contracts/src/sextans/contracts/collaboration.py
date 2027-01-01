@@ -4,6 +4,7 @@ from typing import Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
+from sextans.contracts.goals import GoalSnapshot
 from sextans.contracts.version import SCHEMA_VERSION
 
 TeammateStatus = Literal["created", "executing", "waiting", "completed", "failed", "cancelled"]
@@ -57,6 +58,7 @@ class CreateTeammateOutput(BaseModel):
 
 
 class TeammateRunRequest(BaseModel):
+    goal: GoalSnapshot | None = None
     model_config = ConfigDict(extra="forbid")
 
     research_task_id: UUID

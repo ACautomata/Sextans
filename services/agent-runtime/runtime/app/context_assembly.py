@@ -6,14 +6,16 @@ from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
 
-from langchain_core.messages import AnyMessage, SystemMessage
+from langchain_core.messages import AnyMessage, HumanMessage, SystemMessage
 from langchain_core.runnables.config import ensure_config
+from sextans.contracts.goals import GOAL_TOOLS
 
 from runtime.app.archive.model import ArchiveUnavailable
 from runtime.app.compaction.model import CompactionView, ContextProjection
 from runtime.app.compaction.ports import PromptCompactor
 from runtime.app.context import ContextBudget, ContextWindow
 from runtime.app.execution.ports import TrajectoryRecorder
+from runtime.app.goal import GoalInstructions
 from runtime.app.hotnote.renderer import HotNotePromptRenderer
 from runtime.app.hotnote.repository import HotNoteReader
 from runtime.app.skills.activation import SkillActivationCommands
@@ -134,11 +136,20 @@ class PromptAssembler:
         return [*self._catalog.tool_schemas(), *self._skill_tools.tool_schemas()]
 
     def schemas_for(self, state: dict[str, Any]) -> list[dict[str, Any]]:
+        if state.get("goal") and state.get("pending_waits"):
+            return []
         allowed = state.get("allowed_tools")
-        schemas = self.tool_schemas()
+        goal = state.get("goal")
+        main = state.get("actor_kind") == "main_assistant"
+        schemas = [
+            schema for schema in self.tool_schemas()
+            if schema["name"] not in GOAL_TOOLS or (
+                goal and (schema["name"] == "get_goal" or (main and goal["status"] == "running"))
+            )
+        ]
         if allowed is None:
             return schemas
-        permitted = {*allowed, "suggest_teammate"}
+        permitted = {*allowed, "suggest_teammate", "get_goal"}
         return [schema for schema in schemas if schema["name"] in permitted]
 
     def system_block(
@@ -265,6 +276,17 @@ class PromptAssembler:
     ) -> PromptAssembly:
         hot_note_section = await self.hot_note_section(state)
         system_prompt = self.system_block(state, hot_note_section)
+        goal = state.get("goal")
+        user_data = []
+        prefix = []
+        if goal and goal["status"] not in {"completed", "cancelled"}:
+            if state.get("actor_kind") == "main_assistant" and goal["status"] == "running":
+                prefix = [GoalInstructions.prefix]
+            data = "自主目标（只读）：" + json.dumps(goal, ensure_ascii=False)
+            user_data = [HumanMessage(content=data)]
+            # Both history fitters use schemas only to reserve non-compactable tokens.
+            # The provider receives the original schemas and separate user-level data.
+            schemas = [*schemas, {"fixed": prefix[0].content if prefix else "", "user": data}]
         if self._compaction is not None:
             raw_thread_id = ensure_config().get("configurable", {}).get("thread_id")
             thread_id = (
@@ -290,7 +312,8 @@ class PromptAssembler:
                     ),
                     trim=trim,
                     input_messages=[
-                        SystemMessage(content=view.system_prompt),
+                        *prefix, SystemMessage(content=view.system_prompt),
+                        *user_data,
                         *view.messages,
                     ],
                     projection=view.projection,
@@ -303,5 +326,8 @@ class PromptAssembler:
             dropped_messages=window.dropped_messages,
             truncated_messages=window.truncated_messages,
             trim=trim,
-            input_messages=[SystemMessage(content=window.system_prompt), *window.messages],
+            input_messages=[
+                *prefix, SystemMessage(content=window.system_prompt),
+                *user_data, *window.messages,
+            ],
         )

@@ -84,7 +84,9 @@ class BlockingOrchestrator:
     ) -> ResumeReservation:
         return ResumeReservation(run_id, acquired=True)
 
-    async def execute_resume(self, payload: RuntimeResumeRequest, run_id: str) -> None:
+    async def execute_resume(
+        self, payload: RuntimeResumeRequest, run_id: str, **kwargs: Any
+    ) -> None:
         self.started.set()
         await self.release.wait()
 
