@@ -161,94 +161,16 @@ docker compose --profile vllm up --build
 
 仓库采用 Git Flow + Conventional Commits（规则见 `gitflow.toml`，流程见 `docs/agents/git-flow.md`）。所有任务统一通过根目录 `Makefile` 运行（`make help`），本地 git hooks 由 `make hooks` 启用；PR 的 AI 审查（PR-Agent + Claude Code 深审）与 review autofix 见 `docs/agents/git-flow.md`，首次会话会通过 `make bootstrap-auto` 幂等补齐 `develop` 分支、rulesets、标签、hooks 与 auto mode soft deny。`~/.claude/rules/` 中无法确定性化的判断性规则写在 `auto-mode.toml`，由 `make auto-mode` 或 `make bootstrap-auto` 合并进用户级 `~/.claude/settings.json`，详见 `docs/agents/auto-mode.md`。
 
-## 评测与 CI 分层
-
-### 评测集
-
-> 历史语境：以下三份按旧版阶段组织的 JSONL 数据集、交接草稿节点与交接文档质量指标，是历史阶段会话的回归夹具（评测运行器以 `session_kind=legacy_stage` 运行），不是统一研发任务验收数据集，也不要求新研发任务遵循三阶段流程或交接。统一研发任务验收以可执行验收测试与最终验收记录为准。
-
-旧版三个阶段各有一份 JSONL 回归评测集（每阶段 20 条种子用例，随业务反馈扩充），以及一份人工标注的自动审核样本集：
-
-- `evals/datasets/molecule.jsonl`（20 条）：分子筛查任务 → 期望工具调用序列、期望引用、期望产物要点、期望交接要点
-- `evals/datasets/formulation.jsonl`（20 条）：配方筛查任务（含规则校验、相似配方、文献依据）
-- `evals/datasets/material.jsonl`（20 条）：实验材料编写任务（模板列表 → 实验方案渲染）
-- `evals/datasets/auto_review.jsonl`（31 条）：人工标注的 `allow` / `escalate` / `deny` 样本（含标注理由与标注人）
-
-每条历史阶段用例字段：`case_id`、`stage`、`task`、`active_skills`、`expected_tool_calls`（`tool` + 精确子集参数 `args` / 文本包含 `arg_contains`）、`expected_citations`、`expected_artifact`、`expected_handoff`（仅历史阶段回归）。`uv run sextans-evals validate` 会校验 schema、条数（20–50）、能力与工具绑定关系以及这些历史阶段夹具的交接约束。
-
-`evals/replay/` 是离线回放夹具（知识库语料、化合物、配方、实验模板），用于 `--tools replay` 与测试，不依赖网络。
-
-### 离线评测脚本
-
-评测脚本自建（`packages/evals`，命令 `sextans-evals`），不引入外部 SaaS 评测平台。它通过共享 `LLMProvider`（`packages/llm-provider`）接入真实内网模型，以历史阶段会话模式（`session_kind=legacy_stage`）用真实 ReAct 图与自动审核策略跑完每条历史回归用例，并计算四项指标；其中第 3 项交接草稿指标仅用于历史阶段回归，不适用于统一研发任务：
-
-1. **工具调用正确率**：工具选择（有序序列）+ 参数正确（`args` 精确子集与 `arg_contains` 文本包含），分阶段与总体报告。
-2. **引用准确性**：回答/产物/交接中的引用标识（DOI、专利号、内部规范号、片段号）是否可追溯到知识库工具返回的真实 passage/DOI，无编造；同时统计期望引用覆盖率。
-3. **历史交接草稿质量（仅历史阶段回归）**：结构完整（任务说明、类型化 payload、建议能力、脱敏说明）、下游可独立理解（必需术语与禁用技术术语检查）、`artifact_refs` 有效、产物要点命中。报告中的「产物要点命中率」（`artifact_accuracy`）只统计声明了 `expected_artifact` 的用例，未声明产物要点的用例不进分母；若全部用例都未声明，该值为 `null`（Markdown 显示 `—`），不走 0% 或 100% 兜底。每个用例保留 `artifact_applicable` 与 `artifact_ok`（不适用时为 `null`）以便解释分母。
-4. **自动审核误报率 / 漏报率**：对照 `auto_review.jsonl` 人工标注，误报 = `allow` 被判为 `escalate/deny`，漏报 = `escalate/deny` 被判为 `allow`，并输出 3×3 混淆矩阵。
-
-#### 工具调用协议（legacy_json / native）
-
-评测模型 `EvalChatModel` 的 `bind_tools` 支持两种工具调用协议，通过 `--protocol` 显式选择，协议会写入报告元数据：
-
-- `legacy_json`（默认）：沿用历史文本 JSON 工具调用协议（回复 `{"tool_calls": [...]}`），既有数据集、回放夹具与历史指标语义保持不变，用于纵向比较。
-- `native`：复用生产 `LangChainChatModel` 适配器，`bind_tools` 真正把工具 schema 发送给 provider，解析（含流式合并的）原生 `tool_calls`，并把工具结果作为 `tool` 消息回传，衡量生产 runtime 实际使用的原生 tool calling 路径。native 模式沿用生产 adapter 的 schema 转换、消息转换与解析，不另写一套协议实现。
-
-报告顶层 `tool_protocol` 字段与 `metadata.tool_protocol` 都记录本次协议，Markdown 报告「工具调用协议」一行同样标注，CLI 摘要输出 `protocol=...`。`tool_protocol` 是新增的可缺省字段（缺省值为 `legacy_json`），历史报告的其余字段保持不变；不同协议的结果不要混比，请使用独立输出目录。
-
-命令：
-
-```bash
-# 校验评测集
-uv run sextans-evals validate
-
-# 跑真实内网模型（环境变量同 agent-runtime：LLM_PROVIDER=openai_compatible、VLLM_BASE_URL、MODEL_NAME、AUTO_REVIEW_MODEL 等）
-uv run sextans-evals run --provider env --tools replay --output-dir evals/reports
-
-# 生产原生 tool calling 路径对照（--protocol native，输出到独立目录）
-uv run sextans-evals run --provider env --tools replay --protocol native --output-dir evals/reports/native
-
-# legacy JSON 协议基线（与历史指标纵向比较）
-uv run sextans-evals run --provider env --tools replay --protocol legacy_json --output-dir evals/reports/legacy_json
-
-# 本地演示 / 测试：回放假模型 + 回放工具（不访问网络；默认 legacy_json，也支持 --protocol native）
-uv run sextans-evals run --provider replay --tools replay --output-dir evals/reports
-uv run sextans-evals run --provider replay --protocol native --tools replay --output-dir evals/reports/native
-
-# 对接真实 MCP 服务（全栈已启动时）
-uv run sextans-evals run --provider env --tools mcp --output-dir evals/reports
-
-```
-
-默认 `make evals`（`PROVIDER=env` 时即真实内网模型）会同时运行 legacy JSON 基线与 native 生产路径对照：legacy 报告输出 `evals/reports/eval-report.json` 与 `eval-report.md`，native 报告输出 `evals/reports/native/eval-report.json` 与 `eval-report.md`。按实验日志规则，评测报告**不入 git**（`.gitignore` 已忽略 `evals/reports/`），只作为 CI artifact 归档。首版只做报告与基线跟踪，不做 PR 硬门禁。
-
-#### 夜间生产路径对照（Nightly）
-
-Nightly 工作流已按 #132 停用，不再由 GitHub Actions 定时运行离线评测；如需在夜间任务中运行生产路径对照，在配置了与 agent-runtime 相同 LLM 环境变量（`LLM_PROVIDER`、`VLLM_BASE_URL`、`MODEL_NAME`、`AUTO_REVIEW_MODEL` 等）的 runner 或定时任务里执行：
-
-```bash
-# 同一晚分别跑 legacy JSON 基线与 native 生产路径，写入各自目录
-make evals-compare PROVIDER=env
-
-# 只跑生产路径对照
-make evals-native PROVIDER=env
-```
-
-结果位置（`evals/reports/` 已 gitignore，不入库；接入 CI / 夜间平台时把这两个目录作为 artifact 归档）：
-
-- legacy JSON：`evals/reports/legacy_json/eval-report.json` 与 `eval-report.md`（`tool_protocol=legacy_json`）
-- native tool calling：`evals/reports/native/eval-report.json` 与 `eval-report.md`（`tool_protocol=native`）
-
-默认 `make evals` 仍把 legacy 基线写入 `evals/reports/eval-report.json`（`legacy_json`），并额外把 native 生产路径对照写入 `evals/reports/native/`；`make evals-compare` 则把两种协议分别写入 `evals/reports/legacy_json/` 与 `evals/reports/native/`。对照时请分别读取两个目录的报告，报告内的 `tool_protocol` / `metadata.tool_protocol` 标明协议，避免跨模式误比。
+## CI 与 E2E 分层
 
 ### CI 分层与门禁
 
-- **PR 门禁**（`.github/workflows/ci.yml`）：`changes` 作业用路径过滤只运行受影响的服务 —— `python-lint`（ruff）、`contracts`（契约测试 + JSON Schema 快照）、`control-plane-api`（控制面 API 测试，Postgres + Redis service containers）、`agent-runtime`、`mcp-services`、`evals`（评测集校验 + 评测框架 + CI 配置测试）、`coverage`（核心模块覆盖率最低线 70%，配置见根 `pyproject.toml` 的 `[tool.coverage.*]`）、`web`（eslint、tsc、Vitest 组件测试、构建）、`e2e-smoke`（Playwright 冒烟子集 `@smoke`）。
-- 覆盖率最低线：`uv run pytest -q --cov --cov-fail-under=70`，覆盖核心模块（agent-runtime、control-plane application、contracts、llm-provider、evals、各 MCP application 层）。
+- **PR 门禁**（`.github/workflows/ci.yml`）：`changes` 作业用路径过滤只运行受影响的服务 —— `python-lint`（ruff）、`contracts`（契约测试 + JSON Schema 快照）、`control-plane-api`（控制面 API 测试，Postgres + Redis service containers）、`agent-runtime`、`mcp-services`、`coverage`（核心模块覆盖率最低线 70%，配置见根 `pyproject.toml` 的 `[tool.coverage.*]`）、`web`（eslint、tsc、Vitest 组件测试、构建）、`e2e-smoke`（Playwright 冒烟子集 `@smoke`）。
+- 覆盖率最低线：`uv run pytest -q --cov --cov-fail-under=70`，覆盖核心模块（agent-runtime、control-plane application、contracts、llm-provider、各 MCP application 层）。
 
 ### Playwright E2E
 
-E2E 位于 `apps/web/e2e/`，使用 `apps/web/e2e/mock-api.mjs` 模拟控制面 API 与 SSE 流（无需数据库/Redis/runtime/MCP），覆盖关键路径：登录 → 发送消息流式回复 → 工具调用展示 → 自动审核升级 → 人工确认恢复 → 同一研发任务继续输入 → 历史交接与引用产物只读浏览（历史只读回归）；完整套件另含拒绝路径、编辑参数、产物确认、审核模式切换、历史初始化失败无重试写入入口、退出登录。
+E2E 位于 `apps/web/e2e/`，使用 `apps/web/e2e/mock-api.mjs` 模拟控制面 API 与 SSE 流（无需数据库/Redis/runtime/MCP），覆盖关键路径：登录 → 发送消息流式回复 → 工具调用展示 → 自动审核升级 → 人工确认恢复 → 同一研发任务继续输入 → 引用产物只读浏览；完整套件另含拒绝路径、编辑参数、产物确认与审核模式切换。
 
 ```bash
 pnpm --filter @sextans/web e2e:install   # 首次安装 Chromium
@@ -256,4 +178,4 @@ pnpm e2e:smoke                           # PR 门禁冒烟子集（@smoke）
 pnpm e2e                                 # 完整 E2E
 ```
 
-`make evals`、`make evals-validate`、`make evals-native`、`make evals-compare`、`make coverage`、`make e2e`、`make e2e-smoke` 提供等价快捷命令；全部任务见 `make help`。
+`make coverage`、`make e2e`、`make e2e-smoke` 提供等价快捷命令；全部任务见 `make help`。

@@ -4,7 +4,7 @@ version = "0.1.0"
 requires-python = ">=3.12,<3.14"
 
 [tool.uv.workspace]
-members = ["packages/contracts", "packages/common", "packages/llm-provider", "packages/evals", "services/control-plane", "services/agent-runtime", "services/mcp/compound-library", "services/mcp/molecule-properties", "services/mcp/knowledge", "services/mcp/formulation-rules", "services/mcp/experiment-templates", "services/mcp/memory", "services/mcp/collaboration", "services/mcp/numerics", "services/mcp/planning"]
+members = ["packages/contracts", "packages/common", "packages/llm-provider", "services/control-plane", "services/agent-runtime", "services/mcp/compound-library", "services/mcp/molecule-properties", "services/mcp/knowledge", "services/mcp/formulation-rules", "services/mcp/experiment-templates", "services/mcp/memory", "services/mcp/collaboration", "services/mcp/numerics", "services/mcp/planning"]
 
 [dependency-groups]
 dev = [
@@ -25,7 +25,7 @@ markers = [
     "sandbox_gvisor: real gVisor runsc smoke tests (requires Linux, pinned runsc, systemd cgroup v2 delegation and AppArmor profile)",
     "solver_pool: tests requiring Docker Compose multi-replica solver pool",
 ]
-pythonpath = ["deploy", "packages/contracts/src", "packages/common/src", "packages/llm-provider/src", "packages/evals/src", "services/control-plane", "services/agent-runtime", "services/mcp/compound-library/src", "services/mcp/molecule-properties/src", "services/mcp/knowledge/src", "services/mcp/formulation-rules/src", "services/mcp/experiment-templates/src", "services/mcp/memory/src", "services/mcp/collaboration/src", "services/mcp/numerics/src", "services/mcp/planning/src"]
+pythonpath = ["deploy", "packages/contracts/src", "packages/common/src", "packages/llm-provider/src", "services/control-plane", "services/agent-runtime", "services/mcp/compound-library/src", "services/mcp/molecule-properties/src", "services/mcp/knowledge/src", "services/mcp/formulation-rules/src", "services/mcp/experiment-templates/src", "services/mcp/memory/src", "services/mcp/collaboration/src", "services/mcp/numerics/src", "services/mcp/planning/src"]
 
 [tool.ruff]
 line-length = 100
@@ -41,7 +41,6 @@ source = [
     "services/control-plane/application",
     "packages/contracts/src/sextans/contracts",
     "packages/llm-provider/src/sextans/llm/provider",
-    "packages/evals/src/sextans/evals",
     "services/mcp/compound-library/src/compound/application",
     "services/mcp/molecule-properties/src/properties/application",
     "services/mcp/knowledge/src/knowledge/application",

@@ -23,7 +23,6 @@ jobs:
       control_plane: ${{ steps.filter.outputs.control_plane }}
       agent_runtime: ${{ steps.filter.outputs.agent_runtime }}
       mcp: ${{ steps.filter.outputs.mcp }}
-      evals: ${{ steps.filter.outputs.evals }}
       api_client: ${{ steps.filter.outputs.api_client }}
       web: ${{ steps.filter.outputs.web }}
     steps:
@@ -37,7 +36,6 @@ jobs:
               - 'uv.lock'
               - 'packages/**'
               - 'services/**'
-              - 'evals/**'
               - 'deploy/**'
               - 'docker-compose.yml'
               - '.env.example'
@@ -66,15 +64,6 @@ jobs:
               - 'packages/contracts/**'
               - 'packages/common/**'
               - 'packages/llm-provider/**'
-              - 'pyproject.toml'
-              - 'uv.lock'
-            evals:
-              - 'packages/evals/**'
-              - 'evals/**'
-              - 'services/agent-runtime/**'
-              - 'packages/contracts/**'
-              - 'packages/llm-provider/**'
-              - '.github/workflows/**'
               - 'pyproject.toml'
               - 'uv.lock'
             api_client:
@@ -233,20 +222,6 @@ jobs:
           enable-cache: true
       - run: uv sync --frozen --all-packages
       - run: uv run pytest -q services/mcp
-
-  evals:
-    name: Eval harness & CI config tests
-    needs: changes
-    if: needs.changes.outputs.evals == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
-        with:
-          enable-cache: true
-      - run: uv sync --frozen --all-packages
-      - run: uv run sextans-evals validate
-      - run: uv run pytest -q packages/evals
 
   coverage:
     name: Core coverage (>= 70%)

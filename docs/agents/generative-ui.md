@@ -61,7 +61,7 @@ Devtools：`apps/web/src/generative-ui/devtools-guard.ts` 在导入 `@openuidev/
 4. `prompt.ts` 的 `localizeUpstreamPrompt` 对上游英文段落的替换带存在性断言（缺少 `## Syntax Rules`、`## Component Signatures`、`## Built-in Functions`、`## Action — Button Behavior`、`## Hoisting & Streaming`、`## Important Rules`、`## Final Verification` 或任一内置函数行会直接抛错）；按上游变化同步中文规则、内置函数描述与 `PROMPT_VERSION`（当前 `sextans-openui-prompt-2026-12-29.v14`）。固定库 URL 与 SRI 只在 `legacy/policy.ts` 维护（仅供旧归档回放），不跟随上游白名单变化；检查上游 `HtmlView` 的沙箱/高度语义，必要时同步 `legacy/` 覆盖组件。
 5. 运行 `make openui` 重新生成 spec、白名单与提示词；若信封/合同变更再运行 `make schemas` 更新快照。
 6. 依次运行 `make openui-check`、`pnpm --filter @sextans/web test`（含 spec/提示词漂移、术语、本地化、版本绑定、严格解析回归）、`uv run pytest`（运行时加载与提示词/禁用词/版本校验）、`make check`、`make openui-build-check` / `make openui-build-verify`（产物构建 + devtools 扫描 + chunk 大小）与 `make e2e`。PR 中记录版本变化、`prompt_version`、主要 chunk 大小与任何新增未覆盖文案/残余风险。
-7. 若仓库内有可靠性样本（`evals/` 或 issue #147 结果），重跑一次确认合法率不回退。
+7. 若存在 issue #147 的可靠性样本结果，重跑一次确认合法率不回退。
 
 ## 呈现决策审核门
 
