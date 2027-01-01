@@ -104,12 +104,15 @@ class TestSolverCatalogContract:
         assert get_tool.args_schema == fastmcp_tools["get_run_result"].input_schema
         assert get_tool.args_schema["required"] == ["run_id"]
 
-        # Report tools are published by #200; internal lookup tools never enter the catalog.
-        for name in ("get_validation_report", "cancel_job"):
+        # Report tools are published by #200; removed or internal tools never enter the catalog.
+        for name in (
+            "get_validation_report",
+            "validate_experiment_planning_report",
+            "cancel_job",
+        ):
             assert catalog.get(name) is None
         for name in (
             "submit_experiment_planning_report",
-            "validate_experiment_planning_report",
             "search_experiment_planning_reports",
         ):
             assert catalog.get(name) is not None
@@ -121,7 +124,6 @@ class TestSolverCatalogContract:
             "Bash",
             "solve_model",
             "get_run_result",
-            "validate_experiment_planning_report",
             "search_experiment_planning_reports",
             "submit_experiment_planning_report",
         )
@@ -251,12 +253,11 @@ class TestSolverCatalogContract:
         assert sent["operation_id"] == "sess-198:call-solve-1"
         assert sent["tool_call_id"] == "call-solve-1"
 
-    async def test_args_injection_matrix_for_all_four_tools(self) -> None:
+    async def test_args_injection_matrix_for_all_three_tools(self) -> None:
         cases = [
             ("solve_model", True, True),
             ("submit_experiment_planning_report", True, True),
             ("get_run_result", False, True),
-            ("validate_experiment_planning_report", False, True),
         ]
         for name, injects_op, injects_tc in cases:
             tool, transport = self.make_mcp_tool(name, injects_op, [])
@@ -268,20 +269,16 @@ class TestSolverCatalogContract:
             assert sent["tool_call_id"] == (f"tc-{name}" if injects_tc else "fake-tc")
             if injects_op:
                 assert sent["operation_id"] == f"sess-198:tc-{name}"
-            elif name == "validate_experiment_planning_report":
-                # validate must never get a runtime operation_id override.
-                assert sent["operation_id"] == "fake-op"
             else:
-                # get_run_result must never get a runtime operation_id override either.
+                # get_run_result must never get a runtime operation_id override.
                 assert sent["operation_id"] == "fake-op"
 
-    async def test_get_run_result_and_validate_do_not_inject_operation_id_when_absent(self) -> None:
-        for name in ("get_run_result", "validate_experiment_planning_report"):
-            tool, transport = self.make_mcp_tool(name, False, [])
-            context = self.tool_context(f"tc-{name}")
-            await tool.invoke({}, context)
-            sent = transport.calls[0][1]
-            assert sent == {"tool_call_id": f"tc-{name}"}
+    async def test_get_run_result_does_not_inject_operation_id_when_absent(self) -> None:
+        tool, transport = self.make_mcp_tool("get_run_result", False, [])
+        context = self.tool_context("tc-get_run_result")
+        await tool.invoke({}, context)
+        sent = transport.calls[0][1]
+        assert sent == {"tool_call_id": "tc-get_run_result"}
 
     def test_numerics_outer_budget_131_and_others_41_and_runner_timeout(self) -> None:
         settings = Settings.from_env(dict(BASE_ENV))
@@ -294,7 +291,7 @@ class TestSolverCatalogContract:
         )
         get_tool = McpTool(clients["numerics"], "get_run_result", side_effecting=False)
         planning_tool = McpTool(
-            clients["planning"], "validate_experiment_planning_report", side_effecting=False
+            clients["planning"], "search_experiment_planning_reports", side_effecting=False
         )
         compound_tool = McpTool(clients["compound"], "search_compounds", side_effecting=False)
 

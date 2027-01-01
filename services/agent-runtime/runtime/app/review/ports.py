@@ -8,7 +8,6 @@ from typing import Any, Protocol
 @dataclass(frozen=True)
 class FormalSolveEvidence:
     confirmed_runs: tuple[Mapping[str, Any], ...] = ()
-    in_flight_tool_call_ids: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)

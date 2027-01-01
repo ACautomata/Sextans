@@ -233,7 +233,6 @@ class TestPostgresReviewRecordSources:
         assert confirmed["tc-ok-1"]["params"] == {"a": 2.0}
         assert confirmed["tc-ok-2"]["run_id"] == "run-ok-2"
         assert confirmed["tc-ok-2"]["params"] == {"b": 3.0}
-        assert evidence.in_flight_tool_call_ids == frozenset({"tc-running"})
 
     async def test_team_task_source_and_verified_reports_scope(self) -> None:
         tenant_a, tenant_b, user_id = uuid4(), uuid4(), uuid4()
@@ -328,15 +327,6 @@ class TestRealAdaptersInExecutionStack:
                         "metric_key": "yield_rate",
                         "value": 1.2,
                         "unit": "1",
-                        "run_id": run_id,
-                        "tool_call_id": tool_call_id,
-                    }
-                ],
-                "run_refs": [
-                    {
-                        "tool_call_id": tool_call_id,
-                        "run_id": run_id,
-                        "purpose": "正式收率依据",
                     }
                 ],
             }
@@ -413,11 +403,10 @@ class TestRealAdaptersInExecutionStack:
                     ],
                 )
             )
-            denied = bash_ref["pending_review"]["decisions"][0]
-            assert denied["decision"] == "deny"
-            assert denied["rule"] == "numerical_plan_reference"
-            assert denied["code"] == "CITED_RUN_NOT_SUCCEEDED"
-            assert bash_ref["pending_gate"] is None
+            gated = bash_ref["pending_review"]["decisions"][0]
+            assert gated["decision"] == "escalate"
+            assert gated["rule"] == "consequential_publication"
+            assert bash_ref["pending_gate"] is not None
 
             task_ok = await stack.review.auto_review(
                 self.review_state(

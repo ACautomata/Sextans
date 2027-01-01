@@ -6,17 +6,8 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
 
-import pytest
-from adapter.db.archive.repository import DjangoRawArchiveRepository
-from adapter.db.session.models import Session as SessionRow
-from adapter.db.session.models import ToolCall as ToolCallRow
-from adapter.events.consumer import EventConsumer
-from adapter.storage.archive import InMemoryRawObjectStore
-from asgiref.sync import sync_to_async
-from django.conf import settings
 from langchain_core.messages import AIMessage
 from langgraph.checkpoint.memory import InMemorySaver
-from runtime.app.archive.adapter import DjangoArchiveRecorder
 from runtime.app.archive.memory import InMemoryArchiveRecorder
 from runtime.app.archive.repository import ArchiveRecorder
 from runtime.app.execution.stack import ExecutionStack
@@ -34,7 +25,6 @@ from runtime.app.review.rules import (
     BashCommandPolicyRule,
     CallRateRule,
     DeterministicReviewRules,
-    NumericalPlanReferenceRule,
     NumericalTeamTaskCompletionRule,
 )
 from runtime.app.runner import RunOrchestrator
@@ -48,7 +38,6 @@ from sextans.contracts import (
     RuntimeMessage,
     RuntimeResumeRequest,
     RuntimeRunRequest,
-    SSEEvent,
     SSEEventType,
 )
 
@@ -86,7 +75,6 @@ class GateFixtures:
                         "solve_model",
                         "get_run_result",
                         "submit_experiment_planning_report",
-                        "validate_experiment_planning_report",
                         "search_experiment_planning_reports",
                     ),
                 )
@@ -104,46 +92,21 @@ class GateFixtures:
         values.update(overrides)
         return ReviewContext(**values)
 
-    def report_args(self, refs: Any = None) -> dict[str, Any]:
-        source = (
-            [{"tool_call_id": "tc-1", "run_id": "run-1", "purpose": "主计算"}]
-            if refs is None
-            else refs
-        )
-        resolved: Any = source
-        first_tc = "tc-unknown"
-        first_run = "run-unknown"
-        if isinstance(source, list):
-            normalized: list[Any] = []
-            for item in source:
-                if isinstance(item, dict):
-                    entry = dict(item)
-                    entry.setdefault("purpose", "正式计算依据")
-                    normalized.append(entry)
-                    if item.get("tool_call_id") and first_tc == "tc-unknown":
-                        first_tc = str(item["tool_call_id"])
-                    if item.get("run_id") and first_run == "run-unknown":
-                        first_run = str(item["run_id"])
-                else:
-                    normalized.append(item)
-            resolved = normalized
-        return {
-            "report": {
-                "goal": "优化吸附自由能",
-                "model_rationale": "基于已求解模型",
-                "quoted_metrics": [
-                    {
-                        "name": "能量",
-                        "metric_key": "e",
-                        "value": 1.0,
-                        "unit": "eV",
-                        "run_id": first_run,
-                        "tool_call_id": first_tc,
-                    }
-                ],
-                "run_refs": resolved,
-            }
+    def report_args(self, **overrides: Any) -> dict[str, Any]:
+        report: dict[str, Any] = {
+            "goal": "优化吸附自由能",
+            "model_rationale": "基于已求解模型",
+            "quoted_metrics": [
+                {
+                    "name": "能量",
+                    "metric_key": "e",
+                    "value": 1.0,
+                    "unit": "eV",
+                }
+            ],
         }
+        report.update(overrides)
+        return {"report": report}
 
 
 class SpyClassifier:
@@ -155,121 +118,34 @@ class SpyClassifier:
         return ClassifierVerdict(ReviewDecision.ALLOW, "符合当前任务范围")
 
 
-class TestNumericalPlanReferenceRule:
+class TestPlanningSubmissionDeVerification:
     def test_review_context_defaults_and_rule_chain_order(self) -> None:
         fixtures = GateFixtures()
         context = fixtures.context()
         assert context.batch_tool_calls == ()
         assert context.confirmed_solve_runs == ()
-        assert context.in_flight_solve_tool_call_ids == frozenset()
         assert context.solve_records_loaded is True
         assert context.team_tasks == ()
         assert context.team_tasks_loaded is True
         assert context.verified_planning_report_ids == frozenset()
+        assert "in_flight_solve_tool_call_ids" not in ReviewContext.__dataclass_fields__
 
         rules = DeterministicReviewRules.default(fixtures.skills(), fixtures.catalog())
         names = [type(rule).__name__ for rule in rules._rules]
-        assert names.index("BashCommandPolicyRule") < names.index("NumericalPlanReferenceRule")
-        assert names.index("NumericalPlanReferenceRule") < names.index(
+        assert "NumericalPlanReferenceRule" not in names
+        assert names.index("BashCommandPolicyRule") < names.index(
             "NumericalTeamTaskCompletionRule"
         )
         assert names.index("NumericalTeamTaskCompletionRule") < names.index("CallRateRule")
         assert isinstance(rules._rules[names.index("BashCommandPolicyRule")], BashCommandPolicyRule)
         assert isinstance(rules._rules[names.index("CallRateRule")], CallRateRule)
 
-    def test_parallel_batch_is_denied_before_other_checks(self) -> None:
+    async def test_submit_without_solve_records_reaches_publication_gate(self) -> None:
         fixtures = GateFixtures()
-        rule = NumericalPlanReferenceRule()
-        for batch in (
-            (
-                {"tool_call_id": "tc-solve", "tool_name": "solve_model", "args": {}},
-                {
-                    "tool_call_id": "tc-sub",
-                    "tool_name": "submit_experiment_planning_report",
-                    "args": {},
-                },
-            ),
-            (
-                {"tool_call_id": "tc-bash", "tool_name": "Bash", "args": {}},
-                {
-                    "tool_call_id": "tc-sub",
-                    "tool_name": "submit_experiment_planning_report",
-                    "args": {},
-                },
-            ),
-            (
-                {
-                    "tool_call_id": "tc-sub-a",
-                    "tool_name": "submit_experiment_planning_report",
-                    "args": {},
-                },
-                {
-                    "tool_call_id": "tc-sub-b",
-                    "tool_name": "submit_experiment_planning_report",
-                    "args": {},
-                },
-            ),
-            ({"tool_name": "Bash", "args": {}},),
-        ):
-            context = fixtures.context(batch_tool_calls=batch)
-            violation = rule.check(
-                ReviewRequest(
-                    "tc-sub",
-                    "submit_experiment_planning_report",
-                    fixtures.report_args(),
-                ),
-                context,
-            )
-            assert violation is not None
-            assert violation.rule == "numerical_plan_reference"
-            assert violation.code == "NUMERICAL_PLAN_PARALLEL_SOLVE"
-            assert "单独一轮" in violation.message
-            for token in FORBIDDEN_TOKENS:
-                assert token not in violation.message
-
-    def test_prefetch_unavailable_and_missing_confirmed_solve_denied(self) -> None:
-        fixtures = GateFixtures()
-        rule = NumericalPlanReferenceRule()
-        single_batch = (
-            {
-                "tool_call_id": "tc-sub",
-                "tool_name": "submit_experiment_planning_report",
-                "args": {},
-            },
-        )
-        request = ReviewRequest(
-            "tc-sub", "submit_experiment_planning_report", fixtures.report_args()
-        )
-        unavailable = rule.check(
-            request,
-            fixtures.context(
-                batch_tool_calls=single_batch,
-                solve_records_loaded=False,
-                confirmed_solve_runs=({"tool_call_id": "tc-1", "run_id": "run-1"},),
-            ),
-        )
-        assert unavailable is not None
-        assert unavailable.code == "NUMERICAL_SOLVE_RECORDS_UNAVAILABLE"
-        assert "暂时无法核对正式计算记录" in unavailable.message
-
-        bash_only = rule.check(
-            request,
-            fixtures.context(
-                batch_tool_calls=single_batch,
-                confirmed_solve_runs=(),
-            ),
-        )
-        assert bash_only is not None
-        assert bash_only.code == "NUMERICAL_SOLVE_REQUIRED"
-        assert "草稿试跑" in bash_only.message
-
-    async def test_valid_evidence_reaches_consequential_publication_skipping_classifier(
-        self,
-    ) -> None:
-        fixtures = GateFixtures()
+        catalog = fixtures.catalog()
         classifier = SpyClassifier()
         policy = ReviewPolicy(
-            DeterministicReviewRules.default(fixtures.skills(), fixtures.catalog()),
+            DeterministicReviewRules.default(fixtures.skills(), catalog),
             classifier,
         )
         context = fixtures.context(
@@ -280,9 +156,8 @@ class TestNumericalPlanReferenceRule:
                     "args": fixtures.report_args(),
                 },
             ),
-            confirmed_solve_runs=(
-                {"tool_call_id": "tc-1", "run_id": "run-1", "params": {"x": 1.0}},
-            ),
+            confirmed_solve_runs=(),
+            solve_records_loaded=False,
         )
         outcome = await policy.review(
             ReviewRequest("tc-sub", "submit_experiment_planning_report", fixtures.report_args()),
@@ -291,120 +166,45 @@ class TestNumericalPlanReferenceRule:
         assert outcome.decision == ReviewDecision.ESCALATE
         assert outcome.rule == "consequential_publication"
         assert outcome.code == "PUBLICATION_CONFIRMATION_REQUIRED"
+        assert "自动核验" not in outcome.reason
         assert len(classifier.calls) == 0
 
-    def test_remaining_reference_branches_in_specified_order(self) -> None:
+    async def test_parallel_submit_is_not_denied_by_rule_chain(self) -> None:
         fixtures = GateFixtures()
-        rule = NumericalPlanReferenceRule()
-        confirmed = ({"tool_call_id": "tc-1", "run_id": "run-1", "params": {}},)
-        single_batch = (
-            {
-                "tool_call_id": "tc-sub",
-                "tool_name": "submit_experiment_planning_report",
-                "args": {},
-            },
-        )
-
-        def check(args: dict[str, Any], **overrides: Any):
-            values: dict[str, Any] = {
-                "batch_tool_calls": single_batch,
-                "confirmed_solve_runs": confirmed,
-            }
-            values.update(overrides)
-            return rule.check(
-                ReviewRequest("tc-sub", "submit_experiment_planning_report", args),
-                fixtures.context(**values),
-            )
-
-        empty_args = fixtures.report_args(refs=[])
-        not_list_args = fixtures.report_args(refs="not-a-list")
-        for args in (empty_args, not_list_args, {}, {"report": {"run_refs": []}}):
-            violation = check(args)
-            assert violation is not None
-            assert violation.code == "NUMERICAL_PLAN_REFERENCE_EMPTY"
-            assert violation.message == "请提供至少一条正式计算引用。"
-
-        in_flight = check(
-            fixtures.report_args(refs=[{"tool_call_id": "tc-inflight", "run_id": "r"}]),
-            in_flight_solve_tool_call_ids=frozenset({"tc-inflight"}),
-            solve_records_loaded=False,
-        )
-        assert in_flight is not None and in_flight.code == "NUMERICAL_SOLVE_RECORDS_UNAVAILABLE"
-
-        in_flight_after = check(
-            fixtures.report_args(refs=[{"tool_call_id": "tc-inflight", "run_id": "r"}]),
-            in_flight_solve_tool_call_ids=frozenset({"tc-inflight"}),
-        )
-        assert in_flight_after is not None
-        assert in_flight_after.code == "CITED_RUN_STILL_RUNNING"
-        assert "仍在后台运行" in in_flight_after.message
-
-        for bad_refs in (
-            [{"tool_call_id": "tc-missing", "run_id": "run-1"}],
-            [{"tool_call_id": "tc-other-session", "run_id": "run-1"}],
-            [{"tool_call_id": "tc-bash", "run_id": "run-1"}],
-            ["not-a-dict"],
-            [{"run_id": "run-1"}],
-            [{"tool_call_id": "", "run_id": "run-1"}],
-            [
-                {"tool_call_id": "tc-1", "run_id": "run-1"},
-                {"tool_call_id": "tc-failed", "run_id": "r-f"},
-            ],
-        ):
-            violation = check(fixtures.report_args(refs=bad_refs))
-            assert violation is not None
-            assert violation.code == "CITED_RUN_NOT_SUCCEEDED"
-            assert "草稿试跑" in violation.message
-            for token in FORBIDDEN_TOKENS:
-                assert token not in violation.message
-
-        mismatch = check(
-            fixtures.report_args(refs=[{"tool_call_id": "tc-1", "run_id": "wrong-run"}])
-        )
-        assert mismatch is not None
-        assert mismatch.code == "CITED_RUN_ID_MISMATCH"
-        assert "运行编号" in mismatch.message
-        missing_run_id = check(fixtures.report_args(refs=[{"tool_call_id": "tc-1"}]))
-        assert missing_run_id is not None
-        assert missing_run_id.code == "CITED_RUN_ID_MISMATCH"
-
-        mixed_in_flight_and_missing = check(
-            fixtures.report_args(
-                refs=[
-                    {"tool_call_id": "tc-missing", "run_id": "r-x"},
-                    {"tool_call_id": "tc-inflight", "run_id": "r-y"},
-                ]
-            ),
-            in_flight_solve_tool_call_ids=frozenset({"tc-inflight"}),
-        )
-        assert mixed_in_flight_and_missing is not None
-        assert mixed_in_flight_and_missing.code == "CITED_RUN_STILL_RUNNING"
-
-        top_level_ok = check({"run_refs": [{"tool_call_id": "tc-1", "run_id": "run-1"}]})
-        assert top_level_ok is None
-        top_level_bad = check({"run_refs": []})
-        assert top_level_bad is not None
-        assert top_level_bad.code == "NUMERICAL_PLAN_REFERENCE_EMPTY"
-
-    def test_non_gated_tools_are_never_intercepted(self) -> None:
-        fixtures = GateFixtures()
-        rule = NumericalPlanReferenceRule()
+        catalog = fixtures.catalog()
+        rules = DeterministicReviewRules.default(fixtures.skills(), catalog)
         context = fixtures.context(
             batch_tool_calls=(
-                {"tool_call_id": "a", "tool_name": "Bash", "args": {}},
-                {"tool_call_id": "b", "tool_name": "solve_model", "args": {}},
+                {"tool_call_id": "tc-solve", "tool_name": "solve_model", "args": {}},
+                {
+                    "tool_call_id": "tc-sub",
+                    "tool_name": "submit_experiment_planning_report",
+                    "args": {},
+                },
             ),
             solve_records_loaded=False,
         )
-        for tool in (
-            "solve_model",
-            "get_run_result",
-            "Bash",
-            "validate_experiment_planning_report",
-            "search_experiment_planning_reports",
-            "update_team_task",
-        ):
-            assert rule.check(ReviewRequest("id-1", tool, {}), context) is None
+        evaluation = rules.evaluate(
+            ReviewRequest(
+                "tc-sub",
+                "submit_experiment_planning_report",
+                fixtures.report_args(),
+            ),
+            context,
+        )
+        assert evaluation.allowed
+
+    def test_removed_validate_tool_absent_from_catalog_and_schema(self) -> None:
+        catalog = ToolCatalog.default()
+        assert catalog.get("validate_experiment_planning_report") is None
+        assert catalog.get("get_validation_report") is None
+        submit = catalog.get("submit_experiment_planning_report")
+        assert submit is not None
+        report_schema = submit.args_schema["properties"]["report"]
+        assert set(report_schema["required"]) == {"goal", "model_rationale", "quoted_metrics"}
+        assert "run_refs" not in report_schema["properties"]
+        metric_props = report_schema["properties"]["quoted_metrics"]["items"]["properties"]
+        assert set(metric_props) == {"name", "metric_key", "value", "unit"}
 
 
 class TestNumericalTeamTaskCompletionRule:
@@ -687,7 +487,6 @@ class ReviewGraphSessionRunner:
             "solve_model",
             "get_run_result",
             "submit_experiment_planning_report",
-            "validate_experiment_planning_report",
             "search_experiment_planning_reports",
             "update_team_task",
             "create_team_task",
@@ -839,15 +638,10 @@ class ReviewGraphSessionRunner:
 
 
 class TestNumericalGatesGraphFlow:
-    def submit_call(self, refs: Any = None, call_id: str = "tc-submit-1") -> dict[str, Any]:
-        resolved = (
-            [{"tool_call_id": "tc-ok", "run_id": "run-ok", "purpose": "依据"}]
-            if refs is None
-            else refs
-        )
+    def submit_call(self, call_id: str = "tc-submit-1", **overrides: Any) -> dict[str, Any]:
         return {
             "name": "submit_experiment_planning_report",
-            "args": GateFixtures().report_args(refs=resolved),
+            "args": GateFixtures().report_args(**overrides),
             "id": call_id,
         }
 
@@ -855,314 +649,91 @@ class TestNumericalGatesGraphFlow:
         for token in FORBIDDEN_TOKENS:
             assert token not in reason
 
-    @pytest.mark.django_db(databases=["default", "session"], transaction=True)
-    async def test_bash_only_history_denies_submit_with_full_audit_and_zero_mcp(
-        self,
-    ) -> None:
-        settings.RAW_ARCHIVE_STORE = InMemoryRawObjectStore()
-        try:
-            session_id, tenant_id, user_id = uuid4(), uuid4(), uuid4()
-            now = datetime.now(UTC)
-            await sync_to_async(SessionRow.objects.using("session").create)(
-                id=session_id,
-                tenant_id=tenant_id,
-                user_id=user_id,
-                kind="research_task",
-                status="active",
-                created_at=now,
-                updated_at=now,
-            )
-            repository = DjangoRawArchiveRepository(objects=InMemoryRawObjectStore())
-            archive = DjangoArchiveRecorder(repository)
-            support = ReviewGraphSessionRunner()
-            result = await support.run(
-                [
-                    [{"name": "Bash", "args": {"command": "python3 draft.py"}, "id": "tc-bash-1"}],
-                    [self.submit_call()],
-                ],
-                solve_source=FakeFormalSolveSource(FormalSolveEvidence(confirmed_runs=())),
-                session_id=session_id,
-                tenant_id=tenant_id,
-                user_id=user_id,
-                archive=archive,
-            )
-
-            assert len(result.spies["Bash"].calls) == 1
-            assert result.spies["submit_experiment_planning_report"].calls == []
-            assert len(result.classifier.calls) == 1
-            assert result.classifier.calls[0].tool_name == "Bash"
-            assert result.snapshot.values.get("pending_gate") is None
-            assert not result.snapshot.interrupts
-
-            submit_reviews = result.reviews_for("submit_experiment_planning_report")
-            assert len(submit_reviews) == 1
-            assert submit_reviews[0]["decision"] == "deny"
-            assert submit_reviews[0]["rule"] == "numerical_plan_reference"
-            self.assert_deny_forbidden_tokens(submit_reviews[0]["reason"])
-
-            bash_reviews = result.reviews_for("Bash")
-            assert len(bash_reviews) == 1
-            assert bash_reviews[0]["decision"] == "allow"
-
-            payloads = result.tool_payloads()
-            denied_payload = next(
-                p for p in payloads if p.get("tool") == "submit_experiment_planning_report"
-            )
-            assert denied_payload["ok"] is False
-            assert denied_payload["decision"] == "deny"
-            assert denied_payload["review_result"] == "deny"
-            assert denied_payload["error"]["code"] == "REVIEW_DENIED"
-            assert denied_payload["error"]["retryable"] is False
-            assert denied_payload["error"]["details"] == {
-                "rule": "numerical_plan_reference",
-                "review_code": "NUMERICAL_SOLVE_REQUIRED",
-            }
-
-            consumer = EventConsumer(group=f"test-201-{uuid4().hex[:6]}", client=object())
-            for index, (sid, event_type, data) in enumerate(result.writer.events):
-                if event_type not in {
-                    SSEEventType.REVIEW_DECIDED,
-                    SSEEventType.TOOL_CALL_STARTED,
-                    SSEEventType.TOOL_CALL_COMPLETED,
-                }:
-                    continue
-                event = SSEEvent(
-                    id=f"evt-201-{index}",
-                    type=event_type,
-                    session_id=sid,
-                    data=data,
-                    created_at=datetime.now(UTC),
-                )
-                await sync_to_async(consumer.handle_event, thread_sensitive=True)(event)
-
-            rows_list = await sync_to_async(
-                lambda: list(ToolCallRow.objects.using("session").filter(session_id=session_id))
-            )()
-            rows = {row.tool_call_id: row for row in rows_list}
-            assert rows["tc-bash-1"].review_result == "allow"
-            assert rows["tc-submit-1"].review_result == "deny"
-            assert rows["tc-submit-1"].status == "error"
-        finally:
-            if hasattr(settings, "RAW_ARCHIVE_STORE"):
-                del settings.RAW_ARCHIVE_STORE
-
-    @pytest.mark.parametrize(
-        "scenario,expected_code",
-        [
-            ("parallel_solve", "NUMERICAL_PLAN_PARALLEL_SOLVE"),
-            ("parallel_bash", "NUMERICAL_PLAN_PARALLEL_SOLVE"),
-            ("parallel_submit", "NUMERICAL_PLAN_PARALLEL_SOLVE"),
-            ("port_error", "NUMERICAL_SOLVE_RECORDS_UNAVAILABLE"),
-            ("in_flight", "CITED_RUN_STILL_RUNNING"),
-            ("cross_session_or_missing", "CITED_RUN_NOT_SUCCEEDED"),
-            ("bash_ref", "CITED_RUN_NOT_SUCCEEDED"),
-            ("empty_refs", None),
-            ("run_id_mismatch", "CITED_RUN_ID_MISMATCH"),
-        ],
-    )
-    async def test_graph_denial_scenarios(self, scenario: str, expected_code: str | None) -> None:
+    async def test_submit_without_solve_records_escalates_and_never_prefetches(self) -> None:
         support = ReviewGraphSessionRunner()
-        solve_evidence = FormalSolveEvidence(
-            confirmed_runs=({"tool_call_id": "tc-ok", "run_id": "run-ok", "params": {}},),
-            in_flight_tool_call_ids=frozenset({"tc-inflight"}),
+        solve_source = FakeFormalSolveSource(error=RuntimeError("must not be called"))
+        result = await support.run(
+            [[self.submit_call()]],
+            solve_source=solve_source,
         )
-        solve_source = FakeFormalSolveSource(solve_evidence)
-        if scenario == "port_error":
-            solve_source = FakeFormalSolveSource(error=RuntimeError("db down"))
-        refs = [{"tool_call_id": "tc-ok", "run_id": "run-ok", "purpose": "依据"}]
-        if scenario in ("parallel_solve", "parallel_bash", "parallel_submit"):
-            other = {
-                "parallel_solve": ("solve_model", {"code": "print(1)"}),
-                "parallel_bash": ("Bash", {"command": "echo 1"}),
-                "parallel_submit": (
-                    "submit_experiment_planning_report",
-                    GateFixtures().report_args(refs=refs),
-                ),
-            }[scenario]
-            batches = [
-                [
-                    {"name": other[0], "args": other[1], "id": "tc-other"},
-                    self.submit_call(refs, call_id="tc-sub-a"),
-                ]
-            ]
-            expected_code = "NUMERICAL_PLAN_PARALLEL_SOLVE"
-        elif scenario == "in_flight":
-            refs = [{"tool_call_id": "tc-inflight", "run_id": "r", "purpose": "在途"}]
-            batches = [[self.submit_call(refs, call_id="tc-sub-b")]]
-        elif scenario == "cross_session_or_missing":
-            refs = [{"tool_call_id": "tc-other-session", "run_id": "r", "purpose": "跨会话"}]
-            batches = [[self.submit_call(refs, call_id="tc-sub-c")]]
-        elif scenario == "bash_ref":
-            refs = [{"tool_call_id": "tc-bash-old", "run_id": "r", "purpose": "草稿"}]
-            batches = [[self.submit_call(refs, call_id="tc-sub-d")]]
-        elif scenario == "empty_refs":
-            batches = [[self.submit_call([], call_id="tc-sub-e")]]
-        elif scenario == "run_id_mismatch":
-            refs = [{"tool_call_id": "tc-ok", "run_id": "wrong", "purpose": "错号"}]
-            batches = [[self.submit_call(refs, call_id="tc-sub-f")]]
-        else:
-            batches = [[self.submit_call(refs)]]
-
-        result = await support.run(batches, solve_source=solve_source)
+        assert solve_source.calls == []
+        assert result.classifier.calls == []
         assert result.spies["submit_experiment_planning_report"].calls == []
-        assert result.snapshot.values.get("pending_gate") is None
-        assert not result.snapshot.interrupts
-        reviews = result.reviews_for("submit_experiment_planning_report")
-        expected_count = 2 if scenario == "parallel_submit" else 1
-        assert len(reviews) == expected_count
-        assert all(r["decision"] == "deny" for r in reviews)
-        # Real report.run_refs schema has minItems=1, so empty refs hit ArgumentSchemaRule first;
-        # pure rule tests cover NUMERICAL_PLAN_REFERENCE_EMPTY directly.
-        expected_rule = (
-            "argument_schema" if scenario == "empty_refs" else "numerical_plan_reference"
-        )
-        assert all(r["rule"] == expected_rule for r in reviews)
-        if expected_code is not None:
-            assert all(r["code"] == expected_code for r in reviews)
-        for review in reviews:
-            self.assert_deny_forbidden_tokens(review["reason"])
-        submit_tcids = {r["tool_call_id"] for r in reviews}
-        assert all(req.tool_call_id not in submit_tcids for req in result.classifier.calls)
-        if scenario == "port_error":
-            assert solve_source.calls
+        assert result.snapshot.values.get("pending_gate") is not None
+        assert result.snapshot.interrupts
+        review = result.reviews_for("submit_experiment_planning_report")[0]
+        assert review["decision"] == "escalate"
+        assert review["rule"] == "consequential_publication"
+        assert review["code"] == "PUBLICATION_CONFIRMATION_REQUIRED"
+        assert "自动核验" not in review["reason"]
 
-    async def test_pending_waits_merged_into_in_flight_ids(self) -> None:
+    async def test_parallel_submit_with_other_tools_escalates_without_denial(self) -> None:
         support = ReviewGraphSessionRunner()
-        solve_source = FakeFormalSolveSource(
-            FormalSolveEvidence(
-                confirmed_runs=({"tool_call_id": "tc-bg", "run_id": "run-bg", "params": {}},)
-            )
-        )
-        support.build(None, solve_source=solve_source)
-        assert support.last_execution is not None
-        coordinator = support.last_execution.review
-        session_id = str(uuid4())
-        tenant_id = str(uuid4())
-        state = {
-            "tenant_id": tenant_id,
-            "user_id": str(uuid4()),
-            "session_id": session_id,
-            "request_id": "req-pw-1",
-            "run_id": "run-pw-1",
-            "active_skills": ["numerical_modeling"],
-            "review_mode": ReviewMode.AUTO.value,
-            "messages": [
-                AIMessage(
-                    content="",
-                    tool_calls=[
-                        self.submit_call([{"tool_call_id": "tc-bg", "run_id": "run-bg"}], "tc-pw-2")
-                    ],
-                )
-            ],
-            "pending_waits": [
-                {
-                    "operation_id": "op-1",
-                    "tool_call_id": "tc-bg",
-                    "tool_name": "solve_model",
-                }
-            ],
-            "pending_review": None,
-        }
-        updates = await coordinator.auto_review(state)
-        decision = updates["pending_review"]["decisions"][0]
-        assert decision["decision"] == "deny"
-        assert decision["code"] == "CITED_RUN_STILL_RUNNING"
-        assert updates["pending_gate"] is None
-
-    async def test_real_policy_escalate_and_deny_short_circuit(self) -> None:
-        support = ReviewGraphSessionRunner()
-        evidence = FormalSolveEvidence(
-            confirmed_runs=({"tool_call_id": "tc-ok", "run_id": "run-ok", "params": {}},)
-        )
-        # Unmodified policy: rules放行 (not DENY).
-        plain = await support.run(
-            [[self.submit_call(call_id="tc-non-deny")]],
-            solve_source=FakeFormalSolveSource(evidence),
-        )
-        assert plain.reviews_for("submit_experiment_planning_report")[0]["decision"] != "deny"
-        assert (
-            plain.reviews_for("submit_experiment_planning_report")[0]["rule"]
-            != "numerical_plan_reference"
-        )
-
-        assert plain.reviews_for("submit_experiment_planning_report")[0]["decision"] == ("escalate")
-        assert plain.reviews_for("submit_experiment_planning_report")[0]["rule"] == (
-            "consequential_publication"
-        )
-        assert plain.snapshot.values.get("pending_gate") is not None
-        assert plain.spies["submit_experiment_planning_report"].calls == []
-        assert len(plain.classifier.calls) == 0
-
-        # Real ReviewPolicy consequential_publication ESCALATE reaches human gate.
-        escalated = await support.run(
-            [[self.submit_call(call_id="tc-escalate")]],
-            solve_source=FakeFormalSolveSource(evidence),
-        )
-        assert escalated.spies["submit_experiment_planning_report"].calls == []
-        assert escalated.snapshot.values.get("pending_gate") is not None
-        assert escalated.snapshot.interrupts
-        assert escalated.classifier.calls == []
-        reviews = escalated.reviews_for("submit_experiment_planning_report")
-        assert reviews[0]["decision"] == "escalate"
-        assert reviews[0]["rule"] == "consequential_publication"
-        assert reviews[0]["reason"] == (
-            "提交实验规划报告会生成正式候选产物，"
-            "自动核验不能替代独立人工确认，请核对报告依据与数值后再决定。"
-        )
-
-        # Real DENY short-circuits before publication ESCALATE with 0 classifier and 0 MCP.
-        blocked = await support.run(
+        solve_source = FakeFormalSolveSource(error=RuntimeError("must not be called"))
+        result = await support.run(
             [
                 [
-                    self.submit_call(
-                        refs=[{"tool_call_id": "tc-ok", "run_id": "run-other"}],
-                        call_id="tc-block-before-esc",
-                    )
+                    {"name": "Bash", "args": {"command": "echo 1"}, "id": "tc-bash-p"},
+                    self.submit_call(call_id="tc-sub-p"),
                 ]
             ],
-            solve_source=FakeFormalSolveSource(evidence),
+            solve_source=solve_source,
         )
-        assert blocked.snapshot.values.get("pending_gate") is None
-        assert not blocked.snapshot.interrupts
-        assert blocked.classifier.calls == []
-        assert blocked.spies["submit_experiment_planning_report"].calls == []
-        assert blocked.reviews_for("submit_experiment_planning_report")[0]["rule"] == (
-            "numerical_plan_reference"
-        )
-        assert blocked.reviews_for("submit_experiment_planning_report")[0]["code"] == (
-            "CITED_RUN_ID_MISMATCH"
-        )
+        assert result.reviews_for("Bash")[0]["decision"] == "allow"
+        assert result.spies["submit_experiment_planning_report"].calls == []
+        assert solve_source.calls == []
+        submit_review = result.reviews_for("submit_experiment_planning_report")[0]
+        assert submit_review["decision"] == "escalate"
+        assert submit_review["rule"] == "consequential_publication"
+        assert result.snapshot.values.get("pending_gate") is not None
 
-        empty_blocked = await support.run(
-            [[self.submit_call(refs=[], call_id="tc-block-empty")]],
-            solve_source=FakeFormalSolveSource(evidence),
-        )
-        assert (
-            empty_blocked.reviews_for("submit_experiment_planning_report")[0]["decision"] == "deny"
-        )
-        assert empty_blocked.classifier.calls == []
-        assert empty_blocked.spies["submit_experiment_planning_report"].calls == []
-        assert empty_blocked.snapshot.values.get("pending_gate") is None
+    async def test_legacy_run_reference_fields_denied_by_argument_schema(self) -> None:
+        support = ReviewGraphSessionRunner()
+        for idx, overrides in enumerate(
+            (
+                {"run_refs": [{"tool_call_id": "tc-1", "run_id": "r-1", "purpose": "旧"}]},
+                {
+                    "quoted_metrics": [
+                        {
+                            "name": "能量",
+                            "metric_key": "e",
+                            "value": 1.0,
+                            "unit": "eV",
+                            "run_id": "r-1",
+                            "tool_call_id": "tc-1",
+                        }
+                    ]
+                },
+            )
+        ):
+            result = await support.run(
+                [[self.submit_call(call_id=f"tc-legacy-{idx}", **overrides)]]
+            )
+            assert result.spies["submit_experiment_planning_report"].calls == []
+            assert result.classifier.calls == []
+            assert result.snapshot.values.get("pending_gate") is None
+            review = result.reviews_for("submit_experiment_planning_report")[0]
+            assert review["decision"] == "deny"
+            assert review["rule"] == "argument_schema"
+            self.assert_deny_forbidden_tokens(review["reason"])
 
-        # validate tool is neither gated by NumericalPlanReferenceRule nor escalated.
-        validated = await support.run(
+    async def test_removed_validate_tool_is_denied_and_never_invoked(self) -> None:
+        support = ReviewGraphSessionRunner()
+        result = await support.run(
             [
                 [
                     {
                         "name": "validate_experiment_planning_report",
-                        "args": GateFixtures().report_args(
-                            refs=[{"tool_call_id": "tc-ok", "run_id": "run-ok"}]
-                        ),
+                        "args": GateFixtures().report_args(),
                         "id": "tc-validate-1",
                     }
                 ]
-            ],
-            solve_source=FakeFormalSolveSource(),
+            ]
         )
-        assert validated.solve_source.calls == []
-        assert (
-            validated.reviews_for("validate_experiment_planning_report")[0]["decision"] == "allow"
-        )
+        assert result.classifier.calls == []
+        review = result.reviews_for("validate_experiment_planning_report")[0]
+        assert review["decision"] == "deny"
+        assert review["rule"] == "capability_whitelist"
 
     async def test_team_task_completion_gate_and_on_demand_prefetch(self) -> None:
         support = ReviewGraphSessionRunner()
@@ -1286,11 +857,9 @@ class TestNumericalGatesGraphFlow:
         assert fresh_team.calls == []
         assert fresh_solve.calls == []
 
-        fresh_solve2 = FakeFormalSolveSource(
-            FormalSolveEvidence(confirmed_runs=({"tool_call_id": "t1", "run_id": "r1"},))
-        )
+        fresh_solve2 = FakeFormalSolveSource(error=RuntimeError("must not be called"))
         submit_only = await support.run(
-            [[self.submit_call([{"tool_call_id": "t1", "run_id": "r1"}])]],
+            [[self.submit_call()]],
             team_source=fresh_team,
             solve_source=fresh_solve2,
         )
@@ -1303,7 +872,7 @@ class TestNumericalGatesGraphFlow:
             == "consequential_publication"
         )
         assert fresh_team.calls == []
-        assert len(fresh_solve2.calls) == 1
+        assert fresh_solve2.calls == []
 
     async def test_plain_text_end_and_bash_not_blocked_by_numerical_gates(self) -> None:
         support = ReviewGraphSessionRunner()
@@ -1334,25 +903,21 @@ class TestNumericalGatesGraphFlow:
         bash_review = bash_blocked.reviews_for("Bash")[0]
         assert bash_review["decision"] == "deny"
         assert bash_review["rule"] == "bash_command_policy"
-        assert bash_review["rule"] != "numerical_plan_reference"
 
 
 class TestNumericalGatesHumanGate:
-    def submit_call(self, refs: Any, call_id: str) -> dict[str, Any]:
+    def submit_call(self, call_id: str, **overrides: Any) -> dict[str, Any]:
         return {
             "name": "submit_experiment_planning_report",
-            "args": GateFixtures().report_args(refs=refs),
+            "args": GateFixtures().report_args(**overrides),
             "id": call_id,
         }
 
-    async def test_edit_reevaluates_with_prefetch_and_executes_valid_args(self) -> None:
+    async def test_edit_reevaluates_without_solve_prefetch_and_executes_valid_args(self) -> None:
         support = ReviewGraphSessionRunner()
-        evidence = FormalSolveEvidence(
-            confirmed_runs=({"tool_call_id": "tc-ok", "run_id": "run-ok", "params": {}},)
-        )
-        solve_source = FakeFormalSolveSource(evidence)
+        solve_source = FakeFormalSolveSource(error=RuntimeError("must not be called"))
         single_initial = await support.run(
-            [[self.submit_call([{"tool_call_id": "tc-ok", "run_id": "run-ok"}], "tc-g-single")]],
+            [[self.submit_call("tc-g-single")]],
             solve_source=solve_source,
         )
         assert single_initial.snapshot.values.get("pending_gate") is not None
@@ -1362,85 +927,60 @@ class TestNumericalGatesHumanGate:
         )
         assert single_initial.classifier.calls == []
         assert single_initial.spies["submit_experiment_planning_report"].calls == []
-        solve_calls_before = len(solve_source.calls)
+        assert solve_source.calls == []
 
         single_edit = await support.resume(
             single_initial,
             InterruptAction.EDIT,
-            args=GateFixtures().report_args(refs=[{"tool_call_id": "tc-ok", "run_id": "run-ok"}]),
+            args=GateFixtures().report_args(goal="编辑后的目标"),
         )
-        assert len(solve_source.calls) > solve_calls_before
+        assert solve_source.calls == []
         assert single_edit.classifier.calls == []
         assert len(single_edit.spies["submit_experiment_planning_report"].calls) == 1
         assert single_edit.snapshot.values.get("pending_gate") is None
         assert not single_edit.snapshot.interrupts
 
-        mismatch_initial = await support.run(
-            [[self.submit_call([{"tool_call_id": "tc-ok", "run_id": "run-ok"}], "tc-g-mis")]],
+        legacy_initial = await support.run(
+            [[self.submit_call("tc-g-legacy")]],
             solve_source=solve_source,
         )
-        mismatch_edit = await support.resume(
-            mismatch_initial,
+        legacy_edit = await support.resume(
+            legacy_initial,
             InterruptAction.EDIT,
             args=GateFixtures().report_args(
-                refs=[{"tool_call_id": "tc-ok", "run_id": "wrong-run"}]
+                run_refs=[{"tool_call_id": "tc-ok", "run_id": "run-ok", "purpose": "旧"}]
             ),
         )
-        assert mismatch_edit.classifier.calls == []
-        assert mismatch_edit.spies["submit_experiment_planning_report"].calls == []
-        assert mismatch_edit.snapshot.values.get("pending_gate") is None
+        assert legacy_edit.classifier.calls == []
+        assert legacy_edit.spies["submit_experiment_planning_report"].calls == []
+        assert legacy_edit.snapshot.values.get("pending_gate") is None
         denied = next(
             p
-            for p in mismatch_edit.tool_payloads()
+            for p in legacy_edit.tool_payloads()
             if p.get("tool") == "submit_experiment_planning_report" and p.get("decision") == "deny"
         )
-        assert denied["error"]["details"] == {
-            "rule": "numerical_plan_reference",
-            "review_code": "CITED_RUN_ID_MISMATCH",
-        }
+        assert denied["error"]["details"]["rule"] == "argument_schema"
 
-    async def test_single_edit_not_parallel_denied_and_bash_only_edit_denied(self) -> None:
+    async def test_edit_allows_parallel_escalated_submits_without_solve_evidence(self) -> None:
         support = ReviewGraphSessionRunner()
-        solve_source = FakeFormalSolveSource(
-            FormalSolveEvidence(
-                confirmed_runs=({"tool_call_id": "tc-ok", "run_id": "run-ok", "params": {}},)
-            )
-        )
-        # Batch originally contains 2 escalated items; test via direct resolve_gate on
-        # ReviewCoordinator so batch_tool_calls input isolation is observed directly.
-        support.build(None, solve_source=solve_source)
+        support.build(None, solve_source=FakeFormalSolveSource(error=RuntimeError("no fetch")))
         assert support.last_execution is not None
         coordinator = support.last_execution.review
         pending = {
             "decisions": [
                 {
-                    "tool_call_id": "tc-e1",
+                    "tool_call_id": f"tc-e{index}",
                     "tool_name": "submit_experiment_planning_report",
                     "mcp_server": "planning",
-                    "args": GateFixtures().report_args(
-                        refs=[{"tool_call_id": "tc-ok", "run_id": "run-ok"}]
-                    ),
+                    "args": GateFixtures().report_args(),
                     "decision": "escalate",
                     "review_result": "escalate",
                     "reason": "待确认",
                     "rule": "consequential_publication",
                     "code": "PUBLICATION_CONFIRMATION_REQUIRED",
                     "review_mode": "auto",
-                },
-                {
-                    "tool_call_id": "tc-e2",
-                    "tool_name": "submit_experiment_planning_report",
-                    "mcp_server": "planning",
-                    "args": GateFixtures().report_args(
-                        refs=[{"tool_call_id": "tc-ok", "run_id": "run-ok"}]
-                    ),
-                    "decision": "escalate",
-                    "review_result": "escalate",
-                    "reason": "待确认",
-                    "rule": "consequential_publication",
-                    "code": "PUBLICATION_CONFIRMATION_REQUIRED",
-                    "review_mode": "auto",
-                },
+                }
+                for index in (1, 2)
             ]
         }
         state = {
@@ -1459,12 +999,8 @@ class TestNumericalGatesHumanGate:
             {
                 "action": InterruptAction.EDIT.value,
                 "edits": {
-                    "tc-e1": GateFixtures().report_args(
-                        refs=[{"tool_call_id": "tc-ok", "run_id": "run-ok"}]
-                    ),
-                    "tc-e2": GateFixtures().report_args(
-                        refs=[{"tool_call_id": "tc-ok", "run_id": "run-ok"}]
-                    ),
+                    "tc-e1": GateFixtures().report_args(goal="编辑后的目标一"),
+                    "tc-e2": GateFixtures().report_args(goal="编辑后的目标二"),
                 },
             },
         )
@@ -1472,43 +1008,17 @@ class TestNumericalGatesHumanGate:
         assert all(d["decision"] == "allow" for d in decisions)
         assert all(d["rule"] == "human_edit" for d in decisions)
 
-        # Bash-only session: EDIT of an escalated submit must DENY via prefetch.
-        support.build(None, solve_source=FakeFormalSolveSource(FormalSolveEvidence()))
-        coordinator_bash = support.last_execution.review
-        state_bash = dict(state, pending_review={"decisions": [dict(pending["decisions"][0])]})
-        bash_updates = await coordinator_bash.resolve_gate(
-            state_bash,
-            {
-                "action": InterruptAction.EDIT.value,
-                "args": state_bash["pending_review"]["decisions"][0]["args"],
-            },
-        )
-        assert bash_updates["pending_review"]["decisions"][0]["decision"] == "deny"
-        assert bash_updates["pending_review"]["decisions"][0]["rule"] == (
-            "numerical_plan_reference"
-        )
-        assert bash_updates["pending_review"]["decisions"][0]["code"] == "NUMERICAL_SOLVE_REQUIRED"
-
     async def test_confirm_does_not_rerun_rules_and_executes(self) -> None:
         support = ReviewGraphSessionRunner()
-        solve_source = FakeFormalSolveSource(
-            FormalSolveEvidence(confirmed_runs=({"tool_call_id": "tc-ok", "run_id": "run-ok"},))
-        )
-        initial = await support.run(
-            [[self.submit_call([{"tool_call_id": "tc-ok", "run_id": "run-ok"}], "tc-confirm-1")]],
-            solve_source=solve_source,
-        )
+        initial = await support.run([[self.submit_call("tc-confirm-1")]])
         assert (
             initial.reviews_for("submit_experiment_planning_report")[0]["rule"]
             == "consequential_publication"
         )
         assert initial.reviews_for("submit_experiment_planning_report")[0]["reason"] == (
-            "提交实验规划报告会生成正式候选产物，"
-            "自动核验不能替代独立人工确认，请核对报告依据与数值后再决定。"
+            "提交实验规划报告会发布正式产物卡片，请核对报告内容与数值后再决定。"
         )
         assert initial.classifier.calls == []
-        # Change evidence so any rule re-run would DENY.
-        solve_source.evidence = FormalSolveEvidence()
         confirmed = await support.resume(initial, InterruptAction.CONFIRM)
         assert confirmed.classifier.calls == []
         assert len(confirmed.spies["submit_experiment_planning_report"].calls) == 1
@@ -1580,22 +1090,20 @@ class TestUninjectedSourcesCompatibility:
         assert decision["rule"] != "numerical_team_task_completion"
         assert decision["decision"] != ReviewDecision.DENY.value
 
-    async def test_no_solve_source_still_denies_submit_fail_closed(self) -> None:
+    async def test_no_solve_source_still_escalates_submit_to_human_gate(self) -> None:
         stack = self.stack()
         updates = await stack.review.auto_review(
             self.state(
                 [
                     {
                         "name": "submit_experiment_planning_report",
-                        "args": GateFixtures().report_args(
-                            refs=[{"tool_call_id": "tc-x", "run_id": "run-x"}]
-                        ),
+                        "args": GateFixtures().report_args(),
                         "id": "tc-uninjected-submit",
                     }
                 ]
             )
         )
         decision = updates["pending_review"]["decisions"][0]
-        assert decision["decision"] == "deny"
-        assert decision["rule"] == "numerical_plan_reference"
-        assert updates["pending_gate"] is None
+        assert decision["decision"] == "escalate"
+        assert decision["rule"] == "consequential_publication"
+        assert updates["pending_gate"] is not None

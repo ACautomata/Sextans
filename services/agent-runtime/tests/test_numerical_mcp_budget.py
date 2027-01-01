@@ -28,9 +28,7 @@ EXISTING_SERVERS = (
 
 NEW_TOOL_NAMES = (
     "submit_experiment_planning_report",
-    "validate_experiment_planning_report",
     "search_experiment_planning_reports",
-    "get_validation_report",
 )
 
 
@@ -85,7 +83,7 @@ class TestNumericalMcpBudgetConfig:
 
         assert numerics_client.call_budget_seconds == 131.0
         assert McpTool(numerics_client, "solve_model").timeout_seconds == 131.0
-        planning_tool = McpTool(planning_client, "validate_experiment_planning_report")
+        planning_tool = McpTool(planning_client, "search_experiment_planning_reports")
         assert planning_tool.timeout_seconds == 41.0
         assert McpTool(compound_client, "query_compounds").timeout_seconds == 41.0
         assert 120.0 < numerics_client.call_budget_seconds < settings.run_timeout_seconds
@@ -152,12 +150,13 @@ class TestNumericalMcpBudgetConfig:
     def test_tool_catalog_registers_only_solver_tools_from_numerics(self) -> None:
         catalog = ToolCatalog.default()
         names = catalog.names()
-        for tool_name in NEW_TOOL_NAMES[:3]:
+        for tool_name in NEW_TOOL_NAMES:
             assert tool_name in names
             definition = catalog.get(tool_name)
             assert definition is not None
             assert definition.mcp_server == "planning"
         assert catalog.get("get_validation_report") is None
+        assert catalog.get("validate_experiment_planning_report") is None
         solve = catalog.get("solve_model")
         assert solve is not None
         assert solve.mcp_server == "numerics"

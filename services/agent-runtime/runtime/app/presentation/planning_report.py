@@ -328,9 +328,7 @@ class PlanningReportCardExtractor:
         masks.extend([payload.goal, payload.model_rationale, payload.exploratory_notes])
         for metric in payload.quoted_metrics:
             numbers.append(float(metric.value))
-            masks.extend(
-                [metric.name, metric.metric_key, metric.run_id, metric.tool_call_id]
-            )
+            masks.extend([metric.name, metric.metric_key])
             unit_number = self._numeric_unit(metric.unit)
             if unit_number is not None:
                 numbers.append(unit_number)
@@ -341,8 +339,6 @@ class PlanningReportCardExtractor:
             masks.extend([constraint.name, constraint.metric_key])
         for section in payload.sections:
             masks.extend([section.key, section.title, section.content])
-        for ref in payload.run_refs:
-            masks.extend([ref.tool_call_id, ref.run_id, ref.purpose])
         masks.append(source_id)
         ordered_masks = sorted({item for item in masks if item}, key=len, reverse=True)
         return PlanningReportFacts(
@@ -376,7 +372,6 @@ class PlanningReportSourceRule:
     REPORT_TOOLS = frozenset(
         {
             "submit_experiment_planning_report",
-            "validate_experiment_planning_report",
             "search_experiment_planning_reports",
         }
     )

@@ -27,7 +27,6 @@ from runtime.app.mcp.client import McpServerConfig, McpTool, McpToolClient, McpT
 from runtime.app.review.classifier import ScriptedReviewClassifier
 from runtime.app.review.model import ClassifierVerdict, ReviewContext, ReviewRequest
 from runtime.app.review.policy import ReviewPolicy
-from runtime.app.review.ports import FormalSolveEvidence
 from runtime.app.review.rules import DeterministicReviewRules
 from runtime.app.runner import RunOrchestrator
 from runtime.app.skills.catalog import ToolCatalog
@@ -36,7 +35,6 @@ from sextans.contracts import (
     ArtifactCard,
     ArtifactType,
     ArtifactValidationState,
-    DomainDeclarations,
     InterruptAction,
     InterruptResponse,
     ReviewDecision,
@@ -53,19 +51,15 @@ from sextans.contracts import (
 )
 
 MCP_SECRET = "issue200-mcp-secret-0123456789abcdef"
-SUBMIT_REASON = (
-    "提交实验规划报告会生成正式候选产物，自动核验不能替代独立人工确认，请核对报告依据与数值后再决定。"
-)
+SUBMIT_REASON = "提交实验规划报告会发布正式产物卡片，请核对报告内容与数值后再决定。"
 REPORT_TOOLS = (
     "submit_experiment_planning_report",
-    "validate_experiment_planning_report",
     "search_experiment_planning_reports",
 )
 BOUND_TOOLS = (
     "Bash",
     "solve_model",
     "get_run_result",
-    "validate_experiment_planning_report",
     "search_experiment_planning_reports",
     "submit_experiment_planning_report",
 )
@@ -83,15 +77,6 @@ class PlanningReportSamples:
                     "metric_key": "yield_rate",
                     "value": 1.25,
                     "unit": "1",
-                    "run_id": "run-1",
-                    "tool_call_id": "tc-solve-1",
-                }
-            ],
-            "run_refs": [
-                {
-                    "tool_call_id": "tc-solve-1",
-                    "run_id": "run-1",
-                    "purpose": "提供目标产物收率的正式求解实测值",
                 }
             ],
             "objective_constraints": [
@@ -179,22 +164,14 @@ class TestPlanningReportCatalogContract:
             "goal",
             "model_rationale",
             "quoted_metrics",
-            "run_refs",
         ]
         assert report_schema["additionalProperties"] is False
+        assert "run_refs" not in report_schema["properties"]
+        metric_props = report_schema["properties"]["quoted_metrics"]["items"]["properties"]
+        assert set(metric_props) == {"name", "metric_key", "value", "unit"}
 
-        validate = catalog.get("validate_experiment_planning_report")
-        assert validate is not None
-        assert validate.mcp_server == "planning"
-        assert validate.side_effecting is False
-        assert (
-            validate.description == fastmcp_tools["validate_experiment_planning_report"].description
-        )
-        assert (
-            validate.args_schema
-            == fastmcp_tools["validate_experiment_planning_report"].input_schema
-        )
-        assert validate.args_schema["required"] == ["report"]
+        assert catalog.get("validate_experiment_planning_report") is None
+        assert catalog.get("get_validation_report") is None
 
         search = catalog.get("search_experiment_planning_reports")
         assert search is not None
@@ -241,21 +218,11 @@ class TestPlanningReportCatalogContract:
             tools = await McpToolRegistry([client], ToolCatalog.default()).discover()
             assert set(tools) == set(REPORT_TOOLS)
             assert "get_validation_report" not in tools
+            assert "validate_experiment_planning_report" not in tools
             assert tools["submit_experiment_planning_report"]._side_effecting is True
-            assert tools["validate_experiment_planning_report"]._side_effecting is False
             assert tools["search_experiment_planning_reports"]._side_effecting is False
         finally:
             live.stop()
-
-
-class SessionSolveEvidenceSource:
-    """Static FormalSolveRecordSource double returning confirmed solve runs."""
-
-    def __init__(self, runs: tuple[dict[str, Any], ...]) -> None:
-        self._runs = runs
-
-    async def fetch_solve_records(self, tenant_id: str, session_id: str) -> FormalSolveEvidence:
-        return FormalSolveEvidence(confirmed_runs=self._runs)
 
 
 class TestPlanningPublicationReviewPolicy:
@@ -264,9 +231,6 @@ class TestPlanningPublicationReviewPolicy:
         catalog = ToolCatalog.default()
         classifier = ScriptedReviewClassifier(
             {
-                "validate_experiment_planning_report": ClassifierVerdict(
-                    ReviewDecision.ALLOW, "只读预检自动放行"
-                ),
                 "search_experiment_planning_reports": ClassifierVerdict(
                     ReviewDecision.ALLOW, "只读检索自动放行"
                 ),
@@ -286,7 +250,6 @@ class TestPlanningPublicationReviewPolicy:
             review_mode=ReviewMode.AUTO.value,
             active_skills=active_skills,
             allowed_tools=allowed_tools if allowed_tools is not None else list(BOUND_TOOLS),
-            confirmed_solve_runs=tuple(dict(ref) for ref in _samples.report()["run_refs"]),
         )
 
     async def test_submit_escalates_with_chinese_consequential_reason(self) -> None:
@@ -327,19 +290,8 @@ class TestPlanningPublicationReviewPolicy:
             assert outcome.rule == "consequential_publication"
             assert outcome.reason == ("发布正式候选具有后果；确定性核验不能替代独立人工确认")
 
-    async def test_validate_and_search_never_escalate_in_auto_mode(self) -> None:
+    async def test_search_never_escalates_and_removed_validate_is_denied(self) -> None:
         policy = self.make_policy()
-        validate = await policy.review(
-            ReviewRequest(
-                tool_call_id="call-validate-1",
-                tool_name="validate_experiment_planning_report",
-                args={"report": _samples.report()},
-            ),
-            self.context(),
-        )
-        assert validate.decision == ReviewDecision.ALLOW
-        assert validate.rule != "consequential_publication"
-
         search = await policy.review(
             ReviewRequest(
                 tool_call_id="call-search-1",
@@ -350,6 +302,17 @@ class TestPlanningPublicationReviewPolicy:
         )
         assert search.decision == ReviewDecision.ALLOW
         assert search.rule != "consequential_publication"
+
+        validate = await policy.review(
+            ReviewRequest(
+                tool_call_id="call-validate-1",
+                tool_name="validate_experiment_planning_report",
+                args={"report": _samples.report()},
+            ),
+            self.context(),
+        )
+        assert validate.decision == ReviewDecision.DENY
+        assert validate.rule != "consequential_publication"
 
     async def test_get_validation_report_rejected_by_schema_rule(self) -> None:
         outcome = await self.make_policy().review(
@@ -370,16 +333,14 @@ class TestPlanningArtifactPublisher:
     def validation_report(
         self,
         payload: dict[str, Any],
-        status: ValidationStatus = ValidationStatus.PASSED,
-        *,
-        bind_to: str | None = None,
+        status: ValidationStatus = ValidationStatus.FAILED,
     ) -> ValidationReport:
-        report = ValidationReport(
+        return ValidationReport(
             validation_id=str(uuid4()),
-            domain="experiment_planning_report",
+            domain="formulation_candidates",
             status=status,
             scope=ValidationScope(
-                domain="实验规划报告", covered=["引用来源"], limitations=["仅核验数值"]
+                domain="候选配方", covered=["数值"], limitations=["仅核验数值"]
             ),
             input=payload,
             input_hash=ValidationReport.canonical_hash(payload),
@@ -390,7 +351,7 @@ class TestPlanningArtifactPublisher:
                     ValidationIssue(
                         code="note",
                         kind="warning",
-                        message="提示核对实验边界条件",
+                        message="提示核对边界条件",
                         input_ref="sections",
                     )
                 ]
@@ -398,71 +359,77 @@ class TestPlanningArtifactPublisher:
                 else []
             ),
         )
-        if bind_to is not None:
-            return report.bind_artifact(bind_to, payload)
-        return report
 
-    def verified_card(self, status: ValidationStatus = ValidationStatus.PASSED) -> ArtifactCard:
-        payload = self.report_model()
-        artifact_id = str(uuid4())
-        bound = self.validation_report(payload, status, bind_to=artifact_id)
-        return ArtifactCard(
+    def plain_card(self, *, with_identity: bool = True) -> dict[str, Any]:
+        report_id = uuid4()
+        card = ArtifactCard(
             artifact_type=ArtifactType.EXPERIMENT_PLANNING_REPORT,
             title="实验规划报告：催化收率验证",
-            summary="基于正式求解结果的实验规划",
-            payload=payload,
-            refs=["source-evidence-1", "source-evidence-2"],
-            revision=4,
-            artifact_id=UUID(artifact_id),
-            validation=bound,
-            validation_state=ArtifactValidationState.VERIFIED,
+            summary="包含 1 项引用指标与 1 个规划章节。",
+            payload=self.report_model(),
+            refs=[],
+            revision=1,
+            artifact_id=UUID(str(report_id)) if with_identity else None,
+            validation=None,
+            validation_state=ArtifactValidationState.UNVERIFIED,
         )
+        return card.model_dump(mode="json")
 
-    def test_verified_card_passthrough_keeps_every_field_identical(self) -> None:
-        for status in (ValidationStatus.PASSED, ValidationStatus.PASSED_WITH_WARNINGS):
-            card = self.verified_card(status)
-            card_dict = card.model_dump(mode="json")
-            envelope = {
-                "ok": True,
-                "published": True,
-                "submission_id": str(uuid4()),
-                "report_id": card_dict["artifact_id"],
-                "validation": card_dict["validation"],
-                "artifact_card": card_dict,
-                "reason": "核验通过，已发布实验规划报告卡片",
-            }
-            published = ArtifactPublisher().publish(
-                envelope,
-                tenant_id="tenant-1",
-                tool_call_id="tc-submit-1",
-                previous_artifacts=[],
-            )
-            assert published.event is not None
-            assert published.event.artifact_id == card_dict["artifact_id"]
-            assert published.event.artifact_type == ArtifactType.EXPERIMENT_PLANNING_REPORT
-            assert published.event.title == card.title
-            assert published.event.summary == card.summary
-            assert published.event.payload == card.payload
-            assert published.event.refs == card.refs
-            assert published.event.revision == card.revision == 4
-            assert published.event.supersedes_artifact_id is None
-            assert published.event.validation_state is ArtifactValidationState.VERIFIED
-            assert published.event.validation is not None
-            assert published.event.validation.model_dump(mode="json") == card_dict["validation"]
-            assert published.payload["artifact_card"] == card_dict
-            assert published.payload["published"] is True
+    def submit_envelope(self, card: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "ok": True,
+            "published": True,
+            "submission_id": str(uuid4()),
+            "report_id": card["artifact_id"],
+            "artifact_card": card,
+            "reason": "结构预检通过，实验规划报告已作为产物卡片发布。",
+        }
+
+    def test_plain_planning_card_publishes_without_validation(self) -> None:
+        card_dict = self.plain_card()
+        envelope = self.submit_envelope(card_dict)
+        published = ArtifactPublisher().publish(
+            envelope,
+            tenant_id="tenant-1",
+            tool_call_id="tc-submit-1",
+            previous_artifacts=[],
+        )
+        assert published.event is not None
+        assert published.event.artifact_id == card_dict["artifact_id"]
+        assert published.event.artifact_type == ArtifactType.EXPERIMENT_PLANNING_REPORT
+        assert published.event.title == card_dict["title"]
+        assert published.event.summary == card_dict["summary"]
+        assert published.event.payload == card_dict["payload"]
+        assert published.event.refs == [card_dict["artifact_id"]]
+        assert published.event.revision == 1
+        assert published.event.supersedes_artifact_id is None
+        assert published.event.validation_state is ArtifactValidationState.UNVERIFIED
+        assert published.event.validation is None
+        assert published.payload["artifact_card"]["artifact_id"] == card_dict["artifact_id"]
+        assert published.payload["artifact_card"]["validation"] is None
+        assert published.payload["published"] is True
+
+    def test_plain_planning_card_without_identity_mints_identity(self) -> None:
+        card_dict = self.plain_card(with_identity=False)
+        envelope = self.submit_envelope(card_dict)
+        published = ArtifactPublisher().publish(
+            envelope, tenant_id="tenant-1", tool_call_id="tc-submit-mint"
+        )
+        assert published.event is not None
+        minted = published.payload["artifact_card"]["artifact_id"]
+        assert minted and published.event.artifact_id == minted
+        assert published.event.refs == [minted]
+        assert published.event.validation_state is ArtifactValidationState.UNVERIFIED
+        assert published.event.validation is None
 
     def test_published_false_or_missing_card_emits_no_event(self) -> None:
-        payload = self.report_model()
-        failed_report = self.validation_report(payload, ValidationStatus.FAILED)
         envelope = {
             "ok": True,
             "published": False,
             "submission_id": str(uuid4()),
             "report_id": None,
-            "validation": failed_report.model_dump(mode="json"),
             "artifact_card": None,
-            "reason": "报告引用的指标值与正式计算实测值不一致",
+            "reason": "提交未通过结构预检",
         }
         published = ArtifactPublisher().publish(
             envelope, tenant_id="tenant-1", tool_call_id="tc-failed"
@@ -470,78 +437,6 @@ class TestPlanningArtifactPublisher:
         assert published.event is None
         assert published.payload == envelope
         assert "artifact_card" in published.payload and published.payload["artifact_card"] is None
-
-        verified_dict = self.verified_card().model_dump(mode="json")
-        forged_false = {**envelope, "artifact_card": verified_dict}
-        forged = ArtifactPublisher().publish(
-            forged_false, tenant_id="tenant-1", tool_call_id="tc-forged-false"
-        )
-        assert forged.event is None
-
-    def test_unverified_or_missing_validation_or_identity_never_mints_event(self) -> None:
-        publisher = ArtifactPublisher()
-        payload = self.report_model()
-
-        no_validation = ArtifactCard(
-            artifact_type=ArtifactType.EXPERIMENT_PLANNING_REPORT,
-            title="未核验规划报告",
-            summary="缺少核验报告",
-            payload=payload,
-            refs=[],
-            revision=1,
-            validation=None,
-            validation_state=ArtifactValidationState.UNVERIFIED,
-        )
-        raw_no_validation = no_validation.model_dump(mode="json")
-        result = publisher.publish(
-            {"ok": True, "published": True, "artifact_card": raw_no_validation},
-            tenant_id="tenant-1",
-            tool_call_id="tc-no-val",
-        )
-        assert result.event is None
-        assert result.payload["artifact_card"] == raw_no_validation
-
-        failed_report = self.validation_report(payload, ValidationStatus.FAILED)
-        failed_card = ArtifactCard(
-            artifact_type=ArtifactType.EXPERIMENT_PLANNING_REPORT,
-            title="未通过规划报告",
-            summary="核验未通过",
-            payload=payload,
-            refs=[],
-            revision=1,
-            validation=failed_report,
-            validation_state=ArtifactValidationState.FAILED,
-        )
-        raw_failed = failed_card.model_dump(mode="json")
-        failed_result = publisher.publish(
-            {"ok": True, "published": True, "artifact_card": raw_failed},
-            tenant_id="tenant-1",
-            tool_call_id="tc-unverified",
-        )
-        assert failed_result.event is None
-        assert failed_result.payload["artifact_card"]["artifact_id"] is None
-        assert failed_result.payload["artifact_card"] == raw_failed
-
-        unbound_report = self.validation_report(payload, ValidationStatus.PASSED)
-        no_identity = ArtifactCard(
-            artifact_type=ArtifactType.EXPERIMENT_PLANNING_REPORT,
-            title="缺少产物身份",
-            summary="已核验但无权威身份",
-            payload=payload,
-            refs=[],
-            revision=1,
-            artifact_id=None,
-            validation=unbound_report,
-            validation_state=ArtifactValidationState.VERIFIED,
-        )
-        raw_no_identity = no_identity.model_dump(mode="json")
-        identity_result = publisher.publish(
-            {"ok": True, "published": True, "artifact_card": raw_no_identity},
-            tenant_id="tenant-1",
-            tool_call_id="tc-no-identity",
-        )
-        assert identity_result.event is None
-        assert identity_result.payload["artifact_card"]["artifact_id"] is None
 
     def test_existing_artifact_types_keep_previous_branches(self) -> None:
         publisher = ArtifactPublisher()
@@ -599,7 +494,7 @@ class TestNumericalModelingSkillContract:
         assert skill is not None
         return skill
 
-    def test_bound_tools_exactly_six_and_validate_against_catalog(self) -> None:
+    def test_bound_tools_exactly_five_and_validate_against_catalog(self) -> None:
         skill = self.skill()
         assert skill.bound_tools == BOUND_TOOLS
         SkillRegistry.default().validate_bound_tools(ToolCatalog.default())
@@ -635,8 +530,8 @@ class TestNumericalModelingSkillContract:
             active_skills=(),
         )
         for name, args in (
-            ("validate_experiment_planning_report", {"report": _samples.report()}),
             ("search_experiment_planning_reports", {}),
+            ("submit_experiment_planning_report", {"report": _samples.report()}),
         ):
             denied = await policy.review(
                 ReviewRequest(tool_call_id=f"tc-deny-{name}", tool_name=name, args=args),
@@ -651,18 +546,26 @@ class TestNumericalModelingSkillContract:
             session_id=str(uuid4()),
             review_mode=ReviewMode.AUTO.value,
             active_skills=("numerical_modeling",),
-            confirmed_solve_runs=tuple(dict(ref) for ref in _samples.report()["run_refs"]),
         )
-        for name, args in (
-            ("validate_experiment_planning_report", {"report": _samples.report()}),
-            ("search_experiment_planning_reports", {}),
-        ):
-            allowed = await policy.review(
-                ReviewRequest(tool_call_id=f"tc-allow-{name}", tool_name=name, args=args),
-                with_skill,
-            )
-            assert allowed.decision == ReviewDecision.ALLOW
-            assert allowed.rule != "consequential_publication"
+        search_allowed = await policy.review(
+            ReviewRequest(
+                tool_call_id="tc-allow-search",
+                tool_name="search_experiment_planning_reports",
+                args={},
+            ),
+            with_skill,
+        )
+        assert search_allowed.decision == ReviewDecision.ALLOW
+        assert search_allowed.rule != "consequential_publication"
+        validate_removed = await policy.review(
+            ReviewRequest(
+                tool_call_id="tc-removed-validate",
+                tool_name="validate_experiment_planning_report",
+                args={"report": _samples.report()},
+            ),
+            with_skill,
+        )
+        assert validate_removed.decision == ReviewDecision.DENY
 
         submit = await policy.review(
             ReviewRequest(
@@ -704,7 +607,7 @@ class TestNumericalModelingSkillContract:
         assert teammate_submit.decision == ReviewDecision.DENY
         assert teammate_submit.rule == "teammate_tool_scope"
 
-    def test_skill_workflow_covers_search_smoke_solve_validate_and_separate_submit(self) -> None:
+    def test_skill_workflow_covers_search_smoke_solve_and_separate_submit(self) -> None:
         skill = self.skill()
         text = skill.instructions
         for tool in BOUND_TOOLS:
@@ -712,7 +615,6 @@ class TestNumericalModelingSkillContract:
         for phrase in (
             "search_experiment_planning_reports",
             "walltime_seconds",
-            "run_refs",
             "tool_call_id",
             "run_id",
             "单独一轮",
@@ -723,11 +625,14 @@ class TestNumericalModelingSkillContract:
             "run_status",
         ):
             assert phrase in text
-        assert "历史" in text and "不能作为本次" in text
+        assert "历史" in text and "背景参考" in text
+        assert "run_refs" not in text
+        assert "validate_experiment_planning_report" not in text
         assert "submit_experiment_planning_report" in skill.input_conventions
-        assert "validate_experiment_planning_report" in skill.input_conventions
+        assert "validate_experiment_planning_report" not in skill.input_conventions
         assert (
-            "artifact_card" in skill.output_conventions or "published" in skill.output_conventions
+            "artifact_card" in skill.output_conventions
+            or "published" in skill.output_conventions
         )
 
 
@@ -820,9 +725,6 @@ class TestPlanningPublicationGateGraph:
             catalog=catalog,
             events=events,
             archive=InMemoryArchiveRecorder(),
-            formal_solve_source=SessionSolveEvidenceSource(
-                tuple(dict(ref) for ref in _samples.report()["run_refs"])
-            ),
         ).compile()
         orchestrator = RunOrchestrator(
             graph, events, idempotency=InMemoryIdempotencyStore(), skills=skills
@@ -862,24 +764,15 @@ class TestPlanningPublicationGateGraph:
             request_id="req-resume-200",
         )
 
-    def verified_submit_envelope(self) -> dict[str, Any]:
+    def submit_envelope(self) -> dict[str, Any]:
         publisher_tests = TestPlanningArtifactPublisher()
-        card = publisher_tests.verified_card()
-        card_dict = card.model_dump(mode="json")
-        data = {
-            "ok": True,
-            "published": True,
-            "submission_id": str(uuid4()),
-            "report_id": card_dict["artifact_id"],
-            "validation": card_dict["validation"],
-            "artifact_card": card_dict,
-            "reason": "核验通过，已发布实验规划报告卡片",
-        }
-        return DomainDeclarations().validation(data).model_dump(mode="json")
+        card_dict = publisher_tests.plain_card()
+        envelope = publisher_tests.submit_envelope(card_dict)
+        return ToolResultEnvelope.wrap(envelope).model_dump(mode="json")
 
     async def test_submit_interrupts_with_zero_mcp_calls_and_confirm_calls_once(self) -> None:
         report = _samples.report()
-        envelope = self.verified_submit_envelope()
+        envelope = self.submit_envelope()
         transport = SpyMcpTransport([envelope])
         _graph, events, orchestrator, calls = self.build(
             [
@@ -924,13 +817,14 @@ class TestPlanningPublicationGateGraph:
         assert len(created) == 1
         assert created[0]["artifact_id"] == card_dict["artifact_id"]
         assert created[0]["payload"] == card_dict["payload"]
-        assert created[0]["refs"] == card_dict["refs"]
-        assert created[0]["revision"] == card_dict["revision"]
-        assert created[0]["validation"] == card_dict["validation"]
+        assert created[0]["refs"] == [card_dict["artifact_id"]]
+        assert created[0]["revision"] == 1
+        assert created[0]["validation"] is None
+        assert created[0]["validation_state"] == "unverified"
 
     async def test_reject_never_calls_planning_submit(self) -> None:
         report = _samples.report()
-        transport = SpyMcpTransport([self.verified_submit_envelope()])
+        transport = SpyMcpTransport([self.submit_envelope()])
         _graph, events, orchestrator, calls = self.build(
             [
                 {
@@ -961,7 +855,7 @@ class TestPlanningPublicationGateGraph:
         assert resolved["decisions"][0]["rule"] == "human_reject"
 
     async def test_edit_invalid_args_denied_without_calling_submit(self) -> None:
-        transport = SpyMcpTransport([self.verified_submit_envelope()])
+        transport = SpyMcpTransport([self.submit_envelope()])
         _graph, events, orchestrator, calls = self.build(
             [
                 {
@@ -997,7 +891,7 @@ class TestPlanningPublicationGateGraph:
         assert resolved["decisions"][0]["rule"] == "argument_schema"
 
     async def test_edit_valid_args_reevaluates_and_calls_with_edited_report(self) -> None:
-        envelope = self.verified_submit_envelope()
+        envelope = self.submit_envelope()
         transport = SpyMcpTransport([envelope])
         _graph, events, orchestrator, calls = self.build(
             [
@@ -1035,18 +929,9 @@ class TestPlanningPublicationGateGraph:
         assert resolved["decisions"][0]["rule"] == "human_edit"
         assert len(events.of_type(SSEEventType.ARTIFACT_CREATED)) == 1
 
-    async def test_validate_and_search_run_in_graph_without_escalation(self) -> None:
-        validate_data = {
-            "ok": True,
-            "submission_id": str(uuid4()),
-            "validation": TestPlanningArtifactPublisher()
-            .validation_report(_samples.report(), ValidationStatus.PASSED)
-            .model_dump(mode="json"),
-            "reason": "预检通过，未发布正式产物",
-        }
+    async def test_search_runs_in_graph_without_escalation(self) -> None:
         transport = SpyMcpTransport(
             [
-                DomainDeclarations().validation(validate_data).model_dump(mode="json"),
                 ToolResultEnvelope.wrap({"ok": True, "items": [], "total": 0}).model_dump(
                     mode="json"
                 ),
@@ -1055,11 +940,6 @@ class TestPlanningPublicationGateGraph:
         _graph, events, orchestrator, calls = self.build(
             [
                 {
-                    "name": "validate_experiment_planning_report",
-                    "args": {"report": _samples.report()},
-                    "id": "tc-graph-validate",
-                },
-                {
                     "name": "search_experiment_planning_reports",
                     "args": {"query": "催化", "limit": 5},
                     "id": "tc-graph-search",
@@ -1067,16 +947,12 @@ class TestPlanningPublicationGateGraph:
             ],
             transport,
         )
-        await orchestrator.run(self.run_request(), "run-validate-search")
+        await orchestrator.run(self.run_request(), "run-search-only")
 
-        assert [name for name, _args in calls] == [
-            "validate_experiment_planning_report",
-            "search_experiment_planning_reports",
-        ]
+        assert [name for name, _args in calls] == ["search_experiment_planning_reports"]
         assert events.of_type(SSEEventType.INTERRUPT_REQUESTED) == []
         assert events.of_type(SSEEventType.ARTIFACT_CREATED) == []
         decisions = events.of_type(SSEEventType.REVIEW_DECIDED)
-        assert len(decisions) == 2
-        for item in decisions:
-            assert item["decision"] == "allow"
-            assert item["rule"] != "consequential_publication"
+        assert len(decisions) == 1
+        assert decisions[0]["decision"] == "allow"
+        assert decisions[0]["rule"] != "consequential_publication"

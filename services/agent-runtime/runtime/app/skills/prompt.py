@@ -71,11 +71,11 @@ class AgentPromptBuilder:
                     "设 include_conformer=true；无构象或 conformer_error 时"
                     "传空 atoms 并在 message 写中文说明，不画示意几何。",
                     "实验规划报告在 submit_experiment_planning_report 返回 published=true "
-                    "与权威 artifact_card 后的后续单独一步调用 generate_interface"
+                    "与 artifact_card 后的后续单独一步调用 generate_interface"
                     "（不与其或其他工具同批并行）；source_tool_call_ids 只填该次 "
                     "submit_experiment_planning_report 的 tool_call_id"
-                    "（不含 solve_model、validate_experiment_planning_report 或其他编号），"
-                    "只从 artifact_card 逐字转写只读真实数据正文；类型、状态、核验结论、"
+                    "（不含 solve_model 或其他编号），"
+                    "只从 artifact_card 逐字转写只读真实数据正文；类型、状态、"
                     "确认/驳回与 Word/PDF 导出控件由原生卡片外壳负责；"
                     "published=false 或被拒时不生成，不编造数值、引用或发布状态。",
                     "界面只在消息流展示：热点笔记、记忆索引、活动时间线、团队看板、审核明细与核验明细"

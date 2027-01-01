@@ -482,7 +482,7 @@ class McpTool:
         if name in {"solve_model", "submit_experiment_planning_report"}:
             request_args["operation_id"] = f"{context.session_id}:{context.tool_call_id}"
             request_args["tool_call_id"] = context.tool_call_id
-        if name in {"get_run_result", "validate_experiment_planning_report"}:
+        if name == "get_run_result":
             request_args["tool_call_id"] = context.tool_call_id
         return request_args
 
