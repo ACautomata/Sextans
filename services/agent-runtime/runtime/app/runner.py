@@ -38,6 +38,7 @@ from runtime.app.archive.capture import ArchiveCapture
 from runtime.app.archive.model import ArchiveUnavailable
 from runtime.app.archive.repository import ArchiveRecorder
 from runtime.app.context import ToolResultRetention
+from runtime.app.conversation import ToolCallPairing
 from runtime.app.declarations import AsyncDeclarationConverter
 from runtime.app.events import EventActorEnvelope, EventWriter
 from runtime.app.gate.idempotency import (
@@ -910,9 +911,9 @@ class RunOrchestrator:
         session_id = request.session_id
         config = self._config(session_id, request.execution_id)
         active_skills = await self._run_active_skills(request, config)
-        previous = await self._checkpoint_values(config)
+        snapshot = await self._graph.aget_state(config)
+        previous = snapshot.values or {}
         if ActorKind.is_teammate(request.actor_kind) and previous:
-            snapshot = await self._graph.aget_state(config)
             delivered_inputs = previous.get("delivered_input_ids", [])
             duplicate_input = (
                 request.message is not None and str(request.message.id) in delivered_inputs
@@ -961,6 +962,12 @@ class RunOrchestrator:
         state["run_id"] = run_id
         state["delivered_input_ids"], state["messages"] = await self._record_inputs(request, state)
         prior_goal = previous.get("goal")
+        # Ordinary cancelled conversations deliberately omit unanswered tool arguments.
+        # A continued goal needs an explicit unknown outcome, never a fabricated success.
+        if prior_goal and not snapshot.interrupts:
+            state["messages"] = ToolCallPairing.interrupted_results(
+                previous.get("messages", []), previous.get("pending_waits", [])
+            ) + state["messages"]
         retired = prior_goal and (not request.goal or prior_goal["id"] != request.goal["id"])
         if previous.get("pending_waits") and (retired or (request.message and request.goal)):
             if retired:

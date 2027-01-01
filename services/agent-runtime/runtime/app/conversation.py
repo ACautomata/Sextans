@@ -46,6 +46,29 @@ class ToolCallPairing:
     call id is retained.
     """
 
+    @staticmethod
+    def interrupted_results(
+        messages: Sequence[AnyMessage], waits: Sequence[dict]
+    ) -> list[ToolMessage]:
+        """Close only unanswered calls in the trailing turn before appending new input."""
+        answered = {wait.get("tool_call_id") for wait in waits}
+        results = []
+        for message in reversed(messages):
+            if isinstance(message, ToolMessage):
+                answered.add(message.tool_call_id)
+                continue
+            if isinstance(message, AIMessage):
+                for call in message.tool_calls:
+                    call_id = call.get("id")
+                    if call_id and call_id not in answered:
+                        answered.add(call_id)
+                        results.append(ToolMessage(
+                            tool_call_id=call_id, name=call["name"], status="error",
+                            content='{"ok":false,"error":"interrupted","outcome":"unknown"}',
+                        ))
+            break
+        return results
+
     def accepts_tool_result(self, head: AnyMessage, message: ToolMessage) -> bool:
         if not isinstance(head, AIMessage) or not head.tool_calls:
             return False

@@ -9,10 +9,12 @@ from adapter.db.collaboration_dispatch import DjangoTeammateDispatcher
 from adapter.db.event_repository import DjangoEventRepository
 from adapter.events.consumer import EventConsumer
 from application.collaboration.dispatch import DispatchTeammateRuns
+from application.events.model import EventInput
 from asgiref.sync import async_to_sync, sync_to_async
 from django.conf import settings
 from django.test import Client
-from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 from runtime.app.archive import InMemoryArchiveRecorder
 from runtime.app.goal_budget import GoalMeter, current_account
@@ -221,8 +223,44 @@ class TestGoalStream:
         self.stream.append((event_type, data))
         return str(len(self.stream))
 
+    def next_run(self, mode):
+        idle = next(
+            data
+            for kind, data in self.stream
+            if kind == "session.status" and data["status"] == "idle"
+        )
+        EventConsumer().handle_event(
+            SSEEvent(
+                id=str(uuid4()),
+                session_id=self.task,
+                type="session.status",
+                created_at=datetime.now(UTC),
+                data=idle,
+            )
+        )
+        if mode == "exhaust":
+            self.client.post(
+                f"{self.control}/budget", {"budget": 500}, content_type="application/json"
+            )
+            assert self.client.post(f"{self.control}/resume").status_code == 200
+        else:
+            assert self.client.post(f"{self.control}/cancel").status_code == 200
+            self.events.receive(
+                EventInput(
+                    research_task_id=self.task,
+                    actor_kind="user",
+                    actor_id=str(self.owner.id),
+                    type="user.message.received",
+                    correlation_id="chat",
+                    payload={"content": [{"type": "text", "text": "继续讨论"}]},
+                )
+            )
+        self.start()
+        if mode == "missing":
+            assert not self.request.goal and self.request.message
+
     @async_to_sync
-    async def read_goal(self, account, mode):
+    async def read_goal(self, account, mode, *, restart=False):
         self.stream = []
         self.prompts = []
 
@@ -266,14 +304,38 @@ class TestGoalStream:
         try:
             model = LangChainChatModel(provider.chat_model(ModelPurpose.AGENT_MAIN))
             archive = InMemoryArchiveRecorder()
-            graph = ReActGraph(
-                model,
-                checkpointer=InMemorySaver(),
-                archive=archive,
-                catalog=ToolCatalog([ToolCatalog.default().get("get_goal")]),
-            ).compile()
-            runtime = RunOrchestrator(graph, self, goal_meter=account.meter, archive=archive)
-            await runtime.run(self.request, self.run)
+            db = settings.DATABASES["session"]
+            for attempt in range(2 if restart else 1):
+                if attempt:
+                    await sync_to_async(self.next_run)(mode)
+                async with AsyncConnectionPool(
+                    kwargs=dict(
+                        dbname=db["NAME"],
+                        host=db["HOST"],
+                        port=db["PORT"],
+                        user=db["USER"],
+                        password=db["PASSWORD"],
+                        options="-c search_path=runtime_checkpoint",
+                        autocommit=True,
+                        row_factory=dict_row,
+                        prepare_threshold=0,
+                    ),
+                    open=False,
+                ) as pool:
+                    async with pool.connection() as conn:
+                        await conn.execute("CREATE SCHEMA IF NOT EXISTS runtime_checkpoint")
+                    saver = AsyncPostgresSaver(pool)
+                    await saver.setup()
+                    graph = ReActGraph(
+                        model,
+                        checkpointer=saver,
+                        archive=archive,
+                        catalog=ToolCatalog([ToolCatalog.default().get("get_goal")]),
+                    ).compile()
+                    runtime = RunOrchestrator(
+                        graph, self, goal_meter=account.meter, archive=archive
+                    )
+                    await runtime.run(self.request, self.run)
         finally:
             await provider.aclose()
 
@@ -324,3 +386,17 @@ class TestGoalStream:
             )
             .json()
         )
+
+    @pytest.mark.parametrize("mode", ["missing", "exhaust"])
+    def test_restart_after_budget_pause_pairs_interrupted_tool_before_next_call(self, mode):
+        self.read_goal(self.start(), mode, restart=True)
+        assert len(self.prompts) == 2
+        assert not [data for kind, data in self.stream if kind == "error"]
+        prompt = self.prompts[-1]
+        calls = [i for i, message in enumerate(prompt) if message.get("tool_calls")]
+        assert len(calls) == 1
+        head = calls[0]
+        result = prompt[head + 1]
+        assert result["role"] == "tool"
+        assert result["tool_call_id"] == prompt[head]["tool_calls"][0]["id"]
+        assert any(kind == "message.completed" for kind, _ in self.stream)

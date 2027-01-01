@@ -375,6 +375,45 @@ class IndeterminateRecoveryOrchestrator:
 
 
 class TestAsyncOperations:
+    async def test_restart_only_closes_unanswered_calls_in_partial_batch(self):
+        request = RuntimeRunRequest(
+            session_id=uuid4(), tenant_id=uuid4(), user_id=uuid4(), session_kind="research_task",
+            request_id="follow-up", message=RuntimeMessage(
+                id=uuid4(), seq=1, content=[{"type": "text", "text": "核对结果"}]
+            ),
+        )
+        prompts = []
+
+        def turn(messages, index, session):
+            prompts.append(messages)
+            return AIMessage(content="已核对")
+
+        model = ScriptedToolModel(turn_builder=turn)
+        saver = InMemorySaver()
+        graph = ReActGraph(model, checkpointer=saver).compile()
+        await graph.aupdate_state(
+            {"configurable": {"thread_id": str(request.session_id)}},
+            {"goal": {"id": str(uuid4()), "status": "running", "objective": "检索", "revision": 1},
+             "messages": [
+                AIMessage(content="", tool_calls=[
+                    {"name": "search_compounds", "id": name, "args": {}}
+                    for name in ("answered", "unknown", "other")
+                ]),
+                ToolMessage(content="original", tool_call_id="answered"),
+            ]},
+            as_node="agent",
+        )
+        restarted = ReActGraph(model, checkpointer=saver).compile()
+        runtime = RunOrchestrator(restarted, RecordingEvents())
+        await runtime.run(request, "next")
+        assert len(prompts) == 1
+        saved = await runtime.checkpoint_for(request.session_id)
+        for history in [prompts[0], saved.values["messages"]]:
+            results = [m for m in history if isinstance(m, ToolMessage)]
+            assert [m.tool_call_id for m in results] == ["answered", "unknown", "other"]
+            assert results[0].content == "original"
+            assert all(m.status == "error" for m in results[1:])
+
     @pytest.mark.parametrize("replacement", [False, True])
     async def test_cancelled_wait_closes_tool_pair_before_next_turn(self, replacement):
         prompts = []
